@@ -152,6 +152,18 @@ describe('an impersonated page mint', () => {
     });
   });
 
+  it.each([
+    ['during the mint', 403, () => Date.now()],
+    ['before the request began', 200, () => Date.now() - 5_000],
+  ])('an exit landing %s answers %i', async (_n, status, cutAt) => {
+    // Only the cut marker; the session here was resolved before it, as a racing exit leaves it.
+    redisMock.sysRedis.get.mockImplementation((async (k: string) =>
+      k.endsWith(`:impersonator:${MODERATOR}`) ? String(cutAt()) : null) as never);
+    const res = await post(pageBody());
+    expect(res._status).toBe(status);
+    expect(mockDbWrite.$executeRaw).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
+
   it('the same request without the impersonation keeps the write scopes and writes no audit row (control)', async () => {
     session = { user: { id: USER, isModerator: false, bannedAt: null } };
     mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({

@@ -27,6 +27,15 @@ export function isStaffActAsPair(moderatorId: number, userId: number): boolean {
   );
 }
 
+/** The impersonation brake is on for the moderator. Unreadable is off. */
+export async function isImpersonationBrakeOn(moderatorId: number): Promise<boolean> {
+  const id = String(moderatorId);
+  return (
+    (await readFliptBoolean(FLIPT_FEATURE_FLAGS.APP_BLOCKS_IMPERSONATION, id, { userId: id })) ===
+    true
+  );
+}
+
 /** The app's owner is a staff account. A missing app is not. */
 export async function isStaffOwnedApp(appBlockId: string): Promise<boolean> {
   // primary: guards a staff grant and a staff spend; an ownership change must refuse at once.
@@ -154,11 +163,7 @@ async function admitStaffSession(
   ) {
     throw refuse(refusedMessage);
   }
-  const moderatorId = String(impersonatedBy);
-  const brake = await readFliptBoolean(FLIPT_FEATURE_FLAGS.APP_BLOCKS_IMPERSONATION, moderatorId, {
-    userId: moderatorId,
-  });
-  if (brake !== true) throw refuse(refusedMessage);
+  if (!(await isImpersonationBrakeOn(impersonatedBy as number))) throw refuse(refusedMessage);
   return {
     impersonatedBy: impersonatedBy as number,
     userId: session.user.id,

@@ -1757,10 +1757,10 @@ async function reserveStaffActAsLegs(
   if (claims.staffActAs !== true || claims.impExp === undefined || claims.impId === undefined) {
     refuseStaffActAsSpend('this session cannot spend while viewing as another user');
   }
-  const { isStaffActAsPair, isStaffOwnedApp, readStaffActAsGrant } = await import(
-    '~/server/services/blocks/staff-act-as.service'
-  );
+  const { isImpersonationBrakeOn, isStaffActAsPair, isStaffOwnedApp, readStaffActAsGrant } =
+    await import('~/server/services/blocks/staff-act-as.service');
   if (!isStaffActAsPair(moderatorId, userId)) refuseStaffActAsSpend('not an allowlisted pair');
+  if (!(await isImpersonationBrakeOn(moderatorId))) refuseStaffActAsSpend('not enabled');
   if (!(await isStaffOwnedApp(claims.appBlockId))) refuseStaffActAsSpend('not a staff-owned app');
   const grant = await readStaffActAsGrant(
     { impersonatedBy: moderatorId, userId, impExp: claims.impExp, impId: claims.impId },

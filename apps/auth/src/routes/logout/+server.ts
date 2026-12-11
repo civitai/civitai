@@ -10,6 +10,7 @@ import { endDeviceSessions } from '$lib/server/auth/lineage';
 import { signatureVerifier } from '$lib/server/auth/verifier';
 import { readReturnUrl, buildPostLoginRedirect } from '$lib/server/auth/redirect';
 import { buildPostLoginOriginCheck } from '$lib/server/oauth/first-party';
+import { logToAxiom } from '$lib/server/axiom';
 
 // Logout: invalidate the session marker (so every spoke rejects this token immediately, not just after it
 // expires), clear the hub's `.civitai.com` cookies, and redirect back. locals.tokenId is set by hooks from the
@@ -63,6 +64,19 @@ export const POST: RequestHandler = async ({ cookies, locals, url }) => {
   // already signed out by an earlier leg of the same logout.
   const caller = locals.session ?? (await signedOutCaller(readHubSession(cookies)?.value));
   await endDeviceSessions(caller, locals.deviceId);
+  // Signing out of an impersonation ends what it minted (App Block tokens included), as exit does. Unlike exit,
+  // a failed write doesn't stop the sign-out: refusing it would keep the impersonation session itself live.
+  if (caller?.impersonatedBy != null) {
+    const moderatorId = caller.impersonatedBy;
+    await sessions.invalidateImpersonationsBy(moderatorId).catch((err) => {
+      void logToAxiom({
+        type: 'error',
+        name: 'impersonation-logout-cut-failed',
+        message: String(err),
+        moderatorId,
+      });
+    });
+  }
   // Clear the hub's session AND device cookies under every name, `.civitai.com` and host-only (the
   // seamless-switch account set must not survive logout on a shared machine). Also clear any leftover LEGACY
   // next-auth cookies on `.civitai.com`; a PR preview still signs in with that session cookie.

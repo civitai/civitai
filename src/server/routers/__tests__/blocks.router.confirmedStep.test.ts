@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
 import { TRPCError } from '@trpc/server';
 import client from 'prom-client';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -47,8 +48,19 @@ const h = vi.hoisted(() => ({
   getActiveDevTunnel: vi.fn(async (): Promise<unknown> => null),
   reserveDevSessionBuzz: vi.fn(),
   refundDevSessionBuzz: vi.fn(async () => undefined),
+  impersonationBrake: vi.fn(async (): Promise<boolean | null> => true),
 }));
 
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const orig = await importOriginal<typeof FliptClient>();
+  return {
+    ...orig,
+    readFliptBoolean: ((flag, ...rest) =>
+      flag === orig.FLIPT_FEATURE_FLAGS.APP_BLOCKS_IMPERSONATION
+        ? h.impersonationBrake()
+        : orig.readFliptBoolean(flag, ...rest)) as typeof orig.readFliptBoolean,
+  };
+});
 vi.mock('~/server/services/blocks/block-bridge-auth.service', async (importOriginal) => ({
   ...(await importOriginal<typeof BridgeAuthModule>()),
   authorizeBlockBridgeToken: (...a: unknown[]) => h.authorize(...a),
@@ -1994,6 +2006,20 @@ describe('STAFF ACT-AS — the spend reservation for an impersonated token', () 
     envMock.set({ STAFF_ACT_AS_MODERATORS: [] });
     expect(await spendAs(s(STAFF_A), 500)).toMatch(/not an allowlisted pair/);
   });
+
+  it.each([
+    ['off', false],
+    ['unreadable', null],
+  ])(
+    'the impersonation brake turned %s mid-session refuses, nothing reserved',
+    async (_n, value) => {
+      grant(STAFF_A, 'apb_test');
+      h.impersonationBrake.mockResolvedValueOnce(value);
+      expect(await spendAs(s(STAFF_A), 500)).toMatch(/staff_act_as_cap: not enabled/);
+      expect(realSubmits()).toHaveLength(0);
+      expect(keysWith('system:blocks:private-run-buzz-cap')).toEqual([]);
+    }
+  );
 
   it('an app the staff accounts do not own is refused', async () => {
     grant(STAFF_A, 'apb_test');

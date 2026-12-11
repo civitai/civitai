@@ -1,4 +1,5 @@
 import { env } from '~/env/server';
+import { isImpersonationCut } from '~/server/auth/impersonation-cut';
 import { dbWrite } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 import { trackModActivity } from '~/server/services/moderator.service';
@@ -58,6 +59,23 @@ export async function admitImpersonatedMint(args: {
     select: { id: true },
   });
   return install !== null;
+}
+
+/**
+ * The impersonation was ended at or after `startedAtMs`, when the mint's request began. A token
+ * signed after an exit it raced carries a later `iat` than the cut, so verification alone would
+ * let it live; checked after signing, a cut either lands here or lands after the token's `iat`.
+ */
+export function mintRacedImpersonationCut(
+  impersonation: Impersonation,
+  userId: number,
+  startedAtMs: number
+): Promise<boolean> {
+  return isImpersonationCut({
+    moderatorId: impersonation.impersonatedBy,
+    userId,
+    iat: Math.floor(startedAtMs / 1000),
+  });
 }
 
 /** Writes the mint's audit row; false when no row was written, which refuses the mint. */

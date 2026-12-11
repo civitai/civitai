@@ -75,6 +75,24 @@ describe('POST /logout', () => {
     expect(h.sys.sets.has(familiesKey)).toBe(false);
   });
 
+  it.each([
+    ['an impersonation', 100, true],
+    ['an own', undefined, false],
+  ])('ends what was minted under %s session', async (_, impersonatedBy, cut) => {
+    const mintedAtMs = Date.now() - 1000;
+    await logout({
+      user: { id: 200 },
+      tokenId: 'hub-jti',
+      session: { sub: '200', jti: 'hub-jti', sid: 'family-a', impersonatedBy },
+      impersonatedBy,
+      deviceId: DEVICE,
+    });
+
+    expect(
+      await sessions.isImpersonationCut({ moderatorId: 100, userId: 300, signedAtMs: mintedAtMs })
+    ).toBe(cut);
+  });
+
   it("leaves a device's sessions alone when the caller's family never signed in on it", async () => {
     await h.sys.sAdd(familiesKey, ['family-b']);
     await h.sys.hSet(accountsKey, '200', '1');

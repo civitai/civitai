@@ -29,6 +29,7 @@ import {
 import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
 import {
   admitImpersonatedMint,
+  mintRacedImpersonationCut,
   recordImpersonatedMint,
   sessionImpersonation,
   type Impersonation,
@@ -983,6 +984,7 @@ async function tryPrivateRunMint(args: {
   sessionUser: SessionUser | undefined;
   userId: number | null;
   impersonation: Impersonation | null;
+  startedAtMs: number;
 }): Promise<'handled' | 'continue'> {
   const { req, res, appBlockId, blockInstanceId, slotId, sessionUser, userId, impersonation } =
     args;
@@ -1171,6 +1173,10 @@ async function tryPrivateRunMint(args: {
       ? { ...impersonation, ...(staff ? { staffActAs: true as const } : {}) }
       : undefined,
   });
+  if (impersonation && (await mintRacedImpersonationCut(impersonation, userId, args.startedAtMs))) {
+    refuseWhileImpersonating({ impersonatedBy: impersonation.impersonatedBy }, res);
+    return 'handled';
+  }
   if (
     impersonation &&
     !(await recordImpersonatedMint({
@@ -1253,6 +1259,7 @@ const blockTokensHandler = withAxiom(async function handler(
   req: NextApiRequest,
   res: NextApiResponse
 ) {
+  const startedAtMs = Date.now();
   const cors = setSameOriginCors(req, res);
   if (cors === 'handled') return;
 
@@ -1442,6 +1449,7 @@ const blockTokensHandler = withAxiom(async function handler(
         sessionUser: session?.user,
         userId,
         impersonation,
+        startedAtMs,
       });
       if (privateRunMint === 'handled') return;
       res.status(404).json({ error: 'Page app not found' });
@@ -1495,6 +1503,7 @@ const blockTokensHandler = withAxiom(async function handler(
         sessionUser: session?.user,
         userId,
         impersonation: null,
+        startedAtMs,
       });
       if (privateRunMint === 'handled') return;
       // Missing / not-approved / not-a-page / not-yours / not-deployed app → 404
@@ -2011,6 +2020,14 @@ const blockTokensHandler = withAxiom(async function handler(
             ? { ...impersonation, ...(staff ? { staffActAs: true as const } : {}) }
             : undefined,
         });
+  if (
+    impersonation &&
+    userId != null &&
+    (await mintRacedImpersonationCut(impersonation, userId, startedAtMs))
+  ) {
+    refuseWhileImpersonating({ impersonatedBy: impersonation.impersonatedBy }, res);
+    return;
+  }
   if (
     impersonation &&
     userId != null &&
