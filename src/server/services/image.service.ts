@@ -77,7 +77,7 @@ import {
   feedRequestCapture,
   type CapturableSearchInput,
 } from '~/server/services/feed-request-capture.service';
-import { CURSOR_UNPARSED, DEEP_OFFSET } from '~/server/services/feed-shadow.service';
+import { CURSOR_UNPARSED, DEEP_OFFSET, feedPageLimit } from '~/server/services/feed-shadow.service';
 import { resolveJumpTo } from '~/shared/utils/jump-to-month';
 import { imageForViewer, ownerVisibleBlockedFor } from '~/shared/utils/image-blocked';
 import {
@@ -87,11 +87,16 @@ import {
   fetchFeedPrimary,
   hydrateWithReadRescue,
   serveFromFeed,
+  topUpFeedPage,
   type FeedPrimaryRoute,
 } from '~/server/services/feed-primary.service';
 import { isFeedCursor } from '~/server/common/feed-cursor';
 import { CacheTTL } from '~/server/common/constants';
-import { followedFeedTreeExclusion } from '~/server/events/tree-farm/followed-feed';
+import {
+  FOLLOWED_TREE_TOP_UP_CALLS,
+  followedFeedTreeExclusion,
+  followsOfficial,
+} from '~/server/events/tree-farm/followed-feed';
 import {
   hasBlockMarker,
   hasBlockMarkerSql,
@@ -4271,9 +4276,14 @@ async function serveImagesFromFeedService(
     searchInput.hubId ? resolveHubForFeed(searchInput) : undefined,
   ]);
   const heldVersionLevels = hub?.hubSources?.heldVersionLevels;
-  const served = await withSpan('image:feedPrimary', () =>
+  const feedInput = { ...searchInput, followedUserIds, newCreatorUserIds, ...hub };
+  // The hydrate drops shipped trees from a CivitaiOfficial follower's Followed page, which the
+  // feed picked with them in it, so the page is made up from the feed's next pages.
+  const topUp = !!searchInput.followed && followsOfficial(followedUserIds);
+  // A top-up call continues on the feed's cursor, which the request's offset must not override.
+  const serve = (cursor: typeof searchInput.cursor, topUpCall = false) =>
     serveFromFeed(
-      { ...searchInput, followedUserIds, newCreatorUserIds, ...hub },
+      topUpCall ? { ...feedInput, cursor, offset: undefined } : { ...feedInput, cursor },
       {
         fetchFeed: fetchFeedPrimary,
         hydrate: async (ids) =>
@@ -4286,8 +4296,19 @@ async function serveImagesFromFeedService(
           ? (rows) => holdHubPage(rows, heldVersionLevels, feedViewer(hydrateInput).id)
           : undefined,
         route,
+        ...(topUp ? { topUp: true as const } : {}),
       }
-    )
+    );
+  const served = await withSpan('image:feedPrimary', () =>
+    topUp
+      ? topUpFeedPage(
+          feedPageLimit(searchInput.limit),
+          searchInput.cursor,
+          (cursor) => serve(cursor, cursor !== searchInput.cursor),
+          FOLLOWED_TREE_TOP_UP_CALLS,
+          route
+        )
+      : serve(searchInput.cursor)
   );
   // A stale page (feed-primary-degrade) is not an answer the feed gave for this request.
   if (served.ok && !served.page.stale) {
