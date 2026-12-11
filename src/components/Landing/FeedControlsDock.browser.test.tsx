@@ -44,11 +44,14 @@ function Layout({ dockFilters, anchored = true }: { dockFilters: boolean; anchor
   );
 }
 
+// Signed in, so the sub-nav has its gear and holds the docked copy's row.
+const signedIn = { user: { id: 1 } };
+
 const subnavSort = () => page.getByRole('button', { name: 'Sort in subnav', includeHidden: true });
 const scroller = () => page.getByTestId('scroller').element() as HTMLDivElement;
 
 test('the sub-nav shows the feed controls only while the inline ones are scrolled past', async () => {
-  await renderWithProviders(<Layout dockFilters />);
+  await renderWithProviders(<Layout dockFilters />, signedIn);
   await expect.element(page.getByRole('button', { name: 'Sort inline' })).toBeInTheDocument();
   await expect.element(subnavSort()).not.toBeVisible();
 
@@ -60,13 +63,13 @@ test('the sub-nav shows the feed controls only while the inline ones are scrolle
 });
 
 test('without dockFilters the sub-nav keeps its filters wherever the page is', async () => {
-  await renderWithProviders(<Layout dockFilters={false} />);
+  await renderWithProviders(<Layout dockFilters={false} />, signedIn);
   await expect.element(subnavSort()).toBeVisible();
 });
 
 // Navigating away while scrolled past unmounts the anchor; the next page must not inherit a docked bar.
 test('the sub-nav drops the docked controls when the inline ones unmount', async () => {
-  const screen = await renderWithProviders(<Layout dockFilters />);
+  const screen = await renderWithProviders(<Layout dockFilters />, signedIn);
   scroller().scrollTop = 1200;
   await expect.element(subnavSort()).toBeVisible();
 
@@ -77,7 +80,7 @@ test('the sub-nav drops the docked controls when the inline ones unmount', async
 // They dock while still inside the scroller: the sub-nav already covers them, so they would
 // otherwise show nowhere.
 test('the controls dock once half of them is under the sub-nav', async () => {
-  await renderWithProviders(<Layout dockFilters />);
+  await renderWithProviders(<Layout dockFilters />, signedIn);
   const inline = page.getByRole('button', { name: 'Sort inline' });
   await expect.element(inline).toBeInTheDocument();
   const subnavBottom = document.querySelector('[data-subnav]')!.getBoundingClientRect().bottom;
@@ -92,7 +95,7 @@ test('the controls dock once half of them is under the sub-nav', async () => {
 // Safari has no scroll anchoring: a bar that grew a row as the controls docked jumped the feed.
 test('on a phone the sub-nav keeps its height as the controls dock and undock', async () => {
   await page.viewport(390, 844);
-  await renderWithProviders(<Layout dockFilters />);
+  await renderWithProviders(<Layout dockFilters />, signedIn);
   const bar = () => document.querySelector<HTMLElement>('[data-subnav]')!.offsetHeight;
   await expect.element(subnavSort()).not.toBeVisible();
   const undocked = bar();
@@ -104,7 +107,20 @@ test('on a phone the sub-nav keeps its height as the controls dock and undock', 
 
 test('on desktop the undocked copy takes no room beside the tabs', async () => {
   await page.viewport(1280, 900);
-  await renderWithProviders(<Layout dockFilters />);
+  await renderWithProviders(<Layout dockFilters />, signedIn);
   await expect.element(subnavSort()).not.toBeVisible();
   expect(subnavSort().element().getBoundingClientRect().width).toBe(0);
+});
+
+// Signed out there is no gear, so a reserved row would be an empty strip under the tabs.
+test('on a phone, signed out, the sub-nav reserves no empty row before docking', async () => {
+  await page.viewport(390, 844);
+  const first = await renderWithProviders(<Layout dockFilters={false} anchored={false} />);
+  const withControls = document.querySelector<HTMLElement>('[data-subnav]')!.offsetHeight;
+  first.unmount();
+  await renderWithProviders(<Layout dockFilters />);
+  await expect.element(subnavSort()).not.toBeInTheDocument();
+  expect(document.querySelector<HTMLElement>('[data-subnav]')!.offsetHeight).toBeLessThan(
+    withControls
+  );
 });

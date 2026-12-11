@@ -59,7 +59,8 @@ function ModelsPage() {
               title="All models"
               action={
                 <FeedControlsAnchor className="ml-auto max-sm:ml-0 max-sm:basis-full">
-                  <ModelFeedFilters />
+                  {/* No `filtersWrapper`: its phone rule stretches each button across the row. */}
+                  <ModelFeedFilters className="" />
                 </FeedControlsAnchor>
               }
             />

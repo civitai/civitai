@@ -176,11 +176,11 @@ describe('sub nav tab row geometry', () => {
     expect(row.scrollLeft).toBeCloseTo(row.scrollWidth - row.clientWidth, 0);
   });
 
-  test('fades its right edge only while more tabs lie past it', async () => {
-    const mask = (el: HTMLElement) => {
-      const style = getComputedStyle(el);
-      return style.maskImage || style.getPropertyValue('-webkit-mask-image');
-    };
+  test('fades each edge only while more tabs lie past it', async () => {
+    const fades = () =>
+      [...document.querySelectorAll<HTMLElement>('[data-edge-fade]')].map(
+        (el) => el.dataset.edgeFade
+      );
     await renderAtViewport(
       <Shell>
         <HomeTabs />
@@ -190,10 +190,10 @@ describe('sub nav tab row geometry', () => {
     await nextLayout();
     const row = tabRow();
     expect(row.scrollWidth).toBeGreaterThan(row.clientWidth);
-    await vi.waitFor(() => expect(mask(row)).toContain('gradient'));
+    await vi.waitFor(() => expect(fades()).toEqual(['end']));
 
     row.scrollLeft = row.scrollWidth;
-    await vi.waitFor(() => expect(mask(row)).toBe('none'));
+    await vi.waitFor(() => expect(fades()).toEqual(['start']));
 
     await renderAtViewport(
       <Shell>
@@ -204,7 +204,7 @@ describe('sub nav tab row geometry', () => {
     await nextLayout();
     const wide = tabRow();
     expect(wide.scrollWidth).toBeLessThanOrEqual(wide.clientWidth);
-    expect(mask(wide)).toBe('none');
+    expect(fades()).toEqual([]);
   });
 
   test.each([1200, 1500])('stays a scroller at %ipx', async (width) => {

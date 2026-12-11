@@ -34,14 +34,18 @@ export function useResolvedNav() {
   );
 }
 
-/** Whether a horizontal scroller has content past its right edge. */
-function useMoreToRight(ref: React.RefObject<HTMLElement | null>, content: unknown) {
-  const [more, setMore] = useState(false);
+/** Which edges of a horizontal scroller have content past them. */
+function useScrollEdges(ref: React.RefObject<HTMLElement | null>, content: unknown) {
+  const [edges, setEdges] = useState({ start: false, end: false });
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     // 1px of slack: Chromium's scroll offset can be fractional while the widths are rounded.
-    const check = () => setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    const check = () => {
+      const start = el.scrollLeft > 1;
+      const end = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setEdges((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+    };
     check();
     el.addEventListener('scroll', check, { passive: true });
     const observer = new ResizeObserver(check);
@@ -52,7 +56,23 @@ function useMoreToRight(ref: React.RefObject<HTMLElement | null>, content: unkno
     };
     // `content`: the row's box keeps its size when tabs change, so the observer would miss it.
   }, [ref, content]);
-  return more;
+  return edges;
+}
+
+/** A gradient into the sub-nav's background over one edge of the tab row, while tabs lie past it. */
+function EdgeFade({ side }: { side: 'start' | 'end' }) {
+  return (
+    <div
+      aria-hidden
+      data-edge-fade={side}
+      // Sticky inside the scroller, and a negative margin so it overlays the tabs instead of
+      // taking a slot in the row.
+      className={clsx(
+        'pointer-events-none sticky z-10 h-8 w-12 shrink-0 from-gray-1 to-transparent dark:from-dark-6',
+        side === 'start' ? 'left-0 -mr-12 bg-gradient-to-r' : 'right-0 -ml-12 bg-gradient-to-l'
+      )}
+    />
+  );
 }
 
 export function HomeTabs() {
@@ -71,7 +91,7 @@ export function HomeTabs() {
 
   const hasUnreadChangelog = (latestChangelog ?? 0) > lastSeenChangelog;
   const rowRef = useRef<HTMLDivElement>(null);
-  const moreToRight = useMoreToRight(rowRef, `${bar.length}:${showLabels}`);
+  const edges = useScrollEdges(rowRef, `${bar.length}:${showLabels}`);
   const isActive = (entry: NavRegistryEntry) =>
     entry.activeMatch
       ? router.pathname.startsWith(entry.activeMatch)
@@ -102,14 +122,13 @@ export function HomeTabs() {
     // second line. `basis: 0` lets both share the line and this row absorb the shortfall by
     // scrolling. `shrink-0` on the More button below is the other half: the shrink then lands on
     // the children, and More is the one that collapses — to an empty 28px circle.
-    // The fade says the row scrolls on, where a page's feed filters cut it off.
+    // The fades are sticky children pinned to the row's visible edges, not a mask on the row:
+    // a mask clips the More dropdown, which renders inside the row.
     <div
+      className="flex flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden px-[calc(0.125rem*var(--mantine-scale,1)+2px)] text-black dark:text-white"
       ref={rowRef}
-      className={clsx(
-        'flex flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden px-[calc(0.125rem*var(--mantine-scale,1)+2px)] text-black dark:text-white',
-        moreToRight && '[mask-image:linear-gradient(to_right,black_calc(100%-48px),transparent)]'
-      )}
     >
+      {edges.start && <EdgeFade side="start" />}
       {bar.map((entry) => {
         const label = getDisplayName(entry.key);
         // Mantine's `disabled` only gates the Transition, not the portal — a disabled Tooltip
@@ -218,6 +237,7 @@ export function HomeTabs() {
           </Menu.Dropdown>
         </Menu>
       )}
+      {edges.end && <EdgeFade side="end" />}
     </div>
   );
 }

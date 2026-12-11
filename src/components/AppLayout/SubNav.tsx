@@ -4,6 +4,7 @@ import { HomeTabs } from '~/components/HomeContentToggle/HomeContentToggle';
 import { useFeedControlsDocked } from '~/components/Landing/FeedControlsDock';
 import { SubNavSettingsButton } from '~/components/HomeContentToggle/SubNavSettingsButton';
 import type { SubNavPageOption } from '~/components/HomeContentToggle/SubNavSettingsButton';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import clsx from 'clsx';
 
@@ -38,8 +39,11 @@ export function SubNav2({
   const router = useRouter();
   const docked = useFeedControlsDocked();
   // Undocked, the docked copy still holds its row on phones, so the bar keeps its height as the
-  // controls come and go; on wider screens it shares the tabs' row and takes no space.
+  // controls come and go; on wider screens it shares the tabs' row and takes no space. Signed out
+  // there is no gear to fill that row, so it is not held: an empty strip is worse than the jump.
   const undocked = dockFilters && !docked;
+  const holdsRow = !!useCurrentUser();
+  const filters = undocked && !holdsRow ? undefined : pageFilters;
   // Optional: the sub-nav also renders outside the app's providers (a page's `subNav` option).
   const features = useOptionalFeatureFlags();
   const pageOption: SubNavPageOption | undefined =
@@ -68,7 +72,7 @@ export function SubNav2({
     >
       <HomeTabs />
       <NavCustomizeNotice />
-      {pageFilters ? (
+      {filters ? (
         // Below `sm` the feed filters and the gear share ONE row under the tabs, so the tabs row
         // keeps all its width to scroll in. `contents` leaves desktop as it was.
         <div
@@ -77,7 +81,7 @@ export function SubNav2({
             undocked && '[&>:first-child]:invisible @sm:[&>:first-child]:hidden'
           )}
         >
-          {pageFilters}
+          {filters}
           {/* Pushes the gear right when the group is hidden on phones (the hub pages). */}
           <SubNavSettingsButton
             pageOption={pageOption}
