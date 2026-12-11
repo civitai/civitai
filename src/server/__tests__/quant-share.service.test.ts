@@ -7,8 +7,10 @@ import type * as FliptClient from '~/server/flipt/client';
 import { encodeOwnedToken } from '~/server/orchestrator/orchestrator-token-identity';
 import type { SessionUser } from '~/types/session';
 
-const { flagOn, downloadVersions, workflows } = vi.hoisted(() => ({
+const { flagOn, shareFlagOn, unreachable, downloadVersions, workflows } = vi.hoisted(() => ({
   flagOn: vi.fn<(userId: string) => boolean | undefined>(),
+  shareFlagOn: vi.fn<(userId: string) => boolean | undefined>(),
+  unreachable: { value: false },
   downloadVersions: new Map<number, Record<string, unknown>>(),
   /** The orchestrator's workflows, each readable with its owner's token or the internal client. */
   workflows: new Map<string, { ownerToken: string; data: Record<string, unknown> }>(),
@@ -31,7 +33,10 @@ vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
         ?.replace(/^Bearer\s*/, '');
       const found = workflows.get(path.workflowId);
       const readable = found && (token === '' || token === found.ownerToken);
-      return readable ? { data: found.data } : { data: undefined, error: { status: 404 } };
+      if (unreachable.value) throw new Error('orchestrator unreachable');
+      return readable
+        ? { data: found.data, response: { status: 200 } }
+        : { data: undefined, error: { status: 404 }, response: { status: 404 } };
     }
   ),
 }));
@@ -40,7 +45,11 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   ensureFliptInitialized: async () => undefined,
   isFliptSync: (flag: string, entityId: string) =>
-    flag === 'quantStudio' ? flagOn(entityId) : undefined,
+    flag === 'quantStudio'
+      ? flagOn(entityId)
+      : flag === 'quantStudioShare'
+      ? shareFlagOn(entityId)
+      : undefined,
 }));
 // The download rule's version read, answered from `downloadVersions`; every other Kysely read is empty.
 vi.mock('~/server/db/kyselyDb.lazy', async () => {
@@ -69,6 +78,7 @@ import {
 const SHARER = 7;
 const UNFLAGGED = 8;
 const STRANGER = 9;
+const NOT_SHARING = 10;
 const MODERATOR = 50;
 const MODEL_OWNER = 999;
 const DOWNLOADABLE = 100;
@@ -143,6 +153,8 @@ beforeEach(() => {
   setEnv({ ORCHESTRATOR_MODE: 'prod' });
   workflows.clear();
   flagOn.mockImplementation((id) => id !== String(UNFLAGGED));
+  shareFlagOn.mockImplementation((id) => id !== String(NOT_SHARING));
+  unreachable.value = false;
   downloadVersions.clear();
   downloadVersions.set(DOWNLOADABLE, versionRow(DOWNLOADABLE, 'Download'));
   downloadVersions.set(GENERATION_ONLY, versionRow(GENERATION_ONLY, 'Generation'));
@@ -200,6 +212,15 @@ describe('shareQuant', () => {
     });
     expect(getWorkflow).not.toHaveBeenCalled();
     expect(created()).toHaveLength(0);
+  });
+
+  it('refuses a user sharing is off for, before asking the orchestrator', async () => {
+    quantWorkflow('wf-2', { ownerId: NOT_SHARING });
+
+    await expect(share('wf-2', sessionUser(NOT_SHARING))).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(getWorkflow).not.toHaveBeenCalled();
   });
 
   it('refuses a quant of a version the user may not download', async () => {
@@ -290,5 +311,13 @@ describe('pickQuantDownload', () => {
 
     expect((await pick()).quant).toBe('expired');
     expect(statusWrites()).toEqual(['expired']);
+  });
+
+  it('leaves the status alone when the orchestrator does not answer', async () => {
+    quantWorkflow('wf-dl');
+    unreachable.value = true;
+
+    expect((await pick()).quant).toBe('unknown');
+    expect(statusWrites()).toEqual([]);
   });
 });

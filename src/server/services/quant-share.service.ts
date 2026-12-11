@@ -8,7 +8,7 @@ import {
   createOrchestratorClient,
   internalOrchestratorClient,
 } from '~/server/services/orchestrator/client';
-import { isQuantStudioOn } from '~/server/services/quant-studio.service';
+import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { TRPCError } from '@trpc/server';
 import {
   isPrismaUniqueViolation,
@@ -47,14 +47,15 @@ function quantStepOf(workflow: Workflow) {
 }
 
 /**
- * Where a shared quant's file stands now: its download URL while the orchestrator holds it, or
- * gone. The one place that asks the orchestrator, so its batched blob-state read can replace it.
+ * Where a shared quant's file stands now: its download URL while the orchestrator holds it, gone,
+ * or unknown when the orchestrator did not answer (callers then leave the status as it is).
  */
 export async function readQuantBlob(share: { workflowId: string }) {
   const workflow = await getWorkflow({
     client: internalOrchestratorClient,
     path: { workflowId: share.workflowId },
   }).catch(() => undefined);
+  if (!workflow?.data && workflow?.response?.status !== 404) return { state: 'unknown' as const };
   const found = workflow?.data ? quantStepOf(workflow.data) : undefined;
   if (!found?.blob.available || !found.blob.url) return { state: 'gone' as const };
   return { state: 'available' as const, url: found.blob.url };
@@ -73,7 +74,9 @@ export async function shareQuant({
   user: SessionUser;
   req: NextApiRequest;
 }) {
-  if (!(await isQuantStudioOn(user))) throw forbidden('Quant Studio is not available');
+  const flags = await getFeatureFlagsAsync({ user });
+  if (!flags.quantStudio || !flags.quantStudioShare)
+    throw forbidden('Sharing quants is not available');
 
   const token = await getOrchestratorToken(user.id);
   const workflow = await getWorkflow({
@@ -214,6 +217,7 @@ export async function sweepQuantShares() {
   let expired = 0;
   for (const share of due) {
     const blob = await readQuantBlob(share);
+    if (blob.state === 'unknown') continue;
     if (blob.state === 'available')
       await dbWrite.quantShare.update({
         where: { id: share.id },
@@ -239,13 +243,14 @@ export async function pickQuantDownload<R extends { status: string; url?: string
 }): Promise<{
   fileResult: R | { status: 'not-found' };
   modelVersionId: number;
-  quant?: 'served' | 'expired';
+  quant?: 'served' | 'expired' | 'unknown';
 }> {
   const share = await getQuantShareForDownload({ id: quantId, modelVersionId });
   if (!share) return { fileResult: { status: 'not-found' }, modelVersionId };
   const fileResult = await gate({ modelVersionId, fileId: share.sourceFileId });
   if (fileResult.status !== 'success') return { fileResult, modelVersionId };
   const blob = await readQuantBlob(share);
+  if (blob.state === 'unknown') return { fileResult, modelVersionId, quant: 'unknown' };
   if (blob.state !== 'available') {
     await setQuantShareStatus(share.id, 'expired');
     return { fileResult, modelVersionId, quant: 'expired' };

@@ -12,10 +12,7 @@ export async function isQuantStudioOn(user: SessionUser): Promise<boolean> {
   return (await getFeatureFlagsAsync({ user })).quantStudio;
 }
 
-export async function mayQuantizeModelVersion(
-  modelVersionId: number,
-  user: SessionUser | undefined
-) {
+async function mayQuantizeModelVersion(modelVersionId: number, user: SessionUser | undefined) {
   if (!user || !(await isQuantStudioOn(user))) return false;
   return mayDownloadModelVersion(modelVersionId, user);
 }

@@ -213,6 +213,12 @@ describe('GET /api/v1/permissions/check?permission=Quantize', () => {
     expect(claims()).toBe(0);
   });
 
+  it('takes submit only from the orchestrator, and counts nothing otherwise', async () => {
+    await ask({ submit: true, authorization: null });
+    expect(last.status).toBe(403);
+    expect(claims()).toBe(0);
+  });
+
   it('takes submit only with one version', async () => {
     await ask({ submit: true, ids: `${PUBLIC},${GENERATION_ONLY}` });
     expect(last.status).toBe(400);

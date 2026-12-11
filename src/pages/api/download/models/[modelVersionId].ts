@@ -106,7 +106,7 @@ export type PickedFile = {
   fileResult: FileResult;
   modelVersionId?: number;
   /** Set for a shared quant: `fileResult` is its source file's, with the quant's URL when served. */
-  quant?: 'served' | 'expired';
+  quant?: 'served' | 'expired' | 'unknown';
 };
 /** Chooses and serves the file for a caller holding a per-provider download token. */
 export type ProviderPick = (args: {
@@ -334,6 +334,13 @@ export function createModelDownloadHandler(
           return errorResponse(
             410,
             'This quantized copy has expired. It can be re-created in Quant Studio.'
+          );
+        }
+        if (quant === 'unknown') {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return errorResponse(
+            503,
+            'This quantized copy is unavailable right now. Try again soon.'
           );
         }
 

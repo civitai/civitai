@@ -77,6 +77,9 @@ export default PublicEndpoint(
         return res.status(400).json({ error: `At most ${MAX_DOWNLOAD_IDS} entityIds` });
       if (submit && (publicPermission !== 'Quantize' || entityIds.length !== 1))
         return res.status(400).json({ error: 'submit takes permission=Quantize and one entityId' });
+      // A submit spends the user's daily quota.
+      if (submit && !matchesOrchestratorServiceToken(req))
+        return res.status(403).json({ error: 'submit is not available to this caller' });
       // The answer is about one user (a grant, a purchase), so it never takes an untrusted userId
       // and is never stored.
       res.setHeader('Cache-Control', 'private, no-store');

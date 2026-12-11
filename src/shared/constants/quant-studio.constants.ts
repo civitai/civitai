@@ -19,8 +19,7 @@ export const QUANTS_SUBMIT_BUCKET = 'orchestrator:quantize';
 export const QUANTS_SHARE_BUCKET = 'orchestrator:quantShare';
 
 /** Shared-quant row states. `expired`: the orchestrator no longer holds the file; `removed`: delisted. */
-export const quantShareStatuses = ['available', 'expired', 'removed'] as const;
-export type QuantShareStatus = (typeof quantShareStatuses)[number];
+export type QuantShareStatus = 'available' | 'expired' | 'removed';
 
 /** An expired share nobody re-creates within this many days is delisted. */
 export const QUANT_SHARE_DELIST_DAYS = 30;
