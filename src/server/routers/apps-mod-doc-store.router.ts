@@ -1,6 +1,7 @@
 // App Blocks — MODERATOR surface for the DOCUMENT STORE (`trpc.apps.mod.docStore.*`):
 // the cross-app queue of reported shared documents, a read of one, hide / unhide and
-// hard delete. The service (`doc-store-moderation.service.ts`) explains how a
+// hard delete; and the per-app browse behind "Moderate this app" (`appCollections`,
+// `listByApp`, `bulkHideByAuthor`, `modActions`). The service (`doc-store-moderation.service.ts`) explains how a
 // cross-app action runs under the store's row-level security and how each action is
 // audited.
 //
@@ -26,9 +27,13 @@ import { isUlidShaped } from '~/server/utils/app-block-ids';
 import { retryAfterSecondsOf, throwAppRateLimited } from '~/server/utils/app-rate-limit';
 import {
   DocStoreModerationError,
+  bulkHideByAuthor,
   deleteModeratedDoc,
   dismissModeratedDocReports,
   getModeratedDoc,
+  listAppStorageCollections,
+  listAppStorageDocs,
+  listAppStorageModActions,
   listReportedDocs,
   setModeratedDocHidden,
 } from '~/server/services/apps/doc-store-moderation.service';
@@ -51,6 +56,8 @@ const reasonInput = z.string().trim().min(OFFSITE_MOD_REASON_MIN).max(OFFSITE_MO
 /** The revision the moderator saw; the action is refused (CONFLICT) if the document changed. */
 const revisionInput = z.number().int().nonnegative().optional();
 const target = { appBlockId: appBlockIdInput, collection: collectionInput, key: keyInput };
+/** A user id, as the store's `author_uid` holds it. */
+const authorUidInput = z.number().int().positive().max(2147483647);
 
 /** Map service and store refusals to tRPC codes. Messages are fixed; the original is the `cause`. */
 async function mapped<T>(fn: () => Promise<T>): Promise<T> {
@@ -73,6 +80,14 @@ async function mapped<T>(fn: () => Promise<T>): Promise<T> {
     }
     if (isDocStoreError(err, 'invalid_request')) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'invalid request', cause: err });
+    }
+    if (isDocStoreError(err, 'rate_limited') && err.details?.reason === 'timeout') {
+      // A statement timeout: the read was too slow this time, and is safe to retry.
+      throw new TRPCError({
+        code: 'TIMEOUT',
+        message: 'storage took too long to answer; retry',
+        cause: err,
+      });
     }
     if (isDocStoreError(err, 'rate_limited')) {
       const retryAfter = err.details?.retryAfter;
@@ -185,6 +200,61 @@ export const appsModDocStoreRouter = router({
     .mutation(({ ctx, input }) =>
       mapped(() => deleteModeratedDoc({ ...input, actorUserId: ctx.user.id }))
     ),
+
+  /** The shared collections one app's approved manifest declares: what the browse picks from. */
+  appCollections: moderatorProcedure
+    .input(z.object({ appBlockId: appBlockIdInput }))
+    .query(({ input }) => mapped(() => listAppStorageCollections(input))),
+
+  /**
+   * One collection of one app's shared documents, most recently updated first, reported or not;
+   * `status` all (hidden ones included) or hidden only. Filter by author. Cursor-paged, 50 a page.
+   */
+  listByApp: moderatorProcedure
+    .input(
+      z.object({
+        appBlockId: appBlockIdInput,
+        collection: collectionInput,
+        authorUid: authorUidInput.optional(),
+        status: z.enum(['all', 'hidden']).default('all'),
+        cursor: z.string().min(1).max(DOC_STORE_BOUNDS.cursorChars).optional(),
+      })
+    )
+    .query(({ input }) => mapped(() => listAppStorageDocs(input))),
+
+  /**
+   * Hide every visible shared document one user authored in one collection of one app, each
+   * audited as its own hide. Bounded per call; `more` says run it again.
+   */
+  bulkHideByAuthor: moderatorProcedure
+    .input(
+      z.object({
+        appBlockId: appBlockIdInput,
+        authorUid: authorUidInput,
+        collection: collectionInput,
+        reason: reasonInput,
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      mapped(() => bulkHideByAuthor({ ...input, actorUserId: ctx.user.id }))
+    ),
+
+  /** The app's storage moderation history (or one document's), newest first, from the audit rows. */
+  modActions: moderatorProcedure
+    .input(
+      z
+        .object({
+          appBlockId: appBlockIdInput,
+          collection: collectionInput.optional(),
+          key: keyInput.optional(),
+          cursor: z.string().min(1).max(64).optional(),
+          limit: z.number().int().min(1).max(50).default(25),
+        })
+        .refine((v) => v.key === undefined || v.collection !== undefined, {
+          message: 'a key needs its collection',
+        })
+    )
+    .query(({ input }) => mapped(() => listAppStorageModActions(input))),
 
   /** The data-migration run records, read only (`storage-mark-migration.service.ts`). */
   maintenance: maintenanceRouter,

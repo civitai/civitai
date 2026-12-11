@@ -120,7 +120,14 @@ export const MIGRATION_RECORD_ID_BACKFILL = path.resolve(
 
 export type Row = Record<string, unknown>;
 
-export type StatementRecord = { sql: string; params: unknown[]; app: string; ns: string };
+export type StatementRecord = {
+  sql: string;
+  params: unknown[];
+  app: string;
+  ns: string;
+  /** The `statement_timeout` its transaction's BEGIN set, when it set one. */
+  statementTimeoutMs?: number;
+};
 
 export type Harness = {
   label: string;
@@ -145,7 +152,7 @@ export type Harness = {
 };
 
 const BEGIN_SETTINGS =
-  /^BEGIN; SELECT set_config\('appdata\.app_id', '([^']*)', true\), set_config\('appdata\.ns', '([^']*)', true\), set_config\('lock_timeout', '[0-9]+s', true\)$/;
+  /^BEGIN; SELECT set_config\('appdata\.app_id', '([^']*)', true\), set_config\('appdata\.ns', '([^']*)', true\), set_config\('lock_timeout', '[0-9]+s', true\)(?:, set_config\('statement_timeout', '([0-9]+)ms', true\))?$/;
 /** The store's review-maintenance transaction: no namespace, maintenance on, app id or none. */
 const BEGIN_MAINTENANCE =
   /^BEGIN; SELECT set_config\('appdata\.app_id', '([^']*)', true\), set_config\('appdata\.ns', '', true\), set_config\('appdata\.review_maintenance', 'on', true\), set_config\('lock_timeout', '[0-9]+s', true\)$/;
@@ -175,6 +182,7 @@ function recording(inner: DocStoreClient, h: Pick<Harness, 'statements' | 'viola
     app: string;
     ns: string;
     maintenance: boolean;
+    statementTimeoutMs?: number;
     /** The user id an account-wipe enumeration transaction is bound to. */
     wipeUid?: number;
     /** The app id an app-purge enumeration transaction is bound to. */
@@ -189,8 +197,14 @@ function recording(inner: DocStoreClient, h: Pick<Harness, 'statements' | 'viola
       const mw = BEGIN_ACCOUNT_WIPE.exec(sql);
       const mp = BEGIN_APP_PURGE.exec(sql);
       const ml = BEGIN_RATER_LOOKUP.exec(sql);
-      if (m) bound = { app: m[1], ns: m[2], maintenance: false };
-      else if (ml) bound = { app: '', ns: '', maintenance: false, lookupId: Number(ml[1]) };
+      if (m) {
+        bound = {
+          app: m[1],
+          ns: m[2],
+          maintenance: false,
+          ...(m[3] === undefined ? {} : { statementTimeoutMs: Number(m[3]) }),
+        };
+      } else if (ml) bound = { app: '', ns: '', maintenance: false, lookupId: Number(ml[1]) };
       else if (mp) bound = { app: '', ns: '', maintenance: false, purgeApp: mp[1] };
       else if (mm) bound = { app: mm[1], ns: '', maintenance: true };
       else if (mw) bound = { app: '', ns: '', maintenance: false, wipeUid: Number(mw[1]) };
@@ -239,7 +253,15 @@ function recording(inner: DocStoreClient, h: Pick<Harness, 'statements' | 'viola
             h.violations.push(`$1 does not match the bound account-wipe user: ${sql}`);
           }
         } else {
-          h.statements.push({ sql, params: p, app: bound.app, ns: bound.ns });
+          h.statements.push({
+            sql,
+            params: p,
+            app: bound.app,
+            ns: bound.ns,
+            ...(bound.statementTimeoutMs === undefined
+              ? {}
+              : { statementTimeoutMs: bound.statementTimeoutMs }),
+          });
           const maintenanceShape = isReviewMaintenanceStatement(sql);
           if (maintenanceShape !== bound.maintenance) {
             h.violations.push(

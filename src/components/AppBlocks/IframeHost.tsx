@@ -27,6 +27,8 @@ import {
 } from './ChromeSurface';
 import type { ChromeSurfaceControl } from './ChromeSurface';
 import { ChromeReviewMenuItem } from './ChromeReviewEntry';
+import { ChromeModerateMenuItem } from './ChromeModerateEntry';
+import { useSession } from '~/providers/SessionProvider';
 import { ChromeForkMenuItem } from './ChromeForkEntry';
 import { ChromeWorkMenuItem } from './ChromeWorkEntry';
 import { ChromeRecentAppIcon } from './ChromeRecentAppIcon';
@@ -490,6 +492,9 @@ export function AppBlockChrome({
   // returns null for anon → not a reviewer.
   const currentUser = useCurrentUser();
   const isModerator = isAppReviewer(currentUser);
+  // A moderator impersonating someone is not offered "Moderate this app" (the session's
+  // `impersonatedBy` claim, as `ImpersonateButton` reads it).
+  const impersonating = !!useSession().data?.impersonatedBy;
   // Per-app "Permissions & activity" drawer open state (only reachable when
   // appBlockId was threaded through).
   const [permsOpen, setPermsOpen] = useState(false);
@@ -742,11 +747,17 @@ export function AppBlockChrome({
       >
         My builds
       </ChromeSurfaceItem>
-      {isModerator && (
-        <ChromeSurfaceItem href="/apps/review" leftSection={<IconGavel size={14} stroke={1.5} />}>
-          Review
-        </ChromeSurfaceItem>
-      )}
+      {/* Moderators only (`isAppReviewer`). With the running app known it is "Moderate this
+          app": that app's shared documents in `/apps/review` (App content → By app), withheld
+          while the session is an impersonation. Without one, the plain review queue. */}
+      {isModerator &&
+        (appBlockId ? (
+          !impersonating && <ChromeModerateMenuItem appBlockId={appBlockId} />
+        ) : (
+          <ChromeSurfaceItem href="/apps/review" leftSection={<IconGavel size={14} stroke={1.5} />}>
+            Review
+          </ChromeSurfaceItem>
+        ))}
       {/* "Recently run" — a 1-click return to apps the viewer recently ran,
           sourced from the client-only localStorage recents store (read
           after mount so SSR + first client render match). Excludes the app
