@@ -6,8 +6,9 @@
 // both hold everything the answer is built from; everything else is a named fallback, handed to the
 // Node app, which reads the database for what is missing and writes it back. With Deps.FillMisses
 // (FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS, default off) a missing field is instead read from its
-// createUserCache callback's own query (fill.go), as Node reads it, and the answer is built from it. It
-// never writes.
+// createUserCache callback's own query (fill.go), as Node reads it, and the answer is built from it;
+// with Deps.WriteBack (FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK, default off) too, the filled fields
+// are written back as Node's fill writes them, through a lease (writeback.go). Nothing else is written.
 //
 // testdata/golden/hidden-prefs (gen-hidden-prefs.mjs, the real service over the same bytes) holds the
 // answers.
@@ -17,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
@@ -74,7 +76,7 @@ const (
 	ReasonFillFailed = "hidden-prefs-fill-failed"
 )
 
-// Cache reads the cache cluster. Read only: this package never writes.
+// Cache reads the cache cluster (Writer is the write-back's write side).
 type Cache interface {
 	HGetAll(ctx context.Context, key string) *redis.MapStringStringCmd
 	Get(ctx context.Context, key string) *redis.StringCmd
@@ -92,13 +94,26 @@ type Deps struct {
 	Prefix string
 	// FillMisses is FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS (default off): a field the hash does not hold
 	// (absent, empty, null or not unpacking) is read from its createUserCache callback's query (fill.go)
-	// instead of the ReasonFieldMiss hand-back. Nothing is written back.
+	// instead of the ReasonFieldMiss hand-back. Written back only with WriteBack.
 	FillMisses bool
 	// Replica is Node's dbRead: every fill but the two block lists'.
 	Replica Querier
 	// Primary is Node's dbWrite: the block lists' fills (BlockedUsers, BlockedByUsers). Nil (the primary
 	// pool not opened): a block-list miss is still ReasonFieldMiss.
 	Primary Querier
+	// WriteBack is FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK (default off; only with FillMisses): write
+	// each filled field back into the hash as Node's fill does, through a lease (writeback.go). Writer
+	// nil: nothing is written.
+	WriteBack bool
+	Writer    Writer
+	// WriteTimeout bounds each write-back round trip (0: DefaultWriteTimeout).
+	WriteTimeout time.Duration
+	// Expiry is the hash's EXPIRE NX in seconds (nil: NodeExpiry). Tests pin it.
+	Expiry func() time.Duration
+	// Observe counts one field's fill outcome (FillOutcomes); ObserveFillLatency times one request's
+	// database reads by outcome (FillFilled or FillFailed). Either may be nil.
+	Observe            func(field, outcome string)
+	ObserveFillLatency func(outcome string, took time.Duration)
 }
 
 // HashKey is the viewer's hidden-preferences hash (without the deployment prefix): getUserPrefsHashKey.

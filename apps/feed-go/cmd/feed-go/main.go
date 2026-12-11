@@ -698,6 +698,12 @@ func opensPrimary(cfg *config.Config) bool {
 	return cfg.OpensPrimary()
 }
 
+// hiddenPrefsWritesBack is whether the hidden-preferences fill writes back: the switch, never in eval
+// mode or with a frozen clock (as the other cache writers).
+func hiddenPrefsWritesBack(cfg *config.Config) bool {
+	return cfg.HiddenPrefsFieldMissWriteBack && !cfg.Eval.Mode && cfg.Eval.Now.IsZero()
+}
+
 // primaryPoolConfig bounds the primary pool at FEED_GO_PRIMARY_MAX_CONNS (default 4): the
 // written-back miss lookups that read it (hydrate.PrimaryCaches; DESIGN.md §3.1) and, with
 // FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY on, placement.getRemixGalleryVisibility's three sequential
@@ -1568,8 +1574,12 @@ func run(log *slog.Logger) error {
 		// viewer's hidden-preferences hash and the moderated-tags entry, never written. With
 		// FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS a missing field is read as Node fills it: the replica,
 		// and the primary for the block lists (nil when it is not opened: such a miss still hands back).
+		// FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK writes those fields back (never in eval mode or with a
+		// frozen clock).
 		HiddenPrefs: &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix,
-			FillMisses: cfg.HiddenPrefsServeFieldMiss, Replica: pool, Primary: primary},
+			FillMisses: cfg.HiddenPrefsServeFieldMiss, Replica: pool, Primary: primary,
+			WriteBack: hiddenPrefsWritesBack(cfg), Writer: cache,
+			Observe: metrics.ObserveHiddenPrefsFill, ObserveFillLatency: metrics.ObserveHiddenPrefsFillLatency},
 		HiddenPrefsServeSSR: cfg.HiddenPrefsServeSSR,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
@@ -1858,7 +1868,8 @@ func run(log *slog.Logger) error {
 	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator,
 		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR)
 	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR,
-		"FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", cfg.HiddenPrefsServeFieldMiss, "block_list_fill_primary", primary != nil)
+		"FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", cfg.HiddenPrefsServeFieldMiss, "block_list_fill_primary", primary != nil,
+		"FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", cfg.HiddenPrefsFieldMissWriteBack, "writeback_active", hiddenPrefsWritesBack(cfg))
 	log.Info("public model.getActiveSales", "FEED_GO_SERVE_ACTIVE_SALES", cfg.ServeActiveSales)
 	log.Info("public storyline.getForPosts", "FEED_GO_SERVE_STORYLINE_POSTS", cfg.ServeStorylinePosts,
 		"storylines_flag_read", storylinesFlag != nil)

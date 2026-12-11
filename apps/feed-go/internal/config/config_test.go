@@ -470,6 +470,26 @@ func TestLoadHiddenPrefsServeFieldMissDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK is off by default and refused without the fill it writes
+// back (FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS).
+func TestLoadHiddenPrefsFieldMissWriteBack(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	c, err := Load()
+	if err != nil || c.HiddenPrefsFieldMissWriteBack {
+		t.Fatalf("default: %v, err %v; want off", c != nil && c.HiddenPrefsFieldMissWriteBack, err)
+	}
+	t.Setenv("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", "true")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "without FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS") {
+		t.Fatalf("write-back without the fill: err %v, want the refusal", err)
+	}
+	t.Setenv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", "true")
+	if c, err := Load(); err != nil || !c.HiddenPrefsFieldMissWriteBack {
+		t.Fatalf("both on: err %v", err)
+	}
+}
+
 // FEED_GO_HIDDEN_PREFS_SERVE_SSR is off unless set to a true value (DESIGN.md §27).
 func TestLoadHiddenPrefsServeSSRDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {

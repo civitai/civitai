@@ -5,11 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -46,18 +44,9 @@ type hiddenPrefsCase struct {
 	// DB is the rows the case's database answers (gen-hidden-prefs.mjs: by Prisma model, or by a
 	// substring of a $queryRaw's SQL), and Queries what Node sent it.
 	DB      map[string][]map[string]any `json:"db"`
-	Queries []struct {
-		DB    string `json:"db"`
-		Model string `json:"model"`
-		SQL   string `json:"sql"`
-		Args  struct {
-			Where struct {
-				TagID *struct {
-					In []float64 `json:"in"`
-				} `json:"tagId"`
-			} `json:"where"`
-		} `json:"args"`
-	} `json:"queries"`
+	Queries []hiddenPrefsQuery          `json:"queries"`
+	// Written is each field Node's fill wrote, as the bytes it wrote (base64).
+	Written map[string]string `json:"written"`
 }
 
 // hiddenPrefsHandBacks are the golden cases Node answers and this port hands back, by reason, with
@@ -343,165 +332,6 @@ func TestHiddenPrefsSSRHandBacks(t *testing.T) {
 			w := postHiddenPrefsSSR(t, s, user, tc.input, h)
 			if w.Code != http.StatusNoContent || w.Header().Get(HandbackReasonHeader) != tc.want {
 				t.Fatalf("%d reason %q, want 204 %q", w.Code, w.Header().Get(HandbackReasonHeader), tc.want)
-			}
-		})
-	}
-}
-
-// hiddenPrefsFillRoute is one fill query as the golden database answers it: Match picks this port's
-// SQL, Key is the golden `db` entry (a Prisma model, or the $queryRaw SQL substring) holding its rows,
-// Cols the row members read, in the query's column order. Hidden users before blocked users: both
-// join on the target user, only the first orders.
-var hiddenPrefsFillRoutes = []struct {
-	Match, Key string
-	Cols       []string
-}{
-	{`"TagEngagement"`, `"TagEngagement"`, []string{"id", "name"}},
-	{`"ImageEngagement"`, "imageEngagement", []string{"imageId"}},
-	{`"ModelEngagement"`, "modelEngagement", []string{"modelId"}},
-	{`"Model3DEngagement"`, "model3DEngagement", []string{"model3dId"}},
-	{`ORDER BY ue."createdAt" DESC`, `ORDER BY ue."createdAt" DESC`, []string{"id", "username"}},
-	{`WHERE ue."targetUserId" = `, `ue."targetUserId" = `, []string{"id", "username"}},
-	{`u."id" = ue."targetUserId"`, `u."id" = ue."targetUserId"`, []string{"id", "username"}},
-	{`"TagsOnImageVote"`, "tagsOnImageVote", []string{"imageId", "tagId"}},
-}
-
-// hiddenPrefsFillKey is the golden key of a query this port sent ("" for none).
-func hiddenPrefsFillKey(sql string) string {
-	for _, r := range hiddenPrefsFillRoutes {
-		if strings.Contains(sql, r.Match) {
-			return r.Key
-		}
-	}
-	return ""
-}
-
-// hiddenPrefsFillDB is a database answering every fill query from c's rows (all of them, whatever the
-// arguments, as the generator's database does), checking that each is for c's viewer.
-func hiddenPrefsFillDB(t *testing.T, c hiddenPrefsCase) *testkit.DB {
-	t.Helper()
-	db := &testkit.DB{}
-	for _, r := range hiddenPrefsFillRoutes {
-		db.Routes = append(db.Routes, testkit.Route{Match: r.Match, Rows: func(args []any) (*testkit.Rows, error) {
-			if c.Viewer == nil || len(args) == 0 || args[0] != c.Viewer.ID {
-				t.Errorf("%s: args %v, want the viewer's id first", r.Key, args)
-			}
-			if r.Key == "tagsOnImageVote" {
-				// The tag ids are Node's `tagId: { in: allHidden }`, in its order.
-				var in []float64
-				for _, q := range c.Queries {
-					if q.Model == r.Key && q.Args.Where.TagID != nil {
-						in = q.Args.Where.TagID.In
-					}
-				}
-				if got, want := fmt.Sprint(args[1:]), fmt.Sprint([]any{in}); len(args) != 2 || strings.Trim(got, "[]") != strings.Trim(want, "[]") || len(in) == 0 {
-					t.Errorf("%s: tag ids %v, want %v", r.Key, args[1:], in)
-				}
-			}
-			var data [][]any
-			for _, row := range c.DB[r.Key] {
-				vals := make([]any, len(r.Cols))
-				for i, col := range r.Cols {
-					vals[i] = row[col]
-				}
-				data = append(data, vals)
-			}
-			return testkit.NewRows(r.Cols, data...), nil
-		}})
-	}
-	return db
-}
-
-// With FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS, every field-miss golden case (a field absent, the whole
-// hash absent, only the implicit images absent, a null field) is answered with exactly the superjson
-// envelope of Node's answer, from the same bytes and the same database rows, by the queries Node sent
-// (the same tables, on the same database: the block lists on the primary), and nothing is written.
-func TestHiddenPrefsSSRGoldenFieldMissFilled(t *testing.T) {
-	n := 0
-	for _, c := range loadHiddenPrefsGolden(t) {
-		if hiddenPrefsHandBacks[c.Name] != hiddenprefs.ReasonFieldMiss {
-			continue
-		}
-		n++
-		t.Run(c.Name, func(t *testing.T) {
-			reg := prometheus.NewRegistry()
-			s, rdb := hiddenPrefsServer(t, reg, c)
-			replica, primary := hiddenPrefsFillDB(t, c), hiddenPrefsFillDB(t, c)
-			s.HiddenPrefs.FillMisses, s.HiddenPrefs.Replica, s.HiddenPrefs.Primary = true, replica, primary
-			before := homeBlockCacheState(rdb)
-			w := postHiddenPrefsSSR(t, s, c.session(), "", map[string]string{"host": "civitai.example", hiddenPrefsShapeHeader: c.shapeOf()})
-			if w.Code != http.StatusOK || w.Header().Get(ServedByHeader) != ServedByGo {
-				t.Fatalf("status %d served by %q (reason %q), want 200 go", w.Code,
-					w.Header().Get(ServedByHeader), w.Header().Get(HandbackReasonHeader))
-			}
-			if got, want := w.Body.String(), ssrEnvelope(t, c.SuperjsonBody); got != want {
-				t.Errorf("body:\n got %s\nwant %s", got, want)
-			}
-			if after := homeBlockCacheState(rdb); after != before {
-				t.Errorf("the cache changed:\n before %s\n after  %s", before, after)
-			}
-			var got, want []string
-			for _, q := range replica.Calls {
-				got = append(got, "read "+hiddenPrefsFillKey(q))
-			}
-			for _, q := range primary.Calls {
-				got = append(got, "write "+hiddenPrefsFillKey(q))
-			}
-			for _, q := range c.Queries {
-				key := q.Model
-				if key == "" {
-					key = hiddenPrefsFillKey(q.SQL) // a $queryRaw: its SQL, as this port's routes read it
-				}
-				want = append(want, q.DB+" "+key)
-			}
-			sort.Strings(got)
-			sort.Strings(want)
-			if strings.Join(got, ",") != strings.Join(want, ",") || len(want) == 0 {
-				t.Errorf("queries %v, want Node's %v", got, want)
-			}
-		})
-	}
-	if n != 8 {
-		t.Fatalf("%d field-miss cases, want 8", n)
-	}
-}
-
-// The fill's own hand-backs: a block-list miss with the primary not opened, and a failed read.
-func TestHiddenPrefsSSRFieldMissFillHandBacks(t *testing.T) {
-	var all hiddenPrefsCase
-	for _, c := range loadHiddenPrefsGolden(t) {
-		if c.Name == "all-fields-miss" {
-			all = c
-		}
-	}
-	for _, tc := range []struct {
-		name    string
-		primary bool
-		fail    string
-		want    string
-	}{
-		{name: "no primary", want: hiddenprefs.ReasonFieldMiss},
-		{name: "a failed replica read", primary: true, fail: `"ModelEngagement"`, want: hiddenprefs.ReasonFillFailed},
-		{name: "a failed implicit read", primary: true, fail: `"TagsOnImageVote"`, want: hiddenprefs.ReasonFillFailed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, _ := hiddenPrefsServer(t, prometheus.NewRegistry(), all)
-			replica := hiddenPrefsFillDB(t, all)
-			if tc.fail != "" {
-				replica.Routes = append([]testkit.Route{{Match: tc.fail, Rows: func([]any) (*testkit.Rows, error) {
-					return nil, errors.New("replica down")
-				}}}, replica.Routes...)
-			}
-			s.HiddenPrefs.FillMisses, s.HiddenPrefs.Replica = true, replica
-			if tc.primary {
-				s.HiddenPrefs.Primary = hiddenPrefsFillDB(t, all)
-			}
-			w := postHiddenPrefsSSR(t, s, all.session(), "", map[string]string{"host": "civitai.example", hiddenPrefsShapeHeader: "legacy"})
-			if w.Code != http.StatusNoContent || w.Header().Get(HandbackReasonHeader) != tc.want {
-				t.Fatalf("%d reason %q, want 204 %q", w.Code, w.Header().Get(HandbackReasonHeader), tc.want)
-			}
-			if !tc.primary && len(replica.Calls) != 0 {
-				t.Errorf("handed back after %d queries, want none started", len(replica.Calls))
 			}
 		})
 	}

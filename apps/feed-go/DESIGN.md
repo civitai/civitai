@@ -7611,7 +7611,7 @@ No moderator branch.
 Served (`internal/hiddenprefs`, `computeHiddenPrefs`): a page's prefetch with no input, for a signed-out
 viewer (the `-1` hash; a verified crawler likewise: the answer depends on the user id alone) or a
 signed-in session that is not an API key's user or banned, moderators included, when the hash holds
-all eight fields and the moderated list is there. It writes nothing and reads no flag: the wire shape
+all eight fields and the moderated list is there. It writes nothing (but §27.5's write-back) and reads no flag: the wire shape
 is named by the app (`x-feed-go-ssr-hidden-prefs-shape: compact | legacy`, written by the app from the
 request's own `hiddenPrefsCompact` feature, the `features` object the procedure's context reads, never
 forwarded from the page request).
@@ -7687,16 +7687,53 @@ such a miss still hands back), all in parallel, then the implicit images (`getVo
 viewer's `applied = false` up-votes on any resolved hidden tag or moderated tag, those on a hidden tag
 first, then those on a moderated tag, a vote on a tag in both listed twice; no tag ids, no query). The
 findMany callbacks are written as the SQL Prisma sends (no `ORDER BY`, as Node's has none, so the rows
-come in the order the same query returns them to Node). Nothing is written back: Node's fill writes the
-field and sets the TTL, this port leaves both to Node's next reader. A failed read is
-`hidden-prefs-fill-failed`. The moderated list's miss is still `hidden-prefs-moderated-miss`, and an
+come in the order the same query returns them to Node). A failed read is `hidden-prefs-fill-failed`. The moderated list's miss is still `hidden-prefs-moderated-miss`, and an
 unreadable hash `hidden-prefs-hash-failed`.
+
+#### Write-back (`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`, default off)
+
+Its own switch (Load refuses it without the fill switch; never wired in eval mode or with a frozen
+clock): a write to the shared hash is read by every Node reader for hours, so it must be possible to
+stop writing without stopping the fill. With it on, each filled field is written as createUserCache's
+`get` writes it: msgpackr's `pack` of the value (`jspack.Pack`, byte for byte), then `EXPIRE <ttl> NX`
+with getHiddenCacheExpiry's TTL (4 h plus up to 30 min of jitter), so a hash keeps the expiry of its
+first population.
+
+The hazard is resurrection: every write path commits to the database and then drops the field it
+changed (`refreshCache`, HDEL), and a fill that read before the commit and writes after the drop puts
+the old value back until the hash expires. Node's own fill has that race; this port closes it with a
+per-field lease (`internal/hiddenprefs/writeback.go`):
+
+1. before the database read, one EVAL `HSETNX`es each missing field to a per-request sentinel (`0xc1`
+   plus a random token: msgpackr throws on it and its packed `hGet`/`hGetAll` evict it, and every
+   reader here takes it as a miss) and sets the hash's `EXPIRE NX`, so a lease a crashed process leaves
+   ages out with the hash;
+2. after the read, one EVAL writes each field only if it still holds this request's sentinel (a
+   compare-and-set), then `EXPIRE NX`.
+
+Anything that touched the field in between, a write path's HDEL, Node's fill (HSET), or a Node reader
+evicting the sentinel, removes the lease, and the write is skipped (`writeback_skipped`). A field the
+hash already held (null, or not unpacking) is never leased, so never overwritten (Node's fill would
+overwrite it). A failed read releases its leases (compare-and-delete). Residual: a change committed on
+the primary and dropped BEFORE the lease, but not yet on the replica the fill reads, is written stale,
+exactly as Node's own replica fills are (which is why the block lists read the primary, here as there).
+Every round trip is bounded (250 ms), detached from the request, and never fails it
+(`writeback_failed`).
+
+`feed_go_hidden_prefs_fill_total{feed_endpoint="hidden-prefs",field,outcome}` counts each field (`filled`, `failed`, `written_back`,
+`writeback_skipped`, `writeback_failed`), and `feed_go_hidden_prefs_fill_seconds{feed_endpoint,outcome}` times each
+request's reads (`filled`, `failed`).
 
 `gen-hidden-prefs.mjs` records each fill case's rows (`db`) and the queries Node sent;
 `TestHiddenPrefsSSRGoldenFieldMissFilled` requires Node's body byte for byte from the same rows for a
 field missing, the whole hash missing, only the implicit images missing and a null field, in both
-shapes, by the same queries on the same database (the implicit read with Node's tag ids), with nothing
-written; `TestHiddenPrefsSSRFieldMissFillHandBacks` the fill's hand-backs.
+shapes, by the same queries on the same database: each query's SQL is pinned to the call Node sent
+(its table, columns and every WHERE predicate with Node's values), and the implicit read takes Node's
+tag ids. `TestHiddenPrefsSSRFieldMissWriteBack` requires the bytes Node's fill wrote (the generator's
+`written`), the hash's expiry set as Node sets it and every held field untouched;
+`TestHiddenPrefsSSRFieldMissWriteBackRaces` a write path's delete and Node's fill during the read (the
+write skipped), a refused write (still served) and a failed read (no lease left);
+`TestHiddenPrefsSSRFieldMissFillHandBacks` the fill's hand-backs.
 
 ## 28. `model.getActiveSales` (tRPC; served only behind `FEED_GO_SERVE_ACTIVE_SALES`, default off)
 

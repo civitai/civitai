@@ -3,6 +3,7 @@ package hiddenprefs
 import (
 	"context"
 	"math"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
@@ -78,10 +79,40 @@ func (d *Deps) canFill(f string) bool {
 	return d.Replica != nil
 }
 
-// fill reads every field of missing into lists, as getAllHiddenForUsersCached resolves them: the base
-// fields in parallel, then the implicit images, whose fill reads the ids of the resolved hidden tags and
-// of the moderated tags. Every field of missing passed canFill.
+// fill reads every field of missing into lists (readFills) and, with the write-back on, writes the
+// fields it leased back into the hash (writeback.go): leased before the read, written after it only
+// where the lease still stands. Each field's outcome and the read's wall time are observed. Every field
+// of missing passed canFill.
 func (d *Deps) fill(ctx context.Context, userID int, missing []string, lists map[string][]any, moderated []any) error {
+	key := d.Prefix + HashKey(userID)
+	var l *lease
+	if d.writesBack() {
+		l = d.takeLease(ctx, key, missing)
+	}
+	start := time.Now()
+	err := d.readFills(ctx, userID, missing, lists, moderated)
+	outcome := FillFilled
+	if err != nil {
+		outcome = FillFailed
+	}
+	if d.ObserveFillLatency != nil {
+		d.ObserveFillLatency(outcome, time.Since(start))
+	}
+	for _, f := range missing {
+		d.observe(f, outcome)
+	}
+	if err != nil {
+		d.releaseLease(ctx, key, l)
+		return err
+	}
+	d.writeLeased(ctx, key, l, lists)
+	return nil
+}
+
+// readFills reads every field of missing into lists, as getAllHiddenForUsersCached resolves them: the
+// base fields in parallel, then the implicit images, whose fill reads the ids of the resolved hidden tags
+// and of the moderated tags.
+func (d *Deps) readFills(ctx context.Context, userID int, missing []string, lists map[string][]any, moderated []any) error {
 	implicit := false
 	g, gctx := errgroup.WithContext(ctx)
 	out := make([][]any, len(missing))

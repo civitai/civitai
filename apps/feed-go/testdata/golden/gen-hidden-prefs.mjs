@@ -353,6 +353,13 @@ for (const spec of RUNS) {
       value: mark(spec.moderated),
     },
     db: spec.db ?? null,
+    // The bytes each field Node filled was written with (its HSET), for feed-go's write-back.
+    written: Object.fromEntries(
+      current.writes
+        .filter((w) => w.startsWith('HSET '))
+        .map((w) => w.split(' ')[2])
+        .map((f) => [f, current.hashes[key][f].toString('base64')])
+    ),
     reads: current.reads,
     writes: current.writes,
     queries: current.queries,
