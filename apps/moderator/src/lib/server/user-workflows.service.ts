@@ -143,6 +143,9 @@ export type WorkflowResource = {
 export type GeneratedWorkflowPage = {
   items: GeneratedWorkflow[];
   nextCursor: string | null;
+  /** Rows the listing returned that belong to another account, dropped. Said, not hidden: a page that
+   *  lost them all would otherwise read as an account with no generations. */
+  otherOwners: number;
 };
 
 type Blobish = {
@@ -502,14 +505,14 @@ export async function getUserGeneratedWorkflows(
       });
     }
   }
-  return {
-    // Never another account's: the owner is in the id, so a listing scoped to someone else (say, to
-    // the moderator asking) can never pass its rows off as this account's.
-    items: (body.items ?? [])
-      .map(readWorkflow)
-      .filter((w): w is GeneratedWorkflow => w !== null && !ownedByAnother(w.id, userId)),
-    nextCursor: body.next,
-  };
+  // Never another account's: the owner is in the id, so a listing scoped to someone else (say, to the
+  // moderator asking) can never pass its rows off as this account's.
+  const read = (body.items ?? []).map(readWorkflow).filter((w): w is GeneratedWorkflow => !!w);
+  const items = read.filter((w) => !ownedByAnother(w.id, userId));
+  const otherOwners = read.length - items.length;
+  if (otherOwners)
+    void logToAxiom({ name: 'user-workflows-other-owner', type: 'warning', userId, otherOwners });
+  return { items, nextCursor: body.next, otherOwners };
 }
 
 export const MAX_WORKFLOW_FILTER_IDS = MODERATOR_WORKFLOW_FILTER_MAX;

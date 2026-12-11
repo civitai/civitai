@@ -240,6 +240,13 @@
       <p class="mt-3 text-sm text-dark-2">Loading generations…</p>
     {:then result}
       {#if result}
+        {#if result.otherOwners > 0}
+          <p class="mt-3 text-xs text-red-300">
+            The orchestrator returned {num(result.otherOwners)} generation{result.otherOwners === 1
+              ? ''
+              : 's'} of another account for this one; they are not shown.
+          </p>
+        {/if}
         {#if result.items.length === 0}
           <p class="mt-3 text-sm text-dark-2">
             No successful generations on record for this account

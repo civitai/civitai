@@ -244,6 +244,15 @@ describe('the request page when the auth hub fails', () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith(ORCHESTRATOR))).toBe(false);
   });
 
+  it('keeps the sign-in when the hub rate-limits the exchange', async () => {
+    const id = 990000300;
+    signIn(id);
+    fetchMock.mockResolvedValue({ ok: false, status: 429, body: null } as unknown as Response);
+
+    expect((await loadAsModerator(id)).request.kind).toBe('unavailable');
+    expect(await stored(id)).toBe('hub-access-token');
+  });
+
   it('signs the moderator out when the hub refuses their token', async () => {
     const id = 990000200;
     signIn(id);

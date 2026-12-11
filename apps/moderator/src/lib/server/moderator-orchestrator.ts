@@ -232,9 +232,10 @@ async function exchange(app: Client, accessToken: string): Promise<ExchangedToke
 type TokenResponse = { access_token: string; expires_in: number };
 
 /**
- * Null when the hub refuses the request (a 4xx: the token or code is not good). Throws
- * `OrchestratorSignInUnavailable` when the hub could not be asked, so a hub outage never reads as a
- * refusal: `orchestratorToken` deletes a stored sign-in only on a refusal.
+ * Null when the hub refuses the request (400/401: the token or code is not good). Throws
+ * `OrchestratorSignInUnavailable` when the hub could not be asked or answered anything else, so an
+ * outage or a rate limit never reads as a refusal: `orchestratorToken` deletes a stored sign-in only
+ * on a refusal.
  */
 async function tokenRequest(
   app: Client,
@@ -254,13 +255,15 @@ async function tokenRequest(
   } catch (e) {
     throw new OrchestratorSignInUnavailable(e);
   }
-  if (res.status >= 500) {
+  // Only 400/401 are the hub refusing the token or code; anything else not ok (a 429 rate limit, a
+  // 5xx) says nothing about it, and must not cost the moderator their sign-in.
+  if (res.status === 400 || res.status === 401) {
     void res.body?.cancel();
-    throw new OrchestratorSignInUnavailable();
+    return null;
   }
   if (!res.ok) {
     void res.body?.cancel();
-    return null;
+    throw new OrchestratorSignInUnavailable();
   }
   const json = (await res.json()) as Partial<TokenResponse>;
   return typeof json.access_token === 'string' && typeof json.expires_in === 'number'

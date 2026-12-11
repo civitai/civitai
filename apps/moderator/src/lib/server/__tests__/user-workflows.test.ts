@@ -239,9 +239,10 @@ describe('getUserGeneratedWorkflows', () => {
       ],
       next: null,
     });
-    expect((await getUserGeneratedWorkflows(5)).items.map((w) => w.id)).toEqual([
-      '5-20260818171734290',
-    ]);
+    const page = await getUserGeneratedWorkflows(5);
+    expect(page.items.map((w) => w.id)).toEqual(['5-20260818171734290']);
+    // Counted, so a page that lost every row does not read as an account with none.
+    expect(page.otherOwners).toBe(1);
   });
 
   it('points each workflow at its request view, by its encoded id', async () => {
