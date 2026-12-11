@@ -187,3 +187,52 @@ func decodeUserList(b []byte) ([]int, bool) {
 	}
 	return out, true
 }
+
+// WildcardSetSource reads the Wildcards versions that have a visible System wildcard set
+// (implemented by ReplicaWildcardSets).
+type WildcardSetSource interface {
+	// VisibleSystemWildcardVersions is getVisibleSystemWildcardSetIdsByVersionId
+	// (src/server/services/generation/version-generation-state.service.ts) over versionIDs: the ids
+	// among them with a System-kind set that is not invalidated, is usable and, with sfwOnly (the
+	// green domain), is not nsfw. Never called with no ids (Node then reads nothing).
+	VisibleSystemWildcardVersions(ctx context.Context, versionIDs []int, sfwOnly bool) (map[int]bool, error)
+}
+
+// ReplicaWildcardSets is WildcardSetSource on the replica (Node's dbRead).
+type ReplicaWildcardSets struct {
+	DB Querier
+}
+
+// wildcardSetsSQL is the findMany's filter (kind System, the ids, isInvalidated false, usable true),
+// and wildcardSetsSfwSQL the same with `nsfw = false` (sfwOnly). The version id is unique on the
+// table, so a version has at most one set.
+const (
+	wildcardSetsSQL = `SELECT "modelVersionId" FROM "WildcardSet"
+		WHERE "kind" = 'System'::"WildcardSetKind" AND "modelVersionId" = ANY($1::int[])
+		  AND "isInvalidated" = false AND "usable" = true`
+	wildcardSetsSfwSQL = wildcardSetsSQL + ` AND "nsfw" = false`
+)
+
+// VisibleSystemWildcardVersions runs the read once for every id.
+func (s *ReplicaWildcardSets) VisibleSystemWildcardVersions(ctx context.Context, versionIDs []int, sfwOnly bool) (map[int]bool, error) {
+	q := wildcardSetsSQL
+	if sfwOnly {
+		q = wildcardSetsSfwSQL
+	}
+	rows, err := s.DB.Query(ctx, q, versionIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]bool{}
+	for rows.Next() {
+		var id *int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id != nil {
+			out[*id] = true
+		}
+	}
+	return out, rows.Err()
+}

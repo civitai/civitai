@@ -1207,7 +1207,7 @@ With the switch on (`trpc.DecodeOptions.HandBackNestedUndefined`, read by every 
 refuses, so it is the `input-envelope` hand-back on every route that reads a tRPC input, with
 `FEED_GO_TRPC_ANSWER_MALFORMED` on or off (safe detail `annotation` on `image.getImagesAsPostsInfinite`,
 `image.getInfinite` and `model.getAll`; `other`, fallback.Wrap's class, on `homeBlock.getHomeBlock`,
-`model.getResourceSelect` and the shadow-only `model.getAssociatedResourcesCardData`). Over a null, or
+`model.getResourceSelect` and `model.getAssociatedResourcesCardData`). Over a null, or
 at a path that does not resolve, it is read as before. Off, nothing differs from before the switch.
 `TestTRPCInputReadersLedger` pins `parseTRPCInput` as the only reader of a tRPC input.
 
@@ -5566,14 +5566,16 @@ full key's with its key (`full-key-user`), and a scoped key's own list answered 
 `api-key-signed-out`. A favorites replay to Node can itself create a missing bookmark collection; it is
 only replayed when this service answered, which it does only when both collections already exist.
 
-## 17. `model.getAssociatedResourcesCardData` (tRPC, shadow only)
+## 17. `model.getAssociatedResourcesCardData` (tRPC, shadow; served only behind `FEED_GO_SERVE_ASSOCIATED`, default off)
 
 A model page's Suggested Resources cards: `src/server/routers/model.router.ts` (`publicProcedure`,
 input `getAssociatedResourcesSchema`, the `associationSourceVisible` middleware) →
 `getAssociatedResourcesCardDataHandler` (`src/server/controllers/model.controller.ts`). Ported in
 `internal/modelfeed/assoc*.go`, wired in `internal/server/associated.go`, compared at
-`POST /internal/shadow/model.getAssociatedResourcesCardData` (`feed_endpoint="model-associated"`).
-No public route and no Go-first probe: a probe needs a case in the server's golden probe harness
+`POST /internal/shadow/model.getAssociatedResourcesCardData` (`feed_endpoint="model-associated"`), and
+served on the public route `GET /api/trpc/model.getAssociatedResourcesCardData` only with
+`FEED_GO_SERVE_ASSOCIATED=true` (§17.5). The shadow and the public route run the same compute
+(`computeAssociated`). No Go-first probe: a probe needs a case in the server's golden probe harness
 (`internal/server/probe_test.go`), which these fixtures are not in yet.
 
 ### 17.1 What the Node path does
@@ -5607,10 +5609,10 @@ hashes, hiddenMetrics, rank, images, canGenerate, version, sponsored }`.
 | Area        | Ported                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Falls back (reason)                                                                                                                                                                                                                                                                                                                 |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Input       | `fromId` (int4), `type`, `browsingLevel`; the client keys `authed` / `direction`                                                                                                                                                                                                                                                                                                                                                                                               | any other key (`input-unknown-key`); a value the schema refuses, a fractional or out-of-int4 `fromId`, a non-numeric or negative `browsingLevel` (`input-invalid`)                                                                                                                                                                  |
-| Viewer      | as §4                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | a banned session (`model-assoc-banned-session`); a POI source for a viewer who may not see it (`model-assoc-source-hidden`: Node's 404, never sampled)                                                                                                                                                                              |
+| Viewer      | as §4                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | a banned session (`model-assoc-banned-session`); a POI source for a viewer who may not see it (`model-assoc-source-hidden`: Node's 404, never sampled); a verified crawler, by its header or the public route's own crawler decision (`verified-bot`); an API key's user (`model-assoc-api-key`: the owner and moderator views follow the key's scope, `isSessionOrFullUserKey` / `actsAsModerator`, not modelled) |
 | Targets     | model associations                                                                                                                                                                                                                                                                                                                                                                                                                                                             | an article among them (`model-assoc-articles`); more than 100 distinct models (`model-assoc-many`); with `creator-promotions` not known off for the viewer (`FEED_GO_CREATOR_PROMOTIONS`, as §8), any approved model-card run on the source resolved within 7 days, live or not (`model-assoc-sponsored`: Node picks one at random) |
 | Caches      | model.getAll's (§15.2), including the misses it computes; the hidden-preferences hash                                                                                                                                                                                                                                                                                                                                                                                          | a missing hidden-preferences field (`model-assoc-hidden-prefs-miss`: Node reads the database and writes it); the gallery-settings and held-level fallbacks of §15.2                                                                                                                                                                 |
-| canGenerate | coverage (`generation-coverage-next` mirrored by `FEED_GO_GENERATION_COVERAGE_NEXT`, both states), the explicit-coverage versions, Private versions, `hidden` gate rules on version ids or ecosystems for moderators / nobody / signed out testers (an ecosystem reaches a version through its base model's own ecosystem key, `gateEcosystems` in basemodels.json: isTargetedBy's answers, regenerated by `scripts/feed-go-basemodels.ts` and held to Node by its drift test) | a shown Wildcards card (`model-assoc-wildcards`); the gate rules unmigrated or unreadable (`gate-rules-unmigrated`, `gate-rules-unreadable`); a `hidden` testers rule naming a version that would generate, by id or ecosystem, for a signed-in non-moderator (`gate-rules-testers`: testing access is a per-user Flipt answer)     |
+| canGenerate | coverage (`generation-coverage-next` mirrored by `FEED_GO_GENERATION_COVERAGE_NEXT`, both states), the explicit-coverage versions, Private versions, `hidden` gate rules on version ids or ecosystems for moderators / nobody / signed out testers (an ecosystem reaches a version through its base model's own ecosystem key, `gateEcosystems` in basemodels.json: isTargetedBy's answers, regenerated by `scripts/feed-go-basemodels.ts` and held to Node by its drift test); a Wildcards card (§17.6) | a shown Wildcards card whose `wildcards` flag cannot be read here (no `FLIPT_URL`, or a failed read: `model-assoc-wildcards`); the gate rules unmigrated or unreadable (`gate-rules-unmigrated`, `gate-rules-unreadable`); a `hidden` testers rule naming a version that would generate, by id or ecosystem, for a signed-in non-moderator (`gate-rules-testers`: testing access is a per-user Flipt answer)     |
 
 ### 17.3 Sampler, comparison, measurement
 
@@ -5628,9 +5630,15 @@ one of `anon`, `user`, `owner` (the source model's owner) and `moderator` (`mode
 a fixed set, each seeded at 0 for `match`). The serve gate requires a minimum number of compared
 samples in every class, not only an overall match rate.
 
-🔴 **Serving this procedure is blocked** until one of these holds: signed-in calls are sampled (a
-per-call capture inside a batch, or a signed-in cohort with batching off), or the serving transport
-takes unbatched calls only, so every call Go would serve is a shape the shadow measured.
+🔴 **Serving signed-in calls waits** until one of these holds: signed-in calls are sampled (a
+per-call capture inside a batch, or a signed-in cohort with batching off), or the served signed-in
+answers are compared after the fact (serve-side parity, §7.2, which does not cover this endpoint yet).
+The public route itself takes unbatched calls only (a batch path is not routed here), and the web Go
+transport never batches a procedure it moves; but the signed-in classes it would serve (`user`,
+`owner`, `moderator`) are the ones the shadow has measured least. The code enforces it: with
+`FEED_GO_SERVE_ASSOCIATED` on, a public request that carries a session is the
+`model-associated-signed-in` hand-back unless `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN` (default off) is on
+too (§17.5). Turn that one on only once the gate above holds.
 
 ```promql
 sum by (viewer) (increase(feed_go_shadow_compare_viewer_total{feed_endpoint="model-associated"}[7d]))
@@ -5653,7 +5661,65 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-assoc
 - the two explicitly covered version ids are constants transcribed from
   `src/shared/constants/generation.constants.ts`;
 - the gate rules are read live on every call; Node answers its last good read when the read fails,
-  which falls back here.
+  which falls back here;
+- a Wildcards card's `wildcards` flag is read from Flipt here (cached per viewer, `fliptuser.UserFlag`);
+  with Flipt unreachable Node answers the flag's static availability (`public`: on), this service hands
+  the request back.
+
+Each served fixture's answer is also written as devalue and held byte for byte to Node's devalue body
+(`testdata/golden/devalue/model-assoc/`, written by the same generator; `TestAssocGoldenDevalue`): the
+body a web client that reads devalue gets on the public route.
+
+### 17.5 Serving (`FEED_GO_SERVE_ASSOCIATED`, default off)
+
+`ServeAssociatedHTTP` (`internal/server/associated.go`) is the public route. Off, every request is the
+`model-associated-off` fallback, proxied to the Node app unchanged, before anything is computed or a
+serve slot taken. On, it runs the gates every public tRPC route runs (the API request policy, the
+Origin check, the shared serve slots) and then `computeAssociated`, the shadow's compute: a session's
+answer carries the private Cache-Control and is devalue for a web client that reads it, a signed-out
+answer the public TTL and superjson, as Node's (createContext; the response headers are compared in the
+shadow). Every fallback of §17.2 is a hand-back to the Node app, which answers the request itself.
+
+**Signed-out first, in code.** With `FEED_GO_SERVE_ASSOCIATED` on alone, only signed-out requests are
+computed: a request whose credential resolves to a session (signed in, banned, or an API key's user) is
+the `model-associated-signed-in` hand-back, decided right after the session is resolved and before any
+store is read. `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN=true` (default off, read only with the base switch
+on) lifts it. The gate is the public route's only (a request marked by `ServeAssociatedHTTP`): the
+shadow still computes and compares sessions, which is how the signed-in classes get measured.
+
+Nothing reaches the route until the ingress sends `/api/trpc-go/model.getAssociatedResourcesCardData`
+here (the web Go transport's per-procedure flag, which never batches the procedure it moves). The
+rollout §17.3's 🔴 implies: the base switch on, which serves signed-out sessions only (the class the
+shadow has measured most) whatever cohort the transport flag moves, signed-in hand-backs going to
+Node; `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN` only once the signed-in classes are measured. The transport
+flag can still be ramped for signed-out sessions only, so signed-in calls do not take the extra hop
+while they are handed back.
+
+### 17.6 Wildcards cards
+
+resolveCanGenerateForVersions routes a Wildcards version to its own gate: it generates exactly when
+`ctx.features.wildcards` is on for the viewer and the version has a visible System wildcard set
+(`getVisibleSystemWildcardSetIdsByVersionId`: kind System, not invalidated, usable, and not nsfw on a
+green host, `ctx.features.isGreen`). The standard gate (base model, coverage, the gate rules) never
+applies to it. Ported in `resolveWildcards` (`internal/modelfeed/assoc.go`): the flag is read per viewer
+from Flipt (`wildcards`; the user's id and buildFliptContext(user, host) signed in, `anonymous` and the
+anonymous context signed out, each with the host's `domain`; `Server.wildcardsFlag`), only when a shown
+card is a Wildcards one; with it on, one replica read over the shown Wildcards versions
+(`ReplicaWildcardSets`, held to Postgres by `TestIntegrationVisibleSystemWildcardVersions`). isGreen is
+the whole Host header among the green hosts (`greenHost`). Node reads the sets of every listed Wildcards
+version, the cards it then drops included; this reads the shown ones only, which changes no card.
+
+### 17.7 What stays handed back, and why
+
+- **An article card** (`model-assoc-articles`): an article association is answered through
+  `getArticles` (its own statement, the article cover's per-viewer image rules, stats, the author's
+  cosmetics and profile picture, the category tags) after `shownAssociatedArticleIds`'s read rule and
+  region gate, which can also keep the answer out of the edge cache. That is a port of the article
+  list, not a small addition to this one.
+- **A verified crawler** (`verified-bot`): a crawler's browsing levels and cache policy follow the
+  crawler path (§15's `ServeCrawlers`), which this procedure does not model.
+- **A sponsored run, a banned session, an API key's user, a hidden-preferences miss, more than 100
+  models, the gate-rule cases**: as §17.2.
 
 ## 18. `POST /api/search/[...path]` (site search; shadow; served only behind `FEED_GO_SERVE_SEARCH`, default off)
 

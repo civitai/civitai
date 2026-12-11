@@ -789,9 +789,23 @@ type Server struct {
 	// (FEED_GO_V1_IMAGES_FALLBACK_URL: the Node pool that answers that route). The route is mounted
 	// only when it is set; V1Fallback is never used for it.
 	V1ImagesFallback http.Handler
-	// Associated serves the `model.getAssociatedResourcesCardData` shadow (associated.go); nil = every
-	// such sample falls back.
+	// Associated serves the `model.getAssociatedResourcesCardData` shadow and, with ServeAssociated, its
+	// public route (associated.go); nil = every such sample or request falls back
+	// (`model-assoc-unconfigured`).
 	Associated *modelfeed.AssocDeps
+	// ServeAssociated is FEED_GO_SERVE_ASSOCIATED (default off): compute
+	// `model.getAssociatedResourcesCardData` on the public route. Off, every request there is the
+	// `model-associated-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken. The shadow runs either way.
+	ServeAssociated bool
+	// ServeAssociatedSignedIn is FEED_GO_SERVE_ASSOCIATED_SIGNED_IN (default off): with ServeAssociated,
+	// compute a public-route request that carries a session too. Off, such a request is the
+	// `model-associated-signed-in` hand-back and only signed-out requests are computed.
+	ServeAssociatedSignedIn bool
+	// WildcardsReader reads the `wildcards` Flipt flag per viewer (WildcardsFlag) for a Wildcards card's
+	// canGenerate on model.getAssociatedResourcesCardData; nil = such a card falls back
+	// (`model-assoc-wildcards`).
+	WildcardsReader UserFlagReader
 	// Search serves the public `POST /api/search/*` route (sitesearch.go): the search backend and the
 	// rate-limit store. The shadow needs neither (it reshapes the backend response Node recorded).
 	Search *SearchDeps

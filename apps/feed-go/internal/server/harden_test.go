@@ -748,7 +748,7 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// (seeded on infinite, model-getall, v1-models and v1-images); 29-32: the page-prefetch shadow
 	// families feed_go_ssr_shadow_compare_total, feed_go_ssr_shadow_field_diffs_total,
 	// feed_go_ssr_shadow_response_total and feed_go_ssr_shadow_compare_viewer_total; 33:
-	// feed_go_trpc_entry_total (seeded on the eighteen tRPC endpoints); 34: feed_go_v1_models_list_key_total
+	// feed_go_trpc_entry_total (seeded on the nineteen tRPC endpoints); 34: feed_go_v1_models_list_key_total
 	// (seeded on v1-models); 35: feed_go_v1_models_list_session_total (seeded on v1-models); 36:
 	// feed_go_feed_hydrate_retry_total (seeded on as-posts); 37: feed_go_v1_images_query_token_total
 	// (seeded on v1-images); 38: feed_go_personal_lead_miss_total (seeded on model-getall); 39:
