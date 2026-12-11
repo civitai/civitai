@@ -327,7 +327,6 @@ describe('blocks.publishGenerationOutputsStanding — the opt-in', () => {
     ['a development token', { dev: true }],
     ['a review token', { reviewRunForReal: true }],
     ['a private run', { privateRun: true }],
-    ['an impersonated token', { impersonatedBy: 7 }],
     ['a staff act-as token', { staffActAs: true }],
   ])('refuses %s', async (_label, over) => {
     mockVerifyBlockToken.mockResolvedValue(claims(over));
@@ -335,6 +334,16 @@ describe('blocks.publishGenerationOutputsStanding — the opt-in', () => {
       code: 'FORBIDDEN',
       message: 'this session asks for each publish',
     });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('refuses an impersonated token at the spend gate, before the opt-in', async () => {
+    mockVerifyBlockToken.mockResolvedValue(claims({ impersonatedBy: 7 }));
+    await expect(standing()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'staff_act_as_cap: this session cannot spend on this app',
+    });
+    expect(mockReadPublishStanding).not.toHaveBeenCalled();
     expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
   });
 
