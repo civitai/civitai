@@ -193,7 +193,7 @@ func TestInfiniteOAuthAuditHandBackOffIsNodeOwned(t *testing.T) {
 		})
 	}
 	// Control: an infinite reason that is not node-owned is the 503.
-	if nodeOwnedReason(httptest.NewRequest(http.MethodGet, "/api/trpc/image.getInfinite", nil), EndpointInfinite, "bearer-key-uncacheable") {
+	if nodeOwnedReason(httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/image.getInfinite", nil), EndpointInfinite, "bearer-key-uncacheable") {
 		t.Fatal("bearer-key-uncacheable is node-owned on infinite, want only infinite-oauth-audit")
 	}
 }
