@@ -162,11 +162,11 @@ describe('publishing without asking — the opt-in', () => {
     expect(await readPublishStanding(USER, APP, NEW_VERSION_KEY)).toBe(false);
   });
 
-  const notLiveSpend = [
+  const notLiveSpend: Array<[string, Parameters<typeof grant>[0]]> = [
     ['spending revoked', { revokedScopes: [SPEND] }],
     ['the whole grant revoked', { revokedAt: new Date() }],
     ['spending never granted', { scopes: ['user:read:self'] }],
-  ] as const;
+  ];
 
   it.each(notLiveSpend)('cannot opt in when %s', async (_label, row) => {
     await grant(row);
