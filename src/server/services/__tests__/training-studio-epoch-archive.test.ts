@@ -1,4 +1,6 @@
+import { TRPCError } from '@trpc/server';
 import { describe, expect, it, vi } from 'vitest';
+import { TRAINING_RUN_WITHHELD_CODE } from '@civitai/shared/training-options';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import {
   archiveForSessionUser,
@@ -6,6 +8,8 @@ import {
   createStudioEpochArchive,
   isWithheldVia,
   STUDIO_EPOCH_ARCHIVE_RATE_LIMIT,
+  TrainingRunWithheldError,
+  withheldRefusalBody,
 } from '~/server/services/training-studio-epoch-archive.service';
 import { studioEpochArchiveSchema } from '~/server/schema/training-studio-epoch-archive.schema';
 
@@ -129,16 +133,19 @@ describe('createStudioEpochArchive', () => {
 describe('a withheld run', () => {
   it('refuses a taken-down, deleted or weights-locked run its checkpoints', async () => {
     const { archive, isWithheld, run } = setup(trainingRun, true);
-    await expect(run([part('ckpt-1.safetensors')])).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // The endpoint answers only this error with the withheld code the Studio keys on.
+    const err = await run([part('ckpt-1.safetensors')]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TrainingRunWithheldError);
+    expect(err).toMatchObject({ code: 'FORBIDDEN' });
     expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', false);
     expect(archive).not.toHaveBeenCalled();
   });
 
   it("asks a moderator's check with the moderator flag, and still refuses what it withholds", async () => {
     const { archive, isWithheld, run } = setup(trainingRun, true);
-    await expect(run([part('ckpt-1.safetensors')], true)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
+    const err = await run([part('ckpt-1.safetensors')], true).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TrainingRunWithheldError);
+    expect(err).toMatchObject({ code: 'FORBIDDEN' });
     expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', true);
     expect(archive).not.toHaveBeenCalled();
   });
@@ -191,6 +198,16 @@ describe('an epoch the run never marked available', () => {
     const { archive, run: archiveRun } = setup(run);
     await expect(archiveRun([part('ckpt-u')])).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(archive).not.toHaveBeenCalled();
+  });
+});
+
+describe("the endpoint's withheld body", () => {
+  it('carries the withheld code only for a withheld run', () => {
+    expect(withheldRefusalBody(new TrainingRunWithheldError())).toMatchObject({
+      code: TRAINING_RUN_WITHHELD_CODE,
+    });
+    // An access-gate or other FORBIDDEN goes through handleEndpointError, without the code.
+    expect(withheldRefusalBody(new TRPCError({ code: 'FORBIDDEN', message: 'x' }))).toBeNull();
   });
 });
 

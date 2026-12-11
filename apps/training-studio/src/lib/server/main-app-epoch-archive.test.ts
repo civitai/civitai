@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ArchiveRejectedError, RunNotFoundError } from '$lib/orchestrator-core';
-import { mainAppEpochArchive } from './main-app-epoch-archive';
+import {
+  ArchiveRejectedError,
+  NothingToArchiveError,
+  RunNotFoundError,
+} from '$lib/orchestrator-core';
+import { TRAINING_RUN_WITHHELD_CODE } from '@civitai/shared/training-options';
+import { archiveRefusal, MainAppRefusalError, mainAppEpochArchive } from './main-app-epoch-archive';
 import { RunWithheldError } from './withheld';
 
 const parts = [
@@ -42,7 +47,10 @@ describe('mainAppEpochArchive', () => {
     );
     answer(404, { error: 'Training not found' });
     await expect(mainAppEpochArchive('')!('wf-1', parts)).rejects.toBeInstanceOf(RunNotFoundError);
-    answer(403, { error: "This training's files aren't available." });
+    answer(403, {
+      error: "This training's files aren't available.",
+      code: TRAINING_RUN_WITHHELD_CODE,
+    });
     await expect(mainAppEpochArchive('')!('wf-1', parts)).rejects.toBeInstanceOf(RunWithheldError);
     // An outage is a retryable failure, never a refusal, a missing run or a withheld one.
     for (const status of [500, 502, 503]) {
@@ -54,7 +62,49 @@ describe('mainAppEpochArchive', () => {
     }
   });
 
+  it("shows an access gate's or the rate limit's own message, never 'withheld'", async () => {
+    const cases: Array<[number, object, string]> = [
+      [403, { error: 'Please verify your email first' }, 'Please verify your email first'],
+      // handleEndpointError's pass-through 4xx carries only `message`.
+      [403, { message: 'Your account is muted' }, 'Your account is muted'],
+      [
+        429,
+        { error: "You're doing that too much", message: "You're doing that too much" },
+        "You're doing that too much",
+      ],
+    ];
+    for (const [status, body, message] of cases) {
+      answer(status, body);
+      const err = await mainAppEpochArchive('')!('wf-1', parts).catch((e: unknown) => e);
+      expect(err, message).toBeInstanceOf(MainAppRefusalError);
+      expect(err, message).toMatchObject({ status, message });
+      expect(err, message).not.toBeInstanceOf(RunWithheldError);
+    }
+  });
+
   it('has nothing to send in the dev-login preview, which has no session', () => {
     expect(mainAppEpochArchive(null)).toBeNull();
+  });
+});
+
+describe('archiveRefusal', () => {
+  it('answers each refusal with its status and the user-facing message', () => {
+    expect(
+      archiveRefusal(new MainAppRefusalError(403, 'Please verify your email first'), 'weights')
+    ).toEqual({ status: 403, message: 'Please verify your email first' });
+    expect(
+      archiveRefusal(new MainAppRefusalError(429, "You're doing that too much"), 'weights')
+    ).toEqual({ status: 429, message: "You're doing that too much" });
+    expect(archiveRefusal(new RunWithheldError(), 'weights')).toEqual({
+      status: 403,
+      message: 'This training is not available.',
+    });
+    expect(archiveRefusal(new RunNotFoundError('x'), 'weights')).toMatchObject({ status: 404 });
+    expect(archiveRefusal(new NothingToArchiveError(), 'weights')).toMatchObject({ status: 409 });
+    expect(archiveRefusal(new ArchiveRejectedError('x'), 'weights')).toMatchObject({ status: 400 });
+  });
+
+  it('leaves an outage to the retryable 502', () => {
+    expect(archiveRefusal(new Error('archive failed: status 503'), 'weights')).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 import {
   archiveForSessionUser,
   STUDIO_EPOCH_ARCHIVE_RATE_LIMIT,
+  withheldRefusalBody,
 } from '~/server/services/training-studio-epoch-archive.service';
 import { studioEpochArchiveSchema } from '~/server/schema/training-studio-epoch-archive.schema';
 import { AuthedEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
@@ -33,6 +34,8 @@ export default AuthedEndpoint(
         )
       );
     } catch (e) {
+      const withheld = withheldRefusalBody(e);
+      if (withheld) return res.status(403).json(withheld);
       return handleEndpointError(res, e);
     }
   },
