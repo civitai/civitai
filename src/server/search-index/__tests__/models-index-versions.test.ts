@@ -1,3 +1,4 @@
+import { modelVersionPricingSignals } from '@civitai/buzz';
 import { describe, expect, it } from 'vitest';
 import {
   toCoverageUpdateDocument,
@@ -90,6 +91,13 @@ describe('versions[].price, what the Search price filter ranges over', () => {
       eligibility: versions.map(() => ({ canGenerate: true, canGenerateNext: true })),
     });
     expect(docs.map((v) => v.price)).toEqual(expected);
+    // Hide Paid reads `pricing`, so it must come from the same version's gate, not a neighbour's.
+    expect(docs.map((v) => v.pricing)).toEqual(
+      versions.map((v) =>
+        modelVersionPricingSignals({ paidAccess: paidAccessTerms.get(v.id) ?? null })
+      )
+    );
+    expect(docs[0].pricing).not.toEqual(docs[3].pricing);
   });
 
   // The coverage reindex replaces `versions` whole: a version it writes without a price drops out of
@@ -100,5 +108,10 @@ describe('versions[].price, what the Search price filter ranges over', () => {
       paidAccessTerms
     );
     expect(update?.versions.map((v) => v.price)).toEqual(expected);
+    expect(update?.versions.map((v) => v.pricing)).toEqual(
+      versions.map((v) =>
+        modelVersionPricingSignals({ paidAccess: paidAccessTerms.get(v.id) ?? null })
+      )
+    );
   });
 });

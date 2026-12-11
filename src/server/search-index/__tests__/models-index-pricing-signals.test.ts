@@ -23,11 +23,9 @@ describe('models search index writes versions[].pricing', () => {
     expect(indexSource).toMatch(/pricing:\s*modelVersionPricingSignals\(/);
   });
 
-  it('the signals are fed the PER-VERSION gate, keyed by that version', () => {
+  it('the signals are fed the PER-VERSION gates, loaded by version id', () => {
     // The model-level rollup beside it in `transformData` cannot answer this — it keeps only a
     // deadline, so wiring it here would price every version of a model identically.
-    expect(indexSource).toMatch(/versionPricing\(paidAccessTerms, x\.id\)/);
-    expect(indexSource).toMatch(/paidAccessTerms\.get\(versionId\)/);
     expect(
       fs.readFileSync(
         path.join(process.cwd(), 'src/server/search-index/models.search-index.ts'),
