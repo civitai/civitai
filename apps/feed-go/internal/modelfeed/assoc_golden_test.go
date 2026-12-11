@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
@@ -35,7 +37,11 @@ import (
 const assocGoldenDir = "../../testdata/golden/model-assoc"
 
 // assocGoldenMin is the fixture count: a generator run that wrote fewer fails here.
-const assocGoldenMin = 33
+const assocGoldenMin = 37
+
+// assocGoldenDevalueDir holds Node's devalue body for each served fixture (gen-assoc.mjs, through
+// devalue-body.mjs): the bytes the app writes to a web client that reads devalue.
+const assocGoldenDevalueDir = "../../testdata/golden/devalue/model-assoc"
 
 type assocFixture struct {
 	Name    string `json:"name"`
@@ -47,10 +53,14 @@ type assocFixture struct {
 			IsModerator bool   `json:"isModerator"`
 		} `json:"viewer"`
 		Cap int `json:"cap"`
+		// Green is ctx.features.isGreen (the wildcard set read's sfwOnly).
+		Green bool `json:"green"`
 	} `json:"request"`
 	Config struct {
 		CoverageNext bool   `json:"coverageNext"`
 		Promotions   string `json:"promotions"`
+		// Wildcards is the viewer's `wildcards` flag: true, false, or "unknown" (no reader here).
+		Wildcards json.RawMessage `json:"wildcards"`
 	} `json:"config"`
 	World struct {
 		Source *struct {
@@ -68,6 +78,14 @@ type assocFixture struct {
 			Migrated bool     `json:"migrated"`
 			Entries  []string `json:"entries"`
 		} `json:"gateRules"`
+		WildcardSets []struct {
+			ID             int    `json:"id"`
+			Kind           string `json:"kind"`
+			ModelVersionID *int   `json:"modelVersionId"`
+			IsInvalidated  bool   `json:"isInvalidated"`
+			Usable         bool   `json:"usable"`
+			Nsfw           bool   `json:"nsfw"`
+		} `json:"wildcardSets"`
 		Users map[string]struct {
 			Username *string `json:"username"`
 			Image    *string `json:"image"`
@@ -84,6 +102,10 @@ type assocFixture struct {
 		PageIDs         []int `json:"pageIds"`
 		PageLevel       int   `json:"pageLevel"`
 		ImageVersionIDs []int `json:"imageVersionIds"`
+		// WildcardVersionIDs are the Wildcards versions Node asked getVisibleSystemWildcardSetIdsByVersionId
+		// about (null: it read no set), every listed model's; WildcardSfwOnly its sfwOnly.
+		WildcardVersionIDs []int `json:"wildcardVersionIds"`
+		WildcardSfwOnly    *bool `json:"wildcardSfwOnly"`
 	} `json:"binds"`
 	Expect struct {
 		Fallback string          `json:"fallback"`
@@ -256,6 +278,36 @@ func assocGoldenDeps(t *testing.T, fx *assocFixture) *AssocDeps {
 		{Match: `GROUP BY mv."modelId"`, Rows: func(_ []any) (*testkit.Rows, error) {
 			return testkit.NewRows([]string{"modelId", "deadline", "versionIds"}), nil
 		}},
+		{Match: `FROM "WildcardSet"`, SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
+			// ReplicaWildcardSets' read: feed-go asks about the shown Wildcards cards, a subset of what Node
+			// asked about (every listed model's), with Node's sfwOnly. The rows are the world's sets the
+			// statement's filter keeps (the filter itself is held to Postgres by the integration test).
+			if fx.Binds == nil || fx.Binds.WildcardVersionIDs == nil || fx.Binds.WildcardSfwOnly == nil {
+				return nil, errors.New("golden: a wildcard set read, Node ran none")
+			}
+			ids, ok := args[0].([]int)
+			if !ok || len(ids) == 0 {
+				return nil, fmt.Errorf("golden: wildcard set read bound %v", args[0])
+			}
+			for _, id := range ids {
+				if !slices.Contains(fx.Binds.WildcardVersionIDs, id) {
+					return nil, fmt.Errorf("golden: wildcard set read of version %d, Node read %v", id, fx.Binds.WildcardVersionIDs)
+				}
+			}
+			sfw := strings.Contains(sql, `"nsfw" = false`)
+			if sfw != *fx.Binds.WildcardSfwOnly {
+				return nil, fmt.Errorf("golden: wildcard set read sfwOnly %v, Node's %v", sfw, *fx.Binds.WildcardSfwOnly)
+			}
+			var rows [][]any
+			for _, ws := range w.WildcardSets {
+				if ws.Kind != "System" || ws.ModelVersionID == nil || !slices.Contains(ids, *ws.ModelVersionID) ||
+					ws.IsInvalidated || !ws.Usable || (sfw && ws.Nsfw) {
+					continue
+				}
+				rows = append(rows, []any{*ws.ModelVersionID})
+			}
+			return testkit.NewRows([]string{"modelVersionId"}, rows...), nil
+		}},
 		{Match: `AS full_mv(id)`, Rows: func(args []any) (*testkit.Rows, error) {
 			if fx.Binds == nil || !sameInts(args[0], fx.Binds.ImageVersionIDs) {
 				return nil, fmt.Errorf("golden: image query versions %v, Node read %v", args[0], fx.Binds)
@@ -303,14 +355,25 @@ func assocGoldenDeps(t *testing.T, fx *assocFixture) *AssocDeps {
 			Config: Config{CoverageNext: fx.Config.CoverageNext, LoadingOpenToAll: true, BaseModelMetrics: true, ImagesSlim: true},
 			Now:    func() time.Time { return testNow },
 		},
-		Prefs:      &PackedHiddenPrefs{Redis: cache},
-		Gates:      &SysGateRules{Sys: sys},
-		Promotions: promotions,
+		Prefs:        &PackedHiddenPrefs{Redis: cache},
+		Gates:        &SysGateRules{Sys: sys},
+		Promotions:   promotions,
+		WildcardSets: &ReplicaWildcardSets{DB: db},
 	}
 }
 
 // runAssocGolden computes a fixture's request; payload is nil on a fallback or an error.
 func runAssocGolden(t *testing.T, fx *assocFixture) ([]byte, error) {
+	t.Helper()
+	v, err := runAssocGoldenValue(t, fx)
+	if err != nil {
+		return nil, err
+	}
+	return superjson.Serialize(v)
+}
+
+// runAssocGoldenValue is runAssocGolden's answer value (nil on a fallback or an error).
+func runAssocGoldenValue(t *testing.T, fx *assocFixture) (any, error) {
 	t.Helper()
 	m, err := trpc.DecodeEnvelope([]byte(fx.Request.Input), trpc.DecodeOptions{})
 	if err != nil {
@@ -320,15 +383,72 @@ func runAssocGolden(t *testing.T, fx *assocFixture) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req := AssocRequest{Input: in, Cap: fx.Request.Cap}
+	req := AssocRequest{Input: in, Cap: fx.Request.Cap, Green: fx.Request.Green}
 	if v := fx.Request.Viewer; v != nil {
 		req.Viewer = &Viewer{ID: v.ID, Username: v.Username, IsModerator: v.IsModerator}
+	}
+	var on bool
+	if err := json.Unmarshal(fx.Config.Wildcards, &on); err == nil {
+		req.Wildcards = func(context.Context) (bool, error) { return on, nil }
+	} else if string(fx.Config.Wildcards) != `"unknown"` {
+		t.Fatalf("config.wildcards %s: want true, false or \"unknown\"", fx.Config.Wildcards)
 	}
 	ans, err := ServeAssociated(context.Background(), assocGoldenDeps(t, fx), req)
 	if err != nil {
 		return nil, err
 	}
-	return superjson.Serialize(ans.Value)
+	return ans.Value, nil
+}
+
+// Each served fixture's answer, written as devalue, is Node's devalue body byte for byte (the body a
+// web client that reads devalue gets on the public route), and every Node body has a served fixture.
+func TestAssocGoldenDevalue(t *testing.T) {
+	bodies, err := filepath.Glob(filepath.Join(assocGoldenDevalueDir, "*.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) < 29 {
+		t.Fatalf("%d Node devalue bodies, want at least 29 (did the glob match nothing?)", len(bodies))
+	}
+	unclaimed := map[string]bool{}
+	for _, b := range bodies {
+		unclaimed[strings.TrimSuffix(filepath.Base(b), ".txt")] = true
+	}
+	for _, path := range assocFixtureFiles(t) {
+		fx := loadAssocFixture(t, path)
+		if fx.Expect.Fallback != "" {
+			if unclaimed[fx.Name] {
+				t.Errorf("%s: a Node devalue body for a fallback fixture", fx.Name)
+			}
+			continue
+		}
+		delete(unclaimed, fx.Name)
+		t.Run(fx.Name, func(t *testing.T) {
+			node, err := os.ReadFile(filepath.Join(assocGoldenDevalueDir, fx.Name+".txt")) //nolint:gosec // G304: a testdata path
+			if err != nil {
+				t.Fatalf("no Node devalue body: %v (run gen-assoc.mjs)", err)
+			}
+			v, err := runAssocGoldenValue(t, fx)
+			if err != nil {
+				t.Fatalf("ServeAssociated: %v (fallback %q)", err, fallback.Reason(err))
+			}
+			payload, err := devalue.Payload(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body := `{"result":{"data":` + string(payload) + `}}`; body != string(node) {
+				at := 0
+				for at < len(body) && at < len(node) && body[at] == node[at] {
+					at++
+				}
+				t.Fatalf("differs from Node's devalue body at byte %d:\n feed-go …%s\n Node    …%s", at,
+					body[max(at-200, 0):min(at+200, len(body))], node[max(at-200, 0):min(at+200, len(node))])
+			}
+		})
+	}
+	for name := range unclaimed {
+		t.Errorf("%s: a Node devalue body without a served fixture", name)
+	}
 }
 
 func TestAssocGolden(t *testing.T) {

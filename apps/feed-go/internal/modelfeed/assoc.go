@@ -14,7 +14,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
-// The shadow port of the tRPC procedure `model.getAssociatedResourcesCardData` (a model page's
+// The port of the tRPC procedure `model.getAssociatedResourcesCardData` (a model page's
 // Suggested Resources): src/server/routers/model.router.ts (publicProcedure, input
 // getAssociatedResourcesSchema, the associationSourceVisible middleware) →
 // getAssociatedResourcesCardDataHandler (src/server/controllers/model.controller.ts) → getModelsRaw,
@@ -41,6 +41,10 @@ type AssocDeps struct {
 	Gates GateRuleSource
 	// Promotions mirrors the `creator-promotions` flag's audience (FEED_GO_CREATOR_PROMOTIONS).
 	Promotions feed.PromotionAudience
+	// WildcardSets reads the Wildcards versions with a visible System wildcard set; nil = a shown
+	// Wildcards card falls back (`model-assoc-wildcards`) whenever the `wildcards` flag is on for the
+	// viewer.
+	WildcardSets WildcardSetSource
 }
 
 // AssocRequest is one call.
@@ -55,6 +59,13 @@ type AssocRequest struct {
 	// BoardColor is the request's board color (getRequestBoardDomainColor): the site the cards'
 	// model names are served for.
 	BoardColor string
+	// Wildcards is the viewer's `wildcards` feature flag (ctx.features.wildcards, Flipt-backed), read
+	// only when a shown card is a Wildcards model; nil = not readable here, and such a card falls back
+	// (`model-assoc-wildcards`). An error is returned as it comes (the caller wraps it as a fallback).
+	Wildcards func(context.Context) (bool, error)
+	// Green is ctx.features.isGreen (the request's host is a green one): the wildcard set read's
+	// sfwOnly.
+	Green bool
 }
 
 // AssocAnswer is one computed answer: the array the handler returns.
@@ -234,7 +245,7 @@ func ServeAssociated(ctx context.Context, d *AssocDeps, req AssocRequest) (*Asso
 			}
 			shown = append(shown, c)
 		}
-		if err := resolveCanGenerate(ctx, d, shown, viewer); err != nil {
+		if err := resolveCanGenerate(ctx, d, shown, viewer, req); err != nil {
 			return nil, err
 		}
 		for _, c := range shown {
@@ -383,12 +394,14 @@ func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer 
 // resolveCanGenerate is resolveCanGenerateForVersions for the shown cards (the cards it drops change
 // nothing on the wire): getResourceCanGenerate && isGenerationEligible per first version, then the
 // hidden gate rules (version and ecosystem targets) over the versions that would generate. A
-// Wildcards card (its own gate: a visible System wildcard set) falls back.
-func resolveCanGenerate(ctx context.Context, d *AssocDeps, cards []*assocCard, viewer *Viewer) error {
+// Wildcards card has its own gate (resolveWildcards).
+func resolveCanGenerate(ctx context.Context, d *AssocDeps, cards []*assocCard, viewer *Viewer, req AssocRequest) error {
 	candidates := map[int]string{}
+	var wildcards []*assocCard
 	for _, c := range cards {
 		if c.it.row.Type == "Wildcards" {
-			return fallback.New("model-assoc-wildcards")
+			wildcards = append(wildcards, c)
+			continue
 		}
 		ok := assocBaseCanGenerate(c.it, viewer, d.Config.CoverageNext)
 		c.canGenerate = ok
@@ -396,6 +409,9 @@ func resolveCanGenerate(ctx context.Context, d *AssocDeps, cards []*assocCard, v
 			bm, _ := recField(c.it.version, "baseModel").(string)
 			candidates[c.it.versionID] = bm
 		}
+	}
+	if err := resolveWildcards(ctx, d, wildcards, req); err != nil {
+		return err
 	}
 	if len(candidates) == 0 {
 		return nil
@@ -415,6 +431,47 @@ func resolveCanGenerate(ctx context.Context, d *AssocDeps, cards []*assocCard, v
 		if c.canGenerate && blocked[c.it.versionID] {
 			c.canGenerate = false
 		}
+	}
+	return nil
+}
+
+// resolveWildcards is resolveCanGenerateForVersions' Wildcards branch for the shown Wildcards cards: a
+// Wildcards version generates exactly when the `wildcards` flag is on for the viewer and the version
+// has a visible System wildcard set (getVisibleSystemWildcardSetIdsByVersionId, sfwOnly on a green
+// host). With the flag off Node reads no set and the card does not generate. The standard gate (base
+// model, coverage, gate rules) never applies to one. The flag reader or the set reader missing, or the
+// flag read failing (Node then answers the flag's static availability), is `model-assoc-wildcards`.
+func resolveWildcards(ctx context.Context, d *AssocDeps, cards []*assocCard, req AssocRequest) error {
+	if len(cards) == 0 {
+		return nil
+	}
+	if req.Wildcards == nil || d.WildcardSets == nil {
+		return fallback.New("model-assoc-wildcards")
+	}
+	on, err := req.Wildcards(ctx)
+	if err != nil {
+		return fallback.Wrap("model-assoc-wildcards", err)
+	}
+	if !on {
+		for _, c := range cards {
+			c.canGenerate = false
+		}
+		return nil
+	}
+	ids := make([]int, 0, len(cards))
+	seen := map[int]bool{}
+	for _, c := range cards {
+		if !seen[c.it.versionID] {
+			seen[c.it.versionID] = true
+			ids = append(ids, c.it.versionID)
+		}
+	}
+	visible, err := d.WildcardSets.VisibleSystemWildcardVersions(ctx, ids, req.Green)
+	if err != nil {
+		return err
+	}
+	for _, c := range cards {
+		c.canGenerate = visible[c.it.versionID]
 	}
 	return nil
 }
