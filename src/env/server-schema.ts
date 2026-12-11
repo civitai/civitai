@@ -144,7 +144,12 @@ export const serverSchema = z
     // store before the call is admitted uncounted. The store answers in well under a millisecond;
     // this covers stalls on the calling side. Capped at the log-only deadline (1000 ms): log-only
     // counts run off the request path, and a larger value would only hold signed-in calls longer.
-    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce.number().int().positive().max(1000).default(500),
+    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(1000)
+      .default(500),
     // Process-wide breakers for the hot request-path reads (redis/sys-read-breaker.ts): one shared by the
     // reads that opt in with withSysReadBreaker, and one for the session revocation read alone
     // (withRevocationReadBreaker); these three settings apply to both. After THRESHOLD consecutive failed
@@ -1689,6 +1694,10 @@ export const serverSchema = z
     // Forgejo push webhook. Unset or '' keeps NEXTAUTH_URL; a PR preview ignores it. '' is accepted
     // for the reason given at MODERATOR_APP_INTERNAL_URL.
     APP_BLOCKS_BUILD_CALLBACK_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
+    // App Blocks: user ids whose own session, acting as the platform's official account, may ship an
+    // official app upgrade without a moderator (first-party-autoship.logic.ts). Comma-separated
+    // positive ints, read strictly there: unset, '' or any bad entry means nobody.
+    FIRST_PARTY_AUTOSHIP_ACTORS: z.string().optional(),
     // Base URL of the screenshot-runner service (warm Playwright Chromium)
     // used to autogenerate a marketplace screenshot for an approved App Block that
     // shipped no publisher screenshots. In-cluster service, e.g.

@@ -7024,6 +7024,26 @@ async function reviewRepoAlreadyHoldsTree(
 }
 
 /**
+ * Whether the in-review repo's HEAD holds exactly a ZIP-submitted request's stored bundle: what
+ * the preview and agent review built against is what `approveRequest` ships. `false` on any doubt
+ * (no bundle, unreadable bundle, any tree difference or read error).
+ */
+export async function reviewRepoHoldsRequestBundle(request: {
+  slug: string;
+  bundleKey: string;
+}): Promise<boolean> {
+  if (!request.bundleKey) return false;
+  try {
+    return await reviewRepoAlreadyHoldsTree(
+      request.slug,
+      await fetchAndExtractBundleFiles(request.bundleKey)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Resolve the sha the review build should clone + tag for a PENDING publish
  * request, and make sure the in-review repo actually holds that tree first.
  *

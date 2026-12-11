@@ -1,6 +1,8 @@
 import { constants } from '~/server/common/constants';
 import { APP_SUB_LISTING_CONTENT_RATINGS } from '~/shared/constants/app-sub-listing.constants';
 import type { RequestCredential } from '~/server/auth/request-credential';
+import { reviewRowLane } from '~/components/Apps/unifiedReviewRow';
+import { agentReviewDisplay } from '~/shared/utils/agent-review-findings';
 
 /**
  * Which CivitaiOfficial uploads may be approved without a moderator — the rules only.
@@ -8,8 +10,19 @@ import type { RequestCredential } from '~/server/auth/request-credential';
  * unknown or unreadable value refuses, and a refusal leaves the request in the human queue.
  */
 
-/** Moderators whose own session, acting as CivitaiOfficial, may ship an official upgrade. */
-export const FIRST_PARTY_AUTOSHIP_ACTORS: readonly number[] = [1];
+/**
+ * Moderators whose own session, acting as CivitaiOfficial, may ship an official upgrade: the
+ * `FIRST_PARTY_AUTOSHIP_ACTORS` env var, comma-separated positive ints. Unset or '' is nobody, and
+ * so is a list with any bad entry (`error` says which), so a typo never widens it.
+ */
+export function parseAutoshipActors(raw: string | undefined): { ids: number[]; error?: string } {
+  const parts = (raw ?? '').split(',').map((p) => p.trim());
+  if (parts.length === 1 && parts[0] === '') return { ids: [] };
+  const bad = parts.filter((p) => !/^[1-9]\d{0,9}$/.test(p) || !Number.isSafeInteger(Number(p)));
+  if (bad.length > 0)
+    return { ids: [], error: `bad entr${bad.length === 1 ? 'y' : 'ies'}: ${bad.length}` };
+  return { ids: parts.map(Number) };
+}
 
 /** The credential a version was submitted with. Server-derived at submit, never from input. */
 export type SubmitAuth = {
@@ -73,7 +86,11 @@ const refuse = (reason: string): Refusal => ({ ok: false, reason });
 const OK: Verdict = { ok: true };
 
 /** Steps 1b, 2, 2a: who submitted it, how, to which app, and that it is a real upgrade. */
-export function identityVerdict(row: AutoshipRow, app: AutoshipApp | null): Verdict {
+export function identityVerdict(
+  row: AutoshipRow,
+  app: AutoshipApp | null,
+  actors: readonly number[]
+): Verdict {
   const official = constants.system.officialUserId;
   if (row.status !== 'pending') return refuse('not pending');
   if (!row.bundleKey) return refuse('not an upload (push or editor row)');
@@ -92,23 +109,16 @@ export function identityVerdict(row: AutoshipRow, app: AutoshipApp | null): Verd
   const auth = fs.submitAuth as Partial<SubmitAuth> | undefined;
   if (!auth || typeof auth !== 'object') return refuse('no recorded submit credential');
   if (auth.kind !== 'session') return refuse(`submitted with a ${String(auth.kind)} credential`);
-  if (
-    typeof auth.impersonatedBy !== 'number' ||
-    !FIRST_PARTY_AUTOSHIP_ACTORS.includes(auth.impersonatedBy)
-  )
+  if (typeof auth.impersonatedBy !== 'number' || !actors.includes(auth.impersonatedBy))
     return refuse('not submitted by an auto-ship actor');
   return OK;
 }
 
-/** Step 3 (beyond the queue lane): no finding of ANY severity, every section and scope flag clear. */
-export function findingsVerdict(
-  counts: Record<string, number> | null,
-  scopeFlags: number
-): Verdict {
+/** Step 3, beyond the queue lane (which already refuses scope flags): no finding of ANY severity. */
+function findingsVerdict(counts: Record<string, number> | null): Verdict {
   if (!counts) return refuse('agent findings unreadable');
   const total = Object.values(counts).reduce((n, c) => n + (c > 0 ? c : 0), 0);
   if (total > 0) return refuse(`${total} agent finding(s)`);
-  if (scopeFlags > 0) return refuse(`${scopeFlags} scope flag(s)`);
   return OK;
 }
 
@@ -118,7 +128,7 @@ function ratingRank(rating: unknown): number {
 }
 
 /** Step 4: nothing grows against the live app, and only allowlisted manifest fields change. */
-export function growthVerdict(row: AutoshipRow, app: AutoshipApp): Verdict {
+function growthVerdict(row: AutoshipRow, app: AutoshipApp): Verdict {
   const manifest = (row.manifest ?? {}) as Record<string, unknown>;
   const scopes = manifest.scopes;
   if (!Array.isArray(scopes) || scopes.some((s) => typeof s !== 'string'))
@@ -168,4 +178,56 @@ export function compareSemver(a: string, b: string): -1 | 0 | 1 {
     if (pa[i] < pb[i]) return -1;
   }
   return 0;
+}
+
+/** The review queue's signals for the row, as `readPendingReviewSignalsFromPrimary` returns them. */
+export type AutoshipSignals = Pick<
+  NonNullable<Parameters<typeof reviewRowLane>[0]['signals']>,
+  'previewState' | 'previewBootCheck' | 'agentReview'
+> & { openHoldCount: number | null; buildGate: string };
+
+export type AutoshipInputs = {
+  row: AutoshipRow;
+  app: AutoshipApp | null;
+  /** From {@link parseAutoshipActors}. */
+  actors: readonly number[];
+  /** The review repo's HEAD tree is the stored bundle's tree (plan L1); false when unsure. */
+  reviewTreeMatchesBundle: boolean;
+  /** The app has a listing revision waiting for a moderator. */
+  pendingListingRevision: boolean;
+  /** null: unreadable, or the request is no longer pending. */
+  signals: AutoshipSignals | null;
+  /** The live listing's media split; null = unreadable; 'no-listing' = no on-site listing. */
+  mediaSplit: boolean | null | 'no-listing';
+};
+
+/** Every rule, in order. `mediaSplit` is the decision the approve carries forward unchanged. */
+export function autoshipDecision(
+  input: AutoshipInputs
+): { ok: true; mediaSplit: 'split' | 'rate-mature' } | Refusal {
+  const identity = identityVerdict(input.row, input.app, input.actors);
+  if (!identity.ok) return identity;
+  if (input.pendingListingRevision) return refuse('a listing revision is pending');
+  if (!input.reviewTreeMatchesBundle)
+    return refuse('the reviewed source differs from the bundle that would ship');
+
+  const { signals } = input;
+  if (!signals || signals.agentReview === undefined) return refuse('review signals unreadable');
+  const lane = reviewRowLane({
+    signals: { ...signals, sensitiveCount: 0 },
+    listingEditCheck: null,
+    openHoldCount: signals.openHoldCount,
+  });
+  if (lane.lane !== 'agent-clean') return refuse(`lane ${lane.lane}: ${lane.reasons.join('; ')}`);
+  if (signals.buildGate !== 'verified') return refuse('review build not verified');
+  const display = agentReviewDisplay(signals.agentReview ?? null);
+  const findings = findingsVerdict(display.counts ?? null);
+  if (!findings.ok) return findings;
+
+  const growth = growthVerdict(input.row, input.app as AutoshipApp);
+  if (!growth.ok) return growth;
+
+  if (input.mediaSplit === 'no-listing') return refuse('no on-site listing');
+  if (input.mediaSplit === null) return refuse('media split unreadable');
+  return { ok: true, mediaSplit: input.mediaSplit ? 'split' : 'rate-mature' };
 }

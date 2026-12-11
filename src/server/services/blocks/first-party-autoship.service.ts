@@ -1,9 +1,11 @@
 import {
-  findingsVerdict,
-  growthVerdict,
+  autoshipDecision,
   identityVerdict,
+  parseAutoshipActors,
   type AutoshipApp,
+  type AutoshipInputs,
   type AutoshipRow,
+  type Refusal,
   type SubmitAuth,
 } from './first-party-autoship.logic';
 
@@ -70,13 +72,53 @@ async function alert(title: string, body: string) {
   }
 }
 
+/** What the decision reads and does outside this module; tests pass their own. */
+export type AutoshipDeps = {
+  brakeOn(): Promise<boolean>;
+  /** The decision's inputs, or a refusal found while reading them. */
+  gather(publishRequestId: string): Promise<AutoshipInputs | Refusal>;
+  claim(details: {
+    publishRequestId: string;
+    slug: string;
+    version: string;
+  }): Promise<'claimed' | 'capped'>;
+  approve(input: {
+    publishRequestId: string;
+    mediaSplit: 'split' | 'rate-mature';
+    firstPartyAutoship: { impersonatedBy: number; version: string };
+  }): Promise<unknown>;
+  alert(title: string, body: string): Promise<void>;
+};
+
+const defaultDeps: AutoshipDeps = {
+  async brakeOn() {
+    const { isFirstPartyAutoshipEnabled } = await import('~/server/services/app-blocks-flag');
+    return isFirstPartyAutoshipEnabled();
+  },
+  gather: gatherAutoshipInputs,
+  async claim(details) {
+    const { dbWrite } = await import('~/server/db/client');
+    return claimAutoshipSlot(dbWrite as unknown as ClaimClient, details);
+  },
+  async approve(input) {
+    const { approveRequest } = await import('./publish-request.service');
+    return approveRequest({
+      ...input,
+      reviewerUserId: SYSTEM_REVIEWER,
+      approvalNotes: AUTOSHIP_APPROVAL_NOTES,
+      agentReviewRequired: true,
+    });
+  },
+  alert,
+};
+
 export async function maybeAutoApproveFirstParty(
-  publishRequestId: string
+  publishRequestId: string,
+  deps: AutoshipDeps = defaultDeps
 ): Promise<AutoshipOutcome> {
   try {
-    const { isFirstPartyAutoshipEnabled } = await import('~/server/services/app-blocks-flag');
-    if (!(await isFirstPartyAutoshipEnabled())) return { result: 'off' };
-    return await decideAndApprove(publishRequestId);
+    if (!(await deps.brakeOn())) return { result: 'off' };
+    return await decideAndApprove(publishRequestId, deps);
   } catch (err) {
     const reason = err instanceof Error ? err.message.slice(0, 200) : String(err);
     // eslint-disable-next-line no-console
@@ -85,7 +127,7 @@ export async function maybeAutoApproveFirstParty(
   }
 }
 
-async function decideAndApprove(publishRequestId: string): Promise<AutoshipOutcome> {
+async function gatherAutoshipInputs(publishRequestId: string): Promise<AutoshipInputs | Refusal> {
   const { dbWrite } = await import('~/server/db/client');
   // primary: the report and its checks were written moments ago.
   const row = (await dbWrite.appBlockPublishRequest.findUnique({
@@ -102,7 +144,7 @@ async function decideAndApprove(publishRequestId: string): Promise<AutoshipOutco
       appBlockId: true,
     },
   })) as (AutoshipRow & { appBlockId: string | null }) | null;
-  if (!row) return { result: 'refused', reason: 'no such request' };
+  if (!row) return { ok: false, reason: 'no such request' };
 
   // primary: the approve decision reads one consistent state.
   const block = await dbWrite.appBlock.findFirst({
@@ -129,75 +171,69 @@ async function decideAndApprove(publishRequestId: string): Promise<AutoshipOutco
         liveVersion: live?.version ?? null,
       }
     : null;
-
-  const identity = identityVerdict(row, app);
-  if (!identity.ok) return { result: 'refused', reason: identity.reason };
+  const { env } = await import('~/env/server');
+  const actors = parseAutoshipActors(env.FIRST_PARTY_AUTOSHIP_ACTORS);
+  if (actors.error)
+    // eslint-disable-next-line no-console
+    console.error(`[first-party-autoship] FIRST_PARTY_AUTOSHIP_ACTORS ignored: ${actors.error}`);
+  // Most callbacks are not official upgrades: refuse before the remaining reads.
+  const identity = identityVerdict(row, app, actors.ids);
+  if (!identity.ok) return identity;
 
   // primary: a guard on an unattended approve.
   const pendingListingEdit = await dbWrite.appListingPublishRequest.findFirst({
     where: { slug: row.slug, status: 'pending' },
     select: { id: true },
   });
-  if (pendingListingEdit) return { result: 'refused', reason: 'a listing revision is pending' };
-
-  const [{ readPendingReviewSignalsFromPrimary }, { reviewRowLane }, { agentReviewDisplay }] =
-    await Promise.all([
-      import('./publish-request.service'),
-      import('~/components/Apps/unifiedReviewRow'),
-      import('~/shared/utils/agent-review-findings'),
-    ]);
-  const signals = await readPendingReviewSignalsFromPrimary(publishRequestId);
-  if (!signals || !('agentReview' in signals))
-    return { result: 'refused', reason: 'review signals unreadable' };
-  const lane = reviewRowLane({
-    signals: {
-      previewState: signals.previewState,
-      previewBootCheck: signals.previewBootCheck,
-      agentReview: signals.agentReview,
-      sensitiveCount: 0,
-    },
-    listingEditCheck: null,
-    openHoldCount: signals.openHoldCount,
-  });
-  if (lane.lane !== 'agent-clean')
-    return { result: 'refused', reason: `lane ${lane.lane}: ${lane.reasons.join('; ')}` };
-  if (signals.buildGate !== 'verified')
-    return { result: 'refused', reason: 'review build not verified' };
-  const display = agentReviewDisplay(signals.agentReview ?? null);
-  const findings = findingsVerdict(display.counts ?? null, display.scopeFlags);
-  if (!findings.ok) return { result: 'refused', reason: findings.reason };
-
-  const growth = growthVerdict(row, app as AutoshipApp);
-  if (!growth.ok) return { result: 'refused', reason: growth.reason };
-
-  // The live listing's media split, carried forward as it is; unreadable → a moderator decides.
+  const { readPendingReviewSignalsFromPrimary, reviewRepoHoldsRequestBundle } = await import(
+    './publish-request.service'
+  );
+  const [signals, reviewTreeMatchesBundle] = await Promise.all([
+    readPendingReviewSignalsFromPrimary(publishRequestId),
+    reviewRepoHoldsRequestBundle(row),
+  ]);
   // primary: a guard on an unattended approve.
   const listing = await dbWrite.appListing.findFirst({
     where: { slug: row.slug, kind: 'onsite', revisionOfId: null },
     select: { id: true },
   });
-  if (!listing) return { result: 'refused', reason: 'no on-site listing' };
   const { readListingMediaSplitState } = await import('./listing-media-split.service');
-  const split = await readListingMediaSplitState(dbWrite, listing.id);
-  if (split === null) return { result: 'refused', reason: 'media split unreadable' };
+  const mediaSplit = listing ? await readListingMediaSplitState(dbWrite, listing.id) : 'no-listing';
+
+  return {
+    row,
+    app,
+    actors: actors.ids,
+    reviewTreeMatchesBundle,
+    pendingListingRevision: !!pendingListingEdit,
+    signals: signals && 'agentReview' in signals ? signals : null,
+    mediaSplit,
+  };
+}
+
+async function decideAndApprove(
+  publishRequestId: string,
+  deps: AutoshipDeps
+): Promise<AutoshipOutcome> {
+  const input = await deps.gather(publishRequestId);
+  if ('ok' in input) return { result: 'refused', reason: input.reason };
+  const decision = autoshipDecision(input);
+  if (!decision.ok) return { result: 'refused', reason: decision.reason };
+  const { row } = input;
 
   const what = `${row.slug} ${row.version}`;
   let claim: 'claimed' | 'capped';
   try {
-    claim = await claimAutoshipSlot(dbWrite as unknown as ClaimClient, {
-      publishRequestId,
-      slug: row.slug,
-      version: row.version,
-    });
+    claim = await deps.claim({ publishRequestId, slug: row.slug, version: row.version });
   } catch (err) {
-    await alert(
+    await deps.alert(
       'Official app auto-approve: queued (claim failed)',
       `${what} (${publishRequestId}) waits for a moderator.`
     );
     throw err;
   }
   if (claim === 'capped') {
-    await alert(
+    await deps.alert(
       'Official app auto-approve: queued (hourly cap)',
       `${what} (${publishRequestId}) waits for a moderator.`
     );
@@ -206,28 +242,24 @@ async function decideAndApprove(publishRequestId: string): Promise<AutoshipOutco
 
   const impersonatedBy = (row.fileSummary as { submitAuth: SubmitAuth }).submitAuth
     .impersonatedBy as number;
-  await alert(
+  await deps.alert(
     'Official app auto-approve: starting',
     `${what} (${publishRequestId}), submitted by moderator ${impersonatedBy} as CivitaiOfficial. A missing "done" alert means the approve stopped part-way.`
   );
-  const { approveRequest } = await import('./publish-request.service');
   try {
-    await approveRequest({
+    await deps.approve({
       publishRequestId,
-      reviewerUserId: SYSTEM_REVIEWER,
-      approvalNotes: AUTOSHIP_APPROVAL_NOTES,
-      mediaSplit: split ? 'split' : 'rate-mature',
-      agentReviewRequired: true,
+      mediaSplit: decision.mediaSplit,
       firstPartyAutoship: { impersonatedBy, version: row.version },
     });
   } catch (err) {
     const reason = err instanceof Error ? err.message.slice(0, 200) : String(err);
-    await alert(
+    await deps.alert(
       'Official app auto-approve: refused at approve',
       `${what} (${publishRequestId}): ${reason}`
     );
     throw err;
   }
-  await alert('Official app auto-approve: done', `${what} (${publishRequestId}) is approved.`);
+  await deps.alert('Official app auto-approve: done', `${what} (${publishRequestId}) is approved.`);
   return { result: 'approved' };
 }
