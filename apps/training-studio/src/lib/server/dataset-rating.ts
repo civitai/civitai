@@ -506,6 +506,7 @@ function startJob(
       await returnDaily(key, granted - summary.calls + summary.notSent);
       // Only a job that rated something: one that only failed or was refused would fail again.
       carryOn =
+        !entry.rerun &&
         summary.unreached > 0 &&
         summary.rated > 0 &&
         !entry.next &&

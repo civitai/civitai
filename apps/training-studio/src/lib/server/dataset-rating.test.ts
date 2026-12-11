@@ -589,6 +589,16 @@ describe('carrying on a job that ran out of time', () => {
     expect(store.has('daily:continuations:70')).toBe(false);
   });
 
+  it('🔴 the rerun of a kept call ends the chain, even when it runs out of time', async () => {
+    const kept = Array.from({ length: 20 }, (_, i) => `new${i}.png`);
+    slowScans(() => warmDatasetRating('t', 71, 1, kept, 'c', DEADLINE_MS));
+    warmDatasetRating('t', 71, 1, keys(20), 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(jobLogs()).toHaveLength(2));
+    await settle();
+    expect(jobLogs()).toHaveLength(2);
+    expect(store.has('daily:continuations:71')).toBe(false);
+  });
+
   it('🔴 takes no continuation while the pod waits out the all-users limit', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
