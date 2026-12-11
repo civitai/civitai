@@ -22,7 +22,8 @@ const enumSql = (name: string, values: Record<string, string>) =>
     .map((v) => `'${v}'`)
     .join(', ')});`;
 
-// Only the columns the view reads, with the production types and defaults.
+// The columns the view reads, plus nsfw and "nsfwLevel" to show it ignores content level;
+// production types and defaults.
 const SCHEMA = `
   ${enumSql('ModelStatus', ModelStatus)}
   ${enumSql('Availability', Availability)}
