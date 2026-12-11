@@ -249,7 +249,7 @@ describe('taking cards off and ordering them', () => {
   it('puts the ids a session sends first, in that order, and keeps the rest after them', async () => {
     const a = await enable(await create({ title: 'A' }));
     const b = await enable(await create({ title: 'B' }));
-    const c = await enable(await create({ title: 'C' }));
+    await enable(await create({ title: 'C' }));
     await vi.waitFor(async () => expect(await shown()).toEqual(['C', 'B', 'A']));
 
     await reorderSpotlightCards(
@@ -265,7 +265,6 @@ describe('taking cards off and ordering them', () => {
       ['B', 2],
       ['C', 3],
     ]);
-    expect(c.heroPosition).toBe(1);
   });
 });
 

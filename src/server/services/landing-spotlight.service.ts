@@ -709,7 +709,6 @@ export async function deleteSpotlight(
 }
 
 /** Puts `orderedIds` first, in that order; every other row keeps its relative place after them. */
-/** `orderedIds` that are in `currentIds` first, in that order, then every other id in its current order. */
 export function spotlightOrder(currentIds: number[], orderedIds: number[]) {
   const known = new Set(currentIds);
   const first = [...new Set(orderedIds)].filter((id) => known.has(id));
