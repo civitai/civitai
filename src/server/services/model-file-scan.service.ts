@@ -305,22 +305,18 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   // ran — legacy callers that request just `Hash`/`ParseMetadata` (e.g.
   // clean-up.ts) shouldn't appear "scanned" without virus/pickle results.
   const data: Prisma.ModelFileUpdateInput = {};
-  const virusScan =
-    outcome.virusSizeLimited && file.virusScanResult === ScanResultCode.Pending
-      ? { result: ScanResultCode.Success, message: SIZE_LIMIT_VIRUS_MESSAGE }
-      : outcome.virusScan;
-  const ranScan = Boolean(virusScan || outcome.pickleScan);
+  let ranScan = Boolean(outcome.virusScan || outcome.pickleScan);
   // scannedAt counts the file as scanned for generation, so neither an unverified first scan nor a
   // write that leaves the virus verdict Pending stamps it.
   const unverifiedFirstScan =
-    outcome.virusUnverified && !virusScan && file.virusScanResult === ScanResultCode.Pending;
-  const resultingVirusVerdict = virusScan?.result ?? file.virusScanResult;
+    outcome.virusUnverified && file.virusScanResult === ScanResultCode.Pending;
+  const resultingVirusVerdict = outcome.virusScan?.result ?? file.virusScanResult;
   if (ranScan && !unverifiedFirstScan && resultingVirusVerdict !== ScanResultCode.Pending)
     data.scannedAt = new Date();
 
-  if (virusScan) {
-    data.virusScanResult = virusScan.result;
-    data.virusScanMessage = stripNul(virusScan.message);
+  if (outcome.virusScan) {
+    data.virusScanResult = outcome.virusScan.result;
+    data.virusScanMessage = stripNul(outcome.virusScan.message);
   }
 
   if (outcome.pickleScan) {
@@ -344,6 +340,27 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     data,
     select: { pickleScanResult: true, virusScanResult: true, scannedAt: true },
   });
+  if (outcome.virusSizeLimited && file.virusScanResult === ScanResultCode.Pending) {
+    // Only over the Pending verdict and Success pickle verdict judged: a reset, a rescan or another
+    // verdict written since stands.
+    const scannedAt = new Date();
+    const { count } = await dbWrite.modelFile.updateMany({
+      where: {
+        id: fileId,
+        virusScanResult: ScanResultCode.Pending,
+        pickleScanResult: ScanResultCode.Success,
+      },
+      data: {
+        virusScanResult: ScanResultCode.Success,
+        virusScanMessage: SIZE_LIMIT_VIRUS_MESSAGE,
+        scannedAt,
+      },
+    });
+    if (count) {
+      Object.assign(written, { virusScanResult: ScanResultCode.Success, scannedAt });
+      ranScan = true;
+    }
+  }
   if (isTrainingData && outcome.trainingDataRating)
     await writeTrainingDataRating(dbWrite, {
       fileId,
@@ -974,7 +991,7 @@ export function unverifiedVirusVerdict(
 
 const SIZE_LIMIT_SIGNATURE = 'Heuristics.Limits.Exceeded.MaxFileSize';
 const SIZE_LIMIT_VIRUS_MESSAGE =
-  'Too large for the virus scanner, so it was not virus-scanned. Its pickle scan found no code.';
+  'Not virus-scanned: the file is too large for the virus scanner. Its pickle scan found no code.';
 
 /**
  * Whether a safetensors model file the virus scanner reported only as over its file-size limit is
@@ -985,15 +1002,11 @@ export function clearedPastSizeLimit(
   pickle: PickleScanOutput | null | undefined
 ): boolean {
   if (unverifiedVirusVerdict(clam, { trainingData: false }) !== 'keep') return false;
-  const status = clam.status?.toLowerCase();
-  if (status && status !== 'limitsexceeded') return false;
+  if (clam.status?.toLowerCase() !== 'limitsexceeded') return false;
   const signatures = clamSignatures(clam.output);
   if (!signatures.length || signatures.some((sig) => sig !== SIZE_LIMIT_SIGNATURE)) return false;
   if (!pickle || pickleOutcomeFrom(pickle).result !== ScanResultCode.Success) return false;
-  const pickleStatus = pickle.status?.toLowerCase();
-  return pickleStatus
-    ? pickleStatus === 'skippedsafetensors'
-    : pickle.skipped === true && /^safetensors/.test(pickle.skipReason ?? '');
+  return pickle.status?.toLowerCase() === 'skippedsafetensors';
 }
 
 type StoredScanStep = { $type?: string; output?: unknown };

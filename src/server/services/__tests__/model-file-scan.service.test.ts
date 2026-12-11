@@ -1509,6 +1509,7 @@ describe('model-file-scan.service', () => {
           modelId: 200,
         });
         mockDbWrite.modelVersion.count.mockResolvedValue(1);
+        mockDbWrite.modelFile.updateMany.mockResolvedValue({ count: 1 });
         mockGetWorkflow.mockResolvedValue({
           data: {
             metadata: { fileId: 1 },
@@ -1530,6 +1531,7 @@ describe('model-file-scan.service', () => {
         );
       };
       const written = () => mockDbWrite.modelFile.update.mock.calls[0][0].data;
+      const settled = () => mockDbWrite.modelFile.updateMany.mock.calls;
 
       it.each([
         ['status limitsExceeded', { status: 'limitsExceeded', exitCode: 0 }],
@@ -1647,12 +1649,26 @@ describe('model-file-scan.service', () => {
         it('clears a Pending safetensors file whose only alert is MaxFileSize', async () => {
           await scanned(OVER_SIZE, SKIPPED_SAFETENSORS, ScanResultCode.Pending);
 
-          expect(written().virusScanResult).toBe(ScanResultCode.Success);
-          expect(written().virusScanMessage).toBe(
-            'Too large for the virus scanner, so it was not virus-scanned. Its pickle scan found no code.'
-          );
-          expect(written().scannedAt).toBeInstanceOf(Date);
           expect(written().pickleScanResult).toBe(ScanResultCode.Success);
+          expect(written()).not.toHaveProperty('virusScanResult');
+          // Only over the verdicts it was judged on: a reset or another verdict since stands.
+          expect(settled()).toEqual([
+            [
+              {
+                where: {
+                  id: 1,
+                  virusScanResult: ScanResultCode.Pending,
+                  pickleScanResult: ScanResultCode.Success,
+                },
+                data: {
+                  virusScanResult: ScanResultCode.Success,
+                  virusScanMessage:
+                    'Not virus-scanned: the file is too large for the virus scanner. Its pickle scan found no code.',
+                  scannedAt: expect.any(Date),
+                },
+              },
+            ],
+          ]);
           // The stored result still says what the scanner said.
           const clamStep = written().rawScanResult.steps.find(
             (step: { $type: string }) => step.$type === 'modelClamScan'
@@ -1678,6 +1694,16 @@ describe('model-file-scan.service', () => {
           ],
           ['a limitsExceeded status with no alert line', { status: 'limitsExceeded' }, true],
           [
+            'a legacy alert with no status',
+            { ...found('Heuristics.Limits.Exceeded.MaxFileSize'), status: null, exitCode: 0 },
+            true,
+          ],
+          [
+            'a legacy safetensors skip with no status',
+            OVER_SIZE,
+            { skipped: true, skipReason: 'safetensors-magic' },
+          ],
+          [
             'an encrypted status',
             { ...found('Heuristics.Limits.Exceeded.MaxFileSize'), status: 'encrypted' },
             true,
@@ -1701,6 +1727,7 @@ describe('model-file-scan.service', () => {
 
           expect(written()).not.toHaveProperty('virusScanResult');
           expect(written()).not.toHaveProperty('scannedAt');
+          expect(settled()).toEqual([]);
         });
 
         it('leaves the virus verdict unwritten and blocks on a dangerous pickle', async () => {
@@ -1716,6 +1743,7 @@ describe('model-file-scan.service', () => {
           );
 
           expect(written()).not.toHaveProperty('virusScanResult');
+          expect(settled()).toEqual([]);
           expect(written().pickleScanResult).toBe(ScanResultCode.Danger);
         });
 
@@ -1725,6 +1753,7 @@ describe('model-file-scan.service', () => {
             await scanned(OVER_SIZE, SKIPPED_SAFETENSORS, stored);
 
             expect(written()).not.toHaveProperty('virusScanResult');
+            expect(settled()).toEqual([]);
           }
         );
       });
@@ -2933,6 +2962,16 @@ describe('model-file-scan.service', () => {
         'a MaxScanTime alert',
         stored(
           clam({ output: '/m/a.safetensors: Heuristics.Limits.Exceeded.MaxScanTime FOUND\n' }),
+          pickle()
+        ),
+      ],
+      [
+        'a second alert beside MaxFileSize',
+        stored(
+          clam({
+            output:
+              '/m/a.safetensors: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n/m/a.safetensors: Win.Test.EICAR_HDB-1 FOUND\n',
+          }),
           pickle()
         ),
       ],

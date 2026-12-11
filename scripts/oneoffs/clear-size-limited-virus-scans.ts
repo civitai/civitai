@@ -18,7 +18,7 @@
  */
 import { unverifiedVirusScanCandidates } from '@civitai/db-queries/model-file-scan';
 import { resolveDatabaseEnvironment } from '~/env/database-target';
-import { kyselyRead } from '~/server/db/kyselyDb';
+import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import {
   applyScanOutcome,
   storedScanClearedPastSizeLimit,
@@ -55,20 +55,34 @@ async function main() {
   if (!execute)
     return console.log('Dry run: nothing written. Pass --execute --target=... to write.');
 
+  const cleared: number[] = [];
+  const skipped: number[] = [];
   const failed: { id: number; reason: string }[] = [];
   for (const { id, modelVersionId } of clearable) {
     try {
+      // Judged again on the primary: the replica read above can be behind a reset or a rescan.
+      const [current] = await unverifiedVirusScanCandidates(kyselyWrite, { fileIds: [id] });
+      if (!current || !storedScanClearedPastSizeLimit(current.rawScanResult)) {
+        skipped.push(id);
+        continue;
+      }
       await applyScanOutcome({
         fileId: id,
         modelVersionId,
         virusUnverified: true,
         virusSizeLimited: true,
       });
+      const after = await kyselyWrite
+        .selectFrom('ModelFile')
+        .select('virusScanResult')
+        .where('id', '=', id)
+        .executeTakeFirst();
+      (after?.virusScanResult === 'Success' ? cleared : skipped).push(id);
     } catch (e) {
       failed.push({ id, reason: (e as Error).message ?? String(e) });
     }
   }
-  console.log({ applied: clearable.length - failed.length, failed });
+  console.log({ cleared: cleared.length, skipped, failed });
   await new Promise((resolve) => setTimeout(resolve, DRAIN_MS));
 }
 
