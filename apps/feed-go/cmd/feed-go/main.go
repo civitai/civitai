@@ -612,6 +612,37 @@ func wireClientSignals(cfg *config.Config, r *auth.Resolver, cache redis.Univers
 	return true
 }
 
+// wirePersonalKeyAuth hands r the personal-key auth metrics (auth.PersonalKeyAuth) on the cache
+// cluster (cache, under prefix), counted in metrics, read behind auth.PersonalKeyAuthFlag in the
+// background, and reports whether it did: only when r resolves API keys and FLIPT_URL is set, and
+// never in eval mode nor with a frozen clock (its requests are replays). Flag read failures are
+// logged at most once a minute; a failed read keeps the last good value for flipt.DefaultMaxStale,
+// then reads off.
+func wirePersonalKeyAuth(ctx context.Context, cfg *config.Config, r *auth.Resolver, cache redis.UniversalClient, prefix string, metrics *server.Metrics, log *slog.Logger) (bool, error) {
+	if r == nil || r.APIKeys == nil || cfg.FliptURL == "" || cfg.Eval.Mode || !cfg.Eval.Now.IsZero() {
+		return false, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return false, err
+	}
+	sw := flipt.NewSwitch(func(ctx context.Context) (bool, error) { return fc.Boolean(ctx, auth.PersonalKeyAuthFlag) })
+	var lastLog time.Time
+	sw.OnError = func(err error) {
+		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+			lastLog = now
+			log.Warn("flag read failed; the last good value holds", "flag", auth.PersonalKeyAuthFlag, "err", err)
+		}
+	}
+	sw.Start(ctx)
+	r.PersonalKeyAuth = &auth.PersonalKeyAuth{
+		On: sw.On, Count: metrics.CountPersonalKeyAuth, Observe: metrics.ObservePersonalKeyQueryHLL,
+		Redis: cache, Prefix: prefix,
+	}
+	metrics.SeedPersonalKeyQueryHLL()
+	return true, nil
+}
+
 // keyMissFillOn is whether apiKeys wires the principal-cache miss fill: FEED_GO_BEARER_KEY_MISS_FILL
 // on, and never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and
 // a fill would read the primary and write the app's live cache at a frozen now.
@@ -949,6 +980,16 @@ func run(log *slog.Logger) error {
 	if resolver.ClientSignals != nil {
 		// Deferred: the signals in flight finish (each call is bounded) before the cache client closes.
 		defer resolver.ClientSignals.Wait()
+	}
+	// The personal-key auth metrics, behind their Flipt flag.
+	pka, err := wirePersonalKeyAuth(ctx, cfg, resolver, cache, cfg.CacheKeyPrefix, metrics, log)
+	if err != nil {
+		return err
+	}
+	log.Info("personal key auth metrics", "flag", auth.PersonalKeyAuthFlag, "active", pka, "eval_mode", cfg.Eval.Mode)
+	if resolver.PersonalKeyAuth != nil {
+		// Deferred: the adds in flight finish (each call is bounded) before the cache client closes.
+		defer resolver.PersonalKeyAuth.Wait()
 	}
 	// Without FEED_SERVICE_URL the Node app answers from Postgres (feedPrimaryAvailable() false: local
 	// development only); with the index flag mirrored on, those requests fall back here instead.

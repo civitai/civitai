@@ -15,7 +15,7 @@ import (
 
 // Redis is an in-memory redis.UniversalClient for the commands this service sends: GET, HGET,
 // HGETALL, SET, SET NX, SET with SetArgs (NX and an absolute expiry), SADD and (pipelined) DEL,
-// EXISTS, EXPIRE, HSETNX, HLEN and EVAL of a registered script, directly or in a pipeline (MULTI
+// EXISTS, EXPIRE, HSETNX, HLEN, PFADD and EVAL of a registered script, directly or in a pipeline (MULTI
 // included: TxPipelined). Any other command panics (the embedded nil
 // interface), so a test never passes on a command the fake silently ignored.
 //
@@ -424,6 +424,29 @@ func (p *pipe) SAdd(ctx context.Context, key string, members ...any) *redis.IntC
 			return
 		}
 		cmd.SetVal(p.r.sadd(key, members...))
+	})
+	return cmd
+}
+
+// PFAdd is PFADD, pipelined: the fake keeps the members as a set (Members reads them), where a real
+// HyperLogLog keeps only an estimate; 1 when a member was new, else 0, as PFADD answers whether its
+// estimate changed.
+func (p *pipe) PFAdd(ctx context.Context, key string, members ...any) *redis.IntCmd {
+	cmd := redis.NewIntCmd(ctx, "pfadd", key)
+	p.cmds = append(p.cmds, cmd)
+	p.ops = append(p.ops, func(failErr error) {
+		if failErr == nil {
+			failErr = p.r.keyErr(key)
+		}
+		if failErr != nil {
+			cmd.SetErr(failErr)
+			return
+		}
+		if p.r.sadd(key, members...) > 0 {
+			cmd.SetVal(1)
+			return
+		}
+		cmd.SetVal(0)
 	})
 	return cmd
 }

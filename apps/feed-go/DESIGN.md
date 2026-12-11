@@ -750,6 +750,36 @@ server schema parses them) only
 with the switch on, and refuses the switch without `FEED_GO_BEARER_AUTH`; with neither threshold set,
 or in eval mode or with a frozen clock, nothing is wired.
 
+### 4.2.2 Personal-key auth metrics (Flipt `personal-key-auth-metrics`, default off)
+
+The app counts each request a personal API key authenticates (`civitai_personal_key_auth_total`,
+`src/server/auth/personal-key-auth-metrics.ts`, from `recordPersonalApiKeyAuthentication`) and adds the
+key id and user id of a key sent in `?token=` to two daily HyperLogLogs. The requests this service
+answers are counted here the same way (`internal/auth/keytransport.go`), on
+`feed_go_personal_key_auth_total{transport,key_format,route_group,ua_family}`, and added to the same
+HyperLogLogs. Measurement only: no answer changes, with the flag on or off.
+
+- **Which credential counts.** The client signals' (§4.2.1): a personal key read on a public request at
+  the same four hooks, never on a shadow, probe or eval-capture sample. Where the route reads the key's
+  user, a user that stands for no session is not counted; where it does not, the key counts as read.
+  One request counts once.
+- **Labels**, each a fixed set held to `testdata/personal-key-auth/cases.json` with the app:
+  `transport` is readRequestBearerCredential's branch (`header` whenever an Authorization header is set,
+  `query` for the first `token` value, `other` never expected here); `key_format` is `legacy32hex`,
+  `prefixed` (`civ_` and base62) or `other`; `route_group` is `download`, `api_v1`, `trpc` or `other` by
+  the raw path; `ua_family` is the first of an allowlist of client families whose marker the
+  ASCII-lowercased User-Agent contains, `none` for an empty one, else `other`.
+- **What is written**, for a `query` key only, on the cache cluster under `CACHE_KEY_NAMESPACE`: `MULTI
+  PFADD caches:personal-key-query-keys:<UTC YYYY-MM-DD> <apiKeyId>; EXPIRE … 259200` and the same for
+  `caches:personal-key-query-users:<day> <userId>`, one MULTI per key. Ids only, never a key or its hash.
+  In the background, at most `auth.MaxPersonalKeyQueryInFlight` (8) requests at once, each call under a
+  1 s deadline; counted on `feed_go_personal_key_query_hll_total{result}` (written, error, busy).
+- **Hand-backs.** A request this service reads a key for and then hands back is counted by both
+  services; the HyperLogLogs are a set union, so they are unaffected.
+
+Wired when the service resolves API keys and `FLIPT_URL` is set (never in eval mode or with a frozen
+clock); the flag is read in the background every `flipt.RefreshInterval`.
+
 ## 5. Wire format
 
 The client decodes with a format-sniffing union (`src/shared/utils/trpc-union-transformer.ts`): an
