@@ -411,6 +411,7 @@ export const getFileForModelVersion = async ({
   user?: {
     isModerator?: boolean | null;
     id?: number;
+    permissions?: string[];
     tier?: string;
     filePreferences?: UserFilePreferences;
   };
@@ -609,6 +610,14 @@ export const getFileForModelVersion = async ({
     }
   }
   if (!file) return { status: 'not-found' };
+  // The report archiver's own fetch is exempt: it packs the data a report is about.
+  if (file.type === 'Training Data' && isMod && !isOwner && weightsLockExempt !== 'csam-report') {
+    const { moderatorMayTakeTrainingData } = await import(
+      '~/server/services/training-data-moderator-access.service'
+    );
+    if (!userId || !(await moderatorMayTakeTrainingData({ ...user, id: userId }, modelVersionId)))
+      return { status: 'not-found' };
+  }
   if (
     file.type === 'Training Data' &&
     !isOwner &&

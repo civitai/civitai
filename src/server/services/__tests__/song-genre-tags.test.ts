@@ -117,6 +117,7 @@ import {
 } from '~/server/schema/post.schema';
 import {
   addSongTag,
+  applySongMusicTags,
   removeSongTag,
   setSongGenre,
   suggestSongTags,
@@ -126,7 +127,7 @@ import {
   deleteTagsOnImageNew,
   insertTagsOnImageNew,
 } from '~/server/services/tagsOnImageNew.service';
-import { SONG_GENRES } from '~/shared/constants/song-genres';
+import { SONG_GENRE_NOT_SUGGESTED_MESSAGE, SONG_GENRES } from '~/shared/constants/song-genres';
 
 const NOT_AUTHORIZED = 'You are not authorized to perform this action';
 const OWNER = 5;
@@ -217,7 +218,7 @@ beforeAll(async () => {
       "imageId" int NOT NULL, "tagId" int NOT NULL, source text NOT NULL,
       automated boolean NOT NULL, disabled boolean NOT NULL, PRIMARY KEY ("imageId", "tagId")
     );
-    CREATE TABLE "Track" ("imageId" int PRIMARY KEY, "coverImageId" int UNIQUE, genre text);
+    CREATE TABLE "Track" ("imageId" int PRIMARY KEY, "coverImageId" int UNIQUE, genre text, "musicTags" jsonb);
     -- Read for the tag rules before the genre transaction begins; there are none here.
     CREATE TABLE "TagsOnTags" (
       "fromTagId" int NOT NULL, "toTagId" int NOT NULL, type text NOT NULL, "createdAt" timestamp
@@ -270,11 +271,31 @@ beforeEach(async () => {
       (
         await db.query(
           `SELECT i.id, i."userId", i."postId", i.type, i.metadata,
-             (SELECT json_build_object('genre', t.genre) FROM "Track" t WHERE t."imageId" = i.id) AS track
+             (SELECT json_build_object('genre', t.genre, 'musicTags', t."musicTags") FROM "Track" t WHERE t."imageId" = i.id) AS track
            FROM "Image" i WHERE i.id = $1`,
           [where.id]
         )
       ).rows[0] ?? null) as never
+  );
+  // `applySongMusicTags` stores the scores and reads the genre back through Prisma.
+  dbMock.dbWrite.track.upsert.mockImplementation((async ({
+    where,
+    create,
+  }: {
+    where: { imageId: number };
+    create: { musicTags: unknown };
+  }) => {
+    await db.query(
+      `INSERT INTO "Track" ("imageId", "musicTags") VALUES ($1, $2)
+       ON CONFLICT ("imageId") DO UPDATE SET "musicTags" = EXCLUDED."musicTags"`,
+      [where.imageId, create.musicTags]
+    );
+    return {};
+  }) as never);
+  dbMock.dbWrite.track.findUnique.mockImplementation(
+    (async ({ where }: { where: { imageId: number } }) =>
+      (await db.query(`SELECT genre FROM "Track" WHERE "imageId" = $1`, [where.imageId])).rows[0] ??
+      null) as never
   );
   // `findOrCreateTagsByName` reads and creates tags through Prisma.
   dbMock.dbWrite.tag.findMany.mockImplementation(
@@ -384,6 +405,78 @@ describe('setSongGenre', () => {
 
     expect(await genreOf()).toBe('Metal');
     expect(await tagNames()).toEqual([]);
+  });
+});
+
+// The tagger's result for an "acoustic tropical pop" song: suggests Pop, K-Pop and Dance.
+const tropicalPop = {
+  durationSeconds: 150,
+  genres: [{ name: 'Pop', score: 0.3 }],
+  styles: [
+    { genre: 'Pop', name: 'Indie Pop', score: 0.2997 },
+    { genre: 'Pop', name: 'Ballad', score: 0.2769 },
+    { genre: 'Pop', name: 'K-pop', score: 0.2647 },
+    { genre: 'Electronic', name: 'Dance-pop', score: 0.2227 },
+    { genre: 'Electronic', name: 'Synth-pop', score: 0.1818 },
+  ],
+};
+
+describe('applySongMusicTags (the tagger result)', () => {
+  it('stores the scores, fills in the first suggested genre and attaches the top styles', async () => {
+    await applySongMusicTags(SONG, tropicalPop);
+
+    expect(await genreOf()).toBe('Pop');
+    expect(await tagNames()).toEqual(['ballad', 'dance-pop', 'indie pop', 'pop']);
+    const { rows } = await db.query<{ musicTags: unknown }>(
+      `SELECT "musicTags" FROM "Track" WHERE "imageId" = $1`,
+      [SONG]
+    );
+    expect(rows[0].musicTags).toEqual(tropicalPop);
+  });
+
+  it('skips a style the blocklist catches and still stores the scores', async () => {
+    const blocked = {
+      ...tropicalPop,
+      styles: [{ ...tropicalPop.styles[0], name: 'Badword' }, ...tropicalPop.styles.slice(1)],
+    };
+    await applySongMusicTags(SONG, blocked);
+
+    expect(await tagNames()).not.toContain('badword');
+    expect(await tagNames()).toContain('pop');
+    const { rows } = await db.query<{ musicTags: unknown }>(
+      `SELECT "musicTags" FROM "Track" WHERE "imageId" = $1`,
+      [SONG]
+    );
+    expect(rows[0].musicTags).toEqual(blocked);
+  });
+
+  it('leaves a genre the song already has', async () => {
+    await genre(owner, 'Jazz');
+    await applySongMusicTags(SONG, tropicalPop);
+
+    expect(await genreOf()).toBe('Jazz');
+  });
+
+  it('adds styles only while the song has room for tags', async () => {
+    for (const name of ['one', 'two', 'three', 'four']) await add(owner, name);
+    await applySongMusicTags(SONG, tropicalPop);
+
+    // Five besides the genre's own tag ("pop").
+    expect(await tagNames()).toEqual(['four', 'indie pop', 'one', 'pop', 'three', 'two']);
+  });
+
+  // The owner's genre lock: docs/features/music.md, "Genre and tags from the audio".
+  it('lets the owner move the genre only to another suggestion; a moderator, to any', async () => {
+    await applySongMusicTags(SONG, tropicalPop);
+
+    await expect(genre(owner, 'Metal')).rejects.toThrow(SONG_GENRE_NOT_SUGGESTED_MESSAGE);
+    expect(await genreOf()).toBe('Pop');
+
+    await genre(owner, 'K-Pop');
+    expect(await genreOf()).toBe('K-Pop');
+
+    await genre(moderator, 'Metal');
+    expect(await genreOf()).toBe('Metal');
   });
 });
 

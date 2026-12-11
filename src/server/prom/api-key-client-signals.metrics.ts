@@ -25,6 +25,19 @@ export const apiKeyMultiAccountClientCounter = registerInstrumentationMetric(
     })
 );
 
+// Personal API key authentications (src/server/auth/personal-key-auth-metrics.ts), behind the
+// `personal-key-auth-metrics` Flipt flag. Every label is a fixed set (PERSONAL_KEY_AUTH_LABELS there).
+export const personalKeyAuthCounter = registerInstrumentationMetric(
+  'civitai_personal_key_auth_total',
+  () =>
+    new client.Counter({
+      name: 'civitai_personal_key_auth_total',
+      help: 'Requests a personal (User) API key authenticated, by transport (header | query | other), key_format (legacy32hex | prefixed | other), route_group (download | api_v1 | trpc | other) and ua_family (an allowlist of client families, everything else other). Counted while the personal-key-auth-metrics flag is on. UNSAMPLED.',
+      labelNames: ['transport', 'key_format', 'route_group', 'ua_family'] as const,
+      registers: [instrumentationRegistry],
+    })
+);
+
 export const apiKeyUsedByRejectedClientCounter = registerInstrumentationMetric(
   'civitai_api_key_used_by_rejected_client_total',
   () =>

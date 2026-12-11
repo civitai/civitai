@@ -229,7 +229,10 @@ export function useClaimStarter() {
   const utils = trpc.useUtils();
   const mutation = trpc.treeFarm.claimStarter.useMutation({
     // The hang draft draws the ornament's art from user.getCosmetics.
-    onSuccess: () => refreshHeldCosmetics(utils),
+    onSuccess: () => {
+      void utils.treeFarm.getReadyCount.invalidate();
+      return refreshHeldCosmetics(utils);
+    },
     onError: (error) =>
       showErrorNotification({
         title: 'Unable to keep that ornament',

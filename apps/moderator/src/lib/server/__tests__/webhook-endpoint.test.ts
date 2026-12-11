@@ -63,6 +63,7 @@ function setEnv(vars: {
   KNIGHTS_TAG_REVIEW_TOKEN?: string;
   MOD_CASES_READ_TOKEN?: string;
   MOD_CASE_DETAIL_TOKEN?: string;
+  MOD_CASE_ACT_TOKEN?: string;
   XGUARD_INBOUND_TOKEN?: string;
 }) {
   for (const k of [
@@ -72,6 +73,7 @@ function setEnv(vars: {
     'KNIGHTS_TAG_REVIEW_TOKEN',
     'MOD_CASES_READ_TOKEN',
     'MOD_CASE_DETAIL_TOKEN',
+    'MOD_CASE_ACT_TOKEN',
     'XGUARD_INBOUND_TOKEN',
   ] as const) {
     delete process.env[k];
@@ -97,6 +99,7 @@ const saved = {
   KNIGHTS_TAG_REVIEW_TOKEN: process.env.KNIGHTS_TAG_REVIEW_TOKEN,
   MOD_CASES_READ_TOKEN: process.env.MOD_CASES_READ_TOKEN,
   MOD_CASE_DETAIL_TOKEN: process.env.MOD_CASE_DETAIL_TOKEN,
+  MOD_CASE_ACT_TOKEN: process.env.MOD_CASE_ACT_TOKEN,
   XGUARD_INBOUND_TOKEN: process.env.XGUARD_INBOUND_TOKEN,
 };
 

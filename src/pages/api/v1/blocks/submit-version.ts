@@ -116,7 +116,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     return;
   }
   const session = await getSessionFromBearerToken(apiKey);
-  recordPersonalApiKeyAuthentication(req, session);
+  recordPersonalApiKeyAuthentication(req, session, { token: apiKey, transport: 'header' });
   if (!session?.user) {
     res.status(401).json({ message: 'Invalid API key' });
     return;

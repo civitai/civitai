@@ -3472,6 +3472,10 @@ const REDIS_KEYS_UNPREFIXED = {
     // marker after one failed. See song-peaks.service.ts.
     SONG_PEAKS_RUNNING: 'packed:caches:song-peaks-running',
     SONG_PEAKS_FAILED: 'packed:caches:song-peaks-failed',
+    // `<prefix>:<songId>` — the workflow id of a song's music tagging still running, and a marker
+    // after one failed. See song-music-tags.service.ts.
+    SONG_TAGGING_RUNNING: 'packed:caches:song-tagging-running',
+    SONG_TAGGING_FAILED: 'packed:caches:song-tagging-failed',
     // `<prefix>:<blobId>` — an App Block media blob's scan verdict. See blobRatings.ts `readBlobState`.
     BLOCK_MEDIA_BLOB_STATE: 'packed:caches:block-media-blob-state',
     // `<prefix>:<blobId>` — set after a failed, timed-out or pending verdict read (see `BLOB_STATE_BACKOFF_SECONDS`).
@@ -3688,6 +3692,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // Tree Farm shipped-tree image id -> its ornament and people counts and first placers
     // (src/server/events/tree-farm/tree-card.ts).
     TREE_FARM_TREE_CARD: 'packed:caches:tree-farm-tree-card',
+    // `<prefix>:<userId>:<UTC date>` -> that player's ornaments ready to hang today, for the event
+    // strip (getMyReadyCount, src/server/events/tree-farm/tree-farm.service.ts).
+    TREE_FARM_READY_COUNT: 'packed:caches:tree-farm-ready-count',
     // Bearer-credential lookup: `<prefix>:<hash of the key>` -> the ApiKey row the bearer path
     // reads. Personal and system keys only, positive results only, short TTL, tombstoned on
     // revocation. See src/server/auth/api-key-principal-cache.ts.
@@ -3705,6 +3712,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<window>:<client address>:<apiKeyId>` — set-if-absent marker so that signal reports
     // a key from an address once per window. Plain string value, with a TTL.
     API_KEY_REJECTED_CLIENT_REPORTED: 'caches:api-key-rejected-client-reported',
+    // `<prefix>:<YYYY-MM-DD>` (UTC day) -> HyperLogLog of the ids of the personal API keys that
+    // authenticated through `?token=` that day; the users' ids in PERSONAL_KEY_QUERY_USERS. Ids
+    // only, never a key. A few days' TTL; see src/server/auth/personal-key-auth-metrics.ts.
+    PERSONAL_KEY_QUERY_KEYS: 'caches:personal-key-query-keys',
+    PERSONAL_KEY_QUERY_USERS: 'caches:personal-key-query-users',
   },
   RESEARCH: {
     RATINGS_COUNT: 'research:ratings-count',

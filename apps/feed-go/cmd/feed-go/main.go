@@ -612,6 +612,37 @@ func wireClientSignals(cfg *config.Config, r *auth.Resolver, cache redis.Univers
 	return true
 }
 
+// wirePersonalKeyAuth hands r the personal-key auth metrics (auth.PersonalKeyAuth) on the cache
+// cluster (cache, under prefix), counted in metrics, read behind auth.PersonalKeyAuthFlag in the
+// background, and reports whether it did: only when r resolves API keys and FLIPT_URL is set, and
+// never in eval mode nor with a frozen clock (its requests are replays). Flag read failures are
+// logged at most once a minute; a failed read keeps the last good value for flipt.DefaultMaxStale,
+// then reads off.
+func wirePersonalKeyAuth(ctx context.Context, cfg *config.Config, r *auth.Resolver, cache redis.UniversalClient, prefix string, metrics *server.Metrics, log *slog.Logger) (bool, error) {
+	if r == nil || r.APIKeys == nil || cfg.FliptURL == "" || cfg.Eval.Mode || !cfg.Eval.Now.IsZero() {
+		return false, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return false, err
+	}
+	sw := flipt.NewSwitch(func(ctx context.Context) (bool, error) { return fc.Boolean(ctx, auth.PersonalKeyAuthFlag) })
+	var lastLog time.Time
+	sw.OnError = func(err error) {
+		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+			lastLog = now
+			log.Warn("flag read failed; the last good value holds", "flag", auth.PersonalKeyAuthFlag, "err", err)
+		}
+	}
+	sw.Start(ctx)
+	r.PersonalKeyAuth = &auth.PersonalKeyAuth{
+		On: sw.On, Count: metrics.CountPersonalKeyAuth, Observe: metrics.ObservePersonalKeyQueryHLL,
+		Redis: cache, Prefix: prefix,
+	}
+	metrics.SeedPersonalKeyQueryHLL()
+	return true, nil
+}
+
 // keyMissFillOn is whether apiKeys wires the principal-cache miss fill: FEED_GO_BEARER_KEY_MISS_FILL
 // on, and never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and
 // a fill would read the primary and write the app's live cache at a frozen now.
@@ -950,6 +981,16 @@ func run(log *slog.Logger) error {
 		// Deferred: the signals in flight finish (each call is bounded) before the cache client closes.
 		defer resolver.ClientSignals.Wait()
 	}
+	// The personal-key auth metrics, behind their Flipt flag.
+	pka, err := wirePersonalKeyAuth(ctx, cfg, resolver, cache, cfg.CacheKeyPrefix, metrics, log)
+	if err != nil {
+		return err
+	}
+	log.Info("personal key auth metrics", "flag", auth.PersonalKeyAuthFlag, "active", pka, "eval_mode", cfg.Eval.Mode)
+	if resolver.PersonalKeyAuth != nil {
+		// Deferred: the adds in flight finish (each call is bounded) before the cache client closes.
+		defer resolver.PersonalKeyAuth.Wait()
+	}
 	// Without FEED_SERVICE_URL the Node app answers from Postgres (feedPrimaryAvailable() false: local
 	// development only); with the index flag mirrored on, those requests fall back here instead.
 	if cfg.FeedServiceURL != "" {
@@ -979,6 +1020,7 @@ func run(log *slog.Logger) error {
 			ImageID: cfg.V1ImagesServeImageID, ModelOnly: cfg.V1ImagesServeModelOnly, UnknownKeys: cfg.V1ImagesIgnoreUnknownKeys,
 			Tags: cfg.V1ImagesServeTags, BaseModels: cfg.V1ImagesServeBaseModels, WithTags: cfg.V1ImagesServeWithTags,
 			RepeatedFilters: cfg.V1ImagesServeRepeatedFilters, UnmappedSorts: cfg.V1ImagesServeUnmappedSorts,
+			HotAsReactions:    cfg.V1ImagesServeHotAsReactions,
 			AnswerRepeatedKey: cfg.V1ImagesAnswerRepeatedKey, AnswerInputBool: cfg.V1ImagesAnswerInputBool,
 			AnswerSort: cfg.V1ImagesAnswerSort, AnswerBaseModels: cfg.V1ImagesAnswerBaseModels,
 			AnswerInputNumber: cfg.V1ImagesAnswerInputNumber, AnswerInputUsername: cfg.V1ImagesAnswerInputUsername,
@@ -1345,6 +1387,14 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		log.Error("flag not read; every hubId request falls back", "flag", server.UserHubsFlag, "err", err)
 	}
+	// imageHotSort per viewer, for FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS. nil (the switch off, no
+	// FLIPT_URL, or a bad one): every `sort=Hot` request is handed back (v1-sort-hot-flag).
+	var imageHotSort server.UserFlagReader
+	if cfg.V1ImagesServeHotAsReactions {
+		if imageHotSort, err = flagReader(cfg, server.ImageHotSortFlag); err != nil {
+			log.Error("flag not read per viewer; every sort=Hot request is handed back", "flag", server.ImageHotSortFlag, "err", err)
+		}
+	}
 	// nil (no FLIPT_URL, or a bad one): only moderators see other users' songs.
 	music, err := musicReader(cfg)
 	if err != nil {
@@ -1540,6 +1590,7 @@ func run(log *slog.Logger) error {
 		V1MetaRateKeyPrefix: cfg.CacheKeyPrefix,
 		// FEED_GO_V1_IMAGES_SERVE_META_VIEWER: the flag read per viewer (genDataViewer).
 		GenerationDataViewer:          genDataViewer,
+		ImageHotSort:                  imageHotSort, // FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS: the flag read per viewer.
 		V1ImagesServeMetaViewer:       cfg.V1ImagesServeMetaViewer,
 		V1ImagesAnswerMetaRateLimited: cfg.V1ImagesAnswerMetaRateLimited,
 		RegionRules:                   cfg.RegionRules,
@@ -1931,6 +1982,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", cfg.V1ImagesIgnoreUnknownKeys)
 	log.Info("GET /api/v1/images input shapes", "FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS", cfg.V1ImagesServeRepeatedFilters,
 		"FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS", cfg.V1ImagesServeUnmappedSorts,
+		"FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS", cfg.V1ImagesServeHotAsReactions, "image_hot_sort_read", imageHotSort != nil,
 		"FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", cfg.V1ImagesAnswerRepeatedKey,
 		"FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL", cfg.V1ImagesAnswerInputBool,
 		"FEED_GO_V1_IMAGES_ANSWER_SORT", cfg.V1ImagesAnswerSort,
