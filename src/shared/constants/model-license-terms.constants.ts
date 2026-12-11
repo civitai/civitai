@@ -9,9 +9,8 @@ type LicensePermissions = {
 };
 
 /**
- * The eight license terms a model page lists, in its order and wording. Each names the stored
- * permission it reads, so the model page and the Search filter cannot disagree about what a term
- * means: `field` and `value` are what the models search index stores under `permissions.*`.
+ * The license terms a model page lists, in its order and wording. `field` and `value` are what the
+ * models search index stores under `permissions.*`, which the Search license filter matches on.
  */
 export const MODEL_LICENSE_TERMS = [
   {
