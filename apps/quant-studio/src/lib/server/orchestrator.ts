@@ -138,8 +138,7 @@ export async function requireQuant(token: string, workflowId: string): Promise<Q
 }
 
 /** A fresh signed URL for a ready quant's file, from the blob refresh route, which also renews the
- *  file's lifetime. Null only when the
- *  orchestrator no longer has the file. */
+ *  file's lifetime. Null only when the orchestrator no longer has the file. */
 export async function quantDownloadUrl(token: string, blobId: string): Promise<string | null> {
   const { data, error, response } = await refreshBlob({ client: client(token), path: { blobId } });
   if (data?.url) return data.url;

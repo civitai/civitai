@@ -95,6 +95,8 @@ async function download() {
 const ready = { id: 'b1', available: true };
 const askedForBlob = (asked: string[]) => asked.some((p) => p.includes('blob'));
 
+// The rule pinned here, "a quant is downloadable only while its source is", is stated in
+// civitai/civitai#12396 under "Download needs access to the source".
 describe('POST /api/quants/[id]/download', () => {
   it('returns a fresh url for a ready quant the user may still download', async () => {
     serve({ model: ready });

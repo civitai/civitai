@@ -12,8 +12,8 @@ export function mainAppOrigin(value = env.CIVITAI_URL): string {
 }
 
 /**
- * The origin to send the user's session cookie to: https only, or a local main app in
- * development. Anything else refuses rather than send it.
+ * The origin to send the user's session cookie to: https, or plain http only to localhost or
+ * 127.0.0.1. Anything else refuses rather than send it.
  */
 export function mainAppSessionOrigin(value = env.CIVITAI_URL): string {
   const url = new URL(mainAppOrigin(value));
