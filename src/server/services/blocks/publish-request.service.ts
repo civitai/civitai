@@ -92,6 +92,7 @@ import { deterministicBundleZip } from '~/server/services/blocks/bundle-zip';
 import type { ReleaseNotesDiff } from '~/server/services/blocks/app-release-notes.service';
 import { isPlatformOwnedPath } from '~/shared/utils/app-bundle-paths';
 import type { dbRead as DbReadClient } from '~/server/db/client';
+import type { SubmitAuth } from './first-party-autoship.logic';
 import { manifestDeclaresPage } from '~/shared/utils/app-manifest-page';
 import { isMatureContentRating } from '~/server/utils/server-domain';
 // Pure const (no env/Prisma) — the marketplace category taxonomy + type guard.
@@ -325,6 +326,8 @@ export type SubmitVersionParams = {
    * <owner>"). Refused unless the submitter is a moderator.
    */
   onBehalf?: OnBehalfSubmission;
+  /** The credential the route authenticated (`submitAuthFromCredential`); recorded on the row. */
+  submitAuth?: SubmitAuth;
   /**
    * The developer's "What's new" for this version: optional plain text, at most
    * `OFFSITE_CHANGELOG_MAX` characters. Screened like the off-site changelog and stored in
@@ -1805,6 +1808,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
           ...fileSummary,
           ...(sdkFloorRecorded ? { sdkFloor: sdkFloorRecorded } : {}),
           ...(onBehalf ? { onBehalf: { ...onBehalf, staffUserId: submittedByUserId } } : {}),
+          ...(params.submitAuth ? { submitAuth: params.submitAuth } : {}),
           ...(platformUpdatesRecorded ? { platformUpdatesMissing: platformUpdatesRecorded } : {}),
         } as object,
         manifestDiffSummary: manifestDiffSummary as object,
@@ -3714,12 +3718,13 @@ async function listingFactsForRequests(
  * queue renders as "AI: not run". A broken chip must never take the queue down with it.
  */
 async function agentReviewSummariesForRequests(
-  ids: string[]
+  ids: string[],
+  db?: typeof DbReadClient
 ): Promise<Map<string, AgentReviewSummary>> {
   const out = new Map<string, AgentReviewSummary>();
   if (ids.length === 0) return out;
   try {
-    const { dbRead } = await import('~/server/db/client');
+    const dbRead = db ?? (await import('~/server/db/client')).dbRead;
     const { agentReportSectionsOkSql } = await import('~/server/services/blocks/agent-report-sql');
     const rows = (await dbRead.$queryRaw`
       SELECT DISTINCT ON (r.publish_request_id)
@@ -3854,6 +3859,113 @@ export async function countPendingRequests(view: PendingQueueView = 'reviewable'
 }
 
 /**
+ * A pending row's review signals, by the queue's rules: holds, review preview, build gate, boot
+ * check and the agent review (with impersonation staleness). Shared by the queue and
+ * {@link readPendingReviewSignalsFromPrimary}, so the two cannot drift.
+ */
+function pendingRowReviewSignals(ctx: {
+  agentSummaries: Map<string, AgentReviewSummary> | null;
+  liveFingerprints: Map<string, string> | null;
+  holdCounts: Map<string, number> | null;
+  now: number;
+  bootCheckMode: ReviewBootCheckMode;
+}) {
+  // The impersonation check is STALE when the listing changed after it ran (a new app's draft
+  // or pending listing is edited in place); a stale check never fast-lanes the row.
+  const withStaleness = (id: string) => {
+    const summary = ctx.agentSummaries?.get(id) ?? null;
+    if (!summary) return null;
+    return {
+      ...summary,
+      impersonationStale: isImpersonationCheckStale(
+        summary.impersonationFingerprint,
+        ctx.liveFingerprints?.get(id) ?? null
+      ),
+    };
+  };
+  return (r: {
+    id: string;
+    slug: string;
+    deployState: string | null;
+    deployDetail: unknown;
+    deployUpdatedAt: Date | null;
+  }) => {
+    const { deployState, deployDetail, deployUpdatedAt } = r;
+    return {
+      // null: the holds could not be read (shown as unknown, never as clean).
+      openHoldCount: ctx.holdCounts ? ctx.holdCounts.get(r.slug) ?? 0 : null,
+      // The SAME reported state `getReviewStatus` gives the review page (one rule, including
+      // #8240's expiry from the build's start), so the queue chip and the page agree.
+      previewState: reportedReviewPreviewState(
+        deployState as never,
+        deployDetail as never,
+        deployUpdatedAt,
+        ctx.now
+      ),
+      // THE BUILD GATE, from the one rule (`reviewBuildGateOf`): Approve is offered only when
+      // `verified`, and the server refuses it otherwise.
+      buildGate: reviewBuildGateOfRow({
+        deployState: deployState as never,
+        deployDetail: deployDetail as never,
+      }),
+      // The review boot check's result + mode (never the rest of the detail), for the action
+      // bar's notices and the fast lane. Approve itself is refused by the build gate (an enforced
+      // failure is `preview-build-failed`), or by a boot-check hold or recorded failure left
+      // from before that (`checkReviewGatesBeforeApprove`).
+      previewBootCheck: reviewBootCheckSummary(
+        deployState as never,
+        parseReviewDetail(deployDetail as never)
+      ),
+      // Under a current `enforce` flag: no enforced pass yet ("Boot check not run").
+      previewBootCheckUnverified: bootCheckNotVerified(
+        ctx.bootCheckMode,
+        reviewBootCheckSummary(deployState as never, parseReviewDetail(deployDetail as never))
+      ),
+      // Absent (not null) when the viewer has no agentic surface: the chip is hidden, not
+      // "not run". `null` = the surface is on and this request has no report.
+      ...(ctx.agentSummaries ? { agentReview: withStaleness(r.id) } : {}),
+    };
+  };
+}
+
+/**
+ * ONE pending request's review signals ({@link pendingRowReviewSignals}), read from the PRIMARY:
+ * for a decision taken right after the agent's report and its checks were written, where a
+ * replica may not have caught up. `null` when the request is not pending.
+ */
+export async function readPendingReviewSignalsFromPrimary(publishRequestId: string) {
+  const { dbWrite } = await import('~/server/db/client');
+  // primary: read right after the agent's report and its checks were written.
+  const row = await dbWrite.appBlockPublishRequest.findUnique({
+    where: { id: publishRequestId },
+    select: {
+      id: true,
+      slug: true,
+      appBlockId: true,
+      status: true,
+      deployState: true,
+      deployDetail: true,
+      deployUpdatedAt: true,
+    },
+  });
+  if (!row || row.status !== 'pending') return null;
+  const { getOpenHoldCountsBySlug } = await import('./publish-request-holds.service');
+  const [agentSummaries, liveFingerprints, holdCounts, bootCheckMode] = await Promise.all([
+    agentReviewSummariesForRequests([row.id], dbWrite),
+    liveListingFingerprints(dbWrite, [row]),
+    getOpenHoldCountsBySlug(dbWrite, [row.slug]),
+    currentBootCheckMode(),
+  ]);
+  return pendingRowReviewSignals({
+    agentSummaries,
+    liveFingerprints,
+    holdCounts,
+    now: Date.now(),
+    bootCheckMode,
+  })(row);
+}
+
+/**
  * Mod queue: paginated list of publish requests in status='pending',
  * oldest first (FIFO). Includes the submitter's basic profile so the
  * review UI doesn't round-trip per row.
@@ -3930,21 +4042,15 @@ export async function listPendingRequests(
         items.map((r) => r.id)
       ),
     ]);
-  // The impersonation check is STALE when the listing changed after it ran (a new app's draft
-  // or pending listing is edited in place); a stale check never fast-lanes the row.
-  const withStaleness = (id: string) => {
-    const summary = agentSummaries?.get(id) ?? null;
-    if (!summary) return null;
-    return {
-      ...summary,
-      impersonationStale: isImpersonationCheckStale(
-        summary.impersonationFingerprint,
-        liveFingerprints?.get(id) ?? null
-      ),
-    };
-  };
   const now = Date.now();
   const bootCheckMode = await currentBootCheckMode();
+  const signalsFor = pendingRowReviewSignals({
+    agentSummaries,
+    liveFingerprints,
+    holdCounts,
+    now,
+    bootCheckMode,
+  });
   return {
     items: items.map(
       ({
@@ -3961,27 +4067,7 @@ export async function listPendingRequests(
           { sourceCommit, sourceDirty },
           actionsRuns.get(r.id)
         ),
-        // null: the holds could not be read (shown as unknown, never as clean).
-        openHoldCount: holdCounts ? holdCounts.get(r.slug) ?? 0 : null,
-        // The SAME reported state `getReviewStatus` gives the review page (one rule, including
-        // #8240's expiry from the build's start), so the queue chip and the page agree.
-        previewState: reportedReviewPreviewState(deployState, deployDetail, deployUpdatedAt, now),
-        // THE BUILD GATE, from the one rule (`reviewBuildGateOf`): Approve is offered only when
-        // `verified`, and the server refuses it otherwise.
-        buildGate: reviewBuildGateOfRow({ deployState, deployDetail }),
-        // The review boot check's result + mode (never the rest of the detail), for the action
-        // bar's notices and the fast lane. Approve itself is refused by the build gate (an enforced
-        // failure is `preview-build-failed`), or by a boot-check hold or recorded failure left
-        // from before that (`checkReviewGatesBeforeApprove`).
-        previewBootCheck: reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail)),
-        // Under a current `enforce` flag: no enforced pass yet ("Boot check not run").
-        previewBootCheckUnverified: bootCheckNotVerified(
-          bootCheckMode,
-          reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail))
-        ),
-        // Absent (not null) when the viewer has no agentic surface: the chip is hidden, not
-        // "not run". `null` = the surface is on and this request has no report.
-        ...(agentSummaries ? { agentReview: withStaleness(r.id) } : {}),
+        ...signalsFor({ id: r.id, slug: r.slug, deployState, deployDetail, deployUpdatedAt }),
         // BigInt isn't JSON-serializable through tRPC's default transformer;
         // surface as a string. UI can format with Intl.NumberFormat.
         bundleSizeBytes: r.bundleSizeBytes.toString(),
@@ -4217,6 +4303,8 @@ export type ApproveRequestParams = {
    */
   agentReviewRequired?: boolean;
   agentReviewOverrideReason?: string | null;
+  /** Set only by `maybeAutoApproveFirstParty`, never from a request body. */
+  firstPartyAutoship?: { impersonatedBy: number; version: string };
 };
 
 export type ApproveRequestResult = {
@@ -5788,6 +5876,7 @@ async function approveRequestUnderClaim(
       screenshots: storedScreenshots as object,
       priorVersion,
       priorListing,
+      firstPartyAutoship: params.firstPartyAutoship,
     })
   );
   // A held version must not build, deploy or be announced; a moderator clears the hold first.
@@ -6928,6 +7017,26 @@ async function reviewRepoAlreadyHoldsTree(
       if (existing !== gitBlobSha(file.content)) return false;
     }
     return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the in-review repo's HEAD holds exactly a ZIP-submitted request's stored bundle: what
+ * the preview and agent review built against is what `approveRequest` ships. `false` on any doubt
+ * (no bundle, unreadable bundle, any tree difference or read error).
+ */
+export async function reviewRepoHoldsRequestBundle(request: {
+  slug: string;
+  bundleKey: string;
+}): Promise<boolean> {
+  if (!request.bundleKey) return false;
+  try {
+    return await reviewRepoAlreadyHoldsTree(
+      request.slug,
+      await fetchAndExtractBundleFiles(request.bundleKey)
+    );
   } catch {
     return false;
   }

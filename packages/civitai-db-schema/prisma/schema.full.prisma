@@ -1779,6 +1779,7 @@ model ModActivity {
   @@index([entityType, entityId, createdAt])
   @@index([userId, createdAt])
   @@index([createdAt])
+  @@index([activity, createdAt])
 }
 
 /// Which moderator is answering a Civitai Moderation thread, so two never reply at once. Expires
