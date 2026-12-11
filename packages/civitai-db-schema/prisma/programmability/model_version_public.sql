@@ -20,19 +20,19 @@
 --   apply them.
 -- - model not soft-deleted. Redundant with status today (a delete sets status 'Deleted', a publish
 --   clears "deletedAt"), kept so a row left half-written stays hidden.
--- Stricter than the site's listing, which does not read these; other public surfaces do, and the
--- consumer this was written for already applied them:
--- - not unlisted, not a ToS violation, not minor-flagged (the site hides minor-flagged models only
---   at mature browsing levels); the owner is not deleted or banned (a ban unpublishes the owner's
---   models unless the moderator opts out).
+-- Stricter than the site's anonymous listing (some other public surfaces apply these):
+-- - not unlisted, not a ToS violation (the listing reads neither), not minor-flagged (the listing
+--   hides minor-flagged models only at mature browsing levels); the owner is not deleted or banned
+--   (a ban unpublishes the owner's models unless the moderator opts out).
+-- A consumer may rely on these: relaxing one widens what every consumer serves.
 -- Left to the consumer, because they depend on the viewer's settings: the browsing level
 -- ("nsfwLevel", "nsfw", mature-restricted base models), hidden users/models/tags, blocked users.
 -- Not here either: usage gates (paid or early access, usageControl, weights locks), which decide
 -- what a viewer may download, not whether the version is listed.
--- Not security_barrier, so the planner can inline it. The cost: a role with SELECT on it and the
--- right to create a function (e.g. in pg_temp) can make the planner call that function on rows
--- the joins below later drop, and so learn the ids of versions this view hides. Only ids, and only
--- to a role that already reads the view; a consumer that must not learn even those needs
+-- Not security_barrier, so the planner can inline it. The cost: a role that reads it can, by
+-- default, create a temporary function (TEMP and USAGE on SQL/plpgsql go to PUBLIC) and make the
+-- planner call it on rows the joins below later drop, and so learn the ids of versions this view
+-- hides (only ids). A consumer that must not learn even those needs TEMP revoked from it, or
 -- security_barrier and a plan re-check.
 -- It depends on every column it names: a later migration that drops or retypes one of them must
 -- drop or replace this view first (and tell its consumers).

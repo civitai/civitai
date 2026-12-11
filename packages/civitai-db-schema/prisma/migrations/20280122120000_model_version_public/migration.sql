@@ -5,7 +5,7 @@
 -- two differ.
 --
 -- NOT AUTO-APPLIED: a human runs this file by hand (see CLAUDE.md -> Database), dev first, then
--- production. Nothing in this repo reads the view yet, so it can be applied at any time.
+-- production. Nothing in the site depends on it, so it can be applied at any time.
 --
 -- Apply it as the owner of the site tables (the role that owns "ModelVersion"). The view runs with
 -- its owner's rights, so a consumer's access must not hang on a personal role's grants; and only
