@@ -848,6 +848,9 @@ const featureFlags = createFeatureFlags({
   // Placer notes on Tree Farm ornaments. Read with no user. `['public']`: ON when the key is absent or
   // Flipt is down; creating it disabled turns new notes off at once, without a deploy.
   treeFarm2026Notes: { availability: ['public'], fliptKey: 'tree-farm-2026-notes' },
+  // Tree Farm private trees: planting (a Buzz charge) and joining by invite. Hanging on, and
+  // shipping, a paid private tree are never gated.
+  treeFarm2026Private: { availability: [], fliptKey: 'tree-farm-2026-private' },
   // Read through useHatTurfFeed, which also checks the event is playable.
   hatTurfFeedCard: { availability: ['mod'], fliptKey: 'hat-turf-feed-card' },
   // The Hat Turf feed sorts and Show filters; checked TOGETHER with `hatTurfFeedCard`, so testers can

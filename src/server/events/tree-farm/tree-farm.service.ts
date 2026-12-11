@@ -52,7 +52,15 @@ const EVENT = TREE_FARM_2026_EVENT;
 export const TREE_FARM_PLACER_LOCK = 0x74ee0010;
 const LOCK_TIMEOUT = '3s';
 
-export type EventTreeStatus = 'generating' | 'ready' | 'line' | 'full' | 'shipped' | 'failed';
+export type EventTreeStatus =
+  | 'generating'
+  | 'ready'
+  | 'line'
+  | 'full'
+  | 'private_open'
+  | 'private_full'
+  | 'shipped'
+  | 'failed';
 
 /**
  * The no-viewer machinery switch: the line job, generation and the tree lookup in sticker
@@ -75,7 +83,7 @@ export async function findEventTreeByImage(imageId: number) {
   return tree ?? null;
 }
 
-async function assertCanPlayTreeFarm(userId: number, isModerator?: boolean) {
+export async function assertCanPlayTreeFarm(userId: number, isModerator?: boolean) {
   const access = await getEventAccess(treefarm2026, { id: userId, isModerator });
   if (!canPlayEvent(access)) throw throwAuthorizationError('The Tree Farm is closed');
 
@@ -122,7 +130,15 @@ export async function placeOrnament({
 }: PlaceOrnamentInput) {
   if (hasTrack) throw throwBadRequestError('Ornaments hang still');
   await assertCanPlayTreeFarm(placerId, placerIsModerator);
-  await assertCanPlace({ ownerId: constants.system.officialUserId, placerId });
+  // A private tree is its sponsor's, so blocks between sponsor and placer apply. The placement row
+  // stays OFFICIAL's either way (see the create below).
+  const [owner] = await dbWrite.$queryRaw<{ sponsorId: number | null }[]>`
+    SELECT "sponsorId" FROM "EventTree" WHERE "imageId" = ${imageId} AND event = ${EVENT}
+  `;
+  await assertCanPlace({
+    ownerId: owner?.sponsorId ?? constants.system.officialUserId,
+    placerId,
+  });
 
   // Refused at write: a note that fails the text checks never lands.
   const comment = normalizeStickerComment(data.comment);
@@ -177,9 +193,23 @@ export async function placeOrnament({
       FOR UPDATE
     `;
     if (!tree) throw throwBadRequestError('That is not a tree on the line');
-    if (tree.status === 'full') throw throwBadRequestError('This tree is loading onto the truck');
+    if (tree.status === 'full' || tree.status === 'private_full')
+      throw throwBadRequestError('This tree is loading onto the truck');
     if (tree.status === 'shipped') throw throwBadRequestError('This tree has shipped');
-    if (tree.status !== 'line') throw throwBadRequestError('That is not a tree on the line');
+    const isPrivate = tree.status === 'private_open';
+    if (tree.status !== 'line' && !isPrivate)
+      throw throwBadRequestError('That is not a tree on the line');
+    // The only gate on a private tree: tree images skip the placement visibility check.
+    if (isPrivate) {
+      const [member] = await tx.$queryRaw<{ ok: boolean }[]>`
+        SELECT EXISTS (
+          SELECT 1 FROM "EventTreeMember"
+          WHERE "treeId" = ${tree.id} AND "userId" = ${placerId} AND "removedAt" IS NULL
+        ) AS ok
+      `;
+      if (!member?.ok)
+        throw throwAuthorizationError('Only friends invited to this tree can hang on it');
+    }
 
     const ornaments = await countOrnaments(tx, imageId);
     const [hungToday] = await tx.$queryRaw<{ hung: boolean }[]>`
@@ -234,7 +264,8 @@ export async function placeOrnament({
     const full = ornaments + 1 >= TREE_CAPACITY;
     const [filled] = full
       ? await tx.$queryRaw<{ fullAt: Date }[]>`
-          UPDATE "EventTree" SET status = 'full', "fullAt" = now() WHERE id = ${tree.id}
+          UPDATE "EventTree" SET status = ${isPrivate ? 'private_full' : 'full'}, "fullAt" = now()
+          WHERE id = ${tree.id}
           RETURNING "fullAt"
         `
       : [];

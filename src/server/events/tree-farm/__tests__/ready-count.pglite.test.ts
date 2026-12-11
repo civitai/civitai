@@ -30,9 +30,11 @@ const { TREE_FARM_2026_EVENT: EVENT, TREE_FARM_2026_STARTS_AT } = await import(
   '~/shared/constants/treefarm2026.constants'
 );
 
-const MIGRATION = path.resolve(
-  __dirname,
-  '../../../../../packages/civitai-db-schema/prisma/migrations/20271231181500_event_tree/migration.sql'
+const MIGRATIONS = ['20271231181500_event_tree', '20280115130000_event_tree_private'].map((name) =>
+  path.resolve(
+    __dirname,
+    `../../../../../packages/civitai-db-schema/prisma/migrations/${name}/migration.sql`
+  )
 );
 const SCHEMA = `
   CREATE TYPE "CosmeticType" AS ENUM ('Sticker');
@@ -79,7 +81,7 @@ let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 
 beforeAll(async () => {
   h = await startPglitePrisma(SCHEMA);
-  await h.pg.exec(readFileSync(MIGRATION, 'utf8'));
+  for (const migration of MIGRATIONS) await h.pg.exec(readFileSync(migration, 'utf8'));
 });
 afterAll(async () => {
   vi.useRealTimers();
@@ -114,7 +116,7 @@ beforeEach(async () => {
     key === `${EVENT}:line:fresh-trees` ? '77' : null) as never);
 
   await h.pg.exec(
-    `TRUNCATE "User", "Cosmetic", "UserCosmetic", "Image", "Placement", "EventTree" RESTART IDENTITY`
+    `TRUNCATE "User", "Cosmetic", "UserCosmetic", "Image", "Placement", "EventTreeMember", "EventTree" RESTART IDENTITY`
   );
   await h.pg.exec(`INSERT INTO "User" (id) VALUES (${PLAYER})`);
   for (const id of ORNAMENTS) {

@@ -45,9 +45,11 @@ vi.mock('~/server/flipt/tester-segment', async () => {
   return (await import('~/test-utils/testerFlagFake')).testerFlagModule;
 });
 
-const MIGRATION = path.resolve(
-  __dirname,
-  '../../../../packages/civitai-db-schema/prisma/migrations/20271231181500_event_tree/migration.sql'
+const MIGRATIONS = ['20271231181500_event_tree', '20280115130000_event_tree_private'].map((name) =>
+  path.resolve(
+    __dirname,
+    `../../../../packages/civitai-db-schema/prisma/migrations/${name}/migration.sql`
+  )
 );
 const SCHEMA = `
   CREATE TYPE "CosmeticType" AS ENUM ('Sticker');
@@ -113,7 +115,7 @@ beforeAll(async () => {
   await getFeatureFlagsAsync({});
   h = await startPglitePrisma(SCHEMA);
   kyselyPg.db = h.pg;
-  await h.pg.exec(readFileSync(MIGRATION, 'utf8'));
+  for (const migration of MIGRATIONS) await h.pg.exec(readFileSync(migration, 'utf8'));
 });
 afterAll(async () => {
   await h?.stop();
@@ -129,7 +131,7 @@ beforeEach(async () => {
   );
 
   await h.pg.exec(
-    `TRUNCATE "EventTree", "Placement", "Image", "User", "Cosmetic", "UserCosmetic" RESTART IDENTITY`
+    `TRUNCATE "EventTreeMember", "EventTree", "Placement", "Image", "User", "Cosmetic", "UserCosmetic" RESTART IDENTITY`
   );
   await h.pg.exec(`INSERT INTO "User" (id) VALUES (${PLAYER})`);
   await h.pg.exec(`INSERT INTO "Image" (id) VALUES (${TREE_IMAGE}), (${OTHER_IMAGE})`);
