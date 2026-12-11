@@ -104,7 +104,10 @@ export const MATURE_BROWSING_LEVELS = 4 | 8 | 16;
  */
 export const ABSENT_VIEWER_BROWSING_LEVEL = 1;
 
-/** The Flipt flag, evaluated for the moderator, that lets a block token minted under impersonation be exchanged. */
+/**
+ * The Flipt flag, evaluated for the moderator, that lets a block token minted under impersonation be exchanged.
+ * The same key as the main app's `FLIPT_FEATURE_FLAGS.APP_BLOCKS_IMPERSONATION`: one brake for both.
+ */
 export const IMPERSONATED_EXCHANGE_FLAG = 'app-blocks-impersonation';
 
 /** The longest a token exchanged from an impersonated block token lives. */
@@ -442,8 +445,6 @@ export async function handleBlockTokenExchange(input: BlockExchangeInput): Promi
     if (!issuer || !tokenSigner)
       return refuse('server_error', 'issuer or signing key not configured');
     const iat = Math.floor(Date.now() / 1000);
-    // An impersonated block token never outlives its impersonation (`verifyBlockTokenForExchange`), so its
-    // `exp` already bounds this one by it.
     const exp = Math.min(
       block.exp,
       iat + (block.impersonation ? IMPERSONATED_EXCHANGED_TOKEN_MAX_TTL : EXCHANGED_TOKEN_MAX_TTL)

@@ -38,7 +38,8 @@ export async function isImpersonationBrakeOn(moderatorId: number): Promise<boole
 
 /**
  * The moderator may still act as this account now: the pair is allowlisted and the brake reads
- * on (on PERMITS act-as). null: the brake read failed. Callers refuse on anything but true.
+ * on. An unreadable flag reads as off (false); null only when the read throws. Callers refuse on
+ * anything but true.
  */
 export async function isStaffActAsStillAllowed(
   moderatorId: number,

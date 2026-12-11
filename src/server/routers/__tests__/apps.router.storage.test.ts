@@ -1943,6 +1943,7 @@ describe('apps.mod.* mount seam', () => {
 
 describe('apps.storage writes under staff act-as', () => {
   const MOD = 5;
+  const poolQuery = () => vi.mocked(mockPool.query as (sql: string) => Promise<unknown>);
   const staff = () => validClaims({ impersonatedBy: MOD, staffActAs: true });
   const write = (op: 'set' | 'delete') => {
     const caller = appsRouter.createCaller(fakeCtx() as never);
@@ -1981,7 +1982,7 @@ describe('apps.storage writes under staff act-as', () => {
 
   it('a write runs while the pair holds and the brake is on', async () => {
     mockVerifyBlockToken.mockResolvedValue(staff());
-    mockPool.query
+    poolQuery()
       .mockResolvedValueOnce({ rows: [{ used_bytes: '0', row_count: '0' }], rowCount: 1 })
       .mockResolvedValueOnce(sizeProbe());
     expect((await write('set')).ok).toBe(true);
@@ -1990,7 +1991,7 @@ describe('apps.storage writes under staff act-as', () => {
 
   it('a write without impersonation never reads the brake', async () => {
     mockVerifyBlockToken.mockResolvedValue(validClaims());
-    mockPool.query
+    poolQuery()
       .mockResolvedValueOnce({ rows: [{ used_bytes: '0', row_count: '0' }], rowCount: 1 })
       .mockResolvedValueOnce(sizeProbe());
     expect((await write('set')).ok).toBe(true);
