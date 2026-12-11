@@ -37,6 +37,9 @@ var idCredentialReasonsWant = []string{
 	"bearer-key-cache-shape",
 	"bearer-last-used",
 	"bearer-last-used-busy",
+	"v1-models-block-oauth-dev",
+	"v1-models-block-oauth-app",
+	"v1-models-block-oauth-read",
 }
 
 // A block JWT on a public `[id]` request (FEED_GO_V1_BEARER_AUTH on): the route ends in

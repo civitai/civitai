@@ -669,6 +669,18 @@ type Config struct {
 	// sort answers. Inert without FEED_GO_INFINITE_SERVE_CREDENTIAL. Off, the refused-Origin path's
 	// `bearer-scoped-key` hand-back carries the safe detail `origin`.
 	InfiniteServeCredentialPaths bool
+	// InfiniteAnswerUnknownKey is FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY (default off; acts only with
+	// FEED_GO_BEARER_AUTH and FEED_GO_BEARER_KEY_MISS_FILL): on image.getInfinite, an API key the primary
+	// has no ApiKey row for is read as no session, as createContext reads it
+	// (server.Server.InfiniteAnswerUnknownKey): the signed-out answer, and on a foreign Origin the app's
+	// origin refusal. Off, the `bearer-key-unknown` fallback.
+	InfiniteAnswerUnknownKey bool
+	// InfiniteServeOAuthKey is FEED_GO_INFINITE_SERVE_OAUTH_KEY (default off; acts only with
+	// FEED_GO_INFINITE_SERVE_CREDENTIAL and FEED_GO_BEARER_KEY_MISS_FILL): on image.getInfinite, a key
+	// the app never caches (an OAuth client's key, an `Access` token) read from its primary row and
+	// decided as enforceTokenScope decides it (server.Server.InfiniteServeOAuthKey). Off, the
+	// `bearer-key-uncacheable` fallback.
+	InfiniteServeOAuthKey bool
 	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll, an API
 	// key that is not a full-scope personal key is decided as createContext and enforceTokenScope decide
 	// it (server.Server.GetAllServeCredential) instead of the `bearer-scoped-key` hand-back, on every path
@@ -700,6 +712,15 @@ type Config struct {
 	// bearer with a space or tab inside it looked up as any bearer, as withBlockScope's lookup does,
 	// instead of handed back (`bearer-malformed`). Read with FEED_GO_V1_BEARER_AUTH only.
 	V1ModelsIDServeBearerSpace bool
+	// V1ModelsIDServeBearerLatin1 is FEED_GO_V1_MODELS_ID_SERVE_BEARER_LATIN1 (default off): an `[id]`
+	// bearer holding a byte above 0x7f read as withBlockScope reads it (latin-1, JS-trimmed) and looked
+	// up as any bearer, instead of handed back (`bearer-malformed`). Read with FEED_GO_V1_BEARER_AUTH only.
+	V1ModelsIDServeBearerLatin1 bool
+	// V1ModelsIDServeOAuthKey is FEED_GO_V1_MODELS_ID_SERVE_OAUTH_KEY (default off; acts only with
+	// FEED_GO_BEARER_KEY_MISS_FILL): an `[id]` key the app never caches (an OAuth client's key, an
+	// `Access` token) read from its primary row and decided as withBlockScope decides it, instead of
+	// handed back (`bearer-key-uncacheable`). Read with FEED_GO_V1_BEARER_AUTH only.
+	V1ModelsIDServeOAuthKey bool
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images`, every
 	// OPTIONS included.
 	V1ImagesServeMethods bool
@@ -1157,6 +1178,8 @@ func Load() (*Config, error) {
 		InfiniteAnswerInputSort:             boolEnv("FEED_GO_INFINITE_ANSWER_INPUT_SORT", false),
 		InfiniteServeCredential:             boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL", false),
 		InfiniteServeCredentialPaths:        boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", false),
+		InfiniteAnswerUnknownKey:            boolEnv("FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY", false),
+		InfiniteServeOAuthKey:               boolEnv("FEED_GO_INFINITE_SERVE_OAUTH_KEY", false),
 		GetAllServeCredential:               boolEnv("FEED_GO_GETALL_SERVE_CREDENTIAL", false),
 		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
@@ -1166,6 +1189,8 @@ func Load() (*Config, error) {
 		V1ModelsAnswerMethod:          boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
 		V1ModelsIDServeMethods:        boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
 		V1ModelsIDServeBearerSpace:    boolEnv("FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE", false),
+		V1ModelsIDServeBearerLatin1:   boolEnv("FEED_GO_V1_MODELS_ID_SERVE_BEARER_LATIN1", false),
+		V1ModelsIDServeOAuthKey:       boolEnv("FEED_GO_V1_MODELS_ID_SERVE_OAUTH_KEY", false),
 		V1ImagesServeMethods:          boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
 		V1ModelsAnswerAuthOnly:        boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
 		V1ModelsAnswerPageLimit:       boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
