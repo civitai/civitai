@@ -4176,12 +4176,16 @@ export const validateContestCollectionEntry = async ({
     if (blocked) throw throwBadRequestError('This challenge is not available.');
   }
 
-  // No moderator exception: no one but the uploader would see the entry in the contest.
   if (imageIds.length > 0) {
     const entryImages = await dbRead.image.findMany({
       where: { id: { in: imageIds } },
-      select: { nsfwLevel: true, modelRestricted: true },
+      select: { userId: true, nsfwLevel: true, modelRestricted: true },
     });
+    // Runs before this function charges the entry fee; a refusal after the charge keeps the fee.
+    if (!isModerator && entryImages.some((image) => image.userId !== userId)) {
+      throw throwBadRequestError('You can only submit your own images to a contest.');
+    }
+    // No moderator exception: no one but the uploader would see the entry in the contest.
     if (entryImages.some(isRestrictedImage)) {
       throw throwBadRequestError(
         `This image can't be entered: ${RESTRICTED_IMAGE_REASON}. Please enter a different image.`
