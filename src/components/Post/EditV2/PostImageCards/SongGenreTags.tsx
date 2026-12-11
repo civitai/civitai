@@ -41,9 +41,9 @@ function useSetSongStored(id: number) {
     });
 }
 
-// How often, and how many times, the editor asks again while the tagger runs.
+// How often, and for how long after the editor opens, it asks again while the tagger runs.
 const TAGGING_POLL_MS = 3000;
-const TAGGING_POLL_LIMIT = 40;
+const TAGGING_WAIT_MS = 2 * 60 * 1000;
 
 /**
  * A song's genre, required to publish. The tagger fills it in from the audio; its owner may only
@@ -53,19 +53,20 @@ export function SongGenreSelect({ image }: { image: PostEditImageDetail }) {
   const { id } = image;
   const genre = image.genre ?? undefined;
   const setStored = useSetSongStored(id);
+  const [askedAt] = useState(Date.now);
+  // Polling and the select read the same answer time, so the select never waits on a poll that stopped.
+  const waiting = (updatedAt: number) => updatedAt - askedAt < TAGGING_WAIT_MS;
   const {
     data: tagging,
     isError,
-    dataUpdateCount,
+    dataUpdatedAt,
   } = trpc.post.getSongGenreOptions.useQuery(
     { id },
     {
       // Read fresh on each mount: the genre and tags it carries change as the owner edits them.
       staleTime: 0,
       refetchInterval: (query) =>
-        query.state.data?.pending && query.state.dataUpdateCount < TAGGING_POLL_LIMIT
-          ? TAGGING_POLL_MS
-          : false,
+        query.state.data?.pending && waiting(query.state.dataUpdatedAt) ? TAGGING_POLL_MS : false,
     }
   );
   // The tagger may fill in the genre and tags after the editor loaded the song.
@@ -76,8 +77,7 @@ export function SongGenreSelect({ image }: { image: PostEditImageDetail }) {
   }, [tagging]);
   // A failed ask, or a tagger still running when polling stops, leaves the genre to the owner: an
   // untagged song takes any genre.
-  const detecting =
-    !isError && (!tagging || (tagging.pending && dataUpdateCount < TAGGING_POLL_LIMIT));
+  const detecting = !isError && (!tagging || (tagging.pending && waiting(dataUpdatedAt)));
   const options =
     tagging && !tagging.pending
       ? tagging.options

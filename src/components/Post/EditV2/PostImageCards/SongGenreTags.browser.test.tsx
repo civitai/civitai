@@ -29,7 +29,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       'post.addSongTag': { useMutation: () => ({ mutate: mocks.addTag, isPending: false }) },
       'post.removeSongTag': { useMutation: () => ({ mutate: mocks.removeTag, isPending: false }) },
       'post.getSongGenreOptions': {
-        useQuery: () => ({ ...mocks.tagging, dataUpdateCount: mocks.tagging.data ? 1 : 0 }),
+        useQuery: () => ({ ...mocks.tagging, dataUpdatedAt: mocks.tagging.data ? Date.now() : 0 }),
       },
       'post.searchSongTags': {
         useQuery: () => ({
