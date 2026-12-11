@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { offeredSearchTargets } from '~/components/AutocompleteSearch/autocomplete-filters';
 import { buildFeedSearchUrl } from '~/components/AutocompleteSearch/autocomplete-query';
-import { feedSearchPathname, pageSearchFor } from '~/components/Search/search-target';
+import {
+  feedSearchPathname,
+  pageSearchFor,
+  searchSectionFor,
+} from '~/components/Search/search-target';
 
 // The header search's 3D Models target: its dropdown answers from `semanticModel3DSearch.search`,
 // and Enter lands on /3d-models, whose feed answers `?query=`.
@@ -26,9 +30,10 @@ describe('the 3D Models target', () => {
     expect(feedSearchPathname({}, 'model3d')).toBeUndefined();
   });
 
-  it('keeps the plain page search on /3d-models itself', () => {
-    expect(pageSearchFor({ semanticModel3DSearch: true }, '/3d-models')).toEqual({
-      placeholder: 'Search 3D models',
-    });
+  // Justin, 2026-12-11: /3d-models gets the category picker every other section has.
+  it('gives /3d-models the index search with the 3D Models target picked', () => {
+    expect(pageSearchFor({ semanticModel3DSearch: true }, '/3d-models')).toBeUndefined();
+    expect(searchSectionFor('/3d-models', { semanticModel3DSearch: true })).toBe('model3d');
+    expect(searchSectionFor('/3d-models', {})).toBe('3d-models');
   });
 });

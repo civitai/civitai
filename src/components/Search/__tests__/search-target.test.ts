@@ -149,10 +149,6 @@ describe('pageSearchFor', () => {
     expect(pageSearchFor({ pageSearch: true }, '/shop')).toEqual({
       placeholder: 'Search the shop',
     });
-    expect(pageSearchFor({ semanticModel3DSearch: true }, '/3d-models')).toEqual({
-      placeholder: 'Search 3D models',
-    });
-    expect(pageSearchFor({ pageSearch: true }, '/3d-models')).toBeUndefined();
   });
 
   it("searches a creator's posts and collections tabs by their route pattern", () => {

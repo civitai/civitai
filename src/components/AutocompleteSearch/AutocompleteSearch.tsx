@@ -212,7 +212,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
         rightSectionProps={{
           className: classes.targetSelectorRightSection,
         }}
-        maxDropdownHeight={280}
+        withScrollArea={false}
         data={enabledTargets}
         rightSection={<IconChevronDown size={16} color="currentColor" />}
         style={{ flexShrink: 1 }}

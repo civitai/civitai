@@ -139,11 +139,13 @@ export function searchSectionFromPath(path: string) {
 
 /**
  * The section the header bar's target follows: on /videos, the Images target, whose search there
- * runs on the video index; on /music, the Songs target while the bar offers it.
+ * runs on the video index; on /music and /3d-models, the Music and 3D Models targets while the bar
+ * offers them.
  */
 export function searchSectionFor(path: string, features: FeedSearchFlags) {
   const section = searchSectionFromPath(path);
   if (section === 'music' && features.music) return 'songs';
+  if (section === '3d-models' && features.semanticModel3DSearch) return 'model3d';
   return section === 'videos' && videoFeedSearchOn(features) ? 'images' : section;
 }
 
@@ -172,7 +174,6 @@ type PageSearchFlags = Partial<
 const PAGE_SEARCH: Record<string, { flag: keyof PageSearchFlags; placeholder: string }> = {
   '/challenges': { flag: 'semanticChallengeSearch', placeholder: 'Search challenges' },
   '/crucibles': { flag: 'semanticCrucibleSearch', placeholder: 'Search crucibles' },
-  '/3d-models': { flag: 'semanticModel3DSearch', placeholder: 'Search 3D models' },
   '/services': { flag: 'servicesFeedSearch', placeholder: 'Search services' },
   '/shop': { flag: 'pageSearch', placeholder: 'Search the shop' },
   '/apps/store': { flag: 'pageSearch', placeholder: 'Search apps' },
