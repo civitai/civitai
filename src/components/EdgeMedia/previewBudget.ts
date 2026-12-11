@@ -86,7 +86,6 @@ export class PreviewBudget {
       capAt?: unknown;
     };
     if (typeof parsed?.ceiling !== 'number' || typeof parsed.updatedAt !== 'number') return null;
-    // A value saved without a cap (as every value was before the cap existed) is uncapped.
     const capped = typeof parsed.cap === 'number' && typeof parsed.capAt === 'number';
     return {
       ceiling: parsed.ceiling,
