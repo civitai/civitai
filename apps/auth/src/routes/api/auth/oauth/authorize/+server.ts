@@ -167,6 +167,11 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
     redirectUri: typeof params.redirect_uri === 'string' ? params.redirect_uri : undefined,
     sessionUser: locals.user,
     resolveUser: getOrProduceSessionUser,
+    chooser: {
+      clientId: typeof params.client_id === 'string' ? params.client_id : undefined,
+      session: locals.session,
+      principal: locals.user ? locals.impersonatedBy ?? locals.user.id : undefined,
+    },
   });
   if (authorizing.status !== 'user') {
     if (prompt.has('none')) {
@@ -190,6 +195,8 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
     redirect(303, `/login?returnUrl=${encodeURIComponent(selfUrl)}${showForm}`);
   }
   const { user } = authorizing;
+  // An account picked on the hub chooser: the code is for that account, in the picking session's family.
+  const lineage = authorizing.lineage;
 
   // Rate limit by user id.
   if (!(await checkOAuthRateLimit('authorize', String(user.id)))) {
@@ -404,6 +411,7 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   // library reads `scope` as the decimal bitmask, so it gets the parsed value, not the raw names.
   // A first-party code minted for the hub session's own user carries its impersonation.
   const impersonation =
+    !lineage &&
     isFirstParty &&
     locals.session?.impersonatedBy != null &&
     Number(locals.session.sub) === user.id;
@@ -457,10 +465,11 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   if (deviceId) await touchAccount(deviceId, user.id);
   // The child session joins the hub session's family only when it is minted for the hub session's own user.
   const hubSession =
-    isFirstParty && locals.session && Number(locals.session.sub) === user.id
+    !lineage && isFirstParty && locals.session && Number(locals.session.sub) === user.id
       ? locals.session
       : undefined;
-  const family = hubSession ? familyId(hubSession) : undefined;
+  const pickLineage = isFirstParty ? lineage : undefined;
+  const family = pickLineage?.family ?? (hubSession ? familyId(hubSession) : undefined);
   await markFamilyLive(family);
   if (locals.session && locals.sessionSlot === 'shared') {
     await preUpgradeHubSession(cookies, locals.session, locals.user).catch(() => undefined);
@@ -471,7 +480,7 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
     authTime: Math.floor(Date.now() / 1000),
     deviceId,
     family,
-    iat0: hubSession?.iat0,
+    iat0: pickLineage ? pickLineage.iat0 : hubSession?.iat0,
     impersonatedBy: hubSession?.impersonatedBy,
     impExp: hubSession?.impExp,
     proofFamily:

@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   skipConsent: false,
   isFirstParty: false,
   handoffUser: undefined as { id: number } | undefined,
+  lineage: undefined as { family: string; iat0?: number } | undefined,
 }));
 
 vi.mock('$lib/server/db/db', () => ({
@@ -55,6 +56,7 @@ vi.mock('$lib/server/auth/pending-authz', () => ({
   resolveAuthorizingUser: async (o: { sessionUser?: unknown }) => ({
     status: 'user',
     user: h.handoffUser ?? o.sessionUser ?? { id: 7 },
+    ...(h.lineage && { lineage: h.lineage }),
   }),
 }));
 vi.mock('$lib/server/auth/session-producer', () => ({ getOrProduceSessionUser: vi.fn() }));
@@ -108,6 +110,7 @@ beforeEach(() => {
   h.skipConsent = false;
   h.isFirstParty = false;
   h.handoffUser = undefined;
+  h.lineage = undefined;
 });
 
 /** A sign-in starting at /authorize (no approval yet). Returns the response, or the redirect it throws. */
@@ -374,6 +377,24 @@ describe('authorize — family', () => {
     expect(storeOidcContext).toHaveBeenCalledWith(
       'the-code',
       expect.objectContaining({ family: undefined, iat0: undefined, proofFamily: 'family-b' })
+    );
+  });
+
+  it("hands an account picked on the chooser the picking session's family and sign-in time", async () => {
+    h.handoffUser = { id: 9 };
+    h.lineage = { family: 'family-a', iat0: 5 };
+    const session = {
+      sub: '7',
+      jti: 'j',
+      sid: 'family-a',
+      iat0: 5,
+      impersonatedBy: 100,
+      impExp: 999,
+    };
+    await start({}, { user: { id: 7 }, session, impersonatedBy: 100 });
+    expect(storeOidcContext).toHaveBeenCalledWith(
+      'the-code',
+      expect.objectContaining({ family: 'family-a', iat0: 5, impersonatedBy: undefined })
     );
   });
 
