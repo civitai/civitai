@@ -57,6 +57,9 @@ const {
   UNRECORDED_KEYS_ACCEPTED_UNTIL,
   UPLOAD_KEY_OWNER_SYS_FALLBACK_UNTIL,
 } = await import('~/server/services/image-url-ownership');
+const { getUnshownContentImages } = await import(
+  '~/server/services/article-unshown-images.service'
+);
 
 const CALLER = 7;
 const OTHER = 8;
@@ -685,5 +688,49 @@ describe('the issue record, moved from sysRedis to the cluster', () => {
         keyIssuers({ urls: [SYS_ONLY], userId: CALLER, now: UPLOAD_KEY_OWNER_SYS_FALLBACK_UNTIL })
       ).resolves.toMatchObject({ recordReadFailed: false, unrecorded: [SYS_ONLY] });
     });
+  });
+});
+
+describe('getUnshownContentImages', () => {
+  const ARTICLE = 21;
+  const ISSUED_TO_OWNER = 'cd34ab12-ef56-4a7b-8c9d-0e1f2a3b4c5e';
+  const ISSUED_TO_OTHER = 'ef56ab12-cd34-4a7b-8c9d-0e1f2a3b4c5f';
+  const WITH_ROW = '0a1b2c3d-ef56-4a7b-8c9d-0e1f2a3b4c60';
+  const media = (key: string) => `<edge-media url="${key}" type="image"></edge-media>`;
+
+  beforeEach(async () => {
+    dbMock.dbRead.article.findUnique.mockResolvedValue({
+      userId: CALLER,
+      content: [KEY, ISSUED_TO_OWNER, ISSUED_TO_OTHER, WITH_ROW].map(media).join(''),
+    } as never);
+    dbMock.dbWrite.image.findMany.mockImplementation(
+      (async (args: { where: { url: { in: string[] } } }) =>
+        (
+          await holder.db.query<{ url: string }>(`SELECT url FROM "Image" WHERE url = ANY($1)`, [
+            args.where.url.in,
+          ])
+        ).rows) as never
+    );
+    await holder.db.query(`INSERT INTO "Image" ("userId", url) VALUES ($1, $2)`, [
+      CALLER,
+      WITH_ROW,
+    ]);
+    await recordUploadKeyOwner(ISSUED_TO_OWNER, CALLER);
+    await recordUploadKeyOwner(ISSUED_TO_OTHER, OTHER);
+  });
+
+  it('names to the owner only the rowless images whose keys were issued to no one', async () => {
+    expect(await getUnshownContentImages({ id: ARTICLE, userId: CALLER })).toEqual([KEY]);
+  });
+
+  it('names nothing while the upload request log cannot be read', async () => {
+    holder.logDown = true;
+    expect(await getUnshownContentImages({ id: ARTICLE, userId: CALLER })).toEqual([]);
+  });
+
+  it("refuses anyone but the article's owner", async () => {
+    await expect(getUnshownContentImages({ id: ARTICLE, userId: OTHER })).rejects.toBeInstanceOf(
+      TRPCError
+    );
   });
 });

@@ -36,6 +36,7 @@ import {
   revokeArticleShareLink,
 } from '~/server/services/article-share.service';
 import { articleShareCookieName } from '~/server/services/article-share.helpers';
+import { getUnshownContentImages } from '~/server/services/article-unshown-images.service';
 import { getAllQuerySchema, getByIdSchema } from '~/server/schema/base.schema';
 import {
   deleteArticleById,
@@ -302,6 +303,12 @@ export const articleRouter = router({
     .query(({ input, ctx }) =>
       getArticleScanStatus({ ...input, viewerIsModerator: actsAsModerator(ctx) })
     ),
+  // Owner only: which of their body images readers aren't shown, so the editor can ask for a re-upload.
+  getUnshownContentImages: protectedProcedure
+    .meta({ requiredScope: TokenScope.ArticlesRead })
+    .input(getByIdSchema)
+    .use(isFlagProtected('articles'))
+    .query(({ input, ctx }) => getUnshownContentImages({ ...input, userId: ctx.user.id })),
   resolveImageScan: moderatorProcedure
     .input(resolveArticleImageScanSchema)
     .use(isFlagProtected('articleImageScanning'))
