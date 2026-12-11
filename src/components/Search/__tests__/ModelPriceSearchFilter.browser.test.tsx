@@ -42,12 +42,23 @@ describe('ModelPriceSearchFilter', () => {
   });
 
   // Ticking Hide Paid clears the range in the parent; the inputs must not keep showing it.
-  it('empties its inputs when the parent clears the range', async () => {
-    renderWithProviders(<Harness onChange={() => undefined} />);
+  it('empties its inputs when the parent clears a committed range', async () => {
+    const onChange = vi.fn();
+    renderWithProviders(<Harness onChange={onChange} />);
     await userEvent.type(page.getByLabelText('Maximum price'), '0');
-    await expect.element(page.getByLabelText('Maximum price')).toHaveValue('0');
-    await new Promise((r) => setTimeout(r, 600));
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith({ priceMax: 0 }));
     await userEvent.click(page.getByRole('button', { name: 'Hide paid' }));
+    await expect.element(page.getByLabelText('Maximum price')).toHaveValue('');
+  });
+
+  // A price typed just before the clear would otherwise land after it and undo the tick.
+  it('drops a pending price when the parent clears the range first', async () => {
+    const onChange = vi.fn();
+    renderWithProviders(<Harness onChange={onChange} />);
+    await userEvent.type(page.getByLabelText('Maximum price'), '7');
+    await userEvent.click(page.getByRole('button', { name: 'Hide paid' }));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(onChange).not.toHaveBeenCalled();
     await expect.element(page.getByLabelText('Maximum price')).toHaveValue('');
   });
 });

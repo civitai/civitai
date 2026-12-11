@@ -5,6 +5,7 @@ import {
   PRICE_RANGE_FILTER_FIELD,
 } from '~/shared/search/model-price-range-filter';
 
+// The models feed's price rule (#11385), so Search and the feed answer a range the same way.
 describe('modelPriceRangeFilterClause', () => {
   it('filters nothing without a bound, or with only a minimum of 0', () => {
     expect(modelPriceRangeFilterClause({})).toBeNull();

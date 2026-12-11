@@ -79,8 +79,8 @@ describe('versions[].price, what the Search price filter ranges over', () => {
     [3, gate({ generation: { free: true, price: 300 } })],
   ]);
   const versions = [version(1, 0), version(2, 0), version(3, 0), version(4, 0)];
-  // The feed's list price: download, else a paid generation grant; ungated is free; a gate with no
-  // chargeable price has none, so no range matches it.
+  // The feed's list price (#11385): download, else a paid generation grant; ungated is free; a gate
+  // with no chargeable price is null, which Meilisearch counts as existing, so no range matches it.
   const expected = [500, 800, null, 0];
 
   it('is the list price of each version', () => {
