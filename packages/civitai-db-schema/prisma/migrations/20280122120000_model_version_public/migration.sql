@@ -7,17 +7,27 @@
 -- NOT AUTO-APPLIED: a human runs this file by hand (see CLAUDE.md -> Database), dev first, then
 -- production. Nothing in this repo reads the view yet, so it can be applied at any time.
 --
+-- Apply it as the owner of the site tables (the role that owns "ModelVersion"). The view runs with
+-- its owner's rights, so a consumer's access must not hang on a personal role's grants; and only
+-- its owner can CREATE OR REPLACE it later.
+--
 -- Alters no table: it creates one view and adds no column, so no publication's table or column
 -- list changes (pg_publication_tables is unaffected) and no subscriber needs anything first. No
 -- table is rewritten or locked exclusively.
 --
--- Idempotent: CREATE OR REPLACE VIEW, so re-running it is harmless. A later change to the body may
--- add columns only at the end; renaming or retyping "id" / "modelId" needs a DROP VIEW first.
+-- Idempotent: CREATE OR REPLACE VIEW, so re-running it (as its owner) is harmless. A later change
+-- to the body may add columns only at the end; renaming or retyping "id" / "modelId" needs a DROP
+-- VIEW first. It depends on every column it names: a later migration that drops or retypes one of
+-- them must drop or replace this view first.
+--
+-- Locks: AccessShare on "ModelVersion", "Model" and "User" while it is created; it waits only
+-- behind an exclusive lock already queued on one of them, which the lock_timeout caps.
 --
 -- No grants here: the consumer's role is granted SELECT on the view outside this repo.
 
 BEGIN;
-CREATE OR REPLACE VIEW model_version_public AS
+SET LOCAL lock_timeout = '5s';
+CREATE OR REPLACE VIEW public.model_version_public AS
 SELECT mv.id, mv."modelId"
 FROM "ModelVersion" mv
 JOIN "Model" m ON m.id = mv."modelId"

@@ -1,5 +1,6 @@
--- model_version_public: every model version that civitai.com lists to a signed-out viewer who is
--- neither the owner nor a moderator, as ("id", "modelId").
+-- model_version_public: every model version that civitai lists to a signed-out viewer who is
+-- neither the owner nor a moderator, as ("id", "modelId"), on either site face: content level is
+-- left to the consumer (below).
 --
 -- For a read-only consumer (e.g. the models registry origin) that must serve only what the site
 -- serves publicly, without restating the rules. A view runs with its OWNER's rights (do not set
@@ -28,8 +29,15 @@
 -- ("nsfwLevel", "nsfw", mature-restricted base models), hidden users/models/tags, blocked users.
 -- Not here either: usage gates (paid or early access, usageControl, weights locks), which decide
 -- what a viewer may download, not whether the version is listed.
+-- Not security_barrier, so the planner can inline it. The cost: a role with SELECT on it and the
+-- right to create a function (e.g. in pg_temp) can make the planner call that function on rows
+-- the joins below later drop, and so learn the ids of versions this view hides. Only ids, and only
+-- to a role that already reads the view; a consumer that must not learn even those needs
+-- security_barrier and a plan re-check.
+-- It depends on every column it names: a later migration that drops or retypes one of them must
+-- drop or replace this view first (and tell its consumers).
 -- model-version-public.pglite.test.ts pins each gate.
-CREATE OR REPLACE VIEW model_version_public AS
+CREATE OR REPLACE VIEW public.model_version_public AS
 SELECT mv.id, mv."modelId"
 FROM "ModelVersion" mv
 JOIN "Model" m ON m.id = mv."modelId"
