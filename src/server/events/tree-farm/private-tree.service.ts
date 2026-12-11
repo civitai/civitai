@@ -63,8 +63,7 @@ const readyInBandSql = (band: string) => Prisma.sql`
 /**
  * Every refusal a plant can meet, checked before the charge and again inside the claim. Two claims
  * in flight at once can both pass the daily count (a tuning cap, so that overshoot is accepted);
- * for the one-tree rule the unique index `EventTree_sponsor_active_key` refuses the second claim,
- * which is refunded but answers a 500.
+ * the one-tree rule is also held by the unique index `EventTree_sponsor_active_key`.
  */
 async function assertCanPlant(
   db: Pick<typeof dbWrite, '$queryRaw'>,
@@ -154,7 +153,6 @@ export async function plantPrivateTree({
 
   const earlier = await findPlanted(dbWrite);
   if (earlier) return earlier;
-  // Before the charge: a throw here must leave nothing charged.
   const inviteCode = await generateCleanCode(INVITE_CODE_LENGTH);
   try {
     await assertCanPlayTreeFarm(userId, isModerator);
@@ -195,8 +193,7 @@ export async function plantPrivateTree({
       record: (tx) => claimTree(tx, { userId, prefix, inviteCode }),
       refund,
       recordFailed: (error) => (error instanceof Object ? markNothingHeld(error) : error),
-      // A refused claim is routine (the reserve ran out between the check and the claim), and a
-      // retry is refused before it reaches the charge, so the refund gets its retries here.
+      // A retry is refused before it reaches the charge, so the refund gets its retries here.
       refundAttempts: ROUTINE_REFUSAL_REFUND_ATTEMPTS,
     });
   } catch (error) {
@@ -264,7 +261,7 @@ export async function joinPrivateTree({
   code: string;
 }) {
   await assertCanPlayTreeFarm(userId, isModerator);
-  // Members can't be removed, so a player who could never hang here must not take a seat.
+  // A seat can't be freed once taken, so refuse a player who could never hang here.
   if (await isPlacementSuspended(userId)) throw throwBadRequestError(CANT_JOIN);
   return dbWrite.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '3s'`);

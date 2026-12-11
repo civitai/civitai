@@ -24,7 +24,7 @@ export const BUFFER_LOW_AT = 5;
 
 /** What planting a private tree costs, in Buzz of any colour. */
 export const PRIVATE_TREE_PRICE = 1000;
-/** Blue first, as the shop's 'blue-first': the colour players have most of and can spend least. */
+/** Blue first, as the shop's 'blue-first'. */
 export const PRIVATE_TREE_ACCOUNT_TYPES: BuzzSpendType[] = ['blue', 'green', 'yellow'];
 /** The most shipped trees one getShippedNumbers read labels: the list stops numbering past this. */
 export const TREE_FARM_SHIPPED_NUMBERS_MAX = 200;
