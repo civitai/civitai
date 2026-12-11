@@ -38,8 +38,7 @@ const answersFor = (
   'buzz.getBuzzAccount': { blue: blueBalance, yellow: 5000, green: 5000 },
 });
 
-// The narrowest column at each grid step (cols change at Mantine's xs/sm/md/lg), plus the two
-// widths the clipped label was seen at.
+// The narrowest column at each grid step (cols change at Mantine's xs/sm/md/lg), plus 390 and 1280.
 const VIEWPORTS = [360, 390, 576, 768, 992, 1200, 1280].map((width) => ({ width, height: 900 }));
 
 async function renderShelf(
@@ -110,7 +109,6 @@ describe('the Blue buy button on an ornament tile', () => {
       const c = caption.getBoundingClientRect();
       expect({
         text: button.textContent,
-        // Its own button, not inside the tile's preview button.
         nested: !!button.parentElement!.closest('button'),
         buttonInTile: inside(b, tile.getBoundingClientRect()),
         underGreen: b.top >= g.bottom,
