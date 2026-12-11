@@ -225,6 +225,8 @@ describe('POST /api/blocks/submit-version', () => {
     expect(mockSubmitVersion.mock.calls[0][0].submittedByUserId).toBe(7);
     // Not a moderator: the service's owner gate applies to them.
     expect(mockSubmitVersion.mock.calls[0][0].submitterIsModerator).toBe(false);
+    // An accepted editor may ship too: only a staff-account session is held to owner-only.
+    expect(mockSubmitVersion.mock.calls[0][0].ownerOnly).toBe(false);
   });
 
   it('403s a signed-in user without the authoring capability, and submits nothing', async () => {
@@ -283,6 +285,7 @@ describe('POST /api/blocks/submit-version', () => {
       expect(mockSubmitVersion.mock.calls[0][0]).toMatchObject({
         submittedByUserId: 7,
         submitterIsModerator: false,
+        ownerOnly: true,
       });
     });
 

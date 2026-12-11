@@ -264,6 +264,8 @@ export type SubmitVersionParams = {
    * only queue one of an app they own or are an accepted editor of (`resolveAppAccess`).
    */
   submitterIsModerator: boolean;
+  /** Only the app's owner may queue a version of it; an accepted editor is refused. */
+  ownerOnly?: boolean;
   /**
    * #4059 build provenance — an UNTRUSTED CLIENT CLAIM about the tree the bundle
    * was built from. Shape-validated by `submitVersionSchema` (lowercase 40-hex)
@@ -1271,6 +1273,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     bundleBuffer,
     submittedByUserId,
     submitterIsModerator,
+    ownerOnly,
     sourceCommit,
     sourceDirty,
     githubOidcToken,
@@ -1397,7 +1400,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   });
   if (existingApp && !submitterIsModerator) {
     const { mayShipAppVersion } = await import('./app-access.service');
-    if (!(await mayShipAppVersion(existingApp.id, submittedByUserId)))
+    if (!(await mayShipAppVersion(existingApp.id, submittedByUserId, { ownerOnly })))
       throw new Error(appOwnedByAnotherUser(slug));
   }
   // An editor ships in the owner's name, so the owner must have accepted too.

@@ -74,8 +74,8 @@ export default AuthedEndpoint(
     // the `civitai login` token. A personal API key of any scope, Full included, and any other app's
     // token (App Assistant's included) are refused 403.
     if (!respondUnlessAppBlocksAuthorCredential(res, getRequestCredential(req), req)) return;
-    // A moderator acting as a staff account may submit for it, audited first; the submit itself
-    // still requires that the account owns the app.
+    // A moderator acting as a staff account may submit for it, audited first; only for an app the
+    // account owns (`ownerOnly` below).
     if (session?.impersonatedBy != null) {
       const { admitStaffSubmitVersion } = await import(
         '~/server/services/blocks/staff-act-as.service'
@@ -153,6 +153,7 @@ export default AuthedEndpoint(
         // carries no moderator rights here either (`withModeratorRightsFor`), as on the CLI route.
         submitterIsModerator: !!withModeratorRightsFor(user, getRequestCredential(req))
           ?.isModerator,
+        ownerOnly: session?.impersonatedBy != null,
         // #4059 — pass the client's provenance CLAIM through untouched. Absent
         // stays absent; the service must not invent a value.
         sourceCommit: parsed.data.sourceCommit,

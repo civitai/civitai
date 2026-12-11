@@ -286,7 +286,7 @@ export async function admitStaffOwnerAction(
 
 /**
  * The submit-version route's form: the session's parts, both allowlists and the brake, then the
- * audit row. The submit itself still checks that the account owns the app.
+ * audit row. The route then submits with `ownerOnly`, so only an app the account owns.
  */
 export async function admitStaffSubmitVersion(
   session: ImpersonatedSession,
