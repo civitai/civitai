@@ -1,7 +1,6 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { PHONE_VIEWPORT, renderAtViewport } from '../../../test/geometry-setup';
 import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
-
 import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { SongRow } from '~/components/Music/SongRow';
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
