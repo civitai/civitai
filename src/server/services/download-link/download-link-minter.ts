@@ -1,5 +1,5 @@
 import type { NextApiRequest } from 'next';
-import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { authenticateRequestBearer } from '~/server/auth/api-key-auth-throttle';
 import { bearerScopeMode } from '~/server/auth/bearer-scope-tighten';
 import { MODEL_VIEW_SCOPES } from '~/server/auth/route-scopes';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -29,7 +29,9 @@ export async function resolveDownloadLinkMinter(req: NextApiRequest): Promise<Mi
   const match = typeof header === 'string' ? BEARER_RE.exec(header) : null;
   if (!match || requestCarriesQueryToken(req)) return { ok: false, status: 401 };
 
-  const session = await getSessionFromBearerToken(match[1], { allowClientCredentialsOnly: true });
+  const session = await authenticateRequestBearer(req, match[1], {
+    allowClientCredentialsOnly: true,
+  });
   if (!session?.user) return { ok: false, status: 401 };
 
   if (session.subject.type === 'oauth') {

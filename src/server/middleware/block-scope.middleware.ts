@@ -1660,8 +1660,8 @@ async function resolveHubTokenClaims(
   bearer: string,
   req: NextApiRequest
 ): Promise<BlockTokenClaims | typeof HUB_TOKEN_REFUSED | null> {
-  const { getSessionFromBearerToken } = await import('~/server/auth/bearer-token');
-  const session = await getSessionFromBearerToken(bearer);
+  const { authenticateRequestBearer } = await import('~/server/auth/api-key-auth-throttle');
+  const session = await authenticateRequestBearer(req, bearer);
   const { recordPersonalApiKeyAuthentication } = await import(
     '~/server/auth/api-key-client-signals'
   );

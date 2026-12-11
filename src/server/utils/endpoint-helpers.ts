@@ -15,6 +15,10 @@ import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-tok
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
+import {
+  API_KEY_AUTH_THROTTLED_MESSAGE,
+  requestApiKeyAuthRefusal,
+} from '~/server/auth/api-key-auth-throttle';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import {
   applySessionScope,
@@ -61,7 +65,7 @@ import {
   REST_ERROR_CODE,
   restErrorBody,
 } from '~/server/utils/rest-error-envelope';
-import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
+import { rateLimitMetaFor, rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 
 /**
@@ -316,6 +320,9 @@ function withApiMetrics(
 ) {
   return withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     instrumentApiResponse(req, res);
+    // An API key from a source throttled for repeated failed key authentication is refused here,
+    // before any wrapper or handler looks it up (api-key-auth-throttle.ts; enforce mode only).
+    if (await refuseThrottledApiKeyRequest(req, res)) return;
     // `await` without returning so this closure is Promise<void> — withAxiom's
     // AxiomApiHandler overload requires that, and withAxiom already discards a
     // handler's return value (same shape the 6 wrappers below rely on).
@@ -962,6 +969,25 @@ export function ModEndpoint(
 
     await handler(req, res, session.user);
   });
+}
+
+/**
+ * Answers 429 with `Retry-After` and returns true when the request presents an API key from a source
+ * throttled for repeated failed key authentication (`api-key-auth-throttle` enforcing); false
+ * otherwise, including on any failure to decide (fail open).
+ */
+export async function refuseThrottledApiKeyRequest(
+  req: NextApiRequest,
+  res: NextApiResponse
+): Promise<boolean> {
+  const refusal = await requestApiKeyAuthRefusal(req);
+  if (!refusal || res.headersSent) return false;
+  sendRestRateLimited(
+    res,
+    API_KEY_AUTH_THROTTLED_MESSAGE,
+    rateLimitMetaFor(refusal.retryAfterSeconds)
+  );
+  return true;
 }
 
 /**

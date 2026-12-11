@@ -1,10 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { isSystemAccountMeta } from '@civitai/auth';
-import {
-  bearerTokenFromHeader,
-  getSessionFromBearerToken,
-  type BearerTokenOptions,
-} from '~/server/auth/bearer-token';
+import { authenticateRequestBearer } from '~/server/auth/api-key-auth-throttle';
+import { bearerTokenFromHeader, type BearerTokenOptions } from '~/server/auth/bearer-token';
 import { logToAxiom } from '~/server/logging/client';
 import { getTrustedClientIp } from '~/server/utils/client-ip';
 import { checkFixedWindow } from '~/server/utils/public-api-rate-limit';
@@ -17,7 +14,7 @@ import {
 // The admission both offline-grant mints (recipe runner, delegate agent) share, so a change to who
 // may mint reaches both.
 
-type Session = NonNullable<Awaited<ReturnType<typeof getSessionFromBearerToken>>>;
+type Session = NonNullable<Awaited<ReturnType<typeof authenticateRequestBearer>>>;
 export type OfflineMintUser = NonNullable<Session['user']>;
 
 interface FixedWindow {
@@ -102,7 +99,7 @@ export async function admitOfflineMint(
     return rateLimited(opts.rateLimitIds.ip, ipWindow.retryAfterSeconds);
   }
 
-  const session = await getSessionFromBearerToken(bearer, opts.sessionOptions);
+  const session = await authenticateRequestBearer(req, bearer, opts.sessionOptions);
   // Checked before the per-client limits, so another token cannot draw on them.
   if (
     !session ||
