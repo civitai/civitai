@@ -36,7 +36,6 @@ export const DATASET_RATING_DAILY_LOOKUPS = 2000;
 /** Per user per UTC day: dataset files Review reads to see whether they're ready to train. */
 export const UPLOAD_READINESS_DAILY_PROBES = 20_000;
 
-// Never add a kind named 'continuations': that key is claimContinuation's.
 type DailyKind = 'calls' | 'lookups' | 'probes';
 const DAILY_LIMITS: Record<DailyKind, number> = {
   calls: DATASET_RATING_DAILY_CALLS,
