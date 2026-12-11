@@ -1,100 +1,25 @@
-import { MantineProvider } from '@mantine/core';
-import '@mantine/core/styles.css';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import React from 'react';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
-import { render } from 'vitest-browser-react';
-import type * as FeatureFlagsMod from '~/providers/FeatureFlagsProvider';
-import type * as NotificationsMod from '~/utils/notifications';
-import type * as TrpcMod from '~/utils/trpc';
-import { makeTrpcProxy } from '../../../test/trpcProxyStub';
+// `test/` lives outside `src`, so the `~` alias doesn't reach it — relative imports.
+import { renderWithProviders } from '../../../test/component-setup';
+import { installTrpcWire, renderWithTrpcWire } from '../../../test/trpcWireHarness';
+import { ChromeReportEntry } from '~/components/AppBlocks/ChromeReportEntry';
+import { AppBlockChrome } from '~/components/AppBlocks/IframeHost';
 
 /**
- * "Report this app" in the running app's chrome, mounted through the real `AppBlockChrome` so the
- * seam is under test: the chrome derives the target from its props, places the button beside
- * Feedback, and passes its host surface and app route. The report mutation is real React Query
- * over a recording `mutationFn`, so its input is what the browser would send.
+ * "Report this app" in the running app's chrome, mounted through the real `AppBlockChrome` under
+ * the app's real tRPC client and providers (`renderWithTrpcWire`: only the network is faked), so
+ * the seam is under test: the chrome derives the target from its props, places the button beside
+ * Feedback, and passes its host surface and app route; what is asserted is what the click sends.
  *
  * Every "absent" case differs from the present control (the first test) in one input, and the
  * item asks the server nothing on mount, so its absence is decided at first render.
  */
 
-const mocks = vi.hoisted(() => ({
-  features: {} as Record<string, boolean>,
-  user: null as unknown,
-  reportInputs: [] as unknown[],
-}));
-
-vi.mock('~/utils/notifications', async (importOriginal) => ({
-  ...(await importOriginal<typeof NotificationsMod>()),
-  showSuccessNotification: () => undefined,
-}));
-
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => mocks.user }));
-
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsMod>()),
-  useFeatureFlags: () => mocks.features,
-  useOptionalFeatureFlags: () => mocks.features,
-}));
-
-vi.mock('~/utils/trpc', async (importOriginal) => {
-  const { useMutation, useQuery } = await import('@tanstack/react-query');
-  return {
-    ...(await importOriginal<typeof TrpcMod>()),
-    trpc: makeTrpcProxy(
-      {
-        // Feedback stays hidden here: it is not what this suite is about.
-        'appFeedback.getEligibility': {
-          useQuery: (input: unknown, opts?: Record<string, unknown>) =>
-            useQuery({
-              queryKey: [['appFeedback', 'getEligibility'], { input, type: 'query' }],
-              queryFn: async () => ({ eligible: false }),
-              ...opts,
-            }),
-        },
-        'appListings.reportListing': {
-          useMutation: (opts?: Record<string, unknown>) =>
-            useMutation({
-              ...opts,
-              mutationFn: async (input: unknown) => {
-                mocks.reportInputs.push(input);
-                return { reportId: 'alrp_browser_1' };
-              },
-            }),
-        },
-        'appListings.getAppDetail': {
-          useQuery: (input: unknown, opts?: Record<string, unknown>) =>
-            useQuery({
-              queryKey: [['appListings', 'getAppDetail'], { input, type: 'query' }],
-              queryFn: async () => null,
-              ...opts,
-            }),
-        },
-        'appListings.getMyReview': {
-          useQuery: (input: unknown, opts?: Record<string, unknown>) =>
-            useQuery({
-              queryKey: [['appListings', 'getMyReview'], { input, type: 'query' }],
-              queryFn: async () => null,
-              ...opts,
-            }),
-        },
-      },
-      {
-        useUtils: () => ({
-          blocks: { listMyScopeGrants: { invalidate: vi.fn(async () => undefined) } },
-        }),
-      }
-    ),
-  };
-});
-
-// eslint-disable-next-line import/first
-import { AppBlockChrome } from '~/components/AppBlocks/IframeHost';
-
+const VIEWER = { id: 7031, username: 'frame_reporter' };
 const SLUG = 'pixel-forge';
 const APP_BLOCK_ID = 'ab_report_77';
+const FLAGS_ON = { appListings: true, appBlocksChromeReport: true };
 
 const PAGE_PROPS = {
   appBlockId: APP_BLOCK_ID,
@@ -104,39 +29,39 @@ const PAGE_PROPS = {
   appRoute: '/gallery/42?token=sk_test_secret#top',
 } as const;
 
-function Providers({ children }: { children: React.ReactNode }) {
-  const [queryClient] = React.useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: { refetchOnWindowFocus: false, retry: false, staleTime: Infinity },
-          mutations: { retry: false },
-        },
-      })
-  );
-  return (
-    <QueryClientProvider client={queryClient}>
-      <MantineProvider>{children}</MantineProvider>
-    </QueryClientProvider>
-  );
-}
+let wire: ReturnType<typeof installTrpcWire> | undefined;
+let mounted: { unmount: () => void } | undefined;
+afterEach(() => {
+  mounted?.unmount();
+  wire?.restore();
+  mounted = wire = undefined;
+});
 
-async function renderChrome(props: Record<string, unknown> = PAGE_PROPS) {
-  render(<AppBlockChrome blockInstanceId="inst-report" appName="Pixel Forge" {...props} />, {
-    wrapper: Providers,
+async function renderChrome(
+  props: Record<string, unknown> = PAGE_PROPS,
+  flags: Record<string, boolean> = FLAGS_ON
+) {
+  wire = installTrpcWire({
+    // Feedback stays hidden here: it is not what this suite is about.
+    'appFeedback.getEligibility': () => ({ eligible: false }),
+    'appListings.reportListing': () => ({ reportId: 'alrp_browser_1' }),
   });
+  mounted = await renderWithTrpcWire(
+    <AppBlockChrome blockInstanceId="inst-report" appName="Pixel Forge" {...props} />,
+    { viewer: VIEWER, flags }
+  );
   // The bar itself has rendered, so an absent button is absent, not not-yet-rendered.
   await expect.element(page.getByTestId('app-block-chrome')).toBeInTheDocument();
 }
 
 const reportButton = () => page.getByTestId('app-block-report-button');
+const reportCalls = () => wire?.callsTo('appListings.reportListing') ?? [];
 
-beforeEach(async () => {
-  mocks.features = { appListings: true, appBlocksChromeReport: true };
-  mocks.user = { id: 7, username: 'viewer', isModerator: false };
-  mocks.reportInputs = [];
-  await page.viewport(1280, 900);
-});
+async function submitReport(reasonLabel: string) {
+  await reportButton().click();
+  await page.getByRole('radio', { name: reasonLabel }).click();
+  await page.getByRole('button', { name: 'Submit report' }).click();
+}
 
 describe('"Report this app" in the app chrome', () => {
   // The positive control for every absent case below: same viewer, flags and host.
@@ -144,17 +69,15 @@ describe('"Report this app" in the app chrome', () => {
     await renderChrome();
     await expect.element(reportButton()).toBeVisible();
     expect(reportButton().element().getAttribute('aria-label')).toBe('Report this app');
+    expect(reportCalls()).toEqual([]);
 
-    await reportButton().click();
-    await page.getByRole('radio', { name: 'Broken — does not work' }).click();
-    await page.getByRole('button', { name: 'Submit report' }).click();
+    await submitReport('Broken — does not work');
 
-    await vi.waitFor(() => expect(mocks.reportInputs).toHaveLength(1));
-    expect(mocks.reportInputs[0]).toEqual({
+    await expect.poll(() => reportCalls().length).toBe(1);
+    expect(reportCalls()[0].input).toEqual({
       target: { slug: SLUG },
       appRoute: '/gallery/42',
       reason: 'broken',
-      details: undefined,
     });
     // Spent once the report lands: a second one would be the server's one-open-report CONFLICT.
     await expect.element(reportButton()).toBeDisabled();
@@ -168,21 +91,12 @@ describe('"Report this app" in the app chrome', () => {
       hostSurface: 'model-slot',
     });
     await expect.element(reportButton()).toBeVisible();
-    await reportButton().click();
-    await page.getByRole('radio', { name: 'Spam' }).click();
-    await page.getByRole('button', { name: 'Submit report' }).click();
-    await vi.waitFor(() => expect(mocks.reportInputs).toHaveLength(1));
-    expect(mocks.reportInputs[0]).toEqual({
+    await submitReport('Spam');
+    await expect.poll(() => reportCalls().length).toBe(1);
+    expect(reportCalls()[0].input).toEqual({
       target: { appBlockId: APP_BLOCK_ID },
       reason: 'spam',
-      details: undefined,
     });
-  });
-
-  test('absent for a signed-out viewer', async () => {
-    mocks.user = null;
-    await renderChrome();
-    expect(reportButton().elements()).toHaveLength(0);
   });
 
   test.each(['dev-tunnel', 'review-preview', 'private-run'] as const)(
@@ -194,8 +108,22 @@ describe('"Report this app" in the app chrome', () => {
   );
 
   test('absent while the chrome-report flag is off', async () => {
-    mocks.features = { appListings: true };
-    await renderChrome();
+    await renderChrome(PAGE_PROPS, { appListings: true });
+    expect(reportButton().elements()).toHaveLength(0);
+  });
+
+  // The wire harness always has a viewer, so the signed-out case mounts the entry itself under
+  // the scaffold's signed-out session; the signed-in mount beside it is its control.
+  test('absent for a signed-out viewer', async () => {
+    const props = { target: { slug: SLUG }, hostSurface: 'page-run' as const, appRoute: '/' };
+    const signedIn = renderWithProviders(<ChromeReportEntry {...props} />, {
+      user: { id: VIEWER.id, username: VIEWER.username },
+      flags: FLAGS_ON,
+    });
+    await expect.element(reportButton()).toBeVisible();
+    (await signedIn).unmount();
+
+    renderWithProviders(<ChromeReportEntry {...props} />, { flags: FLAGS_ON });
     expect(reportButton().elements()).toHaveLength(0);
   });
 });

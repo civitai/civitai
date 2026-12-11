@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
+import type * as OffsiteModerationService from '~/server/services/blocks/offsite-moderation.service';
 import type * as FeatureFlagsService from '~/server/services/feature-flags.service';
 
 /**
@@ -18,7 +19,7 @@ import type * as FeatureFlagsService from '~/server/services/feature-flags.servi
 
 const {
   mockReport,
-  mockReportFromFrame,
+  mockChromeReportFlag,
   mockListReports,
   mockIsAppBlocksEnabled,
   mockIsAppBlocksAuthorEnabled,
@@ -26,7 +27,7 @@ const {
   rateLimitRuns,
 } = vi.hoisted(() => ({
   mockReport: vi.fn(async () => ({ reportId: 'alrp_1' })),
-  mockReportFromFrame: vi.fn(async () => ({ reportId: 'alrp_frame_2' })),
+  mockChromeReportFlag: vi.fn(async (..._a: unknown[]) => false),
   mockListReports: vi.fn(async () => ({ items: [], nextCursor: null })),
   mockIsAppBlocksEnabled: vi.fn(),
   mockIsAppBlocksAuthorEnabled: vi.fn(),
@@ -35,18 +36,21 @@ const {
   rateLimitRuns: [] as Array<{ path: string; limits: unknown }>,
 }));
 
-vi.mock('~/server/services/blocks/offsite-moderation.service', () => ({
+// The real module, with its two procedures' services replaced: the frame path's own service runs
+// for real and needs this module's error class and message.
+vi.mock('~/server/services/blocks/offsite-moderation.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof OffsiteModerationService>()),
   reportListing: mockReport,
   listListingReports: mockListReports,
-}));
-vi.mock('~/server/services/blocks/app-frame-report.service', () => ({
-  reportListingFromFrame: mockReportFromFrame,
 }));
 // The router also statically references the P3a service names via dynamic import
 // paths only, but the flag helpers are imported at module load — mock them.
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: mockIsAppBlocksEnabled,
   isAppBlocksAuthorEnabled: mockIsAppBlocksAuthorEnabled,
+  // The frame path's flag. Left OFF, so a frame report stops at the flag and these tests reach
+  // only the router's dispatch, its limit and its error mapping, never the database.
+  isAppBlocksChromeReportEnabled: mockChromeReportFlag,
 }));
 vi.mock('~/server/services/feature-flags.service', async () => {
   const actual = await vi.importActual<typeof FeatureFlagsService>(
@@ -234,7 +238,7 @@ describe('reportListing — rate-limit wiring', () => {
   // report refused is pinned against the real limiter in `middleware.trpc.test.ts`.
   it('a report from the app chrome is charged to the same limit', async () => {
     const caller = appListingsRouter.createCaller(fakeCtx(user) as never);
-    await caller.reportListing(frameInput);
+    await caller.reportListing(frameInput).catch(() => undefined);
     expect(rateLimitRuns).toEqual([
       { path: 'reportListing', limits: { usageLimitIds: ['apps.listing-reports'] } },
     ]);
@@ -242,27 +246,16 @@ describe('reportListing — rate-limit wiring', () => {
 });
 
 describe('reportListing — a report from the app chrome', () => {
-  it('goes to reportListingFromFrame with the session user, never to the by-id path', async () => {
-    const caller = appListingsRouter.createCaller(fakeCtx(user) as never);
-    await expect(caller.reportListing(frameInput)).resolves.toEqual({ reportId: 'alrp_frame_2' });
-    expect(mockReport).not.toHaveBeenCalled();
-    const call = mockReportFromFrame.mock.calls[0][0] as {
-      user: { id: number };
-      input: Record<string, unknown>;
-    };
-    expect(call.user.id).toBe(user.id);
-    expect(call.input).toMatchObject({ ...frameInput, appRoute: '/gallery' });
-  });
-
-  it('a refusal from the frame path maps like the by-id one (BAD_REQUEST, generic message)', async () => {
-    mockReportFromFrame.mockRejectedValueOnce(
-      offsiteModErr('NOT_REPORTABLE', 'This app can no longer be reported.')
-    );
+  it('takes the frame path (its flag, asked with the session user), never the by-id one', async () => {
     const caller = appListingsRouter.createCaller(fakeCtx(user) as never);
     await expect(caller.reportListing(frameInput)).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: 'This app can no longer be reported.',
     });
+    expect(mockReport).not.toHaveBeenCalled();
+    expect(mockChromeReportFlag).toHaveBeenCalledTimes(1);
+    const [opts] = mockChromeReportFlag.mock.calls[0] as [{ user: { id: number } }];
+    expect(opts.user.id).toBe(user.id);
   });
 });
 
