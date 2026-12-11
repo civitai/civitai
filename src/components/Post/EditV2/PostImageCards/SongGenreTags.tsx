@@ -53,7 +53,11 @@ export function SongGenreSelect({ image }: { image: PostEditImageDetail }) {
   const { id } = image;
   const genre = image.genre ?? undefined;
   const setStored = useSetSongStored(id);
-  const { data: tagging } = trpc.post.getSongGenreOptions.useQuery(
+  const {
+    data: tagging,
+    isError,
+    dataUpdateCount,
+  } = trpc.post.getSongGenreOptions.useQuery(
     { id },
     {
       refetchInterval: (query) =>
@@ -68,8 +72,18 @@ export function SongGenreSelect({ image }: { image: PostEditImageDetail }) {
     setStored({ genre: tagging.genre ?? undefined, tags: tagging.tags });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tagging]);
-  const options = tagging?.options ?? (genre ? [genre] : []);
-  const detecting = !tagging || tagging.pending;
+  // A failed ask, or a tagger still running when polling stops, leaves the genre to the owner: an
+  // untagged song takes any genre.
+  const detecting =
+    !isError && (!tagging || (tagging.pending && dataUpdateCount < TAGGING_POLL_LIMIT));
+  const options =
+    tagging && !tagging.pending
+      ? tagging.options
+      : detecting
+      ? genre
+        ? [genre]
+        : []
+      : [...SONG_GENRES];
   // As `assertSongsHaveGenres`: the genre is required to publish, so a live post asks for none.
   const live = usePostEditStore(
     (state) => !!state.post?.publishedAt && new Date(state.post.publishedAt) <= new Date()

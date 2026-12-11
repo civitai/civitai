@@ -8,6 +8,7 @@ import { renderWithProviders } from '../../../../../test/component-setup';
 import type * as PostEditProviderMod from '~/components/Post/EditV2/PostEditProvider';
 import type * as TrpcModule from '~/utils/trpc';
 import type { PostEditImageDetail } from '~/server/services/post.service';
+import { SONG_GENRES } from '~/shared/constants/song-genres';
 
 const mocks = vi.hoisted(() => ({
   setGenre: vi.fn(),
@@ -15,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   removeTag: vi.fn(),
   updateImage: vi.fn(),
   post: { publishedAt: null as Date | null },
+  // What `post.getSongGenreOptions` answers: an untagged song's full list unless a test says else.
+  tagging: { data: undefined as unknown, isError: false },
 }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
@@ -25,6 +28,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       'post.setSongGenre': { useMutation: () => ({ mutate: mocks.setGenre, isPending: false }) },
       'post.addSongTag': { useMutation: () => ({ mutate: mocks.addTag, isPending: false }) },
       'post.removeSongTag': { useMutation: () => ({ mutate: mocks.removeTag, isPending: false }) },
+      'post.getSongGenreOptions': {
+        useQuery: () => ({ ...mocks.tagging, dataUpdateCount: mocks.tagging.data ? 1 : 0 }),
+      },
       'post.searchSongTags': {
         useQuery: () => ({
           data: [
@@ -66,6 +72,15 @@ const openTagField = async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.post.publishedAt = null;
+  mocks.tagging = { data: tagged({ options: [...SONG_GENRES] }), isError: false };
+});
+
+const tagged = (data: { pending?: boolean; genre?: string; options?: string[] }) => ({
+  pending: false,
+  genre: null,
+  options: [],
+  tags: [],
+  ...data,
 });
 
 describe('the song card genre select', () => {
@@ -112,6 +127,34 @@ describe('the song card genre select', () => {
     renderWithProviders(<SongGenreSelect image={song({})} />);
     await expect.element(genreSelect()).toBeVisible();
     await expect.element(page.getByText('Pick a genre to publish')).not.toBeInTheDocument();
+  });
+
+  test('offers only the suggestions once the song is tagged', async () => {
+    mocks.tagging.data = tagged({ genre: 'Pop', options: ['Pop', 'Dance', 'K-Pop'] });
+    renderWithProviders(<SongGenreSelect image={song({ genre: 'Pop' })} />);
+
+    await genreSelect().click();
+    await expect.element(page.getByRole('option', { name: 'K-Pop' })).toBeInTheDocument();
+    await expect.element(page.getByRole('option', { name: 'Metal' })).not.toBeInTheDocument();
+    await expect.element(page.getByText('Suggested from the audio')).toBeVisible();
+  });
+
+  test('waits, disabled, while the tagger runs on a song with no genre', async () => {
+    mocks.tagging.data = tagged({ pending: true });
+    renderWithProviders(<SongGenreSelect image={song({})} />);
+
+    await expect.element(genreSelect()).toBeDisabled();
+    await expect.element(genreSelect()).toHaveAttribute('placeholder', 'Detecting the genre…');
+    await expect.element(page.getByText('Pick a genre to publish')).not.toBeInTheDocument();
+  });
+
+  test('leaves every genre to the owner when asking for the suggestions fails', async () => {
+    mocks.tagging = { data: undefined, isError: true };
+    renderWithProviders(<SongGenreSelect image={song({})} />);
+
+    await expect.element(genreSelect()).toBeEnabled();
+    await genreSelect().click();
+    await expect.element(page.getByRole('option', { name: 'Metal' })).toBeInTheDocument();
   });
 
   test('still asks on a post scheduled for later', async () => {

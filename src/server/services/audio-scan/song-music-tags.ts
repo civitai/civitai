@@ -188,7 +188,6 @@ export type SongTaggingStep =
   | { action: 'read'; workflowId: string }
   | { action: 'tag' };
 
-/** What a request to tag an untagged song does: nothing (failed recently, or not taggable), read the run in flight, or start one. */
 export function nextSongTaggingStep({
   song,
   failed,

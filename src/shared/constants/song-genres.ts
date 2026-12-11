@@ -28,7 +28,7 @@ export type SongGenre = (typeof SONG_GENRES)[number];
 
 /**
  * How many genres the tagger suggests for a song; its owner picks among these (or keeps the genre
- * already set). More than one, because the first suggestion alone is too often wrong.
+ * already set).
  */
 export const SONG_GENRE_SUGGESTIONS = 3;
 
