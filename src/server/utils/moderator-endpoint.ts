@@ -189,7 +189,7 @@ async function resolveActor(
     }
     const session = await getSessionFromBearerToken(token);
     if (!session?.user) return { status: 401, error: 'Invalid API key' };
-    recordPersonalApiKeyAuthentication(req, session);
+    recordPersonalApiKeyAuthentication(req, session, { token, transport: 'header' });
     return {
       actor: session.user as SessionUser,
       fullCredential: isFullScopeUserKey(session as BearerCredential),

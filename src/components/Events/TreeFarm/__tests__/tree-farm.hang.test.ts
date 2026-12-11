@@ -25,6 +25,14 @@ describe('startHang', () => {
     expect(drafts[0]).toMatchObject({ imageId: 77, cosmeticId: 4881, ...defaultSpot(6) });
   });
 
+  it('starts a tall ornament smaller and a squat one larger, so their art spans the same length', () => {
+    startHang(tree(0), 1, 1.5);
+    startHang(tree(1), 2, 0.8);
+    const [tall, squat] = useStickerPlacementDraftStore.getState().drafts;
+    expect(tall.scale).toBeCloseTo(TREE_ORNAMENT_SCALE.default / 1.5);
+    expect(squat.scale).toBeCloseTo(TREE_ORNAMENT_SCALE.default / 0.8);
+  });
+
   it('starts the ornament at the size the line reported, not the sticker default', () => {
     startHang(tree(0), 1);
     expect(useStickerPlacementDraftStore.getState().drafts[0].scale).toBe(
@@ -36,6 +44,11 @@ describe('startHang', () => {
     startHang(tree(0), 1);
     // Never above the ceiling, even when a hand-edited row says otherwise.
     expect(useStickerPlacementDraftStore.getState().drafts[0].scale).toBe(0.1);
+
+    // The ceiling shrinks with the art too: a tall ornament stops at max / contentScale.
+    useStickerPlacementDraftStore.getState().close();
+    startHang(tree(0), 1, 1.5);
+    expect(useStickerPlacementDraftStore.getState().drafts[0].scale).toBeCloseTo(0.1 / 1.5);
   });
 
   it('keeps the last ornament size when the line comes back without one', () => {

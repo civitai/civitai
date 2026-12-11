@@ -354,6 +354,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // Buzz cap, whichever grant minted the token (orchestrator/offline-spend-cap.ts). Global boolean,
   // DEFAULT-OFF: a missing key or an unreachable Flipt reads false, today's behaviour.
   OAUTH_OFFLINE_GRANT = 'oauth-offline-grant',
+  // An OAuth app whose consent sets no Buzz cap is held to a default daily cap: the user's
+  // `apps.buzz-daily` plan cap. Global boolean, DEFAULT-OFF: a missing key or an unreachable Flipt
+  // reads false, which serves no default (today's behaviour).
+  OAUTH_DEFAULT_CAP = 'oauth-default-cap',
   // Delegated agent access to one App Block, per user. DEFAULT-OFF: a missing key or an unreachable
   // Flipt refuses.
   BLOCK_DELEGATE_MINT = 'block-delegate-mint',
@@ -362,6 +366,13 @@ export enum FLIPT_FEATURE_FLAGS {
   // (orchestrator/offline-spend-cap.ts). Global boolean, DEFAULT-OFF: a missing key or an unreachable
   // Flipt reads false, today's behaviour.
   USER_KEY_BUZZ_LIMIT_PROXY = 'user-key-buzz-limit-proxy',
+  // Counts personal API key authentications by transport, key format, route group and client family
+  // (civitai_personal_key_auth_total), and adds query-transport keys and users to the daily
+  // HyperLogLogs (src/server/auth/personal-key-auth-metrics.ts). Measurement only: authentication is
+  // the same either way. Also read by the Go feed service (apps/feed-go, same key). Global boolean,
+  // read at most once per 5s per process; DEFAULT-OFF: a missing key or an unreachable Flipt reads
+  // false.
+  PERSONAL_KEY_AUTH_METRICS = 'personal-key-auth-metrics',
   // Writes superjson tRPC responses with `fastSuperjsonSerialize` (same output, cheaper walk)
   // instead of `superjson.serialize`. DEFAULT-OFF: `isFliptSync` returns null for an unknown flag
   // or an uninitialized client, which keeps `superjson.serialize`. Global boolean, evaluated with
@@ -393,10 +404,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // in-flight cap with the other mirrored routes, with its own per-second bucket. Default OFF.
   // See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_INFINITE = 'feed-go-shadow-infinite',
-  // Mirror sampled `model.getAll` requests (raw input, the headers the answer depends on, Node's
-  // superjson envelope) to feed-go's `/internal/shadow/model.getAll`. Its own flag so this procedure
-  // is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the in-flight cap with
-  // the other mirrored routes, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
+  // NO READER: mirrored model.getAll, whose Node implementation is deleted (the Go feed service
+  // computes it; the procedure forwards there). Declared only because ports/manifest.json still names
+  // it as that port's shadow flag; the sign-off edit that moves the port to `go-only` removes this
+  // entry with it. Turning it on does nothing.
   FEED_GO_SHADOW_MODEL_GET_ALL = 'feed-go-shadow-model-getall',
   // The model and post pages' getServerSideProps ask feed-go's internal SSR serve endpoint for
   // their `image.getInfinite` prefetch and seed the dehydrated state with its answer, running Node's
@@ -1062,8 +1073,11 @@ export enum FLIPT_FEATURE_FLAGS {
   LICENSING_FEE_PERCENT_OF_COMPUTE = 'licensing-fee-percent-of-compute',
   // On: page 1 of a signed-in viewer's default Hot model feed leads with models they liked,
   // favourited or set Notify on that have a new version, then one per followed or staked creator
-  // (getPersonalLeadModelIds). EVALUATED PER VIEWER — entityId = the user
-  // id, context = `buildFliptContext(user)`. Off, unknown or Flipt down: plain Hot.
+  // (computed by the Go feed service, apps/feed-go DESIGN.md §15.2.3; model.getAll's Node
+  // implementation is deleted). EVALUATED PER VIEWER — entityId = the user id, context =
+  // `buildFliptContext(user)`; feed events read it too (pages/api/track/batch.ts), and it gates the
+  // models landing For-You shelf (model-landing.service.ts, Node's getPersonalLeadModelIds). Off,
+  // unknown or Flipt down: plain Hot, and no shelf.
   PERSONAL_HOT_LEAD = 'personal-hot-lead',
 }
 

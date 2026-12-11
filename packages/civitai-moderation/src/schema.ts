@@ -42,20 +42,35 @@ export const CASE_ACTIONS: ReadonlySet<ModActionName> = new Set([
 ]);
 export type ModActionName = (typeof MOD_ACTION)[keyof typeof MOD_ACTION];
 
+/**
+ * The actions whose `userId` is the moderator acting. Once the spoke holds MOD_ACTOR_SIGNING_KEY it takes
+ * that moderator only from a request the main app signed (`ACTOR_SIGNATURE_HEADERS`); either way it
+ * re-checks the moderator itself.
+ */
+export const ACTOR_ACTIONS: ReadonlySet<ModActionName> = new Set([
+  MOD_ACTION.imageModerate,
+  MOD_ACTION.feedbackTriage,
+  MOD_ACTION.blocklistAdd,
+  MOD_ACTION.blocklistRemove,
+]);
+
+/** Where a signed mod action carries its `@civitai/shared/request-signing` timestamp and signature. */
+export const ACTOR_SIGNATURE_HEADERS = {
+  timestamp: 'x-mod-actor-timestamp',
+  signature: 'x-mod-actor-signature',
+} as const;
+
 // image.moderate — block/unblock one or more images (the review-queue verdict + inline badges). Unblock
 // applies the smart default for whatever queue the image is in (e.g. the minor-flag resolution); the
 // force-clear-minor override is spoke-internal, not part of this generic contract. `userId` is the acting
-// moderator, asserted by the trusted caller; `ip`/`userAgent` are the moderator request provenance for
-// the DeleteTOS analytics row.
+// moderator (an ACTOR_ACTION); `ip`/`userAgent` are the moderator request provenance for the DeleteTOS
+// analytics row.
 export const imageModerateInput = z.object({
   ids: z.array(z.number().int()).min(1),
   reviewAction: z.enum(['block', 'unblock']),
   userId: z.number().int(),
   ip: z.string().optional(),
   userAgent: z.string().optional(),
-  /** The moderator holds `image.removal.confirm`, so a re-removal of an image approved on appeal
-   *  applies directly instead of being held for confirmation. Asserted by the trusted caller. */
-  canConfirmReRemoval: z.boolean().optional(),
 });
 export type ImageModerateInput = z.infer<typeof imageModerateInput>;
 
@@ -532,9 +547,29 @@ export const casePartyActionInput = z.object({
 });
 export type CasePartyActionInput = z.infer<typeof casePartyActionInput>;
 
+/** The moderator a trusted caller acts for. */
+const namedModeratorId = z.number().int().positive().max(MAX_INT4);
+
 /** One case, read for the moderator `userId` names. */
 export const caseDetailInput = z.object({
   ref: casePublicRef,
-  userId: z.number().int().positive().max(2_147_483_647),
+  userId: namedModeratorId,
 });
 export type CaseDetailInput = z.infer<typeof caseDetailInput>;
+
+/** A moderator's decision on, or reopening of, one case, for the moderator `userId` names. */
+export const caseActInput = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('decide'),
+    ref: casePublicRef,
+    userId: namedModeratorId,
+    decision: caseDecision,
+  }),
+  z.object({
+    action: z.literal('reopen'),
+    ref: casePublicRef,
+    userId: namedModeratorId,
+    reason: z.string().trim().min(1, 'Give a reason.').max(300),
+  }),
+]);
+export type CaseActInput = z.infer<typeof caseActInput>;

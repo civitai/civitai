@@ -148,7 +148,9 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       isFullscreen && !!containerRef.current && document.fullscreenElement === containerRef.current;
     const [volume, setVolume] = useLocalStorage({
       key: GLOBAL_VOLUME_KEY,
-      defaultValue: muted ? 0 : 0.5,
+      // Not tied to `muted`: Mantine saves the default on mount, and a silent preview saving 0 muted
+      // every other player on the page.
+      defaultValue: 0.5,
     });
 
     // Re-sync muted when the forcing prop flips or the persisted volume resolves to 0 (volume

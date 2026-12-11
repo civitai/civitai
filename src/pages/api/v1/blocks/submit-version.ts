@@ -6,18 +6,21 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
 import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
 import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
-import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import {
+  ACTIONS_SUBMIT_KEY_SCOPE_REFUSED,
+  isAppBlocksAuthorCredentialRefusal,
+  isPersonalUserKey,
+  personalKeyScopeMaySubmitApps,
+} from '~/server/auth/full-user-credential';
 import {
   submitVersionParseErrorMessage,
   submitVersionSchema,
 } from '~/server/schema/blocks/publish-request.schema';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import { sendSubmitRateLimited, takeSubmitSlot } from '~/server/services/blocks/submit-rate-limit';
-import {
-  APP_BLOCKS_CLI_KEY_REFUSED,
-  checkAppBlocksCliCredential,
-} from '~/server/auth/bearer-scope-tighten';
+import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
+import type { GithubActionsOidcRefusal } from '~/server/services/blocks/github-actions-oidc-refusal';
 
 type AxiomAPIRequest = NextApiRequest & { log: Logger };
 
@@ -26,31 +29,31 @@ type AxiomAPIRequest = NextApiRequest & { log: Logger };
  *
  * This is a SECOND auth front-door to the SAME publish flow as the session
  * route at `src/pages/api/blocks/submit-version.ts` (a signed-in browser's), for a
- * headless CLI, which sends no Origin and may hold a scoped OAuth token. It accepts
- * `Authorization: Bearer <civitai API key>`, resolves the key → user via
+ * headless CLI, which sends no Origin and holds the `civitai login` OAuth token. It reads
+ * `Authorization: Bearer <token>`, resolves the token → user via
  * the EXISTING API-key infrastructure (`getSessionFromBearerToken`, the same
  * helper that backs `/api/v1/*` REST auth and the retool bearer endpoint), then
  * applies the SAME gates the session route applies and calls the SAME
  * `submitVersion` service UNCHANGED. The publish logic is not forked.
  *
  * ## Gate posture
- *   - Auth: a valid civitai API key OR OAuth-issued token (both resolved by
- *     `getSessionFromBearerToken`, which hashes the credential with the same
- *     `generateSecretHash` the public REST API uses and looks it up in the
+ *   - Auth: a bearer credential resolved by `getSessionFromBearerToken` (the
  *     `ApiKey` table — NO new key system).
- *   - Token type: a Full Access personal key passes; any other personal key passes
- *     unless the `bearer-scope-tighten` flag enforces (`checkAppBlocksCliCredential`). An
- *     OAuth-client-issued token passes ONLY if it carries the dedicated
- *     `TokenScope.AppBlocksSubmit` bit. That scope is opt-in, off-by-default, and
- *     EXCLUDED from `TokenScope.Full`, so only a client that explicitly lists it
- *     in `allowedScopes` and a user who explicitly consented can mint such a
- *     token (the first-party `civitai-cli` client is provisioned with it). An
- *     un-scoped OAuth token is rejected 403.
+ *   - Token type: ONLY the `civitai login` OAuth token — issued to the first-party
+ *     `civitai-cli` client and carrying `TokenScope.AppBlocksSubmit` — passes
+ *     (`appBlocksAuthorCredentialRefusal`). A personal API key of any scope, Full
+ *     included, and any other OAuth client's token are refused 403.
+ *   - The one exception, submits from GitHub Actions (`civitai/app-submit-action`): a personal
+ *     API key that comes with a GitHub Actions OIDC token (`githubOidcToken`, flag
+ *     `app-blocks-oidc-verified-submit`) is passed to `submitVersion` as
+ *     `actionsSubmitCredential`, which decides it by the same rule once the bundle names its
+ *     app: the verified token must be from the repository the app's owner linked. No other
+ *     route takes this exception.
  *   - Feature flag: `isAppBlocksEnabled({ user })` evaluated WITH the resolved
  *     user's context (mirrors the session route + `enforceAppBlocksFlag`).
  *   - Author: the resolved user must not be banned and must hold the authoring
  *     capability (`isAppBlocksAuthorEnabled`: the `app-blocks-author` Flipt cohort,
- *     with moderators always in), on BOTH the personal-key and OAuth-token paths.
+ *     with moderators always in).
  *
  * ## Why no CSRF / Origin check here (unlike the session route)
  * The session route guards Origin because it takes the session COOKIE: a logged-in
@@ -78,6 +81,15 @@ export const config = {
   },
 };
 
+/** A GitHub Actions OIDC token refusal: its status, code and reason, never the token. */
+function sendOidcRefusal(res: NextApiResponse, err: GithubActionsOidcRefusal): void {
+  res.status(err.status).json({
+    message: err.message,
+    code: 'github_oidc_token_rejected',
+    reason: err.reason,
+  });
+}
+
 function clientIp(req: NextApiRequest): string {
   const xff = req.headers['x-forwarded-for'];
   const first = Array.isArray(xff) ? xff[0] : xff?.split(',')[0];
@@ -104,52 +116,41 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     return;
   }
   const session = await getSessionFromBearerToken(apiKey);
-  recordPersonalApiKeyAuthentication(req, session);
+  recordPersonalApiKeyAuthentication(req, session, { token: apiKey, transport: 'header' });
   if (!session?.user) {
     res.status(401).json({ message: 'Invalid API key' });
     return;
   }
   const user = session.user as SessionUser;
 
-  // 1b. Token-type gate — accept EITHER a personal API key OR a scoped OAuth
-  // token. `getSessionFromBearerToken` (src/server/auth/bearer-token.ts)
-  // sets `subject = { type: 'oauth', id: clientId }` IFF the resolved `ApiKey`
-  // row has a non-null `clientId` (minted for an OAuth client a user
-  // authorized), and `{ type: 'apiKey', id }` for a user-type personal-access
-  // key.
-  //
-  //  - PERSONAL key (`subject.type !== 'oauth'`, i.e. clientId == null): a Full Access key
-  //    passes; a narrower one passes unless `bearer-scope-tighten` enforces. The downstream
-  //    author + flag gates still apply.
-  //
-  //  - OAUTH token (`subject.type === 'oauth'`): pass ONLY if the token carries
-  //    the dedicated `TokenScope.AppBlocksSubmit` bit. `oauthClient.create` is an
-  //    open `protectedProcedure` (any logged-in user can register a client), so
-  //    we must NOT accept arbitrary OAuth tokens: a third-party app a mod
-  //    authorizes for some unrelated scope would otherwise be able to publish App
-  //    Blocks attributed to that mod (a consent escalation). `AppBlocksSubmit` is
-  //    opt-in, off-by-default, and EXCLUDED from `TokenScope.Full` (see
-  //    token-scope.constants.ts), so only a client that explicitly lists it in
-  //    `allowedScopes` AND a user who explicitly consented to it can mint a token
-  //    that reaches here. The first-party `civitai-cli` client is provisioned
-  //    with exactly `UserRead | AppBlocksSubmit`.
-  //
-  // The moderator + not-banned gate (step 2) applies to BOTH paths — a scoped
-  // OAuth token from a NON-moderator is still rejected there. Ordered after auth
-  // (401) and before the mod gate so an un-scoped OAuth key gets 403, never a leak.
-  const credentialCheck = await checkAppBlocksCliCredential(
-    '/api/v1/blocks/submit-version',
-    session
-  );
-  if (credentialCheck !== 'ok') {
-    res.status(403).json({
-      message:
-        credentialCheck === 'oauth-refused'
-          ? 'Submitting an App requires a personal API key or an OAuth token with the Apps submit scope'
-          : APP_BLOCKS_CLI_KEY_REFUSED,
-    });
-    return;
-  }
+  // 1b. Credential gate (`appBlocksAuthorCredentialRefusal`); a personal key with a GitHub Actions
+  // token (flag on) is decided by `submitVersion` once the bundle names its app.
+  // The verified-submit flag is read once, here: off, a sent token is ignored everywhere below.
+  // (The verifier module is loaded only when a token was sent.)
+  const rawOidcToken: unknown = req.body?.githubOidcToken;
+  const oidc =
+    typeof rawOidcToken === 'string' && rawOidcToken.length > 0
+      ? {
+          token: rawOidcToken,
+          ...(await import('~/server/services/blocks/github-actions-oidc.service')),
+        }
+      : null;
+  const oidcFlagOn = !!oidc && !!(await oidc.actionsOidcTokenForSubmit(user, oidc.token));
+  const personalKeyFromActions = oidc !== null && oidcFlagOn && isPersonalUserKey(session);
+  if (personalKeyFromActions && oidc) {
+    if (!personalKeyScopeMaySubmitApps(session)) {
+      res.status(403).json({ message: ACTIONS_SUBMIT_KEY_SCOPE_REFUSED });
+      return;
+    }
+    // Check the token before the submit quota below is spent, so a key without a valid token
+    // cannot use up its account's submits.
+    try {
+      await oidc.preverifyGithubActionsOidcToken(oidc.token);
+    } catch (err) {
+      if (oidc.isGithubActionsOidcRefusal(err)) return sendOidcRefusal(res, err);
+      throw err;
+    }
+  } else if (!respondUnlessAppBlocksAuthorCredential(res, session)) return;
 
   // 2. Author gate — App Blocks authoring is capability-gated on the dedicated
   // `app-blocks-author` flag (static fallback mod-only), so a curated non-mod
@@ -237,8 +238,10 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const result = await submitVersion({
       bundleBuffer,
       submittedByUserId: user.id,
-      // Moderator overrides (another owner's app) only through a key withModeratorRightsFor spares.
-      submitterIsModerator: !!withModeratorRightsFor(user, session)?.isModerator,
+      // Never a moderator override: neither credential this route accepts carries one.
+      submitterIsModerator: false,
+      // A personal key from GitHub Actions: decided in the service (see step 1b).
+      ...(personalKeyFromActions ? { actionsSubmitCredential: session } : {}),
       // #4059 — pass the client's provenance CLAIM through untouched. Absent
       // stays absent; the service must not invent a value.
       sourceCommit: parsed.data.sourceCommit,
@@ -250,14 +253,9 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       allowUnmergedPlatformUpdate: parsed.data.allowUnmergedPlatformUpdate,
       // The developer's "What's new"; optional, screened and stored by the service.
       changelog: parsed.data.changelog,
-      // GitHub Actions OIDC token: dropped here unless `app-blocks-oidc-verified-submit` is on
-      // for this submitter, so with the flag off it is never verified or stored.
-      // (The verifier module is loaded only when a token was sent.)
-      githubOidcToken: parsed.data.githubOidcToken
-        ? await (
-            await import('~/server/services/blocks/github-actions-oidc.service')
-          ).actionsOidcTokenForSubmit(user, parsed.data.githubOidcToken)
-        : undefined,
+      // GitHub Actions OIDC token: dropped unless the flag read in step 1b is on, so with the flag
+      // off it is never verified or stored.
+      githubOidcToken: oidcFlagOn ? parsed.data.githubOidcToken : undefined,
     });
     // The service returns a richer object; the CLI contract is the stable subset (plus the
     // listing readiness, so `civitai app submit` can say what a moderator will need).
@@ -291,6 +289,12 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       res.status(403).json({ message: err.message });
       return;
     }
+    // A personal API key's GitHub Actions submit the credential rule refused (no linked
+    // repository, or a different one): 403, as the gate in step 1b answers.
+    if (isAppBlocksAuthorCredentialRefusal(err)) {
+      res.status(403).json({ message: err.message });
+      return;
+    }
     // A bundle that lacks a staff platform update no approved version has shipped, sent without
     // the override: 409, with each update (id, reason, by, paths) for the client to show.
     const { isPlatformUpdateMissingRefusal } = await import(
@@ -305,14 +309,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const { isGithubActionsOidcRefusal } = await import(
       '~/server/services/blocks/github-actions-oidc-refusal'
     );
-    if (isGithubActionsOidcRefusal(err)) {
-      res.status(err.status).json({
-        message: err.message,
-        code: 'github_oidc_token_rejected',
-        reason: err.reason,
-      });
-      return;
-    }
+    if (isGithubActionsOidcRefusal(err)) return sendOidcRefusal(res, err);
     const [
       { isStorageMigrationRefusal },
       { isStorageHookRefusal },

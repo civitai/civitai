@@ -3225,6 +3225,17 @@ model AppBlock {
   currentVersionDeployedAt  DateTime? @map("current_version_deployed_at") @db.Timestamptz(6)
   repoUrl                   String?   @map("repo_url")
 
+  // The GitHub repository the app's OWNER linked: a personal API key can submit the app from that
+  // repository's GitHub Actions workflows (a verified OIDC token) and from nowhere else. GitHub's
+  // numeric ids (owner id too: a transfer keeps the repository id). Manual-apply and no-type (raw
+  // SQL only, in actions-repository-link.service.ts); migration
+  // `20280115120000_app_block_actions_repository_link`.
+  actionsRepositoryId              String?   @map("actions_repository_id") // @no-type
+  actionsRepositoryOwnerId         String?   @map("actions_repository_owner_id") // @no-type
+  actionsRepository                String?   @map("actions_repository") // @no-type
+  actionsRepositoryLinkedByUserId  Int?      @map("actions_repository_linked_by_user_id") // @no-type
+  actionsRepositoryLinkedAt        DateTime? @map("actions_repository_linked_at") @db.Timestamptz(6) // @no-type
+
   // F-E E3 marketplace browse metadata — platform-controlled, mod-assigned at
   // review (NOT manifest/publisher fields, to avoid SEO gaming + the SDK/npm
   // cross-repo dep). ADDITIVE + manually applied (migration
@@ -6612,8 +6623,16 @@ model EventTurfFlagSticker {
 model EventTree {
   id         Int       @id @default(autoincrement())
   event      String
-  /// generating | ready | line | full | shipped | failed
+  /// generating | ready | line | full | private_open | private_full | shipped | failed
   status     String
+  /// line | private. A private tree is planted by `sponsorId` and filled by its members.
+  kind       String    @default("line")
+  sponsorId  Int?
+  inviteCode String?   @unique
+  /// The plant's charge key, so a retried plant finds the tree it already paid for.
+  plantKey   String?   @unique
+  plantedAt  DateTime?
+  refundedAt DateTime?
   /// The recipe that made it, as key@version.
   recipe     String
   /// The North Pole time band (dawn | day | dusk | night) its sky was generated for.
@@ -6621,7 +6640,7 @@ model EventTree {
   workflowId String?
   postId     Int?
   imageId    Int?      @unique
-  /// 0..2 while the tree is on the line (line or full); null otherwise.
+  /// 0..11 while the tree is on the line (line or full); null otherwise.
   slot       Int?
   failReason String?
   createdAt  DateTime  @default(now())
@@ -6631,8 +6650,21 @@ model EventTree {
   shippedAt  DateTime?
   /// Every ship side effect finished; the job repairs shipped trees without it.
   shipDoneAt DateTime?
+  members    EventTreeMember[]
 
   @@index([event, status])
+}
+
+/// A player invited to a private `EventTree`. The sponsor has a row too.
+model EventTreeMember {
+  treeId    Int
+  tree      EventTree @relation(fields: [treeId], references: [id], onDelete: Cascade)
+  userId    Int
+  joinedAt  DateTime  @default(now())
+  removedAt DateTime?
+
+  @@id([treeId, userId])
+  @@index([userId])
 }
 
 /// `track` is TEXT behind a CHECK constraint, not an enum, so adding a track needs no deploy-first enum migration.
@@ -8445,6 +8477,20 @@ model ImageCdnHardDelete {
   attempts      Int       @default(0)
 
   @@index([url])
+}
+
+/// A CDN edge purge that failed after a retraction, kept so the cdn-access-sync job can send exactly
+/// those urls again. Written by `purgeRetractedEdge`, drained by `retryRetractedEdgePurges`.
+model RetractedEdgePurgeRetry {
+  id            Int      @id @default(autoincrement())
+  imageKey      String
+  urls          String[]
+  by            String
+  attempts      Int      @default(0)
+  nextAttemptAt DateTime @default(now())
+  createdAt     DateTime @default(now())
+
+  @@index([nextAttemptAt])
 }
 
 /// The user an upload key's issue record named, kept when the key is saved as shop artwork so the

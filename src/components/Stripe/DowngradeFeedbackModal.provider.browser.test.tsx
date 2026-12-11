@@ -36,7 +36,7 @@ function subscriptionOn(provider: PaymentProvider) {
   };
 }
 
-function renderModal(provider: PaymentProvider) {
+function renderModal(provider: PaymentProvider, flags: { isGreen?: boolean } = {}) {
   const answer = (path: string, input: unknown) => {
     asked.push(path);
     if (path === 'stripe.createSubscriptionSession') {
@@ -69,7 +69,10 @@ function renderModal(provider: PaymentProvider) {
         </PaddleProvider>
       </ReferralsProvider>
     </ScriptedTrpcNetwork>,
-    { user: { id: 1, email: 'member@example.test', tier: 'gold', refresh: async () => null } }
+    {
+      user: { id: 1, email: 'member@example.test', tier: 'gold', refresh: async () => null },
+      flags,
+    }
   );
   dialogStore.trigger({
     component: DowngradeFeedbackModal,
@@ -104,5 +107,14 @@ describe('DowngradeFeedbackModal by payment provider', () => {
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ priceId: PRICE_ID, confirmedAmountDue: 0 });
     expect(asked).toContain('stripe.previewSubscriptionChange');
+  });
+
+  test('a green Stripe downgrade is not asked to acknowledge a purchase', async () => {
+    renderModal(PaymentProvider.Stripe, { isGreen: true });
+
+    await userEvent.click(page.getByRole('button', { name: 'Confirm downgrade' }));
+
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(document.body.textContent).not.toContain('non-refundable');
   });
 });

@@ -465,7 +465,7 @@ async function mintOauthAppToken(args: {
     import('~/server/services/blocks/oauth-consent-sync.service'),
     import('@civitai/auth'),
   ]);
-  const consent = await syncOauthConsentFromGrant({ userId, appBlockId, scopes });
+  const consent = await syncOauthConsentFromGrant({ userId, appBlockId, scopes, origin: 'mint' });
   if (!consent) return { outcome: 'consent_required', withheld: consentGatedScopes(scopes) };
   try {
     const minted = await mintAppToken({

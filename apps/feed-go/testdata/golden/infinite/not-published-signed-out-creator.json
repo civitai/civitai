@@ -19,7 +19,7 @@
   },
   "feed": [
     {
-      "query": "levels=1&excludedTags=9901&userIds=1001&excludePoi=1&visibility=unpublished&sort=newest&limit=3",
+      "query": "levels=1&excludedTags=9901&userIds=1001&excludePoi=1&visibility=unpublished&sort=reactions&limit=3",
       "status": 200,
       "body": {
         "items": [

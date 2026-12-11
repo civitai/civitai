@@ -32,6 +32,7 @@ function makeItem(id: number, overrides: Partial<LandingSpotlightItem> = {}): La
       width: 512,
       height: 512,
       hash: null,
+      metadata: null,
     },
     ...overrides,
   };
@@ -225,6 +226,67 @@ describe('LandingSpotlight', () => {
     const grid = document.querySelector<HTMLElement>('[data-testid="spotlight-hero"]')!
       .parentElement!;
     expect(getComputedStyle(grid).gridTemplateColumns.split(' ')).toHaveLength(5);
+  });
+
+  test('on a wide screen the hero stops growing at 1664px, centred', async () => {
+    await page.viewport(2560, 1440);
+    await show(Array.from({ length: 7 }, (_, i) => makeItem(i + 1)));
+    await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
+
+    const section = page.getByRole('region', { name: 'Featured' }).element();
+    const box = section.getBoundingClientRect();
+    const parent = section.parentElement!.getBoundingClientRect();
+    expect(parent.width).toBeGreaterThan(1664);
+    expect(Math.round(box.width)).toBe(1664);
+    expect(Math.round(box.left - parent.left)).toBe(Math.round(parent.right - box.right));
+    const tile = document
+      .querySelector<HTMLElement>('[data-testid="spotlight-hero"]')!
+      .nextElementSibling!.getBoundingClientRect();
+    expect(Math.round(tile.height)).toBe(Math.round(tile.width));
+  });
+
+  test('a video cover fills the hero tile', async () => {
+    await page.viewport(1280, 900);
+    await show([
+      makeItem(1, {
+        cover: {
+          ...makeItem(1).cover,
+          type: 'video',
+          width: 1920,
+          height: 1080,
+          metadata: { duration: 5 },
+        },
+      }),
+      makeItem(2),
+    ]);
+    await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
+
+    const hero = document.querySelector<HTMLElement>('[data-testid="spotlight-hero"]')!;
+    const video = hero.querySelector('video')!;
+    const tile = hero.getBoundingClientRect();
+    const box = video.getBoundingClientRect();
+    expect(Math.round(box.width)).toBe(Math.round(tile.width));
+    expect(Math.round(box.height)).toBe(Math.round(tile.height));
+    expect(getComputedStyle(video).objectFit).toBe('cover');
+  });
+
+  test.each([
+    [90, true],
+    [5, false],
+  ])('a %is video cover starts from a later frame: %s', async (duration, skips) => {
+    await show([
+      makeItem(1, {
+        cover: {
+          ...makeItem(1).cover,
+          type: 'video',
+          metadata: { width: 512, height: 512, duration, thumbnailFrame: 4 },
+        },
+      }),
+    ]);
+    await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
+
+    const video = document.querySelector('[data-testid="spotlight-hero"] video')!;
+    expect(video.getAttribute('poster')?.includes('skip=4') ?? false).toBe(skips);
   });
 
   test('titles and hooks render as text, never HTML', async () => {
