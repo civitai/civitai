@@ -479,9 +479,10 @@ func mergedContentRule(rows map[string]spaceRow) (any, error) {
 	return rule, nil
 }
 
-// ownerCapTiers is placement.OwnerCapTiers on the primary with no tier key (errTier decides).
+// ownerCapTiers is placement.OwnerCapTiers on the primary under Deps.TierKey: the owner's one tier for
+// `tier`, every tier for none or another key (errTier decides).
 func ownerCapTiers(ctx context.Context, d *Deps, ownerID int) ([]string, error) {
-	return remixTiers(placement.OwnerCapTiers(ctx, d.Primary, ownerID, ""))
+	return remixTiers(placement.OwnerCapTiers(ctx, d.Primary, ownerID, d.TierKey))
 }
 
 // galleryHasEntries is galleryHasEntries({ hostImageId: id, browsingLevel }) with levels already
