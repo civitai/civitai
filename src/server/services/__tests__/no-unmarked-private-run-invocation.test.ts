@@ -124,9 +124,9 @@ const LEDGER = [
   },
   {
     file: 'src/server/routers/blocks.router.ts',
-    count: 8,
+    count: 9,
     why:
-      'The tRPC bridge paths: the block-post writer, the app-reaction writer, plus the six workflow-submit arms ' +
+      'The tRPC bridge paths: the block-post writer, the app-reaction writer, the clicked output publish, plus the six workflow-submit arms ' +
       '(txt2img, registry step, custom comfy, pass-through, multi-step workflow, and the shared ' +
       'confirmed-quote path that serves training runs and confirmed steps). These do NOT pass through the ' +
       'REST middleware, so the middleware site above does not cover them.',
@@ -146,10 +146,10 @@ const LEDGER = [
   },
   {
     file: 'src/server/services/blocks/scope-grant.service.ts',
-    count: 1,
+    count: 2,
     exempt: 'viewer-consent',
     why:
-      'EXEMPT. Records the VIEWER changing their own daily Buzz limit from host UI, a session ' +
+      'EXEMPT. Records the VIEWER changing their own daily Buzz limit or publish opt-in from host UI, a session ' +
       'path no block token reaches, so there is no private-run claim to thread. Its row carries ' +
       'the app id, so it is kept out of owner aggregates by its `viewer-consent` source, which ' +
       'OWNER_VISIBLE_INVOCATION_FILTER and the raw distinct-users read exclude (pinned below).',
@@ -171,7 +171,7 @@ const PREDICATE_MODULE = 'src/server/services/blocks/scope-activity-predicate.ts
 /**
  * 🔴 THE CARRIER, AND IT CLOSES A MUTANT THAT SURVIVED THE WHOLE SUITE.
  *
- * Two of the thirteen writers — the storage set and delete audit rows — never see the claims
+ * Two of the writers — the storage set and delete audit rows — never see the claims
  * object, so they thread a LOCAL destructured off the resolver that verified the token. The
  * accepted-spellings list admits that local by name, which means the per-site check above
  * accepts `privateRun: privateRun === true` without tracing where `privateRun` came from —

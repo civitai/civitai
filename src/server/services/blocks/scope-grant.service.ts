@@ -742,6 +742,7 @@ export async function readAppPublishStandingVersionKey(
   appBlockId: string,
   opts?: { runningSha: string | null }
 ): Promise<string | null> {
+  // primary: guards a write; a lagging replica would bind the opt-in to the previous version.
   const row = await dbWrite.appBlock.findUnique({
     where: { id: appBlockId },
     select: { currentVersionSha: true, version: true, approvedScopes: true },

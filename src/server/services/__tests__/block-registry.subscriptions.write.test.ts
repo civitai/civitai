@@ -1,12 +1,25 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
-const { mockOptOutPublishStanding } = vi.hoisted(() => ({
-  mockOptOutPublishStanding: vi.fn(async () => undefined),
+// The opt-in clear is a Kysely update on the grant row: record each update's table, set and
+// where clauses at the db boundary.
+const { optInClears } = vi.hoisted(() => ({
+  optInClears: [] as Array<{ table: string; set: unknown; where: unknown[][] }>,
 }));
-vi.mock('~/server/services/blocks/scope-grant.service', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  optOutPublishStanding: (...a: unknown[]) => mockOptOutPublishStanding(...(a as [])),
+vi.mock('~/server/db/kyselyDb.lazy', () => ({
+  loadKyselyDb: async () => ({
+    kyselyWrite: {
+      updateTable: (table: string) => {
+        const call = { table, set: undefined as unknown, where: [] as unknown[][] };
+        const chain = {
+          set: (v: unknown) => ((call.set = v), chain),
+          where: (...w: unknown[]) => (call.where.push(w), chain),
+          execute: async () => (optInClears.push(call), []),
+        };
+        return chain;
+      },
+    },
+  }),
 }));
 
 const mockDbRead = dbMock.dbRead;
@@ -405,18 +418,27 @@ describe('BlockRegistry.deleteSubscription', () => {
   });
 
   it('uninstalling turns off publishing without asking for that app', async () => {
-    mockOptOutPublishStanding.mockClear();
+    optInClears.length = 0;
     mockDbWrite.blockUserSubscription.findUnique.mockResolvedValue({
       userId: 1,
       appBlockId: 'apb_x',
     });
     const { BlockRegistry } = await import('../block-registry.service');
     await BlockRegistry.deleteSubscription({ subscriptionId: 'bus_x', userId: 1 });
-    expect(mockOptOutPublishStanding).toHaveBeenCalledWith(1, 'apb_x');
+    expect(optInClears).toEqual([
+      {
+        table: 'app_user_scope_grants',
+        set: { publish_standing_version: null },
+        where: [
+          ['user_id', '=', 1],
+          ['app_block_id', '=', 'apb_x'],
+        ],
+      },
+    ]);
   });
 
   it('a refused delete leaves the opt-in alone', async () => {
-    mockOptOutPublishStanding.mockClear();
+    optInClears.length = 0;
     mockDbWrite.blockUserSubscription.findUnique.mockResolvedValue({
       userId: 99,
       appBlockId: 'apb_x',
@@ -425,7 +447,7 @@ describe('BlockRegistry.deleteSubscription', () => {
     await expect(
       BlockRegistry.deleteSubscription({ subscriptionId: 'bus_x', userId: 1 })
     ).rejects.toThrow();
-    expect(mockOptOutPublishStanding).not.toHaveBeenCalled();
+    expect(optInClears).toEqual([]);
   });
 
   it('deletes the row when the caller owns it', async () => {
