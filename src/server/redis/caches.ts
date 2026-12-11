@@ -1263,7 +1263,7 @@ export const userBountyEntryCountCache = createUserContentCountCache<UserBountyE
 );
 
 type UserCollectionCount = { id: number; collectionCount: number };
-export const userCollectionCountCache = createUserContentCountCache<UserCollectionCount>(
+const userCollectionCountAllCache = createUserContentCountCache<UserCollectionCount>(
   'collectionCount',
   async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
     SELECT
@@ -1310,6 +1310,19 @@ export const userCollectionCountPublicCache = createUserContentCountCache<UserCo
     GROUP BY "userId"
   `
 );
+
+// A privacy or mode change can move a collection in or out of the sfw/public counts, so every
+// collection-count refresh covers all three variants.
+export const userCollectionCountCache = {
+  ...userCollectionCountAllCache,
+  refresh: async (userIds: number | number[]) => {
+    await Promise.all([
+      userCollectionCountAllCache.refresh(userIds),
+      userCollectionCountSfwCache.refresh(userIds),
+      userCollectionCountPublicCache.refresh(userIds),
+    ]);
+  },
+};
 
 type UserComicCount = { id: number; comicCount: number };
 const userComicCountAllCache = createUserContentCountCache<UserComicCount>(
@@ -1646,9 +1659,7 @@ export const userContentOverviewCache = {
       userArticleCountPublicCache.refresh(ids),
       userBountyCountCache.refresh(ids), // all three variants
       userBountyEntryCountCache.refresh(ids),
-      userCollectionCountCache.refresh(ids),
-      userCollectionCountSfwCache.refresh(ids),
-      userCollectionCountPublicCache.refresh(ids),
+      userCollectionCountCache.refresh(ids), // all three variants
       userHasReceivedReviewsCache.refresh(ids),
       userComicCountCache.refresh(ids), // all three variants
       userModel3DCountCache.refresh(ids),

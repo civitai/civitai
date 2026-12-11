@@ -114,4 +114,19 @@ describe('the collections search index and profile counts', () => {
     expect(sfw[OWNER].collectionCount).toBe(2);
     expect(pub[OWNER].collectionCount).toBe(2);
   });
+
+  it('refresh every count variant when a collection goes away', async () => {
+    installFakeCacheRedis();
+    await db.exec(`INSERT INTO "Collection" (id, "userId", read) VALUES (5, ${OWNER}, 'Public')`);
+    await userCollectionCountCache.refresh(OWNER);
+    expect((await userCollectionCountSfwCache.fetch([OWNER]))[OWNER].collectionCount).toBe(3);
+    await db.exec(`DELETE FROM "Collection" WHERE id = 5`);
+    await userCollectionCountCache.refresh(OWNER);
+    for (const cache of [
+      userCollectionCountCache,
+      userCollectionCountSfwCache,
+      userCollectionCountPublicCache,
+    ])
+      expect((await cache.fetch([OWNER]))[OWNER].collectionCount).toBe(2);
+  });
 });
