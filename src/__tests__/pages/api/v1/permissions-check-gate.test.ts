@@ -34,6 +34,25 @@ vi.mock('~/server/services/common.service', async (importOriginal) => ({
   hasEntityAccess: mockHasEntityAccess,
 }));
 vi.mock('~/server/auth/session-client', () => ({ sessionClient: { getSessionUserById } }));
+// The download rule's version read, answered from `downloadVersions`; every other Kysely read is empty.
+const { downloadVersions } = vi.hoisted(() => ({
+  downloadVersions: new Map<number, Record<string, unknown>>(),
+}));
+vi.mock('~/server/db/kyselyDb.lazy', async () => {
+  const { pgliteKysely } = await import('~/__tests__/pglite-kysely');
+  const kyselyRead = pgliteKysely(
+    () =>
+      ({
+        query: async (sql: string, params: unknown[]) => {
+          const row = /from "ModelVersion"/i.test(sql)
+            ? params.map((p) => downloadVersions.get(Number(p))).find(Boolean)
+            : undefined;
+          return { rows: row ? [row] : [], affectedRows: 0 };
+        },
+      } as never)
+  );
+  return { loadKyselyDb: async () => ({ kyselyRead, kyselyWrite: kyselyRead }) };
+});
 vi.mock('~/server/utils/key-generator', async (importOriginal) => ({
   ...(await importOriginal<typeof KeyGenerator>()),
   generateSecretHash: (key: string) => key,
@@ -64,12 +83,12 @@ function keyFor(owner: Owner, tokenScope: bigint = TokenScope.ModelsRead, type =
   } as never);
 }
 
-async function ask(authorization?: string, entityIds = String(VERSION)) {
+async function ask(authorization?: string, entityIds = String(VERSION), permission?: string) {
   const req = {
     method: 'GET',
     headers: authorization ? { authorization } : {},
     cookies: {},
-    query: { entityIds, userId: String(ASKED) },
+    query: { entityIds, userId: String(ASKED), ...(permission ? { permission } : {}) },
   };
   const res = {
     status: vi.fn().mockReturnThis(),
@@ -279,6 +298,80 @@ describe('GET /api/v1/permissions/check with generation gate rules', () => {
   it('refuses more than 100 versions in one call', async () => {
     const ids = Array.from({ length: 101 }, (_, i) => i + 1).join(',');
     await ask('Bearer k', ids);
+    expect(lastRes.status).toHaveBeenCalledWith(400);
+  });
+});
+
+describe('GET /api/v1/permissions/check?permission=Download', () => {
+  const ORCHESTRATOR = 'orchestrator-test-token';
+  const GENERATION_ONLY = 101;
+  const versionRow = (id: number, usageControl: string) => ({
+    id,
+    status: 'Published',
+    modelId: 10,
+    modelName: 'm',
+    modelType: 'Checkpoint',
+    modelPublishedAt: new Date(),
+    modelStatus: 'Published',
+    modelUserId: 999,
+    modelMode: null,
+    modelNsfw: false,
+    modelAvailability: 'Public',
+    modelPoi: false,
+    name: 'v1',
+    trainedWords: [],
+    createdAt: new Date(),
+    requireAuth: false,
+    usageControl,
+    baseModel: BASE_MODEL,
+    flags: 0,
+  });
+
+  beforeEach(() => {
+    setEnv({ ORCHESTRATOR_SERVICE_TOKEN: ORCHESTRATOR, UNAUTHENTICATED_DOWNLOAD: true });
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null as never);
+    dbMock.dbWrite.entityAccess.findUnique.mockResolvedValue(null as never);
+    downloadVersions.clear();
+    downloadVersions.set(VERSION, versionRow(VERSION, 'Download'));
+    downloadVersions.set(GENERATION_ONLY, versionRow(GENERATION_ONLY, 'Generation'));
+    mockHasEntityAccess.mockImplementation(async ({ entityIds }: { entityIds: number[] }) =>
+      entityIds.map((entityId) => ({ entityId, hasAccess: true, permissions: 0 }))
+    );
+  });
+
+  it('answers the orchestrator per version: false for generation-only, true for downloadable', async () => {
+    const body = await ask(`Bearer ${ORCHESTRATOR}`, `${VERSION},${GENERATION_ONLY}`, 'Download');
+
+    expect(lastRes.status).not.toHaveBeenCalled();
+    expect(body).toEqual({ [VERSION]: true, [GENERATION_ONLY]: false });
+    expect(cacheHeader()).toBe('private, no-store');
+  });
+
+  it("answers a buyer's grant only to a caller allowed to ask about them", async () => {
+    dbMock.dbWrite.entityAccess.findUnique.mockResolvedValue({ permissions: 3 } as never);
+
+    expect(await ask(`Bearer ${ORCHESTRATOR}`, String(GENERATION_ONLY), 'Download')).toEqual({
+      [GENERATION_ONLY]: true,
+    });
+    expect(await ask(undefined, String(GENERATION_ONLY), 'Download')).toEqual({
+      [GENERATION_ONLY]: false,
+    });
+    expect(cacheHeader()).toBe('private, no-store');
+  });
+
+  it('answers false for a user on the download blocklist', async () => {
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({ value: `1,${ASKED}` } as never);
+
+    expect(await ask(`Bearer ${ORCHESTRATOR}`, String(VERSION), 'Download')).toEqual({
+      [VERSION]: false,
+    });
+  });
+
+  it('refuses more than 10 versions in one call', async () => {
+    const ids = Array.from({ length: 11 }, (_, i) => VERSION + i).join(',');
+
+    await ask(`Bearer ${ORCHESTRATOR}`, ids, 'Download');
+
     expect(lastRes.status).toHaveBeenCalledWith(400);
   });
 });

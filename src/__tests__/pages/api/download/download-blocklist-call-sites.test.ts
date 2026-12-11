@@ -48,7 +48,7 @@ describe('download blocklist call sites', () => {
         'pages/api/download/attachments/[fileId].ts ip-blacklist',
         'pages/api/download/attachments/[fileId].ts user-blacklist',
         'pages/api/download/models/[modelVersionId].ts ip-blacklist',
-        'pages/api/download/models/[modelVersionId].ts user-blacklist',
+        'server/services/download-blocklist.service.ts user-blacklist',
         'pages/api/download/vault/[vaultItemId].ts ip-blacklist',
       ].sort()
     );

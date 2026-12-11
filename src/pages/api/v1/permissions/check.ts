@@ -64,13 +64,6 @@ export default PublicEndpoint(
       return res.status(200).json([]);
     }
 
-    const permissions =
-      publicPermission === 'Generate' ? EntityAccessPermission.EarlyAccessGeneration : null;
-
-    if (!permissions) {
-      return res.status(400).json({ error: 'Invalid permission' });
-    }
-
     // The gate pass always needs a trusted user: its answer would otherwise say whether any user is
     // a moderator, tester or member.
     const trustedUserId =
@@ -101,6 +94,13 @@ export default PublicEndpoint(
       } catch (error) {
         return handleEndpointError(res, error);
       }
+    }
+
+    const permissions =
+      publicPermission === 'Generate' ? EntityAccessPermission.EarlyAccessGeneration : null;
+
+    if (!permissions) {
+      return res.status(400).json({ error: 'Invalid permission' });
     }
 
     if (userId != null && env.PERMISSIONS_CHECK_GATE) {

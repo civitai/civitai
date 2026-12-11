@@ -34,6 +34,7 @@ import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { classifyUploadKey, parseUploadObjectUrl } from '~/server/utils/model-file-url-bound';
 import { dbRead } from '../db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
+import { isUserDownloadBlocklisted } from '~/server/services/download-blocklist.service';
 import { readModelVersionForFileViaKysely } from '~/server/services/hot-reads-5.reads';
 import {
   downloadFileSelect,
@@ -502,11 +503,15 @@ async function resolveVersionDownloadAccess({
   };
 }
 
-/** Whether `user` may download this version, by the download route's own rule. */
+/**
+ * Whether `user` may download this version, by the download route's own rules: its user blocklist
+ * and the version rule. Not its per-user download rate limit, nor the file-level checks.
+ */
 export async function mayDownloadModelVersion(
   modelVersionId: number,
   user: { id?: number; isModerator?: boolean | null } | undefined
 ) {
+  if (user?.id && (await isUserDownloadBlocklisted(user.id))) return false;
   return (await resolveVersionDownloadAccess({ modelVersionId, user })).ok;
 }
 
