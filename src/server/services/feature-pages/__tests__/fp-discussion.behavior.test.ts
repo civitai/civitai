@@ -698,15 +698,15 @@ describe('reports from the frame', () => {
     await expect(report(hidden.urn!, true)).resolves.toBeTruthy();
   });
 
-  it('answers NOT_FOUND for an unhidden comment the frame does not show again yet (mirror braked)', async () => {
-    const { comment } = await post('hidden, unhidden while braked');
-    await q(`UPDATE "CommentV3" SET hidden = true WHERE id = $1`, [comment.sourceId]);
-    await runMirror(mirror);
+  it('takes a report on what the live read shows, the mirror braked: never pushed, or unhidden since', async () => {
     flags.mirror = false;
-    await q(`UPDATE "CommentV3" SET hidden = false WHERE id = $1`, [comment.sourceId]);
+    const { comment } = await post('never pushed', { unscanned: true });
+    await scanClean(comment.sourceId);
+    expect((await mirrorRow(comment.sourceId)).urn).toBeNull();
+    await expect(report(comment.urn!)).resolves.toEqual({ comment: comment.urn });
+    await q(`UPDATE "CommentV3" SET hidden = true WHERE id = $1`, [comment.sourceId]);
     await expect(report(comment.urn!)).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    flags.mirror = true;
-    await runMirror(mirror);
+    await q(`UPDATE "CommentV3" SET hidden = false WHERE id = $1`, [comment.sourceId]);
     await expect(report(comment.urn!)).resolves.toBeTruthy();
   });
 
@@ -783,6 +783,13 @@ describe('comments named by their connector urn', () => {
     comments.reportFeaturePageComment(ctxWith(OTHER), { comment, reason: 'Spam' });
   const retract = (comment: string) =>
     comments.retractFeaturePageComment(ctxWith(AUTHOR), { requestId: `conn-retract`, comment });
+  beforeAll(async () => {
+    // Read by the blocked-by cache on a reply.
+    await q(`DO $$ BEGIN CREATE TYPE "UserEngagementType" AS ENUM ('Follow', 'Hide', 'Block');
+             EXCEPTION WHEN duplicate_object THEN NULL; END $$`);
+    await q(`CREATE TABLE IF NOT EXISTS "UserEngagement"
+             ("userId" int, "targetUserId" int, type "UserEngagementType")`);
+  });
   beforeEach(() => {
     dbMock.dbWrite.entityModeration.findUnique.mockResolvedValue({
       status: 'Succeeded',

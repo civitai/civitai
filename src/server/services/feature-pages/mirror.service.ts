@@ -24,6 +24,7 @@ import {
   readFpMirrorByUrns,
   readFpMirrorFacts,
   readFpTextScan,
+  readFpVisibility,
   readFpMirrorFactsPage,
   readFpMirrorVersion,
   readFpRunbookCounts,
@@ -842,11 +843,10 @@ export async function backfillFpScanClears({ batch = 500 }: { batch?: number } =
   }
 }
 
-/** What the frame shows: shown on civitai, and pushed to the platform as shown. */
+/** What the frame shows: the live read's rule, visible and by an author in standing. */
 export async function isFpCommentShown(commentId: number) {
-  const [row] = await readFpMirrorFacts(kyselyWrite, [commentId]);
-  if (!row?.commentExists) return false;
-  return evaluate(row).state === 'visible' && !!row.urn && row.pushedState === 'visible';
+  const [row] = await readFpVisibility(kyselyWrite, [commentId]);
+  return !!row && fpRowState(row) === 'visible' && row.authorInStanding;
 }
 
 /**

@@ -130,16 +130,12 @@ async function answerOfWrittenRequest(
   };
 }
 
-/** A frame's comment urn (the connector's, or the platform mirror's) to its mirror row. */
-async function mirrorOfUrn(urn: string) {
-  const id = featurePageCommentIdOfConnectorUrn(urn);
-  if (id !== undefined) return readFpMirrorByCommentId(kyselyWrite, id);
-  const [row] = await readFpMirrorByUrns(kyselyWrite, [urn]);
-  return row;
-}
-
+/** The comment a frame's urn names: the connector's by its id, the platform mirror's through it.
+ * Callers check the comment is a Feature Pages comment. */
 async function commentIdOfUrn(urn: string) {
-  const row = await mirrorOfUrn(urn);
+  const id = featurePageCommentIdOfConnectorUrn(urn);
+  if (id !== undefined) return id;
+  const [row] = await readFpMirrorByUrns(kyselyWrite, [urn]);
   if (!row) throw throwNotFoundError('Comment not found');
   return row.commentId;
 }
@@ -381,11 +377,10 @@ export async function retractFeaturePageComment(
   ctx: ProtectedContext,
   input: FeaturePageCommentRetractInput
 ) {
-  const mirrored = await mirrorOfUrn(input.comment);
-  if (!mirrored) throw throwNotFoundError('Comment not found');
-  const id = mirrored.commentId;
+  const id = await commentIdOfUrn(input.comment);
+  const mirrored = await readFpMirrorByCommentId(kyselyWrite, id);
   // A resend of a retract that already went through: the same answer, nothing done twice.
-  if (mirrored.userId === ctx.user.id && mirrored.goneCause === 'author')
+  if (mirrored?.userId === ctx.user.id && mirrored.goneCause === 'author')
     return { comment: input.comment };
   const comment = await getStoredComment(prismaRunner(dbWrite), id);
   if (!comment || comment.entityType !== 'featurePage')
