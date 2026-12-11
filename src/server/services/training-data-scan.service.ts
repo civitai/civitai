@@ -362,8 +362,17 @@ export async function requeuePendingTrainingDataScans({
     neverSubmitted: true,
     // Left Pending, an unreadable zip would wait for the self-heal's HEAL_MAX_UNREADABLE answers.
     onSubmitted: async (file, outcome) => {
-      if (outcome === 'unreadable')
-        await markTrainingDataScanError(file.id, file.url, TRAINING_DATA_SCAN_GAVE_UP);
+      if (outcome !== 'unreadable') return;
+      // A failed write leaves the zip Pending for the self-heal; the page's result still returns.
+      await markTrainingDataScanError(file.id, file.url, TRAINING_DATA_SCAN_GAVE_UP).catch(
+        (error) =>
+          logToAxiom({
+            type: 'warning',
+            ...safeError(error),
+            name: 'training-data-scan-requeue-give-up-failed',
+            fileId: file.id,
+          })
+      );
     },
   });
   return { dryRun, total, page: claimed.length, submitted, failed, failedBy, nextAfterId };

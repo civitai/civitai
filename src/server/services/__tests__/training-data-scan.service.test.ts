@@ -466,6 +466,29 @@ describe('requeuePendingTrainingDataScans', () => {
     expect(result).toMatchObject({ failedBy: { unreadable: [1], skipped: [2], error: [3] } });
   });
 
+  it('still returns the page and its cursor when a give-up write fails', async () => {
+    dbMock.dbWrite.modelFile.findMany.mockResolvedValue(rows);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+    dbMock.dbWrite.modelFile.updateMany.mockReset().mockRejectedValue(new Error('db down'));
+    h.resolveDownloadUrl.mockImplementation(async (fileId: number) => ({
+      url: `https://signed/${fileId}.zip`,
+    }));
+    h.fetch.mockImplementation(async (input: string) =>
+      input.endsWith('/1.zip') ? source({ status: 404 }) : source({ status: 503 })
+    );
+
+    const result = await requeuePendingTrainingDataScans({ limit: 2, dryRun: false });
+
+    expect(result).toMatchObject({
+      page: 2,
+      nextAfterId: 2,
+      failedBy: { unreadable: [1], skipped: [], error: [2] },
+    });
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'training-data-scan-requeue-give-up-failed', fileId: 1 })
+    );
+  });
+
   it('skips a zip another request claimed first', async () => {
     dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 2 }]);
 
