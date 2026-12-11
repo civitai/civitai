@@ -22,7 +22,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
@@ -117,9 +116,6 @@ type Deps struct {
 	// database reads by outcome (FillFilled or FillFailed). Either may be nil.
 	Observe            func(field, outcome string)
 	ObserveFillLatency func(outcome string, took time.Duration)
-
-	// flight shares one fill among concurrent requests for the same viewer and fields (fill).
-	flight singleflight.Group
 }
 
 // HashKey is the viewer's hidden-preferences hash (without the deployment prefix): getUserPrefsHashKey.

@@ -7827,14 +7827,11 @@ findMany callbacks are written as the SQL Prisma sends (no `ORDER BY`, as Node's
 come in the order the same query returns them to Node). A failed read is `hidden-prefs-fill-failed`. The moderated list's miss is still `hidden-prefs-moderated-miss`, and an
 unreadable hash `hidden-prefs-hash-failed`.
 
-Concurrent requests for the same viewer missing the same fields share one fill (a per-viewer
-singleflight, keyed by the hash and the missing fields): the first runs it on its own deadline, detached
-from its cancellation, and the others wait for it no longer than their own deadlines and count each
-field `shared`. Without the write-back nothing refills the hash (only a Node reader does), so every SSR
-request of such a viewer would otherwise read the database again; the singleflight bounds that to one
-fill per viewer at a time, not to one per hash lifetime. **Enable this switch only together with
-`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`**: on its own the fill load repeats for every request of a
-viewer whose hash stays incomplete.
+**Enable this switch only together with `FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`.** Without the
+write-back nothing refills the hash (only a Node reader does), so every SSR request of a viewer whose
+hash stays incomplete reads the database again; with it the first fill refills the hash. Concurrent
+fills for one viewer are deliberately not shared: a request that joined another's read could be served
+a block list read before the viewer's newest block.
 
 #### Write-back (`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`, default off)
 
@@ -7874,13 +7871,13 @@ against `DEBUG SLEEP 2`: 250 ms). No other path uses it.
 
 A lease can outlive its request: a failed read, a failed lease and a failed write each release their
 leases (compare-and-delete; after a failed lease or write in the background, so a slow cache does not
-hold the request a third time), but the release is best effort, and an EVAL the client gave up on may
+hold the request a third time, under a panic recovery, since that goroutine is outside the request's), but the release is best effort, and an EVAL the client gave up on may
 still run on the server after it. Such a lease is harmless: every reader takes it as a miss (a Node
 reader evicts it), its holder never writes it, and the next fill takes it over once it is 30 s old, so
 a viewer's fills are wasted for at most that long, not for the hash's hours.
 
 `feed_go_hidden_prefs_fill_total{feed_endpoint="hidden-prefs",field,outcome}` counts each field (`filled`, `failed`, `written_back`,
-`writeback_skipped`, `writeback_failed`, `shared`), and `feed_go_hidden_prefs_fill_seconds{feed_endpoint,outcome}` times each
+`writeback_skipped`, `writeback_failed`), and `feed_go_hidden_prefs_fill_seconds{feed_endpoint,outcome}` times each
 request's reads (`filled`, `failed`).
 
 `gen-hidden-prefs.mjs` records each fill case's rows (`db`) and the queries Node sent;
@@ -7892,8 +7889,7 @@ tag ids. `TestHiddenPrefsSSRFieldMissWriteBack` requires the bytes Node's fill w
 `written`), the hash's expiry set as Node sets it and every held field untouched;
 `TestHiddenPrefsSSRFieldMissWriteBackRaces` a write path's delete and Node's fill during the read (the
 write skipped), a refused write (still served) and a failed read (no lease left);
-`TestHiddenPrefsSSRFieldMissFillHandBacks` the fill's hand-backs;
-`TestHiddenPrefsSSRFieldMissFillSharedPerViewer` one fill for concurrent requests of one viewer.
+`TestHiddenPrefsSSRFieldMissFillHandBacks` the fill's hand-backs.
 The three Lua scripts run on the CI job's real Redis Cluster (`internal/hiddenprefs/
 writeback_integration_test.go`, `-tags integration`): a lease on a missing field, none on a held one,
 `EXPIRE NX` with and without an expiry, a live lease kept and a stale one taken over, the write only

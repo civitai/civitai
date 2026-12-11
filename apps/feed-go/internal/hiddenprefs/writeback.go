@@ -12,6 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
+	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 )
 
 // The write-back (Deps.WriteBack, FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK, default off): a field this
@@ -63,21 +64,17 @@ type Writer interface {
 const DefaultWriteTimeout = 250 * time.Millisecond
 
 // Fill outcomes, per field (Deps.Observe): read from the database or not, then written back, skipped
-// (the lease was gone: another writer, a delete or a reader touched the field) or failed; or shared
-// (another request's fill answered it).
+// (the lease was gone: another writer, a delete or a reader touched the field) or failed.
 const (
 	FillFilled           = "filled"
 	FillFailed           = "failed"
 	FillWrittenBack      = "written_back"
 	FillWriteBackSkipped = "writeback_skipped"
 	FillWriteBackFailed  = "writeback_failed"
-	// FillShared: the request joined another request's fill for the same viewer and fields (fill's
-	// per-viewer singleflight) instead of reading the database itself.
-	FillShared = "shared"
 )
 
 // FillOutcomes are every Observe outcome (the metric's seeded label values).
-var FillOutcomes = []string{FillFilled, FillFailed, FillWrittenBack, FillWriteBackSkipped, FillWriteBackFailed, FillShared}
+var FillOutcomes = []string{FillFilled, FillFailed, FillWrittenBack, FillWriteBackSkipped, FillWriteBackFailed}
 
 // LeaseScript: KEYS[1] the hash; ARGV[1] the expiry in seconds, ARGV[2] the sentinel, ARGV[3]
 // SentinelPrefix, ARGV[4] the stale cutoff (milliseconds since the epoch: a lease stamped before it is
@@ -220,7 +217,7 @@ func (d *Deps) takeLease(ctx context.Context, key string, missing []string) *lea
 		for _, f := range missing {
 			d.observe(f, FillWriteBackFailed)
 		}
-		go d.releaseLease(ctx, key, &lease{sentinel: l.sentinel, fields: missing})
+		d.releaseInBackground(ctx, key, &lease{sentinel: l.sentinel, fields: missing})
 		return nil
 	}
 	for i, f := range missing {
@@ -273,6 +270,19 @@ func (d *Deps) writeLeased(ctx context.Context, key string, l *lease, lists map[
 		}
 	}
 	if failed {
-		go d.releaseLease(ctx, key, l)
+		d.releaseInBackground(ctx, key, l)
 	}
+}
+
+// releaseInBackground runs releaseLease on its own goroutine, through safe.Go: a recover only catches a
+// panic on its own goroutine, and this one is outside the request's, so without it a panic there
+// would take the process down. A recovered panic is dropped like a failed release (the lease is
+// taken over once stale).
+func (d *Deps) releaseInBackground(ctx context.Context, key string, l *lease) {
+	go func() {
+		_ = safe.Go(func() error {
+			d.releaseLease(ctx, key, l)
+			return nil
+		})()
+	}()
 }

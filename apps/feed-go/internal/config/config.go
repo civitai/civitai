@@ -241,8 +241,7 @@ type Config struct {
 	// createUserCache callback's query (the replica; the primary for the two block lists, so a block-list
 	// miss still hands back when the primary pool is not opened) instead of the hidden-prefs-field-miss
 	// hand-back (DESIGN.md §27.5). Written back only with HiddenPrefsFieldMissWriteBack; enable the two
-	// together (without the write-back nothing refills the hash, so a viewer's every request fills again;
-	// a per-viewer singleflight only bounds concurrent ones).
+	// together (without the write-back nothing refills the hash, so a viewer's every request fills again).
 	HiddenPrefsServeFieldMiss bool
 	// HiddenPrefsFieldMissWriteBack is FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK (default off): with
 	// HiddenPrefsServeFieldMiss, write each filled field back into the viewer's hash as Node's fill does
