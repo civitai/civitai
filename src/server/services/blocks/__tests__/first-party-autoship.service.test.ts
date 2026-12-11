@@ -17,7 +17,12 @@ function deps(over: Partial<AutoshipDeps> = {}) {
     gather: vi.fn(async () => autoshipTwin()),
     claim: vi.fn(async () => 'claimed' as const),
     approve: vi.fn(async (): Promise<{ lateHoldIds?: number[]; liveNote?: string }> => ({})),
-    statusAfterFailure: vi.fn(async (): Promise<string | null> => 'pending'),
+    statusAfterFailure: vi.fn(
+      async (): Promise<{ status: string; reviewedByUserId: number | null } | null> => ({
+        status: 'pending',
+        reviewedByUserId: null,
+      })
+    ),
     alert: vi.fn(async () => undefined),
     ...over,
   } satisfies AutoshipDeps;
@@ -124,7 +129,7 @@ describe('maybeAutoApproveFirstParty', () => {
       approve: vi.fn(async () => {
         throw new Error('approved + committed, but the build trigger failed: 503');
       }),
-      statusAfterFailure: vi.fn(async () => 'approved'),
+      statusAfterFailure: vi.fn(async () => ({ status: 'approved', reviewedByUserId: -1 })),
     });
     await expect(maybeAutoApproveFirstParty('req_1', d)).resolves.toMatchObject({
       result: 'approved-no-deploy',
@@ -133,6 +138,23 @@ describe('maybeAutoApproveFirstParty', () => {
     expect(titles(d)).toEqual([
       'Official app auto-approve: starting',
       'Official app auto-approve: approved, deploy did not start',
+    ]);
+  });
+
+  it('🔴 a moderator approving the row meanwhile is not alerted as a stalled deploy', async () => {
+    const d = deps({
+      approve: vi.fn(async () => {
+        throw new Error('no longer waiting for review');
+      }),
+      statusAfterFailure: vi.fn(async () => ({ status: 'approved', reviewedByUserId: 77 })),
+    });
+    await expect(maybeAutoApproveFirstParty('req_1', d)).resolves.toEqual({
+      result: 'refused',
+      reason: 'approved by a moderator meanwhile',
+    });
+    expect(titles(d)).toEqual([
+      'Official app auto-approve: starting',
+      'Official app auto-approve: approved by a moderator meanwhile',
     ]);
   });
 

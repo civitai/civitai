@@ -84,8 +84,11 @@ export type AutoshipDeps = {
     mediaSplit: 'split' | 'rate-mature';
     firstPartyAutoship: { impersonatedBy: number; version: string };
   }): Promise<{ lateHoldIds?: number[]; liveNote?: string }>;
-  /** The request's status read from primary after a failed approve; null when it cannot be read. */
-  statusAfterFailure(publishRequestId: string): Promise<string | null>;
+  /** The request's status and reviewer, read from primary after a failed approve; null when it
+   *  cannot be read. */
+  statusAfterFailure(
+    publishRequestId: string
+  ): Promise<{ status: string; reviewedByUserId: number | null } | null>;
   alert(title: string, body: string): Promise<void>;
 };
 
@@ -119,9 +122,9 @@ const defaultDeps: AutoshipDeps = {
       // primary: the approve that just failed may have committed.
       const row = await dbWrite.appBlockPublishRequest.findUnique({
         where: { id: publishRequestId },
-        select: { status: true },
+        select: { status: true, reviewedByUserId: true },
       });
-      return row?.status ?? null;
+      return row ?? null;
     } catch {
       return null;
     }
@@ -154,7 +157,7 @@ type SubjectDb = {
   appBlock: Pick<PrismaClient['appBlock'], 'findFirst'>;
 };
 
-/** The request and the live app it upgrades, read from `db` (primary in production). */
+/** The request and the live app it upgrades, read from `db`. */
 export async function readAutoshipSubject(
   db: SubjectDb,
   publishRequestId: string
@@ -292,8 +295,15 @@ async function decideAndApprove(
   } catch (err) {
     const reason = err instanceof Error ? err.message.slice(0, 200) : String(err);
     // The approve can throw after its commit (the build trigger), so the status says which.
-    const status = await deps.statusAfterFailure(publishRequestId);
-    if (status === 'approved') {
+    const after = await deps.statusAfterFailure(publishRequestId);
+    if (after?.status === 'approved' && after.reviewedByUserId !== SYSTEM_REVIEWER) {
+      await deps.alert(
+        'Official app auto-approve: approved by a moderator meanwhile',
+        `${what} (${publishRequestId}) was approved by moderator ${after.reviewedByUserId}; nothing to do.`
+      );
+      return { result: 'refused', reason: 'approved by a moderator meanwhile' };
+    }
+    if (after?.status === 'approved') {
       await deps.alert(
         'Official app auto-approve: approved, deploy did not start',
         `${what} (${publishRequestId}) is approved but will not go live until the build is re-triggered: ${reason}`
@@ -301,11 +311,11 @@ async function decideAndApprove(
       return { result: 'approved-no-deploy', reason };
     }
     await deps.alert(
-      status
+      after
         ? 'Official app auto-approve: refused at approve'
         : 'Official app auto-approve: failed, status unknown',
       `${what} (${publishRequestId}): ${reason}${
-        status ? '' : ' Check whether the request is still pending.'
+        after ? '' : ' Check whether the request is still pending.'
       }`
     );
     throw err;
