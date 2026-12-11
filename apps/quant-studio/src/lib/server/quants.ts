@@ -3,7 +3,7 @@ import { isFormat, toQuantSource, type QuantSource } from '$lib/quant-core';
 import type { SourceAnswer } from '$lib/backend';
 import type { ModelQuantizationFormat } from '@civitai/orchestration-client';
 import { logToAxiom, safeError } from './axiom';
-import { mayQuantize, readVersion } from './main-app-api';
+import { mayDownload, mayQuantize, readVersion } from './main-app-api';
 
 export function parseVersionId(value: unknown): number {
   const id = Number(value);
@@ -47,9 +47,9 @@ export async function resolveSource(
 }
 
 /**
- * Whether the user may still have this version's files: it is visible to them and the main app allows
- * it. Only access, not whether it is still quantizable, so a creator swapping the primary file does
- * not take paid quants away.
+ * Whether the user may still have this version's files: it is visible to them and the main app grants
+ * `Download`. Not whether it is still quantizable, so a creator swapping the primary file does not
+ * take paid quants away.
  */
 export async function mayStillHave(
   token: string,
@@ -58,7 +58,7 @@ export async function mayStillHave(
 ): Promise<boolean> {
   try {
     if (!(await readVersion(token, modelVersionId))) return false;
-    return locals.devPreview || (await mayQuantize(token, locals.user.id, modelVersionId));
+    return locals.devPreview || (await mayDownload(token, locals.user.id, modelVersionId));
   } catch (err) {
     void logToAxiom({
       name: 'quant-source',

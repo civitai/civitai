@@ -61,20 +61,29 @@ function serve(opts: {
   model: Record<string, unknown>;
   version?: number | Record<string, unknown>;
   allowed?: boolean;
+  failing?: 'permission' | 'blob';
 }) {
   const asked: string[] = [];
   fetchMock.mockImplementation(async (input) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     asked.push(`${url.host}${url.pathname}`);
     if (url.host === 'orchestrator.test') {
-      if (url.pathname.includes('blob')) return json({ url: 'https://files.test/q.safetensors' });
+      if (url.pathname.includes('blob'))
+        return opts.failing === 'blob'
+          ? json({ detail: 'down' }, 500)
+          : json({ url: 'https://files.test/q.safetensors' });
       return json(workflow(opts.model));
     }
     if (url.pathname.startsWith('/api/v1/model-versions/'))
       return opts.version === 404
         ? json({ error: 'Model not found' }, 404)
         : json({ ...version, ...(typeof opts.version === 'object' ? opts.version : {}) });
-    if (url.pathname === '/api/v1/permissions/check') return json({ 20: opts.allowed ?? true });
+    if (url.pathname === '/api/v1/permissions/check') {
+      // Only Download is the right question for a download; anything else fails loudly.
+      if (opts.failing === 'permission' || url.searchParams.get('permission') !== 'Download')
+        return json({ error: 'boom' }, 500);
+      return json({ 20: opts.allowed ?? true });
+    }
     return json({ error: 'unexpected' }, 500);
   });
   return asked;
@@ -124,6 +133,17 @@ describe('POST /api/quants/[id]/download', () => {
     ];
     serve({ model: ready, version: { files: fp8 } });
     await expect(download()).resolves.toMatchObject({ status: 200 });
+  });
+
+  it('answers 502, never a url, when the access check fails', async () => {
+    const asked = serve({ model: ready, failing: 'permission' });
+    await expect(download()).resolves.toMatchObject({ status: 502 });
+    expect(askedForBlob(asked)).toBe(false);
+  });
+
+  it('answers 502 when the orchestrator cannot refresh the file', async () => {
+    serve({ model: ready, failing: 'blob' });
+    await expect(download()).resolves.toMatchObject({ status: 502 });
   });
 
   it('refuses a blocked quant', async () => {

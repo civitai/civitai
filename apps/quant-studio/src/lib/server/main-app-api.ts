@@ -46,6 +46,15 @@ async function permission(
 export async function mayQuantize(token: string, userId: number, modelVersionId: number) {
   let res = await permission(token, userId, modelVersionId, 'Quantize');
   if (res.status === 400) res = await permission(token, userId, modelVersionId, 'Download');
+  return granted(res, modelVersionId);
+}
+
+/** Whether the main app lets this user download this version's files. */
+export async function mayDownload(token: string, userId: number, modelVersionId: number) {
+  return granted(await permission(token, userId, modelVersionId, 'Download'), modelVersionId);
+}
+
+async function granted(res: Response, modelVersionId: number): Promise<boolean> {
   if (!res.ok) throw new Error(`permission check answered HTTP ${res.status}`);
   const body = (await res.json()) as Record<string, boolean>;
   return body[String(modelVersionId)] === true;

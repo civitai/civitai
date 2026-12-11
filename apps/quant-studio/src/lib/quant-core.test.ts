@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  estimatedSizeKB,
   parseVersionInput,
   quantWorkflowBody,
   toQuantSource,
@@ -72,7 +71,7 @@ describe('quantWorkflowBody', () => {
       modelVersionId: 20,
       modelId: 10,
       versionName: 'v2.0',
-      estimatedSizeKB: estimatedSizeKB(6_000_000, 'fp8'),
+      estimatedSizeKB: 3_060_000,
     });
   });
 });
