@@ -57,11 +57,11 @@ const SCHEMA = `
     meta JSONB NOT NULL DEFAULT '{}', settings JSONB NOT NULL DEFAULT '{}', muted BOOLEAN DEFAULT false
   );
   CREATE TABLE "Cosmetic" (
-    id INTEGER PRIMARY KEY, "createdById" INTEGER, data JSONB, flags INTEGER NOT NULL DEFAULT 0,
+    id INTEGER PRIMARY KEY, "createdById" INTEGER, name TEXT, data JSONB, flags INTEGER NOT NULL DEFAULT 0,
     type "CosmeticType" NOT NULL
   );
   CREATE TABLE "KeyValue" (key TEXT PRIMARY KEY, value JSONB NOT NULL);
-  CREATE TABLE "UserCosmetic" ("userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL);
+  CREATE TABLE "UserCosmetic" ("userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT);
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (
     id INTEGER PRIMARY KEY, "nsfwLevel" INTEGER NOT NULL DEFAULT 1,
