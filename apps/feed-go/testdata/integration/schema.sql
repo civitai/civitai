@@ -272,10 +272,14 @@ CREATE TABLE "RecommendedResource" (
 );
 
 CREATE TABLE "Model3D" (
-  id          integer PRIMARY KEY,
-  "userId"    integer NOT NULL,
-  status      "Model3DStatus" NOT NULL DEFAULT 'Draft',
-  "deletedAt" timestamp(3)
+  id             integer PRIMARY KEY,
+  "userId"       integer NOT NULL,
+  status         "Model3DStatus" NOT NULL DEFAULT 'Draft',
+  "deletedAt"    timestamp(3),
+  "nsfwLevel"    integer NOT NULL DEFAULT 0,
+  "tosViolation" boolean NOT NULL DEFAULT false,
+  poi            boolean NOT NULL DEFAULT false,
+  availability   "Availability" NOT NULL DEFAULT 'Public'
 );
 
 CREATE TABLE "ResourceReview" (
