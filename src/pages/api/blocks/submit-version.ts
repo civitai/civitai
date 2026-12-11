@@ -1,3 +1,4 @@
+import { TRPCError } from '@trpc/server';
 import type { NextApiResponse } from 'next';
 import { AppDeveloperTermsNotAcceptedError } from '~/shared/constants/app-developer-terms.constants';
 import { ReplaceDuringApproveError } from '~/shared/utils/publish-request-replaced';
@@ -15,6 +16,8 @@ import { getRequestCredential } from '~/server/auth/request-credential';
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
+
+const SUBMIT_REFUSED = "App versions can't be submitted while impersonating";
 
 /**
  * Dedicated upload route for the App Blocks W1 publish-request flow, for a SIGNED-IN BROWSER
@@ -71,10 +74,21 @@ export default AuthedEndpoint(
     // the `civitai login` token. A personal API key of any scope, Full included, and any other app's
     // token (App Assistant's included) are refused 403.
     if (!respondUnlessAppBlocksAuthorCredential(res, getRequestCredential(req), req)) return;
-    if (
-      refuseWhileImpersonating(session, res, "App versions can't be submitted while impersonating")
-    )
-      return;
+    // A moderator acting as a staff account may submit for it, audited first; the submit itself
+    // still requires that the account owns the app.
+    if (session?.impersonatedBy != null) {
+      const { admitStaffSubmitVersion } = await import(
+        '~/server/services/blocks/staff-act-as.service'
+      );
+      try {
+        await admitStaffSubmitVersion({ ...session, user }, SUBMIT_REFUSED);
+      } catch (e) {
+        const unavailable = e instanceof TRPCError && e.code === 'SERVICE_UNAVAILABLE';
+        if (unavailable) res.status(503).json({ message: e.message });
+        else refuseWhileImpersonating(session, res, SUBMIT_REFUSED);
+        return;
+      }
+    }
 
     // Author gate — identical to the CLI route: a banned account never, else the
     // `app-blocks-author` capability (static fallback mod-only). Before the flag and the body,

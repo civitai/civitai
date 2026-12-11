@@ -130,22 +130,19 @@ const refuse = (message: string, code: 'FORBIDDEN' | 'BAD_REQUEST' = 'FORBIDDEN'
  * both allowlists and the brake are read here, not trusted from the caller. Only scopes on the
  * staff list, a budget no higher than the moderator's ceiling, and no grant on another app.
  */
-export async function admitStaffActAsGrant(
-  session: {
-    impersonatedBy?: number | null;
-    impExp?: number;
-    impId?: string;
-    user: { id: number };
-  },
-  input: {
-    scopes: string[];
-    buzzBudgetPerDay?: number | null;
-    from?: string;
-    storageImports?: unknown;
-  },
+type ImpersonatedSession = {
+  impersonatedBy?: number | null;
+  impExp?: number;
+  impId?: string;
+  user: { id: number };
+};
+
+/** The session's own parts, both allowlists and the brake, or throws `refusedMessage`. */
+async function admitStaffSession(
+  session: ImpersonatedSession,
   refusedMessage: string,
-  now = Date.now()
-): Promise<StaffActAsSubject & { budget: number }> {
+  now: number
+): Promise<StaffActAsSubject> {
   const { impersonatedBy, impExp, impId } = session;
   if (
     !Number.isSafeInteger(impersonatedBy) ||
@@ -162,6 +159,26 @@ export async function admitStaffActAsGrant(
     userId: moderatorId,
   });
   if (brake !== true) throw refuse(refusedMessage);
+  return {
+    impersonatedBy: impersonatedBy as number,
+    userId: session.user.id,
+    impExp: impExp as number,
+    impId: impId as string,
+  };
+}
+
+export async function admitStaffActAsGrant(
+  session: ImpersonatedSession,
+  input: {
+    scopes: string[];
+    buzzBudgetPerDay?: number | null;
+    from?: string;
+    storageImports?: unknown;
+  },
+  refusedMessage: string,
+  now = Date.now()
+): Promise<StaffActAsSubject & { budget: number }> {
+  const subject = await admitStaffSession(session, refusedMessage, now);
   if (input.from !== undefined || input.storageImports !== undefined) {
     throw refuse('Grants for another app are not available while viewing as another user');
   }
@@ -175,13 +192,7 @@ export async function admitStaffActAsGrant(
       'BAD_REQUEST'
     );
   }
-  return {
-    impersonatedBy: impersonatedBy as number,
-    userId: session.user.id,
-    impExp,
-    impId,
-    budget,
-  };
+  return { ...subject, budget };
 }
 
 /**
@@ -197,18 +208,32 @@ export async function grantStaffActAs(
   if (!(await isStaffOwnedApp(appBlockId))) {
     throw refuse('This app is not available to act on while viewing as another user');
   }
+  await recordOwnerAction(subject, 'grantScopes', {
+    appBlockId,
+    scopes: scopes.join(' '),
+    budget: String(subject.budget),
+  });
+  try {
+    await writeStaffActAsGrant(subject, appBlockId, { scopes, budget: subject.budget });
+  } catch {
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Grant store unavailable' });
+  }
+  return { ok: true, granted: scopes, buzzBudgetPerDay: subject.budget };
+}
+
+/** Writes the owner-action audit row before the action runs; a row that does not land refuses. */
+async function recordOwnerAction(
+  subject: StaffActAsSubject,
+  verb: string,
+  details: Record<string, string>
+): Promise<void> {
   let rows = 0;
   try {
     rows = await trackModActivity(subject.impersonatedBy, {
       entityType: 'impersonate',
-      activity: 'impersonated-owner-action:grantScopes',
+      activity: `impersonated-owner-action:${verb}`,
       entityId: subject.userId,
-      details: {
-        appBlockId,
-        scopes: scopes.join(' '),
-        budget: String(subject.budget),
-        impId: subject.impId,
-      },
+      details: { ...details, impId: subject.impId },
     });
   } catch {
     rows = 0;
@@ -216,10 +241,58 @@ export async function grantStaffActAs(
   if (rows !== 1) {
     throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Audit unavailable' });
   }
-  try {
-    await writeStaffActAsGrant(subject, appBlockId, { scopes, budget: subject.budget });
-  } catch {
-    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Grant store unavailable' });
-  }
-  return { ok: true, granted: scopes, buzzBudgetPerDay: subject.budget };
+}
+
+/** The owner actions a moderator may take while acting as a staff account. */
+export type StaffOwnerVerb =
+  | 'invite'
+  | 'remove'
+  | 'updateListing'
+  | 'beginListingRevision'
+  | 'updateRevisionDraft'
+  | 'submitListingRevision';
+
+/**
+ * Admits an owner action from an impersonated session, or throws `refusedMessage`: an allowlisted
+ * pair, the brake on, and a listing the acted-as account itself owns. The audit row, naming any
+ * collaborator and the repo access it gains or loses, is written before the action.
+ */
+export async function admitStaffOwnerAction(
+  session: ImpersonatedSession,
+  verb: StaffOwnerVerb,
+  rawInput: unknown,
+  refusedMessage: string,
+  now = Date.now()
+): Promise<void> {
+  const subject = await admitStaffSession(session, refusedMessage, now);
+  const input = (rawInput ?? {}) as Record<string, unknown>;
+  const listingId = input.appListingId ?? input.listingId ?? input.shadowId;
+  if (typeof listingId !== 'string' || listingId === '') throw refuse(refusedMessage);
+  const { resolveListingAccess } = await import('~/server/services/blocks/app-access.service');
+  // primary: ownership decides an owner action; a lagging replica could miss a transfer.
+  const access = await resolveListingAccess(listingId, subject.userId, dbWrite);
+  if (access?.role !== 'owner') throw refuse(refusedMessage);
+  const target = input.targetUserId;
+  await recordOwnerAction(subject, verb, {
+    appListingId: listingId,
+    ...(typeof target === 'number'
+      ? {
+          targetUserId: String(target),
+          repoAccess: verb === 'invite' ? 'write granted on accept' : 'write revoked',
+        }
+      : {}),
+  });
+}
+
+/**
+ * The submit-version route's form: the session's parts, both allowlists and the brake, then the
+ * audit row. The submit itself still checks that the account owns the app.
+ */
+export async function admitStaffSubmitVersion(
+  session: ImpersonatedSession,
+  refusedMessage: string,
+  now = Date.now()
+): Promise<void> {
+  const subject = await admitStaffSession(session, refusedMessage, now);
+  await recordOwnerAction(subject, 'submit-version', {});
 }

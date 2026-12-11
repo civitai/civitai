@@ -1,5 +1,6 @@
 import { initTRPC, TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
+import type { StaffOwnerVerb } from '~/server/services/blocks/staff-act-as.service';
 import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
 import {
   clampRequestBrowsingLevels,
@@ -172,9 +173,25 @@ const t = initTRPC
 
 export const { router, middleware, createCallerFactory } = t;
 
-/** Refuses an impersonated session. Put it ahead of a rate limit so a refusal is not counted. */
-export const rejectImpersonation = (message: string) =>
-  t.middleware(({ ctx, next }) => {
+/**
+ * Refuses an impersonated session. Put it ahead of a rate limit so a refusal is not counted. With
+ * `staffOwnerVerb`, a moderator acting as a staff account on a listing that account owns may run
+ * it, audited first (`admitStaffOwnerAction`).
+ */
+export const rejectImpersonation = (message: string, staffOwnerVerb?: StaffOwnerVerb) =>
+  t.middleware(async ({ ctx, next, getRawInput }) => {
+    if (staffOwnerVerb !== undefined && ctx.impersonatedBy != null && ctx.user) {
+      const { admitStaffOwnerAction } = await import(
+        '~/server/services/blocks/staff-act-as.service'
+      );
+      await admitStaffOwnerAction(
+        { ...ctx, user: ctx.user },
+        staffOwnerVerb,
+        await getRawInput(),
+        message
+      );
+      return next();
+    }
     assertNotImpersonating(ctx, message);
     return next();
   });
