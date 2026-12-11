@@ -72,11 +72,11 @@ describe('training.auditTriggerWord', () => {
 });
 
 describe("training.auditTriggerWord, the trainer's only check", () => {
-  // The browser checked with the shipped list before; with the flag off the server's answer must
+  // The browser checked with the shipped list before; with the managed list missing the server's answer must
   // be the same one. Entries are named by position only: CI logs are public.
-  it('flag off: answers what the browser answered with the shipped list', async () => {
+  it('managed list missing: answers what the browser answered with the shipped list', async () => {
     setProfanityListReaderForTests({
-      read: async () => ({ blocked: null, allowed: null, source: 'shipped' }),
+      read: async () => ({ blocked: null, allowed: null, source: 'fallback' }),
     });
     const words = blockedWords
       .filter(isUsableBlockedEntry)
