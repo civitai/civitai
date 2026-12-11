@@ -703,6 +703,17 @@ describe('upsertBounty — profanity filter vs stored locks', () => {
       expect(updateData().expiresAt).toEqual(stored);
     });
 
+    it('refuses a non-moderator edit of a bounty whose deadline has passed, and lets a moderator', async () => {
+      mockDbRead.bounty.findUnique.mockResolvedValue({
+        lockedProperties: [],
+        expiresAt: new Date(NOW - HOUR),
+      });
+      const edit = { startsAt: at(-48), expiresAt: new Date(NOW - HOUR).toISOString() };
+      await expect(upsert(edit)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await upsert({ ...edit, isModerator: true });
+      expect(updateData().expiresAt).toEqual(new Date(NOW - HOUR));
+    });
+
     it('refuses an edit that leaves the bounty running under 24h', async () => {
       await expect(upsert({ startsAt: at(10), expiresAt: at(30) })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
@@ -821,6 +832,14 @@ describe('upsertBounty — create path', () => {
 
       await create({ startsAt: at(1), expiresAt: at(25) });
       expect(createData().expiresAt).toEqual(new Date(at(25)));
+    });
+
+    it('refuses a deadline before the start', async () => {
+      await expect(create({ startsAt: at(10 * 24), expiresAt: at(2 * 24) })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: BOUNTY_RUNS_TOO_SHORT,
+      });
+      expect(mockBuzzTransaction).not.toHaveBeenCalled();
     });
 
     it('refuses a deadline 23 hours from now and accepts 25', async () => {

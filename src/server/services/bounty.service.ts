@@ -933,6 +933,9 @@ export const upsertBounty = async ({
   }
 
   if (id) {
+    // The deadline floor exempts an unchanged deadline, so an ended bounty is refused here.
+    if (!isModerator && stored?.expiresAt && stored.expiresAt <= new Date())
+      throw throwBadRequestError('This bounty has ended and can no longer be edited');
     const updateInput = await parseBountyInput(updateBountyInputSchema, { id, ...data });
     assertBountyWindow(updateInput);
     const deadlineError = bountyDeadlineError({
