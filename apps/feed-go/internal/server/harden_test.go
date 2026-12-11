@@ -713,6 +713,10 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 		"feed_go_bearer_last_used_total": true,
 		// An API key's uncached user is read from the hub while resolving it, likewise.
 		"feed_go_apikey_session_hub_total": true,
+		// An API key's client signals are recorded while resolving it, likewise.
+		"feed_go_api_key_client_signal_total": true, "feed_go_api_key_client_signal_reports_total": true,
+		// So are an API key's personal-key auth metrics.
+		"feed_go_personal_key_auth_total": true, "feed_go_personal_key_query_hll_total": true,
 		// A writer's batch mixes endpoints: its dropped rows are per table.
 		"feed_go_eval_capture_rows_dropped_total": true}
 	checked := 0

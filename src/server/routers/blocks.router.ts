@@ -81,7 +81,10 @@ import {
   markConsentLimitRefused,
   markDailyCapRefused,
 } from '~/server/services/blocks/block-buzz-cap';
-import { resolveUserAppCaps } from '~/server/services/blocks/user-app-caps.service';
+import {
+  oauthDefaultBuzzPerDay,
+  resolveUserAppCaps,
+} from '~/server/services/blocks/user-app-caps.service';
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { dailyBoostReward } from '~/server/rewards/active/dailyBoost.reward';
 import {
@@ -91,6 +94,7 @@ import {
   getUserBuzzTransactions,
 } from '~/server/services/buzz.service';
 import { projectBlockBuzzTransaction } from '~/server/services/blocks/block-buzz-read.projection';
+import type { ConsentMirrorOrigin } from '~/server/services/blocks/oauth-consent-limit-merge';
 import {
   recordAppBlockSubmitFailure,
   recordConfirmedQuoteOvercharge,
@@ -3164,7 +3168,9 @@ async function afterPromptedGrant(
   userId: number,
   appBlockId: string,
   manifest: unknown,
-  revokedScopesAfterClear: string[] | null
+  revokedScopesAfterClear: string[] | null,
+  /** This grant wrote the block's Buzz budget; only then may the mirror replace the consent's limit. */
+  writesBudget: boolean
 ): Promise<void> {
   // ── RE-PUBLISH THE IN-FLIGHT SUPPRESSION MARKER, but only if this consent actually
   // lifted something.
@@ -3198,15 +3204,23 @@ async function afterPromptedGrant(
       /* see above — widening access is the direction that may safely fail */
     });
   }
-  if (
-    env.APP_BLOCK_OAUTH_TOKENS_ENABLED &&
-    (manifest as { auth?: unknown } | null)?.auth === 'oauth'
-  ) {
-    const { syncOauthConsentFromGrant } = await import(
-      '~/server/services/blocks/oauth-consent-sync.service'
-    );
-    await syncOauthConsentFromGrant({ userId, appBlockId });
-  }
+  // A grant that left the budget alone (a new scope, an import source) only lowers the limit, as a mint does.
+  await mirrorBlockConsent(userId, appBlockId, manifest, writesBudget ? 'grant' : 'mint');
+}
+
+/** Rewrites an OAuth app's consent mirror after the viewer's block grant changed. */
+async function mirrorBlockConsent(
+  userId: number,
+  appBlockId: string,
+  manifest: unknown,
+  origin: ConsentMirrorOrigin
+): Promise<void> {
+  if (!env.APP_BLOCK_OAUTH_TOKENS_ENABLED) return;
+  if ((manifest as { auth?: unknown } | null)?.auth !== 'oauth') return;
+  const { syncOauthConsentFromGrant } = await import(
+    '~/server/services/blocks/oauth-consent-sync.service'
+  );
+  await syncOauthConsentFromGrant({ userId, appBlockId, origin });
 }
 
 /**
@@ -5119,7 +5133,13 @@ export const blocksRouter = router({
           from: input.from,
           host: ctx.req?.headers?.host ?? '',
         });
-        await afterPromptedGrant(ctx.user!.id, source.id, source.manifest, revokedScopesAfterClear);
+        await afterPromptedGrant(
+          ctx.user!.id,
+          source.id,
+          source.manifest,
+          revokedScopesAfterClear,
+          false
+        );
         return { ok: true, granted: [APP_STORAGE_PUBLISH_SCOPE], buzzBudgetPerDay: undefined };
       }
       // Ceiling = manifest.scopes ∩ approvedScopes, via the SHARED `effectiveBlockScopes`
@@ -5158,6 +5178,15 @@ export const blocksRouter = router({
       // `toGrant`), and so does raising a budget on an app that already holds it.
       const { recordScopeGrant, getGrantedScopes, getConsentBuzzBudget, recordConsentLimitChange } =
         await import('~/server/services/blocks/scope-grant.service');
+      // A budget above the user's plan default is stored as the plan default: that cap applies
+      // anyway (the daily Buzz cap across apps, and an OAuth app's consent mirror).
+      const buzzBudgetPerDay =
+        input.buzzBudgetPerDay == null
+          ? input.buzzBudgetPerDay
+          : Math.min(
+              input.buzzBudgetPerDay,
+              await oauthDefaultBuzzPerDay(ctx.user!.id, { user: ctx.user })
+            );
       // `CONSENT_SPEND_SCOPE`, not the literal — along with the ELEVEN identical
       // `claims.scopes.includes(...)` spend gates elsewhere in this file.
       //
@@ -5170,7 +5199,7 @@ export const blocksRouter = router({
       const grantsSpend = toGrant.includes(CONSENT_SPEND_SCOPE);
       const alreadyGrantsSpend =
         !grantsSpend &&
-        input.buzzBudgetPerDay !== undefined &&
+        buzzBudgetPerDay !== undefined &&
         // 🔴 `db: 'write'` — READ THE PRIMARY, because the write below goes to the
         // primary. Off the replica this decision lags the grant it is asking about: a
         // user who consents to `ai:write:budgeted` and then raises their limit lands
@@ -5187,7 +5216,7 @@ export const blocksRouter = router({
           })
         ).has(CONSENT_SPEND_SCOPE);
       const budgetIsMeaningful = grantsSpend || alreadyGrantsSpend;
-      const writesBudget = input.buzzBudgetPerDay !== undefined && budgetIsMeaningful;
+      const writesBudget = buzzBudgetPerDay !== undefined && budgetIsMeaningful;
       const previousLimit = writesBudget
         ? await getConsentBuzzBudget({
             userId: ctx.user!.id,
@@ -5257,22 +5286,21 @@ export const blocksRouter = router({
         // distinguishes an omitted key (leave the stored value alone) from an
         // explicit `null` (clear it), and passing `undefined` through would collapse
         // that distinction at the `in` test.
-        ...(input.buzzBudgetPerDay !== undefined && budgetIsMeaningful
-          ? { buzzBudgetPerDay: input.buzzBudgetPerDay }
-          : {}),
+        ...(writesBudget ? { buzzBudgetPerDay } : {}),
       });
       await afterPromptedGrant(
         ctx.user!.id,
         input.appBlockId,
         block.manifest,
-        cleared.revokedScopesAfterClear
+        cleared.revokedScopesAfterClear,
+        writesBudget
       );
       if (writesBudget) {
         await recordConsentLimitChange({
           userId: ctx.user!.id,
           appBlockId: input.appBlockId,
           previousLimit,
-          limit: input.buzzBudgetPerDay ?? null,
+          limit: buzzBudgetPerDay ?? null,
         });
       }
       return {
@@ -5280,10 +5308,7 @@ export const blocksRouter = router({
         granted: toGrant,
         // Echo what was actually stored so a client can tell an ignored budget from
         // an applied one without a second round-trip.
-        buzzBudgetPerDay:
-          input.buzzBudgetPerDay !== undefined && budgetIsMeaningful
-            ? input.buzzBudgetPerDay
-            : undefined,
+        buzzBudgetPerDay: writesBudget ? buzzBudgetPerDay : undefined,
       };
     }),
 
@@ -5370,7 +5395,7 @@ export const blocksRouter = router({
       }
       const block = await dbRead.appBlock.findUnique({
         where: { id: input.appBlockId },
-        select: { status: true },
+        select: { status: true, manifest: true },
       });
       if (!block) throw throwNotFoundError('App block not found');
       if (block.status !== 'approved') {
@@ -5398,6 +5423,7 @@ export const blocksRouter = router({
           previousLimit: null,
           limit: optedIn.limit,
         });
+        await mirrorBlockConsent(userId, input.appBlockId, block.manifest, 'grant');
       }
       return { limit: optedIn.limit };
     }),
@@ -5465,7 +5491,7 @@ export const blocksRouter = router({
       }
       const block = await dbRead.appBlock.findUnique({
         where: { id: input.appBlockId },
-        select: { status: true },
+        select: { status: true, manifest: true },
       });
       if (!block) throw throwNotFoundError('App block not found');
       if (block.status !== 'approved') {
@@ -5491,6 +5517,8 @@ export const blocksRouter = router({
         previousLimit: raised.previousLimit,
         limit: input.buzzBudgetPerDay,
       });
+      // A mint only lowers the consent's limit, so the raise reaches an OAuth token only here.
+      await mirrorBlockConsent(userId, input.appBlockId, block.manifest, 'grant');
       return { previousLimit: raised.previousLimit, limit: input.buzzBudgetPerDay };
     }),
 
@@ -10905,7 +10933,6 @@ export const blocksRouter = router({
    * appBlocks flag, and the credential is write-on-their-own-repo-only.
    */
   getMyAppRepo: protectedProcedure
-    // A push credential files versions: never minted for a personal API key.
     .use(requireAppBlocksAuthorCredential)
     .use(rejectImpersonation("App repository access can't be granted while impersonating"))
     .use(enforceAppBlocksFlag)
@@ -11098,7 +11125,6 @@ export const blocksRouter = router({
    * gets a stable publishRequestId back without depending on webhook delivery.
    */
   updateManifest: protectedProcedure
-    // Files a new version (a commit + pending publish request): never for a personal API key.
     .use(requireAppBlocksAuthorCredential)
     .use(enforceAppBlocksFlag)
     .input(
@@ -11412,8 +11438,6 @@ export const blocksRouter = router({
    * too, before anything is provisioned.
    */
   getMyForgejoCloneInfo: protectedProcedure
-    // A push credential files versions: never minted for a personal API key (`civitai login`'s
-    // token and a session only).
     .use(requireAppBlocksAuthorCredential)
     .use(rejectImpersonation("App repository access can't be granted while impersonating"))
     // Same SCOPE gate and same bit as getMyAppAnalytics above — but note the base
@@ -11610,6 +11634,55 @@ export const blocksRouter = router({
         sourceHttpUrl: source?.sourceHttpUrl ?? null,
         buildHttpUrl: httpUrl,
       };
+    }),
+
+  /**
+   * The GitHub repository linked for submits from GitHub Actions with a personal API key, and the
+   * repository a refused run proposed (`actions-repository-link.service.ts`). The app's OWNER only,
+   * and a browser session only (`blockApiKeys`): the link decides where a copied personal key can
+   * submit from, so no key or token may read or set it.
+   */
+  getActionsRepositoryLink: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .use(enforceAppBlocksFlag)
+    .input(z.object({ appBlockId: z.string().min(1).max(64) }))
+    .query(async ({ ctx, input }) => {
+      const { getActionsRepositoryLinkState } = await import(
+        '~/server/services/blocks/actions-repository-link.service'
+      );
+      return getActionsRepositoryLinkState(input.appBlockId, ctx.user.id);
+    }),
+
+  /** Link the repository the pending proposal names (its id is the one the owner was shown). */
+  confirmActionsRepositoryLink: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .use(rejectImpersonation("A repository can't be linked while impersonating"))
+    .use(enforceAppBlocksFlag)
+    .input(
+      z.object({
+        appBlockId: z.string().min(1).max(64),
+        repositoryId: z.string().regex(/^[1-9][0-9]{0,19}$/),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { confirmActionsRepositoryLink } = await import(
+        '~/server/services/blocks/actions-repository-link.service'
+      );
+      return confirmActionsRepositoryLink(input.appBlockId, ctx.user.id, input.repositoryId);
+    }),
+
+  /** Remove the link: a personal API key can then no longer submit the app from GitHub Actions. */
+  unlinkActionsRepository: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .use(rejectImpersonation("A repository can't be unlinked while impersonating"))
+    .use(enforceAppBlocksFlag)
+    .input(z.object({ appBlockId: z.string().min(1).max(64) }))
+    .mutation(async ({ ctx, input }) => {
+      const { unlinkActionsRepository } = await import(
+        '~/server/services/blocks/actions-repository-link.service'
+      );
+      await unlinkActionsRepository(input.appBlockId, ctx.user.id);
+      return { ok: true as const };
     }),
 });
 

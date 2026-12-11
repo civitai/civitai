@@ -1877,15 +1877,21 @@ describe('apps.mod.* mount seam', () => {
     expect(modProcedurePaths()).toEqual([
       // Document-store moderation; behaviour through this mount is in
       // `apps-mod-doc-store.router.test.ts`.
+      // The per-app browse behind "Moderate this app": `appCollections`, `bulkHideByAuthor`,
+      // `listByApp`, `modActions` (same file).
+      'mod.docStore.appCollections',
+      'mod.docStore.bulkHideByAuthor',
       'mod.docStore.delete',
       'mod.docStore.dismissReports',
       'mod.docStore.get',
+      'mod.docStore.listByApp',
       'mod.docStore.listReported',
       // The data-migration run records, read only; behaviour in
       // `apps-mod-doc-store-maintenance.router.test.ts`. The rollout step 4 tooling
       // (`migrateMarks`, `rollbackMarks`, `purgeCollection`) is removed.
       'mod.docStore.maintenance.purgeDump',
       'mod.docStore.maintenance.status',
+      'mod.docStore.modActions',
       'mod.docStore.setHidden',
       'mod.purgeSharedRow',
       'mod.userStorage.preview',

@@ -5,6 +5,7 @@ import {
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type * as SubmitRateLimit from '~/server/services/blocks/submit-rate-limit';
+import { APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED } from '~/server/auth/full-user-credential';
 
 /**
  * Handler-level coverage for POST /api/blocks/submit-version — the dedicated
@@ -280,8 +281,7 @@ describe('POST /api/blocks/submit-version', () => {
     );
     expect(res._status).toBe(403);
     expect(res._body).toEqual({
-      message:
-        "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.",
+      message: APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
     });
     expect(mockIsAppBlocksAuthorEnabled).not.toHaveBeenCalled();
     expect(mockSubmitVersion).not.toHaveBeenCalled();

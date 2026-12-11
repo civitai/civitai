@@ -522,7 +522,7 @@ func TestChargeV1MetaRefundAfterExpiry(t *testing.T) {
 var wantFlagStateFallbackReasons = map[string][]string{
 	EndpointInfinite: {"generation-data-flag", "generation-data-viewer"},
 	EndpointV1Images: {"generation-data-flag", "generation-data-viewer", "v1-images-meta-rate-ip",
-		"v1-images-meta-rate-limited", "v1-images-meta-rate-unconfigured"},
+		"v1-images-meta-rate-limited", "v1-images-meta-rate-unconfigured", "v1-sort-hot-flag"},
 }
 
 // generationDataRequiresLogin's hand-backs exist at 0 for mode serve on their own route only, from

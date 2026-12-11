@@ -11,7 +11,7 @@ import {
   withdrawRequest,
   WithdrawRequestError,
 } from '~/server/services/blocks/publish-request.service';
-import { requireAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
+import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
 import {
   appRateLimitMeta,
@@ -117,18 +117,15 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     return;
   }
   const session = await getSessionFromBearerToken(apiKey);
-  recordPersonalApiKeyAuthentication(req, session);
+  recordPersonalApiKeyAuthentication(req, session, { token: apiKey, transport: 'header' });
   if (!session?.user) {
     res.status(401).json({ message: 'Invalid API key' });
     return;
   }
   const user = session.user as SessionUser;
 
-  // 1b. Credential gate — the App Blocks author credential rule
-  // (`appBlocksAuthorCredentialRefusal`), IDENTICAL to submit-version: only the `civitai login`
-  // OAuth token passes. A personal API key of any scope, Full included, and any other OAuth
-  // client's token are refused 403 (before the flag/db/work, no leak).
-  if (!requireAppBlocksAuthorCredential(res, session)) return;
+  // 1b. Credential gate (`appBlocksAuthorCredentialRefusal`).
+  if (!respondUnlessAppBlocksAuthorCredential(res, session)) return;
 
   // 2. Author gate — App Blocks AUTHORING is mod OR the app-dev-testers cohort
   // (parity with submit-version + submissions + dev-token). AUTHZ; the
@@ -187,7 +184,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   // an active window is never extended) — same footgun guard as submissions.
   if (count > 1) {
     const ttl = await sysRedis.ttl(rateKey).catch(() => -1);
-    if (ttl < 0) await sysRedis.expire(rateKey, RATE_LIMIT.windowSeconds).catch(() => {});
+    if (ttl < 0) await sysRedis.expire(rateKey, RATE_LIMIT.windowSeconds).catch(() => undefined);
   }
   if (count > rateMax) {
     const retryAfter = await sysRedis.ttl(rateKey);

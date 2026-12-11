@@ -1613,7 +1613,7 @@
   "src/server/prom/__tests__/metrics-endpoint-seeds-generation-validation.test.ts": 1,
   "src/server/prom/__tests__/metrics-endpoint-seeds-provider-downloads.test.ts": 2,
   "src/server/prom/__tests__/provider-download.metrics.test.ts": 1,
-  "src/server/recaptcha/__tests__/captcha-call-site-meta.test.ts": 3,
+  "src/server/recaptcha/__tests__/captcha-call-site-meta.test.ts": 2,
   "src/server/recaptcha/__tests__/client.verifyCaptchaToken.test.ts": 1,
   "src/server/redis/__tests__/tag-ids-for-images-gate-tags.test.ts": 1,
   "src/server/registry-adapter/__tests__/auth.jwt.test.ts": 1,

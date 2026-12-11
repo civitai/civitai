@@ -33,6 +33,7 @@ import type {
 } from '~/server/schema/collection.schema';
 import type { CollectionItemExpanded } from '~/server/services/collection.service';
 import {
+  CollectionItemStatus,
   CollectionMode,
   CollectionReadConfiguration,
   CollectionType,
@@ -85,6 +86,12 @@ export const useCollectionQueryParams = () => {
       },
     };
   }, [query, pathname, push]);
+};
+
+export const collectionItemStatusColor: Record<CollectionItemStatus, string> = {
+  [CollectionItemStatus.ACCEPTED]: 'green',
+  [CollectionItemStatus.REJECTED]: 'red',
+  [CollectionItemStatus.REVIEW]: 'yellow',
 };
 
 export const getCollectionItemReviewData = (collectionItem: CollectionItemExpanded) => {

@@ -54,6 +54,8 @@ const LEDGER = {
   },
   moderation: {
     listReported: 'read',
+    // The per-app browse; the bulk hide writes through `setHidden`.
+    listByApp: 'read',
     get: 'read',
     setHidden: 'exempt',
     dismissReports: 'exempt',

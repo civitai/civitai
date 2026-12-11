@@ -1,5 +1,7 @@
+import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { dbRead } from '~/server/db/client';
+import { moderatorMayTakeTrainingData } from '~/server/services/training-data-moderator-access.service';
 import { logToAxiom } from '~/server/logging/client';
 import { pickBestTrainingFile } from '~/server/schema/model-file.schema';
 import { defineModeratorEndpoint } from '~/server/utils/moderator-endpoint';
@@ -25,7 +27,7 @@ export default defineModeratorEndpoint('trainingData.resolve', {
       .positive()
       .describe('The version whose training data to resolve.'),
   }),
-  async handler(input, { actor }) {
+  async handler(input, { actor, req }) {
     const files = await dbRead.modelFile.findMany({
       where: { modelVersionId: input.modelVersionId, type: 'Training Data', dataPurged: false },
       select: {
@@ -58,6 +60,12 @@ export default defineModeratorEndpoint('trainingData.resolve', {
       throw throwNotFoundError(
         'This version was trained in the Training Studio and its dataset has not been archived yet. Open it on the training data review page.'
       );
+
+    if (!(await moderatorMayTakeTrainingData(actor, input.modelVersionId, req)))
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'You do not have access to this training data.',
+      });
 
     try {
       const { url } = await resolveDownloadUrl(file.id, file.url, file.name, {

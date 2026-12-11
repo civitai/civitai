@@ -45,6 +45,7 @@ import type { CollectionItemExpanded } from '~/server/services/collection.servic
 import { useRouter } from 'next/router';
 import cardClasses from '~/components/Cards/Cards.module.css';
 import {
+  collectionItemStatusColor,
   getCollectionItemReviewData,
   useCollection,
   useOnCollectionItemsReviewed,
@@ -348,11 +349,6 @@ const CollectionItemGridItem = ({ data: collectionItem }: CollectionItemGridItem
   );
   const toggleSelected = useStore((state) => state.toggleSelected);
   const reviewData = getCollectionItemReviewData(collectionItem);
-  const badgeColor = {
-    [CollectionItemStatus.ACCEPTED]: 'green',
-    [CollectionItemStatus.REJECTED]: 'red',
-    [CollectionItemStatus.REVIEW]: 'yellow',
-  };
   const reviewCollectionContext = useReviewCollectionContext();
   const { collection } = useCollection(collectionId);
 
@@ -404,7 +400,7 @@ const CollectionItemGridItem = ({ data: collectionItem }: CollectionItemGridItem
               {collectionItem.status && (
                 <Badge
                   variant="filled"
-                  color={badgeColor[collectionItem.status]}
+                  color={collectionItemStatusColor[collectionItem.status]}
                   h={26}
                   radius="xl"
                 >

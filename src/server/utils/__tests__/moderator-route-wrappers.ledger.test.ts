@@ -198,8 +198,6 @@ const OUTSIDE_WRAPPERS: Record<string, string> = {
   'testing/model3d-seed': FULL_CREDENTIAL,
   'blocks/submit-version':
     'App Blocks author submit: moderators may queue a version of an app they do not own (the owner gate in submitVersion)',
-  'v1/blocks/submit-version':
-    'App Blocks author submit (CLI): moderators may queue a version of an app they do not own (the owner gate in submitVersion)',
   'download/[...key]': FULL_CREDENTIAL,
   'download/attachments/[fileId]': 'file access check that also admits owners and public files',
   'download/training/[modelVersionId]': FULL_CREDENTIAL,
@@ -211,6 +209,8 @@ const OUTSIDE_WRAPPERS: Record<string, string> = {
     'party access check: the seller, the paid buyer, or a moderator for dispute review',
   'training-studio/check-text':
     'passed to the edit-prompt audit, the same flag the generator gives auditPromptServer',
+  'training-studio/epoch-archive':
+    'moderators skip the takedown part of the withheld check, never the weights lock',
   'training-studio/model-status':
     'moderators are answered with no withheld runs: they may see a taken-down run in full',
   'v1/announcements/index': 'owner-or-moderator edit of a creator announcement',
@@ -244,7 +244,7 @@ const OUTSIDE_WRAPPERS: Record<string, string> = {
 const APP_BLOCKS_CLI_ROUTES = ['v1/blocks/dev-token'];
 
 /**
- * Every route that calls `requireAppBlocksAuthorCredential` (the App Blocks author credential rule:
+ * Every route that calls `respondUnlessAppBlocksAuthorCredential` (the App Blocks author credential rule:
  * a session or the `civitai login` token, never a personal API key), so a route gaining or losing
  * the call has to be listed here on purpose.
  */
@@ -630,7 +630,7 @@ describe('API routes outside the moderator wrappers', () => {
         callsImported(
           route,
           source,
-          'requireAppBlocksAuthorCredential',
+          'respondUnlessAppBlocksAuthorCredential',
           '~/server/utils/require-full-scope-session'
         )
       )

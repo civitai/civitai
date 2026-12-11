@@ -519,6 +519,14 @@ type Config struct {
 	// FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED) as the app's does; on the legacy path they fall back
 	// (`v1-sort-legacy`). Off, such a request is the `v1-sort` fallback, as before.
 	V1ImagesServeUnmappedSorts bool
+	// V1ImagesServeHotAsReactions is FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS (default off): read a
+	// `GET /api/v1/images` `sort=Hot` as Most Reactions and answer it while the Node app's
+	// `imageHotSort` flag is off for the caller (read per viewer from FLIPT_URL), as the app's handler
+	// searches it then (withHotSortGate). The flag on is the `v1-sort` fallback (the Hot order is not
+	// ported); unread, or no FLIPT_URL, `v1-sort-hot-flag`. The legacy path (`ids`, `imageId`, a model
+	// without a version) reads no flag: Node reads Hot as Most Reactions there whatever it says. Off,
+	// every `sort=Hot` is `v1-sort`, as before.
+	V1ImagesServeHotAsReactions bool
 	// V1ImagesAnswerRepeatedKey, V1ImagesAnswerInputBool, V1ImagesAnswerSort and
 	// V1ImagesAnswerBaseModels are FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL,
 	// _ANSWER_SORT and _ANSWER_BASE_MODELS (each default off): the route's 400 (`{ error: ZodError }`)
@@ -794,6 +802,24 @@ type Config struct {
 	// and forget) and answer, instead of falling back (`bearer-last-used`). Needs FEED_GO_BEARER_AUTH
 	// and APIKeyWriteDatabaseURL, or Load fails. Never wired in eval mode.
 	BearerLastUsedWrite bool
+	// RecordAPIKeyClientSignal is FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL (default off): record the app's
+	// API-key client signals (src/server/auth/api-key-client-signals.ts) for the public requests whose
+	// personal API key this service reads, on the cache cluster with the app's keys
+	// (auth.Resolver.ClientSignals; DESIGN.md §4.2.1). Each signal also needs the app's own threshold
+	// variable, read only with the switch on. Needs FEED_GO_BEARER_AUTH, or Load fails. Never wired in
+	// eval mode or with a frozen clock.
+	RecordAPIKeyClientSignal bool
+	// APIKeyClientAccountsThreshold is API_KEY_CLIENT_ACCOUNTS_THRESHOLD and
+	// APIKeyRejectedClientThreshold API_KEY_REJECTED_CLIENT_THRESHOLD (the app's variables, read as its
+	// server schema reads them: blank is unset, 0 here; otherwise an integer of at least 2, or Load
+	// fails), read only with RecordAPIKeyClientSignal.
+	APIKeyClientAccountsThreshold int
+	APIKeyRejectedClientThreshold int
+	// APIKeyClientAccountsWindow is API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS (the app's variable): the
+	// multi-account signal's window, read as the app's server schema reads it (unset or empty: 0, the
+	// one-hour window; otherwise a whole number of minutes from 60 to 3600, or Load fails), read only
+	// with RecordAPIKeyClientSignal.
+	APIKeyClientAccountsWindow time.Duration
 	// APIKeyWriteDatabaseURL is FEED_GO_API_KEY_WRITE_DATABASE_URL, read only with BearerLastUsedWrite:
 	// the primary, through a login allowed exactly that write (UPDATE of "ApiKey"."lastUsedAt", and
 	// SELECT of "id" for its WHERE). Its own variable: the primary login DATABASE_URL names is read-only.
@@ -1085,6 +1111,7 @@ func Load() (*Config, error) {
 
 		V1ImagesServeRepeatedFilters: boolEnv("FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS", false),
 		V1ImagesServeUnmappedSorts:   boolEnv("FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS", false),
+		V1ImagesServeHotAsReactions:  boolEnv("FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS", false),
 		V1ImagesAnswerRepeatedKey:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", false),
 		V1ImagesAnswerInputBool:      boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL", false),
 		V1ImagesAnswerSort:           boolEnv("FEED_GO_V1_IMAGES_ANSWER_SORT", false),
@@ -1203,6 +1230,18 @@ func Load() (*Config, error) {
 	}
 	if c.BearerLastUsedWrite = boolEnv("FEED_GO_BEARER_LAST_USED_WRITE", false); c.BearerLastUsedWrite {
 		c.APIKeyWriteDatabaseURL = os.Getenv("FEED_GO_API_KEY_WRITE_DATABASE_URL")
+	}
+	if c.RecordAPIKeyClientSignal = boolEnv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", false); c.RecordAPIKeyClientSignal {
+		var err error
+		if c.APIKeyClientAccountsThreshold, err = signalThreshold("API_KEY_CLIENT_ACCOUNTS_THRESHOLD"); err != nil {
+			return nil, err
+		}
+		if c.APIKeyRejectedClientThreshold, err = signalThreshold("API_KEY_REJECTED_CLIENT_THRESHOLD"); err != nil {
+			return nil, err
+		}
+		if c.APIKeyClientAccountsWindow, err = signalWindow("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS"); err != nil {
+			return nil, err
+		}
 	}
 	if c.BearerAuth = boolEnv("FEED_GO_BEARER_AUTH", false); c.BearerAuth {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
@@ -1338,6 +1377,9 @@ func Load() (*Config, error) {
 	}
 	if c.AuthJWKSURI == "" || c.AuthIssuer == "" {
 		return nil, errors.New("AUTH_JWKS_URI and AUTH_JWT_ISSUER are required")
+	}
+	if c.RecordAPIKeyClientSignal && !c.BearerAuth {
+		return nil, errors.New("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL is on without FEED_GO_BEARER_AUTH")
 	}
 	if c.BearerLastUsedWrite && !c.BearerAuth {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH")
@@ -1638,6 +1680,35 @@ func envSwitchOn(v string) bool {
 // DefaultPrimaryMaxConns is the primary pool's ceiling when FEED_GO_PRIMARY_MAX_CONNS is unset: the
 // value it had as a constant, so leaving the variable unset changes nothing.
 const DefaultPrimaryMaxConns = 4
+
+// signalThreshold is the app's optionalSignalThreshold (src/env/server-schema.ts) for k: blank (after
+// trimming) is unset, 0; otherwise an integer of at least 2, or an error naming k.
+func signalThreshold(k string) (int, error) {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 2 {
+		return 0, fmt.Errorf("%s must be an integer of at least 2, got %q", k, v)
+	}
+	return n, nil
+}
+
+// signalWindow is the app's API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS schema (src/env/server-schema.ts)
+// for k: unset or empty is 0 (the one-hour window); otherwise a whole number of minutes from 60 to
+// 3600 seconds (surrounding spaces allowed, as Number() reads them), or an error naming k.
+func signalWindow(k string) (time.Duration, error) {
+	raw := os.Getenv(k)
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 60 || n > 3600 || n%60 != 0 {
+		return 0, fmt.Errorf("%s must be a whole number of minutes from 60 to 3600 seconds, got %q", k, raw)
+	}
+	return time.Duration(n) * time.Second, nil
+}
 
 func intEnv(k string, def int) int {
 	if n, err := strconv.Atoi(os.Getenv(k)); err == nil {

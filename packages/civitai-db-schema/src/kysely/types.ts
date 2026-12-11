@@ -3387,9 +3387,21 @@ export type EventTree = {
   id: Generated<number>;
   event: string;
   /**
-   * generating | ready | line | full | shipped | failed
+   * generating | ready | line | full | private_open | private_full | shipped | failed
    */
   status: string;
+  /**
+   * line | private. A private tree is planted by `sponsorId` and filled by its members.
+   */
+  kind: Generated<string>;
+  sponsorId: number | null;
+  inviteCode: string | null;
+  /**
+   * The plant's charge key, so a retried plant finds the tree it already paid for.
+   */
+  plantKey: string | null;
+  plantedAt: Timestamp | null;
+  refundedAt: Timestamp | null;
   /**
    * The recipe that made it, as key@version.
    */
@@ -3402,7 +3414,7 @@ export type EventTree = {
   postId: number | null;
   imageId: number | null;
   /**
-   * 0..2 while the tree is on the line (line or full); null otherwise.
+   * 0..11 while the tree is on the line (line or full); null otherwise.
    */
   slot: number | null;
   failReason: string | null;
@@ -3415,6 +3427,12 @@ export type EventTree = {
    * Every ship side effect finished; the job repairs shipped trees without it.
    */
   shipDoneAt: Timestamp | null;
+};
+export type EventTreeMember = {
+  treeId: number;
+  userId: number;
+  joinedAt: Generated<Timestamp>;
+  removedAt: Timestamp | null;
 };
 export type EventTurfFlagSticker = {
   id: Generated<string>;
@@ -5927,6 +5945,15 @@ export type ResourceReviewReport = {
   resourceReviewId: number;
   reportId: number;
 };
+export type RetractedEdgePurgeRetry = {
+  id: Generated<number>;
+  imageKey: string;
+  urls: string[];
+  by: string;
+  attempts: Generated<number>;
+  nextAttemptAt: Generated<Timestamp>;
+  createdAt: Generated<Timestamp>;
+};
 export type ReviewVector = {
   imageId: number;
   userId: number;
@@ -6970,6 +6997,11 @@ export type Track = {
    * audioPeaks step. Empty until a viewer's request has measured them.
    */
   peaks: Generated<number[]>;
+  /**
+   * The orchestrator's musicTagging output (Discogs genres and styles with scores), kept raw so the
+   * genre suggestions and tag thresholds can change without tagging again. Null until tagged.
+   */
+  musicTags: unknown | null;
 };
 export type TrackLyrics = {
   imageId: number;
@@ -7638,6 +7670,7 @@ export type DB = {
   EventCosmeticPlacement: EventCosmeticPlacement;
   EventCosmeticScoreDaily: EventCosmeticScoreDaily;
   EventTree: EventTree;
+  EventTreeMember: EventTreeMember;
   EventTurfFlagSticker: EventTurfFlagSticker;
   EventTurfSticker: EventTurfSticker;
   EventTurfStock: EventTurfStock;
@@ -7818,6 +7851,7 @@ export type DB = {
   ResourceReviewHelper: ResourceReviewHelper;
   ResourceReviewReaction: ResourceReviewReaction;
   ResourceReviewReport: ResourceReviewReport;
+  RetractedEdgePurgeRetry: RetractedEdgePurgeRetry;
   ReviewVector: ReviewVector;
   ReviewVectorBlobDeletion: ReviewVectorBlobDeletion;
   ReviewVectorDay: ReviewVectorDay;

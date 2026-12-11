@@ -1,0 +1,60 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ArchiveRejectedError, RunNotFoundError } from '$lib/orchestrator-core';
+import { mainAppEpochArchive } from './main-app-epoch-archive';
+import { RunWithheldError } from './withheld';
+
+const parts = [
+  {
+    archiveName: 'run-checkpoints.zip',
+    entries: [{ blobId: 'ckpt-1', fileName: 'run-e1.safetensors' }],
+  },
+];
+
+function answer(status: number, body: unknown) {
+  const fetch = vi.fn(async () => new Response(JSON.stringify(body), { status }));
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+}
+
+describe('mainAppEpochArchive', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("asks the main app to zip the run as the caller, never with the user's orchestrator token", async () => {
+    const fetch = answer(200, [{ url: 'https://o/zip', archiveName: 'run-checkpoints.zip' }]);
+    const archive = mainAppEpochArchive('civ-token=x')!;
+    await expect(archive('wf-1', parts)).resolves.toEqual([
+      { url: 'https://o/zip', archiveName: 'run-checkpoints.zip' },
+    ]);
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://civitai.com/api/training-studio/epoch-archive');
+    expect(init).toMatchObject({
+      method: 'POST',
+      redirect: 'error',
+      headers: { cookie: 'civ-token=x' },
+    });
+    expect(JSON.parse(init.body as string)).toEqual({ workflowId: 'wf-1', parts });
+  });
+
+  it("maps the main app's refusals to the route's errors", async () => {
+    answer(400, { error: 'Only checkpoints this training run produced can be archived.' });
+    await expect(mainAppEpochArchive('')!('wf-1', parts)).rejects.toBeInstanceOf(
+      ArchiveRejectedError
+    );
+    answer(404, { error: 'Training not found' });
+    await expect(mainAppEpochArchive('')!('wf-1', parts)).rejects.toBeInstanceOf(RunNotFoundError);
+    answer(403, { error: "This training's files aren't available." });
+    await expect(mainAppEpochArchive('')!('wf-1', parts)).rejects.toBeInstanceOf(RunWithheldError);
+    // An outage is a retryable failure, never a refusal, a missing run or a withheld one.
+    for (const status of [500, 502, 503]) {
+      answer(status, {});
+      const err = await mainAppEpochArchive('')!('wf-1', parts).catch((e: unknown) => e);
+      expect(err, String(status)).toBeInstanceOf(Error);
+      for (const refusal of [ArchiveRejectedError, RunNotFoundError, RunWithheldError])
+        expect(err, String(status)).not.toBeInstanceOf(refusal);
+    }
+  });
+
+  it('has nothing to send in the dev-login preview, which has no session', () => {
+    expect(mainAppEpochArchive(null)).toBeNull();
+  });
+});
