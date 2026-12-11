@@ -322,7 +322,8 @@ const REQUEUE_IN_FLIGHT_MS = 60 * 60_000;
 
 /**
  * Submits one page of the Pending Training Data zips, oldest first, to the scan, skipping any
- * submitted within the last hour. With `dryRun` it submits nothing. `total` counts every Pending zip.
+ * submitted within the last hour, and gives up at once on one whose source is unreadable. With
+ * `dryRun` it submits nothing. `total` counts every Pending zip.
  */
 export async function requeuePendingTrainingDataScans({
   limit,
@@ -359,13 +360,21 @@ export async function requeuePendingTrainingDataScans({
 
   const { claimed, submitted, failed, failedBy } = await claimAndSubmit(files, 'requeue', {
     neverSubmitted: true,
+    // Left Pending, an unreadable zip would wait for the self-heal's 24 unreadable answers.
+    onSubmitted: async (file, outcome) => {
+      if (outcome === 'unreadable')
+        await markTrainingDataScanError(file.id, file.url, TRAINING_DATA_SCAN_GAVE_UP);
+    },
   });
   return { dryRun, total, page: claimed.length, submitted, failed, failedBy, nextAfterId };
 }
 
 type PendingZip = { id: number; url: string; modelVersionId: number };
 
-/** What the self-heal writes on a zip it gave up on: the one Error the givenUp requeue takes back. */
+/**
+ * What the self-heal and the Pending requeue write on a zip they gave up on: the one Error the
+ * givenUp requeue takes back.
+ */
 export const TRAINING_DATA_SCAN_GAVE_UP = 'The virus scan could not be completed.';
 
 /** Rows the reverify requeue reads per call; it submits up to `limit` of the ones that qualify. */

@@ -437,6 +437,36 @@ describe('requeuePendingTrainingDataScans', () => {
     expect([...(result.failed ?? [])].sort()).toEqual([1, 2, 3]);
   });
 
+  it('gives up at once on an unreadable zip, and leaves one too large or erroring Pending', async () => {
+    dbMock.dbWrite.modelFile.findMany.mockResolvedValue([
+      ...rows,
+      { id: 3, url: 'https://bucket/3.zip', modelVersionId: 30 },
+    ]);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    dbMock.dbWrite.modelFile.updateMany.mockReset().mockResolvedValue({ count: 1 });
+    h.resolveDownloadUrl.mockImplementation(async (fileId: number) => ({
+      url: `https://signed/${fileId}.zip`,
+    }));
+    h.fetch.mockImplementation(async (input: string) => {
+      if (input.endsWith('/1.zip')) return source({ status: 404 });
+      if (input.endsWith('/2.zip')) return source({ length: String(5 * 1024 ** 3) });
+      return source({ status: 503 });
+    });
+
+    const result = await requeuePendingTrainingDataScans({ limit: 50, dryRun: false });
+
+    expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledTimes(1);
+    expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith({
+      where: { id: 1, url: rows[0].url, type: 'Training Data', virusScanResult: 'Pending' },
+      // The message the givenUp requeue takes back.
+      data: expect.objectContaining({
+        virusScanResult: 'Error',
+        virusScanMessage: TRAINING_DATA_SCAN_GAVE_UP,
+      }),
+    });
+    expect(result).toMatchObject({ failedBy: { unreadable: [1], skipped: [2], error: [3] } });
+  });
+
   it('skips a zip another request claimed first', async () => {
     dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 2 }]);
 
