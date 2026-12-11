@@ -26,6 +26,8 @@
 -- A consumer may rely on these: relaxing one widens what every consumer serves.
 -- Left to the consumer, because they depend on the viewer's settings: the browsing level
 -- ("nsfwLevel", "nsfw", mature-restricted base models), hidden users/models/tags, blocked users.
+-- Also left to the consumer: Archived models, which the feed hides unless asked but the model page
+-- and the by-id reads list (only their downloads are withheld), so this view keeps them.
 -- Not here either: usage gates (paid or early access, usageControl, weights locks), which decide
 -- what a viewer may download, not whether the version is listed.
 -- Not security_barrier, so the planner can inline it. The cost: a role that reads it can, by
