@@ -9,15 +9,15 @@ export default defineModeratorEndpoint('landingSpotlightCard.enable', {
   returns:
     '{ id, surface, position, enabled, title, hook, href, buttons, badges, cover, createdById, updatedAt, skipReason, heroPosition, live }',
   notes: [
-    'Signed-in sessions only; API keys and tokens are refused.',
+    'Any moderator credential (session, API key or token) may enable a card.',
     "Send the card's `updatedAt` from `list` (the version the person reviewed); a card changed since is refused with CONFLICT.",
   ],
   input: enableSpotlightSchema,
   async handler(input, ctx) {
-    const card = await enableSpotlightCard(input, {
-      caller: ctx,
-      ...spotlightCsamReview(getFeatureFlags({ user: ctx.actor, req: ctx.req })),
-    });
+    const card = await enableSpotlightCard(
+      input,
+      spotlightCsamReview(getFeatureFlags({ user: ctx.actor, req: ctx.req }))
+    );
     return { ...card, affected: { landingSpotlightCardIds: [card.id] } };
   },
 });

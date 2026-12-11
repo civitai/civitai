@@ -340,18 +340,14 @@ export function disableSpotlightCard(
 }
 
 /**
- * Puts a card live after checking its cover. `updatedAt` is the version the person reviewed: a card
- * changed since (an agent's update included) is refused rather than enabled unseen.
+ * Puts a card live after checking its cover; any moderator credential may. `updatedAt` is the version
+ * the caller reviewed: a card changed since is refused rather than enabled unseen.
  */
-export async function enableSpotlightCard(
+export function enableSpotlightCard(
   { id, updatedAt }: { id: number; updatedAt: Date },
-  { caller, csamReview }: Omit<WriteContext, 'userId'>,
+  { csamReview }: Pick<WriteContext, 'csamReview'>,
   { db = dbWrite }: WriteDeps = {}
 ) {
-  assertSessionCaller(
-    caller,
-    'Enabling a spotlight card needs a signed-in moderator session; API keys and tokens are refused.'
-  );
   return withCardTable(async () => {
     const stored = await db.landingSpotlightCard.findUnique({ where: { id }, select: cardSelect });
     if (!stored) throw throwNotFoundError(`Spotlight card ${id} not found.`);

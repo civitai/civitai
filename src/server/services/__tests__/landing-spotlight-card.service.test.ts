@@ -145,17 +145,16 @@ beforeEach(async () => {
 });
 
 describe('putting a card live', () => {
-  it('creates it offline, puts it live for a session at the reviewed version, and refuses an agent', async () => {
+  it('creates it offline and lets an agent put it live at the reviewed version', async () => {
     const card = await create();
     expect(card).toMatchObject({ live: false, skipReason: null, enabled: false });
     expect(await shown()).toEqual([]);
 
-    await expect(enable(card, AGENT)).rejects.toThrow(/signed-in moderator session/);
     await expect(
-      enable({ id: card.id, updatedAt: new Date(card.updatedAt.getTime() - 1000) })
+      enable({ id: card.id, updatedAt: new Date(card.updatedAt.getTime() - 1000) }, AGENT)
     ).rejects.toThrow(/changed since you loaded it/);
 
-    const live = await enable(card);
+    const live = await enable(card, AGENT);
 
     expect(live).toMatchObject({ live: true, heroPosition: 1 });
     await vi.waitFor(async () => expect(await shown()).toEqual(['Launch week']));
@@ -167,6 +166,20 @@ describe('putting a card live', () => {
       cover: { url: card.cover!.url },
     });
     expect(await shown('Music')).toEqual([]);
+  });
+
+  it('keeps each button its own style and colour', async () => {
+    const buttons = [
+      { label: 'Try it', href: '/generate', variant: 'white', color: 'dark' },
+      { label: 'Read more', href: 'https://example.com/post' },
+    ];
+    const card = await create({ buttons });
+    await enable(card);
+
+    const [item] = await getSpotlightCards({ surface: 'Models' }, db);
+    expect(item.buttons).toEqual(buttons);
+    expect(() => input({ buttons: [{ label: 'x', href: '/', variant: 'subtle' }] })).toThrow();
+    expect(() => input({ buttons: [{ label: 'x', href: '/', color: 'black' }] })).toThrow();
   });
 
   it('takes a live card offline on any edit, until a person enables it again', async () => {

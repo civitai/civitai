@@ -13,6 +13,7 @@ import type {
 } from '~/server/schema/landing-spotlight-card.schema';
 import {
   SPOTLIGHT_BADGE_COLORS,
+  SPOTLIGHT_BUTTON_VARIANTS,
   SPOTLIGHT_CARD_LABEL_MAX,
   SPOTLIGHT_CARD_MAX_BADGES,
   SPOTLIGHT_CARD_MAX_BUTTONS,
@@ -37,6 +38,10 @@ const contentSchema = createSpotlightCardSchema.omit({ surface: true });
 type Cover = Pick<ImageReferenceInput, 'id' | 'url' | 'type' | 'width' | 'height' | 'hash'>;
 
 const COLOR_OPTIONS = SPOTLIGHT_BADGE_COLORS.map((color) => ({ value: color, label: color }));
+const VARIANT_OPTIONS = SPOTLIGHT_BUTTON_VARIANTS.map((variant) => ({
+  value: variant,
+  label: variant,
+}));
 
 export function SpotlightCardForm({ card, submitLabel, onSubmit, onCancel }: Props) {
   const [title, setTitle] = useState(card?.title ?? '');
@@ -126,43 +131,89 @@ export function SpotlightCardForm({ card, submitLabel, onSubmit, onCancel }: Pro
         error={errors.href}
       />
 
-      <Input.Wrapper label="Buttons" description="Up to 2; the first is the primary button.">
+      <Input.Wrapper
+        label="Buttons"
+        description="Up to 2. Style and colour default to filled blue for the first, light blue for the second."
+      >
         <Stack gap="xs" mt={4}>
           {buttons.map((button, index) => (
-            <Group key={index} gap="xs" align="flex-start" wrap="nowrap">
-              <TextInput
-                aria-label={`Button ${index + 1} text`}
-                placeholder="Text"
-                value={button.label}
-                maxLength={SPOTLIGHT_CARD_LABEL_MAX}
-                onChange={(e) => {
-                  const label = e.currentTarget.value;
-                  setButtons((all) => all.map((b, i) => (i === index ? { ...b, label } : b)));
-                }}
-                error={errors[`buttons.${index}.label`]}
-                className="w-40 shrink-0"
-              />
-              <TextInput
-                aria-label={`Button ${index + 1} link`}
-                placeholder="/path or https://…"
-                value={button.href}
-                onChange={(e) => {
-                  const next = e.currentTarget.value;
-                  setButtons((all) => all.map((b, i) => (i === index ? { ...b, href: next } : b)));
-                }}
-                error={errors[`buttons.${index}.href`]}
-                className="min-w-0 flex-1"
-              />
-              <ActionIcon
-                variant="subtle"
-                color="red"
-                size="lg"
-                aria-label={`Remove button ${index + 1}`}
-                onClick={() => setButtons((all) => all.filter((_, i) => i !== index))}
-              >
-                <IconTrash size={16} />
-              </ActionIcon>
-            </Group>
+            <Stack key={index} gap={4}>
+              <Group gap="xs" align="flex-start" wrap="nowrap">
+                <TextInput
+                  aria-label={`Button ${index + 1} text`}
+                  placeholder="Text"
+                  value={button.label}
+                  maxLength={SPOTLIGHT_CARD_LABEL_MAX}
+                  onChange={(e) => {
+                    const label = e.currentTarget.value;
+                    setButtons((all) => all.map((b, i) => (i === index ? { ...b, label } : b)));
+                  }}
+                  error={errors[`buttons.${index}.label`]}
+                  className="w-40 shrink-0"
+                />
+                <TextInput
+                  aria-label={`Button ${index + 1} link`}
+                  placeholder="/path or https://…"
+                  value={button.href}
+                  onChange={(e) => {
+                    const next = e.currentTarget.value;
+                    setButtons((all) =>
+                      all.map((b, i) => (i === index ? { ...b, href: next } : b))
+                    );
+                  }}
+                  error={errors[`buttons.${index}.href`]}
+                  className="min-w-0 flex-1"
+                />
+                <ActionIcon
+                  variant="subtle"
+                  color="red"
+                  size="lg"
+                  aria-label={`Remove button ${index + 1}`}
+                  onClick={() => setButtons((all) => all.filter((_, i) => i !== index))}
+                >
+                  <IconTrash size={16} />
+                </ActionIcon>
+              </Group>
+              <Group gap="xs" wrap="nowrap">
+                <Select
+                  aria-label={`Button ${index + 1} style`}
+                  data={VARIANT_OPTIONS}
+                  value={button.variant ?? null}
+                  placeholder={`Style: ${index === 0 ? 'filled' : 'light'}`}
+                  clearable
+                  onChange={(value) =>
+                    setButtons((all) =>
+                      all.map((b, i) =>
+                        i === index
+                          ? {
+                              ...b,
+                              variant: (value ?? undefined) as SpotlightCardButton['variant'],
+                            }
+                          : b
+                      )
+                    )
+                  }
+                  className="w-40 shrink-0"
+                />
+                <Select
+                  aria-label={`Button ${index + 1} colour`}
+                  data={COLOR_OPTIONS}
+                  value={button.color ?? null}
+                  placeholder="Colour: blue"
+                  clearable
+                  onChange={(value) =>
+                    setButtons((all) =>
+                      all.map((b, i) =>
+                        i === index
+                          ? { ...b, color: (value ?? undefined) as SpotlightCardButton['color'] }
+                          : b
+                      )
+                    )
+                  }
+                  className="w-32 shrink-0"
+                />
+              </Group>
+            </Stack>
           ))}
           {buttons.length < SPOTLIGHT_CARD_MAX_BUTTONS && (
             <Button

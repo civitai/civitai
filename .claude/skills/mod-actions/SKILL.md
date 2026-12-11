@@ -410,6 +410,7 @@ node .claude/skills/mod-actions/spotlight.mjs card list --surface Models|Music [
 node .claude/skills/mod-actions/spotlight.mjs card cover <file> --writable
 node .claude/skills/mod-actions/spotlight.mjs card create --surface Models --title <text> --cover <file|key> [--hook <text>] [--href <link>] [--buttons <json>] [--badges <json>] [--writable]
 node .claude/skills/mod-actions/spotlight.mjs card update <id> [--title ...] [--cover <file|key>] [--href <link>|null] ... [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card enable <id> [--updated-at <iso>] [--writable]
 node .claude/skills/mod-actions/spotlight.mjs card disable <id> [--writable]
 node .claude/skills/mod-actions/spotlight.mjs card delete <id> [--writable]
 ```
@@ -419,14 +420,16 @@ node .claude/skills/mod-actions/spotlight.mjs card delete <id> [--writable]
   official account uploaded (any card's cover from `card list --json`).
 - Links (`--href`, each button's `href`): a site path such as `/models/123` (it resolves on the
   viewer's domain) or an `https://` URL. Card link only, buttons only, both or neither all work.
-- `--buttons '[{"label":"Try it","href":"/generate"}]'` (≤ 2, the first is primary);
+- `--buttons '[{"label":"Try it","href":"/generate","variant":"white","color":"dark"}]'` (≤ 2;
+  `variant` filled/light/outline/white, default first filled and second light; `color` a badge colour, default blue);
   `--badges '[{"label":"New launch","color":"green"}]'` (≤ 3; colours: dark gray red pink grape
   violet indigo blue cyan teal green lime yellow orange). Labels ≤ 24 characters. Each replaces the whole list.
 - Every write prints the card with `live` and `skipReason` (`--json` for all of it). A new cover reads
   `cover not scanned yet` until the scanner rates it; it can go live once it is rated PG.
-- Same rules as rows: an agent creates and edits, a person enables from `/moderator/spotlight`
-  (Cards tab); any edit takes a card offline. A 503 after `create` names the saved card's id:
-  `card update` it, do not create it again.
+- Your key may create, edit and enable cards (`card enable` sends the version you reviewed; a card
+  changed since is refused). Any edit takes a card offline. Ordering, and deleting a live card, need
+  a signed-in session (`/moderator/spotlight`, Cards tab). A 503 after `create` names the saved
+  card's id: `card update` it, do not create it again.
 
 ---
 

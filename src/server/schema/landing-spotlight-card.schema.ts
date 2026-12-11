@@ -60,10 +60,25 @@ export const spotlightLinkSchema = z
     'A path on this site (`/models/123`, resolved on whichever domain the viewer is on) or an `https://` URL; external links open behind the leaving-the-site warning.'
   );
 
+/** Mantine button variants a card button may use. */
+export const SPOTLIGHT_BUTTON_VARIANTS = ['filled', 'light', 'outline', 'white'] as const;
+export type SpotlightButtonVariant = (typeof SPOTLIGHT_BUTTON_VARIANTS)[number];
+
 const label = z.string().trim().min(1).max(SPOTLIGHT_CARD_LABEL_MAX);
 
 export const spotlightCardButtonSchema = z
-  .object({ label: label.describe('Button text.'), href: spotlightLinkSchema })
+  .object({
+    label: label.describe('Button text.'),
+    href: spotlightLinkSchema,
+    variant: z
+      .enum(SPOTLIGHT_BUTTON_VARIANTS)
+      .optional()
+      .describe('Button style; omitted, the first button is `filled` and the second `light`.'),
+    color: z
+      .enum(SPOTLIGHT_BADGE_COLORS)
+      .optional()
+      .describe('A theme colour name; omitted, `blue`.'),
+  })
   .strict();
 export type SpotlightCardButton = z.infer<typeof spotlightCardButtonSchema>;
 

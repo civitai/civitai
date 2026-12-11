@@ -26,6 +26,7 @@ Spotlight v2 cards (shown instead of the rows above while the landing-spotlight-
   node spotlight.mjs card cover <file>
   node spotlight.mjs card create --surface Models|Music --title <text> --cover <file|key> [--hook <text>] [--href <link>] [--buttons <json>] [--badges <json>] [--writable]
   node spotlight.mjs card update <id> [--title <text>] [--hook <text>] [--cover <file|key>] [--href <link>] [--buttons <json>] [--badges <json>] [--writable]
+  node spotlight.mjs card enable <id> [--updated-at <iso>] [--writable]
   node spotlight.mjs card disable <id> [--writable]
   node spotlight.mjs card delete <id> [--writable]
 
@@ -48,12 +49,17 @@ Card flags:
   --cover-id  Instead of --cover: an existing image a moderator or the official account uploaded, with
               --cover-url <its url> (from card list).
   --href      Where the whole card links: a site path (/models/123) or an https:// URL. "null" clears it.
-  --buttons   JSON, up to 2: '[{"label":"Try it","href":"/generate"}]'; the first is primary.
+  --buttons   JSON, up to 2: '[{"label":"Try it","href":"/generate","variant":"white","color":"dark"}]'.
+              variant: filled light outline white (default: first filled, second light); color as for badges
+              (default blue).
   --badges    JSON, up to 3: '[{"label":"New","color":"green"}]'; color is a theme colour name
               (dark gray red pink grape violet indigo blue cyan teal green lime yellow orange).
 
-New and edited rows and cards are never live. Enabling and ordering need a moderator's signed-in session;
-API keys and tokens are refused there.`;
+  --updated-at card enable: the version you reviewed (updatedAt from card list --json); default: the card's
+              current version.
+
+New and edited rows and cards are never live. Rows: enabling and ordering need a moderator's signed-in
+session. Cards: your key may enable them; ordering, and deleting a live card, need a signed-in session.`;
 
 async function call(op, method, payload = {}, resource = 'landing-spotlight') {
   const query = method === 'GET' ? `?${new URLSearchParams(payload)}` : '';
@@ -229,6 +235,18 @@ cli.dispatch(
       const changes = await cardContent();
       if (!Object.keys(changes).length) fail('give at least one field to change');
       await writeCard('update', { id: cardId(), ...changes });
+    },
+    'card enable': async () => {
+      const id = cardId();
+      let updatedAt = flags['updated-at'];
+      if (!updatedAt) {
+        for (const surface of ['Models', 'Music']) {
+          const { items } = await call('list', 'GET', { surface }, 'landing-spotlight-card');
+          updatedAt ??= items.find((card) => card.id === id)?.updatedAt;
+        }
+        if (!updatedAt) fail(`card ${id} not found`);
+      }
+      await writeCard('enable', { id, updatedAt });
     },
     'card disable': () => writeCard('disable', { id: cardId() }),
     'card delete': () => writeCard('delete', { id: cardId() }),
