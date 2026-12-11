@@ -240,6 +240,20 @@ beforeEach(async () => {
     hash.set(`${key}|${field}`, v);
     return v;
   }) as never);
+  r.hSet.mockImplementation((async (key: string, fields: Record<string, string>) => {
+    for (const [f, v] of Object.entries(fields)) hash.set(`${key}|${f}`, Number(v));
+    return Object.keys(fields).length;
+  }) as never);
+  r.hGetAll.mockImplementation((async (key: string) =>
+    Object.fromEntries(
+      [...hash]
+        .filter(([k]) => k.startsWith(`${key}|`))
+        .map(([k, v]) => [k.slice(key.length + 1), String(v)])
+    )) as never);
+  r.hDel.mockImplementation((async (key: string, fields: string | string[]) => {
+    for (const f of [fields].flat()) hash.delete(`${key}|${f}`);
+    return 1;
+  }) as never);
   r.expire.mockImplementation((async () => 1) as never);
 
   await h.pg.exec(
@@ -609,6 +623,29 @@ describe('read shape', () => {
 
     expect(r).toMatchObject({ optedIn: 1000, budget: 10, hung: 10 });
     expect(lastOrnamentReadUsers.flat()).toHaveLength(10);
+  });
+});
+
+describe('players with nothing left for her', () => {
+  it('leaves them out of ticks for skipUnhangableMs, and a toggle brings them back at once', async () => {
+    fx.members.add(1);
+    await player(1, []);
+    await player(2, range(11));
+    await lineTree(1);
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1, maxPerTick: 1 });
+    const checked = async (ms: number) => {
+      lastOrnamentReadUsers = [];
+      await at(T0.getTime() + ms);
+      await tick();
+      return lastOrnamentReadUsers.flat().includes(1);
+    };
+
+    expect(await checked(0)).toBe(true);
+    expect(await checked(60_000)).toBe(false);
+    expect(await checked(900_000)).toBe(true);
+    expect(await checked(960_000)).toBe(false);
+    await setAutoHang(1, true);
+    expect(await checked(1_020_000)).toBe(true);
   });
 });
 

@@ -65,15 +65,17 @@ export const paceKnobsSchema = z.object({
 const paceKnobFields = paceKnobsSchema.shape;
 
 /** The row's valid fields only, so a hand-edited row with one bad field keeps the others. */
-function storedPaceOverrides(value: unknown): Partial<PaceKnobs> {
+/** The valid fields of a stored row, each parsed alone, so one bad field never drops the rest. */
+function storedOverrides<T extends Record<string, z.ZodType>>(shape: T, value: unknown) {
   const stored = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
-  const overrides: Partial<Record<keyof PaceKnobs, unknown>> = {};
-  for (const key of Object.keys(paceKnobFields) as (keyof PaceKnobs)[]) {
-    const parsed = paceKnobFields[key].safeParse(stored[key]);
+  const overrides: Record<string, unknown> = {};
+  for (const key of Object.keys(shape)) {
+    const parsed = shape[key].safeParse(stored[key]);
     if (parsed.success) overrides[key] = parsed.data;
   }
-  return overrides as Partial<PaceKnobs>;
+  return overrides as { [K in keyof T]?: z.output<T[K]> };
 }
+const storedPaceOverrides = (value: unknown) => storedOverrides(paceKnobFields, value);
 
 /** Each knob falls back to its compiled default when the row lacks it or holds an invalid value. */
 export const resolvePaceKnobs = (value: unknown): PaceKnobs => ({
@@ -112,6 +114,8 @@ export const autoHangKnobsSchema = z.object({
   spotMinGap: z.number().min(0).max(0.5),
   /** She stops this long before the event ends, clear of the end ship. */
   stopBeforeEndMs: z.number().int().min(0).max(3_600_000),
+  /** A player a tick finds unhangable is left out of ticks for this long; 0 re-checks every tick. */
+  skipUnhangableMs: z.number().int().min(0).max(86_400_000),
 });
 export type AutoHangKnobs = z.infer<typeof autoHangKnobsSchema>;
 
@@ -126,19 +130,12 @@ export const DEFAULT_AUTO_HANG_KNOBS: AutoHangKnobs = {
   nextTree: 'nearest-slot',
   spotMinGap: 0.08,
   stopBeforeEndMs: 120_000,
+  skipUnhangableMs: 900_000,
 };
 
 /** The row's valid fields only, so a hand-edited row with one bad field keeps the others. */
-function storedAutoHangOverrides(value: unknown): Partial<AutoHangKnobs> {
-  const stored = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
-  const fields = autoHangKnobsSchema.shape;
-  const overrides: Record<string, unknown> = {};
-  for (const key of Object.keys(fields) as (keyof AutoHangKnobs)[]) {
-    const parsed = fields[key].safeParse(stored[key]);
-    if (parsed.success) overrides[key] = parsed.data;
-  }
-  return overrides as Partial<AutoHangKnobs>;
-}
+const storedAutoHangOverrides = (value: unknown) =>
+  storedOverrides(autoHangKnobsSchema.shape, value);
 
 export const resolveAutoHangKnobs = (value: unknown): AutoHangKnobs => ({
   ...DEFAULT_AUTO_HANG_KNOBS,

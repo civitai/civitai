@@ -60,7 +60,8 @@ export const autoHangOnSql = (u: Prisma.Sql = Prisma.raw('u')) =>
 /** The machinery switch, read with no user. Off stops the job and refuses "on"; never "off". */
 export const isAutoHangRunOn = () => !!getFeatureFlagsLazy({}).treeFarm2026AutoHangRun;
 
-// The guardedProcedure checks, against the stored row: the job rechecks them every tick.
+// Mirrors guardedProcedure's onboarding and email checks (mute is in treeFarmPlayerSql), so the job
+// applies them to the stored row on every tick.
 const onboardedSql = Prisma.sql`(u.onboarding & ${OnboardingSteps.Buzz}) <> 0`;
 const emailVerifiedSql = Prisma.sql`(u."emailVerified" IS NOT NULL
   OR (u.meta ->> 'emailVerificationRequired') IS DISTINCT FROM 'true')`;
@@ -136,6 +137,7 @@ export async function setAutoHang(userId: number, on: boolean) {
     mergeInto: { [AUTO_HANG_SETTING]: { [EVENT]: on } },
     location: 'tree-farm:setAutoHang',
   });
+  await clearAutoHangSkip(userId);
   await trackToggle(userId, 0, on);
   return { on };
 }
@@ -152,6 +154,7 @@ export async function setOrnamentAutoHang(userId: number, cosmeticId: number, on
       AND c.id = uc."cosmeticId" AND ${stickerOrnamentSql()}
   `;
   if (!updated) throwBadRequestError("You don't have that ornament");
+  await clearAutoHangSkip(userId);
   await trackToggle(userId, cosmeticId, on);
   return { cosmeticId, on };
 }
@@ -212,6 +215,52 @@ async function isAutoHangOnFor(userId: number) {
 export const autoHangsPerHourKey =
   `${REDIS_KEYS.EVENT.TREE_FARM_BOARDS}:{${EVENT}}:auto-hangs-per-hour` as const;
 const PER_HOUR_TTL_S = 48 * 60 * 60;
+
+/**
+ * userId -> until (ms) for players a tick found unhangable (ineligible, or nothing due). Without it a
+ * player who hung everything by hand has 0 bot hangs, so heads every tick's queue all day.
+ */
+export const autoHangSkipKey =
+  `${REDIS_KEYS.EVENT.TREE_FARM_BOARDS}:{${EVENT}}:auto-hang-skip` as const;
+const SKIP_TTL_S = 24 * 60 * 60;
+
+/** Fails open: with Redis down nobody is skipped. */
+async function readAutoHangSkips(nowMs: number) {
+  try {
+    const all = (await redis.hGetAll(autoHangSkipKey)) ?? {};
+    const live = new Set<number>();
+    const stale: string[] = [];
+    for (const [id, until] of Object.entries(all))
+      Number(until) > nowMs ? live.add(Number(id)) : stale.push(id);
+    if (stale.length) await redis.hDel(autoHangSkipKey, stale);
+    return live;
+  } catch (e) {
+    logToAxiom({ type: 'error', name: 'tree-farm-auto-hang-skip-read', error: safeError(e) });
+    return new Set<number>();
+  }
+}
+
+async function skipAutoHang(userIds: number[], untilMs: number) {
+  if (!userIds.length) return;
+  try {
+    await redis.hSet(
+      autoHangSkipKey,
+      Object.fromEntries(userIds.map((id) => [String(id), String(untilMs)]))
+    );
+    await redis.expire(autoHangSkipKey, SKIP_TTL_S);
+  } catch (e) {
+    logToAxiom({ type: 'error', name: 'tree-farm-auto-hang-skip-write', error: safeError(e) });
+  }
+}
+
+/** A toggle applies at the next tick, not after the skip runs out. */
+async function clearAutoHangSkip(userId: number) {
+  try {
+    await redis.hDel(autoHangSkipKey, String(userId));
+  } catch (e) {
+    logToAxiom({ type: 'error', name: 'tree-farm-auto-hang-skip-clear', error: safeError(e) });
+  }
+}
 
 async function countAutoHang(now: Date) {
   try {
@@ -452,7 +501,12 @@ export async function runAutoHangTick({
 
   const dayStart = new Date(start);
   dayStart.setUTCHours(0, 0, 0, 0);
-  const queue = fairOrder(optedIn, stats);
+  const skips =
+    knobs.skipUnhangableMs > 0 ? await readAutoHangSkips(start.getTime()) : new Set<number>();
+  const queue = fairOrder(
+    optedIn.filter((id) => !skips.has(id)),
+    stats
+  );
   const events: Parameters<Tracker['treeFarmAutoHang']>[0] = [];
   const refusal = (userId: number, cosmeticId: number, code: string, treeId = 0) => {
     refusedByCode[code] = (refusedByCode[code] ?? 0) + 1;
@@ -482,6 +536,11 @@ export async function runAutoHangTick({
         const list = due.get(userId);
         if (list?.length) pending.push({ userId, due: list });
       }
+      if (knobs.skipUnhangableMs > 0)
+        await skipAutoHang(
+          batch.filter((id) => !due.get(id)?.length),
+          start.getTime() + knobs.skipUnhangableMs
+        );
     }
   }
 
