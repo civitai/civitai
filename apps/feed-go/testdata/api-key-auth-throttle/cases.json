@@ -8,11 +8,11 @@
   "message": "Too many failed authentication attempts. Try again later.",
   "credentials": [
     {
-      "token": "0123456789abcdef0123456789abcdef",
+      "token": "plainapikey",
       "apiKey": true
     },
     {
-      "token": "civ_k1_AbCdEf0123",
+      "token": "prefixed_key",
       "apiKey": true
     },
     {
@@ -20,7 +20,7 @@
       "apiKey": false
     },
     {
-      "token": "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl",
+      "token": "header.payload.signature",
       "apiKey": false
     },
     {

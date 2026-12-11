@@ -102,7 +102,7 @@ func keyReq(ip, authz string) *http.Request {
 	return r
 }
 
-const liveKeyHeader = "Bearer 0123456789abcdef0123456789abcdef"
+const liveKeyHeader = "Bearer plainapikey"
 
 // fail runs one request from ip whose key the lookup found no row for, to its end.
 func fail(t *testing.T, kt *KeyThrottle, ip string) {
@@ -254,7 +254,7 @@ func TestKeyThrottleCrossingStartsTheCooldownOnce(t *testing.T) {
 			t.Errorf("log line lacks %s:\n%s", want, logs.String())
 		}
 	}
-	if strings.Contains(logs.String(), "0123456789abcdef") {
+	if strings.Contains(logs.String(), "plainapikey") {
 		t.Fatal("the log line carries key material")
 	}
 	if got := counts.get(counts.failures, ThrottleBucketIP); got != 4 {
@@ -408,7 +408,7 @@ func TestKeyThrottleIgnoresRequestsItDoesNotCount(t *testing.T) {
 	now := time.UnixMilli(testNowMs)
 	kt, _, _ := newTestThrottle(rd, &mode, &now)
 	r := keyReq("203.0.113.9", "")
-	r.URL.RawQuery = "token=0123456789abcdef0123456789abcdef"
+	r.URL.RawQuery = "token=plainapikey"
 	if _, tr := kt.Begin(r.Context(), r); tr == nil || tr.Transport() != TransportQuery {
 		t.Fatalf("a ?token= key: state %v, want one read from the query", tr)
 	}

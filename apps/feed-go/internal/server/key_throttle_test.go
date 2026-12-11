@@ -56,7 +56,7 @@ func TestKeyThrottleRefusesOnEveryPublicRoute(t *testing.T) {
 				path += "123"
 			}
 			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, throttleReq(path, "Bearer 0123456789abcdef0123456789abcdef"))
+			mux.ServeHTTP(w, throttleReq(path, "Bearer plainapikey"))
 			if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "121" ||
 				!strings.Contains(w.Body.String(), auth.APIKeyAuthThrottledMessage) || w.Header().Get(ServedByHeader) != ServedByGo {
 				t.Fatalf("code %d Retry-After %q body %s, want the 429", w.Code, w.Header().Get("Retry-After"), w.Body.String())
@@ -69,7 +69,7 @@ func TestKeyThrottleRefusesOnEveryPublicRoute(t *testing.T) {
 		})
 	}
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, throttleReq("/api/v1/not-a-route", "Bearer 0123456789abcdef0123456789abcdef"))
+	mux.ServeHTTP(w, throttleReq("/api/v1/not-a-route", "Bearer plainapikey"))
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("unrouted path: code %d, want 404", w.Code)
 	}
@@ -79,7 +79,7 @@ func TestKeyThrottleRefusesOnEveryPublicRoute(t *testing.T) {
 func TestKeyThrottleShadowReachesTheRoute(t *testing.T) {
 	s, _ := throttledServer(t, auth.ThrottleShadow)
 	w := httptest.NewRecorder()
-	PublicMux(s).ServeHTTP(w, throttleReq(V1ImagesPath, "Bearer 0123456789abcdef0123456789abcdef"))
+	PublicMux(s).ServeHTTP(w, throttleReq(V1ImagesPath, "Bearer plainapikey"))
 	if w.Code != wantHandbackStatus {
 		t.Fatalf("code %d, want the route's answer (the stub %d)", w.Code, wantHandbackStatus)
 	}
@@ -129,7 +129,7 @@ func TestHandBackMarksTheThrottledRequest(t *testing.T) {
 		if off {
 			s.HandBackOff = map[string]bool{EndpointV1Images: true}
 		}
-		req := throttleReq(V1ImagesPath, "Bearer 0123456789abcdef0123456789abcdef")
+		req := throttleReq(V1ImagesPath, "Bearer plainapikey")
 		ctx, tr := kt.Begin(req.Context(), req)
 		if tr == nil {
 			t.Fatal("no throttle state")
