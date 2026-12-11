@@ -69,7 +69,7 @@ import {
   TurnstileWidget,
 } from '~/components/TurnstileWidget/TurnstileWidget';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
-import { buzzAmountToUnitAmount } from '~/shared/utils/buzz-charge';
+import { buzzAmountToUnitAmount, resolveInitialBuzzSelection } from '~/shared/utils/buzz-charge';
 import { BuzzTypeSelector } from '~/components/Buzz/BuzzPurchase/BuzzTypeSelector';
 import { useBuzzCurrencyConfig } from '~/components/Currency/useCurrencyConfig';
 import { GreenEnvironmentRedirect } from '~/components/Purchase/GreenEnvironmentRedirect';
@@ -88,6 +88,8 @@ export type BuzzPurchaseImprovedProps = {
   purchaseSuccessMessage?: (purchasedBalance: number) => React.ReactNode;
   onPurchaseSuccess?: () => void;
   minBuzzAmount?: number;
+  /** Buzz amount from `?amount=`: preselects the matching package, else prefills the custom amount. Ignored when `minBuzzAmount` is set. */
+  initialBuzzAmount?: string | number;
   onCancel?: () => void;
   initialBuzzType?: BuzzSpendType;
   onSelectedUnitAmountChange?: (unitAmount: number | undefined) => void;
@@ -257,6 +259,7 @@ export const BuzzPurchaseImproved = ({
   message,
   onPurchaseSuccess,
   minBuzzAmount,
+  initialBuzzAmount,
   onCancel,
   purchaseSuccessMessage,
   initialBuzzType,
@@ -273,6 +276,7 @@ export const BuzzPurchaseImproved = ({
   const [customBuzzAmount, setCustomBuzzAmount] = useState<number | undefined>();
   const [customAmount, setCustomAmount] = useState<number | undefined>();
   const [activeControl, setActiveControl] = useState<string | null>(null);
+  const appliedInitialAmount = useRef(false);
   // Green uses Stripe which has a higher minimum charge due to processing fees
   const effectiveMinCharge = features.isGreen
     ? buzzConstants.minStripeChargeAmount
@@ -342,7 +346,28 @@ export const BuzzPurchaseImproved = ({
   // const onValidate = () => {
 
   useEffect(() => {
-    if (packages.length && !selectedPrice && !minBuzzAmount && !customAmount) {
+    let appliedInitial = false;
+    const initial =
+      packages.length && !minBuzzAmount && !appliedInitialAmount.current
+        ? resolveInitialBuzzSelection(packages, initialBuzzAmount, {
+            minCharge: effectiveMinCharge,
+            maxCharge: buzzConstants.maxChargeAmount,
+          })
+        : undefined;
+    if (initial) {
+      appliedInitialAmount.current = true;
+      appliedInitial = true;
+      if (initial.kind === 'package') {
+        setSelectedPrice(initial.pkg);
+      } else {
+        setSelectedPrice(null);
+        setActiveControl('customAmount');
+        setCustomBuzzAmount(initial.buzzAmount);
+        setCustomAmount(initial.unitAmount);
+      }
+    }
+
+    if (packages.length && !appliedInitial && !selectedPrice && !minBuzzAmount && !customAmount) {
       setSelectedPrice(packages[0]);
     }
 
@@ -356,7 +381,7 @@ export const BuzzPurchaseImproved = ({
   useEffect(() => {
     if (selectedBuzzType === 'green' && !features.isGreen) {
       // Redirect:
-      const query = { minBuzzAmount: minBuzzAmount };
+      const query = { minBuzzAmount: minBuzzAmount, amount: initialBuzzAmount };
 
       window.open(
         syncAccount(`//${serverDomains.green}/purchase/buzz?${QS.stringify(query)}`),
@@ -364,7 +389,14 @@ export const BuzzPurchaseImproved = ({
         'noreferrer'
       );
     }
-  }, [selectedBuzzType, features.isGreen, minBuzzAmount, serverDomains.green, syncAccount]);
+  }, [
+    selectedBuzzType,
+    features.isGreen,
+    minBuzzAmount,
+    initialBuzzAmount,
+    serverDomains.green,
+    syncAccount,
+  ]);
 
   // Same derivation as the effect above that seeds `customAmount`, so the placeholder shows the
   // amount the user will actually be charged. Previously an un-ceiled `/ 10`: for a fractional
@@ -382,7 +414,7 @@ export const BuzzPurchaseImproved = ({
     return (
       <GreenEnvironmentRedirect
         destinationPath="/purchase/buzz"
-        queryParams={{ minBuzzAmount }}
+        queryParams={{ minBuzzAmount, amount: initialBuzzAmount }}
         title="Redirecting to Green Buzz Purchase"
         heading="Redirecting to Green Buzz Purchase"
         description="A new window should open and redirect you to the Green Buzz purchase screen."
