@@ -20,10 +20,9 @@ const sys = {
 };
 vi.mock('../../redis', () => ({
   getSysRedis: () => sys,
-  // The claim script: delete only if the key still holds the value the caller read.
   evalSys: async (_script: string, keys: string[], args: string[]) => {
     if (store.get(keys[0]) !== args[0]) return 0;
-    store.delete(keys[0]);
+    store.set(keys[0], args[1]);
     return 1;
   },
 }));
@@ -74,7 +73,7 @@ describe('add-account on a foreign-scope spoke', () => {
     expect(await resolveAuthorizingUser_(cookies, RED_CALLBACK, 100)).toBe(200);
   });
 
-  it('spends the record, so a replay falls back to the hub session', async () => {
+  it('spends the record and clears the cookie, so a later authorization uses the hub session', async () => {
     const cookies = makeCookies();
     await issuePendingAuthz(cookies, 200, 'civitai.red');
     await resolveAuthorizingUser_(cookies, RED_CALLBACK, 100);

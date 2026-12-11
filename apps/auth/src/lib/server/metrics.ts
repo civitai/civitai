@@ -111,7 +111,8 @@ export const crossDomainHandoffTotal = new Counter({
  * Outcome of consuming that record at /api/auth/oauth/authorize.
  *   matched          — record spent; the authorization uses the freshly authenticated identity
  *   domain_mismatch  — record belongs to a different spoke family; left alone, session used instead
- *   absent           — no usable record (expired, already spent, corrupt)
+ *   absent           — no usable record (expired, corrupt)
+ *   spent            — record already claimed by a concurrent or repeated request; no authorizing user
  *   store_error      — cookie present but redis unavailable or erroring; no authorizing user, sign-in again
  * A `matched` count well below `issued` means records are being minted and never redeemed — the hop is
  * broken (cookie not arriving, or the domains disagree), and every one of those logins silently re-pointed

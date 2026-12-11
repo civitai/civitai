@@ -100,20 +100,30 @@ export async function issuePendingAuthz(
  * What a request's pending cookie amounts to:
  *   none     — no record for this flow (no cookie, expired, or minted for another spoke): use the session
  *   matched  — the identity the user just signed in as, now spent
- *   refused  — the request carries a cookie but its record cannot be read (the store is down or errored) or
- *              was spent by a concurrent request. The session is NOT an acceptable stand-in: it may hold the
- *              account the user is switching away from.
+ *   refused  — the request carries a cookie for this flow but yields no identity: the store is unreadable,
+ *              the record was already spent (by a concurrent request or a repeat of this one), or its userId
+ *              is unreadable. The session is NOT an acceptable stand-in: it may hold the account the user is
+ *              switching away from.
  */
 export type PendingAuthzResult =
   | { status: 'none' }
   | { status: 'matched'; userId: number }
   | { status: 'refused' };
 
-// Compare-and-delete: remove the record only if it still holds the value this request read, so of two
-// requests presenting the same cookie exactly one spends it.
+// What a claimed record becomes for the rest of its TTL. It keeps the domain so a repeat of the same flow is
+// recognised as spent (refused) while another spoke's authorization still sees "not ours" (none). It has no
+// userId, so it can never be read back as an identity.
+interface SpentMarker {
+  spent: true;
+  domain: string;
+}
+
+// Compare-and-swap: replace the record with the spent marker only if it still holds the value this request
+// read, so of two requests presenting the same cookie exactly one spends it. KEEPTTL leaves the record's
+// remaining lifetime in place.
 const CLAIM_SCRIPT = `
   if redis.call('GET', KEYS[1]) == ARGV[1] then
-    redis.call('DEL', KEYS[1])
+    redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL')
     return 1
   end
   return 0
@@ -123,11 +133,12 @@ const CLAIM_SCRIPT = `
  * Consume the pending identity for THIS authorization, if the request carries one. Yields the userId only
  * when the redirect_uri being authorized is on the domain the record was minted for.
  *
- * Single-use ON MATCH: the record is claimed atomically and the cookie cleared before the caller acts on it,
- * so a replay (a re-run of /authorize, a back button) or a concurrent request finds nothing.
+ * Single-use ON MATCH: the record is atomically swapped for a spent marker and the cookie cleared before the
+ * caller acts on it. A repeat of the same flow that still carries the cookie (a re-run of /authorize, a back
+ * button, a concurrent request) finds the marker and is refused, never handed the session's account.
  *
- * On a MISMATCH the record and cookie are left ALONE — deliberately. The cookie is path-scoped to this
- * endpoint, but this endpoint also serves every third-party authorization, so a concurrent authorize in
+ * On a MISMATCH the record (or marker) and cookie are left ALONE — deliberately. The cookie is path-scoped to
+ * this endpoint, but this endpoint also serves every third-party authorization, so a concurrent authorize in
  * another tab would otherwise burn a record it has no claim to and strand the login it belonged to. A
  * mismatch yields no identity, so leaving it grants nothing: an id is only useful on the domain it was minted
  * for, and reaching this code at all already requires the browser that holds the HttpOnly cookie.
@@ -163,15 +174,19 @@ export async function consumePendingAuthz(
     return { status: 'none' };
   }
 
-  let record: PendingAuthz;
+  let parsed: unknown;
   try {
-    record = JSON.parse(raw) as PendingAuthz;
+    parsed = JSON.parse(raw);
   } catch {
+    parsed = null;
+  }
+  if (!parsed || typeof parsed !== 'object') {
     clearPendingAuthz(cookies);
     await sys.del(key(id)).catch(() => undefined);
     crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
     return { status: 'none' };
   }
+  const record = parsed as PendingAuthz | SpentMarker;
 
   const target = redirectUri ? registrableDomainOfUrl(redirectUri) : undefined;
   if (!target || target !== record.domain) {
@@ -180,9 +195,16 @@ export async function consumePendingAuthz(
     return { status: 'none' };
   }
 
+  if ('spent' in record) {
+    clearPendingAuthz(cookies);
+    crossDomainHandoffConsumeTotal.inc({ outcome: 'spent' });
+    return { status: 'refused' };
+  }
+
+  const marker = JSON.stringify({ spent: true, domain: record.domain } satisfies SpentMarker);
   let claimed: boolean;
   try {
-    claimed = Number(await evalSys(CLAIM_SCRIPT, [key(id)], [raw])) === 1;
+    claimed = Number(await evalSys(CLAIM_SCRIPT, [key(id)], [raw, marker])) === 1;
   } catch {
     crossDomainHandoffConsumeTotal.inc({ outcome: 'store_error' });
     return { status: 'refused' };
@@ -190,7 +212,7 @@ export async function consumePendingAuthz(
   clearPendingAuthz(cookies);
   if (!claimed) {
     // Spent by a concurrent request between our read and our claim.
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
+    crossDomainHandoffConsumeTotal.inc({ outcome: 'spent' });
     return { status: 'refused' };
   }
   // A record whose userId didn't survive the round trip is a corrupt record, not a hand-off — counting it as

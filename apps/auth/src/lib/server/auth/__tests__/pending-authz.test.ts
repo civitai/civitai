@@ -11,11 +11,12 @@ const sys = {
   del: vi.fn(async (key: string) => void store.delete(key)),
 };
 const getSysRedis = vi.fn((): typeof sys | null => sys);
-// The claim script is compare-and-delete: remove the key only if it still holds the value this caller read.
+// The claim script is compare-and-swap: replace the key with the spent marker (args[1]) only if it still
+// holds the value this caller read (args[0]).
 const evalSys = vi.fn(async (_script: string, keys: string[], args: string[]) => {
   if (!getSysRedis()) return null;
   if (store.get(keys[0]) !== args[0]) return 0;
-  store.delete(keys[0]);
+  store.set(keys[0], args[1]);
   return 1;
 });
 
@@ -58,7 +59,7 @@ describe('issue → consume', () => {
     expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toEqual(MATCHED_200);
   });
 
-  it('is SINGLE USE — a replay of the same cookie gets nothing', async () => {
+  it('is SINGLE USE — a replay of the same cookie is refused', async () => {
     const cookies = makeCookies();
     await issuePendingAuthz(cookies, 200, RED_DOMAIN);
     // Capture the name BEFORE consuming empties the jar. Reading it after and defaulting to a literal
@@ -71,7 +72,7 @@ describe('issue → consume', () => {
 
     // Re-present the same id, as a back-button would.
     cookies._store.set(name, id);
-    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toEqual(NONE);
+    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toEqual({ status: 'refused' });
   });
 
   it('refuses a redirect_uri on a DIFFERENT registrable domain than it was minted for', async () => {
@@ -202,6 +203,16 @@ describe('store unavailable while the cookie is present', () => {
     expect(await resolve(makeCookies(), 100)).toBe(100);
   });
 
+  it('yields no authorizing user when the claim throws, and keeps the cookie for a retry', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 200, RED_DOMAIN);
+    evalSys.mockRejectedValueOnce(new Error('connection reset'));
+
+    expect(await resolve(cookies, 100)).toBeUndefined();
+    expect(cookies._store.size).toBe(1);
+    expect(await resolve(cookies, 100)).toBe(200);
+  });
+
   it('counts a store failure under its own outcome', async () => {
     const { register } = await import('../../metrics');
     const read = async () =>
@@ -239,5 +250,49 @@ describe('concurrent consumes of one record', () => {
     expect(results.filter((r) => r === 200)).toHaveLength(1);
     // The loser saw a record and lost it: it must not be handed the session's account either.
     expect(results).not.toContain(100);
+  });
+});
+
+describe('a cookie whose record cannot yield an identity', () => {
+  const resolve = (cookies: Cookies, redirectUri = RED_CALLBACK) =>
+    resolveAuthorizingUser({
+      cookies,
+      redirectUri,
+      sessionUser: 100,
+      resolveUser: async (id) => id,
+    });
+  const issue = async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 200, RED_DOMAIN);
+    const [[name, id]] = [...cookies._store.entries()];
+    const [recordKey] = [...store.keys()];
+    return { cookies, name, id, recordKey };
+  };
+
+  it('refuses a replay after a successful claim instead of handing over the session user', async () => {
+    const { cookies, name, id } = await issue();
+    expect(await resolve(cookies)).toBe(200);
+
+    // The browser has not dropped the cookie yet and repeats the authorization.
+    cookies._store.set(name, id);
+    expect(await resolve(cookies)).toBeUndefined();
+    expect(cookies._store.size).toBe(0);
+  });
+
+  it('refuses a record whose userId is not a number', async () => {
+    const { cookies, recordKey } = await issue();
+    store.set(recordKey, JSON.stringify({ userId: 'abc', domain: RED_DOMAIN }));
+
+    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toEqual({ status: 'refused' });
+  });
+
+  it('leaves a spent marker for another domain alone and uses the session', async () => {
+    const { cookies, recordKey } = await issue();
+    const marker = JSON.stringify({ spent: true, domain: RED_DOMAIN });
+    store.set(recordKey, marker);
+
+    expect(await resolve(cookies, 'https://civitai.com/api/auth/callback')).toBe(100);
+    expect(store.get(recordKey)).toBe(marker);
+    expect(cookies._store.size).toBe(1);
   });
 });
