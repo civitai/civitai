@@ -103,14 +103,6 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/mod/landing-spotlight-card/reorder'),
   'landing-spotlight-card/update': () =>
     import('~/server/api-routes/mod/landing-spotlight-card/update'),
-  'landing-spotlight/create': () => import('~/server/api-routes/mod/landing-spotlight/create'),
-  'landing-spotlight/delete': () => import('~/server/api-routes/mod/landing-spotlight/delete'),
-  'landing-spotlight/disable': () => import('~/server/api-routes/mod/landing-spotlight/disable'),
-  'landing-spotlight/enable': () => import('~/server/api-routes/mod/landing-spotlight/enable'),
-  'landing-spotlight/list': () => import('~/server/api-routes/mod/landing-spotlight/list'),
-  'landing-spotlight/reorder': () => import('~/server/api-routes/mod/landing-spotlight/reorder'),
-  'landing-spotlight/resolve': () => import('~/server/api-routes/mod/landing-spotlight/resolve'),
-  'landing-spotlight/update': () => import('~/server/api-routes/mod/landing-spotlight/update'),
   'membership-gift/comp': () => import('~/server/api-routes/mod/membership-gift/comp'),
   'membership-gift/comp-revoke': () =>
     import('~/server/api-routes/mod/membership-gift/comp-revoke'),

@@ -3,10 +3,9 @@ import clsx from 'clsx';
 import type { CSSProperties, ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 import { useIsMobile } from '~/hooks/useIsMobile';
+import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 
 export const SPOTLIGHT_ADVANCE_MS = 6000;
-
-type SpotlightLayoutItem = { id: number; title: string };
 
 /** The hero's two columns plus one per two other items, at most five. */
 const spotlightColumns = (count: number) => Math.min(2 + Math.ceil((count - 1) / 2), 5);
@@ -15,7 +14,7 @@ const spotlightColumns = (count: number) => Math.min(2 + Math.ceil((count - 1) /
  * A landing page's Featured hero. At `md` and up: fixed fifth-width columns (so a tile is the same
  * size on every page) of a section at most 1664px wide and centred (square tiles would otherwise grow
  * taller with the screen; 1664 is five model-card feed columns, so the hero lines up with the feed
- * until the feed steps wider), the first item as a big tile beside the rest, two per column (a 3x2 grid at
+ * until the feed steps wider), the first card as a big tile beside the rest, two per column (a 3x2 grid at
  * 7), every small tile square, so an odd number leaves the last column's lower cell empty. Below
  * `md`: one hero tile plus a thumbnail strip of every item, auto-advancing until touched, hovered or
  * focused.
@@ -24,18 +23,18 @@ const spotlightColumns = (count: number) => Math.min(2 + Math.ceil((count - 1) /
  * tile (`select` brings it into the hero), `thumb` for a strip thumbnail's content, `preload` for
  * the next hero's cover.
  */
-export function SpotlightLayout<T extends SpotlightLayoutItem>({
+export function SpotlightLayout({
   items,
   hero: renderHero,
   tile: renderTile,
   thumb: renderThumb,
   preload: renderPreload,
 }: {
-  items: T[];
-  hero: (item: T) => ReactNode;
-  tile: (item: T, select: () => void) => ReactNode;
-  thumb: (item: T) => ReactNode;
-  preload: (item: T) => ReactNode;
+  items: SpotlightCardItem[];
+  hero: (item: SpotlightCardItem) => ReactNode;
+  tile: (item: SpotlightCardItem, select: () => void) => ReactNode;
+  thumb: (item: SpotlightCardItem) => ReactNode;
+  preload: (item: SpotlightCardItem) => ReactNode;
 }) {
   const isCompact = useIsMobile({ type: 'media', breakpoint: 'md' });
   const reducedMotion = useReducedMotion();

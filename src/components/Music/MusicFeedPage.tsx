@@ -6,7 +6,7 @@ import { useImageFilters, useImageQueryParams } from '~/components/Image/image.u
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
 import { IsClient } from '~/components/IsClient/IsClient';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
-import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
+import { MasonryProvider, useMasonryContext } from '~/components/MasonryColumns/MasonryProvider';
 import {
   MUSIC_FEED_COLUMN_WIDTH,
   songCardHeightForWidth,
@@ -18,8 +18,7 @@ import {
 } from '~/components/Music/MusicLandingSections';
 import { SongListProviders } from '~/components/Music/FeedSongList';
 import { MusicFeedFilters } from '~/components/Music/MusicFeedFilters';
-import { SpotlightCardsOrFallback } from '~/components/Landing/SpotlightCards';
-import { MusicHeroWidth, MusicSpotlight } from '~/components/Music/MusicSpotlight';
+import { SpotlightCardsSection } from '~/components/Landing/SpotlightCards';
 import { SongCard } from '~/components/Music/SongCard';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { SemanticSearchError } from '~/components/SemanticSearch/SemanticSearchError';
@@ -34,6 +33,7 @@ import {
 } from '~/components/Music/SongViewToggle';
 import { TagChipRow } from '~/components/Tags/TagChipRow';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { constants } from '~/server/common/constants';
 import { SONG_GENRES } from '~/shared/constants/song-genres';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
@@ -114,9 +114,8 @@ export function MusicFeedPage() {
                     hero's layout depends on the viewport. */}
                 <IsClient>
                   {isShown('featured') && (
-                    <SpotlightCardsOrFallback
+                    <SpotlightCardsSection
                       surface="Music"
-                      fallback={<MusicSpotlight />}
                       frame={(cards) => <MusicHeroWidth>{cards}</MusicHeroWidth>}
                     />
                   )}
@@ -260,5 +259,27 @@ function SongSearchResults({
         </Center>
       )}
     </section>
+  );
+}
+
+/**
+ * Sizes the /music hero as the /models page sizes its own (320px card columns), not by the narrower
+ * song columns around it, so the cards are the same size on both pages.
+ */
+function MusicHeroWidth({ children }: { children: ReactNode }) {
+  return (
+    <MasonryProvider columnWidth={constants.cardSizes.model} maxSingleColumnWidth={450}>
+      <ModelsColumnsWidth>{children}</ModelsColumnsWidth>
+    </MasonryProvider>
+  );
+}
+
+/** As wide as the /models columns that fit here, left-aligned with the sections below. */
+function ModelsColumnsWidth({ children }: { children: ReactNode }) {
+  const { columnCount, combinedWidth } = useMasonryContext();
+  return (
+    <div style={{ width: columnCount > 1 && combinedWidth ? combinedWidth : undefined }}>
+      {children}
+    </div>
   );
 }

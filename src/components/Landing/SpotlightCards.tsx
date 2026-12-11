@@ -6,7 +6,6 @@ import { SpotlightLayout } from '~/components/Landing/SpotlightLayout';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useCurrentDomainHref } from '~/hooks/useCurrentDomainHref';
 import { useInternalHosts } from '~/hooks/useInternalHosts';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type {
   SpotlightCardButton,
   SpotlightCardItem,
@@ -17,39 +16,28 @@ import { trpc } from '~/utils/trpc';
 type Surface = 'Models' | 'Music';
 
 /**
- * The spotlight v2 cards while `landingSpotlightCards` is on and a card is live; otherwise
- * `fallback` (the v1 hero), so the hero is never blank because of v2.
- * `frame` wraps the cards (the /music page sizes its hero to the /models columns).
+ * A landing page's Featured hero: its live cards, or nothing while they load, when none is live or
+ * when the read failed. `frame` wraps the cards (the /music page sizes its hero to the /models columns).
  */
-export function SpotlightCardsOrFallback({
+export function SpotlightCardsSection({
   surface,
-  ...props
+  frame,
 }: {
   surface: Surface;
-  fallback: ReactNode;
   frame?: (cards: ReactNode) => ReactNode;
 }) {
-  const enabled = !!useFeatureFlags().landingSpotlightCards;
-  const { data, isLoading } = trpc.landingSpotlight.getCards.useQuery({ surface }, { enabled });
-  return <SpotlightCardsChoice enabled={enabled} loading={isLoading} cards={data} {...props} />;
+  const { data } = trpc.landingSpotlight.getCards.useQuery({ surface });
+  return <SpotlightCardsView cards={data} frame={frame} />;
 }
 
-/** Nothing while the cards load; v1 when the flag is off, the read failed or no card is live. */
-export function SpotlightCardsChoice({
-  enabled,
-  loading,
+export function SpotlightCardsView({
   cards,
-  fallback,
   frame = (node) => node,
 }: {
-  enabled: boolean;
-  loading: boolean;
   cards: SpotlightCardItem[] | undefined;
-  fallback: ReactNode;
   frame?: (cards: ReactNode) => ReactNode;
 }) {
-  if (enabled && loading) return null;
-  if (!enabled || !cards?.length) return <>{fallback}</>;
+  if (!cards?.length) return null;
   return <>{frame(<SpotlightCards items={cards} />)}</>;
 }
 

@@ -680,8 +680,6 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'models-landing',
   },
-  // Spotlight v2 cards on /models and /music. Dark: Flipt decides who gets them.
-  landingSpotlightCards: { availability: [], fliptKey: 'landing-spotlight-cards' },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.

@@ -5,7 +5,7 @@ import { page } from 'vitest/browser';
 import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 
 import { renderWithProviders } from '../../../test/component-setup';
-import { SpotlightCards, SpotlightCardsChoice } from '~/components/Landing/SpotlightCards';
+import { SpotlightCards, SpotlightCardsView } from '~/components/Landing/SpotlightCards';
 import { Context, createContentSettingsStore } from '~/providers/BrowserSettingsProvider';
 
 const card = (id: number, overrides: Partial<SpotlightCardItem> = {}): SpotlightCardItem => ({
@@ -112,54 +112,29 @@ describe('SpotlightCards', () => {
   });
 });
 
-describe('SpotlightCardsChoice', () => {
-  const show = (props: { enabled: boolean; loading?: boolean; cards?: SpotlightCardItem[] }) =>
+describe('SpotlightCardsView', () => {
+  const show = (cards: SpotlightCardItem[] | undefined) =>
     renderWithProviders(
       withSettings(
-        <SpotlightCardsChoice
-          loading={false}
-          cards={undefined}
-          {...props}
-          fallback={<p>v1 hero</p>}
-          frame={(cards) => <div data-testid="frame">{cards}</div>}
-        />
+        <SpotlightCardsView cards={cards} frame={(node) => <div data-testid="frame">{node}</div>} />
       )
     );
 
-  test('with the flag off it shows v1, whatever the cards', async () => {
-    await show({ enabled: false, cards: [card(1)] });
-    await expect.element(page.getByText('v1 hero')).toBeVisible();
+  test('renders nothing while loading, when no card is live or when the read failed', async () => {
+    const empty = await show([]);
+    expect(document.querySelector('[data-testid="frame"]')).toBeNull();
     expect(document.querySelector('[data-testid="spotlight-hero"]')).toBeNull();
-  });
-
-  test('with the flag on it shows v1 when no card is live or the read failed', async () => {
-    const empty = await show({ enabled: true, cards: [] });
-    await expect.element(page.getByText('v1 hero')).toBeVisible();
     await empty.unmount();
-    await show({ enabled: true, cards: undefined });
-    await expect.element(page.getByText('v1 hero')).toBeVisible();
+    await show(undefined);
+    expect(document.querySelector('[data-testid="frame"]')).toBeNull();
+    expect(document.querySelector('[data-testid="spotlight-hero"]')).toBeNull();
   });
 
-  test('with the flag on it shows nothing while loading, then the cards instead of v1', async () => {
-    const view = await show({ enabled: true, loading: true });
-    expect(document.body.textContent).not.toContain('v1 hero');
-    expect(document.querySelector('[data-testid="spotlight-hero"]')).toBeNull();
-
-    await view.rerender(
-      withSettings(
-        <SpotlightCardsChoice
-          enabled
-          loading={false}
-          cards={[card(1, { badges: [{ label: 'Fresh', color: 'teal' }] })]}
-          fallback={<p>v1 hero</p>}
-          frame={(cards) => <div data-testid="frame">{cards}</div>}
-        />
-      )
-    );
+  test('renders the live cards inside the frame', async () => {
+    await show([card(1, { badges: [{ label: 'Fresh', color: 'teal' }] })]);
     await expect
       .element(page.getByTestId('frame').getByRole('heading', { name: 'Card 1' }))
       .toBeVisible();
     await expect.element(page.getByText('Fresh')).toBeVisible();
-    expect(document.body.textContent).not.toContain('v1 hero');
   });
 });

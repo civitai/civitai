@@ -787,12 +787,6 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['coverImageId'],
     decision: 'resolver',
   },
-  // Called only from the /api/mod/landing-spotlight create route; assertCover also requires the
-  // official account's public PG image on that model.
-  'src/server/services/landing-spotlight.service.ts#createSpotlight': {
-    writes: ['coverImageId: content.coverImageId'],
-    decision: 'moderator-route',
-  },
   'src/server/services/model3d.service.ts#upsertModel3DFromWorkflow': {
     writes: ['thumbnailImageId', 'sourceImageId'],
     decision: 'caller-checked',

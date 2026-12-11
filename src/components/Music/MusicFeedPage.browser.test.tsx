@@ -4,14 +4,12 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
-import type { SongSpotlightItem } from '~/server/schema/landing-spotlight.schema';
 import type * as Trpc from '~/utils/trpc';
 import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 
 const genreTags = vi.hoisted(() => ({ Pop: 11, Synthwave: 29 }));
 const landing = vi.hoisted(() => ({
   rising: [] as number[],
-  spotlight: [] as SongSpotlightItem[],
   imageReads: [] as { ids?: number[]; tags?: number[] }[],
   searchInputs: [] as { query: string; sort: string; tagIds?: number[] }[],
   searchIds: [] as number[],
@@ -24,14 +22,13 @@ const landing = vi.hoisted(() => ({
   settingsPending: false,
   risingQueried: false,
   spotlightQueried: false,
-  /** Spotlight v2: the flag and the cards `landingSpotlight.getCards` answers. */
-  cardsFlag: false,
+  /** The cards `landingSpotlight.getCards` answers. */
   cards: [] as SpotlightCardItem[],
 }));
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ music: true, landingSpotlightCards: landing.cardsFlag }),
+  useFeatureFlags: () => ({ music: true }),
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const actual = await importOriginal<typeof Trpc>();
@@ -44,12 +41,6 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       useQuery: () => {
         landing.risingQueried = true;
         return { data: landing.rising };
-      },
-    },
-    getSpotlightSongs: {
-      useQuery: () => {
-        landing.spotlightQueried = true;
-        return { data: landing.spotlight };
       },
     },
     searchSongs: {
@@ -78,10 +69,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   };
   const landingSpotlight = {
     getCards: {
-      useQuery: (_input: unknown, options?: { enabled?: boolean }) => ({
-        data: options?.enabled ? landing.cards : undefined,
-        isLoading: false,
-      }),
+      useQuery: () => {
+        landing.spotlightQueried = true;
+        return { data: landing.cards };
+      },
     },
   };
   const trpc = new Proxy(stubbed, {
@@ -181,7 +172,6 @@ const lastReplace = () => vi.mocked(Router.replace).mock.calls.at(-1)?.[0] as { 
 
 beforeEach(() => {
   landing.rising = [];
-  landing.spotlight = [];
   landing.imageReads = [];
   landing.searchInputs = [];
   landing.searchIds = [];
@@ -193,7 +183,6 @@ beforeEach(() => {
   landing.settingsPending = false;
   landing.risingQueried = false;
   landing.spotlightQueried = false;
-  landing.cardsFlag = false;
   landing.cards = [];
   useMusicPlayerStore.setState({ recentlyPlayed: [], recordsRecentlyPlayed: true });
   localStorage.clear();
@@ -276,7 +265,7 @@ describe('the landing sections', () => {
   });
 });
 
-describe('the Featured hero with spotlight v2 cards', () => {
+describe('the Featured hero', () => {
   const card: SpotlightCardItem = {
     id: 3,
     title: 'Music is live',
@@ -308,8 +297,7 @@ describe('the Featured hero with spotlight v2 cards', () => {
       </Context.Provider>
     );
 
-  test('with the flag on and a live card, shows the card instead of the picked songs', async () => {
-    landing.cardsFlag = true;
+  test('with a live card, shows the card', async () => {
     landing.cards = [card];
     await renderWithSettings();
     await expect.element(page.getByRole('heading', { name: 'Music is live' })).toBeVisible();
@@ -317,15 +305,13 @@ describe('the Featured hero with spotlight v2 cards', () => {
     await expect
       .element(page.getByRole('link', { name: 'Make a song' }))
       .toHaveAttribute('href', '/generate');
-    expect(landing.spotlightQueried).toBe(false);
   });
 
-  test('with the flag on and no live card, falls back to the picked songs', async () => {
-    landing.cardsFlag = true;
+  test('with no live card, shows no hero', async () => {
     await render();
     await expect.element(page.getByRole('heading', { name: 'All music' })).toBeVisible();
     expect(landing.spotlightQueried).toBe(true);
-    expect(document.querySelector('[data-testid="spotlight-hero"] h3')).toBeNull();
+    expect(document.querySelector('[data-testid="spotlight-hero"]')).toBeNull();
   });
 });
 

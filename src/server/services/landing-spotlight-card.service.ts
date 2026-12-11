@@ -1,39 +1,104 @@
-import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { constants } from '~/server/common/constants';
+import { CacheTTL, constants } from '~/server/common/constants';
+import { NsfwLevel } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
+import { REDIS_KEYS } from '~/server/redis/client';
 import type {
   CreateSpotlightCardInput,
   SpotlightCardItem,
   UpdateSpotlightCardInput,
 } from '~/server/schema/landing-spotlight-card.schema';
 import {
+  SPOTLIGHT_LIMIT,
   spotlightCardBadgeSchema,
   spotlightCardButtonSchema,
   spotlightLinkSchema,
 } from '~/server/schema/landing-spotlight-card.schema';
-import { SPOTLIGHT_LIMIT } from '~/server/schema/landing-spotlight.schema';
 import type { ImageReferenceInput } from '~/server/schema/image.schema';
 import { resolveCoverImageId } from '~/server/services/cover-image.service';
-import {
-  assertSessionCaller,
-  bustSpotlight,
-  isPublicCover,
-  readSpotlight,
-  spotlightOrder,
-} from '~/server/services/landing-spotlight.service';
 import { withheldImageIds } from '~/server/services/moderator-withheld.service';
+import { bustFetchThroughCache, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import type { SessionCaller } from '~/server/utils/moderator-endpoint';
 import { CommittedRetryableError, isSessionCaller } from '~/server/utils/moderator-endpoint';
-import { publicCoverImageSelect } from '~/server/utils/public-cover-image';
+import { isPublicCoverImage, publicCoverImageSelect } from '~/server/utils/public-cover-image';
+import { isPublicOnlyBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import type { LandingSpotlightSurface } from '~/shared/utils/prisma/enums';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 
 type Db = typeof dbWrite;
 type Surface = LandingSpotlightSurface;
 type WriteDeps = { db?: Db };
+
+// One entry per surface, under the `none` domain: cards are the same on every domain.
+const spotlightCacheKey = (surface: Surface) =>
+  `${REDIS_KEYS.CACHES.LANDING_SPOTLIGHT}:card:${surface}:none` as const;
+
+/** The shared public-cover rule (scanned, no block, hold, ToS, POI or minor), at PG only. */
+const isPublicCover = (image: Parameters<typeof isPublicCoverImage>[0]) =>
+  isPublicCoverImage(image, NsfwLevel.PG) && isPublicOnlyBrowsingLevel(image.nsfwLevel);
+
+/**
+ * A surface's hero. Fails open: a failed build logs and caches an empty hero for the TTL, so requests
+ * do not queue on the refill lock; a failed cache read logs and serves an empty hero uncached.
+ */
+async function readSpotlight<T>(surface: Surface, build: () => Promise<T[]>): Promise<T[]> {
+  try {
+    return await fetchThroughCache(
+      spotlightCacheKey(surface),
+      () =>
+        build().catch((e) => {
+          logReadFailure(e);
+          return [];
+        }),
+      { ttl: CacheTTL.sm }
+    );
+  } catch (e) {
+    logReadFailure(e);
+    return [];
+  }
+}
+
+function logReadFailure(e: unknown) {
+  logToAxiom({
+    type: 'error',
+    name: 'landing-spotlight-card',
+    message: 'spotlight read failed; serving an empty hero',
+    error: safeError(e),
+  });
+}
+
+/** Busts `surface`'s entry; a write calls it after it commits. */
+async function bustSpotlight(surface: Surface, affected: Record<string, unknown>) {
+  try {
+    await bustFetchThroughCache(spotlightCacheKey(surface));
+  } catch (e) {
+    throw new CommittedRetryableError(
+      `Saved, but the landing cache was not refreshed (${(e as Error).message}); repeat the call.`,
+      affected
+    );
+  }
+}
+
+/** Refuses an agent (any API key or token): only a person signed in may do this. */
+function assertSessionCaller(caller: SessionCaller, message: string) {
+  if (!isSessionCaller(caller)) throw new TRPCError({ code: 'FORBIDDEN', message });
+}
+
+/** Puts `orderedIds` first, in that order; every other card keeps its relative place after them. */
+function spotlightOrder(currentIds: number[], orderedIds: number[]) {
+  const known = new Set(currentIds);
+  const first = [...new Set(orderedIds)].filter((id) => known.has(id));
+  const placed = new Set(first);
+  return [...first, ...currentIds.filter((id) => !placed.has(id))];
+}
+
+/** Routes set `csamReview` only through here, so no other flag can grant it. */
+export function spotlightCsamReview(flags: { csamReports?: boolean }) {
+  return { csamReview: !!flags.csamReports };
+}
 
 const cardSelect = {
   id: true,
@@ -108,51 +173,27 @@ const byPosition = [{ position: 'asc' }, { id: 'asc' }] as const satisfies objec
 
 /**
  * A surface's spotlight cards as every viewer sees them: no viewer or domain in the key, since every
- * card is PG and its site links resolve on the viewer's domain. Fails open to [] (a missing table
- * included), which the page reads as "show v1".
+ * card is PG and its site links resolve on the viewer's domain. Fails open to [].
  */
 export function getSpotlightCards(
   { surface }: { surface: Surface },
   db: Db = dbRead
 ): Promise<SpotlightCardItem[]> {
-  return readSpotlight(
-    surface,
-    undefined,
-    async () => {
-      const cards = await db.landingSpotlightCard.findMany({
-        where: { surface, enabled: true },
-        orderBy: [...byPosition],
-        take: LIVE_SCAN_LIMIT,
-        select: cardSelect,
-      });
-      return heroCards(cards).map(toItem);
-    },
-    'card'
-  );
-}
-
-/** Prisma's "table does not exist": the migration has not been applied to this database yet. */
-const isMissingTable = (e: unknown) =>
-  e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2021';
-
-/** Runs a moderator read or write, answering a clear refusal until the table is created. */
-async function withCardTable<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (e) {
-    if (!isMissingTable(e)) throw e;
-    throw new TRPCError({
-      code: 'PRECONDITION_FAILED',
-      message:
-        'The spotlight cards table is not created yet on this database (migration 20280117120000_landing_spotlight_card).',
+  return readSpotlight(surface, async () => {
+    const cards = await db.landingSpotlightCard.findMany({
+      where: { surface, enabled: true },
+      orderBy: [...byPosition],
+      take: LIVE_SCAN_LIMIT,
+      select: cardSelect,
     });
-  }
+    return heroCards(cards).map(toItem);
+  });
 }
 
 /** Busts the surface's card cache; on failure says which card the committed write touched. */
 async function bustCards(surface: Surface, ids: number[], retry: string) {
   try {
-    await bustSpotlight(surface, { landingSpotlightCardIds: ids }, 'card');
+    await bustSpotlight(surface, { landingSpotlightCardIds: ids });
   } catch (e) {
     const affected = e instanceof CommittedRetryableError ? e.affected : undefined;
     throw new CommittedRetryableError(
@@ -167,45 +208,43 @@ const REPEAT = 'repeat the call.';
 export type SpotlightCardView = Awaited<ReturnType<typeof listSpotlightCards>>[number];
 
 /** The editor's cards; `csamReview` is the caller's CSAM grant, without which a withheld cover is null. */
-export function listSpotlightCards(
+export async function listSpotlightCards(
   { surface, csamReview }: { surface: Surface; csamReview: boolean },
   db: Db = dbRead
 ) {
-  return withCardTable(async () => {
-    const cards = await db.landingSpotlightCard.findMany({
-      where: { surface },
-      orderBy: [...byPosition],
-      select: cardSelect,
-    });
-    const withheld = await withheldImageIds(
-      cards.flatMap((card) => (card.coverImage ? [card.coverImage.id] : [])),
-      { csamReview }
-    );
-    const heroPosition = new Map(heroCards(cards).map((card, index) => [card.id, index + 1]));
-    return cards.map((card) => {
-      const cover = card.coverImage;
-      return {
-        id: card.id,
-        surface: card.surface,
-        position: card.position,
-        enabled: card.enabled,
-        title: card.title,
-        hook: card.hook,
-        href: card.href,
-        buttons: card.buttons as unknown as SpotlightCardItem['buttons'],
-        badges: card.badges as unknown as SpotlightCardItem['badges'],
-        cover:
-          cover && !withheld.has(cover.id)
-            ? { id: cover.id, url: cover.url, type: cover.type }
-            : null,
-        createdById: card.createdById,
-        updatedAt: card.updatedAt,
-        skipReason: cardSkipReason(card),
-        /** 1-based place in the hero, or null when the card is not on it. */
-        heroPosition: heroPosition.get(card.id) ?? null,
-        live: heroPosition.has(card.id),
-      };
-    });
+  const cards = await db.landingSpotlightCard.findMany({
+    where: { surface },
+    orderBy: [...byPosition],
+    select: cardSelect,
+  });
+  const withheld = await withheldImageIds(
+    cards.flatMap((card) => (card.coverImage ? [card.coverImage.id] : [])),
+    { csamReview }
+  );
+  const heroPosition = new Map(heroCards(cards).map((card, index) => [card.id, index + 1]));
+  return cards.map((card) => {
+    const cover = card.coverImage;
+    return {
+      id: card.id,
+      surface: card.surface,
+      position: card.position,
+      enabled: card.enabled,
+      title: card.title,
+      hook: card.hook,
+      href: card.href,
+      buttons: card.buttons as unknown as SpotlightCardItem['buttons'],
+      badges: card.badges as unknown as SpotlightCardItem['badges'],
+      cover:
+        cover && !withheld.has(cover.id)
+          ? { id: cover.id, url: cover.url, type: cover.type }
+          : null,
+      createdById: card.createdById,
+      updatedAt: card.updatedAt,
+      skipReason: cardSkipReason(card),
+      /** 1-based place in the hero, or null when the card is not on it. */
+      heroPosition: heroPosition.get(card.id) ?? null,
+      live: heroPosition.has(card.id),
+    };
   });
 }
 
@@ -254,41 +293,39 @@ function resolveCover(
 type WriteContext = { caller: SessionCaller; userId: number; csamReview: boolean };
 
 /** Adds a card first in its surface's order, disabled: a person enables it from the moderator screen. */
-export function createSpotlightCard(
+export async function createSpotlightCard(
   { surface, cover, ...content }: CreateSpotlightCardInput,
   { userId, csamReview }: Omit<WriteContext, 'caller'>,
   { db = dbWrite }: WriteDeps = {}
 ) {
-  return withCardTable(async () => {
-    const coverImageId = await resolveCover(db, { cover, userId });
-    const card = await db.$transaction(async (tx) => {
-      await tx.landingSpotlightCard.updateMany({
-        where: { surface },
-        data: { position: { increment: 1 } },
-      });
-      return tx.landingSpotlightCard.create({
-        data: {
-          surface,
-          position: 0,
-          title: content.title,
-          hook: content.hook ?? null,
-          coverImageId,
-          href: content.href ?? null,
-          buttons: content.buttons,
-          badges: content.badges,
-          enabled: false,
-          createdById: userId,
-        },
-        select: { id: true },
-      });
+  const coverImageId = await resolveCover(db, { cover, userId });
+  const card = await db.$transaction(async (tx) => {
+    await tx.landingSpotlightCard.updateMany({
+      where: { surface },
+      data: { position: { increment: 1 } },
     });
-    await bustCards(
-      surface,
-      [card.id],
-      `the card exists: send any update to id ${card.id} to refresh it, do not create it again.`
-    );
-    return viewCard({ id: card.id, surface, csamReview }, db);
+    return tx.landingSpotlightCard.create({
+      data: {
+        surface,
+        position: 0,
+        title: content.title,
+        hook: content.hook ?? null,
+        coverImageId,
+        href: content.href ?? null,
+        buttons: content.buttons,
+        badges: content.badges,
+        enabled: false,
+        createdById: userId,
+      },
+      select: { id: true },
+    });
   });
+  await bustCards(
+    surface,
+    [card.id],
+    `the card exists: send any update to id ${card.id} to refresh it, do not create it again.`
+  );
+  return viewCard({ id: card.id, surface, csamReview }, db);
 }
 
 async function findCard(db: Db, id: number) {
@@ -302,102 +339,94 @@ async function findCard(db: Db, id: number) {
 }
 
 /** Any change takes the card out of the hero until a person enables it again. */
-export function updateSpotlightCard(
+export async function updateSpotlightCard(
   { id, cover, ...changes }: UpdateSpotlightCardInput,
   { userId, csamReview }: Omit<WriteContext, 'caller'>,
   { db = dbWrite }: WriteDeps = {}
 ) {
-  return withCardTable(async () => {
-    const card = await findCard(db, id);
-    const coverImageId = cover
-      ? await resolveCover(db, { cover, userId, currentCoverId: card.coverImageId })
-      : undefined;
-    await db.landingSpotlightCard.update({
-      where: { id },
-      data: {
-        ...(changes.title !== undefined && { title: changes.title }),
-        ...(changes.hook !== undefined && { hook: changes.hook }),
-        ...(changes.href !== undefined && { href: changes.href }),
-        ...(changes.buttons !== undefined && { buttons: changes.buttons }),
-        ...(changes.badges !== undefined && { badges: changes.badges }),
-        ...(coverImageId !== undefined && { coverImageId }),
-        enabled: false,
-      },
-    });
-    await bustCards(card.surface, [id], REPEAT);
-    return viewCard({ id, surface: card.surface, csamReview }, db);
+  const card = await findCard(db, id);
+  const coverImageId = cover
+    ? await resolveCover(db, { cover, userId, currentCoverId: card.coverImageId })
+    : undefined;
+  await db.landingSpotlightCard.update({
+    where: { id },
+    data: {
+      ...(changes.title !== undefined && { title: changes.title }),
+      ...(changes.hook !== undefined && { hook: changes.hook }),
+      ...(changes.href !== undefined && { href: changes.href }),
+      ...(changes.buttons !== undefined && { buttons: changes.buttons }),
+      ...(changes.badges !== undefined && { badges: changes.badges }),
+      ...(coverImageId !== undefined && { coverImageId }),
+      enabled: false,
+    },
   });
+  await bustCards(card.surface, [id], REPEAT);
+  return viewCard({ id, surface: card.surface, csamReview }, db);
 }
 
-export function disableSpotlightCard(
+export async function disableSpotlightCard(
   { id }: { id: number },
   { csamReview }: Pick<WriteContext, 'csamReview'>,
   { db = dbWrite }: WriteDeps = {}
 ) {
-  return withCardTable(async () => {
-    const card = await findCard(db, id);
-    await db.landingSpotlightCard.update({ where: { id }, data: { enabled: false } });
-    await bustCards(card.surface, [id], REPEAT);
-    return viewCard({ id, surface: card.surface, csamReview }, db);
-  });
+  const card = await findCard(db, id);
+  await db.landingSpotlightCard.update({ where: { id }, data: { enabled: false } });
+  await bustCards(card.surface, [id], REPEAT);
+  return viewCard({ id, surface: card.surface, csamReview }, db);
 }
 
 /**
  * Puts a card live after checking its cover; any moderator credential may. `updatedAt` is the version
  * the caller reviewed: a card changed since is refused rather than enabled unseen.
  */
-export function enableSpotlightCard(
+export async function enableSpotlightCard(
   { id, updatedAt }: { id: number; updatedAt: Date },
   { csamReview }: Pick<WriteContext, 'csamReview'>,
   { db = dbWrite }: WriteDeps = {}
 ) {
-  return withCardTable(async () => {
-    const stored = await db.landingSpotlightCard.findUnique({ where: { id }, select: cardSelect });
-    if (!stored) throw throwNotFoundError(`Spotlight card ${id} not found.`);
-    const reason = cardSkipReason(stored);
-    if (reason) throw throwBadRequestError(`Spotlight card ${id} cannot go live: ${reason}.`);
-    const { count } = await db.landingSpotlightCard.updateMany({
-      where: { id, updatedAt },
-      data: { enabled: true },
-    });
-    if (count === 0)
-      throw new TRPCError({
-        code: 'CONFLICT',
-        message: `Spotlight card ${id} changed since you loaded it; reload and review it again.`,
-      });
-    await bustCards(stored.surface, [id], REPEAT);
-    return viewCard({ id, surface: stored.surface, csamReview }, db);
+  const stored = await db.landingSpotlightCard.findUnique({ where: { id }, select: cardSelect });
+  if (!stored) throw throwNotFoundError(`Spotlight card ${id} not found.`);
+  const reason = cardSkipReason(stored);
+  if (reason) throw throwBadRequestError(`Spotlight card ${id} cannot go live: ${reason}.`);
+  const { count } = await db.landingSpotlightCard.updateMany({
+    where: { id, updatedAt },
+    data: { enabled: true },
   });
+  if (count === 0)
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: `Spotlight card ${id} changed since you loaded it; reload and review it again.`,
+    });
+  await bustCards(stored.surface, [id], REPEAT);
+  return viewCard({ id, surface: stored.surface, csamReview }, db);
 }
 
 /** A disabled card may go by any credential; an enabled one only by a session caller. */
-export function deleteSpotlightCard(
+export async function deleteSpotlightCard(
   { id }: { id: number },
   { caller }: Pick<WriteContext, 'caller'>,
   { db = dbWrite }: WriteDeps = {}
 ) {
-  return withCardTable(async () => {
-    const card = await findCard(db, id);
-    const sessionCaller = isSessionCaller(caller);
-    if (card.enabled)
-      assertSessionCaller(
-        caller,
-        'This card is live. Disable it first, or delete it from a signed-in moderator session.'
-      );
-    const { count } = await db.landingSpotlightCard.deleteMany({
-      where: { id, ...(sessionCaller ? {} : { enabled: false }) },
-    });
-    // An agent's delete matches only a disabled card, so 0 means it went live or was deleted meanwhile.
-    if (count === 0)
-      throw new TRPCError({
-        code: 'CONFLICT',
-        message: sessionCaller
-          ? `Spotlight card ${id} was already deleted.`
-          : `Spotlight card ${id} went live or was deleted meanwhile; not deleted.`,
-      });
-    await bustCards(card.surface, [id], 'the card is deleted; no need to repeat the call.');
-    return { id };
+  const card = await findCard(db, id);
+  const sessionCaller = isSessionCaller(caller);
+  if (card.enabled)
+    assertSessionCaller(
+      caller,
+      'This card is live. Disable it first, or delete it from a signed-in moderator session.'
+    );
+  const { count } = await db.landingSpotlightCard.deleteMany({
+    where: { id, ...(sessionCaller ? {} : { enabled: false }) },
   });
+  // An agent's delete matches only a disabled card, so 0 means it went live or was deleted meanwhile.
+  if (count === 0)
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: sessionCaller
+        ? `Spotlight card ${id} was already deleted.`
+        : `Spotlight card ${id} went live or was deleted meanwhile; not deleted.`,
+    });
+  await bustCards(card.surface, [id], 'the card is deleted; no need to repeat the call.');
+  return { id };
 }
 
 /** Puts `orderedIds` first, in that order; every other card keeps its relative place after them. */
@@ -410,22 +439,20 @@ export async function reorderSpotlightCards(
     caller,
     'Ordering spotlight cards needs a signed-in moderator session; API keys and tokens are refused.'
   );
-  return withCardTable(async () => {
-    const ids = await db.$transaction(async (tx) => {
-      const cards = await tx.landingSpotlightCard.findMany({
-        where: { surface },
-        orderBy: [...byPosition],
-        select: { id: true },
-      });
-      const order = spotlightOrder(
-        cards.map((card) => card.id),
-        orderedIds
-      );
-      for (const [position, id] of order.entries())
-        await tx.landingSpotlightCard.update({ where: { id }, data: { position } });
-      return order;
+  const ids = await db.$transaction(async (tx) => {
+    const cards = await tx.landingSpotlightCard.findMany({
+      where: { surface },
+      orderBy: [...byPosition],
+      select: { id: true },
     });
-    await bustCards(surface, ids, REPEAT);
-    return { count: ids.length };
+    const order = spotlightOrder(
+      cards.map((card) => card.id),
+      orderedIds
+    );
+    for (const [position, id] of order.entries())
+      await tx.landingSpotlightCard.update({ where: { id }, data: { position } });
+    return order;
   });
+  await bustCards(surface, ids, REPEAT);
+  return { count: ids.length };
 }

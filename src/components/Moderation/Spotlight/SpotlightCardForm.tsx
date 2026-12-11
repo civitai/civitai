@@ -17,9 +17,10 @@ import {
   SPOTLIGHT_CARD_LABEL_MAX,
   SPOTLIGHT_CARD_MAX_BADGES,
   SPOTLIGHT_CARD_MAX_BUTTONS,
+  SPOTLIGHT_HOOK_MAX,
+  SPOTLIGHT_TITLE_MAX,
   createSpotlightCardSchema,
 } from '~/server/schema/landing-spotlight-card.schema';
-import { SPOTLIGHT_HOOK_MAX, SPOTLIGHT_TITLE_MAX } from '~/server/schema/landing-spotlight.schema';
 import { IMAGE_MIME_TYPE, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
 import { maxVideoFileSize } from '~/server/common/constants';
 import type { ImageReferenceInput } from '~/server/schema/image.schema';

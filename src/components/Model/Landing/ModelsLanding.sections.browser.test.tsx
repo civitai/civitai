@@ -5,7 +5,7 @@ import { ModelsLanding } from '~/components/Model/Landing/ModelsLanding';
 import { TrackRecentModel } from '~/components/Model/Landing/TrackRecentModel';
 import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
-import type { LandingSpotlightItem } from '~/server/schema/landing-spotlight.schema';
+import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { ModelsLandingSection } from '~/shared/constants/models-landing.constants';
 import { useRecentModelsStore } from '~/store/recent-models.store';
@@ -19,25 +19,23 @@ import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
  * and `~/utils/trpc` cache; only the network is scripted.
  */
 
-const FEATURED = {
+const FEATURED: SpotlightCardItem = {
   id: 1,
   title: 'Spotlight 1',
   hook: 'Hook 1',
-  isLaunch: false,
-  model: { id: 101, name: 'Model 1', type: 'LORA' },
-  modelVersionId: 201,
-  article: null,
+  href: '/models/101',
+  buttons: [],
+  badges: [],
   cover: {
     id: 301,
     url: LOADABLE_IMAGE_DATA_URI,
     type: 'image',
-    nsfwLevel: 1,
     width: 512,
     height: 512,
     hash: null,
     metadata: null,
   },
-} as LandingSpotlightItem;
+};
 
 const io = {
   hidden: [] as ModelsLandingSection[],
@@ -54,7 +52,9 @@ const answer = (path: string): unknown => {
     case 'user.getSettings':
       return io.settingsPending ? undefined : { modelsLanding: { hidden: io.hidden } };
     case 'model.getLanding':
-      return io.landingPending ? undefined : { spotlight: [FEATURED], hot: [] };
+      return io.landingPending ? undefined : { hot: [] };
+    case 'landingSpotlight.getCards':
+      return [FEATURED];
     case 'model.getForYouShelf':
     case 'model.getRecentShelf':
       return [];
@@ -120,19 +120,21 @@ describe('ModelsLanding hidden sections', () => {
     expect(reads('model.getRecentShelf')).toBe(false);
   });
 
-  test('hidden Featured is not shown, while Hot still needs the landing call', async () => {
+  test('hidden Featured is neither shown nor fetched; Hot still needs the landing call', async () => {
     await landWith(['featured']);
     await expect.poll(() => reads('model.getLanding')).toBe(true);
     await settle();
     await expect.element(featured()).not.toBeInTheDocument();
+    expect(reads('landingSpotlight.getCards')).toBe(false);
   });
 
-  test('hidden Hot is not shown, not even as its loading skeleton', async () => {
+  test('hidden Hot is neither shown, not even as its loading skeleton, nor fetched', async () => {
     io.landingPending = true;
     await landWith(['hot']);
-    await expect.poll(() => reads('model.getLanding')).toBe(true);
+    await expect.poll(() => reads('landingSpotlight.getCards')).toBe(true);
     await settle();
     await expect.element(hotHeading()).not.toBeInTheDocument();
+    expect(reads('model.getLanding')).toBe(false);
   });
 
   test('control: a shown Hot keeps its loading skeleton', async () => {
@@ -153,6 +155,7 @@ describe('ModelsLanding hidden sections', () => {
     await landWith([]);
     await settle();
     expect(reads('model.getLanding')).toBe(false);
+    expect(reads('landingSpotlight.getCards')).toBe(false);
     expect(reads('model.getForYouShelf')).toBe(false);
     expect(reads('model.getRecentShelf')).toBe(false);
     await expect.element(hotHeading()).not.toBeInTheDocument();

@@ -2,11 +2,15 @@ import * as z from 'zod';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { validateExternalUrl } from '~/server/schema/blocks/external-app.schema';
 import { imageReferenceInputSchema } from '~/server/schema/image.schema';
-import {
-  SPOTLIGHT_HOOK_MAX,
-  SPOTLIGHT_TITLE_MAX,
-  spotlightSurfaceSchema,
-} from '~/server/schema/landing-spotlight.schema';
+
+export const SPOTLIGHT_TITLE_MAX = 80;
+export const SPOTLIGHT_HOOK_MAX = 160;
+/** The most cards the hero shows. */
+export const SPOTLIGHT_LIMIT = 7;
+
+export const spotlightSurfaceSchema = z
+  .enum(['Models', 'Music'])
+  .describe('Which landing page: `Models` (/models) or `Music` (/music).');
 
 export const SPOTLIGHT_CARD_MAX_BUTTONS = 2;
 export const SPOTLIGHT_CARD_MAX_BADGES = 3;
@@ -125,10 +129,12 @@ export const createSpotlightCardSchema = z
   .strict();
 export type CreateSpotlightCardInput = z.infer<typeof createSpotlightCardSchema>;
 
+const id = z.coerce.number().int().positive();
+
 /** Only the fields sent change; a card keeps its surface. */
 export const updateSpotlightCardSchema = z
   .object({
-    id: z.coerce.number().int().positive().describe('The card.'),
+    id: id.describe('The card.'),
     title: contentShape.title.optional(),
     hook: contentShape.hook,
     cover: contentShape.cover.optional(),
@@ -138,6 +144,27 @@ export const updateSpotlightCardSchema = z
   })
   .strict();
 export type UpdateSpotlightCardInput = z.infer<typeof updateSpotlightCardSchema>;
+
+export const spotlightCardIdSchema = z.object({ id: id.describe('The card.') });
+
+export const enableSpotlightCardSchema = spotlightCardIdSchema.extend({
+  updatedAt: z.coerce
+    .date()
+    .describe("The card's updatedAt as the person reviewed it; a card changed since is refused."),
+});
+
+export const listSpotlightCardsSchema = z.object({ surface: spotlightSurfaceSchema });
+
+export const reorderSpotlightCardsSchema = z.object({
+  surface: spotlightSurfaceSchema,
+  orderedIds: z
+    .array(id)
+    .min(1)
+    .max(100)
+    .describe(
+      'Card ids, in the order they should appear; omitted cards keep their place after them.'
+    ),
+});
 
 export type SpotlightCardCover = {
   id: number;

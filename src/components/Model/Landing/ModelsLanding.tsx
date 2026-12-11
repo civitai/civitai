@@ -6,12 +6,10 @@ import { ModelCardContextProvider, useModelSaleBadges } from '~/components/Cards
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { ModelContextMenuProvider } from '~/components/Model/Actions/ModelCardContextMenu';
 import { LandingShelf, LandingShelfSkeleton } from '~/components/Model/Landing/LandingShelf';
-import { SpotlightCardsOrFallback } from '~/components/Landing/SpotlightCards';
-import { LandingSpotlight } from '~/components/Model/Landing/LandingSpotlight';
+import { SpotlightCardsSection } from '~/components/Landing/SpotlightCards';
 import { useHiddenLandingSections } from '~/components/Model/Landing/useHiddenLandingSections';
 import type { UseQueryModelReturn } from '~/components/Model/model.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useIsClient } from '~/providers/IsClientProvider';
 import {
   clearRecentModels,
@@ -27,7 +25,6 @@ const iconProps = { size: 22, stroke: 2, className: 'max-sm:size-[18px]' };
 /** For you waits for `feedLoaded`, so it never competes with the feed's first page. */
 export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
   const browsingLevel = useBrowsingLevelDebounced();
-  const features = useFeatureFlags();
   const currentUser = useCurrentUser();
   const isClient = useIsClient();
   const storedIds = useRecentModelsStore((state) => state.ids);
@@ -35,10 +32,7 @@ export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
   // The store is read from localStorage, which the server render never sees.
   const recentIds = isClient && isShown('recent') ? storedIds : [];
 
-  const landing = trpc.model.getLanding.useQuery(
-    { browsingLevel },
-    { enabled: isShown('featured') || isShown('hot') }
-  );
+  const landing = trpc.model.getLanding.useQuery({ browsingLevel }, { enabled: isShown('hot') });
   const forYou = trpc.model.getForYouShelf.useQuery(
     { browsingLevel },
     { enabled: !!currentUser && feedLoaded && isShown('forYou') }
@@ -61,17 +55,7 @@ export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
     <ModelCardContextProvider salesByModelId={salesByModelId} hasSaleProvider>
       <div className="flex flex-col gap-11 max-sm:gap-8">
         {/* No skeleton: the hero is often empty, and a placeholder that collapses shifts the page. */}
-        {isShown('featured') && (
-          <SpotlightCardsOrFallback
-            surface="Models"
-            fallback={
-              <LandingSpotlight
-                items={landing.data?.spotlight ?? []}
-                canGenerate={features.imageGeneration}
-              />
-            }
-          />
-        )}
+        {isShown('featured') && <SpotlightCardsSection surface="Models" />}
         {!isShown('hot') ? null : landing.isLoading ? (
           <LandingShelfSkeleton icon={<IconFlame {...iconProps} />} title="Hot" />
         ) : hot.length ? (

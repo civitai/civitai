@@ -9,8 +9,8 @@ import {
   SpotlightOrderButtons,
   SpotlightRowButtons,
   SpotlightThumbnail,
-} from '~/components/Moderation/Spotlight/SpotlightRowCard';
-import type { SpotlightSurface } from '~/components/Moderation/Spotlight/spotlight.api';
+} from '~/components/Moderation/Spotlight/SpotlightControls';
+import type { SpotlightSurface } from '~/components/Moderation/Spotlight/spotlight-card.api';
 import type {
   SpotlightCardContent,
   SpotlightCardRow,
@@ -62,8 +62,8 @@ export function SpotlightCardsEditor({ surface }: { surface: SpotlightSurface })
     <Stack gap="md">
       <Group justify="space-between" align="flex-start" wrap="nowrap">
         <Text c="dimmed" size="sm">
-          Shown instead of the rows while the landing-spotlight-cards flag is on; with no live card
-          the page falls back to the rows. New and edited cards are off until you enable them.
+          New and edited cards are off until you enable them. With no live card the page shows no
+          hero.
         </Text>
         <Button
           leftSection={<IconPlus size={16} />}

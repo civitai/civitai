@@ -1,7 +1,9 @@
 import { createSpotlightCardSchema } from '~/server/schema/landing-spotlight-card.schema';
-import { createSpotlightCard } from '~/server/services/landing-spotlight-card.service';
+import {
+  createSpotlightCard,
+  spotlightCsamReview,
+} from '~/server/services/landing-spotlight-card.service';
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
-import { spotlightCsamReview } from '~/server/services/landing-spotlight.service';
 import { defineModeratorEndpoint } from '~/server/utils/moderator-endpoint';
 
 export default defineModeratorEndpoint('landingSpotlightCard.create', {
