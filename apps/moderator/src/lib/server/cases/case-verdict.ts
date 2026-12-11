@@ -5,8 +5,8 @@ import { escapeHtml } from '@civitai/shared/html-escape';
 import { RESOLUTION_REASONS } from '@civitai/shared/resolution-reasons';
 import { env } from '$env/dynamic/private';
 import { logToAxiom } from '../axiom';
-import { dbWrite } from '../db';
 import { casesDb, type CasesDb } from './cases.db';
+import { claimedWorkUrls } from './claimed-work';
 import { targetEntityType } from './cases-tables';
 
 /** Imported DMCA cases carry `dmca`; filed ones the form's key. */
@@ -26,7 +26,8 @@ export class CaseVerdictRefusedError extends Error {
 
 export type VerdictInput = { verdict: string; reason: string; note?: string | null };
 
-type Deps = { actorId: number; origin: string; db?: CasesDb; mainDb?: Kysely<DB> };
+/** `mainDb` is the main-site writer, passed in as intake does, so this module never opens it at import. */
+type Deps = { actorId: number; origin: string; db?: CasesDb; mainDb: Kysely<DB> };
 
 export type LabelOutcome = 'saved' | 'skipped' | 'pending';
 
@@ -51,7 +52,7 @@ export async function recordVerdict(
   publicRef: string,
   targetId: number,
   input: VerdictInput,
-  { actorId, origin, db = casesDb(), mainDb = dbWrite }: Deps
+  { actorId, origin, db = casesDb(), mainDb }: Deps
 ) {
   const { verdict, reason, note } = checkInput(input);
   const recorded = await db.transaction().execute(async (tx) => {
@@ -150,7 +151,7 @@ export async function recordVerdict(
 export async function retryVerdictLabel(
   publicRef: string,
   targetId: number,
-  { db = casesDb(), mainDb = dbWrite }: Omit<Deps, 'actorId' | 'origin'>
+  { db = casesDb(), mainDb }: Omit<Deps, 'actorId' | 'origin'>
 ): Promise<LabelOutcome> {
   const row = await db
     .selectFrom('case_target as t')
@@ -350,4 +351,80 @@ async function mailLegal(publicRef: string, origin: string) {
     });
     return false;
   }
+}
+
+export type TargetVerdict = {
+  verdict: Verdict;
+  reason: string;
+  note: string | null;
+  at: string;
+  actorId: number | null;
+  label: LabelOutcome;
+  legalMailFailed: boolean;
+};
+
+/**
+ * Whether the case takes copy verdicts, and each target's latest one, as the case page shows them. The
+ * note is the moderator's free text beside the case: it is returned only with `cases.pii`.
+ */
+export async function loadTargetVerdicts(
+  publicRef: string,
+  { pii, db = casesDb() }: { pii: boolean; db?: CasesDb }
+) {
+  const c = await db
+    .selectFrom('case_record')
+    .select(['id', 'process_key', sql<unknown>`details->'work'`.as('work')])
+    .where('public_ref', '=', publicRef)
+    .executeTakeFirst();
+  if (!c || !(TAKEDOWN_PROCESSES as readonly string[]).includes(c.process_key))
+    return { takedown: false as const };
+  const rows = await db
+    .selectFrom('case_event as e')
+    .select([
+      'e.id',
+      'e.case_target_id',
+      'e.at',
+      'e.actor_id',
+      sql<Verdict>`e.data->>'verdict'`.as('verdict'),
+      sql<string>`e.data->>'reason'`.as('reason'),
+      sql<string | null>`e.data->>'note'`.as('note'),
+      sql<string | null>`(
+        SELECT l.type FROM case_event l
+        WHERE l.case_target_id = e.case_target_id
+          AND l.type IN ('label_saved', 'label_skipped')
+          AND (l.data->>'verdictEventId')::bigint = e.id
+        ORDER BY l.id DESC LIMIT 1
+      )`.as('labelType'),
+      sql<boolean>`EXISTS (
+        SELECT 1 FROM case_event m
+        WHERE m.case_target_id = e.case_target_id AND m.type = 'legal_mail_failed'
+          AND (m.data->>'verdictEventId')::bigint = e.id
+      )`.as('legalMailFailed'),
+    ])
+    .where('e.case_id', '=', c.id)
+    .where('e.type', '=', 'verdict_set')
+    .distinctOn('e.case_target_id')
+    .orderBy('e.case_target_id')
+    .orderBy('e.id', 'desc')
+    .execute();
+  const verdicts: Record<number, TargetVerdict> = {};
+  for (const r of rows) {
+    if (r.case_target_id == null) continue;
+    verdicts[Number(r.case_target_id)] = {
+      verdict: r.verdict,
+      reason: r.reason,
+      note: pii ? r.note : null,
+      at: new Date(r.at).toISOString(),
+      actorId: r.actor_id,
+      label:
+        r.labelType === 'label_saved'
+          ? 'saved'
+          : r.labelType === 'label_skipped'
+          ? 'skipped'
+          : 'pending',
+      legalMailFailed: r.legalMailFailed,
+    };
+  }
+  // Without pii, only the web links in the claimed work (Legal, 2026-12-11); with it, the page shows details whole.
+  return { takedown: true as const, verdicts, claimedWork: pii ? null : claimedWorkUrls(c.work) };
 }

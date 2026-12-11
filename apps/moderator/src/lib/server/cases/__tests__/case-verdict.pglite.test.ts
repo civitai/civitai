@@ -16,9 +16,10 @@ vi.mock('@civitai/email', async (importOriginal) => ({
   sendEmailStrict,
 }));
 vi.mock('../../redis', () => ({ getSysRedis: () => ({}) }));
-process.env.DATABASE_URL ??= 'postgres://unused@127.0.0.1:1/unused';
-process.env.DATABASE_REPLICA_URL ??= 'postgres://unused@127.0.0.1:1/unused';
-const { recordVerdict, retryVerdictLabel, verdictSourceRef } = await import('../case-verdict');
+const { recordVerdict, retryVerdictLabel, verdictSourceRef, loadTargetVerdicts } = await import(
+  '../case-verdict'
+);
+const { verdictTargetViews } = await import('../case-verdict-view');
 
 const MOD = 42;
 const ORIGIN = 'https://mod.example.test';
@@ -32,7 +33,7 @@ let mainDb: Kysely<DB>;
 beforeEach(async () => {
   ({ pg, db } = await casesPglite());
   main = await freshPglite();
-  await main.exec(`CREATE TABLE "Image" (id integer PRIMARY KEY, url text NOT NULL, "userId" integer,
+  await main.exec(`CREATE TABLE "Image" (id integer PRIMARY KEY, url text NOT NULL, "userId" integer, type text NOT NULL DEFAULT 'image',
     "needsReview" text, "blockedFor" text);
     INSERT INTO "Image" (id, url, "userId") VALUES (7, 'img-7.jpeg', 500), (8, 'img-8.jpeg', 501);`);
   await applyLabelStore(main);
@@ -327,5 +328,57 @@ describe('recordVerdict', () => {
     );
     expect(trainable.rows.length).toBeGreaterThan(0);
     expect(trainable.rows.every((r) => r.trainable === false)).toBe(true);
+  });
+});
+
+describe('the case page verdict view', () => {
+  it('shows a reviewer without pii the work links and verdicts, but not the note', async () => {
+    const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
+    await recordVerdict(
+      ref,
+      ids[0],
+      { verdict: 'unsure', reason: 'needs-legal', note: 'my note' },
+      deps()
+    );
+
+    const view = await loadTargetVerdicts(ref, { pii: false, db });
+    if (!view.takedown) throw new Error('expected a takedown case');
+    expect(view.claimedWork).toEqual(['https://portfolio.example/art']);
+    expect(view.verdicts[ids[0]]).toMatchObject({ verdict: 'unsure', note: null, label: 'saved' });
+    // Control: with pii the note is there.
+    const full = await loadTargetVerdicts(ref, { pii: true, db });
+    expect(full.takedown && full.verdicts[ids[0]].note).toBe('my note');
+  });
+
+  it('keeps an Unsure target waiting, and a likeness claim out', async () => {
+    const { ref, ids } = await seedCase('dmca', [{ type: 'Image', id: 7 }]);
+    await recordVerdict(
+      ref,
+      ids[0],
+      { verdict: 'unsure', reason: 'needs-legal', note: 'n' },
+      deps()
+    );
+    expect(await targetState(ids[0])).toBe('Pending');
+    const likeness = await seedCase('likeness-claim', [{ type: 'Image', id: 8 }]);
+    expect((await loadTargetVerdicts(likeness.ref, { db, pii: true })).takedown).toBe(false);
+  });
+
+  it('gives a withheld image no media, url or id, and its neighbour all three', async () => {
+    const targets = [
+      { id: 1, url: 'https://civitai.com/images/7', entityType: 'Image', entityId: 7 },
+      { id: 2, url: 'https://civitai.com/images/8', entityType: 'Image', entityId: 8 },
+    ];
+    const views = await verdictTargetViews(
+      targets,
+      {},
+      {
+        mainDb,
+        withheldIds: async () => new Set([7]),
+      }
+    );
+    expect(views[1]).toMatchObject({ withheld: true, media: null });
+    expect(targets[0]).toMatchObject({ url: null, entityId: null });
+    expect(views[2]).toMatchObject({ withheld: false, media: { id: 8, url: 'img-8.jpeg' } });
+    expect(targets[1]).toMatchObject({ url: 'https://civitai.com/images/8', entityId: 8 });
   });
 });
