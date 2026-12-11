@@ -540,6 +540,29 @@ describe('EdgeVideo — scrolled past in a feed', () => {
     expect(playingNow()).toBe(4);
   });
 
+  test('a preview scrolled in and out within one observer callback gives its slot back', async () => {
+    previewBudget.resetForTest(4);
+    await mountMany(5);
+    await allInView();
+    expect(playingNow()).toBe(4);
+
+    // A busy main thread batches entries, oldest first: the first preview is now out of view.
+    observers[0]([{ intersectionRatio: 1 }, { intersectionRatio: 0 }]);
+    await nextFrames();
+
+    await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(5));
+    expect(playingNow()).toBe(4);
+  });
+
+  test('a preview scrolled out and back in within one observer callback starts', async () => {
+    await mount();
+
+    observers[0]([{ intersectionRatio: 0 }, { intersectionRatio: 1 }]);
+    vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS);
+
+    await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+  });
+
   test('a decode error on a playing preview lowers the ceiling and pauses the newest', async () => {
     previewBudget.resetForTest(8);
     await mountMany(8);
