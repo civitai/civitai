@@ -208,7 +208,10 @@ describe('parseAutoshipActors (the FIRST_PARTY_AUTOSHIP_ACTORS env var)', () => 
   it.each([undefined, '', '  '])('🔴 unset or empty (%j) is nobody, so the twin queues', (raw) => {
     const { ids, error } = parseAutoshipActors(raw);
     expect({ ids, error }).toEqual({ ids: [], error: undefined });
-    expect(decide((i) => (i.actors = ids))).toMatchObject({ ok: false, reason: /actor/ });
+    expect(decide((i) => (i.actors = ids))).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/actor/),
+    });
   });
 
   it('a list of positive ids is read as given', () => {
