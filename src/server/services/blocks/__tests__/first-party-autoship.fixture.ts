@@ -46,6 +46,7 @@ export function autoshipTwin(): AutoshipInputs {
     signals: {
       previewState: 'preview-live',
       previewBootCheck: null,
+      previewBootCheckUnverified: false,
       agentReview: { ...CLEAN_REPORT },
       openHoldCount: 0,
       buildGate: 'verified',

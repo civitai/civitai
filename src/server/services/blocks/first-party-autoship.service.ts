@@ -79,11 +79,7 @@ export type AutoshipDeps = {
     slug: string;
     version: string;
   }): Promise<'claimed' | 'capped'>;
-  approve(input: {
-    publishRequestId: string;
-    mediaSplit: 'split' | 'rate-mature';
-    firstPartyAutoship: { impersonatedBy: number; version: string };
-  }): Promise<{ lateHoldIds?: number[]; liveNote?: string }>;
+  approve(params: ApproveRequestParams): Promise<{ lateHoldIds?: number[]; liveNote?: string }>;
   /** The request's status and reviewer, read from primary after a failed approve; null when it
    *  cannot be read. */
   statusAfterFailure(
@@ -91,16 +87,6 @@ export type AutoshipDeps = {
   ): Promise<{ status: string; reviewedByUserId: number | null } | null>;
   alert(title: string, body: string): Promise<void>;
 };
-
-/** The approve as the system reviewer, with the agent-review gate on. */
-export function autoshipApproveParams(input: Parameters<AutoshipDeps['approve']>[0]) {
-  return {
-    ...input,
-    reviewerUserId: SYSTEM_REVIEWER,
-    approvalNotes: AUTOSHIP_APPROVAL_NOTES,
-    agentReviewRequired: true,
-  } satisfies ApproveRequestParams;
-}
 
 const defaultDeps: AutoshipDeps = {
   async brakeOn() {
@@ -112,9 +98,9 @@ const defaultDeps: AutoshipDeps = {
     const { dbWrite } = await import('~/server/db/client');
     return claimAutoshipSlot(dbWrite as unknown as ClaimClient, details);
   },
-  async approve(input) {
+  async approve(params) {
     const { approveRequest } = await import('./publish-request.service');
-    return approveRequest(autoshipApproveParams(input));
+    return approveRequest(params);
   },
   async statusAfterFailure(publishRequestId) {
     try {
@@ -174,10 +160,9 @@ export async function readAutoshipSubject(
       submittedByUserId: true,
       manifest: true,
       fileSummary: true,
-      manifestDiffSummary: true,
       appBlockId: true,
     },
-  })) as (AutoshipRow & { appBlockId: string | null }) | null;
+  })) as (Omit<AutoshipRow, 'manifestDiffSummary'> & { appBlockId: string | null }) | null;
   if (!row) return null;
 
   const block = await db.appBlock.findFirst({
@@ -191,20 +176,32 @@ export async function readAutoshipSubject(
   });
   const approved = await db.appBlockPublishRequest.findMany({
     where: { slug: row.slug, status: 'approved' },
-    select: { version: true },
+    select: { version: true, manifest: true },
   });
   const { highestApproved } = await import('./app-platform-update-submit.plan');
+  const highest = highestApproved(approved.map((r) => r.version)) ?? null;
+  const baseline = approved.find((r) => r.version === highest)?.manifest;
+  // Diffed now, not the summary stored at submit: that one was taken from a replica against
+  // whatever was approved then, and a later approve may have removed a field this re-adds.
+  const { computeManifestDiff } = await import('./publish-request.service');
+  const manifestDiffSummary =
+    isObject(row.manifest) && isObject(baseline)
+      ? computeManifestDiff(row.manifest, baseline)
+      : null;
   const app: AutoshipApp | null = block
     ? {
         status: block.status,
         ownerUserId: block.app?.userId ?? null,
         approvedScopes: block.approvedScopes,
         contentRating: block.contentRating,
-        highestApprovedVersion: highestApproved(approved.map((r) => r.version)) ?? null,
+        highestApprovedVersion: highest,
       }
     : null;
-  return { row, app };
+  return { row: { ...row, manifestDiffSummary }, app };
 }
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 async function gatherAutoshipInputs(publishRequestId: string): Promise<AutoshipInputs | Refusal> {
   const { dbWrite } = await import('~/server/db/client');
@@ -289,10 +286,14 @@ async function decideAndApprove(
   );
   let result: Awaited<ReturnType<AutoshipDeps['approve']>>;
   try {
+    // As the system reviewer, with the agent-review gate on.
     result = await deps.approve({
       publishRequestId,
       mediaSplit: decision.mediaSplit,
       firstPartyAutoship: { impersonatedBy, version: row.version },
+      reviewerUserId: SYSTEM_REVIEWER,
+      approvalNotes: AUTOSHIP_APPROVAL_NOTES,
+      agentReviewRequired: true,
     });
   } catch (err) {
     const reason = err instanceof Error ? err.message.slice(0, 200) : String(err);

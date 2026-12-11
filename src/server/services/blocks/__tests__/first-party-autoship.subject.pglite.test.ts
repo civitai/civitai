@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
-import {
-  autoshipApproveParams,
-  readAutoshipSubject,
-} from '~/server/services/blocks/first-party-autoship.service';
+import { readAutoshipSubject } from '~/server/services/blocks/first-party-autoship.service';
+import { autoshipDecision } from '~/server/services/blocks/first-party-autoship.logic';
+import { autoshipTwin } from '~/server/services/blocks/__tests__/first-party-autoship.fixture';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -44,12 +43,20 @@ beforeEach(() =>
       ('blk_other', 'c_other', 'other-app', 'approved', 'pg13', '{}');`)
 );
 
-const request = (id: string, version: string, status: string, reviewedAt: string | null) =>
+const request = (
+  id: string,
+  version: string,
+  status: string,
+  reviewedAt: string | null,
+  manifest: object = {}
+) =>
   h.pg.query(
-    `INSERT INTO app_block_publish_requests (id, app_block_id, slug, submitted_by_user_id, version, status, reviewed_at)
-     VALUES ($1, 'blk_official', 'official-app', 42, $2, $3, $4)`,
-    [id, version, status, reviewedAt]
+    `INSERT INTO app_block_publish_requests (id, app_block_id, slug, submitted_by_user_id, version, status, reviewed_at, manifest, manifest_diff_summary)
+     VALUES ($1, 'blk_official', 'official-app', 42, $2, $3, $4, $5, $6)`,
+    [id, version, status, reviewedAt, JSON.stringify(manifest), JSON.stringify(STALE_DIFF)]
   );
+/** What a submit stored when the replica still had an older approve: only `version` changed. */
+const STALE_DIFF = { kind: 'update', added: [], removed: [], changed: [{ field: 'version' }] };
 const read = (id: string) => readAutoshipSubject(h.prisma as never, id);
 
 describe('readAutoshipSubject', () => {
@@ -80,23 +87,43 @@ describe('readAutoshipSubject', () => {
     });
   });
 
+  it('🔴 a field a later approve removed, put back, is refused (diff read now, not at submit)', async () => {
+    await request('r_10', '1.0.0', 'approved', '2026-12-01T00:00:00Z', {
+      version: '1.0.0',
+      iframe: { src: 'https://x.example' },
+    });
+    await request('r_11', '1.1.0', 'approved', '2026-12-05T00:00:00Z', { version: '1.1.0' });
+    await request('r_12', '1.2.0', 'pending', null, {
+      version: '1.2.0',
+      iframe: { src: 'https://x.example' },
+    });
+    const subject = await read('r_12');
+    expect(subject?.row.manifestDiffSummary).toMatchObject({ kind: 'update', added: ['iframe'] });
+    const twin = autoshipTwin();
+    const decision = autoshipDecision({
+      ...twin,
+      row: { ...twin.row, manifestDiffSummary: subject?.row.manifestDiffSummary },
+    });
+    expect(decision).toEqual({
+      ok: false,
+      reason: 'manifest field(s) outside the allowlist: iframe',
+    });
+  });
+
+  it('its twin, changing only allowlisted fields against the highest approve, ships', async () => {
+    await request('r_11', '1.1.0', 'approved', '2026-12-05T00:00:00Z', { version: '1.1.0' });
+    await request('r_12', '1.2.0', 'pending', null, { version: '1.2.0', description: 'New' });
+    const subject = await read('r_12');
+    const twin = autoshipTwin();
+    expect(
+      autoshipDecision({
+        ...twin,
+        row: { ...twin.row, manifestDiffSummary: subject?.row.manifestDiffSummary },
+      })
+    ).toMatchObject({ ok: true });
+  });
+
   it('an unknown request reads as null', async () => {
     await expect(read('r_missing')).resolves.toBeNull();
-  });
-});
-
-describe('autoshipApproveParams', () => {
-  it('🔴 approves as the system reviewer with the agent-review gate on', () => {
-    const input = {
-      publishRequestId: 'r_1',
-      mediaSplit: 'split' as const,
-      firstPartyAutoship: { impersonatedBy: 1, version: '1.3.0' },
-    };
-    expect(autoshipApproveParams(input)).toEqual({
-      ...input,
-      reviewerUserId: -1,
-      approvalNotes: 'auto:first-party',
-      agentReviewRequired: true,
-    });
   });
 });

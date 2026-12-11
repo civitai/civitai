@@ -93,7 +93,16 @@ describe('autoshipDecision (first-party upgrades)', () => {
       (i) => (i.signals!.previewState = 'preview-building'),
       /not live/,
     ],
-    ['a build that is not verified', (i) => (i.signals!.buildGate = 'checking'), /not verified/],
+    [
+      'a build that is not verified',
+      (i) => (i.signals!.buildGate = 'checking'),
+      /review build not verified/,
+    ],
+    [
+      'no enforced boot-check pass yet',
+      (i) => (i.signals!.previewBootCheckUnverified = true),
+      /boot check not verified/,
+    ],
     [
       'an incomplete impersonation check',
       (i) => (report(i).impersonationCheck = 'failed'),

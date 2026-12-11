@@ -30,13 +30,16 @@ function deps(over: Partial<AutoshipDeps> = {}) {
 const titles = (d: ReturnType<typeof deps>) => d.alert.mock.calls.map((c) => c[0]);
 
 describe('maybeAutoApproveFirstParty', () => {
-  it('the twin is approved by the system reviewer, carrying who submitted it', async () => {
+  it('🔴 the twin is approved by the system reviewer, carrying who submitted it', async () => {
     const d = deps();
     await expect(maybeAutoApproveFirstParty('req_1', d)).resolves.toEqual({ result: 'approved' });
     expect(d.approve).toHaveBeenCalledWith({
       publishRequestId: 'req_1',
       mediaSplit: 'rate-mature',
       firstPartyAutoship: { impersonatedBy: ACTOR, version: '1.3.0' },
+      reviewerUserId: -1,
+      approvalNotes: 'auto:first-party',
+      agentReviewRequired: true,
     });
     // "starting" before the approve and "done" after: a missing "done" shows a stranded approve.
     expect(titles(d)).toEqual([

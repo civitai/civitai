@@ -69,6 +69,7 @@ export type AutoshipRow = {
   submittedByUserId: number;
   manifest: unknown;
   fileSummary: unknown;
+  /** The manifest diffed against the highest approved version's, read when deciding. */
   manifestDiffSummary: unknown;
 };
 
@@ -173,7 +174,7 @@ function growthVerdict(row: AutoshipRow, app: AutoshipApp): Verdict {
 export type AutoshipSignals = Pick<
   NonNullable<Parameters<typeof reviewRowLane>[0]['signals']>,
   'previewState' | 'previewBootCheck' | 'agentReview'
-> & { openHoldCount: number | null; buildGate: string };
+> & { openHoldCount: number | null; buildGate: string; previewBootCheckUnverified: boolean };
 
 export type AutoshipInputs = {
   row: AutoshipRow;
@@ -209,6 +210,7 @@ export function autoshipDecision(
   });
   if (lane.lane !== 'agent-clean') return refuse(`lane ${lane.lane}: ${lane.reasons.join('; ')}`);
   if (signals.buildGate !== 'verified') return refuse('review build not verified');
+  if (signals.previewBootCheckUnverified !== false) return refuse('boot check not verified');
   const display = agentReviewDisplay(signals.agentReview ?? null);
   const findings = findingsVerdict(display.counts ?? null);
   if (!findings.ok) return findings;
