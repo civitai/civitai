@@ -100,32 +100,32 @@ describe('SpotlightCards (the Stage)', () => {
 
   test('next brings the first tile on stage and sends the current card to the back; previous reverses it', async () => {
     await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
-    expect(heroTitle()).toBe('Card 1');
-    expect(tiles()).toEqual(['Card 2', 'Card 3']);
+    await expect.poll(heroTitle).toBe('Card 1');
+    await expect.poll(tiles).toEqual(['Card 2', 'Card 3']);
     await expect.element(page.getByText('+2 more')).toBeVisible();
     await expect.element(counter()).toHaveTextContent('1 / 5');
 
     await page.getByRole('button', { name: 'Next featured' }).click();
-    expect(heroTitle()).toBe('Card 2');
-    expect(tiles()).toEqual(['Card 3', 'Card 4']);
+    await expect.poll(heroTitle).toBe('Card 2');
+    await expect.poll(tiles).toEqual(['Card 3', 'Card 4']);
     await expect.element(counter()).toHaveTextContent('2 / 5');
 
     await page.getByRole('button', { name: 'Previous featured' }).click();
     await page.getByRole('button', { name: 'Previous featured' }).click();
-    expect(heroTitle()).toBe('Card 5');
+    await expect.poll(heroTitle).toBe('Card 5');
     // Card 1, sent to the back, comes round first.
-    expect(tiles()).toEqual(['Card 1', 'Card 2']);
+    await expect.poll(tiles).toEqual(['Card 1', 'Card 2']);
   });
 
   test('a tile or a thumbnail jumps to its card', async () => {
     await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
 
     await page.getByTestId('spotlight-tile').nth(1).click();
-    expect(heroTitle()).toBe('Card 3');
-    expect(tiles()).toEqual(['Card 4', 'Card 5']);
+    await expect.poll(heroTitle).toBe('Card 3');
+    await expect.poll(tiles).toEqual(['Card 4', 'Card 5']);
 
     await page.getByRole('button', { name: 'Show Card 2' }).click();
-    expect(heroTitle()).toBe('Card 2');
+    await expect.poll(heroTitle).toBe('Card 2');
     await expect
       .element(page.getByRole('button', { name: 'Show Card 2' }))
       .toHaveAttribute('aria-pressed', 'true');
@@ -134,7 +134,7 @@ describe('SpotlightCards (the Stage)', () => {
   test('shows four tiles on a 2560 screen', async () => {
     await page.viewport(2560, 1300);
     await renderWithProviders(withSettings(<SpotlightCards items={[...five(), card(6)]} />));
-    expect(tiles()).toEqual(['Card 2', 'Card 3', 'Card 4', 'Card 5']);
+    await expect.poll(tiles).toEqual(['Card 2', 'Card 3', 'Card 4', 'Card 5']);
     await expect.element(page.getByText('+1 more')).toBeVisible();
   });
 
@@ -142,10 +142,10 @@ describe('SpotlightCards (the Stage)', () => {
     await renderWithProviders(
       withSettings(<SpotlightCards items={[card(1), card(2, { color: 'teal' })]} />)
     );
-    expect(panelColor()).toBe('indigo');
+    await expect.poll(panelColor).toBe('indigo');
 
     await page.getByRole('button', { name: 'Next featured' }).click();
-    expect(panelColor()).toBe('teal');
+    await expect.poll(panelColor).toBe('teal');
   });
 
   test('on a phone the stage stacks, with no tiles or arrows, and the strip still jumps', async () => {
@@ -155,7 +155,7 @@ describe('SpotlightCards (the Stage)', () => {
     expect(page.getByRole('button', { name: 'Next featured' }).query()).toBeNull();
 
     await page.getByRole('button', { name: 'Show Card 4' }).click();
-    expect(heroTitle()).toBe('Card 4');
+    await expect.poll(heroTitle).toBe('Card 4');
     await expect.element(counter()).toHaveTextContent('4 / 5');
   });
 });

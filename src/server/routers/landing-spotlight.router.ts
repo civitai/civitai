@@ -15,5 +15,5 @@ export const landingSpotlightRouter = router({
     .use(rateLimit(usageLimits('landing.spotlight-cards')))
     .use(edgeCacheSignedOutOnly)
     .use(edgeCacheIt({ ttl: CacheTTL.sm }))
-    .query(({ input }) => getSpotlightCards(input)),
+    .query(({ input, ctx }) => getSpotlightCards({ ...input, music: ctx.features.music })),
 });

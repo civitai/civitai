@@ -72,7 +72,6 @@ function logReadFailure(e: unknown) {
   });
 }
 
-/** Busts `surface`'s entry; a write calls it after it commits. */
 async function bustSpotlight(surface: Surface, affected: Record<string, unknown>) {
   try {
     await bustFetchThroughCache(spotlightCacheKey(surface));
@@ -171,7 +170,6 @@ function toItem(card: LiveCard): SpotlightCardItem {
   };
 }
 
-/** The cards the hero shows, from `cards` in position order: enabled, passing `cardSkipReason`, at most its size. */
 const heroCards = (cards: StoredCard[]) => cards.filter(isLive).slice(0, SPOTLIGHT_LIMIT);
 
 const byPosition = [{ position: 'asc' }, { id: 'asc' }] as const satisfies object[];
@@ -179,11 +177,13 @@ const byPosition = [{ position: 'asc' }, { id: 'asc' }] as const satisfies objec
 /**
  * A surface's spotlight cards as every viewer sees them: no viewer or domain in the key, since every
  * card is PG and its site links resolve on the viewer's domain. Fails open to [].
+ * `music` is the viewer's music flag: /music is still behind it, so its hero is too.
  */
-export function getSpotlightCards(
-  { surface }: { surface: Surface },
+export async function getSpotlightCards(
+  { surface, music }: { surface: Surface; music: boolean },
   db: Db = dbRead
 ): Promise<SpotlightCardItem[]> {
+  if (surface === 'Music' && !music) return [];
   return readSpotlight(surface, async () => {
     const cards = await db.landingSpotlightCard.findMany({
       where: { surface, enabled: true },
@@ -437,7 +437,6 @@ export async function deleteSpotlightCard(
   return { id };
 }
 
-/** Puts `orderedIds` first, in that order; every other card keeps its relative place after them. */
 export async function reorderSpotlightCards(
   { surface, orderedIds }: { surface: Surface; orderedIds: number[] },
   { caller }: Pick<WriteContext, 'caller'>,

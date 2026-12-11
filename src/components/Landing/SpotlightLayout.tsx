@@ -1,4 +1,4 @@
-import { useReducedMotion } from '@mantine/hooks';
+import { useMediaQuery, useReducedMotion } from '@mantine/hooks';
 import { IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
@@ -10,7 +10,7 @@ import type {
 } from '~/server/schema/landing-spotlight-card.schema';
 
 export const SPOTLIGHT_ADVANCE_MS = 6000;
-/** "Also featured" tiles at `lg` and up, and on screens at least `WIDE` wide. */
+/** "Also featured" tiles from `lg` (1184px); the larger count from 2200px, the Stage's wide breakpoint. */
 const TILES = 2;
 const WIDE_TILES = 4;
 
@@ -46,6 +46,9 @@ export function SpotlightLayout({
   thumb: (item: SpotlightCardItem) => ReactNode;
 }) {
   const isCompact = useIsMobile({ type: 'media', breakpoint: 'md' });
+  // Tiles mount only where they show: CSS-hidden covers would still be fetched.
+  const showTiles = useMediaQuery('(min-width: 1184px)');
+  const wide = useMediaQuery('(min-width: 2200px)');
   const reducedMotion = useReducedMotion();
   const [selected, setSelected] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -67,7 +70,7 @@ export function SpotlightLayout({
   const card = items[active];
   // The queue after the active card: what the tiles show and what next brings on stage.
   const queue = Array.from({ length: count - 1 }, (_, i) => (active + 1 + i) % count);
-  const tiles = queue.slice(0, WIDE_TILES);
+  const tiles = showTiles ? queue.slice(0, wide ? WIDE_TILES : TILES) : [];
   const pause = () => setPaused(true);
   const go = (index: number) => setSelected(((index % count) + count) % count);
   const colors = [...new Set(items.map((item) => item.color))];
@@ -144,26 +147,19 @@ export function SpotlightLayout({
       </div>
 
       {tiles.length > 0 && (
-        <div className="flex min-w-[300px] flex-1 flex-col gap-2.5 max-lg:hidden">
+        <div className="flex min-w-[300px] flex-1 flex-col gap-2.5">
           <div className="flex items-center justify-between px-0.5 pt-0.5 text-sm">
             <span className="font-bold text-dark-0">Also featured</span>
-            <MoreCount
-              count={count - 1 - Math.min(TILES, tiles.length)}
-              className="min-[2200px]:hidden"
-            />
-            <MoreCount count={count - 1 - tiles.length} className="hidden min-[2200px]:inline" />
+            <MoreCount count={count - 1 - tiles.length} />
           </div>
           <div className="flex min-h-0 flex-1 gap-3.5">
-            {tiles.map((index, position) => (
+            {tiles.map((index) => (
               <button
                 key={items[index].id}
                 type="button"
                 data-testid="spotlight-tile"
                 onClick={() => go(index)}
-                className={clsx(
-                  'relative min-w-0 flex-1 overflow-hidden rounded-xl border border-solid border-white/10 bg-dark-5 p-0 text-left [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300 hover:[&_:is(img,video)]:scale-105',
-                  position >= TILES && 'hidden min-[2200px]:block'
-                )}
+                className="relative min-w-0 flex-1 overflow-hidden rounded-xl border border-solid border-white/10 bg-dark-5 p-0 text-left [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300 hover:[&_:is(img,video)]:scale-105"
               >
                 {renderTile(items[index])}
               </button>

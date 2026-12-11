@@ -13327,8 +13327,7 @@ enum LandingSpotlightSurface {
   Music
 }
 
-/// Hand-picked items at the top of a landing page (the Models hero; Music and others later), managed by
-/// moderators and their agents through api-routes/mod/landing-spotlight.
+/// Retired spotlight v1 table, no longer read or written; dropped by 20280121120200_landing_spotlight_drop.
 model LandingSpotlight {
   id             Int                     @id @default(autoincrement())
   surface        LandingSpotlightSurface @default(Models)
