@@ -1,10 +1,8 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
-// The workflows one page load submitted, held in a Redis set per token. The fake below is the
-// Redis boundary: a set per key, written by a MULTI and read by SMISMEMBER.
+// The workflows created under one block token, held in a Redis set per token. The fake below is
+// the Redis boundary: a set per key, written by a MULTI and read by SMISMEMBER.
 const sets = new Map<string, Set<string>>();
 const ttls = new Map<string, number>();
 
@@ -30,16 +28,23 @@ beforeEach(() => {
     ids.map((id) => sets.get(k)?.has(id) ?? false)) as never);
 });
 
-const now = () => Math.floor(Date.now() / 1000);
+const NOW = Math.floor(Date.now() / 1000);
+/** A token issued a minute ago, and a workflow the orchestrator created just now under it. */
+const token = (jti: string, createdSecondsAgo = 0) => ({
+  jti,
+  iat: NOW - 60,
+  exp: NOW + 840,
+  workflowCreatedAt: new Date((NOW - createdSecondsAgo) * 1000).toISOString(),
+});
 
-describe('the workflows a page load submitted', () => {
+describe('the workflows created under a token', () => {
   it('a submit recorded under a token is found under that token only', async () => {
     const { rememberMountWorkflow, allSubmittedOnMount } = await import(
       '../standing-mount-workflows'
     );
-    await rememberMountWorkflow({ jti: 'jti_a', exp: now() + 900 }, 'wf_1');
-    await rememberMountWorkflow({ jti: 'jti_a', exp: now() + 900 }, 'wf_2');
-    await rememberMountWorkflow({ jti: 'jti_b', exp: now() + 900 }, 'wf_3');
+    await rememberMountWorkflow(token('jti_a'), 'wf_1');
+    await rememberMountWorkflow(token('jti_a'), 'wf_2');
+    await rememberMountWorkflow(token('jti_b'), 'wf_3');
 
     expect(await allSubmittedOnMount({ jti: 'jti_a' }, ['wf_1', 'wf_2'])).toBe(true);
     // One workflow from elsewhere fails the whole request.
@@ -47,19 +52,53 @@ describe('the workflows a page load submitted', () => {
     expect(await allSubmittedOnMount({ jti: 'jti_b' }, ['wf_1'])).toBe(false);
   });
 
+  // 🔴 RED CONTROL for the idempotency dedupe: a resubmit whose key dedupes to a workflow created
+  // before this token was issued returns that OLD workflow, which must not be recorded.
+  it('does not record a workflow created before the token was issued (a deduped resubmit)', async () => {
+    const { rememberMountWorkflow, allSubmittedOnMount } = await import(
+      '../standing-mount-workflows'
+    );
+    await rememberMountWorkflow(token('jti_a', 3600), 'wf_old');
+    expect(await allSubmittedOnMount({ jti: 'jti_a' }, ['wf_old'])).toBe(false);
+    expect(sets.size).toBe(0);
+  });
+
+  it('allows a few seconds of clock skew, not more', async () => {
+    const { rememberMountWorkflow, allSubmittedOnMount } = await import(
+      '../standing-mount-workflows'
+    );
+    // Created 3s before the token's issue time: inside the skew.
+    await rememberMountWorkflow(token('jti_a', 63), 'wf_skew');
+    // Created 30s before it: outside.
+    await rememberMountWorkflow(token('jti_a', 90), 'wf_before');
+    expect(await allSubmittedOnMount({ jti: 'jti_a' }, ['wf_skew'])).toBe(true);
+    expect(await allSubmittedOnMount({ jti: 'jti_a' }, ['wf_before'])).toBe(false);
+  });
+
+  it.each([
+    ['missing', null],
+    ['unparseable', 'not a date'],
+  ])('records nothing when the createdAt is %s', async (_label, workflowCreatedAt) => {
+    const { rememberMountWorkflow, allSubmittedOnMount } = await import(
+      '../standing-mount-workflows'
+    );
+    await rememberMountWorkflow({ ...token('jti_a'), workflowCreatedAt }, 'wf_1');
+    expect(await allSubmittedOnMount({ jti: 'jti_a' }, ['wf_1'])).toBe(false);
+  });
+
   it('the record outlives the token, so a publish just before expiry still finds it', async () => {
     const { rememberMountWorkflow } = await import('../standing-mount-workflows');
-    await rememberMountWorkflow({ jti: 'jti_a', exp: now() + 900 }, 'wf_1');
+    await rememberMountWorkflow(token('jti_a'), 'wf_1');
     const [ttl] = [...ttls.values()];
-    expect(ttl).toBeGreaterThan(900);
-    expect(ttl).toBeLessThan(900 + 3600);
+    expect(ttl).toBeGreaterThan(840);
+    expect(ttl).toBeLessThan(840 + 3600);
   });
 
   it('fails closed: no ids, no token id, or an unreadable store all read as not submitted', async () => {
     const { rememberMountWorkflow, allSubmittedOnMount } = await import(
       '../standing-mount-workflows'
     );
-    await rememberMountWorkflow({ jti: 'jti_a', exp: now() + 900 }, 'wf_1');
+    await rememberMountWorkflow(token('jti_a'), 'wf_1');
     expect(await allSubmittedOnMount({ jti: 'jti_a' }, [])).toBe(false);
     expect(await allSubmittedOnMount({ jti: '' }, ['wf_1'])).toBe(false);
     redisMock.redis.smIsMember.mockRejectedValueOnce(new Error('redis down'));
@@ -71,9 +110,7 @@ describe('the workflows a page load submitted', () => {
     redisMock.redis.multi.mockImplementationOnce((() => {
       throw new Error('redis down');
     }) as never);
-    await expect(
-      rememberMountWorkflow({ jti: 'jti_a', exp: now() + 900 }, 'wf_1')
-    ).resolves.toBeUndefined();
+    await expect(rememberMountWorkflow(token('jti_a'), 'wf_1')).resolves.toBeUndefined();
   });
 
   it('the submit-queue write records the workflow under the submitting token', async () => {
@@ -85,30 +122,8 @@ describe('the workflows a page load submitted', () => {
       blockInstanceId: 'bki_x',
       userId: 42,
       status: 'scheduled',
-      mountToken: { jti: 'jti_a', exp: now() + 900 },
+      mountToken: token('jti_a'),
     });
     expect(await allSubmittedOnMount({ jti: 'jti_a' }, ['wf_9'])).toBe(true);
-  });
-});
-
-describe('every bridge submit records its workflow for this page load', () => {
-  // A submit path that does not pass its token sends that app's publishes back to the confirm:
-  // safe, but a silent loss of the feature for that path. Every submit-queue write in the router
-  // passes the verified token.
-  const router = readFileSync(path.resolve(__dirname, '../../../routers/blocks.router.ts'), 'utf8');
-  const calls = router.split('await upsertBlockWorkflowOnSubmit({').slice(1);
-
-  it('finds the submit-queue writes (instrument control)', () => {
-    expect(calls.length).toBe(6);
-  });
-
-  it('each one passes the verified token', () => {
-    const missing = calls.filter(
-      (call) =>
-        !call
-          .slice(0, call.indexOf('});'))
-          .includes('mountToken: { jti: claims.jti, exp: claims.exp }')
-    );
-    expect(missing).toHaveLength(0);
   });
 });

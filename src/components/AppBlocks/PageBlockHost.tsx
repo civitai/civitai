@@ -133,7 +133,10 @@ import {
 } from './ConfirmedStepConsentBody';
 import { openAlert } from '~/components/Dialog/Common/AlertDialog';
 import GuardedConfirmDialog from './GuardedConfirmDialog';
-import { CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE } from '~/shared/constants/block-scope.constants';
+import {
+  BLOCK_SPEND_SCOPE,
+  CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE,
+} from '~/shared/constants/block-scope.constants';
 import { projectSafeGenerationResource } from '~/server/schema/blocks/generation-resource-projection';
 import type { GenerationResource } from '~/shared/types/generation.types';
 import type { BlockUploadedImageInfo } from './BlockImageUploadModal';
@@ -2697,6 +2700,8 @@ export function PageBlockHost({
   // Publishing without asking (`publishStandingConsent.ts`): the workflows THIS mount submitted,
   // fed only from the host's own submit replies, and a one-at-a-time latch.
   const publishStandingFlagOn = useOptionalFeatureFlags()?.appPublishStandingConsent === true;
+  // The opt-in is stored on the viewer's spend grant, so it can only save where spending is granted.
+  const publishStandingSpendGranted = grantedScopes.includes(BLOCK_SPEND_SCOPE);
   const submittedThisMountRef = useRef<Set<string>>(new Set());
   const standingPublishInFlightRef = useRef(false);
   const publishStandingUtils = trpc.useUtils();
@@ -3149,7 +3154,10 @@ export function PageBlockHost({
             // The opt-in, unchecked, only where it may be offered and can save: it binds to the
             // version this tab runs, so a surface without one does not show it.
             message:
-              publishStandingFlagOn && !reviewMode && versionSha != null ? (
+              publishStandingFlagOn &&
+              !reviewMode &&
+              versionSha != null &&
+              publishStandingSpendGranted ? (
                 <PublishConfirmBody
                   message={text}
                   appName={appName ?? null}
@@ -3233,6 +3241,7 @@ export function PageBlockHost({
     publishGenerationOutputsMutation,
     reportNoToken,
     publishStandingFlagOn,
+    publishStandingSpendGranted,
     reviewMode,
     publishStandingUtils,
     showPublishStandingNotice,

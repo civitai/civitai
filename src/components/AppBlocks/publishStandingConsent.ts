@@ -28,10 +28,11 @@ export function readFrameActivation(iframe: HTMLIFrameElement | null): FrameActi
  * the confirm.
  *
  * - `flagOn`: the viewer's client flag (the server checks its own copy).
+ * - not `reviewMode`: a review mount always asks.
  * - `activation`: a real gesture in this frame (bound: a remembered consent never publishes from
  *   a timer, on load, or from a background call).
- * - every named workflow was SUBMITTED from this page since it loaded (`submitted`), never one
- *   the app only queried: an app cannot reach back to older outputs without a confirm.
+ * - at least one workflow is named, and every one was SUBMITTED from this page since it loaded
+ *   (`submitted`), never one the app only queried.
  * - `inFlight`: one standing publish at a time.
  */
 export function mayTryPublishStanding(opts: {

@@ -1,21 +1,41 @@
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 
 /**
- * The workflows submitted through the bridge under one block token, i.e. by one page load of an
- * app (a token is minted per mount; a refresh mints a new one). A publish without a per-publish
- * confirm may name only these: older outputs of the same viewer and app still publish, but only
- * through the confirm.
+ * The workflows CREATED through the bridge under one block token. A token is minted when a page
+ * loads and again on every refresh or consent change, so this is per token, not per page load.
+ * A publish without a per-publish confirm may name only these: older outputs of the same viewer
+ * and app still publish, but only through the confirm.
  */
-type MountToken = { jti: string; exp: number };
+type MountToken = {
+  jti: string;
+  iat: number;
+  exp: number;
+  /** The orchestrator's createdAt for the submitted workflow. */
+  workflowCreatedAt?: string | Date | null;
+};
 
 const key = (jti: string) => `${REDIS_KEYS.BLOCKS.STANDING_MOUNT_WORKFLOWS}:${jti}` as const;
 
 /** Outlives the token by a margin, so a publish made just before expiry still finds its submit. */
 const MARGIN_SECONDS = 600;
 
+/** Clock skew allowed between the token's issue time and the orchestrator's createdAt. */
+const SKEW_SECONDS = 5;
+
+/**
+ * Only a workflow created after this token was issued. A submit can return an EXISTING workflow
+ * (an idempotency key dedupes to an earlier one), and that one belongs to an earlier load.
+ * A missing or unreadable createdAt records nothing.
+ */
+function createdUnderToken(token: MountToken): boolean {
+  if (token.workflowCreatedAt == null) return false;
+  const created = new Date(token.workflowCreatedAt).getTime();
+  return Number.isFinite(created) && created / 1000 >= token.iat - SKEW_SECONDS;
+}
+
 /** Best-effort: a lost write only sends that workflow's publish back to the confirm. */
 export async function rememberMountWorkflow(token: MountToken, workflowId: string): Promise<void> {
-  if (!token.jti || !workflowId) return;
+  if (!token.jti || !workflowId || !createdUnderToken(token)) return;
   const ttl = Math.max(60, Math.ceil(token.exp - Date.now() / 1000)) + MARGIN_SECONDS;
   try {
     await redis

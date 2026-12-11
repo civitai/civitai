@@ -839,6 +839,7 @@ export function claimBlockStandingPublishSlot(
  * this many images per (viewer, app) per window, fail closed. Charged with the call's image count
  * before any image is minted; a call that would cross it is refused whole.
  */
+// Policy values, like the call cap above: a change is a product decision, and the tests pin both.
 export const BLOCK_STANDING_PUBLISH_IMAGE_LIMIT_MAX = 20;
 
 export function claimBlockStandingPublishImages(

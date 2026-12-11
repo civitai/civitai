@@ -354,6 +354,15 @@ describe('PageBlockHost — the opt-in on the confirm', () => {
     });
   });
 
+  test('not offered where the viewer has not granted this app spending, since it could never save', async () => {
+    publishMutate.mockResolvedValue({ imageIds: [1] });
+    await mountReady({ declaredScopes: ['images:read'] });
+
+    postFromBlock('PUBLISH_GENERATION_OUTPUTS', { requestId: 'rq_d', workflowId: 'wf_d' });
+    await expect.element(page.getByRole('button', { name: 'Publish' })).toBeVisible();
+    expect(page.getByTestId('block-publish-standing-checkbox').elements()).toHaveLength(0);
+  });
+
   test('not offered where the tab runs no known version, since it could never save', async () => {
     publishMutate.mockResolvedValue({ imageIds: [1] });
     await mountReady({ versionSha: null as unknown as string });

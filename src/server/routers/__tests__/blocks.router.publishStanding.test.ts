@@ -344,7 +344,7 @@ describe('blocks.publishGenerationOutputsStanding — the opt-in', () => {
     expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
   });
 
-  it('refuses the 6th publish in the window: the burst bucket is the bound', async () => {
+  it('refuses, publishing nothing, once the call cap for the window is spent', async () => {
     mockClaimStandingPublishSlot.mockResolvedValue(false);
     await expect(standing()).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
     expect(mockGetWorkflow).not.toHaveBeenCalled();
