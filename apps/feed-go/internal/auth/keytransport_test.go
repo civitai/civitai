@@ -111,7 +111,7 @@ func TestPersonalKeyAuthClassifiesAsTheApp(t *testing.T) {
 	isWebhook := func(v string) bool { return v == f.WebhookToken }
 	for _, c := range f.CredentialCases {
 		t.Run(c.Name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, c.URL, nil)
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, c.URL, nil)
 			if c.Authorization != nil {
 				req.Header.Set("Authorization", *c.Authorization)
 			}
@@ -129,7 +129,7 @@ func TestPersonalKeyAuthClassifiesAsTheApp(t *testing.T) {
 	}
 	// The request labels as LabelsFor reads them off a request.
 	for _, c := range f.UACases {
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 		if c.UA != nil {
 			req.Header.Set("User-Agent", *c.UA)
 		}
@@ -138,7 +138,7 @@ func TestPersonalKeyAuthClassifiesAsTheApp(t *testing.T) {
 		}
 	}
 	for _, c := range f.RouteCases {
-		req := httptest.NewRequest(http.MethodGet, c.URL, nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, c.URL, nil)
 		if got := LabelsFor(req).RouteGroup; got != c.Group {
 			t.Errorf("route group of %q = %q, want %q", c.URL, got, c.Group)
 		}
