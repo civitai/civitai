@@ -1,9 +1,9 @@
 import { env } from '~/env/server';
 import { isImpersonationCut } from '~/server/auth/impersonation-cut';
 import { dbWrite } from '~/server/db/client';
-import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { getGrantedScopes } from '~/server/services/blocks/scope-grant.service';
+import { isImpersonationBrakeOn } from '~/server/services/blocks/staff-act-as.service';
 import type { SignBlockTokenInput } from '~/server/services/block-token.service';
 import type { Session } from '~/types/session';
 
@@ -25,7 +25,8 @@ export function sessionImpersonation(
 
 /**
  * Whether an impersonated session may open this app as `userId`: the brake is on for the
- * moderator, and the app is first-party or the user already holds a current grant or install.
+ * moderator, and the app is owned by a staff act-as account or the user already holds a current
+ * grant or install.
  * Anything unreadable refuses.
  */
 export async function admitImpersonatedMint(args: {
@@ -33,11 +34,7 @@ export async function admitImpersonatedMint(args: {
   userId: number;
   appBlockId: string;
 }): Promise<boolean> {
-  const moderatorId = String(args.impersonation.impersonatedBy);
-  const brake = await readFliptBoolean(FLIPT_FEATURE_FLAGS.APP_BLOCKS_IMPERSONATION, moderatorId, {
-    userId: moderatorId,
-  });
-  if (brake !== true) return false;
+  if (!(await isImpersonationBrakeOn(args.impersonation.impersonatedBy))) return false;
 
   // primary: a check guarding a credential mint; an uninstall just written must refuse.
   const block = await dbWrite.appBlock.findUnique({

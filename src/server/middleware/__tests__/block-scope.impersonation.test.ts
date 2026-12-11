@@ -460,4 +460,44 @@ describe('a staff act-as token', () => {
     expect(res.statusCode).toBe(403);
     expect(handler).not.toHaveBeenCalled();
   });
+
+  // The legacy app-storage routes (REST app-storage/set and delete) declare apps:storage:write.
+  const legacyWrite = async (impersonation: unknown, method: 'POST' | 'DELETE' = 'POST') => {
+    const { token } = await mint({
+      scopes: ['apps:storage:write'],
+      impersonation: impersonation as never,
+    });
+    const { handler, wrapped } = route('apps:storage:write');
+    const res = makeRes();
+    await wrapped(makeReq(token, method, []), res);
+    return { status: res.statusCode, ran: handler.mock.calls.length > 0 };
+  };
+
+  it.each([
+    ['the brake is off', () => brakeMock.mockResolvedValue(false)],
+    ['the brake is unreadable', () => brakeMock.mockResolvedValue(null)],
+    ['the brake read throws', () => brakeMock.mockRejectedValue(new Error('flipt down'))],
+    ['the moderator is off the list', () => setEnv({ STAFF_ACT_AS_MODERATORS: [] })],
+    ['the account is off the list', () => setEnv({ STAFF_ACT_AS_ACCOUNTS: [] })],
+  ])('a legacy storage set and delete are refused at use when %s', async (_n, arrange) => {
+    setEnv({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [USER] });
+    arrange();
+    const staffImp = { ...imp(), staffActAs: true };
+    expect(await legacyWrite(staffImp, 'POST')).toEqual({ status: 403, ran: false });
+    expect(await legacyWrite(staffImp, 'DELETE')).toEqual({ status: 403, ran: false });
+    brakeMock.mockReset();
+    brakeMock.mockResolvedValue(true);
+  });
+
+  it('a legacy storage write runs while the pair holds and the brake is on', async () => {
+    setEnv({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [USER] });
+    expect(await legacyWrite({ ...imp(), staffActAs: true })).toEqual({ status: 200, ran: true });
+  });
+
+  it('a legacy storage write without impersonation never reads the brake', async () => {
+    setEnv({ STAFF_ACT_AS_MODERATORS: [], STAFF_ACT_AS_ACCOUNTS: [] });
+    brakeMock.mockResolvedValue(false);
+    expect(await legacyWrite(null)).toEqual({ status: 200, ran: true });
+    brakeMock.mockResolvedValue(true);
+  });
 });

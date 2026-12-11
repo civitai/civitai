@@ -165,7 +165,6 @@ export default AuthedEndpoint(
         submittedByUserId: user.id,
         // Moderator overrides (another owner's app) only on a session: the `civitai login` token
         // carries no moderator rights here either (`withModeratorRightsFor`), as on the CLI route.
-        // A view-as session never carries them, whoever is viewed.
         submitterIsModerator:
           session?.impersonatedBy == null &&
           !!withModeratorRightsFor(user, getRequestCredential(req))?.isModerator,

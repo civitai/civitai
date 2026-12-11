@@ -825,19 +825,21 @@ async function refuseRevokedStaffActAsDocWrite(
   claims: Pick<BlockTokenClaims, 'impersonatedBy' | 'staffActAs' | 'sub'>,
   op: string | undefined
 ): Promise<BlockScopeRefusal | null> {
-  if (claims.impersonatedBy === undefined || claims.staffActAs !== true) return null;
   if (op === undefined || !STAFF_ACT_AS_DOC_WRITE_OPS.has(op)) return null;
-  const { isImpersonationBrakeOn, isStaffActAsPair } = await import(
+  return refuseRevokedStaffActAsWrite(claims);
+}
+
+/** A staff act-as write re-checks the pair and the brake at use; unreadable refuses. */
+async function refuseRevokedStaffActAsWrite(
+  claims: Pick<BlockTokenClaims, 'impersonatedBy' | 'staffActAs' | 'sub'>
+): Promise<BlockScopeRefusal | null> {
+  if (claims.impersonatedBy === undefined || claims.staffActAs !== true) return null;
+  const { isStaffActAsStillAllowed } = await import(
     '~/server/services/blocks/staff-act-as.service'
   );
   const userId = parseSubjectUserId(claims.sub);
-  if (
-    userId !== null &&
-    isStaffActAsPair(claims.impersonatedBy, userId) &&
-    (await isImpersonationBrakeOn(claims.impersonatedBy))
-  ) {
+  if (userId !== null && (await isStaffActAsStillAllowed(claims.impersonatedBy, userId)) === true)
     return null;
-  }
   return {
     kind: 'context_binding',
     status: 403,
@@ -2472,6 +2474,13 @@ export function withBlockScope(handler: NextApiHandler, opts: WithBlockScopeOpts
       const op = opts.docOp?.(req, claims);
       const refusal =
         refuseImpersonatedDocOp(claims, op) ?? (await refuseRevokedStaffActAsDocWrite(claims, op));
+      if (refusal) {
+        sendRefusal(req, res, opts, refusal);
+        return;
+      }
+    }
+    if (opts.requiredScope === 'apps:storage:write') {
+      const refusal = await refuseRevokedStaffActAsWrite(claims);
       if (refusal) {
         sendRefusal(req, res, opts, refusal);
         return;
