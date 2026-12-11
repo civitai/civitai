@@ -122,6 +122,20 @@ describe('updateCollectionItemsStatus, rejecting', () => {
     expect(updatedIds).toEqual([SUBMITTED_ITEM]);
   });
 
+  it('keeps your own contest entry as REJECTED', async () => {
+    dbMock.dbWrite.collection.findUnique.mockResolvedValue({
+      id: COLLECTION_ID,
+      type: 'Image',
+      mode: 'Contest',
+      name: 'Contest',
+      metadata: {},
+    } as never);
+    await reject([OWN_ITEM]);
+
+    expect(dbMock.dbWrite.collectionItem.deleteMany).not.toHaveBeenCalled();
+    expect(updatedIds).toEqual([OWN_ITEM]);
+  });
+
   it('writes no status when every entry was removed', async () => {
     await reject([OWN_ITEM]);
 

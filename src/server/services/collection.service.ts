@@ -3842,8 +3842,9 @@ export const updateCollectionItemsStatus = async ({
   // Rejecting an entry you added yourself removes it. A REJECTED row records a decision about
   // someone else's submission (it blocks a resubmit and carries the reason they are sent); on
   // your own entry it only hides it, and leaves it counted as saved. An auto-featured row stays
-  // a tombstone, as in `removeCollectionItem`.
-  if (isRejection && !isSystem) {
+  // a tombstone, as in `removeCollectionItem`. Contests keep the row: the daily-challenge job
+  // refunds paid review fees from REJECTED entries.
+  if (isRejection && !isSystem && collection.mode !== CollectionMode.Contest) {
     const ownItems = priorItems.filter((item) => item.addedById === userId);
     const autoFeatureUserId = ownItems.length ? await getAutoFeatureUserId() : null;
     const removable = ownItems.filter((item) => !isAutoFeaturedRow(item, autoFeatureUserId));
