@@ -112,10 +112,16 @@ beforeEach(() => {
   }));
 });
 
-const itemIdsAfter = async (cursor: number, user: object = SUBMITTER) =>
+const itemIdsAfter = async (cursor: number, user: object = SUBMITTER, sort?: string) =>
   (
     await getCollectionItemsByCollectionId({
-      input: { collectionId: COLLECTION_ID, limit: 10, browsingLevel: 3, cursor: String(cursor) },
+      input: {
+        collectionId: COLLECTION_ID,
+        limit: 10,
+        browsingLevel: 3,
+        cursor: String(cursor),
+        sort,
+      },
       user: user as never,
       requireRead: true,
     } as never)
@@ -129,6 +135,12 @@ describe('the page cursor', () => {
   it("answers a submitter's cursor naming someone else's item as one naming no item", async () => {
     // A Private collection the viewer may only submit to: they list their own items.
     expect(await itemIdsAfter(2)).toEqual(await itemIdsAfter(999));
+  });
+
+  it("answers a submitter's sorted cursor naming someone else's item as one naming no item", async () => {
+    expect(await itemIdsAfter(2, SUBMITTER, 'Recently Added')).toEqual(
+      await itemIdsAfter(999, SUBMITTER, 'Recently Added')
+    );
   });
 
   it("answers a cursor naming another collection's item as one naming no item", async () => {

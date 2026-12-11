@@ -318,13 +318,13 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
     keyset = !anchor
       ? { id: { in: [] } }
       : anchor.createdAt === null
-      ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
-      : {
-          OR: [
-            { createdAt: anchor.createdAt, id: { lte: cursor } },
-            { createdAt: { lt: anchor.createdAt } },
-          ],
-        };
+        ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
+        : {
+            OR: [
+              { createdAt: anchor.createdAt, id: { lte: cursor } },
+              { createdAt: { lt: anchor.createdAt } },
+            ],
+          };
   }
 
   // Optional case-insensitive name search (additive — `query` is omitted by every
