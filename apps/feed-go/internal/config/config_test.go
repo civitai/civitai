@@ -452,6 +452,24 @@ func TestLoadUserCreatorServeSSRDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS is off unless set to a true value (DESIGN.md §27.5), and needs
+// nothing else to load: without the primary pool a block-list miss still hands back.
+func TestLoadHiddenPrefsServeFieldMissDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HiddenPrefsServeFieldMiss != want {
+			t.Errorf("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS=%q -> %v, want %v", in, c.HiddenPrefsServeFieldMiss, want)
+		}
+	}
+}
+
 // FEED_GO_HIDDEN_PREFS_SERVE_SSR is off unless set to a true value (DESIGN.md §27).
 func TestLoadHiddenPrefsServeSSRDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {

@@ -4,7 +4,10 @@
 // viewer's hidden-preferences hash (`packed:user:<id>:hidden-prefs`, the civitai account's, -1, for a
 // signed-out viewer) and the moderated-tags list (`packed:system:moderated_tags`). It answers only when
 // both hold everything the answer is built from; everything else is a named fallback, handed to the
-// Node app, which reads the database for what is missing and writes it back. It never writes.
+// Node app, which reads the database for what is missing and writes it back. With Deps.FillMisses
+// (FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS, default off) a missing field is instead read from its
+// createUserCache callback's own query (fill.go), as Node reads it, and the answer is built from it. It
+// never writes.
 //
 // testdata/golden/hidden-prefs (gen-hidden-prefs.mjs, the real service over the same bytes) holds the
 // answers.
@@ -15,6 +18,7 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -52,8 +56,9 @@ var Fields = []string{
 const (
 	// ReasonHashFailed: the HGETALL failed. Node reads every preference from the database.
 	ReasonHashFailed = "hidden-prefs-hash-failed"
-	// ReasonFieldMiss: a field the hash does not hold, or one that is empty or does not unpack (Node's
-	// packed hGetAll skips it). Node reads it from the database and writes it back.
+	// ReasonFieldMiss: a field the hash does not hold, or one that is empty, null or does not unpack
+	// (Node's packed hGetAll skips it), and Deps.FillMisses cannot read it (off, or a block list with no
+	// Primary). Node reads it from the database and writes it back.
 	ReasonFieldMiss = "hidden-prefs-field-miss"
 	// ReasonModeratedMiss: no moderated-tags entry (or one that does not unpack), or a failed read.
 	// Node rebuilds the list (an in-process memo, else the database).
@@ -64,6 +69,9 @@ const (
 	ReasonShape = "hidden-prefs-shape"
 	// ReasonValue: a value superjson writes otherwise than this service (jspack.Wire).
 	ReasonValue = "hidden-prefs-value"
+	// ReasonFillFailed: with Deps.FillMisses, a missing field's database read failed (or ran out of the
+	// request budget). Node answers (it reads the database again).
+	ReasonFillFailed = "hidden-prefs-fill-failed"
 )
 
 // Cache reads the cache cluster. Read only: this package never writes.
@@ -72,11 +80,25 @@ type Cache interface {
 	Get(ctx context.Context, key string) *redis.StringCmd
 }
 
+// Querier is a database read (a *pgxpool.Pool).
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // Deps are what Serve reads.
 type Deps struct {
 	Cache Cache
 	// Prefix is prepended to every key (config.CacheKeyPrefix: CACHE_KEY_NAMESPACE outside production).
 	Prefix string
+	// FillMisses is FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS (default off): a field the hash does not hold
+	// (absent, empty, null or not unpacking) is read from its createUserCache callback's query (fill.go)
+	// instead of the ReasonFieldMiss hand-back. Nothing is written back.
+	FillMisses bool
+	// Replica is Node's dbRead: every fill but the two block lists'.
+	Replica Querier
+	// Primary is Node's dbWrite: the block lists' fills (BlockedUsers, BlockedByUsers). Nil (the primary
+	// pool not opened): a block-list miss is still ReasonFieldMiss.
+	Primary Querier
 }
 
 // HashKey is the viewer's hidden-preferences hash (without the deployment prefix): getUserPrefsHashKey.
@@ -104,18 +126,29 @@ func Serve(ctx context.Context, d *Deps, userID int, compact bool) (any, error) 
 		return nil, fallback.Wrap(ReasonHashFailed, err)
 	}
 	lists := make(map[string][]any, len(Fields))
+	var missing []string
 	for _, f := range Fields {
 		raw, ok := hash[f]
+		var v any
+		miss := ""
 		if !ok || raw == "" {
-			return nil, fallback.Newf(ReasonFieldMiss, "%s", f)
+			miss = f
+		} else {
+			var err error
+			// Node's packed hGetAll skips a field that does not unpack, and its `??` takes null as a
+			// miss: either way it reads the database.
+			if v, err = jspack.DecodeBigInt([]byte(raw)); err != nil {
+				miss = f + " does not unpack"
+			} else if v == nil {
+				miss = f + " is null"
+			}
 		}
-		v, err := jspack.DecodeBigInt([]byte(raw))
-		if err != nil {
-			return nil, fallback.Newf(ReasonFieldMiss, "%s does not unpack", f)
-		}
-		if v == nil {
-			// Node's `??` takes null as a miss and reads the database.
-			return nil, fallback.Newf(ReasonFieldMiss, "%s is null", f)
+		if miss != "" {
+			if !d.canFill(f) {
+				return nil, fallback.Newf(ReasonFieldMiss, "%s", miss)
+			}
+			missing = append(missing, f)
+			continue
 		}
 		arr, isArr := v.([]any)
 		if !isArr {
@@ -137,6 +170,11 @@ func Serve(ctx context.Context, d *Deps, userID int, compact bool) (any, error) 
 	moderated, isArr := modV.([]any)
 	if !isArr {
 		return nil, fallback.Newf(ReasonShape, "moderated tags are a %T", modV)
+	}
+	if len(missing) > 0 {
+		if err := d.fill(ctx, userID, missing, lists, moderated); err != nil {
+			return nil, err
+		}
 	}
 
 	hiddenImages := append(idEntries(lists[FieldHiddenImages]), lists[FieldImplicitImages]...)

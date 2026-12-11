@@ -1565,8 +1565,11 @@ func run(log *slog.Logger) error {
 		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
 		UserCreatorServeSSR: cfg.UserCreatorServeSSR,
 		// FEED_GO_HIDDEN_PREFS_SERVE_SSR: a page's hiddenPreferences.getHidden prefetch, read from the
-		// viewer's hidden-preferences hash and the moderated-tags entry, never written.
-		HiddenPrefs:         &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		// viewer's hidden-preferences hash and the moderated-tags entry, never written. With
+		// FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS a missing field is read as Node fills it: the replica,
+		// and the primary for the block lists (nil when it is not opened: such a miss still hands back).
+		HiddenPrefs: &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix,
+			FillMisses: cfg.HiddenPrefsServeFieldMiss, Replica: pool, Primary: primary},
 		HiddenPrefsServeSSR: cfg.HiddenPrefsServeSSR,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
@@ -1854,7 +1857,8 @@ func run(log *slog.Logger) error {
 	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil)
 	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator,
 		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR)
-	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR)
+	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR,
+		"FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", cfg.HiddenPrefsServeFieldMiss, "block_list_fill_primary", primary != nil)
 	log.Info("public model.getActiveSales", "FEED_GO_SERVE_ACTIVE_SALES", cfg.ServeActiveSales)
 	log.Info("public storyline.getForPosts", "FEED_GO_SERVE_STORYLINE_POSTS", cfg.ServeStorylinePosts,
 		"storylines_flag_read", storylinesFlag != nil)

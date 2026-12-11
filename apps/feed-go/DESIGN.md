@@ -7637,7 +7637,8 @@ therefore never receives the signed-out (`-1`) lists.
 | `hidden-prefs-wire-shape`                           | the shape header absent, or neither `compact` nor `legacy`                                                                                               |
 | `hidden-prefs-viewer`                               | the page's own viewer (`x-feed-go-ssr-viewer`: its session's user id, or `anon`) is absent or is not the viewer resolved here from the forwarded session |
 | `hidden-prefs-hash-failed`                          | the HGETALL failed (Node reads the database)                                                                                                             |
-| `hidden-prefs-field-miss`                           | a field absent, empty, null or not unpacking (Node reads the database and writes it back)                                                                |
+| `hidden-prefs-field-miss`                           | a field absent, empty, null or not unpacking (Node reads the database and writes it back); with `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS` only a block-list field with the primary pool not opened (§27.5) |
+| `hidden-prefs-fill-failed`                          | `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS`: a missing field's database read failed or ran out of the request budget                                        |
 | `hidden-prefs-moderated-miss`                       | the moderated list absent, unreadable or not unpacking (Node rebuilds it)                                                                                |
 | `hidden-prefs-shape`                                | a field or the list that is not an array, a user or tag entry that is not an object, or (compact) an implicit entry that is not an object                |
 | `hidden-prefs-value`                                | a value superjson writes otherwise than the writer here (`jspack.Wire`)                                                                                  |
@@ -7656,10 +7657,12 @@ app's flag off, or this switch.
 
 `testdata/golden/hidden-prefs/cases.json` (written by `gen-hidden-prefs.mjs`) runs the REAL
 `getAllHiddenForUser`, with the cache cluster and the database replaced by in-memory stores of the
-case's bytes, for seven specs, each in both wire shapes (`<spec>/compact`: the router's `compact: true`,
+case's bytes, for ten specs, each in both wire shapes (`<spec>/compact`: the router's `compact: true`,
 so toCompactHiddenPreferences runs): signed out, a full signed-in viewer, a moderator, nothing hidden,
-an entry already holding `hidden`, implicit entries whose `tagId` is `0`, null or absent, and a field
-missing (handed back here in both shapes; it records Node's database read and write-back).
+an entry already holding `hidden`, implicit entries whose `tagId` is `0`, null or absent, and four
+field misses (a field missing, the whole hash missing, only the implicit images missing, a null field:
+handed back here in both shapes with `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS` off, served with it on,
+§27.5; each records Node's database rows, reads and write-back).
 `TestHiddenPrefsSSRGolden` requires the envelope inside Node's superjson body, byte for byte, for all
 twelve served cases, from the same bytes, with and without the crawler header; `feed-go-ssr-prefetch-query.test.ts`
 pins that the app names the shape from its own features; `TestHiddenPrefsSSRGoldenHandBacks` and
@@ -7669,6 +7672,31 @@ Known divergences: none in the body. Node's cache-health counters and spans coun
 still answers. The answer is as fresh as the hash Node itself reads: every write path drops the field it
 changes (`refreshCache`), and a dropped field is a hand-back here, so a page never sees an answer Node
 would have rebuilt.
+
+### 27.5 Missing fields (`FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS`, default off)
+
+`hidden-prefs-field-miss` was the route's largest hand-back: the hash is built lazily, field by field
+(each `createUserCache` fill writes only its own field, the hash's TTL is set `NX` on the first one and
+it expires whole, and every write path drops the field it changes), so a viewer whose hash has expired,
+or holds only the fields another reader filled (`getHiddenOrBlockedUserIds` fills three), is handed
+back. With the switch on, `hiddenprefs.Serve` reads each missing field (absent, empty, null or not
+unpacking, as Node's `??` misses it) from its callback's own query, as `getAllHiddenForUsersCached`
+does (`internal/hiddenprefs/fill.go`): the hidden tags, images, models, 3D models and users from the
+replica (`dbRead`), the two block lists from the primary (`dbWrite`; with the primary pool not opened
+such a miss still hands back), all in parallel, then the implicit images (`getVotedHideImages`: the
+viewer's `applied = false` up-votes on any resolved hidden tag or moderated tag, those on a hidden tag
+first, then those on a moderated tag, a vote on a tag in both listed twice; no tag ids, no query). The
+findMany callbacks are written as the SQL Prisma sends (no `ORDER BY`, as Node's has none, so the rows
+come in the order the same query returns them to Node). Nothing is written back: Node's fill writes the
+field and sets the TTL, this port leaves both to Node's next reader. A failed read is
+`hidden-prefs-fill-failed`. The moderated list's miss is still `hidden-prefs-moderated-miss`, and an
+unreadable hash `hidden-prefs-hash-failed`.
+
+`gen-hidden-prefs.mjs` records each fill case's rows (`db`) and the queries Node sent;
+`TestHiddenPrefsSSRGoldenFieldMissFilled` requires Node's body byte for byte from the same rows for a
+field missing, the whole hash missing, only the implicit images missing and a null field, in both
+shapes, by the same queries on the same database (the implicit read with Node's tag ids), with nothing
+written; `TestHiddenPrefsSSRFieldMissFillHandBacks` the fill's hand-backs.
 
 ## 28. `model.getActiveSales` (tRPC; served only behind `FEED_GO_SERVE_ACTIVE_SALES`, default off)
 

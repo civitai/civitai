@@ -210,6 +210,12 @@ type Config struct {
 	// `hiddenPreferences.getHidden` prefetch on the internal SSR serve endpoint (DESIGN.md §27). Off,
 	// every request there is the `hidden-prefs-ssr-off` hand-back and the page runs Node's resolver.
 	HiddenPrefsServeSSR bool
+	// HiddenPrefsServeFieldMiss is FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS (default off): with
+	// HiddenPrefsServeSSR, a field the viewer's hidden-preferences hash does not hold is read from its
+	// createUserCache callback's query (the replica; the primary for the two block lists, so a block-list
+	// miss still hands back when the primary pool is not opened) instead of the hidden-prefs-field-miss
+	// hand-back (DESIGN.md §27.5). Nothing is written back.
+	HiddenPrefsServeFieldMiss bool
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -1078,6 +1084,7 @@ func Load() (*Config, error) {
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),
 		HiddenPrefsServeSSR:              boolEnv("FEED_GO_HIDDEN_PREFS_SERVE_SSR", false),
+		HiddenPrefsServeFieldMiss:        boolEnv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),

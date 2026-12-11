@@ -257,6 +257,61 @@ const SPECS = [
     moderated: MODERATED_TAGS,
     db: { model3DEngagement: [] },
   },
+  // Served with FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS (feed-go reads the same rows; its tests assert
+  // the queries): no hash at all (every field read from the database, the implicit images last, from
+  // the filled hidden tags and the moderated ids; a vote on a tag both hidden and moderated is listed
+  // twice, one on neither dropped), only the implicit images missing, and a null field.
+  {
+    name: 'all-fields-miss',
+    viewer: { id: 107 },
+    fields: {},
+    moderated: MODERATED_TAGS,
+    db: {
+      '"TagEngagement"': [
+        { id: 301, name: 'anime' },
+        { id: 5, name: 'nudity' },
+      ],
+      imageEngagement: [{ imageId: 8001 }, { imageId: 8002 }],
+      modelEngagement: [{ modelId: 7001 }, { modelId: 7002 }],
+      model3DEngagement: [{ model3dId: 9001 }],
+      'ORDER BY ue."createdAt" DESC': [
+        { id: 1201, username: 'quiet' },
+        { id: 1202, username: null },
+      ],
+      'ue."targetUserId" = ': [{ id: 1401, username: 'blocker' }],
+      'u."id" = ue."targetUserId"': [{ id: 1301, username: 'blocked' }],
+      tagsOnImageVote: [
+        { imageId: 8101, tagId: 5 },
+        { imageId: 8102, tagId: 301 },
+        { imageId: 8103, tagId: 999 },
+        { imageId: 8104, tagId: 9 },
+      ],
+    },
+  },
+  {
+    name: 'implicit-miss',
+    viewer: { id: 108 },
+    fields: (() => {
+      const f = fullFields();
+      delete f['hidden-images-implicit'];
+      return f;
+    })(),
+    moderated: MODERATED_TAGS,
+    db: {
+      tagsOnImageVote: [
+        { imageId: 8301, tagId: 302 },
+        { imageId: 8302, tagId: 112 },
+        { imageId: 8303, tagId: 301 },
+      ],
+    },
+  },
+  {
+    name: 'null-field',
+    viewer: { id: 109 },
+    fields: fullFields({ 'hidden-users-5': null }),
+    moderated: MODERATED_TAGS,
+    db: { 'ORDER BY ue."createdAt" DESC': [{ id: 1501, username: 'filled' }] },
+  },
 ];
 
 // Every spec in both wire shapes: `compact` is the request's `hiddenPrefsCompact` feature (the
@@ -297,6 +352,7 @@ for (const spec of RUNS) {
       packed: Buffer.from(pack(spec.moderated)).toString('base64'),
       value: mark(spec.moderated),
     },
+    db: spec.db ?? null,
     reads: current.reads,
     writes: current.writes,
     queries: current.queries,
