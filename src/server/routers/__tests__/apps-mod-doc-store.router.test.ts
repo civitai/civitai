@@ -520,11 +520,11 @@ describe('listReported: the cross-app queue', () => {
     const t0 = Date.now();
     const read: string[] = [];
     vi.spyOn(h.mod, 'listReported').mockImplementation(async (appId, ns, opts) => {
-      const nth = read.push(appId);
-      const rows = await real(appId, ns, opts);
-      // The first app's read "takes" the whole budget: the clock is past the deadline after it.
-      if (nth === 1) vi.setSystemTime(t0 + MOD_QUEUE_DEADLINE_MS + 1);
-      return rows;
+      // The clock passes the deadline as the SECOND read starts: both concurrency slots have
+      // already passed the deadline check, and the third app checks only once one of them
+      // finishes, whichever finishes first (a real pool runs them in parallel).
+      if (read.push(appId) === 2) vi.setSystemTime(t0 + MOD_QUEUE_DEADLINE_MS + 1);
+      return real(appId, ns, opts);
     });
     vi.useFakeTimers({ toFake: ['Date'], now: t0 });
     try {
