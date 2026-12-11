@@ -235,6 +235,7 @@ import { restoreUserImages } from '~/server/jobs/restore-user-images';
 import { expireStrikesJob, processTimedUnmutesJob } from '~/server/jobs/process-strikes';
 import { processEnqueuedComicPanelsJob } from '~/server/jobs/process-enqueued-comic-panels';
 import { treeFarmLineJob } from '~/server/jobs/tree-farm-line';
+import { treeFarmAutoHangJob } from '~/server/jobs/tree-farm-auto-hang';
 import { crucibleJobs } from '~/server/jobs/finalize-crucibles';
 import { crucibleSyncJobs } from '~/server/jobs/sync-crucible-scores';
 import { crucibleEntryAcceptedJob } from '~/server/jobs/crucible-entry-accepted';
@@ -450,6 +451,7 @@ export const jobs: Job[] = [
   watchOpenNowpaymentsJob,
   processEnqueuedComicPanelsJob,
   treeFarmLineJob,
+  treeFarmAutoHangJob,
   auditRemixSourcesJob,
   dedupeOfficialUploadsJob,
   announcementDismissalCleanupJob,
