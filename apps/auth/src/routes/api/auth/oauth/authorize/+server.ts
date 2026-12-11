@@ -213,17 +213,6 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   const { user } = authorizing;
   const lineage = authorizing.lineage;
 
-  // The consent page's Approve and the chooser's pick name the account chosen. A request that would issue for
-  // another (its pick expired or was lost, or the hub session was switched in another tab) goes back to where
-  // the choice was made. The field is only compared, never used as the account.
-  if (params.account !== undefined && params.account !== String(user.id)) {
-    accountChooserTotal.inc({ outcome: 'account_mismatch' });
-    const request = Object.fromEntries(
-      Object.entries(params).filter(([key]) => !APPROVAL_FIELDS.has(key))
-    );
-    redirect(303, hubPath(isApproval ? '/login/oauth/authorize' : '/choose', request));
-  }
-
   // Rate limit by user id.
   if (!(await checkOAuthRateLimit('authorize', String(user.id)))) {
     return rateLimitedResponse(
@@ -245,6 +234,21 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
       'invalid_request',
       'prompt=none cannot be combined with other prompt values'
     );
+  }
+
+  // The consent page's Approve and the chooser's pick name the account chosen. A request that would issue for
+  // another (its pick expired or was lost, or the hub session was switched in another tab) goes back to where
+  // the choice was made. The field is only compared, never used as the account.
+  if (params.account !== undefined && params.account !== String(user.id)) {
+    accountChooserTotal.inc({ outcome: 'account_mismatch' });
+    if (prompt.has('none'))
+      return failToClient('login_required', 'The chosen account is not signed in');
+    const request = Object.fromEntries(
+      Object.entries(params).filter(([key]) => !APPROVAL_FIELDS.has(key))
+    );
+    if (isApproval) redirect(303, hubPath('/login/oauth/authorize', request));
+    if (await isChooserOn(locals)) redirect(303, hubPath('/choose', request));
+    return failToClient('account_selection_required', 'Choose the account to sign in with again');
   }
 
   // Login gating (admin-managed per client). "disabled" → nobody; "testers" → only users holding the

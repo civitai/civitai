@@ -569,6 +569,32 @@ describe('authorize — prompt=select_account and the hub account chooser', () =
     expect(h.authorize).not.toHaveBeenCalled();
   });
 
+  it('issues the code for a picked account other than the hub session, as that account', async () => {
+    h.chooserFlag = true;
+    h.handoffUser = { id: 8 }; // the pick reached /authorize; the hub session is still 7
+    h.lineage = { family: 'fam', iat0: 1 };
+    const res = await start({ account: '8' });
+    expect(res.location).toBe('https://games.example.com/cb?code=the-code&state=s');
+    const [, , options] = h.authorize.mock.calls[0];
+    expect(options.authenticateHandler.handle()).toMatchObject({ id: 8 });
+  });
+
+  it('answers prompt=none with login_required for another account, showing no hub page', async () => {
+    h.chooserFlag = true;
+    h.isFirstParty = false; // a registered app gets its errors at its redirect_uri
+    const res = await start({ account: '8', prompt: 'none' });
+    expect(new URL(res.location!).searchParams.get('error')).toBe('login_required');
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('with the flag off, returns an error for another account instead of the chooser', async () => {
+    h.isFirstParty = false;
+    const res = await start({ account: '8' });
+    expect(chooser(res)).toBe(false);
+    expect(new URL(res.location!).searchParams.get('error')).toBe('account_selection_required');
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
   it('issues the code when the pick names the account it is for', async () => {
     const res = await start({ account: '7' });
     expect(res.location).toBe('https://games.example.com/cb?code=the-code&state=s');

@@ -25,8 +25,9 @@ a re-derivation each time.
 - **Two trust tiers of client.** The hub treats *first-party* (trusted) spokes specially: they skip the consent
   screen and are the only clients allowed to exchange a code for a **session** (not just an API token). A host
   becomes first-party by being in the hub's `TrustedSpokeDomain` registry (see §6).
-- **Choosing an account.** A spoke that lets the user pick an account sends the browser through its
-  `/api/auth/authorize` with `prompt=select_account`. With flag `hub-account-chooser` on, the hub shows
+- **Choosing an account** *(planned: spokes do not forward `prompt=select_account` yet)*. A spoke that lets
+  the user pick an account will send the browser through its `/api/auth/authorize` with
+  `prompt=select_account`. With flag `hub-account-chooser` on, the hub shows
   `/choose` and the code that comes back is for the picked account; the pick does not change the hub's own
   signed-in account. "Use another account" on `/choose` does: it signs in or switches the hub itself, which
   re-points civitai.com too.
