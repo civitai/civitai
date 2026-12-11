@@ -84,9 +84,14 @@ describe('every doc-store route', () => {
     expect(read('src/pages/api/v1/blocks/moderation/reports.ts')).not.toContain('docOp');
   });
 
-  it('a `from` on any request classifies as an import', async () => {
+  it('a `from` naming another app classifies as an import; its own app classifies as the op', async () => {
     const { storageDocOp } = await import('~/server/services/apps/doc-store-api');
-    const req = { method: 'GET', query: { path: ['c'], from: 'x' } } as unknown as NextApiRequest;
-    expect(storageDocOp(req)).toBe('import');
+    const req = (from: unknown) =>
+      ({ method: 'PUT', query: { path: ['c', 'k'], from } } as unknown as NextApiRequest);
+    const own = { blockId: 'mine' };
+    expect(storageDocOp(req('x'), own)).toBe('import');
+    expect(storageDocOp(req(['mine', 'mine']), own)).toBe('import');
+    expect(storageDocOp(req('mine'), own)).toBe('put');
+    expect(storageDocOp(req(undefined), own)).toBe('put');
   });
 });

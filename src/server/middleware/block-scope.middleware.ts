@@ -680,7 +680,7 @@ export interface WithBlockScopeOpts {
    * With `requiredScope: 'apps:storage'`: names the document-store operation a request performs.
    * An impersonated token may run only the read operations; a route without it runs none.
    */
-  docOp?: (req: NextApiRequest) => string | undefined;
+  docOp?: (req: NextApiRequest, claims: Pick<BlockTokenClaims, 'blockId'>) => string | undefined;
 
   /**
    * WHAT THIS ROUTE DOES WHEN THE APPROVED-STATUS READ **FAILS** (verdict
@@ -2469,7 +2469,7 @@ export function withBlockScope(handler: NextApiHandler, opts: WithBlockScopeOpts
     }
 
     if (opts.requiredScope === APP_STORAGE_BASE_SCOPE) {
-      const op = opts.docOp?.(req);
+      const op = opts.docOp?.(req, claims);
       const refusal =
         refuseImpersonatedDocOp(claims, op) ?? (await refuseRevokedStaffActAsDocWrite(claims, op));
       if (refusal) {

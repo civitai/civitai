@@ -139,7 +139,10 @@ function makeReq(
   } as unknown as NextApiRequest;
 }
 
-function route(requiredScope: string, docOp?: (req: NextApiRequest) => string | undefined) {
+function route(
+  requiredScope: string,
+  docOp?: (req: NextApiRequest, claims: { blockId: string }) => string | undefined
+) {
   const handler = vi.fn(async (_req: NextApiRequest, res: NextApiResponse) => {
     res.status(200).json({ reached: true });
   });
@@ -411,6 +414,39 @@ describe('a staff act-as token', () => {
     await wrapped(makeReq(token, method, [...path]), res);
     expect(res.statusCode).toBe(200);
     expect(handler).toHaveBeenCalled();
+  });
+
+  // app-data-go forwards every call with `from=<the app's blockId>`.
+  it.each([
+    ['its own app', { from: 'blk_imp' }, 200],
+    ['no app', {}, 200],
+    ['another app', { from: 'blk_other' }, 403],
+  ] as const)('a document write that names %s as `from`: %s', async (_n, query, status) => {
+    setEnv({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [USER] });
+    const { token } = await mint({
+      scopes: ['apps:storage'],
+      impersonation: { ...imp(), staffActAs: true } as never,
+    });
+    const { handler, wrapped } = route('apps:storage', storageDocOp);
+    const res = makeRes();
+    await wrapped(makeReq(token, 'PUT', ['notes', 'k1'], { ...query }), res);
+    expect(res.statusCode).toBe(status);
+    expect(handler.mock.calls.length > 0).toBe(status === 200);
+  });
+
+  it('a `from` given twice is an import, even when it names its own app', async () => {
+    setEnv({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [USER] });
+    const { token } = await mint({
+      scopes: ['apps:storage'],
+      impersonation: { ...imp(), staffActAs: true } as never,
+    });
+    const { handler, wrapped } = route('apps:storage', storageDocOp);
+    const res = makeRes();
+    const req = makeReq(token, 'PUT', ['notes', 'k1']);
+    (req.query as Record<string, unknown>).from = ['blk_imp', 'blk_imp'];
+    await wrapped(req, res);
+    expect(res.statusCode).toBe(403);
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('is refused a report mark on the document store', async () => {

@@ -256,8 +256,10 @@ export function storageEndpointLabel(req: NextApiRequest): DocStoreEndpoint {
   return 'storage_write';
 }
 
-export function storageDocOp(req: NextApiRequest): string | undefined {
-  if (req.query[FROM_PARAM] !== undefined) return 'import';
+/** A `from` naming the token's own app is an own call, as in `otherAppSource`; any other is an import. */
+export function storageDocOp(req: NextApiRequest, claims: { blockId: string }): string | undefined {
+  const from = req.query[FROM_PARAM];
+  if (from !== undefined && from !== claims.blockId) return 'import';
   const m = matchStorageRoute(req.method ?? 'GET', pathSegments(req));
   return m && 'route' in m ? m.route.op : undefined;
 }
