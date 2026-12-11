@@ -600,9 +600,9 @@ async function claimAndSubmit(
 }
 
 /**
- * The `failed` ids by why: `unreadable` is a definite answer that the zip can't be read (404/410, not
- * found, no length or identity), `skipped` is a zip too large to copy, `error` is anything else,
- * which may be an outage.
+ * The `failed` ids by why: `unreadable` is a definite answer that the zip can't be read (the
+ * `TrainingDataSourceUnreadable` cases), `skipped` is nothing submitted (a zip too large to copy, or
+ * no orchestrator outside production), `error` is anything else, which may be an outage.
  */
 type FailedBy = Record<'unreadable' | 'skipped' | 'error', number[]>;
 
