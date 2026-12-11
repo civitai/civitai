@@ -472,7 +472,7 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bo
 	// and owner views (withModeratorRightsFor, credentialViews) and is held to each procedure's scope:
 	// handed back, carrying the key for a procedure that decides it (ScopedKeyOf).
 	if !apiKey.fullUserKey() {
-		return nil, withKeyHash(scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable, OAuthClient: apiKey.oauthClient()}}, hash)
+		return nil, withKeyHash(scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable, OAuthClient: apiKey.oauthClient(), ClientID: apiKey.clientID}}, hash)
 	}
 	return u, nil
 }

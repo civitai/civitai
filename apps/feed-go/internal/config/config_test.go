@@ -2365,6 +2365,29 @@ func TestLoadBearerLastUsedWrite(t *testing.T) {
 	}
 }
 
+// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE is off by default; on, Load refuses it without
+// FEED_GO_BEARER_LAST_USED_WRITE (the write database it inserts into), and accepts it with that on.
+func TestLoadInfiniteOAuthAuditWrite(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "x://writer")
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "")
+	t.Setenv("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", "")
+	if c, err := Load(); err != nil || c.InfiniteOAuthAuditWrite {
+		t.Fatalf("default: %v, %v; want off", c, err)
+	}
+	t.Setenv("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", "true")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_INFINITE_OAUTH_AUDIT_WRITE is on without FEED_GO_BEARER_LAST_USED_WRITE") {
+		t.Fatalf("without the write pool: %v, want the refusal", err)
+	}
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "true")
+	if c, err := Load(); err != nil || !c.InfiniteOAuthAuditWrite {
+		t.Fatalf("with the write pool: %v, %v; want on", c, err)
+	}
+}
+
 // FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL is off by default, and the app's two thresholds are then never
 // read; on, each is read as the app's server schema reads it (blank: unset, 0; an integer of at least 2;
 // anything else refuses startup), and Load refuses it without FEED_GO_BEARER_AUTH.

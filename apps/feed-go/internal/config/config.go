@@ -694,6 +694,12 @@ type Config struct {
 	// decided as enforceTokenScope decides it (server.Server.InfiniteServeOAuthKey). Off, the
 	// `bearer-key-uncacheable` fallback.
 	InfiniteServeOAuthKey bool
+	// InfiniteOAuthAuditWrite is FEED_GO_INFINITE_OAUTH_AUDIT_WRITE (default off; needs
+	// FEED_GO_BEARER_LAST_USED_WRITE, whose write database it inserts into through a pool of its own, and acts only with
+	// FEED_GO_INFINITE_SERVE_OAUTH_KEY): on image.getInfinite, an OAuth client's key enforceTokenScope
+	// admits is answered here and its external-OAuth scope-usage audit row inserted, as the app inserts
+	// it (server.Server.OAuthAudit), instead of the `infinite-oauth-audit` fallback.
+	InfiniteOAuthAuditWrite bool
 	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll, an API
 	// key that is not a full-scope personal key is decided as createContext and enforceTokenScope decide
 	// it (server.Server.GetAllServeCredential) instead of the `bearer-scoped-key` hand-back, on every path
@@ -1196,6 +1202,7 @@ func Load() (*Config, error) {
 		InfiniteServeCredentialPaths:        boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", false),
 		InfiniteAnswerUnknownKey:            boolEnv("FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY", false),
 		InfiniteServeOAuthKey:               boolEnv("FEED_GO_INFINITE_SERVE_OAUTH_KEY", false),
+		InfiniteOAuthAuditWrite:             boolEnv("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", false),
 		GetAllServeCredential:               boolEnv("FEED_GO_GETALL_SERVE_CREDENTIAL", false),
 		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
@@ -1443,6 +1450,9 @@ func Load() (*Config, error) {
 	}
 	if c.BearerLastUsedWrite && c.APIKeyWriteDatabaseURL == "" {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_API_KEY_WRITE_DATABASE_URL")
+	}
+	if c.InfiniteOAuthAuditWrite && !c.BearerLastUsedWrite {
+		return nil, errors.New("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE is on without FEED_GO_BEARER_LAST_USED_WRITE (the write database it inserts into)")
 	}
 	return c, nil
 }
