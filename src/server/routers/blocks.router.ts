@@ -1367,6 +1367,8 @@ function mayHoldPublishStanding(
 ): boolean {
   return (
     ctx.impersonatedBy == null &&
+    claims.impersonatedBy === undefined &&
+    claims.staffActAs === undefined &&
     claims.dev !== true &&
     claims.reviewRunForReal !== true &&
     claims.privateRun !== true

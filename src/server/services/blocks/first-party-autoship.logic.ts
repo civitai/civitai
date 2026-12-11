@@ -192,6 +192,11 @@ export type AutoshipInputs = {
   app: AutoshipApp | null;
   /** From {@link parseAutoshipActors}. */
   actors: readonly number[];
+  /**
+   * The submitting moderator may still act as CivitaiOfficial (pair allowlisted, brake on), read
+   * at decision time; null = unreadable. The act-as checks at submit do not cover a later change.
+   */
+  actAsStillAllowed: boolean | null;
   /** The review repo's HEAD tree is the stored bundle's tree; false when unsure. */
   reviewTreeMatchesBundle: boolean;
   /** The app has a listing revision waiting for a moderator. */
@@ -208,6 +213,12 @@ export function autoshipDecision(
 ): { ok: true; mediaSplit: 'split' | 'rate-mature' } | Refusal {
   const identity = identityVerdict(input.row, input.app, input.actors);
   if (!identity.ok) return identity;
+  if (input.actAsStillAllowed !== true)
+    return refuse(
+      input.actAsStillAllowed === null
+        ? 'act-as brake unreadable'
+        : 'act-as no longer allowed (brake off or pair removed)'
+    );
   if (input.pendingListingRevision) return refuse('a listing revision is pending');
   if (!input.reviewTreeMatchesBundle)
     return refuse('the reviewed source differs from the bundle that would ship');

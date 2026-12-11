@@ -36,6 +36,22 @@ export async function isImpersonationBrakeOn(moderatorId: number): Promise<boole
   );
 }
 
+/**
+ * The moderator may still act as this account now: the pair is allowlisted and the brake reads
+ * on (on PERMITS act-as). null: the brake read failed. Callers refuse on anything but true.
+ */
+export async function isStaffActAsStillAllowed(
+  moderatorId: number,
+  userId: number
+): Promise<boolean | null> {
+  if (!isStaffActAsPair(moderatorId, userId)) return false;
+  try {
+    return await isImpersonationBrakeOn(moderatorId);
+  } catch {
+    return null;
+  }
+}
+
 /** The app's owner is this staff account, not merely some staff account. A missing app is not. */
 export async function isStaffOwnedApp(appBlockId: string, accountId: number): Promise<boolean> {
   // primary: guards a staff grant and a staff spend; an ownership change must refuse at once.

@@ -300,6 +300,8 @@ describe('blocks.publishGenerationOutputsStanding — the opt-in', () => {
     ['a development token', { dev: true }],
     ['a review token', { reviewRunForReal: true }],
     ['a private run', { privateRun: true }],
+    ['an impersonated token', { impersonatedBy: 7 }],
+    ['a staff act-as token', { staffActAs: true }],
   ])('refuses %s', async (_label, over) => {
     mockVerifyBlockToken.mockResolvedValue(claims(over));
     await expect(standing()).rejects.toMatchObject({ code: 'FORBIDDEN' });

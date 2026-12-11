@@ -219,6 +219,10 @@ async function gatherAutoshipInputs(publishRequestId: string): Promise<AutoshipI
   // Most callbacks are not official upgrades: refuse before the remaining reads.
   const identity = identityVerdict(row, app, actors.ids);
   if (!identity.ok) return identity;
+  const { impersonatedBy } = (row.fileSummary as { submitAuth: { impersonatedBy: number } })
+    .submitAuth;
+  const { isStaffActAsStillAllowed } = await import('./staff-act-as.service');
+  const actAsStillAllowed = await isStaffActAsStillAllowed(impersonatedBy, row.submittedByUserId);
 
   // primary: a guard on an unattended approve.
   const pendingListingEdit = await dbWrite.appListingPublishRequest.findFirst({
@@ -244,6 +248,7 @@ async function gatherAutoshipInputs(publishRequestId: string): Promise<AutoshipI
     row,
     app,
     actors: actors.ids,
+    actAsStillAllowed,
     reviewTreeMatchesBundle,
     pendingListingRevision: !!pendingListingEdit,
     signals: signals && 'agentReview' in signals ? signals : null,

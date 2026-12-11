@@ -16,6 +16,7 @@ import {
   admitStaffActAsGrant,
   grantStaffActAs,
   impersonatedMintScopes,
+  isStaffActAsStillAllowed,
   resolveStaffActAs,
   staffActAsGrantKey,
 } from '../staff-act-as.service';
@@ -71,6 +72,26 @@ const refusal = async (p: Promise<unknown>) => {
   expect(e).toBeInstanceOf(TRPCError);
   return (e as TRPCError).code;
 };
+
+describe('isStaffActAsStillAllowed (re-read when first-party auto-ship decides)', () => {
+  it('is true only for an allowlisted pair with the brake on', async () => {
+    expect(await isStaffActAsStillAllowed(MOD, STAFF)).toBe(true);
+  });
+  it('is false once the brake is off', async () => {
+    brake.mockResolvedValue(false);
+    expect(await isStaffActAsStillAllowed(MOD, STAFF)).toBe(false);
+  });
+  it('is false once the moderator or the account leaves the allowlist', async () => {
+    setEnv({ STAFF_ACT_AS_MODERATORS: [] });
+    expect(await isStaffActAsStillAllowed(MOD, STAFF)).toBe(false);
+    setEnv({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [] });
+    expect(await isStaffActAsStillAllowed(MOD, STAFF)).toBe(false);
+  });
+  it('is null, never true, when the brake read throws', async () => {
+    brake.mockRejectedValue(new Error('flipt down'));
+    expect(await isStaffActAsStillAllowed(MOD, STAFF)).toBeNull();
+  });
+});
 
 describe('admitStaffActAsGrant', () => {
   it('admits an allowlisted pair with the brake on (control)', async () => {

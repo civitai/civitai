@@ -43,6 +43,12 @@ describe('autoshipDecision (first-party upgrades)', () => {
       (i) => (fs(i).actionsRunSourceRecorded = true),
       /actionsRunSourceRecorded/,
     ],
+    [
+      'an actor whose act-as brake is now off or pair removed',
+      (i) => (i.actAsStillAllowed = false),
+      /act-as no longer allowed/,
+    ],
+    ['an actor whose brake read failed', (i) => (i.actAsStillAllowed = null), /brake unreadable/],
     ['a row without submitAuth', (i) => delete fs(i).submitAuth, /no recorded submit credential/],
     [
       'a personal-key upload',
