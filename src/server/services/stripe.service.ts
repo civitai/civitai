@@ -912,7 +912,11 @@ export const createSubscribeSession = async ({
     priceId,
   });
 
-  if (activeSubscription && subscriptionItem) {
+  // A declined first payment leaves the subscription `incomplete`: nothing was ever collected, and
+  // its invoice cannot be paid from the portal. End it and start a fresh Checkout instead.
+  if (activeSubscription?.status === 'incomplete') {
+    await deleteStripeSubscription(stripe, activeSubscription.id);
+  } else if (activeSubscription && subscriptionItem) {
     if (subscriptionItem.price.id === price.id) {
       const { url } = await createManageSubscriptionSession({ customerId });
       await refreshSession(user.id, { caller: 'subscription' });
