@@ -211,6 +211,7 @@ export const RESOLUTION_REASONS = {
         label: 'Copies a specific work',
         description: 'It reproduces the claimed work itself, not just its look.',
       },
+      OTHER,
     ],
     style_only: [
       {
@@ -223,6 +224,7 @@ export const RESOLUTION_REASONS = {
         label: 'Same character, not a copy',
         description: 'It depicts the same character in new work, not a copy of the claimed piece.',
       },
+      OTHER,
     ],
     unsure: [
       {
@@ -230,6 +232,7 @@ export const RESOLUTION_REASONS = {
         label: 'Needs Legal',
         description: 'Too close to call. Say why in the note; the case goes to Legal.',
       },
+      OTHER,
     ],
   },
 } as const satisfies Record<string, Record<string, readonly ResolutionReason[]>>;

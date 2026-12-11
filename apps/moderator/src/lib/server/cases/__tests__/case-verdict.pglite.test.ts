@@ -165,6 +165,22 @@ describe('recordVerdict', () => {
     ).rejects.toMatchObject({ status: 400 });
   });
 
+  it('takes Other only with a note saying why', async () => {
+    const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
+    await expect(
+      recordVerdict(ref, ids[0], { verdict: 'near_copy', reason: 'other', note: ' ' }, deps())
+    ).rejects.toMatchObject({ status: 400 });
+    expect(await events(ids[0])).toEqual([]);
+    // Control: with a note it records.
+    await recordVerdict(
+      ref,
+      ids[0],
+      { verdict: 'near_copy', reason: 'other', note: 'copies a different piece' },
+      deps()
+    );
+    expect((await events(ids[0])).map((e) => e.type)).toContain('verdict_set');
+  });
+
   it('refuses a likeness claim and a target already acted on', async () => {
     const likeness = await seedCase('likeness-claim', [{ type: 'Image', id: 7 }]);
     await expect(

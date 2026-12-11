@@ -11,9 +11,30 @@ const loadTargetVerdicts = vi.hoisted(() =>
   vi.fn(async () => ({ takedown: true, decided: false, verdicts: {}, claimedWork: null }))
 );
 
+const db = vi.hoisted(() => ({
+  targets: [] as {
+    id: number;
+    state: string;
+    url: string | null;
+    entityType: string;
+    entityId: number | null;
+  }[],
+  // Main-DB rows by statement: the moderator media rule's read, else the Image media read.
+  rows: (sql: string): unknown[] =>
+    /"withheld"/.test(sql)
+      ? [
+          { id: 7, withheld: true },
+          { id: 8, withheld: false },
+        ]
+      : [
+          { id: 7, url: 'held-7', type: 'image' },
+          { id: 8, url: 'open-8', type: 'image' },
+        ],
+}));
+
 vi.mock('$lib/server/db', async () => {
   const { capturingDb } = await import('../../../../test/capture-sql');
-  return { dbRead: capturingDb([], []), dbWrite: capturingDb([], []) };
+  return { dbRead: capturingDb([], db.rows), dbWrite: capturingDb([], db.rows) };
 });
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
 vi.mock('$lib/server/cases/cases.service', async (importOriginal) => ({
@@ -21,7 +42,7 @@ vi.mock('$lib/server/cases/cases.service', async (importOriginal) => ({
   caseDataBlocked: async () => null,
 }));
 vi.mock('$lib/server/cases/case-detail', () => ({
-  loadCaseDetail: async () => ({ targets: [] }),
+  loadCaseDetail: async () => ({ targets: db.targets.map((t) => ({ ...t })) }),
 }));
 vi.mock('$lib/server/cases/case-verdict', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -95,5 +116,30 @@ describe('case page verdict actions', () => {
     // Control: the grant brings them.
     const intake = (await load(loadEvent({ 'cases.act': true }))) as { verdictView: unknown };
     expect(intake.verdictView).not.toBeNull();
+  });
+
+  it('strips a withheld image from the page: no media, no url, no id', async () => {
+    const image = { state: 'Pending', entityType: 'Image' };
+    db.targets = [
+      { id: 1, ...image, url: 'claimant-1', entityId: 7 },
+      { id: 2, ...image, url: 'claimant-2', entityId: 8 },
+    ];
+    const page = (await load({
+      params: { ref: REF },
+      locals: { user: { id: 42 }, grants: { 'cases.act': true } },
+      setHeaders: () => {},
+    } as never)) as {
+      detail: { targets: { id: number; url: string | null; entityId: number | null }[] };
+      verdictView: { targets: Record<number, { withheld: boolean; media: unknown }> };
+    };
+    db.targets = [];
+    expect(page.verdictView.targets[1]).toMatchObject({ withheld: true, media: null });
+    expect(page.detail.targets[0]).toMatchObject({ url: null, entityId: null });
+    // Control: the open image keeps its media and its row.
+    expect(page.verdictView.targets[2]).toMatchObject({
+      withheld: false,
+      media: { id: 8, url: 'open-8' },
+    });
+    expect(page.detail.targets[1]).toMatchObject({ url: 'claimant-2', entityId: 8 });
   });
 });

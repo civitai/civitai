@@ -2,7 +2,7 @@ import { sql, type Kysely } from 'kysely';
 import { sendEmailStrict } from '@civitai/email';
 import type { DB } from '@civitai/db-schema/kysely';
 import { escapeHtml } from '@civitai/shared/html-escape';
-import { RESOLUTION_REASONS } from '@civitai/shared/resolution-reasons';
+import { RESOLUTION_REASONS, reasonRequiresNote } from '@civitai/shared/resolution-reasons';
 import { env } from '$env/dynamic/private';
 import { logToAxiom } from '../axiom';
 import { casesDb, type CasesDb } from './cases.db';
@@ -61,6 +61,8 @@ function checkInput({ verdict, reason, note }: VerdictInput) {
   const trimmed = note?.trim() || null;
   if (verdict === 'unsure' && !trimmed)
     throw new CaseVerdictRefusedError('Say why you are unsure; Legal reads the note.', 400);
+  if (reasonRequiresNote(reason) && !trimmed)
+    throw new CaseVerdictRefusedError('Add a note when the reason is Other.', 400);
   return { verdict: verdict as Verdict, reason, note: trimmed };
 }
 
@@ -68,7 +70,8 @@ function checkInput({ verdict, reason, note }: VerdictInput) {
  * Records a moderator's copy verdict on one takedown target. The case_event is the record; the label
  * store gets a copy afterwards, so a label problem never loses or blocks a verdict.
  *
- * A verdict never changes the target or the case (Legal, 2026-12-11): style_only can support a decline
+ * A verdict only appends events: it never changes a target's state or the case's decision (Legal,
+ * 2026-12-11). style_only can support a decline
  * but is never one. Intake reads the notice, records the decision, and can overrule the verdict or send
  * it to Legal. Removal is likewise a separate approved run.
  */
