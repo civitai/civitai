@@ -125,7 +125,7 @@ describe('recordVerdict', () => {
     expect(await targetState(ids[0])).toBe('Pending');
   });
 
-  it('keeps the note, the claimant and the moderator out of the label store', async () => {
+  it('keeps the note, the claimant and the raw moderator id out of the label store', async () => {
     const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
     const note = 'Matches the portfolio piece at https://portfolio.example/art';
     await recordVerdict(ref, ids[0], { verdict: 'unsure', reason: 'needs-legal', note }, deps());
@@ -452,7 +452,7 @@ describe('recordVerdict', () => {
 });
 
 describe('the case page verdict view', () => {
-  it('shows a reviewer without pii the work links and verdicts, but not the note', async () => {
+  it('shows a viewer without pii the work links and verdicts, but not the note', async () => {
     const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
     await recordVerdict(
       ref,

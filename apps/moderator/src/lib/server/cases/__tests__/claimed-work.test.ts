@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { claimedWorkUrls } from '../claimed-work';
 
-// Legal's condition (2026-12-11): a reviewer without pii sees only the web links in "work".
+// Legal's condition (2026-12-11): a viewer without pii sees only the web links in "work".
 describe('claimedWorkUrls', () => {
   it('shows the portfolio links and no email address or phone number written beside them', () => {
     const work =
@@ -21,8 +21,19 @@ describe('claimedWorkUrls', () => {
 
   it('drops a link whose path is an email address', () => {
     expect(claimedWorkUrls('https://mail.example/artist%40example.com')).toEqual([]);
+    // A malformed escape elsewhere in the link must not let the encoded address through.
+    expect(claimedWorkUrls('https://mail.example/%E0%A4/artist%40example.com')).toEqual([]);
     // Control: the same host with an ordinary path is shown.
     expect(claimedWorkUrls('https://mail.example/artist')).toEqual(['https://mail.example/artist']);
+  });
+
+  it('drops a messaging link, which is contact data, and keeps the work link beside it', () => {
+    expect(
+      claimedWorkUrls(
+        'https://wa.me/15550107788 https://api.whatsapp.com/send?phone=1555 https://t.me/artist ' +
+          'https://portfolio.example/art/42'
+      )
+    ).toEqual(['https://portfolio.example/art/42']);
   });
 
   it('shows nothing for text with no web link, or no text', () => {

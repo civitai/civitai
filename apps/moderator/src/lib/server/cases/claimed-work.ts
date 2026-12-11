@@ -2,11 +2,24 @@
 const URL_IN_TEXT = /https?:\/\/[^\s<>"'()]{1,2048}/gi;
 // Anchored on the @ so it stays linear; run per path segment.
 const EMAIL_LIKE = /[^@]@[^@]+\.[a-z]{2,}/i;
+// A messaging link is the claimant's contact, not their work (Legal, 2026-12-11).
+const MESSAGING_HOSTS = [
+  'wa.me',
+  'whatsapp.com',
+  't.me',
+  'telegram.me',
+  'signal.me',
+  'm.me',
+  'line.me',
+  'viber.com',
+];
+const isMessagingHost = (host: string) =>
+  MESSAGING_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
 
 /**
- * The web links in a claimant's "work" answer, for a reviewer without `cases.pii` (Legal, 2026-12-11):
+ * The web links in a claimant's "work" answer, for a viewer without `cases.pii` (Legal, 2026-12-11):
  * http(s) links only, cut to origin and path, since a query, fragment or login part can carry contact
- * details. A link whose path still reads as an email address is dropped. Shown on screen only.
+ * details. A link whose path reads as an email address, or will not decode, is dropped. Shown on screen only.
  */
 export function claimedWorkUrls(work: unknown): string[] | null {
   if (typeof work !== 'string') return null;
@@ -19,12 +32,13 @@ export function claimedWorkUrls(work: unknown): string[] | null {
       continue;
     }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
+    if (isMessagingHost(url.hostname)) continue;
     const shown = `${url.origin}${url.pathname === '/' ? '' : url.pathname}`;
-    let readable = shown;
+    let readable: string;
     try {
       readable = decodeURIComponent(shown);
     } catch {
-      // A malformed escape is checked as written.
+      continue; // A malformed escape could hide an encoded address: fail closed.
     }
     if (readable.split(/[\s/]/).some((part) => EMAIL_LIKE.test(part))) continue;
     out.add(shown);

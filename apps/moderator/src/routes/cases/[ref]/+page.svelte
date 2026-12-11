@@ -35,7 +35,7 @@
   const VERDICT_TEXT = {
     near_copy: 'Near-copy. Removal is a separate approved run.',
     style_only: 'Style only. Intake reads the notice and decides.',
-    unsure: 'Unsure. Sent to Legal.',
+    unsure: 'Unsure. For Legal.',
   } as const;
   // A failure naming a target shows in its row; one that can't (an unreadable form) shows above the table.
   const rowError = (targetId: number) =>
@@ -128,7 +128,7 @@
         <h2 class="font-semibold text-white">Claimed work</h2>
         {#if view.claimedWork.links === null}
           <p class="text-dark-2">
-            This case has no claimed-work answer. An imported case keeps it in the original notice.
+            This case has no claimed-work answer. For an imported case, see the original notice.
           </p>
         {:else}
           {#each view.claimedWork.links as url (url)}

@@ -26,8 +26,8 @@ export class CaseVerdictRefusedError extends Error {
 }
 
 /**
- * `seen` is the verdict event the reviewer's page showed (null: none). When given, a verdict recorded
- * since then refuses this one, so a second reviewer never overrides a verdict unseen.
+ * `seen` is the verdict event the caller's page showed (null: none). When given, a verdict recorded
+ * since then refuses this one, so a verdict is never overridden unseen.
  */
 export type VerdictInput = {
   verdict: string;
@@ -477,7 +477,8 @@ export async function loadTargetVerdicts(
     };
   }
   // Without pii, only the web links in the claimed work (Legal, 2026-12-11); with it, the page shows details whole.
-  // links is null when the case has no work answer at all: imports keep the claim in the original notice.
+  // links is null when the case has no text `work` answer; a backlog import usually has none
+  // (its claim is in the notice).
   return {
     takedown: true as const,
     decided: c.decision != null,
