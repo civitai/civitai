@@ -1,11 +1,11 @@
-import { redis, REDIS_KEYS } from '~/server/redis/client';
-
 /**
  * The workflows CREATED through the bridge under one block token. A token is minted when a page
  * loads and again on every refresh or consent change, so this is per token, not per page load.
  * A publish without a per-publish confirm may name only these: older outputs of the same viewer
  * and app still publish, but only through the confirm.
  */
+import { redis, REDIS_KEYS } from '~/server/redis/client';
+
 type MountToken = {
   jti: string;
   iat: number;

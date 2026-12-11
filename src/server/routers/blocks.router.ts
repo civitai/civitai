@@ -7427,8 +7427,9 @@ export const blocksRouter = router({
    * calls it only for a publish that follows a real click inside the app, naming only outputs
    * of workflows this page submitted; any refusal here sends the host back to the confirm.
    *
-   * Every condition is checked on the primary: the flag, a real session on an ordinary token,
-   * the opt-in for exactly this app, viewer and approved version on a live spend grant, then a
+   * The procedure requires the flag, a real session on an ordinary token, the opt-in for exactly
+   * this app, viewer and approved version on a live spend grant, and workflows created under the
+   * calling token, then a
    * fail-closed per-window cap on calls and, once the outputs are known, on images. The publish
    * itself is the SAME body as the confirmed publish, so every per-item gate runs unchanged. Its
    * Activity row is written through the shared audit writer and awaited before any image is
@@ -7457,7 +7458,7 @@ export const blocksRouter = router({
       ) {
         refuse("you have not chosen to publish this app's outputs without asking");
       }
-      // Only outputs of workflows submitted through this page load's token; older outputs of the
+      // Only outputs of workflows created under the calling token; older outputs of the
       // same viewer and app publish through the confirm.
       const requested = (
         input.items ? input.items.map((item) => item.workflowId) : [input.workflowId]

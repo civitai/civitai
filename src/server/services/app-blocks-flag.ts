@@ -1754,6 +1754,8 @@ export async function isAppConfirmedStepWithinLimitEnabled(opts: {
   }
 }
 
+export const APP_PUBLISH_STANDING_CONSENT_FLAG = 'app-publish-standing-consent';
+
 /**
  * A viewer may opt in, per app, to publishing that app's own outputs to its shared grid without
  * the host's per-publish confirm, and each publish is recorded on their Activity feed. Checked on
@@ -1761,8 +1763,6 @@ export async function isAppConfirmedStepWithinLimitEnabled(opts: {
  * off reaches tabs that loaded the client flags while it was on. No user, an absent flag or an
  * unreachable Flipt: `false`. Mirrors `appPublishStandingConsent` in `feature-flags.service.ts`.
  */
-export const APP_PUBLISH_STANDING_CONSENT_FLAG = 'app-publish-standing-consent';
-
 export async function isAppPublishStandingConsentEnabled(opts: {
   user?: SessionUser | null;
 }): Promise<boolean> {
