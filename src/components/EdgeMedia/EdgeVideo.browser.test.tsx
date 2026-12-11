@@ -117,6 +117,20 @@ describe('EdgeVideo — keepPlaying', () => {
       expect(pause).toHaveBeenCalledTimes(1);
       pause.mockRestore();
     });
+
+    test('scrolled in and out within one observer callback, it pauses', async () => {
+      const pause = vi
+        .spyOn(HTMLMediaElement.prototype, 'pause')
+        .mockImplementation(() => undefined);
+      const video = await startByUser({ keepPlaying: true });
+      Object.defineProperty(video, 'paused', { value: false, configurable: true });
+      pause.mockClear();
+
+      // Entries arrive oldest first; the last says it is off-screen now.
+      observers.forEach((cb) => cb([{ isIntersecting: true }, { isIntersecting: false }]));
+      expect(pause).toHaveBeenCalledTimes(1);
+      pause.mockRestore();
+    });
   });
 
   test('a viewer play after pausing a hover preview is kept', async () => {
