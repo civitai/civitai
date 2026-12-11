@@ -485,6 +485,9 @@ const featureFlags = createFeatureFlags({
   // Off until the live models index lists `permissions.*` as filterable: a checked term before then
   // fails the whole search with `invalid_search_filter`.
   modelSearchLicenseFilter: { availability: [], fliptKey: 'model-search-license-filter' },
+  // Off until the live models index lists `versions.price` as filterable and the gated models are
+  // reindexed with it: before then a price fails the search, then hides paid models.
+  modelSearchPriceFilter: { availability: [], fliptKey: 'model-search-price-filter' },
   articles: ['public'],
   articleCreate: ['public'],
   articleRatingDispute: { availability: ['user'], fliptKey: 'article-rating-dispute' },

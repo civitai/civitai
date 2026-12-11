@@ -51,6 +51,9 @@ vi.mock('$lib/server/auth/device', async (importOriginal) => ({
   isLinkedAndFresh: h.isLinkedAndFresh,
   canSwitch: async (d: string, p: number, t: number) =>
     (await h.isLinkedAndFresh(d, p)) && (await h.isLinkedAndFresh(d, t)),
+  linkedAt: async (d: string, id: number) =>
+    (await h.isLinkedAndFresh(d, id)) ? Date.now() : null,
+  wasSignedOutSince: async () => false,
   touchAccount: vi.fn(async () => undefined),
 }));
 vi.mock('$lib/server/auth/session', async (importOriginal) => ({
