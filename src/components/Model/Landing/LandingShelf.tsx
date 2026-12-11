@@ -3,6 +3,7 @@ import { IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useEffect, useState } from 'react';
 import { ModelCard } from '~/components/Cards/ModelCard';
+import { useIsMobile } from '~/hooks/useIsMobile';
 
 type LandingHeadingProps = {
   icon: React.ReactNode;
@@ -26,8 +27,9 @@ export function LandingHeading({ icon, title, subtitle, action }: LandingHeading
   );
 }
 
-// The narrowest width the compact ModelCard's chips, stats and title fit in.
-const cardWidth = 'w-[220px] shrink-0';
+// Phones: the narrowest width the compact ModelCard's chips, stats and title fit in. Desktop: one
+// feed column, so a shelf card is the size of the feed's cards below it.
+const cardWidth = 'w-[220px] shrink-0 md:w-[320px]';
 
 /** A row of model cards that scrolls sideways, with next/previous buttons on desktop. */
 function ShelfRow({ children }: { children: React.ReactNode }) {
@@ -117,13 +119,14 @@ type LandingShelfProps = LandingHeadingProps & {
 };
 
 export function LandingShelf({ models, ...heading }: LandingShelfProps) {
+  const isCompact = useIsMobile({ type: 'media', breakpoint: 'md' });
   return (
     <section className="flex flex-col gap-4 max-sm:gap-3">
       <LandingHeading {...heading} />
       <ShelfRow>
         {models.map((model) => (
           <div key={model.id} className={cardWidth} role="listitem">
-            <ModelCard data={model} forceInView compact />
+            <ModelCard data={model} forceInView compact={isCompact} />
           </div>
         ))}
       </ShelfRow>

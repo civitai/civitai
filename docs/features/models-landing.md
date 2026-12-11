@@ -2,7 +2,8 @@
 
 The `/models` page shows a **Spotlight** hero (moderator-made cards), then shelves:
 **Hot**, **For you** and **Recently viewed**, then an **All models** heading over the usual category tags and feed. Each shelf is one row of model cards
-that scrolls sideways. The feed controls (audience, sort, filters) stay in the sub-navigation.
+that scrolls sideways: feed-size cards (one feed column, 320px) at `md` and up, compact 220px cards
+below. The feed controls (audience, sort, filters) stay in the sub-navigation.
 
 ## When it shows
 
@@ -49,7 +50,7 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
   `/api/v1/image-upload`, or an existing one a moderator or the official account uploaded), an
   optional link for the whole card, up to 2 buttons (each with a link, an optional style
   `filled | light | outline | white` and colour; by default the first is filled and the second light,
-  blue) and up to 3 badges (text and colour). A link is a site path, resolved on the viewer's domain,
+  blue), up to 3 badges (text and colour) and a panel `color` (a theme colour, default indigo). A link is a site path, resolved on the viewer's domain,
   or an `https://` URL, opened behind the leaving-the-site warning.
 - Read: `landingSpotlight.getCards({ surface })`. The first 7 enabled cards by position whose cover
   is scanned, visible and rated PG; cached per surface (`CacheTTL.sm`), the same for every viewer,
@@ -64,12 +65,16 @@ that scrolls sideways. The feed controls (audience, sort, filters) stay in the s
   `spotlight.mjs card …` (mod-actions skill).
 - A write busts the surface's entry. Signed-out pages can lag a few minutes: the edge copy lives
   180 s plus a 30 s stale window, and a browser may keep its copy up to 60 s more.
-- At `md` and up the hero tile sits beside the rest, two per column: a 3x2 grid at 7, fewer columns
-  for fewer cards, so no column is left empty. A small tile with a card link goes there; one without
-  brings its card into the hero, where its buttons are.
-- Below `md` (phones and tablets): one hero tile and a thumbnail strip (the layout, timer included,
-  is `src/components/Landing/SpotlightLayout.tsx`, shared with the /music hero). It advances every
-  6 s, stops for good at the first interaction, and never advances under `prefers-reduced-motion`.
+- The hero is the **Stage** (`src/components/Landing/SpotlightLayout.tsx`, shared with /music): a
+  panel tinted with the active card's `color`, fading to the next card's when it changes. At `md`
+  and up: the card's square cover, then its badges, title, hook and buttons, a thumbnail strip with
+  an "n / N" counter and previous/next arrows; from `lg`, "Also featured" tiles of the cards that come
+  next (2, or 4 on screens 2200px and wider) and a "+N more" count. The cards are a queue: next
+  brings the first tile on stage and sends the current card to the back, previous reverses it, and a
+  tile or thumbnail jumps to its card. It moves only on a click.
+- Below `md` (phones and tablets) the Stage stacks: a 16:9 cover, the words, full-width buttons and
+  the thumbnail strip. It advances every 6 s, stops for good at the first interaction, and never
+  advances under `prefers-reduced-motion`.
 - The first spotlight's `LandingSpotlight` table (rows featuring a model or song) is retired: no
   code reads or writes it, and a hand-applied migration drops it once the cards are live in
   production.

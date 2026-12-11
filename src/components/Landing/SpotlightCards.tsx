@@ -45,10 +45,10 @@ export function SpotlightCards({ items }: { items: SpotlightCardItem[] }) {
   return (
     <SpotlightLayout
       items={items}
-      hero={(card) => <HeroCard card={card} />}
-      tile={(card, select) => <SmallCard card={card} select={select} />}
+      cover={(card, size) => <StageCover card={card} preload={size === 'preload'} />}
+      words={(card) => <StageWords card={card} />}
+      tile={(card) => <AlsoTile card={card} />}
       thumb={(card) => <SpotlightCover cover={card.cover} alt="" width={96} />}
-      preload={(card) => <SpotlightCover cover={card.cover} alt="" width={700} />}
     />
   );
 }
@@ -74,97 +74,95 @@ const DEFAULT_VARIANTS = ['filled', 'light'] as const;
 const buttonVariant = (button: SpotlightCardButton, index: number) =>
   button.variant ?? DEFAULT_VARIANTS[index] ?? 'light';
 
-function HeroCard({ card }: { card: SpotlightCardItem }) {
+/** The active card's cover; it links to the card's `href` when it has one. */
+function StageCover({ card, preload }: { card: SpotlightCardItem; preload?: boolean }) {
+  const cover = <SpotlightCover cover={card.cover} alt={card.title} width={preload ? 400 : 450} />;
+  if (preload || !card.href) return cover;
   return (
-    <div className="relative aspect-square overflow-hidden rounded-2xl bg-gray-2 dark:bg-dark-5 [&:has(>a:hover)_:is(img,video)]:scale-105 [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300">
-      <SpotlightCover cover={card.cover} alt={card.title} width={700} />
-      {/* The card link sits under the text and buttons, so the links never nest. */}
-      {card.href && (
-        <CardLink href={card.href} aria-label={card.title} className="absolute inset-0" />
-      )}
+    <CardLink
+      href={card.href}
+      aria-label={card.title}
+      className="absolute inset-0 [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300 hover:[&_:is(img,video)]:scale-105"
+    >
+      {cover}
+    </CardLink>
+  );
+}
+
+function StageWords({ card }: { card: SpotlightCardItem }) {
+  return (
+    <>
       {card.badges.length > 0 && (
-        <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-center gap-1.5 p-5 max-md:p-3.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {card.badges.map((badge, index) => (
             <Badge
               key={index}
               color={badge.color}
               variant="filled"
               radius="xl"
-              size="md"
               tt="none"
-              className="md:h-[23px] md:text-xs"
+              className="h-[21px] px-[9px] text-xs font-bold max-md:h-[19px] max-md:px-2 max-md:text-[11px] min-[2200px]:h-6 min-[2200px]:text-[13px]"
             >
               {badge.label}
             </Badge>
           ))}
         </div>
       )}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-2.5 bg-gradient-to-b from-transparent to-black/90 px-6 pb-6 pt-24 max-md:gap-2 max-md:px-4 max-md:pb-4 max-md:pt-14">
-        <h3 className="line-clamp-2 text-4xl font-extrabold leading-[1.1] text-white max-md:text-[26px]">
-          {card.title}
-        </h3>
-        {card.hook && (
-          <p className="line-clamp-3 text-base max-md:line-clamp-2 leading-[1.45] text-white/85 max-md:text-sm max-md:leading-[1.4]">
-            {card.hook}
-          </p>
+      <h3 className="line-clamp-2 text-[44px] font-extrabold leading-[1.05] text-white max-md:text-[28px] min-[2200px]:text-[52px]">
+        {card.href ? (
+          <CardLink href={card.href} className="text-inherit hover:underline">
+            {card.title}
+          </CardLink>
+        ) : (
+          card.title
         )}
-        {card.buttons.length > 0 && (
-          <div className="pointer-events-auto flex flex-wrap gap-2.5 pt-1.5 max-md:gap-2 max-md:pt-1">
-            {card.buttons.map((button, index) => (
-              <Button
-                key={index}
-                component={CardLink}
-                href={button.href}
-                variant={buttonVariant(button, index)}
-                color={button.color ?? 'blue'}
-                className="max-md:shrink-0 max-md:grow"
-              >
-                {button.label}
-              </Button>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
+      </h3>
+      {card.hook && (
+        <p className="line-clamp-2 text-[17px] leading-[1.45] text-dark-0 max-md:line-clamp-3 max-md:text-sm max-md:leading-[1.4] min-[2200px]:text-lg">
+          {card.hook}
+        </p>
+      )}
+      {card.buttons.length > 0 && (
+        <div className="flex flex-wrap gap-2.5 max-md:gap-2">
+          {card.buttons.map((button, index) => (
+            <Button
+              key={index}
+              component={CardLink}
+              href={button.href}
+              variant={buttonVariant(button, index)}
+              color={button.color ?? 'blue'}
+              className="max-md:shrink-0 max-md:grow max-md:basis-0 min-[2200px]:h-[42px]"
+            >
+              {button.label}
+            </Button>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
-const smallTile =
-  'relative aspect-square overflow-hidden rounded-2xl bg-gray-2 p-0 text-left dark:bg-dark-5 [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300 hover:[&_:is(img,video)]:scale-105';
-
-/** Links to the card's `href`; a card without one comes into the hero, where its buttons are. */
-function SmallCard({ card, select }: { card: SpotlightCardItem; select: () => void }) {
+/** An "Also featured" tile: its cover, first badge, title and hook. A click brings it on stage. */
+function AlsoTile({ card }: { card: SpotlightCardItem }) {
   const [badge] = card.badges;
-  const content = (
+  return (
     <>
-      <SpotlightCover cover={card.cover} alt={card.title} width={450} />
+      <SpotlightCover cover={card.cover} alt="" width={450} />
       {badge && (
-        <div className="absolute left-0 top-0 p-3">
+        <span className="absolute left-0 top-0 p-3">
           <Badge color={badge.color} variant="filled" radius="xl" tt="none">
             {badge.label}
           </Badge>
-        </div>
+        </span>
       )}
-      <div className="absolute inset-x-0 bottom-0 flex flex-col gap-1 bg-gradient-to-b from-transparent to-black/85 px-3.5 pb-3.5 pt-10">
-        <span className="line-clamp-2 text-[17px] font-bold leading-[1.2] text-white">
+      <span className="absolute inset-x-0 bottom-0 flex flex-col gap-1 bg-gradient-to-b from-transparent to-black/85 px-3.5 pb-3.5 pt-9">
+        <span className="line-clamp-2 text-lg font-extrabold leading-[1.2] text-white">
           {card.title}
         </span>
         {card.hook && (
-          <span className="line-clamp-2 text-[13px] leading-[1.35] text-white/75">{card.hook}</span>
+          <span className="line-clamp-2 text-[13px] leading-[1.3] text-white/85">{card.hook}</span>
         )}
-      </div>
+      </span>
     </>
-  );
-
-  if (!card.href)
-    return (
-      <button type="button" onClick={select} className={smallTile}>
-        {content}
-      </button>
-    );
-  return (
-    <CardLink href={card.href} className={smallTile}>
-      {content}
-    </CardLink>
   );
 }

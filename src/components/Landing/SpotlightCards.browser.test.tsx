@@ -15,6 +15,7 @@ const card = (id: number, overrides: Partial<SpotlightCardItem> = {}): Spotlight
   href: null,
   buttons: [],
   badges: [],
+  color: 'indigo',
   cover: {
     id: 300 + id,
     url: `cover-${id}`,
@@ -41,8 +42,17 @@ beforeEach(async () => {
   await page.viewport(1440, 900);
 });
 
-describe('SpotlightCards', () => {
-  test('the hero shows the badges, title, hook and buttons, each to its own link', async () => {
+const tiles = () =>
+  [...document.querySelectorAll<HTMLElement>('[data-testid="spotlight-tile"]')]
+    .filter((tile) => tile.checkVisibility())
+    .map((tile) => tile.querySelector('span.font-extrabold')?.textContent);
+const counter = () => page.getByText(/^\d+ \/ \d+$/);
+const panelColor = () =>
+  document.querySelector<HTMLElement>('[data-panel-color].opacity-100')?.dataset.panelColor;
+const five = () => [1, 2, 3, 4, 5].map((id) => card(id));
+
+describe('SpotlightCards (the Stage)', () => {
+  test('the stage shows the badges, title, hook and buttons, each to its own link', async () => {
     await renderWithProviders(
       withSettings(
         <SpotlightCards
@@ -76,39 +86,77 @@ describe('SpotlightCards', () => {
     expect(decodeURIComponent(external.getAttribute('href')!)).toContain(
       'https://education.civitai.com/rules'
     );
-    // The whole card links too, without nesting the buttons inside that link.
-    const cardLink = page.getByRole('link', { name: 'Card 1', exact: true }).element();
-    expect(cardLink.getAttribute('href')).toBe('/challenges');
-    expect(cardLink.querySelector('a')).toBeNull();
+    // The cover and the title link to the card; one card has no strip, arrows or tiles.
+    const cardLinks = page.getByRole('link', { name: 'Card 1', exact: true }).elements();
+    expect(cardLinks.map((link) => link.getAttribute('href'))).toEqual([
+      '/challenges',
+      '/challenges',
+    ]);
+    await expect
+      .element(page.getByRole('button', { name: 'Next featured' }))
+      .not.toBeInTheDocument();
+    expect(tiles()).toEqual([]);
   });
 
-  test('a small tile without a link brings its card into the hero, buttons and all', async () => {
-    await renderWithProviders(
-      withSettings(
-        <SpotlightCards
-          items={[
-            card(1, { href: '/models/1' }),
-            card(2, { buttons: [{ label: 'Try it', href: '/generate' }] }),
-            card(3, { href: '/models/3' }),
-          ]}
-        />
-      )
-    );
+  test('next brings the first tile on stage and sends the current card to the back; previous reverses it', async () => {
+    await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
     expect(heroTitle()).toBe('Card 1');
-    await expect.element(page.getByRole('link', { name: 'Try it' })).not.toBeInTheDocument();
-    // A tile with a link goes there.
-    await expect
-      .element(page.getByRole('link', { name: /Card 3/ }))
-      .toHaveAttribute('href', '/models/3');
+    expect(tiles()).toEqual(['Card 2', 'Card 3']);
+    await expect.element(page.getByText('+2 more')).toBeVisible();
+    await expect.element(counter()).toHaveTextContent('1 / 5');
 
-    await page.getByRole('button', { name: /Card 2/ }).click();
+    await page.getByRole('button', { name: 'Next featured' }).click();
+    expect(heroTitle()).toBe('Card 2');
+    expect(tiles()).toEqual(['Card 3', 'Card 4']);
+    await expect.element(counter()).toHaveTextContent('2 / 5');
 
+    await page.getByRole('button', { name: 'Previous featured' }).click();
+    await page.getByRole('button', { name: 'Previous featured' }).click();
+    expect(heroTitle()).toBe('Card 5');
+    // Card 1, sent to the back, comes round first.
+    expect(tiles()).toEqual(['Card 1', 'Card 2']);
+  });
+
+  test('a tile or a thumbnail jumps to its card', async () => {
+    await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
+
+    await page.getByTestId('spotlight-tile').nth(1).click();
+    expect(heroTitle()).toBe('Card 3');
+    expect(tiles()).toEqual(['Card 4', 'Card 5']);
+
+    await page.getByRole('button', { name: 'Show Card 2' }).click();
     expect(heroTitle()).toBe('Card 2');
     await expect
-      .element(page.getByRole('link', { name: 'Try it' }))
-      .toHaveAttribute('href', '/generate');
-    // The previous hero is now a tile.
-    await expect.element(page.getByRole('link', { name: /Card 1/ })).toBeVisible();
+      .element(page.getByRole('button', { name: 'Show Card 2' }))
+      .toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('shows four tiles on a 2560 screen', async () => {
+    await page.viewport(2560, 1300);
+    await renderWithProviders(withSettings(<SpotlightCards items={[...five(), card(6)]} />));
+    expect(tiles()).toEqual(['Card 2', 'Card 3', 'Card 4', 'Card 5']);
+    await expect.element(page.getByText('+1 more')).toBeVisible();
+  });
+
+  test("the panel takes the active card's colour, indigo by default", async () => {
+    await renderWithProviders(
+      withSettings(<SpotlightCards items={[card(1), card(2, { color: 'teal' })]} />)
+    );
+    expect(panelColor()).toBe('indigo');
+
+    await page.getByRole('button', { name: 'Next featured' }).click();
+    expect(panelColor()).toBe('teal');
+  });
+
+  test('on a phone the stage stacks, with no tiles or arrows, and the strip still jumps', async () => {
+    await page.viewport(390, 844);
+    await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
+    expect(tiles()).toEqual([]);
+    expect(page.getByRole('button', { name: 'Next featured' }).query()).toBeNull();
+
+    await page.getByRole('button', { name: 'Show Card 4' }).click();
+    expect(heroTitle()).toBe('Card 4');
+    await expect.element(counter()).toHaveTextContent('4 / 5');
   });
 });
 
