@@ -16,6 +16,8 @@ const holder = vi.hoisted(() => ({
   refuseExternal: false,
   scannedRows: false as boolean | null,
   refuseExternalApp: true as boolean | null,
+  // Set: the app flag is on only for this app block id, as an ENTITY_ID segment rolls it out.
+  refuseExternalAppFor: null as string | null,
   clickhouseDown: false,
 }));
 
@@ -36,11 +38,13 @@ vi.mock('~/server/flipt/client', () => ({
       : flag === 'app-block-refuse-external-sources'
       ? holder.refuseExternalApp
       : null,
-  readFliptBoolean: async (flag: string) =>
+  readFliptBoolean: async (flag: string, entityId?: string) =>
     flag === 'app-block-source-scanned-rows'
       ? holder.scannedRows
       : flag === 'app-block-refuse-external-sources'
-      ? holder.refuseExternalApp
+      ? holder.refuseExternalAppFor
+        ? entityId === holder.refuseExternalAppFor
+        : holder.refuseExternalApp
       : null,
   ensureFliptInitialized: async () => undefined,
 }));
@@ -137,6 +141,7 @@ beforeEach(async () => {
   holder.refuseExternal = false;
   holder.scannedRows = false;
   holder.refuseExternalApp = true;
+  holder.refuseExternalAppFor = null;
   holder.clickhouseDown = false;
   redisMock.redis.set.mockImplementation((async (key: string, value: string) => {
     redis.set(key, value);
@@ -469,6 +474,24 @@ describe('an App Blocks generation source', () => {
       );
     }
   );
+
+  it('refuses an external host only for the app the flag is rolled out to', async () => {
+    holder.refuseExternalAppFor = 'apb_on';
+    const submit = (appBlockId: string) =>
+      assertGenerationInputsUsable({
+        urls: ['https://example.com/a.png'],
+        userId: CALLER,
+        entry: 'appBlocksPassThrough',
+        isApiCaller: false,
+        now: AFTER,
+        appBlockLog: { appBlockId, stepTypes: 'videogen' },
+      }).then(
+        () => 'accepted',
+        (e: Error) => `refused: ${e.message}`
+      );
+    expect(await submit('apb_on')).toBe(`refused: ${EXTERNAL_MESSAGE}`);
+    expect(await submit('apb_other')).toBe('accepted');
+  });
 
   it('with app external refusal off: the txt2img arm still refuses, the step arms log, the general flag still refuses', async () => {
     holder.refuseExternalApp = false;
