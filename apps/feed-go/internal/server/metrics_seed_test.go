@@ -279,7 +279,8 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// (TestViewerStateFallbackReasonsAreSeeded); and the flag-state serve series, generationDataRequiresLogin's
 	// and imageHotSort's (TestFlagStateFallbackReasonsAreSeeded).
 	// The last 3: model-associated's shadow hand-backs (AssociatedShadowReasons).
-	const want = 24*5 + 7*3 + 4*3 + 426 + 2 + 1 + 8 + 3
+	// The viewer-state 1 + 2: model.getAll's pending hold, model-associated's API key and session.
+	const want = 24*5 + 7*3 + 4*3 + 424 + 2 + 1 + 2 + 8 + 3
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -507,7 +508,6 @@ var wantRequestFallbackReasons = map[string][]string{
 		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key",
-		"model-assoc-api-key", "model-associated-signed-in",
 	},
 }
 
@@ -527,8 +527,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 426 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 426", total)
+	if total != 424 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 424", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -540,6 +540,9 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 				t.Errorf("fallback%v = %v found=%v, want a 0 series", l, v, found)
 			}
 			for _, mode := range []string{"shadow", "probe"} {
+				if mode == "shadow" && e == EndpointAssociated && slices.Contains(AssociatedShadowReasons, r) {
+					continue // model-associated's shadow hand-backs (TestComputeFallbackReasonsAreSeeded)
+				}
 				l := map[string]string{"feed_endpoint": e, "mode": mode, "reason": r}
 				if _, found := metricValue(t, reg, "feed_go_fallback_total", l); found {
 					t.Errorf("fallback%v exists: only the serve series are seeded", l)
@@ -614,6 +617,7 @@ var wantKeyStateFallbackReasons = map[string][]string{
 // moderator, key user) decides it with the input, so it is not request-determined.
 var wantViewerStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {"model-getall-pending-held"},
+	EndpointAssociated:  {"model-assoc-api-key", "model-associated-signed-in"},
 }
 
 // The viewer-state reasons exist at 0 for mode serve on their own route only, are modelfeed's own

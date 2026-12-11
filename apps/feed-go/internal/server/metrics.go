@@ -901,6 +901,9 @@ var keyStateFallbackReasons = map[string][]string{
 // such hand-back is an increase from 0.
 var viewerStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {modelfeed.ReasonPendingHeld},
+	// model.getAssociatedResourcesCardData: the resolved session is an API key's user, or, with
+	// FEED_GO_SERVE_ASSOCIATED_SIGNED_IN off, any session (associated.go).
+	EndpointAssociated: {ReasonAssociatedAPIKey, ReasonAssociatedSignedIn},
 }
 
 // flagStateFallbackReasons are, per public route, the hand-back reasons seeded at 0 for mode serve
@@ -1021,10 +1024,8 @@ func RequestFallbackReasons() map[string][]string {
 	// image.getGenerationData (generationdata.go): the same set (generationdata.ParseInput).
 	generationData := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	// model.getAssociatedResourcesCardData (associated.go): the same set (modelfeed.ParseAssociated).
-	// Its viewer hand-backs too: an API key's user, and with FEED_GO_SERVE_ASSOCIATED_SIGNED_IN off any
-	// request with a session.
-	associated := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key",
-		ReasonAssociatedAPIKey, ReasonAssociatedSignedIn})
+	// Its viewer hand-backs (an API key's user, a session) are viewer state: viewerStateFallbackReasons.
+	associated := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	return map[string][]string{
 		EndpointAsPosts:            asPosts,
 		EndpointInfinite:           infinite,
