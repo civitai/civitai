@@ -355,6 +355,7 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     await expect(shipDueTrees()).resolves.toMatchObject({ shipped: 1, published: [id] });
 
     expect(afterPostPublish).toHaveBeenCalledWith({ postId: imageId, userId: 1 });
+    expect(afterPostPublish).toHaveBeenCalledTimes(1);
     expect(
       (await sql.query(`SELECT "collectionId", "imageId" FROM "CollectionItem"`)).rows
     ).toEqual([{ collectionId: 77, imageId }]);

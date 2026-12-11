@@ -18,6 +18,10 @@ import {
 } from '~/server/services/buzz-keyed-charge';
 import { refundAllLegsByPrefix } from '~/server/services/buzz-prefix-refund';
 import { createMultiAccountBuzzTransaction } from '~/server/services/buzz.service';
+import {
+  isPlacementBlocked,
+  isPlacementSuspended,
+} from '~/server/services/placement-moderation.service';
 import { generateCleanCode } from '~/server/utils/clean-code';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { TransactionType } from '~/shared/constants/buzz.constants';
@@ -56,15 +60,24 @@ const readyInBandSql = (band: string) => Prisma.sql`
   WHERE event = ${EVENT} AND status = 'ready' AND band = ${band}
 `;
 
-/** Every refusal a plant can meet before it charges. Re-checked inside the claim. */
-async function assertCanPlant(userId: number) {
-  const [state] = await dbWrite.$queryRaw<{ active: boolean; today: number; ready: number }[]>`
+/**
+ * Every refusal a plant can meet, checked before the charge and again inside the claim. Two claims
+ * in flight at once can both pass the daily count (a tuning cap, so that overshoot is accepted);
+ * for the one-tree rule the unique index `EventTree_sponsor_active_key` refuses the second claim,
+ * which is refunded but answers a 500.
+ */
+async function assertCanPlant(
+  db: Pick<typeof dbWrite, '$queryRaw'>,
+  userId: number,
+  band = skyBandAt()
+) {
+  const [state] = await db.$queryRaw<{ active: boolean; today: number; ready: number }[]>`
     SELECT
       EXISTS (SELECT 1 FROM "EventTree" WHERE "sponsorId" = ${userId}
               AND status IN ('private_open', 'private_full')) AS active,
       (SELECT COUNT(*)::int FROM "EventTree"
        WHERE event = ${EVENT} AND kind = 'private' AND "plantedAt" >= ${utcDayStartSql}) AS today,
-      (${readyInBandSql(skyBandAt())}) AS ready
+      (${readyInBandSql(band)}) AS ready
   `;
   if (state?.active) throw throwBadRequestError('You already have a tree growing');
   if ((state?.today ?? 0) >= PRIVATE_PLANTS_PER_DAY)
@@ -155,7 +168,7 @@ export async function plantPrivateTree({
         type: TransactionType.Purchase,
       },
       beforeCharging: () =>
-        assertCanPlant(userId).catch((error) => {
+        assertCanPlant(dbWrite, userId).catch((error) => {
           throw markNothingHeld(error);
         }),
       // Only the new charge narrows to the chosen colour. `expected` keeps every allowed colour, so
@@ -211,9 +224,8 @@ async function claimTree(
   { userId, prefix, inviteCode }: { userId: number; prefix: string; inviteCode: string }
 ): Promise<PlantedTree> {
   const band = skyBandAt();
-  const [ready] = await tx.$queryRaw<{ n: number }[]>(readyInBandSql(band));
-  if ((ready?.n ?? 0) <= PRIVATE_PLANT_RESERVE)
-    throw throwBadRequestError('No saplings are ready right now. Try again in a few minutes');
+  // A plant on another attempt key may have claimed or used up the day since the pre-charge check.
+  await assertCanPlant(tx, userId, band);
 
   const [tree] = await tx.$queryRaw<PlantedTree[]>`
     UPDATE "EventTree" SET kind = 'private', status = 'private_open', "sponsorId" = ${userId},
@@ -235,9 +247,12 @@ async function claimTree(
   return tree;
 }
 
+const CANT_JOIN = "You can't join this tree";
+
 /**
  * Joins a private tree by its invite code. Counted under the tree's row lock, so the cap holds
- * against concurrent joins. Joining again is a no-op; a removed member can't come back.
+ * against concurrent joins. Joining again is a no-op (unless the player has since been
+ * suspended from placing); a removed member can't come back.
  */
 export async function joinPrivateTree({
   userId,
@@ -249,10 +264,12 @@ export async function joinPrivateTree({
   code: string;
 }) {
   await assertCanPlayTreeFarm(userId, isModerator);
+  // Members can't be removed, so a player who could never hang here must not take a seat.
+  if (await isPlacementSuspended(userId)) throw throwBadRequestError(CANT_JOIN);
   return dbWrite.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '3s'`);
-    const [tree] = await tx.$queryRaw<{ id: number; status: string }[]>`
-      SELECT id, status FROM "EventTree"
+    const [tree] = await tx.$queryRaw<{ id: number; status: string; sponsorId: number }[]>`
+      SELECT id, status, "sponsorId" FROM "EventTree"
       WHERE "inviteCode" = ${code} AND event = ${EVENT}
       FOR UPDATE
     `;
@@ -265,6 +282,8 @@ export async function joinPrivateTree({
     `;
     if (member?.removedAt) throw throwBadRequestError("You can't rejoin this tree");
     if (member) return { treeId: tree.id };
+    if (await isPlacementBlocked({ ownerId: tree.sponsorId, placerId: userId }, tx))
+      throw throwBadRequestError(CANT_JOIN);
 
     const [count] = await tx.$queryRaw<{ n: number }[]>`
       SELECT COUNT(*)::int AS n FROM "EventTreeMember"

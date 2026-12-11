@@ -169,12 +169,15 @@ const { shipDueTrees } = await import('~/server/events/tree-farm/line.service');
 const { treesShippedSql } = await import('~/server/events/tree-farm/boards.service');
 const {
   PRIVATE_PLANT_RESERVE,
+  PRIVATE_PLANTS_PER_DAY,
   PRIVATE_TREE_MEMBER_CAP,
   joinPrivateTree,
   plantPrivateTree,
   refundPrivatePlants,
 } = await import('~/server/events/tree-farm/private-tree.service');
-const { getMyPrivateTrees } = await import('~/server/events/tree-farm/private-tree.read');
+const { getMyPrivateTrees, getPrivateTree } = await import(
+  '~/server/events/tree-farm/private-tree.read'
+);
 const { constants } = await import('~/server/common/constants');
 const { skyBandAt } = await import('~/shared/utils/north-pole-time');
 const {
@@ -413,6 +416,24 @@ describe('joining by invite', () => {
     expect(await members(id)).toHaveLength(PRIVATE_TREE_MEMBER_CAP);
   });
 
+  it('refuses a player blocked by the sponsor, or suspended from placing, a seat', async () => {
+    const { id } = await privateTree('private_open');
+    await h.pg.exec(`
+      INSERT INTO "UserEngagement" ("userId", "targetUserId", type) VALUES (${SPONSOR}, ${FRIEND}, 'Block');
+      INSERT INTO "PlacementSuspension" ("userId") VALUES (${STRANGER});
+    `);
+
+    await expect(joinPrivateTree({ userId: FRIEND, code: 'CODE1000' })).rejects.toThrow(
+      "You can't join this tree"
+    );
+    await h.recover();
+    await expect(joinPrivateTree({ userId: STRANGER, code: 'CODE1000' })).rejects.toThrow(
+      "You can't join this tree"
+    );
+    await h.recover();
+    expect(await members(id)).toEqual([]);
+  });
+
   it('refuses an unknown code and a tree that has shipped', async () => {
     await privateTree('shipped');
 
@@ -498,7 +519,7 @@ describe('planting (checks 2 and 3)', () => {
     // Another plant takes a tree between this one's check and its claim.
     ledger.afterCharge = () => h.pg.exec(`DELETE FROM "EventTree" WHERE status = 'ready'`);
 
-    await expect(plant()).rejects.toThrow();
+    await expect(plant()).rejects.toThrow('No saplings are ready right now');
     await h.recover();
     expect({ charges: ledger.charges, refunds: ledger.refunds }).toEqual({
       charges: 1,
@@ -507,13 +528,51 @@ describe('planting (checks 2 and 3)', () => {
 
     ledger.afterCharge = null;
     await readyTrees(PRIVATE_PLANT_RESERVE + 1);
-    await expect(plant()).rejects.toThrow();
+    await expect(plant()).rejects.toThrow('The payment for this attempt was refunded');
     await h.recover();
     expect({ charges: ledger.charges, refunds: ledger.refunds }).toEqual({
       charges: 1,
       refunds: 2,
     });
     expect(await rows(`SELECT id FROM "EventTree" WHERE kind = 'private'`)).toEqual([]);
+  });
+
+  // A second plant on another attempt key lands between this one's pre-charge check and its claim.
+  it('refunds and refuses when the sponsor planted another tree since the check', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 3);
+    ledger.afterCharge = () =>
+      h.pg.exec(
+        `UPDATE "EventTree" SET kind = 'private', status = 'private_open', "sponsorId" = ${SPONSOR},
+           "inviteCode" = 'OTHERCODE', "plantKey" = 'other-key', "plantedAt" = now()
+         WHERE id = (SELECT id FROM "EventTree" WHERE status = 'ready' ORDER BY id LIMIT 1)`
+      );
+
+    await expect(plant()).rejects.toThrow('You already have a tree growing');
+    await h.recover();
+    expect({ charges: ledger.charges, refunds: ledger.refunds }).toEqual({
+      charges: 1,
+      refunds: 2,
+    });
+    expect(await rows(`SELECT "plantKey" FROM "EventTree" WHERE kind = 'private'`)).toEqual([
+      { plantKey: 'other-key' },
+    ]);
+  });
+
+  it('refunds and refuses when the day filled up since the check', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+    ledger.afterCharge = () =>
+      h.pg.exec(
+        `INSERT INTO "EventTree" (event, status, recipe, kind, "sponsorId", "plantedAt")
+         SELECT '${EVENT}', 'failed', 'test', 'private', 5000 + g, now()
+         FROM generate_series(1, ${PRIVATE_PLANTS_PER_DAY}) g`
+      );
+
+    await expect(plant()).rejects.toThrow('The farm has planted all it can today');
+    await h.recover();
+    expect({ charges: ledger.charges, refunds: ledger.refunds }).toEqual({
+      charges: 1,
+      refunds: 2,
+    });
   });
 
   it('refunds a failed private tree once across two refund passes', async () => {
@@ -726,5 +785,63 @@ describe('Your private trees', () => {
     expect(mine.map((t) => [t.tree.treeId, t.memberIds])).toEqual([[id, [SPONSOR]]]);
     expect(await getMyPrivateTrees({ viewerId: FRIEND })).toEqual([]);
     expect(await getMyPrivateTrees({ viewerId: STRANGER })).toEqual([]);
+  });
+
+  it('leaves out a tree while moderation has its image pulled', async () => {
+    const { id, imageId } = await privateTree('private_open');
+    await h.pg.exec(
+      `INSERT INTO "EventTreeMember" ("treeId", "userId") VALUES (${id}, ${SPONSOR})`
+    );
+    await h.pg.exec(`UPDATE "Image" SET "nsfwLevel" = 4 WHERE id = ${imageId}`);
+    expect(await getMyPrivateTrees({ viewerId: SPONSOR })).toEqual([]);
+  });
+});
+
+describe('the invite landing', () => {
+  it('tells the sponsor, a member and a stranger apart, and lists only current members', async () => {
+    const { id } = await privateTree('private_open');
+    await h.pg.exec(
+      `INSERT INTO "EventTreeMember" ("treeId", "userId", "removedAt")
+       VALUES (${id}, ${SPONSOR}, NULL), (${id}, ${FRIEND}, NULL), (${id}, ${STRANGER}, now())`
+    );
+    const view = async (viewerId: number) => {
+      const r = await getPrivateTree({ code: 'CODE1000', viewerId });
+      return {
+        members: r.memberIds,
+        isMember: r.isMember,
+        isSponsor: r.isSponsor,
+        tree: r.tree?.treeId,
+      };
+    };
+    expect([await view(SPONSOR), await view(FRIEND), await view(STRANGER)]).toEqual([
+      { members: [SPONSOR, FRIEND], isMember: true, isSponsor: true, tree: id },
+      { members: [SPONSOR, FRIEND], isMember: true, isSponsor: false, tree: id },
+      { members: [SPONSOR, FRIEND], isMember: false, isSponsor: false, tree: id },
+    ]);
+  });
+
+  it("refuses a line tree's code and another event's private tree", async () => {
+    await tree({ status: 'ready', inviteCode: 'LINECODE' }, { imageId: 1001 });
+    await tree(
+      {
+        kind: 'private',
+        status: 'private_open',
+        sponsorId: SPONSOR,
+        inviteCode: 'OLDCODE',
+        event: 'older-event',
+      },
+      { imageId: 1002 }
+    );
+    await expect(getPrivateTree({ code: 'LINECODE', viewerId: SPONSOR })).rejects.toThrow(
+      'That invite link is not valid'
+    );
+    await expect(getPrivateTree({ code: 'OLDCODE', viewerId: SPONSOR })).rejects.toThrow(
+      'That invite link is not valid'
+    );
+  });
+
+  it('shows no tree once it has shipped', async () => {
+    await privateTree('shipped');
+    expect((await getPrivateTree({ code: 'CODE1000', viewerId: SPONSOR })).tree).toBeNull();
   });
 });

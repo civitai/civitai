@@ -100,8 +100,7 @@ export const treeFarmRouter = router({
       await assertTreeFarmReadable(ctx);
       return getTreeCards(input.imageIds);
     }),
-  // Plants a private tree (charges PRIVATE_TREE_PRICE). `attemptId` is the client's key for this
-  // plant, sent again on a retry so it is charged once.
+  // `attemptId` is the client's key for this plant, sent again on a retry so it is charged once.
   plantPrivate: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(
@@ -134,7 +133,6 @@ export const treeFarmRouter = router({
         code: input.code,
       });
     }),
-  // Your private trees on the event page: the open trees the viewer planted or joined.
   getMyPrivate: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ browsingLevel: z.number().int() }))
@@ -155,7 +153,6 @@ export const treeFarmRouter = router({
         },
       }));
     }),
-  // The invite landing: whose tree, how full, and whether the viewer has joined.
   getPrivate: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ code: z.string().min(1).max(32), browsingLevel: z.number().int() }))
