@@ -55,15 +55,50 @@ describe('models search document versions carry the disclosure, never the raw fl
   });
 
   it.each(cases)('moderator coverage reindex: %s', (_, flags, partnerService, partnerTrains) => {
-    const update = toCoverageUpdateDocument({
-      id: 10,
-      type: 'Checkpoint',
-      modelVersions: [version(1, flags), version(2, 0)],
-    });
+    const update = toCoverageUpdateDocument(
+      {
+        id: 10,
+        type: 'Checkpoint',
+        modelVersions: [version(1, flags), version(2, 0)],
+      },
+      new Map()
+    );
     expect(update?.version).not.toHaveProperty('flags');
     expect(update?.version).toMatchObject({ id: 1, partnerService, partnerTrains });
     expect(update?.versions.map((v) => 'flags' in v)).toEqual([false, false]);
     expect(update?.versions[0]).toMatchObject({ partnerService, partnerTrains });
     expect(update?.versions[1]).toMatchObject({ partnerService: false, partnerTrains: false });
+  });
+});
+
+describe('versions[].price, what the Search price filter ranges over', () => {
+  const gate = (terms: unknown) => ({ endsAt: null, terms: terms as never });
+  const paidAccessTerms = new Map([
+    [1, gate({ download: { price: 500 } })],
+    [2, gate({ generation: { price: 800 } })],
+    [3, gate({ generation: { free: true, price: 300 } })],
+  ]);
+  const versions = [version(1, 0), version(2, 0), version(3, 0), version(4, 0)];
+  // The feed's list price: download, else a paid generation grant; ungated is free; a gate with no
+  // chargeable price has none, so no range matches it.
+  const expected = [500, 800, null, 0];
+
+  it('is the list price of each version', () => {
+    const docs = toIndexedVersions(versions, {
+      hidden: shown,
+      paidAccessTerms,
+      eligibility: versions.map(() => ({ canGenerate: true, canGenerateNext: true })),
+    });
+    expect(docs.map((v) => v.price)).toEqual(expected);
+  });
+
+  // The coverage reindex replaces `versions` whole: a version it writes without a price drops out of
+  // every Search price range until the model is next reindexed.
+  it('survives the moderator coverage reindex', () => {
+    const update = toCoverageUpdateDocument(
+      { id: 10, type: 'Checkpoint', modelVersions: versions },
+      paidAccessTerms
+    );
+    expect(update?.versions.map((v) => v.price)).toEqual(expected);
   });
 });

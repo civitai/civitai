@@ -1,5 +1,6 @@
 import { ModelStatus } from '~/shared/utils/prisma/enums';
 import { toCoverageUpdateDocument } from '~/server/search-index/models-index-versions';
+import { chunk } from 'lodash-es';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -13,6 +14,7 @@ import { userRefreshDocuments } from '~/server/search-index/search-index-user';
 import { withRetries } from '~/server/utils/errorHandling';
 import { isDefined } from '~/utils/type-guards';
 import { dataProcessor } from '~/server/db/db-helpers';
+import { getModelVersionPaidAccessTerms } from '~/server/services/paid-access.service';
 
 const BATCH_SIZE = 10000;
 const INDEX_ID = MODELS_SEARCH_INDEX;
@@ -54,8 +56,15 @@ const updateGenerationCoverage = (idOffset: number) =>
       return -1;
     }
 
+    // Chunked: a 10K-model batch can carry more version ids than one query may bind.
+    const versionIds = records.flatMap((record) => record.modelVersions.map((v) => v.id));
+    const paidAccessTerms = new Map(
+      (
+        await Promise.all(chunk(versionIds, 5000).map((ids) => getModelVersionPaidAccessTerms(ids)))
+      ).flatMap((terms) => [...terms])
+    );
     const updateIndexReadyRecords = records
-      .map((record) => toCoverageUpdateDocument(record))
+      .map((record) => toCoverageUpdateDocument(record, paidAccessTerms))
       .filter(isDefined);
 
     if (updateIndexReadyRecords.length === 0) {
