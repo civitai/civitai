@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+import {
+  parseVersionInput,
+  quantWorkflowBody,
+  toQuantSource,
+  workflowToQuant,
+  type VersionResponse,
+} from './quant-core';
+
+const version = (over: Partial<VersionResponse> = {}, fp = 'fp16', format = 'SafeTensor') =>
+  ({
+    id: 20,
+    name: 'v2.0',
+    modelId: 10,
+    air: 'urn:air:sdxl:checkpoint:civitai:10@20',
+    baseModel: 'SDXL 1.0',
+    model: { name: 'Lanternfall XL', type: 'Checkpoint' },
+    files: [
+      { id: 1, sizeKB: 100, primary: false, metadata: { format: 'GGUF' } },
+      { id: 2, sizeKB: 6_000_000, primary: true, metadata: { format, fp } },
+    ],
+    ...over,
+  } as VersionResponse);
+
+describe('toQuantSource', () => {
+  it('takes the primary full-precision safetensors file of a checkpoint', () => {
+    expect(toQuantSource(version())).toMatchObject({
+      ok: true,
+      source: { fileId: 2, sizeKB: 6_000_000, precision: 'fp16' },
+    });
+  });
+
+  it.each([
+    ['an already quantized file', version({}, 'fp8')],
+    ['a GGUF file', version({}, 'fp16', 'GGUF')],
+    ['a LoRA', version({ model: { name: 'x', type: 'LORA' } })],
+    ['a version without an AIR', version({ air: undefined })],
+  ])('refuses %s', (_label, v) => {
+    expect(toQuantSource(v)).toEqual({ ok: false, reason: 'not-quantizable' });
+  });
+});
+
+describe('quantWorkflowBody', () => {
+  it('tags the workflow so My quants and the version list can find it', () => {
+    const answer = toQuantSource(version());
+    if (!answer.ok) throw new Error('expected a source');
+    const body = quantWorkflowBody(answer.source, 'fp8');
+    expect(body.tags).toEqual(['quant-studio', 'mv:20']);
+    expect(body.steps).toEqual([
+      {
+        $type: 'modelQuantization',
+        input: { model: 'urn:air:sdxl:checkpoint:civitai:10@20', format: 'fp8' },
+      },
+    ]);
+  });
+});
+
+describe('workflowToQuant', () => {
+  const workflow = (step: Record<string, unknown>) => ({
+    id: 'wf1',
+    createdAt: '2026-12-11T00:00:00Z',
+    metadata: {
+      modelVersionId: 20,
+      modelId: 10,
+      modelName: 'Lanternfall XL',
+      versionName: 'v2.0',
+      sourceSizeKB: 1000,
+    },
+    steps: [{ $type: 'modelQuantization', input: { format: 'nvfp4' }, ...step }],
+  });
+
+  it('reads a running step with its progress', () => {
+    expect(
+      workflowToQuant(workflow({ status: 'processing', estimatedProgressRate: 0.62 }))
+    ).toMatchObject({ state: 'running', progress: 0.62, blobId: null });
+  });
+
+  it('reads a finished step as ready with its blob and estimated size', () => {
+    expect(
+      workflowToQuant(
+        workflow({ status: 'succeeded', output: { model: { id: 'b1', available: true } } })
+      )
+    ).toMatchObject({
+      state: 'ready',
+      blobId: 'b1',
+      estimatedSizeKB: 290,
+      modelName: 'Lanternfall XL',
+    });
+  });
+
+  it('reads a finished step whose file is gone as expired, with nothing to download', () => {
+    expect(
+      workflowToQuant(
+        workflow({ status: 'succeeded', output: { model: { id: 'b1', available: false } } })
+      )
+    ).toMatchObject({ state: 'expired', blobId: null });
+  });
+
+  it.each(['failed', 'canceled', 'expired'])('reads a %s step as failed', (status) => {
+    expect(workflowToQuant(workflow({ status }))?.state).toBe('failed');
+  });
+
+  it('skips a workflow with no quant step', () => {
+    expect(workflowToQuant({ id: 'wf2', steps: [{ $type: 'imageGen' }] })).toBeNull();
+  });
+});
+
+describe('parseVersionInput', () => {
+  it.each([
+    ['123', 123],
+    ['https://civitai.com/models/10/x?modelVersionId=456', 456],
+    ['https://civitai.com/api/v1/model-versions/789', 789],
+    ['https://civitai.com/models/10', null],
+    ['nonsense', null],
+  ])('%s → %s', (input, expected) => {
+    expect(parseVersionInput(input)).toBe(expected);
+  });
+});

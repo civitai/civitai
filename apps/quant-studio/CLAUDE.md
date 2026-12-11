@@ -1,0 +1,53 @@
+# apps/quant-studio
+
+**Follow [`docs/svelte-app-standard.md`](../../docs/svelte-app-standard.md)**, the shared conventions for
+every SvelteKit app here.
+
+Quant Studio makes a quantized copy of a model (int8, fp8, nvfp4, int4 and more) with the orchestrator's
+`modelQuantization` step, for running the model locally. It runs standalone on its own subdomain and
+inside civitai.com as the `<civitai-quant-studio>` web component. Training Studio
+(`apps/training-studio`) is the reference it was built from.
+
+## How it works
+
+- **No data of its own.** A quant is the user's own orchestrator workflow, tagged `quant-studio` and
+  `mv:<modelVersionId>`, with the names it shows in the workflow's metadata. My quants is those
+  workflows. The database is used only to mint the user's orchestrator token, as in Training Studio.
+- **The source is re-read on every call** from the main app's public `GET /api/v1/model-versions/<id>`,
+  as the user. The browser sends only a version id and a format. Only a checkpoint whose primary file
+  is a full-precision (fp32, fp16, bf16) safetensors file can be quantized.
+- **Quantize check.** Before showing the flow and before a submit, the server asks the main app's
+  `/api/v1/permissions/check` with `permission=Quantize`; a main app that doesn't answer `Quantize`
+  yet is asked for `Download`. This is for a readable refusal; the orchestrator decides at submit.
+- **Price** is one orchestrator `whatif` for the selected format. Nothing is precomputed. Workflows
+  pay in Yellow or Blue Buzz.
+- **Lifetime.** A quant lives on the orchestrator's blob lifetime; one nobody uses goes away (shown as
+  Expired, with Re-create). A download goes through the blob refresh route, which renews it.
+- **Share** calls the main app's `POST /api/v1/quants/share { workflowId }` and shows only when the
+  `quantStudioShare` flag is on.
+- **Flags** (`civitai-app` Flipt environment): `quantStudio` gates the app (absent: moderators only);
+  `quantStudioShare` shows Share (absent: off for everyone).
+
+## The host seam and the web component
+
+Flow code (`src/lib/components/*`) gets everything host-specific from `$lib/host` and reaches the
+server only through `$lib/backend` (`createBackend(fetch)`), never `$app/*`, `$env/*` or form actions.
+The shell passes the browser's `fetch`; the element passes the embedding page's `host.studioServer`,
+which forwards the same `/api/*` routes to this server as the user. The browser never holds an
+orchestrator token. The element's host contract is `element/host.ts`; `pnpm build:element` writes the
+bundle to `static/element/`.
+
+Copied from Training Studio until they move to a shared package: `src/lib/server/orchestrator-token.ts`
+(with `redis-atomic.ts`) and the selector scoping in `vite.element.config.ts`. Keep each in step with
+its original.
+
+## Running it
+
+`pnpm dev:quant-studio` → http://localhost:5177 with the dev login (a stub moderator; set
+`ORCHESTRATOR_MODE=dev` and `ORCHESTRATOR_ACCESS_TOKEN` to your own API key so the orchestrator and
+main-app calls work). `QUANT_STUDIO_DEV_LOGIN=0` signs in through a local auth hub instead.
+
+## Tests
+
+Node-env vitest over the plain modules (`vitest.config.ts`, project `app:quant-studio`):
+`pnpm --filter @civitai/quant-studio-app test`, or `pnpm run test:apps:run` from the root.

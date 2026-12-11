@@ -1,0 +1,89 @@
+import type { Handle, ServerInit } from '@sveltejs/kit';
+import { building, dev } from '$app/environment';
+import {
+  isNavigationRequest,
+  spokeReauthResponse,
+  spokeUnavailableResponse,
+  withSetCookies,
+  type SessionUser,
+} from '@civitai/auth';
+import { guard, isRevoked } from '$lib/server/auth';
+import { isQuantStudioAllowed } from '$lib/server/flipt';
+
+// Local UI preview without an auth hub: on by default in `vite dev`, off with QUANT_STUDIO_DEV_LOGIN=0.
+// `dev` is false in the built server, so this is dead code in production.
+const DEV_LOGIN = dev && process.env.QUANT_STUDIO_DEV_LOGIN !== '0';
+const DEV_USER = { id: 0, username: 'dev-preview', isModerator: true } as unknown as SessionUser;
+
+export const init: ServerInit = async () => {
+  if (!building && !DEV_LOGIN) await isRevoked.warm();
+};
+
+// Paths that resolve without a session: the favicon (prerendered at build), the health probe and the
+// sign-in routes.
+const PUBLIC_PATHS = new Set([
+  '/favicon.svg',
+  '/logout',
+  '/api/health',
+  '/api/auth/authorize',
+  '/api/auth/callback',
+]);
+
+const FORBIDDEN_REDIRECT = 'https://civitai.com';
+
+// A signed-in user outside the rollout gets this page; signing in again can't help.
+const notAvailablePage = () =>
+  new Response(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Quant Studio</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1a1b1e;
+    color: #c1c2c5; font: 15px/1.6 ui-sans-serif, system-ui, sans-serif; }
+  .card { max-width: 30rem; padding: 2.5rem; text-align: center; }
+  h1 { color: #fff; font-size: 1.5rem; margin: 0 0 .5rem; }
+  a { color: #4dabf7; }
+</style></head>
+<body><div class="card">
+  <h1>Quant Studio isn't available yet</h1>
+  <p>It is rolling out in stages. Check back soon.</p>
+  <p style="margin-top:1rem"><a href="https://civitai.com/models">← Back to models</a></p>
+</div></body></html>`,
+    { status: 403, headers: { 'content-type': 'text/html; charset=utf-8' } }
+  );
+
+export const handle: Handle = async ({ event, resolve }) => {
+  if (PUBLIC_PATHS.has(event.url.pathname)) return resolve(event);
+
+  if (DEV_LOGIN) {
+    event.locals.user = DEV_USER;
+    event.locals.devPreview = true;
+    return resolve(event);
+  }
+
+  const result = await guard.check(event.request.headers.get('cookie') ?? '', event.url.href, {
+    navigation: isNavigationRequest(event.request),
+  });
+
+  if (result.status === 'unavailable') return spokeUnavailableResponse();
+  if (result.status === 'login') {
+    return new Response(null, { status: 302, headers: { location: result.redirect } });
+  }
+  if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
+  if (result.status === 'forbidden') {
+    return new Response(null, { status: 303, headers: { location: FORBIDDEN_REDIRECT } });
+  }
+
+  if (!(await isQuantStudioAllowed(result.user))) {
+    return withSetCookies(
+      event.url.pathname.startsWith('/api/')
+        ? Response.json({ message: "Quant Studio isn't available yet." }, { status: 403 })
+        : notAvailablePage(),
+      result.setCookies
+    );
+  }
+
+  event.locals.user = result.user;
+  return withSetCookies(await resolve(event), result.setCookies);
+};

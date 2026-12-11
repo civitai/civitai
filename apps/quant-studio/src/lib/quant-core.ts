@@ -1,0 +1,211 @@
+// Plain, client-safe rules shared by the Studio server, the shell and the web component.
+import type { ModelQuantizationFormat } from '@civitai/orchestration-client';
+
+export const QUANT_TAG = 'quant-studio';
+export const versionTag = (modelVersionId: number) => `mv:${modelVersionId}`;
+
+export interface FormatInfo {
+  format: ModelQuantizationFormat;
+  note: string;
+  /** Output size as a share of the source. Measured for int8_convrot, fp8, int4 and nvfp4; the rest are
+   *  estimates until the orchestrator team measures them. */
+  sizeRatio: number;
+}
+
+// Every value of the orchestrator's ModelQuantizationFormat, in the order the grid shows them.
+export const FORMATS: FormatInfo[] = [
+  { format: 'int8_convrot', note: 'Best quality per GB', sizeRatio: 0.53 },
+  { format: 'fp8', note: 'RTX 40 and newer', sizeRatio: 0.51 },
+  { format: 'mxfp8', note: 'RTX 50 / Blackwell', sizeRatio: 0.53 },
+  { format: 'nvfp4', note: 'RTX 50 / Blackwell, smallest fast', sizeRatio: 0.29 },
+  { format: 'int6', note: 'Near-int8 quality', sizeRatio: 0.45 },
+  { format: 'int5', note: 'Balanced', sizeRatio: 0.39 },
+  { format: 'int4', note: 'Low VRAM', sizeRatio: 0.33 },
+  { format: 'int3', note: 'Smallest, visible quality loss', sizeRatio: 0.28 },
+];
+
+export const formatLabel = (format: string) => (format === 'int8_convrot' ? 'int8' : format);
+
+export function isFormat(value: unknown): value is ModelQuantizationFormat {
+  return FORMATS.some((f) => f.format === value);
+}
+
+export function estimatedSizeKB(sourceSizeKB: number, format: ModelQuantizationFormat): number {
+  const ratio = FORMATS.find((f) => f.format === format)?.sizeRatio ?? 1;
+  return Math.round(sourceSizeKB * ratio);
+}
+
+export function formatSize(kb: number): string {
+  if (kb >= 1024 * 1024) return `${(kb / 1024 / 1024).toFixed(2)} GB`;
+  return `${Math.round(kb / 1024)} MB`;
+}
+
+/** The main app's public model-version response, the parts the Studio reads. */
+export interface VersionResponse {
+  id: number;
+  name: string;
+  modelId: number;
+  air?: string;
+  baseModel?: string;
+  model: { name: string; type: string };
+  files: Array<{
+    id: number;
+    sizeKB: number;
+    primary?: boolean;
+    metadata?: { format?: string; fp?: string; size?: string };
+  }>;
+}
+
+export interface QuantSource {
+  modelVersionId: number;
+  modelId: number;
+  modelName: string;
+  versionName: string;
+  modelType: string;
+  baseModel: string | null;
+  air: string;
+  fileId: number;
+  sizeKB: number;
+  precision: string;
+}
+
+const FULL_PRECISION = new Set(['fp32', 'fp16', 'bf16']);
+const QUANTIZABLE_TYPES = new Set(['Checkpoint']);
+
+/** The version as a quant source, or why it can't be one. */
+export function toQuantSource(
+  version: VersionResponse
+): { ok: true; source: QuantSource } | { ok: false; reason: 'not-quantizable' } {
+  const primary = version.files.find((f) => f.primary) ?? version.files[0];
+  const fp = primary?.metadata?.fp;
+  if (
+    !primary ||
+    !version.air ||
+    !QUANTIZABLE_TYPES.has(version.model.type) ||
+    primary.metadata?.format !== 'SafeTensor' ||
+    !fp ||
+    !FULL_PRECISION.has(fp)
+  )
+    return { ok: false, reason: 'not-quantizable' };
+  return {
+    ok: true,
+    source: {
+      modelVersionId: version.id,
+      modelId: version.modelId,
+      modelName: version.model.name,
+      versionName: version.name,
+      modelType: version.model.type,
+      baseModel: version.baseModel ?? null,
+      air: version.air,
+      fileId: primary.id,
+      sizeKB: primary.sizeKB,
+      precision: fp,
+    },
+  };
+}
+
+/** What the Studio writes on a quant workflow, so My quants renders without reading the main app. */
+export interface QuantMetadata {
+  modelVersionId: number;
+  modelId: number;
+  modelName: string;
+  versionName: string;
+  sourceSizeKB: number;
+}
+
+export function quantStep(source: QuantSource, format: ModelQuantizationFormat) {
+  return { $type: 'modelQuantization' as const, input: { model: source.air, format } };
+}
+
+export function quantWorkflowBody(source: QuantSource, format: ModelQuantizationFormat) {
+  const metadata: QuantMetadata = {
+    modelVersionId: source.modelVersionId,
+    modelId: source.modelId,
+    modelName: source.modelName,
+    versionName: source.versionName,
+    sourceSizeKB: source.sizeKB,
+  };
+  return {
+    steps: [quantStep(source, format)],
+    tags: [QUANT_TAG, versionTag(source.modelVersionId)],
+    metadata: metadata as unknown as Record<string, unknown>,
+  };
+}
+
+export type QuantState = 'running' | 'ready' | 'expired' | 'failed';
+
+export interface QuantRow {
+  workflowId: string;
+  createdAt: string;
+  state: QuantState;
+  format: string;
+  /** 0..1 while running, when the orchestrator has an estimate. */
+  progress: number | null;
+  modelVersionId: number | null;
+  modelId: number | null;
+  modelName: string;
+  versionName: string;
+  estimatedSizeKB: number | null;
+  blobId: string | null;
+}
+
+interface RawWorkflow {
+  id?: string | null;
+  createdAt?: string;
+  status?: string;
+  metadata?: Record<string, unknown> | null;
+  steps?: Array<Record<string, unknown>> | null;
+}
+
+const RUNNING = new Set(['unassigned', 'preparing', 'scheduled', 'processing']);
+
+/** A workflow as a My quants row, or null when it holds no quant step. */
+export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
+  const step = workflow.steps?.find((s) => s.$type === 'modelQuantization') as
+    | {
+        status?: string;
+        estimatedProgressRate?: number | null;
+        input?: { format?: string };
+        output?: { model?: { id?: string; available?: boolean } };
+      }
+    | undefined;
+  if (!workflow.id || !step) return null;
+  const meta = (workflow.metadata ?? {}) as Partial<QuantMetadata>;
+  const format = step.input?.format ?? 'unknown';
+  const status = step.status ?? workflow.status ?? '';
+  const blob = step.output?.model;
+  const state: QuantState =
+    status === 'succeeded'
+      ? blob?.available === false
+        ? 'expired'
+        : 'ready'
+      : RUNNING.has(status)
+      ? 'running'
+      : 'failed';
+  const rate = step.estimatedProgressRate;
+  return {
+    workflowId: workflow.id,
+    createdAt: workflow.createdAt ?? '',
+    state,
+    format,
+    progress:
+      state === 'running' && typeof rate === 'number' ? Math.min(Math.max(rate, 0), 1) : null,
+    modelVersionId: typeof meta.modelVersionId === 'number' ? meta.modelVersionId : null,
+    modelId: typeof meta.modelId === 'number' ? meta.modelId : null,
+    modelName: typeof meta.modelName === 'string' ? meta.modelName : 'Unknown model',
+    versionName: typeof meta.versionName === 'string' ? meta.versionName : '',
+    estimatedSizeKB:
+      typeof meta.sourceSizeKB === 'number' && isFormat(format)
+        ? estimatedSizeKB(meta.sourceSizeKB, format)
+        : null,
+    blobId: state === 'ready' ? blob?.id ?? null : null,
+  };
+}
+
+/** Reads a version id out of a pasted id or Civitai model URL (`?modelVersionId=` or `/model-versions/`). */
+export function parseVersionInput(input: string): number | null {
+  const text = input.trim();
+  if (/^\d+$/.test(text)) return Number(text);
+  const match = /[?&]modelVersionId=(\d+)/.exec(text) ?? /\/model-versions\/(\d+)/.exec(text);
+  return match ? Number(match[1]) : null;
+}

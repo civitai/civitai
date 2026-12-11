@@ -1,0 +1,52 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mayQuantize, shareQuant } from './main-app-api';
+
+const fetchMock = vi.fn<typeof fetch>();
+vi.stubGlobal('fetch', fetchMock);
+afterEach(() => fetchMock.mockReset());
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const askedPermission = (call: number) =>
+  new URL(String(fetchMock.mock.calls[call]![0])).searchParams.get('permission');
+
+describe('mayQuantize', () => {
+  it('uses the Quantize answer when the main app gives one', async () => {
+    fetchMock.mockResolvedValueOnce(json({ 20: false }));
+    await expect(mayQuantize('t', 5, 20)).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(askedPermission(0)).toBe('Quantize');
+  });
+
+  it('asks for Download when the main app does not know Quantize yet', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json({ error: 'bad' }, 400))
+      .mockResolvedValueOnce(json({ 20: true }));
+    await expect(mayQuantize('t', 5, 20)).resolves.toBe(true);
+    expect(askedPermission(1)).toBe('Download');
+  });
+
+  it('throws rather than allowing when the check fails', async () => {
+    fetchMock.mockResolvedValueOnce(json({}, 500));
+    await expect(mayQuantize('t', 5, 20)).rejects.toThrow();
+  });
+});
+
+describe('shareQuant', () => {
+  it('passes the server conflict message through', async () => {
+    fetchMock.mockResolvedValueOnce(json({ error: 'Already shared by @tidewright.' }, 409));
+    await expect(shareQuant('t', 'wf1')).resolves.toEqual({
+      ok: false,
+      status: 409,
+      error: 'Already shared by @tidewright.',
+    });
+  });
+
+  it('reads a missing share route as not available yet', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('Not found', { status: 404 }));
+    await expect(shareQuant('t', 'wf1')).resolves.toMatchObject({
+      ok: false,
+      error: "Sharing isn't available yet.",
+    });
+  });
+});
