@@ -206,9 +206,11 @@ const PREREQUISITES = `
   );
   CREATE TABLE "Cosmetic" (
     id INTEGER PRIMARY KEY, "createdById" INTEGER, data JSONB, flags INTEGER NOT NULL DEFAULT 0,
-    type "CosmeticType" NOT NULL
+    type "CosmeticType" NOT NULL, name TEXT
   );
-  CREATE TABLE "UserCosmetic" ("userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL);
+  CREATE TABLE "UserCosmetic" (
+    "userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT
+  );
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (
     id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, url TEXT, width INTEGER, height INTEGER,
@@ -270,9 +272,11 @@ afterAll(async () => {
 beforeEach(async () => {
   testerFlag.reset({ public: true });
   const w = dbMock.dbWrite;
-  for (const m of ['$queryRaw', '$executeRaw', '$executeRawUnsafe'] as const)
-    w[m].mockImplementation(((...args: never[]) =>
-      (h.prisma[m] as (...a: never[]) => unknown)(...args)) as never);
+  // dbRead too: placeOrnament refreshes the ready count from the replica after a hang.
+  for (const db of [dbMock.dbRead, w])
+    for (const m of ['$queryRaw', '$executeRaw', '$executeRawUnsafe'] as const)
+      db[m].mockImplementation(((...args: never[]) =>
+        (h.prisma[m] as (...a: never[]) => unknown)(...args)) as never);
   w.$transaction.mockImplementation(((fn: never, opts: never) =>
     h.prisma.$transaction(fn, opts)) as never);
   w.image.findFirst.mockImplementation(((a: never) => h.prisma.image.findFirst(a)) as never);
