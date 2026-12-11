@@ -611,4 +611,17 @@ describe('authorize — an approval names the account the consent page showed', 
   it('issues the code for the account it showed', async () => {
     expect(await approveAs('7')).toBe('https://games.example.com/cb?code=the-code&state=s');
   });
+
+  // The field is only compared with the account /authorize would issue for; it never names one.
+  it.each([
+    ['another account on this browser', '9'],
+    ['an arbitrary id', '999999'],
+  ])('never issues a code for %s named in a tampered field', async (_, account) => {
+    h.handoffUser = { id: 8 }; // the account picked on the consent page
+    h.lineage = { family: 'fam', iat0: 1 };
+    const location = await approveAs(account);
+    expect(location).toMatch(/^\/login\/oauth\/authorize\?/);
+    expect(h.authorize).not.toHaveBeenCalled();
+    expect(h.inserts).toEqual([]);
+  });
 });

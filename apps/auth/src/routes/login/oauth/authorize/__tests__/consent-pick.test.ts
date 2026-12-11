@@ -61,6 +61,7 @@ vi.mock('$lib/server/auth/session-producer', () => ({
 import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { luaSysRedis as makeLuaSysRedis } from '../../../../../test/lua-sys-redis';
 import { load, actions } from '../+page.server';
+import { consumePendingAuthz } from '$lib/server/auth/pending-authz';
 
 const DEVICE = 'device-1';
 const SESSION = { sub: '100', jti: 'hub-jti', sid: 'family-a', signedAt: 1, iat0: 1 };
@@ -144,6 +145,19 @@ describe('consent page picker with the account chooser on', () => {
 
   it('refuses an account not on this browser and picks nothing', async () => {
     expect(await switchTo(300)).toBeUndefined(); // a fail(), not a redirect
+    expect(h.jar.size).toBe(0);
+    expect((await loadPage()).account).toBe(100);
+  });
+
+  it('spending the pick at /authorize stops both copies of its cookie being sent', async () => {
+    await switchTo(200);
+    expect(h.jar.size).toBe(2);
+    const spent = await consumePendingAuthz(
+      cookiesAt('/api/auth/oauth/authorize') as never,
+      'https://games.example.com/cb',
+      { clientId: 'game-frame', session: SESSION as never, principal: 100 }
+    );
+    expect(spent).toMatchObject({ status: 'matched', userId: 200 });
     expect(h.jar.size).toBe(0);
     expect((await loadPage()).account).toBe(100);
   });
