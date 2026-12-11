@@ -149,6 +149,7 @@ export async function mintSession(
   if (opts.impersonatedBy) {
     lineage.impersonatedBy = opts.impersonatedBy;
     lineage.impExp = now + IMPERSONATION_MAX_AGE_MS;
+    lineage.impId = randomUUID();
   }
   // Decided on the lineage being minted: a switch or sign-in from an impersonation clears it, so it is refused.
   await refuseAccountSession(user.id, opts.impersonatedBy ? 'impersonate' : 'mint', {

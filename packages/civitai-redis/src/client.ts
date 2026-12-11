@@ -2564,6 +2564,11 @@ export const REDIS_SYS_KEYS = {
      * ("how much may a mod spend vetting this SUBMISSION" vs "…diagnosing this
      * TAKEN-DOWN APP"). Same atomic INCRBY reserve-and-refund + hard-TTL EX shape as
      * the sibling BLOCKS caps, on `sysRedis`, fail-CLOSED on a redis error.
+     *
+     * Two more arities, for a moderator acting as a staff account:
+     * `:mod:<moderatorId>` (one ceiling per moderator, across every account and app) and
+     * `:mod:<moderatorId>:<userId>:<appBlockId>` (the daily budget the moderator granted).
+     * `mod` is never a user id, so neither collides with the viewer arity.
      */
     PRIVATE_RUN_BUZZ_CAP: 'system:blocks:private-run-buzz-cap',
     /**
@@ -3091,6 +3096,13 @@ const REDIS_KEYS_UNPREFIXED = {
      */
     RECIPE_RUNNER_WORKFLOW_GONE: 'blocks:recipe-runner-workflow-gone',
     TOKEN_RATE_LIMIT: 'blocks:token-rate-limit',
+    /**
+     * A moderator's grant to an app while acting as a staff account, keyed
+     * `:<moderatorId>:<userId>:<impExp>:<impId>:<appBlockId>` so it belongs to one
+     * impersonation and ends with it (TTL = the impersonation's remaining life). Evicted
+     * means no grant.
+     */
+    STAFF_ACT_AS_GRANT: 'blocks:staff-act-as-grant',
     // Workflow ids submitted through the bridge under one block token (`:<jti>`), for the
     // publish-without-confirm path. TTL: the token's remaining life plus a margin.
     STANDING_MOUNT_WORKFLOWS: 'blocks:standing-mount-workflows',

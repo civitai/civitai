@@ -10,7 +10,16 @@ const h = vi.hoisted(() => ({
   getOrProduceSessionUser: vi.fn(),
   mintUserSession: vi.fn(),
   setSessionCookie: vi.fn(),
+  invalidateImpersonationsBy: vi.fn(async (_moderatorId: number) => undefined),
+  trackImpersonation: vi.fn(),
+  logToAxiom: vi.fn(),
 }));
+
+vi.mock('$lib/server/auth/registry', () => ({
+  sessions: { invalidateImpersonationsBy: h.invalidateImpersonationsBy },
+}));
+vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: h.trackImpersonation }));
+vi.mock('$lib/server/axiom', () => ({ logToAxiom: h.logToAxiom }));
 
 vi.mock('$lib/server/auth/device', () => ({
   isLinkedAndFresh: h.isLinkedAndFresh,
@@ -34,7 +43,10 @@ const ACTIVE = 100;
 const TARGET = 200;
 const ACTIVE_SESSION = { sub: String(ACTIVE), jti: 'j', sid: 'family-a' };
 
-function makeEvent(user: Record<string, unknown> | undefined = { id: ACTIVE }) {
+function makeEvent(
+  user: Record<string, unknown> | undefined = { id: ACTIVE },
+  impersonatedBy?: number
+) {
   return {
     request: new Request('https://auth.civitai.com/api/auth/switch', {
       method: 'POST',
@@ -42,7 +54,7 @@ function makeEvent(user: Record<string, unknown> | undefined = { id: ACTIVE }) {
       body: JSON.stringify({ userId: TARGET }),
     }),
     cookies: {},
-    locals: { user, deviceId: DEVICE, session: ACTIVE_SESSION },
+    locals: { user, deviceId: DEVICE, session: ACTIVE_SESSION, impersonatedBy },
   } as never;
 }
 
@@ -111,6 +123,38 @@ describe('POST /api/auth/switch — device membership', () => {
 
     expect(await statusOf(makeEvent())).toBe(403);
     expect(h.mintUserSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/auth/switch — out of an impersonation', () => {
+  const MOD = 900;
+
+  it('ends what the impersonation minted before minting, and audits the end', async () => {
+    linked(MOD, TARGET);
+    const order: string[] = [];
+    h.invalidateImpersonationsBy.mockImplementationOnce(async () => void order.push('cut'));
+    h.mintUserSession.mockImplementationOnce(async () => (order.push('mint'), 'new-token'));
+
+    expect((await POST(makeEvent({ id: ACTIVE }, MOD))).status).toBe(200);
+    expect(h.invalidateImpersonationsBy).toHaveBeenCalledWith(MOD);
+    expect(order).toEqual(['cut', 'mint']);
+    expect(h.trackImpersonation).toHaveBeenCalledWith(MOD, ACTIVE, 'off');
+  });
+
+  it('503s and mints nothing when the cut cannot be written', async () => {
+    linked(MOD, TARGET);
+    h.invalidateImpersonationsBy.mockRejectedValueOnce(new Error('down'));
+
+    expect(await statusOf(makeEvent({ id: ACTIVE }, MOD))).toBe(503);
+    expect(h.mintUserSession).not.toHaveBeenCalled();
+  });
+
+  it("an own session's switch writes no cut and no audit (control)", async () => {
+    linked(ACTIVE, TARGET);
+
+    expect((await POST(makeEvent())).status).toBe(200);
+    expect(h.invalidateImpersonationsBy).not.toHaveBeenCalled();
+    expect(h.trackImpersonation).not.toHaveBeenCalled();
   });
 });
 

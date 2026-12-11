@@ -131,7 +131,13 @@ export const createContext = async ({
     apiKeyType,
     subject,
     // Optional, so the contexts built outside a session (public API, server-side helpers) omit it.
-    ...(session?.impersonatedBy != null ? { impersonatedBy: session.impersonatedBy } : {}),
+    ...(session?.impersonatedBy != null
+      ? {
+          impersonatedBy: session.impersonatedBy,
+          impExp: session.impExp as number | undefined,
+          impId: session.impId as string | undefined,
+        }
+      : {}),
     // Set only by `getServerProxySSGHelpers` (page renders and the page-data routes), never by input.
     ...({} as { ssr?: true }),
   };
@@ -174,6 +180,8 @@ export type ProtectedContext = Omit<
   | 'subject'
   | 'bannedUser'
   | 'impersonatedBy'
+  | 'impExp'
+  | 'impId'
   | 'appBlocksAuthorSubject'
   | 'ssr'
 > &
@@ -184,6 +192,8 @@ export type ProtectedContext = Omit<
     | 'subject'
     | 'bannedUser'
     | 'impersonatedBy'
+    | 'impExp'
+    | 'impId'
     | 'appBlocksAuthorSubject'
     | 'ssr'
   >;

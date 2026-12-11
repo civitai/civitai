@@ -941,7 +941,7 @@ export const appListingsRouter = router({
    * to a shadow, on an owner-unpublished `removed` it is refused.
    */
   updateListing: appDeveloperProcedure
-    .use(rejectImpersonation(LISTING_REFUSED))
+    .use(rejectImpersonation(LISTING_REFUSED, 'updateListing'))
     .meta(listingMediaCliScope)
     .use(rateLimit(usageLimits('apps.listing-edits')))
     .input(updateListingSchema)
@@ -1031,7 +1031,7 @@ export const appListingsRouter = router({
    *       revision draft the caller owns. It cannot touch a live parent at all.
    */
   updateRevisionDraft: appDeveloperProcedure
-    .use(rejectImpersonation(LISTING_REFUSED))
+    .use(rejectImpersonation(LISTING_REFUSED, 'updateRevisionDraft'))
     .meta(listingMediaCliScope)
     .use(rateLimit(usageLimits('apps.listing-edits')))
     .input(updateRevisionDraftSchema)
@@ -1116,7 +1116,7 @@ export const appListingsRouter = router({
    * (passing the shadow id) and calls `submitListingRevision`.
    */
   beginListingRevision: appDeveloperProcedure
-    .use(rejectImpersonation(LISTING_REFUSED))
+    .use(rejectImpersonation(LISTING_REFUSED, 'beginListingRevision'))
     .meta(listingMediaCliScope)
     .input(beginListingRevisionSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1143,7 +1143,7 @@ export const appListingsRouter = router({
    * `mapOffsiteError`.
    */
   submitListingRevision: appDeveloperProcedure
-    .use(rejectImpersonation(LISTING_REFUSED))
+    .use(rejectImpersonation(LISTING_REFUSED, 'submitListingRevision'))
     .meta(listingMediaCliScope)
     .use(rateLimit(usageLimits('apps.listing-revision-submits')))
     .input(submitListingRevisionSchema)
