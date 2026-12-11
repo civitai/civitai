@@ -162,13 +162,13 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   // hub session — that cookie is civitai.com's session too, and re-pointing it is the cross-domain switch bug
   // (ClickUp 868kxch09). Such a login hands its identity over here instead, as a single-use record bound to
   // the spoke's registrable domain. resolveAuthorizingUser owns the precedence and the fail-closed rule.
-  const user = await resolveAuthorizingUser({
+  const authorizing = await resolveAuthorizingUser({
     cookies,
     redirectUri: typeof params.redirect_uri === 'string' ? params.redirect_uri : undefined,
     sessionUser: locals.user,
     resolveUser: getOrProduceSessionUser,
   });
-  if (!user) {
+  if (authorizing.status !== 'user') {
     if (prompt.has('none')) {
       // Answering needs the client looked up, which a signed-out request never did before: charge the
       // caller's IP first, as there's no user to charge.
@@ -183,8 +183,13 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
       if ('error' in verified) return verified.error;
       return clientError(verified, params.state, 'login_required', 'The user is not signed in');
     }
-    redirect(303, `/login?returnUrl=${encodeURIComponent(selfUrl)}`);
+    // A hand-off that yielded no account lands on the sign-in form itself. /login sends a signed-in browser
+    // straight back here, which would loop, or return as the session's account once the cookie is gone.
+    const showForm =
+      authorizing.status === 'refused' ? '&prompt=select_account&error=SignInIncomplete' : '';
+    redirect(303, `/login?returnUrl=${encodeURIComponent(selfUrl)}${showForm}`);
   }
+  const { user } = authorizing;
 
   // Rate limit by user id.
   if (!(await checkOAuthRateLimit('authorize', String(user.id)))) {

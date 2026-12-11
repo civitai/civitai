@@ -31,6 +31,10 @@ import type { Cookies } from '@sveltejs/kit';
 const RED_DOMAIN = 'civitai.red';
 const RED_CALLBACK = 'https://civitai.red/api/auth/callback';
 const MATCHED_200 = { status: 'matched', userId: 200 };
+// The account a resolution yields, or why it yields none.
+const who = <U>(
+  r: { status: 'user'; user: U } | { status: 'signed_out' } | { status: 'refused' }
+) => (r.status === 'user' ? r.user : r.status);
 const NONE = { status: 'none' };
 
 function makeCookies(): Cookies & { _store: Map<string, string> } {
@@ -104,6 +108,16 @@ describe('issue → consume', () => {
     expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toEqual(MATCHED_200);
   });
 
+  it("drops an earlier attempt's cookie when a later sign-in cannot store its own", async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 200, RED_DOMAIN);
+    sys.set.mockRejectedValueOnce(new Error('connection reset'));
+
+    // This sign-in (as 300) falls back to the session cookie; 200's record must not outrank it.
+    expect(await issuePendingAuthz(cookies, 300, RED_DOMAIN)).toBe(false);
+    expect(cookies._store.size).toBe(0);
+  });
+
   it('stores nothing and reports failure when redis is unavailable', async () => {
     getSysRedis.mockReturnValue(null);
     const cookies = makeCookies();
@@ -147,6 +161,7 @@ describe('observability', () => {
       matched: await consumed('matched'),
       mismatch: await consumed('domain_mismatch'),
       absent: await consumed('absent'),
+      spent: await consumed('spent'),
     };
 
     const a = makeCookies();
@@ -164,37 +179,47 @@ describe('observability', () => {
     store.clear(); // record expired out from under the cookie
     await consumePendingAuthz(c, RED_CALLBACK);
     expect(await consumed('absent')).toBe(before.absent + 1);
+
+    const d = makeCookies();
+    await issuePendingAuthz(d, 200, RED_DOMAIN);
+    const [[name, id]] = [...d._store.entries()];
+    await consumePendingAuthz(d, RED_CALLBACK);
+    d._store.set(name, id); // a repeat of the spent flow
+    await consumePendingAuthz(d, RED_CALLBACK);
+    expect(await consumed('spent')).toBe(before.spent + 1);
   });
 });
 
 // A request that carries the cookie is one where the user picked an account to sign in as. If the record
 // behind it cannot be read, the session cookie is NOT an acceptable stand-in: it may hold a different account.
 describe('store unavailable while the cookie is present', () => {
-  const resolve = (cookies: Cookies, sessionUser: number | undefined) =>
-    resolveAuthorizingUser({
-      cookies,
-      redirectUri: RED_CALLBACK,
-      sessionUser,
-      resolveUser: async (id) => id,
-    });
+  const resolve = async (cookies: Cookies, sessionUser: number | undefined) =>
+    who(
+      await resolveAuthorizingUser({
+        cookies,
+        redirectUri: RED_CALLBACK,
+        sessionUser,
+        resolveUser: async (id) => id,
+      })
+    );
 
-  it('yields no authorizing user when the read throws, and keeps the cookie for a retry', async () => {
+  it('refuses when the read throws, and keeps the cookie for after the store recovers', async () => {
     const cookies = makeCookies();
     await issuePendingAuthz(cookies, 200, RED_DOMAIN);
     sys.get.mockRejectedValueOnce(new Error('connection reset'));
 
-    expect(await resolve(cookies, 100)).toBeUndefined();
+    expect(await resolve(cookies, 100)).toBe('refused');
     expect(cookies._store.size).toBe(1);
-    // The retry, once the store is back, still completes the flow.
+    // An attempt once the store is back still completes the flow.
     expect(await resolve(cookies, 100)).toBe(200);
   });
 
-  it('yields no authorizing user when no store is configured', async () => {
+  it('refuses when no store is configured', async () => {
     const cookies = makeCookies();
     await issuePendingAuthz(cookies, 200, RED_DOMAIN);
     getSysRedis.mockReturnValue(null);
 
-    expect(await resolve(cookies, 100)).toBeUndefined();
+    expect(await resolve(cookies, 100)).toBe('refused');
     expect(cookies._store.size).toBe(1);
   });
 
@@ -203,12 +228,12 @@ describe('store unavailable while the cookie is present', () => {
     expect(await resolve(makeCookies(), 100)).toBe(100);
   });
 
-  it('yields no authorizing user when the claim throws, and keeps the cookie for a retry', async () => {
+  it('refuses when the claim throws, and keeps the cookie for after the store recovers', async () => {
     const cookies = makeCookies();
     await issuePendingAuthz(cookies, 200, RED_DOMAIN);
     evalSys.mockRejectedValueOnce(new Error('connection reset'));
 
-    expect(await resolve(cookies, 100)).toBeUndefined();
+    expect(await resolve(cookies, 100)).toBe('refused');
     expect(cookies._store.size).toBe(1);
     expect(await resolve(cookies, 100)).toBe(200);
   });
@@ -238,13 +263,15 @@ describe('concurrent consumes of one record', () => {
     const other = makeCookies();
     other._store.set(name, id);
 
-    const consume = (jar: Cookies) =>
-      resolveAuthorizingUser({
-        cookies: jar,
-        redirectUri: RED_CALLBACK,
-        sessionUser: 100,
-        resolveUser: async (u) => u,
-      });
+    const consume = async (jar: Cookies) =>
+      who(
+        await resolveAuthorizingUser({
+          cookies: jar,
+          redirectUri: RED_CALLBACK,
+          sessionUser: 100,
+          resolveUser: async (u) => u,
+        })
+      );
     const results = await Promise.all([consume(cookies), consume(other)]);
 
     expect(results.filter((r) => r === 200)).toHaveLength(1);
@@ -254,13 +281,15 @@ describe('concurrent consumes of one record', () => {
 });
 
 describe('a cookie whose record cannot yield an identity', () => {
-  const resolve = (cookies: Cookies, redirectUri = RED_CALLBACK) =>
-    resolveAuthorizingUser({
-      cookies,
-      redirectUri,
-      sessionUser: 100,
-      resolveUser: async (id) => id,
-    });
+  const resolve = async (cookies: Cookies, redirectUri = RED_CALLBACK) =>
+    who(
+      await resolveAuthorizingUser({
+        cookies,
+        redirectUri,
+        sessionUser: 100,
+        resolveUser: async (id) => id,
+      })
+    );
   const issue = async () => {
     const cookies = makeCookies();
     await issuePendingAuthz(cookies, 200, RED_DOMAIN);
@@ -275,7 +304,7 @@ describe('a cookie whose record cannot yield an identity', () => {
 
     // The browser has not dropped the cookie yet and repeats the authorization.
     cookies._store.set(name, id);
-    expect(await resolve(cookies)).toBeUndefined();
+    expect(await resolve(cookies)).toBe('refused');
     expect(cookies._store.size).toBe(0);
   });
 

@@ -87,7 +87,8 @@ vi.mock('$lib/server/oauth/oidc-nonce', () => ({
   consumeOidcContext: vi.fn(async () => null),
 }));
 vi.mock('$lib/server/auth/pending-authz', () => ({
-  resolveAuthorizingUser: async (o: { sessionUser?: unknown }) => o.sessionUser,
+  resolveAuthorizingUser: async (o: { sessionUser?: unknown }) =>
+    o.sessionUser ? { status: 'user', user: o.sessionUser } : { status: 'signed_out' },
 }));
 vi.mock('$lib/server/auth/session-producer', () => ({ getOrProduceSessionUser: vi.fn() }));
 vi.mock('$lib/server/oauth/access', () => ({ checkClientAccess: async () => ({ allowed: true }) }));

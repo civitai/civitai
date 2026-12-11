@@ -55,8 +55,14 @@ async function resolveAuthorizingUser_(
   redirectUri: string | undefined,
   localsUserId: number | undefined,
   resolveUser: (id: number) => Promise<number | null> = async (id) => id
-): Promise<number | undefined> {
-  return resolveAuthorizingUser({ cookies, redirectUri, sessionUser: localsUserId, resolveUser });
+): Promise<number | 'signed_out' | 'refused'> {
+  const r = await resolveAuthorizingUser({
+    cookies,
+    redirectUri,
+    sessionUser: localsUserId,
+    resolveUser,
+  });
+  return r.status === 'user' ? r.user : r.status;
 }
 
 beforeEach(() => {
@@ -104,8 +110,10 @@ describe('everything else still resolves from the hub session', () => {
     expect(await resolveAuthorizingUser_(cookies, RED_CALLBACK, 100)).toBe(200);
   });
 
-  it('nobody signed in and no usable record → no user, so /authorize bounces to /login', async () => {
-    expect(await resolveAuthorizingUser_(makeCookies(), RED_CALLBACK, undefined)).toBeUndefined();
+  it('nobody signed in and no usable record → signed out, so /authorize bounces to /login', async () => {
+    expect(await resolveAuthorizingUser_(makeCookies(), RED_CALLBACK, undefined)).toBe(
+      'signed_out'
+    );
   });
 });
 
@@ -134,9 +142,8 @@ describe('host variation within the spoke domain is tolerated', () => {
 
 describe('fail closed', () => {
   // Once a record has been SPENT, the session is no longer an acceptable answer — it is by construction the
-  // account being switched away from. A db blip while resolving the record's user must bounce the browser to
-  // /login (which recovers: the retry is hub-relative, writes the hub session, and completes), NOT quietly
-  // issue the code for the previous account. That fallback was the round-2 defect arriving through a
+  // account being switched away from. A db blip while resolving the record's user must refuse, so /authorize
+  // shows the sign-in form, NOT quietly issue the code for the previous account. That fallback was the round-2 defect arriving through a
   // different door.
   it('a spent record whose user cannot be resolved yields NOBODY, not the previous account', async () => {
     const cookies = makeCookies();
@@ -144,7 +151,7 @@ describe('fail closed', () => {
 
     const resolved = await resolveAuthorizingUser_(cookies, RED_CALLBACK, 100, async () => null);
 
-    expect(resolved).toBeUndefined();
+    expect(resolved).toBe('refused');
   });
 
   it('same when resolving throws', async () => {
@@ -155,7 +162,7 @@ describe('fail closed', () => {
       throw new Error('pool exhausted');
     });
 
-    expect(resolved).toBeUndefined();
+    expect(resolved).toBe('refused');
   });
 
   it('but an ordinary session request is unaffected when there is no record', async () => {

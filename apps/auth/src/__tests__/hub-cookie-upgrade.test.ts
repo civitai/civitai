@@ -62,7 +62,8 @@ vi.mock('$lib/server/auth/session-producer', () => ({
   getOrProduceSessionUser: async (id: number) => h.users.get(id) ?? { id },
 }));
 vi.mock('$lib/server/auth/pending-authz', () => ({
-  resolveAuthorizingUser: async ({ sessionUser }: { sessionUser: unknown }) => sessionUser,
+  resolveAuthorizingUser: async ({ sessionUser }: { sessionUser: unknown }) =>
+    sessionUser ? { status: 'user', user: sessionUser } : { status: 'signed_out' },
   issuePendingAuthz: async () => false,
 }));
 vi.mock('$lib/server/oauth/rate-limit', async (importOriginal) => ({

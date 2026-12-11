@@ -52,8 +52,10 @@ vi.mock('$lib/server/auth/device', () => ({
   touchAccount: vi.fn(async () => undefined),
 }));
 vi.mock('$lib/server/auth/pending-authz', () => ({
-  resolveAuthorizingUser: async (o: { sessionUser?: unknown }) =>
-    h.handoffUser ?? o.sessionUser ?? { id: 7 },
+  resolveAuthorizingUser: async (o: { sessionUser?: unknown }) => ({
+    status: 'user',
+    user: h.handoffUser ?? o.sessionUser ?? { id: 7 },
+  }),
 }));
 vi.mock('$lib/server/auth/session-producer', () => ({ getOrProduceSessionUser: vi.fn() }));
 vi.mock('$lib/server/oauth/access', () => ({ checkClientAccess: async () => ({ allowed: true }) }));
