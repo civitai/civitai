@@ -434,6 +434,22 @@ describe('applySongMusicTags (the tagger result)', () => {
     expect(rows[0].musicTags).toEqual(tropicalPop);
   });
 
+  it('skips a style the blocklist catches and still stores the scores', async () => {
+    const blocked = {
+      ...tropicalPop,
+      styles: [{ ...tropicalPop.styles[0], name: 'Badword' }, ...tropicalPop.styles.slice(1)],
+    };
+    await applySongMusicTags(SONG, blocked);
+
+    expect(await tagNames()).not.toContain('badword');
+    expect(await tagNames()).toContain('pop');
+    const { rows } = await db.query<{ musicTags: unknown }>(
+      `SELECT "musicTags" FROM "Track" WHERE "imageId" = $1`,
+      [SONG]
+    );
+    expect(rows[0].musicTags).toEqual(blocked);
+  });
+
   it('leaves a genre the song already has', async () => {
     await genre(owner, 'Jazz');
     await applySongMusicTags(SONG, tropicalPop);

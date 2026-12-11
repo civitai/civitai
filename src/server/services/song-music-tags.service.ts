@@ -107,11 +107,13 @@ async function settle(
   try {
     if (outcome instanceof Error) throw outcome;
     const { workflowId, result } = outcome;
-    // The run marker outlives a stored result harmlessly: a tagged song is never read again.
+    if (workflowId && (result.state === 'tagged' || result.state === 'running')) {
+      // Set once, never extended: a request while the result is applied reads this workflow rather
+      // than submit another, and a run still unfinished when it expires is submitted again.
+      await redis.set(runningKey(imageId), workflowId, { EX: RUNNING_TTL_SECONDS, NX: true });
+    }
     if (result.state === 'tagged') return { state: 'tagged', tags: result.tags };
     if (result.state === 'running' && workflowId) {
-      // Set once, never extended: a run still unfinished when it expires is submitted again.
-      await redis.set(runningKey(imageId), workflowId, { EX: RUNNING_TTL_SECONDS, NX: true });
       return { state: 'pending' };
     }
     logToAxiom({

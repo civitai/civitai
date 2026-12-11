@@ -2870,12 +2870,26 @@ export async function applySongMusicTags(imageId: number, musicTags: MusicTags) 
 
   const [suggested] = suggestSongGenres(musicTags);
   if (suggested) await writeSongGenre(song, suggested, { onlyIfUnset: true });
+  // After the genre, so no reader sees scores on a song without one; before the tags, which are a
+  // bonus: a song with scores is never tagged again.
+  await dbWrite.track.upsert({
+    where: { imageId },
+    create: { imageId, musicTags },
+    update: { musicTags },
+  });
 
   // primary: the genre just written decides which tag is the genre's
   const track = await dbWrite.track.findUnique({ where: { imageId }, select: { genre: true } });
   const genre = toSongGenre(track?.genre);
-  const names = songStyleTagNames(musicTags);
-  await findOrCreateTagsByName(names);
+  const names: string[] = [];
+  for (const name of songStyleTagNames(musicTags)) {
+    // A name the blocklist refuses is skipped, not a failed tagging.
+    const created = await findOrCreateTagsByName([name]).then(
+      () => true,
+      () => false
+    );
+    if (created) names.push(name);
+  }
   let tags = await readOwnSongTags(song.id, genre);
   let added = false;
   for (const name of names) {
@@ -2888,12 +2902,6 @@ export async function applySongMusicTags(imageId: number, musicTags: MusicTags) 
     added = true;
   }
   if (added) await afterSongTagsChanged(song);
-  // Last: a song with scores is never tagged again, so a failure above leaves it to be retried.
-  await dbWrite.track.upsert({
-    where: { imageId },
-    create: { imageId, musicTags },
-    update: { musicTags },
-  });
 }
 
 /** Tags the song (see `tagSong`) and stores a new result. */
