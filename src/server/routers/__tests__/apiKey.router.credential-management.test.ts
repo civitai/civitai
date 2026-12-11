@@ -217,15 +217,14 @@ describe('apiKey.setBuzzLimit on a developer docs key', () => {
 });
 
 describe('apiKey.add during an impersonation', () => {
-  it('creates no key while impersonating', async () => {
-    const caller = createCaller(ctx({ impersonatedBy: 5 }));
-    await expect(caller.add({ name: 'k' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: "API keys can't be created while impersonating",
-    });
-    expect(addApiKeyHandler).not.toHaveBeenCalled();
-    // Control: the same session without the impersonation creates the key.
-    await expect(createCaller(ctx()).add({ name: 'k' })).resolves.toBe('added');
+  it('reaches the handler with the impersonating moderator on the context', async () => {
+    await expect(createCaller(ctx({ impersonatedBy: 5 })).add({ name: 'k' })).resolves.toBe(
+      'added'
+    );
+    expect(addApiKeyHandler).toHaveBeenCalledTimes(1);
+    expect(addApiKeyHandler).toHaveBeenCalledWith(
+      expect.objectContaining({ ctx: expect.objectContaining({ impersonatedBy: 5 }) })
+    );
   });
 });
 
