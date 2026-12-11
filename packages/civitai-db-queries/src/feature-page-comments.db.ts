@@ -722,16 +722,6 @@ export function readFpMirrorByUrns(db: Kysely<DB>, urns: string[]) {
   );
 }
 
-/** The mirror row of a Feature Pages comment, by its comment id. */
-export async function readFpMirrorByCommentId(db: Kysely<DB>, commentId: number) {
-  const [row] = await rows<{ commentId: number; userId: number; goneCause: string | null }>(
-    db,
-    `SELECT "commentId", "userId", "goneCause" FROM "FeaturePageCommentMirror" WHERE "commentId" = $1`,
-    [commentId]
-  );
-  return row;
-}
-
 export type FpReconcileAction = 'restrict' | 'removeWanted' | 'due' | 'repost' | 'stuck';
 
 /**

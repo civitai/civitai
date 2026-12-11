@@ -12,7 +12,7 @@ import {
   verifyOrigin,
 } from '~/server/services/blocks/recipe-runs.origin-sig';
 import { getCommentExcludedUserIds } from '~/server/services/comment-exclusions.service';
-import { fpRowState } from '~/server/services/feature-pages/comment-state';
+import { isFpRowShown } from '~/server/services/feature-pages/comment-state';
 import { createSingleFlight, fetchThroughCache } from '~/server/utils/cache-helpers';
 import {
   FEATURE_PAGES_TEXT_MAX_LENGTH,
@@ -272,7 +272,7 @@ async function moderate(page: LivePage) {
   page.ids.forEach((id, i) => {
     const row = byId.get(id);
     if (page.misshaped.has(id)) return;
-    if (!row || fpRowState(row) !== 'visible' || !row.authorInStanding) return;
+    if (!row || !isFpRowShown(row)) return;
     entities.push(page.entities[i]);
     authors.push(row.userId);
   });

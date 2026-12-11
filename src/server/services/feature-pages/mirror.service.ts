@@ -59,6 +59,7 @@ import {
 import {
   type FpCommentState,
   fpRowState,
+  isFpRowShown,
   fpPostDigest,
   fpWantDigest,
 } from '~/server/services/feature-pages/comment-state';
@@ -843,10 +844,10 @@ export async function backfillFpScanClears({ batch = 500 }: { batch?: number } =
   }
 }
 
-/** What the frame shows: the live read's rule, visible and by an author in standing. */
+/** What the frame shows, by the live read's rule. */
 export async function isFpCommentShown(commentId: number) {
   const [row] = await readFpVisibility(kyselyWrite, [commentId]);
-  return !!row && fpRowState(row) === 'visible' && row.authorInStanding;
+  return !!row && isFpRowShown(row);
 }
 
 /**

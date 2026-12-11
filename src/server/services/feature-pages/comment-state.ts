@@ -40,6 +40,10 @@ export function fpCommentState(f: FpCommentFacts): FpCommentState {
   return 'visible';
 }
 
+/** Shown to anyone through the frame: visible, by an author in standing. */
+export const isFpRowShown = (row: FpVisibilityRow) =>
+  fpRowState(row) === 'visible' && row.authorInStanding;
+
 /** `fpCommentState` of a row from `readFpMirrorFacts` or `readFpVisibility`. */
 export const fpRowState = (row: FpVisibilityRow) =>
   fpCommentState({

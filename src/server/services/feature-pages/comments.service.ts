@@ -6,7 +6,6 @@ import {
   featurePageConnectorCommentUrn,
 } from '~/shared/constants/feature-pages.constants';
 import {
-  readFpMirrorByCommentId,
   readFpMirrorByRequest,
   readFpMirrorByUrns,
 } from '@civitai/db-queries/feature-page-comments';
@@ -378,10 +377,6 @@ export async function retractFeaturePageComment(
   input: FeaturePageCommentRetractInput
 ) {
   const id = await commentIdOfUrn(input.comment);
-  const mirrored = await readFpMirrorByCommentId(kyselyWrite, id);
-  // A resend of a retract that already went through: the same answer, nothing done twice.
-  if (mirrored?.userId === ctx.user.id && mirrored.goneCause === 'author')
-    return { comment: input.comment };
   const comment = await getStoredComment(prismaRunner(dbWrite), id);
   if (!comment || comment.entityType !== 'featurePage')
     throw throwNotFoundError('Comment not found');

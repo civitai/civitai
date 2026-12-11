@@ -708,6 +708,11 @@ describe('reports from the frame', () => {
     await expect(report(comment.urn!)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await q(`UPDATE "CommentV3" SET hidden = false WHERE id = $1`, [comment.sourceId]);
     await expect(report(comment.urn!)).resolves.toBeTruthy();
+    // An author out of standing is not shown either.
+    await q(`UPDATE "User" SET muted = true WHERE id = $1`, [AUTHOR]);
+    await expect(report(comment.urn!)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await q(`UPDATE "User" SET muted = false WHERE id = $1`, [AUTHOR]);
+    await expect(report(comment.urn!)).resolves.toBeTruthy();
   });
 
   it("keeps the site's generic comment report closed to members for a Feature Pages comment", async () => {
@@ -837,6 +842,17 @@ describe('comments named by their connector urn', () => {
     expect((await mirrorRow(root.sourceId)).goneCause).toBe('author');
     // A resend of the retract answers the same.
     await expect(retract(root$)).resolves.toEqual({ comment: root$ });
+  });
+
+  it('still takes the platform urn the mirror holds for a pushed comment', async () => {
+    const { comment } = await post('pushed before the connector');
+    expect(comment.urn).toBe(urnOf(comment.sourceId));
+    await expect(edit(comment.urn!)).resolves.toMatchObject({
+      comment: { sourceId: comment.sourceId, text: 'edited' },
+    });
+    await scanClean(comment.sourceId);
+    await mirror.pushNewFpComment(comment.sourceId);
+    await expect(report(comment.urn!)).resolves.toEqual({ comment: comment.urn });
   });
 
   it('refuses a connector urn naming a comment that is not a Feature Pages comment, mirror row or not', async () => {

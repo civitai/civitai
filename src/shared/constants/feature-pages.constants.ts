@@ -29,8 +29,9 @@ export function featurePageCommentIdOfConnectorUrn(urn: string) {
 export const featurePageConnectorCommentUrn = (commentId: number) =>
   `urn:conn.data.civitai.com:comments/${commentId}`;
 /** A comment the frame names: by its connector urn, or by the urn the platform mirror holds. */
-export const featurePageCommentUrnRegex =
-  /^(urn:data\.civitai\.com:[A-Za-z0-9._@/:-]{1,300}|urn:conn\.data\.civitai\.com:comments\/\d{1,10})$/;
+export const featurePageCommentUrnRegex = new RegExp(
+  `^urn:data\\.civitai\\.com:[A-Za-z0-9._@/:-]{1,300}$|${featurePageConnectorCommentUrnRegex.source}`
+);
 
 export const FEATURE_PAGES_MINE_MAX_REQUESTS = 100;
 /** Live comment reads (featurePages.comments): the most per page, and the connector's cursor. */
