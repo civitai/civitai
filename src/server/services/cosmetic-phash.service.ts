@@ -277,6 +277,8 @@ export type SimilarCosmetic = {
   // `null` = never listed in a shop at all, which is what every official cosmetic
   // looks like. Distinct from a listing that exists and is not live.
   shopStatus: CosmeticShopItemStatus | null;
+  // The listing `shopStatus` describes, so the review queue can open it.
+  shopItemId: number | null;
 };
 
 // A cosmetic can carry several listings (cross-listing, resale), so the panel
@@ -292,8 +294,12 @@ const SHOP_STATUS_PRECEDENCE: CosmeticShopItemStatus[] = [
   'Draft',
 ];
 
-function summariseShopStatus(statuses: CosmeticShopItemStatus[]) {
-  return SHOP_STATUS_PRECEDENCE.find((s) => statuses.includes(s)) ?? null;
+function summariseShopStatus(listings: { id: number; status: CosmeticShopItemStatus }[]) {
+  for (const status of SHOP_STATUS_PRECEDENCE) {
+    const listing = listings.find((l) => l.status === status);
+    if (listing) return { shopStatus: status, shopItemId: listing.id };
+  }
+  return { shopStatus: null, shopItemId: null };
 }
 
 export type CosmeticSimilarityResult =
@@ -407,7 +413,7 @@ export async function getSimilarCosmetics({
       data: true,
       createdById: true,
       creator: { select: { username: true } },
-      cosmeticShopItems: { select: { status: true } },
+      cosmeticShopItems: { select: { id: true, status: true } },
     },
   });
 
@@ -422,7 +428,7 @@ export async function getSimilarCosmetics({
       close: (distanceById.get(cosmetic.id) as number) <= closeAtOrUnder,
       createdById: cosmetic.createdById,
       createdByUsername: cosmetic.creator?.username ?? null,
-      shopStatus: summariseShopStatus(cosmetic.cosmeticShopItems.map((i) => i.status)),
+      ...summariseShopStatus(cosmetic.cosmeticShopItems),
     }))
     .sort((a, b) => a.distance - b.distance);
 

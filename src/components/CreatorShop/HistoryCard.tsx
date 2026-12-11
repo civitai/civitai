@@ -1,8 +1,6 @@
 import { Group, Stack, Text } from '@mantine/core';
-import { IconAlertTriangle, IconArrowRight, IconHistory } from '@tabler/icons-react';
-import { ChecksCard } from '~/components/CreatorShop/ChecksCard';
+import { IconAlertTriangle, IconArrowRight } from '@tabler/icons-react';
 import { CosmeticThumb } from '~/components/CreatorShop/CosmeticThumb';
-import { CREATOR_SHOP_BORDER } from '~/components/CreatorShop/creator-shop.constants';
 import { HISTORY_FIELD_LABELS } from '~/components/CreatorShop/review-history';
 import type {
   CosmeticShopItemHistoryChange,
@@ -72,43 +70,29 @@ function ArtworkSwap({ change }: { change: CosmeticShopItemHistoryChange }) {
   );
 }
 
-function HistoryRow({
-  entry,
-  actor,
-  withBorder,
-}: {
-  entry: CosmeticShopItemHistoryEntry;
-  actor: string;
-  withBorder?: boolean;
-}) {
+function HistoryRow({ entry, actor }: { entry: CosmeticShopItemHistoryEntry; actor: string }) {
   const artworkChange = entry.changes?.find((c) => c.field === 'artwork' && (c.from || c.to));
   return (
-    <Stack
-      gap={6}
-      px="md"
-      py={9}
-      style={{ borderBottom: withBorder ? CREATOR_SHOP_BORDER : undefined }}
-    >
-      <Group gap={8} justify="space-between" wrap="nowrap" align="baseline">
-        <Text size="sm" fw={500}>
+    <Stack gap={2}>
+      <Group gap={8} wrap="nowrap" align="baseline">
+        <Text size="sm" fw={600} className="flex-1">
           {headline(entry)}
         </Text>
         <Text size="xs" c="dimmed" className="whitespace-nowrap">
-          {actor} · {formatDate(entry.at, 'MMM D, YYYY h:mm A')}
+          {formatDate(entry.at, 'MMM D, YYYY h:mm A')}
         </Text>
       </Group>
-      {!!entry.changes?.length && (
-        <Stack gap={2}>
-          {entry.changes.map((change, i) => (
-            <Text key={`${change.field}-${i}`} size="xs" c="dimmed">
-              {changeText(change)}
-            </Text>
-          ))}
-        </Stack>
-      )}
+      <Text size="xs" c="dimmed">
+        {actor}
+      </Text>
+      {entry.changes?.map((change, i) => (
+        <Text key={`${change.field}-${i}`} size="sm" c="dimmed">
+          {changeText(change)}
+        </Text>
+      ))}
       {!!artworkChange && <ArtworkSwap change={artworkChange} />}
       {!!entry.note && (
-        <Text size="xs" c={entry.kind === 'edited' ? 'yellow' : 'dimmed'}>
+        <Text size="sm" c={entry.kind === 'edited' ? 'yellow' : 'dimmed'}>
           {entry.note}
         </Text>
       )}
@@ -116,45 +100,30 @@ function HistoryRow({
   );
 }
 
-/**
- * Newest-first log of everything that happened to a shop item. `creator` names
- * the actor when the event was theirs; anyone else (moderators) shows as an id,
- * matching how the rights affirmation attributes non-creators.
- */
+/** Newest-first log of everything that happened to a shop item. */
 export function HistoryCard({
   history,
-  creator,
+  usernameOf,
 }: {
   history?: CosmeticShopItemHistoryEntry[];
-  creator?: { id: number; username: string | null } | null;
+  usernameOf: (userId: number) => string;
 }) {
   const entries = history ? [...history].reverse() : [];
   return (
-    <ChecksCard
-      icon={<IconHistory size={15} color="var(--mantine-color-dimmed)" />}
-      title="History"
-    >
+    <Stack gap="sm">
+      <Text fw={700}>History</Text>
       {entries.length ? (
         entries.map((entry, i) => (
-          <HistoryRow
-            key={`${entry.at}-${i}`}
-            entry={entry}
-            actor={
-              creator && entry.userId === creator.id
-                ? `@${creator.username ?? 'creator'}`
-                : `user #${entry.userId}`
-            }
-            withBorder={i < entries.length - 1}
-          />
+          <HistoryRow key={`${entry.at}-${i}`} entry={entry} actor={usernameOf(entry.userId)} />
         ))
       ) : (
-        <Group gap={9} px="md" py={9} align="center">
+        <Group gap={9} align="center" wrap="nowrap">
           <IconAlertTriangle size={16} color="var(--mantine-color-yellow-5)" />
           <Text size="sm" c="dimmed">
             No history recorded — this item predates change tracking.
           </Text>
         </Group>
       )}
-    </ChecksCard>
+    </Stack>
   );
 }

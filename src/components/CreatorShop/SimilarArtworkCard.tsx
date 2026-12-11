@@ -1,4 +1,4 @@
-import { Badge, Group, Loader, Stack, Text } from '@mantine/core';
+import { Badge, Group, Loader, Stack, Text, UnstyledButton } from '@mantine/core';
 import { IconAlertTriangle, IconCircleCheck, IconFingerprint } from '@tabler/icons-react';
 import { ChecksCard } from '~/components/CreatorShop/ChecksCard';
 import { CREATOR_SHOP_BORDER } from '~/components/CreatorShop/creator-shop.constants';
@@ -44,10 +44,13 @@ export function SimilarArtworkCard({
   result,
   isLoading,
   isError,
+  onOpenMatch,
 }: {
   result: CosmeticSimilarityResult | undefined;
   isLoading: boolean;
   isError?: boolean;
+  /** Offered on a match that has a shop listing to open. */
+  onOpenMatch?: (match: SimilarCosmetic) => void;
 }) {
   return (
     <ChecksCard
@@ -107,7 +110,7 @@ export function SimilarArtworkCard({
           </Text>
           <Stack gap={0}>
             {result.matches.map((match) => {
-              return (
+              const row = (
                 <Group
                   key={match.id}
                   gap={10}
@@ -152,6 +155,17 @@ export function SimilarArtworkCard({
                     {match.close ? 'near-identical' : `${match.distance}/${match.bits}`}
                   </Badge>
                 </Group>
+              );
+              if (!onOpenMatch || match.shopItemId == null) return row;
+              return (
+                <UnstyledButton
+                  key={match.id}
+                  className="w-full text-left hover:bg-gray-0 dark:hover:bg-dark-6"
+                  title="Open this listing in the queue"
+                  onClick={() => onOpenMatch(match)}
+                >
+                  {row}
+                </UnstyledButton>
               );
             })}
           </Stack>
