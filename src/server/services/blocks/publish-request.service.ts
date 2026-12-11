@@ -7589,6 +7589,7 @@ async function readReviewArtifactDigestView(
     const { readArtifactDigests, toReviewArtifactDigestView } = await import(
       './artifact-digest.service'
     );
+    const { dbRead } = await import('~/server/db/client');
     const stored = await readArtifactDigests(dbRead, [publishRequestId]);
     return toReviewArtifactDigestView(
       stored.get(publishRequestId),

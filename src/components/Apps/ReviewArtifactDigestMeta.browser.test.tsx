@@ -81,9 +81,12 @@ describe('ReviewArtifactDigestMeta', () => {
 
   test('renders nothing without a digest (flag off: the server sends no field)', async () => {
     expect(artifactDigestOf({ id: 'req-1' })).toBeNull();
-    const { container } = renderWithProviders(
-      <ReviewArtifactDigestMeta digest={artifactDigestOf({ id: 'req-1' })} />
+    renderWithProviders(
+      <div data-testid="digest-host">
+        <ReviewArtifactDigestMeta digest={artifactDigestOf({ id: 'req-1' })} />
+      </div>
     );
-    expect(container.querySelector('[data-testid="apps-review-artifact-digest"]')).toBeNull();
+    await expect.element(page.getByTestId('digest-host')).toBeInTheDocument();
+    await expect.element(page.getByTestId('apps-review-artifact-digest')).not.toBeInTheDocument();
   });
 });
