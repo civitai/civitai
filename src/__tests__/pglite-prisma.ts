@@ -30,6 +30,7 @@ export async function startPglitePrisma(schema: string) {
   await server.start();
   // The socket server keeps its listener private; port 0 is only known from it.
   const { port } = (server as unknown as { server: { address(): AddressInfo } }).server.address();
+  const { handlers } = server as unknown as { handlers: Set<{ isAttached: boolean }> };
   const prisma = new PrismaClient({
     datasources: {
       db: {
@@ -42,14 +43,20 @@ export async function startPglitePrisma(schema: string) {
   return {
     pg,
     prisma,
+    port,
     async recover() {
       await pg.exec('ROLLBACK');
       await prisma.$disconnect();
       // The socket frees its one slot a few ticks after the client hangs up; a connect before
       // then is refused ("Can't reach database server"). A loaded CI runner took over 1 s.
-      const deadline = Date.now() + 10_000;
+      // performance.now(), not Date.now(): many tests fake Date, and a frozen deadline never passes.
+      const deadline = performance.now() + 10_000;
       while (server.getStats().activeConnections > 0) {
-        if (Date.now() > deadline)
+        // Socket 0.1.6 frees a slot only on a clean close. After a socket error (a client reset,
+        // say) the handler detaches but stays counted, and every later connect is refused.
+        for (const handler of handlers) if (!handler.isAttached) handlers.delete(handler);
+        if (server.getStats().activeConnections === 0) break;
+        if (performance.now() > deadline)
           throw new Error('pglite socket never released the previous connection');
         await new Promise((r) => setTimeout(r, 5));
       }
