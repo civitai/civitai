@@ -427,8 +427,10 @@ export type ToggleChallengeNotifyInput = z.infer<typeof toggleChallengeNotifySch
 
 // Moderator: Get all challenges (including drafts and hidden)
 export type GetModeratorChallengesInput = z.infer<typeof getModeratorChallengesSchema>;
-export const getModeratorChallengesSchema = infiniteQuerySchema.merge(
+export const getModeratorChallengesSchema = infiniteQuerySchema.omit({ cursor: true }).merge(
   z.object({
+    // Composite "startsAt:id" cursor: the list is ordered by startsAt, not by id
+    cursor: z.string().optional(),
     query: z.string().optional(),
     status: z.enum(ChallengeStatus).array().optional(),
     source: z.enum(ChallengeSource).array().optional(),

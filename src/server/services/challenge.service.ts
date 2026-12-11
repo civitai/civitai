@@ -2,6 +2,10 @@ import {
   fallbackUserImageColumn,
   fallbackUserImageColumnOf,
 } from '~/server/services/profile-picture-fallback.sql';
+import {
+  buildModeratorChallengeCursor,
+  parseModeratorChallengeCursor,
+} from '~/server/services/challenge-moderator-cursor';
 import { Prisma } from '@prisma/client';
 import { ilikeContains } from '~/server/utils/ilike';
 import { countedTopLevelCommentSql } from '~/server/services/comment-count.sql';
@@ -1306,8 +1310,14 @@ export async function getModeratorChallenges(input: GetModeratorChallengesInput)
     conditions.push(Prisma.sql`(c.title ILIKE ${searchPattern} OR c.theme ILIKE ${searchPattern})`);
   }
 
-  if (cursor) {
-    conditions.push(Prisma.sql`c.id < ${cursor}`);
+  // The "startsAt:id" cursor points to the first challenge on the next page. It must match the
+  // ORDER BY below (startsAt DESC, id DESC); filtering on id alone skips or repeats rows.
+  const parsedCursor = parseModeratorChallengeCursor(cursor);
+  if (parsedCursor) {
+    const { startsAt, id } = parsedCursor;
+    conditions.push(
+      Prisma.sql`(c."startsAt" < ${startsAt} OR (c."startsAt" = ${startsAt} AND c.id <= ${id}))`
+    );
   }
 
   const whereClause =
@@ -1356,10 +1366,10 @@ export async function getModeratorChallenges(input: GetModeratorChallengesInput)
     LIMIT ${limit + 1}
   `;
 
-  let nextCursor: number | undefined;
+  let nextCursor: string | undefined;
   if (items.length > limit) {
     const nextItem = items.pop();
-    nextCursor = nextItem?.id;
+    if (nextItem) nextCursor = buildModeratorChallengeCursor(nextItem);
   }
 
   return {
