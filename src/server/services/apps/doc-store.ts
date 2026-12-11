@@ -4524,6 +4524,15 @@ function translatePgError(err: unknown, opts: { outcomeUnknown?: boolean } = {})
       retryAfter: 1,
     });
   }
+  // query_canceled: a `statement_timeout` (`TxOptions.statementTimeoutMs`) fired. The
+  // statement and its transaction were rolled back, so it is retryable like a lock wait; not
+  // on COMMIT, whose outcome is unknown.
+  if (e && e.code === '57014' && !opts.outcomeUnknown) {
+    return new DocStoreError('rate_limited', 'storage took too long; retry', {
+      reason: 'timeout',
+      retryAfter: 1,
+    });
+  }
   if (e && e.code === '23514' && e.constraint === 'doc_size_cap') {
     return new DocStoreError('too_large', `document exceeds ${B.docBytes} bytes`, {
       limit: B.docBytes,

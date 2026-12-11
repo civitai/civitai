@@ -81,6 +81,14 @@ async function mapped<T>(fn: () => Promise<T>): Promise<T> {
     if (isDocStoreError(err, 'invalid_request')) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'invalid request', cause: err });
     }
+    if (isDocStoreError(err, 'rate_limited') && err.details?.reason === 'timeout') {
+      // A statement timeout: the read was too slow this time, and is safe to retry.
+      throw new TRPCError({
+        code: 'TIMEOUT',
+        message: 'storage took too long to answer; retry',
+        cause: err,
+      });
+    }
     if (isDocStoreError(err, 'rate_limited')) {
       const retryAfter = err.details?.retryAfter;
       throwAppRateLimited(

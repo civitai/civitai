@@ -37,6 +37,7 @@ vi.mock('~/server/services/blocks/app-sub-listing.service', async (importOrigina
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { appsModRouter } from '~/server/routers/apps-shared.router';
 import { createDocStore, createDocStoreModeration } from '~/server/services/apps/doc-store';
+import { getMyDocStoreUsage } from '~/server/services/apps/doc-store-owner-usage.service';
 import {
   MOD_APP_CONCURRENCY,
   MOD_BROWSE_PAGE,
@@ -1062,11 +1063,64 @@ describe('listByApp: one collection of one app, most recently updated first', ()
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
-  it('runs under the 5s statement_timeout', async () => {
+  it('runs in a transaction whose BEGIN set the 5s statement_timeout', async () => {
     await seedBrowse();
-    const spy = vi.spyOn(h.mod, 'listByApp');
+    const before = harness.statements.length;
     await caller().listByApp(POSTS_A);
-    expect(spy.mock.calls[0][2].statementTimeoutMs).toBe(5000);
+    // The real BEGIN, parsed by the harness: every statement of the read ran under it.
+    const ran = harness.statements.slice(before);
+    expect(ran.length).toBeGreaterThan(0);
+    expect(new Set(ran.map((st) => st.app))).toEqual(new Set([APP_A.id]));
+    expect(ran.map((st) => st.statementTimeoutMs)).toEqual(ran.map(() => 5000));
+  });
+
+  it('a statement timeout in the store answers TIMEOUT (retry), not a 500', async () => {
+    await seedBrowse();
+    // The store's own client, on which the browse statement fails as Postgres fails it when
+    // `statement_timeout` fires (SQLSTATE 57014). Everything else runs for real.
+    const timingOut: DocStoreDb = {
+      async connect() {
+        const c = await harness.db.connect();
+        return {
+          query: async (sql, params) => {
+            if (/ORDER BY d\.updated_at DESC, d\.key DESC/.test(sql)) {
+              throw Object.assign(new Error('canceling statement due to statement timeout'), {
+                code: '57014',
+              });
+            }
+            return c.query(sql, params);
+          },
+          release: (err) => c.release(err),
+        };
+      },
+    };
+    const saved = h.mod;
+    h.mod = createDocStoreModeration({
+      db: harness.concurrent ? timingOut : serialised(timingOut),
+    });
+    try {
+      await expect(caller().listByApp(POSTS_A)).rejects.toMatchObject({
+        code: 'TIMEOUT',
+        message: 'storage took too long to answer; retry',
+      });
+    } finally {
+      h.mod = saved;
+    }
+    // Positive control: the same read through the unwrapped store answers.
+    expect((await caller().listByApp(POSTS_A)).items.length).toBeGreaterThan(0);
+  });
+});
+
+describe('the owner storage-usage read: the same per-app bounds as the queue', () => {
+  it('each per-app usage transaction runs under the 5s statement_timeout', async () => {
+    await seedQueue();
+    const before = harness.statements.length;
+    const out = await getMyDocStoreUsage(VIEWER_1);
+    expect(out.status).toBe('ok');
+    // The real BEGINs, parsed by the harness: one transaction per owned app, each with it.
+    const ran = harness.statements.slice(before);
+    expect(new Set(ran.map((st) => st.app))).toEqual(new Set(APPS.map((a) => a.id)));
+    expect(ran.map((st) => st.statementTimeoutMs)).toEqual(ran.map(() => 5000));
   });
 });
 
