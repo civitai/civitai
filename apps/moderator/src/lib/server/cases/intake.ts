@@ -212,6 +212,9 @@ export async function fileIntakeCase(
 
 type RelatedTarget = { entityType: string | null; entityId: number | null };
 
+/** Rows read per lookup, newest first: far above any real per-item case count; an older match is missed. */
+export const RELATED_SCAN_LIMIT = 200;
+
 /**
  * The newest case about any of the same items from the same submitter address, if one exists.
  * A moderator-only hint ("possible duplicate"): the address is unverified on both sides.
@@ -255,6 +258,7 @@ export async function findRelatedCase(
     )
     .orderBy('c.received_at', 'desc')
     .orderBy('c.id', 'desc')
+    .limit(RELATED_SCAN_LIMIT)
     .execute();
 
   const parties = new Map<number, string | null>();

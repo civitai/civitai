@@ -5,7 +5,9 @@ import type { CasesDb } from '../cases.db';
 import { casesPglite } from './cases-pglite.harness';
 
 vi.mock('../../redis', () => ({ getSysRedis: () => ({}) }));
-const { fileIntakeCase, IntakeRefusedError, addBusinessDays } = await import('../intake');
+const { fileIntakeCase, IntakeRefusedError, addBusinessDays, RELATED_SCAN_LIMIT } = await import(
+  '../intake'
+);
 const { importBatch, undoImport } = await import('../backlog-import');
 
 const def = (
@@ -137,6 +139,30 @@ describe('possible duplicate', () => {
   it('does not link another address on the same item', async () => {
     await file({ values: { ...values, email: 'b@example.com' } });
     expect((await related((await file()).publicRef)).related).toBeNull();
+  });
+
+  it('reads only the newest RELATED_SCAN_LIMIT rows, and the newest match still wins', async () => {
+    await file({ receivedAt: new Date('2026-01-01T00:00:00Z') });
+    const newest = await file({ receivedAt: new Date('2026-11-30T00:00:00Z') });
+    // Other submitters' cases about the same item, between the two matches.
+    await pg.query(
+      `WITH c AS (
+         INSERT INTO case_record (public_ref, process_key, state, source, received_at, submitter)
+         SELECT 'TD-26-N' || g, 'dmca-notice', 'received', 'import',
+                timestamptz '2026-06-01' + g * interval '1 minute', jsonb_build_object('email', 'o' || g || '@example.com')
+         FROM generate_series(1, $1) g RETURNING id)
+       INSERT INTO case_target (case_id, url, entity_type, entity_id)
+       SELECT id, 'https://civitai.com/images/7', 'Image', 7 FROM c`,
+      [RELATED_SCAN_LIMIT]
+    );
+    // Probes are test cases, so they never become a match themselves.
+    const probe = async () => (await related((await file({ isTest: true })).publicRef)).related;
+    expect(await probe()).toBe(newest.publicRef);
+    await pg.query('UPDATE case_record SET is_test = true WHERE public_ref = $1', [
+      newest.publicRef,
+    ]);
+    // The only remaining match is past the cap.
+    expect(await probe()).toBeNull();
   });
 
   it('links an imported notice to a form case, and a form case to an import', async () => {
