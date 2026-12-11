@@ -53,12 +53,11 @@ export async function getMyDocStoreUsage(userId: number): Promise<MyDocStoreUsag
   try {
     const reads = await readEachApp(
       apps,
-      async (app) => {
-        const { app: usage } = await store.usage({
-          appId: app.appBlockId,
-          ns: PUBLISHED_NS,
-          viewerUid: null,
-        });
+      async (app, opts) => {
+        const { app: usage } = await store.usage(
+          { appId: app.appBlockId, ns: PUBLISHED_NS, viewerUid: null },
+          opts
+        );
         return usage;
       },
       'doc_store_owner_usage_app_failed'

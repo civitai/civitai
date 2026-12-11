@@ -18,6 +18,7 @@ import {
   getTreeFarmStarters,
 } from '~/server/events/tree-farm/starter.service';
 import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
+import { refreshMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
 import { getTreesPerHour } from '~/server/events/tree-farm/trees-per-hour';
 import { paceKnobsSchema, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
 import {
@@ -142,7 +143,13 @@ export const treeFarmBoardProcedures = {
     .input(z.object({ cosmeticId: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
       await assertPlayable(ctx);
-      return claimTreeFarmStarter({ userId: ctx.user.id, cosmeticId: input.cosmeticId });
+      const claimed = await claimTreeFarmStarter({
+        userId: ctx.user.id,
+        cosmeticId: input.cosmeticId,
+      });
+      // The event strip's count, or a new player's first ornament stays hidden for the cache TTL.
+      await refreshMyReadyCount(ctx.user.id);
+      return claimed;
     }),
   setMilestoneTarget: moderatorProcedure
     .input(

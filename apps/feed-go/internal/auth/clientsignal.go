@@ -237,14 +237,20 @@ func ClientWindowKey(prefix string, window int64, ip string, suffix ...string) s
 type signalClientKey struct{}
 
 // withSignalClient (nil-safe: a nil Resolver is called on memoized and list paths) puts the request's edge-attested address (EdgeClientIP) on ctx, where noteKey
-// reads it, when the signals are on and the request is a public one: never on a shadow, probe or
+// reads it, when the signals are on, and the personal-key auth labels when those metrics are wired
+// (withKeyAuthRequest), when the request is a public one: never on a shadow, probe or
 // eval-capture sample (its credential is a placeholder, and the app answered and recorded the real
 // request).
 func (r *Resolver) withSignalClient(ctx context.Context, req *http.Request) context.Context {
-	if r == nil || r.ClientSignals == nil || req == nil || credentialsRedacted(ctx) || credentialsRedacted(req.Context()) || sampleRead(ctx) {
+	if r == nil || (r.ClientSignals == nil && r.PersonalKeyAuth == nil) || req == nil || credentialsRedacted(ctx) || credentialsRedacted(req.Context()) || sampleRead(ctx) {
 		return ctx
 	}
 	if _, sample := sampleCredentialOf(req); sample {
+		return ctx
+	}
+	// The personal-key auth metrics read the same public requests (keytransport.go).
+	ctx = r.withKeyAuthRequest(ctx, req)
+	if r.ClientSignals == nil {
 		return ctx
 	}
 	ip := EdgeClientIP(req.Header)
@@ -281,6 +287,7 @@ func (r *Resolver) noteKey(ctx context.Context, apiKey *cachedAPIKey, read bool,
 	if r == nil {
 		return
 	}
+	r.noteKeyAuth(ctx, apiKey, read, u, err)
 	s := r.ClientSignals
 	if s == nil || sampleRead(ctx) || !apiKey.personal() {
 		return

@@ -40,7 +40,9 @@ import {
  *   - above-ceiling / flagged / hard-blocked / scan-refused → `hidden` (NO url),
  *   - not yet rated → `hidden` (NO url) for everyone EXCEPT the image's own
  *     author, who gets it `visible` + `ratingPending` (url, no rating claim),
- *   - within-ceiling + scanned + unflagged → the moderated projection.
+ *   - within-ceiling + scanned + unflagged → the moderated projection,
+ *   - a published output above the app's content rating → `hidden`, except to its
+ *     author, who gets it `visible` + `reason: 'above_app_rating'`.
  * The load-bearing per-row decision is {@link classifyGatedImageForViewer} (pure,
  * unit-tested); an unclamped `getEdgeUrl` is NEVER returned for a hidden image.
  *
@@ -116,6 +118,8 @@ export type BlockGatedImage =
       contentRating?: OffsiteRatingValue;
       /** Present ONLY on the viewer's OWN not-yet-rated image. */
       ratingPending?: true;
+      /** Present ONLY on the viewer's OWN published image above the app's rating. */
+      reason?: 'above_app_rating';
     }
   | { imageId: number; status: 'hidden' };
 
@@ -294,13 +298,9 @@ export async function getBlockGatedImagesByIds(input: {
       });
       continue;
     }
-    // The app's content rating bounds what its published outputs show to others; the author
-    // still sees their own.
-    if (
-      !uploadOnly &&
-      row.userId !== input.userId &&
-      !isWithinAppRating(row.nsfwLevel, input.appRatingCeiling)
-    ) {
+    // The app's content rating bounds what its published outputs show to others.
+    const aboveAppRating = !uploadOnly && !isWithinAppRating(row.nsfwLevel, input.appRatingCeiling);
+    if (aboveAppRating && row.userId !== input.userId) {
       images.push({ imageId: id, status: 'hidden' });
       continue;
     }
@@ -309,7 +309,8 @@ export async function getBlockGatedImagesByIds(input: {
       status: 'visible',
       nsfwLevel: row.nsfwLevel,
       contentRating: contentRatingFromNsfwLevel(row.nsfwLevel),
-      // A gated edge url for the (scanned, within-ceiling, unflagged) image — the
+      ...(aboveAppRating && { reason: 'above_app_rating' as const }),
+      // A gated edge url for the (scanned, within the viewer's ceiling, unflagged) image — the
       // raw key (`row.url`) NEVER leaves the server.
       ...gatedMedia(row),
     });

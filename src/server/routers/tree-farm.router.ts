@@ -6,7 +6,7 @@ import {
   getLineHealth,
 } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
-import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
+import { getMyReadyCount, getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
 import { joinPrivateTree, plantPrivateTree } from '~/server/events/tree-farm/private-tree.service';
 import { getMyPrivateTrees, getPrivateTree } from '~/server/events/tree-farm/private-tree.read';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
@@ -182,5 +182,12 @@ export const treeFarmRouter = router({
     .query(async ({ ctx }) => {
       await assertTreeFarmReadable(ctx);
       return getMyTreeFarm(ctx.user.id);
+    }),
+  // getMine's readyToday alone, cached: the site-wide event strip reads it on every page.
+  getReadyCount: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .query(async ({ ctx }) => {
+      await assertTreeFarmReadable(ctx);
+      return getMyReadyCount(ctx.user.id);
     }),
 });

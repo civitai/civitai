@@ -424,8 +424,12 @@ export function useTreeFarmLive({
     (raw: unknown) => {
       const pushes = applyHungPushes(queryClient, raw, {
         viewerId,
-        refreshMine: () =>
-          void queryClient.invalidateQueries({ queryKey: getQueryKey(trpc.treeFarm.getMine) }),
+        refreshMine: () => {
+          void queryClient.invalidateQueries({ queryKey: getQueryKey(trpc.treeFarm.getMine) });
+          void queryClient.invalidateQueries({
+            queryKey: getQueryKey(trpc.treeFarm.getReadyCount),
+          });
+        },
       });
       for (const push of pushes) callbacks.current.onHung?.(push);
     },

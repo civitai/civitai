@@ -1128,6 +1128,7 @@ export function Collection({
                       <CollectionSelectMode
                         key={collection.id}
                         collection={{ id: collection.id, type: collectionType }}
+                        isContest={collection.mode === CollectionMode.Contest}
                         onDone={() => setSelectingId(null)}
                       />
                     ) : (

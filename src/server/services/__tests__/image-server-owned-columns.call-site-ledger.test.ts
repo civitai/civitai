@@ -637,6 +637,12 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['imageId'],
     decision: 'server-derived',
   },
+  // A song the tagger just scored (addPostImage's own, or one its editor polls for); the row only
+  // gains the scores the orchestrator returned.
+  'src/server/services/post.service.ts#applySongMusicTags': {
+    writes: ['imageId'],
+    decision: 'server-derived',
+  },
   'src/server/services/auto-feature-images.service.ts#runAutoFeatureImages': {
     writes: ['imageId: p.imageId'],
     decision: 'server-derived',

@@ -270,7 +270,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     return;
   }
   const session = await getSessionFromBearerToken(apiKey);
-  recordPersonalApiKeyAuthentication(req, session);
+  recordPersonalApiKeyAuthentication(req, session, { token: apiKey, transport: 'header' });
   if (!session?.user) {
     res.status(401).json({ message: 'Invalid API key' });
     return;
@@ -340,7 +340,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   // an active window is never extended) — same footgun guard as dev-token.
   if (count > 1) {
     const ttl = await sysRedis.ttl(rateKey).catch(() => -1);
-    if (ttl < 0) await sysRedis.expire(rateKey, RATE_LIMIT.windowSeconds).catch(() => {});
+    if (ttl < 0) await sysRedis.expire(rateKey, RATE_LIMIT.windowSeconds).catch(() => undefined);
   }
   if (count > rateMax) {
     const retryAfter = await sysRedis.ttl(rateKey);

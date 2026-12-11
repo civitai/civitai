@@ -126,6 +126,9 @@ type Resolver struct {
 	// signals for each public request whose personal API key is read here (clientsignal.go). nil:
 	// nothing recorded.
 	ClientSignals *ClientSignals
+	// PersonalKeyAuth, when set (Flipt configured), counts each public request whose personal API key
+	// is read here, behind its flag (keytransport.go). nil: nothing counted.
+	PersonalKeyAuth *PersonalKeyAuth
 }
 
 // The results of a HubByID read (feed_go_apikey_session_hub_total's `result`): a user the hub

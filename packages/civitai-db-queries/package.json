@@ -38,6 +38,7 @@
     "./profile-picture-clear": "./src/profile-picture-clear.db.ts",
     "./review-vector-set": "./src/review-vector-set.db.ts",
     "./v3-shadow": "./src/v3-shadow.db.ts",
+    "./training-data-restricted": "./src/training-data-restricted.db.ts",
     "./test-harness": "./src/test/compile-harness.ts",
     "./test/image-uses": "./src/test/image-uses.ts"
   },

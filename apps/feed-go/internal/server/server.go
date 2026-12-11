@@ -246,6 +246,11 @@ type Server struct {
 	// with V1ImagesServeMetaViewer on (v1MetaViewerDecision); nil (no FLIPT_URL): such a caller is
 	// decided as before the switch.
 	GenerationDataViewer UserFlagReader
+	// ImageHotSort reads ImageHotSortFlag (`imageHotSort`) as the images handler's getFeatureFlags
+	// evaluates it for the caller (v1hotsort.go), for a `sort=Hot` request read as Most Reactions
+	// (feed.V1Ports.HotAsReactions, FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS). nil (no FLIPT_URL, or the
+	// switch off): every such request is handed back (ReasonV1HotSortFlag).
+	ImageHotSort UserFlagReader
 	// V1ImagesServeMetaViewer is FEED_GO_V1_IMAGES_SERVE_META_VIEWER (default off): a signed-in or keyed
 	// `/api/v1/images?withMeta=true` is decided on the flag as evaluated for its user
 	// (GenerationDataViewer): off, served uncounted; on, counted on its user's `images-meta` window.
@@ -1509,6 +1514,15 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		// An absolute-form request line: r.Host is the URL's host and the Host header Node reads for
 		// nextPage is gone (v1ModelsHost). A Node sample is rebuilt in origin form.
 		return nil, fallback.New("v1-host")
+	}
+	// imageHotSort: a `sort=Hot` read as Most Reactions is answered only while the flag is known off for
+	// this caller (withHotSortGate); otherwise handed back, before the meta window is read. The legacy
+	// path reads Hot as Most Reactions whatever the flag (runImageSearch's `useLegacyMethod ?
+	// withoutHotSort(data)`), so it reads no flag.
+	if in.HotAsReactions && !in.Legacy() {
+		if err := s.v1HotAsReactions(ctx, r, user, full); err != nil {
+			return nil, err
+		}
 	}
 	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on for the caller a served
 	// request is counted against the `images-meta` limit (its window read here, before the page;

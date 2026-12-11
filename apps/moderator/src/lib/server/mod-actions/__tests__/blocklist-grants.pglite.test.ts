@@ -47,7 +47,8 @@ beforeAll(async () => {
   await pg.exec(`
     CREATE TABLE IF NOT EXISTS "User" ("id" INTEGER PRIMARY KEY);
     ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "isModerator" BOOLEAN,
-      ADD COLUMN IF NOT EXISTS "bannedAt" TIMESTAMP(3);
+      ADD COLUMN IF NOT EXISTS "bannedAt" TIMESTAMP(3),
+      ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP(3);
     CREATE TABLE IF NOT EXISTS "UserRole" ("userId" INTEGER, "role" TEXT);
     CREATE TABLE "Blocklist" (
       "id" SERIAL PRIMARY KEY, "type" TEXT NOT NULL, "data" TEXT[] NOT NULL,

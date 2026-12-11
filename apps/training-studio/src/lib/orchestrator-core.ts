@@ -20,11 +20,9 @@ import type { createCivitaiClient } from '@civitai/orchestration-client';
 import {
   getConsumerBlobUploadUrl,
   getWorkflow,
-  invokeBlobArchiveStepTemplate,
   queryWorkflows,
   refreshBlob,
   submitWorkflow,
-  type BlobArchiveEntry,
   type BuzzClientAccount,
   type WorkflowStepTemplate,
 } from '@civitai/orchestration-client';
@@ -554,15 +552,22 @@ export interface EpochArchive {
   expiresAt?: string;
 }
 
-/** A run's checkpoint weights as zips — the orchestrator's blobArchive recipe
- *  over the run's own blobs, one archive per part of `epochArchiveParts` (usually one). The workflow is
- *  re-read here rather than trusting a client-supplied blob list, so a caller can only archive blobs
- *  the token already scopes to. The zips are built and streamed by the orchestrator; nothing is
- *  buffered here. */
+/** Throws `ArchiveRejectedError` for a refusal, `RunNotFoundError` when the run isn't the caller's,
+ *  and the server's `RunWithheldError` for a withheld run. */
+export type ArchiveParts = (
+  workflowId: string,
+  parts: ReturnType<typeof epochArchiveParts>
+) => Promise<EpochArchive[]>;
+
+/** A run's checkpoint weights as zips, one archive per part of `epochArchiveParts` (usually one). The
+ *  workflow is read with the caller's token rather than trusting a client-supplied blob list, so only
+ *  the caller's own run can be archived. The zips are built and streamed by the orchestrator; nothing
+ *  is buffered here. */
 export async function createEpochArchive(
   client: OrchestratorClient,
   workflowId: string,
-  kind: ArchiveKind
+  kind: ArchiveKind,
+  archive: ArchiveParts
 ): Promise<EpochArchive[]> {
   const { data: wf, error: getError } = await readWorkflow(client, workflowId);
   if (!wf) {
@@ -572,24 +577,5 @@ export async function createEpochArchive(
   const parts = epochArchiveParts(wf);
   if (parts.length === 0)
     throw new NothingToArchiveError(`archive: no ${kind} are ready to download yet`);
-  const archives: EpochArchive[] = [];
-  for (const { entries, archiveName } of parts) {
-    const { data, error, response } = await invokeBlobArchiveStepTemplate({
-      client,
-      body: { entries: entries as BlobArchiveEntry[], archiveName, format: 'zip' },
-    });
-    if (!data?.url) {
-      const status = response?.status ?? (error as { status?: number } | undefined)?.status;
-      if (typeof status === 'number' && status >= 400 && status < 500)
-        throw new ArchiveRejectedError(`archive refused: ${describeSubmitError(error, status)}`);
-      throw new Error(`archive failed: ${describeSubmitError(error, status)}`);
-    }
-    archives.push({
-      url: data.url,
-      archiveName,
-      entryCount: data.entryCount,
-      expiresAt: data.expiresAt ?? undefined,
-    });
-  }
-  return archives;
+  return archive(workflowId, parts);
 }

@@ -1,8 +1,7 @@
 import { Button, Center, Loader, Title } from '@mantine/core';
 import { useMemo, type ReactNode } from 'react';
 import clsx from 'clsx';
-import { SortFilter } from '~/components/Filters/SortFilter';
-import { MediaFiltersDropdown } from '~/components/Image/Filters/MediaFiltersDropdown';
+import { FeedControlsAnchor } from '~/components/Landing/FeedControlsDock';
 import { useImageFilters, useImageQueryParams } from '~/components/Image/image.utils';
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
 import { IsClient } from '~/components/IsClient/IsClient';
@@ -18,6 +17,7 @@ import {
   useSongsInOrder,
 } from '~/components/Music/MusicLandingSections';
 import { SongListProviders } from '~/components/Music/FeedSongList';
+import { MusicFeedFilters } from '~/components/Music/MusicFeedFilters';
 import { MusicSpotlight } from '~/components/Music/MusicSpotlight';
 import { SongCard } from '~/components/Music/SongCard';
 import { NoContent } from '~/components/NoContent/NoContent';
@@ -153,11 +153,10 @@ function AllMusicSection({
           {listName}
         </Title>
         {/* Pencil `ZYWeT`: one row, also on a phone. */}
-        <div className="flex flex-nowrap items-center gap-2">
+        <FeedControlsAnchor className="flex flex-nowrap items-center gap-2">
           <SongViewToggle value={view} onChange={onViewChange} />
-          <SortFilter type="music" />
-          <MediaFiltersDropdown filterType="music" hideMediaTypes isFeed />
-        </div>
+          <MusicFeedFilters />
+        </FeedControlsAnchor>
       </div>
       <IsClient>
         <ImagesInfinite

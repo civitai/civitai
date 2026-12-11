@@ -67,7 +67,7 @@ export function listHeldItems(
       holderId: userId,
       itemDefinitionId: { in: itemDefinitionIds },
     },
-    select: { id: true, itemDefinitionId: true, createdAt: true },
+    select: { id: true, itemDefinitionId: true, createdAt: true, sourceKey: true },
     orderBy: { id: 'asc' },
   });
 }
@@ -92,25 +92,6 @@ export function listHeldItemsBySourcePrefix(
     where: { sourceKey: { startsWith: sourcePrefix }, holderType: USER_HOLDER, holderId: userId },
     select: { id: true, itemDefinitionId: true },
     orderBy: { sourceKey: 'asc' },
-  });
-}
-
-/** How many of one definition this user holds whose `sourceKey` ends with `sourceSuffix`. */
-export function countHeldItemsBySourceSuffix(
-  client: Prisma.TransactionClient,
-  {
-    itemDefinitionId,
-    userId,
-    sourceSuffix,
-  }: { itemDefinitionId: number; userId: number; sourceSuffix: string }
-) {
-  return client.item.count({
-    where: {
-      itemDefinitionId,
-      holderType: USER_HOLDER,
-      holderId: userId,
-      sourceKey: { endsWith: sourceSuffix },
-    },
   });
 }
 

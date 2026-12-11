@@ -371,7 +371,10 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       if (!videoElem || !options?.anim || autoPlay) return releaseSlot();
       let dwell: ReturnType<typeof setTimeout> | undefined;
       const observer = new IntersectionObserver(
-        ([{ intersectionRatio }]) => {
+        (entries) => {
+          // One callback can carry several entries for this element, oldest first; a fast scroll
+          // past it delivers [in view, out of view], and only the last is where it is now.
+          const { intersectionRatio } = entries[entries.length - 1];
           clearTimeout(dwell);
           const inView = intersectionRatio >= threshold;
           // Holding a slot (granted or still queued) and still in view, e.g. a ratio crossing: keep it.
@@ -452,8 +455,8 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     useEffect(() => {
       const videoElem = ref.current;
       if (!keepPlaying || !videoElem) return;
-      const observer = new IntersectionObserver(([entry]) => {
-        if (!entry.isIntersecting && !videoElem.paused) videoElem.pause();
+      const observer = new IntersectionObserver((entries) => {
+        if (!entries[entries.length - 1].isIntersecting && !videoElem.paused) videoElem.pause();
       });
       observer.observe(videoElem);
       return () => observer.disconnect();
