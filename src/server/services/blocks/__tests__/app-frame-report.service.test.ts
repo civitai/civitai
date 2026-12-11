@@ -200,6 +200,27 @@ describe('reportListingFromFrame', () => {
     expect(details.startsWith('w'.repeat(1000))).toBe(true);
   });
 
+  // Mutation: cut the reporter's text with a plain `.slice` — the cut lands between the two
+  // halves of the emoji and leaves a lone high surrogate, which Postgres cannot store as text.
+  it('never splits a surrogate pair when it cuts the reporter text', async () => {
+    const route = '/r';
+    // `App route: /r` is 13 units, so the reporter's text gets 2000 - 13 - 1 = 1986 units, and
+    // the emoji's two units sit at 1985 and 1986: the cut falls between them.
+    const room = OFFSITE_REPORT_DETAILS_MAX - `App route: ${route}`.length - 1;
+    const text = `${'w'.repeat(room - 1)}\u{1F600}${'x'.repeat(50)}`;
+    await reportListingFromFrame({
+      user: user(),
+      input: { target: { slug: 'pixel-forge' }, reason: 'other', details: text, appRoute: route },
+    });
+    const details = String(created()[0]?.details);
+    expect(details).not.toMatch(
+      /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
+    );
+    expect(details.length).toBeLessThanOrEqual(OFFSITE_REPORT_DETAILS_MAX);
+    expect(details.split('\n').at(-1)).toBe(`App route: ${route}`);
+    expect(details.split('\n')[0]).toBe('w'.repeat(room - 1));
+  });
+
   // Mutation: resolve with a bare `listingIdForTarget` (no shadow→seat hop) — the report then
   // targets the draft shadow, which `reportListing` refuses.
   it('an AppBlock that resolves to a shadow revision is reported on its PARENT listing', async () => {

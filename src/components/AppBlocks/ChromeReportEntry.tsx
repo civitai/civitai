@@ -25,11 +25,8 @@ const TOOLTIP_EVENTS = { hover: true, focus: true, touch: false };
  * moderators that the app itself does not have to build. It files the store's own listing report
  * (`appListings.reportListing`) by TARGET, so it lands in the off-site reports queue.
  *
- * Renders `null` unless `appReportEntryTarget` admits the viewer, and asks the server nothing on
- * mount: the server checks the flag and resolves the listing when the report is sent.
- *
- * Trigger and modal live together because the trigger is a bar button, not an item in a ⋮
- * surface that unmounts on close.
+ * Renders `null` unless `appReportEntryTarget` admits the viewer; the server checks the flag and
+ * resolves the listing when the report is sent.
  */
 export function ChromeReportEntry({
   target,
@@ -84,7 +81,7 @@ function ChromeReportEntryBody({
           data-testid="app-block-report-button"
           disabled={report.triggerProps.disabled}
           onClick={open}
-          // The bar is `nowrap` and must stay one line (CHROME_BAR_PX); see the ⋮ trigger.
+          // Must not shrink or wrap: the bar height is reserved as CHROME_BAR_PX.
           style={{ flexShrink: 0 }}
         >
           <IconFlag size={16} stroke={1.5} />
