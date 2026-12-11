@@ -348,9 +348,15 @@ describe('shareQuant', () => {
     expect(await rows()).toHaveLength(1);
   });
 
-  it('shares again once the earlier share was removed, and alongside other formats', async () => {
+  it('shares again once the earlier share was removed, beside other formats and sources', async () => {
     await seedShare({ userId: FIRST_SHARER, status: 'removed' });
     await seedShare({ userId: FIRST_SHARER, format: 'nf4', workflowId: 'wf-nf4' });
+    await seedShare({
+      userId: FIRST_SHARER,
+      modelVersionId: OTHER_VERSION,
+      sourceFileId: OTHER_SOURCE_FILE,
+      workflowId: 'wf-other-source',
+    });
     quantWorkflow('wf-5');
 
     const { id } = await share('wf-5');
@@ -554,9 +560,16 @@ describe('sweepQuantShares', () => {
     expect((await row(gone.id)).status).toBe('expired');
   });
 
-  it('reads only shares past their expiry', async () => {
-    await seedShare({ workflowId: 'wf-fresh' });
+  it('reads only available shares past their expiry', async () => {
+    await seedShare({ workflowId: 'wf-fresh', format: 'a' });
+    await seedShare({
+      workflowId: 'wf-expired',
+      format: 'b',
+      status: 'expired',
+      expiresAt: past(),
+    });
     quantWorkflow('wf-fresh');
+    quantWorkflow('wf-expired');
 
     expect(await sweepQuantShares()).toEqual({ delisted: 0, checked: 0, expired: 0 });
     expect(getWorkflow).not.toHaveBeenCalled();
@@ -571,7 +584,8 @@ describe('sweepQuantShares', () => {
     expect(await row(seeded.id)).toEqual(seeded);
   });
 
-  it('delists a share 30 days after it was found gone, never a removed one', async () => {
+  it('delists a share 30 days after it was found gone, never a live or removed one', async () => {
+    const live = await seedShare({ format: 'd', checkedAt: new Date(Date.now() - 31 * DAY_MS) });
     const old = await seedShare({
       status: 'expired',
       format: 'a',
@@ -589,5 +603,6 @@ describe('sweepQuantShares', () => {
     expect((await row(old.id)).status).toBe('removed');
     expect((await row(recent.id)).status).toBe('expired');
     expect(await row(removed.id)).toEqual(removed);
+    expect(await row(live.id)).toEqual(live);
   });
 });
