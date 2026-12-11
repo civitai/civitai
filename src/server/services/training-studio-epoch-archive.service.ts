@@ -88,6 +88,14 @@ type Deps = {
   archive: typeof createBlobArchive;
 };
 
+/** A moderator is held to the weights lock only; anyone else also to takedown and deletion. */
+export function isWithheldVia(withheldIds: typeof studioWithheldWorkflowIds): Deps['isWithheld'] {
+  return async (userId, workflowId, isModerator) => {
+    const withheld = await withheldIds(userId, [workflowId], { lockedOnly: isModerator });
+    return withheld.includes(workflowId);
+  };
+}
+
 const defaultDeps: Deps = {
   async readWorkflow(userId, workflowId) {
     const token = await getOrchestratorToken(userId);
@@ -100,12 +108,7 @@ const defaultDeps: Deps = {
       return undefined;
     throw throwServiceUnavailableError('Archive services are temporarily unavailable.', error);
   },
-  async isWithheld(userId, workflowId, isModerator) {
-    const withheld = await studioWithheldWorkflowIds(userId, [workflowId], {
-      lockedOnly: isModerator,
-    });
-    return withheld.includes(workflowId);
-  },
+  isWithheld: isWithheldVia(studioWithheldWorkflowIds),
   archive: createBlobArchive,
 };
 

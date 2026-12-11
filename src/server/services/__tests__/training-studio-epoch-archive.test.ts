@@ -3,6 +3,7 @@ import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import {
   claimArchiveAttempts,
   createStudioEpochArchive,
+  isWithheldVia,
   STUDIO_EPOCH_ARCHIVE_RATE_LIMIT,
 } from '~/server/services/training-studio-epoch-archive.service';
 import { studioEpochArchiveSchema } from '~/server/schema/training-studio-epoch-archive.schema';
@@ -139,6 +140,18 @@ describe('a withheld run', () => {
     });
     expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', true);
     expect(archive).not.toHaveBeenCalled();
+  });
+});
+
+describe('the default withheld check', () => {
+  it('holds a moderator to the weights lock only, and anyone else to takedowns too', async () => {
+    const withheldIds = vi.fn(async (_u: number, ids: string[]) => ids);
+    const isWithheld = isWithheldVia(withheldIds as never);
+
+    expect(await isWithheld(7, 'wf-1', true)).toBe(true);
+    expect(withheldIds).toHaveBeenLastCalledWith(7, ['wf-1'], { lockedOnly: true });
+    expect(await isWithheld(7, 'wf-1', false)).toBe(true);
+    expect(withheldIds).toHaveBeenLastCalledWith(7, ['wf-1'], { lockedOnly: false });
   });
 });
 
