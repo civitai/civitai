@@ -303,11 +303,11 @@ export const articleRouter = router({
     .query(({ input, ctx }) =>
       getArticleScanStatus({ ...input, viewerIsModerator: actsAsModerator(ctx) })
     ),
-  // Owner only; the service refuses anyone else.
   getUnshownContentImages: protectedProcedure
     .meta({ requiredScope: TokenScope.ArticlesRead })
     .input(getByIdSchema)
     .use(isFlagProtected('articles'))
+    .use(rateLimit(usageLimits('articles.unshown-images')))
     .query(({ input, ctx }) => getUnshownContentImages({ ...input, userId: ctx.user.id })),
   resolveImageScan: moderatorProcedure
     .input(resolveArticleImageScanSchema)
