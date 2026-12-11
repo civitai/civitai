@@ -171,6 +171,7 @@ export async function readAutoshipSubject(
       status: true,
       approvedScopes: true,
       contentRating: true,
+      manifest: true,
       app: { select: { userId: true } },
     },
   });
@@ -182,12 +183,12 @@ export async function readAutoshipSubject(
   const highest = highestApproved(approved.map((r) => r.version)) ?? null;
   const baseline = approved.find((r) => r.version === highest)?.manifest;
   // Diffed now, not the summary stored at submit: that one was taken from a replica against
-  // whatever was approved then, and a later approve may have removed a field this re-adds.
+  // whatever was approved then, and a later approve may have removed a field this re-adds. The
+  // live manifest is diffed too: a moderator can approve a lower version than the highest.
   const { computeManifestDiff } = await import('./publish-request.service');
-  const manifestDiffSummary =
-    isObject(row.manifest) && isObject(baseline)
-      ? computeManifestDiff(row.manifest, baseline)
-      : null;
+  const diffAgainst = (base: unknown) =>
+    isObject(row.manifest) && isObject(base) ? computeManifestDiff(row.manifest, base) : null;
+  const manifestDiffSummary = diffAgainst(baseline);
   const app: AutoshipApp | null = block
     ? {
         status: block.status,
@@ -195,6 +196,7 @@ export async function readAutoshipSubject(
         approvedScopes: block.approvedScopes,
         contentRating: block.contentRating,
         highestApprovedVersion: highest,
+        liveManifestDiff: diffAgainst(block.manifest),
       }
     : null;
   return { row: { ...row, manifestDiffSummary }, app };

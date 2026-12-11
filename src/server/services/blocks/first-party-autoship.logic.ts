@@ -80,6 +80,8 @@ export type AutoshipApp = {
   contentRating: string | null;
   /** The highest valid version among the app's approved requests. */
   highestApprovedVersion: string | null;
+  /** The request's manifest diffed against the live app's manifest, read when deciding. */
+  liveManifestDiff: unknown;
 };
 
 export type Refusal = { ok: false; reason: string };
@@ -130,21 +132,9 @@ function ratingRank(rating: unknown): number {
   return (APP_SUB_LISTING_CONTENT_RATINGS as readonly string[]).indexOf(rating.toLowerCase());
 }
 
-/** Nothing grows against the live app, and only allowlisted manifest fields change. */
-function growthVerdict(row: AutoshipRow, app: AutoshipApp): Verdict {
-  const manifest = (row.manifest ?? {}) as Record<string, unknown>;
-  const scopes = manifest.scopes;
-  if (!Array.isArray(scopes) || scopes.some((s) => typeof s !== 'string'))
-    return refuse('scopes unreadable');
-  const approved = new Set(app.approvedScopes);
-  const grown = (scopes as string[]).filter((s) => !approved.has(s));
-  if (grown.length > 0) return refuse(`new scope(s): ${grown.join(', ')}`);
-  const next = ratingRank(manifest.contentRating);
-  const live = ratingRank(app.contentRating);
-  if (next < 0 || live < 0) return refuse('content rating unreadable');
-  if (next > live) return refuse('content rating raised');
-
-  const diff = row.manifestDiffSummary as {
+/** One manifest diff changes only allowlisted fields. */
+function diffVerdict(summary: unknown): Verdict {
+  const diff = summary as {
     kind?: string;
     added?: unknown;
     removed?: unknown;
@@ -167,6 +157,27 @@ function growthVerdict(row: AutoshipRow, app: AutoshipApp): Verdict {
   );
   if (outside.length > 0)
     return refuse(`manifest field(s) outside the allowlist: ${outside.join(', ')}`);
+  return OK;
+}
+
+/** Nothing grows against the live app, and only allowlisted manifest fields change. */
+function growthVerdict(row: AutoshipRow, app: AutoshipApp): Verdict {
+  const manifest = (row.manifest ?? {}) as Record<string, unknown>;
+  const scopes = manifest.scopes;
+  if (!Array.isArray(scopes) || scopes.some((s) => typeof s !== 'string'))
+    return refuse('scopes unreadable');
+  const approved = new Set(app.approvedScopes);
+  const grown = (scopes as string[]).filter((s) => !approved.has(s));
+  if (grown.length > 0) return refuse(`new scope(s): ${grown.join(', ')}`);
+  const next = ratingRank(manifest.contentRating);
+  const live = ratingRank(app.contentRating);
+  if (next < 0 || live < 0) return refuse('content rating unreadable');
+  if (next > live) return refuse('content rating raised');
+
+  const approvedDiff = diffVerdict(row.manifestDiffSummary);
+  if (!approvedDiff.ok) return approvedDiff;
+  const liveDiff = diffVerdict(app.liveManifestDiff);
+  if (!liveDiff.ok) return refuse(`against the live app: ${liveDiff.reason}`);
   return OK;
 }
 

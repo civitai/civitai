@@ -104,6 +104,11 @@ describe('autoshipDecision (first-party upgrades)', () => {
       /boot check not verified/,
     ],
     [
+      'a boot-check state that was not read',
+      (i) => delete (i.signals as Partial<typeof i.signals>)!.previewBootCheckUnverified,
+      /boot check not verified/,
+    ],
+    [
       'an incomplete impersonation check',
       (i) => (report(i).impersonationCheck = 'failed'),
       /impersonation check/,
@@ -139,6 +144,16 @@ describe('autoshipDecision (first-party upgrades)', () => {
     ],
     ['an added field outside the allowlist', (i) => (diff(i).added = ['settings']), /settings/],
     ['a removed field outside the allowlist', (i) => (diff(i).removed = ['iframe']), /iframe/],
+    [
+      'a field outside the allowlist against the live manifest',
+      (i) => ((i.app!.liveManifestDiff as { added: string[] }).added = ['iframe']),
+      /against the live app: .*iframe/,
+    ],
+    [
+      'no diff against the live manifest',
+      (i) => (i.app!.liveManifestDiff = null),
+      /against the live app: no upgrade diff/,
+    ],
     ['a registry exports change', (i) => (diff(i).registryExports = { added: ['x'] }), /registry/],
     ['a storage extensions change', (i) => (diff(i).storageExtensions = { x: 1 }), /storage ext/],
     ['no diff recorded', (i) => (i.row.manifestDiffSummary = null), /no upgrade diff/],

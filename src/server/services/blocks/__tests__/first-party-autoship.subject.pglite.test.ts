@@ -17,7 +17,8 @@ beforeAll(async () => {
       block_id text NOT NULL,
       status text NOT NULL,
       content_rating text NOT NULL,
-      approved_scopes text[] NOT NULL DEFAULT '{}'
+      approved_scopes text[] NOT NULL DEFAULT '{}',
+      manifest jsonb NOT NULL DEFAULT '{}'
     );
     CREATE TABLE app_block_publish_requests (
       id text PRIMARY KEY,
@@ -55,6 +56,18 @@ const request = (
      VALUES ($1, 'blk_official', 'official-app', 42, $2, $3, $4, $5, $6)`,
     [id, version, status, reviewedAt, JSON.stringify(manifest), JSON.stringify(STALE_DIFF)]
   );
+const live = (manifest: object) =>
+  h.pg.query(`UPDATE app_blocks SET manifest = $1 WHERE id = 'blk_official'`, [
+    JSON.stringify(manifest),
+  ]);
+const decideWith = (subject: Awaited<ReturnType<typeof read>>) => {
+  const twin = autoshipTwin();
+  return autoshipDecision({
+    ...twin,
+    row: { ...twin.row, manifestDiffSummary: subject?.row.manifestDiffSummary },
+    app: { ...twin.app!, liveManifestDiff: subject?.app?.liveManifestDiff },
+  });
+};
 /** What a submit stored when the replica still had an older approve: only `version` changed. */
 const STALE_DIFF = { kind: 'update', added: [], removed: [], changed: [{ field: 'version' }] };
 const read = (id: string) => readAutoshipSubject(h.prisma as never, id);
@@ -84,6 +97,7 @@ describe('readAutoshipSubject', () => {
       approvedScopes: ['user:read'],
       contentRating: 'pg13',
       highestApprovedVersion: null,
+      liveManifestDiff: { kind: 'update', added: [], removed: [], changed: [] },
     });
   });
 
@@ -93,18 +107,14 @@ describe('readAutoshipSubject', () => {
       iframe: { src: 'https://x.example' },
     });
     await request('r_11', '1.1.0', 'approved', '2026-12-05T00:00:00Z', { version: '1.1.0' });
+    await live({ version: '1.1.0' });
     await request('r_12', '1.2.0', 'pending', null, {
       version: '1.2.0',
       iframe: { src: 'https://x.example' },
     });
     const subject = await read('r_12');
     expect(subject?.row.manifestDiffSummary).toMatchObject({ kind: 'update', added: ['iframe'] });
-    const twin = autoshipTwin();
-    const decision = autoshipDecision({
-      ...twin,
-      row: { ...twin.row, manifestDiffSummary: subject?.row.manifestDiffSummary },
-    });
-    expect(decision).toEqual({
+    expect(decideWith(subject)).toEqual({
       ok: false,
       reason: 'manifest field(s) outside the allowlist: iframe',
     });
@@ -112,15 +122,34 @@ describe('readAutoshipSubject', () => {
 
   it('its twin, changing only allowlisted fields against the highest approve, ships', async () => {
     await request('r_11', '1.1.0', 'approved', '2026-12-05T00:00:00Z', { version: '1.1.0' });
+    await live({ version: '1.1.0' });
     await request('r_12', '1.2.0', 'pending', null, { version: '1.2.0', description: 'New' });
-    const subject = await read('r_12');
-    const twin = autoshipTwin();
-    expect(
-      autoshipDecision({
-        ...twin,
-        row: { ...twin.row, manifestDiffSummary: subject?.row.manifestDiffSummary },
-      })
-    ).toMatchObject({ ok: true });
+    expect(decideWith(await read('r_12'))).toMatchObject({ ok: true });
+  });
+
+  it('🔴 a field the live app lacks is refused when a lower version was approved after a higher one', async () => {
+    const x = { iframe: { src: 'https://x.example' } };
+    await request('r_110', '1.1.0', 'approved', '2026-12-01T00:00:00Z', { version: '1.1.0', ...x });
+    await request('r_105', '1.0.5', 'approved', '2026-12-05T00:00:00Z', { version: '1.0.5' });
+    await live({ version: '1.0.5' });
+    await request('r_120', '1.2.0', 'pending', null, { version: '1.2.0', ...x });
+    const subject = await read('r_120');
+    // Against the highest approve (1.1.0, reviewed first) only the version changed.
+    expect(subject?.row.manifestDiffSummary).toMatchObject({ added: [], removed: [] });
+    expect(decideWith(subject)).toEqual({
+      ok: false,
+      reason: 'against the live app: manifest field(s) outside the allowlist: iframe',
+    });
+  });
+
+  it('🔴 an unreadable live manifest is refused', async () => {
+    await request('r_11', '1.1.0', 'approved', '2026-12-05T00:00:00Z', { version: '1.1.0' });
+    await h.pg.query(`UPDATE app_blocks SET manifest = 'null'::jsonb WHERE id = 'blk_official'`);
+    await request('r_12', '1.2.0', 'pending', null, { version: '1.2.0' });
+    expect(decideWith(await read('r_12'))).toEqual({
+      ok: false,
+      reason: 'against the live app: no upgrade diff recorded',
+    });
   });
 
   it('an unknown request reads as null', async () => {

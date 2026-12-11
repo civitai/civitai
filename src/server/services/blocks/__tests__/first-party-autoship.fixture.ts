@@ -39,6 +39,12 @@ export function autoshipTwin(): AutoshipInputs {
       approvedScopes: ['user:read', 'images:read'],
       contentRating: 'pg13',
       highestApprovedVersion: '1.2.0',
+      liveManifestDiff: {
+        kind: 'update',
+        added: [],
+        removed: [],
+        changed: [{ field: 'version' }],
+      },
     },
     actors: [ACTOR],
     reviewTreeMatchesBundle: true,
