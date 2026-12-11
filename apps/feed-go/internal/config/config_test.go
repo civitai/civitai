@@ -270,6 +270,23 @@ func TestLoadHomeBlockUserCollectionsDefaultOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP is off unless set to a true value (DESIGN.md §21.6).
+func TestLoadHomeBlockCosmeticShopDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HomeBlockServeCosmeticShop != want {
+			t.Errorf("%q -> %v, want %v", in, c.HomeBlockServeCosmeticShop, want)
+		}
+	}
+}
+
 // FEED_GO_SERVE_HOME_BLOCK is off unless set to a true value (homeBlock.getHomeBlock, DESIGN.md §21).
 func TestLoadServeHomeBlockDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
