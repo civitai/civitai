@@ -68,6 +68,7 @@ const SCHEMA = `
   ${WITHHELD_RULE_TABLES_SQL}
   ${migration('20280107120000_landing_spotlight')}
   ${migration('20280117120000_landing_spotlight_card')}
+  ${migration('20280121120000_landing_spotlight_card_color')}
 `;
 
 const OFFICIAL = constants.system.officialUserId;
@@ -177,6 +178,30 @@ describe('putting a card live', () => {
     expect(item.buttons).toEqual(buttons);
     expect(() => input({ buttons: [{ label: 'x', href: '/', variant: 'subtle' }] })).toThrow();
     expect(() => input({ buttons: [{ label: 'x', href: '/', color: 'black' }] })).toThrow();
+  });
+
+  it('gives a card the indigo panel unless it names its own colour', async () => {
+    const plain = await enable(await create({ title: 'Plain' }));
+    await enable(await create({ title: 'Teal', color: 'teal' }));
+    expect(() => input({ color: 'black' })).toThrow();
+
+    await vi.waitFor(async () => expect(await shown()).toHaveLength(2));
+    const colours = async () =>
+      Object.fromEntries(
+        (await getSpotlightCards({ surface: 'Models' }, db)).map((c) => [c.title, c.color])
+      );
+    expect(await colours()).toEqual({ Plain: 'indigo', Teal: 'teal' });
+
+    await enable(await updateSpotlightCard({ id: plain.id, color: 'orange' }, AS_MOD, { db }));
+    await vi.waitFor(async () => expect((await colours()).Plain).toBe('orange'));
+  });
+
+  it('shows a card whose stored colour was written past the service, on the default panel', async () => {
+    const live = await enable(await create());
+    await sql(`UPDATE "LandingSpotlightCard" SET color = 'chartreuse' WHERE id = ${live.id}`);
+
+    const [item] = await getSpotlightCards({ surface: 'Models' }, db);
+    expect(item).toMatchObject({ id: live.id, color: 'indigo' });
   });
 
   it('takes a live card offline on any edit, until a person enables it again', async () => {

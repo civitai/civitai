@@ -359,13 +359,13 @@ prints it: profanity entries can carry `|` word-boundary marks.
 ## spotlight.mjs — /models and /music Landing Heroes
 
 Plain hero cards with no featured entity: a title, a hook, your own cover (image or video), an
-optional link for the whole card, up to 2 buttons and up to 3 colour badges. Each hero shows the first
+optional link for the whole card, up to 2 buttons, up to 3 colour badges and a panel colour. Each hero shows the first
 7 enabled cards of its surface that pass their checks; with none live the page shows no hero.
 
 ```bash
 node .claude/skills/mod-actions/spotlight.mjs card list --surface Models|Music [--json]
 node .claude/skills/mod-actions/spotlight.mjs card cover <file> --writable
-node .claude/skills/mod-actions/spotlight.mjs card create --surface Models --title <text> --cover <file|key> [--hook <text>] [--href <link>] [--buttons <json>] [--badges <json>] [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card create --surface Models --title <text> --cover <file|key> [--hook <text>] [--href <link>] [--buttons <json>] [--badges <json>] [--color <name>] [--writable]
 node .claude/skills/mod-actions/spotlight.mjs card update <id> [--title ...] [--cover <file|key>] [--href <link>|null] ... [--writable]
 node .claude/skills/mod-actions/spotlight.mjs card enable <id> [--updated-at <iso>] [--writable]
 node .claude/skills/mod-actions/spotlight.mjs card disable <id> [--writable]
@@ -383,6 +383,8 @@ node .claude/skills/mod-actions/spotlight.mjs card delete <id> [--writable]
   `variant` filled/light/outline/white, default first filled and second light; `color` a badge colour, default blue);
   `--badges '[{"label":"New launch","color":"green"}]'` (≤ 3; colours: dark gray red pink grape
   violet indigo blue cyan teal green lime yellow orange). Labels ≤ 24 characters. Each replaces the whole list.
+- `--color <name>`: the hero panel's colour while this card is on stage (one of the badge colours,
+  default indigo); the panel fades between cards' colours.
 - Every write prints the card with `live` and `skipReason` (`--json` for all of it). A new cover reads
   `cover not scanned yet` until the scanner rates it; it can go live once it is rated PG.
 - Your key may create, edit and enable cards (`card enable` sends the version you reviewed; a card

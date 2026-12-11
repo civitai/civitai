@@ -4425,6 +4425,10 @@ export type LandingSpotlightCard = {
    * [{ label, color }], at most 3; color is a Mantine theme colour name.
    */
   badges: Generated<unknown>;
+  /**
+   * The Stage panel's colour, a Mantine theme colour name (SPOTLIGHT_COLORS), checked in code.
+   */
+  color: Generated<string>;
   enabled: Generated<boolean>;
   createdById: number | null;
   createdAt: Generated<Timestamp>;

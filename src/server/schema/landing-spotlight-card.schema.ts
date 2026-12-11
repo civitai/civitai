@@ -17,8 +17,8 @@ export const SPOTLIGHT_CARD_MAX_BADGES = 3;
 export const SPOTLIGHT_CARD_LABEL_MAX = 24;
 const LINK_MAX = 2048;
 
-/** Mantine's theme colour names: what a badge `color` may be. */
-export const SPOTLIGHT_BADGE_COLORS = [
+/** Mantine's theme colour names: what a card, badge or button `color` may be. */
+export const SPOTLIGHT_COLORS = [
   'dark',
   'gray',
   'red',
@@ -34,7 +34,9 @@ export const SPOTLIGHT_BADGE_COLORS = [
   'yellow',
   'orange',
 ] as const;
-export type SpotlightBadgeColor = (typeof SPOTLIGHT_BADGE_COLORS)[number];
+export type SpotlightColor = (typeof SPOTLIGHT_COLORS)[number];
+/** A card's panel colour when none is set. */
+export const SPOTLIGHT_DEFAULT_COLOR = 'indigo' satisfies SpotlightColor;
 
 // `/` then anything but a second `/` or `\` (both make browsers leave the site), and no whitespace
 // or control characters, which browsers strip before reading the path.
@@ -78,10 +80,7 @@ export const spotlightCardButtonSchema = z
       .enum(SPOTLIGHT_BUTTON_VARIANTS)
       .optional()
       .describe('Button style; omitted, the first button is `filled` and the second `light`.'),
-    color: z
-      .enum(SPOTLIGHT_BADGE_COLORS)
-      .optional()
-      .describe('A theme colour name; omitted, `blue`.'),
+    color: z.enum(SPOTLIGHT_COLORS).optional().describe('A theme colour name; omitted, `blue`.'),
   })
   .strict();
 export type SpotlightCardButton = z.infer<typeof spotlightCardButtonSchema>;
@@ -89,7 +88,7 @@ export type SpotlightCardButton = z.infer<typeof spotlightCardButtonSchema>;
 export const spotlightCardBadgeSchema = z
   .object({
     label: label.describe('Badge text, e.g. `New launch`.'),
-    color: z.enum(SPOTLIGHT_BADGE_COLORS).describe('A theme colour name.'),
+    color: z.enum(SPOTLIGHT_COLORS).describe('A theme colour name.'),
   })
   .strict();
 export type SpotlightCardBadge = z.infer<typeof spotlightCardBadgeSchema>;
@@ -116,6 +115,9 @@ const contentShape = {
     .array(spotlightCardBadgeSchema)
     .max(SPOTLIGHT_CARD_MAX_BADGES)
     .describe('Up to 3 badges over the cover.'),
+  color: z
+    .enum(SPOTLIGHT_COLORS)
+    .describe("The hero panel's colour, a theme colour name; omitted on create, `indigo`."),
 };
 
 /** The fields a write may set. `enabled` and `position` are not among them: see enable and reorder. */
@@ -125,6 +127,7 @@ export const createSpotlightCardSchema = z
     ...contentShape,
     buttons: contentShape.buttons.default([]),
     badges: contentShape.badges.default([]),
+    color: contentShape.color.default(SPOTLIGHT_DEFAULT_COLOR),
   })
   .strict();
 export type CreateSpotlightCardInput = z.infer<typeof createSpotlightCardSchema>;
@@ -141,6 +144,7 @@ export const updateSpotlightCardSchema = z
     href: contentShape.href,
     buttons: contentShape.buttons.optional(),
     badges: contentShape.badges.optional(),
+    color: contentShape.color.optional(),
   })
   .strict();
 export type UpdateSpotlightCardInput = z.infer<typeof updateSpotlightCardSchema>;
@@ -184,5 +188,6 @@ export type SpotlightCardItem = {
   href: string | null;
   buttons: SpotlightCardButton[];
   badges: SpotlightCardBadge[];
+  color: SpotlightColor;
   cover: SpotlightCardCover;
 };

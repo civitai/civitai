@@ -12,8 +12,8 @@ const { positional, flags, writable, fail, required, requiredInt, oneOf } = cli;
 const help = `Usage:
   node spotlight.mjs card list --surface Models|Music [--json]
   node spotlight.mjs card cover <file>
-  node spotlight.mjs card create --surface Models|Music --title <text> --cover <file|key> [--hook <text>] [--href <link>] [--buttons <json>] [--badges <json>] [--writable]
-  node spotlight.mjs card update <id> [--title <text>] [--hook <text>] [--cover <file|key>] [--href <link>] [--buttons <json>] [--badges <json>] [--writable]
+  node spotlight.mjs card create --surface Models|Music --title <text> --cover <file|key> [--hook <text>] [--href <link>] [--buttons <json>] [--badges <json>] [--color <name>] [--writable]
+  node spotlight.mjs card update <id> [--title <text>] [--hook <text>] [--cover <file|key>] [--href <link>] [--buttons <json>] [--badges <json>] [--color <name>] [--writable]
   node spotlight.mjs card enable <id> [--updated-at <iso>] [--writable]
   node spotlight.mjs card disable <id> [--writable]
   node spotlight.mjs card delete <id> [--writable]
@@ -29,6 +29,7 @@ const help = `Usage:
               (default blue).
   --badges    JSON, up to 3: '[{"label":"New","color":"green"}]'; color is a theme colour name
               (dark gray red pink grape violet indigo blue cyan teal green lime yellow orange).
+  --color     The hero panel's colour behind this card, a theme colour name as for badges (default indigo).
   --updated-at card enable: the version you reviewed (updatedAt from card list --json); default: the card's
               current version.
   --writable  Write. Without it, the command prints what it would send.
@@ -128,6 +129,7 @@ async function cardContent() {
     href: flags.href === 'null' ? null : flags.href,
     buttons: json('buttons'),
     badges: json('badges'),
+    color: flags.color,
     cover: await coverInput(),
   };
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
@@ -160,7 +162,7 @@ cli.dispatch(
         console.log(
           `#${card.id} pos ${card.position} ${card.live ? 'LIVE' : card.enabled ? 'on  ' : 'off '} "${
             card.title
-          }"${card.href ? ` → ${card.href}` : ''} buttons ${card.buttons.length} badges ${
+          }"${card.href ? ` → ${card.href}` : ''} ${card.color} buttons ${card.buttons.length} badges ${
             card.badges.length
           } cover ${card.cover?.id ?? 'none'}${card.skipReason ? `  (skipped: ${card.skipReason})` : ''}`
         );

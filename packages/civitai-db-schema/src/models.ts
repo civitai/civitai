@@ -8022,6 +8022,7 @@ export interface LandingSpotlightCard {
   href: string | null;
   buttons: JsonValue;
   badges: JsonValue;
+  color: string;
   enabled: boolean;
   createdById: number | null;
   createdBy?: User | null;

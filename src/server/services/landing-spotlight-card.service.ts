@@ -11,6 +11,8 @@ import type {
   UpdateSpotlightCardInput,
 } from '~/server/schema/landing-spotlight-card.schema';
 import {
+  SPOTLIGHT_COLORS,
+  SPOTLIGHT_DEFAULT_COLOR,
   SPOTLIGHT_LIMIT,
   spotlightCardBadgeSchema,
   spotlightCardButtonSchema,
@@ -109,6 +111,7 @@ const cardSelect = {
   href: true,
   buttons: true,
   badges: true,
+  color: true,
   enabled: true,
   createdById: true,
   updatedAt: true,
@@ -130,6 +133,8 @@ const storedContentSchema = z.object({
   href: spotlightLinkSchema.nullable(),
   buttons: z.array(spotlightCardButtonSchema),
   badges: z.array(spotlightCardBadgeSchema),
+  // A colour outside the list (a row written past the service) falls back rather than hiding the card.
+  color: z.enum(SPOTLIGHT_COLORS).catch(SPOTLIGHT_DEFAULT_COLOR),
 });
 
 /** Why an enabled card would not show right now, or null when it would. */
@@ -234,6 +239,7 @@ export async function listSpotlightCards(
       href: card.href,
       buttons: card.buttons as unknown as SpotlightCardItem['buttons'],
       badges: card.badges as unknown as SpotlightCardItem['badges'],
+      color: card.color,
       cover:
         cover && !withheld.has(cover.id)
           ? { id: cover.id, url: cover.url, type: cover.type }
@@ -314,6 +320,7 @@ export async function createSpotlightCard(
         href: content.href ?? null,
         buttons: content.buttons,
         badges: content.badges,
+        color: content.color,
         enabled: false,
         createdById: userId,
       },
@@ -356,6 +363,7 @@ export async function updateSpotlightCard(
       ...(changes.href !== undefined && { href: changes.href }),
       ...(changes.buttons !== undefined && { buttons: changes.buttons }),
       ...(changes.badges !== undefined && { badges: changes.badges }),
+      ...(changes.color !== undefined && { color: changes.color }),
       ...(coverImageId !== undefined && { coverImageId }),
       enabled: false,
     },

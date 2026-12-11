@@ -3,6 +3,7 @@ import type {
   SpotlightCardBadge,
   SpotlightCardButton,
   UpdateSpotlightCardInput,
+  SpotlightColor,
 } from '~/server/schema/landing-spotlight-card.schema';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 
@@ -19,6 +20,7 @@ export type SpotlightCardRow = {
   href: string | null;
   buttons: SpotlightCardButton[];
   badges: SpotlightCardBadge[];
+  color: SpotlightColor;
   cover: { id: number; url: string; type: MediaType } | null;
   /** Kept as the string the API sent, so `enable` gets back exactly the version the moderator saw. */
   updatedAt: string;

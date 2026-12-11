@@ -10,10 +10,12 @@ import type {
 import type {
   SpotlightCardBadge,
   SpotlightCardButton,
+  SpotlightColor,
 } from '~/server/schema/landing-spotlight-card.schema';
 import {
-  SPOTLIGHT_BADGE_COLORS,
+  SPOTLIGHT_COLORS,
   SPOTLIGHT_BUTTON_VARIANTS,
+  SPOTLIGHT_DEFAULT_COLOR,
   SPOTLIGHT_CARD_LABEL_MAX,
   SPOTLIGHT_CARD_MAX_BADGES,
   SPOTLIGHT_CARD_MAX_BUTTONS,
@@ -38,7 +40,7 @@ const contentSchema = createSpotlightCardSchema.omit({ surface: true });
 
 type Cover = Pick<ImageReferenceInput, 'id' | 'url' | 'type' | 'width' | 'height' | 'hash'>;
 
-const COLOR_OPTIONS = SPOTLIGHT_BADGE_COLORS.map((color) => ({ value: color, label: color }));
+const COLOR_OPTIONS = SPOTLIGHT_COLORS.map((color) => ({ value: color, label: color }));
 const VARIANT_OPTIONS = SPOTLIGHT_BUTTON_VARIANTS.map((variant) => ({
   value: variant,
   label: variant,
@@ -51,6 +53,7 @@ export function SpotlightCardForm({ card, submitLabel, onSubmit, onCancel }: Pro
   const [buttons, setButtons] = useState<SpotlightCardButton[]>(card?.buttons ?? []);
   const [badges, setBadges] = useState<SpotlightCardBadge[]>(card?.badges ?? []);
   const [cover, setCover] = useState<Cover | null>(card?.cover ?? null);
+  const [color, setColor] = useState<SpotlightColor>(card?.color ?? SPOTLIGHT_DEFAULT_COLOR);
   const [uploading, setUploading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -62,6 +65,7 @@ export function SpotlightCardForm({ card, submitLabel, onSubmit, onCancel }: Pro
       href: href.trim() || null,
       buttons,
       badges,
+      color,
       cover: cover ?? undefined,
     });
     if (!parsed.success) {
@@ -285,6 +289,16 @@ export function SpotlightCardForm({ card, submitLabel, onSubmit, onCancel }: Pro
           )}
         </Stack>
       </Input.Wrapper>
+
+      <Select
+        label="Panel colour"
+        description="The hero panel behind this card; it fades to the next card's colour."
+        data={COLOR_OPTIONS}
+        value={color}
+        allowDeselect={false}
+        onChange={(value) => value && setColor(value as SpotlightColor)}
+        className="w-48"
+      />
 
       {card?.live && (
         <Text size="sm" c="orange">

@@ -13358,7 +13358,7 @@ model LandingSpotlight {
 }
 
 /// Spotlight v2: a plain hero card (title, hook, own cover, optional link and buttons, colour badges)
-/// with no featured entity, shown instead of LandingSpotlight while `landing-spotlight-cards` is on.
+/// with no featured entity: the /models and /music landing hero (the Stage).
 /// Managed by moderators and their agents through api-routes/mod/landing-spotlight-card.
 model LandingSpotlightCard {
   id           Int                     @id @default(autoincrement())
@@ -13374,6 +13374,8 @@ model LandingSpotlightCard {
   buttons      Json                    @default("[]")
   /// [{ label, color }], at most 3; color is a Mantine theme colour name.
   badges       Json                    @default("[]")
+  /// The Stage panel's colour, a Mantine theme colour name (SPOTLIGHT_COLORS), checked in code.
+  color        String                  @default("indigo")
   enabled      Boolean                 @default(false)
   createdById  Int?
   createdBy    User?                   @relation(fields: [createdById], references: [id], onDelete: SetNull)
