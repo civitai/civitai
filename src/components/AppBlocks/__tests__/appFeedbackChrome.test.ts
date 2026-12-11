@@ -119,11 +119,10 @@ describe('appFeedbackEntryRequest — which host surfaces offer feedback', () =>
 });
 
 /**
- * The chrome's Report item: signed-in viewers with store access, with `appBlocksChromeReport` on,
- * on the Feedback hosts minus `private-run`. The browser suite (`ChromeReportEntry.browser.test.tsx`)
- * drives the same cases through the real chrome; this is the node-tier copy of the rule.
+ * The chrome's Report item gates. `ChromeReportEntry.browser.test.tsx` drives the signed-out,
+ * flag-off and per-host cases through the real chrome; these are the two it does not reach.
  */
-describe('appReportEntryTarget — who is offered "Report this app"', () => {
+describe('appReportEntryTarget — gates the browser suite does not reach', () => {
   const target = { slug: 'pixel-forge' };
   const ask = (over: Partial<Parameters<typeof appReportEntryTarget>[0]> = {}) =>
     appReportEntryTarget({
@@ -135,23 +134,13 @@ describe('appReportEntryTarget — who is offered "Report this app"', () => {
       ...over,
     });
 
-  it('a signed-in viewer on the page run and the model slot → the target (positive control)', () => {
+  it('a viewer without store access → null (control: with it → the target)', () => {
     expect(ask()).toBe(target);
-    expect(ask({ hostSurface: 'model-slot' })).toBe(target);
+    expect(ask({ hasStoreAccess: false })).toBeNull();
   });
 
-  // Mutation: reuse `APP_FEEDBACK_HOST_SURFACES` alone, which admits `private-run`.
-  it.each(['private-run', 'dev-tunnel', 'review-preview', undefined] as const)(
-    'host %s → null',
-    (hostSurface) => {
-      expect(ask({ hostSurface })).toBeNull();
-    }
-  );
-
-  it('signed out, no store access, or the flag off → null', () => {
-    expect(ask({ isSignedIn: false })).toBeNull();
-    expect(ask({ hasStoreAccess: false })).toBeNull();
-    expect(ask({ flagOn: false })).toBeNull();
+  it('a host that names no surface → null (fails closed)', () => {
+    expect(ask({ hostSurface: undefined })).toBeNull();
   });
 });
 

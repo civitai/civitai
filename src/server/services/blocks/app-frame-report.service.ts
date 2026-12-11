@@ -1,4 +1,7 @@
-import type { ReportListingFromFrameInput } from '~/server/schema/blocks/offsite-moderation.schema';
+import {
+  OFFSITE_REPORT_DETAILS_MAX,
+  type ReportListingFromFrameInput,
+} from '~/server/schema/blocks/offsite-moderation.schema';
 import { isAppBlocksChromeReportEnabled } from '~/server/services/app-blocks-flag';
 import { resolveAppTargetListing } from '~/server/services/blocks/app-feedback.service';
 import {
@@ -19,10 +22,7 @@ import type { SessionUser } from '~/types/session';
  *   (`resolveAppTargetListing`: shadow→seat, store scope). Feedback's muted and blocked refusals
  *   are not applied: a report goes to moderators, not to the developer.
  * - Every refusal here, the flag included, is the report path's one generic NOT_REPORTABLE, so a
- *   caller learns nothing about a listing their scope hides. The approved-status gate, the one
- *   open report per reporter, and the procedure's rate limit are `reportListing`'s, unchanged.
- * - `appRoute` arrives already validated by the schema; it becomes the final `App route: /…`
- *   line of `details`, after any line of the reporter's own that starts `App route:` is removed.
+ *   caller learns nothing about a listing their scope hides.
  */
 export async function reportListingFromFrame({
   user,
@@ -44,7 +44,7 @@ export async function reportListingFromFrame({
     input: {
       appListingId: resolved.listing.seatListingId,
       reason: input.reason,
-      details: composeFrameReportDetails(input.details, input.appRoute),
+      details: composeFrameReportDetails(input.details, input.appRoute, OFFSITE_REPORT_DETAILS_MAX),
     },
     userId: user.id,
   });

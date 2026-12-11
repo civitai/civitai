@@ -28,11 +28,8 @@ const TOOLTIP_EVENTS = { hover: true, focus: true, touch: false };
  * Renders `null` unless `appReportEntryTarget` admits the viewer, and asks the server nothing on
  * mount: the server checks the flag and resolves the listing when the report is sent.
  *
- * Trigger and modal live together here because the trigger is a bar button, not an item in a ⋮
- * surface that unmounts on close. The trigger goes disabled once this viewer's report lands
- * (`useReportListingAffordance`), as the store's ⋮ item does. The chrome keys this component on
- * the target, so a page host reused for another app starts fresh, and the report input is taken
- * at click time, so a modal opened for one route reports that route.
+ * Trigger and modal live together because the trigger is a bar button, not an item in a ⋮
+ * surface that unmounts on close.
  */
 export function ChromeReportEntry({
   target,

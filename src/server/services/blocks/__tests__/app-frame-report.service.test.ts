@@ -24,6 +24,9 @@ vi.mock('~/server/services/app-blocks-flag', async (importOriginal) => ({
 }));
 
 const { reportListingFromFrame } = await import('../app-frame-report.service');
+const { OFFSITE_REPORT_DETAILS_MAX } = await import(
+  '~/server/schema/blocks/offsite-moderation.schema'
+);
 const { OffsiteModerationError, REPORT_UNAVAILABLE_MESSAGE } = await import(
   '../offsite-moderation.service'
 );
@@ -164,6 +167,26 @@ describe('reportListingFromFrame', () => {
         details: 'The export button does nothing.\nApp route: /gallery/42',
       }),
     ]);
+  });
+
+  // Mutation: append the route line without cutting the reporter's text — a full-length report
+  // plus a full-length route would then pass the details bound the schema enforces.
+  it('keeps the composed details within the bound, cutting the reporter text, not the route', async () => {
+    const longRoute = `/${'g'.repeat(199)}`;
+    await reportListingFromFrame({
+      user: user(),
+      input: {
+        target: { slug: 'pixel-forge' },
+        reason: 'other',
+        details: 'w'.repeat(OFFSITE_REPORT_DETAILS_MAX),
+        appRoute: longRoute,
+      },
+    });
+    const details = String(created()[0]?.details);
+    expect(OFFSITE_REPORT_DETAILS_MAX).toBe(2000);
+    expect(details.length).toBeLessThanOrEqual(2000);
+    expect(details.split('\n').at(-1)).toBe(`App route: ${longRoute}`);
+    expect(details.startsWith('w'.repeat(1000))).toBe(true);
   });
 
   // Mutation: resolve with a bare `listingIdForTarget` (no shadow→seat hop) — the report then

@@ -4,17 +4,21 @@
  * stored as the final `App route: /…` line of the report's `details` and shown to moderators as
  * plain text, never as a link.
  *
- * Client-safe (no imports), so the chrome and the report schema apply the same rule.
+ * Client-safe, so the chrome and the report schema apply the same rule.
  */
+import {
+  APP_FEEDBACK_APP_ROUTE_MAX,
+  APP_FEEDBACK_UNSAFE_CHARS,
+} from '~/server/schema/app-feedback.schema';
 
-/** Same bound as the feedback diagnostics' `appRoute`. */
-export const APP_REPORT_ROUTE_MAX = 200;
+/** The feedback diagnostics' `appRoute` bound: one limit for the route on both paths. */
+export const APP_REPORT_ROUTE_MAX = APP_FEEDBACK_APP_ROUTE_MAX;
 
 /** The label of the route line. A reporter's own line starting with it is dropped. */
 export const APP_REPORT_ROUTE_LABEL = 'App route:';
 
-// eslint-disable-next-line no-control-regex
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/;
+/** The feedback schema's control, zero-width and bidi set, without its `g` flag (no lastIndex). */
+const UNSAFE = new RegExp(APP_FEEDBACK_UNSAFE_CHARS.source);
 
 /** The path without its query string or fragment. */
 export function stripAppRouteQuery(route: string): string {
@@ -37,18 +41,29 @@ const ROUTE_LINE = /^\s*app route:/i;
 
 /**
  * The report's `details`: the reporter's text with every line that starts `App route:` removed
- * (so a reporter cannot forge the host's line), then the host's route as the final line. Returns
- * `undefined` when nothing is left.
+ * (so a reporter cannot forge the host's line), then the host's route as the final line, the whole
+ * at most `max` characters. When it would not fit, the reporter's text is cut, never the route
+ * line. Returns `undefined` when nothing is left.
  */
 export function composeFrameReportDetails(
   details: string | undefined,
-  appRoute: string | undefined
+  appRoute: string | undefined,
+  max: number
 ): string | undefined {
   const own = (details ?? '')
     .split('\n')
     .filter((line) => !ROUTE_LINE.test(line))
     .join('\n')
     .trim();
-  const lines = [own, appRoute ? `${APP_REPORT_ROUTE_LABEL} ${appRoute}` : ''].filter(Boolean);
+  const routeLine = appRoute ? `${APP_REPORT_ROUTE_LABEL} ${appRoute}` : '';
+  const room = routeLine ? max - routeLine.length - 1 : max;
+  const kept = own.length > room ? clampUnits(own, Math.max(room, 0)).trimEnd() : own;
+  const lines = [kept, routeLine].filter(Boolean);
   return lines.length ? lines.join('\n') : undefined;
+}
+
+/** At most `max` UTF-16 units, never ending on half of a surrogate pair. */
+function clampUnits(text: string, max: number): string {
+  const cut = text.slice(0, max);
+  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
 }

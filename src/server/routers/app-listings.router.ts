@@ -1726,9 +1726,6 @@ export const appListingsRouter = router({
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
       try {
-        // From the app chrome: by target, behind its own flag, resolved through the
-        // access-checked target core. Same procedure, so the same rate limit and the same
-        // one-open-report-per-reporter dedup apply.
         if ('target' in input) {
           const { reportListingFromFrame } = await import(
             '~/server/services/blocks/app-frame-report.service'

@@ -187,7 +187,11 @@ describe('report affordance call-site ledger', () => {
     // A reassuring zero from a scanner nobody has watched find something is
     // indistinguishable from a scanner wired to nothing.
     expect(scanned.length).toBeGreaterThan(500);
-    expect(scanned.some((f) => f.file === MODAL_MOUNT_SITES[1])).toBe(true);
+    for (const site of MODAL_MOUNT_SITES)
+      expect(
+        scanned.some((f) => f.file === site),
+        site
+      ).toBe(true);
     expect(scanned.flatMap((f) => f.mounts).length).toBeGreaterThan(0);
     expect(scanned.flatMap((f) => f.triggers).length).toBeGreaterThan(0);
   });
