@@ -288,3 +288,29 @@ describe.each([
     expect(dbMock.dbWrite.apiKey.create).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('a cancel the orchestrator refuses', () => {
+  beforeEach(() => answerWith(() => snapshot(500)));
+
+  it('fails the mutation instead of reporting success', async () => {
+    vi.mocked(clientUpdateWorkflow).mockResolvedValueOnce({
+      error: { detail: 'workflow cannot be canceled' },
+      response: { ok: false, status: 409 },
+    } as never);
+    expect(await caught(caller('session').cancelWorkflow({ workflowId: 'w1' }))).toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'This job can no longer be cancelled.',
+    });
+  });
+
+  // Before widening "no longer" to every 4xx: a 401 or 429 cancel succeeds on retry.
+  it('asks for a retry when the refusal is not about the job', async () => {
+    vi.mocked(clientUpdateWorkflow).mockResolvedValueOnce({
+      error: { detail: 'too many requests' },
+      response: { ok: false, status: 429 },
+    } as never);
+    expect(await caught(caller('session').cancelWorkflow({ workflowId: 'w1' }))).toMatchObject({
+      message: 'Could not cancel this job. Please try again.',
+    });
+  });
+});
