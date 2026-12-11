@@ -242,6 +242,43 @@ describe('a pick beside a sign-in hand-off in another tab', () => {
     expect((await consumePendingAuthz(cookies, RED_CALLBACK)).status).toBe('matched');
   });
 
+  it('a pick for this client wins over a hand-off for the same domain', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 300, 'civitai.red');
+    await issueChooserAuthz(cookies, PICK);
+    expect(await consumePendingAuthz(cookies, RED_CALLBACK, presenting)).toMatchObject({
+      status: 'matched',
+      userId: 200,
+    });
+  });
+
+  // Each cookie only carries its own kind of record.
+  async function swapped() {
+    const handoff = makeCookies();
+    await issuePendingAuthz(handoff, 300, 'civitai.red');
+    const pick = makeCookies();
+    await issueChooserAuthz(pick, PICK);
+    const [[handoffName, handoffId]] = [...handoff._store.entries()];
+    const [[pickName, pickId]] = [...pick._store.entries()];
+    return { handoffName, handoffId, pickName, pickId };
+  }
+
+  it('a pick cookie holding a hand-off yields no account', async () => {
+    const { pickName, handoffId } = await swapped();
+    const cookies = makeCookies();
+    cookies._store.set(pickName, handoffId);
+    expect(await consumePendingAuthz(cookies, RED_CALLBACK, presenting)).toEqual({
+      status: 'none',
+    });
+  });
+
+  it('a hand-off cookie holding a pick yields no account', async () => {
+    const { handoffName, pickId } = await swapped();
+    const cookies = makeCookies();
+    cookies._store.set(handoffName, pickId);
+    expect(await consumePendingAuthz(cookies, CALLBACK, presenting)).toEqual({ status: 'none' });
+  });
+
   it('the pick still answers for its own client', async () => {
     const cookies = makeCookies();
     await issuePendingAuthz(cookies, 300, 'civitai.red');

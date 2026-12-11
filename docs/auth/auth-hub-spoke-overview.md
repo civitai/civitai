@@ -61,8 +61,9 @@ only the target architecture.
   not also sending `prompt=consent`) to `/choose`. The consent page's account picker records its pick for the
   app the same way, and Deny clears it. A pick offers the accounts the switcher offers, is single-use, applies
   to one client, and leaves the hub session as it was; picking the session's own account records nothing. An
-  `account` value on authorize is only compared with the account the code would be for; a mismatch goes back
-  to the consent page on approval, otherwise to `/choose`. "Use another account" on `/choose` re-points the
+  `account` value on authorize is only compared with the account the code would be for; on a mismatch,
+  `prompt=none` gets `login_required`, an approval goes back to the consent page, and otherwise the user goes
+  to `/choose`, or the app gets `account_selection_required` when the flag is off. "Use another account" on `/choose` re-points the
   hub's active account, by design.
 - **Moderator impersonation.** The **only** authorization is that the requester's own session is a **moderator**
   (no internal token, no extra credential). The hub mints a `civ-token` for the target carrying an
