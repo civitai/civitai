@@ -713,6 +713,22 @@ describe('nowpayments webhook: a payment support already paid by hand', () => {
     expect(caller.lookupPayment).not.toHaveBeenCalled();
   });
 
+  it('holds an inflated deposit on the hand grant, before valuing what was paid', async () => {
+    caller.getPaymentStatus.mockResolvedValue(
+      apiPayment({
+        pay_currency: 'ethbase',
+        actually_paid: 0.03558052,
+        outcome_amount: 41662.2080023,
+      })
+    );
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+    expect(caller.getPriceEstimate).not.toHaveBeenCalled();
+  });
+
   it('credits as usual when the citing grant came from another user', async () => {
     handGrants[0].fromAccountId = 77;
 
