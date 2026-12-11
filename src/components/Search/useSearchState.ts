@@ -66,7 +66,7 @@ export const IndexToLabel = {
   [BOUNTIES_SEARCH_INDEX]: 'Bounties',
   [TOOLS_SEARCH_INDEX]: 'Tools',
   [COMICS_SEARCH_INDEX]: 'Comics',
-  [SONGS_SEARCH_INDEX]: 'Songs',
+  [SONGS_SEARCH_INDEX]: 'Music',
   [MODELS_3D_SEARCH_INDEX]: '3D Models',
 } as const;
 

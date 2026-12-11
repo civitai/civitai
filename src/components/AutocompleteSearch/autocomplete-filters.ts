@@ -47,19 +47,15 @@ export const SEARCH_TARGETS = [
   { value: 'users', label: 'Users' },
   { value: 'collections', label: 'Collections' },
   { value: 'bounties', label: 'Bounties' },
-  { value: 'tools', label: 'Tools' },
   { value: 'comics', label: 'Comics' },
-  { value: 'songs', label: 'Songs' },
+  { value: 'songs', label: 'Music' },
   { value: 'model3d', label: '3D Models' },
 ] as const;
 
 /** The targets the header search's category picker offers: every target, narrowed by feature flag. */
 export function offeredSearchTargets(
   features: Partial<
-    Pick<
-      FeatureAccess,
-      'bounties' | 'articles' | 'toolSearch' | 'comicSearch' | 'music' | 'semanticModel3DSearch'
-    >
+    Pick<FeatureAccess, 'bounties' | 'articles' | 'comicSearch' | 'music' | 'semanticModel3DSearch'>
   >,
   imageSearchOn: boolean
 ) {
@@ -68,7 +64,6 @@ export function offeredSearchTargets(
       (imageSearchOn ? true : value !== 'images') &&
       (features.bounties ? true : value !== 'bounties') &&
       (features.articles ? true : value !== 'articles') &&
-      (features.toolSearch ? true : value !== 'tools') &&
       (features.comicSearch ? true : value !== 'comics') &&
       (features.music ? true : value !== 'songs') &&
       (features.semanticModel3DSearch ? true : value !== 'model3d')
