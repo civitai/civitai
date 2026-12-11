@@ -51,11 +51,22 @@ export type TreeFarmMyOrnament = {
   hungToday: boolean;
 };
 
+/** Civchan's state for the viewer; null while her UI flag is off for them. */
+export type TreeFarmAutoHang = {
+  on: boolean;
+  eligible: boolean;
+  member: boolean;
+  ornaments: number;
+  hungByCivchanToday: number;
+  optedOut: number[];
+};
+
 export type TreeFarmMine = {
   starterCosmeticId: number | null;
   ornaments: TreeFarmMyOrnament[];
   readyToday: number;
   nextResetAt: Date;
+  autoHang?: TreeFarmAutoHang | null;
 };
 
 export type TreeFarmStarter = { id: number; name: string; type: string; data: unknown };

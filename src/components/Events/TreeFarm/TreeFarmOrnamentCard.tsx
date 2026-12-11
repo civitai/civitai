@@ -1,6 +1,6 @@
 import { Text } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
-import { IconCheck, IconClock, IconGift } from '@tabler/icons-react';
+import { IconCat, IconCheck, IconClock, IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
 import { TIERED } from '~/components/Events/ScoredEvent/EventHatTile';
@@ -12,10 +12,13 @@ import { ornamentFrameStyle, ornamentTierRank } from './tree-farm.utils';
 export function TreeFarmOrnamentCard({
   ornament,
   resetLabel,
+  civchan,
 }: {
   ornament: TreeFarmMyOrnament;
   /** When a hung ornament is ready again. */
   resetLabel: string;
+  /** Present only while Civchan's master switch is on. */
+  civchan?: { hangs: boolean; onToggle: () => void };
 }) {
   const { hungToday } = ornament;
   const tier = ornamentTierRank(ornament.tier);
@@ -54,6 +57,23 @@ export function TreeFarmOrnamentCard({
           {hungToday ? <IconClock size={14} stroke={2.5} /> : <IconCheck size={14} stroke={3} />}
         </span>
       </Tooltip>
+      {civchan && (
+        <Tooltip label={civchan.hangs ? 'Civchan hangs this one' : "You'll hang this one yourself"}>
+          <button
+            type="button"
+            data-testid="my-ornament-civchan"
+            aria-pressed={civchan.hangs}
+            aria-label="Civchan hangs this one"
+            onClick={civchan.onToggle}
+            className={clsx(
+              'absolute right-8 top-2 z-[1] grid size-5 place-items-center rounded-full text-white',
+              civchan.hangs ? 'bg-red-6' : 'bg-gray-6 opacity-50'
+            )}
+          >
+            <IconCat size={14} stroke={2.5} />
+          </button>
+        </Tooltip>
+      )}
       <Text fw={700} size="sm" truncate px={2} title={ornament.name}>
         {ornament.name}
       </Text>
