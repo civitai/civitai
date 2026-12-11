@@ -992,10 +992,9 @@ const featureFlags = createFeatureFlags({
   // Dark and owned by Flipt: the Knights app's own access flag, so the links to it follow who the app
   // admits (testers before launch, everyone after).
   knightsApp: { availability: [], fliptKey: KNIGHTS_APP_FLIPT_FLAG },
-  // Quant Studio's access flag, shared with apps/quant-studio: the model page entry, the Community
-  // quants section, `permission=Quantize` and sharing. Moderators when Flipt has no answer.
+  // Quant Studio access, shared with apps/quant-studio. Moderators when Flipt has no answer.
   quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
-  // Whether the embedded Studio offers Share, the same flag apps/quant-studio reads.
+  // Whether the Studio offers Share, shared with apps/quant-studio.
   quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],

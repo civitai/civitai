@@ -1,4 +1,8 @@
 import { FEEDBACK_RATE_LIMIT } from '~/shared/constants/feedback.constants';
+import {
+  QUANTS_SHARE_BUCKET,
+  QUANTS_SUBMIT_BUCKET,
+} from '~/shared/constants/quant-studio.constants';
 import type { UsageLimitDef, UsageLimitWindow } from '~/shared/constants/usage-limits';
 
 /**
@@ -1008,6 +1012,37 @@ export const siteUsageLimitDefs = [
     countedBy: 'owner',
     maxScale: 3,
     reportsCounts: true,
+  },
+  {
+    // Counted on the orchestrator's submit check (`permission=Quantize&submit=1`), not on reads.
+    id: 'quants.daily',
+    bucketKey: QUANTS_SUBMIT_BUCKET,
+    reportsCounts: true,
+    area: 'quant-studio',
+    kind: 'product',
+    label: 'Quantizations per day',
+    window: rolling(DAY),
+    base: 10,
+    byScore: [
+      { minScore: 1000, limit: 25 },
+      { minScore: 5000, limit: 50 },
+    ],
+    byTier: { member: { multiplier: 2 }, founder: { multiplier: 2 } },
+  },
+  {
+    id: 'quants.shared.daily',
+    bucketKey: QUANTS_SHARE_BUCKET,
+    reportsCounts: true,
+    area: 'quant-studio',
+    kind: 'product',
+    label: 'Quants shared per day',
+    window: rolling(DAY),
+    base: 5,
+    byScore: [
+      { minScore: 1000, limit: 10 },
+      { minScore: 5000, limit: 20 },
+    ],
+    byTier: { member: { multiplier: 2 }, founder: { multiplier: 2 } },
   },
 ] as const satisfies readonly UsageLimitDef[];
 

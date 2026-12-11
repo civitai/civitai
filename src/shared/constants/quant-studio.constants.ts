@@ -1,11 +1,7 @@
-/**
- * Quant Studio (`apps/quant-studio`): makes quantized copies of a model file on the orchestrator.
- * Client-safe: read by the model page and by the server.
- */
+/** Client-safe: imported by the model page as well as the server. */
 
-/** The access flag shared by the site and the Studio. Off for a user: no entry point, and `Quantize` answers no. */
+/** Flipt flag keys, shared with apps/quant-studio. */
 export const QUANT_STUDIO_FLIPT_FLAG = 'quantStudio';
-/** Whether the Studio offers Share; read by both apps. */
 export const QUANT_STUDIO_SHARE_FLIPT_FLAG = 'quantStudioShare';
 
 export const QUANT_STUDIO_URL = 'https://quant.civitai.com';
@@ -18,7 +14,7 @@ export function quantStudioNewHref(modelVersionId: number, format?: string) {
   return `${QUANT_STUDIO_SITE_PATH}/new?${params}`;
 }
 
-/** Usage-limit buckets: one counted quantize submit, one share. Under `orchestrator`, so they fail closed. */
+/** The `orchestrator:` prefix makes these buckets fail closed (rate-limit-bucket.ts). */
 export const QUANTS_SUBMIT_BUCKET = 'orchestrator:quantize';
 export const QUANTS_SHARE_BUCKET = 'orchestrator:quantShare';
 

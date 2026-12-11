@@ -13,11 +13,7 @@ type FileType = ModelById['modelVersions'][number]['files'][number];
 
 const FULL_PRECISIONS = new Set(['fp32', 'fp16', 'bf16']);
 
-/**
- * Whether this version can be quantized in Quant Studio by the viewer: the flag is on, they may
- * download it, and its primary file is a full-precision safetensors checkpoint. The Studio checks
- * again server-side; this only decides whether to offer it.
- */
+/** Whether to offer Quantize to the viewer; the Studio checks again server-side. */
 export function useQuantizable({
   files,
   modelType,

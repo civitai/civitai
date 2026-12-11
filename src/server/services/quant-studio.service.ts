@@ -12,7 +12,6 @@ export async function isQuantStudioOn(user: SessionUser): Promise<boolean> {
   return (await getFeatureFlagsAsync({ user })).quantStudio;
 }
 
-/** May quantize = may download, and Quant Studio is on for them. Signed-out callers may not. */
 export async function mayQuantizeModelVersion(
   modelVersionId: number,
   user: SessionUser | undefined

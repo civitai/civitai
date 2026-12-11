@@ -196,10 +196,7 @@ export async function setQuantShareStatus(id: number, status: 'available' | 'exp
   });
 }
 
-/**
- * Daily: delists shares expired for `QUANT_SHARE_DELIST_DAYS`, then re-checks available shares
- * whose expiry has passed.
- */
+/** A share found gone stays listed as expired for `QUANT_SHARE_DELIST_DAYS` before it is delisted. */
 export async function sweepQuantShares() {
   const now = Date.now();
   const delisted = await dbWrite.quantShare.updateMany({
@@ -230,10 +227,7 @@ export async function sweepQuantShares() {
   return { delisted: delisted.count, checked: due.length, expired };
 }
 
-/**
- * The download route's pick for `quantId`: its source file goes through the route's gate (every
- * version and file check), then the quant's own URL is served in its place.
- */
+/** The source file goes through the route's gate; the quant's URL replaces its file URL. */
 export async function pickQuantDownload<R extends { status: string; url?: string }>({
   quantId,
   modelVersionId,

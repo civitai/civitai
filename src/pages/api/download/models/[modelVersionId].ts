@@ -51,7 +51,7 @@ const schema = z.object({
   fp: z.string().max(64).optional(),
   quantType: z.string().max(64).optional(),
   fileId: z.preprocess((val) => (val ? Number(val) : undefined), z.number().optional()),
-  // A shared quant of this version (Quant Studio), served under every guard of its source file.
+  // A shared quant of this version.
   quantId: z.preprocess((val) => (val ? Number(val) : undefined), z.number().int().optional()),
 });
 
