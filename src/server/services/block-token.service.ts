@@ -295,6 +295,8 @@ export interface SignBlockTokenInput {
    * never with `runner`, `dev`, `reviewRunForReal` or `privateRun` (the verifier refuses those too).
    */
   delegate?: { clientId: string };
+  /** The app version the page's frame loaded; see `BlockTokenClaims.runningVersionSha`. */
+  runningVersionSha?: string | null;
 }
 
 export interface SignBlockTokenResult {
@@ -410,6 +412,9 @@ export class BlockTokenService {
     }
     if (input.domain != null) {
       claims.domain = input.domain;
+    }
+    if (input.runningVersionSha !== undefined) {
+      claims.runningVersionSha = input.runningVersionSha;
     }
     // DEV marker — stamped ONLY for dev:live tokens. The verifier reads this
     // (after signature + iss/aud/exp validation) to pick the per-token-type

@@ -220,6 +220,8 @@ const requestSchema = z.object({
   // tunnel-only branches ignore it. A client-asserted flag is therefore safe —
   // omitting it yields exactly what `/apps/run/<slug>` already mints for this viewer.
   devTunnel: z.boolean().optional(),
+  // The app version the run page's frame loaded; signed into a page token only.
+  runningVersionSha: z.string().max(64).nullable().optional(),
 });
 
 // W10 — synthetic block-instance id prefix for a stateless full-page app. The
@@ -1237,7 +1239,7 @@ const blockTokensHandler = withAxiom(async function handler(
     res.status(400).json({ error: 'Invalid request body', details: parsed.error.flatten() });
     return;
   }
-  const { blockInstanceId, slotContext, devTunnel } = parsed.data;
+  const { blockInstanceId, slotContext, devTunnel, runningVersionSha } = parsed.data;
 
   // H3 order: per-IP rate limit FIRST (before any DB read). The per-(subject,
   // instance) limit runs after the session lookup but BEFORE findUnique.
@@ -1906,6 +1908,7 @@ const blockTokensHandler = withAxiom(async function handler(
           domain: tokenDomain,
           maxBrowsingLevel,
           viewerBrowsingLevel: effectiveBrowsingLevel,
+          runningVersionSha: entityType === 'none' ? runningVersionSha : undefined,
         });
 
   // An OAuth token is not signed here: its budget is resolved when it is verified,

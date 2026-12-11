@@ -35,7 +35,8 @@
 
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
-import { sql } from 'kysely';
+import type { DB } from '@civitai/db-schema/kysely';
+import { sql, type ExpressionBuilder } from 'kysely';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { logToAxiom } from '~/server/logging/client';
@@ -79,6 +80,18 @@ import { isMissingColumnError } from '~/server/services/blocks/missing-table-err
  * rewording is the in-slice fix.
  */
 export const CONSENT_SPEND_SCOPE = 'ai:write:budgeted';
+
+/**
+ * A grant that still lets the app spend: not wholly revoked, spending granted, and spending not
+ * revoked on its own. The one spelling of it for the Kysely reads and writes below.
+ */
+function liveSpendGrant(eb: ExpressionBuilder<DB, 'app_user_scope_grants'>) {
+  return eb.and([
+    eb('revoked_at', 'is', null),
+    sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`,
+    sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`,
+  ]);
+}
 
 // The one "column does not exist" predicate (P2022 / 42703, by code): `missing-table-error.ts`.
 export { isMissingColumnError };
@@ -632,9 +645,7 @@ export async function optInConfirmWithinLimit(opts: {
     .updateTable('app_user_scope_grants')
     .where('user_id', '=', userId)
     .where('app_block_id', '=', appBlockId)
-    .where('revoked_at', 'is', null)
-    .where(sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`)
-    .where(sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`);
+    .where(liveSpendGrant);
   query =
     newLimit === undefined
       ? query.where('buzz_budget_per_day', '>', 0).set({ confirm_within_limit_max_job: maxJob })
@@ -773,9 +784,7 @@ export async function readPublishStanding(
       .select('publish_standing_version')
       .where('user_id', '=', userId)
       .where('app_block_id', '=', appBlockId)
-      .where('revoked_at', 'is', null)
-      .where(sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`)
-      .where(sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`)
+      .where(liveSpendGrant)
       .executeTakeFirst();
     return row?.publish_standing_version != null && row.publish_standing_version === versionKey;
   } catch (err) {
@@ -798,9 +807,7 @@ export async function listPublishStandingAppBlockIds(userId: number): Promise<st
       .select(['app_block_id', 'publish_standing_version'])
       .where('user_id', '=', userId)
       .where('publish_standing_version', 'is not', null)
-      .where('revoked_at', 'is', null)
-      .where(sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`)
-      .where(sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`)
+      .where(liveSpendGrant)
       .execute();
     if (rows.length === 0) return [];
     const apps = await dbRead.appBlock.findMany({
@@ -835,9 +842,7 @@ export async function optInPublishStanding(opts: {
       .set({ publish_standing_version: opts.versionKey })
       .where('user_id', '=', opts.userId)
       .where('app_block_id', '=', opts.appBlockId)
-      .where('revoked_at', 'is', null)
-      .where(sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`)
-      .where(sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`)
+      .where(liveSpendGrant)
       .returning('id')
       .executeTakeFirst();
     return row != null;
