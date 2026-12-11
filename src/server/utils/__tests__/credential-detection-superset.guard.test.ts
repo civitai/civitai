@@ -73,6 +73,8 @@ const SESSION_PATH_FILES = [
   'server/auth/bearer-token.ts',
   // The Authorization header / `?token=` read, shared with the orchestrator token path.
   'server/auth/request-bearer-token.ts',
+  // The bearer lookup through the failed-key throttle: reads the bearer as request-bearer-token does.
+  'server/auth/api-key-auth-throttle.ts',
 ];
 
 /** Entry-point imports that do NOT read credentials off the request. */
@@ -455,7 +457,7 @@ describe('credential detection is a superset of the session layer', () => {
 
   it('the import derivation is not empty, and reaches re-exports', () => {
     const { local } = moduleImports(ENTRY);
-    expect(local).toContain('server/auth/bearer-token.ts');
+    expect(local).toContain('server/auth/api-key-auth-throttle.ts');
     expect(local).toContain('server/auth/session-client.ts');
   });
 

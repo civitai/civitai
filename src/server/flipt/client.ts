@@ -373,6 +373,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // read at most once per 5s per process; DEFAULT-OFF: a missing key or an unreachable Flipt reads
   // false.
   PERSONAL_KEY_AUTH_METRICS = 'personal-key-auth-metrics',
+  // Variant: `shadow` | `enforce`; any other answer, a missing flag or an error included, is off (no
+  // Redis work). Throttles repeated failed API-key authentication per client address and network:
+  // `shadow` counts and records what it would throttle, `enforce` answers 429 to a throttled source's
+  // API-key requests. Read by src/server/auth/api-key-auth-throttle.ts; limits in the
+  // API_KEY_AUTH_FAILURE_* env settings.
+  API_KEY_AUTH_THROTTLE = 'api-key-auth-throttle',
   // Writes superjson tRPC responses with `fastSuperjsonSerialize` (same output, cheaper walk)
   // instead of `superjson.serialize`. DEFAULT-OFF: `isFliptSync` returns null for an unknown flag
   // or an uninitialized client, which keeps `superjson.serialize`. Global boolean, evaluated with

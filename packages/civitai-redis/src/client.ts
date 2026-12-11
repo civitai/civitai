@@ -3723,6 +3723,13 @@ const REDIS_KEYS_UNPREFIXED = {
     // only, never a key. A few days' TTL; see src/server/auth/personal-key-auth-metrics.ts.
     PERSONAL_KEY_QUERY_KEYS: 'caches:personal-key-query-keys',
     PERSONAL_KEY_QUERY_USERS: 'caches:personal-key-query-users',
+    // `<prefix>:<ip|net>:<window>:<client address or network>` -> count of failed API-key
+    // authentications from that source in the fixed window, with a TTL of one window. No key
+    // material. See src/server/auth/api-key-auth-throttle.ts.
+    API_KEY_AUTH_FAILURES: 'caches:api-key-auth-failures',
+    // `<prefix>:<ip|net>:<client address or network>` -> the epoch ms its cooldown ends, set if
+    // absent with a TTL of the cooldown. See src/server/auth/api-key-auth-throttle.ts.
+    API_KEY_AUTH_COOLDOWN: 'caches:api-key-auth-cooldown',
   },
   RESEARCH: {
     RATINGS_COUNT: 'research:ratings-count',

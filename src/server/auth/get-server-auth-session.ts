@@ -14,7 +14,7 @@ import { env } from '~/env/server';
 import { isDevDatabasePreview, isPreviewApiAllowed } from './preview-access';
 import { isPageRenderAuthContext } from './page-render-auth-context';
 import { readRequestBearerCredential } from './request-bearer-token';
-import { getSessionFromBearerToken } from './bearer-token';
+import { authenticateRequestBearer } from './api-key-auth-throttle';
 import { recordPersonalApiKeyAuthentication } from './api-key-client-signals';
 import { applySessionScope, type SessionScope } from './session-scope';
 import { refuseModerationAccountSession } from './moderation-account';
@@ -113,7 +113,9 @@ async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Sess
   if (!req.context) req.context = {};
   if (token) {
     if (!req.context?.session) {
-      const result = await getSessionFromBearerToken(token);
+      // Through the failed-key throttle: a throttled source's key is not looked up (enforce), and an
+      // unknown key is counted against its source (api-key-auth-throttle.ts).
+      const result = await authenticateRequestBearer(req, token);
       // The session can reach page props, so it carries the scope as a number. Scope checks must read
       // the bigint `req.context.tokenScope`: a bitwise op on the number is 32-bit and drops bits 31-32.
       req.context.session = result && { ...result, tokenScope: Number(result.tokenScope) };
