@@ -100,11 +100,11 @@ import { useShowsSfwFace } from '~/hooks/useShowsSfwFace';
 import { searchHitName } from '~/shared/utils/model-sfw-face';
 import { imageIdFromDrop, mayCarryImage } from '~/components/AutocompleteSearch/image-drop';
 import {
-  searchUploadFileFromDrop,
-  startSearchUpload,
-} from '~/components/Search/ImageSearchUpload/search-upload.store';
+  SEARCH_UPLOAD_DROP_TARGET,
+  searchWithDroppedFile,
+  useDropsSearchUploadFiles,
+} from '~/components/Search/ImageSearchUpload/search-upload-drop';
 import { useSearchUpload } from '~/components/Search/ImageSearchUpload/useSearchUpload';
-import { showSearchUploadDropNotice } from '~/components/Search/ImageSearchUpload/SearchUploadDropNotice';
 import { moreLikeThisHref, offersMoreLikeThis } from '~/components/Image/MoreLikeThisButton';
 
 const REFUSAL_ITEMS: Record<string, SearchRefusal> = {
@@ -573,13 +573,8 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
 
   const dropsImages =
     offersMoreLikeThis(features) && isImageSearchIndex(searchIndexMap[indexNameProp]);
-  // From any index: the drop goes to the images feed. Moderators only, as the upload procedures are:
-  // a flag rollout cannot offer a drop the server refuses.
-  const dropsFiles =
-    !!currentUser?.isModerator &&
-    offersMoreLikeThis(features) &&
-    !!features.feedSearch &&
-    !!features.imageSearchUpload;
+  // From any index: the drop goes to the images feed.
+  const dropsFiles = useDropsSearchUploadFiles();
   // Mounted on every page: clears an upload left by someone signed in earlier on this tab.
   useSearchUpload();
   const handleDragOver = (event: React.DragEvent) => {
@@ -597,10 +592,7 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
     }
     if (!dropsFiles || !currentUser || !event.dataTransfer.files?.length) return;
     event.preventDefault();
-    const drop = searchUploadFileFromDrop(event.dataTransfer);
-    if ('problem' in drop) return showSearchUploadDropNotice(drop.problem);
-    if (!startSearchUpload(drop.file, currentUser.id)) return showSearchUploadDropNotice('busy');
-    void router.push('/images');
+    searchWithDroppedFile(event.dataTransfer, currentUser.id, router.push);
   };
 
   // Off a feed, blur empties the input as it always has but leaves the carried copy alone; on a feed
@@ -746,6 +738,7 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
         onClear={handleClear}
         onDragOver={handleDragOver}
         onDrop={handleDrop}
+        {...SEARCH_UPLOAD_DROP_TARGET}
         onKeyDown={getHotkeyHandler([
           ['esc', blurAndDiscardCarriedText],
           ['Enter', handleSubmit],

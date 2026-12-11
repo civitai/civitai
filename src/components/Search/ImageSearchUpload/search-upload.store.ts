@@ -138,10 +138,10 @@ export const SEARCH_UPLOAD_MAX_BYTES = CONSUMER_BLOB_MAX_UPLOAD_BYTES;
 /** Why a drop of files can't be searched with, each told by its own notice. */
 export type SearchUploadDropProblem = 'type' | 'size' | 'count';
 
-/** The one file a drop carries that this search takes, or why it can't be used. */
-export function searchUploadFileFromDrop(
-  data: Pick<DataTransfer, 'files'>
-): { file: File } | { problem: SearchUploadDropProblem } {
+/** The one file a drop (or a file picker) carries that this search takes, or why it can't be used. */
+export function searchUploadFileFromDrop(data: {
+  files: ArrayLike<File> | null;
+}): { file: File } | { problem: SearchUploadDropProblem } {
   const files = Array.from(data.files ?? []);
   if (files.length !== 1) return { problem: files.length ? 'count' : 'type' };
   const [file] = files;

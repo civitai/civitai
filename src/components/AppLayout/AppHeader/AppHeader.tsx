@@ -32,6 +32,13 @@ const AutocompleteSearch = dynamic(
     import('~/components/AutocompleteSearch/AutocompleteSearch').then((x) => x.AutocompleteSearch),
   { ssr: false }
 );
+const SearchUploadDropOverlay = dynamic(
+  () =>
+    import('~/components/Search/ImageSearchUpload/SearchUploadDropOverlay').then(
+      (x) => x.SearchUploadDropOverlay
+    ),
+  { ssr: false }
+);
 
 function defaultRenderSearchComponent({ onSearchDone, isMobile, ref }: RenderSearchComponentProps) {
   if (isMobile) {
@@ -84,6 +91,7 @@ export function AppHeader({ renderSearchComponent = defaultRenderSearchComponent
       })}
       style={{ height: HEADER_HEIGHT_PX, borderBottomStyle: 'solid' }}
     >
+      {currentUser?.isModerator && features.imageSearchUpload && <SearchUploadDropOverlay />}
       <div className={clsx('flex h-full items-center', { ['hidden']: !showSearch })}>
         <div ref={searchWrapperRef} className="h-full min-w-0 flex-1">
           {renderSearchComponent({ onSearchDone, isMobile: true })}
