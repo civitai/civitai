@@ -234,8 +234,7 @@ describe('auditPromptServer — proceeding past a soft block', () => {
     expect(await softFlagOf(auditPromptServer(options))).toBeUndefined();
   });
 
-  // The override applies on every domain. The gate no longer runs a profanity list, so a
-  // `profanity` trigger reaches here only from the soft-block re-audit or a mock.
+  // The override applies on every domain. The gate runs no profanity list, so the `profanity` trigger is mocked.
   // Soft means we are not confident the prompt is mature, which is exactly why a
   // proceed button is offered. Sending the user to the adult domain would
   // contradict that, and would push them there over a false positive.

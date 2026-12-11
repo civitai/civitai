@@ -15,6 +15,7 @@ import { ltree } from '@electric-sql/pglite/contrib/ltree';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
 import {
   GOLDEN_CASES,
   GOLDEN_DIR,
@@ -25,10 +26,10 @@ import {
 
 vi.setConfig({ hookTimeout: 120_000, testTimeout: 60_000 });
 
-// Masking over clean text, as the generator runs it: every `maskedContent` is null.
-vi.mock('~/server/services/profanity-mask.service', () => ({
-  maskProfanityInHtml: async (htmls: string[]) => htmls.map(() => null),
-}));
+// Masking over clean text, as the generator runs it: with the shipped lists every `maskedContent` is null.
+setProfanityListReaderForTests({
+  read: async () => ({ blocked: null, allowed: null, source: 'fallback' }),
+});
 
 const dir = join(process.cwd(), GOLDEN_DIR);
 const seed = readFileSync(join(dir, 'seed.sql'), 'utf8');
