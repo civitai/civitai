@@ -22,6 +22,7 @@ import {
   getCollectionItemReviewData,
   useRefreshCollectionFeeds,
 } from '~/components/Collections/collection.utils';
+import { Tooltip } from '~/components/MantineOverlays';
 import { removeBatches } from '~/components/Profile/Folders/folder-rows';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
@@ -200,7 +201,7 @@ function SelectModeGrid({ collection, isContest, onDone }: SelectModeProps) {
           </Button>
         </Group>
       </Paper>
-      <Group justify="space-between" gap="xs">
+      <div className="flex flex-col gap-2">
         <Text size="sm" c="dimmed">
           Pick the items to take out of this collection. Shift-click picks a range. Pending and
           rejected entries are not shown in the collection.
@@ -211,14 +212,21 @@ function SelectModeGrid({ collection, isContest, onDone }: SelectModeProps) {
         </Text>
         <Chip.Group value={statuses} onChange={changeStatuses} multiple>
           <Group gap="xs">
-            {allStatuses.map((status) => (
-              <Chip key={status} value={status} size="xs">
-                {statusLabels[status]}
-              </Chip>
-            ))}
+            {allStatuses.map((status) => {
+              const onlyOne = statuses.length === 1 && statuses[0] === status;
+              return (
+                <Tooltip key={status} label="At least one status is shown" disabled={!onlyOne}>
+                  <div>
+                    <Chip value={status} size="sm" disabled={onlyOne}>
+                      {statusLabels[status]}
+                    </Chip>
+                  </div>
+                </Tooltip>
+              );
+            })}
           </Group>
         </Chip.Group>
-      </Group>
+      </div>
       {isLoading ? (
         <Center py="xl">
           <Loader />
@@ -253,6 +261,7 @@ function SelectableCollectionItem({ data: item }: MasonryRenderItemProps<Collect
   const reviewData = getCollectionItemReviewData(item);
   const title =
     item.type === 'model' ? item.data.name : 'title' in reviewData ? reviewData.title : undefined;
+  const hidden = !!item.status && item.status !== CollectionItemStatus.ACCEPTED;
 
   return (
     <AspectRatioImageCard
@@ -260,22 +269,30 @@ function SelectableCollectionItem({ data: item }: MasonryRenderItemProps<Collect
       className={clsx(isSelected && 'opacity-60')}
       image={reviewData.image}
       header={
-        <div className="flex w-full items-start justify-between">
-          {item.status && item.status !== CollectionItemStatus.ACCEPTED ? (
-            <Badge variant="filled" color={collectionItemStatusColor[item.status]}>
-              {statusLabels[item.status]}
-            </Badge>
-          ) : (
-            <span />
-          )}
+        <div className="flex w-full justify-end">
           <Checkbox checked={isSelected} readOnly size="lg" aria-label="Select item" />
         </div>
       }
       footer={
-        title ? (
-          <Text size="md" fw={700} lineClamp={2} c="white">
-            {title}
-          </Text>
+        hidden || title ? (
+          <div className="flex flex-col items-start gap-1">
+            {hidden && (
+              <Badge
+                variant="filled"
+                color={collectionItemStatusColor[item.status as CollectionItemStatus]}
+                autoContrast
+                h={26}
+                radius="xl"
+              >
+                {statusLabels[item.status as CollectionItemStatus]}
+              </Badge>
+            )}
+            {title && (
+              <Text size="md" fw={700} lineClamp={2} c="white">
+                {title}
+              </Text>
+            )}
+          </div>
         ) : undefined
       }
     />
