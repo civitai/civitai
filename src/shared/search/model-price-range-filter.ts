@@ -16,8 +16,8 @@ export type PriceRange = { priceMin?: number; priceMax?: number };
  * Without a minimum, a document with no `versions.price` also matches: it predates the field, and
  * only gated models were reindexed for it, so a missing field is a free model. Like Hide Paid, that
  * fails open for a gated model the reindex missed. A written null is not missing: Meilisearch counts
- * it under EXISTS (measured, see ./filterable-attributes.ts `insight`), so a gated version without a
- * price matches no range.
+ * it under EXISTS (measured: the `insight` note in src/server/search-index/filterable-attributes.ts),
+ * so a gated version without a price matches no range.
  */
 export function modelPriceRangeFilterClause({
   priceMin,
