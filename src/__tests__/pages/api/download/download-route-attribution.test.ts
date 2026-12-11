@@ -19,11 +19,17 @@ const {
   mockGetFileForModelVersion,
   mockHasExceededLimit,
   mockIncrement,
+  mockModelVersionEvent,
+  mockBustUserDownloadsCache,
+  mockGetWorkflow,
 } = vi.hoisted(() => ({
   mockGetServerAuthSession: vi.fn(),
   mockGetFileForModelVersion: vi.fn(),
   mockHasExceededLimit: vi.fn(),
   mockIncrement: vi.fn(),
+  mockModelVersionEvent: vi.fn(),
+  mockBustUserDownloadsCache: vi.fn(),
+  mockGetWorkflow: vi.fn(),
 }));
 
 vi.mock('~/server/auth/get-server-auth-session', () => ({
@@ -35,13 +41,13 @@ vi.mock('~/server/services/file.service', () => ({
 }));
 
 vi.mock('~/server/services/user.service', () => ({
-  bustUserDownloadsCache: vi.fn().mockResolvedValue(undefined),
+  bustUserDownloadsCache: mockBustUserDownloadsCache,
 }));
 
 vi.mock('~/server/clickhouse/client', () => ({
   clickhouse: undefined,
   Tracker: class {
-    modelVersionEvent = vi.fn().mockResolvedValue(undefined);
+    modelVersionEvent = mockModelVersionEvent;
   },
 }));
 
@@ -51,6 +57,12 @@ vi.mock('~/server/utils/rate-limiting', () => ({
     increment: mockIncrement,
     getCount: vi.fn(),
   }),
+}));
+
+// The orchestrator, which holds a shared quant's file.
+vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getWorkflow: mockGetWorkflow,
 }));
 
 vi.mock('~/server/utils/endpoint-helpers', () => ({
@@ -66,11 +78,11 @@ const mockLogToAxiom = loggingMock.logToAxiom;
 const mockFindUnique = dbMock.dbRead.keyValue.findUnique;
 const REDIRECT_URL = 'https://example.invalid/signed/model.safetensors';
 
-function run() {
+function run(query: Record<string, string> = {}) {
   const req = {
     method: 'GET',
     url: '/api/download/models/123',
-    query: { modelVersionId: '123' },
+    query: { modelVersionId: '123', ...query },
     headers: { 'user-agent': 'test-agent/1.0' },
     socket: { remoteAddress: '203.0.113.7' },
   } as unknown as NextApiRequest;
@@ -97,6 +109,8 @@ beforeEach(() => {
   mockHasExceededLimit.mockResolvedValue(false);
   mockIncrement.mockResolvedValue(undefined);
   mockLogToAxiom.mockResolvedValue(undefined);
+  mockModelVersionEvent.mockResolvedValue(undefined);
+  mockBustUserDownloadsCache.mockResolvedValue(undefined);
   mockGetFileForModelVersion.mockResolvedValue({
     status: 'success',
     url: REDIRECT_URL,
@@ -126,5 +140,93 @@ describe('the download route attributes its resolve to the session behind it', (
     expect(mockGetFileForModelVersion).toHaveBeenCalledTimes(1);
     expect(attributionArg()).toStrictEqual({ caller: 'download-route', actor });
     expect(res.redirect).toHaveBeenCalledWith(REDIRECT_URL);
+  });
+});
+
+describe('a shared quant', () => {
+  const QUANT_URL = 'https://orchestration.example.invalid/blobs/quant-fp8?sig=x';
+  const workflow = (available: boolean) => ({
+    data: {
+      id: 'wf-q',
+      steps: [
+        {
+          $type: 'modelQuantization',
+          status: 'succeeded',
+          input: { model: 'urn:air:flux1:checkpoint:civitai:1@123', format: 'fp8' },
+          output: { model: { id: 'blob-q', available, url: QUANT_URL } },
+        },
+      ],
+    },
+    response: { status: 200 },
+  });
+
+  beforeEach(() => {
+    mockGetServerAuthSession.mockResolvedValue({ user: { id: 42 } });
+    dbMock.dbRead.quantShare.findFirst.mockResolvedValue({
+      id: 5,
+      sourceFileId: 77,
+      workflowId: 'wf-q',
+      format: 'fp8',
+      status: 'available',
+    } as never);
+    mockGetWorkflow.mockResolvedValue(workflow(true));
+  });
+  const cacheControl = (res: NextApiResponse) =>
+    (res.setHeader as ReturnType<typeof vi.fn>).mock.calls
+      .filter(([name]) => name === 'Cache-Control')
+      .at(-1)?.[1];
+
+  it('counts a source file download as a download of the version', async () => {
+    const { promise, res } = run();
+    await promise;
+
+    expect(res.redirect).toHaveBeenCalledWith(REDIRECT_URL);
+    expect(mockModelVersionEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'Download' })
+    );
+    expect(mockBustUserDownloadsCache).toHaveBeenCalledWith(42);
+  });
+
+  it("serves the quant's file once its source file passes the gate, without counting a download", async () => {
+    const { promise, res } = run({ quantId: '5' });
+    await promise;
+
+    expect(mockGetFileForModelVersion.mock.calls[0][0]).toMatchObject({
+      modelVersionId: 123,
+      fileId: 77,
+    });
+    expect(res.redirect).toHaveBeenCalledWith(QUANT_URL);
+    expect(mockModelVersionEvent).not.toHaveBeenCalled();
+    expect(mockBustUserDownloadsCache).not.toHaveBeenCalled();
+  });
+
+  it('answers 410, uncached, once the orchestrator no longer holds the file', async () => {
+    mockGetWorkflow.mockResolvedValue(workflow(false));
+    const { promise, res } = run({ quantId: '5' });
+    await promise;
+
+    expect(res.status).toHaveBeenCalledWith(410);
+    expect(cacheControl(res)).toBe('private, no-store');
+    expect(res.redirect).not.toHaveBeenCalled();
+  });
+
+  it('answers 503, uncached, when the orchestrator does not answer', async () => {
+    mockGetWorkflow.mockRejectedValue(new Error('unreachable'));
+    const { promise, res } = run({ quantId: '5' });
+    await promise;
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(cacheControl(res)).toBe('private, no-store');
+    expect(res.redirect).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 for a quant that is not shared on this version', async () => {
+    dbMock.dbRead.quantShare.findFirst.mockResolvedValue(null as never);
+    const { promise, res } = run({ quantId: '6' });
+    await promise;
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(mockGetFileForModelVersion).not.toHaveBeenCalled();
+    expect(res.redirect).not.toHaveBeenCalled();
   });
 });

@@ -1,21 +1,39 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import type * as EnvOther from '~/env/other';
 import type * as FliptClient from '~/server/flipt/client';
 import { encodeOwnedToken } from '~/server/orchestrator/orchestrator-token-identity';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
+import { createLuaRedis } from '~/server/utils/__tests__/redis-lua-harness';
 import type { SessionUser } from '~/types/session';
 
-const { flagOn, shareFlagOn, unreachable, downloadVersions, workflows } = vi.hoisted(() => ({
-  flagOn: vi.fn<(userId: string) => boolean | undefined>(),
-  shareFlagOn: vi.fn<(userId: string) => boolean | undefined>(),
-  unreachable: { value: false },
-  downloadVersions: new Map<number, Record<string, unknown>>(),
-  /** The orchestrator's workflows, each readable with its owner's token or the internal client. */
-  workflows: new Map<string, { ownerToken: string; data: Record<string, unknown> }>(),
-}));
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
+const { flagOn, shareFlagOn, unreachable, limitsOn, downloadVersions, workflows } = vi.hoisted(
+  () => ({
+    flagOn: vi.fn<(userId: string) => boolean | undefined>(),
+    shareFlagOn: vi.fn<(userId: string) => boolean | undefined>(),
+    unreachable: { value: false },
+    /** Usage limits are skipped under NODE_ENV=test; the cap cases turn them back on. */
+    limitsOn: { value: false },
+    downloadVersions: new Map<number, Record<string, unknown>>(),
+    /** The orchestrator's workflows, each readable with its owner's token or the internal client. */
+    workflows: new Map<string, { ownerToken: string; data: Record<string, unknown> }>(),
+  })
+);
+
+vi.mock('~/env/other', async (importOriginal) => ({
+  ...(await importOriginal<typeof EnvOther>()),
+  get isTest() {
+    return !limitsOn.value;
+  },
+}));
 // The orchestrator: a user's token reads only that user's workflows; the internal client reads any.
 vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -72,19 +90,61 @@ import { getWorkflow } from '@civitai/orchestration-client';
 import {
   pickQuantDownload,
   removeQuantShare,
+  setQuantShareStatus,
   shareQuant,
+  sweepQuantShares,
 } from '~/server/services/quant-share.service';
 
 const SHARER = 7;
 const UNFLAGGED = 8;
 const STRANGER = 9;
 const NOT_SHARING = 10;
+const FIRST_SHARER = 11;
+const CAPPED = 12;
+const REFUNDED = 13;
 const MODERATOR = 50;
 const MODEL_OWNER = 999;
 const DOWNLOADABLE = 100;
 const GENERATION_ONLY = 101;
+const OTHER_VERSION = 102;
 const SOURCE_FILE = 500;
+const OTHER_SOURCE_FILE = 501;
 const QUANT_URL = 'https://orchestration.civitai.com/v2/consumer/blobs/quant-fp8?sig=x';
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const MIGRATION = path.resolve(
+  __dirname,
+  '../../../packages/civitai-db-schema/prisma/migrations/20280123120000_quant_share/migration.sql'
+);
+const SCHEMA = `
+  CREATE TABLE "User" (id int PRIMARY KEY, username text);
+  CREATE TABLE "Model" (id int PRIMARY KEY, "userId" int NOT NULL);
+  CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL);
+  CREATE TABLE "ModelFile" (id int PRIMARY KEY, "modelVersionId" int NOT NULL);
+  INSERT INTO "User" (id, username) VALUES ${[
+    SHARER,
+    STRANGER,
+    FIRST_SHARER,
+    CAPPED,
+    REFUNDED,
+    MODEL_OWNER,
+  ]
+    .map((id) => `(${id}, 'u${id}')`)
+    .join(', ')};
+  INSERT INTO "Model" (id, "userId") VALUES (10, ${MODEL_OWNER});
+  INSERT INTO "ModelVersion" (id, "modelId") VALUES (${DOWNLOADABLE}, 10), (${OTHER_VERSION}, 10);
+  INSERT INTO "ModelFile" (id, "modelVersionId") VALUES (${SOURCE_FILE}, ${DOWNLOADABLE}), (${OTHER_SOURCE_FILE}, ${OTHER_VERSION});
+`;
+
+let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+
+beforeAll(async () => {
+  h = await startPglitePrisma(SCHEMA);
+  await h.pg.exec(readFileSync(MIGRATION, 'utf8'));
+});
+afterAll(async () => {
+  await h?.stop();
+});
 
 const userTokenOf = (id: number) => `user-token-${id}`;
 const sessionUser = (id: number, extra: Partial<SessionUser> = {}) =>
@@ -115,7 +175,7 @@ const versionRow = (id: number, usageControl: string) => ({
 /** A succeeded quantization of `versionId` owned by `ownerId`, its blob still held unless `gone`. */
 function quantWorkflow(
   workflowId: string,
-  { ownerId = SHARER, versionId = DOWNLOADABLE, gone = false } = {}
+  { ownerId = SHARER, versionId = DOWNLOADABLE, format = 'fp8', gone = false } = {}
 ) {
   workflows.set(workflowId, {
     ownerToken: userTokenOf(ownerId),
@@ -127,7 +187,7 @@ function quantWorkflow(
           name: 'quantize',
           status: 'succeeded',
           completedAt: new Date().toISOString(),
-          input: { model: `urn:air:flux1:checkpoint:civitai:10@${versionId}`, format: 'fp8' },
+          input: { model: `urn:air:flux1:checkpoint:civitai:10@${versionId}`, format },
           output: {
             model: {
               id: `blob-${workflowId}`,
@@ -142,11 +202,48 @@ function quantWorkflow(
   });
 }
 
+type Seed = {
+  status?: 'available' | 'expired' | 'removed';
+  modelVersionId?: number;
+  sourceFileId?: number;
+  format?: string;
+  userId?: number;
+  workflowId?: string;
+  expiresAt?: Date | null;
+  checkedAt?: Date | null;
+};
+/** A QuantShare row as the service would have left it. */
+const seedShare = ({
+  status = 'available',
+  modelVersionId = DOWNLOADABLE,
+  sourceFileId = SOURCE_FILE,
+  format = 'fp8',
+  userId = SHARER,
+  workflowId = 'wf-seeded',
+  expiresAt = new Date(Date.now() + 10 * DAY_MS),
+  checkedAt = null,
+}: Seed = {}) =>
+  h.prisma.quantShare.create({
+    data: {
+      status,
+      modelVersionId,
+      sourceFileId,
+      format,
+      userId,
+      workflowId,
+      blobKey: `blob-${workflowId}`,
+      sizeKB: 2048,
+      expiresAt,
+      checkedAt,
+    },
+  });
+const row = (id: number) => h.prisma.quantShare.findUniqueOrThrow({ where: { id } });
+const rows = () => h.prisma.quantShare.findMany({ orderBy: { id: 'asc' } });
+
 const share = (workflowId: string, user = sessionUser(SHARER)) =>
   shareQuant({ workflowId, user, req: { headers: {} } as never });
-const created = () => dbMock.dbWrite.quantShare.create.mock.calls;
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   installFakeCacheRedis();
   // Not 'dev', which swaps every user's token for one shared token.
@@ -155,9 +252,22 @@ beforeEach(() => {
   flagOn.mockImplementation((id) => id !== String(UNFLAGGED));
   shareFlagOn.mockImplementation((id) => id !== String(NOT_SHARING));
   unreachable.value = false;
+  limitsOn.value = false;
   downloadVersions.clear();
   downloadVersions.set(DOWNLOADABLE, versionRow(DOWNLOADABLE, 'Download'));
   downloadVersions.set(GENERATION_ONLY, versionRow(GENERATION_ONLY, 'Generation'));
+
+  await h.pg.exec('TRUNCATE "QuantShare" RESTART IDENTITY');
+  // The share table is Postgres; both clients are the PGlite one, so the replica is never behind
+  // unless a test says so.
+  for (const db of [dbMock.dbRead, dbMock.dbWrite]) {
+    const qs = db.quantShare;
+    qs.findFirst.mockImplementation(((a: never) => h.prisma.quantShare.findFirst(a)) as never);
+    qs.findMany.mockImplementation(((a: never) => h.prisma.quantShare.findMany(a)) as never);
+    qs.create.mockImplementation(((a: never) => h.prisma.quantShare.create(a)) as never);
+    qs.update.mockImplementation(((a: never) => h.prisma.quantShare.update(a)) as never);
+    qs.updateMany.mockImplementation(((a: never) => h.prisma.quantShare.updateMany(a)) as never);
+  }
 
   // Each user's cached orchestrator token, and an account in good standing.
   redisMock.sysRedis.hGet.mockImplementation((async (_key: string, field: string) =>
@@ -176,17 +286,14 @@ beforeEach(() => {
   dbMock.dbRead.modelFile.findMany.mockResolvedValue([
     { id: SOURCE_FILE, type: 'Model', metadata: { format: 'SafeTensor', fp: 'fp16' } },
   ] as never);
-  dbMock.dbRead.quantShare.findFirst.mockResolvedValue(null as never);
-  dbMock.dbWrite.quantShare.create.mockResolvedValue({ id: 1 } as never);
 });
 
 describe('shareQuant', () => {
   it('lists the quant from what the workflow says, not the request', async () => {
     quantWorkflow('wf-1');
 
-    await expect(share('wf-1')).resolves.toEqual({ id: 1 });
-    expect(created()).toHaveLength(1);
-    expect(created()[0][0].data).toMatchObject({
+    const { id } = await share('wf-1');
+    expect(await row(id)).toMatchObject({
       modelVersionId: DOWNLOADABLE,
       sourceFileId: SOURCE_FILE,
       format: 'fp8',
@@ -194,6 +301,7 @@ describe('shareQuant', () => {
       workflowId: 'wf-1',
       blobKey: 'blob-wf-1',
       sizeKB: 2048,
+      status: 'available',
     });
   });
 
@@ -201,7 +309,7 @@ describe('shareQuant', () => {
     quantWorkflow('wf-theirs', { ownerId: STRANGER });
 
     await expect(share('wf-theirs')).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(created()).toHaveLength(0);
+    expect(await rows()).toEqual([]);
   });
 
   it('refuses a user Quant Studio is off for, before asking the orchestrator', async () => {
@@ -211,7 +319,6 @@ describe('shareQuant', () => {
       code: 'FORBIDDEN',
     });
     expect(getWorkflow).not.toHaveBeenCalled();
-    expect(created()).toHaveLength(0);
   });
 
   it('refuses a user sharing is off for, before asking the orchestrator', async () => {
@@ -227,97 +334,260 @@ describe('shareQuant', () => {
     quantWorkflow('wf-3', { versionId: GENERATION_ONLY });
 
     await expect(share('wf-3')).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(created()).toHaveLength(0);
+    expect(await rows()).toEqual([]);
   });
 
   it('answers 409 when that format of the source is already shared', async () => {
+    await seedShare({ userId: FIRST_SHARER });
     quantWorkflow('wf-4');
-    dbMock.dbRead.quantShare.findFirst.mockResolvedValue({ user: { username: 'first' } } as never);
 
     await expect(share('wf-4')).rejects.toMatchObject({
       code: 'CONFLICT',
-      message: 'Already shared by @first',
+      message: `Already shared by @u${FIRST_SHARER}`,
     });
-    expect(created()).toHaveLength(0);
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it('shares again once the earlier share was removed, and alongside other formats', async () => {
+    await seedShare({ userId: FIRST_SHARER, status: 'removed' });
+    await seedShare({ userId: FIRST_SHARER, format: 'nf4', workflowId: 'wf-nf4' });
+    quantWorkflow('wf-5');
+
+    const { id } = await share('wf-5');
+    expect(await row(id)).toMatchObject({ format: 'fp8', userId: SHARER, status: 'available' });
+  });
+
+  describe('with usage limits on', () => {
+    beforeEach(() => {
+      limitsOn.value = true;
+      resetUsageLimitConfigCache();
+      // The claim and refund scripts run for real, in Lua, on one in-memory bucket store.
+      redisMock.redis.packed.hGet.mockResolvedValue([] as never);
+      redisMock.redis.eval.mockImplementation(createLuaRedis(Date.now()).eval as never);
+    });
+
+    it('refuses past the daily cap, writing nothing', async () => {
+      const formats = ['f1', 'f2', 'f3', 'f4', 'f5'];
+      for (const format of formats) {
+        quantWorkflow(`wf-${format}`, { ownerId: CAPPED, format });
+        await share(`wf-${format}`, sessionUser(CAPPED));
+      }
+      quantWorkflow('wf-f6', { ownerId: CAPPED, format: 'f6' });
+
+      await expect(share('wf-f6', sessionUser(CAPPED))).rejects.toMatchObject({
+        code: 'TOO_MANY_REQUESTS',
+      });
+      expect((await rows()).map((r) => r.format)).toEqual(formats);
+    });
+
+    it('answers 409 to a share that lost the race, without counting it', async () => {
+      for (const format of ['f1', 'f2', 'f3', 'f4']) {
+        quantWorkflow(`wf-${format}`, { ownerId: REFUNDED, format });
+        await share(`wf-${format}`, sessionUser(REFUNDED));
+      }
+      // The replica has not seen the first share yet, so only the insert can catch the second.
+      dbMock.dbRead.quantShare.findFirst.mockResolvedValueOnce(null as never);
+      quantWorkflow('wf-f1-again', { ownerId: REFUNDED, format: 'f1' });
+      await expect(share('wf-f1-again', sessionUser(REFUNDED))).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'That quant was just shared',
+      });
+      // A failed statement drops PGlite's one connection.
+      await h.recover();
+
+      // The race was refunded, so the fifth of five still goes through.
+      quantWorkflow('wf-f5', { ownerId: REFUNDED, format: 'f5' });
+      await expect(share('wf-f5', sessionUser(REFUNDED))).resolves.toMatchObject({
+        id: expect.any(Number),
+      });
+      expect(await rows()).toHaveLength(5);
+    });
   });
 });
 
 describe('removeQuantShare', () => {
-  beforeEach(() => {
-    dbMock.dbRead.quantShare.findFirst.mockResolvedValue({
-      modelVersion: { model: { userId: MODEL_OWNER } },
-    } as never);
-  });
-  const removedBy = () =>
-    dbMock.dbWrite.quantShare.update.mock.calls.map(([args]) => args.data.removedBy);
-
   it("lets the source model's creator remove it", async () => {
-    await removeQuantShare({ id: 1, user: sessionUser(MODEL_OWNER) });
-    expect(removedBy()).toEqual([MODEL_OWNER]);
+    const { id } = await seedShare();
+
+    await removeQuantShare({ id, user: sessionUser(MODEL_OWNER) });
+    expect(await row(id)).toMatchObject({ status: 'removed', removedBy: MODEL_OWNER });
   });
 
   it('lets a moderator remove it', async () => {
-    await removeQuantShare({ id: 1, user: sessionUser(MODERATOR, { isModerator: true }) });
-    expect(removedBy()).toEqual([MODERATOR]);
+    const { id } = await seedShare();
+
+    await removeQuantShare({ id, user: sessionUser(MODERATOR, { isModerator: true }) });
+    expect(await row(id)).toMatchObject({ status: 'removed', removedBy: MODERATOR });
   });
 
   it('refuses anyone else, the sharer included', async () => {
-    for (const id of [STRANGER, SHARER])
-      await expect(removeQuantShare({ id: 1, user: sessionUser(id) })).rejects.toMatchObject({
+    const { id } = await seedShare();
+
+    for (const userId of [STRANGER, SHARER])
+      await expect(removeQuantShare({ id, user: sessionUser(userId) })).rejects.toMatchObject({
         code: 'FORBIDDEN',
       });
-    expect(removedBy()).toEqual([]);
+    expect(await row(id)).toMatchObject({ status: 'available', removedBy: null });
+  });
+
+  it('answers not found for a removed share or an unknown id, keeping who removed it', async () => {
+    const { id } = await seedShare({ status: 'removed' });
+    await h.prisma.quantShare.update({ where: { id }, data: { removedBy: MODERATOR } });
+
+    for (const target of [id, id + 1])
+      await expect(
+        removeQuantShare({ id: target, user: sessionUser(MODEL_OWNER) })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await row(id)).toMatchObject({ removedBy: MODERATOR });
   });
 });
 
 describe('pickQuantDownload', () => {
   const gate = vi.fn();
-  const statusWrites = () =>
-    dbMock.dbWrite.quantShare.updateMany.mock.calls.map(([args]) => args.data.status);
-
   beforeEach(() => {
     gate.mockReset().mockResolvedValue({ status: 'success', url: 'https://source-file' });
-    dbMock.dbRead.quantShare.findFirst.mockResolvedValue({
-      id: 1,
-      sourceFileId: SOURCE_FILE,
-      workflowId: 'wf-dl',
-      format: 'fp8',
-      status: 'available',
-    } as never);
   });
-  const pick = () => pickQuantDownload({ quantId: 1, modelVersionId: DOWNLOADABLE, gate });
+  const pick = (quantId: number, modelVersionId = DOWNLOADABLE) =>
+    pickQuantDownload({ quantId, modelVersionId, gate });
 
   it("puts the source file through the gate, then serves the quant's URL", async () => {
+    const seeded = await seedShare({ workflowId: 'wf-dl' });
     quantWorkflow('wf-dl');
 
-    const picked = await pick();
+    const picked = await pick(seeded.id);
     expect(gate).toHaveBeenCalledWith({ modelVersionId: DOWNLOADABLE, fileId: SOURCE_FILE });
     expect(picked).toMatchObject({ quant: 'served', fileResult: { url: QUANT_URL } });
+    // Already available: nothing is written.
+    expect(await row(seeded.id)).toEqual(seeded);
+  });
+
+  it('answers not found for an unknown id, a removed share or another version, before the gate', async () => {
+    const removed = await seedShare({ workflowId: 'wf-dl', status: 'removed' });
+    const elsewhere = await seedShare({
+      workflowId: 'wf-dl',
+      modelVersionId: OTHER_VERSION,
+      sourceFileId: OTHER_SOURCE_FILE,
+    });
+    quantWorkflow('wf-dl');
+
+    for (const id of [removed.id, elsewhere.id, elsewhere.id + 1])
+      expect(await pick(id)).toEqual({
+        fileResult: { status: 'not-found' },
+        modelVersionId: DOWNLOADABLE,
+      });
+    expect(gate).not.toHaveBeenCalled();
   });
 
   it("passes the source file's refusal through without serving the quant", async () => {
+    const { id } = await seedShare({ workflowId: 'wf-dl' });
     quantWorkflow('wf-dl');
     gate.mockResolvedValue({ status: 'unauthorized' });
 
-    const picked = await pick();
-    expect(picked).toEqual({
+    expect(await pick(id)).toEqual({
       fileResult: { status: 'unauthorized' },
       modelVersionId: DOWNLOADABLE,
     });
   });
 
   it('answers expired, and records it, once the orchestrator no longer holds the file', async () => {
+    const { id } = await seedShare({ workflowId: 'wf-dl' });
     quantWorkflow('wf-dl', { gone: true });
 
-    expect((await pick()).quant).toBe('expired');
-    expect(statusWrites()).toEqual(['expired']);
+    expect((await pick(id)).quant).toBe('expired');
+    expect((await row(id)).status).toBe('expired');
+  });
+
+  it('serves an expired share again, and lists it again, if the file is back', async () => {
+    const { id } = await seedShare({
+      workflowId: 'wf-dl',
+      status: 'expired',
+      expiresAt: new Date(Date.now() - DAY_MS),
+    });
+    quantWorkflow('wf-dl');
+
+    expect((await pick(id)).quant).toBe('served');
+    const after = await row(id);
+    expect(after.status).toBe('available');
+    expect(after.expiresAt!.getTime()).toBeGreaterThan(Date.now() + 29 * DAY_MS);
   });
 
   it('leaves the status alone when the orchestrator does not answer', async () => {
+    const seeded = await seedShare({ workflowId: 'wf-dl' });
     quantWorkflow('wf-dl');
     unreachable.value = true;
 
-    expect((await pick()).quant).toBe('unknown');
-    expect(statusWrites()).toEqual([]);
+    expect((await pick(seeded.id)).quant).toBe('unknown');
+    expect(await row(seeded.id)).toEqual(seeded);
+  });
+});
+
+describe('setQuantShareStatus', () => {
+  it('never brings back a removed share', async () => {
+    const { id } = await seedShare({ status: 'removed' });
+
+    await setQuantShareStatus(id, 'available');
+    expect((await row(id)).status).toBe('removed');
+  });
+
+  it('keeps when an expired share was found gone', async () => {
+    const foundGone = new Date(Date.now() - 5 * DAY_MS);
+    const { id } = await seedShare({ status: 'expired', checkedAt: foundGone });
+
+    await setQuantShareStatus(id, 'expired');
+    expect((await row(id)).checkedAt).toEqual(foundGone);
+  });
+});
+
+describe('sweepQuantShares', () => {
+  const past = () => new Date(Date.now() - DAY_MS);
+
+  it('extends a due share the orchestrator still holds, and expires a gone one', async () => {
+    const live = await seedShare({ workflowId: 'wf-live', format: 'a', expiresAt: past() });
+    const gone = await seedShare({ workflowId: 'wf-gone', format: 'b', expiresAt: past() });
+    quantWorkflow('wf-live');
+    quantWorkflow('wf-gone', { gone: true });
+
+    expect(await sweepQuantShares()).toEqual({ delisted: 0, checked: 2, expired: 1 });
+    const liveAfter = await row(live.id);
+    expect(liveAfter.status).toBe('available');
+    expect(liveAfter.expiresAt!.getTime()).toBeGreaterThan(Date.now() + 29 * DAY_MS);
+    expect((await row(gone.id)).status).toBe('expired');
+  });
+
+  it('reads only shares past their expiry', async () => {
+    await seedShare({ workflowId: 'wf-fresh' });
+    quantWorkflow('wf-fresh');
+
+    expect(await sweepQuantShares()).toEqual({ delisted: 0, checked: 0, expired: 0 });
+    expect(getWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('leaves a due share alone when the orchestrator does not answer', async () => {
+    const seeded = await seedShare({ workflowId: 'wf-live', expiresAt: past() });
+    quantWorkflow('wf-live');
+    unreachable.value = true;
+
+    expect(await sweepQuantShares()).toEqual({ delisted: 0, checked: 1, expired: 0 });
+    expect(await row(seeded.id)).toEqual(seeded);
+  });
+
+  it('delists a share 30 days after it was found gone, never a removed one', async () => {
+    const old = await seedShare({
+      status: 'expired',
+      format: 'a',
+      checkedAt: new Date(Date.now() - 31 * DAY_MS),
+    });
+    const recent = await seedShare({
+      status: 'expired',
+      format: 'b',
+      checkedAt: new Date(Date.now() - 5 * DAY_MS),
+    });
+    const removed = await seedShare({ status: 'removed', format: 'c', expiresAt: past() });
+    quantWorkflow('wf-seeded');
+
+    expect(await sweepQuantShares()).toMatchObject({ delisted: 1, checked: 0 });
+    expect((await row(old.id)).status).toBe('removed');
+    expect((await row(recent.id)).status).toBe('expired');
+    expect(await row(removed.id)).toEqual(removed);
   });
 });

@@ -84,7 +84,14 @@ async function ask({
   ids = String(PUBLIC),
   userId = FLAGGED,
   submit = false,
-}: { authorization?: string | null; ids?: string; userId?: number; submit?: boolean } = {}) {
+  permission = 'Quantize',
+}: {
+  authorization?: string | null;
+  ids?: string;
+  userId?: number;
+  submit?: boolean;
+  permission?: string;
+} = {}) {
   const out: Recorded = { status: 200, body: undefined, headers: {} };
   const req = {
     method: 'GET',
@@ -93,7 +100,7 @@ async function ask({
     query: {
       entityIds: ids,
       userId: String(userId),
-      permission: 'Quantize',
+      permission,
       ...(submit ? { submit: '1' } : {}),
     },
   };
@@ -222,5 +229,11 @@ describe('GET /api/v1/permissions/check?permission=Quantize', () => {
   it('takes submit only with one version', async () => {
     await ask({ submit: true, ids: `${PUBLIC},${GENERATION_ONLY}` });
     expect(last.status).toBe(400);
+  });
+
+  it('takes submit only on a Quantize check', async () => {
+    await ask({ submit: true, permission: 'Download' });
+    expect(last.status).toBe(400);
+    expect(claims()).toBe(0);
   });
 });
