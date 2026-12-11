@@ -885,19 +885,15 @@ function publishRefusal(access: StorageAccess): DocStoreError {
   );
 }
 
-/**
- * The min-trust gate, on every viewer write into a shared collection. Returns the subject,
- * de-moderated when a moderator is acting as it: a staff account's own moderator flag is no
- * moderator power for the session acting as it.
- */
-async function assertTrusted(uid: number, impersonated = false): Promise<SessionUser> {
+/** The min-trust gate, on every viewer write into a shared collection. Returns the subject. */
+async function assertTrusted(uid: number): Promise<SessionUser> {
   const user = (await sessionClient.getSessionUserById(uid)) as SessionUser | null;
   const linked = user ? await hasLinkedOAuthAccount(user) : false;
   const refusal = sharedWriteTrustRefusal(user, linked);
   if (refusal) {
     throw new DocStoreError('not_eligible', refusal.message, { reason: refusal.reason });
   }
-  return impersonated ? { ...(user as SessionUser), isModerator: false } : (user as SessionUser);
+  return user as SessionUser;
 }
 
 /**
@@ -1507,10 +1503,7 @@ async function run(
         await charge('write', access, req);
         return write(null, () => undefined);
       }
-      const user = await assertTrusted(
-        uid,
-        (req as BlockScopedNextApiRequest).blockClaims?.impersonatedBy !== undefined
-      );
+      const user = await assertTrusted(uid);
       // A shared put that would change no stored row is free of the shared-write budget (FLAG:
       // `app-blocks-storage-unchanged-writes-free`, per app; off, this block is skipped). After
       // every check above, so it refuses exactly what any write does. Under the flag every shared

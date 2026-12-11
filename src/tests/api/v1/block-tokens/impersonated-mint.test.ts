@@ -4,6 +4,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { decodeJwt } from 'jose';
 import { dbMock, redisMock } from '~/__tests__/mocks';
 import { setEnv } from '~/__tests__/mocks/env.mock';
+import { staffActAsGrantKey } from '~/server/services/blocks/staff-act-as.service';
 const mockDbWrite = dbMock.dbWrite;
 
 const { mockBrake, fliptOn } = vi.hoisted(() => {
@@ -236,5 +237,78 @@ describe('an impersonated page mint', () => {
     expect(res._status).toBe(403);
     expect(res._body.token).toBeUndefined();
     expect(mockDbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe('a staff act-as page mint', () => {
+  const STAFF = FIRST_PARTY_OWNER;
+  const S_SCOPES = [...SCOPES, 'ai:write:budgeted'];
+  let sess: ReturnType<typeof IMPERSONATED> & { user: { id: number } };
+  const grants = new Map<string, string>();
+  function grant(scopes: string[], budget = 1200) {
+    grants.set(
+      staffActAsGrantKey(
+        { impersonatedBy: MODERATOR, userId: STAFF, impExp: sess.impExp, impId: sess.impId },
+        'apb_page'
+      ),
+      JSON.stringify({ scopes, budget })
+    );
+  }
+
+  beforeEach(() => {
+    sess = { ...IMPERSONATED(), user: { id: STAFF, isModerator: false, bannedAt: null } };
+    session = sess;
+    pageRow = PAGE_ROW(S_SCOPES);
+    grants.clear();
+    setEnv({ STAFF_ACT_AS_MODERATORS: [MODERATOR], STAFF_ACT_AS_ACCOUNTS: [STAFF] });
+    redisMock.redis.get.mockImplementation((async (k: string) => grants.get(k) ?? null) as never);
+    // The account's own consent row, tip scope included: none of it carries into the token.
+    mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
+      grantedScopes: S_SCOPES,
+      revokedAt: null,
+    } as never);
+  });
+
+  it('an allowlisted pair on a staff-owned app with this session’s grant mints the granted writes', async () => {
+    grant(['ai:write:budgeted', 'apps:storage:write']);
+    const res = await post(pageBody());
+    expect(res._status).toBe(200);
+    const claims = claimsOf(res);
+    expect(claims).toMatchObject({ impersonatedBy: MODERATOR, staffActAs: true, buzzBudget: 1200 });
+    expect([...claims.scopes].sort()).toEqual(
+      ['ai:write:budgeted', 'apps:storage', 'apps:storage:write', 'user:read:self'].sort()
+    );
+    expect(claims.scopes).not.toContain('social:tip:self');
+  });
+
+  it('a scope off the staff list in the grant is still stripped', async () => {
+    grant(['ai:write:budgeted', 'social:tip:self']);
+    const claims = claimsOf(await post(pageBody()));
+    expect(claims.staffActAs).toBe(true);
+    expect(claims.scopes).not.toContain('social:tip:self');
+  });
+
+  it.each([
+    ['no grant in this session', () => grants.clear()],
+    ['the moderator is not on the list', () => setEnv({ STAFF_ACT_AS_MODERATORS: [] })],
+    [
+      'the account is not a staff account',
+      () => {
+        sess.user.id = USER;
+        setEnv({ STAFF_ACT_AS_ACCOUNTS: [FIRST_PARTY_OWNER] });
+      },
+    ],
+    ['a third-party owner', () => (appOwner = 777)],
+    ['a grant from another session', () => (sess.impId = 'imp-2')],
+  ])('%s: read-only, no staff marker, no budget', async (_n, arrange) => {
+    grant(['ai:write:budgeted', 'apps:storage:write']);
+    arrange();
+    const res = await post(pageBody());
+    expect(res._status).toBe(200);
+    const claims = claimsOf(res);
+    expect(claims.staffActAs).toBeUndefined();
+    expect(claims.buzzBudget).toBeUndefined();
+    expect(claims.scopes).not.toContain('ai:write:budgeted');
+    expect(claims.scopes).not.toContain('apps:storage:write');
   });
 });

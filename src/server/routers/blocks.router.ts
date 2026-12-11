@@ -1712,12 +1712,6 @@ function privateRunBuzzCapKey(
   return `${REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:${userId}:${appBlockId}`;
 }
 
-/**
- * Atomically reserves `cost` against the (viewer, appBlockId) private-run cumulative
- * counter. Same shared `reserveCumulativeBuzzKey` primitive as every sibling cap
- * (atomic INCRBY + first-write-EX + ttl<0 re-arm + self-unwind); fails CLOSED on a
- * Redis error (throws).
- */
 /** One ceiling per moderator acting as staff accounts, across every account and app. */
 function staffActAsCapKey(
   moderatorId: number
@@ -1799,6 +1793,12 @@ async function reserveStaffActAsLegs(
   };
 }
 
+/**
+ * Atomically reserves `cost` against the (viewer, appBlockId) private-run cumulative
+ * counter. Same shared `reserveCumulativeBuzzKey` primitive as every sibling cap
+ * (atomic INCRBY + first-write-EX + ttl<0 re-arm + self-unwind); fails CLOSED on a
+ * Redis error (throws).
+ */
 async function reservePrivateRunBuzzSpend(
   userId: number,
   appBlockId: string,

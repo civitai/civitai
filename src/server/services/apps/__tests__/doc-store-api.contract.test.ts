@@ -435,6 +435,7 @@ async function mint(opts: {
   viewerBrowsingLevel?: number;
   /** The host the token was minted on; red above the SFW ceiling (only a red host mints one), else green. */
   domain?: 'green' | 'red';
+  impersonation?: { impersonatedBy: number; impExp: number; impId: string; staffActAs?: true };
 }): Promise<string> {
   const { token } = await BlockTokenService.sign({
     userId: opts.uid,
@@ -451,6 +452,7 @@ async function mint(opts: {
     domain: opts.domain ?? (isAboveSfwLevel(opts.maxBrowsingLevel ?? 1) ? 'red' : 'green'),
     ...(opts.dev ? { dev: true } : {}),
     ...(opts.reviewRunForReal ? { reviewRunForReal: true } : {}),
+    ...(opts.impersonation ? { impersonation: opts.impersonation } : {}),
   });
   return token;
 }
@@ -2070,6 +2072,55 @@ describe('review findings: refusal detail, usage, budget refunds, review gates, 
       (await call({ token: plain, method: 'PUT', path: '/posts/p', body: { data: {} } })).status
     ).toBe(200);
     expect(vi.mocked(scanSharedData).mock.calls.at(-1)?.[1]).toEqual({ isModerator: false });
+  });
+
+  describe('a moderator viewing as the writer', () => {
+    const IMP = { impersonatedBy: 5, impExp: Date.now() + 30 * 60_000, impId: 'imp-1' };
+
+    it.each([
+      [
+        'a staff act-as token',
+        { ...IMP, staffActAs: true as const },
+        ['apps:storage', 'apps:storage:write'],
+      ],
+      ['a read-only impersonated token', IMP, ['apps:storage']],
+    ])(
+      '%s cannot write a shared collection, even text the scan would flag',
+      async (_n, impersonation, scopes) => {
+        const { scanSharedData } = await import('~/server/services/apps/shared-data-moderation');
+        const { A } = freshApps();
+        // A staff account that is itself a moderator: no exemption reaches the session acting as it.
+        h.users.set(VIEWER_IDS.v3, { ...user('v3', true), isModerator: true });
+        const token = await mint({ app: A, uid: VIEWER_IDS.v3, scopes, impersonation });
+        vi.mocked(scanSharedData).mockClear();
+        const r = await call({
+          token,
+          method: 'PUT',
+          path: '/posts/imp',
+          body: { data: { text: 'FLAGGED_BY_SCAN' } },
+        });
+        expect(r.status).toBe(403);
+        expect(vi.mocked(scanSharedData)).not.toHaveBeenCalled();
+        const plain = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+        expect((await call({ token: plain, method: 'GET', path: '/posts/imp' })).status).toBe(404);
+      }
+    );
+
+    it('the staff act-as refusal is the document store’s own, after the token is accepted', async () => {
+      const { A } = freshApps();
+      const token = await mint({
+        app: A,
+        uid: VIEWER_IDS.v3,
+        scopes: ['apps:storage', 'apps:storage:write'],
+        impersonation: { ...IMP, staffActAs: true },
+      });
+      const r = await call({ token, method: 'PUT', path: '/posts/imp', body: { data: {} } });
+      expect(r.body).toMatchObject({ code: 'not_eligible', details: { reason: 'impersonated' } });
+      // Its own private data it may write.
+      expect(
+        (await call({ token, method: 'PUT', path: '/prefs/imp', body: { data: {} } })).status
+      ).toBe(200);
+    });
   });
 
   it.each([

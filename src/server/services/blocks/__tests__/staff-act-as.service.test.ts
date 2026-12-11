@@ -170,6 +170,17 @@ describe('resolveStaffActAs', () => {
     expect(await resolveStaffActAs(SUBJECT, APP)).toBeNull();
   });
 
+  it('a stored scope off the staff list is dropped on read', async () => {
+    store.set(
+      staffActAsGrantKey(SUBJECT, APP),
+      JSON.stringify({ scopes: ['ai:write:budgeted', 'social:tip:self'], budget: 500 })
+    );
+    expect(await resolveStaffActAs(SUBJECT, APP)).toEqual({
+      scopes: ['ai:write:budgeted'],
+      budget: 500,
+    });
+  });
+
   it('an unreadable cache is no grant', async () => {
     redisMock.redis.get.mockRejectedValue(new Error('down'));
     expect(await resolveStaffActAs(SUBJECT, APP)).toBeNull();
