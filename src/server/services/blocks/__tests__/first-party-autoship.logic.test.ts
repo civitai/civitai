@@ -26,14 +26,13 @@ function decide(mutate?: Mutate) {
   return autoshipDecision(input);
 }
 
-describe('autoshipDecision (first-party upgrades, plan §5)', () => {
+describe('autoshipDecision (first-party upgrades)', () => {
   it('the approved twin ships, carrying the live media split', () => {
     expect(decide()).toEqual({ ok: true, mediaSplit: 'rate-mature' });
     expect(decide((i) => (i.mediaSplit = true))).toEqual({ ok: true, mediaSplit: 'split' });
   });
 
   const refused: Array<[string, Mutate, RegExp]> = [
-    // Who and how
     ['a push or editor row (no bundle)', (i) => (i.row.bundleKey = ''), /not an upload/],
     ['an upload by a collaborator', (i) => (i.row.submittedByUserId = 4242), /submitter/],
     ['a row that is not pending', (i) => (i.row.status = 'approved'), /not pending/],
@@ -70,7 +69,6 @@ describe('autoshipDecision (first-party upgrades, plan §5)', () => {
       (i) => (fs(i).submitAuth = { kind: 'session', impersonatedBy: null }),
       /auto-ship actor/,
     ],
-    // Which app
     ['a first version', (i) => (i.app = null), /first version/],
     ['an app another account owns', (i) => (i.app!.ownerUserId = 4242), /owner/],
     ['a suspended app', (i) => (i.app!.status = 'suspended'), /suspended/],
@@ -81,7 +79,6 @@ describe('autoshipDecision (first-party upgrades, plan §5)', () => {
     ['an older version', (i) => (i.row.version = '1.1.9'), /not greater/],
     ['an unparseable version', (i) => (i.row.version = '1.3'), /not greater/],
     ['a prerelease version', (i) => (i.row.version = '1.3.0-beta'), /prerelease/],
-    // Review state
     [
       'review repo HEAD moved after the review (tree differs from the bundle)',
       (i) => (i.reviewTreeMatchesBundle = false),
@@ -114,11 +111,10 @@ describe('autoshipDecision (first-party upgrades, plan §5)', () => {
     ],
     ['a running agent review', (i) => (report(i).status = 'running'), /lane waiting/],
     ['one medium finding', (i) => (report(i).severities = ['medium']), /finding/],
-    // H3: below the queue's flagging bar, still refused.
+    // Below the queue's flagging bar, still refused.
     ['one low finding', (i) => (report(i).severities = ['low']), /1 agent finding/],
     ['one info finding', (i) => (report(i).severities = ['info']), /1 agent finding/],
     ['a scope flag', (i) => (report(i).overBroad = 1), /scope flag/],
-    // Growth
     [
       'a new scope',
       (i) => (manifest(i).scopes = ['user:read', 'buzz:spend']),
@@ -138,7 +134,6 @@ describe('autoshipDecision (first-party upgrades, plan §5)', () => {
     ['a storage extensions change', (i) => (diff(i).storageExtensions = { x: 1 }), /storage ext/],
     ['no diff recorded', (i) => (i.row.manifestDiffSummary = null), /no upgrade diff/],
     ['a diff that is not an update', (i) => (diff(i).kind = 'new'), /no upgrade diff/],
-    // Media
     ['no on-site listing', (i) => (i.mediaSplit = 'no-listing'), /no on-site listing/],
     ['an unreadable media split', (i) => (i.mediaSplit = null), /media split unreadable/],
   ];

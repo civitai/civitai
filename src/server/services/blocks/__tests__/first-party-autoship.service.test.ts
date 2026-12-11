@@ -6,7 +6,7 @@ import {
 import { ACTOR, autoshipTwin, CLEAN_REPORT } from './first-party-autoship.fixture';
 
 /**
- * What the hook does with a decision (plan §5 wiring pairs): the brake, the hourly claim and the
+ * What the hook does with a decision: the brake, the hourly claim and the
  * approve, in that order, and that nothing after a refusal runs. The rules themselves are in
  * `first-party-autoship.logic.test.ts`; the claim's SQL in `first-party-autoship.claim.pglite.test.ts`.
  */

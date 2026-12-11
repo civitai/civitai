@@ -1749,7 +1749,7 @@ describe('previewRequest — rebuild unpublishes the replaced shared-server prev
   });
 });
 
-// First-party auto-approve (plan L1): the approve ships the stored bundle, so an unattended
+// First-party auto-approve: the approve ships the stored bundle, so an unattended
 // approve needs the in-review HEAD, which the preview and agent review read, to hold exactly it.
 describe('reviewRepoHoldsRequestBundle', () => {
   const zipOf = async (files: Record<string, string>) => {

@@ -3859,11 +3859,6 @@ export async function countPendingRequests(view: PendingQueueView = 'reviewable'
 }
 
 /**
- * Mod queue: paginated list of publish requests in status='pending',
- * oldest first (FIFO). Includes the submitter's basic profile so the
- * review UI doesn't round-trip per row.
- */
-/**
  * A pending row's review signals, by the queue's rules: holds, review preview, build gate, boot
  * check and the agent review (with impersonation staleness). Shared by the queue and
  * {@link readPendingReviewSignalsFromPrimary}, so the two cannot drift.
@@ -3970,6 +3965,11 @@ export async function readPendingReviewSignalsFromPrimary(publishRequestId: stri
   })(row);
 }
 
+/**
+ * Mod queue: paginated list of publish requests in status='pending',
+ * oldest first (FIFO). Includes the submitter's basic profile so the
+ * review UI doesn't round-trip per row.
+ */
 export async function listPendingRequests(
   opts: ListPendingRequestsOptions & {
     /**

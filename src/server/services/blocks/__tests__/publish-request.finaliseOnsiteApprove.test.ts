@@ -310,7 +310,7 @@ describe('finaliseOnsiteApprove', () => {
     );
     expect(tx.appBlock.update).not.toHaveBeenCalled();
   });
-  // First-party auto-approve (plan §5): the audit row commits with the approve or not at all.
+  // First-party auto-approve: the audit row commits with the approve or not at all.
   describe('first-party auto-approve audit row', () => {
     const auto = { ...input, firstPartyAutoship: { impersonatedBy: 1, version: '1.3.0' } };
     const auditWrites = (tx: ReturnType<typeof fakeTx>) =>

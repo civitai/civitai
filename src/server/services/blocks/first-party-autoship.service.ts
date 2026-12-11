@@ -11,13 +11,6 @@ import {
 import type { PrismaClient } from '@prisma/client';
 import type { ApproveRequestParams } from './publish-request.service';
 
-/**
- * Approve a CivitaiOfficial upgrade without a moderator, when every rule in
- * `first-party-autoship.logic.ts` and the review queue's own fast-lane rule pass. Runs after the
- * agent report and its post-report checks are written (`agent-report-callback`). Never throws:
- * any refusal or error leaves the request pending in the human queue.
- */
-
 export const AUTOSHIP_CLAIM_ACTIVITY = 'publishRequestFirstPartyAutoshipClaim';
 export const AUTOSHIP_HOURLY_CAP = 5;
 /** One bigint key: the two-int form fails on Postgres when Prisma binds JS numbers as int8. */
@@ -136,6 +129,11 @@ const defaultDeps: AutoshipDeps = {
   alert,
 };
 
+/**
+ * Approve a CivitaiOfficial upgrade without a moderator, when every rule in
+ * `first-party-autoship.logic.ts` and the review queue's own fast-lane rule pass. Never throws:
+ * any refusal or error leaves the request pending in the human queue.
+ */
 export async function maybeAutoApproveFirstParty(
   publishRequestId: string,
   deps: AutoshipDeps = defaultDeps

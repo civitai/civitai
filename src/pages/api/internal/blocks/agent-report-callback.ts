@@ -274,8 +274,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       : Promise.resolve(),
   ]);
 
-  // After BOTH checks have written: a CivitaiOfficial upgrade the review passed clean may ship
-  // without a moderator (brake-gated; never throws; any refusal leaves it in the queue).
+  // After BOTH checks have written: the hook reads their results.
   if (onsite) {
     const { maybeAutoApproveFirstParty } = await import(
       '~/server/services/blocks/first-party-autoship.service'

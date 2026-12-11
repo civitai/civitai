@@ -14,7 +14,7 @@ import { agentReviewDisplay } from '~/shared/utils/agent-review-findings';
 /**
  * Moderators whose own session, acting as CivitaiOfficial, may ship an official upgrade: the
  * `FIRST_PARTY_AUTOSHIP_ACTORS` env var, comma-separated positive ints. Unset or '' is nobody, and
- * so is a list with any bad entry (`error` says which), so a typo never widens it.
+ * so is a list with any bad entry (`error` carries the count of bad entries), so a typo never widens it.
  */
 export function parseAutoshipActors(raw: string | undefined): { ids: number[]; error?: string } {
   const parts = (raw ?? '').split(',').map((p) => p.trim());
@@ -86,7 +86,7 @@ export type Verdict = { ok: true } | Refusal;
 const refuse = (reason: string): Refusal => ({ ok: false, reason });
 const OK: Verdict = { ok: true };
 
-/** Steps 1b, 2, 2a: who submitted it, how, to which app, and that it is a real upgrade. */
+/** Who submitted it, how, to which app, and that it is a real upgrade. */
 export function identityVerdict(
   row: AutoshipRow,
   app: AutoshipApp | null,
@@ -116,7 +116,7 @@ export function identityVerdict(
   return OK;
 }
 
-/** Step 3, beyond the queue lane (which already refuses scope flags): no finding of ANY severity. */
+/** Beyond the queue lane (which already refuses scope flags): no finding of ANY severity. */
 function findingsVerdict(counts: Record<string, number> | null): Verdict {
   if (!counts) return refuse('agent findings unreadable');
   const total = Object.values(counts).reduce((n, c) => n + (c > 0 ? c : 0), 0);
@@ -129,7 +129,7 @@ function ratingRank(rating: unknown): number {
   return (APP_SUB_LISTING_CONTENT_RATINGS as readonly string[]).indexOf(rating.toLowerCase());
 }
 
-/** Step 4: nothing grows against the live app, and only allowlisted manifest fields change. */
+/** Nothing grows against the live app, and only allowlisted manifest fields change. */
 function growthVerdict(row: AutoshipRow, app: AutoshipApp): Verdict {
   const manifest = (row.manifest ?? {}) as Record<string, unknown>;
   const scopes = manifest.scopes;
@@ -180,7 +180,7 @@ export type AutoshipInputs = {
   app: AutoshipApp | null;
   /** From {@link parseAutoshipActors}. */
   actors: readonly number[];
-  /** The review repo's HEAD tree is the stored bundle's tree (plan L1); false when unsure. */
+  /** The review repo's HEAD tree is the stored bundle's tree; false when unsure. */
   reviewTreeMatchesBundle: boolean;
   /** The app has a listing revision waiting for a moderator. */
   pendingListingRevision: boolean;

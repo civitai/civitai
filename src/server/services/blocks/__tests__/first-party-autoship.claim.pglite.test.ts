@@ -8,9 +8,9 @@ import {
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
-// The hourly cap on unattended approves (plan §2 step 5): a claim row per approve, counted under
-// an advisory lock. The two-session race was probed on a real Postgres (one waits for the other's
-// commit); PGlite serves one connection, so here the count and the window are what is pinned.
+// The hourly cap on unattended approves: a claim row per approve, counted under an advisory lock.
+// PGlite serves one connection, so the lock's blocking is not exercised here: the count and the
+// window are.
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 const details = { publishRequestId: 'req_1', slug: 'official-app', version: '1.3.0' };
