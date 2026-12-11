@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -92,9 +93,10 @@ type assocFixture struct {
 		} `json:"users"`
 		ModelRows []assocFixtureRow `json:"modelRows"`
 		ModelData map[string]struct {
-			Hashes   []any            `json:"hashes"`
-			TagIDs   []int            `json:"tagIds"`
-			Versions []map[string]any `json:"versions"`
+			Hashes []any `json:"hashes"`
+			TagIDs []int `json:"tagIds"`
+			// Versions are the cached records, each in its own key order (the order the cache holds).
+			Versions []json.RawMessage `json:"versions"`
 		} `json:"modelData"`
 		ImageRows [][]any `json:"imageRows"`
 	} `json:"world"`
@@ -190,6 +192,54 @@ func sameInts(arg any, want []int) bool {
 	return ok && reflect.DeepEqual(l, want)
 }
 
+// orderedRecord is a cached record written as a JSON object, in the object's own key order, as
+// hydrate.Entry.Ordered reads a cache entry (the values as sortedRecord reads them): the devalue body
+// a web client gets is written in that order.
+func orderedRecord(t *testing.T, raw json.RawMessage) superjson.Object {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	sorted := sortedRecord(m)
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	out := make(superjson.Object, 0, len(sorted))
+	depth := 0
+	expectKey := false
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch v := tok.(type) {
+		case json.Delim:
+			if v == '{' || v == '[' {
+				depth++
+				expectKey = depth == 1 && v == '{'
+				continue
+			}
+			depth--
+		case string:
+			if depth == 1 && expectKey {
+				val, _ := sorted.Get(v)
+				out = append(out, superjson.Field{Key: v, Val: val})
+				expectKey = false
+				continue
+			}
+		}
+		if depth == 1 {
+			expectKey = true
+		}
+	}
+	if len(out) != len(sorted) {
+		t.Fatalf("ordered record has %d keys, the record %d", len(out), len(sorted))
+	}
+	return out
+}
+
 // assocGoldenDeps builds the fixture's world: the replica (asserting the binds Node recorded), the
 // cache readers, the gallery settings, the hidden-preferences hash and the gate-rule store.
 func assocGoldenDeps(t *testing.T, fx *assocFixture) *AssocDeps {
@@ -218,7 +268,7 @@ func assocGoldenDeps(t *testing.T, fx *assocFixture) *AssocDeps {
 		id, _ := strconv.Atoi(k)
 		versions := make([]superjson.Object, len(d.Versions))
 		for i, v := range d.Versions {
-			versions[i] = sortedRecord(v)
+			versions[i] = orderedRecord(t, v)
 		}
 		sources.page.Data[id] = hydrate.ModelData{Hashes: d.Hashes, TagIDs: d.TagIDs, Versions: versions}
 	}

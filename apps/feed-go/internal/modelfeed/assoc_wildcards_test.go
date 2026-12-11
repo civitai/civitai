@@ -34,9 +34,9 @@ func (f *fakeWildcardSets) VisibleSystemWildcardVersions(_ context.Context, ids 
 	return out, nil
 }
 
-// wildcardCard is a shown card of model type typ whose version is versionID.
-func wildcardCard(typ string, versionID int) *assocCard {
-	return &assocCard{it: &feedItem{row: &modelRow{Type: typ}, versionID: versionID}}
+// wildcardCard is a shown Wildcards card whose version is versionID.
+func wildcardCard(versionID int) *assocCard {
+	return &assocCard{it: &feedItem{row: &modelRow{Type: "Wildcards"}, versionID: versionID}}
 }
 
 func flagOf(on bool, err error) func(context.Context) (bool, error) {
@@ -48,7 +48,7 @@ func flagOf(on bool, err error) func(context.Context) (bool, error) {
 // it off, nothing is read and none generates; a card that was marked as generating is reset.
 func TestResolveWildcards(t *testing.T) {
 	cards := func() []*assocCard {
-		return []*assocCard{wildcardCard("Wildcards", 61), wildcardCard("Wildcards", 62), wildcardCard("Wildcards", 61)}
+		return []*assocCard{wildcardCard(61), wildcardCard(62), wildcardCard(61)}
 	}
 	for _, c := range []struct {
 		name      string
@@ -85,7 +85,7 @@ func TestResolveWildcards(t *testing.T) {
 // reader, a failed flag read (Node then answers the flag's static availability). A failed set read is
 // returned as it is (Node's read throws). No Wildcards card reads nothing, whatever is configured.
 func TestResolveWildcardsHandBacks(t *testing.T) {
-	cards := []*assocCard{wildcardCard("Wildcards", 61)}
+	cards := []*assocCard{wildcardCard(61)}
 	sets := &fakeWildcardSets{}
 	for _, c := range []struct {
 		name string
@@ -118,7 +118,7 @@ func TestResolveWildcardsHandBacks(t *testing.T) {
 // coverage) is never read for it, and the gate rules are not read when only Wildcards cards could
 // generate.
 func TestResolveCanGenerateWildcardsSkipStandardGate(t *testing.T) {
-	cards := []*assocCard{wildcardCard("Wildcards", 61)}
+	cards := []*assocCard{wildcardCard(61)}
 	sets := &fakeWildcardSets{visible: map[int]bool{61: true}}
 	d := &AssocDeps{Deps: &Deps{}, WildcardSets: sets} // Gates nil: a read would be gate-rules-unconfigured
 	if err := resolveCanGenerate(context.Background(), d, cards, nil, AssocRequest{Wildcards: flagOf(true, nil)}); err != nil {

@@ -29,7 +29,7 @@ const WildcardsFlag = "wildcards"
 // ReasonAssociatedAPIKey is a request whose session is an API key's user: the procedure's owner view
 // and moderator view depend on the key's scope (isSessionOrFullUserKey, actsAsModerator), which this
 // port does not model. The web client never sends one.
-const ReasonAssociatedAPIKey = "model-assoc-api-key"
+const ReasonAssociatedAPIKey = "model-assoc-api-key" //nolint:gosec // G101: a fallback reason, not a credential
 
 // errAssociatedOff is the `model-associated-off` fallback: the public route with the switch off.
 var errAssociatedOff = fallback.New("model-associated-off")
