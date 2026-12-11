@@ -547,7 +547,14 @@ func (k *APIKeys) readPrincipalWith(ctx context.Context, hash string, now time.T
 }
 
 // readPrincipalUnmarked is readPrincipalWith without the hash mark.
+//
+// Every API-key lookup goes through here, so the failed-key throttle's lookup half is here too
+// (keythrottle.go): a request whose source is throttled (enforce) is refused before its key is read
+// (lookupGate), and a miss read from the primary that finds no row is noted as a failure (noteKeyMiss).
 func (k *APIKeys) readPrincipalUnmarked(ctx context.Context, hash string, now time.Time, allowUncacheable bool) (*cachedAPIKey, error) {
+	if err := lookupGate(ctx); err != nil {
+		return nil, err
+	}
 	if k.Cache == nil || k.Cache.Redis == nil {
 		return nil, fallback.New("bearer-unconfigured")
 	}
@@ -568,6 +575,9 @@ func (k *APIKeys) readPrincipalUnmarked(ctx context.Context, hash string, now ti
 		}
 		f, err := k.fillPrincipal(ctx, hash, now, started)
 		if err != nil {
+			if UnknownKey(err) {
+				noteKeyMiss(ctx)
+			}
 			return nil, err
 		}
 		if f.uncacheable {
