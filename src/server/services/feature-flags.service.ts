@@ -482,6 +482,9 @@ const featureFlags = createFeatureFlags({
   // refinement is useless until the gated documents carry `hasActivePaidAccess`, which is a backfill
   // and an index-settings change, not a deploy.
   paidModelSearchFilter: { availability: [], fliptKey: 'paid-model-search-filter' },
+  // Off until the live models index lists `permissions.*` as filterable: a checked term before then
+  // fails the whole search with `invalid_search_filter`.
+  modelSearchLicenseFilter: { availability: [], fliptKey: 'model-search-license-filter' },
   articles: ['public'],
   articleCreate: ['public'],
   articleRatingDispute: { availability: ['user'], fliptKey: 'article-rating-dispute' },
