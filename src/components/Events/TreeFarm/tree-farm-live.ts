@@ -159,6 +159,11 @@ export function usePushedShippedTrees() {
   return useSyncExternalStore(subscribeShipped, getPushedShippedTrees, () => NO_SHIPPED);
 }
 
+const cachedLine = (queryClient: QueryClient, browsingLevel: number) =>
+  queryClient.getQueryData<{
+    trees: (LineTree & { number: number; image: LineTreeImage | null })[];
+  }>(getQueryKey(trpc.treeFarm.getLine, { browsingLevel }, 'query'));
+
 /**
  * Adds the pushed trees found on the cached line at the viewer's level, skipping any whose image the
  * server masked for this viewer. True when every tree was found on the line, so the shipped list
@@ -169,9 +174,7 @@ export function addShippedFromLine(
   treeIds: number[],
   browsingLevel: number
 ) {
-  const line = queryClient.getQueryData<{
-    trees: (LineTree & { number: number; image: LineTreeImage | null })[];
-  }>(getQueryKey(trpc.treeFarm.getLine, { browsingLevel }, 'query'));
+  const line = cachedLine(queryClient, browsingLevel);
   const added: PushedShippedTree[] = [];
   let found = 0;
   for (const treeId of treeIds) {
@@ -184,6 +187,40 @@ export function addShippedFromLine(
   }
   if (added.length) setPushedShipped([...added, ...pushedShipped]);
   return found === treeIds.length;
+}
+
+/** Each pushed tree's number from the cached line, null when the line does not have it. */
+export function shippedTreeNumbers(
+  queryClient: QueryClient,
+  treeIds: number[],
+  browsingLevel: number
+) {
+  const trees = cachedLine(queryClient, browsingLevel)?.trees ?? [];
+  return treeIds.map((treeId) => ({
+    treeId,
+    number: trees.find((t) => t.treeId === treeId)?.number ?? null,
+  }));
+}
+
+// Trees a push shipped, faded on the line until its re-read drops them.
+let leavingTrees = new Set<number>();
+const leavingListeners = new Set<() => void>();
+const subscribeLeaving = (listener: () => void) => {
+  leavingListeners.add(listener);
+  return () => void leavingListeners.delete(listener);
+};
+
+export function markTreesLeaving(treeIds: number[]) {
+  leavingTrees = new Set([...leavingTrees, ...treeIds]);
+  leavingListeners.forEach((listener) => listener());
+}
+
+export function useTreeLeaving(treeId: number) {
+  return useSyncExternalStore(
+    subscribeLeaving,
+    () => leavingTrees.has(treeId),
+    () => false
+  );
 }
 
 /**

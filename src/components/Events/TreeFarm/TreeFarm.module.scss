@@ -72,3 +72,111 @@
     box-shadow: inset 0 1px 2px 1px rgb(255 255 255 / 0.3), inset 0 0 0 1px rgb(255 255 255 / 0.1);
   }
 }
+
+// A line tree shipped: confetti over the whole page and a banner under the header.
+.shipConfetti {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  overflow: hidden;
+  pointer-events: none;
+
+  i {
+    position: absolute;
+    top: 0;
+    width: 8px;
+    height: 12px;
+    border-radius: 2px;
+    opacity: 0;
+    animation-name: shipConfettiFall;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+  }
+}
+
+@keyframes shipConfettiFall {
+  0% {
+    opacity: 1;
+    transform: translate(0, -20px) rotate(0);
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--drift), 100vh) rotate(var(--spin));
+  }
+}
+
+.shipBanner {
+  position: fixed;
+  top: calc(var(--header-height) + 12px);
+  left: 50%;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  padding: 8px 18px;
+  border-radius: 999px;
+  color: var(--mantine-color-white);
+  font-weight: 800;
+  background: linear-gradient(90deg, var(--mantine-color-green-8), var(--mantine-color-green-6));
+  box-shadow: 0 6px 24px color-mix(in srgb, var(--mantine-color-black) 55%, transparent);
+  animation: shipBannerDrop 4.5s ease both;
+
+  button {
+    margin-left: 4px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+}
+
+@keyframes shipBannerDrop {
+  0% {
+    transform: translate(-50%, calc(-100% - var(--header-height)));
+  }
+  10%,
+  88% {
+    transform: translate(-50%, 0);
+  }
+  100% {
+    transform: translate(-50%, calc(-100% - var(--header-height)));
+  }
+}
+
+@keyframes shipBannerFade {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  8%,
+  90% {
+    opacity: 1;
+  }
+}
+
+// A shipped tree's card fades from the line until the line's re-read drops it.
+.leaving {
+  opacity: 0;
+  transition: opacity 0.8s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shipConfetti {
+    display: none;
+  }
+  .shipBanner {
+    transform: translateX(-50%);
+    animation-name: shipBannerFade;
+  }
+  .leaving {
+    transition: none;
+  }
+}
