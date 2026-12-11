@@ -25,8 +25,11 @@ const schema = z.object({
     message: 'At most 100 entityIds',
   }),
   userId: numericString().optional(),
-  permission: z.enum(['Generate']).default('Generate'),
+  permission: z.enum(['Generate', 'Download']).default('Generate'),
 });
+
+// Each Download answer runs the download route's version reads, so it takes fewer ids.
+const MAX_DOWNLOAD_IDS = 10;
 
 /**
  * Whether the caller may ask about `userId`: the orchestrator's service token, that user, a
@@ -72,6 +75,34 @@ export default PublicEndpoint(
     // a moderator, tester or member.
     const trustedUserId =
       userId != null && (await mayAskAbout(req, res, userId)) ? userId : undefined;
+
+    if (publicPermission === 'Download') {
+      if (entityIds.length > MAX_DOWNLOAD_IDS)
+        return res.status(400).json({ error: `At most ${MAX_DOWNLOAD_IDS} entityIds` });
+      // The answer is about one user (a grant, a purchase), so it never takes an untrusted userId
+      // and is never stored.
+      res.setHeader('Cache-Control', 'private, no-store');
+      const user =
+        trustedUserId != null
+          ? (await sessionClient.getSessionUserById(trustedUserId)) ?? undefined
+          : undefined;
+      try {
+        // Loaded on demand, so a Generate check keeps today's import graph.
+        const { mayDownloadModelVersion } = await import('~/server/services/file.service');
+        const answers = await Promise.all(
+          entityIds.map((id) =>
+            mayDownloadModelVersion(
+              id,
+              user ? { id: user.id, isModerator: user.isModerator } : undefined
+            )
+          )
+        );
+        return res.json(Object.fromEntries(entityIds.map((id, i) => [id, answers[i]])));
+      } catch (error) {
+        return handleEndpointError(res, error);
+      }
+    }
+
     if (userId != null && env.PERMISSIONS_CHECK_GATE) {
       // Shared caches key on the URL, so neither answer may be stored: the allowed one is about this
       // user, and the refused one must not be served to an allowed caller.

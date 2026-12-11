@@ -1649,3 +1649,47 @@ describe('getFileForModelVersion — a training dataset on each host', () => {
     expect(result.status).toBe('success');
   });
 });
+
+// What /api/v1/permissions/check?permission=Download answers: the same version rule as the download
+// route, without picking or signing a file.
+describe('mayDownloadModelVersion', () => {
+  let mayDownloadModelVersion: typeof FileService.mayDownloadModelVersion;
+  beforeAll(async () => {
+    ({ mayDownloadModelVersion } = await import('../file.service'));
+  }, 60000);
+
+  const grantRow = dbMock.dbWrite.entityAccess.findUnique;
+  const buyer = { id: 1234, isModerator: false };
+
+  beforeEach(() => {
+    versionRead.mockReset();
+    resolveDownloadUrlMock.mockReset();
+    grantRow.mockReset();
+    hasEntityAccessMock.mockResolvedValue([{ hasAccess: true, permissions: 0 }]);
+    getPaidAccessMock.mockResolvedValue({});
+    grantRow.mockResolvedValue(null);
+  });
+
+  it('is false for a generation-only version and true for a downloadable one', async () => {
+    versionRead.mockResolvedValue(publishedModelVersion({ usageControl: 'Generation' }));
+    expect(await mayDownloadModelVersion(1, buyer)).toBe(false);
+
+    versionRead.mockResolvedValue(publishedModelVersion());
+    expect(await mayDownloadModelVersion(1, buyer)).toBe(true);
+    expect(resolveDownloadUrlMock).not.toHaveBeenCalled();
+  });
+
+  it("is true for a generation-only version's past download buyer, and false for anyone else", async () => {
+    versionRead.mockResolvedValue(publishedModelVersion({ usageControl: 'Generation' }));
+    grantRow.mockResolvedValue({ permissions: 3 });
+
+    expect(await mayDownloadModelVersion(1, buyer)).toBe(true);
+    expect(await mayDownloadModelVersion(1, undefined)).toBe(false);
+  });
+
+  it('is false for a weights-locked version, even to its owner', async () => {
+    versionRead.mockResolvedValue(publishedModelVersion({ flags: ModelVersionFlag.WeightsLocked }));
+
+    expect(await mayDownloadModelVersion(1, { id: 999, isModerator: false })).toBe(false);
+  });
+});
