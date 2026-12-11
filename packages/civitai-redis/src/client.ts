@@ -3422,6 +3422,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // `app:review-sheet:session:{<sha256(token)>}` — one general-tier review sheet session, and
     // `…:batches` beside it, the batches it holds. Tagged so one DEL ends both.
     REVIEW_SHEET_SESSION: 'app:review-sheet:session',
+    // `app:orchestrator-token:<userId>` — the hub access token a moderator signed in to the orchestrator
+    // with from the moderator app, kept until it expires. A lost one signs them in again without a prompt.
+    ORCHESTRATOR_TOKEN: 'app:orchestrator-token',
   },
   IMAGE_UPLOAD: {
     // Chunked upload-relay session — hash `system:image-upload:relay-session:${sessionId}` holding

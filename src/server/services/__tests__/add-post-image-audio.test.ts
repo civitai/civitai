@@ -166,7 +166,6 @@ beforeEach(() => {
   mocks.music = false;
   mocks.throwOnBlockedUserContent.mockResolvedValue(undefined);
   mocks.getWorkflow.mockResolvedValue({ steps: [] });
-  dbMock.dbRead.post.findFirst.mockResolvedValue({ userId: 5, collection: null });
   dbMock.dbWrite.post.findFirst.mockResolvedValue({ userId: 5, collection: null });
   dbMock.dbRead.image.findFirst.mockResolvedValue(null);
   // Stop right after the create call: its arguments are what is under test.
@@ -179,8 +178,17 @@ const addSong = (extra: Record<string, unknown> = {}) =>
 describe('addPostImage — audio', () => {
   it('refuses a song from a user without the music flag, before touching the post or storage', async () => {
     await expect(addSong()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    expect(dbMock.dbRead.post.findFirst).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.post.findFirst).not.toHaveBeenCalled();
     expect(mocks.createImage).not.toHaveBeenCalled();
+  });
+
+  // The batch scheduler adds images to a post it created a moment ago on the primary.
+  it('finds a post the replica has not caught up with yet', async () => {
+    dbMock.dbRead.post.findFirst.mockResolvedValue(null);
+    await expect(
+      addPostImage({ url: KEY, type: 'image', postId: 1, user } as never)
+    ).rejects.toThrow('stop after create');
+    expect(mocks.createImage).toHaveBeenCalledTimes(1);
   });
 
   it('does not apply the flag to images', async () => {
@@ -201,11 +209,8 @@ describe('addPostImage — audio', () => {
 
   // A scheduled post goes live by time alone, so a song added to it would skip the genre check.
   describe('on a scheduled post', () => {
-    // A song's post is read on the primary, an image's on the replica.
-    const scheduled = (publishedAt: Date | null) => {
+    const scheduled = (publishedAt: Date | null) =>
       dbMock.dbWrite.post.findFirst.mockResolvedValue({ userId: 5, publishedAt });
-      dbMock.dbRead.post.findFirst.mockResolvedValue({ userId: 5, publishedAt });
-    };
 
     it('refuses a song, creating nothing', async () => {
       mocks.music = true;
@@ -215,7 +220,6 @@ describe('addPostImage — audio', () => {
         message: SONG_ON_SCHEDULED_POST_MESSAGE,
       });
       expect(mocks.createImage).not.toHaveBeenCalled();
-      expect(dbMock.dbRead.post.findFirst).not.toHaveBeenCalled();
     });
 
     it('still takes an image', async () => {

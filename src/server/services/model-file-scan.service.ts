@@ -65,7 +65,11 @@ import {
   trainingDataObjectUnchanged,
   uncountUnconfirmedResubmit,
 } from '~/server/services/training-data-scan.service';
-import { extractionRating, writeTrainingDataRating } from '~/server/services/training-data-rating';
+import {
+  extractionRating,
+  TRAINING_DATA_MAX_RATED_ENTRIES,
+  writeTrainingDataRating,
+} from '~/server/services/training-data-rating';
 
 // -----------------------------------------------------------------------------
 // Shared scan outcome — the normalized shape that both webhook adapters produce
@@ -1173,7 +1177,8 @@ async function handleScanWorkflow(event: WorkflowEvent) {
         clamReadWholeBlob(clamScan.output.output, data.metadata?.size) &&
         clamScannedEveryEntry(
           clamScan.output.output,
-          finished(extraction) ? extraction?.output : undefined
+          finished(extraction) ? extraction?.output : undefined,
+          TRAINING_DATA_MAX_RATED_ENTRIES
         )
       );
     const result = readNothing ? ScanResultCode.Error : unproven ? ScanResultCode.Pending : derived;
