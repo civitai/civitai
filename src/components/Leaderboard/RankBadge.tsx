@@ -34,7 +34,12 @@ export const RankBadge = ({
 
   return (
     <Tooltip label={`${rank.leaderboardTitle} Rank`} position="top" withArrow>
-      <Group gap={0} wrap="nowrap" style={{ position: 'relative' }}>
+      <Group
+        gap={0}
+        wrap="nowrap"
+        maw={withTitle ? '100%' : undefined}
+        style={{ position: 'relative' }}
+      >
         {rank.leaderboardCosmetic ? (
           <Box pos="relative" style={{ zIndex: 2 }}>
             <EdgeMedia
@@ -52,6 +57,9 @@ export const RankBadge = ({
           variant={withTitle ? 'transparent' : badgeColor === 'gray' ? 'filled' : undefined}
           href={`/leaderboard/${rank.leaderboardId}#${rank.leaderboardRank}`}
           icon={!hasLeaderboardCosmetic ? <IconCrown size={iconSize} /> : undefined}
+          // A leaderboard title can outgrow the profile sidebar; wrap it instead of truncating.
+          className={withTitle ? 'h-auto min-h-[var(--badge-height)] min-w-0 py-1' : undefined}
+          classNames={withTitle ? { label: 'whitespace-normal' } : undefined}
           style={
             hasLeaderboardCosmetic
               ? {
@@ -64,7 +72,7 @@ export const RankBadge = ({
           }
           {...props}
         >
-          <Text size={textSize} inline>
+          <Text size={textSize} inline={!withTitle} lh={withTitle ? 1.2 : undefined}>
             #{rank.leaderboardRank} {withTitle ? rank.leaderboardTitle : null}
           </Text>
         </IconBadge>
