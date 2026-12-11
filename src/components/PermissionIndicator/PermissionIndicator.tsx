@@ -15,6 +15,10 @@ import {
 } from '~/components/PermissionIndicator/PermissionIndicatorBase';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { allowsDifferentLicenseOnMerges } from '~/server/common/constants';
+import {
+  allowsLicenseTerm,
+  MODEL_LICENSE_TERMS,
+} from '~/shared/constants/model-license-terms.constants';
 import { CommercialUse } from '~/shared/utils/prisma/enums';
 
 /**
@@ -46,15 +50,11 @@ export const PermissionIndicator = ({
   const canSell = allowCommercialUse.includes(CommercialUse.Sell);
   const canSellMerge = allowCommercialUse.includes(CommercialUse.SellMerge);
 
+  const resolved = { allowNoCredit, allowCommercialUse, allowDerivatives, allowDifferentLicense };
   const explanation = {
-    'Use the model without crediting the creator': allowNoCredit,
-    'Sell images they generate': canSellImages,
-    'Run on services that generate for money': canRent,
-    'Run on Civitai': canRentCivit,
-    'Share merges using this model': allowDerivatives,
-    'Sell this model': canSell,
-    'Sell merges using this model': canSellMerge,
-    'Have different permissions when sharing merges': allowDifferentLicense,
+    ...Object.fromEntries(
+      MODEL_LICENSE_TERMS.map((term) => [term.label, allowsLicenseTerm(resolved, term)])
+    ),
     ...(isModerator && { 'Create NSFW generations': !sfwOnly }),
   };
 

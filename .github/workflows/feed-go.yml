@@ -46,6 +46,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'apps/feed-go/**'
+      - 'packages/civitai-db-schema/prisma/schema.full.prisma'
       - 'packages/civitai-flipt/parity/**'
       - 'apps/beacon-go/internal/authhub/**'
       - 'apps/beacon-go/internal/fliptuser/**'
@@ -71,6 +72,7 @@ on:
     branches: [main]
     paths:
       - 'apps/feed-go/**'
+      - 'packages/civitai-db-schema/prisma/schema.full.prisma'
       - 'packages/civitai-flipt/parity/**'
       - 'apps/beacon-go/internal/authhub/**'
       - 'apps/beacon-go/internal/fliptuser/**'

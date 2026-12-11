@@ -8,16 +8,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProfanityFilter } from '~/libs/profanity-simple';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { BlocklistType } from '~/server/common/enums';
-import type * as FliptClient from '~/server/flipt/client';
 import type * as WordRules from '@civitai/mod-utils/profanity/word-rules';
 
 const h = vi.hoisted(() => ({
-  flagOn: true,
   rows: new Map<string, { id?: number; data: string[] } | Error>(),
-}));
-vi.mock('~/server/flipt/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof FliptClient>()),
-  isFlipt: async () => h.flagOn,
 }));
 
 // The floor rule must be decided by `managedProfanityEntries` alone: this override makes it refuse a
@@ -86,7 +80,6 @@ async function verdicts() {
 
 beforeEach(() => {
   loggingMock.logToAxiom.mockClear();
-  h.flagOn = true;
   h.rows.clear();
   freshReader();
 });
@@ -97,13 +90,7 @@ describe('getServerProfanityFilter', () => {
     expect(createProfanityFilter().analyze(MANAGED_WORD).isProfane).toBe(false);
   });
 
-  it('flag off: the shipped list, whatever the row holds', async () => {
-    h.flagOn = false;
-    setBlocked({ id: 1, data: MANAGED });
-    expect(await verdicts()).toEqual({ source: 'shipped', managed: false, shipped: true });
-  });
-
-  it('flag on with a row at the floor: the row REPLACES the shipped list', async () => {
+  it('a row at the floor: the row REPLACES the shipped list', async () => {
     setBlocked({ id: 1, data: MANAGED });
     expect(await verdicts()).toEqual({ source: 'managed', managed: true, shipped: false });
   });
@@ -151,18 +138,6 @@ describe('getServerProfanityFilter', () => {
     expect(await verdicts()).toEqual({ source: 'fallback', managed: false, shipped: true });
   });
 
-  // A rollback: flag off, the row fixed, flag back on, then an outage. The pod enforced the
-  // shipped list in between, so that is what it falls back to, not the list from before.
-  it('a read error after the flag was off falls back to the shipped list, not the older managed one', async () => {
-    setBlocked({ id: 1, data: MANAGED });
-    await verdicts();
-    h.flagOn = false;
-    await verdicts();
-    h.flagOn = true;
-    setBlocked(new Error('redis and db down'));
-    expect(await verdicts()).toEqual({ source: 'fallback', managed: false, shipped: true });
-  });
-
   it('logs a lasting fault once a minute, not on every read', async () => {
     setBlocked({ id: 1, data: MANAGED.slice(0, 3) });
     await verdicts();
@@ -199,7 +174,7 @@ describe('getServerProfanityFilter', () => {
 
 describe('shared reads', () => {
   it('serves one list read to every check within a few seconds', async () => {
-    const read = vi.fn(async () => ({ blocked: null, allowed: null, source: 'shipped' as const }));
+    const read = vi.fn(async () => ({ blocked: null, allowed: null, source: 'fallback' as const }));
     setProfanityListReaderForTests({ read }, 5_000);
     await Promise.all([getServerProfanityFilter(), getServerProfanityFilter()]);
     await getServerProfanityFilter();
@@ -210,7 +185,7 @@ describe('shared reads', () => {
     const read = vi
       .fn()
       .mockRejectedValueOnce(new Error('down'))
-      .mockResolvedValue({ blocked: null, allowed: null, source: 'shipped' });
+      .mockResolvedValue({ blocked: null, allowed: null, source: 'fallback' });
     setProfanityListReaderForTests({ read }, 5_000);
     await expect(getServerProfanityFilter()).rejects.toThrow('down');
     await getServerProfanityFilter();
@@ -227,54 +202,6 @@ describe('profaneSearchCheck', () => {
     setBlocked({ id: 1, data: MANAGED });
     expect(await refusesSearch(['hello', `a ${MANAGED_WORD} b`])).toBe(true);
     expect(await refusesSearch(['hello', SHIPPED_WORD])).toBe(false);
-  });
-
-  // The browser leaves these searches to the server whatever the flag says.
-  it('checks against what the browser checks while profanity-managed-list is off', async () => {
-    h.flagOn = false;
-    expect(await refusesSearch([SHIPPED_WORD])).toBe(true);
-    expect(await refusesSearch(['hello'])).toBe(false);
-  });
-
-  it("flag off: allows the moderators' benign words, from the shared read, not a read per search", async () => {
-    h.flagOn = false;
-    // A word that contains a shipped entry and is profane until the moderators allow it.
-    const benignWord = `zq${SHIPPED_WORD}zq`;
-    expect(await refusesSearch([benignWord])).toBe(true);
-    h.rows.set(BlocklistType.ProfanityBenignWord, { id: 2, data: [benignWord] });
-    const readRow = vi.fn(async (type: string) => {
-      const row = h.rows.get(type) ?? { data: [] };
-      if (row instanceof Error) throw row;
-      return { dto: { type, ...row }, source: 'cache' as const };
-    });
-    setProfanityListReaderForTests(createProfanityListReader({ readRow: readRow as never }), 5_000);
-    expect([
-      await refusesSearch([benignWord]),
-      await refusesSearch([benignWord]),
-      await refusesSearch([SHIPPED_WORD]),
-    ]).toEqual([false, false, true]);
-    expect(readRow).toHaveBeenCalledTimes(1);
-  });
-
-  // The flip is measured against the refusal rate with the flag off; uncounted, there is none.
-  it('counts a refusal with the flag off, or with the list unreadable, by source only', async () => {
-    const { hits } = ensureRegisterProfanityListMetrics();
-    const count = async (source: string) =>
-      (await hits.get()).values
-        .filter((v) => v.labels.surface === 'search' && v.labels.source === source)
-        .reduce((sum, v) => sum + v.value, 0);
-    h.flagOn = false;
-    const shipped = await count('shipped');
-    expect([await refusesSearch([SHIPPED_WORD]), await refusesSearch(['hello'])]).toEqual([
-      true,
-      false,
-    ]);
-    expect(await count('shipped')).toBe(shipped + 1);
-
-    setProfanityListReaderForTests({ read: () => Promise.reject(new Error('list down')) });
-    const fallback = await count('fallback');
-    expect(await refusesSearch([SHIPPED_WORD])).toBe(true);
-    expect(await count('fallback')).toBe(fallback + 1);
   });
 
   // Pins that the label never carries the query: user text in it would make Prometheus cardinality
@@ -300,14 +227,6 @@ describe('profaneSearchCheck', () => {
     const typed = `zqvunique${MANAGED_WORD}zqv`;
     const moved = await labelsMovedBy('managed', `left ${typed} right`);
     expect(moved).toEqual([[profanityEntryId(MANAGED_WORD), 1]]);
-    expect(moved.flat()).not.toContain(profanityEntryId(typed));
-  });
-
-  it('labels a flag-off refusal with the matched shipped entry id, never the query', async () => {
-    h.flagOn = false;
-    const typed = `zqvunique${SHIPPED_WORD}zqv`;
-    const moved = await labelsMovedBy('shipped', `left ${typed} right`);
-    expect(moved).toEqual([[profanityEntryId(SHIPPED_WORD), 1]]);
     expect(moved.flat()).not.toContain(profanityEntryId(typed));
   });
 

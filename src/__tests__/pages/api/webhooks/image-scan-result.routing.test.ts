@@ -32,7 +32,7 @@ vi.mock('~/server/services/image-scanning-result.service', async (importOriginal
   processImageScanningWorkflow: mocks.processImageScanningWorkflow,
 }));
 vi.mock('~/server/services/scanner-audit.service', () => ({ recordImageScanningResult: vi.fn() }));
-vi.mock('~/server/services/job-queue.service', () => ({ removeImageScanJobQueue: vi.fn() }));
+vi.mock('~/server/services/job-queue.service', () => ({ settleImageScanJobQueue: vi.fn() }));
 vi.mock('~/server/services/orchestrator/orchestrator.service', () => ({
   computePerceptualHash: vi.fn(),
 }));

@@ -291,6 +291,40 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
     expect(signArg.scopes).toEqual(['apps:storage:read', 'apps:storage:write']);
   });
 
+  it('signs the version the run page loaded into a page token, and never into a model-slot token', async () => {
+    mockBlockRegistry.resolvePageBlock.mockResolvedValue(
+      PAGE_BLOCK(['apps:storage:read', 'apps:storage:write'])
+    );
+    const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+    for (const runningVersionSha of ['abc123', null]) {
+      mockTokenService.sign.mockClear();
+      const res = makeRes();
+      await handler(
+        makeReq({ origin: 'https://civitai.com', body: { ...pageBody(), runningVersionSha } }),
+        res
+      );
+      expect(res._status).toBe(200);
+      expect(mockTokenService.sign.mock.calls[0][0].runningVersionSha).toBe(runningVersionSha);
+    }
+
+    mockTokenService.sign.mockClear();
+    mockBlockRegistry.resolveBlockInstance.mockResolvedValue(MODEL_INSTALL);
+    mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
+      grantedScopes: ['models:read:self'],
+      revokedAt: null,
+    });
+    const res = makeRes();
+    await handler(
+      makeReq({
+        origin: 'https://civitai.com',
+        body: { ...modelBody(), runningVersionSha: 'abc123' },
+      }),
+      res
+    );
+    expect(res._status).toBe(200);
+    expect(mockTokenService.sign.mock.calls[0][0].runningVersionSha).toBeUndefined();
+  });
+
   it('PAGE-ONLY LAUNCH GATE: a NON-MOD can still mint a page token (launch belt must NOT hide page apps)', async () => {
     // The page-only launch gate restricts the PUBLIC to launch (page) slots —
     // it must NOT block the page path itself (that would defeat the purpose).

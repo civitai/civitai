@@ -42,7 +42,7 @@ beforeEach(async () => {
     `TRUNCATE "KnightsVote","KnightsInquisitorVote","KnightsInquisitorReview","KnightsQueueItem","NewOrderPlayer","NewOrderSmite","Image","Post","KnightsApprenticeAnswer","KnightsYesNoReference","KnightsReferenceImage" RESTART IDENTITY`
   );
   await pg.exec(
-    `INSERT INTO "NewOrderPlayer" ("userId","rankType") VALUES (1,'Knight'),(2,'Knight')`
+    `INSERT INTO "NewOrderPlayer" ("userId","rankType","startAt") VALUES (1,'Knight','2026-01-01'),(2,'Knight','2026-01-01')`
   );
 });
 
@@ -111,40 +111,40 @@ describe('listJudgments', () => {
   });
 
   describe('after a career reset', () => {
-    it('shows a vote cast before the reset as forfeited, with no gold promised, and later ones as usual', async () => {
-      const before = await judge(10, new Date('2026-12-15T09:00:00Z'));
-      const after = await judge(11, new Date('2026-12-15T11:00:00Z'));
+    it("lists only this career's votes and practice answers, as a new player's would be", async () => {
+      const pendingBefore = await judge(10, new Date('2026-12-15T08:00:00Z'));
+      const settledBefore = await judge(11, new Date('2026-12-15T09:00:00Z'));
+      const after = await judge(12, new Date('2026-12-15T11:00:00Z'));
+      await pg.exec(
+        `UPDATE "KnightsVote" SET verdict='correct', "settledAt"=now() WHERE "itemId"=${settledBefore}`
+      );
+      await seedImage(pg, 60);
+      const ref = await pg.query<{ id: number }>(
+        `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source") VALUES (60,'trials','2','harvested') RETURNING id`
+      );
+      for (const at of ['2026-12-15T09:30:00Z', '2026-12-15T10:30:00Z'])
+        await pg.query(
+          `INSERT INTO "KnightsApprenticeAnswer" ("playerId","referenceId","answer","correctAnswer","correct","xp","createdAt") VALUES (1,$1,'2','2',true,100,$2)`,
+          [ref.rows[0].id, at]
+        );
       await pg.exec(
         `UPDATE "NewOrderPlayer" SET "startAt"='2026-12-15T10:00:00Z' WHERE "userId"=1`
       );
 
-      const byItem = new Map(
-        (await listJudgments(db, 1, { page: 1 })).judgments.map((j) => [j.itemId, j])
-      );
+      const { judgments } = await listJudgments(db, 1, { page: 1 });
 
-      expect(byItem.get(before)).toMatchObject({ status: 'forfeited', gold: 0 });
-      expect(byItem.get(after)).toMatchObject({ status: 'pending', gold: PROGRESSION.baseGold });
-    });
-
-    it('keeps a settled pre-reset vote forfeited when it was graded right, but not when it was wrong', async () => {
-      const right = await judge(10, new Date('2026-12-15T08:00:00Z'));
-      const wrong = await judge(11, new Date('2026-12-15T09:00:00Z'));
-      await pg.exec(
-        `UPDATE "KnightsVote" SET verdict='correct', "settledAt"=now(), gold=0 WHERE "itemId"=${right}`
-      );
-      await pg.exec(
-        `UPDATE "KnightsVote" SET verdict='failed', "settledAt"=now(), gold=0 WHERE "itemId"=${wrong}`
-      );
-      await pg.exec(
-        `UPDATE "NewOrderPlayer" SET "startAt"='2026-12-15T10:00:00Z' WHERE "userId"=1`
-      );
-
-      const byItem = new Map(
-        (await listJudgments(db, 1, { page: 1 })).judgments.map((j) => [j.itemId, j.status])
-      );
-
-      expect(byItem.get(right)).toBe('forfeited');
-      expect(byItem.get(wrong)).toBe('wrong');
+      expect(judgments.map((j) => [j.kind, j.at.toISOString()])).toEqual([
+        ['vote', '2026-12-15T11:00:00.000Z'],
+        ['practice', '2026-12-15T10:30:00.000Z'],
+      ]);
+      expect(judgments[0]).toMatchObject({ itemId: after, status: 'pending', gold: PROGRESSION.baseGold });
+      for (const filter of JUDGMENT_FILTERS) {
+        const ids = (await listJudgments(db, 1, { page: 1, filter })).judgments
+          .filter((j) => j.kind === 'vote')
+          .map((j) => j.itemId);
+        expect(ids).not.toContain(pendingBefore);
+        expect(ids).not.toContain(settledBefore);
+      }
     });
   });
 
@@ -169,7 +169,6 @@ describe('listJudgments', () => {
       expect(await ofFilter('wrong')).toEqual([ids[3]]);
       expect(await ofFilter('pending')).toEqual([ids[4]]);
       expect(await ofFilter('inconclusive')).toEqual([]);
-      expect(await ofFilter('forfeited')).toEqual([]);
     });
 
     it('keeps SQL and display in step: every row a filter returns shows that status', async () => {
@@ -186,14 +185,15 @@ describe('listJudgments', () => {
       await set('correct', true, ids[0], ids[4]);
       await set('failed', true, ids[1], ids[5]);
       await set('inconclusive', true, ids[2], ids[6]);
-      await set('correct', false, ids[3]); // graded but unsettled, still pending
+      await set('correct', false, ids[7]); // graded but unsettled, still pending
       await pg.exec(
         `UPDATE "NewOrderPlayer" SET "startAt"='2026-12-15T03:30:00Z' WHERE "userId"=1`
       );
 
       const all = (await listJudgments(db, 1, { page: 1 })).judgments;
+      expect(all.map((j) => j.itemId)).toEqual(ids.slice(4).reverse());
       expect(new Set(all.map((j) => j.status))).toEqual(
-        new Set(['forfeited', 'correct', 'wrong', 'inconclusive', 'pending'])
+        new Set(['correct', 'wrong', 'inconclusive', 'pending'])
       );
 
       for (const filter of JUDGMENT_FILTERS) {
@@ -205,36 +205,6 @@ describe('listJudgments', () => {
         for (const row of rows)
           if (filter !== 'all' && filter !== 'smites') expect(row.status).toBe(filter);
       }
-    });
-
-    it('excludes a correct vote cast before the reset from correct and returns it as forfeited', async () => {
-      const before = await judge(10, new Date('2026-12-15T09:00:00Z'));
-      const after = await judge(11, new Date('2026-12-15T11:00:00Z'));
-      await pg.exec(
-        `UPDATE "KnightsVote" SET verdict='correct', "settledAt"=now() WHERE "itemId" IN (${before},${after})`
-      );
-      await pg.exec(
-        `UPDATE "NewOrderPlayer" SET "startAt"='2026-12-15T10:00:00Z' WHERE "userId"=1`
-      );
-
-      const ids = async (filter: JudgmentFilter) =>
-        (await listJudgments(db, 1, { page: 1, filter })).judgments.map((j) => j.itemId);
-
-      expect(await ids('correct')).toEqual([after]);
-      expect(await ids('forfeited')).toEqual([before]);
-    });
-
-    it('moves a pre-reset vote from pending to forfeited', async () => {
-      const id = await judge(10, new Date('2026-12-15T09:00:00Z'));
-      await pg.exec(
-        `UPDATE "NewOrderPlayer" SET "startAt"='2026-12-15T10:00:00Z' WHERE "userId"=1`
-      );
-
-      const ids = async (filter: JudgmentFilter) =>
-        (await listJudgments(db, 1, { page: 1, filter })).judgments.map((j) => j.itemId);
-
-      expect(await ids('pending')).toEqual([]);
-      expect(await ids('forfeited')).toEqual([id]);
     });
   });
 

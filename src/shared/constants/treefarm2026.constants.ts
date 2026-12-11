@@ -72,3 +72,8 @@ export type TreeFarmMilestoneReason =
   | 'closed'
   | 'not-eligible'
   | 'claimable';
+
+/** `User.settings[AUTO_HANG_SETTING][event] = true`: Civchan hangs this player's ornaments. */
+export const AUTO_HANG_SETTING = 'treeFarmAutoHang';
+/** On every UserCosmetic row of an ornament Civchan must leave alone. Only `false` is ever stored. */
+export const AUTO_HANG_OPT_OUT_KEY = 'autoHang';

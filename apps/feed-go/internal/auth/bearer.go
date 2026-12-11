@@ -420,6 +420,16 @@ type cachedAPIKey struct {
 	// Such a key is never isFullScopeUserKey: its subject is `oauth` when it has a clientId, and an
 	// `Access` token is no `User` key.
 	uncacheable bool
+	// clientID is an uncacheable row's `clientId` when it is a non-empty string (getSessionFromBearerToken's
+	// `if (apiKey.clientId)`: the key's subject is then `oauth`, keyed on that client); "" for every other
+	// key. Read only from a row the app never caches (readPrincipalWith's allowUncacheable).
+	clientID string
+}
+
+// oauthClient reports whether the key's subject is `oauth` (getSessionFromBearerToken: a truthy
+// clientId), which only an uncacheable row can be.
+func (k *cachedAPIKey) oauthClient() bool {
+	return k != nil && k.clientID != ""
 }
 
 // resolveBearer is getSessionFromBearerToken for an API key, followed by the parts of createContext and
@@ -462,7 +472,7 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bo
 	// and owner views (withModeratorRightsFor, credentialViews) and is held to each procedure's scope:
 	// handed back, carrying the key for a procedure that decides it (ScopedKeyOf).
 	if !apiKey.fullUserKey() {
-		return nil, withKeyHash(scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable}}, hash)
+		return nil, withKeyHash(scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable, OAuthClient: apiKey.oauthClient(), ClientID: apiKey.clientID}}, hash)
 	}
 	return u, nil
 }
@@ -641,6 +651,14 @@ func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time, 
 		return nil, fallback.New("bearer-key-cache-shape")
 	}
 	out := &cachedAPIKey{userID: userID, scope: scope, typ: typ, uncacheable: uncacheableRow}
+	if uncacheableRow && clientID != nil {
+		// sqlAPIKeyByHash reads `clientId` as text: anything else is not a row this service read.
+		c, ok := clientID.(string)
+		if !ok {
+			return nil, fallback.New("bearer-key-cache-shape")
+		}
+		out.clientID = c
+	}
 	if id, ok := hydrate.Int(row["id"]); ok && id > 0 {
 		out.id = id
 	}

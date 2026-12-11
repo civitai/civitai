@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   NO_HUMAN_LABEL,
-  NO_HUMAN_SKIP_REASON,
   faceScanAllows,
   parseFaceAnimeMin,
   readSearchUploadScan,
@@ -116,7 +115,7 @@ describe('reading the scan workflow', () => {
     const noHumanSkip = (over: Record<string, unknown> = {}) => ({
       ran: false,
       status: 'skipped',
-      skipReason: NO_HUMAN_SKIP_REASON,
+      skipReason: 'no_human_detection',
       error: null,
       detections: [],
       minorDetected: false,
@@ -156,6 +155,24 @@ describe('reading the scan workflow', () => {
         faceScan: { ran: true, faces: [] },
         noHuman: true,
       });
+      expect(verdictOf(read)).toEqual({ verdict: 'ready' });
+    });
+
+    it('passes the skip reason the orchestrator sends', () => {
+      const read = readSearchUploadScan(
+        succeeded(
+          output({
+            jointAgeClassification: {
+              ran: false,
+              status: 'skipped',
+              skipReason: 'no_human_recognition',
+              detections: [],
+            },
+            humanRecognition: { ran: true, label: 'no_human' },
+          })
+        )
+      );
+      expect(read).toMatchObject({ state: 'done', noHuman: true });
       expect(verdictOf(read)).toEqual({ verdict: 'ready' });
     });
 

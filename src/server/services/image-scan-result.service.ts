@@ -9,7 +9,7 @@ import type { MediaMetadata } from '~/server/schema/media.schema';
 import { fanOutArticleImageUpdates } from '~/server/utils/webhook-debounce';
 import { logToAxiom } from '~/server/logging/client';
 import { recordImageScan } from '~/server/services/scanner-audit.service';
-import { removeImageScanJobQueue } from '~/server/services/job-queue.service';
+import { settleImageScanJobQueue } from '~/server/services/job-queue.service';
 import { handleLogError } from '~/server/utils/errorHandling';
 import { refreshProfilePicturesForImagesLazy } from '~/server/services/refresh-profile-pictures-lazy';
 import { bustPostCachesLazy } from '~/server/services/bust-post-caches-lazy';
@@ -298,10 +298,11 @@ export async function processImageScanWorkflow({
   // The verdict is persisted; throwing here would 400 a finished webhook and have
   // the orchestrator re-run it. Log and fall through to the signal send.
   try {
-    // Terminal outcome reached (Scanned, Blocked, or a refused lift) — drop the ImageScan
-    // JobQueue row so it doesn't linger as a stale entry until the ingest-images cron happens to
-    // prune it. Error scans take the early-return branches above and stay queued for retry.
-    await removeImageScanJobQueue([image.id]);
+    // Terminal outcome reached (Scanned or Blocked) — drop the ImageScan JobQueue row so it doesn't
+    // linger as a stale entry until the ingest-images cron happens to prune it; a refused lift parks
+    // it until the withhold is released. Error scans take the early-return branches above and stay
+    // queued for retry.
+    await settleImageScanJobQueue(image.id, outcome);
 
     await recordImageScan({
       workflowId,

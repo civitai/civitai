@@ -252,7 +252,7 @@ async function loadOrnamentRules(ids: number[]) {
   return { cosmetics, withheld };
 }
 
-async function hiddenOrnamentIds(ids: number[]) {
+export async function hiddenOrnamentIds(ids: number[]) {
   if (!ids.length) return [];
   const { cosmetics, withheld } = await loadOrnamentRules(ids);
   return ids.filter((id) => isOrnamentHidden(id, cosmetics, withheld));

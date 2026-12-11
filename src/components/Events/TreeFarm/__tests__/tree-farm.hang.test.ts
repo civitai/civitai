@@ -5,7 +5,7 @@ import { TREE_ORNAMENT_SCALE } from '~/shared/constants/treefarm2026.constants';
 import { ensureOrnamentOwned, isTreeHang, startHang } from '../tree-farm.hang';
 import { useTreeFarmImagesStore } from '../tree-farm.store';
 import type { TreeFarmTree } from '../tree-farm.types';
-import { defaultSpot } from '../tree-farm.utils';
+import { defaultSpot } from '~/shared/utils/tree-farm-spot';
 
 const tree = (ornaments: number) =>
   ({ treeId: 1, slot: 0, imageId: 77, ornaments, status: 'line' } as TreeFarmTree);

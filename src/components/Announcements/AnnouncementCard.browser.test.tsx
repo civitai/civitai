@@ -203,6 +203,16 @@ describe('AnnouncementCard actions', () => {
     expect(mocks.openExternalLinkWarning).toHaveBeenCalledWith('https://t.me/SomeGroup');
   });
 
+  test('a pasted URL in the body becomes a link to the warning page', async () => {
+    const { AnnouncementCard } = await import('~/components/Announcements/AnnouncementCard');
+    renderWithProviders(
+      <AnnouncementCard {...base} content="grab them at https://t.me/SomeGroup today" />
+    );
+
+    const link = page.getByRole('link', { name: 'https://t.me/SomeGroup' });
+    await expect.element(link).toHaveAttribute('href', '/leaving?url=https://t.me/SomeGroup');
+  });
+
   test('a ctrl/cmd-click on an external body link leaves the browser to open the warning page', async () => {
     const { AnnouncementCard } = await import('~/components/Announcements/AnnouncementCard');
     renderWithProviders(

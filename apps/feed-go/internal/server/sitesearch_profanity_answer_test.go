@@ -59,9 +59,11 @@ func profaneSearchServer(t *testing.T, reg *prometheus.Registry, serveProfanity 
 	s, up, rate, node := searchServer(t, reg, true)
 	counts := profanity.NewMetrics(reg)
 	s.SearchProfanity = &profanity.Checker{
-		Data:     data,
-		Redis:    searchRows{profanity.KeyPrefix + profanity.TypeBenign: `{"type":"ProfanityBenignWord","data":[]}`},
-		Flag:     searchFlag{off: true},
+		Data: data,
+		Redis: searchRows{
+			profanity.KeyPrefix + profanity.TypeBenign:  `{"type":"ProfanityBenignWord","data":[]}`,
+			profanity.KeyPrefix + profanity.TypeBlocked: `{"type":"ProfanityWord","data":[]}`,
+		},
 		Verdicts: counts,
 	}
 	s.SearchServeProfanity = serveProfanity

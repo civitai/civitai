@@ -482,6 +482,9 @@ const featureFlags = createFeatureFlags({
   // refinement is useless until the gated documents carry `hasActivePaidAccess`, which is a backfill
   // and an index-settings change, not a deploy.
   paidModelSearchFilter: { availability: [], fliptKey: 'paid-model-search-filter' },
+  // Off until the live models index lists `permissions.*` as filterable: a checked term before then
+  // fails the whole search with `invalid_search_filter`.
+  modelSearchLicenseFilter: { availability: [], fliptKey: 'model-search-license-filter' },
   articles: ['public'],
   articleCreate: ['public'],
   articleRatingDispute: { availability: ['user'], fliptKey: 'article-rating-dispute' },
@@ -851,6 +854,10 @@ const featureFlags = createFeatureFlags({
   // Tree Farm private trees: planting (a Buzz charge) and joining by invite. Hanging on, and
   // shipping, a paid private tree are never gated.
   treeFarm2026Private: { availability: [], fliptKey: 'tree-farm-2026-private' },
+  // Civchan auto-hang: the slice, the card toggle and turning it on. Turning it off is never gated.
+  treeFarm2026AutoHang: { availability: ['mod'], fliptKey: 'tree-farm-2026-auto-hang' },
+  // Civchan's job. Read with no user; `[]` = DARK. The brake: disabled with zero rollouts.
+  treeFarm2026AutoHangRun: { availability: [], fliptKey: 'tree-farm-2026-auto-hang-run' },
   // Read through useHatTurfFeed, which also checks the event is playable.
   hatTurfFeedCard: { availability: ['mod'], fliptKey: 'hat-turf-feed-card' },
   // The Hat Turf feed sorts and Show filters; checked TOGETHER with `hatTurfFeedCard`, so testers can

@@ -30,11 +30,15 @@ const SHIPPED = blockedWords
       /^[a-z]+$/.test(word) &&
       getProfanityFilter().clean(word) !== word
   ) as string;
-const listFrom = (source: 'managed' | 'shipped') => ({
-  read: async () => ({ blocked: [PROFANE], allowed: null, source }),
-});
+const managedList = {
+  read: async () => ({ blocked: [PROFANE], allowed: null, source: 'managed' as const }),
+};
+// The row is missing or below the floor: the shipped list stands in.
+const fallbackList = {
+  read: async () => ({ blocked: null, allowed: null, source: 'fallback' as const }),
+};
 
-beforeEach(() => setProfanityListReaderForTests(listFrom('managed')));
+beforeEach(() => setProfanityListReaderForTests(managedList));
 
 const features = {
   trpcFlagGuardPerRequest: true,
@@ -93,7 +97,7 @@ const procedures = {
     challengeRouter.createCaller(ctx()).getCompletedWithWinners,
 };
 
-describe('semantic search, flag on, civitai.com', () => {
+describe('semantic search, civitai.com', () => {
   it.each(Object.entries(procedures))(
     '%s refuses a profane query on the server, naming no word',
     async (_, procedure) => {
@@ -125,12 +129,12 @@ describe('semantic image search, steer texts', () => {
   });
 });
 
-// The browser leaves these searches to the server whatever the flag says, so the server must check
-// them whatever the flag says.
-describe('semantic search with the flag off, or the list unreadable', () => {
+// The browser leaves these searches to the server, so the server must check them even when the
+// managed list is missing or unreadable.
+describe('semantic search with the managed list missing, or unreadable', () => {
   it.each(Object.entries(procedures))('%s still refuses a shipped word', async (_, procedure) => {
     const call = procedure() as (input: { query: string }) => Promise<unknown>;
-    setProfanityListReaderForTests(listFrom('shipped'));
+    setProfanityListReaderForTests(fallbackList);
     await expect(call({ query: `a ${SHIPPED} b` })).rejects.toMatchObject({
       message: 'search_refused',
     });

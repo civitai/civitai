@@ -166,9 +166,8 @@
             <a href="#gold">Gold, Buzz and the shop</a>.
           </li>
           <li>
-            Every judgment is listed on <a href="/judgments">your judgments</a> page as pending, correct,
-            wrong or inconclusive. Judgments from before a career restart show as <strong>forfeited</strong>:
-            they never pay out.
+            Every judgment of your current career is listed on <a href="/judgments">your judgments</a> page
+            as pending, correct, wrong or inconclusive. A career restart starts the list over.
           </li>
         </ul>
       </div>

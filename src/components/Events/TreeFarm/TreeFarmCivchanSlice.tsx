@@ -1,0 +1,76 @@
+import { Switch, Text } from '@mantine/core';
+import clsx from 'clsx';
+import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
+import styles from './TreeFarm.module.scss';
+import type { TreeFarmAutoHang } from './tree-farm.types';
+import { TREE_FARM_ART } from './tree-farm.types';
+
+type CivchanState = 'offMany' | 'offMember' | 'on' | 'ineligible';
+
+/** Which line Civchan says; null when she has nothing to offer this player. */
+export function civchanState(a: TreeFarmAutoHang | null | undefined): CivchanState | null {
+  if (!a) return null;
+  if (!a.eligible) return a.on ? 'ineligible' : null;
+  if (a.on) return 'on';
+  // The server looks membership up only at or below the free threshold, so member implies few.
+  return a.member ? 'offMember' : 'offMany';
+}
+
+const LINES: Record<CivchanState, string> = {
+  offMany: "Hey, you've got a lot of ornaments. Would you like me to help you hang them?",
+  offMember: 'Want me to hang your ornaments for you each day?',
+  on: "I'm on it! I'll hang your ornaments every day. Don't want me to hang one? Tap my little icon on it.",
+  ineligible: "I can't hang for you right now.",
+};
+
+/** The strip under "Your ornaments" where Civchan offers to hang. */
+export function TreeFarmCivchanSlice({
+  autoHang,
+  pending,
+  onChange,
+}: {
+  autoHang: TreeFarmAutoHang;
+  pending: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  const state = civchanState(autoHang);
+  if (!state) return null;
+  const hers = Math.max(0, autoHang.ornaments - autoHang.optedOut.length);
+  return (
+    <div
+      data-testid="civchan-slice"
+      className={clsx(styles.surface, 'mt-6 flex items-center gap-3 rounded-2xl p-3 @sm:gap-4')}
+      // She stands out over the top edge, which .surface would clip.
+      style={{ overflow: 'visible' }}
+    >
+      <EdgeImage
+        src={TREE_FARM_ART.civchan}
+        alt="Civchan"
+        options={{ width: 192, anim: false, optimized: true }}
+        className="-mb-3 -mt-12 h-28 w-auto flex-none self-end drop-shadow-lg"
+      />
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-2 @sm:flex-row @sm:items-center @sm:gap-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <Text size="sm" fw={600}>
+            {LINES[state]}
+          </Text>
+          {state === 'on' && (
+            <Text size="xs" className="text-white/70" data-testid="civchan-hung-today">
+              I hung {autoHang.hungByCivchanToday} of your {hers} today.
+            </Text>
+          )}
+        </div>
+        <Switch
+          aria-label="Civchan hangs my ornaments"
+          checked={autoHang.on}
+          disabled={pending}
+          onChange={(e) => onChange(e.currentTarget.checked)}
+          color="pink"
+          size="lg"
+          onLabel="On"
+          offLabel="Off"
+        />
+      </div>
+    </div>
+  );
+}

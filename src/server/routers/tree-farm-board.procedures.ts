@@ -20,7 +20,11 @@ import {
 import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
 import { refreshMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
 import { getTreesPerHour } from '~/server/events/tree-farm/trees-per-hour';
-import { paceKnobsSchema, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
+import {
+  autoHangKnobsSchema,
+  paceKnobsSchema,
+  setTreeFarmTuning,
+} from '~/server/events/tree-farm/tuning';
 import {
   TREE_LINE_SLOTS_MAX,
   TREE_LOAD_IN_SECONDS_MAX,
@@ -169,6 +173,7 @@ export const treeFarmBoardProcedures = {
         lineSlots: z.number().int().min(1).max(TREE_LINE_SLOTS_MAX).optional(),
         loadInSeconds: z.number().int().min(1).max(TREE_LOAD_IN_SECONDS_MAX).optional(),
         pace: paceKnobsSchema.partial().optional(),
+        autoHang: autoHangKnobsSchema.partial().optional(),
       })
     )
     .mutation(({ ctx, input }) => setTreeFarmTuning({ ...input, moderatorId: ctx.user.id })),

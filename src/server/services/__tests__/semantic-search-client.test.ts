@@ -13,6 +13,7 @@ import {
   queryKeywords,
   withTagMatchesFirst,
   withPreferredTagFirst,
+  withRelativeScoreCutoff,
   type CandidateSource,
 } from '~/server/services/semantic-search-client';
 
@@ -557,5 +558,37 @@ describe('withWordMatchesFirst', () => {
       allWords: { key: 'search_text', text: 'kiyami kuro' },
     });
     expect(filter.must).toContainEqual({ key: 'search_text', match: { text: 'kiyami kuro' } });
+  });
+});
+
+describe("the service's text search under a relative score cutoff", () => {
+  beforeEach(() => {
+    setEnv({ SEARCH_SERVICE_URL: 'http://search.test/' });
+    vi.stubGlobal('fetch', async () =>
+      Response.json({
+        corrected: 'zombie',
+        changes: [],
+        hits: [
+          { id: 1, score: 0.58 },
+          { id: '2', score: 0.47 },
+          { id: 3, score: 0.46 },
+        ],
+      })
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps only the hits at or above the ratio of the service's top score", async () => {
+    const result = await withRelativeScoreCutoff(
+      searchServiceSource('models3d'),
+      0.8
+    )({
+      query: { text: 'zombie' },
+      filter: { gate: { kind: 'level', nsfwLevels: [1] } },
+      offset: 0,
+      limit: 10,
+      viewer: { isModerator: false },
+    });
+    expect(result.ids).toEqual([1, 2]);
   });
 });

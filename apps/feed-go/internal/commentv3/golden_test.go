@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
 
@@ -96,10 +97,10 @@ func (c goldenCase) options() SectionOptions {
 }
 
 // run runs the case's call on db and returns its answer as JSON, or the error.
-func (c goldenCase) run(ctx context.Context, db Querier) ([]byte, error) {
+func (c goldenCase) run(ctx context.Context, t *testing.T, db Querier) ([]byte, error) {
 	switch c.Call {
 	case "section":
-		page, err := GetSection(ctx, db, c.entity(), c.viewer(), c.options(), nil)
+		page, err := GetSection(ctx, db, c.entity(), c.viewer(), c.options(), shippedMask(t))
 		if err != nil {
 			return nil, err
 		}
@@ -198,7 +199,7 @@ func TestGoldenStatementsAndAnswers(t *testing.T) {
 	for _, c := range f.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			db := newReplayDB(t, f, c)
-			got, err := c.run(context.Background(), db)
+			got, err := c.run(context.Background(), t, db)
 			checkAnswer(t, c, got, err)
 			for i, n := range db.used {
 				if n != 1 {
@@ -207,4 +208,18 @@ func TestGoldenStatementsAndAnswers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// shippedMask is the masking filter with no moderator rows: the shipped lists.
+func shippedMask(t *testing.T) *profanity.Filter {
+	t.Helper()
+	d, err := profanity.Shipped()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := profanity.Build(d, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
 }

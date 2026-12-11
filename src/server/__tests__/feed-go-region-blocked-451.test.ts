@@ -126,6 +126,7 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
         'generation-data',
         'home-block',
         'infinite',
+        'model-associated',
         'model-getall',
         'placement-space',
         'remix-gallery-cards',

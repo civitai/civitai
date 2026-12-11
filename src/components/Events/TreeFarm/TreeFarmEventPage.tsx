@@ -17,6 +17,7 @@ import { TreeFarmOrnamentsSection } from './TreeFarmOrnamentsSection';
 import { TreeFarmPrivateTreesSection } from './TreeFarmPrivateTreesSection';
 import { TreeFarmSkyArt } from './TreeFarmSkyArt';
 import { TreeFarmShippedSection } from './TreeFarmShippedSection';
+import { celebrateShips, TreeFarmShipCelebration } from './TreeFarmShipCelebration';
 import { TreeFarmShopSection } from './TreeFarmShopSection';
 import {
   useSkyBlend,
@@ -33,7 +34,7 @@ export function TreeFarmEventPage() {
   const currentUser = useCurrentUser();
   const signedIn = !!currentUser;
   // Not the whole line: a page subscribed to it re-renders every section on every hang.
-  useTreeFarmLive({ topic: useTreeFarmLineValue(selectLineTopic, null) });
+  useTreeFarmLive({ topic: useTreeFarmLineValue(selectLineTopic, null), onLine: celebrateShips });
   const { data: goal } = useTreeFarmGoal();
   const { data: mine } = useTreeFarmMyMilestones();
   const { data: ornaments } = useTreeFarmMine();
@@ -45,6 +46,7 @@ export function TreeFarmEventPage() {
   return (
     <>
       <Meta title="Holiday Tree Farm | Civitai" canonical="/events/treefarm2026" />
+      <TreeFarmShipCelebration />
       <Container size="lg" className="@container">
         <div className="flex flex-col gap-10 pb-10">
           <header

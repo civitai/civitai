@@ -707,3 +707,17 @@ CREATE TABLE "Prize" (
   "claimedAt" timestamp(3),
   "voidedAt"  timestamp(3)
 );
+
+-- source: model.getAssociatedResourcesCardData (internal/modelfeed ReplicaWildcardSets): a Wildcards
+-- card's visible System wildcard set. The app's other columns are not read.
+CREATE TYPE "WildcardSetKind" AS ENUM ('System', 'User');
+
+CREATE TABLE "WildcardSet" (
+  id               integer PRIMARY KEY,
+  kind             "WildcardSetKind" NOT NULL,
+  "modelVersionId" integer UNIQUE,
+  "ownerUserId"    integer,
+  nsfw             boolean NOT NULL DEFAULT false,
+  usable           boolean NOT NULL DEFAULT false,
+  "isInvalidated"  boolean NOT NULL DEFAULT false
+);

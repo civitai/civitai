@@ -38,6 +38,7 @@ const MIGRATIONS = [
   '20271208120000_knights_question_report',
   '20271231220000_knights_shop_shield_kind',
   '20280110120000_knights_queue_item_agreement_intake_idx',
+  '20280121120000_knights_apprentice_answer_repeat_after_reset',
 ].map((name) =>
   fileURLToPath(
     new URL(
@@ -674,7 +675,12 @@ export async function createQueueDb({
 }> {
   const pg = await PGlite.create({ parsers: { 1114: parseTimestampAsUtc } });
   await pg.exec(STAND_INS);
-  for (const migration of MIGRATIONS) await pg.exec(readFileSync(migration, 'utf8'));
+  for (const migration of MIGRATIONS) {
+    const sqlText = readFileSync(migration, 'utf8');
+    // One exec is one transaction block, which CONCURRENTLY refuses; those files are applied a statement at a time.
+    const statements = /\bCONCURRENTLY\b/.test(sqlText) ? sqlText.split(/;\s*\n/) : [sqlText];
+    for (const statement of statements) if (statement.trim()) await pg.exec(statement);
+  }
   await pg.exec(`CREATE ROLE ${KNIGHTS_APP_ROLE} NOLOGIN`);
   await applyImageGate(pg);
   await grantAppRole(pg);

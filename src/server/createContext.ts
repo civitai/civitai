@@ -10,6 +10,11 @@ import { isAllowedOriginRequest } from '~/server/utils/origin-helpers';
 import { getRequestCredential } from '~/server/auth/request-credential';
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { trpcViewer } from '~/server/auth/api-auth-session';
+import {
+  API_KEY_AUTH_THROTTLED_MESSAGE,
+  requestApiKeyAuthRefusal,
+} from '~/server/auth/api-key-auth-throttle';
+import { rateLimitMetaFor, throwRateLimited } from '~/server/utils/rate-limit-error';
 
 type CacheSettings = {
   browserTTL?: number;
@@ -27,6 +32,12 @@ export const createContext = async ({
   req: NextApiRequest;
   res: NextApiResponse;
 }) => {
+  // An API key from a source throttled for repeated failed key authentication: every call in the
+  // request is refused with TOO_MANY_REQUESTS and its retry time (Retry-After), the key unread
+  // (api-key-auth-throttle.ts; enforce mode only).
+  const throttled = await requestApiKeyAuthRefusal(req);
+  if (throttled)
+    throwRateLimited(rateLimitMetaFor(throttled.retryAfterSeconds), API_KEY_AUTH_THROTTLED_MESSAGE);
   const session = await getServerAuthSession({ req, res, scope: 'defer' });
   // ATTRIBUTION surface. `ctx.ip` labels a caller for tracking, audit trails and
   // actor hashing; it is not an input to an allow/deny decision, so it takes the

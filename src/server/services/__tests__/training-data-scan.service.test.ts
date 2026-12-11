@@ -412,6 +412,31 @@ describe('requeuePendingTrainingDataScans', () => {
     expect(result).toMatchObject({ submitted: 1, failed: [2], nextAfterId: null });
   });
 
+  it('says why each zip failed: unreadable, too large to copy, or an error', async () => {
+    dbMock.dbWrite.modelFile.findMany.mockResolvedValue([
+      ...rows,
+      { id: 3, url: 'https://bucket/3.zip', modelVersionId: 30 },
+    ]);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    h.resolveDownloadUrl.mockImplementation(async (fileId: number) => ({
+      url: `https://signed/${fileId}.zip`,
+    }));
+    h.fetch.mockImplementation(async (input: string) => {
+      if (input.endsWith('/1.zip')) return source({ status: 404 });
+      if (input.endsWith('/2.zip')) return source({ length: String(5 * 1024 ** 3) });
+      return source({ status: 503 });
+    });
+
+    const result = await requeuePendingTrainingDataScans({ limit: 50, dryRun: false });
+
+    expect(h.submitWorkflow).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      submitted: 0,
+      failedBy: { unreadable: [1], skipped: [2], error: [3] },
+    });
+    expect([...(result.failed ?? [])].sort()).toEqual([1, 2, 3]);
+  });
+
   it('skips a zip another request claimed first', async () => {
     dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 2 }]);
 
