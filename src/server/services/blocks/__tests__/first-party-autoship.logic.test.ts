@@ -181,16 +181,21 @@ describe('autoshipDecision (first-party upgrades)', () => {
 describe('submitAuthFromCredential', () => {
   const session = { impersonatedBy: ACTOR };
   it('a browser session keeps who is impersonating', () => {
-    expect(submitAuthFromCredential({ apiKeyId: null, subject: undefined }, session)).toEqual({
+    expect(submitAuthFromCredential({ apiKeyId: undefined, subject: undefined }, session)).toEqual({
       kind: 'session',
       impersonatedBy: ACTOR,
     });
   });
   it.each([
     ['an API key', { apiKeyId: 5, subject: undefined }, {}, 'apiKey'],
-    ['an OAuth token', { apiKeyId: null, subject: { type: 'oauth' } }, {}, 'oauth'],
-    ['an OIDC exchange', { apiKeyId: null, subject: undefined }, { oidc: true }, 'oidc'],
-    ['a bearer-only route', { apiKeyId: null, subject: undefined }, { bearer: true }, 'apiKey'],
+    ['an OAuth token', { apiKeyId: undefined, subject: { type: 'oauth' } }, {}, 'oauth'],
+    ['an OIDC exchange', { apiKeyId: undefined, subject: undefined }, { oidc: true }, 'oidc'],
+    [
+      'a bearer-only route',
+      { apiKeyId: undefined, subject: undefined },
+      { bearer: true },
+      'apiKey',
+    ],
   ])('🔴 %s never carries an impersonator', (_l, credential, opts, kind) => {
     expect(submitAuthFromCredential(credential as never, session, opts)).toEqual({
       kind,

@@ -27,7 +27,7 @@ function deps(over: Partial<AutoshipDeps> = {}) {
     ...over,
   } satisfies AutoshipDeps;
 }
-const titles = (d: ReturnType<typeof deps>) => d.alert.mock.calls.map((c) => c[0]);
+const titles = (d: ReturnType<typeof deps>) => vi.mocked(d.alert).mock.calls.map((c) => c[0]);
 
 describe('maybeAutoApproveFirstParty', () => {
   it('🔴 the twin is approved by the system reviewer, carrying who submitted it', async () => {
@@ -124,7 +124,7 @@ describe('maybeAutoApproveFirstParty', () => {
       'Official app auto-approve: starting',
       'Official app auto-approve: held',
     ]);
-    expect(d.alert.mock.calls[1][1]).toContain('v1.2.0 may still be serving.');
+    expect(vi.mocked(d.alert).mock.calls[1][1]).toContain('v1.2.0 may still be serving.');
   });
 
   it('🔴 a throw after the approve committed is alerted as approved without a deploy', async () => {
