@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
+import type * as AppBlocksFlag from '~/server/services/app-blocks-flag';
 import type * as OffsiteModerationService from '~/server/services/blocks/offsite-moderation.service';
 import type * as FeatureFlagsService from '~/server/services/feature-flags.service';
 
@@ -45,7 +46,10 @@ vi.mock('~/server/services/blocks/offsite-moderation.service', async (importOrig
 }));
 // The router also statically references the P3a service names via dynamic import
 // paths only, but the flag helpers are imported at module load — mock them.
-vi.mock('~/server/services/app-blocks-flag', () => ({
+// The real module with these gates replaced: the frame path's service imports more of it than
+// the router does, so a factory naming only these left those imports unbound.
+vi.mock('~/server/services/app-blocks-flag', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppBlocksFlag>()),
   isAppBlocksEnabled: mockIsAppBlocksEnabled,
   isAppBlocksAuthorEnabled: mockIsAppBlocksAuthorEnabled,
   // The frame path's flag. Left OFF, so a frame report stops at the flag and these tests reach
@@ -248,9 +252,12 @@ describe('reportListing — rate-limit wiring', () => {
 describe('reportListing — a report from the app chrome', () => {
   it('takes the frame path (its flag, asked with the session user), never the by-id one', async () => {
     const caller = appListingsRouter.createCaller(fakeCtx(user) as never);
-    await expect(caller.reportListing(frameInput)).rejects.toMatchObject({
+    const err = (await caller.reportListing(frameInput).catch((e: unknown) => e)) as TRPCError;
+    // The cause is compared too, so an unexpected error shows what it was.
+    expect({ code: err.code, message: err.message, cause: String(err.cause) }).toEqual({
       code: 'BAD_REQUEST',
       message: 'This app can no longer be reported.',
+      cause: 'OffsiteModerationError: This app can no longer be reported.',
     });
     expect(mockReport).not.toHaveBeenCalled();
     expect(mockChromeReportFlag).toHaveBeenCalledTimes(1);
