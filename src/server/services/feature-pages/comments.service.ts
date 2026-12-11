@@ -1,7 +1,12 @@
 import type { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
-import { FEATURE_PAGES_SET_USERNAME_MESSAGE } from '~/shared/constants/feature-pages.constants';
 import {
+  FEATURE_PAGES_SET_USERNAME_MESSAGE,
+  featurePageCommentIdOfConnectorUrn,
+  featurePageConnectorCommentUrn,
+} from '~/shared/constants/feature-pages.constants';
+import {
+  readFpMirrorByCommentId,
   readFpMirrorByRequest,
   readFpMirrorByUrns,
 } from '@civitai/db-queries/feature-page-comments';
@@ -59,8 +64,8 @@ import { lockCsamHold } from '~/server/services/text-scan/actions/csam-hold';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 
 export type FeaturePageCommentView = {
-  /** The platform's name for it; null until the mirror has posted it. */
-  urn: string | null;
+  /** The connector's name for it; an edit answers with the urn the frame sent. */
+  urn: string;
   sourceId: number;
   parent: string | null;
   text: string;
@@ -117,11 +122,24 @@ async function answerOfWrittenRequest(
   if (written.pushedState === 'refused') throw refused('Unknown feature');
   const stored = await getStoredComment(prismaRunner(dbWrite), written.commentId);
   if (!stored || stored.deletedAt) throw refused();
-  return { comment: await viewOf(stored, ctx, { urn: written.urn, parent }) };
+  return {
+    comment: await viewOf(stored, ctx, {
+      urn: featurePageConnectorCommentUrn(written.commentId),
+      parent,
+    }),
+  };
+}
+
+/** A frame's comment urn (the connector's, or the platform mirror's) to its mirror row. */
+async function mirrorOfUrn(urn: string) {
+  const id = featurePageCommentIdOfConnectorUrn(urn);
+  if (id !== undefined) return readFpMirrorByCommentId(kyselyWrite, id);
+  const [row] = await readFpMirrorByUrns(kyselyWrite, [urn]);
+  return row;
 }
 
 async function commentIdOfUrn(urn: string) {
-  const [row] = await readFpMirrorByUrns(kyselyWrite, [urn]);
+  const row = await mirrorOfUrn(urn);
   if (!row) throw throwNotFoundError('Comment not found');
   return row.commentId;
 }
@@ -129,7 +147,7 @@ async function commentIdOfUrn(urn: string) {
 async function viewOf(
   row: StoredCommentV3,
   ctx: ProtectedContext,
-  { urn, parent }: { urn: string | null; parent: string | null }
+  { urn, parent }: { urn: string; parent: string | null }
 ): Promise<FeaturePageCommentView> {
   const text = fpHtmlToText(row.content);
   const [masked] = await maskProfanityInChat([text]);
@@ -260,19 +278,15 @@ export async function postFeaturePageComment(
     return answerOfWrittenRequest(ctx, winner, parentUrn);
   }
 
-  const first = { comment: await viewOf(row, ctx, { urn: null, parent: parentUrn }) };
+  const reply = {
+    comment: await viewOf(row, ctx, {
+      urn: featurePageConnectorCommentUrn(row.id),
+      parent: parentUrn,
+    }),
+  };
   const pushed = await pushNewFpComment(row.id);
   if (pushed === 'refused') throw refused('Unknown feature');
-  const [mirror] = await mirrorUrnOf(row.id);
-  return mirror?.urn ? { comment: { ...first.comment, urn: mirror.urn } } : first;
-}
-
-async function mirrorUrnOf(commentId: number) {
-  return kyselyWrite
-    .selectFrom('FeaturePageCommentMirror')
-    .select(['urn'])
-    .where('commentId', '=', commentId)
-    .execute();
+  return reply;
 }
 
 /**
@@ -367,7 +381,7 @@ export async function retractFeaturePageComment(
   ctx: ProtectedContext,
   input: FeaturePageCommentRetractInput
 ) {
-  const [mirrored] = await readFpMirrorByUrns(kyselyWrite, [input.comment]);
+  const mirrored = await mirrorOfUrn(input.comment);
   if (!mirrored) throw throwNotFoundError('Comment not found');
   const id = mirrored.commentId;
   // A resend of a retract that already went through: the same answer, nothing done twice.

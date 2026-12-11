@@ -96,6 +96,8 @@ const post = async (
 };
 
 const UNKNOWN_LATER = 'urn:data.civitai.com:feature-pages/requests/dropped-later';
+/** How the frame names a comment it read through the data connector. */
+const connUrn = (id: number) => `urn:conn.data.civitai.com:comments/${id}`;
 
 describe('posting', () => {
   it('refuses an account with no username before anything is written or sent, moderators included', async () => {
@@ -138,8 +140,11 @@ describe('posting', () => {
       subject: SUBJECT,
       text: 'Dark mode <please> & thanks',
     });
-    // Answered before any scan: nothing sent yet.
-    expect(reply.comment).toMatchObject({ urn: null, text: 'Dark mode <please> & thanks' });
+    // Answered before any scan, under the connector's urn: nothing sent yet.
+    expect(reply.comment).toMatchObject({
+      urn: connUrn(reply.comment.sourceId),
+      text: 'Dark mode <please> & thanks',
+    });
     expect(posts()).toEqual([]);
     const { comment } = await scannedAndPushed(reply);
     expect(comment.urn).toBe(urnOf(comment.sourceId));
@@ -186,7 +191,7 @@ describe('posting', () => {
     const again = await comments.postFeaturePageComment(ctxFor(AUTHOR), input);
     expect(again.comment).toMatchObject({
       sourceId: a.comment.sourceId,
-      urn: urnOf(a.comment.sourceId),
+      urn: connUrn(a.comment.sourceId),
     });
     expect(posts()).toHaveLength(1);
     // Control: another requestId is another comment.
@@ -349,7 +354,7 @@ describe('posting', () => {
     ).toHaveLength(1);
   });
 
-  it('with the platform down after the lookup, answers ok with no urn, and the cron posts it once when it is back', async () => {
+  it('with the platform down after the lookup, the mirror holds no urn, and the cron posts it once when it is back', async () => {
     const { comment } = await post('while down', { unscanned: true });
     platform.down = true;
     await scannedAndPushed({ comment });
@@ -748,5 +753,116 @@ describe('the edit write', () => {
       },
     });
     expect(seen).toEqual(['first lock', 'row lock']);
+  });
+});
+
+describe('comments named by their connector urn', () => {
+  const ctxWith = (id: number) =>
+    ({
+      ...(ctxFor(id) as object),
+      track: {
+        commentEvent: vi.fn(async () => undefined),
+        report: vi.fn(async () => undefined),
+      },
+      features: {},
+    } as never);
+  const reply = (parent: string, userId = OTHER) =>
+    comments.postFeaturePageComment(ctxWith(userId), {
+      requestId: `conn-reply-${++seq}`,
+      subject: SUBJECT,
+      parent,
+      text: 'a reply',
+    });
+  const edit = (comment: string) =>
+    comments.editFeaturePageComment(ctxWith(AUTHOR), {
+      requestId: `conn-edit-${++seq}`,
+      comment,
+      text: 'edited',
+    });
+  const report = (comment: string) =>
+    comments.reportFeaturePageComment(ctxWith(OTHER), { comment, reason: 'Spam' });
+  const retract = (comment: string) =>
+    comments.retractFeaturePageComment(ctxWith(AUTHOR), { requestId: `conn-retract`, comment });
+  beforeEach(() => {
+    dbMock.dbWrite.entityModeration.findUnique.mockResolvedValue({
+      status: 'Succeeded',
+      triggeredLabels: [],
+      result: {},
+    } as never);
+    dbMock.dbWrite.report.create.mockClear();
+    dbMock.dbWrite.report.create.mockResolvedValue({ id: 1 } as never);
+  });
+
+  it('the frame schemas take a connector comment urn, and no other connector entity', async () => {
+    const { featurePageCommentEditSchema } = await import('~/server/schema/feature-pages.schema');
+    const valid = (comment: string) =>
+      featurePageCommentEditSchema.safeParse({ requestId: 'r', comment, text: 'hi' }).success;
+    expect(valid(connUrn(7))).toBe(true);
+    expect(valid(urnOf(7))).toBe(true);
+    expect(valid('urn:conn.data.civitai.com:comments/x7')).toBe(false);
+    expect(valid('urn:conn.data.civitai.com:comment-counts/0123456789abcdef01234567')).toBe(false);
+  });
+
+  it('reply, edit, report and retract a comment the frame names by its connector urn', async () => {
+    const { comment: root } = await post('root by the author');
+    const root$ = connUrn(root.sourceId);
+
+    const { comment: answer } = await reply(root$);
+    expect(answer).toMatchObject({ parent: root$, urn: connUrn(answer.sourceId) });
+    const [{ parentId }] = await q<{ parentId: number }>(
+      `SELECT "parentId" FROM "CommentV3" WHERE id = $1`,
+      [answer.sourceId]
+    );
+    expect(parentId).toBe(root.sourceId);
+
+    await expect(edit(root$)).resolves.toMatchObject({ comment: { urn: root$, text: 'edited' } });
+    await scanClean(root.sourceId);
+    await mirror.pushNewFpComment(root.sourceId);
+
+    await expect(report(root$)).resolves.toEqual({ comment: root$ });
+    expect(dbMock.dbWrite.report.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ commentV3: { create: { commentId: root.sourceId } } }),
+      })
+    );
+
+    await expect(retract(root$)).resolves.toEqual({ comment: root$ });
+    expect((await mirrorRow(root.sourceId)).goneCause).toBe('author');
+    // A resend of the retract answers the same.
+    await expect(retract(root$)).resolves.toEqual({ comment: root$ });
+  });
+
+  it('refuses a connector urn naming a comment that is not a Feature Pages comment, mirror row or not', async () => {
+    await q(
+      `INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('model', 1) ON CONFLICT DO NOTHING`
+    );
+    const modelComment = async () => {
+      const [{ id }] = await q<{ id: number }>(
+        `INSERT INTO "CommentV3"("entityType", "entityId", "userId", content)
+         VALUES ('model', 1, $1, 'not a feature page') RETURNING id`,
+        [AUTHOR]
+      );
+      return id;
+    };
+    const bare = await modelComment();
+    // A stray mirror row: the comment's own type still decides.
+    const stray = await modelComment();
+    await q(
+      `INSERT INTO "FeaturePageCommentMirror"("commentId", "userId", "requestId") VALUES ($1, $2, 'stray')`,
+      [stray, AUTHOR]
+    );
+    for (const id of [bare, stray]) {
+      const urn = connUrn(id);
+      await expect(reply(urn)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(edit(urn)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(report(urn)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(retract(urn)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    }
+    const [{ content }] = await q<{ content: string }>(
+      `SELECT content FROM "CommentV3" WHERE id = $1`,
+      [stray]
+    );
+    expect(content).toBe('not a feature page');
+    expect(dbMock.dbWrite.report.create).not.toHaveBeenCalled();
   });
 });

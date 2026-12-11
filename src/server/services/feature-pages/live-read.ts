@@ -16,6 +16,7 @@ import { fpRowState } from '~/server/services/feature-pages/comment-state';
 import { createSingleFlight, fetchThroughCache } from '~/server/utils/cache-helpers';
 import {
   FEATURE_PAGES_TEXT_MAX_LENGTH,
+  featurePageCommentIdOfConnectorUrn,
   featurePageLiveCursorRegex,
 } from '~/shared/constants/feature-pages.constants';
 
@@ -36,9 +37,7 @@ export const CONN_VIEWS = {
   list: 'urn:conn.data.civitai.com:views/feature-comments.list',
   count: 'urn:conn.data.civitai.com:views/feature-comments.count',
 } as const;
-const COMMENT_URN = /^urn:conn\.data\.civitai\.com:comments\/(\d{1,10})$/;
 const COUNT_URN = /^urn:conn\.data\.civitai\.com:comment-counts\/[0-9a-f]{24}$/;
-const INT4_MAX = 2_147_483_647;
 
 const TIMEOUT_MS = 3_000;
 // 50 comments of 4000 chars at up to 4 bytes each is ~800 KB before JSON escaping and the JWS.
@@ -244,9 +243,8 @@ async function fetchLivePage(config: ConnConfig, input: ListInput) {
   const misshaped = new Map<number, string>();
   for (const entity of entities) {
     await verifyConnEntity(entity, config.keys, CONN_SCHEMAS.comment, now);
-    const id = Number(COMMENT_URN.exec(entity.urn)?.[1]);
-    if (!Number.isInteger(id) || id < 1 || id > INT4_MAX)
-      throw new FpLiveReadError('refused', 'comment_urn');
+    const id = featurePageCommentIdOfConnectorUrn(entity.urn);
+    if (id === undefined) throw new FpLiveReadError('refused', 'comment_urn');
     const body = commentBody.safeParse(entity.body);
     if (body.success && body.data.subject !== input.subject)
       throw new FpLiveReadError('refused', 'subject');

@@ -18,8 +18,19 @@ export const featurePageRequestUrnRegex =
 /** A thread's subject: a feature by its slug, or a feature request. */
 export const featurePageSubjectUrnRegex =
   /^urn:data\.civitai\.com:feature-pages\/(features\/[a-z0-9-]{1,64}|requests\/[A-Za-z0-9._@-]{1,200})$/;
-/** A comment the platform holds. Shape-checked only; the mirror maps it to a civitai comment. */
-export const featurePageCommentUrnRegex = /^urn:data\.civitai\.com:[A-Za-z0-9._@/:-]{1,300}$/;
+/** A comment as the data connector names it: by its civitai comment id. */
+export const featurePageConnectorCommentUrnRegex =
+  /^urn:conn\.data\.civitai\.com:comments\/(\d{1,10})$/;
+/** The civitai comment id a connector comment urn names; undefined for any other urn. */
+export function featurePageCommentIdOfConnectorUrn(urn: string) {
+  const id = Number(featurePageConnectorCommentUrnRegex.exec(urn)?.[1]);
+  return Number.isInteger(id) && id >= 1 && id <= 2_147_483_647 ? id : undefined;
+}
+export const featurePageConnectorCommentUrn = (commentId: number) =>
+  `urn:conn.data.civitai.com:comments/${commentId}`;
+/** A comment the frame names: by its connector urn, or by the urn the platform mirror holds. */
+export const featurePageCommentUrnRegex =
+  /^(urn:data\.civitai\.com:[A-Za-z0-9._@/:-]{1,300}|urn:conn\.data\.civitai\.com:comments\/\d{1,10})$/;
 
 export const FEATURE_PAGES_MINE_MAX_REQUESTS = 100;
 /** Live comment reads (featurePages.comments): the most per page, and the connector's cursor. */
