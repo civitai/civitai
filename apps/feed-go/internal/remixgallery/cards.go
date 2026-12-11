@@ -64,6 +64,11 @@ type Deps struct {
 	BlockedBy BlockedBy
 	// Now stamps a written entry's cachedAt (nil: clock.Now).
 	Now func() time.Time
+	// TierKey is the product metadata key the visibility reads the space owner's cap tier under:
+	// TIER_METADATA_KEY as config reads it, given only with FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER.
+	// "" (the default) reads no tier, so an answer the owner's tier would change is the
+	// `remix-visibility-tier` hand-back; so is any key other than `tier` (placement.CapTiers).
+	TierKey string
 }
 
 // maxIDs is the schema's `.max(100)` on imageIds.

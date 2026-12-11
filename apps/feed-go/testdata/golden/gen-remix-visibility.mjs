@@ -707,6 +707,46 @@ function hostsLookup(id) {
   });
 }
 
+// The owner's tier changes the answer: a gold subscription (beside a bad-state silver one) under caps that
+// differ by tier, an image-level price above the free and silver caps and below gold's. Node reads the
+// tier under TIER_METADATA_KEY (`tier` here, as the test environment and production read it) and prices
+// at gold's cap. feed-go serves it only reading the tier (FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER);
+// without, it is the `remix-visibility-tier` hand-back (remixvisibility_golden_test.go holds both).
+{
+  const base = specs.find((s) => s.name === 'signed-in-blue-configured');
+  specs.push({
+    ...base,
+    name: 'signed-in-blue-gold-tier',
+    input: { imageId: 5250, browsingLevel: 31 },
+    viewer: { id: 1251 },
+    target: { id: 5250, userId: 625, postId: 7250, type: 'image', username: 'owner625' },
+    spaces: [
+      { entityType: 'image', mode: 'review', price: 650, freeSlots: 3, settings: {} },
+      { entityType: 'user', mode: 'review', price: null, freeSlots: null, settings: null },
+    ],
+    config: {
+      valid: true,
+      value: {
+        priceCapTiersBySurface: {
+          remixGallery: [
+            { minScore: 10_000, caps: { free: 400, bronze: 450, silver: 500, gold: 700 } },
+            { minScore: 0, caps: { free: 50, bronze: 60, silver: 70, gold: 80 } },
+          ],
+        },
+        freeSlotTiersBySurface: {
+          remixGallery: [{ minScore: 0, caps: { free: 1, bronze: 1, silver: 2, gold: 5 } }],
+        },
+      },
+    },
+    score: 12_345,
+    subscriptions: [
+      { status: 'active', productMetadata: { tier: 'gold' } },
+      { status: 'past_due', productMetadata: { tier: 'silver' } },
+    ],
+    reserved: { all: 1, team: 0, event: 0 },
+  });
+}
+
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 

@@ -535,6 +535,16 @@ func remixHostsWriter(cfg *config.Config, cache redis.UniversalClient) redis.Uni
 	return cache
 }
 
+// remixVisibilityTierKey is the key the remix-gallery visibility reads the owner's cap tier under:
+// TIER_METADATA_KEY as config reads it with FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER on, else ""
+// (no tier read: an answer the tier would change is handed back).
+func remixVisibilityTierKey(cfg *config.Config) string {
+	if !cfg.RemixGalleryVisibilityReadTier {
+		return ""
+	}
+	return cfg.TierMetadataKey
+}
+
 // flagReader reads one per-viewer Flipt flag from FLIPT_URL (nil without it). Answers are cached per
 // viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
 func flagReader(cfg *config.Config, key string) (server.UserFlagReader, error) {
@@ -1464,6 +1474,9 @@ func run(log *slog.Logger) error {
 			BlockedBy: &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK: a looked-up miss written back as Node writes it.
 			HostsWriter: remixHostsWriter(cfg, cache),
+			// FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER: the space owner's cap tier read under
+			// TIER_METADATA_KEY (from the same config the Node app reads); off, no tier is read.
+			TierKey: remixVisibilityTierKey(cfg),
 		},
 		ServeRemixCards:      cfg.RemixGalleryServeCards,
 		ServeRemixVisibility: cfg.RemixGalleryServeVisibility,

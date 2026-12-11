@@ -7397,13 +7397,17 @@ shown; Node reads it for every caller whenever the space has free slots.
 | `remix-visibility-viewer-pending`                                          | a viewer with a pending submission to the host: the rows (dates, queue images) are not modelled                                                                                                                                                                                                                                                                      |
 | `remix-visibility-no-image`                                                | a host the primary does not hold (Node refuses it)                                                                                                                                                                                                                                                                                                                   |
 | `remix-visibility-product-metadata`                                        | an owner subscription whose product metadata this port cannot say the schema accepts (Node's parse throws on a refusal)                                                                                                                                                                                                                                              |
-| `remix-visibility-tier`                                                    | an owner in good standing on a subscription, where the price or free slots would differ by cap tier: Node reads the tier from the product metadata under `TIER_METADATA_KEY`, a deployment setting this service has not verified, so it reads no tier and serves only an answer every tier gives                                                                     |
+| `remix-visibility-tier`                                                    | an owner in good standing on a subscription, where the price or free slots would differ by cap tier, and the tier is not read: `FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER` off (the default), or `TIER_METADATA_KEY` other than `tier`; only an answer every tier gives is then served                                                                              |
 | `remix-visibility-settings`                                                | a space's settings carrying `__proto__` (Object.assign would set the merged object's prototype)                                                                                                                                                                                                                                                                      |
 | `remix-gallery-value`                                                      | an owner username holding U+2028 / U+2029                                                                                                                                                                                                                                                                                                                            |
 
 ### 25.3 Flags and settings
 
-`FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY` (default off; on, it needs `DATABASE_URL`). The route shares the
+`FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY` (default off; on, it needs `DATABASE_URL`).
+`FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER` (default off): read the gallery owner's cap tier under
+`TIER_METADATA_KEY` (the app's own variable, from the config the Node app reads, `tier` when unset) as
+`getCapTierViaKysely` does, through the reader `placement.getSpace` serves with (§32, `placement.CapTiers`).
+Off, an answer the owner's tier would change is the `remix-visibility-tier` hand-back. The route shares the
 serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
 `remix-gallery-visibility` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web
 client's Go transport or the ingress routes the procedure here; nothing in this change does.
@@ -7431,9 +7435,12 @@ Known divergences, each accepted:
 
 - the product metadata is checked conservatively, not by zod: coerced numbers are accepted as a number,
   null or a plain decimal string, boolean strings only as `true` / `false`; anything else is handed back;
-- no cap tier is read (`remix-visibility-tier` above): an owner without a good-standing subscription is
-  the free tier, as in Node whatever the key; for any other owner the price and free slots are computed
-  under every tier and served only when they agree;
+- without `FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER`, no cap tier is read (`remix-visibility-tier`
+  above): an owner without a good-standing subscription is the free tier, as in Node whatever the key; for
+  any other owner the price and free slots are computed under every tier and served only when they agree.
+  With it, the owner's one tier is read under `tier`; the fixture `signed-in-blue-gold-tier` (a gold
+  owner, caps that differ by tier) holds both, `TestRemixVisibilityGolden` served and
+  `TestRemixVisibilityGoldenTierOff` handed back;
 - a failed `placement:config` read is handed back where Node reads it as every default;
 - the primary reads share the primary pool the write-back lookups use (`FEED_GO_PRIMARY_MAX_CONNS`,
   default 4 per pod, under the login's own connection limit): a wait for a connection counts against the

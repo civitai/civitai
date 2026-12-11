@@ -21,6 +21,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
+	"github.com/civitai/civitai/apps/feed-go/internal/placement"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
@@ -219,6 +220,9 @@ func visibilityServer(t *testing.T, reg *prometheus.Registry, fx visibilityFixtu
 			Primary:   db.on("primary"),
 			Hosts:     &hydrate.PackedReader{Redis: rdb},
 			BlockedBy: &modelfeed.PackedHiddenPrefs{Redis: rdb},
+			// FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER on, TIER_METADATA_KEY Node's default: the owner's
+			// tier read as Node reads it (TestRemixVisibilityGoldenTierOff runs without).
+			TierKey: placement.TierKey,
 		},
 	}
 	return s, rdb, up, db
@@ -308,6 +312,37 @@ func TestRemixVisibilityGolden(t *testing.T) {
 				checkVisibilityStatements(t, f.name, fx, db)
 			}
 		})
+	}
+}
+
+// remixVisibilityTierFixtures are the fixtures whose answer the gallery owner's tier changes.
+var remixVisibilityTierFixtures = map[string]bool{"signed-in-blue-gold-tier": true}
+
+// Without the tier read (FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER's default), a fixture whose answer the
+// owner's tier changes is handed back as remix-visibility-tier and proxied to Node once, in both formats.
+func TestRemixVisibilityGoldenTierOff(t *testing.T) {
+	seen := 0
+	for _, fx := range loadVisibilityFixtures(t) {
+		if !remixVisibilityTierFixtures[fx.Name] {
+			continue
+		}
+		seen++
+		for _, headers := range []map[string]string{nil, {"x-client": "web", "x-client-version": "5.1.0"}} {
+			reg := prometheus.NewRegistry()
+			s, _, up, _ := visibilityServer(t, reg, fx)
+			s.RemixGallery.TierKey = ""
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, visibilityFixtureRequest(fx, headers))
+			if reasons := fallbackReasonsOf(t, reg, EndpointRemixVisibility); len(reasons) != 1 || reasons[0] != "remix-visibility-tier" {
+				t.Errorf("%s: hand-back reasons %v, want [remix-visibility-tier]", fx.Name, reasons)
+			}
+			if w.Header().Get(ServedByHeader) == ServedByGo || up.calls != 1 {
+				t.Errorf("%s: served by %q, proxied %d times; want Node and 1", fx.Name, w.Header().Get(ServedByHeader), up.calls)
+			}
+		}
+	}
+	if seen != len(remixVisibilityTierFixtures) {
+		t.Fatalf("%d tier fixtures found, want %d", seen, len(remixVisibilityTierFixtures))
 	}
 }
 
