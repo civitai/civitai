@@ -23,7 +23,7 @@ const isMessagingLink = (url: URL) =>
 /**
  * The web links in a claimant's "work" answer, for a viewer without `cases.pii` (Legal, 2026-12-11):
  * http(s) links only, cut to origin and path, since a query, fragment or login part can carry contact
- * details. A link whose path reads as an email address, or will not decode, is dropped. Shown on screen only.
+ * details. A link whose path reads as an email address, or will not decode, is dropped.
  */
 export function claimedWorkUrls(work: unknown): string[] | null {
   if (typeof work !== 'string') return null;

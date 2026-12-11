@@ -71,6 +71,10 @@ describe('case page verdict actions', () => {
   it('control: cases.act reaches the service, with what the page saw', async () => {
     await actions.verdict(event({ 'cases.act': true }, VERDICT));
     await actions.verdict(event({ 'cases.act': true }, { ...VERDICT, seen: '9' }));
+    expect(await actions.retryLabel(event({ 'cases.act': true }, { targetId: '3' }))).toMatchObject(
+      { scope: 'retryLabel', targetId: 3, label: 'saved' }
+    );
+    expect(retryVerdictLabel).toHaveBeenCalledTimes(1);
     expect(recordVerdict).toHaveBeenCalledTimes(2);
     expect(recordVerdict.mock.calls.map((c) => (c as unknown[])[2])).toEqual([
       expect.objectContaining({ verdict: 'near_copy', seen: null }),

@@ -208,7 +208,7 @@ export async function retryVerdictLabel(
   const row = await db
     .selectFrom('case_target as t')
     .innerJoin('case_record as c', 'c.id', 't.case_id')
-    .select(['c.id as caseId', 't.id', 't.entity_type', 't.entity_id'])
+    .select(['c.id as caseId', 'c.is_test as isTest', 't.id', 't.entity_type', 't.entity_id'])
     .where('c.public_ref', '=', publicRef)
     .where('t.id', '=', targetId)
     .executeTakeFirst();
@@ -216,20 +216,18 @@ export async function retryVerdictLabel(
   const last = await latestVerdict(db, row.id);
   if (!last) throw new CaseVerdictRefusedError('This target has no verdict.', 409);
   if (last.labelled) return 'saved';
-  return labelVerdict(
-    {
-      caseId: row.caseId,
-      targetId: row.id,
-      entityType: row.entity_type,
-      entityId: row.entity_id,
-      eventId: last.eventId,
-      at: last.at,
-      verdict: last.verdict,
-      reason: last.reason,
-      actorId: last.actorId,
-    },
-    { db, mainDb }
-  );
+  const job = {
+    caseId: row.caseId,
+    targetId: row.id,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    eventId: last.eventId,
+    at: last.at,
+    verdict: last.verdict,
+    reason: last.reason,
+    actorId: last.actorId,
+  };
+  return row.isTest ? skipLabel(db, job, 'test-case') : labelVerdict(job, { db, mainDb });
 }
 
 /** The target's latest verdict, and whether a label event answers it. */
@@ -477,8 +475,6 @@ export async function loadTargetVerdicts(
     };
   }
   // Without pii, only the web links in the claimed work (Legal, 2026-12-11); with it, the page shows details whole.
-  // links is null when the case has no text `work` answer; a backlog import usually has none
-  // (its claim is in the notice).
   return {
     takedown: true as const,
     decided: c.decision != null,

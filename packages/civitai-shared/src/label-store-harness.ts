@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS "AppealDecisionRecord" (
 const RELATIVE =
   'packages/civitai-db-schema/prisma/migrations/20261103120000_label_store/migration.sql';
 
-/** Found from the working directory up, as `csam-report-listing-harness` does, for the same reason. */
+/** Found from the working directory up, not this file's URL: event-engine compiles to CommonJS, where `import.meta` does not. */
 function findMigration(): string {
   for (let dir = process.cwd(); ; dir = path.dirname(dir)) {
     const candidate = path.join(dir, RELATIVE);

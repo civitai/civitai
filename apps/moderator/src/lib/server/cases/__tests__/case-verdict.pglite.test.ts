@@ -372,6 +372,27 @@ describe('recordVerdict', () => {
     expect((await labels())[0].sourceRef).toBe(verdictSourceRef(ids[0], out.eventId));
   });
 
+  it('a retry on a test case writes no label either', async () => {
+    const { ref, caseId, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
+    await main.exec(
+      `ALTER TABLE label_store.label ADD CONSTRAINT t_block CHECK ("value" <> 'near_copy')`
+    );
+    const out = await recordVerdict(
+      ref,
+      ids[0],
+      { verdict: 'near_copy', reason: 'copies-specific-work' },
+      deps()
+    );
+    expect(out.label).toBe('pending');
+    // The verdict now has no label event, as when a test case's skip fails to append.
+    await pg.query(`UPDATE case_record SET is_test = true WHERE id = $1`, [caseId]);
+    await main.exec(`ALTER TABLE label_store.label DROP CONSTRAINT t_block`);
+
+    expect(await retryVerdictLabel(ref, ids[0], { db, mainDb })).toBe('skipped');
+    expect(await labels()).toEqual([]);
+    expect((await events(ids[0])).map((e) => e.type)).toEqual(['verdict_set', 'label_skipped']);
+  });
+
   it('records the failure when the label call raises, and keeps the verdict', async () => {
     const { ref, ids } = await seedCase('dmca-notice', [{ type: 'Image', id: 7 }]);
     // A raise outside record_label's own handling, as a missing grant would be.
