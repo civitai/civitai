@@ -175,10 +175,8 @@ describe('model_version_public', () => {
 });
 
 describe('model_version_public against filterViewableModelVersions', () => {
-  // filterViewableModelVersions (model page, by-id reads) is the one TS predicate that decides
-  // whether a signed-out viewer sees a version. It reads model and version status, the release
-  // time, POI and Private availability, and nothing else: every combination of those columns,
-  // with the gates it does not read left clean, must get the same answer from the view.
+  // The view must agree with the TS predicate on the columns both read; the other gates are left
+  // clean.
   it('agrees on every combination of the columns the TS predicate reads', async () => {
     type Row = {
       k: number;
@@ -255,7 +253,6 @@ describe('model_version_public against filterViewableModelVersions', () => {
     const mismatched = combos
       .map((c) => versionId(c.k))
       .filter((id) => inView.has(id) !== tsVisible.has(id));
-    // Both answers occur, so agreement cannot come from a constant.
     expect(tsVisible.size).toBeGreaterThan(0);
     expect(tsVisible.size).toBeLessThan(combos.length);
     expect(mismatched).toEqual([]);

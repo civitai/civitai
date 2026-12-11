@@ -6,8 +6,7 @@
 -- serves publicly, without restating the rules. A view runs with its OWNER's rights (do not set
 -- security_invoker), so such a role needs SELECT on this view only: no column grants on the flag
 -- columns below. A new hide flag is a change to this body alone, and every consumer picks it up.
--- Use it as `mv.id IN (SELECT id FROM model_version_public)` or as a join; it is a plain SELECT
--- over JOINs (no DISTINCT, no aggregate, no function call besides now()) so the planner inlines it.
+-- Keep it a plain SELECT over JOINs (no DISTINCT, aggregate or window) so the planner inlines it.
 --
 -- Gates, the site's anonymous arm (paths from the repo root):
 -- - model published, not private, not taken down, not POI: getModelsRaw
@@ -31,9 +30,9 @@
 -- what a viewer may download, not whether the version is listed.
 -- Not security_barrier, so the planner can inline it. The cost: a role that reads it can, by
 -- default, create a temporary function (TEMP and USAGE on SQL/plpgsql go to PUBLIC) and make the
--- planner call it on rows the joins below later drop, and so learn the ids of versions this view
--- hides (only ids). A consumer that must not learn even those needs TEMP revoked from it, or
--- security_barrier and a plan re-check.
+-- planner call it on rows the joins below later drop, and so learn the version and model ids this
+-- view hides (nothing else). A consumer that must not learn even those needs TEMP revoked from
+-- it, or security_barrier and a plan re-check.
 -- It depends on every column it names: a later migration that drops or retypes one of them must
 -- drop or replace this view first (and tell its consumers).
 -- model-version-public.pglite.test.ts pins each gate.

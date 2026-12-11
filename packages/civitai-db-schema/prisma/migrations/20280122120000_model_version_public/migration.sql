@@ -17,13 +17,11 @@
 --
 -- Idempotent: CREATE OR REPLACE VIEW, so re-running it (as its owner) is harmless. A later change
 -- to the body may add columns only at the end; renaming or retyping "id" / "modelId" needs a DROP
--- VIEW first. It depends on every column it names: a later migration that drops or retypes one of
--- them must drop or replace this view first.
+-- VIEW first.
 --
--- Locks: AccessShare on "ModelVersion", "Model" and "User" while it is created; it waits only
--- behind an exclusive lock already queued on one of them, which the lock_timeout caps.
---
--- No grants here: the consumer's role is granted SELECT on the view outside this repo.
+-- No grants here: the consumer's role is granted SELECT on the view outside this repo. The view is
+-- not security_barrier (see its header): unless TEMP is revoked from that role, it can learn the
+-- version and model ids of rows the view hides.
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
