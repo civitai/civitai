@@ -110,7 +110,10 @@ async function settle(
     if (workflowId && (result.state === 'tagged' || result.state === 'running')) {
       // Set once, never extended: a request while the result is applied reads this workflow rather
       // than submit another, and a run still unfinished when it expires is submitted again.
-      await redis.set(runningKey(imageId), workflowId, { EX: RUNNING_TTL_SECONDS, NX: true });
+      // A marker that fails to write must not discard the result in hand.
+      await redis
+        .set(runningKey(imageId), workflowId, { EX: RUNNING_TTL_SECONDS, NX: true })
+        .catch(() => undefined);
     }
     if (result.state === 'tagged') return { state: 'tagged', tags: result.tags };
     if (result.state === 'running' && workflowId) {
