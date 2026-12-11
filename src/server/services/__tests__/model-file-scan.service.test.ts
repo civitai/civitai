@@ -189,6 +189,7 @@ import { addLinkedComponent } from '~/server/services/model-version.service';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { constants } from '~/server/common/constants';
 import { hasFailedScan } from '~/server/utils/failed-scan';
+import { TRAINING_DATA_MAX_RATED_ENTRIES } from '~/server/services/training-data-rating';
 
 // Every hash writer runs through normalizeScanHashes, which DERIVES rows (SHA256_12 from SHA256,
 // a truncated AutoV3) on top of what the orchestrator sent. So these assertions name the exact
@@ -2108,6 +2109,21 @@ describe('model-file-scan.service', () => {
             'webhooks'
           );
         });
+
+        it.each([
+          ['stays Pending', TRAINING_DATA_MAX_RATED_ENTRIES, ScanResultCode.Pending],
+          ['is a Success', TRAINING_DATA_MAX_RATED_ENTRIES - 1, ScanResultCode.Success],
+        ])(
+          '%s when the extraction listed %i entries, bytes all scanned',
+          async (_, count, result) => {
+            scanned(
+              { scannedFileCount: 1, output: summary('8.00', '2.00') },
+              { ...GIB_ZIP, size: 2 * MIB },
+              extraction(Array.from({ length: count }, () => 1024))
+            );
+            expect((await verdict()).result).toBe(result);
+          }
+        );
 
         it.each([
           ['over the entry cap', 'limitExceeded'],
