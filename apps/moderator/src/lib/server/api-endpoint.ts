@@ -26,6 +26,8 @@ import type { EndpointDoc } from './api-guard';
 //     session are refused. No user.
 //   defineCaseDetailEndpoint — the main app, reading one case for a moderator it names, POST only.
 //     No user is attached, so the handler re-checks that moderator's grants.
+//   defineCaseActEndpoint — the main app, deciding or reopening a case for a moderator it names, POST
+//     only. As above, the handler re-checks that moderator's grants.
 //   defineEndpoint — a signed-in moderator holding the `page` grant. A token is refused.
 //
 // There is no separate guard to remember: defining an endpoint is what authenticates it.
@@ -35,6 +37,7 @@ export type EndpointAuth =
   | { kind: 'webhook' }
   | { kind: 'cases-read' }
   | { kind: 'case-detail' }
+  | { kind: 'case-act' }
   | { kind: 'session'; page: string };
 
 export type EndpointSpec = {
@@ -131,6 +134,15 @@ export function defineCaseDetailEndpoint<S extends z.ZodType, E extends RequestE
 ) {
   return build(def, { kind: 'case-detail' }, (event) => {
     if (event.locals.tokenClient !== 'case-detail' || !tokenMay(event)) error(401, SEND_A_TOKEN);
+  });
+}
+
+/** The main app's case-act credential, POST only (the moderator id travels in the body). */
+export function defineCaseActEndpoint<S extends z.ZodType, E extends RequestEvent>(
+  def: Definition<S, E>
+) {
+  return build(def, { kind: 'case-act' }, (event) => {
+    if (event.locals.tokenClient !== 'case-act' || !tokenMay(event)) error(401, SEND_A_TOKEN);
   });
 }
 

@@ -83,6 +83,7 @@ const PACKAGE_EXPORTS = {
   './child-safety-case': './src/child-safety-case.db.ts',
   './profile-picture-clear': './src/profile-picture-clear.db.ts',
   './v3-shadow': './src/v3-shadow.db.ts',
+  './training-data-restricted': './src/training-data-restricted.db.ts',
   './access-token': './src/access-token.db.ts',
   './recipe-runner': './src/recipe-runner.db.ts',
   './block-delegate': './src/block-delegate.db.ts',

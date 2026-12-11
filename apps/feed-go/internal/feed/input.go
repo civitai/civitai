@@ -25,8 +25,10 @@ const (
 	SortOldest        = "Oldest"
 )
 
-// SortHot is ImageSort.Hot. This service does not serve it: it
-// is in imageSortValues and v1IssueTexts.imageSorts only, so both image routes hand it to Node.
+// SortHot is ImageSort.Hot. This service does not serve the Hot order: it is in imageSortValues and
+// v1IssueTexts.imageSorts only, so both image routes hand it to Node. The one exception is
+// `/api/v1/images` with V1Ports.HotAsReactions, which reads it as Most Reactions, as the app's handler
+// searches it while `imageHotSort` is off (withHotSortGate); its caller confirms the flag first.
 const SortHot = "Hot"
 
 // Input is the parsed getInfiniteImagesSchema for the supported subset.

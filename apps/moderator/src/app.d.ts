@@ -26,8 +26,9 @@ declare global {
       grants: PermissionSet;
       /** `cases`: the scoped takedown-intake credential, accepted only by the case actions.
        *  `cases-read`: the case feed's read credential, accepted only by `defineCasesReadEndpoint`.
-       *  `case-detail`: one case for a named moderator. */
-      tokenClient?: 'webhook' | 'cases' | 'cases-read' | 'case-detail';
+       *  `case-detail`: one case for a named moderator.
+       *  `case-act`: deciding or reopening a case for a named moderator. */
+      tokenClient?: 'webhook' | 'cases' | 'cases-read' | 'case-detail' | 'case-act';
       /** The service credential that authenticated this request; every token-callable endpoint
        *  re-checks it with `credentialMay`. */
       tokenCredential?: AcceptedCredential;

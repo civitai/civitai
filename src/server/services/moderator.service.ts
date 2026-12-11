@@ -289,6 +289,11 @@ type CsamReportModActivity = {
   activity: `generatorEvidence:view:${string}` | 'csamReport:clearUnconfirmedOpen';
 };
 
+type TrainingDataModActivity = {
+  entityType: 'modelVersion';
+  activity: 'trainingData:resolveRestricted';
+};
+
 type ModActivity = {
   entityId?: number | number[];
   details?: Record<string, string>;
@@ -298,6 +303,7 @@ type ModActivity = {
   | ServiceDealReviewModActivity
   | ProfanityListModActivity
   | CsamReportModActivity
+  | TrainingDataModActivity
   | ModelModActivity
   | ModelVersionModActivity
   | ImageTagModActivity

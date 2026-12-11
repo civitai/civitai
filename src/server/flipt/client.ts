@@ -357,6 +357,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // Buzz cap, whichever grant minted the token (orchestrator/offline-spend-cap.ts). Global boolean,
   // DEFAULT-OFF: a missing key or an unreachable Flipt reads false, today's behaviour.
   OAUTH_OFFLINE_GRANT = 'oauth-offline-grant',
+  // An OAuth app whose consent sets no Buzz cap is held to a default daily cap: the user's
+  // `apps.buzz-daily` plan cap. Global boolean, DEFAULT-OFF: a missing key or an unreachable Flipt
+  // reads false, which serves no default (today's behaviour).
+  OAUTH_DEFAULT_CAP = 'oauth-default-cap',
   // Delegated agent access to one App Block, per user. DEFAULT-OFF: a missing key or an unreachable
   // Flipt refuses.
   BLOCK_DELEGATE_MINT = 'block-delegate-mint',
@@ -365,6 +369,13 @@ export enum FLIPT_FEATURE_FLAGS {
   // (orchestrator/offline-spend-cap.ts). Global boolean, DEFAULT-OFF: a missing key or an unreachable
   // Flipt reads false, today's behaviour.
   USER_KEY_BUZZ_LIMIT_PROXY = 'user-key-buzz-limit-proxy',
+  // Counts personal API key authentications by transport, key format, route group and client family
+  // (civitai_personal_key_auth_total), and adds query-transport keys and users to the daily
+  // HyperLogLogs (src/server/auth/personal-key-auth-metrics.ts). Measurement only: authentication is
+  // the same either way. Also read by the Go feed service (apps/feed-go, same key). Global boolean,
+  // read at most once per 5s per process; DEFAULT-OFF: a missing key or an unreachable Flipt reads
+  // false.
+  PERSONAL_KEY_AUTH_METRICS = 'personal-key-auth-metrics',
   // Writes superjson tRPC responses with `fastSuperjsonSerialize` (same output, cheaper walk)
   // instead of `superjson.serialize`. DEFAULT-OFF: `isFliptSync` returns null for an unknown flag
   // or an uninitialized client, which keeps `superjson.serialize`. Global boolean, evaluated with

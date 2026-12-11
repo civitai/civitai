@@ -331,7 +331,7 @@ func bearerToken(req *http.Request) (token string, present bool, err error) {
 // firstQueryValue is URLSearchParams.get(name): pairs split on `&` only, `+` read as a space, and a
 // percent-escape decoded only where it is valid (an invalid one is kept as written, where Go's own
 // query parser would drop the whole pair).
-func firstQueryValue(raw, name string) (string, bool) {
+func firstQueryValue(raw, name string) (string, bool) { //nolint:unparam // URLSearchParams.get(name); every caller reads `token` today
 	for _, pair := range strings.Split(raw, "&") {
 		if pair == "" {
 			continue

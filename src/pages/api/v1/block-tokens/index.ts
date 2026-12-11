@@ -478,7 +478,7 @@ async function mintOauthAppToken(args: {
   ]);
   if (impersonatedBy != null)
     throw new Error('block token: no OAuth app token under impersonation');
-  const consent = await syncOauthConsentFromGrant({ userId, appBlockId, scopes });
+  const consent = await syncOauthConsentFromGrant({ userId, appBlockId, scopes, origin: 'mint' });
   if (!consent) return { outcome: 'consent_required', withheld: consentGatedScopes(scopes) };
   try {
     const minted = await mintAppToken({

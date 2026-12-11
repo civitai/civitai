@@ -1762,7 +1762,7 @@ async function resolveHubTokenClaims(
   const { recordPersonalApiKeyAuthentication } = await import(
     '~/server/auth/api-key-client-signals'
   );
-  recordPersonalApiKeyAuthentication(req, session);
+  recordPersonalApiKeyAuthentication(req, session, { token: bearer, transport: 'header' });
   if (!session || session.subject.type !== 'oauth') return null;
   const userId = session.user?.id;
   if (typeof userId !== 'number') return null;
