@@ -404,6 +404,7 @@ enum RewardsEligibility {
 model User {
   id                      Int                    @id @default(autoincrement())
   landingSpotlights LandingSpotlight[]
+  landingSpotlightCards LandingSpotlightCard[]
   name                    String?
   username                String?                @unique @db.Citext
   email                   String?                @unique @db.Citext
@@ -2221,6 +2222,7 @@ enum MediaType {
 model Image {
   id                Int                     @id @default(autoincrement())
   landingSpotlights LandingSpotlight[]
+  landingSpotlightCards LandingSpotlightCard[]
   pHash             BigInt?
   name              String?
   url               String
@@ -13353,4 +13355,30 @@ model LandingSpotlight {
 
   @@index([surface, position])
   @@index([entityType, entityId])
+}
+
+/// Spotlight v2: a plain hero card (title, hook, own cover, optional link and buttons, colour badges)
+/// with no featured entity, shown instead of LandingSpotlight while `landing-spotlight-cards` is on.
+/// Managed by moderators and their agents through api-routes/mod/landing-spotlight-card.
+model LandingSpotlightCard {
+  id           Int                     @id @default(autoincrement())
+  surface      LandingSpotlightSurface
+  position     Int
+  title        String
+  hook         String?
+  coverImageId Int?
+  coverImage   Image?                  @relation(fields: [coverImageId], references: [id], onDelete: SetNull)
+  /// A site path or an https URL; null when only the buttons link.
+  href         String?
+  /// [{ label, href }], at most 2: the first renders primary.
+  buttons      Json                    @default("[]")
+  /// [{ label, color }], at most 3; color is a Mantine theme colour name.
+  badges       Json                    @default("[]")
+  enabled      Boolean                 @default(false)
+  createdById  Int?
+  createdBy    User?                   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+
+  @@index([surface, enabled, position])
 }

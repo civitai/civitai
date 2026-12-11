@@ -61,8 +61,13 @@ const MODEL_ONLY_FIELDS = ['modelVersionId', 'coverImageId', 'articleId', 'isLau
 // Every domain a reader can be keyed under, and `none` for an unknown host (`getLandingHot`'s key does the same).
 const SPOTLIGHT_DOMAINS = [...colorDomainNames, 'none'] as const;
 
-const spotlightCacheKey = (surface: Surface, domain: ColorDomain | 'none') =>
-  `${REDIS_KEYS.CACHES.LANDING_SPOTLIGHT}:${surface}:${domain}` as const;
+/** `entity`: LandingSpotlight rows; `card`: LandingSpotlightCard rows (spotlight v2). */
+export type SpotlightKind = 'entity' | 'card';
+
+const spotlightCacheKey = (surface: Surface, domain: ColorDomain | 'none', kind: SpotlightKind) =>
+  `${REDIS_KEYS.CACHES.LANDING_SPOTLIGHT}:${
+    kind === 'card' ? 'card:' : ''
+  }${surface}:${domain}` as const;
 
 const rowSelect = {
   id: true,
@@ -203,7 +208,7 @@ const isPublicArticle = (
   a.availability !== Availability.Private &&
   !a.unlisted;
 /** The shared public-cover rule (scanned, no block, hold, ToS, POI or minor), at PG only. */
-const isPublicCover = (image: Parameters<typeof isPublicCoverImage>[0]) =>
+export const isPublicCover = (image: Parameters<typeof isPublicCoverImage>[0]) =>
   isPublicCoverImage(image, NsfwLevel.PG) && isPublicOnlyBrowsingLevel(image.nsfwLevel);
 
 /** Why a song may not be featured, or null when it may: the one rule for writes and reads. */
@@ -298,10 +303,10 @@ async function liveRows(surface: Surface, db: Db) {
   return heroRows(await withEntities(db, rows));
 }
 
-function logReadFailure(e: unknown) {
+function logReadFailure(e: unknown, kind: SpotlightKind) {
   logToAxiom({
     type: 'error',
-    name: 'landing-spotlight',
+    name: kind === 'card' ? 'landing-spotlight-card' : 'landing-spotlight',
     message: 'spotlight read failed; serving an empty hero',
     error: safeError(e),
   });
@@ -313,23 +318,24 @@ function logReadFailure(e: unknown) {
  * empty hero for the TTL, so requests do not queue on the refill lock; a failed cache read logs and
  * serves an empty hero uncached.
  */
-async function readSpotlight<T>(
+export async function readSpotlight<T>(
   surface: Surface,
   domain: ColorDomain | undefined,
-  build: () => Promise<T[]>
+  build: () => Promise<T[]>,
+  kind: SpotlightKind = 'entity'
 ): Promise<T[]> {
   try {
     return await fetchThroughCache(
-      spotlightCacheKey(surface, domain ?? 'none'),
+      spotlightCacheKey(surface, domain ?? 'none', kind),
       () =>
         build().catch((e) => {
-          logReadFailure(e);
+          logReadFailure(e, kind);
           return [];
         }),
       { ttl: CacheTTL.sm }
     );
   } catch (e) {
-    logReadFailure(e);
+    logReadFailure(e, kind);
     return [];
   }
 }
@@ -357,10 +363,16 @@ export async function getSpotlightSongs(
 }
 
 /** Busts every domain's entry for `surface`; a write calls it after it commits. */
-async function bustSpotlight(surface: Surface, affected: Record<string, unknown>) {
+export async function bustSpotlight(
+  surface: Surface,
+  affected: Record<string, unknown>,
+  kind: SpotlightKind = 'entity'
+) {
   try {
     await Promise.all(
-      SPOTLIGHT_DOMAINS.map((domain) => bustFetchThroughCache(spotlightCacheKey(surface, domain)))
+      SPOTLIGHT_DOMAINS.map((domain) =>
+        bustFetchThroughCache(spotlightCacheKey(surface, domain, kind))
+      )
     );
   } catch (e) {
     throw new CommittedRetryableError(
@@ -638,7 +650,7 @@ export async function disableSpotlight({ id }: { id: number }, { db = dbWrite }:
 }
 
 /** Refuses an agent (any API key or token): only a person signed in may change the live hero. */
-function assertSessionCaller(caller: SessionCaller, message: string) {
+export function assertSessionCaller(caller: SessionCaller, message: string) {
   if (!isSessionCaller(caller)) throw new TRPCError({ code: 'FORBIDDEN', message });
 }
 

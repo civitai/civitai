@@ -1,0 +1,146 @@
+import * as z from 'zod';
+import type { MediaType } from '~/shared/utils/prisma/enums';
+import { validateExternalUrl } from '~/server/schema/blocks/external-app.schema';
+import { imageReferenceInputSchema } from '~/server/schema/image.schema';
+import {
+  SPOTLIGHT_HOOK_MAX,
+  SPOTLIGHT_TITLE_MAX,
+  spotlightSurfaceSchema,
+} from '~/server/schema/landing-spotlight.schema';
+
+export const SPOTLIGHT_CARD_MAX_BUTTONS = 2;
+export const SPOTLIGHT_CARD_MAX_BADGES = 3;
+export const SPOTLIGHT_CARD_LABEL_MAX = 24;
+const LINK_MAX = 2048;
+
+/** Mantine's theme colour names: what a badge `color` may be. */
+export const SPOTLIGHT_BADGE_COLORS = [
+  'dark',
+  'gray',
+  'red',
+  'pink',
+  'grape',
+  'violet',
+  'indigo',
+  'blue',
+  'cyan',
+  'teal',
+  'green',
+  'lime',
+  'yellow',
+  'orange',
+] as const;
+export type SpotlightBadgeColor = (typeof SPOTLIGHT_BADGE_COLORS)[number];
+
+// `/` then anything but a second `/` or `\` (both make browsers leave the site), and no whitespace
+// or control characters, which browsers strip before reading the path.
+// eslint-disable-next-line no-control-regex
+const SITE_PATH = /^\/(?![/\\])[^\s\u0000-\u001f\u007f]*$/;
+
+/**
+ * A card or button link: a path on this site, or an https URL with a host and no credentials. Stricter
+ * than announcement links because the hero is shown to every visitor.
+ */
+export const spotlightLinkSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(LINK_MAX)
+  .transform((value, ctx) => {
+    if (SITE_PATH.test(value)) return value;
+    const external = validateExternalUrl(value);
+    if (external.ok) return external.url;
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Enter a site path beginning with a single / or a full https:// link',
+    });
+    return z.NEVER;
+  })
+  .describe(
+    'A path on this site (`/models/123`, resolved on whichever domain the viewer is on) or an `https://` URL; external links open behind the leaving-the-site warning.'
+  );
+
+const label = z.string().trim().min(1).max(SPOTLIGHT_CARD_LABEL_MAX);
+
+export const spotlightCardButtonSchema = z
+  .object({ label: label.describe('Button text.'), href: spotlightLinkSchema })
+  .strict();
+export type SpotlightCardButton = z.infer<typeof spotlightCardButtonSchema>;
+
+export const spotlightCardBadgeSchema = z
+  .object({
+    label: label.describe('Badge text, e.g. `New launch`.'),
+    color: z.enum(SPOTLIGHT_BADGE_COLORS).describe('A theme colour name.'),
+  })
+  .strict();
+export type SpotlightCardBadge = z.infer<typeof spotlightCardBadgeSchema>;
+
+const contentShape = {
+  title: z.string().trim().min(1).max(SPOTLIGHT_TITLE_MAX).describe('Plain text, shown large.'),
+  hook: z
+    .string()
+    .trim()
+    .max(SPOTLIGHT_HOOK_MAX)
+    .nullish()
+    .describe('One line under the title, plain text.'),
+  cover: imageReferenceInputSchema.describe(
+    'The cover, an image or a video: `{ url, type }` with the key `/api/v1/image-upload` returned, or `{ id, url }` for an existing image uploaded by a moderator or the official account.'
+  ),
+  href: spotlightLinkSchema
+    .nullish()
+    .describe('Where the whole card links; omit for a card whose buttons are its only links.'),
+  buttons: z
+    .array(spotlightCardButtonSchema)
+    .max(SPOTLIGHT_CARD_MAX_BUTTONS)
+    .describe('Up to 2 buttons shown in the hero; the first is primary.'),
+  badges: z
+    .array(spotlightCardBadgeSchema)
+    .max(SPOTLIGHT_CARD_MAX_BADGES)
+    .describe('Up to 3 badges over the cover.'),
+};
+
+/** The fields a write may set. `enabled` and `position` are not among them: see enable and reorder. */
+export const createSpotlightCardSchema = z
+  .object({
+    surface: spotlightSurfaceSchema,
+    ...contentShape,
+    buttons: contentShape.buttons.default([]),
+    badges: contentShape.badges.default([]),
+  })
+  .strict();
+export type CreateSpotlightCardInput = z.infer<typeof createSpotlightCardSchema>;
+
+/** Only the fields sent change; a card keeps its surface. */
+export const updateSpotlightCardSchema = z
+  .object({
+    id: z.coerce.number().int().positive().describe('The card.'),
+    title: contentShape.title.optional(),
+    hook: contentShape.hook,
+    cover: contentShape.cover.optional(),
+    href: contentShape.href,
+    buttons: contentShape.buttons.optional(),
+    badges: contentShape.badges.optional(),
+  })
+  .strict();
+export type UpdateSpotlightCardInput = z.infer<typeof updateSpotlightCardSchema>;
+
+export type SpotlightCardCover = {
+  id: number;
+  url: string;
+  type: MediaType;
+  width: number | null;
+  height: number | null;
+  hash: string | null;
+  metadata: MixedObject | null;
+};
+
+/** One hero card as `landingSpotlight.getCards` returns it. */
+export type SpotlightCardItem = {
+  id: number;
+  title: string;
+  hook: string | null;
+  href: string | null;
+  buttons: SpotlightCardButton[];
+  badges: SpotlightCardBadge[];
+  cover: SpotlightCardCover;
+};

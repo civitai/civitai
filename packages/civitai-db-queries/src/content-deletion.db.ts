@@ -623,6 +623,7 @@ export const IMAGE_USES = {
   storylineCoverUploads: ['StorylineCoverUpload', 'imageId'],
   trackCover: ['Track', 'coverImageId'],
   landingSpotlights: ['LandingSpotlight', 'coverImageId'],
+  landingSpotlightCards: ['LandingSpotlightCard', 'coverImageId'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 /**
