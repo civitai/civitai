@@ -3449,7 +3449,7 @@ export const deleteCollectionById = async ({
   const collectionDeleteFindArgs = {
     // Confirm the collection belongs to the user:
     where: { id, userId: isModerator ? undefined : userId },
-    select: { id: true, mode: true },
+    select: { id: true, mode: true, userId: true },
   } as const;
   const collection = await dbRead.collection
     .findFirstOrThrow(collectionDeleteFindArgs)
@@ -3465,6 +3465,7 @@ export const deleteCollectionById = async ({
   await detachPostsFromCollection(id);
 
   const res = await dbWrite.collection.delete({ where: { id } });
+  await userCollectionCountCache.refresh(collection.userId);
 
   // UserHubSource.targetId is polymorphic, so there is no foreign key to cascade
   // through — a hub would keep pointing at a collection that no longer exists and
