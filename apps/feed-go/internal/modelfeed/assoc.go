@@ -2,6 +2,8 @@ package modelfeed
 
 import (
 	"context"
+	"slices"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -261,6 +263,9 @@ type assocCard struct {
 	hidden      [3]bool
 	images      []map[string]any
 	canGenerate bool
+	// fields is the card's members, built once (shared): a repeated association writes a new card
+	// object over the same member values (wire).
+	fields superjson.Object
 }
 
 // assocCards is getModelsRaw over the associated ids, the shown versions' images and the completed
@@ -512,7 +517,41 @@ func assocBaseCanGenerate(it *feedItem, viewer *Viewer, next bool) bool {
 // model is getModelsRaw's item without hashes, modelVersions, rank, tagsOnModels and metricPrivacy,
 // then tags, hashes, hiddenMetrics, rank, images, canGenerate, version. The head and the shared
 // fields are model.getAll's (feedItem.wire).
+//
+// A model the associations name twice is one completeModels entry in Node, spread into a new card
+// object each time: the cards are distinct objects whose member values are the same instances. So the
+// members are built once per card and every call returns a new object over them (a devalue writer
+// then writes a repeated card's Dates, arrays and objects as references to the first, as Node's does).
 func (c *assocCard) wire() superjson.Object {
+	if c.fields == nil {
+		c.fields = shareable(c.build())
+	}
+	return slices.Clone(c.fields)
+}
+
+// shareable makes each member value an instance a second card can share: a time.Time becomes one
+// *time.Time (a time.Time value is a new Date wherever it is written), and an empty []any or []int
+// gets a backing array of its own (a slice with no capacity is always a new value).
+func shareable(fields superjson.Object) superjson.Object {
+	for i, f := range fields {
+		switch v := f.Val.(type) {
+		case time.Time:
+			fields[i].Val = &v
+		case []any:
+			if cap(v) == 0 {
+				fields[i].Val = make([]any, 0, 1)
+			}
+		case []int:
+			if cap(v) == 0 {
+				fields[i].Val = make([]int, 0, 1)
+			}
+		}
+	}
+	return fields
+}
+
+// build is the card's members, in wire order.
+func (c *assocCard) build() superjson.Object {
 	base := c.it.wire(c.hidden, nil)
 	obj := make(superjson.Object, 0, len(base)+3)
 	obj = append(obj, superjson.Field{Key: "resourceType", Val: "model"})
