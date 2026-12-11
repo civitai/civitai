@@ -103,7 +103,7 @@ func loadCommentRouteGolden(t *testing.T) commentRouteGolden {
 		t.Fatal(err)
 	}
 	// Positive control: the file holds the cases this test is written against, served and refused, on
-	// both surfaces, masking off and on.
+	// both surfaces.
 	served, refused := 0, 0
 	for _, c := range g.Cases {
 		if c.Error != "" {
