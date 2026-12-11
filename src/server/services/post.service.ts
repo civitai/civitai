@@ -2159,9 +2159,10 @@ export const addPostImage = async ({
     }
   }
 
-  // A song's read is on the primary: it guards the scheduled-post refusal below, and a post
-  // scheduled a moment ago may still read as a draft on the replica.
-  const post = await (props.type === MediaType.audio ? dbWrite : dbRead).post.findFirst({
+  // Several callers create the post a moment before (batch scheduler, headless posts), and the
+  // scheduled-song refusal below must not see a just-scheduled post as a draft.
+  // primary: read-your-write of a post the caller may have just created or scheduled
+  const post = await dbWrite.post.findFirst({
     where: { id: props.postId },
     select: { userId: true, publishedAt: true },
   });
