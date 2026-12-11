@@ -232,18 +232,21 @@ describe('computeBoxOdds refuses a box it cannot draw honestly', () => {
 });
 
 describe('packGuaranteeTierIds', () => {
+  // Display order runs against rarity here: the editor can put Common last.
   const tiers = [
-    { id: 1, sortOrder: 0 },
-    { id: 2, sortOrder: 1 },
-    { id: 4, sortOrder: 2 },
-    { id: 3, sortOrder: 2 },
+    { id: 1, weight: 5, sortOrder: 0 },
+    { id: 2, weight: 30, sortOrder: 1 },
+    { id: 4, weight: 5, sortOrder: 1 },
+    { id: 3, weight: 80, sortOrder: 2 },
   ];
   it('keeps the guaranteed tiers while one has something left', () => {
-    expect(packGuaranteeTierIds(tiers, [{ tierId: 1 }, { tierId: 3 }], [3, 4])).toEqual([3, 4]);
+    expect(packGuaranteeTierIds(tiers, [{ tierId: 1 }, { tierId: 3 }], [1, 4])).toEqual([1, 4]);
   });
-  it('falls to the rarest tier left: highest sortOrder, then highest id', () => {
-    expect(packGuaranteeTierIds(tiers, [{ tierId: 1 }, { tierId: 2 }], [5])).toEqual([2]);
-    expect(packGuaranteeTierIds(tiers, [{ tierId: 1 }, { tierId: 3 }, { tierId: 4 }], [5])).toEqual(
+  it('falls to the rarest tier left by weight, not by sortOrder', () => {
+    expect(packGuaranteeTierIds(tiers, [{ tierId: 2 }, { tierId: 3 }], [9])).toEqual([2]);
+  });
+  it('breaks a weight tie toward the later tier in draw order', () => {
+    expect(packGuaranteeTierIds(tiers, [{ tierId: 1 }, { tierId: 4 }, { tierId: 3 }], [9])).toEqual(
       [4]
     );
   });
