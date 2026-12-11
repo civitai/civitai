@@ -1,5 +1,9 @@
 import { TRAINING_RUN_WITHHELD_CODE } from '@civitai/shared/training-options';
-import { ArchiveRejectedError, RunNotFoundError } from '$lib/orchestrator-core';
+import {
+  ArchiveRejectedError,
+  NothingToArchiveError,
+  RunNotFoundError,
+} from '$lib/orchestrator-core';
 import type { ArchiveParts, EpochArchive } from '$lib/orchestrator-core';
 import { mainAppSessionOrigin } from './main-app';
 import { RunWithheldError } from './withheld';
@@ -49,4 +53,25 @@ export function mainAppEpochArchive(cookie: string | null): ArchiveParts | null 
     if (res.status === 400) throw new ArchiveRejectedError(`archive refused: ${reason}`);
     throw new Error(`archive failed: ${reason}`);
   };
+}
+
+/** What the archive route answers for a failure, or null for one it reports as a retryable 502. */
+export function archiveRefusal(
+  err: unknown,
+  kind: string
+): { status: 400 | 403 | 404 | 409 | 429; message: string } | null {
+  if (err instanceof RunNotFoundError) return { status: 404, message: 'Training not found.' };
+  if (err instanceof RunWithheldError) return { status: 403, message: err.message };
+  if (err instanceof MainAppRefusalError) return { status: err.status, message: err.message };
+  if (err instanceof NothingToArchiveError)
+    return {
+      status: 409,
+      message:
+        kind === 'weights'
+          ? 'No checkpoint weights are ready to download yet.'
+          : 'No sample images are ready to download yet.',
+    };
+  if (err instanceof ArchiveRejectedError)
+    return { status: 400, message: "The orchestrator couldn't archive this run." };
+  return null;
 }

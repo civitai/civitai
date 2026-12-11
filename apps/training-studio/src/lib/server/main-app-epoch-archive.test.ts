@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ArchiveRejectedError, RunNotFoundError } from '$lib/orchestrator-core';
+import {
+  ArchiveRejectedError,
+  NothingToArchiveError,
+  RunNotFoundError,
+} from '$lib/orchestrator-core';
 import { TRAINING_RUN_WITHHELD_CODE } from '@civitai/shared/training-options';
-import { MainAppRefusalError, mainAppEpochArchive } from './main-app-epoch-archive';
+import { archiveRefusal, MainAppRefusalError, mainAppEpochArchive } from './main-app-epoch-archive';
 import { RunWithheldError } from './withheld';
 
 const parts = [
@@ -80,5 +84,27 @@ describe('mainAppEpochArchive', () => {
 
   it('has nothing to send in the dev-login preview, which has no session', () => {
     expect(mainAppEpochArchive(null)).toBeNull();
+  });
+});
+
+describe('archiveRefusal', () => {
+  it('answers each refusal with its status and the user-facing message', () => {
+    expect(
+      archiveRefusal(new MainAppRefusalError(403, 'Please verify your email first'), 'weights')
+    ).toEqual({ status: 403, message: 'Please verify your email first' });
+    expect(
+      archiveRefusal(new MainAppRefusalError(429, "You're doing that too much"), 'weights')
+    ).toEqual({ status: 429, message: "You're doing that too much" });
+    expect(archiveRefusal(new RunWithheldError(), 'weights')).toEqual({
+      status: 403,
+      message: 'This training is not available.',
+    });
+    expect(archiveRefusal(new RunNotFoundError('x'), 'weights')).toMatchObject({ status: 404 });
+    expect(archiveRefusal(new NothingToArchiveError(), 'weights')).toMatchObject({ status: 409 });
+    expect(archiveRefusal(new ArchiveRejectedError('x'), 'weights')).toMatchObject({ status: 400 });
+  });
+
+  it('leaves an outage to the retryable 502', () => {
+    expect(archiveRefusal(new Error('archive failed: status 503'), 'weights')).toBeNull();
   });
 });
