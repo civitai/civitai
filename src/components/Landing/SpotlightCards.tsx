@@ -88,7 +88,7 @@ const buttonVariant = (button: SpotlightCardButton, index: number) =>
 
 function HeroCard({ card }: { card: SpotlightCardItem }) {
   return (
-    <div className="relative aspect-square overflow-hidden rounded-2xl bg-gray-2 dark:bg-dark-5">
+    <div className="relative aspect-square overflow-hidden rounded-2xl bg-gray-2 dark:bg-dark-5 [&:has(>a:hover)_:is(img,video)]:scale-105 [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300">
       <SpotlightCover cover={card.cover} alt={card.title} width={700} />
       {/* The card link sits under the text and buttons, so the links never nest. */}
       {card.href && (
@@ -97,7 +97,15 @@ function HeroCard({ card }: { card: SpotlightCardItem }) {
       {card.badges.length > 0 && (
         <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-center gap-1.5 p-5 max-md:p-3.5">
           {card.badges.map((badge, index) => (
-            <Badge key={index} color={badge.color} variant="filled" radius="xl" size="lg">
+            <Badge
+              key={index}
+              color={badge.color}
+              variant="filled"
+              radius="xl"
+              size="md"
+              tt="none"
+              className="md:h-[23px] md:text-xs"
+            >
               {badge.label}
             </Badge>
           ))}
@@ -108,12 +116,12 @@ function HeroCard({ card }: { card: SpotlightCardItem }) {
           {card.title}
         </h3>
         {card.hook && (
-          <p className="line-clamp-3 text-base leading-[1.45] text-white/85 max-md:text-sm max-md:leading-[1.4]">
+          <p className="line-clamp-3 text-base max-md:line-clamp-2 leading-[1.45] text-white/85 max-md:text-sm max-md:leading-[1.4]">
             {card.hook}
           </p>
         )}
         {card.buttons.length > 0 && (
-          <div className="pointer-events-auto flex gap-2.5 pt-1.5 max-md:gap-2 max-md:pt-1">
+          <div className="pointer-events-auto flex flex-wrap gap-2.5 pt-1.5 max-md:gap-2 max-md:pt-1">
             {card.buttons.map((button, index) => (
               <Button
                 key={index}
@@ -121,7 +129,7 @@ function HeroCard({ card }: { card: SpotlightCardItem }) {
                 href={button.href}
                 variant={buttonVariant(button, index)}
                 color={button.color ?? 'blue'}
-                className="max-md:flex-1"
+                className="max-md:shrink-0 max-md:grow"
               >
                 {button.label}
               </Button>
@@ -134,7 +142,7 @@ function HeroCard({ card }: { card: SpotlightCardItem }) {
 }
 
 const smallTile =
-  'relative aspect-square overflow-hidden rounded-2xl bg-gray-2 p-0 text-left dark:bg-dark-5 [&_img]:transition-transform [&_img]:duration-300 hover:[&_img]:scale-105';
+  'relative aspect-square overflow-hidden rounded-2xl bg-gray-2 p-0 text-left dark:bg-dark-5 [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300 hover:[&_:is(img,video)]:scale-105';
 
 /** Links to the card's `href`; a card without one comes into the hero, where its buttons are. */
 function SmallCard({ card, select }: { card: SpotlightCardItem; select: () => void }) {
@@ -144,7 +152,7 @@ function SmallCard({ card, select }: { card: SpotlightCardItem; select: () => vo
       <SpotlightCover cover={card.cover} alt={card.title} width={450} />
       {badge && (
         <div className="absolute left-0 top-0 p-3">
-          <Badge color={badge.color} variant="filled" radius="xl">
+          <Badge color={badge.color} variant="filled" radius="xl" tt="none">
             {badge.label}
           </Badge>
         </div>
