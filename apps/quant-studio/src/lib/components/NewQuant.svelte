@@ -76,7 +76,7 @@
       icon: PackageX,
       title: "This file can't be quantized",
       message:
-        "Quant Studio takes full-precision (fp32, fp16 or bf16) safetensors checkpoints and diffusion models. LoRAs, GGUF files and files that are already quantized aren't supported.",
+        "Quant Studio takes full-precision (fp32, fp16 or bf16) safetensors checkpoints. LoRAs, GGUF files and files that are already quantized aren't supported.",
     },
     'not-allowed': {
       icon: Ban,
@@ -89,7 +89,7 @@
 <section class="mx-auto max-w-3xl">
   <h1 class="text-2xl font-bold text-white">New quant</h1>
   <p class="mb-6 text-sm text-dark-2">
-    Make a smaller copy of a model for running locally. Kept while in use.
+    Make a smaller copy of a model for running locally.
   </p>
 
   {#if !sourcePromise}
@@ -195,8 +195,8 @@
             </Button>
             {#if submitError}<p class="mt-2 text-sm text-red-400" role="alert">{submitError}</p>{/if}
             <p class="mt-3 text-xs text-dark-2">
-              Only people who can download this model can make a quant of it. A quant nobody uses goes
-              away. Sharing is a separate step, after the quant is ready.
+              Only people who can download this model can make a quant of it. A quant nobody downloads
+              may go away. Sharing is a separate step, after the quant is ready.
             </p>
           </div>
         {/if}

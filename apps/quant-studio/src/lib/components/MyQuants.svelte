@@ -27,7 +27,7 @@
   <div class="mb-6 flex flex-wrap items-end justify-between gap-3">
     <div>
       <h1 class="text-2xl font-bold text-white">My quants</h1>
-      <p class="text-sm text-dark-2">Kept while in use. A quant nobody uses goes away.</p>
+      <p class="text-sm text-dark-2">Quants you made in the last 30 days. One nobody downloads may go away sooner.</p>
     </div>
     <Button href={newHref}>+ New quant</Button>
   </div>

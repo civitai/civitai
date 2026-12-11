@@ -40,7 +40,7 @@ async function permission(
 
 /**
  * Whether the main app lets this user quantize this version. Shown before a submit so a refusal
- * reads well; the orchestrator decides at submit. A main app that doesn't answer `Quantize` yet
+ * reads well. A main app that doesn't answer `Quantize` yet
  * (HTTP 400) is asked for `Download`, the rule `Quantize` builds on.
  */
 export async function mayQuantize(token: string, userId: number, modelVersionId: number) {
