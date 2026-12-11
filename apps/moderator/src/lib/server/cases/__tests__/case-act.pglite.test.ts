@@ -92,7 +92,7 @@ beforeEach(async () => {
   await pg.exec('CREATE ROLE internal_tools_ro');
   await pg.exec(DDL);
   await pg.exec(`
-    CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "isModerator" BOOLEAN, "bannedAt" TIMESTAMP(3));
+    CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "isModerator" BOOLEAN, "bannedAt" TIMESTAMP(3), "deletedAt" TIMESTAMP(3));
     CREATE TABLE "UserRole" ("userId" INTEGER, "role" TEXT);
     INSERT INTO "User" VALUES (${ACT_MOD}, true, NULL), (${READ_MOD}, true, NULL), (${NOT_MOD}, false, NULL),
       (${NO_PAGE}, true, NULL);
