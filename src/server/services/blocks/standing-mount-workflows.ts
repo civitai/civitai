@@ -19,6 +19,9 @@ const key = (jti: string) => `${REDIS_KEYS.BLOCKS.STANDING_MOUNT_WORKFLOWS}:${jt
 /** Outlives the token by a margin, so a publish made just before expiry still finds its submit. */
 const MARGIN_SECONDS = 600;
 
+/** An ISO timestamp ending in `Z` or an explicit offset. */
+const HAS_ZONE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
 /** Clock skew allowed between the token's issue time and the orchestrator's createdAt. */
 const SKEW_SECONDS = 5;
 
@@ -28,8 +31,11 @@ const SKEW_SECONDS = 5;
  * A missing or unreadable createdAt records nothing.
  */
 function createdUnderToken(token: MountToken): boolean {
-  if (token.workflowCreatedAt == null) return false;
-  const created = new Date(token.workflowCreatedAt).getTime();
+  const at = token.workflowCreatedAt;
+  if (at == null) return false;
+  // A string without a zone would be read as server-local time, so it records nothing.
+  if (typeof at === 'string' && !HAS_ZONE.test(at)) return false;
+  const created = new Date(at).getTime();
   return Number.isFinite(created) && created / 1000 >= token.iat - SKEW_SECONDS;
 }
 

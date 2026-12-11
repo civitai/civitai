@@ -63,6 +63,15 @@ describe('the workflows created under a token', () => {
     expect(sets.size).toBe(0);
   });
 
+  it('accepts an explicit offset as well as Z', async () => {
+    const { rememberMountWorkflow, allSubmittedOnMount } = await import(
+      '../standing-mount-workflows'
+    );
+    const offset = new Date(NOW * 1000).toISOString().replace('Z', '+00:00');
+    await rememberMountWorkflow({ ...token('jti_a'), workflowCreatedAt: offset }, 'wf_off');
+    expect(await allSubmittedOnMount({ jti: 'jti_a' }, ['wf_off'])).toBe(true);
+  });
+
   it('allows a few seconds of clock skew, not more', async () => {
     const { rememberMountWorkflow, allSubmittedOnMount } = await import(
       '../standing-mount-workflows'
@@ -78,6 +87,8 @@ describe('the workflows created under a token', () => {
   it.each([
     ['missing', null],
     ['unparseable', 'not a date'],
+    // 🔴 RED CONTROL for a zoneless string, which would parse as server-local time.
+    ['without a time zone', new Date(NOW * 1000).toISOString().slice(0, -1)],
   ])('records nothing when the createdAt is %s', async (_label, workflowCreatedAt) => {
     const { rememberMountWorkflow, allSubmittedOnMount } = await import(
       '../standing-mount-workflows'
