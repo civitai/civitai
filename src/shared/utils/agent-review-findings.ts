@@ -178,9 +178,10 @@ export function agentReviewDisplay(
  * - `agent-clean` — the review finished, every analysis and the impersonation check completed
  *   on the listing as it still is (its fingerprint matches), and nothing was found that needs a
  *   person's judgement first: no finding rated medium or worse (or unrated, or with no
- *   severity), no scope flag. (The row also needs a LIVE review preview — `reviewRowLane`.) These sort to the TOP of the queue, where a moderator
- *   approves them; the one exception is an official app's upgrade that passes every rule in
- *   `first-party-autoship.logic.ts`, approved with no moderator.
+ *   severity), no scope flag. (The row also needs a LIVE review preview — `reviewRowLane`.)
+ *   These sort to the TOP of the queue, where a moderator approves them; the one exception is an
+ *   official app's upgrade that passes every rule in `first-party-autoship.logic.ts`, approved
+ *   with no moderator.
  * - `flagged` — the review finished but found something, or did not complete (a failed or
  *   cost-capped run, a failed analysis, a missing or failed impersonation check). Normal queue,
  *   with the report.

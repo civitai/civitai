@@ -4303,8 +4303,7 @@ export type ApproveRequestParams = {
    */
   agentReviewRequired?: boolean;
   agentReviewOverrideReason?: string | null;
-  /** Set only by `maybeAutoApproveFirstParty` (never from a request body): the audit row it adds
-   *  is written in the approve's own transaction. */
+  /** Set only by `maybeAutoApproveFirstParty`, never from a request body. */
   firstPartyAutoship?: { impersonatedBy: number; version: string };
 };
 
