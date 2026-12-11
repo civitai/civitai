@@ -499,7 +499,12 @@ export const updatePostHandler = async ({
       try {
         return await bulkSaveItems(args);
       } catch (error) {
-        if (error instanceof CollectionSubmissionLimitError) {
+        // A contest entry's fee is charged in the save, after the publish, so a save that refuses
+        // it (no Buzz, or a charge that threw) takes the publish back, as the cap refusal does.
+        if (
+          error instanceof CollectionSubmissionLimitError ||
+          collection?.mode === CollectionMode.Contest
+        ) {
           await revertRefusedPublish({
             id: updatedPost.id,
             publishedAt: post?.publishedAt ?? null,

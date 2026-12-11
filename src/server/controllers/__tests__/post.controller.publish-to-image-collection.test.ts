@@ -290,4 +290,56 @@ describe('updatePostHandler publishing into a contest collection', () => {
     expect(checked).toBeLessThan(published);
     expect(published).toBeLessThan(saved);
   });
+
+  describe('when the entry save refuses the fee', () => {
+    const pg = { db: null as unknown as PGlite };
+    const readPost = async () =>
+      (await pg.db.query(`SELECT "publishedAt" FROM "Post" WHERE id = 1`)).rows[0];
+    const publish = () =>
+      updatePostHandler({
+        input: { id: 1, publishedAt: new Date(), collectionId: COLLECTION_ID },
+        ctx,
+      } as unknown as Parameters<typeof updatePostHandler>[0]);
+
+    beforeAll(async () => {
+      pg.db = await PGlite.create();
+      await pg.db.exec(
+        `CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp(3), metadata jsonb)`
+      );
+    });
+    afterAll(async () => {
+      await pg.db.close();
+    });
+    beforeEach(async () => {
+      await pg.db.exec(`TRUNCATE "Post"`);
+      await pg.db.query(
+        `INSERT INTO "Post" (id, "userId", "publishedAt", metadata) VALUES (1, $1, now(), '{}')`,
+        [POST_OWNER]
+      );
+      dbMock.dbWrite.$queryRaw.mockImplementation((async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ) => {
+        const q = Prisma.sql(strings, ...(values as never[]));
+        if (!/"Post"/.test(q.text)) return [];
+        return (await pg.db.query(q.text, q.values as unknown[])).rows;
+      }) as never);
+    });
+
+    it.each([
+      [
+        'no Buzz for it',
+        new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'You do not have enough Buzz to pay the entry fee.',
+        }),
+      ],
+      ['a charge that threw', new Error('buzz service down')],
+    ])('takes the publish back on %s', async (_label, error) => {
+      mockBulkSave.mockRejectedValueOnce(error);
+
+      await expect(publish()).rejects.toThrow(error.message);
+      expect(await readPost()).toEqual({ publishedAt: null });
+    });
+  });
 });
