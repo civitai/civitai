@@ -37,7 +37,7 @@ import type { SessionUser } from '~/types/session';
 
 export { MAX_HITS_PER_USER };
 
-// Picked from prod scores on five queries: keeps the real matches, drops most of the 50-hit tail.
+// Chosen against production scores in civitai/civitai#12375; re-measure there before changing it.
 const MIN_SCORE_RATIO = 0.8;
 
 type HydratedModel3D = Awaited<ReturnType<typeof getModel3DFeedItemsByIds>>[number];
