@@ -200,6 +200,20 @@ const sized = (data: unknown, width: number) => {
 };
 
 describe('songs in an image feed', () => {
+  test("a page's empty state replaces the feed's own when nothing comes back, and only then", async () => {
+    feed.images = [];
+    const { rerender } = await renderWithProviders(
+      <ImagesInfiniteContent disableStoreFilters emptyState={<p>Nothing in this genre</p>} />
+    );
+    await expect.element(page.getByText('Nothing in this genre')).toBeVisible();
+    feed.images = songs;
+    await rerender(
+      <ImagesInfiniteContent disableStoreFilters emptyState={<p>Nothing in this genre</p>} />
+    );
+    await expect.element(page.getByRole('button', { name: 'Play Palm Static' })).toBeVisible();
+    expect(page.getByText('Nothing in this genre').query()).toBeNull();
+  });
+
   test("a collection's songs play as a list named after the collection", async () => {
     await renderWithProviders(
       <ImagesInfiniteContent disableStoreFilters collectionId={5} songListName="Summer mix" />

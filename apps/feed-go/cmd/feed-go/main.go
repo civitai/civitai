@@ -203,51 +203,16 @@ func dedicatedMetricsReader(cfg *config.Config, tracer chread.Tracer) (hydrate.C
 	return c, nil
 }
 
-// searchProfanityFlag is the Flipt flag profaneSearchCheck reads (FLIPT_FEATURE_FLAGS
-// .PROFANITY_MANAGED_LIST): on, the moderators' managed block list; off, the shipped one.
-const searchProfanityFlag = "profanity-managed-list"
-
-// searchProfanityFlagMaxStale bounds how long the flag's last good read stands through failed reads.
-const searchProfanityFlagMaxStale = 3 * flipt.RefreshInterval
-
 // searchProfanityChecker is the site-search profanity check (internal/profanity): the lists Node
-// reads, from the same cache-cluster keys, and the flag read in the background like the other
-// switches. Without FLIPT_URL there is no flag to read, and every SFW-site query with text is handed
-// back (`unproven`/`unconfigured`), as before the check was ported.
-func searchProfanityChecker(ctx context.Context, cfg *config.Config, sc config.SiteSearch, cache redis.UniversalClient, reg prometheus.Registerer, log *slog.Logger) (*profanity.Checker, error) {
+// reads, from the same cache-cluster keys.
+func searchProfanityChecker(cfg *config.Config, sc config.SiteSearch, cache redis.UniversalClient, reg prometheus.Registerer) (*profanity.Checker, error) {
 	data, err := profanity.Shipped()
 	if err != nil {
 		return nil, err
 	}
 	// FEED_GO_SEARCH_PROFANITY_UNICODE: decide text past ASCII too, rather than hand it back.
-	c := &profanity.Checker{Data: data, Redis: cache, Prefix: cfg.CacheKeyPrefix, Verdicts: profanity.NewMetrics(reg),
-		Unicode: sc.ProfanityUnicode}
-	if cfg.FliptURL == "" {
-		log.Info("site-search profanity check: no FLIPT_URL, every SFW-site query with text is handed back")
-		return c, nil
-	}
-	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
-	if err != nil {
-		return nil, err
-	}
-	sw := flipt.NewSwitch(func(ctx context.Context) (bool, error) { return fc.Boolean(ctx, searchProfanityFlag) })
-	var lastLog time.Time
-	sw.OnError = func(err error) {
-		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
-			lastLog = now
-			log.Warn("flag read failed; the last good value holds", "flag", searchProfanityFlag, "err", err)
-		}
-	}
-	sw.OnStale = func(age time.Duration) {
-		log.Error("flag unread past its staleness bound; SFW-site search text is handed back", "flag", searchProfanityFlag,
-			"since_last_good", age.Round(time.Second).String())
-	}
-	// Past three missed refreshes the last good value is no longer taken as Node's: the flag picks the
-	// lists, so an unconfirmed state hands back (unproven) rather than enforce lists Node may have left.
-	sw.MaxStale = searchProfanityFlagMaxStale
-	sw.Start(ctx)
-	c.Flag = sw
-	return c, nil
+	return &profanity.Checker{Data: data, Redis: cache, Prefix: cfg.CacheKeyPrefix, Verdicts: profanity.NewMetrics(reg),
+		Unicode: sc.ProfanityUnicode}, nil
 }
 
 // searchPassthroughFlag is the Flipt flag the Node app's `/api/search/*` passed a response through
@@ -578,6 +543,42 @@ func musicReader(cfg *config.Config) (server.UserFlagReader, error) {
 // writes themselves; a write waits for a connection inside its own timeout).
 const lastUsedMaxConns = 2
 
+// oauthAuditMaxConns bounds the pool the external-OAuth scope-usage audit rows use
+// (server.MaxOAuthAuditInFlight bounds the inserts themselves; an insert waits for a connection inside
+// its own timeout). Its own pool, never the lastUsedAt write's: a burst of OAuth calls holding the
+// lastUsedAt pool's connections would stall those writes until auth.MaxLastUsedInFlight is reached, and
+// then every API-key request on every route due a write would fall back (`bearer-last-used-busy`).
+const oauthAuditMaxConns = 2
+
+// openWritePool opens a pool of at most maxConns connections on the API-key write database url,
+// traced with tp when set. Connections open lazily, on the first write.
+func openWritePool(ctx context.Context, url string, maxConns int, tp *tracing.Provider) (*pgxpool.Pool, error) {
+	pc, err := dbpool.Config(url, dbpool.Settings{MaxConns: maxConns})
+	if err != nil {
+		return nil, err
+	}
+	if tp != nil {
+		pc.ConnConfig.Tracer = tracing.PgxTracer{Tracer: tp.Tracer}
+	}
+	return pgxpool.NewWithConfig(ctx, pc)
+}
+
+// wireOAuthAudit gives srv the external-OAuth scope-usage audit row's writer (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE)
+// when the switch is on and the lastUsedAt write is wired (lastUsed non-nil: never in eval mode nor with a
+// frozen clock): a pool of its own on FEED_GO_API_KEY_WRITE_DATABASE_URL (oauthAuditMaxConns), opened only
+// then. It returns that pool for the caller to close (nil: none opened).
+func wireOAuthAudit(ctx context.Context, cfg *config.Config, srv *server.Server, lastUsed auth.Execer, tp *tracing.Provider) (*pgxpool.Pool, error) {
+	if !cfg.InfiniteOAuthAuditWrite || lastUsed == nil {
+		return nil, nil
+	}
+	p, err := openWritePool(ctx, cfg.APIKeyWriteDatabaseURL, oauthAuditMaxConns, tp)
+	if err != nil {
+		return nil, err
+	}
+	srv.OAuthAudit = p
+	return p, nil
+}
+
 // lastUsedOn is whether run() opens the lastUsedAt write pool: FEED_GO_BEARER_LAST_USED_WRITE on, and
 // never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and a
 // frozen now must never be written as a key's lastUsedAt.
@@ -706,6 +707,12 @@ func apiKeyHubByID(cfg *config.Config) *authhub.ByID {
 // allowlist (e.g. metrics,tag-ids) never opens it.
 func opensPrimary(cfg *config.Config) bool {
 	return cfg.OpensPrimary()
+}
+
+// hiddenPrefsWritesBack is whether the hidden-preferences fill writes back: the switch, never in eval
+// mode or with a frozen clock (as the other cache writers).
+func hiddenPrefsWritesBack(cfg *config.Config) bool {
+	return cfg.HiddenPrefsFieldMissWriteBack && !cfg.Eval.Mode && cfg.Eval.Now.IsZero()
 }
 
 // primaryPoolConfig bounds the primary pool at FEED_GO_PRIMARY_MAX_CONNS (default 4): the
@@ -963,14 +970,7 @@ func run(log *slog.Logger) error {
 	// The hourly API-key lastUsedAt write (FEED_GO_BEARER_LAST_USED_WRITE), through its own pool.
 	var lastUsed auth.Execer
 	if lastUsedOn(cfg) && resolver.APIKeys != nil {
-		lastUsedCfg, err := dbpool.Config(cfg.APIKeyWriteDatabaseURL, dbpool.Settings{MaxConns: lastUsedMaxConns})
-		if err != nil {
-			return err
-		}
-		if tp != nil {
-			lastUsedCfg.ConnConfig.Tracer = tracing.PgxTracer{Tracer: tp.Tracer}
-		}
-		lastUsedPool, err := pgxpool.NewWithConfig(ctx, lastUsedCfg)
+		lastUsedPool, err := openWritePool(ctx, cfg.APIKeyWriteDatabaseURL, lastUsedMaxConns, tp)
 		if err != nil {
 			return err
 		}
@@ -1361,7 +1361,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	searchDeps := &server.SearchDeps{Rate: cache, KeyPrefix: cfg.CacheKeyPrefix}
-	searchProfanity, err := searchProfanityChecker(ctx, cfg, sc, cache, reg, log)
+	searchProfanity, err := searchProfanityChecker(cfg, sc, cache, reg)
 	if err != nil {
 		return err
 	}
@@ -1519,8 +1519,7 @@ func run(log *slog.Logger) error {
 			ServeOwnerView: cfg.CommentSectionServeOwnerView,
 		},
 		ServeCommentSection: cfg.ServeCommentSection,
-		// The comment masking filter: the site-search check's lists and its `profanity-managed-list`
-		// switch, the ones maskProfanityInHtml reads.
+		// The comment masking filter: the site-search check's lists, the ones maskProfanityInHtml reads.
 		CommentProfanity: searchProfanity,
 		// user.getCreator reads the creator-card cache entry only, never writes it (a miss is handed back).
 		UserCreator:      &usercreator.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
@@ -1591,8 +1590,15 @@ func run(log *slog.Logger) error {
 		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
 		UserCreatorServeSSR: cfg.UserCreatorServeSSR,
 		// FEED_GO_HIDDEN_PREFS_SERVE_SSR: a page's hiddenPreferences.getHidden prefetch, read from the
-		// viewer's hidden-preferences hash and the moderated-tags entry, never written.
-		HiddenPrefs:         &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		// viewer's hidden-preferences hash and the moderated-tags entry, never written. With
+		// FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS a missing field is read as Node fills it: the replica,
+		// and the primary for the block lists (nil when it is not opened: such a miss still hands back).
+		// FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK writes those fields back (never in eval mode or with a
+		// frozen clock).
+		HiddenPrefs: &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix,
+			FillMisses: cfg.HiddenPrefsServeFieldMiss, Replica: pool, Primary: primary,
+			WriteBack: hiddenPrefsWritesBack(cfg), Writer: cache,
+			Observe: metrics.ObserveHiddenPrefsFill, ObserveFillLatency: metrics.ObserveHiddenPrefsFillLatency},
 		HiddenPrefsServeSSR: cfg.HiddenPrefsServeSSR,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
@@ -1864,6 +1870,19 @@ func run(log *slog.Logger) error {
 				endpoint, strings.Join(server.ParityEndpoints, ", "))
 		}
 	}
+	// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE: the external-OAuth scope-usage audit row, through a write pool of
+	// its own (wireOAuthAudit), opened only with the lastUsedAt write (not in eval mode, nor with a frozen clock).
+	oauthAuditPool, err := wireOAuthAudit(ctx, cfg, srv, lastUsed, tp)
+	if err != nil {
+		return err
+	}
+	if oauthAuditPool != nil {
+		defer oauthAuditPool.Close()
+		// Deferred after the pool's close, so it runs first: the rows in flight finish before it closes.
+		defer srv.WaitOAuthAudit()
+	}
+	log.Info("oauth scope-usage audit write", "FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", cfg.InfiniteOAuthAuditWrite,
+		"active", srv.OAuthAudit != nil)
 	srv.Parity = newServeParity(cfg.ServeParityRate, cfg.ServeParityRates, parityTarget, parityV1Target, prop)
 	log.Info("serve-side parity", "FEED_GO_SERVE_PARITY_SAMPLE_RATE", cfg.ServeParityRate,
 		"FEED_GO_SERVE_PARITY_ENDPOINT_RATES", cfg.ServeParityRates, "on", srv.Parity != nil,
@@ -1896,7 +1915,9 @@ func run(log *slog.Logger) error {
 		"FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", cfg.CommentSectionServeOwnerView)
 	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator,
 		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR)
-	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR)
+	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR,
+		"FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", cfg.HiddenPrefsServeFieldMiss, "block_list_fill_primary", primary != nil,
+		"FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", cfg.HiddenPrefsFieldMissWriteBack, "writeback_active", hiddenPrefsWritesBack(cfg))
 	log.Info("public model.getActiveSales", "FEED_GO_SERVE_ACTIVE_SALES", cfg.ServeActiveSales)
 	log.Info("public storyline.getForPosts", "FEED_GO_SERVE_STORYLINE_POSTS", cfg.ServeStorylinePosts,
 		"storylines_flag_read", storylinesFlag != nil)
@@ -1980,6 +2001,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", cfg.InfiniteServeCredentialPaths,
 		"FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY", cfg.InfiniteAnswerUnknownKey,
 		"FEED_GO_INFINITE_SERVE_OAUTH_KEY", cfg.InfiniteServeOAuthKey,
+		"FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", cfg.InfiniteOAuthAuditWrite,
 		"FEED_GO_GETALL_SERVE_CREDENTIAL", cfg.GetAllServeCredential,
 		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", cfg.InfiniteServeIncludeMetaSelect,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)

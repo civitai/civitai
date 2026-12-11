@@ -760,12 +760,14 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// feed_go_check_notifications_degraded_total (seeded on check-notifications); 47:
 	// feed_go_generation_data_resources_cache_total (seeded on generation-data); 48:
 	// feed_go_personal_lead_compute_seconds and 49: feed_go_personal_lead_timeout_total (both seeded on
-	// model-getall); 50: feed_go_comment_section_entity_other_total (seeded on comment-section). Gone with site search's
+	// model-getall); 50: feed_go_comment_section_entity_other_total (seeded on comment-section); 51:
+	// feed_go_oauth_audit_writes_total (seeded on infinite); 52: feed_go_hidden_prefs_fill_total and 53:
+	// feed_go_hidden_prefs_fill_seconds (both seeded on hidden-prefs). Gone with site search's
 	// Node implementation (DESIGN.md §20.3): feed_go_shadow_servable_total (its shadow's servable probe),
 	// feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (its serve-parity
 	// churn check).
-	if checked != 50 {
-		t.Fatalf("checked %d per-endpoint families, want 50 (a family was renamed or lost)", checked)
+	if checked != 53 {
+		t.Fatalf("checked %d per-endpoint families, want 53 (a family was renamed or lost)", checked)
 	}
 }
 

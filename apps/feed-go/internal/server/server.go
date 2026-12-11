@@ -599,8 +599,7 @@ type Server struct {
 	// Node app) before anything is computed or a serve slot taken.
 	ServeCommentSection bool
 	// CommentProfanity is the masking filter of the comment section's `maskedContent`
-	// (profanity.Checker.Masking): the lists and the `profanity-managed-list` flag
-	// maskProfanityInHtml reads. nil = every comment-section request is the
+	// (profanity.Checker.Masking): the lists maskProfanityInHtml reads. nil = every comment-section request is the
 	// `comment-mask-unconfigured` fallback.
 	CommentProfanity *profanity.Checker
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
@@ -874,6 +873,15 @@ type Server struct {
 	// an `Access` token) is read from its primary row (auth.ResolveOptions.Uncacheable) and decided by
 	// keyScopeViewer (infinite_credential.go). Off, the `bearer-key-uncacheable` hand-back.
 	InfiniteServeOAuthKey bool
+	// OAuthAudit is FEED_GO_INFINITE_OAUTH_AUDIT_WRITE (nil: off): the pool the external-OAuth
+	// scope-usage audit row is inserted through (oauth_audit.go). With it, an OAuth client's key that
+	// enforceTokenScope admits on image.getInfinite is answered here, and its row written, instead of
+	// handed back (`infinite-oauth-audit`).
+	OAuthAudit auth.Execer
+	// oauthAuditInFlight counts the audit inserts running (MaxOAuthAuditInFlight); oauthAuditWrites
+	// waits for them.
+	oauthAuditInFlight atomic.Int32
+	oauthAuditWrites   sync.WaitGroup
 	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll only, an
 	// API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is decided as
 	// createContext and enforceTokenScope decide it (getAllViewer), on every path that reads the key: the
@@ -2118,6 +2126,16 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 			ctx = feed.WithShortRetry(ctx)
 		}
 		r = r.WithContext(ctx)
+	}
+	if s.OAuthAudit != nil && off == nil {
+		// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE: a pending audit row the viewer step fills for an admitted
+		// OAuth client's key, written once the answer is (oauth_audit.go). Not on a batch of one above,
+		// whose call keeps the hand-back.
+		ctx, a := withOAuthAudit(r.Context())
+		sw := &statusWriter{ResponseWriter: w}
+		s.serve(sw, r.WithContext(ctx), EndpointInfinite, ProcedureInfinite, off, fn)
+		s.writeOAuthAudit(ctx, a, sw)
+		return
 	}
 	s.serve(w, r, EndpointInfinite, ProcedureInfinite, off, fn)
 }

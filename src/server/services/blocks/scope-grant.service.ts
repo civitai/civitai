@@ -33,9 +33,9 @@
  * the mint-time intersection is a direct set operation, not a bitmask op.
  */
 
-import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
-import { sql } from 'kysely';
+import type { DB } from '@civitai/db-schema/kysely';
+import { sql, type ExpressionBuilder } from 'kysely';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { logToAxiom } from '~/server/logging/client';
@@ -79,6 +79,18 @@ import { isMissingColumnError } from '~/server/services/blocks/missing-table-err
  * rewording is the in-slice fix.
  */
 export const CONSENT_SPEND_SCOPE = 'ai:write:budgeted';
+
+/**
+ * A grant that still lets the app spend: not wholly revoked, spending granted, and spending not
+ * revoked on its own. The one spelling of it for the Kysely reads and writes below.
+ */
+function liveSpendGrant(eb: ExpressionBuilder<DB, 'app_user_scope_grants'>) {
+  return eb.and([
+    eb('revoked_at', 'is', null),
+    sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`,
+    sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`,
+  ]);
+}
 
 // The one "column does not exist" predicate (P2022 / 42703, by code): `missing-table-error.ts`.
 export { isMissingColumnError };
@@ -632,9 +644,7 @@ export async function optInConfirmWithinLimit(opts: {
     .updateTable('app_user_scope_grants')
     .where('user_id', '=', userId)
     .where('app_block_id', '=', appBlockId)
-    .where('revoked_at', 'is', null)
-    .where(sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`)
-    .where(sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`);
+    .where(liveSpendGrant);
   query =
     newLimit === undefined
       ? query.where('buzz_budget_per_day', '>', 0).set({ confirm_within_limit_max_job: maxJob })
@@ -773,9 +783,7 @@ export async function readPublishStanding(
       .select('publish_standing_version')
       .where('user_id', '=', userId)
       .where('app_block_id', '=', appBlockId)
-      .where('revoked_at', 'is', null)
-      .where(sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`)
-      .where(sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`)
+      .where(liveSpendGrant)
       .executeTakeFirst();
     return row?.publish_standing_version != null && row.publish_standing_version === versionKey;
   } catch (err) {
@@ -798,9 +806,7 @@ export async function listPublishStandingAppBlockIds(userId: number): Promise<st
       .select(['app_block_id', 'publish_standing_version'])
       .where('user_id', '=', userId)
       .where('publish_standing_version', 'is not', null)
-      .where('revoked_at', 'is', null)
-      .where(sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`)
-      .where(sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`)
+      .where(liveSpendGrant)
       .execute();
     if (rows.length === 0) return [];
     const apps = await dbRead.appBlock.findMany({
@@ -835,9 +841,7 @@ export async function optInPublishStanding(opts: {
       .set({ publish_standing_version: opts.versionKey })
       .where('user_id', '=', opts.userId)
       .where('app_block_id', '=', opts.appBlockId)
-      .where('revoked_at', 'is', null)
-      .where(sql<boolean>`${CONSENT_SPEND_SCOPE} = ANY(granted_scopes)`)
-      .where(sql<boolean>`NOT (${CONSENT_SPEND_SCOPE} = ANY(revoked_scopes))`)
+      .where(liveSpendGrant)
       .returning('id')
       .executeTakeFirst();
     return row != null;
@@ -1455,25 +1459,26 @@ export async function raiseConsentDailyLimit(opts: {
   appBlockId: string;
   buzzBudgetPerDay: number;
 }): Promise<{ previousLimit: number } | null> {
-  const rows = await dbWrite.$queryRaw<{ previous: number }[]>(Prisma.sql`
-    UPDATE app_user_scope_grants AS g
-    SET buzz_budget_per_day = ${opts.buzzBudgetPerDay}
-    FROM (
-      SELECT id, buzz_budget_per_day AS previous
-      FROM app_user_scope_grants
-      WHERE user_id = ${opts.userId} AND app_block_id = ${opts.appBlockId}
-      FOR UPDATE
-    ) AS prev
-    WHERE g.id = prev.id
-      AND g.revoked_at IS NULL
-      AND g.buzz_budget_per_day IS NOT NULL
-      AND g.buzz_budget_per_day > 0
-      AND g.buzz_budget_per_day < ${opts.buzzBudgetPerDay}
-      AND ${CONSENT_SPEND_SCOPE} = ANY(g.granted_scopes)
-      AND NOT (${CONSENT_SPEND_SCOPE} = ANY(g.revoked_scopes))
-    RETURNING prev.previous
-  `);
-  const previous = rows[0]?.previous;
+  const { kyselyWrite } = await loadKyselyDb();
+  // The conditions sit on the locked read so they are re-checked against the row as it stands
+  // once the lock is held.
+  const locked = kyselyWrite
+    .selectFrom('app_user_scope_grants')
+    .select(['id', 'buzz_budget_per_day as previous'])
+    .where('user_id', '=', opts.userId)
+    .where('app_block_id', '=', opts.appBlockId)
+    .where(liveSpendGrant)
+    .where('buzz_budget_per_day', '>', 0)
+    .where('buzz_budget_per_day', '<', opts.buzzBudgetPerDay)
+    .forUpdate();
+  const row = await kyselyWrite
+    .updateTable('app_user_scope_grants as g')
+    .from(locked.as('prev'))
+    .set({ buzz_budget_per_day: opts.buzzBudgetPerDay })
+    .whereRef('g.id', '=', 'prev.id')
+    .returning('prev.previous')
+    .executeTakeFirst();
+  const previous = row?.previous;
   return typeof previous === 'number' ? { previousLimit: previous } : null;
 }
 

@@ -525,6 +525,44 @@ func TestLoadUserCreatorServeSSRDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS is off unless set to a true value (DESIGN.md §27.5), and needs
+// nothing else to load: without the primary pool a block-list miss still hands back.
+func TestLoadHiddenPrefsServeFieldMissDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HiddenPrefsServeFieldMiss != want {
+			t.Errorf("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS=%q -> %v, want %v", in, c.HiddenPrefsServeFieldMiss, want)
+		}
+	}
+}
+
+// FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK is off by default and refused without the fill it writes
+// back (FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS).
+func TestLoadHiddenPrefsFieldMissWriteBack(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	c, err := Load()
+	if err != nil || c.HiddenPrefsFieldMissWriteBack {
+		t.Fatalf("default: %v, err %v; want off", c != nil && c.HiddenPrefsFieldMissWriteBack, err)
+	}
+	t.Setenv("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", "true")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "without FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS") {
+		t.Fatalf("write-back without the fill: err %v, want the refusal", err)
+	}
+	t.Setenv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", "true")
+	if c, err := Load(); err != nil || !c.HiddenPrefsFieldMissWriteBack {
+		t.Fatalf("both on: err %v", err)
+	}
+}
+
 // FEED_GO_HIDDEN_PREFS_SERVE_SSR is off unless set to a true value (DESIGN.md §27).
 func TestLoadHiddenPrefsServeSSRDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -2362,6 +2400,29 @@ func TestLoadBearerLastUsedWrite(t *testing.T) {
 	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "without FEED_GO_API_KEY_WRITE_DATABASE_URL") {
 		t.Fatalf("without the writer's URL: %v, want the refusal", err)
+	}
+}
+
+// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE is off by default; on, Load refuses it without
+// FEED_GO_BEARER_LAST_USED_WRITE (the write database it inserts into), and accepts it with that on.
+func TestLoadInfiniteOAuthAuditWrite(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "x://writer")
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "")
+	t.Setenv("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", "")
+	if c, err := Load(); err != nil || c.InfiniteOAuthAuditWrite {
+		t.Fatalf("default: %v, %v; want off", c, err)
+	}
+	t.Setenv("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", "true")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_INFINITE_OAUTH_AUDIT_WRITE is on without FEED_GO_BEARER_LAST_USED_WRITE") {
+		t.Fatalf("without the write pool: %v, want the refusal", err)
+	}
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "true")
+	if c, err := Load(); err != nil || !c.InfiniteOAuthAuditWrite {
+		t.Fatalf("with the write pool: %v, %v; want on", c, err)
 	}
 }
 

@@ -37,6 +37,7 @@ import {
   refreshShippedList,
   usePushedShippedTrees,
   useRefetchOnScreen,
+  useRereadShippedOnCountRise,
   useTreeFarmLineIsLive,
   useTreeFarmOnScreen,
 } from './tree-farm-live';
@@ -235,7 +236,9 @@ export function useTreeFarmShipped() {
   const { data: shipped } = trpc.treeFarm.getShipped.useQuery();
   // No push reached the list while every surface was off screen.
   const queryClient = useQueryClient();
-  useRefetchOnScreen(useCallback(() => refreshShippedList(queryClient), [queryClient]));
+  const reread = useCallback(() => refreshShippedList(queryClient), [queryClient]);
+  useRefetchOnScreen(reread);
+  useRereadShippedOnCountRise(useTreeFarmLineValue<number | null>(selectLineShipped, null), reread);
   const collectionId = shipped?.collectionId ?? undefined;
   const { images, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useQueryImages(
     { collectionId, limit: SHIPPED_PAGE, sort: ImageSort.RecentlyAdded },

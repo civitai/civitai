@@ -126,8 +126,7 @@ func (o SectionOptions) valid() bool {
 // GetSection is getCommentSection: one page of an entity's comments. Top-level comments are taken in
 // sort order, each costing one plus the replies opened under it; the page stops before the comment
 // that would pass Budget, and always holds at least one. Pinned comments lead the first page and
-// count toward the budget. mask nil is masking off (no masked copies, as with
-// `profanity-managed-list` off).
+// count toward the budget. mask nil is masking off (no masked copies).
 func GetSection(ctx context.Context, db Querier, e Entity, v Viewer, o SectionOptions, mask *profanity.Filter) (*Page, error) {
 	if !o.valid() {
 		return nil, &HandBack{Reason: ReasonOptions}

@@ -67,14 +67,18 @@ const mint429 = { ok: false, status: 429, json: async () => ({}) } as unknown as
 function TokenProbe({
   instanceId = INSTANCE_ID,
   devTunnel,
+  runningVersionSha,
 }: {
   instanceId?: string;
   devTunnel?: boolean;
+  runningVersionSha?: string | null;
 }) {
   const r = useBlockToken(
     { blockInstanceId: instanceId } as unknown as BlockInstall,
     context,
-    devTunnel === undefined ? undefined : { devTunnel }
+    devTunnel === undefined && runningVersionSha === undefined
+      ? undefined
+      : { devTunnel, runningVersionSha }
   );
   return (
     <div
@@ -546,6 +550,19 @@ describe('the dev-tunnel marker on the mint request', () => {
     renderWithProviders(<TokenProbe devTunnel={false} />);
     await waitForToken('tok_1');
     expect('devTunnel' in bodyOf(0)).toBe(false);
+  });
+
+  test('the running version is sent on the first mint AND on refresh, null included', async () => {
+    renderWithProviders(<TokenProbe runningVersionSha={null} />);
+    await waitForToken('tok_1');
+    expect(bodyOf(0)).toEqual({
+      blockInstanceId: INSTANCE_ID,
+      slotContext: context,
+      runningVersionSha: null,
+    });
+    await advance(REFRESH_AT_MS);
+    await waitForToken('tok_2');
+    expect(bodyOf(1).runningVersionSha).toBeNull();
   });
 });
 
