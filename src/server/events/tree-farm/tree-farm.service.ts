@@ -235,7 +235,8 @@ export async function placeOrnament({
   const result = await dbWrite.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TREE_FARM_PLACER_LOCK}::int, ${placerId}::int)`;
-    // Re-read here: the tick read these up to wallMs ago, and an "off" since then must win.
+    // Re-read here: the tick read these up to wallMs ago. An "off" committed before this read wins;
+    // one landing during this transaction does not (toggles do not take the placer lock).
     if (botHang) {
       const [civchan] = await tx.$queryRaw<{ on: boolean; optedOut: boolean }[]>`
         SELECT ((u.settings -> ${AUTO_HANG_SETTING}) ->> ${EVENT}) = 'true' AS on,

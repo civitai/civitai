@@ -161,7 +161,6 @@ export function useTreeFarmMine(enabled = true) {
   const query = trpc.treeFarm.getMine.useQuery(undefined, { enabled: enabled && !!currentUser });
   return { data: query.data ?? EMPTY_MINE, isLoading: query.isLoading };
 }
-/** Civchan's master switch and per-ornament toggles; each flips getMine at once and rolls back on error. */
 export function useTreeFarmAutoHangToggles() {
   const utils = trpc.useUtils();
   const patch = (fn: (a: TreeFarmAutoHang) => TreeFarmAutoHang) => {

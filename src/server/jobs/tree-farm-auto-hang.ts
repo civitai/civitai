@@ -6,6 +6,6 @@ export const treeFarmAutoHangJob = createJob(
   'tree-farm-auto-hang',
   '* * * * *',
   async () => runAutoHangTick(),
-  // Two ticks at once would each spend the same hour's budget.
+  // Keep the lock if the caller disconnects: an overlapping tick would spend the same hour's budget.
   { keepLockOnDisconnect: true }
 );

@@ -36,7 +36,7 @@ async function main() {
     if (target !== database) throw new Error(`--target=${target} but the database is ${database}`);
   }
 
-  // System accounts have ids below 1.
+  // System accounts have ids below 1, so start the windows at min(id) rather than 0.
   const [{ min, max }] = await dbWrite.$queryRaw<{ min: number | null; max: number | null }[]>`
     SELECT min(id) AS min, max(id) AS max FROM "User"
   `;
@@ -63,7 +63,9 @@ async function main() {
         )[0].n;
   }
   console.log(
-    `${execute ? 'Cleared' : 'Would clear'}: ${users} user opt-ins, ${rows} ornament opt-outs`
+    `${
+      execute ? 'Cleared' : 'Would clear'
+    }: ${users} users with a Civchan setting (on or off), ${rows} ornament opt-outs`
   );
 }
 

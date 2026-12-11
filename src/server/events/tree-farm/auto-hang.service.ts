@@ -156,7 +156,7 @@ export async function setOrnamentAutoHang(userId: number, cosmeticId: number, on
   return { cosmeticId, on };
 }
 
-/** The viewer's own state for the slice; read only while the UI flag is on. */
+/** The viewer's own state for the slice; read while the UI flag is on, or while they have her on. */
 export async function getMyAutoHang(userId: number) {
   const [[row], eligibility] = await Promise.all([
     dbWrite.$queryRaw<{ on: boolean; hungToday: number }[]>`

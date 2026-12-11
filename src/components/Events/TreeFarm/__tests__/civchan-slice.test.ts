@@ -11,7 +11,7 @@ const a = (over: Partial<Parameters<typeof civchanState>[0] & object>) => ({
   ...over,
 });
 
-describe('civchanState (the copy Civchan says, plan v8 Slice)', () => {
+describe('civchanState', () => {
   it('picks a line for each of the four states', () => {
     expect(civchanState(a({}))).toBe('offMany');
     expect(civchanState(a({ member: true, ornaments: 4 }))).toBe('offMember');
@@ -19,7 +19,7 @@ describe('civchanState (the copy Civchan says, plan v8 Slice)', () => {
     expect(civchanState(a({ on: true, eligible: false }))).toBe('ineligible');
   });
 
-  it('says nothing to an ineligible player who never turned her on, or with her UI flag off', () => {
+  it('says nothing to an ineligible player who never turned her on, or with no Civchan state', () => {
     expect(civchanState(a({ eligible: false }))).toBeNull();
     expect(civchanState(null)).toBeNull();
   });

@@ -51,7 +51,7 @@ export type TreeFarmMyOrnament = {
   hungToday: boolean;
 };
 
-/** Civchan's state for the viewer; null while her UI flag is off for them. */
+/** Civchan's state for the viewer; null while her UI flag is off for them, unless they have her on. */
 export type TreeFarmAutoHang = {
   on: boolean;
   eligible: boolean;
