@@ -194,6 +194,15 @@ type Config struct {
 	// `image.getGenerationData` on the public route (DESIGN.md §36). Off, every request there is the
 	// `generation-data-off` fallback, proxied to the Node app unchanged.
 	ServeGenerationData bool
+	// ServeAssociated is FEED_GO_SERVE_ASSOCIATED (default off): compute
+	// `model.getAssociatedResourcesCardData` on the public route (DESIGN.md §17). Off, every request
+	// there is the `model-associated-off` fallback, proxied to the Node app unchanged; the shadow runs
+	// either way.
+	ServeAssociated bool
+	// ServeAssociatedSignedIn is FEED_GO_SERVE_ASSOCIATED_SIGNED_IN (default off): with ServeAssociated,
+	// compute requests with a session too (DESIGN.md §17.5). Off, those are the
+	// `model-associated-signed-in` hand-back.
+	ServeAssociatedSignedIn bool
 	// GenerationDataResourcesLookup is FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP (default off): with
 	// ServeGenerationData, look an image-resources miss up on the replica as imageResourcesCache's
 	// lookupFn does (hydrate.ImageResourceLookup: only while image-resource-use-write reads off, for a
@@ -1112,6 +1121,8 @@ func Load() (*Config, error) {
 		ServeEngagedModels:               boolEnv("FEED_GO_SERVE_ENGAGED_MODELS", false),
 		ServeDonationGoal:                boolEnv("FEED_GO_SERVE_DONATION_GOAL", false),
 		ServeGenerationData:              boolEnv("FEED_GO_SERVE_GENERATION_DATA", false),
+		ServeAssociated:                  boolEnv("FEED_GO_SERVE_ASSOCIATED", false),
+		ServeAssociatedSignedIn:          boolEnv("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", false),
 		GenerationDataResourcesLookup:    boolEnv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", false),
 		GenerationDataComfy:              boolEnv("FEED_GO_GENERATION_DATA_COMFY", false),
 		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
