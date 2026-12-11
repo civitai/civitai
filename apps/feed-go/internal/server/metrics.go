@@ -249,6 +249,10 @@ type Metrics struct {
 	// back with the route's switch off (FEED_GO_V1_ANSWER_UNKNOWN_KEY, FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY).
 	// Seeded on the three v1 routes for every outcome, and on site-search for signed-out and off.
 	V1UnknownKey *prometheus.CounterVec
+	// OAuthAuditWrites counts the external-OAuth scope-usage audit rows image.getInfinite writes for the
+	// OAuth client calls it answers (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE), by result
+	// (feed_go_oauth_audit_writes_total: endpoint, result: OAuthAuditResults). Seeded on infinite.
+	OAuthAuditWrites *prometheus.CounterVec
 	// V1ModelsListSession counts the public `GET /api/v1/models` requests whose session cookie
 	// V1ListAnonSessions read, by what the cookie resolved to (feed_go_v1_models_list_session_total:
 	// endpoint, class: V1ModelsListSessionClasses), served or handed back alike, so the share a signed-in
@@ -626,6 +630,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_v1_unknown_key_total",
 			Help: "Public GET /api/v1/images, /api/v1/models and /api/v1/models/{id} requests, and public POST /api/search/* requests (feed_endpoint site-search), whose API key (Authorization header, or on the v1 routes a token query value) has no ApiKey row on the primary (a principal-cache miss filled with FEED_GO_BEARER_KEY_MISS_FILL that found none), by outcome: signed-out (the route's switch on, FEED_GO_V1_ANSWER_UNKNOWN_KEY or FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY: decided as signed out, as Node answers it), cookie (v1 only, on: a token query value sent with a session cookie, which may be the webhook token: handed back v1-unknown-key-cookie), off (the switch off: handed back under its usual reason). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "outcome"}),
+		OAuthAuditWrites: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_oauth_audit_writes_total",
+			Help: "External-OAuth scope-usage audit rows (block_scope_invocations, source external-oauth) written for the public image.getInfinite calls from an OAuth client's key this service answers (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE), by result: written, failed (the insert failed: logged, the answer unchanged), busy (too many inserts running: not written).",
+		}, []string{EndpointLabel, "result"}),
 		V1ModelsListSession: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_session_total",
 			Help: "Public GET /api/v1/models requests carrying a session cookie and no API credential, read with FEED_GO_V1_MODELS_SERVE_SESSION_ANON on, by what the cookie resolved to: unresolved (nobody: a token that does not verify, a revoked one, the moderation account's, a memorialized account's, or no cookie under the host's names: answered signed out), resolved (a user, FEED_GO_V1_MODELS_SERVE_SIGNED_IN off: handed back v1-models-session), banned (a banned user: handed back v1-models-session-banned, the app answers 403), error (the resolve fell back, e.g. a session-cache miss: handed back under its own reason), signed-in (a user, with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on: answered as that viewer, or handed back under a v1-models-signed-in-* reason; resolved is then never counted). Counted whatever the outcome.",
@@ -785,7 +793,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
@@ -840,6 +848,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		for _, o := range V1UnknownKeyOutcomes {
 			m.V1UnknownKey.WithLabelValues(e, o)
 		}
+	}
+	for _, r := range OAuthAuditResults {
+		m.OAuthAuditWrites.WithLabelValues(EndpointInfinite, r)
 	}
 	// Site search hands back every `?token=` unread, so its unknown key is never a cookie case.
 	for _, o := range []string{V1UnknownKeySignedOut, V1UnknownKeyOff} {

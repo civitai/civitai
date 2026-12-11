@@ -1257,12 +1257,13 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 		"FEED_GO_GETALL_SERVE_CREDENTIAL",
 		"FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY",
 		"FEED_GO_INFINITE_SERVE_OAUTH_KEY",
+		"FEED_GO_INFINITE_SERVE_BEARER_LATIN1",
 	}
 	read := func(c *Config) []bool {
 		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys,
 			c.InfiniteAnswerFeedRefused, c.InfiniteServeUsernameMiss, c.InfiniteAnswerInputSort,
 			c.InfiniteServeIncludeMetaSelect, c.InfiniteServeCredential, c.InfiniteServeCredentialPaths,
-			c.GetAllServeCredential, c.InfiniteAnswerUnknownKey, c.InfiniteServeOAuthKey}
+			c.GetAllServeCredential, c.InfiniteAnswerUnknownKey, c.InfiniteServeOAuthKey, c.InfiniteServeBearerLatin1}
 	}
 	for _, n := range names {
 		t.Setenv(n, "")
@@ -2362,6 +2363,29 @@ func TestLoadBearerLastUsedWrite(t *testing.T) {
 	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "without FEED_GO_API_KEY_WRITE_DATABASE_URL") {
 		t.Fatalf("without the writer's URL: %v, want the refusal", err)
+	}
+}
+
+// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE is off by default; on, Load refuses it without
+// FEED_GO_BEARER_LAST_USED_WRITE (the write pool it inserts through), and accepts it with that on.
+func TestLoadInfiniteOAuthAuditWrite(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "x://writer")
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "")
+	t.Setenv("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", "")
+	if c, err := Load(); err != nil || c.InfiniteOAuthAuditWrite {
+		t.Fatalf("default: %v, %v; want off", c, err)
+	}
+	t.Setenv("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", "true")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_INFINITE_OAUTH_AUDIT_WRITE is on without FEED_GO_BEARER_LAST_USED_WRITE") {
+		t.Fatalf("without the write pool: %v, want the refusal", err)
+	}
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "true")
+	if c, err := Load(); err != nil || !c.InfiniteOAuthAuditWrite {
+		t.Fatalf("with the write pool: %v, %v; want on", c, err)
 	}
 }
 

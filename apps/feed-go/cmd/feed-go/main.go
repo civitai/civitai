@@ -1752,6 +1752,8 @@ func run(log *slog.Logger) error {
 		// row read as no session, and its keys the app never caches decided as enforceTokenScope decides them.
 		InfiniteAnswerUnknownKey: cfg.InfiniteAnswerUnknownKey,
 		InfiniteServeOAuthKey:    cfg.InfiniteServeOAuthKey,
+		// FEED_GO_INFINITE_SERVE_BEARER_LATIN1: image.getInfinite's API keys holding a latin-1 byte read as the app reads them.
+		InfiniteServeBearerLatin1: cfg.InfiniteServeBearerLatin1,
 		// FEED_GO_GETALL_SERVE_CREDENTIAL: model.getAll's narrow-scope API keys decided here, as
 		// createContext and enforceTokenScope decide them, on every path that reads the key.
 		GetAllServeCredential: cfg.GetAllServeCredential,
@@ -1864,6 +1866,15 @@ func run(log *slog.Logger) error {
 				endpoint, strings.Join(server.ParityEndpoints, ", "))
 		}
 	}
+	// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE: the external-OAuth scope-usage audit row, through the write pool
+	// of the lastUsedAt write (nil outside it: eval mode, a frozen clock).
+	if cfg.InfiniteOAuthAuditWrite && lastUsed != nil {
+		srv.OAuthAudit = lastUsed
+		// Deferred after the pool's close, so it runs first: the rows in flight finish before it closes.
+		defer srv.WaitOAuthAudit()
+	}
+	log.Info("oauth scope-usage audit write", "FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", cfg.InfiniteOAuthAuditWrite,
+		"active", srv.OAuthAudit != nil)
 	srv.Parity = newServeParity(cfg.ServeParityRate, cfg.ServeParityRates, parityTarget, parityV1Target, prop)
 	log.Info("serve-side parity", "FEED_GO_SERVE_PARITY_SAMPLE_RATE", cfg.ServeParityRate,
 		"FEED_GO_SERVE_PARITY_ENDPOINT_RATES", cfg.ServeParityRates, "on", srv.Parity != nil,
@@ -1980,6 +1991,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", cfg.InfiniteServeCredentialPaths,
 		"FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY", cfg.InfiniteAnswerUnknownKey,
 		"FEED_GO_INFINITE_SERVE_OAUTH_KEY", cfg.InfiniteServeOAuthKey,
+		"FEED_GO_INFINITE_SERVE_BEARER_LATIN1", cfg.InfiniteServeBearerLatin1,
+		"FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", cfg.InfiniteOAuthAuditWrite,
 		"FEED_GO_GETALL_SERVE_CREDENTIAL", cfg.GetAllServeCredential,
 		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", cfg.InfiniteServeIncludeMetaSelect,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)

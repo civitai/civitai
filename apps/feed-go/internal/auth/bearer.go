@@ -434,15 +434,25 @@ func (k *cachedAPIKey) oauthClient() bool {
 
 // resolveBearer is getSessionFromBearerToken for an API key, followed by the parts of createContext and
 // enforceTokenScope that decide the viewer. (nil, nil) is signed out: the app's session is null, and
-// its cookies are not read. With uncacheable (ResolveOptions.Uncacheable) a key the app never caches is
-// read from its primary row (readPrincipalWith) and handed back as a scoped key marked Uncacheable.
-func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bool) (*SessionUser, error) {
+// its cookies are not read. With opts.Uncacheable a key the app never caches is
+// read from its primary row (readPrincipalWith) and handed back as a scoped key marked Uncacheable; with
+// opts.Latin1 a key holding a byte outside printable ASCII is read as the app reads it (latin1Bearer).
+func (r *Resolver) resolveBearer(ctx context.Context, key string, opts ResolveOptions) (*SessionUser, error) {
 	k := r.APIKeys
 	if strings.TrimSpace(k.Secret) == "" {
 		return nil, fallback.New("bearer-unconfigured")
 	}
 	if !plainToken(key) {
-		return nil, fallback.New("bearer-malformed")
+		if !opts.Latin1 {
+			return nil, fallback.New("bearer-malformed")
+		}
+		// getSessionFromBearerToken hashes `key.trim()`: the header's latin-1 characters, JS-trimmed,
+		// as UTF-8. Its `:` test reads the untrimmed key, which JS trim cannot change.
+		k, err := latin1Bearer(key)
+		if err != nil {
+			return nil, err
+		}
+		key = k
 	}
 	// A per-provider download token (`<provider>:<secret>`) never stands for a session.
 	if strings.Contains(key, ":") {
@@ -453,7 +463,7 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bo
 	}
 	now := k.now()
 	hash := SecretHash(key, k.Secret)
-	apiKey, err := k.readPrincipalWith(ctx, hash, now, uncacheable)
+	apiKey, err := k.readPrincipalWith(ctx, hash, now, opts.Uncacheable)
 	if err != nil {
 		return nil, err
 	}
@@ -472,7 +482,7 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bo
 	// and owner views (withModeratorRightsFor, credentialViews) and is held to each procedure's scope:
 	// handed back, carrying the key for a procedure that decides it (ScopedKeyOf).
 	if !apiKey.fullUserKey() {
-		return nil, withKeyHash(scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable, OAuthClient: apiKey.oauthClient()}}, hash)
+		return nil, withKeyHash(scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable, OAuthClient: apiKey.oauthClient(), ClientID: apiKey.clientID}}, hash)
 	}
 	return u, nil
 }

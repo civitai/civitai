@@ -166,8 +166,14 @@ func (s *Server) keyScopeViewer(ctx context.Context, r *http.Request, endpoint s
 	}
 	if k.OAuthClient {
 		// Admitted: the app writes the external-OAuth scope-usage audit row after the procedure settles
-		// (maybeRecordOauthScopeUsage). This service does not write it, so the app answers the call.
-		return nil, false, fallback.New(ReasonInfiniteOAuthAudit)
+		// (maybeRecordOauthScopeUsage). With FEED_GO_INFINITE_OAUTH_AUDIT_WRITE the request carries a
+		// pending row (ServeInfiniteHTTP), written here once the answer is (oauth_audit.go); without one,
+		// the app answers the call.
+		a := oauthAuditOf(ctx)
+		if a == nil || endpoint != EndpointInfinite {
+			return nil, false, fallback.New(ReasonInfiniteOAuthAudit)
+		}
+		a.admit(k.User.ID, k.ClientID)
 	}
 	if k.User.IsModerator {
 		// withModeratorRightsFor: a moderator on any key but a full-scope personal one reads as its user
@@ -199,7 +205,10 @@ func (s *Server) infiniteOAuthKey(endpoint string) bool {
 // comes back as the `bearer-scoped-key` hand-back marked Uncacheable (and OAuthClient when its row has
 // a clientId), instead of `bearer-key-uncacheable`.
 func (s *Server) keyResolve(ctx context.Context, r *http.Request, endpoint string) (*auth.SessionUser, error) {
-	return s.Resolver.ResolveWith(ctx, r, auth.ResolveOptions{Uncacheable: s.infiniteOAuthKey(endpoint)})
+	return s.Resolver.ResolveWith(ctx, r, auth.ResolveOptions{
+		Uncacheable: s.infiniteOAuthKey(endpoint),
+		Latin1:      endpoint == EndpointInfinite && s.InfiniteServeBearerLatin1,
+	})
 }
 
 // keyScopeRoute is what enforceTokenScope reads of one procedure: its requiredScope, and refuse, the
