@@ -92,6 +92,7 @@ import { deterministicBundleZip } from '~/server/services/blocks/bundle-zip';
 import type { ReleaseNotesDiff } from '~/server/services/blocks/app-release-notes.service';
 import { isPlatformOwnedPath } from '~/shared/utils/app-bundle-paths';
 import type { dbRead as DbReadClient } from '~/server/db/client';
+import type { SubmitAuth } from './first-party-autoship.logic';
 import { manifestDeclaresPage } from '~/shared/utils/app-manifest-page';
 import { isMatureContentRating } from '~/server/utils/server-domain';
 // Pure const (no env/Prisma) — the marketplace category taxonomy + type guard.
@@ -326,7 +327,7 @@ export type SubmitVersionParams = {
    */
   onBehalf?: OnBehalfSubmission;
   /** The credential the route authenticated (`submitAuthFromCredential`); recorded on the row. */
-  submitAuth?: import('./first-party-autoship.logic').SubmitAuth;
+  submitAuth?: SubmitAuth;
   /**
    * The developer's "What's new" for this version: optional plain text, at most
    * `OFFSITE_CHANGELOG_MAX` characters. Screened like the off-site changelog and stored in
@@ -3718,7 +3719,7 @@ async function listingFactsForRequests(
  */
 async function agentReviewSummariesForRequests(
   ids: string[],
-  db?: typeof import('~/server/db/client')['dbWrite']
+  db?: typeof DbReadClient
 ): Promise<Map<string, AgentReviewSummary>> {
   const out = new Map<string, AgentReviewSummary>();
   if (ids.length === 0) return out;
