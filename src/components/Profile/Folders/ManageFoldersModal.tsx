@@ -76,6 +76,7 @@ export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) 
     onSuccess: (folder) => {
       setNewName('');
       void utils.profileFolders.getAll.invalidate({ userId });
+      void utils.userProfile.overview.invalidate();
       setEntries((current) => [
         ...(current ?? []),
         {
@@ -96,7 +97,10 @@ export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) 
   });
   const setRows = trpc.profileFolders.setRows.useMutation({
     onSuccess: async () => {
-      await utils.profileFolders.getAll.invalidate({ userId });
+      await Promise.all([
+        utils.profileFolders.getAll.invalidate({ userId }),
+        utils.userProfile.overview.invalidate(),
+      ]);
       dialog.onClose();
     },
     onError: (error) =>

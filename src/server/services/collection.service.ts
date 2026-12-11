@@ -78,6 +78,7 @@ import {
   refreshHasReceivedReviews,
   tagIdsForImagesCache,
   userCollectionCountCache,
+  userFolderCountCache,
 } from '~/server/redis/caches';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
 import { REDIS_SYS_KEYS, sysRedis, withSysReadDeadline } from '~/server/redis/client';
@@ -2271,6 +2272,7 @@ export const upsertCollection = async ({
     // Count-cache refresh hits Redis — run it after the txn commits so it can't
     // add network latency to the interactive transaction's timeout budget.
     await userCollectionCountCache.refresh(updated.userId);
+    if (isFolder) await userFolderCountCache.refresh(updated.userId);
 
     if (nextRead === CollectionReadConfiguration.Public && currentCollection.read !== nextRead) {
       // Only restores posts the collection itself hid: the `unpublishedByCollection` marker, or a
@@ -2594,6 +2596,7 @@ export const upsertCollection = async ({
   });
 
   await userCollectionCountCache.refresh(userId);
+  if (asFolder) await userFolderCountCache.refresh(userId);
   await bustContestCollectionItemsCache([imageId]);
 
   if (collection.image && collection.image.ingestion === ImageIngestionStatus.Pending) {
@@ -3449,7 +3452,7 @@ export const deleteCollectionById = async ({
   const collectionDeleteFindArgs = {
     // Confirm the collection belongs to the user:
     where: { id, userId: isModerator ? undefined : userId },
-    select: { id: true, mode: true },
+    select: { id: true, mode: true, userId: true },
   } as const;
   const collection = await dbRead.collection
     .findFirstOrThrow(collectionDeleteFindArgs)
@@ -3487,6 +3490,8 @@ export const deleteCollectionById = async ({
     preventReplicationLag('collection', id),
     preventReplicationLag('userCollections', userId),
   ]);
+  if (collection.mode === CollectionMode.Folder)
+    await userFolderCountCache.refresh(collection.userId);
 
   return res;
 };
