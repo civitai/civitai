@@ -1,4 +1,5 @@
 import type { BlobArchiveOutput } from '@civitai/orchestration-client';
+import { TRAINING_RUN_WITHHELD_CODE } from '@civitai/shared/training-options';
 import { getWorkflow as clientGetWorkflow } from '@civitai/orchestration-client';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import type { StudioEpochArchiveInput } from '~/server/schema/training-studio-epoch-archive.schema';
@@ -16,6 +17,21 @@ import {
   throwServiceUnavailableError,
 } from '~/server/utils/errorHandling';
 import { usageLimits, type UsageLimitRef } from '~/shared/constants/usage-limits';
+
+/** A withheld run's refusal. */
+export class TrainingRunWithheldError extends TRPCError {
+  constructor() {
+    super({ code: 'FORBIDDEN', message: "This training's files aren't available." });
+  }
+}
+
+/** The endpoint's 403 body for a withheld run, or null for any other error. The Studio tells it
+ *  from an access-gate 403 by its `code`. */
+export function withheldRefusalBody(e: unknown) {
+  return e instanceof TrainingRunWithheldError
+    ? { error: e.message, code: TRAINING_RUN_WITHHELD_CODE }
+    : null;
+}
 
 /**
  * Training Studio's "download all" checkpoint zips, built on the site's own orchestrator credential
@@ -148,9 +164,7 @@ export async function createStudioEpochArchive(
   const workflow = await deps.readWorkflow(userId, workflowId);
   if (!workflow) throw throwNotFoundError('Training not found');
   assertArchivableParts(workflow, parts);
-  if (await deps.isWithheld(userId, workflowId, isModerator))
-    // FORBIDDEN (403): the Studio reads a 403 as withheld; UNAUTHORIZED would answer 401.
-    throw new TRPCError({ code: 'FORBIDDEN', message: "This training's files aren't available." });
+  if (await deps.isWithheld(userId, workflowId, isModerator)) throw new TrainingRunWithheldError();
 
   const archives: Array<BlobArchiveOutput & { archiveName: string }> = [];
   for (const { entries, archiveName } of parts)

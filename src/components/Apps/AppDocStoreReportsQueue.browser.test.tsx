@@ -36,6 +36,9 @@ const m = vi.hoisted(() => ({
   log: [] as Row[],
   bulkResult: { hidden: 0, skipped: 0, more: false },
   collections: [] as string[],
+  // The By app picker's listing search (`appListings.listAllListingsForModeration`).
+  listingInputs: [] as Record<string, unknown>[],
+  listings: [] as Row[],
 }));
 
 vi.mock('~/utils/notifications', async (importOriginal) => ({
@@ -154,7 +157,14 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   return {
     ...(await importOriginal<typeof TrpcMod>()),
     trpc: makeTrpcProxy(
-      {},
+      {
+        'appListings.listAllListingsForModeration': {
+          useQuery: (input: Record<string, unknown>) => {
+            m.listingInputs.push(input);
+            return { data: { items: m.listings, nextCursor: null }, isFetching: false };
+          },
+        },
+      },
       {
         apps: { mod: { docStore: strict(docStore, 'apps.mod.docStore') } },
         useUtils: () => {
@@ -250,6 +260,8 @@ beforeEach(() => {
   m.log = [];
   m.bulkResult = { hidden: 0, skipped: 0, more: false };
   m.collections = ['posts', 'board'];
+  m.listingInputs = [];
+  m.listings = [];
 });
 
 describe('AppDocStoreReportsQueue', () => {
@@ -473,10 +485,10 @@ describe('AppDocStoreBrowse', () => {
     await expect.poll(() => rows.elements().length).toBe(2);
     await expect.element(rows.first()).toHaveTextContent('posts/k-new');
     await expect.element(rows.first()).toHaveTextContent('3 reports');
+    // hidden.at, not createdAt (Oct 1) or updatedAt (Oct 2); the suite runs in UTC.
     await expect
       .element(page.getByTestId('app-storage-row-hidden'))
-      .toHaveTextContent('Hidden by mod-z (#7123)');
-    await expect.element(page.getByTestId('app-storage-row-hidden')).toHaveTextContent('2026');
+      .toHaveTextContent('Hidden by mod-z (#7123) · Oct 5, 2026 06:07');
     expect(m.browseCalls).toStrictEqual([FIRST]);
   });
 
@@ -492,11 +504,21 @@ describe('AppDocStoreBrowse', () => {
       .toStrictEqual({ appBlockId: APP_ID, collection: 'notes', status: 'all' });
   });
 
-  test('without an app it shows the picker, which opens the entered app', async () => {
+  test('without an app it shows a searchable picker that opens the chosen app by its block id', async () => {
+    m.listings = [
+      { id: 'apl_POSE', name: 'Pose Studio', kind: 'onsite', appBlockId: 'apb_POSE1' },
+      { id: 'apl_LINK', name: 'Offsite Link', kind: 'offsite', appBlockId: null },
+      { id: 'apl_BOARD', name: 'Board Game', kind: 'onsite', appBlockId: 'apb_BOARD2' },
+    ];
     const { onOpenApp } = mountBrowse(null);
-    await userEvent.fill(page.getByTestId('app-storage-app-input'), '  apb_TYPED4  ');
-    await userEvent.click(page.getByRole('button', { name: 'Open' }));
-    expect(onOpenApp).toHaveBeenCalledWith('apb_TYPED4');
+    await expect.element(page.getByTestId('app-storage-picker')).toBeVisible();
+    await page.getByRole('textbox', { name: 'App' }).click();
+    await expect.element(page.getByRole('option', { name: 'Pose Studio' })).toBeVisible();
+    // An off-site listing has no block to open.
+    expect(page.getByRole('option', { name: 'Offsite Link' }).elements()).toHaveLength(0);
+    await page.getByRole('option', { name: 'Board Game' }).click();
+    await expect.poll(() => onOpenApp.mock.calls).toStrictEqual([['apb_BOARD2']]);
+    expect(m.listingInputs[0]).toStrictEqual({ limit: 25, kind: 'onsite' });
     expect(m.browseCalls).toStrictEqual([]);
   });
 

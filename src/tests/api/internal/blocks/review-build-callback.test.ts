@@ -33,13 +33,21 @@ const {
   mockRedisDel,
   mockSuperseded,
   mockRecordAttempt,
+  mockQueryRaw,
 } = vi.hoisted(() => {
   const SECRET = 'test-build-callback-secret';
   return {
     SECRET,
     mockEnvStore: { BLOCK_BUILD_CALLBACK_SECRET: SECRET } as Record<string, unknown>,
     // `bootCheck`: the `app-blocks-review-boot-check` variant (null = absent → off).
-    mockFlag: { enabled: true, sharedServer: false, bootCheck: null as string | null },
+    mockFlag: {
+      enabled: true,
+      sharedServer: false,
+      bootCheck: null as string | null,
+      artifactDigest: false,
+    },
+    // The artifact-digest store's one statement (a raw UPDATE ... RETURNING the previous pair).
+    mockQueryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => []),
     mockRelease: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
     mockReviewUnpublish: vi.fn(async (..._a: unknown[]) => ({ name: 'review-unpub-1' })),
     mockTriggerApplyReview: vi.fn(async () => ({ name: 'review-apply-1' })),
@@ -92,6 +100,8 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
       ? mockFlag.enabled
       : flag === 'app-blocks-review-shared-server'
       ? mockFlag.sharedServer
+      : flag === 'app-blocks-artifact-digest'
+      ? mockFlag.artifactDigest
       : false
   ),
   getFliptVariant: vi.fn(async (flag: string) =>
@@ -100,7 +110,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 }));
 vi.mock('~/server/db/client', () => ({
   dbRead: { appBlockPublishRequest: { findUnique: mockFindUnique } },
-  dbWrite: {},
+  dbWrite: { $queryRaw: mockQueryRaw },
 }));
 vi.mock('~/server/redis/client', () => ({
   redis: { setNxKeepTtlWithEx: mockSetNx, del: mockRedisDel },
@@ -1695,5 +1705,125 @@ describe('settlePublishedReview: the review boot check', () => {
     expect((writtenDetail('preview-failed') as { error: string }).error).toBe(
       DIRECT_UNREACHABLE_ERROR
     );
+  });
+});
+
+describe('artifact digest of a passed review build (record only, flag app-blocks-artifact-digest)', () => {
+  const D1 = `sha256:${'1'.repeat(64)}`;
+  const D2 = `sha256:${'2'.repeat(64)}`;
+  const OTHER_SHA = 'b'.repeat(40);
+
+  beforeEach(() => {
+    mockFlag.enabled = true;
+    mockFlag.artifactDigest = true;
+    mockSetNx.mockResolvedValue(true);
+    mockQueryRaw.mockReset();
+    mockQueryRaw.mockResolvedValue([]);
+  });
+  afterEach(() => {
+    mockFlag.artifactDigest = false;
+    vi.clearAllMocks();
+  });
+
+  const body = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      mode: 'review',
+      ts: nowTs(),
+      slug: SLUG,
+      sha: SHA,
+      publishRequestId: PUBREQ,
+      imageRef: expectedReviewImageRef(SLUG, SHA),
+      status: 'Succeeded',
+      artifactDigest: D1,
+      ...over,
+    });
+  const run = async (raw: string) => {
+    const { req, res } = makeReqRes(raw);
+    await handler(req, res);
+    return res;
+  };
+  const deployingDetail = () =>
+    (mockMarkPreview.mock.calls as unknown as unknown[][]).find(
+      (c) => c[1] === 'preview-deploying'
+    )?.[2] as Record<string, unknown> | undefined;
+  /** The digest-store statements: their SQL text and bound values. */
+  const digestWrites = () =>
+    (mockQueryRaw.mock.calls as unknown as [TemplateStringsArray, ...unknown[]][])
+      .filter(([sql]) => sql.join('?').includes('reviewed_artifact_digest'))
+      .map(([, ...values]) => values);
+
+  it('stores the digest and the review commit, and starts the bounded history', async () => {
+    const res = await run(body());
+    expect(res.statusCode).toBe(200);
+    // Bound to the request id AND the callback's own slug (a request of another app records nothing).
+    expect(digestWrites()).toEqual([[PUBREQ, SLUG, D1, SHA]]);
+    expect(deployingDetail()?.buildDigests).toEqual([
+      { sha: SHA, digest: D1, at: expect.any(String) },
+    ]);
+    expect(deployingDetail()).not.toHaveProperty('nondeterministicBuild');
+  });
+
+  it('warns when the stored digest of the SAME commit differs (non-deterministic build)', async () => {
+    mockQueryRaw.mockResolvedValueOnce([{ digest: D2, sha: SHA }]);
+    await run(body());
+    expect(deployingDetail()?.nondeterministicBuild).toBe(true);
+  });
+
+  it('does not warn when the stored digest belongs to a DIFFERENT commit', async () => {
+    mockQueryRaw.mockResolvedValueOnce([{ digest: D2, sha: OTHER_SHA }]);
+    await run(body());
+    expect(deployingDetail()).not.toHaveProperty('nondeterministicBuild');
+  });
+
+  it('warns from the carried history even when nothing was stored before', async () => {
+    mockFindUnique.mockResolvedValueOnce({
+      deployDetail: JSON.stringify({
+        url: 'https://x/y',
+        buildDigests: [{ sha: SHA, digest: D2, at: '2026-12-10T00:00:00.000Z' }],
+      }),
+      status: 'pending',
+      deployState: 'preview-building',
+    });
+    await run(body());
+    expect(deployingDetail()?.nondeterministicBuild).toBe(true);
+    expect((deployingDetail()?.buildDigests as unknown[]).length).toBe(2);
+  });
+
+  it('a malformed digest is ignored: no write, no history, the callback still succeeds', async () => {
+    const res = await run(body({ artifactDigest: `sha256:${'Z'.repeat(64)}` }));
+    expect(res.statusCode).toBe(200);
+    expect(digestWrites()).toEqual([]);
+    expect(deployingDetail()).not.toHaveProperty('buildDigests');
+  });
+
+  it('a FAILED build records nothing, whatever it sent', async () => {
+    await run(body({ status: 'Failed' }));
+    expect(digestWrites()).toEqual([]);
+  });
+
+  it('flag off: nothing is read or written and the detail is the one written without a digest', async () => {
+    mockFlag.artifactDigest = false;
+    // Both runs stamp `verifiedAt` from the clock: pin it so the two details are comparable.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-10T12:00:00.000Z') });
+    await run(body());
+    const withDigest = deployingDetail();
+    expect(digestWrites()).toEqual([]);
+    mockMarkPreview.mockClear();
+    await run(body({ artifactDigest: undefined }));
+    vi.useRealTimers();
+    expect(withDigest).toEqual(deployingDetail());
+    expect(withDigest).not.toHaveProperty('buildDigests');
+  });
+
+  it('columns not migrated yet (42703): the callback succeeds and the history is still kept', async () => {
+    mockQueryRaw.mockRejectedValueOnce(
+      Object.assign(new Error('column "reviewed_artifact_digest" does not exist'), {
+        code: '42703',
+      })
+    );
+    const res = await run(body());
+    expect(res.statusCode).toBe(200);
+    expect(mockTriggerApplyReview).toHaveBeenCalled();
+    expect(deployingDetail()?.buildDigests).toHaveLength(1);
   });
 });

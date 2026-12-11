@@ -220,7 +220,9 @@ const GUARD_CALL_SITE_LEDGER = [
   // spelled inline.
   'persistUploadedGenerationSource',
   'pollWorkflow',
-  'publishGenerationOutputs',
+  // The publish preamble: `publishGenerationOutputs` and `publishGenerationOutputsStanding` both
+  // reach the guard through it and nothing else, router-local like the preambles above.
+  'authorizePublishRequest',
   'queryAppWorkflows',
   'submitWorkflow',
   'updateUserSettings',
@@ -289,7 +291,9 @@ const BRIDGE_INPUT_LEDGER = [
   // A picked generation source (the upload picker, a single OPEN_MEDIA_UPLOAD image) kept as a
   // private scanned row; calls the guard directly.
   'persistUploadedGenerationSource',
+  // The two publish procedures, via `authorizePublishRequest`, above.
   'publishGenerationOutputs',
+  'publishGenerationOutputsStanding',
   'queryAppWorkflows',
   'submitWorkflow',
   'updateUserSettings',

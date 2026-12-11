@@ -1,4 +1,5 @@
 import { getLockedVersionIds } from '~/server/services/weights-lock.service';
+import { moveOwnerStatements } from '~/server/services/content-owner';
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
 import {
   MINOR_FLAG_SNAPSHOT_KEY,
@@ -9643,16 +9644,11 @@ export async function transferModelOwnership({
       where: { modelId: { in: modelIds } },
       data: { userId: targetUserId },
     }),
-    dbWrite.$executeRaw`
-      UPDATE "Post"
-      SET "userId" = ${targetUserId}
-      WHERE id = ANY(${affectedPostIds}::int[])
-    `,
-    dbWrite.$executeRaw`
-      UPDATE "Image"
-      SET "userId" = ${targetUserId}
-      WHERE id = ANY(${affectedImageIds}::int[])
-    `,
+    ...moveOwnerStatements(dbWrite, {
+      postIds: affectedPostIds,
+      imageIds: affectedImageIds,
+      userId: targetUserId,
+    }),
     // DELETED, not moved: ownerId records who spent an allowance, so moving it charges the recipient
     // for a pricing they never made. Leaving it is worse — the key is the entity alone, so the row is
     // both unreleasable (owner mismatch) and un-insertable, letting the recipient re-price that version

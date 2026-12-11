@@ -60,6 +60,7 @@ import { canOpenListingAuthoringPage } from '~/shared/constants/app-capabilities
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
+import { shortArtifactDigest } from '~/shared/utils/app-artifact-digest';
 import { ReviewerByline, type DecisionReviewerView } from '~/components/Apps/ReviewerByline';
 import { reviewThreadDeveloperUrl } from '~/shared/utils/app-review-thread';
 
@@ -181,6 +182,27 @@ function ListingCover({
  * The predicate is therefore `canOpenListingAuthoringPage` itself, called directly rather
  * than wrapped: one rule, one place, and no second name to drift from it.
  */
+/**
+ * The output digest a moderator approved for the version this app serves
+ * (`~/shared/utils/app-artifact-digest`), so an author can check that what serves is what was
+ * reviewed. Only present while the `app-blocks-artifact-digest` flag is on; record only for now.
+ */
+function AppArtifactDigestLine({ row }: { row: MyAppRow }) {
+  const approved = row.artifactDigest?.approvedShadow;
+  if (!approved) return null;
+  return (
+    <Text
+      size="xs"
+      c="dimmed"
+      ff="monospace"
+      title={approved}
+      data-testid={`apps-mine-artifact-digest-${row.appListingId}`}
+    >
+      approved build {shortArtifactDigest(approved)}
+    </Text>
+  );
+}
+
 function ListingName({ row }: { row: MyAppRow }) {
   if (canOpenListingAuthoringPage(row.status)) {
     return (
@@ -400,6 +422,7 @@ function AppTableRow(props: RowRenderProps) {
               <Text size="xs" c="dimmed">
                 {row.slug}
               </Text>
+              <AppArtifactDigestLine row={row} />
               <WorkOnAppRowLink row={row} />
             </Stack>
           </Group>
@@ -444,6 +467,7 @@ function AppCardRow(props: RowRenderProps) {
             <Text size="xs" c="dimmed">
               {row.slug}
             </Text>
+            <AppArtifactDigestLine row={row} />
             <WorkOnAppRowLink row={row} />
           </Stack>
           <ListingCover row={row} onOpenMedia={props.onOpenMedia} />

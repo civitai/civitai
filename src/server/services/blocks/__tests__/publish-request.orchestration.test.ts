@@ -1,10 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ManifestSubmitValidation from '~/server/services/blocks/manifest-submit-validation';
+import type * as FliptClient from '~/server/flipt/client';
 // Submit-time deep manifest validation is pinned in publish-request.submitValidation.test.ts;
 // this file's fixtures are not full manifests, so that seam is a no-op here (approve's own
 // validator is untouched).
 const { mockRevokeOrchestratorTokens } = vi.hoisted(() => ({
   mockRevokeOrchestratorTokens: vi.fn(async (_a: { userId: number }) => undefined),
+}));
+// The `app-blocks-artifact-digest` flag, per test (default off); every other flag answers as the
+// real client does here (unconfigured: false).
+const { artifactDigestFlag } = vi.hoisted(() => ({ artifactDigestFlag: { on: false } }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: async (flag: string) =>
+    flag === 'app-blocks-artifact-digest' ? artifactDigestFlag.on : false,
 }));
 vi.mock('~/server/services/orchestrator/civitai', () => ({
   revokeCivitaiUserTokens: mockRevokeOrchestratorTokens,
@@ -2460,6 +2469,40 @@ describe('approveRequest', () => {
     expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
     expect(mockForgejo.createRepoFromTemplate).not.toHaveBeenCalled();
     expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
+  });
+
+  describe('the approved artifact digest (flag app-blocks-artifact-digest)', () => {
+    // Slice 1 never writes the write-once, later-binding `approved_artifact_digest`: approve does
+    // not carry the digest the moderator saw yet. The non-binding shadow is the frozen reviewed
+    // digest (artifact-digest.service), so approve writes no digest statement at all.
+    const digestStatements = () =>
+      (mockDbWrite.$queryRaw.mock.calls as unknown as [TemplateStringsArray, ...unknown[]][])
+        .filter(([sql]) => Array.isArray(sql) && sql.join('?').includes('_artifact_'))
+        .map(([sql]) => sql.join('?'));
+    const approve = async () => {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+      mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+      mockBundleBuffer.current = await makeValidBundle();
+      return approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+    };
+    afterEach(() => {
+      artifactDigestFlag.on = false;
+    });
+
+    it('flag on: approve leaves approved_artifact_digest unwritten and still builds', async () => {
+      artifactDigestFlag.on = true;
+      mockDbWrite.$queryRaw.mockClear();
+      await expect(approve()).resolves.toMatchObject({ isFirstVersion: true });
+      expect(digestStatements()).toEqual([]);
+      expect(mockTriggerBuild).toHaveBeenCalled();
+    });
+
+    it('flag off: approve writes no digest', async () => {
+      mockDbWrite.$queryRaw.mockClear();
+      await expect(approve()).resolves.toMatchObject({ isFirstVersion: true });
+      expect(digestStatements()).toEqual([]);
+    });
   });
 
   it.each(['my-app', 'ab-c-d', 'plainapp'])('approves a first version of %s', async (slug) => {

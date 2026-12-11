@@ -1779,6 +1779,7 @@ model ModActivity {
   @@index([entityType, entityId, createdAt])
   @@index([userId, createdAt])
   @@index([createdAt])
+  @@index([activity, createdAt])
 }
 
 /// Which moderator is answering a Civitai Moderation thread, so two never reply at once. Expires
@@ -3235,6 +3236,10 @@ model AppBlock {
   actionsRepository                String?   @map("actions_repository") // @no-type
   actionsRepositoryLinkedByUserId  Int?      @map("actions_repository_linked_by_user_id") // @no-type
   actionsRepositoryLinkedAt        DateTime? @map("actions_repository_linked_at") @db.Timestamptz(6) // @no-type
+  // The artifact digest the app serves after its last successful live deploy (see
+  // `AppBlockPublishRequest.shippedArtifactDigest`). Manual-apply and no-type (raw SQL only, in
+  // artifact-digest.service.ts); migration `20280120120000_app_block_artifact_digest`.
+  currentArtifactDigest            String?   @map("current_artifact_digest") // @no-type
 
   // F-E E3 marketplace browse metadata — platform-controlled, mod-assigned at
   // review (NOT manifest/publisher fields, to avoid SEO gaming + the SDK/npm
@@ -3582,6 +3587,15 @@ model AppBlockPublishRequest {
   actionsRunWorkflowRef          String? @map("actions_run_workflow_ref") // @no-type
   actionsRunRepositoryVisibility String? @map("actions_run_repository_visibility") // @no-type
   actionsRunId                   String? @map("actions_run_id") // @no-type
+  // ARTIFACT DIGEST of the built output (`~/shared/utils/app-artifact-digest`): the latest passed
+  // review build's, the review commit it was built from, the one frozen at approve (write-once in
+  // the database) and the live build's. Recorded and compared, not enforced. Manual-apply and
+  // no-type (raw SQL only, in artifact-digest.service.ts); migration
+  // `20280120120000_app_block_artifact_digest`.
+  reviewedArtifactDigest         String? @map("reviewed_artifact_digest") // @no-type
+  reviewedArtifactSourceSha      String? @map("reviewed_artifact_source_sha") // @no-type
+  approvedArtifactDigest         String? @map("approved_artifact_digest") // @no-type
+  shippedArtifactDigest          String? @map("shipped_artifact_digest") // @no-type
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   assistantTrace        AppPublishRequestTrace?
@@ -5320,6 +5334,12 @@ model AppUserScopeGrant {
   /// 20271116180000). Read only through `readConfirmWithinLimit`, never in a shared grant
   /// select, so a database without it breaks no other grant read.
   confirmWithinLimitMaxJob Int? @map("confirm_within_limit_max_job")
+  /// The app version key (`publishStandingVersionKey`) the viewer opted in on to publish this
+  /// app's outputs to its shared grid without a per-publish confirm; NULL = not opted in. A new
+  /// approved version no longer matches, so the opt-in lapses. MANUALLY APPLIED (migration
+  /// 20280116190000). Read only by the publish-standing functions in scope-grant.service, never in
+  /// a shared grant select.
+  publishStandingVersion String? @map("publish_standing_version")
 
   @@unique([userId, appBlockId], map: "app_user_scope_grants_user_app_uniq")
   @@map("app_user_scope_grants")
@@ -7564,8 +7584,8 @@ model Bounty {
   user                    User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
   name                    String // Locked after created
   description             String
-  startsAt                DateTime        @db.Date
-  expiresAt               DateTime        @db.Date // Locked after created
+  startsAt                DateTime
+  expiresAt               DateTime // Locked after created
   createdAt               DateTime        @default(now())
   updatedAt               DateTime        @updatedAt
   details                 Json?

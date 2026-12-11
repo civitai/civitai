@@ -26,10 +26,8 @@ import type { RouterOutput } from '~/types/router';
  * procedures (`apps.mod.docStore.*`), so the review dialog, the reason gate and the action wiring
  * live here once. The dialog shows the document's data as JSON text; it renders no media.
  *
- * Actions live in the review dialog, not on a list row, and send the revision of the document
- * the dialog SHOWS: the store refuses them if the document changed since, so a moderator can
- * never act on content they have not seen. Every action requires a reason, written to the
- * moderation audit log; the dialog also shows that log for the document.
+ * Actions live in the review dialog, not on a list row. Every action requires a reason, written
+ * to the moderation audit log; the dialog also shows that log for the document.
  */
 
 type Doc = RouterOutput['apps']['mod']['docStore']['get'];

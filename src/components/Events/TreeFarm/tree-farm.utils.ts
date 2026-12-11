@@ -191,3 +191,6 @@ export function rewardLabel(name: string, type: string | null, rungId?: string) 
   const kind = [animated && 'Animated', type && REWARD_KINDS[type]].filter(Boolean).join(' ');
   return { title: name.replace(ANIMATED_SUFFIX, ''), kind: kind || null };
 }
+
+/** A private tree's invite page; the code is the only thing that finds it. */
+export const privateTreePath = (code: string) => `/events/treefarm2026/tree/${code}`;

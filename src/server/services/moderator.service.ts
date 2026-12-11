@@ -266,7 +266,10 @@ type PublishRequestHoldModActivity = {
 
 type PublishRequestModActivity = {
   entityType: 'publishRequest';
-  activity: 'publishRequestAgentReviewOverride';
+  activity:
+    | 'publishRequestAgentReviewOverride'
+    | 'publishRequestFirstPartyAutoApprove'
+    | 'publishRequestFirstPartyAutoshipClaim';
 };
 
 type CommentV3ModActivity = {

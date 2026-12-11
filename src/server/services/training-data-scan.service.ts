@@ -150,6 +150,8 @@ export async function submitTrainingDataScan(
   const identity = sourceIdentity(source.headers);
   const size = Number(source.headers.get('content-length'));
   try {
+    if (source.status === 404 || source.status === 410)
+      throw new TrainingDataSourceUnreadable(`Training data source unreadable: ${source.status}`);
     if (!source.ok || !source.body)
       throw new Error(`Training data source unreadable: ${source.status}`);
     if (!(size > 0)) throw new TrainingDataSourceUnreadable('Training data source has no length');

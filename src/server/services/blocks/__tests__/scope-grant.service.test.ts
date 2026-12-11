@@ -19,6 +19,7 @@ const { mockDb } = vi.hoisted(() => {
       create: vi.fn<(...args: any[]) => Promise<any>>(),
       update: vi.fn<(...args: any[]) => Promise<any>>(),
     },
+    appBlock: { findUnique: vi.fn<(...args: any[]) => Promise<any>>() },
   };
   return { mockDb: db };
 });
@@ -1713,6 +1714,124 @@ describe('scope-grant.service', () => {
       expect(mockDb.appUserScopeGrant.update.mock.calls[1][0].data).toMatchObject({
         revokedScopes: [SPEND],
       });
+    });
+  });
+
+  // The opt-in to publishing to an app's shared grid without asking lapses the same way, and is
+  // bound to the app's approved version.
+  describe('publish_standing_version', () => {
+    const SPEND = 'ai:write:budgeted';
+    const missing = (column: string) =>
+      Object.assign(
+        new Error(
+          `The column \`app_user_scope_grants.${column}\` does not exist in the current database.`
+        ),
+        { code: 'P2022' }
+      );
+
+    it('is cleared by a re-consent that grants spending', async () => {
+      mockDb.appUserScopeGrant.findUnique.mockResolvedValueOnce({ id: 'g', grantedScopes: [] });
+      mockDb.appUserScopeGrant.update.mockResolvedValueOnce({});
+      const { recordScopeGrant } = await import('../scope-grant.service');
+      await recordScopeGrant({ userId: 1, appBlockId: 'ab_x', version: '1', scopes: [SPEND] });
+      expect(mockDb.appUserScopeGrant.update.mock.calls[0][0].data).toMatchObject({
+        publishStandingVersion: null,
+      });
+    });
+
+    it('is cleared by a revoke of spending', async () => {
+      mockDb.appUserScopeGrant.findUnique.mockResolvedValueOnce({
+        id: 'g',
+        grantedScopes: [SPEND, 'user:read:self'],
+        revokedScopes: [],
+        revokedAt: null,
+      });
+      mockDb.appUserScopeGrant.update.mockResolvedValueOnce({});
+      const { revokeScopes } = await import('../scope-grant.service');
+      await revokeScopes({ userId: 1, appBlockId: 'ab_x', scopes: [SPEND] });
+      expect(mockDb.appUserScopeGrant.update.mock.calls[0][0].data).toMatchObject({
+        publishStandingVersion: null,
+      });
+    });
+
+    it('control: a revoke of another scope leaves it unnamed', async () => {
+      mockDb.appUserScopeGrant.findUnique.mockResolvedValueOnce({
+        id: 'g',
+        grantedScopes: [SPEND, 'user:read:self'],
+        revokedScopes: [],
+        revokedAt: null,
+      });
+      mockDb.appUserScopeGrant.update.mockResolvedValueOnce({});
+      const { revokeScopes } = await import('../scope-grant.service');
+      await revokeScopes({ userId: 1, appBlockId: 'ab_x', scopes: ['user:read:self'] });
+      expect(mockDb.appUserScopeGrant.update.mock.calls[0][0].data).not.toHaveProperty(
+        'publishStandingVersion'
+      );
+    });
+
+    it('before its migration, the revoke still lands and still clears the other opt-in', async () => {
+      mockDb.appUserScopeGrant.findUnique.mockResolvedValueOnce({
+        id: 'g',
+        grantedScopes: [SPEND],
+        revokedScopes: [],
+        revokedAt: null,
+      });
+      mockDb.appUserScopeGrant.update
+        .mockRejectedValueOnce(missing('publish_standing_version'))
+        .mockResolvedValueOnce({});
+      const { revokeScopes } = await import('../scope-grant.service');
+      await revokeScopes({ userId: 1, appBlockId: 'ab_x', scopes: [SPEND] });
+      expect(mockDb.appUserScopeGrant.update).toHaveBeenCalledTimes(2);
+      const retried = mockDb.appUserScopeGrant.update.mock.calls[1][0].data;
+      expect(retried).not.toHaveProperty('publishStandingVersion');
+      expect(retried).toMatchObject({ confirmWithinLimitMaxJob: null, revokedScopes: [SPEND] });
+    });
+
+    it('with neither column, the revoke still lands, naming neither', async () => {
+      mockDb.appUserScopeGrant.findUnique.mockResolvedValueOnce({
+        id: 'g',
+        grantedScopes: [SPEND],
+        revokedScopes: [],
+        revokedAt: null,
+      });
+      mockDb.appUserScopeGrant.update
+        .mockRejectedValueOnce(missing('confirm_within_limit_max_job'))
+        .mockRejectedValueOnce(missing('publish_standing_version'))
+        .mockResolvedValueOnce({});
+      const { revokeScopes } = await import('../scope-grant.service');
+      await revokeScopes({ userId: 1, appBlockId: 'ab_x', scopes: [SPEND] });
+      expect(mockDb.appUserScopeGrant.update).toHaveBeenCalledTimes(3);
+      const last = mockDb.appUserScopeGrant.update.mock.calls[2][0].data;
+      expect(last).not.toHaveProperty('publishStandingVersion');
+      expect(last).not.toHaveProperty('confirmWithinLimitMaxJob');
+    });
+
+    it('an opt-in binds only to the version the viewer’s tab is running', async () => {
+      const app = { currentVersionSha: 'new', version: '2', approvedScopes: [SPEND] };
+      mockDb.appBlock.findUnique.mockResolvedValue(app);
+      const { readAppPublishStandingVersionKey, publishStandingVersionKey } = await import(
+        '../scope-grant.service'
+      );
+      expect(await readAppPublishStandingVersionKey('ab_x', { runningSha: 'old' })).toBeNull();
+      expect(await readAppPublishStandingVersionKey('ab_x', { runningSha: 'new' })).toBe(
+        publishStandingVersionKey(app)
+      );
+      expect(await readAppPublishStandingVersionKey('ab_x')).toBe(publishStandingVersionKey(app));
+    });
+
+    it('the version key changes with every new approved version and with the scope set', async () => {
+      const { publishStandingVersionKey } = await import('../scope-grant.service');
+      const base = { currentVersionSha: 'aaa', version: '1.0.0', approvedScopes: ['b', 'a'] };
+      const key = publishStandingVersionKey(base);
+      expect(publishStandingVersionKey({ ...base, approvedScopes: ['a', 'b', 'a'] })).toBe(key);
+      expect(publishStandingVersionKey({ ...base, currentVersionSha: 'bbb' })).not.toBe(key);
+      expect(publishStandingVersionKey({ ...base, approvedScopes: ['a'] })).not.toBe(key);
+      expect(publishStandingVersionKey({ ...base, approvedScopes: ['a', 'b', 'c'] })).not.toBe(key);
+      // Before an app has a sha, its version string is the version.
+      const noSha = { ...base, currentVersionSha: null };
+      expect(publishStandingVersionKey({ ...noSha, version: '1.0.1' })).not.toBe(
+        publishStandingVersionKey(noSha)
+      );
     });
   });
 });

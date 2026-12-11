@@ -139,6 +139,9 @@ export default AuthedEndpoint(
         // carries no moderator rights here either (`withModeratorRightsFor`), as on the CLI route.
         submitterIsModerator: !!withModeratorRightsFor(user, getRequestCredential(req))
           ?.isModerator,
+        submitAuth: (
+          await import('~/server/services/blocks/first-party-autoship.logic')
+        ).submitAuthFromCredential(getRequestCredential(req), session),
         // #4059 — pass the client's provenance CLAIM through untouched. Absent
         // stays absent; the service must not invent a value.
         sourceCommit: parsed.data.sourceCommit,

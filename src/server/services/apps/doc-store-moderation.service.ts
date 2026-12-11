@@ -28,18 +28,8 @@
 // Reading a document is not audited: a shared document is readable by every viewer of
 // the app, so a moderator reading it reads nothing private.
 //
-// PER-APP BROWSE ("Moderate this app" in the app chrome → `/apps/review?tab=storage-reports&
-// view=app`): `listAppStorageDocs` pages one collection of one app's shared documents, most
-// recently updated first, reported or not; `bulkHideByAuthor` hides one author's visible
-// documents in that collection, each through the same audited hide as a single hide;
-// `listAppStorageModActions` reads the audit rows above back as the app's action log (who hid,
-// unhid, dismissed or deleted what), so a deleted document's history outlives it. Each names
-// exactly one app, like a single action. The collection is required, so every browse read is an
-// index range (`doc_updated_idx`), never a sort of the whole app.
-//
-// DB SAFETY: the queue reads at most `DOC_STORE_APP_CONCURRENCY` apps at once, each under a
-// statement timeout, within `MOD_QUEUE_DEADLINE_MS` overall (`doc-store-per-app.ts`); the browse
-// and the bulk hide's listing run under the same statement timeout.
+// Collection is required so every browse read is a `doc_updated_idx` range, never a sort of
+// the whole app.
 import { REMIX_STATUSES } from '~/shared/remix-apps/row.schema';
 import type { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -677,8 +667,7 @@ export async function setModeratedDocHidden(input: {
 }) {
   const app = await resolveApp(input.appBlockId);
   if (input.hidden) return hideOne({ ...input, app, expectedRevision: input.revision });
-  // Unhide leaves the card as it is: a moderator restores it from the store queue, which
-  // re-checks that the item is live.
+  // Unhide does not restore the store card; that goes through the store queue.
   return audited(
     { ...input, app, action: 'unhide', expectedRevision: input.revision },
     async (ifRevision) =>

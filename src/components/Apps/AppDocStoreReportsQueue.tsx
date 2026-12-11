@@ -35,7 +35,6 @@ import type { RouterOutput } from '~/types/router';
 type Row = RouterOutput['apps']['mod']['docStore']['listReported']['items'][number];
 type Status = 'open' | 'hidden' | 'all';
 
-// Shared with the By app view; re-exported for the callers that import it here.
 export { DOC_STORE_ACTION_COPY };
 
 const STATUS_OPTIONS = [
