@@ -676,6 +676,42 @@ export function rememberOutputKinds(kinds: PublishOutputKinds, result: unknown):
 }
 
 /**
+ * Poll once each selected workflow with an output of unknown kind, so the confirm can name it.
+ * Settles within `timeoutMs` whatever the polls do: a failed or late poll leaves the kind unknown.
+ */
+export async function learnPublishOutputKinds(
+  items: PublishGenerationOutputsItem[],
+  kinds: PublishOutputKinds,
+  poll: (workflowId: string) => Promise<unknown>,
+  timeoutMs = 1000
+): Promise<void> {
+  const unknown = new Set(
+    items
+      .filter((item) =>
+        (item.imageIndexes ?? []).some((index) => kinds.get(item.workflowId)?.[index] === undefined)
+      )
+      .map((item) => item.workflowId)
+  );
+  if (unknown.size === 0) return;
+  const polls = [...unknown].map((workflowId) =>
+    Promise.resolve()
+      .then(() => poll(workflowId))
+      .then(
+        (snapshot) => rememberOutputKinds(kinds, { workflows: [snapshot] }),
+        () => undefined
+      )
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all(polls),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
+/**
  * The confirm's "Publish …" phrase: the count and kind ("1 image", "3 clips") when the server
  * reported the kind of every selected output, else the count, else "these results".
  */

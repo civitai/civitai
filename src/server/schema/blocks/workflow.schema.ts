@@ -1752,7 +1752,7 @@ export type BlockWorkflowOutput =
        * `GET_WORKFLOW_MEDIA`; opaque.
        */
       mediaRef?: string;
-      /** `AppWorkflow.outputs` only: the media kind, when the orchestrator declared one. */
+      /** The media kind, when the orchestrator declared one. */
       kind?: 'image' | 'video';
     }
   /**

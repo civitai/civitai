@@ -1,8 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { WORKFLOW_MEDIA_MAX_REFS } from '~/shared/constants/block-workflow-media.constants';
 import {
   describePublishConfirm,
   describePublishSelection,
+  learnPublishOutputKinds,
   rememberOutputKinds,
   type PublishOutputKinds,
   resolvePublishGenerationOutputsRequest,
@@ -2548,5 +2549,66 @@ describe('describePublishConfirm: the pronoun agrees with the count', () => {
     expect(describePublishConfirm([{ workflowId: 'a', imageIndexes: [0] }], undefined, null)).toBe(
       'Publish 1 result to this app’s shared grid? It is scanned, then becomes visible to other viewers of this app.'
     );
+  });
+});
+
+describe('learnPublishOutputKinds: the confirm names outputs the host has not listed', () => {
+  const portrait = [{ workflowId: 'stored', imageIndexes: [0] }];
+  const succeeded = {
+    workflowId: 'stored',
+    status: 'succeeded',
+    outputs: [{ url: 'u', kind: 'image' }],
+  };
+
+  it('a stored workflow the app never listed reads "1 image" once polled', async () => {
+    const kinds: PublishOutputKinds = new Map();
+    const poll = vi.fn().mockResolvedValue(succeeded);
+    await learnPublishOutputKinds(portrait, kinds, poll);
+    expect(poll).toHaveBeenCalledExactlyOnceWith('stored');
+    expect(describePublishSelection(portrait, kinds)).toBe('1 image');
+  });
+
+  it('does not poll when every selected kind is known', async () => {
+    const kinds: PublishOutputKinds = new Map([['stored', ['image']]]);
+    const poll = vi.fn();
+    await learnPublishOutputKinds(portrait, kinds, poll);
+    expect(poll).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['rejects', () => Promise.reject(new Error('429'))],
+    [
+      'throws',
+      () => {
+        throw new TypeError('mutateAsync is not a function');
+      },
+    ],
+  ])('a poll that %s falls back to "1 result"', async (_label, poll) => {
+    const kinds: PublishOutputKinds = new Map();
+    await learnPublishOutputKinds(portrait, kinds, poll);
+    expect(describePublishSelection(portrait, kinds)).toBe('1 result');
+  });
+
+  it('a poll that never answers releases the confirm after the timeout, as "1 result"', async () => {
+    vi.useFakeTimers();
+    try {
+      const kinds: PublishOutputKinds = new Map();
+      let settled = false;
+      const done = learnPublishOutputKinds(
+        portrait,
+        kinds,
+        () => new Promise<never>(() => undefined),
+        1000
+      ).then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(describePublishSelection(portrait, kinds)).toBe('1 result');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

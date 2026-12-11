@@ -105,7 +105,9 @@ describe('restricted outputs — snapshotFromWorkflow', () => {
   it('(c) mature app, mature allowed: an R output is { url, nsfwLevel: r }', () => {
     for (const allowMatureContent of [true, undefined, null]) {
       const snap = snapshotFromWorkflow(wf([image('r1', 'r')], { allowMatureContent }), MATURE);
-      expect(snap.outputs).toStrictEqual([{ url: 'https://cdn/r1.png', nsfwLevel: 'r' }]);
+      expect(snap.outputs).toStrictEqual([
+        { url: 'https://cdn/r1.png', nsfwLevel: 'r', kind: 'image' },
+      ]);
       expect(snap.imageUrls).toStrictEqual(['https://cdn/r1.png']);
     }
   });
@@ -117,8 +119,8 @@ describe('restricted outputs — snapshotFromWorkflow', () => {
         ceiling
       );
       expect(snap.outputs).toStrictEqual([
-        { url: 'https://cdn/p1.png', nsfwLevel: 'pg' },
-        { url: 'https://cdn/p2.png', nsfwLevel: 'pg13' },
+        { url: 'https://cdn/p1.png', nsfwLevel: 'pg', kind: 'image' },
+        { url: 'https://cdn/p2.png', nsfwLevel: 'pg13', kind: 'image' },
       ]);
       expect(snap.imageUrls).toStrictEqual(['https://cdn/p1.png', 'https://cdn/p2.png']);
     }
@@ -140,9 +142,9 @@ describe('restricted outputs — snapshotFromWorkflow', () => {
       MATURE
     );
     expect(snap.outputs).toStrictEqual([
-      { url: 'https://cdn/m0.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/m0.png', nsfwLevel: 'pg', kind: 'image' },
       { restricted: true, reason: 'pool' },
-      { url: 'https://cdn/m2.png', nsfwLevel: 'pg13' },
+      { url: 'https://cdn/m2.png', nsfwLevel: 'pg13', kind: 'image' },
       { restricted: true, reason: 'pool' },
       // Unrated on a workflow that refused mature content: HELD, no url, no rating.
       { pending: true },
@@ -173,11 +175,11 @@ describe('restricted outputs — snapshotFromWorkflow', () => {
       MATURE
     );
     expect(snap.outputs).toStrictEqual([
-      { url: 'https://cdn/ok.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/ok.png', nsfwLevel: 'pg', kind: 'image' },
       { restricted: true, reason: 'ceiling' },
       { blocked: true },
       { blocked: true },
-      { url: 'https://cdn/ok2.png', nsfwLevel: 'pg13' },
+      { url: 'https://cdn/ok2.png', nsfwLevel: 'pg13', kind: 'image' },
     ]);
     expect(snap.imageUrls).toStrictEqual(['https://cdn/ok.png', 'https://cdn/ok2.png']);
     const wire = JSON.stringify(snap);
@@ -254,14 +256,14 @@ describe('restricted outputs — snapshotFromWorkflow', () => {
         imageUrls: ['https://cdn/w1.png'],
         outputs: [
           { restricted: true, reason: 'pool' },
-          { url: 'https://cdn/w1.png', nsfwLevel: 'pg' },
+          { url: 'https://cdn/w1.png', nsfwLevel: 'pg', kind: 'image' },
         ],
       },
     ]);
     expect(snap.imageUrls).toStrictEqual(['https://cdn/w1.png']);
     expect(snap.outputs).toStrictEqual([
       { restricted: true, reason: 'pool' },
-      { url: 'https://cdn/w1.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/w1.png', nsfwLevel: 'pg', kind: 'image' },
     ]);
     expect(JSON.stringify(snap)).not.toContain('https://cdn/w0.png');
   });
@@ -388,7 +390,7 @@ describe('🔴 F1 — unrated outputs are held, at every level', () => {
     const snap = snapshotFromWorkflow(workflow, SFW);
     expect(snap.outputs).toStrictEqual([
       { pending: true },
-      { url: 'https://cdn/u1.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/u1.png', nsfwLevel: 'pg', kind: 'image' },
     ]);
     expect(snap.ratingPending).toBe(true);
     expect(snap.steps?.[0].ratingPending).toBe(true);
@@ -1179,7 +1181,7 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     expect(snap.outputs).toStrictEqual([
       { url: 'https://cdn/g1.glb', nsfwLevel: 'pg13' },
       { url: 'https://cdn/f1.fbx', nsfwLevel: 'pg13' },
-      { url: 'https://cdn/t1.png', nsfwLevel: 'pg13' },
+      { url: 'https://cdn/t1.png', nsfwLevel: 'pg13', kind: 'image' },
     ]);
     expect(snap.model3dOutputs).toStrictEqual([GLB_LABEL, FBX_LABEL]);
     expect(snap).not.toHaveProperty('ratingPending');
@@ -1249,7 +1251,7 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     ).toStrictEqual([
       { url: 'https://cdn/g1.glb', nsfwLevel: 'pg13' },
       { pending: true },
-      { url: 'https://cdn/t1.png', nsfwLevel: 'pg13' },
+      { url: 'https://cdn/t1.png', nsfwLevel: 'pg13', kind: 'image' },
     ]);
   });
 
@@ -1332,7 +1334,7 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     );
     expect(rendered.outputs).toStrictEqual([
       { blocked: true },
-      { url: 'https://cdn/t1.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/t1.png', nsfwLevel: 'pg', kind: 'image' },
     ]);
     expect(JSON.stringify(rendered)).not.toContain('g1.glb');
     // A MatureContent thumbnail and a Moderated render: the mesh reports the moderation block.
