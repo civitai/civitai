@@ -21,8 +21,8 @@ import type { SessionUser } from '~/types/session';
  * - The listing comes from the access-checked target core shared with app feedback
  *   (`resolveAppTargetListing`: shadow→seat, store scope). Feedback's muted and blocked refusals
  *   are not applied: a report goes to moderators, not to the developer.
- * - Every refusal here, the flag included, is the report path's one generic NOT_REPORTABLE, so a
- *   caller learns nothing about a listing their scope hides.
+ * - Every refusal before the report is written (flag, target, store scope) is the one generic
+ *   NOT_REPORTABLE, so a caller learns nothing about a listing their scope hides.
  */
 export async function reportListingFromFrame({
   user,

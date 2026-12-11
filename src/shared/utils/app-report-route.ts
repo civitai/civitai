@@ -10,6 +10,7 @@ import {
   APP_FEEDBACK_APP_ROUTE_MAX,
   APP_FEEDBACK_UNSAFE_CHARS,
 } from '~/server/schema/app-feedback.schema';
+import { clampUtf16Units } from '~/shared/utils/clamp-utf16';
 
 /** The feedback diagnostics' `appRoute` bound: one limit for the route on both paths. */
 export const APP_REPORT_ROUTE_MAX = APP_FEEDBACK_APP_ROUTE_MAX;
@@ -42,8 +43,9 @@ const ROUTE_LINE = /^\s*app route:/i;
 /**
  * The report's `details`: the reporter's text with every line that starts `App route:` removed
  * (so a reporter cannot forge the host's line), then the host's route as the final line, the whole
- * at most `max` characters. When it would not fit, the reporter's text is cut, never the route
- * line. Returns `undefined` when nothing is left.
+ * at most `max` characters. When it would not fit, the reporter's text is cut (`clampUtf16Units`,
+ * which also drops any lone surrogate), never the route line. Returns `undefined` when nothing is
+ * left.
  */
 export function composeFrameReportDetails(
   details: string | undefined,
@@ -57,13 +59,7 @@ export function composeFrameReportDetails(
     .trim();
   const routeLine = appRoute ? `${APP_REPORT_ROUTE_LABEL} ${appRoute}` : '';
   const room = routeLine ? max - routeLine.length - 1 : max;
-  const kept = own.length > room ? clampUnits(own, Math.max(room, 0)).trimEnd() : own;
+  const kept = own.length > room ? clampUtf16Units(own, Math.max(room, 0)).trimEnd() : own;
   const lines = [kept, routeLine].filter(Boolean);
   return lines.length ? lines.join('\n') : undefined;
-}
-
-/** At most `max` UTF-16 units, never ending on half of a surrogate pair. */
-function clampUnits(text: string, max: number): string {
-  const cut = text.slice(0, max);
-  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
 }

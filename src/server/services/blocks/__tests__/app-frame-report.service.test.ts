@@ -1,25 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as FliptClient from '~/server/flipt/client';
 import type * as AppBlocksFlag from '~/server/services/app-blocks-flag';
 import type { SessionUser } from '~/types/session';
 
 /**
  * The app chrome's Report item, server half: `reportListingFromFrame` through the REAL target
  * core (`resolveAppTargetListing` → `resolveListingAccess` on the canonical db mock) and the REAL
- * `reportListing` write. Only Flipt (the chrome-report flag and the store scope) is stubbed.
+ * `reportListing` write, and the REAL `isAppBlocksChromeReportEnabled` over a stubbed Flipt
+ * client, so the flag-off case proves the `app-blocks-chrome-report` key is the one read.
+ *
+ * The one stub of this repo's own code is `resolveStoreVisibilityScope`: it derives the scope from
+ * several other flags and the viewer's audience, none of which is under test here, so the scope is
+ * given directly (as `app-feedback.service.test.ts` does).
  *
  * Fixture ids and user ids are pairwise distinct, and no fixture id equals the value an assertion
  * names except the one row that should be reported.
  */
 
 const mocks = vi.hoisted(() => ({
-  isAppBlocksChromeReportEnabled: vi.fn(),
+  isFlipt: vi.fn(),
+  /** The Flipt keys that evaluate `true`. */
+  flagsOn: new Set<string>(),
   resolveStoreVisibilityScope: vi.fn(),
 }));
 
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: mocks.isFlipt,
+}));
 vi.mock('~/server/services/app-blocks-flag', async (importOriginal) => ({
   ...(await importOriginal<typeof AppBlocksFlag>()),
-  isAppBlocksChromeReportEnabled: mocks.isAppBlocksChromeReportEnabled,
   resolveStoreVisibilityScope: mocks.resolveStoreVisibilityScope,
 }));
 
@@ -142,7 +153,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   BLOCK_LISTING = { ab_frame_parent: PARENT };
   installDb();
-  mocks.isAppBlocksChromeReportEnabled.mockResolvedValue(true);
+  mocks.flagsOn = new Set(['app-blocks-chrome-report']);
+  mocks.isFlipt.mockImplementation(async (flag: string) => mocks.flagsOn.has(flag));
   mocks.resolveStoreVisibilityScope.mockResolvedValue('full');
 });
 
@@ -183,8 +195,7 @@ describe('reportListingFromFrame', () => {
       },
     });
     const details = String(created()[0]?.details);
-    expect(OFFSITE_REPORT_DETAILS_MAX).toBe(2000);
-    expect(details.length).toBeLessThanOrEqual(2000);
+    expect(details.length).toBeLessThanOrEqual(OFFSITE_REPORT_DETAILS_MAX);
     expect(details.split('\n').at(-1)).toBe(`App route: ${longRoute}`);
     expect(details.startsWith('w'.repeat(1000))).toBe(true);
   });
@@ -213,9 +224,10 @@ describe('reportListingFromFrame', () => {
     expect(created()).toEqual([]);
   });
 
-  // Mutation: drop the `isAppBlocksChromeReportEnabled` check.
-  it('refuses while the chrome-report flag is off, asking with the caller', async () => {
-    mocks.isAppBlocksChromeReportEnabled.mockResolvedValue(false);
+  // Mutation: drop the `isAppBlocksChromeReportEnabled` check, or read another key. Every other
+  // key stays ON here, so only the chrome-report key being read can refuse.
+  it('refuses while the chrome-report flag is off, asking Flipt with the caller', async () => {
+    mocks.flagsOn = new Set(['app-blocks-fork', 'app-blocks-work-on-app', 'app-blocks-enabled']);
     const caller = user();
     const err = await refusal(
       reportListingFromFrame({
@@ -224,7 +236,11 @@ describe('reportListingFromFrame', () => {
       })
     );
     expect(err).toEqual(NOT_REPORTABLE);
-    expect(mocks.isAppBlocksChromeReportEnabled).toHaveBeenCalledWith({ user: caller });
+    expect(mocks.isFlipt).toHaveBeenCalledWith(
+      'app-blocks-chrome-report',
+      String(caller.id),
+      expect.any(Object)
+    );
     expect(created()).toEqual([]);
   });
 
