@@ -305,6 +305,14 @@ export const siteUsageLimitDefs = [
     ...listed('model:draftSfwFace'),
   },
   {
+    id: 'landing.spotlight-cards',
+    area: 'models',
+    kind: 'abuse',
+    label: 'Spotlight card reads per minute',
+    window: rolling(60),
+    base: 120,
+  },
+  {
     // Covers, plays, peaks, rising songs and lyrics: each procedure keeps its own count.
     id: 'music.reads',
     area: 'music',

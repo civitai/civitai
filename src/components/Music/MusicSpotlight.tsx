@@ -53,20 +53,28 @@ export function MusicSpotlight() {
 
   if (!tiles.length) return null;
   return (
-    // Sized as the /models page sizes its hero (320px card columns), not by the narrower song
-    // columns around it, so the tiles are the same size on both pages.
+    <MusicHeroWidth>
+      <SongListProviders name={FEATURED} songs={songs}>
+        <SpotlightLayout
+          items={tiles}
+          hero={(tile) => <SongTile tile={tile} large />}
+          tile={(tile) => <SongTile tile={tile} />}
+          thumb={(tile) => <TileCover songId={tile.id} width={96} iconSize={16} />}
+          preload={(tile) => <TileCover songId={tile.id} width={700} iconSize={64} />}
+        />
+      </SongListProviders>
+    </MusicHeroWidth>
+  );
+}
+
+/**
+ * Sizes a /music hero as the /models page sizes its own (320px card columns), not by the narrower
+ * song columns around it, so the tiles are the same size on both pages.
+ */
+export function MusicHeroWidth({ children }: { children: ReactNode }) {
+  return (
     <MasonryProvider columnWidth={constants.cardSizes.model} maxSingleColumnWidth={450}>
-      <ModelsColumnsWidth>
-        <SongListProviders name={FEATURED} songs={songs}>
-          <SpotlightLayout
-            items={tiles}
-            hero={(tile) => <SongTile tile={tile} large />}
-            tile={(tile) => <SongTile tile={tile} />}
-            thumb={(tile) => <TileCover songId={tile.id} width={96} iconSize={16} />}
-            preload={(tile) => <TileCover songId={tile.id} width={700} iconSize={64} />}
-          />
-        </SongListProviders>
-      </ModelsColumnsWidth>
+      <ModelsColumnsWidth>{children}</ModelsColumnsWidth>
     </MasonryProvider>
   );
 }

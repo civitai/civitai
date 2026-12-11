@@ -6,6 +6,7 @@ import { ModelCardContextProvider, useModelSaleBadges } from '~/components/Cards
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { ModelContextMenuProvider } from '~/components/Model/Actions/ModelCardContextMenu';
 import { LandingShelf, LandingShelfSkeleton } from '~/components/Model/Landing/LandingShelf';
+import { SpotlightCardsOrFallback } from '~/components/Landing/SpotlightCards';
 import { LandingSpotlight } from '~/components/Model/Landing/LandingSpotlight';
 import { useHiddenLandingSections } from '~/components/Model/Landing/useHiddenLandingSections';
 import type { UseQueryModelReturn } from '~/components/Model/model.utils';
@@ -61,9 +62,14 @@ export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
       <div className="flex flex-col gap-11 max-sm:gap-8">
         {/* No skeleton: the hero is often empty, and a placeholder that collapses shifts the page. */}
         {isShown('featured') && (
-          <LandingSpotlight
-            items={landing.data?.spotlight ?? []}
-            canGenerate={features.imageGeneration}
+          <SpotlightCardsOrFallback
+            surface="Models"
+            fallback={
+              <LandingSpotlight
+                items={landing.data?.spotlight ?? []}
+                canGenerate={features.imageGeneration}
+              />
+            }
           />
         )}
         {!isShown('hot') ? null : landing.isLoading ? (

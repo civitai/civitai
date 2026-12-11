@@ -6,9 +6,7 @@ import {
   IconSparkles,
 } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
-import { getSkipValue } from '~/components/EdgeMedia/EdgeMedia.util';
-import { MediaHash } from '~/components/ImageHash/ImageHash';
+import { SpotlightCover as Cover } from '~/components/Landing/SpotlightCover';
 import { SpotlightLayout } from '~/components/Landing/SpotlightLayout';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { generationGraphPanel } from '~/store/generation-graph.store';
@@ -141,36 +139,5 @@ function TypeChip({
     >
       {getDisplayName(type)}
     </span>
-  );
-}
-
-function Cover({
-  cover,
-  alt,
-  width,
-}: {
-  cover: LandingSpotlightItem['cover'];
-  alt: string;
-  width: number;
-}) {
-  return (
-    <>
-      <MediaHash {...cover} className="absolute inset-0" />
-      <EdgeMedia2
-        src={cover.url}
-        type={cover.type}
-        metadata={cover.metadata}
-        skip={getSkipValue(cover)}
-        name={cover.id.toString()}
-        alt={alt}
-        imageId={cover.id}
-        width={width}
-        sourceWidth={cover.width}
-        placeholder="empty"
-        className="absolute inset-0 size-full object-cover"
-        // EdgeVideo adds `relative` to its wrapper, which beats a plain `absolute`.
-        wrapperProps={{ className: '!absolute inset-0' }}
-      />
-    </>
   );
 }

@@ -48,6 +48,8 @@ export const routers = {
   creatorServiceDealFile: () =>
     import('./creator-service-deal-file.router').then((m) => m.creatorServiceDealFileRouter),
   image: () => import('./image.router').then((m) => m.imageRouter),
+  landingSpotlight: () =>
+    import('./landing-spotlight.router').then((m) => m.landingSpotlightRouter),
   merch: () => import('./merch.router').then((m) => m.merchRouter),
   model: () => import('./model.router').then((m) => m.modelRouter),
   model3d: () => import('./model3d.router').then((m) => m.model3dRouter),

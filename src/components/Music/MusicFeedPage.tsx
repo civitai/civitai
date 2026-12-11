@@ -18,7 +18,8 @@ import {
 } from '~/components/Music/MusicLandingSections';
 import { SongListProviders } from '~/components/Music/FeedSongList';
 import { MusicFeedFilters } from '~/components/Music/MusicFeedFilters';
-import { MusicSpotlight } from '~/components/Music/MusicSpotlight';
+import { SpotlightCardsOrFallback } from '~/components/Landing/SpotlightCards';
+import { MusicHeroWidth, MusicSpotlight } from '~/components/Music/MusicSpotlight';
 import { SongCard } from '~/components/Music/SongCard';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { SemanticSearchError } from '~/components/SemanticSearch/SemanticSearchError';
@@ -112,7 +113,13 @@ export function MusicFeedPage() {
                 {/* Client only: Recently played lives in this browser's storage, and the Featured
                     hero's layout depends on the viewport. */}
                 <IsClient>
-                  {isShown('featured') && <MusicSpotlight />}
+                  {isShown('featured') && (
+                    <SpotlightCardsOrFallback
+                      surface="Music"
+                      fallback={<MusicSpotlight />}
+                      frame={(cards) => <MusicHeroWidth>{cards}</MusicHeroWidth>}
+                    />
+                  )}
                   {isShown('recent') && <RecentlyPlayedSection />}
                   {isShown('rising') && <RisingSection />}
                 </IsClient>

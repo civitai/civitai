@@ -72,9 +72,19 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
           : { data: { musicLanding: { hidden: landing.hidden } }, isSuccess: true },
     },
   };
+  // Spotlight v2 has its own tests; here no card is live, so the v1 hero shows.
+  const landingSpotlight = {
+    getCards: { useQuery: () => ({ data: [], isLoading: false }) },
+  };
   const trpc = new Proxy(stubbed, {
     get: (target, key) =>
-      key === 'image' ? image : key === 'user' ? user : Reflect.get(target, key),
+      key === 'image'
+        ? image
+        : key === 'user'
+        ? user
+        : key === 'landingSpotlight'
+        ? landingSpotlight
+        : Reflect.get(target, key),
   });
   return { ...actual, trpc };
 });

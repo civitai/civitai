@@ -21,7 +21,8 @@ const spotlightColumns = (count: number) => Math.min(2 + Math.ceil((count - 1) /
  * focused.
  *
  * Each render prop returns an element (not hook calls): `hero` for the big tile, `tile` for a grid
- * tile, `thumb` for a strip thumbnail's content, `preload` for the next hero's cover.
+ * tile (`select` brings it into the hero), `thumb` for a strip thumbnail's content, `preload` for
+ * the next hero's cover.
  */
 export function SpotlightLayout<T extends SpotlightLayoutItem>({
   items,
@@ -32,7 +33,7 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
 }: {
   items: T[];
   hero: (item: T) => ReactNode;
-  tile: (item: T) => ReactNode;
+  tile: (item: T, select: () => void) => ReactNode;
   thumb: (item: T) => ReactNode;
   preload: (item: T) => ReactNode;
 }) {
@@ -53,7 +54,7 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
 
   if (!items.length) return null;
 
-  const heroIndex = isCompact && selected < items.length ? selected : 0;
+  const heroIndex = selected < items.length ? selected : 0;
   const hero = items[heroIndex];
   const pause = () => setPaused(true);
   // Loaded ahead so an advance shows the photo, not its blurhash.
@@ -79,12 +80,14 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
           {renderHero(hero)}
         </div>
         {!isCompact &&
-          items.slice(1).map((item) => (
-            // grid, not block: an inline tile (a link) would not fill the cell.
-            <div key={item.id} className="grid">
-              {renderTile(item)}
-            </div>
-          ))}
+          items.map((item, index) =>
+            index === heroIndex ? null : (
+              // grid, not block: an inline tile (a link) would not fill the cell.
+              <div key={item.id} className="grid">
+                {renderTile(item, () => setSelected(index))}
+              </div>
+            )
+          )}
       </div>
       {next && (
         <div className="hidden" aria-hidden>
