@@ -61,7 +61,7 @@ function serve(opts: {
   model: Record<string, unknown>;
   version?: number | Record<string, unknown>;
   allowed?: boolean;
-  failing?: 'permission' | 'blob';
+  failing?: 'permission' | 'blob' | 'gone';
 }) {
   const asked: string[] = [];
   fetchMock.mockImplementation(async (input) => {
@@ -71,6 +71,8 @@ function serve(opts: {
       if (url.pathname.includes('blob'))
         return opts.failing === 'blob'
           ? json({ detail: 'down' }, 500)
+          : opts.failing === 'gone'
+          ? json({ detail: 'not found' }, 404)
           : json({ url: 'https://files.test/q.safetensors' });
       return json(workflow(opts.model));
     }
@@ -144,6 +146,11 @@ describe('POST /api/quants/[id]/download', () => {
   it('answers 502 when the orchestrator cannot refresh the file', async () => {
     serve({ model: ready, failing: 'blob' });
     await expect(download()).resolves.toMatchObject({ status: 502 });
+  });
+
+  it('answers 410 when the orchestrator no longer has the file', async () => {
+    serve({ model: ready, failing: 'gone' });
+    await expect(download()).resolves.toMatchObject({ status: 410 });
   });
 
   it('refuses a blocked quant', async () => {
