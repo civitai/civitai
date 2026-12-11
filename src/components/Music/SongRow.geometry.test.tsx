@@ -1,40 +1,8 @@
-import type { ReactNode } from 'react';
-import { describe, expect, test, vi } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { PHONE_VIEWPORT, renderAtViewport } from '../../../test/geometry-setup';
 import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
-import type * as RoutedDialogLinkModule from '~/components/Dialog/RoutedDialogLink';
 
-vi.mock('~/components/MusicPlayer/useMusicPlayerCover', () => ({
-  useMusicPlayerCovers: () => new Map(),
-  useSongListCovers: () => ({ covers: new Map(), pending: new Set() }),
-  useLooseSongCover: () => ({ cover: undefined, loading: false }),
-}));
-vi.mock('~/components/Music/useSongPlays', () => ({
-  useSongListPlays: () => ({ 1: 12400 }),
-}));
-// The menu's items need the image's own reads; the row's real trigger stands in for the whole menu.
-// The real menu needs the session and its own queries; this measures the row around a trigger of the same size.
-vi.mock('~/components/Music/SongContextMenu', async () => {
-  const { ActionIconDotsVertical } = await import(
-    '~/components/Cards/components/ActionIconDotsVertical'
-  );
-  return {
-    SongContextMenu: ({
-      image: _image,
-      leadingMenuItems: _items,
-      ...props
-    }: Record<string, unknown>) => <ActionIconDotsVertical aria-label="Song options" {...props} />,
-  };
-});
-vi.mock('~/components/Dialog/RoutedDialogLink', async (importOriginal) => ({
-  ...(await importOriginal<typeof RoutedDialogLinkModule>()),
-  RoutedDialogLink: ({ children, className }: { children: ReactNode; className?: string }) => (
-    <a href="#song" className={className}>
-      {children}
-    </a>
-  ),
-}));
-
+import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { SongRow } from '~/components/Music/SongRow';
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
@@ -52,12 +20,16 @@ const song = (username: string) =>
 
 const renderRow = (username: string, viewport: { width: number; height: number }) =>
   renderAtViewport(
-    <ScriptedTrpcNetwork answer={() => undefined}>
-      <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>
-        <div style={{ padding: '0 16px' }}>
-          <SongRow data={song(username)} index={0} />
-        </div>
-      </FeatureFlagsProvider>
+    <ScriptedTrpcNetwork
+      answer={(path) => (path === 'image.getSongPlays' ? { 1: 12400 } : undefined)}
+    >
+      <SignedOutSessionProvider>
+        <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>
+          <div style={{ padding: '0 16px' }}>
+            <SongRow data={song(username)} index={0} />
+          </div>
+        </FeatureFlagsProvider>
+      </SignedOutSessionProvider>
     </ScriptedTrpcNetwork>,
     viewport
   );
