@@ -216,12 +216,12 @@ describe('apiKey.setBuzzLimit on a developer docs key', () => {
   });
 });
 
-// Impersonation is how staff get keys for test accounts; the controller audits each one.
 describe('apiKey.add during an impersonation', () => {
   it('reaches the handler with the impersonating moderator on the context', async () => {
     await expect(createCaller(ctx({ impersonatedBy: 5 })).add({ name: 'k' })).resolves.toBe(
       'added'
     );
+    expect(addApiKeyHandler).toHaveBeenCalledTimes(1);
     expect(addApiKeyHandler).toHaveBeenCalledWith(
       expect.objectContaining({ ctx: expect.objectContaining({ impersonatedBy: 5 }) })
     );

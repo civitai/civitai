@@ -8,15 +8,15 @@ const USER_ID = 31;
 const MODERATOR_ID = 5;
 const OPEN = { muted: false, mutedAt: null, bannedAt: null, deletedAt: null };
 
-type KeyRow = { id: number; userId: number; key: string };
+type KeyRow = { id: number; userId: number; key: string; expiresAt?: Date };
 let keys: KeyRow[] = [];
 type ModActivityRow = { userId: number; activity: string; entityId: number[]; details: unknown };
 let modActivity: ModActivityRow[] = [];
 
-function add(impersonatedBy?: number) {
+function add(impersonatedBy?: number, { isModerator = false } = {}) {
   return addApiKeyHandler({
     ctx: {
-      user: { id: USER_ID, muted: false, mutedAt: null },
+      user: { id: USER_ID, muted: false, mutedAt: null, isModerator },
       ...(impersonatedBy != null ? { impersonatedBy } : {}),
     } as never,
     input: { name: 'dev key', tokenScope: 1n } as never,
@@ -33,7 +33,7 @@ beforeEach(() => {
   dbMock.dbWrite.user.findUnique.mockResolvedValue(OPEN as never);
   dbMock.dbWrite.apiKey.create.mockReset();
   dbMock.dbWrite.apiKey.create.mockImplementation((async ({ data }: { data: KeyRow }) => {
-    keys.push({ id: 100 + keys.length, userId: data.userId, key: data.key });
+    keys.push({ ...data, id: 100 + keys.length });
     return {};
   }) as never);
   dbMock.dbWrite.apiKey.findUniqueOrThrow.mockReset();
@@ -65,7 +65,10 @@ beforeEach(() => {
   }) as never);
   // trackModActivity's INSERT with details binds (userId, entityType, activity, entityId[], details).
   dbMock.dbWrite.$executeRaw.mockReset();
-  dbMock.dbWrite.$executeRaw.mockImplementation(((strings: TemplateStringsArray, ...values) => {
+  dbMock.dbWrite.$executeRaw.mockImplementation(((
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+  ) => {
     if (strings.join('?').includes('INSERT INTO "ModActivity"')) {
       const [userId, , activity, entityId, details] = values as [
         number,
@@ -84,10 +87,14 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+// Allowed since civitai/civitai#12351: staff create keys for test accounts they impersonate.
 describe('apiKey.add while a moderator is impersonating', () => {
   it('creates the key and records the moderator, the account and the key', async () => {
     await expect(add(MODERATOR_ID)).resolves.toEqual(expect.any(String));
     expect(keys).toEqual([expect.objectContaining({ id: 100, userId: USER_ID })]);
+    const days = (keys[0].expiresAt!.getTime() - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(29.9);
+    expect(days).toBeLessThanOrEqual(30);
     expect(modActivity).toEqual([
       {
         userId: MODERATOR_ID,
@@ -105,9 +112,22 @@ describe('apiKey.add while a moderator is impersonating', () => {
     expect(keys).toEqual([]);
   });
 
-  it("CONTROL: the user's own session creates a key and records nothing", async () => {
-    await expect(add()).resolves.toEqual(expect.any(String));
-    expect(keys).toHaveLength(1);
+  it('refuses a moderator account, creating nothing', async () => {
+    await expect(add(MODERATOR_ID, { isModerator: true })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(keys).toEqual([]);
     expect(modActivity).toEqual([]);
+  });
+
+  it("CONTROL: the user's own session creates a key that does not expire and records nothing", async () => {
+    await expect(add()).resolves.toEqual(expect.any(String));
+    expect(keys).toEqual([expect.objectContaining({ expiresAt: undefined })]);
+    expect(modActivity).toEqual([]);
+  });
+
+  it("CONTROL: a moderator's own session still creates a key", async () => {
+    await expect(add(undefined, { isModerator: true })).resolves.toEqual(expect.any(String));
+    expect(keys).toHaveLength(1);
   });
 });

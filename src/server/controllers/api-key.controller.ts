@@ -62,6 +62,9 @@ export async function getUserApiKeysHandler({
   return apiKeys;
 }
 
+/** A key made while impersonating outlives the impersonation, so it expires on its own. */
+const IMPERSONATED_API_KEY_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+
 export async function addApiKeyHandler({
   ctx,
   input,
@@ -70,9 +73,20 @@ export async function addApiKeyHandler({
   input: AddAPIKeyInput;
 }) {
   const { user } = ctx;
+  const impersonated = ctx.impersonatedBy != null;
+  // A moderator's key acts as a moderator, which an impersonation never may (see isMod).
+  if (impersonated && user.isModerator)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: "API keys can't be created for a moderator account while impersonating",
+    });
   await assertAccountNotRestricted(user.id, user);
   const apiKey = await mintApiKey(
-    { ...input, userId: user.id },
+    {
+      ...input,
+      userId: user.id,
+      ...(impersonated ? { maxAge: IMPERSONATED_API_KEY_MAX_AGE_SECONDS } : {}),
+    },
     { refusalMessage: RESTRICTED_ACCOUNT_MESSAGE, logName: 'add-api-key-closed-account-expire' }
   );
   if (ctx.impersonatedBy != null)
