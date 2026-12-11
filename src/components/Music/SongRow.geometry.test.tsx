@@ -13,6 +13,7 @@ vi.mock('~/components/Music/useSongPlays', () => ({
   useSongListPlays: () => ({ 1: 12400 }),
 }));
 // The menu's items need the image's own reads; the row's real trigger stands in for the whole menu.
+// The real menu needs the session and its own queries; this measures the row around a trigger of the same size.
 vi.mock('~/components/Music/SongContextMenu', async () => {
   const { ActionIconDotsVertical } = await import(
     '~/components/Cards/components/ActionIconDotsVertical'
@@ -113,11 +114,11 @@ test('on desktop the stats stay beside the title (Pencil `VQ3N0`)', async () => 
   const plays = box('[aria-label="12400 plays"]');
   expect(plays.top).toBeLessThan(title.bottom);
   expect(plays.left).toBeGreaterThan(title.right);
-  const cover = box('img, svg').left;
+  const cover = box('img, svg').right;
   const rank = [...document.querySelectorAll('span')].find(
     (el) => el.textContent === '1' && !el.closest('[aria-label]')
   )!;
   expect(rank.getBoundingClientRect().right).toBeLessThanOrEqual(title.left);
-  expect(title.left).toBeGreaterThan(cover);
+  expect(title.left).toBeGreaterThanOrEqual(cover);
   expect(title.width).toBeGreaterThan(300);
 });
