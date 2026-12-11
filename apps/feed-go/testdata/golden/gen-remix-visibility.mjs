@@ -655,9 +655,11 @@ specs.push(
   }
 );
 
-// The viewers feed-go hands back whatever the host: the host's owner (after the host check, which the
-// owner passes) and a moderator (before anything is read). Node answers both; the fixture holds its
-// answer and every statement it sends, all of them Node's alone but the owner's host check.
+// A moderator, whom feed-go hands back before anything is read, and the host's owner, whom feed-go
+// answers with FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER (and hands back as remix-visibility-owner,
+// after the host check, without it). Node answers both; the fixture holds its answer and every statement
+// it sends: all Node's alone for the moderator; for the owner, every one feed-go sends too but the
+// reserved counts (shown to nobody but a submitter).
 {
   const base = specs.find((s) => s.name === 'signed-in-blue-configured');
   specs.push(
@@ -670,7 +672,6 @@ specs.push(
       viewer: { id: 620 },
       blockedBy: null,
       ownerPending: 3,
-      goHandBack: 'remix-visibility-owner',
     },
     {
       // A moderator: the moderator's visibility statement, then the service as for any other viewer.
@@ -681,6 +682,19 @@ specs.push(
       goHandBack: 'remix-gallery-moderator',
     }
   );
+}
+
+// The owner of a minor host under `atOrBelow` (signed-in-red-minor-host asked by its owner, 640): the
+// ceiling their gallery accepts is the minor cap, not the host's R; an empty queue.
+{
+  const base = specs.find((s) => s.name === 'signed-in-red-minor-host');
+  specs.push({
+    ...base,
+    name: 'signed-in-owner-minor-host',
+    viewer: { id: 640 },
+    blockedBy: null,
+    ownerPending: 0,
+  });
 }
 
 function hostsLookup(id) {
@@ -723,8 +737,8 @@ for (const spec of specs) {
   const viewerId = spec.viewer?.id;
   const moderator = !!spec.viewer?.moderator;
   const owner = viewerId === t.userId;
-  // What feed-go never sends: everything for a moderator, everything after the host check for the owner.
-  const goSends = !moderator && !owner;
+  // What feed-go never sends: everything for a moderator.
+  const goSends = !moderator;
 
   // The router's host check, before the service.
   const visibleRow = spec.visible && {
