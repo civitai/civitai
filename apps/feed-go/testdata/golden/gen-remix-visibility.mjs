@@ -697,6 +697,25 @@ specs.push(
   });
 }
 
+// The owner of an R host on green (signed in, the domain held to PG/PG-13): canViewImageMedia admits the
+// owner's own image whatever the domain's cap, where any other viewer is refused
+// (remix-visibility-host-not-visible); one listable pending submission.
+{
+  const base = specs.find((s) => s.name === 'signed-in-green-off');
+  specs.push({
+    ...base,
+    name: 'signed-in-owner-green-r-host',
+    input: { imageId: 5350, browsingLevel: 31 },
+    viewer: { id: 635 },
+    target: { id: 5350, userId: 635, postId: 7350, type: 'image', username: 'owner635' },
+    spaces: [{ entityType: 'image', mode: 'review', price: 120, freeSlots: 1, settings: {} }],
+    hostRow: { nsfwLevel: 4, minor: false, showable: true },
+    visible: { nsfwLevel: 4 },
+    blockedBy: null,
+    ownerPending: 1,
+  });
+}
+
 function hostsLookup(id) {
   const b = new B();
   const sql = `

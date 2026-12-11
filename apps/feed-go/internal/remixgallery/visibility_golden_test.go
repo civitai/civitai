@@ -98,7 +98,7 @@ func asJSON(t *testing.T, v any) any {
 func TestServeVisibilityGolden(t *testing.T) { serveVisibilityGolden(t, true) }
 
 // ownerFixtures are the fixtures asked by the host's owner.
-var ownerFixtures = map[string]bool{"signed-in-owner-viewer": true, "signed-in-owner-minor-host": true}
+var ownerFixtures = map[string]bool{"signed-in-owner-viewer": true, "signed-in-owner-minor-host": true, "signed-in-owner-green-r-host": true}
 
 // With the owner's view off (the default), each owner fixture is the remix-visibility-owner hand-back.
 func TestServeVisibilityGoldenOwnerOff(t *testing.T) { serveVisibilityGolden(t, false) }

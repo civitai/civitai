@@ -316,7 +316,7 @@ func TestRemixVisibilityGolden(t *testing.T) {
 }
 
 // remixVisibilityOwnerFixtures are the fixtures asked by the host's owner.
-var remixVisibilityOwnerFixtures = map[string]bool{"signed-in-owner-viewer": true, "signed-in-owner-minor-host": true}
+var remixVisibilityOwnerFixtures = map[string]bool{"signed-in-owner-viewer": true, "signed-in-owner-minor-host": true, "signed-in-owner-green-r-host": true}
 
 // Without the owner's view (FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER's default), each owner fixture is
 // handed back as remix-visibility-owner and proxied to Node once, in both formats.

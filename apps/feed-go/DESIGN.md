@@ -7410,7 +7410,8 @@ except over a block marker; the service adds `countListablePendingSubmissions` (
 `ownerPendingCountSQL`, Node's text) as `pendingCount` and `remixGalleryMaxSubmissionLevel` over the owner's
 own rule and host as `acceptedMaxLevel` (a host row that does not resolve fails closed: level 0, minor);
 `maxSubmissionLevel` and `freeSlotsRemaining` stay null, and the viewer-pending read is skipped, as Node
-skips it. The fixtures `signed-in-owner-viewer` and `signed-in-owner-minor-host` hold both, and
+skips it. The fixtures `signed-in-owner-viewer`, `signed-in-owner-minor-host` and
+`signed-in-owner-green-r-host` (an R host on a PG/PG-13 domain, which the owner passes) hold both, and
 `TestIntegrationVisibility` runs the count on Postgres. The route shares the
 serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
 `remix-gallery-visibility` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web

@@ -41,8 +41,9 @@ func (s *Server) ServeRemixVisibilityHTTP(w http.ResponseWriter, r *http.Request
 // computeRemixVisibility answers a `placement.getRemixGalleryVisibility` request (the router's query over
 // getRemixGalleryVisibility), or returns a fallback.
 //
-// Served: signed out, and a signed-in session that is neither a moderator, an API key's user nor banned,
-// and is not the host's owner (remixgallery.ServeVisibility hands that view back), on a host the router's
+// Served: signed out, and a signed-in session that is neither a moderator, an API key's user nor banned
+// (the host's owner only with FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER: remixgallery.ServeVisibility
+// otherwise hands that view back as `remix-visibility-owner`), on a host the router's
 // host check admits (ServeVisibility runs it first, with the request's domain cap; a host it cannot show
 // is admitted is `remix-visibility-host-not-visible`, and Node answers it). Handed back:
 // `verified-bot`, `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned`, and

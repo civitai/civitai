@@ -125,13 +125,15 @@ type hostImage struct {
 	minor, showable bool
 }
 
-// ServeVisibility answers the call as the router does, for a viewer who is not the host's owner: first
+// ServeVisibility answers the call as the router does, for any viewer but a moderator (the host's owner
+// only with Deps.ServeOwnerView): first
 // the host check (hostVisible: Node answers NOT_FOUND for a host the viewer could not open, before the
 // service reads anything), then getRemixGalleryVisibility: the space (resolvePlacementSpaceFor: the target and space rows from the primary, the
 // placement config and the owner's score from the replica, the owner's subscriptions from the
 // primary), whether the gallery has visible entries and the host's rating, concurrently as Node's
-// Promise.all; then, for a signed-in viewer, their pending submissions. Handed back: errHostNotVisible,
-// errPrefsMiss, ReasonPrefsUnread, errNoImage, errOwner, errViewerPending, errSettings,
+// Promise.all; then, for the owner, their listable pending count, and for any other signed-in viewer,
+// their pending submissions. Handed back: errHostNotVisible, errPrefsMiss, ReasonPrefsUnread, errNoImage,
+// errOwner, errOwnerBlockedHost, errViewerPending, errSettings,
 // errProductMetadata, errTier, and `remix-gallery-value` for a username the writer here would not write as
 // JSON.stringify does.
 //
