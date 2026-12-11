@@ -56,7 +56,7 @@ const (
 // getCommentSectionSchema reads with z.enum), in the enum's order: the entity types ReasonEntityOther
 // hands back. EntityInvalid stands for any other value, which the schema refuses.
 var OtherEntityTypes = []string{"post", "article", "review", "bounty", "bountyEntry", "comicChapter", "challenge",
-	"model3d", "model3dReview", "appListing", "crucible", "storyline", "postText", "featurePage"}
+	"model3d", "model3dReview", "appListing", "crucible", "storyline", "postText"}
 
 // EntityInvalid is OtherEntityTypeLabel's answer for an entity type outside the enum.
 const EntityInvalid = "invalid"

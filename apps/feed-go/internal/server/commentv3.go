@@ -80,7 +80,7 @@ func (s *Server) computeCommentSection(ctx context.Context, r *http.Request) (*c
 		if fallback.Reason(err) == commentv3.ReasonEntityOther && s.Metrics != nil {
 			// Which entity types the hand-back carries (feed_go_comment_section_entity_other_total), to
 			// size their ports.
-			s.Metrics.CommentSectionEntityOther.WithLabelValues(EndpointCommentSection, commentv3.OtherEntityTypeLabel(raw["entityType"])).Inc()
+			s.Metrics.CommentSectionEntityOther.WithLabelValues(EndpointCommentSection, commentv3.EntityInvalid).Inc()
 		}
 		return nil, err
 	}
