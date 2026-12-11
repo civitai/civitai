@@ -64,8 +64,8 @@ export default PublicEndpoint(
       return res.status(200).json([]);
     }
 
-    // The gate pass always needs a trusted user: its answer would otherwise say whether any user is
-    // a moderator, tester or member.
+    // Both the Download answer and the gate pass need a trusted user: either would otherwise tell
+    // any caller about another user's grants, purchases or audience.
     const trustedUserId =
       userId != null && (await mayAskAbout(req, res, userId)) ? userId : undefined;
 
@@ -75,10 +75,10 @@ export default PublicEndpoint(
       // The answer is about one user (a grant, a purchase), so it never takes an untrusted userId
       // and is never stored.
       res.setHeader('Cache-Control', 'private, no-store');
-      const user =
-        trustedUserId != null
-          ? (await sessionClient.getSessionUserById(trustedUserId)) ?? undefined
-          : undefined;
+      const asked =
+        trustedUserId != null ? await sessionClient.getSessionUserById(trustedUserId) : null;
+      // The download route reads a banned or memorialized account as anonymous.
+      const user = asked && !asked.bannedAt && !asked.memorialized ? asked : undefined;
       try {
         // Loaded on demand, so a Generate check keeps today's import graph.
         const { mayDownloadModelVersion } = await import('~/server/services/file.service');

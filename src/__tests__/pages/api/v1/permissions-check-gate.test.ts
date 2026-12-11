@@ -359,6 +359,15 @@ describe('GET /api/v1/permissions/check?permission=Download', () => {
     expect(cacheHeader()).toBe('private, no-store');
   });
 
+  it("answers a banned user as anonymous, as the download route does: the buyer's grant is not read", async () => {
+    dbMock.dbWrite.entityAccess.findUnique.mockResolvedValue({ permissions: 3 } as never);
+    users[ASKED] = { id: ASKED, bannedAt: new Date() };
+
+    expect(await ask(`Bearer ${ORCHESTRATOR}`, String(GENERATION_ONLY), 'Download')).toEqual({
+      [GENERATION_ONLY]: false,
+    });
+  });
+
   it('answers false for a user on the download blocklist', async () => {
     dbMock.dbRead.keyValue.findUnique.mockResolvedValue({ value: `1,${ASKED}` } as never);
 
