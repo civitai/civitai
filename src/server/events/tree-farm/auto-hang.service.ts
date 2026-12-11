@@ -67,6 +67,8 @@ const emailVerifiedSql = Prisma.sql`(u."emailVerified" IS NOT NULL
   OR (u.meta ->> 'emailVerificationRequired') IS DISTINCT FROM 'true')`;
 
 export type AutoHangEligibility = { eligible: boolean; ornaments: number; member: boolean };
+/** The membership lookup crosses to the auth hub; tests pass their own. */
+type IsMember = (userId: number) => Promise<boolean>;
 
 const MEMBER_LOOKUPS_AT_ONCE = 8;
 
@@ -75,7 +77,7 @@ const MEMBER_LOOKUPS_AT_ONCE = 8;
  * AUTO_HANG_FREE_ABOVE ornaments, or a member. Members are looked up only for players at or below
  * the count, so most need no lookup.
  */
-export async function getAutoHangEligibility(userIds: number[]) {
+export async function getAutoHangEligibility(userIds: number[], isMember: IsMember = isMemberTier) {
   const out = new Map<number, AutoHangEligibility>();
   if (!userIds.length) return out;
   const rows = await dbWrite.$queryRaw<{ id: number; player: boolean; ornaments: number }[]>`
@@ -91,7 +93,7 @@ export async function getAutoHangEligibility(userIds: number[]) {
   const members = new Set<number>();
   for (let i = 0; i < needMember.length; i += MEMBER_LOOKUPS_AT_ONCE) {
     const chunk = needMember.slice(i, i + MEMBER_LOOKUPS_AT_ONCE);
-    const found = await Promise.all(chunk.map((r) => isMemberTier(r.id).catch(() => false)));
+    const found = await Promise.all(chunk.map((r) => isMember(r.id).catch(() => false)));
     chunk.forEach((r, j) => found[j] && members.add(r.id));
   }
   for (const r of rows) {
@@ -109,10 +111,14 @@ export async function getAutoHangEligibility(userIds: number[]) {
  * Turning Civchan on, for all ornaments or one, needs every one of these. Turning her off needs none,
  * so a player can always stop her.
  */
-export async function assertCanTurnOnAutoHang(userId: number, uiFlagOn: boolean) {
+export async function assertCanTurnOnAutoHang(
+  userId: number,
+  uiFlagOn: boolean,
+  isMember?: IsMember
+) {
   if (!uiFlagOn || !isAutoHangRunOn())
     throw throwAuthorizationError('Civchan is not available yet');
-  const e = (await getAutoHangEligibility([userId])).get(userId);
+  const e = (await getAutoHangEligibility([userId], isMember)).get(userId);
   if (!e?.eligible) throw throwAuthorizationError("Civchan can't hang for you right now");
 }
 
@@ -160,7 +166,7 @@ export async function setOrnamentAutoHang(userId: number, cosmeticId: number, on
 }
 
 /** The viewer's own state for the slice; read while the UI flag is on, or while they have her on. */
-export async function getMyAutoHang(userId: number) {
+export async function getMyAutoHang(userId: number, isMember?: IsMember) {
   const [[row], eligibility] = await Promise.all([
     dbWrite.$queryRaw<{ on: boolean; hungToday: number }[]>`
       SELECT ${autoHangOnSql()} IS TRUE AS on,
@@ -169,7 +175,7 @@ export async function getMyAutoHang(userId: number) {
            AND p.data ->> 'event' = ${EVENT} AND p.data ->> ${AUTO_HUNG_KEY} = 'true') AS "hungToday"
       FROM "User" u WHERE u.id = ${userId}
     `,
-    getAutoHangEligibility([userId]),
+    getAutoHangEligibility([userId], isMember),
   ]);
   const e = eligibility.get(userId);
   return {
@@ -194,11 +200,15 @@ export async function getMyAutoHangOptOuts(userId: number) {
  * getMyTreeFarm plus Civchan's state; `autoHang` is null while her UI flag is off for this user,
  * unless they have her on: the job does not read that flag, so they must keep the off switch.
  */
-export async function getMyTreeFarmWithAutoHang(userId: number, uiFlagOn: boolean) {
+export async function getMyTreeFarmWithAutoHang(
+  userId: number,
+  uiFlagOn: boolean,
+  isMember?: IsMember
+) {
   const showSlice = uiFlagOn ? Promise.resolve(true) : isAutoHangOnFor(userId);
   const [mine, autoHang, optedOut] = await Promise.all([
     getMyTreeFarm(userId),
-    showSlice.then((show) => (show ? getMyAutoHang(userId) : null)),
+    showSlice.then((show) => (show ? getMyAutoHang(userId, isMember) : null)),
     showSlice.then((show) => (show ? getMyAutoHangOptOuts(userId) : null)),
   ]);
   return { ...mine, autoHang: autoHang && optedOut && { ...autoHang, optedOut: [...optedOut] } };
@@ -437,6 +447,7 @@ type Deps = {
   now?: () => Date;
   /** The live push after each hang. */
   onHung?: typeof sendHungOrnament;
+  isMember?: IsMember;
 };
 
 /**
@@ -447,6 +458,7 @@ type Deps = {
 export async function runAutoHangTick({
   now = () => new Date(),
   onHung = sendHungOrnament,
+  isMember,
 }: Deps = {}): Promise<AutoHangTickResult> {
   const startedAt = Date.now();
   const tick = randomUUID();
@@ -529,7 +541,7 @@ export async function runAutoHangTick({
     ) {
       const batch = queue.slice(cursor, cursor + Math.max(wanted - pending.length, 1));
       cursor += batch.length;
-      const eligibility = await getAutoHangEligibility(batch);
+      const eligibility = await getAutoHangEligibility(batch, isMember);
       const eligible = batch.filter((id) => eligibility.get(id)?.eligible);
       const due = await readDueOrnaments(eligible, dayStart);
       for (const userId of eligible) {

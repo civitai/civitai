@@ -1,5 +1,4 @@
 import type * as FliptClient from '~/server/flipt/client';
-import type * as SessionClient from '~/server/auth/session-client';
 import type { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
@@ -11,8 +10,8 @@ import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { testerFlag } from '~/test-utils/testerFlagFake';
 
 /**
- * Civchan's tick against the real EventTree migrations and the real hang path. Flipt, the session
- * service (membership) and Redis are faked at the process boundary; everything in this repo runs.
+ * Civchan's tick against the real EventTree migrations and the real hang path. Flipt and Redis are
+ * faked at the process boundary, and membership (an auth-hub call) is passed in; everything else runs.
  * The clock is faked, and PGlite's now() follows it, so "today" and "this hour" agree on both sides.
  * The rules pinned here (hourly cap, fairness, eligibility, opt-outs, tree order) were decided in
  * civitai/civitai#12345.
@@ -32,17 +31,6 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   isFliptSync: (key: string) => fx.flags[key] ?? null,
 }));
-vi.mock('~/server/auth/session-client', async (importOriginal) => {
-  const real = await importOriginal<typeof SessionClient>();
-  return {
-    ...real,
-    sessionClient: {
-      ...real.sessionClient,
-      getSessionUserById: async (id: number) =>
-        ({ id, tier: fx.members.has(id) ? 'gold' : 'free' } as never),
-    },
-  };
-});
 vi.mock('~/server/db/kyselyDb', () => {
   const db = pgliteKysely(() => fx.pg);
   return { kyselyRead: db, kyselyWrite: db };
@@ -58,6 +46,7 @@ const {
   setAutoHang,
   setOrnamentAutoHang,
 } = await import('~/server/events/tree-farm/auto-hang.service');
+const isMember = async (id: number) => fx.members.has(id);
 const { AUTO_HANG_KNOBS_KEY } = await import('~/server/events/tree-farm/tuning');
 const { constants } = await import('~/server/common/constants');
 const { OnboardingSteps } = await import('~/server/common/enums');
@@ -338,7 +327,7 @@ function fillAfterFirstHang(imageId: number) {
 }
 
 const tick = (deps?: Parameters<typeof runAutoHangTick>[0]) =>
-  runAutoHangTick({ onHung: vi.fn(), ...deps });
+  runAutoHangTick({ onHung: vi.fn(), isMember, ...deps });
 
 describe('Civchan over many ticks', () => {
   it('keeps the hourly cap, spreads hangs evenly, and fills a tree on her own', async () => {
@@ -494,7 +483,8 @@ describe('what Civchan leaves alone, beside what she hangs in the same tick', ()
   it('keeps the off switch for a player who has her on after her UI flag stops covering them', async () => {
     await player(1, range(11));
     await player(2, range(11), { on: false });
-    const slice = async (id: number) => (await getMyTreeFarmWithAutoHang(id, false)).autoHang;
+    const slice = async (id: number) =>
+      (await getMyTreeFarmWithAutoHang(id, false, isMember)).autoHang;
     expect((await slice(1))?.on).toBe(true);
     expect(await slice(2)).toBeNull();
   });
@@ -681,18 +671,18 @@ describe('the opted-in read', () => {
 describe('the switches', () => {
   it('lets an eligible player turn her on only with both flags on', async () => {
     await player(1, range(11), { on: false });
-    await expect(assertCanTurnOnAutoHang(1, true)).resolves.toBeUndefined();
-    await expect(assertCanTurnOnAutoHang(1, false)).rejects.toThrow('not available yet');
+    await expect(assertCanTurnOnAutoHang(1, true, isMember)).resolves.toBeUndefined();
+    await expect(assertCanTurnOnAutoHang(1, false, isMember)).rejects.toThrow('not available yet');
     fx.flags[RUN] = false;
-    await expect(assertCanTurnOnAutoHang(1, true)).rejects.toThrow('not available yet');
+    await expect(assertCanTurnOnAutoHang(1, true, isMember)).rejects.toThrow('not available yet');
   });
 
   it('refuses "on" to a player who is not eligible, beside a member who is', async () => {
     await player(1, range(3), { on: false });
     await player(2, range(3), { on: false });
     fx.members.add(2);
-    await expect(assertCanTurnOnAutoHang(1, true)).rejects.toThrow("can't hang for you");
-    await expect(assertCanTurnOnAutoHang(2, true)).resolves.toBeUndefined();
+    await expect(assertCanTurnOnAutoHang(1, true, isMember)).rejects.toThrow("can't hang for you");
+    await expect(assertCanTurnOnAutoHang(2, true, isMember)).resolves.toBeUndefined();
   });
 
   it('keeps per-ornament opt-outs through the master switch going off and on', async () => {
