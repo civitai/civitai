@@ -7282,8 +7282,12 @@ cursor, each comment's `maskedContent` undefined with masking off.
 ### 24.2 What is served, and what is handed back
 
 Served (`internal/commentv3` Serve, `computeCommentSection`): image and model sections for a signed-in
-session that is not a moderator, an API key's user or banned, on an entity the viewer does not own (the
-chosen rollout leaves moderator and owner views to Node at first). The image visibility statement is Node's own
+session that is not a moderator, an API key's user or banned; the viewer's own image or model only with
+`FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW` (the chosen rollout left moderator and owner views to Node at
+first). The owner's view differs from anyone else's in two places, both ported: the visibility reads (the
+image statement's owner branches under `ownerSeesHeld`, the model rule's own draft and poi) and
+`isViewerContentOwner`, which drops the blocked-by list from the excluded authors when it is not empty, so
+the owner still sees (and can report) a blocker's comments on their own content. The image visibility statement is Node's own
 text (`visibility.go`, held to the golden); the model read is a plain `SELECT status, "userId", poi`
 (Prisma's `findUnique` in Node). The entity's owner is the visibility read's `userId`, the row Node's
 `getThreadEntityOwnerId` reads again. Authors come from the image pages' caches
@@ -7303,7 +7307,7 @@ A session's answer is never cacheable, so it carries no TTL.
 | `comment-music-flag-unknown`                                                      | the viewer's `music` flag unread (no Flipt, or a failed read): the image rule depends on it                         |
 | `comment-mask-*`                                                                  | the masking filter's flag or lists unread, or a text it does not prove (§18's reasons, prefixed)                    |
 | `comment-image-not-visible`, `comment-owner-blocked`, `comment-model-not-visible` | every visibility failure (Node answers NOT_FOUND)                                                                   |
-| `comment-owner-view`                                                              | the viewer owns the image or model (their held image, their draft or poi model): owner views are Node's in this cut |
+| `comment-owner-view`                                                              | the viewer owns the image or model and `FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW` is off (the default)              |
 | `comment-prefs-miss`, `comment-prefs-unread`                                      | the hidden-preferences hash lacks a list (Node fills it from the database) or failed                                |
 | `user-cosmetics-miss`                                                             | an author's user-cosmetics entry is not cached (its lookup reads the primary)                                       |
 | `comment-showcase-window`                                                         | a showcase event may be live                                                                                        |
@@ -7313,7 +7317,8 @@ A session's answer is never cacheable, so it carries no TTL.
 
 ### 24.3 Flags and settings
 
-`FEED_GO_SERVE_COMMENT_SECTION` (default off). Every env name of this route starts
+`FEED_GO_SERVE_COMMENT_SECTION` (default off); `FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW` (default off:
+the owner's view is the `comment-owner-view` hand-back). Every env name of this route starts
 `FEED_GO_COMMENT_SECTION_` or is that switch. The `music` flag is read per viewer from Flipt (the reader
 the image feeds use); the masking filter is the site-search check's (the same lists and
 `profanity-managed-list` switch maskProfanityInHtml reads).
@@ -7322,11 +7327,12 @@ the image feeds use); the masking filter is the site-search check's (the same li
 
 `testdata/golden/comment-section-route/cases.json` (written by `gen-comment-section-route.mjs`) runs the
 REAL handler for fourteen cases (image and model, music on and off, masking off and on, the viewer's own
-content (handed back here), a cursor, every NOT_FOUND shape) over the comment-section seed, recording every statement, the
+image and draft model with users who blocked them, a cursor, every NOT_FOUND shape) over the comment-section seed, recording every statement, the
 Prisma reads, the cache entries (packed, as feed-go reads them) and the answer as superjson and devalue.
 `src/server/__tests__/feed-go-comment-section-route.test.ts` runs the handler again in the app's tests.
-`TestCommentSectionGolden` (internal/server) takes every case through the public route: devalue byte for
-byte (object identity included), superjson by value; `TestServeGolden` and `TestImageVisibleStmtIsNodes`
+`TestCommentSectionGolden` (internal/server) takes every case through the public route with the owner's
+view on: devalue byte for byte (object identity included), superjson by value;
+`TestCommentSectionGoldenOwnerViewOff` holds the owner cases to the hand-back with it off; `TestServeGolden` and `TestImageVisibleStmtIsNodes`
 (internal/commentv3) hold the package and the statement; `TestIntegrationSectionVisibility` runs both
 visibility reads on Postgres.
 
