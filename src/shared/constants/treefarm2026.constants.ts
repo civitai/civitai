@@ -22,7 +22,7 @@ export const TREE_CAPACITY = 20;
 /** The line job alerts when fewer ready trees of the current band than this are left. */
 export const BUFFER_LOW_AT = 5;
 
-/** Justin, hq:tree_farm_build_kjz3: "Plant price should be 1k Buzz of any color". */
+/** What planting a private tree costs, in Buzz of any colour. */
 export const PRIVATE_TREE_PRICE = 1000;
 /** Blue first, as the shop's 'blue-first': the colour players have most of and can spend least. */
 export const PRIVATE_TREE_ACCOUNT_TYPES: BuzzSpendType[] = ['blue', 'green', 'yellow'];

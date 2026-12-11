@@ -167,9 +167,13 @@ vi.mock('@civitai/buzz', async (importOriginal) => {
 const { placeOrnament } = await import('~/server/events/tree-farm/tree-farm.service');
 const { shipDueTrees } = await import('~/server/events/tree-farm/line.service');
 const { treesShippedSql } = await import('~/server/events/tree-farm/boards.service');
-const { PRIVATE_PLANT_RESERVE, plantPrivateTree, refundPrivatePlants } = await import(
-  '~/server/events/tree-farm/private-tree.service'
-);
+const {
+  PRIVATE_PLANT_RESERVE,
+  PRIVATE_TREE_MEMBER_CAP,
+  joinPrivateTree,
+  plantPrivateTree,
+  refundPrivatePlants,
+} = await import('~/server/events/tree-farm/private-tree.service');
 const { getMyPrivateTrees } = await import('~/server/events/tree-farm/private-tree.read');
 const { constants } = await import('~/server/common/constants');
 const { skyBandAt } = await import('~/shared/utils/north-pole-time');
@@ -353,6 +357,66 @@ describe('hanging on a private tree (check 1)', () => {
       `INSERT INTO "EventTreeMember" ("treeId", "userId", "removedAt") VALUES (${id}, ${FRIEND}, now())`
     );
     await expect(hang(FRIEND, imageId)).rejects.toThrow('Only friends invited');
+    await h.recover();
+  });
+});
+
+describe('joining by invite', () => {
+  const members = async (treeId: number) =>
+    rows(
+      `SELECT "userId" FROM "EventTreeMember" WHERE "treeId" = ${treeId} AND "removedAt" IS NULL ORDER BY "userId"`
+    );
+
+  it('adds a friend once; joining again changes nothing', async () => {
+    const { id } = await privateTree('private_open');
+
+    await expect(joinPrivateTree({ userId: FRIEND, code: 'CODE1000' })).resolves.toEqual({
+      treeId: id,
+    });
+    await expect(joinPrivateTree({ userId: FRIEND, code: 'CODE1000' })).resolves.toEqual({
+      treeId: id,
+    });
+
+    expect(await members(id)).toEqual([{ userId: FRIEND }]);
+  });
+
+  it('refuses a removed member while a new friend still joins', async () => {
+    const { id } = await privateTree('private_open');
+    await h.pg.exec(
+      `INSERT INTO "EventTreeMember" ("treeId", "userId", "removedAt") VALUES (${id}, ${FRIEND}, now())`
+    );
+
+    await expect(joinPrivateTree({ userId: FRIEND, code: 'CODE1000' })).rejects.toThrow(
+      "You can't rejoin this tree"
+    );
+    await h.recover();
+    await joinPrivateTree({ userId: STRANGER, code: 'CODE1000' });
+
+    expect(await members(id)).toEqual([{ userId: STRANGER }]);
+  });
+
+  it('refuses a friend past the member cap', async () => {
+    const { id } = await privateTree('private_open');
+    await h.pg.exec(
+      `INSERT INTO "EventTreeMember" ("treeId", "userId")
+       SELECT ${id}, 100 + g FROM generate_series(1, ${PRIVATE_TREE_MEMBER_CAP}) g`
+    );
+
+    await expect(joinPrivateTree({ userId: FRIEND, code: 'CODE1000' })).rejects.toThrow(
+      'all the friends it can take'
+    );
+    await h.recover();
+    expect(await members(id)).toHaveLength(PRIVATE_TREE_MEMBER_CAP);
+  });
+
+  it('refuses an unknown code and a tree that has shipped', async () => {
+    await privateTree('shipped');
+
+    await expect(joinPrivateTree({ userId: FRIEND, code: 'NOPE' })).rejects.toThrow('not valid');
+    await h.recover();
+    await expect(joinPrivateTree({ userId: FRIEND, code: 'CODE1000' })).rejects.toThrow(
+      'no longer taking friends'
+    );
     await h.recover();
   });
 });
@@ -578,6 +642,21 @@ describe('the line and a private tree (check 4)', () => {
   });
 });
 
+describe('the end of the event with the line switched off', () => {
+  it('refunds a full private tree, since nothing ships with the line off', async () => {
+    const full = await privateTree('private_full', { ornaments: TREE_CAPACITY });
+    await h.pg.exec(`UPDATE "EventTree" SET "plantKey" = 'treeFarmPlant:' || id`);
+
+    await expect(refundPrivatePlants(TREE_FARM_2026_ENDS_AT, { lineOn: true })).resolves.toEqual({
+      refunded: 0,
+    });
+    await expect(refundPrivatePlants(TREE_FARM_2026_ENDS_AT, { lineOn: false })).resolves.toEqual({
+      refunded: 1,
+    });
+    expect(await status(full.id)).toBe('failed');
+  });
+});
+
 // The publish (Fresh Trees, afterPostPublish as the sponsor) re-reads the image on a second
 // connection inside its transaction, which PGlite's one connection cannot serve: that half is in
 // tree-farm.concurrency.pg.test.ts. Here the publish fails fast on the uncached collection id.
@@ -597,6 +676,24 @@ describe('shipping a private tree (check 5)', () => {
       { userId: SPONSOR },
     ]);
     expect(await h.prisma.$queryRaw(treesShippedSql(false))).toEqual([{ shipped: 1 }]);
+  });
+
+  it('gives the post and image back to CivitaiOfficial when the image fails the gate at ship', async () => {
+    const { id, imageId } = await privateTree('private_full', { ornaments: TREE_CAPACITY });
+    await h.pg.exec(
+      `UPDATE "EventTree" SET "fullAt" = now() - interval '5 minutes' WHERE id = ${id};
+       UPDATE "Image" SET "nsfwLevel" = 4 WHERE id = ${imageId}`
+    );
+
+    await expect(shipDueTrees()).resolves.toMatchObject({ shipped: 0 });
+
+    expect(await status(id)).toBe('failed');
+    expect(await rows(`SELECT "userId" FROM "Post" WHERE id = ${imageId}`)).toEqual([
+      { userId: OFFICIAL },
+    ]);
+    expect(await rows(`SELECT "userId" FROM "Image" WHERE id = ${imageId}`)).toEqual([
+      { userId: OFFICIAL },
+    ]);
   });
 
   it('moves nothing when a private tree is not yet full', async () => {

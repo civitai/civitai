@@ -141,6 +141,8 @@ export async function plantPrivateTree({
 
   const earlier = await findPlanted(dbWrite);
   if (earlier) return earlier;
+  // Before the charge: a throw here must leave nothing charged.
+  const inviteCode = await generateCleanCode(INVITE_CODE_LENGTH);
   try {
     await assertCanPlayTreeFarm(userId, isModerator);
     await chargeByPrefix(prefix, context, {
@@ -174,7 +176,6 @@ export async function plantPrivateTree({
         ),
     });
 
-    const inviteCode = await generateCleanCode(INVITE_CODE_LENGTH);
     return await recordKeyedCharge(prefix, context, {
       findRecorded: findPlanted,
       isRefunded,
@@ -280,18 +281,20 @@ export async function joinPrivateTree({
 
 /**
  * Refunds every plant whose tree failed, or that never filled by the end of the event. A full tree
- * still in load-in at the end ships with the line instead (hub:decision:2026-12-10-161913-534773b1). Once each:
+ * still in load-in at the end ships with the line instead, unless the line is switched off then:
+ * nothing ships with it off, so a full tree is refunded too. Once each:
  * the tree is stamped `refundedAt`, and a leg the ledger already shows refunded is not refunded
  * again. One failure is logged and left for the next run, never thrown: the line job runs this
  * first and must not stall on a down ledger.
  */
-export async function refundPrivatePlants(now = new Date()) {
+export async function refundPrivatePlants(now = new Date(), { lineOn = true } = {}) {
   const ended = now >= TREE_FARM_2026_ENDS_AT;
+  const unshipped = ended ? (lineOn ? ['private_open'] : ['private_open', 'private_full']) : [];
   const due = await dbWrite.$queryRaw<{ id: number; sponsorId: number; plantKey: string }[]>`
     SELECT id, "sponsorId", "plantKey" FROM "EventTree"
     WHERE event = ${EVENT} AND kind = 'private' AND "plantKey" IS NOT NULL
       AND "refundedAt" IS NULL
-      AND (status = 'failed' OR (${ended} AND status = 'private_open'))
+      AND (status = 'failed' OR status = ANY(${unshipped}::text[]))
     ORDER BY id LIMIT 50
   `;
   let refunded = 0;
@@ -303,7 +306,7 @@ export async function refundPrivatePlants(now = new Date()) {
         UPDATE "EventTree" SET status = 'failed',
           "failReason" = COALESCE("failReason", 'event ended')
         WHERE id = ${tree.id} AND "refundedAt" IS NULL
-          AND status IN ('failed', 'private_open')
+          AND (status = 'failed' OR status = ANY(${unshipped}::text[]))
       `;
       if (!taken) continue;
       // Reverses each leg still unrefunded, so a part-refunded plant is finished, never skipped.

@@ -398,9 +398,11 @@ async function shipTree(
 
   if (!(await treeImagePasses(shipped.imageId))) {
     // Pulled between the claim and the publish: never publish it.
-    await dbWrite.$executeRaw`
-      UPDATE "EventTree" SET status = 'failed', "failReason" = 'gate at ship' WHERE id = ${shipped.id}
-    `;
+    const { id, imageId, postId, sponsorId, status } = shipped;
+    const owner = status === 'private_full' && sponsorId ? sponsorId : OFFICIAL;
+    await dbWrite.$transaction((tx) =>
+      failAtGate(tx, { id, imageId, postId, owner }, 'gate at ship')
+    );
     return false;
   }
   await countShippedTree();
@@ -415,6 +417,28 @@ async function shipTree(
     return false;
   });
   return { published };
+}
+
+/**
+ * A shipped tree the gate refused: failed, never published. A private tree's post and image moved to
+ * its sponsor at the ship; they go back to CivitaiOfficial, so no sponsor owns a blocked draft.
+ */
+async function failAtGate(
+  tx: Prisma.TransactionClient,
+  tree: { id: number; imageId: number; postId: number | null; owner: number },
+  reason: string
+) {
+  await tx.$executeRaw`
+    UPDATE "EventTree" SET status = 'failed', "failReason" = ${reason} WHERE id = ${tree.id}
+  `;
+  if (tree.owner !== OFFICIAL && tree.postId)
+    await Promise.all(
+      moveOwnerStatements(tx, {
+        postIds: [tree.postId],
+        imageIds: [tree.imageId],
+        userId: OFFICIAL,
+      })
+    );
 }
 
 /**
@@ -441,9 +465,7 @@ async function publishTree(treeId: number) {
         // Re-checked here, not only at ship: a repair minutes later must not publish an image a
         // moderator blocked in between.
         if (!(await treeImagePasses(tree.imageId))) {
-          await tx.$executeRaw`
-          UPDATE "EventTree" SET status = 'failed', "failReason" = 'gate at publish' WHERE id = ${treeId}
-        `;
+          await failAtGate(tx, { id: treeId, ...tree, owner: tree.userId }, 'gate at publish');
           return null;
         }
         await tx.$executeRaw`
@@ -578,8 +600,10 @@ export async function shipDueTrees({ endOfEvent = false } = {}) {
 
 /** The `tree-farm-line` job's body. */
 export async function runTreeFarmLine(now = new Date()) {
-  // Before the switch check, so refunds still run with the line off; never throws.
-  const { refunded } = await refundPrivatePlants(now).catch((error) => {
+  // Before the switch check throws or returns, so refunds still run with the line off; never throws.
+  const switchRead = lineOn();
+  const on = await switchRead.catch(() => undefined);
+  const { refunded } = await refundPrivatePlants(now, { lineOn: on !== false }).catch((error) => {
     logToAxiom({
       name: 'treefarm.private-refund',
       type: 'error',
@@ -587,7 +611,8 @@ export async function runTreeFarmLine(now = new Date()) {
     });
     return { refunded: 0 };
   });
-  if (!(await lineOn())) return { skipped: 'switch off', refunded };
+  if (on === undefined) await switchRead;
+  if (!on) return { skipped: 'switch off', refunded };
 
   if (now >= TREE_FARM_2026_ENDS_AT) {
     const result = await shipDueTrees({ endOfEvent: true });
