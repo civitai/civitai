@@ -208,10 +208,6 @@ async function isAutoHangOnFor(userId: number) {
   return !!row?.on;
 }
 
-// ---------------------------------------------------------------------------------------------
-// The hourly count
-// ---------------------------------------------------------------------------------------------
-
 /** UTC hour -> bot hangs in it. Each tick also recounts the hour from Placement and takes the larger. */
 export const autoHangsPerHourKey =
   `${REDIS_KEYS.EVENT.TREE_FARM_BOARDS}:{${EVENT}}:auto-hangs-per-hour` as const;
@@ -225,10 +221,6 @@ async function countAutoHang(now: Date) {
     logToAxiom({ type: 'error', name: 'tree-farm-auto-hang-per-hour-incr', error: safeError(e) });
   }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Tree state and choice
-// ---------------------------------------------------------------------------------------------
 
 export type AutoHangTree = {
   id: number;
@@ -286,10 +278,6 @@ export function nextAutoHangTree(
     )[0] ?? null
   );
 }
-
-// ---------------------------------------------------------------------------------------------
-// The tick
-// ---------------------------------------------------------------------------------------------
 
 /** Opted-in players, read off the partial index. */
 async function readOptedIn() {
@@ -360,7 +348,7 @@ async function readDueOrnaments(userIds: number[], dayStart: Date) {
   return due;
 }
 
-type RefusalClass = 'ornament' | 'tree' | 'user' | 'event';
+type RefusalClass = 'ornament' | 'tree' | 'user';
 const REFUSAL_CLASS: Record<HangRefusalCode, RefusalClass> = {
   hungToday: 'ornament',
   ratingRefused: 'ornament',
@@ -371,7 +359,8 @@ const REFUSAL_CLASS: Record<HangRefusalCode, RefusalClass> = {
   optedOut: 'ornament',
   notPlayer: 'user',
   autoHangOff: 'user',
-  eventClosed: 'event',
+  // Event access is decided per player (a testers rollout), so one refusal never ends the tick.
+  eventClosed: 'user',
 };
 
 function isLockTimeout(e: unknown) {
@@ -479,7 +468,11 @@ export async function runAutoHangTick({
   // The front of the queue only: enough players for the budget left, so the ornament read scales
   // with the tick, not with everyone opted in.
   async function loadPlayers(wanted: number) {
-    while (cursor < queue.length && pending.length < wanted) {
+    while (
+      cursor < queue.length &&
+      pending.length < wanted &&
+      Date.now() - startedAt < knobs.wallMs
+    ) {
       const batch = queue.slice(cursor, cursor + Math.max(wanted - pending.length, 1));
       cursor += batch.length;
       const eligibility = await getAutoHangEligibility(batch);
@@ -565,7 +558,6 @@ export async function runAutoHangTick({
         ? 'lock'
         : 'unknown';
       refusal(player.userId, ornament.cosmeticId, code ?? kind, on.id);
-      if (kind === 'event') break;
       if (kind === 'ornament') {
         // Drop the ornament for the day; the player keeps their turn with the next one.
         player.due.shift();

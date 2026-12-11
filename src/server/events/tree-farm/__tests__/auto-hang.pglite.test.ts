@@ -14,6 +14,8 @@ import { testerFlag } from '~/test-utils/testerFlagFake';
  * Civchan's tick against the real EventTree migrations and the real hang path. Flipt, the session
  * service (membership) and Redis are faked at the process boundary; everything in this repo runs.
  * The clock is faked, and PGlite's now() follows it, so "today" and "this hour" agree on both sides.
+ * The rules pinned here (hourly cap, fairness, eligibility, opt-outs, tree order) were decided in
+ * civitai/civitai#12345.
  */
 
 vi.setConfig({ hookTimeout: 120_000, testTimeout: 120_000 });
@@ -448,6 +450,19 @@ describe('what Civchan leaves alone, beside what she hangs in the same tick', ()
 
     expect({ hung: r.hung, bot: (await botHangs()).length }).toEqual({ hung: 1, bot: 1 });
     expect(r.refusedByCode).toEqual({ autoHangOff: 3 });
+  });
+
+  it('passes over a player the event is closed to and hangs the players behind them', async () => {
+    for (const id of range(3, 1)) await player(id, range(11));
+    await lineTree(1);
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1, maxPerTick: 3 });
+    // The event closed to everyone but a testers rollout: player 1, first in the queue, is outside it.
+    testerFlag.reset({ testers: [2, 3] });
+
+    const r = await tick();
+
+    expect([...new Set((await botHangs()).map((b) => b.placerId))]).toEqual([2, 3]);
+    expect(r.refusedByCode).toEqual({ eventClosed: 1 });
   });
 
   it('skips ornaments opted out during the tick', async () => {
