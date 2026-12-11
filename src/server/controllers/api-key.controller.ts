@@ -70,7 +70,6 @@ export async function addApiKeyHandler({
   input: AddAPIKeyInput;
 }) {
   const { user } = ctx;
-  if (ctx.impersonatedBy != null) await assertNotModeratorAccount(user.id);
   await assertAccountNotRestricted(user.id, user);
   const apiKey = await mintApiKey(
     { ...input, userId: user.id },
@@ -81,23 +80,6 @@ export async function addApiKeyHandler({
   await preventReplicationLag('userApiKeys', user.id);
 
   return apiKey;
-}
-
-/**
- * A key on a moderator account acts as a moderator, which an impersonation never may (see isMod).
- * Read from the account: an impersonated session's user always has `isModerator` false.
- */
-async function assertNotModeratorAccount(userId: number) {
-  // primary: decides whether a credential is minted.
-  const account = await dbWrite.user.findUnique({
-    where: { id: userId },
-    select: { isModerator: true },
-  });
-  if (account?.isModerator)
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: "API keys can't be created for a moderator account while impersonating",
-    });
 }
 
 /**

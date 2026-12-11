@@ -120,25 +120,17 @@ describe('apiKey.add while a moderator is impersonating', () => {
     await expect(add(MODERATOR_ID)).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
   });
 
-  it('refuses a moderator account, creating nothing', async () => {
+  // Any account, moderators included: decided on the PR, with the audit row as the control.
+  it('creates a key for a moderator account too, audited', async () => {
     givenModeratorAccount();
-    await expect(add(MODERATOR_ID)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: "API keys can't be created for a moderator account while impersonating",
-    });
-    expect(keys).toEqual([]);
-    expect(modActivity).toEqual([]);
+    await expect(add(MODERATOR_ID)).resolves.toEqual(expect.any(String));
+    expect(keys).toHaveLength(1);
+    expect(modActivity).toEqual([expect.objectContaining({ userId: MODERATOR_ID })]);
   });
 
   it("CONTROL: the user's own session creates a key and records nothing", async () => {
     await expect(add()).resolves.toEqual(expect.any(String));
     expect(keys).toHaveLength(1);
     expect(modActivity).toEqual([]);
-  });
-
-  it("CONTROL: a moderator's own session still creates a key", async () => {
-    givenModeratorAccount();
-    await expect(add()).resolves.toEqual(expect.any(String));
-    expect(keys).toHaveLength(1);
   });
 });
