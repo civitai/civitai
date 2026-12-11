@@ -585,6 +585,64 @@ describe('EdgeVideo — scrolled past in a feed', () => {
     expect(playingNow()).toBe(8);
   });
 
+  describe('dropped frames', () => {
+    // Chrome counts frames it decodes but does not paint as dropped, so a background tab reports
+    // nearly all of them: measured at 98% in Chromium with the window minimised.
+    const frames = { totalVideoFrames: 0, droppedVideoFrames: 0 };
+    const setVisibility = (state: 'visible' | 'hidden') => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const dropFrames = (total: number, dropped: number) => {
+      frames.totalVideoFrames += total;
+      frames.droppedVideoFrames += dropped;
+    };
+    const mountPlaying = async () => {
+      previewBudget.resetForTest(8);
+      await mountMany(8);
+      await allInView();
+      const video = document.querySelector('video')!;
+      Object.defineProperty(video, 'paused', { value: false, configurable: true });
+      Object.defineProperty(video, 'getVideoPlaybackQuality', {
+        value: () => ({ ...frames }),
+        configurable: true,
+      });
+    };
+    const SAMPLE_MS = 3_000;
+    beforeEach(() => {
+      frames.totalVideoFrames = 0;
+      frames.droppedVideoFrames = 0;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    });
+    afterEach(() => {
+      delete (document as { visibilityState?: unknown }).visibilityState;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    test('most frames dropped on a visible page lowers the ceiling', async () => {
+      await mountPlaying();
+
+      dropFrames(90, 60);
+      vi.advanceTimersByTime(SAMPLE_MS);
+      await nextFrames();
+
+      expect(previewBudget.ceiling).toBe(4);
+    });
+
+    test('frames dropped while the tab was hidden are not trouble once it is shown again', async () => {
+      await mountPlaying();
+
+      setVisibility('hidden');
+      dropFrames(90, 88);
+      setVisibility('visible');
+      vi.advanceTimersByTime(SAMPLE_MS);
+      await nextFrames();
+
+      expect(previewBudget.ceiling).toBe(8);
+      expect(playingNow()).toBe(8);
+    });
+  });
+
   test('a player with controls starts as soon as it is in view', async () => {
     await mount({ controls: true });
 
