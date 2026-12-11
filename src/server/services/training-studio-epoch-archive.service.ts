@@ -1,4 +1,5 @@
 import type { BlobArchiveOutput } from '@civitai/orchestration-client';
+import { TRAINING_RUN_WITHHELD_CODE } from '@civitai/shared/training-options';
 import { getWorkflow as clientGetWorkflow } from '@civitai/orchestration-client';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import type { StudioEpochArchiveInput } from '~/server/schema/training-studio-epoch-archive.schema';
@@ -17,11 +18,19 @@ import {
 } from '~/server/utils/errorHandling';
 import { usageLimits, type UsageLimitRef } from '~/shared/constants/usage-limits';
 
-/** A withheld run's refusal; the endpoint answers it as 403 with `TRAINING_RUN_WITHHELD_CODE`. */
+/** A withheld run's refusal. */
 export class TrainingRunWithheldError extends TRPCError {
   constructor() {
     super({ code: 'FORBIDDEN', message: "This training's files aren't available." });
   }
+}
+
+/** The endpoint's 403 body for a withheld run, or null for any other error. The Studio tells it
+ *  from an access-gate 403 by its `code`. */
+export function withheldRefusalBody(e: unknown) {
+  return e instanceof TrainingRunWithheldError
+    ? { error: e.message, code: TRAINING_RUN_WITHHELD_CODE }
+    : null;
 }
 
 /**

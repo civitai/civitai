@@ -1,4 +1,6 @@
+import { TRPCError } from '@trpc/server';
 import { describe, expect, it, vi } from 'vitest';
+import { TRAINING_RUN_WITHHELD_CODE } from '@civitai/shared/training-options';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import {
   archiveForSessionUser,
@@ -7,6 +9,7 @@ import {
   isWithheldVia,
   STUDIO_EPOCH_ARCHIVE_RATE_LIMIT,
   TrainingRunWithheldError,
+  withheldRefusalBody,
 } from '~/server/services/training-studio-epoch-archive.service';
 import { studioEpochArchiveSchema } from '~/server/schema/training-studio-epoch-archive.schema';
 
@@ -195,6 +198,16 @@ describe('an epoch the run never marked available', () => {
     const { archive, run: archiveRun } = setup(run);
     await expect(archiveRun([part('ckpt-u')])).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(archive).not.toHaveBeenCalled();
+  });
+});
+
+describe("the endpoint's withheld body", () => {
+  it('carries the withheld code only for a withheld run', () => {
+    expect(withheldRefusalBody(new TrainingRunWithheldError())).toMatchObject({
+      code: TRAINING_RUN_WITHHELD_CODE,
+    });
+    // An access-gate or other FORBIDDEN goes through handleEndpointError, without the code.
+    expect(withheldRefusalBody(new TRPCError({ code: 'FORBIDDEN', message: 'x' }))).toBeNull();
   });
 });
 
