@@ -30,7 +30,7 @@ describe('the 3D Models target', () => {
     expect(feedSearchPathname({}, 'model3d')).toBeUndefined();
   });
 
-  // Justin, 2026-12-11: /3d-models gets the category picker every other section has.
+  // /3d-models gets the category picker every other section has (#12376).
   it('gives /3d-models the index search with the 3D Models target picked', () => {
     expect(pageSearchFor({ semanticModel3DSearch: true }, '/3d-models')).toBeUndefined();
     expect(searchSectionFor('/3d-models', { semanticModel3DSearch: true })).toBe('model3d');
