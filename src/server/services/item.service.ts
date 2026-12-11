@@ -67,7 +67,7 @@ export function listHeldItems(
       holderId: userId,
       itemDefinitionId: { in: itemDefinitionIds },
     },
-    select: { id: true, itemDefinitionId: true, createdAt: true },
+    select: { id: true, itemDefinitionId: true, createdAt: true, sourceKey: true },
     orderBy: { id: 'asc' },
   });
 }

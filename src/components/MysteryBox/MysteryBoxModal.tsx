@@ -291,7 +291,7 @@ function PackOdds({
   const names = guaranteedTierSummaries(view, pack.guaranteedTierIds)
     .map((t) => t.tier.name)
     .join(' or ');
-  const guarantee = packGuarantee(view, pack.guaranteedTierIds);
+  const guarantee = packGuarantee(view, pack.guaranteedTierIds, pack.owedGuarantees);
   const nothingLeft = collectedCount(view).left === 0;
   return (
     <Stack gap={4} data-testid="box-pack-odds">
@@ -323,7 +323,8 @@ function PackGuaranteeOdds({
     <>
       {guarantee.fellBack && (
         <Text size="xs" c="dimmed" data-testid="box-pack-fell-back">
-          You own every {names} {noun}, so the guaranteed box draws from the rarest you have left.
+          You own every {names} {noun}, or your unopened packs will get the ones left, so the
+          guaranteed box draws from the rarest you have left.
         </Text>
       )}
       {guarantee.tiers.map((t) => (

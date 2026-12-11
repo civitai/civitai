@@ -1,5 +1,6 @@
 import type * as EventShopItem from '~/server/events/event-shop-item';
 import { computeBoxOdds, drawWithRolls } from '@civitai/shared/box-odds';
+import { packBoxSourceKey } from '@civitai/shared/mystery-box';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // What the event page shows of an event's mystery boxes: which boxes, what each holds for the
@@ -111,7 +112,13 @@ let world: {
     rewardDefinitionId: number;
     rewardStatus?: string;
   }[];
-  items: { id: bigint; itemDefinitionId: number; holderType: string; holderId: number }[];
+  items: {
+    id: bigint;
+    itemDefinitionId: number;
+    holderType: string;
+    holderId: number;
+    sourceKey: string;
+  }[];
   blocked: unknown;
 };
 
@@ -268,11 +275,18 @@ const box = (id: number, params: unknown, version = 3) => ({
   name: `Box ${id}`,
   description: `About box ${id}`,
 });
-const held = (id: bigint, itemDefinitionId = BOX, holderId = VIEWER, holderType = 'user') => ({
+const held = (
+  id: bigint,
+  itemDefinitionId = BOX,
+  holderId = VIEWER,
+  holderType = 'user',
+  sourceKey = `tx-${id}`
+) => ({
   id,
   itemDefinitionId,
   holderType,
   holderId,
+  sourceKey,
 });
 
 // The region list is cached for a minute per pod; each case starts past the last one's cache.
@@ -563,6 +577,21 @@ describe('getMysteryBoxesForEvent', () => {
     const [view] = await read();
 
     expect(view.heldBoxItemIds).toEqual(['501', '503']);
+  });
+
+  it("counts the viewer's unopened pack first boxes as guarantees the pack already owes", async () => {
+    world.listings.push(
+      listing({ id: 43, title: 'Pack', meta: { pack: { size: 2, guaranteedTierIds: [RARE] } } })
+    );
+    world.items.push(
+      held(501n, BOX, VIEWER, 'user', packBoxSourceKey('tx-a', 1)),
+      held(502n, BOX, VIEWER, 'user', packBoxSourceKey('tx-a', 2)),
+      held(503n)
+    );
+
+    const [view] = await read();
+
+    expect(view.packListing).toMatchObject({ shopItemId: 43, owedGuarantees: 1 });
   });
 
   it("keeps each box's listing, tiers and held boxes to itself", async () => {

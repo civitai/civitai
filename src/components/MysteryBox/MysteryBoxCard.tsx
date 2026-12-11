@@ -153,7 +153,7 @@ export function MysteryBoxPackCard({
   const pack = view.packListing;
   if (!pack) return null;
   const actions = boxActions(view);
-  const guarantee = packGuarantee(view, pack.guaranteedTierIds);
+  const guarantee = packGuarantee(view, pack.guaranteedTierIds, pack.owedGuarantees);
   const names = guarantee.tiers.map((t) => t.tier.name).join(' or ');
   const freeBox = view.listing && pack.unitAmount === view.listing.unitAmount * (pack.size - 1);
   const show = (start?: 'buyPack') =>

@@ -86,16 +86,22 @@ export function guaranteedTierSummaries<C extends OddsContent>(
 }
 
 /**
- * What a pack's guaranteed box draws from for this viewer: its guaranteed tiers, or once they own all
- * of those, the rarest tier they still have something left in (`fellBack`).
+ * What a new pack's guaranteed box draws from for this viewer: its guaranteed tiers, or the rarest
+ * tier they still have something left in (`fellBack`) once those are owned, or claimed by the first
+ * boxes of packs they hold unopened (`owedGuarantees`).
  */
 export function packGuarantee<C extends OddsContent>(
   view: OddsView<C>,
-  guaranteedTierIds: number[]
+  guaranteedTierIds: number[],
+  owedGuarantees = 0
 ) {
+  const left = view.contents.filter((c) => c.left);
+  const guaranteedLeft = left.filter((c) => guaranteedTierIds.includes(c.tierId)).length;
   const tierIds = packGuaranteeTierIds(
     view.tiers,
-    view.contents.filter((c) => c.left),
+    guaranteedLeft > owedGuarantees
+      ? left
+      : left.filter((c) => !guaranteedTierIds.includes(c.tierId)),
     guaranteedTierIds
   );
   const fellBack = tierIds.length > 0 && !tierIds.some((id) => guaranteedTierIds.includes(id));

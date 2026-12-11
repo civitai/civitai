@@ -84,6 +84,7 @@ describe('boxActions', () => {
     availableTo: null,
     size: 2,
     guaranteedTierIds: [RARE],
+    owedGuarantees: 0,
   };
   it.each([
     ['nothing held: buy', {}, { complete: false, canOpen: false, canBuy: true, covered: false }],
@@ -158,6 +159,15 @@ describe('packGuarantee', () => {
     const { tiers, fellBack } = packGuarantee(owned, [RARE]);
     expect(tiers.map((t) => t.tier.id)).toEqual([COMMON]);
     expect(fellBack).toBe(true);
+  });
+
+  // A second pack bought while one unopened pack already claims the last guaranteed hat must not
+  // promise that hat again: it pays for the fallback, so the copy has to say so.
+  it('falls back once unopened packs claim every guaranteed hat left', () => {
+    const lastRare = view({ contents: [content(1, COMMON), content(3, RARE)] });
+    expect(packGuarantee(lastRare, [RARE], 1)).toMatchObject({ fellBack: true });
+    expect(packGuarantee(lastRare, [RARE], 1).tiers.map((t) => t.tier.id)).toEqual([COMMON]);
+    expect(packGuarantee(lastRare, [RARE], 0)).toMatchObject({ fellBack: false });
   });
 });
 

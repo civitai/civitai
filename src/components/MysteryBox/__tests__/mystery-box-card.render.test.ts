@@ -223,6 +223,7 @@ describe('MysteryBoxPackCard', () => {
     availableTo: null,
     size: 10,
     guaranteedTierIds: [7],
+    owedGuarantees: 0,
   };
   const artSrc = () =>
     byTestId('mystery-box-pack-card')?.querySelector('img')?.getAttribute('data-src') ?? '';

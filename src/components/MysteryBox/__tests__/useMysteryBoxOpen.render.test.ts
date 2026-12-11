@@ -87,6 +87,7 @@ const view = (overrides: Partial<MysteryBoxView> = {}): MysteryBoxView => ({
     availableTo: null,
     size: 3,
     guaranteedTierIds: [1],
+    owedGuarantees: 0,
   },
   tiers: [{ id: 7, key: 'common', name: 'Common', color: null, weight: 1, sortOrder: 0 }],
   contents: [

@@ -475,6 +475,8 @@ export type MysteryBoxView = {
     size: number;
     /** The tiers the pack's first box draws from while any of them has something left. */
     guaranteedTierIds: number[];
+    /** The viewer's unopened pack first boxes: each still owes a guaranteed draw. */
+    owedGuarantees: number;
   } | null;
   tiers: {
     id: number;
@@ -775,9 +777,8 @@ export async function buildBoxViews(
       const sold = playable && box.status === ITEM_DEFINITION_STATUS.published;
       const listing = sold ? onSale(box.id) : undefined;
       const pack = sold && withPack ? packOnSale(box.id) : undefined;
-      const heldBoxItemIds = held
-        .filter((item) => item.itemDefinitionId === box.id)
-        .map((item) => item.id.toString());
+      const heldOfBox = held.filter((item) => item.itemDefinitionId === box.id);
+      const heldBoxItemIds = heldOfBox.map((item) => item.id.toString());
       if (!listing && !pack && !heldBoxItemIds.length) return null;
 
       return buildMysteryBoxView(box, {
@@ -802,6 +803,11 @@ export async function buildBoxViews(
               availableTo: pack.availableTo,
               size: pack.pack.size,
               guaranteedTierIds: pack.pack.guaranteedTierIds,
+              // shortcut: a pack still settling (a pending claim) is not counted; the view is
+              // re-read once it lands.
+              owedGuarantees: heldOfBox.filter((item) =>
+                item.sourceKey.endsWith(packBoxSourceKey('', 1))
+              ).length,
             }
           : null,
       });
