@@ -6623,8 +6623,16 @@ model EventTurfFlagSticker {
 model EventTree {
   id         Int       @id @default(autoincrement())
   event      String
-  /// generating | ready | line | full | shipped | failed
+  /// generating | ready | line | full | private_open | private_full | shipped | failed
   status     String
+  /// line | private. A private tree is planted by `sponsorId` and filled by its members.
+  kind       String    @default("line")
+  sponsorId  Int?
+  inviteCode String?   @unique
+  /// The plant's charge key, so a retried plant finds the tree it already paid for.
+  plantKey   String?   @unique
+  plantedAt  DateTime?
+  refundedAt DateTime?
   /// The recipe that made it, as key@version.
   recipe     String
   /// The North Pole time band (dawn | day | dusk | night) its sky was generated for.
@@ -6632,7 +6640,7 @@ model EventTree {
   workflowId String?
   postId     Int?
   imageId    Int?      @unique
-  /// 0..2 while the tree is on the line (line or full); null otherwise.
+  /// 0..11 while the tree is on the line (line or full); null otherwise.
   slot       Int?
   failReason String?
   createdAt  DateTime  @default(now())
@@ -6642,8 +6650,21 @@ model EventTree {
   shippedAt  DateTime?
   /// Every ship side effect finished; the job repairs shipped trees without it.
   shipDoneAt DateTime?
+  members    EventTreeMember[]
 
   @@index([event, status])
+}
+
+/// A player invited to a private `EventTree`. The sponsor has a row too.
+model EventTreeMember {
+  treeId    Int
+  tree      EventTree @relation(fields: [treeId], references: [id], onDelete: Cascade)
+  userId    Int
+  joinedAt  DateTime  @default(now())
+  removedAt DateTime?
+
+  @@id([treeId, userId])
+  @@index([userId])
 }
 
 /// `track` is TEXT behind a CHECK constraint, not an enum, so adding a track needs no deploy-first enum migration.

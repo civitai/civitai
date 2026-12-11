@@ -76,6 +76,13 @@ export const CONNECTED_APP_MANAGEMENT_PERSONAL_KEY_REFUSED =
 export const ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED =
   "This app isn't linked to a GitHub repository, so a personal API key can't submit it from GitHub Actions. The app's owner can link this workflow's repository on the app's edit page, then re-run the workflow.";
 
+/**
+ * The refusal for a personal API key submitting from GitHub Actions to an app that does not exist
+ * yet (its first version): there is no app to link a repository to, so nothing is recorded.
+ */
+export const ACTIONS_SUBMIT_APP_NOT_CREATED =
+  "This app doesn't exist yet. Submit its first version with `civitai login` or on the website, then link this repository on the app's edit page to submit from GitHub Actions.";
+
 /** The refusal for a personal API key submitting from a GitHub repository other than the linked one. */
 export const ACTIONS_SUBMIT_REPOSITORY_MISMATCH =
   "This workflow's GitHub repository isn't the one linked to this app, so a personal API key can't submit it from here. Submit from the linked repository, or have the app's owner change the link on the app's edit page.";
