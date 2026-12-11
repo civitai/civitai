@@ -131,18 +131,18 @@ describe('a withheld run', () => {
   it('refuses a taken-down, deleted or weights-locked run its checkpoints', async () => {
     const { archive, isWithheld, run } = setup(trainingRun, true);
     // The endpoint answers only this error with the withheld code the Studio keys on.
-    await expect(run([part('ckpt-1.safetensors')])).rejects.toBeInstanceOf(
-      TrainingRunWithheldError
-    );
+    const err = await run([part('ckpt-1.safetensors')]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TrainingRunWithheldError);
+    expect(err).toMatchObject({ code: 'FORBIDDEN' });
     expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', false);
     expect(archive).not.toHaveBeenCalled();
   });
 
   it("asks a moderator's check with the moderator flag, and still refuses what it withholds", async () => {
     const { archive, isWithheld, run } = setup(trainingRun, true);
-    await expect(run([part('ckpt-1.safetensors')], true)).rejects.toBeInstanceOf(
-      TrainingRunWithheldError
-    );
+    const err = await run([part('ckpt-1.safetensors')], true).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TrainingRunWithheldError);
+    expect(err).toMatchObject({ code: 'FORBIDDEN' });
     expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', true);
     expect(archive).not.toHaveBeenCalled();
   });
