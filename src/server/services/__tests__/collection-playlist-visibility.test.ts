@@ -119,7 +119,8 @@ describe('the collections search index and profile counts', () => {
     installFakeCacheRedis();
     await db.exec(`INSERT INTO "Collection" (id, "userId", read) VALUES (5, ${OWNER}, 'Public')`);
     await userCollectionCountCache.refresh(OWNER);
-    expect((await userCollectionCountSfwCache.fetch([OWNER]))[OWNER].collectionCount).toBe(3);
+    for (const cache of [userCollectionCountSfwCache, userCollectionCountPublicCache])
+      expect((await cache.fetch([OWNER]))[OWNER].collectionCount).toBe(3);
     await db.exec(`DELETE FROM "Collection" WHERE id = 5`);
     await userCollectionCountCache.refresh(OWNER);
     for (const cache of [
