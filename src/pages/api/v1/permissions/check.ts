@@ -12,6 +12,7 @@ import { commaDelimitedNumberArray, numericString } from '~/utils/zod-helpers';
 import { MODEL_VIEW_SCOPE } from '~/server/auth/route-scopes';
 import { matchesOrchestratorServiceToken } from '~/server/auth/orchestrator-service-token';
 import type { ModelVersionMeta } from '~/server/schema/model-version.schema';
+import type { SessionUser } from '~/types/session';
 import {
   gatedVersionIds,
   getGateAudience,
@@ -87,7 +88,12 @@ export default PublicEndpoint(
         if (publicPermission === 'Quantize') {
           const { answerQuantize } = await import('~/server/services/quant-studio.service');
           return res.json(
-            await answerQuantize({ versionIds: entityIds, user, submit: !!submit, req })
+            await answerQuantize({
+              versionIds: entityIds,
+              user: user as SessionUser | undefined,
+              submit: !!submit,
+              req,
+            })
           );
         }
         // Loaded on demand, so a Generate check keeps today's import graph.

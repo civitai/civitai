@@ -3,7 +3,6 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
-import type * as CommonService from '~/server/services/common.service';
 import type * as FliptClient from '~/server/flipt/client';
 import { QUANTS_SUBMIT_BUCKET } from '~/shared/constants/quant-studio.constants';
 
@@ -11,10 +10,9 @@ import { QUANTS_SUBMIT_BUCKET } from '~/shared/constants/quant-studio.constants'
 vi.mock('~/env/other', () => ({ isDev: false, isProd: true, isTest: false, isPreview: false }));
 vi.mock('~/server/redis/fail-open-log', () => ({ logSysRedisFailOpen: vi.fn() }));
 
-const { getSessionUserById, flagOn, mockHasEntityAccess, downloadVersions } = vi.hoisted(() => ({
+const { getSessionUserById, flagOn, downloadVersions } = vi.hoisted(() => ({
   getSessionUserById: vi.fn(),
   flagOn: vi.fn<(userId: string) => boolean | undefined>(),
-  mockHasEntityAccess: vi.fn(),
   downloadVersions: new Map<number, Record<string, unknown>>(),
 }));
 
@@ -25,15 +23,11 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   isFliptSync: (flag: string, entityId: string) =>
     flag === 'quantStudio' ? flagOn(entityId) : undefined,
 }));
-vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
+// The auth hub answers who a user id is.
+vi.mock('@civitai/auth', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  PublicEndpoint: (handler: unknown) => handler,
+  createSessionClient: () => ({ getSessionUserById }),
 }));
-vi.mock('~/server/services/common.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof CommonService>()),
-  hasEntityAccess: mockHasEntityAccess,
-}));
-vi.mock('~/server/auth/session-client', () => ({ sessionClient: { getSessionUserById } }));
 // The download rule's version read, answered from `downloadVersions`; every other Kysely read is empty.
 vi.mock('~/server/db/kyselyDb.lazy', async () => {
   const { pgliteKysely } = await import('~/__tests__/pglite-kysely');
@@ -83,13 +77,15 @@ const versionRow = (id: number, usageControl: string) => ({
   flags: 0,
 });
 
-let lastRes: { status: ReturnType<typeof vi.fn>; setHeader: ReturnType<typeof vi.fn> };
+type Recorded = { status: number; body: unknown; headers: Record<string, string> };
+let last: Recorded;
 async function ask({
   authorization = `Bearer ${ORCHESTRATOR}`,
   ids = String(PUBLIC),
   userId = FLAGGED,
   submit = false,
 }: { authorization?: string | null; ids?: string; userId?: number; submit?: boolean } = {}) {
+  const out: Recorded = { status: 200, body: undefined, headers: {} };
   const req = {
     method: 'GET',
     headers: authorization ? { authorization } : {},
@@ -102,17 +98,26 @@ async function ask({
     },
   };
   const res = {
-    status: vi.fn().mockReturnThis(),
-    json: vi.fn().mockReturnThis(),
-    setHeader: vi.fn(),
-    getHeader: vi.fn(),
+    status(code: number) {
+      out.status = code;
+      return res;
+    },
+    json(value: unknown) {
+      out.body = value;
+      return res;
+    },
+    setHeader(name: string, value: string) {
+      out.headers[name.toLowerCase()] = value;
+      return res;
+    },
+    getHeader: (name: string) => out.headers[name.toLowerCase()],
+    end: () => res,
   };
   await permissionsHandler(req as never, res as never);
-  lastRes = res;
-  return res.json.mock.calls.at(-1)?.[0];
+  last = out;
+  return out.body;
 }
-const cacheHeader = () =>
-  lastRes.setHeader.mock.calls.filter(([name]) => name === 'Cache-Control').at(-1)?.[1];
+const cacheHeader = () => last.headers['cache-control'];
 
 /** The submit bucket for the flagged user, holding `used` attempts from the last minute. */
 const hGet = redisMock.redis.packed.hGet;
@@ -144,9 +149,15 @@ beforeEach(() => {
   dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null as never);
   dbMock.dbWrite.entityAccess.findUnique.mockResolvedValue(null as never);
   dbMock.dbWrite.apiKey.findFirst.mockResolvedValue(null as never);
-  mockHasEntityAccess.mockImplementation(async ({ entityIds }: { entityIds: number[] }) =>
-    entityIds.map((entityId) => ({ entityId, hasAccess: true, permissions: 0 }))
-  );
+  // Entity access reads each version's availability from the database: both are public.
+  dbMock.dbRead.$queryRaw.mockImplementation((async () =>
+    [PUBLIC, GENERATION_ONLY].map((entityId) => ({
+      entityId,
+      userId: 999,
+      availability: 'Public',
+      publishedAt: new Date(),
+      status: 'Published',
+    }))) as never);
   downloadVersions.clear();
   downloadVersions.set(PUBLIC, versionRow(PUBLIC, 'Download'));
   downloadVersions.set(GENERATION_ONLY, versionRow(GENERATION_ONLY, 'Generation'));
@@ -204,6 +215,6 @@ describe('GET /api/v1/permissions/check?permission=Quantize', () => {
 
   it('takes submit only with one version', async () => {
     await ask({ submit: true, ids: `${PUBLIC},${GENERATION_ONLY}` });
-    expect(lastRes.status).toHaveBeenCalledWith(400);
+    expect(last.status).toBe(400);
   });
 });
