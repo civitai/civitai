@@ -3814,6 +3814,20 @@ describe('sealed run details', () => {
     });
   });
 
+  it('refuses a step with no workflow id rather than reading its seal as unbound', async () => {
+    const runId = await runToPick('nonce-seal-no-id');
+    // POSITIVE CONTROL
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'ask',
+    });
+    submits()[0].id = undefined;
+
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('not part of this run'),
+    });
+  });
+
   it('reads a step without a seal only until the legacy date', async () => {
     const runId = await runToPick('nonce-seal-legacy');
     delete remixRunOf(submits()[0]).seal;

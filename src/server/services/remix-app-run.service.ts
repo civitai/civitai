@@ -251,11 +251,12 @@ async function readSegment(
   const userId = caller.user.id;
   const index = Number(readRemixTag(workflow.tags, REMIX_SEGMENT_TAG_PREFIX));
   if (!Number.isInteger(index)) throw damaged('a step is missing its run details');
-  if (workflow.externalId !== segmentExternalId(userId, runId, index))
+  const workflowId = workflow.id;
+  if (!workflowId || workflow.externalId !== segmentExternalId(userId, runId, index))
     throw damaged('a step is not part of this run');
   const metadata = workflow.metadata as Record<string, unknown> | undefined;
   const sourceImageIds = verifyProvenance(metadata?.provenance, userId) ?? [];
-  const ids = { userId, runId, segment: index, workflowId: workflow.id };
+  const ids = { userId, runId, segment: index, workflowId };
 
   const seal = (metadata?.remixRun as Record<string, unknown> | undefined)?.seal;
   if (seal === undefined) {
@@ -266,16 +267,16 @@ async function readSegment(
     return { index, workflow, meta, source: metadata?.remixOfId, sourceImageIds };
   }
 
-  let sealed = openRun(seal, runAad(userId, runId, index, workflow.id));
+  let sealed = openRun(seal, runAad(userId, runId, index, workflowId));
   if (!sealed) {
     sealed = openRun(seal, runAad(userId, runId, index));
     if (!sealed) {
-      await logSealOnce('unopened', workflow.id as string, ids);
+      await logSealOnce('unopened', workflowId, ids);
       throw unverified();
     }
     // Still being bound, so its outputs are not read yet. Succeeded unbound, it never will be.
     if (workflow.status === 'succeeded') {
-      await logSealOnce('unbound', workflow.id as string, ids);
+      await logSealOnce('unbound', workflowId, ids);
       throw unverified();
     }
   }
