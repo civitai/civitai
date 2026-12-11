@@ -213,6 +213,12 @@ export const setSongGenreSchema = z.object({
   genre: z.enum(SONG_GENRES),
 });
 
+export type SongGenreOptionsInput = z.infer<typeof songGenreOptionsSchema>;
+export const songGenreOptionsSchema = z.object({
+  /** The song. */
+  id: z.number().int().positive(),
+});
+
 export type AddSongTagInput = z.infer<typeof addSongTagSchema>;
 export const addSongTagSchema = z.object({
   /** The song. */

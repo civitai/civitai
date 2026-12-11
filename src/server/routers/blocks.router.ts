@@ -301,6 +301,7 @@ import {
   resolveBlockVersionContext,
   resolvePageResourceContext,
   snapshotFromWorkflow,
+  snapshotWorkflowCreatedAt,
   classifySucceededWithoutMedia,
   buildBlockWorkflowStepsMetadata,
   WORKFLOW_METADATA_BLOCK_STEPS_KEY,
@@ -967,6 +968,508 @@ async function recordBlockPostInvocation(opts: {
     /* best-effort: an audit failure never breaks (or slows) a committed post */
   }
 }
+
+type PublishOutputsInput = {
+  workflowId?: string;
+  imageIndexes?: number[];
+  items?: Array<{ workflowId: string; imageIndexes: number[] }>;
+};
+type PublishedItem = { workflowId: string; outputIndex: number; imageId: number | null };
+type PublishOutputsResult =
+  | { imageIds: number[] }
+  | {
+      imageIds: number[];
+      items: Array<{
+        workflowId: string;
+        published: Array<{ index: number; imageId: number }>;
+        failedIndexes: number[];
+      }>;
+    };
+
+/**
+ * The publish preamble both publish procedures run: the bridge token, the spend scope (the
+ * same trust boundary as submit/query: an app authorized to spend the viewer's Buzz on
+ * generation can publish the outputs it produced), a real subject who is the signed-in user
+ * the request arrived with, and App Blocks on for them.
+ */
+async function authorizePublishRequest(blockToken: string, sessionUserId: number) {
+  const claims = await authorizeBlockBridgeToken(blockToken);
+  if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
+  }
+  const userId = parseSubjectUserId(claims.sub);
+  if (userId == null) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'publishing requires an authenticated viewer',
+    });
+  }
+  assertBlockSubjectIsSessionUser(userId, sessionUserId);
+  await assertAppBlocksEnabledForTokenUser(userId);
+  await assertStaffActAsStillAdmitted(claims, userId);
+  return { claims, userId };
+}
+
+/**
+ * THE publish body, shared by `publishGenerationOutputs` (after the host's confirm) and
+ * `publishGenerationOutputsStanding` (the viewer's standing opt-in), so every per-item gate
+ * runs the same on both: the rate limits, ownership guard (a), the orchestrator tag guard (b),
+ * the restricted / pending / blocked refusals, the batch cap, and default-ingestion minting.
+ * `beforeMint` runs after every refusal and before any image is created.
+ */
+async function publishOutputsForBlock(opts: {
+  ctx: Context;
+  claims: BlockClaims;
+  userId: number;
+  input: PublishOutputsInput;
+  beforeMint?: (asked: Array<{ workflowId: string; outputIndex: number }>) => Promise<void>;
+}): Promise<{ result: PublishOutputsResult; items: PublishedItem[] }> {
+  const { ctx, claims, userId, input } = opts;
+  // Publish has its OWN (image-weighted) bucket — separate from the catalog
+  // read bucket. Charge a base token per call up front (bounds call frequency
+  // + the getWorkflow read); the per-image remainder is charged below, once
+  // the selection is known, BEFORE the heavy fetch/upload/scan loop.
+  const batch = input.items !== undefined;
+  const requests: PublishRequest[] = input.items ?? [
+    { workflowId: input.workflowId as string, imageIndexes: input.imageIndexes },
+  ];
+  const rate = await checkBlockPublishRateLimit(claims.blockInstanceId, requests.length);
+  if (!rate.allowed) {
+    recordBridgeRateLimitRefusal(
+      'publishGenerationOutputs',
+      'publish',
+      claims,
+      rate.retryAfterSeconds
+    );
+    throwAppRateLimited('apps.publish', rate.retryAfterSeconds);
+  }
+  const { blockWorkflowOwnedByAppUser } = await import(
+    '~/server/services/blocks/block-workflows.service'
+  );
+  // Fetched after the first ownership check passes.
+  let token: Awaited<ReturnType<typeof getOrchestratorToken>> | undefined;
+  // Every guard and every refusal for EVERY workflow runs here, before any byte is
+  // fetched: one workflow that is not this app's, or one named position that is
+  // restricted or still being rated, refuses the whole batch.
+  const selectOutputs = async ({ workflowId, imageIndexes }: PublishRequest) => {
+    // GUARD (a): durable user+app-bound ownership proof — fail-closed.
+    const owned = await blockWorkflowOwnedByAppUser({
+      userId,
+      appBlockId: claims.appBlockId,
+      workflowId: workflowId,
+    });
+    // EPHEMERAL DEV-TUNNEL STAND-IN for the row. The row's `app_block_id` FK to `app_blocks`
+    // cannot hold a synthetic `ephemeral-<slug>` id (and most submit sites also skip the write
+    // for `claims.dev === true` — not all: the post-paid customComfy arm does not), so for a
+    // dev-tunnel / App Assistant preview app on an ephemeral id the row can never exist, and
+    // guard (a) refused every publish — after the viewer had accepted the consent dialog.
+    // For THAT token class only (`isEphemeralDevTunnelToken` — not every dev token; see its
+    // docblock for the moderator review token it excludes) and only with NO
+    // row, the same (viewer, app block, workflow) binding is proven from facts no block can
+    // write: the orchestrator-minted id names the viewer (checked HERE, before any upstream
+    // read), and the orchestrator record carries the server-stamped app tag (guard b) AND the
+    // calling token's per-instance tag (below). Every other token keeps the row as its only
+    // proof, exactly as before.
+    const devTokenProof = !owned && isEphemeralDevTunnelToken(claims);
+    if (!owned && !devTokenProof) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'workflow is not in this app subqueue',
+      });
+    }
+    if (devTokenProof) {
+      assertBlockWorkflowMintedForViewer({ workflowId: workflowId, userId });
+    }
+    // GUARD (b): re-read + assert the orchestrator's own app-tag (defense in depth).
+    token ??= await getOrchestratorToken(userId, ctx);
+    const workflow = await getWorkflow({ token, path: { workflowId } });
+    assertBlockWorkflowTaggedForApp({ tags: workflow.tags, appId: claims.appId });
+    if (devTokenProof) {
+      assertBlockWorkflowTaggedForInstance({
+        tags: workflow.tags,
+        blockInstanceId: claims.blockInstanceId,
+      });
+    }
+
+    // The SAME output positions queryAppWorkflows hands the block as `outputs` — so
+    // the block's `imageIndexes` name exactly the output it saw. Only `available`
+    // outputs with a non-null url have a position (dead/pending blobs are dropped).
+    //
+    // 🔴 UNWRAPPED BY `attachModeratedStepTextOutputs`, and this is the
+    // HIGHEST-CONSEQUENCE of the three unwrapped `projectAppWorkflow`
+    // consumers (see the enumeration at `pollWorkflow`): the urls below are
+    // not merely returned, they are FETCHED and re-uploaded into public
+    // civitai `Image` rows. ⚠️ THE POSTURE GATE IS NO LONGER THE WHOLE ANSWER
+    // HERE — the PASS-THROUGH arm contributes to `images` with no registry
+    // entry and no posture (see the enumeration at `pollWorkflow`). What holds
+    // for EVERY url on this path, registered or not, is the ingestion belt
+    // below: `persistBlockWorkflowOutputImage` host-allowlists each url
+    // (`isAllowedOutputHost`, re-validated per redirect hop), sniffs magic
+    // bytes, and creates the row at default ingestion so it meets a REAL scan.
+    // For a registered step the posture gate still applies on top —
+    // `projectAppWorkflow` calls a registered entry's `extractOutput` only when
+    // `postureProducesMedia(...)`, and a
+    // text-posture entry may not declare one at all
+    // (`TextOutputSurface.extractOutput?: never`, registry clause 8-ii) — so a
+    // `'textOutput'` step contributes NO url here to be ingested. If that gate
+    // ever loosens, THIS is the call site that turns a smuggled string into
+    // published content.
+    //
+    // 🔴 THE INDEX SPACE IS THE STABLE OUTPUT POSITIONS (`AppWorkflow.outputs`),
+    // restricted outputs included, so an index never moves when a rating lands
+    // late. A NAMED restricted position is refused before anything is fetched —
+    // never replaced by the next output. An omitted `imageIndexes` means every
+    // available output that is not restricted.
+    // No mint: publish fetches each position's media itself.
+    const { positions } = projectAppWorkflowWithPositions(workflow, {
+      ...(await resolveBlockOutputRules(claims)),
+      mint: null,
+    });
+    const shape = (idx: number) => {
+      const output = positions[idx]?.output;
+      if (!output) return 'missing';
+      if ('restricted' in output) return 'restricted';
+      if ('pending' in output) return 'pending';
+      if ('blocked' in output) return 'blocked';
+      return 'usable';
+    };
+    const refuse = (message: string): never => {
+      throw new TRPCError({ code: 'BAD_REQUEST', message });
+    };
+    const publishable = positions.map((_, i) => i).filter((i) => shape(i) === 'usable');
+    if (imageIndexes === undefined) {
+      // "Every available output" is not knowable while one is still being rated.
+      const pending = positions.findIndex((_, i) => shape(i) === 'pending');
+      if (pending !== -1) refuse(pendingOutputMessage(pending));
+    }
+    if (positions.length === 0 || (imageIndexes === undefined && publishable.length === 0)) {
+      refuse('workflow has no available outputs to publish');
+    }
+    // A NAMED position that is not usable is refused before anything is fetched —
+    // never skipped past to the next output.
+    for (const idx of imageIndexes ?? []) {
+      const kind = shape(idx);
+      if (kind === 'restricted') refuse(restrictedOutputMessage(idx));
+      if (kind === 'pending') refuse(pendingOutputMessage(idx));
+      if (kind === 'blocked') refuse(`output ${idx} is not available`);
+    }
+    // Resolve the selection: given indexes (validated in-range) or all outputs.
+    // Dedupe + cap so a block can't drive an unbounded fetch/upload fan-out.
+    // A batch is strict instead: a named position out of range is refused, and nothing is
+    // capped here, so the batch total below refuses an over-long batch rather than
+    // quietly dropping its tail.
+    const rawIndexes = imageIndexes ?? publishable;
+    const selected: Array<(typeof positions)[number] & { index: number }> = [];
+    const seenIdx = new Set<number>();
+    for (const idx of rawIndexes) {
+      if (batch && idx >= positions.length) refuse(`output ${idx} does not exist`);
+      if (idx < 0 || idx >= positions.length || seenIdx.has(idx)) continue;
+      seenIdx.add(idx);
+      selected.push({ ...positions[idx], index: idx });
+      if (!batch && selected.length >= PUBLISH_MAX_OUTPUTS) break;
+    }
+    if (selected.length === 0) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'no valid output indexes to publish',
+      });
+    }
+    return selected;
+  };
+  const selections: Array<Awaited<ReturnType<typeof selectOutputs>>> = [];
+  for (const request of requests) {
+    try {
+      selections.push(await selectOutputs(request));
+    } catch (err) {
+      // A batch names the workflow it refused; a single publish keeps its message.
+      if (!batch || !(err instanceof TRPCError)) throw err;
+      throw new TRPCError({
+        code: err.code,
+        message: `workflow ${request.workflowId}: ${err.message}`,
+        cause: err,
+      });
+    }
+  }
+  const outputCount = selections.reduce((sum, selected) => sum + selected.length, 0);
+  if (batch && outputCount > PUBLISH_MAX_OUTPUTS) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `a batch publishes at most ${PUBLISH_MAX_OUTPUTS} outputs; this one names ${outputCount}`,
+    });
+  }
+
+  // Charge the per-output REMAINDER (one token per workflow was charged up front) so a
+  // 20-output publish spends 20 tokens, not 1 — BEFORE the heavy loop below.
+  if (outputCount > requests.length) {
+    const imageRate = await checkBlockPublishRateLimit(
+      claims.blockInstanceId,
+      outputCount - requests.length
+    );
+    if (!imageRate.allowed) {
+      recordBridgeRateLimitRefusal(
+        'publishGenerationOutputs',
+        'publish',
+        claims,
+        imageRate.retryAfterSeconds
+      );
+      throwAppRateLimited('apps.publish', imageRate.retryAfterSeconds);
+    }
+  }
+
+  const asked = selections.flatMap((selected, i) =>
+    selected.map(({ index }) => ({ workflowId: requests[i].workflowId, outputIndex: index }))
+  );
+  await opts.beforeMint?.(asked);
+
+  const [{ persistBlockWorkflowOutputImage }, { publishWorkflowOutputOnce }] = await Promise.all([
+    import('~/server/services/blocks/block-image-upload.service'),
+    import('~/server/services/blocks/block-publish-output.service'),
+  ]);
+  // Best-effort per output: one bad blob never blanks the whole grid. Only throw when
+  // EVERY selected output failed. A few at a time, so a 20-output batch is not 20
+  // whole-body fetches in a row nor 20 at once.
+  const limit = pLimit(PUBLISH_FETCH_CONCURRENCY);
+  const outcomes = await Promise.all(
+    selections.map((selected, i) =>
+      Promise.all(
+        selected.map(({ image: out, mediaType, index }) =>
+          limit(async () => {
+            try {
+              const { imageId } = await publishWorkflowOutputOnce({
+                userId,
+                workflowId: requests[i].workflowId,
+                outputIndex: index,
+                mint: () =>
+                  persistBlockWorkflowOutputImage({
+                    imageUrl: out.url,
+                    width: out.width,
+                    height: out.height,
+                    mediaType,
+                    userId,
+                    appId: claims.appId,
+                  }),
+              });
+              return { index, imageId, error: undefined };
+            } catch (error) {
+              return { index, imageId: null, error };
+            }
+          })
+        )
+      )
+    )
+  );
+  const imageIds = outcomes.flat().flatMap(({ imageId }) => (imageId === null ? [] : [imageId]));
+  if (imageIds.length === 0) {
+    // The LAST output's error, in request order.
+    const lastError = outcomes.flat().at(-1)?.error;
+    throw lastError instanceof TRPCError
+      ? lastError
+      : new TRPCError({ code: 'BAD_REQUEST', message: 'failed to publish any output' });
+  }
+  const items = selections.flatMap((selected, i) =>
+    selected.map(({ index }) => ({
+      workflowId: requests[i].workflowId,
+      outputIndex: index,
+      imageId: outcomes[i].find((o) => o.index === index)?.imageId ?? null,
+    }))
+  );
+  if (!batch) return { result: { imageIds }, items };
+  const result = {
+    imageIds,
+    items: requests.map(({ workflowId }, i) => ({
+      workflowId,
+      published: outcomes[i].flatMap(({ index, imageId }) =>
+        imageId === null ? [] : [{ index, imageId }]
+      ),
+      failedIndexes: outcomes[i].flatMap(({ index, imageId }) => (imageId === null ? [index] : [])),
+    })),
+  };
+  return { result, items };
+}
+
+/**
+ * The standing publish's Activity row, written and AWAITED before any image is minted: if it
+ * cannot be written the publish fails (and the host asks instead), so no publish without asking
+ * goes unrecorded. Outcome and image ids are stamped afterwards by
+ * `stampStandingPublishInvocation`.
+ */
+async function insertStandingPublishInvocation(opts: {
+  claims: BlockClaims;
+  userId: number;
+  asked: Array<{ workflowId: string; outputIndex: number }>;
+}): Promise<bigint> {
+  const { recordScopeInvocation } = await import(
+    '~/server/services/blocks/user-app-surface.service'
+  );
+  const id = await recordScopeInvocation({
+    userId: opts.userId,
+    appBlockId: opts.claims.appBlockId,
+    blockInstanceId: opts.claims.blockInstanceId,
+    scope: CONSENT_SPEND_SCOPE,
+    endpoint: 'publish:output',
+    statusCode: 202,
+    detail: {
+      action: 'publish.outputs',
+      consentKind: 'standing',
+      items: opts.asked.map((item) => ({ ...item, imageId: null })),
+    },
+    dev: opts.claims.dev === true,
+    privateRun: opts.claims.privateRun === true,
+    mustPersist: true,
+  });
+  if (id == null) throw new Error('standing publish audit row was not written');
+  return id;
+}
+
+/** Best-effort: the row already says a publish without asking was made, and of what. */
+async function stampStandingPublishInvocation(id: bigint, items: PublishedItem[]): Promise<void> {
+  const anyPublished = items.some((item) => item.imageId != null);
+  const { recordScopeInvocationOutcome } = await import(
+    '~/server/services/blocks/user-app-surface.service'
+  );
+  await recordScopeInvocationOutcome(id, {
+    statusCode: anyPublished ? 200 : 500,
+    detail: {
+      action: 'publish.outputs',
+      consentKind: 'standing',
+      outcome: anyPublished ? 'ok' : 'failed',
+      items,
+    },
+  });
+}
+
+/** Fails closed: anything but a clear yes is off. */
+async function isAppPublishStandingConsentEnabledFor(user: SessionUser): Promise<boolean> {
+  try {
+    const { isAppPublishStandingConsentEnabled } = await import(
+      '~/server/services/app-blocks-flag'
+    );
+    return (await isAppPublishStandingConsentEnabled({ user })) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Nobody reads or changes a viewer's publish opt-in while acting as them. */
+function refuseImpersonatedPublishStanding(ctx: { impersonatedBy?: number | null }): void {
+  if (ctx.impersonatedBy != null) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'this session cannot change that setting' });
+  }
+}
+
+/**
+ * Who may hold, or use, a standing publish consent: a real session (not an impersonation) on
+ * an ordinary token. A development, review or private-run token always asks.
+ */
+function mayHoldPublishStanding(
+  ctx: { impersonatedBy?: number | null },
+  claims: BlockClaims
+): boolean {
+  return (
+    ctx.impersonatedBy == null &&
+    claims.dev !== true &&
+    claims.reviewRunForReal !== true &&
+    claims.privateRun !== true
+  );
+}
+
+/**
+ * Saves the opt-in against the app's current version, only if that is the version the viewer's
+ * tab runs, and records it on the Activity feed.
+ */
+async function rememberPublishStanding(
+  userId: number,
+  appBlockId: string,
+  runningSha: string | null
+): Promise<void> {
+  const scopeGrant = await import('~/server/services/blocks/scope-grant.service');
+  const versionKey = await scopeGrant.readAppPublishStandingVersionKey(appBlockId, { runningSha });
+  if (versionKey == null) return;
+  const written = await scopeGrant.optInPublishStanding({ userId, appBlockId, versionKey });
+  if (written) {
+    await scopeGrant
+      .recordPublishStandingChange({ userId, appBlockId, on: true })
+      .catch(() => undefined);
+  }
+}
+
+/**
+ * The Activity row for one publish call: what was published, and whether on a click or the
+ * viewer's standing opt-in. BEST-EFFORT on the click path (the dialog was the consent and the
+ * images exist). The standing path writes its own row BEFORE minting, see
+ * `publishGenerationOutputsStanding`.
+ */
+async function recordPublishInvocation(opts: {
+  claims: BlockClaims;
+  userId: number;
+  items: PublishedItem[];
+  consentKind: 'click' | 'standing';
+}): Promise<void> {
+  try {
+    const { recordScopeInvocation } = await import(
+      '~/server/services/blocks/user-app-surface.service'
+    );
+    const anyPublished = opts.items.some((item) => item.imageId != null);
+    await recordScopeInvocation({
+      userId: opts.userId,
+      appBlockId: opts.claims.appBlockId,
+      blockInstanceId: opts.claims.blockInstanceId,
+      scope: CONSENT_SPEND_SCOPE,
+      endpoint: 'publish:output',
+      statusCode: anyPublished ? 200 : 500,
+      detail: {
+        action: 'publish.outputs',
+        outcome: anyPublished ? 'ok' : 'failed',
+        consentKind: opts.consentKind,
+        items: opts.items,
+      },
+      dev: opts.claims.dev === true,
+      privateRun: opts.claims.privateRun === true,
+    });
+  } catch {
+    /* best-effort */
+  }
+}
+
+const publishGenerationOutputsInput = z
+  .object({
+    blockToken: z.string().min(1),
+    workflowId: z.string().min(1).max(64).optional(),
+    // Positions in the workflow's `outputs` (as queryAppWorkflows returns them).
+    // Absent ⇒ publish every available output that is not restricted.
+    imageIndexes: publishImageIndexesSchema.optional(),
+    // Several of the app's workflows under ONE consent. Either this or `workflowId`.
+    items: z
+      .array(
+        z.object({
+          workflowId: z.string().min(1).max(64),
+          // Required in a batch: the one confirm states exactly how many are published.
+          imageIndexes: publishImageIndexesSchema.min(1),
+        })
+      )
+      .min(1)
+      .max(PUBLISH_MAX_OUTPUTS)
+      .optional(),
+    // Advisory label (reserved; bare Image rows carry no title today).
+    title: z.string().max(255).optional(),
+    // The viewer ticked "don't ask again" on the confirm this publish rode on. Honoured
+    // only with the flag on and outside impersonation; an older server strips it.
+    rememberConsent: z.literal(true).optional(),
+    // The version sha the viewer's tab is running; the opt-in saves only if it is current.
+    runningVersionSha: z.string().max(64).nullable().optional(),
+  })
+  .superRefine((value, refinement) => {
+    const issue = (message: string) =>
+      refinement.addIssue({ code: z.ZodIssueCode.custom, message });
+    if ((value.workflowId === undefined) === (value.items === undefined)) {
+      issue('send either workflowId or items');
+    }
+    if (value.items !== undefined && value.imageIndexes !== undefined) {
+      issue('imageIndexes belongs inside each item');
+    }
+    const ids = value.items?.map((item) => item.workflowId) ?? [];
+    if (new Set(ids).size !== ids.length) issue('items name the same workflow twice');
+  });
 
 type BlockReactionRequestAuth = {
   claims: Awaited<ReturnType<typeof authorizeBlockBridgeToken>>;
@@ -7024,312 +7527,145 @@ export const blocksRouter = router({
    */
   publishGenerationOutputs: protectedProcedure
     .meta({ blockApiKeys: true })
-    .input(
-      z
-        .object({
-          blockToken: z.string().min(1),
-          workflowId: z.string().min(1).max(64).optional(),
-          // Positions in the workflow's `outputs` (as queryAppWorkflows returns them).
-          // Absent ⇒ publish every available output that is not restricted.
-          imageIndexes: publishImageIndexesSchema.optional(),
-          // Several of the app's workflows under ONE consent. Either this or `workflowId`.
-          items: z
-            .array(
-              z.object({
-                workflowId: z.string().min(1).max(64),
-                // Required in a batch: the one confirm states exactly how many are published.
-                imageIndexes: publishImageIndexesSchema.min(1),
-              })
-            )
-            .min(1)
-            .max(PUBLISH_MAX_OUTPUTS)
-            .optional(),
-          // Advisory label (reserved; bare Image rows carry no title today).
-          title: z.string().max(255).optional(),
-        })
-        .superRefine((value, refinement) => {
-          const issue = (message: string) =>
-            refinement.addIssue({ code: z.ZodIssueCode.custom, message });
-          if ((value.workflowId === undefined) === (value.items === undefined)) {
-            issue('send either workflowId or items');
-          }
-          if (value.items !== undefined && value.imageIndexes !== undefined) {
-            issue('imageIndexes belongs inside each item');
-          }
-          const ids = value.items?.map((item) => item.workflowId) ?? [];
-          if (new Set(ids).size !== ids.length) issue('items name the same workflow twice');
-        })
-    )
+    .input(publishGenerationOutputsInput)
     .mutation(async ({ ctx, input }) => {
-      const claims = await authorizeBlockBridgeToken(input.blockToken);
-      // Same trust boundary as submit/query: an app authorized to spend the
-      // viewer's Buzz on generation can publish the outputs it produced.
-      if (!claims.scopes.includes(CONSENT_SPEND_SCOPE)) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'block lacks ai:write:budgeted scope' });
+      const { claims, userId } = await authorizePublishRequest(input.blockToken, ctx.user.id);
+      const flagOn = await isAppPublishStandingConsentEnabledFor(ctx.user);
+      const { result, items } = await publishOutputsForBlock({ ctx, claims, userId, input });
+      if (flagOn) {
+        void recordPublishInvocation({ claims, userId, items, consentKind: 'click' });
       }
-      const userId = parseSubjectUserId(claims.sub);
-      if (userId == null) {
-        throw new TRPCError({
-          code: 'UNAUTHORIZED',
-          message: 'publishing requires an authenticated viewer',
-        });
-      }
-      assertBlockSubjectIsSessionUser(userId, ctx.user.id);
-      await assertAppBlocksEnabledForTokenUser(userId);
-      await assertStaffActAsStillAdmitted(claims, userId);
-      // Publish has its OWN (image-weighted) bucket — separate from the catalog
-      // read bucket. Charge a base token per call up front (bounds call frequency
-      // + the getWorkflow read); the per-image remainder is charged below, once
-      // the selection is known, BEFORE the heavy fetch/upload/scan loop.
-      const batch = input.items !== undefined;
-      const requests: PublishRequest[] = input.items ?? [
-        { workflowId: input.workflowId as string, imageIndexes: input.imageIndexes },
-      ];
-      const rate = await checkBlockPublishRateLimit(claims.blockInstanceId, requests.length);
-      if (!rate.allowed) {
-        recordBridgeRateLimitRefusal(
-          'publishGenerationOutputs',
-          'publish',
-          claims,
-          rate.retryAfterSeconds
+      // The opt-in is a preference saved after the click it rode on: if it does not save, this
+      // publish still stands and the next one asks again.
+      if (
+        flagOn &&
+        input.rememberConsent === true &&
+        input.runningVersionSha !== undefined &&
+        mayHoldPublishStanding(ctx, claims)
+      ) {
+        await rememberPublishStanding(userId, claims.appBlockId, input.runningVersionSha).catch(
+          () => undefined
         );
-        throwAppRateLimited('apps.publish', rate.retryAfterSeconds);
       }
-      const { blockWorkflowOwnedByAppUser } = await import(
-        '~/server/services/blocks/block-workflows.service'
-      );
-      // Fetched after the first ownership check passes, as the single path always did.
-      let token: Awaited<ReturnType<typeof getOrchestratorToken>> | undefined;
-      // Every guard and every refusal for EVERY workflow runs here, before any byte is
-      // fetched: one workflow that is not this app's, or one named position that is
-      // restricted or still being rated, refuses the whole batch.
-      const selectOutputs = async ({ workflowId, imageIndexes }: PublishRequest) => {
-        // GUARD (a): durable user+app-bound ownership proof — fail-closed.
-        const owned = await blockWorkflowOwnedByAppUser({
-          userId,
-          appBlockId: claims.appBlockId,
-          workflowId: workflowId,
-        });
-        // EPHEMERAL DEV-TUNNEL STAND-IN for the row. The row's `app_block_id` FK to `app_blocks`
-        // cannot hold a synthetic `ephemeral-<slug>` id (and most submit sites also skip the write
-        // for `claims.dev === true` — not all: the post-paid customComfy arm does not), so for a
-        // dev-tunnel / App Assistant preview app on an ephemeral id the row can never exist, and
-        // guard (a) refused every publish — after the viewer had accepted the consent dialog.
-        // For THAT token class only (`isEphemeralDevTunnelToken` — not every dev token; see its
-        // docblock for the moderator review token it excludes) and only with NO
-        // row, the same (viewer, app block, workflow) binding is proven from facts no block can
-        // write: the orchestrator-minted id names the viewer (checked HERE, before any upstream
-        // read), and the orchestrator record carries the server-stamped app tag (guard b) AND the
-        // calling token's per-instance tag (below). Every other token keeps the row as its only
-        // proof, exactly as before.
-        const devTokenProof = !owned && isEphemeralDevTunnelToken(claims);
-        if (!owned && !devTokenProof) {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'workflow is not in this app subqueue',
-          });
-        }
-        if (devTokenProof) {
-          assertBlockWorkflowMintedForViewer({ workflowId: workflowId, userId });
-        }
-        // GUARD (b): re-read + assert the orchestrator's own app-tag (defense in depth).
-        token ??= await getOrchestratorToken(userId, ctx);
-        const workflow = await getWorkflow({ token, path: { workflowId } });
-        assertBlockWorkflowTaggedForApp({ tags: workflow.tags, appId: claims.appId });
-        if (devTokenProof) {
-          assertBlockWorkflowTaggedForInstance({
-            tags: workflow.tags,
-            blockInstanceId: claims.blockInstanceId,
-          });
-        }
-
-        // The SAME output positions queryAppWorkflows hands the block as `outputs` — so
-        // the block's `imageIndexes` name exactly the output it saw. Only `available`
-        // outputs with a non-null url have a position (dead/pending blobs are dropped).
-        //
-        // 🔴 UNWRAPPED BY `attachModeratedStepTextOutputs`, and this is the
-        // HIGHEST-CONSEQUENCE of the three unwrapped `projectAppWorkflow`
-        // consumers (see the enumeration at `pollWorkflow`): the urls below are
-        // not merely returned, they are FETCHED and re-uploaded into public
-        // civitai `Image` rows. ⚠️ THE POSTURE GATE IS NO LONGER THE WHOLE ANSWER
-        // HERE — the PASS-THROUGH arm contributes to `images` with no registry
-        // entry and no posture (see the enumeration at `pollWorkflow`). What holds
-        // for EVERY url on this path, registered or not, is the ingestion belt
-        // below: `persistBlockWorkflowOutputImage` host-allowlists each url
-        // (`isAllowedOutputHost`, re-validated per redirect hop), sniffs magic
-        // bytes, and creates the row at default ingestion so it meets a REAL scan.
-        // For a registered step the posture gate still applies on top —
-        // `projectAppWorkflow` calls a registered entry's `extractOutput` only when
-        // `postureProducesMedia(...)`, and a
-        // text-posture entry may not declare one at all
-        // (`TextOutputSurface.extractOutput?: never`, registry clause 8-ii) — so a
-        // `'textOutput'` step contributes NO url here to be ingested. If that gate
-        // ever loosens, THIS is the call site that turns a smuggled string into
-        // published content.
-        //
-        // 🔴 THE INDEX SPACE IS THE STABLE OUTPUT POSITIONS (`AppWorkflow.outputs`),
-        // restricted outputs included, so an index never moves when a rating lands
-        // late. A NAMED restricted position is refused before anything is fetched —
-        // never replaced by the next output. An omitted `imageIndexes` means every
-        // available output that is not restricted.
-        // No mint: publish fetches each position's media itself.
-        const { positions } = projectAppWorkflowWithPositions(workflow, {
-          ...(await resolveBlockOutputRules(claims)),
-          mint: null,
-        });
-        const shape = (idx: number) => {
-          const output = positions[idx]?.output;
-          if (!output) return 'missing';
-          if ('restricted' in output) return 'restricted';
-          if ('pending' in output) return 'pending';
-          if ('blocked' in output) return 'blocked';
-          return 'usable';
-        };
-        const refuse = (message: string): never => {
-          throw new TRPCError({ code: 'BAD_REQUEST', message });
-        };
-        const publishable = positions.map((_, i) => i).filter((i) => shape(i) === 'usable');
-        if (imageIndexes === undefined) {
-          // "Every available output" is not knowable while one is still being rated.
-          const pending = positions.findIndex((_, i) => shape(i) === 'pending');
-          if (pending !== -1) refuse(pendingOutputMessage(pending));
-        }
-        if (positions.length === 0 || (imageIndexes === undefined && publishable.length === 0)) {
-          refuse('workflow has no available outputs to publish');
-        }
-        // A NAMED position that is not usable is refused before anything is fetched —
-        // never skipped past to the next output.
-        for (const idx of imageIndexes ?? []) {
-          const kind = shape(idx);
-          if (kind === 'restricted') refuse(restrictedOutputMessage(idx));
-          if (kind === 'pending') refuse(pendingOutputMessage(idx));
-          if (kind === 'blocked') refuse(`output ${idx} is not available`);
-        }
-        // Resolve the selection: given indexes (validated in-range) or all outputs.
-        // Dedupe + cap so a block can't drive an unbounded fetch/upload fan-out.
-        // A batch is strict instead: a named position out of range is refused, and nothing is
-        // capped here, so the batch total below refuses an over-long batch rather than
-        // quietly dropping its tail.
-        const rawIndexes = imageIndexes ?? publishable;
-        const selected: Array<(typeof positions)[number] & { index: number }> = [];
-        const seenIdx = new Set<number>();
-        for (const idx of rawIndexes) {
-          if (batch && idx >= positions.length) refuse(`output ${idx} does not exist`);
-          if (idx < 0 || idx >= positions.length || seenIdx.has(idx)) continue;
-          seenIdx.add(idx);
-          selected.push({ ...positions[idx], index: idx });
-          if (!batch && selected.length >= PUBLISH_MAX_OUTPUTS) break;
-        }
-        if (selected.length === 0) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'no valid output indexes to publish',
-          });
-        }
-        return selected;
-      };
-      const selections: Array<Awaited<ReturnType<typeof selectOutputs>>> = [];
-      for (const request of requests) {
-        try {
-          selections.push(await selectOutputs(request));
-        } catch (err) {
-          // A batch names the workflow it refused; a single publish keeps its message.
-          if (!batch || !(err instanceof TRPCError)) throw err;
-          throw new TRPCError({
-            code: err.code,
-            message: `workflow ${request.workflowId}: ${err.message}`,
-            cause: err,
-          });
-        }
-      }
-      const outputCount = selections.reduce((sum, selected) => sum + selected.length, 0);
-      if (batch && outputCount > PUBLISH_MAX_OUTPUTS) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: `a batch publishes at most ${PUBLISH_MAX_OUTPUTS} outputs; this one names ${outputCount}`,
-        });
-      }
-
-      // Charge the per-output REMAINDER (one token per workflow was charged up front) so a
-      // 20-output publish spends 20 tokens, not 1 — BEFORE the heavy loop below.
-      if (outputCount > requests.length) {
-        const imageRate = await checkBlockPublishRateLimit(
-          claims.blockInstanceId,
-          outputCount - requests.length
-        );
-        if (!imageRate.allowed) {
-          recordBridgeRateLimitRefusal(
-            'publishGenerationOutputs',
-            'publish',
-            claims,
-            imageRate.retryAfterSeconds
-          );
-          throwAppRateLimited('apps.publish', imageRate.retryAfterSeconds);
-        }
-      }
-
-      const [{ persistBlockWorkflowOutputImage }, { publishWorkflowOutputOnce }] =
-        await Promise.all([
-          import('~/server/services/blocks/block-image-upload.service'),
-          import('~/server/services/blocks/block-publish-output.service'),
-        ]);
-      // Best-effort per output: one bad blob never blanks the whole grid. Only throw when
-      // EVERY selected output failed. A few at a time, so a 20-output batch is not 20
-      // whole-body fetches in a row nor 20 at once.
-      const limit = pLimit(PUBLISH_FETCH_CONCURRENCY);
-      const outcomes = await Promise.all(
-        selections.map((selected, i) =>
-          Promise.all(
-            selected.map(({ image: out, mediaType, index }) =>
-              limit(async () => {
-                try {
-                  const { imageId } = await publishWorkflowOutputOnce({
-                    userId,
-                    workflowId: requests[i].workflowId,
-                    outputIndex: index,
-                    mint: () =>
-                      persistBlockWorkflowOutputImage({
-                        imageUrl: out.url,
-                        width: out.width,
-                        height: out.height,
-                        mediaType,
-                        userId,
-                        appId: claims.appId,
-                      }),
-                  });
-                  return { index, imageId, error: undefined };
-                } catch (error) {
-                  return { index, imageId: null, error };
-                }
-              })
-            )
-          )
-        )
-      );
-      const imageIds = outcomes
-        .flat()
-        .flatMap(({ imageId }) => (imageId === null ? [] : [imageId]));
-      if (imageIds.length === 0) {
-        // The LAST output's error, in request order, as the sequential loop reported it.
-        const lastError = outcomes.flat().at(-1)?.error;
-        throw lastError instanceof TRPCError
-          ? lastError
-          : new TRPCError({ code: 'BAD_REQUEST', message: 'failed to publish any output' });
-      }
-      if (!batch) return { imageIds };
-      return {
-        imageIds,
-        items: requests.map(({ workflowId }, i) => ({
-          workflowId,
-          published: outcomes[i].flatMap(({ index, imageId }) =>
-            imageId === null ? [] : [{ index, imageId }]
-          ),
-          failedIndexes: outcomes[i].flatMap(({ index, imageId }) =>
-            imageId === null ? [index] : []
-          ),
-        })),
-      };
+      return result;
     }),
+
+  /**
+   * Publish WITHOUT the host's confirm, on the viewer's standing opt-in for this app. The host
+   * calls it only for a publish that follows a real click inside the app, naming only outputs
+   * of workflows this page submitted; any refusal here sends the host back to the confirm.
+   *
+   * The procedure requires the flag, a real session on an ordinary token, the opt-in for exactly
+   * this app, viewer and approved version on a live spend grant, and workflows created under the
+   * calling token, then a
+   * fail-closed per-window cap on calls and, once the outputs are known, on images. The publish
+   * itself is the SAME body as the confirmed publish, so every per-item gate runs unchanged. Its
+   * Activity row is written through the shared audit writer and awaited before any image is
+   * minted: a publish without asking is never unrecorded.
+   */
+  publishGenerationOutputsStanding: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .input(publishGenerationOutputsInput)
+    .mutation(async ({ ctx, input }) => {
+      const { claims, userId } = await authorizePublishRequest(input.blockToken, ctx.user.id);
+      const refuse = (message: string): never => {
+        throw new TRPCError({ code: 'FORBIDDEN', message });
+      };
+      if (!(await isAppPublishStandingConsentEnabledFor(ctx.user))) {
+        refuse('publishing without asking is not enabled');
+      }
+      if (!mayHoldPublishStanding(ctx, claims)) refuse('this session asks for each publish');
+      const [scopeGrant, rateLimit] = await Promise.all([
+        import('~/server/services/blocks/scope-grant.service'),
+        import('~/server/utils/block-catalog-rate-limit'),
+      ]);
+      const versionKey = await scopeGrant.readAppPublishStandingVersionKey(claims.appBlockId);
+      if (
+        versionKey == null ||
+        !(await scopeGrant.readPublishStanding(userId, claims.appBlockId, versionKey))
+      ) {
+        refuse("you have not chosen to publish this app's outputs without asking");
+      }
+      // Only outputs of workflows created under the calling token; older outputs of the
+      // same viewer and app publish through the confirm.
+      const requested = (
+        input.items ? input.items.map((item) => item.workflowId) : [input.workflowId]
+      ).filter((id): id is string => typeof id === 'string');
+      const { allSubmittedOnMount } = await import(
+        '~/server/services/blocks/standing-mount-workflows'
+      );
+      if (!(await allSubmittedOnMount(claims, [...new Set(requested)]))) {
+        refuse('only outputs this page made can publish without asking');
+      }
+      if (!(await rateLimit.claimBlockStandingPublishSlot(userId, claims.appBlockId))) {
+        throwAppRateLimited(
+          'apps.standing-publish',
+          BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS,
+          'too many publishes without asking in the last minute'
+        );
+      }
+      const audit: { row: { id: bigint; asked: PublishedItem[] } | null } = { row: null };
+      try {
+        const { result, items } = await publishOutputsForBlock({
+          ctx,
+          claims,
+          userId,
+          input,
+          beforeMint: async (asked) => {
+            if (
+              !(await rateLimit.claimBlockStandingPublishImages(
+                userId,
+                claims.appBlockId,
+                asked.length
+              ))
+            ) {
+              throwAppRateLimited(
+                'apps.standing-publish',
+                BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS,
+                'too many images published without asking in the last minute'
+              );
+            }
+            const id = await insertStandingPublishInvocation({ claims, userId, asked });
+            audit.row = { id, asked: asked.map((item) => ({ ...item, imageId: null })) };
+          },
+        });
+        if (audit.row) await stampStandingPublishInvocation(audit.row.id, items);
+        return result;
+      } catch (err) {
+        // Every output failed after the row was written: say so on it.
+        if (audit.row) await stampStandingPublishInvocation(audit.row.id, audit.row.asked);
+        throw err;
+      }
+    }),
+
+  /** The viewer turns publishing without asking off for one app (Activity page or the notice). */
+  optOutPublishStanding: protectedProcedure
+    .meta({ blockApiKeys: true })
+    .input(z.object({ appBlockId: z.string().min(1).max(64) }))
+    .mutation(async ({ ctx, input }) => {
+      refuseImpersonatedPublishStanding(ctx);
+      const { optOutPublishStanding, recordPublishStandingChange } = await import(
+        '~/server/services/blocks/scope-grant.service'
+      );
+      // Only a real switch-off goes on the Activity feed, so repeated calls write nothing.
+      if (await optOutPublishStanding(ctx.user.id, input.appBlockId)) {
+        await recordPublishStandingChange({
+          userId: ctx.user.id,
+          appBlockId: input.appBlockId,
+          on: false,
+        }).catch(() => undefined);
+      }
+      return { ok: true as const };
+    }),
+
+  /** The viewer's apps that publish to their shared grid without asking (Activity page). */
+  listMyPublishStanding: protectedProcedure.meta({ blockApiKeys: true }).query(async ({ ctx }) => {
+    refuseImpersonatedPublishStanding(ctx);
+    const { listPublishStandingAppBlockIds } = await import(
+      '~/server/services/blocks/scope-grant.service'
+    );
+    return { appBlockIds: await listPublishStandingAppBlockIds(ctx.user.id) };
+  }),
 
   /**
    * `OPEN_IMAGE_UPLOAD { bytes }`: persist an app's own uploaded image exactly as
@@ -9750,6 +10086,12 @@ export const blocksRouter = router({
             blockInstanceId: claims.blockInstanceId,
             userId,
             status: snapshot.status,
+            mountToken: {
+              jti: claims.jti,
+              iat: claims.iat,
+              exp: claims.exp,
+              workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
+            },
           });
         })().catch(() => {
           /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -12897,6 +13239,12 @@ async function submitCustomComfyWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
+          mountToken: {
+            jti: claims.jti,
+            iat: claims.iat,
+            exp: claims.exp,
+            workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
+          },
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -14501,6 +14849,12 @@ async function submitStepWorkflow(opts: {
         blockInstanceId: claims.blockInstanceId,
         userId,
         status: snapshot.status,
+        mountToken: {
+          jti: claims.jti,
+          iat: claims.iat,
+          exp: claims.exp,
+          workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
+        },
       });
     })().catch(() => {
       /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -15296,6 +15650,12 @@ async function submitPassThroughStepWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
+          mountToken: {
+            jti: claims.jti,
+            iat: claims.iat,
+            exp: claims.exp,
+            workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
+          },
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -15997,6 +16357,12 @@ async function submitMultiStepWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
+          mountToken: {
+            jti: claims.jti,
+            iat: claims.iat,
+            exp: claims.exp,
+            workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
+          },
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -17098,6 +17464,12 @@ async function submitConfirmedQuoteWorkflow(opts: {
         blockInstanceId: claims.blockInstanceId,
         userId,
         status: snapshot.status,
+        mountToken: {
+          jti: claims.jti,
+          iat: claims.iat,
+          exp: claims.exp,
+          workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
+        },
       });
     })().catch(() => {
       /* best-effort: a failed queue write never breaks (or slows) submit */

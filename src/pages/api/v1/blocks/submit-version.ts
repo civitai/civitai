@@ -240,6 +240,12 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       submittedByUserId: user.id,
       // Never a moderator override: neither credential this route accepts carries one.
       submitterIsModerator: false,
+      submitAuth: (
+        await import('~/server/services/blocks/first-party-autoship.logic')
+      ).submitAuthFromCredential({ apiKeyId: undefined, subject: undefined }, null, {
+        bearer: true,
+        oidc: oidc !== null,
+      }),
       // A personal key from GitHub Actions: decided in the service (see step 1b).
       ...(personalKeyFromActions ? { actionsSubmitCredential: session } : {}),
       // #4059 — pass the client's provenance CLAIM through untouched. Absent

@@ -46,7 +46,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFormStorage } from '~/hooks/useFormStorage';
 import { Form } from '~/libs/form/components/Form';
 import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
-import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
+import { InputDateTimePicker } from '~/libs/form/inputs/InputDateTimePicker';
 import { InputMultiFileUpload } from '~/libs/form/inputs/InputMultiFileUpload';
 import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
 import { InputNumber } from '~/libs/form/inputs/InputNumber';
@@ -69,8 +69,12 @@ import {
   Currency,
   TagTarget,
 } from '~/shared/utils/prisma/enums';
+import {
+  BOUNTY_RUNS_TOO_SHORT,
+  bountyDeadlineError,
+  bountyRunsLongEnough,
+} from '~/shared/utils/bounty-window';
 import type { BountyGetById } from '~/types/router';
-import { calendarDay, dateWithoutTimezone } from '~/utils/date-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { getDisplayName } from '~/utils/string-helpers';
 import { isDefined } from '~/utils/type-guards';
@@ -110,11 +114,7 @@ const formSchema = upsertBountyInputSchema
     startsAt: stringToDate(
       z.date().min(dayjs().startOf('day').toDate(), 'Start date must be in the future')
     ),
-    expiresAt: stringToDate(
-      z
-        .date()
-        .min(dayjs().add(1, 'day').startOf('day').toDate(), 'Expiration date must be in the future')
-    ),
+    expiresAt: stringToDate(z.date().min(new Date(), 'Deadline must be in the future')),
   })
   .refine((data) => data.poi !== true, {
     error: 'The creation of bounties intended to depict an actual person is prohibited',
@@ -175,10 +175,8 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
         bounty?.minBenefactorUnitAmount ?? constants.bounties.minCreateAmount,
       entryLimit: bounty?.entryLimit ?? 1,
       files: (bounty?.files as BaseFileSchema[]) ?? [],
-      expiresAt: bounty
-        ? dateWithoutTimezone(bounty.expiresAt)
-        : dayjs().add(7, 'day').startOf('day').toDate(),
-      startsAt: bounty ? dateWithoutTimezone(bounty.startsAt) : dayjs().startOf('day').toDate(),
+      expiresAt: bounty ? bounty.expiresAt : dayjs().add(7, 'day').startOf('hour').toDate(),
+      startsAt: bounty ? bounty.startsAt : dayjs().startOf('hour').toDate(),
       details: bounty?.details ?? { baseModel: 'SD 1.5' },
       ownRights:
         !!bounty &&
@@ -249,6 +247,19 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
   const handleSubmit = async (data: z.infer<typeof formSchema>) => {
     setImagesError('');
 
+    const deadlineError = bountyDeadlineError({
+      expiresAt: data.expiresAt,
+      current: bounty?.expiresAt,
+    });
+    if (deadlineError) {
+      form.setError('expiresAt', { type: 'custom', message: deadlineError });
+      return;
+    }
+    if (!bountyRunsLongEnough(data)) {
+      form.setError('expiresAt', { type: 'custom', message: BOUNTY_RUNS_TOO_SHORT });
+      return;
+    }
+
     if (
       data.entryLimit &&
       bounty &&
@@ -278,8 +289,8 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
           ...bounty,
           ...rest,
           buzzType: mainBuzzType as 'green' | 'yellow',
-          startsAt: calendarDay(startsAt),
-          expiresAt: calendarDay(expiresAt),
+          startsAt: startsAt.toISOString(),
+          expiresAt: expiresAt.toISOString(),
           images: filteredImages,
           shownImageIds: bounty?.images.map((image) => image.id),
         };
@@ -576,10 +587,11 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
                 {!alreadyStarted && (
                   <Stack>
                     <Group gap="md" grow>
-                      <InputDatePicker
+                      <InputDateTimePicker
                         className={classes.fluid}
                         name="startsAt"
-                        label="Start Date"
+                        label="Start"
+                        valueFormat="lll"
                         placeholder="Select a start date"
                         leftSection={<IconCalendar size={16} />}
                         minDate={minStartDate}
@@ -587,10 +599,11 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
                         clearable={false}
                         withAsterisk
                       />
-                      <InputDatePicker
+                      <InputDateTimePicker
                         className={classes.fluid}
                         name="expiresAt"
                         label="Deadline"
+                        valueFormat="lll"
                         placeholder="Select an end date"
                         leftSection={<IconCalendarDue size={16} />}
                         minDate={minExpiresDate}
@@ -604,13 +617,9 @@ export function BountyUpsertForm({ bounty }: { bounty?: BountyGetById }) {
                       <Text fw={590}>
                         With the selected dates, your bounty will expire{' '}
                         <Text fw="bold" c="red.5" span>
-                          <DaysFromNow date={calendarDay(expiresAt)} inUtc />
+                          <DaysFromNow date={expiresAt} />
                         </Text>
-                        . All times are in{' '}
-                        <Text fw="bold" c="red.5" span>
-                          UTC
-                        </Text>
-                        .
+                        . Times are in your local time.
                       </Text>
                     )}
                   </Stack>

@@ -12,10 +12,10 @@ import {
   Stack,
   Text,
 } from '@mantine/core';
-import { useDebouncedValue } from '@mantine/hooks';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useMemo, useState, type ReactNode } from 'react';
+import { ModAppPicker } from '~/components/Apps/ModAppPicker';
 import { ModQueryError, isModAuthzError } from '~/components/Apps/ModQuerySurface';
 import { moderatorAppUrl } from '~/components/Moderation/ModeratorLookupMenuItem';
 import {
@@ -40,48 +40,6 @@ import type { RouterOutput } from '~/types/router';
 type ModRow = RouterOutput['appFeedback']['modList']['items'][number];
 
 const DATE_FORMAT = 'MMM D, YYYY HH:mm';
-const LISTING_SEARCH_LIMIT = 25;
-
-function AppPicker({
-  value,
-  disabled,
-  onChange,
-}: {
-  value: string | null;
-  disabled: boolean;
-  onChange: (value: string | null) => void;
-}) {
-  const [search, setSearch] = useState('');
-  const [debouncedSearch] = useDebouncedValue(search.trim(), 300);
-  const listings = trpc.appListings.listAllListingsForModeration.useQuery(
-    { search: debouncedSearch || undefined, limit: LISTING_SEARCH_LIMIT },
-    { retry: false, enabled: !disabled }
-  );
-  const data = useMemo(() => {
-    const options = (listings.data?.items ?? []).map((l) => ({ value: l.id, label: l.name }));
-    // A deep-linked listing may not be in the current search page; keep it selectable.
-    if (value && !options.some((o) => o.value === value)) options.unshift({ value, label: value });
-    return options;
-  }, [listings.data, value]);
-
-  return (
-    <Select
-      label="App"
-      placeholder="All apps"
-      searchable
-      clearable
-      disabled={disabled}
-      data={data}
-      value={value}
-      onChange={onChange}
-      searchValue={search}
-      onSearchChange={setSearch}
-      nothingFoundMessage={listings.isFetching ? 'Searching…' : 'No apps found'}
-      w={240}
-      data-testid="app-feedback-filter-app"
-    />
-  );
-}
 
 function RowMeta({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -272,10 +230,14 @@ export function AppFeedbackModQueue() {
   return (
     <Stack gap="md" data-testid="app-feedback-mod-queue">
       <Group align="flex-end" gap="md" wrap="wrap">
-        <AppPicker
+        <ModAppPicker
+          valueField="listingId"
+          placeholder="All apps"
+          clearable
           value={filters.appListingId}
           disabled={filters.listingDeleted}
           onChange={(appListingId) => setFilters({ appListingId })}
+          testId="app-feedback-filter-app"
         />
         <Checkbox
           label="Listing deleted"

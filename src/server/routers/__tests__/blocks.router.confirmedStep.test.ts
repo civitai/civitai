@@ -200,9 +200,9 @@ function installRedis() {
         ops.push(() => (o?.NX && store.has(k) ? null : (store.set(k, v), 'OK')));
         return chain;
       },
-      incr: (k: string) => {
+      incrBy: (k: string, by: number) => {
         ops.push(() => {
-          const n = Number(store.get(k) ?? 0) + 1;
+          const n = Number(store.get(k) ?? 0) + by;
           store.set(k, String(n));
           return n;
         });

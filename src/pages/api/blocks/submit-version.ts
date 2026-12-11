@@ -170,6 +170,9 @@ export default AuthedEndpoint(
           session?.impersonatedBy == null &&
           !!withModeratorRightsFor(user, getRequestCredential(req))?.isModerator,
         ownerOnly: session?.impersonatedBy != null,
+        submitAuth: (
+          await import('~/server/services/blocks/first-party-autoship.logic')
+        ).submitAuthFromCredential(getRequestCredential(req), session),
         // #4059 — pass the client's provenance CLAIM through untouched. Absent
         // stays absent; the service must not invent a value.
         sourceCommit: parsed.data.sourceCommit,

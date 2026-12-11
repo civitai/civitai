@@ -1,9 +1,15 @@
 import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
-import { bustFetchThroughCache } from '~/server/utils/cache-helpers';
+import {
+  bustFetchThroughCache,
+  fetchThroughCache,
+  refreshFetchThroughCache,
+} from '~/server/utils/cache-helpers';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { getEventAccess } from '~/server/events/event-access';
+import { utcDay } from '~/server/events/points/keys';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
 import { TREE_FARM_STARTER_CLAIM_KEY } from '~/server/events/tree-farm/starter.service';
 import {
@@ -46,7 +52,15 @@ const EVENT = TREE_FARM_2026_EVENT;
 export const TREE_FARM_PLACER_LOCK = 0x74ee0010;
 const LOCK_TIMEOUT = '3s';
 
-export type EventTreeStatus = 'generating' | 'ready' | 'line' | 'full' | 'shipped' | 'failed';
+export type EventTreeStatus =
+  | 'generating'
+  | 'ready'
+  | 'line'
+  | 'full'
+  | 'private_open'
+  | 'private_full'
+  | 'shipped'
+  | 'failed';
 
 /**
  * The no-viewer machinery switch: the line job, generation and the tree lookup in sticker
@@ -69,7 +83,7 @@ export async function findEventTreeByImage(imageId: number) {
   return tree ?? null;
 }
 
-async function assertCanPlayTreeFarm(userId: number, isModerator?: boolean) {
+export async function assertCanPlayTreeFarm(userId: number, isModerator?: boolean) {
   const access = await getEventAccess(treefarm2026, { id: userId, isModerator });
   if (!canPlayEvent(access)) throw throwAuthorizationError('The Tree Farm is closed');
 
@@ -116,7 +130,15 @@ export async function placeOrnament({
 }: PlaceOrnamentInput) {
   if (hasTrack) throw throwBadRequestError('Ornaments hang still');
   await assertCanPlayTreeFarm(placerId, placerIsModerator);
-  await assertCanPlace({ ownerId: constants.system.officialUserId, placerId });
+  // A private tree is its sponsor's, so blocks between sponsor and placer apply. The placement row
+  // stays OFFICIAL's either way (see the create below).
+  const [owner] = await dbWrite.$queryRaw<{ sponsorId: number | null }[]>`
+    SELECT "sponsorId" FROM "EventTree" WHERE "imageId" = ${imageId} AND event = ${EVENT}
+  `;
+  await assertCanPlace({
+    ownerId: owner?.sponsorId ?? constants.system.officialUserId,
+    placerId,
+  });
 
   // Refused at write: a note that fails the text checks never lands.
   const comment = normalizeStickerComment(data.comment);
@@ -171,9 +193,23 @@ export async function placeOrnament({
       FOR UPDATE
     `;
     if (!tree) throw throwBadRequestError('That is not a tree on the line');
-    if (tree.status === 'full') throw throwBadRequestError('This tree is loading onto the truck');
+    if (tree.status === 'full' || tree.status === 'private_full')
+      throw throwBadRequestError('This tree is loading onto the truck');
     if (tree.status === 'shipped') throw throwBadRequestError('This tree has shipped');
-    if (tree.status !== 'line') throw throwBadRequestError('That is not a tree on the line');
+    const isPrivate = tree.status === 'private_open';
+    if (tree.status !== 'line' && !isPrivate)
+      throw throwBadRequestError('That is not a tree on the line');
+    // The only gate on a private tree: tree images skip the placement visibility check.
+    if (isPrivate) {
+      const [member] = await tx.$queryRaw<{ ok: boolean }[]>`
+        SELECT EXISTS (
+          SELECT 1 FROM "EventTreeMember"
+          WHERE "treeId" = ${tree.id} AND "userId" = ${placerId} AND "removedAt" IS NULL
+        ) AS ok
+      `;
+      if (!member?.ok)
+        throw throwAuthorizationError('Only friends invited to this tree can hang on it');
+    }
 
     const ornaments = await countOrnaments(tx, imageId);
     const [hungToday] = await tx.$queryRaw<{ hung: boolean }[]>`
@@ -228,7 +264,8 @@ export async function placeOrnament({
     const full = ornaments + 1 >= TREE_CAPACITY;
     const [filled] = full
       ? await tx.$queryRaw<{ fullAt: Date }[]>`
-          UPDATE "EventTree" SET status = 'full', "fullAt" = now() WHERE id = ${tree.id}
+          UPDATE "EventTree" SET status = ${isPrivate ? 'private_full' : 'full'}, "fullAt" = now()
+          WHERE id = ${tree.id}
           RETURNING "fullAt"
         `
       : [];
@@ -243,6 +280,7 @@ export async function placeOrnament({
   });
 
   await bustFetchThroughCache(`${EVENT}:line:view`).catch(() => null);
+  await refreshMyReadyCount(placerId);
   // The hang has committed: a failed push must not report it as failed.
   try {
     onHung?.({
@@ -280,8 +318,8 @@ export const shipsAt = (fullAt: Date | null, loadInMs: number) =>
 const str = (v: unknown) => (typeof v === 'string' ? v : null);
 
 /** The viewer's ornaments of this event, with what a card draws, and which already hung today. */
-export async function getMyTreeFarm(userId: number) {
-  const rows = await dbWrite.$queryRaw<
+async function readMyOrnaments(db: typeof dbRead, userId: number) {
+  return db.$queryRaw<
     {
       cosmeticId: number;
       name: string;
@@ -301,6 +339,12 @@ export async function getMyTreeFarm(userId: number) {
       AND ${stickerOrnamentSql()}
     ORDER BY c.id, starter DESC
   `;
+}
+
+const countReady = (rows: { hungToday: boolean }[]) => rows.filter((r) => !r.hungToday).length;
+
+export async function getMyTreeFarm(userId: number) {
+  const rows = await readMyOrnaments(dbWrite, userId);
   const nextResetAt = new Date();
   nextResetAt.setUTCHours(24, 0, 0, 0);
   return {
@@ -314,7 +358,35 @@ export async function getMyTreeFarm(userId: number) {
       tier: str(data?.tier),
       hungToday,
     })),
-    readyToday: rows.filter((r) => !r.hungToday).length,
+    readyToday: countReady(rows),
     nextResetAt,
   };
+}
+
+// The site-wide event strip's count, so a replica read cached per user. The UTC date in the key
+// starts a fresh count at the daily reset whatever the TTL left.
+const READY_COUNT_CACHE = { ttl: 5 * 60 };
+const readyCountKey = (userId: number) =>
+  `${REDIS_KEYS.CACHES.TREE_FARM_READY_COUNT}:${userId}:${utcDay(new Date())}` as const;
+
+/** getMyTreeFarm's `readyToday` for the event strip: ornaments owned and not hung this UTC day. */
+export function getMyReadyCount(userId: number) {
+  return fetchThroughCache(
+    readyCountKey(userId),
+    async () => countReady(await readMyOrnaments(dbRead, userId)),
+    // The miss is a few ms: a second tab need not wait the default 5 s for the lock.
+    { ...READY_COUNT_CACHE, lockTTL: 2 }
+  );
+}
+
+/**
+ * After a hang, from the primary: a replica read straight after could still count the ornament.
+ * A failed read marks the entry stale instead. Never throws.
+ */
+export function refreshMyReadyCount(userId: number) {
+  return refreshFetchThroughCache(
+    readyCountKey(userId),
+    async () => countReady(await readMyOrnaments(dbWrite, userId)),
+    READY_COUNT_CACHE
+  );
 }

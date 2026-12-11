@@ -117,6 +117,20 @@ describe('EdgeVideo — keepPlaying', () => {
       expect(pause).toHaveBeenCalledTimes(1);
       pause.mockRestore();
     });
+
+    test('scrolled in and out within one observer callback, it pauses', async () => {
+      const pause = vi
+        .spyOn(HTMLMediaElement.prototype, 'pause')
+        .mockImplementation(() => undefined);
+      const video = await startByUser({ keepPlaying: true });
+      Object.defineProperty(video, 'paused', { value: false, configurable: true });
+      pause.mockClear();
+
+      // Entries arrive oldest first; the last says it is off-screen now.
+      observers.forEach((cb) => cb([{ isIntersecting: true }, { isIntersecting: false }]));
+      expect(pause).toHaveBeenCalledTimes(1);
+      pause.mockRestore();
+    });
   });
 
   test('a viewer play after pausing a hover preview is kept', async () => {
@@ -540,6 +554,29 @@ describe('EdgeVideo — scrolled past in a feed', () => {
     expect(playingNow()).toBe(4);
   });
 
+  test('a preview scrolled in and out within one observer callback gives its slot back', async () => {
+    previewBudget.resetForTest(4);
+    await mountMany(5);
+    await allInView();
+    expect(playingNow()).toBe(4);
+
+    // A busy main thread batches entries, oldest first: the first preview is now out of view.
+    observers[0]([{ intersectionRatio: 1 }, { intersectionRatio: 0 }]);
+    await nextFrames();
+
+    await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(5));
+    expect(playingNow()).toBe(4);
+  });
+
+  test('a preview scrolled out and back in within one observer callback starts', async () => {
+    await mount();
+
+    observers[0]([{ intersectionRatio: 0 }, { intersectionRatio: 1 }]);
+    vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS);
+
+    await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+  });
+
   test('a decode error on a playing preview lowers the ceiling and pauses the newest', async () => {
     previewBudget.resetForTest(8);
     await mountMany(8);
@@ -583,6 +620,62 @@ describe('EdgeVideo — scrolled past in a feed', () => {
 
     expect(previewBudget.ceiling).toBe(8);
     expect(playingNow()).toBe(8);
+  });
+
+  describe('dropped frames', () => {
+    const frames = { totalVideoFrames: 0, droppedVideoFrames: 0 };
+    const setVisibility = (state: 'visible' | 'hidden') => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const dropFrames = (total: number, dropped: number) => {
+      frames.totalVideoFrames += total;
+      frames.droppedVideoFrames += dropped;
+    };
+    const mountPlaying = async () => {
+      previewBudget.resetForTest(8);
+      await mountMany(8);
+      await allInView();
+      const video = document.querySelector('video')!;
+      Object.defineProperty(video, 'paused', { value: false, configurable: true });
+      Object.defineProperty(video, 'getVideoPlaybackQuality', {
+        value: () => ({ ...frames }),
+        configurable: true,
+      });
+    };
+    const SAMPLE_MS = 3_000;
+    beforeEach(() => {
+      frames.totalVideoFrames = 0;
+      frames.droppedVideoFrames = 0;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    });
+    afterEach(() => {
+      delete (document as { visibilityState?: unknown }).visibilityState;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    test('most frames dropped on a visible page lowers the ceiling', async () => {
+      await mountPlaying();
+
+      dropFrames(90, 60);
+      vi.advanceTimersByTime(SAMPLE_MS);
+      await nextFrames();
+
+      expect(previewBudget.ceiling).toBe(4);
+    });
+
+    test('frames dropped while the tab was hidden are not trouble once it is shown again', async () => {
+      await mountPlaying();
+
+      setVisibility('hidden');
+      dropFrames(90, 88);
+      setVisibility('visible');
+      vi.advanceTimersByTime(SAMPLE_MS);
+      await nextFrames();
+
+      expect(previewBudget.ceiling).toBe(8);
+      expect(playingNow()).toBe(8);
+    });
   });
 
   test('a player with controls starts as soon as it is in view', async () => {

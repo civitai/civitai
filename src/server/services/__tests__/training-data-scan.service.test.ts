@@ -252,6 +252,8 @@ describe('submitTrainingDataScan', () => {
     ],
     ['no length', () => h.fetch.mockResolvedValueOnce(source({ length: null }))],
     ['no ETag', () => h.fetch.mockResolvedValueOnce(source({ etag: null }))],
+    ['a read answering 404', () => h.fetch.mockResolvedValueOnce(source({ status: 404 }))],
+    ['a read answering 410', () => h.fetch.mockResolvedValueOnce(source({ status: 410 }))],
   ])('calls a source with %s unreadable', async (_, arrange) => {
     arrange();
     await expect(submitTrainingDataScan(TARGET)).rejects.toBeInstanceOf(
@@ -596,6 +598,27 @@ describe('healStalledTrainingDataScans', () => {
       expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ virusScanResult: 'Error' }) })
       );
+    });
+
+    it('a zip read answering 404 24 times, is marked Error', async () => {
+      h.fetch.mockImplementation(async () => source({ status: 404 }));
+
+      for (let run = 0; run < 24; run++) await healStalledTrainingDataScans();
+      expect(gaveUp()).toBe(false);
+      await healStalledTrainingDataScans();
+
+      expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ virusScanResult: 'Error' }) })
+      );
+    });
+
+    it('a zip read answering 503 30 times, stays Pending', async () => {
+      h.fetch.mockImplementation(async () => source({ status: 503 }));
+
+      for (let run = 0; run < 30; run++) await healStalledTrainingDataScans();
+
+      expect(gaveUp()).toBe(false);
+      expect(counts.size).toBe(0);
     });
 
     it('a transient failure 30 times, stays Pending', async () => {

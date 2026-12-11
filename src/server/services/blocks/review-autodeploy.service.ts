@@ -15,6 +15,7 @@ import {
   type AppReviewAutodeployEvent,
 } from '~/server/prom/app-review-autodeploy.metrics';
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
+import { carriedBuildDigests, type BuildDigestEntry } from '~/shared/utils/app-artifact-digest';
 import {
   BUILDING_REVIEW_PREVIEW_STATES,
   STARTED_REVIEW_BUILD_DETAIL_MARK,
@@ -91,7 +92,14 @@ export type ClaimedReviewRequest = {
 };
 
 /** What a claimed build keeps from the detail it replaces: a passed build, and its attempt number. */
-export type ClaimCarry = { verifiedSha?: string; verifiedAt?: string; attempt?: number };
+export type ClaimCarry = {
+  verifiedSha?: string;
+  verifiedAt?: string;
+  attempt?: number;
+  /** The artifact-digest history of the passed builds (`carriedBuildDigests`). */
+  buildDigests?: BuildDigestEntry[];
+  nondeterministicBuild?: true;
+};
 
 /**
  * What a claim keeps from the detail it replaces. A passed build always survives (the request's
@@ -113,6 +121,8 @@ export function claimCarry(
   if (typeof prev.verifiedSha === 'string' && /^[0-9a-f]{40}$/.test(prev.verifiedSha)) {
     out.verifiedSha = prev.verifiedSha;
     if (typeof prev.verifiedAt === 'string') out.verifiedAt = prev.verifiedAt;
+    // The digest history is a fact about the passed builds, so it goes with them.
+    Object.assign(out, carriedBuildDigests(prev));
   }
   if (keepAttempt && Number.isInteger(prev.attempt) && (prev.attempt as number) >= 1) {
     out.attempt = prev.attempt as number;
@@ -1274,6 +1284,7 @@ export async function queueDueReviewRetries(now: Date = new Date()): Promise<num
             // A passed build stays passed (the build gate), though none reaches a retry today.
             ...(detail.verifiedSha ? { verifiedSha: detail.verifiedSha } : {}),
             ...(detail.verifiedAt ? { verifiedAt: detail.verifiedAt } : {}),
+            ...carriedBuildDigests(detail as Record<string, unknown>),
             // The failure that caused the retry stays readable while it waits.
             ...(detail.buildFailure ? { buildFailure: detail.buildFailure } : {}),
           }),

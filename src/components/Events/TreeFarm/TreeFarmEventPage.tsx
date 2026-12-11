@@ -7,12 +7,14 @@ import styles from './TreeFarm.module.scss';
 import clsx from 'clsx';
 import { Button, Text } from '@mantine/core';
 import { IconShoppingBag } from '@tabler/icons-react';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { TreeFarmGoalCard } from './TreeFarmGoalCard';
 import { TreeFarmGoalSection } from './TreeFarmGoalSection';
 import { TreeFarmHangHint } from './TreeFarmHangHint';
 import { TreeFarmLeaderboardPreview } from './TreeFarmLeaderboardPreview';
 import { TreeFarmLineSection } from './TreeFarmLineSection';
 import { TreeFarmOrnamentsSection } from './TreeFarmOrnamentsSection';
+import { TreeFarmPrivateTreesSection } from './TreeFarmPrivateTreesSection';
 import { TreeFarmSkyArt } from './TreeFarmSkyArt';
 import { TreeFarmShippedSection } from './TreeFarmShippedSection';
 import { TreeFarmShopSection } from './TreeFarmShopSection';
@@ -37,6 +39,8 @@ export function TreeFarmEventPage() {
   const { data: ornaments } = useTreeFarmMine();
   const ownsOrnament = signedIn && ornaments.ornaments.length > 0;
   const sky = useSkyBlend();
+  const features = useFeatureFlags();
+  const canPlant = signedIn && !!features.treeFarm2026Private;
 
   return (
     <>
@@ -114,6 +118,7 @@ export function TreeFarmEventPage() {
               <TreeFarmLineSection />
             </div>
           )}
+          {canPlant && <TreeFarmPrivateTreesSection />}
           <TreeFarmOrnamentsSection signedIn={signedIn} />
           <GoalSurface>
             <TreeFarmGoalSection goal={goal} mine={signedIn ? mine : []} signedIn={signedIn} />

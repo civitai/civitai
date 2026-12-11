@@ -3045,6 +3045,7 @@ export interface AppUserScopeGrant {
   revokedScopesAt: Date | null;
   buzzBudgetPerDay: number | null;
   confirmWithinLimitMaxJob: number | null;
+  publishStandingVersion: string | null;
 }
 
 export interface AppBlockUploadBatch {
@@ -5224,6 +5225,7 @@ export interface Track {
   coverImage?: Image | null;
   genre: string | null;
   peaks: number[];
+  musicTags: JsonValue | null;
 }
 
 export interface ScanLabelVote {

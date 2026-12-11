@@ -3103,6 +3103,9 @@ const REDIS_KEYS_UNPREFIXED = {
      * means no grant.
      */
     STAFF_ACT_AS_GRANT: 'blocks:staff-act-as-grant',
+    // Workflow ids submitted through the bridge under one block token (`:<jti>`), for the
+    // publish-without-confirm path. TTL: the token's remaining life plus a margin.
+    STANDING_MOUNT_WORKFLOWS: 'blocks:standing-mount-workflows',
     // Per-blockInstanceId revocation marker; block-scope middleware 403s when present.
     // TTL is MAX_BLOCK_TOKEN_LIFETIME_SECONDS — the longest token it must outlive
     // (the dev token), NOT 15 minutes as this line said until 2026-09-16.
@@ -3484,6 +3487,10 @@ const REDIS_KEYS_UNPREFIXED = {
     // marker after one failed. See song-peaks.service.ts.
     SONG_PEAKS_RUNNING: 'packed:caches:song-peaks-running',
     SONG_PEAKS_FAILED: 'packed:caches:song-peaks-failed',
+    // `<prefix>:<songId>` — the workflow id of a song's music tagging still running, and a marker
+    // after one failed. See song-music-tags.service.ts.
+    SONG_TAGGING_RUNNING: 'packed:caches:song-tagging-running',
+    SONG_TAGGING_FAILED: 'packed:caches:song-tagging-failed',
     // `<prefix>:<blobId>` — an App Block media blob's scan verdict. See blobRatings.ts `readBlobState`.
     BLOCK_MEDIA_BLOB_STATE: 'packed:caches:block-media-blob-state',
     // `<prefix>:<blobId>` — set after a failed, timed-out or pending verdict read (see `BLOB_STATE_BACKOFF_SECONDS`).
@@ -3700,6 +3707,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // Tree Farm shipped-tree image id -> its ornament and people counts and first placers
     // (src/server/events/tree-farm/tree-card.ts).
     TREE_FARM_TREE_CARD: 'packed:caches:tree-farm-tree-card',
+    // `<prefix>:<userId>:<UTC date>` -> that player's ornaments ready to hang today, for the event
+    // strip (getMyReadyCount, src/server/events/tree-farm/tree-farm.service.ts).
+    TREE_FARM_READY_COUNT: 'packed:caches:tree-farm-ready-count',
     // Bearer-credential lookup: `<prefix>:<hash of the key>` -> the ApiKey row the bearer path
     // reads. Personal and system keys only, positive results only, short TTL, tombstoned on
     // revocation. See src/server/auth/api-key-principal-cache.ts.

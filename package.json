@@ -1,6 +1,6 @@
 {
   "name": "model-share",
-  "version": "5.1.644",
+  "version": "5.1.645",
   "private": true,
   "packageManager": "pnpm@10.28.1",
   "engines": {
