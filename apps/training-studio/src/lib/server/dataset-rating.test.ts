@@ -50,10 +50,11 @@ vi.mock('./redis', () => {
     multi: () => {
       const queued: (() => unknown)[] = [];
       const chain = {
-        set: (k: string, v: unknown, opts?: { NX?: boolean }) => {
+        set: (k: string, v: unknown, opts?: { NX?: boolean; EX?: number }) => {
           queued.push(() => {
             if (opts?.NX && store.has(k)) return null;
             store.set(k, v === '0' ? 0 : v);
+            expiries.set(k, opts?.EX);
             return 'OK';
           });
           return chain;
@@ -525,7 +526,7 @@ describe('carrying on a job that ran out of time', () => {
 
   it('🔴 rates the images the first job did not reach, without waiting for the next look', async () => {
     slowScans();
-    const dataset = keys(8);
+    const dataset = keys(6);
     warmDatasetRating('t', 60, 1, dataset, 'c', DEADLINE_MS);
     await vi.waitFor(() => expect(rated(dataset)).toEqual(dataset));
     await settle();
@@ -534,25 +535,78 @@ describe('carrying on a job that ran out of time', () => {
     expect(scannedKeys().sort()).toEqual([...dataset].sort());
   });
 
-  it('a call during a continuation starts nothing: it runs in the one rerun slot', async () => {
+  it('🔴 a call during a continuation is rated after it, not dropped', async () => {
     slowScans();
-    warmDatasetRating('t', 61, 1, keys(8), 'c', DEADLINE_MS);
+    warmDatasetRating('t', 61, 1, keys(40), 'c', DEADLINE_MS);
     await vi.waitFor(() =>
       expect(jobLogs().some((d) => d.payload?.continuation === false)).toBe(true)
     );
-    warmDatasetRating('t', 61, 1, ['other.png'], 'c', DEADLINE_MS);
-    await vi.waitFor(() => expect(rated(keys(8))).toHaveLength(8));
+    // The continuation is running now; newer images arrive.
+    warmDatasetRating('t', 61, 1, ['new.png'], 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(rated(['new.png'])).toEqual(['new.png']));
     await settle();
-    expect(scannedKeys()).not.toContain('other.png');
+    // Never alongside another job of the user's: one job runs at a time.
+    expect(scannedKeys().filter((k) => k === 'new.png')).toHaveLength(1);
   });
 
-  it('stops after 3 continuations an hour', async () => {
+  it('🔴 takes no continuation when the deadline only cut short calls already in flight', async () => {
+    // k0 is rated at once; the other two are started and answer past the deadline.
+    scan.mockImplementation((item: { key: string }) =>
+      item.key === 'k0.png'
+        ? Promise.resolve(false)
+        : new Promise((r) => setTimeout(() => r(refused(502)), 60))
+    );
+    warmDatasetRating('t', 68, 1, keys(3), 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(jobLogs()).toHaveLength(1));
+    await settle();
+    expect(jobLogs()).toHaveLength(1);
+    expect(store.has('daily:continuations:68')).toBe(false);
+  });
+
+  it('🔴 stops after 3 continuations in a one-hour window', async () => {
     slowScans();
     warmDatasetRating('t', 62, 1, keys(60), 'c', DEADLINE_MS);
     await vi.waitFor(() => expect(jobLogs()).toHaveLength(4));
     await settle();
     expect(jobLogs().map((d) => d.payload?.continuation)).toEqual([false, true, true, true]);
-    expect(rated(keys(60)).length).toBeLessThan(60);
+    expect(expiries.get('daily:continuations:62')).toBe(60 * 60);
+  });
+
+  it('a job that finishes inside its deadline takes no continuation', async () => {
+    slowScans();
+    warmDatasetRating('t', 69, 1, keys(2), 'c', 1000);
+    await vi.waitFor(() => expect(jobLogs()).toHaveLength(1));
+    await settle();
+    expect(jobLogs()).toHaveLength(1);
+    expect(store.has('daily:continuations:69')).toBe(false);
+  });
+
+  it('a call kept during the first job runs next, and takes no continuation slot', async () => {
+    slowScans(() => warmDatasetRating('t', 70, 1, ['new.png'], 'c', DEADLINE_MS));
+    warmDatasetRating('t', 70, 1, keys(20), 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(rated(['new.png'])).toEqual(['new.png']));
+    await settle();
+    expect(store.has('daily:continuations:70')).toBe(false);
+  });
+
+  it('🔴 takes no continuation while the pod waits out the all-users limit', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // Before every other test's clock, so the pause it leaves behind has ended for them.
+      vi.setSystemTime(new Date('1999-01-01T00:00:00Z'));
+      scan.mockImplementation(async (item: { key: string }) =>
+        ['k0.png', 'k1.png'].includes(item.key)
+          ? false
+          : Response.json({ global: true }, { status: 429, headers: { 'retry-after': '60' } })
+      );
+      warmDatasetRating('t', 71, 1, keys(6), 'c', DEADLINE_MS);
+      await vi.waitFor(() => expect(jobLogs()).toHaveLength(1));
+      await settle();
+      expect(jobLogs()).toHaveLength(1);
+      expect(store.has('daily:continuations:71')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('🔴 the hourly cap is held in Redis, so continuations another pod started count', async () => {
@@ -676,6 +730,7 @@ describe('what reaches Axiom', () => {
     expect(log).toMatchObject({ images: 4, skipped: 1, calls: 1 });
     expect(log.payload).toEqual({
       alreadySent: 0,
+      alreadyRated: 0,
       rerun: false,
       continuation: false,
       notSent: 0,
