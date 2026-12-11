@@ -15,7 +15,7 @@ vi.mock('~/server/services/image-scan-pipeline', async () => ({
   ...pipeline,
   extractFailedSteps: () => [],
 }));
-vi.mock('~/server/services/job-queue.service', () => ({ removeImageScanJobQueue: vi.fn() }));
+vi.mock('~/server/services/job-queue.service', () => ({ settleImageScanJobQueue: vi.fn() }));
 const lyricsScan = vi.hoisted(() => ({
   submit: vi.fn(),
   submitTitle: vi.fn(),
@@ -38,7 +38,7 @@ import {
   applySongLyricsVerdict,
   applySongScanResult,
 } from '~/server/services/audio-scan/apply-song-scan';
-import { removeImageScanJobQueue } from '~/server/services/job-queue.service';
+import { settleImageScanJobQueue } from '~/server/services/job-queue.service';
 import type { AudioScanParse } from '~/server/services/video-audio-scan.service';
 import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 
@@ -113,7 +113,7 @@ describe('a song the scan did not flag', () => {
         fixed: { nsfwLevel: NsfwLevel.PG },
       })
     );
-    expect(removeImageScanJobQueue).toHaveBeenCalledWith([7]);
+    expect(settleImageScanJobQueue).toHaveBeenCalledWith(7, expect.anything());
     expect(pipeline.applyIngestionSideEffects).toHaveBeenCalledTimes(1);
   });
 
@@ -250,7 +250,7 @@ describe('a song with lyrics', () => {
     await run(scanned(false));
 
     expect(pipeline.resolveScanOutcome).not.toHaveBeenCalled();
-    expect(removeImageScanJobQueue).not.toHaveBeenCalled();
+    expect(settleImageScanJobQueue).not.toHaveBeenCalled();
     expect(lyricsScan.submit).toHaveBeenCalledWith(7);
   });
 
@@ -422,7 +422,7 @@ describe('a song whose scan did not produce a verdict', () => {
     expect(pipeline.sendIngestionSignal).toHaveBeenCalledWith(
       expect.objectContaining({ imageId: 7, ingestion: 'Error' })
     );
-    expect(removeImageScanJobQueue).not.toHaveBeenCalled();
+    expect(settleImageScanJobQueue).not.toHaveBeenCalled();
   });
 
   it('does the same when the scan found no audio in a song that has lyrics', async () => {

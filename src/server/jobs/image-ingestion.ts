@@ -9,6 +9,7 @@ import { createJob, type JobContext } from '~/server/jobs/job';
 import { logToAxiom } from '~/server/logging/client';
 import type { IngestImageInput } from '~/server/schema/image.schema';
 import { deleteImages, ingestImage } from '~/server/services/image.service';
+import { unparkReleasedImageScans } from '~/server/services/job-queue.service';
 import {
   MAX_IN_FLIGHT_RETRACTIONS,
   newRetractionGate,
@@ -149,6 +150,9 @@ type IngestImageRow = IngestImageInput & {
   createdAt: Date;
 };
 
+// Parked ImageScan rows re-checked per run (see unparkReleasedImageScans).
+const PARKED_CHECKS_PER_RUN = 100;
+
 export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx) => {
   const now = new Date();
   const deadline = now.getTime() + INGEST_RUN_BUDGET_MS;
@@ -167,9 +171,14 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // cap — this cron is only the retry/backfill path.
   const maxPerRun = env.IMAGE_SCANNING_MAX_PER_RUN;
 
-  // Pull from JobQueue instead of scanning Image table with partial indexes
+  // Pull from JobQueue instead of scanning Image table with partial indexes. A NULL `data` leaves
+  // out the parked rows, so they never take a slot in the cap.
   const jobQueue = await dbRead.jobQueue.findMany({
-    where: { type: JobQueueType.ImageScan, entityType: EntityType.Image },
+    where: {
+      type: JobQueueType.ImageScan,
+      entityType: EntityType.Image,
+      data: { equals: Prisma.DbNull },
+    },
     take: maxPerRun,
     orderBy: { createdAt: 'asc' },
   });
@@ -442,6 +451,26 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   });
 
   if (!isProd) return;
+
+  // Parked rows (a refused scan of a withheld image) stay out of the pull until the withhold is released; the
+  // ones released here are pulled from the next run.
+  // A failed re-check leaves them parked for the next run; it never holds up the pull.
+  if (isProd) {
+    await unparkReleasedImageScans(PARKED_CHECKS_PER_RUN).then(
+      (parked) =>
+        logToAxiom({ name: 'image-ingestion', type: 'parked-scans', ...parked }, 'webhooks'),
+      (error: Error) =>
+        logToAxiom(
+          {
+            name: 'image-ingestion',
+            type: 'error',
+            message: 'parked scan re-check failed',
+            error: error.message,
+          },
+          'webhooks'
+        )
+    );
+  }
 
   // Prune stale rows (status changed to non-scannable or retry limit exceeded)
   // BEFORE the send loop, not after: the sends fan out hundreds–thousands of

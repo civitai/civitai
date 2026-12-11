@@ -16,9 +16,9 @@ const pipeline = vi.hoisted(() => ({
   resolveScanOutcome: vi.fn(),
   sendIngestionSignal: vi.fn(),
 }));
-const { mockRecordAudit, mockRemoveJobQueue, mockFanOut, mockRecordFlag } = vi.hoisted(() => ({
+const { mockRecordAudit, mockSettleJobQueue, mockFanOut, mockRecordFlag } = vi.hoisted(() => ({
   mockRecordAudit: vi.fn(),
-  mockRemoveJobQueue: vi.fn(),
+  mockSettleJobQueue: vi.fn(),
   mockFanOut: vi.fn(),
   mockRecordFlag: vi.fn(),
 }));
@@ -35,7 +35,7 @@ vi.mock('~/server/services/scanner-audit.service', () => ({
   recordImageScanningResult: mockRecordAudit,
 }));
 vi.mock('~/server/services/job-queue.service', () => ({
-  removeImageScanJobQueue: mockRemoveJobQueue,
+  settleImageScanJobQueue: mockSettleJobQueue,
 }));
 vi.mock('~/server/utils/webhook-debounce', () => ({ fanOutArticleImageUpdates: mockFanOut }));
 vi.mock('~/server/services/scan-label-flag.service', () => ({
@@ -176,7 +176,7 @@ describe('processImageScanningWorkflow', () => {
       ageFrames: expect.any(Array),
       log: IMAGE_SCANNING_LOG,
     });
-    expect(mockRemoveJobQueue).toHaveBeenCalledWith([7]);
+    expect(mockSettleJobQueue).toHaveBeenCalledWith(7, expect.anything());
     expect(mockRecordAudit).toHaveBeenCalledWith(
       expect.objectContaining({
         workflowId: 'wf',
@@ -329,7 +329,7 @@ describe('processImageScanningWorkflow', () => {
 
   it("still refreshes the image's post showcase when an earlier side effect fails", async () => {
     pipeline.loadImageForScan.mockResolvedValue({ ...image, postId: 50 });
-    mockRemoveJobQueue.mockRejectedValueOnce(new Error('queue down'));
+    mockSettleJobQueue.mockRejectedValueOnce(new Error('queue down'));
 
     await deliver('succeeded', [scanStep]);
 
@@ -342,13 +342,13 @@ describe('processImageScanningWorkflow', () => {
     expect(mockBustPosts).not.toHaveBeenCalled();
 
     pipeline.loadImageForScan.mockResolvedValue(image);
-    mockRemoveJobQueue.mockRejectedValueOnce(new Error('queue down'));
+    mockSettleJobQueue.mockRejectedValueOnce(new Error('queue down'));
     await deliver('succeeded', [scanStep]);
     expect(mockBustPosts).not.toHaveBeenCalled();
   });
 
   it('keeps the verdict when a side effect fails', async () => {
-    mockRemoveJobQueue.mockRejectedValueOnce(new Error('queue down'));
+    mockSettleJobQueue.mockRejectedValueOnce(new Error('queue down'));
     await deliver('succeeded', [scanStep]);
 
     expect(pipeline.markImageScanError).not.toHaveBeenCalled();
