@@ -502,6 +502,108 @@ describe('starting a job', () => {
   });
 });
 
+describe('carrying on a job that ran out of time', () => {
+  // Each rating answers after 20ms and a job has 30ms, so a job rates about 2 images per worker.
+  const SLOW_MS = 20;
+  const DEADLINE_MS = 30;
+  /** `onFirst` runs as the first rating call is made, while that first job still runs. */
+  const slowScans = (onFirst?: () => void) =>
+    scan.mockImplementation(() => {
+      if (scan.mock.calls.length === 1) onFirst?.();
+      return new Promise((r) => setTimeout(() => r(false), SLOW_MS));
+    });
+  const scannedKeys = () => scan.mock.calls.map((c) => (c[0] as { key: string }).key);
+  const jobLogs = () =>
+    axiomLog.mock.calls
+      .map(([d]) => d as { message?: string; payload?: { continuation?: boolean } })
+      .filter((d) => d.message === 'dataset rating job');
+  const keys = (n: number) => Array.from({ length: n }, (_, i) => `k${i}.png`);
+  const rated = (ks: string[]) => ks.filter((k) => store.has(`rating:radio-alpha:m1:${k}`));
+  const settle = () => new Promise((r) => setTimeout(r, 150));
+
+  beforeEach(() => axiomLog.mockClear());
+
+  it('🔴 rates the images the first job did not reach, without waiting for the next look', async () => {
+    slowScans();
+    const dataset = keys(8);
+    warmDatasetRating('t', 60, 1, dataset, 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(rated(dataset)).toEqual(dataset));
+    await settle();
+    expect(jobLogs().length).toBeGreaterThan(1);
+    // No image is sent twice.
+    expect(scannedKeys().sort()).toEqual([...dataset].sort());
+  });
+
+  it('a call during a continuation starts nothing: it runs in the one rerun slot', async () => {
+    slowScans();
+    warmDatasetRating('t', 61, 1, keys(8), 'c', DEADLINE_MS);
+    await vi.waitFor(() =>
+      expect(jobLogs().some((d) => d.payload?.continuation === false)).toBe(true)
+    );
+    warmDatasetRating('t', 61, 1, ['other.png'], 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(rated(keys(8))).toHaveLength(8));
+    await settle();
+    expect(scannedKeys()).not.toContain('other.png');
+  });
+
+  it('stops after 3 continuations an hour', async () => {
+    slowScans();
+    warmDatasetRating('t', 62, 1, keys(60), 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(jobLogs()).toHaveLength(4));
+    await settle();
+    expect(jobLogs().map((d) => d.payload?.continuation)).toEqual([false, true, true, true]);
+    expect(rated(keys(60)).length).toBeLessThan(60);
+  });
+
+  it('🔴 the hourly cap is held in Redis, so continuations another pod started count', async () => {
+    store.set('daily:continuations:63', 3);
+    slowScans();
+    warmDatasetRating('t', 63, 1, keys(8), 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(jobLogs()).toHaveLength(1));
+    await settle();
+    expect(jobLogs()).toHaveLength(1);
+  });
+
+  it('takes no continuation when Redis is down', async () => {
+    slowScans(() => (redisDown.value = true));
+    warmDatasetRating('t', 64, 1, keys(8), 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(jobLogs()).toHaveLength(1));
+    await settle();
+    expect(jobLogs().filter((d) => d.payload?.continuation)).toEqual([]);
+  });
+
+  it('🔴 never sends an image that was rated after the first job started', async () => {
+    // Rated elsewhere (another pod's job, or before the move) with no sent marker here.
+    slowScans(() => store.set('rating:radio-alpha:m1:k7.png', { mature: true }));
+    const dataset = keys(8);
+    warmDatasetRating('t', 65, 1, dataset, 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(rated(dataset)).toEqual(dataset));
+    await settle();
+    expect(scannedKeys()).not.toContain('k7.png');
+    expect(store.get('rating:radio-alpha:m1:k7.png')).toEqual({ mature: true });
+  });
+
+  it('🔴 never passes the daily cap', async () => {
+    await claimDaily('calls', 66, DATASET_RATING_DAILY_CALLS - 5);
+    slowScans();
+    warmDatasetRating('t', 66, 1, keys(20), 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(5));
+    await settle();
+    expect(scan).toHaveBeenCalledTimes(5);
+    const day = new Date().toISOString().slice(0, 10);
+    expect(store.get(`daily:calls:66:${day}`)).toBe(DATASET_RATING_DAILY_CALLS);
+  });
+
+  it('does not carry on a job that rated nothing', async () => {
+    scan.mockImplementation(() => new Promise((r) => setTimeout(() => r(refused(502)), SLOW_MS)));
+    warmDatasetRating('t', 67, 1, keys(8), 'c', DEADLINE_MS);
+    await vi.waitFor(() => expect(jobLogs()).toHaveLength(1));
+    await settle();
+    expect(jobLogs()).toHaveLength(1);
+    expect(store.has('daily:continuations:67')).toBe(false);
+  });
+});
+
 describe('the daily allowance', () => {
   it('grants up to the cap across calls, then none', async () => {
     expect(await claimDaily('calls', 3, DATASET_RATING_DAILY_CALLS - 10)).toBe(
@@ -575,6 +677,7 @@ describe('what reaches Axiom', () => {
     expect(log.payload).toEqual({
       alreadySent: 0,
       rerun: false,
+      continuation: false,
       notSent: 0,
       rated: 1,
       fallbacks: 0,

@@ -25,6 +25,9 @@ export const DATASET_RATING_FLAG = 'trainingStudioDatasetRatingV2';
 export const DATASET_RATING_DEADLINE_MS = 30_000;
 /** Rating calls in flight per job. */
 export const DATASET_RATING_CONCURRENCY = 2;
+/** Per user per hour, across pods: jobs started on their own to carry on a job that ran out of time.
+ *  Per user, so it bounds each of their datasets too. */
+export const DATASET_RATING_CONTINUATIONS_PER_HOUR = 3;
 /** Per user per UTC day, across pods: images sent to the rater, and Review's count requests.
  *  The main app enforces its own rolling-24h limit on the rating endpoint ('dataset-rating.daily' in
  *  src/shared/constants/usage-limits.ts) as a separate backstop; keep that one at least this high. */
@@ -114,6 +117,25 @@ async function addToDaily(key: ReturnType<typeof dailyKey>, by: number): Promise
   return total;
 }
 
+const continuationKey = (userId: number) => `${DAILY_KEY}:continuations:${userId}` as const;
+const CONTINUATION_WINDOW_SECONDS = 60 * 60;
+
+/** Take one of this hour's continuations for the user. A Redis failure takes none. */
+async function claimContinuation(userId: number): Promise<boolean> {
+  const key = continuationKey(userId);
+  try {
+    const reply = await getCacheRedis()
+      .multi()
+      .set(key, '0', { NX: true, EX: CONTINUATION_WINDOW_SECONDS })
+      .incrBy(key, 1)
+      .exec();
+    const taken = Number((reply as unknown[] | null)?.[1]);
+    return Number.isFinite(taken) && taken <= DATASET_RATING_CONTINUATIONS_PER_HOUR;
+  } catch {
+    return false;
+  }
+}
+
 export async function claimDaily(kind: DailyKind, userId: number, want: number): Promise<number> {
   return (await claimAllowance(kind, userId, want)).granted;
 }
@@ -173,6 +195,11 @@ async function readRatings(level: number, blobKeys: string[]): Promise<Map<strin
     }
   }
   return ratings;
+}
+
+async function withoutRatings(level: number, blobKeys: string[]): Promise<string[]> {
+  const ratings = await readRatings(level, blobKeys);
+  return blobKeys.filter((k) => !ratings.has(k));
 }
 
 async function writeRating(level: number, blobKey: string, rating: StoredRating): Promise<void> {
@@ -420,7 +447,9 @@ const activeJobs = new Map<number, { rerun: boolean; next?: WarmRequest }>();
 /** Start rating a dataset's unrated images in the background, one job per user per pod at a time. A
  *  call while a job runs is kept (only the latest) and rated by ONE more job when it ends, so images
  *  uploaded mid-job are not skipped; a call during that rerun starts nothing, and the next look asks
- *  again. The allowances and limits apply to every job. Never throws. */
+ *  again. When no call is kept, a job that ran out of time after rating something is carried on in
+ *  that same rerun slot, up to DATASET_RATING_CONTINUATIONS_PER_HOUR. The allowances and limits apply
+ *  to every job. Never throws. */
 export function warmDatasetRating(
   token: string,
   userId: number,
@@ -441,12 +470,20 @@ export function warmDatasetRating(
   startJob(userId, request, false);
 }
 
-function startJob(userId: number, request: WarmRequest, rerun: boolean): void {
+function startJob(
+  userId: number,
+  request: WarmRequest,
+  rerun: boolean,
+  continuation = false
+): void {
   const { token, matureLevel, blobKeys, cookie, deadlineMs } = request;
   const images = blobKeys.filter(isRateableKey);
   const entry: { rerun: boolean; next?: WarmRequest } = { rerun };
   activeJobs.set(userId, entry);
-  void unsentKeys(matureLevel, images)
+  let carryOn = false;
+  // The caller sends only unrated keys; a continuation's keys may have been rated since.
+  void (continuation ? withoutRatings(matureLevel, images) : Promise.resolve(images))
+    .then((keys) => unsentKeys(matureLevel, keys))
     .then(async (unsent) => {
       // Allowance only for images that will be sent: one already sent never takes a slot.
       const { granted, key } = await claimAllowance('calls', userId, unsent.length);
@@ -458,6 +495,13 @@ function startJob(userId: number, request: WarmRequest, rerun: boolean): void {
       );
       // Images the job didn't reach, or whose call reached nothing, go back to today's allowance.
       await returnDaily(key, granted - summary.calls + summary.notSent);
+      // Only a job that rated something: one that only failed or was refused would fail again.
+      carryOn =
+        summary.deadlineHit &&
+        summary.rated > 0 &&
+        !entry.next &&
+        Date.now() >= globalPauseUntil &&
+        (await claimContinuation(userId));
       void logToAxiom({
         name: 'training-studio-dataset-rating',
         type: 'info',
@@ -471,6 +515,7 @@ function startJob(userId: number, request: WarmRequest, rerun: boolean): void {
         payload: {
           alreadySent: summary.alreadySent + images.length - unsent.length,
           rerun,
+          continuation,
           notSent: summary.notSent,
           rated: summary.rated,
           fallbacks: summary.fallbacks,
@@ -492,6 +537,7 @@ function startJob(userId: number, request: WarmRequest, rerun: boolean): void {
     .finally(() => {
       activeJobs.delete(userId);
       if (entry.next) startJob(userId, entry.next, true);
+      else if (carryOn) startJob(userId, request, true, true);
     });
 }
 
