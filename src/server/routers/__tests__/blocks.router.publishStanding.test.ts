@@ -331,6 +331,25 @@ describe('blocks.publishGenerationOutputsStanding — the opt-in', () => {
     ).resolves.toEqual({ imageIds: [901, 902] });
   });
 
+  // 🔴 RED CONTROL for the items arm: every named workflow is checked, not just the first.
+  it('refuses a multi-workflow publish when any one of them was not created under this token', async () => {
+    const OLDER = `${VIEWER}-20260901120000000`;
+    await expect(
+      caller().publishGenerationOutputsStanding({
+        blockToken: 'tok',
+        items: [
+          { workflowId: OWN_ID, imageIndexes: [0] },
+          { workflowId: OLDER, imageIndexes: [0] },
+        ],
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'only outputs this page made can publish without asking',
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+    expect(redisMock.redis.smIsMember).toHaveBeenCalledWith(mountKey('jti_test'), [OWN_ID, OLDER]);
+  });
+
   it('refuses a workflow submitted under another token (another tab or page load)', async () => {
     mountSets.clear();
     mountSets.set(mountKey('jti_other_tab'), new Set([OWN_ID]));
@@ -394,6 +413,21 @@ describe('blocks.publishGenerationOutputsStanding — recorded before anything i
         where: { id: 7n },
         data: expect.objectContaining({
           detail: expect.objectContaining({ outcome: 'ok', consentKind: 'standing' }),
+        }),
+      })
+    );
+  });
+
+  it('marks the row failed when every output fails after it was written', async () => {
+    dbMock.dbWrite.blockScopeInvocation.create.mockImplementation(async () => ({ id: 8n }));
+    mockPersistBlockWorkflowOutputImage.mockRejectedValue(new Error('upload failed'));
+    await expect(standing()).rejects.toThrow();
+    expect(dbMock.dbWrite.blockScopeInvocation.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 8n },
+        data: expect.objectContaining({
+          statusCode: 500,
+          detail: expect.objectContaining({ outcome: 'failed', consentKind: 'standing' }),
         }),
       })
     );

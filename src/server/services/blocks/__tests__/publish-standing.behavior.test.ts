@@ -43,6 +43,7 @@ const {
   listPublishStandingAppBlockIds,
   optInPublishStanding,
   optOutPublishStanding,
+  optOutPublishStandingForUsers,
   readPublishStanding,
 } = await import('~/server/services/blocks/scope-grant.service');
 
@@ -199,6 +200,38 @@ describe('publishing without asking — the opt-in', () => {
     } finally {
       appVersion.clear();
     }
+  });
+
+  it("one viewer's switch-off leaves another viewer's opt-in on the same app", async () => {
+    await grant();
+    await grant({ userId: OTHER_USER });
+    await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY });
+    await optInPublishStanding({ userId: OTHER_USER, appBlockId: APP, versionKey: KEY });
+    expect(await optOutPublishStanding(USER, APP)).toBe(true);
+    expect(await readPublishStanding(OTHER_USER, APP, KEY)).toBe(true);
+  });
+
+  it('the Activity list leaves out an opt-in whose whole grant was revoked', async () => {
+    await grant();
+    await optInPublishStanding({ userId: USER, appBlockId: APP, versionKey: KEY });
+    await pg.query(`UPDATE app_user_scope_grants SET revoked_at = now()`);
+    expect(await listPublishStandingAppBlockIds(USER)).toEqual([]);
+  });
+
+  it('an uninstall clears every listed viewer of that app in one statement, and no other app', async () => {
+    await grant();
+    await grant({ userId: OTHER_USER });
+    await grant({ appBlockId: OTHER_APP });
+    for (const [userId, appBlockId] of [
+      [USER, APP],
+      [OTHER_USER, APP],
+      [USER, OTHER_APP],
+    ] as const)
+      await optInPublishStanding({ userId, appBlockId, versionKey: KEY });
+    await optOutPublishStandingForUsers([USER, OTHER_USER], APP);
+    expect(await readPublishStanding(USER, APP, KEY)).toBe(false);
+    expect(await readPublishStanding(OTHER_USER, APP, KEY)).toBe(false);
+    expect(await readPublishStanding(USER, OTHER_APP, KEY)).toBe(true);
   });
 
   it('the Activity list leaves out an opt-in whose spend grant was revoked', async () => {

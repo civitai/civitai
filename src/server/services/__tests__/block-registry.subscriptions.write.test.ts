@@ -430,7 +430,7 @@ describe('BlockRegistry.deleteSubscription', () => {
         table: 'app_user_scope_grants',
         set: { publish_standing_version: null },
         where: [
-          ['user_id', '=', 1],
+          ['user_id', 'in', [1]],
           ['app_block_id', '=', 'apb_x'],
           ['publish_standing_version', 'is not', null],
         ],

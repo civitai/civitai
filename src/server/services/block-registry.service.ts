@@ -4008,8 +4008,8 @@ async function validateInstallSettings(opts: {
  * asking (the grant row itself outlives an uninstall). Best-effort: the uninstall has happened.
  */
 async function clearPublishStandingOnUninstall(userIds: number[], appBlockId: string) {
-  const { optOutPublishStanding } = await import('~/server/services/blocks/scope-grant.service');
-  for (const userId of new Set(userIds)) {
-    await optOutPublishStanding(userId, appBlockId).catch(() => undefined);
-  }
+  const { optOutPublishStandingForUsers } = await import(
+    '~/server/services/blocks/scope-grant.service'
+  );
+  await optOutPublishStandingForUsers([...new Set(userIds)], appBlockId).catch(() => undefined);
 }

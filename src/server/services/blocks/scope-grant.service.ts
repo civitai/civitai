@@ -710,7 +710,7 @@ function logMissingPublishStandingColumn(site: string, err: unknown): void {
       type: 'error',
       message:
         `app_user_scope_grants.publish_standing_version is MISSING from this database — apply ` +
-        `migration 20280115180000_app_user_scope_grant_publish_standing. Every viewer reads as ` +
+        `migration 20280116190000_app_user_scope_grant_publish_standing. Every viewer reads as ` +
         `not opted in, so every publish still asks.`,
       site,
       code: (err as { code?: unknown } | null)?.code,
@@ -845,6 +845,30 @@ export async function optInPublishStanding(opts: {
     if (!isMissingColumnError(err)) throw err;
     logMissingPublishStandingColumn('optInPublishStanding', err);
     return false;
+  }
+}
+
+/**
+ * Clears the opt-in for every listed viewer of one app in a single statement (an uninstall).
+ * Best-effort like the single-viewer switch-off.
+ */
+export async function optOutPublishStandingForUsers(
+  userIds: number[],
+  appBlockId: string
+): Promise<void> {
+  if (userIds.length === 0) return;
+  const { kyselyWrite } = await loadKyselyDb();
+  try {
+    await kyselyWrite
+      .updateTable('app_user_scope_grants')
+      .set({ publish_standing_version: null })
+      .where('user_id', 'in', userIds)
+      .where('app_block_id', '=', appBlockId)
+      .where('publish_standing_version', 'is not', null)
+      .executeTakeFirst();
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    logMissingPublishStandingColumn('optOutPublishStandingForUsers', err);
   }
 }
 
