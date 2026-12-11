@@ -1100,6 +1100,12 @@ async function authorizeMediaUploadBatchRequest(
       message: 'batch media upload is available to page apps only',
     });
   }
+  if (claims.impersonatedBy !== undefined) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: "media can't be uploaded while viewing as another user",
+    });
+  }
   await assertAppBlocksEnabledForTokenUser(userId);
   const subjectUser = (await sessionClient.getSessionUserById(userId)) as SessionUser | null;
   if (subjectUser == null) {
