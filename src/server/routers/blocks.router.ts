@@ -1756,6 +1756,29 @@ function refuseStaffActAsSpend(gate: string, claims: BlockTokenClaims): never {
 }
 
 /**
+ * An impersonated token's write or spend, re-checked at use: a staff act-as token, its pair still
+ * allowlisted, the brake still on, and the app still the account's. The signed scope alone would
+ * outlive a revoke by the token's lifetime.
+ */
+async function assertStaffActAsStillAdmitted(
+  claims: BlockTokenClaims,
+  userId: number
+): Promise<{ impersonatedBy: number; impExp: number; impId: string } | null> {
+  const { impersonatedBy: moderatorId, impExp, impId } = claims;
+  if (moderatorId === undefined) return null;
+  if (claims.staffActAs !== true || impExp === undefined || impId === undefined) {
+    refuseStaffActAsSpend('not a staff act-as token', claims);
+  }
+  const { isImpersonationBrakeOn, isStaffActAsPair, isStaffOwnedApp } = await import(
+    '~/server/services/blocks/staff-act-as.service'
+  );
+  if (!isStaffActAsPair(moderatorId, userId)) refuseStaffActAsSpend('pair', claims);
+  if (!(await isImpersonationBrakeOn(moderatorId))) refuseStaffActAsSpend('brake', claims);
+  if (!(await isStaffOwnedApp(claims.appBlockId, userId))) refuseStaffActAsSpend('owner', claims);
+  return { impersonatedBy: moderatorId, impExp, impId };
+}
+
+/**
  * Reserves on the moderator's ceiling and the grant's daily budget. A refusal unwinds both and
  * never marks the account's consent-limit state.
  */
@@ -1764,19 +1787,11 @@ async function reserveStaffActAsLegs(
   userId: number,
   cost: number
 ): Promise<BlockBuzzReservation> {
-  const moderatorId = claims.impersonatedBy as number;
-  if (claims.staffActAs !== true || claims.impExp === undefined || claims.impId === undefined) {
-    refuseStaffActAsSpend('not a staff act-as token', claims);
-  }
-  const { isImpersonationBrakeOn, isStaffActAsPair, isStaffOwnedApp, readStaffActAsGrant } =
-    await import('~/server/services/blocks/staff-act-as.service');
-  if (!isStaffActAsPair(moderatorId, userId)) refuseStaffActAsSpend('pair', claims);
-  if (!(await isImpersonationBrakeOn(moderatorId))) refuseStaffActAsSpend('brake', claims);
-  if (!(await isStaffOwnedApp(claims.appBlockId, userId))) refuseStaffActAsSpend('owner', claims);
-  const grant = await readStaffActAsGrant(
-    { impersonatedBy: moderatorId, userId, impExp: claims.impExp, impId: claims.impId },
-    claims.appBlockId
-  );
+  const staff = await assertStaffActAsStillAdmitted(claims, userId);
+  if (!staff) refuseStaffActAsSpend('not a staff act-as token', claims);
+  const moderatorId = staff.impersonatedBy;
+  const { readStaffActAsGrant } = await import('~/server/services/blocks/staff-act-as.service');
+  const grant = await readStaffActAsGrant({ ...staff, userId }, claims.appBlockId);
   if (!grant || !grant.scopes.includes('ai:write:budgeted')) {
     refuseStaffActAsSpend('grant', claims);
   }
@@ -2914,6 +2929,7 @@ export async function persistGenerationSourceForToken(
   ctx?: Context
 ) {
   await assertAppBlocksEnabledForTokenUser(userId);
+  await assertStaffActAsStillAdmitted(claims, userId);
   return withGenerationSourceBounds(claims, userId, async () => {
     const { persistBlockGenerationSource } = await import(
       '~/server/services/blocks/block-generation-source.service'
@@ -7060,6 +7076,7 @@ export const blocksRouter = router({
       }
       assertBlockSubjectIsSessionUser(userId, ctx.user.id);
       await assertAppBlocksEnabledForTokenUser(userId);
+      await assertStaffActAsStillAdmitted(claims, userId);
       // Publish has its OWN (image-weighted) bucket — separate from the catalog
       // read bucket. Charge a base token per call up front (bounds call frequency
       // + the getWorkflow read); the per-image remainder is charged below, once
@@ -7480,6 +7497,7 @@ export const blocksRouter = router({
       }
       assertBlockSubjectIsSessionUser(userId, ctx.user.id);
       await assertAppBlocksEnabledForTokenUser(userId);
+      await assertStaffActAsStillAdmitted(claims, userId);
       // Only while the gate refuses this app's blobs: the gate's own read, for the token's app.
       if (!(await appUsesScannedSourceRows(claims.appBlockId))) {
         throw new TRPCError({

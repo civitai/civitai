@@ -251,6 +251,16 @@ export type StaffOwnerVerb =
   | 'updateRevisionDraft'
   | 'submitListingRevision';
 
+const LISTING_ID_KEYS = ['appListingId', 'listingId', 'shadowId'] as const;
+const OWNER_VERB_LISTING_KEY: Record<StaffOwnerVerb, (typeof LISTING_ID_KEYS)[number]> = {
+  invite: 'appListingId',
+  remove: 'appListingId',
+  updateListing: 'listingId',
+  beginListingRevision: 'listingId',
+  updateRevisionDraft: 'shadowId',
+  submitListingRevision: 'shadowId',
+};
+
 /**
  * Admits an owner action from an impersonated session, or throws `refusedMessage`: an allowlisted
  * pair, the brake on, and a listing the acted-as account itself owns. The audit row, naming any
@@ -265,7 +275,11 @@ export async function admitStaffOwnerAction(
 ): Promise<void> {
   const subject = await admitStaffSession(session, refusedMessage, now);
   const input = (rawInput ?? {}) as Record<string, unknown>;
-  const listingId = input.appListingId ?? input.listingId ?? input.shadowId;
+  // The gate reads the raw input before the schema strips unknown keys, so it must read the one key
+  // the procedure itself uses: a second id key would let the check pass on a decoy listing.
+  const key = OWNER_VERB_LISTING_KEY[verb];
+  if (LISTING_ID_KEYS.some((k) => k !== key && k in input)) throw refuse(refusedMessage);
+  const listingId = input[key];
   if (typeof listingId !== 'string' || listingId === '') throw refuse(refusedMessage);
   const { resolveListingAccess } = await import('~/server/services/blocks/app-access.service');
   // primary: ownership decides an owner action; a lagging replica could miss a transfer.
@@ -283,11 +297,19 @@ export async function admitStaffOwnerAction(
   });
 }
 
+/** The submit gate, before the body is read; `recordStaffSubmitVersion` audits once it is. */
 export async function admitStaffSubmitVersion(
   session: ImpersonatedSession,
   refusedMessage: string,
   now = Date.now()
+): Promise<StaffActAsSubject> {
+  return admitStaffSession(session, refusedMessage, now);
+}
+
+/** The bundle hash joins the audit row to the PublishRequest it creates, and so to its app. */
+export async function recordStaffSubmitVersion(
+  subject: StaffActAsSubject,
+  bundleSha256: string
 ): Promise<void> {
-  const subject = await admitStaffSession(session, refusedMessage, now);
-  await recordOwnerAction(subject, 'submit-version', {});
+  await recordOwnerAction(subject, 'submit-version', { bundleSha256 });
 }

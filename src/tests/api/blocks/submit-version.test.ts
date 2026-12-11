@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import {
   AppDeveloperTermsNotAcceptedError,
   appDeveloperTermsRefusalMessage,
@@ -281,6 +282,9 @@ describe('POST /api/blocks/submit-version', () => {
       await invoke(makeReq({ body: { bundleBase64 } }), res);
       expect(res._status).toBe(200);
       expect(audited()).toContain('impersonated-owner-action:submit-version');
+      // The hash joins the row to the PublishRequest, and so to the app and version.
+      const sha = createHash('sha256').update(Buffer.from(bundleBase64, 'base64')).digest('hex');
+      expect(audited().join(' ')).toContain(`"bundleSha256":"${sha}"`);
       expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
       expect(mockSubmitVersion.mock.calls[0][0]).toMatchObject({
         submittedByUserId: 7,

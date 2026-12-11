@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { TRPCError } from '@trpc/server';
 import type { NextApiResponse } from 'next';
 import { AppDeveloperTermsNotAcceptedError } from '~/shared/constants/app-developer-terms.constants';
@@ -8,6 +9,7 @@ import {
   submitVersionSchema,
 } from '~/server/schema/blocks/publish-request.schema';
 import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
+import type { StaffActAsSubject } from '~/server/services/blocks/staff-act-as.service';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import { sendSubmitRateLimited, takeSubmitSlot } from '~/server/services/blocks/submit-rate-limit';
 import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
@@ -74,12 +76,13 @@ export default AuthedEndpoint(
     // the `civitai login` token. A personal API key of any scope, Full included, and any other app's
     // token (App Assistant's included) are refused 403.
     if (!respondUnlessAppBlocksAuthorCredential(res, getRequestCredential(req), req)) return;
+    let staffSubject: StaffActAsSubject | undefined;
     if (session?.impersonatedBy != null) {
       const { admitStaffSubmitVersion } = await import(
         '~/server/services/blocks/staff-act-as.service'
       );
       try {
-        await admitStaffSubmitVersion({ ...session, user }, SUBMIT_REFUSED);
+        staffSubject = await admitStaffSubmitVersion({ ...session, user }, SUBMIT_REFUSED);
       } catch (e) {
         const unavailable = e instanceof TRPCError && e.code === 'SERVICE_UNAVAILABLE';
         if (unavailable) res.status(503).json({ message: e.message });
@@ -140,6 +143,19 @@ export default AuthedEndpoint(
         .status(400)
         .json({ message: `bundleBase64 is not valid base64: ${(err as Error).message}` });
       return;
+    }
+
+    if (staffSubject) {
+      const { recordStaffSubmitVersion } = await import(
+        '~/server/services/blocks/staff-act-as.service'
+      );
+      try {
+        const bundleSha256 = createHash('sha256').update(bundleBuffer).digest('hex');
+        await recordStaffSubmitVersion(staffSubject, bundleSha256);
+      } catch (e) {
+        res.status(503).json({ message: e instanceof Error ? e.message : 'Audit unavailable' });
+        return;
+      }
     }
 
     try {

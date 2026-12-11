@@ -143,39 +143,109 @@ describe('owner actions while a moderator acts as a staff account', () => {
   });
   afterEach(() => envMock.reset());
 
+  const LISTING_REFUSED = "App listings can't be changed while impersonating";
+  // Each verb with the one listing-id key its procedure reads.
   const verbs = [
     {
       verb: 'invite',
-      call: (c = collaborators()) => c.invite({ appListingId: LISTING, targetUserId: 7 }),
+      key: 'appListingId',
       message: COLLABORATORS,
+      run: (i: object) => collaborators().invite({ targetUserId: 7, ...i } as never),
     },
     {
       verb: 'remove',
-      call: (c = collaborators()) => c.remove({ appListingId: LISTING, targetUserId: 7 }),
+      key: 'appListingId',
       message: COLLABORATORS,
+      run: (i: object) => collaborators().remove({ targetUserId: 7, ...i } as never),
+    },
+    {
+      verb: 'updateListing',
+      key: 'listingId',
+      message: LISTING_REFUSED,
+      run: (i: object) => listings().updateListing({ patch: {}, ...i } as never),
     },
     {
       verb: 'beginListingRevision',
-      call: (_c?: unknown, l = listings()) => l.beginListingRevision({ listingId: LISTING }),
-      message: "App listings can't be changed while impersonating",
+      key: 'listingId',
+      message: LISTING_REFUSED,
+      run: (i: object) => listings().beginListingRevision(i as never),
+    },
+    {
+      verb: 'updateRevisionDraft',
+      key: 'shadowId',
+      message: LISTING_REFUSED,
+      run: (i: object) => listings().updateRevisionDraft({ patch: {}, ...i } as never),
     },
     {
       verb: 'submitListingRevision',
-      call: (_c?: unknown, l = listings()) => l.submitListingRevision({ shadowId: LISTING }),
-      message: "App listings can't be changed while impersonating",
+      key: 'shadowId',
+      message: LISTING_REFUSED,
+      run: (i: object) => listings().submitListingRevision(i as never),
     },
-  ] as const;
+  ].map((v) => ({ ...v, call: () => v.run({ [v.key]: LISTING }) }));
+
+  const ID_KEYS = ['appListingId', 'listingId', 'shadowId'];
+  const decoys = verbs.flatMap((v) =>
+    ID_KEYS.filter((k) => k !== v.key).map((decoyKey) => ({ ...v, decoyKey }))
+  );
+  it.each(decoys)(
+    '$verb: a listing the account owns under $decoyKey does not admit another one',
+    async ({ run, key, decoyKey, message }) => {
+      const OWNED = 'apl_owned';
+      dbMock.dbWrite.appListing.findUnique.mockImplementation((async (args: {
+        where: { id: string };
+      }) => ownedBy(args.where.id === OWNED ? USER : 999)) as never);
+      await expect(run({ [key]: LISTING, [decoyKey]: OWNED })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message,
+      });
+      expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    }
+  );
+
+  // A revision draft has no owner of its own: the gate must read its parent's.
+  const shadowOf = (parentOwner: number) =>
+    ({
+      id: LISTING,
+      userId: USER,
+      slug: 'rev-1',
+      kind: 'onsite',
+      appBlockId: null,
+      revisionOfId: 'apl_parent',
+      appBlock: null,
+      revisionOf: {
+        id: 'apl_parent',
+        slug: 'x',
+        userId: USER,
+        kind: 'onsite',
+        appBlockId: 'apb_x',
+        appBlock: { app: { userId: parentOwner } },
+      },
+    } as never);
+  it.each(verbs.filter((v) => v.key === 'shadowId'))(
+    '$verb: a draft whose parent the account owns is admitted; another owner is refused',
+    async ({ verb, call, message }) => {
+      dbMock.dbWrite.appListing.findUnique.mockResolvedValue(shadowOf(USER));
+      await call().catch(() => undefined);
+      expect(audited()).toContain(`impersonated-owner-action:${verb}`);
+
+      dbMock.dbWrite.$executeRaw.mockClear();
+      dbMock.dbWrite.appListing.findUnique.mockResolvedValue(shadowOf(999));
+      await expect(call()).rejects.toMatchObject({ code: 'FORBIDDEN', message });
+      expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    }
+  );
 
   describe.each(verbs)('$verb', ({ verb, call, message }) => {
     it('on a listing the account owns: audited first, then it runs', async () => {
-      const error = await (call as () => Promise<unknown>)().catch((e: unknown) => e);
+      const error = await call().catch((e: unknown) => e);
       expect((error as { message?: string } | undefined)?.message).not.toBe(message);
       expect(audited()).toContain(`impersonated-owner-action:${verb}`);
     });
 
     it('on a listing someone else owns: refused, nothing audited', async () => {
       dbMock.dbWrite.appListing.findUnique.mockResolvedValue(ownedBy(999));
-      await expect((call as () => Promise<unknown>)()).rejects.toMatchObject({
+      await expect(call()).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message,
       });
@@ -185,7 +255,7 @@ describe('owner actions while a moderator acts as a staff account', () => {
     it('an audit row that does not land refuses before the action reads anything', async () => {
       dbMock.dbWrite.$executeRaw.mockResolvedValue(0 as never);
       dbMock.dbRead.appListing.findUnique.mockClear();
-      await expect((call as () => Promise<unknown>)()).rejects.toMatchObject({
+      await expect(call()).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
       });
       expect(dbMock.dbRead.appListing.findUnique).not.toHaveBeenCalled();
@@ -197,7 +267,7 @@ describe('owner actions while a moderator acts as a staff account', () => {
       ['the brake off', () => brake.mockResolvedValue(false)],
     ])('%s: refused, nothing audited', async (_n, arrange) => {
       arrange();
-      await expect((call as () => Promise<unknown>)()).rejects.toMatchObject({
+      await expect(call()).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message,
       });
