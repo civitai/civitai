@@ -166,6 +166,9 @@ var nodeOwnedReasons = map[string][]string{
 		"bearer-key-cache-shape",
 		"bearer-last-used",
 		"bearer-last-used-busy",
+		"v1-models-block-oauth-dev",
+		"v1-models-block-oauth-app",
+		"v1-models-block-oauth-read",
 	},
 }
 

@@ -292,6 +292,14 @@ type Server struct {
 	// a bearer with a space or tab inside it is looked up as any bearer (auth.DetailOptions.InnerSpace)
 	// instead of handed back (`bearer-malformed`).
 	V1ModelsIDServeBearerSpace bool
+	// V1ModelsIDServeBearerLatin1 is FEED_GO_V1_MODELS_ID_SERVE_BEARER_LATIN1: on `/api/v1/models/{id}`,
+	// a bearer holding a byte above 0x7f is read as Node reads it and looked up as any bearer
+	// (auth.DetailOptions.Latin1) instead of handed back (`bearer-malformed`).
+	V1ModelsIDServeBearerLatin1 bool
+	// V1ModelsIDServeOAuthKey is FEED_GO_V1_MODELS_ID_SERVE_OAUTH_KEY: on `/api/v1/models/{id}`, a key
+	// the app never caches is read from its primary row and decided as withBlockScope decides it
+	// (auth.DetailOptions.OAuthKey) instead of handed back (`bearer-key-uncacheable`).
+	V1ModelsIDServeOAuthKey bool
 	// V1ModelsIDServeOtherMethods is FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS (default off; with
 	// V1ModelsIDServeMethods): `/api/v1/models/{id}` to a bodyless PUT, PATCH or DELETE is computed as a
 	// GET, as PublicEndpoint (no method gate) answers it (civitai.com 2026-12-01: each the GET's 200).
@@ -842,6 +850,16 @@ type Server struct {
 	// status the app decides otherwise is handed back (originKeyEnvelope). Off, a scoped key on the refused-Origin path is the
 	// `bearer-scoped-key` hand-back with the safe detail `origin`.
 	InfiniteServeCredentialPaths bool
+	// InfiniteAnswerUnknownKey is FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY (default off): on
+	// image.getInfinite, an API key the primary has no ApiKey row for (auth.UnknownKey) is no session, as
+	// createContext reads it (signedOutUnknownKey): the signed-out answer, and on a foreign Origin the
+	// app's origin refusal (bearerOrigin). Off, the `bearer-key-unknown` hand-back.
+	InfiniteAnswerUnknownKey bool
+	// InfiniteServeOAuthKey is FEED_GO_INFINITE_SERVE_OAUTH_KEY (default off; with
+	// InfiniteServeCredential): on image.getInfinite, a key the app never caches (an OAuth client's key,
+	// an `Access` token) is read from its primary row (auth.ResolveOptions.Uncacheable) and decided by
+	// keyScopeViewer (infinite_credential.go). Off, the `bearer-key-uncacheable` hand-back.
+	InfiniteServeOAuthKey bool
 	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll only, an
 	// API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is decided as
 	// createContext and enforceTokenScope decide it (getAllViewer), on every path that reads the key: the
@@ -857,7 +875,7 @@ type Server struct {
 	GetAllServeUsernameMiss bool
 	// GetAllAnswerUnknownKey is FEED_GO_GETALL_ANSWER_UNKNOWN_KEY (default off): on model.getAll, an API
 	// key the primary has no ApiKey row for (auth.UnknownKey) is no session, as createContext reads it
-	// (getAllUnknownKey): the signed-out answer, and on a foreign Origin the app's origin refusal
+	// (signedOutUnknownKey): the signed-out answer, and on a foreign Origin the app's origin refusal
 	// (bearerOrigin). Off, the `bearer-key-unknown` hand-back.
 	GetAllAnswerUnknownKey bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
@@ -2100,10 +2118,10 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 // (`origin`), and on every other endpoint it is handed back unchanged.
 func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
-		user, err := s.Resolver.Resolve(ctx, r)
-		if s.getAllUnknownKey(endpoint, err) {
-			// No session (FEED_GO_GETALL_ANSWER_UNKNOWN_KEY): not isBearerAuth, so the app refuses the
-			// Origin, as for a key that resolved to none below.
+		user, err := s.keyResolve(ctx, r, endpoint)
+		if s.signedOutUnknownKey(endpoint, err) {
+			// No session (FEED_GO_GETALL_ANSWER_UNKNOWN_KEY, FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY): not
+			// isBearerAuth, so the app refuses the Origin, as for a key that resolved to none below.
 			fb := fallback.Safef("origin", "%s", "bearer-unknown-key")
 			if originRefusedCertain(s.AllowedOrigins, r, false) {
 				return nil, originMalformed(fb)
