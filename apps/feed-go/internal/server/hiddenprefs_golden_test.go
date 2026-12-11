@@ -53,14 +53,16 @@ type hiddenPrefsCase struct {
 // FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS off. Every one is a field miss, which that switch serves
 // (TestHiddenPrefsSSRGoldenFieldMissFilled).
 var hiddenPrefsHandBacks = map[string]string{
-	"field-miss":              hiddenprefs.ReasonFieldMiss,
-	"field-miss/compact":      hiddenprefs.ReasonFieldMiss,
-	"all-fields-miss":         hiddenprefs.ReasonFieldMiss,
-	"all-fields-miss/compact": hiddenprefs.ReasonFieldMiss,
-	"implicit-miss":           hiddenprefs.ReasonFieldMiss,
-	"implicit-miss/compact":   hiddenprefs.ReasonFieldMiss,
-	"null-field":              hiddenprefs.ReasonFieldMiss,
-	"null-field/compact":      hiddenprefs.ReasonFieldMiss,
+	"field-miss":               hiddenprefs.ReasonFieldMiss,
+	"field-miss/compact":       hiddenprefs.ReasonFieldMiss,
+	"all-fields-miss":          hiddenprefs.ReasonFieldMiss,
+	"all-fields-miss/compact":  hiddenprefs.ReasonFieldMiss,
+	"implicit-miss":            hiddenprefs.ReasonFieldMiss,
+	"implicit-miss/compact":    hiddenprefs.ReasonFieldMiss,
+	"null-field":               hiddenprefs.ReasonFieldMiss,
+	"null-field/compact":       hiddenprefs.ReasonFieldMiss,
+	"wide-values-miss":         hiddenprefs.ReasonFieldMiss,
+	"wide-values-miss/compact": hiddenprefs.ReasonFieldMiss,
 }
 
 // hiddenPrefsShapeHeader is the wire shape the app asks for (the request's `hiddenPrefsCompact`
@@ -102,8 +104,8 @@ func loadHiddenPrefsGolden(t *testing.T) []hiddenPrefsCase {
 			mod++
 		}
 	}
-	if served != 12 || compact != 6 || signedOut != 2 || mod != 2 || len(g.Cases) != served+len(hiddenPrefsHandBacks) {
-		t.Fatalf("%d cases, %d served (%d compact, %d signed out, %d moderator); want 12 served, 6 compact, 2 signed out, 2 moderator and the %d hand-backs",
+	if served != 14 || compact != 7 || signedOut != 2 || mod != 2 || len(g.Cases) != served+len(hiddenPrefsHandBacks) {
+		t.Fatalf("%d cases, %d served (%d compact, %d signed out, %d moderator); want 14 served, 7 compact, 2 signed out, 2 moderator and the %d hand-backs",
 			len(g.Cases), served, compact, signedOut, mod, len(hiddenPrefsHandBacks))
 	}
 	return g.Cases

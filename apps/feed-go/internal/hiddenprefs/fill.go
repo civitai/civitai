@@ -3,10 +3,12 @@ package hiddenprefs
 import (
 	"context"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
@@ -79,11 +81,59 @@ func (d *Deps) canFill(f string) bool {
 	return d.Replica != nil
 }
 
-// fill reads every field of missing into lists (readFills) and, with the write-back on, writes the
+// fill fills every field of missing into lists, once per viewer at a time: concurrent requests for the
+// same viewer missing the same fields (a page's SSR prefetches, a burst of reloads) share one fill
+// (fillOnce, through Deps.flight), so the database load the fill adds is bounded per viewer whether or
+// not the write-back refills the hash. A request that joins a fill in flight counts each field
+// FillShared, waits for it no longer than its own deadline, and copies the shared lists (read only)
+// into its own. The fill runs on the first request's deadline, detached from its cancellation, so a
+// first request that goes away does not fail the others.
+func (d *Deps) fill(ctx context.Context, userID int, missing []string, lists map[string][]any, moderated []any) error {
+	key := d.Prefix + HashKey(userID) + "|" + strings.Join(missing, ",")
+	led := false // set only in the fill this request started; read after its result is received
+	ch := d.flight.DoChan(key, func() (any, error) {
+		led = true
+		fctx := context.WithoutCancel(ctx)
+		if dl, ok := ctx.Deadline(); ok {
+			var cancel context.CancelFunc
+			fctx, cancel = context.WithDeadline(fctx, dl)
+			defer cancel()
+		}
+		own := make(map[string][]any, len(lists)+len(missing))
+		for f, l := range lists {
+			own[f] = l
+		}
+		if err := d.fillOnce(fctx, userID, missing, own, moderated); err != nil {
+			return nil, err
+		}
+		return own, nil
+	})
+	var r singleflight.Result
+	select {
+	case r = <-ch:
+	case <-ctx.Done():
+		return fallback.Wrap(ReasonFillFailed, ctx.Err())
+	}
+	if !led {
+		for _, f := range missing {
+			d.observe(f, FillShared)
+		}
+	}
+	if r.Err != nil {
+		return r.Err
+	}
+	filled := r.Val.(map[string][]any)
+	for _, f := range missing {
+		lists[f] = filled[f]
+	}
+	return nil
+}
+
+// fillOnce reads every field of missing into lists (readFills) and, with the write-back on, writes the
 // fields it leased back into the hash (writeback.go): leased before the read, written after it only
 // where the lease still stands. Each field's outcome and the read's wall time are observed. Every field
 // of missing passed canFill.
-func (d *Deps) fill(ctx context.Context, userID int, missing []string, lists map[string][]any, moderated []any) error {
+func (d *Deps) fillOnce(ctx context.Context, userID int, missing []string, lists map[string][]any, moderated []any) error {
 	key := d.Prefix + HashKey(userID)
 	var l *lease
 	if d.writesBack() {

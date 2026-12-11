@@ -89,6 +89,36 @@ func redisClient(rawURL string, cluster bool) (redis.UniversalClient, error) {
 	return redis.NewClient(opts), nil
 }
 
+// writeBackClient builds the hidden-preferences write-back's own client to the cache (hiddenprefs.Writer),
+// from the cache's URL: the shared client (redisClient) is built without ContextTimeoutEnabled, so go-redis
+// sets its socket deadlines from its read and write timeouts, never the context, and a write-back round
+// trip against a stalled cache took the client's read timeout instead of its bound. This one applies
+// the context deadline to socket I/O (ContextTimeoutEnabled), caps every timeout (dial, read, write,
+// pool wait) at the write-back's bound (hiddenprefs.DefaultWriteTimeout), and never retries, so each
+// lease, write or release returns within it. Only this path uses it; every other cache read keeps the
+// shared client's behaviour.
+func writeBackClient(rawURL string, cluster bool) (redis.UniversalClient, error) {
+	timeout := hiddenprefs.DefaultWriteTimeout
+	if cluster {
+		opts, err := redis.ParseClusterURL(rawURL)
+		if err != nil {
+			return nil, err
+		}
+		opts.ContextTimeoutEnabled = true
+		opts.DialTimeout, opts.ReadTimeout, opts.WriteTimeout, opts.PoolTimeout = timeout, timeout, timeout, timeout
+		opts.MaxRetries = -1
+		return redis.NewClusterClient(opts), nil
+	}
+	opts, err := redis.ParseURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	opts.ContextTimeoutEnabled = true
+	opts.DialTimeout, opts.ReadTimeout, opts.WriteTimeout, opts.PoolTimeout = timeout, timeout, timeout, timeout
+	opts.MaxRetries = -1
+	return redis.NewClient(opts), nil
+}
+
 // missCompute is how hydration answers the misses of the caches Node fills on read
 // (hydrate.MissCompute): nil with FEED_GO_COMPUTE_MISSES off (those misses fall back). primary is the
 // primary database, used (and opened) only when FEED_GO_CACHE_WRITEBACK lists a cache whose lookup
@@ -783,6 +813,19 @@ func run(log *slog.Logger) error {
 	defer func() { _ = cache.Close() }()
 	if tp != nil {
 		cache.AddHook(tracing.RedisHook{Tracer: tp.Tracer, Client: "cache"})
+	}
+	// The hidden-preferences write-back's own bounded client (writeBackClient), only when it is on.
+	var hiddenPrefsWriter hiddenprefs.Writer
+	if hiddenPrefsWritesBack(cfg) {
+		wb, err := writeBackClient(cfg.RedisURL, cfg.RedisCluster)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = wb.Close() }()
+		if tp != nil {
+			wb.AddHook(tracing.RedisHook{Tracer: tp.Tracer, Client: "cache"})
+		}
+		hiddenPrefsWriter = wb
 	}
 	// The system redis is a primary/replica set, never a cluster: through its Sentinels when
 	// REDIS_SYS_SENTINELS is set, else the single REDIS_SYS_URL connection (internal/sysredis).
@@ -1590,14 +1633,14 @@ func run(log *slog.Logger) error {
 		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
 		UserCreatorServeSSR: cfg.UserCreatorServeSSR,
 		// FEED_GO_HIDDEN_PREFS_SERVE_SSR: a page's hiddenPreferences.getHidden prefetch, read from the
-		// viewer's hidden-preferences hash and the moderated-tags entry, never written. With
+		// viewer's hidden-preferences hash and the moderated-tags entry. With
 		// FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS a missing field is read as Node fills it: the replica,
-		// and the primary for the block lists (nil when it is not opened: such a miss still hands back).
-		// FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK writes those fields back (never in eval mode or with a
-		// frozen clock).
+		// and the primary for the block lists (nil when it is not opened: such a miss still hands back);
+		// nothing is written. FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK writes those fields back into the
+		// hash, through a lease, on its own bounded client (never in eval mode or with a frozen clock).
 		HiddenPrefs: &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix,
 			FillMisses: cfg.HiddenPrefsServeFieldMiss, Replica: pool, Primary: primary,
-			WriteBack: hiddenPrefsWritesBack(cfg), Writer: cache,
+			WriteBack: hiddenPrefsWriter != nil, Writer: hiddenPrefsWriter,
 			Observe: metrics.ObserveHiddenPrefsFill, ObserveFillLatency: metrics.ObserveHiddenPrefsFillLatency},
 		HiddenPrefsServeSSR: cfg.HiddenPrefsServeSSR,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.

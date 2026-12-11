@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -209,7 +210,12 @@ func hiddenPrefsFillDB(t *testing.T, c hiddenPrefsCase, during func(key string))
 						in = a.Where.TagID.In
 					}
 				}
-				if got, want := fmt.Sprint(args[1:]), fmt.Sprint([]any{in}); len(args) != 2 || strings.Trim(got, "[]") != strings.Trim(want, "[]") || len(in) == 0 {
+				// Compared as decimal integers: %v writes a float64 of 2^31-1 in e-notation.
+				wantIDs := make([]string, len(in))
+				for i, f := range in {
+					wantIDs[i] = strconv.FormatFloat(f, 'f', -1, 64)
+				}
+				if got, want := fmt.Sprint(args[1:]), fmt.Sprint(wantIDs); len(args) != 2 || strings.Trim(got, "[]") != strings.Trim(want, "[]") || len(in) == 0 {
 					t.Errorf("%s: tag ids %v, want %v", r.Key, args[1:], in)
 				}
 			}
@@ -254,10 +260,19 @@ func init() {
 		}
 		var out []any
 		anyLeased := false
-		for _, f := range args[2:] {
-			if _, held := r.Hash(keys[0])[str(f)]; held {
-				out = append(out, int64(0))
-				continue
+		prefix := str(args[2])
+		cutoff, _ := strconv.ParseInt(str(args[3]), 10, 64)
+		for _, f := range args[4:] {
+			if v, held := r.Hash(keys[0])[str(f)]; held {
+				stale := false
+				if strings.HasPrefix(v, prefix) && len(v) >= len(prefix)+13 {
+					at, err := strconv.ParseInt(v[len(prefix):len(prefix)+13], 10, 64)
+					stale = err == nil && at < cutoff
+				}
+				if !stale {
+					out = append(out, int64(0))
+					continue
+				}
 			}
 			setField(r, keys[0], str(f), str(args[1]))
 			out = append(out, int64(1))
@@ -312,8 +327,8 @@ func fillCases(t *testing.T) []hiddenPrefsCase {
 			out = append(out, c)
 		}
 	}
-	if len(out) != 8 {
-		t.Fatalf("%d field-miss cases, want 8", len(out))
+	if len(out) != 10 {
+		t.Fatalf("%d field-miss cases, want 10", len(out))
 	}
 	return out
 }
@@ -457,7 +472,7 @@ func TestHiddenPrefsSSRFieldMissWriteBack(t *testing.T) {
 					t.Errorf("hash expiry %v, want Node's 4h + [0, 30m)", ttl)
 				}
 			}
-			if c.Name == "all-fields-miss" && wrote != 8 {
+			if (c.Name == "all-fields-miss" || c.Name == "wide-values-miss") && wrote != 8 {
 				t.Errorf("wrote %d fields, want all 8", wrote)
 			}
 		})
@@ -592,5 +607,78 @@ func TestHiddenPrefsSSRFieldMissFillHandBacks(t *testing.T) {
 				t.Errorf("handed back after %d queries, want none started", len(replica.Calls))
 			}
 		})
+	}
+}
+
+// arrivalCache signals each hash read.
+type arrivalCache struct {
+	hiddenprefs.Cache
+	arrived chan<- struct{}
+}
+
+func (c arrivalCache) HGetAll(ctx context.Context, key string) *redis.MapStringStringCmd {
+	c.arrived <- struct{}{}
+	return c.Cache.HGetAll(ctx, key)
+}
+
+// Concurrent requests for one viewer missing the same fields share one fill (the per-viewer
+// singleflight): with the write-back off nothing refills the hash, so without it every SSR request of
+// that viewer would read the database again. The first request's read is held until the others have
+// arrived; then each query has run once, every request is answered with Node's body, and each joining
+// request counts every field `shared`.
+func TestHiddenPrefsSSRFieldMissFillSharedPerViewer(t *testing.T) {
+	const n = 5
+	c := fillCaseNamed(t, "all-fields-miss")
+	reg := prometheus.NewRegistry()
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	s, rdb, replica, primary := fillServer(t, reg, c, false, func(string) {
+		once.Do(func() { close(started) })
+		<-release
+	})
+	arrived := make(chan struct{}, n)
+	s.HiddenPrefs.Cache = arrivalCache{Cache: rdb, arrived: arrived}
+	codes, bodies := make([]int, n), make([]string, n)
+	var wg sync.WaitGroup
+	serve := func(i int) {
+		defer wg.Done()
+		res := postFill(t, s, c)
+		codes[i], bodies[i] = res.Code, res.Body.String()
+	}
+	wg.Add(1)
+	go serve(0)
+	<-started
+	for i := 1; i < n; i++ {
+		wg.Add(1)
+		go serve(i)
+	}
+	for range n {
+		<-arrived
+	}
+	// Each later request has read the hash; from there to joining the fill is in-memory work only.
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	want := ssrEnvelope(t, c.SuperjsonBody)
+	for i := range n {
+		if codes[i] != http.StatusOK || bodies[i] != want {
+			t.Errorf("request %d: status %d, body equal to Node's %v", i, codes[i], bodies[i] == want)
+		}
+	}
+	reads := 0
+	for _, q := range c.Queries {
+		if q.DB == "read" {
+			reads++
+		}
+	}
+	if got, wantN := len(replica.Calls)+len(primary.Calls), len(c.Queries); got != wantN {
+		t.Errorf("%d queries (%d replica), want one fill's %d (%d replica)", got, len(replica.Calls), wantN, reads)
+	}
+	for _, f := range hiddenprefs.Fields {
+		filled, _ := metricValue(t, reg, "feed_go_hidden_prefs_fill_total", map[string]string{"feed_endpoint": EndpointHiddenPrefs, "field": f, "outcome": hiddenprefs.FillFilled})
+		shared, _ := metricValue(t, reg, "feed_go_hidden_prefs_fill_total", map[string]string{"feed_endpoint": EndpointHiddenPrefs, "field": f, "outcome": hiddenprefs.FillShared})
+		if filled != 1 || shared != n-1 {
+			t.Errorf("%s: filled %v shared %v, want 1 and %d", f, filled, shared, n-1)
+		}
 	}
 }
