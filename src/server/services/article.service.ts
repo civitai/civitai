@@ -159,10 +159,8 @@ import {
 } from '~/server/services/article-content-link-hold';
 import {
   ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
-  assertClientImageUrlsUsable,
   imageUrlUnavailableError,
   isUnfinishedUploadUrl,
-  keyIssuers,
   MAX_KEYS,
   recordedKeys,
   urlScheme,
@@ -172,7 +170,6 @@ import {
   contentUrlsWithoutRows,
   linkContentImagesInTx,
   orphanedConnectionImageIds,
-  urlChunks,
 } from '~/server/services/content-images.service';
 import { createNotification } from '~/server/services/notification.service';
 import { updateArticleNsfwLevels } from '~/server/services/nsfwLevels.service';
@@ -2479,37 +2476,6 @@ export async function assertArticleContentUrlsUsable({
       ? async () => (await getContentLinkHold(dbWrite, articleId))?.editorId
       : undefined,
   });
-}
-
-/**
- * For content already saved: `assertClientImageUrlsUsable` on the urls with no row, and the keys
- * among them that were issued to another user or have no issue record, reported, not refused.
- */
-export async function checkSavedArticleContentUrls({
-  content,
-  ownerId,
-}: {
-  content: string;
-  ownerId: number;
-}) {
-  const result = {
-    issuedToOthers: [] as string[],
-    unrecorded: [] as string[],
-    lookupFailed: false,
-  };
-  for (const urls of urlChunks(await contentUrlsWithoutRows(content))) {
-    await assertClientImageUrlsUsable({
-      urls,
-      userId: ownerId,
-      shopArtwork: false,
-      site: 'article-rescan',
-    });
-    const issuers = await keyIssuers({ urls, userId: ownerId });
-    result.issuedToOthers.push(...issuers.issuedToOthers);
-    result.unrecorded.push(...issuers.unrecorded);
-    result.lookupFailed ||= issuers.recordReadFailed || issuers.requestLogReadFailed;
-  }
-  return result;
 }
 
 /**
