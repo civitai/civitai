@@ -3,6 +3,7 @@ import { alpha, Button, Title, useMantineTheme } from '@mantine/core';
 import clsx from 'clsx';
 import React from 'react';
 import remarkBreaks from 'remark-breaks';
+import remarkGfm from 'remark-gfm';
 import { ANNOUNCEMENT_IMAGE_WIDTH } from '~/components/Announcements/announcement-image';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
@@ -184,7 +185,7 @@ export function AnnouncementCard({
         <CustomMarkdown
           allowedElements={['a', 'p', 'br']}
           unwrapDisallowed
-          remarkPlugins={[remarkBreaks]}
+          remarkPlugins={[remarkGfm, remarkBreaks]}
           className="[&_p+p]:mt-2"
           warnOnExternalLinks
         >
