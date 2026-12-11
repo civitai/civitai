@@ -711,7 +711,7 @@
       "node": "profane"
     },
     {
-      "name": "flag on, no ProfanityWord row: the shipped list",
+      "name": "no ProfanityWord row: the shipped list",
       "rows": {
         "ProfanityBenignWord": {
           "data": []
@@ -764,7 +764,7 @@
       "node": "clean"
     },
     {
-      "name": "ProfanityWord row not cached, flag on: Go hands back",
+      "name": "ProfanityWord row not cached: Go hands back",
       "rows": {
         "ProfanityBenignWord": {
           "data": []

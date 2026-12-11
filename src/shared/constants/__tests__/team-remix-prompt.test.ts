@@ -7,7 +7,6 @@ import { createProfanityFilter } from '~/libs/profanity-simple';
 /** The shipped lists, as the browser and the soft-block re-audit use them. */
 const SHIPPED = createProfanityFilter();
 
-// The server's prompt gate runs no profanity list on any domain; the shipped list is still checked here so the prompt stays clean if it is reinstated.
 const DOMAINS = [
   ['civitai.com', true],
   ['civitai.red', false],

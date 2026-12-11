@@ -372,7 +372,6 @@ export interface PromptClassification {
 export interface ClassifyPromptOptions {
   prompt: string;
   negativePrompt?: string;
-  /** Not read: the verdict no longer depends on the domain. The same-domain reuse check is on `AuditPromptOptions.classified.isGreen`, which the caller sets. */
   isGreen: boolean;
   moderationSource?: ExternalModerationSource;
 }
