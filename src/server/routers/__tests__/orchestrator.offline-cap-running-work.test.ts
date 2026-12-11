@@ -289,8 +289,6 @@ describe.each([
   });
 });
 
-// The generator's Cancel greys its button on success. A cancel the orchestrator refused used to
-// resolve as success, so the job ran on and was charged with no error shown.
 describe('a cancel the orchestrator refuses', () => {
   beforeEach(() => answerWith(() => snapshot(500)));
 
@@ -305,8 +303,7 @@ describe('a cancel the orchestrator refuses', () => {
     });
   });
 
-  // Deliberate: only 400/409 say "no longer". An auth or rate-limit refusal must not tell the
-  // user to give up on cancelling a paid job that a retry could stop.
+  // Before widening "no longer" to every 4xx: a 401 or 429 cancel succeeds on retry.
   it('asks for a retry when the refusal is not about the job', async () => {
     vi.mocked(clientUpdateWorkflow).mockResolvedValueOnce({
       error: { detail: 'too many requests' },

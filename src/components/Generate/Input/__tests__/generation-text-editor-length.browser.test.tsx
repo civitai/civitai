@@ -8,8 +8,8 @@ import { textDef } from '~/shared/form-graph/generation/defs';
 
 /**
  * The form store runs a field's `coerce` on every write (typing, paste, remix, enhance), and
- * `textDef`'s coerce cuts text past the cap. The cut value is valid, so no error ever shows: users
- * lost the end of long prompts without being told. The editor must warn at the cap.
+ * `textDef`'s coerce cuts text past the cap. The cut value is valid, so no error shows; the editor
+ * must warn at the cap.
  */
 const MAX = 20;
 const coerce = textDef('prompt', MAX).coerce;

@@ -341,8 +341,7 @@ export const orchestratorRouter = router({
     .meta({ requiredScope: TokenScope.AIServicesWrite })
     .input(workflowIdSchema)
     .mutation(async ({ ctx, input }) => {
-      // throwOnError: without it a refused cancel resolved as success, and the queue greyed out
-      // its Cancel button with the job still running.
+      // Without throwOnError a refused cancel resolves as success.
       const result = await cancelWorkflow({
         ...input,
         token: ctx.token,
