@@ -41,12 +41,26 @@ type hiddenPrefsCase struct {
 		Packed string `json:"packed"`
 	} `json:"moderatedTags"`
 	SuperjsonBody string `json:"superjsonBody"`
+	// DB is the rows the case's database answers (gen-hidden-prefs.mjs: by Prisma model, or by a
+	// substring of a $queryRaw's SQL), and Queries what Node sent it.
+	DB      map[string][]map[string]any `json:"db"`
+	Queries []hiddenPrefsQuery          `json:"queries"`
+	// Written is each field Node's fill wrote, as the bytes it wrote (base64).
+	Written map[string]string `json:"written"`
 }
 
-// hiddenPrefsHandBacks are the golden cases Node answers and this port hands back, by reason.
+// hiddenPrefsHandBacks are the golden cases Node answers and this port hands back, by reason, with
+// FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS off. Every one is a field miss, which that switch serves
+// (TestHiddenPrefsSSRGoldenFieldMissFilled).
 var hiddenPrefsHandBacks = map[string]string{
-	"field-miss":         hiddenprefs.ReasonFieldMiss,
-	"field-miss/compact": hiddenprefs.ReasonFieldMiss,
+	"field-miss":              hiddenprefs.ReasonFieldMiss,
+	"field-miss/compact":      hiddenprefs.ReasonFieldMiss,
+	"all-fields-miss":         hiddenprefs.ReasonFieldMiss,
+	"all-fields-miss/compact": hiddenprefs.ReasonFieldMiss,
+	"implicit-miss":           hiddenprefs.ReasonFieldMiss,
+	"implicit-miss/compact":   hiddenprefs.ReasonFieldMiss,
+	"null-field":              hiddenprefs.ReasonFieldMiss,
+	"null-field/compact":      hiddenprefs.ReasonFieldMiss,
 }
 
 // hiddenPrefsShapeHeader is the wire shape the app asks for (the request's `hiddenPrefsCompact`

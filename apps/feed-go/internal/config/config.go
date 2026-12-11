@@ -236,6 +236,19 @@ type Config struct {
 	// `hiddenPreferences.getHidden` prefetch on the internal SSR serve endpoint (DESIGN.md §27). Off,
 	// every request there is the `hidden-prefs-ssr-off` hand-back and the page runs Node's resolver.
 	HiddenPrefsServeSSR bool
+	// HiddenPrefsServeFieldMiss is FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS (default off): with
+	// HiddenPrefsServeSSR, a field the viewer's hidden-preferences hash does not hold is read from its
+	// createUserCache callback's query (the replica; the primary for the two block lists, so a block-list
+	// miss still hands back when the primary pool is not opened) instead of the hidden-prefs-field-miss
+	// hand-back (DESIGN.md §27.5). Written back only with HiddenPrefsFieldMissWriteBack.
+	HiddenPrefsServeFieldMiss bool
+	// HiddenPrefsFieldMissWriteBack is FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK (default off): with
+	// HiddenPrefsServeFieldMiss, write each filled field back into the viewer's hash as Node's fill does
+	// (msgpack HSET, EXPIRE NX), through a per-field lease so a value read before a write path's delete
+	// is never written after it (internal/hiddenprefs/writeback.go). Its own switch: a write to the shared
+	// cache is read by every Node reader for hours, so it can be rolled back without stopping the fill.
+	// On without HiddenPrefsServeFieldMiss, Load fails. Never wired in eval mode or with a frozen clock.
+	HiddenPrefsFieldMissWriteBack bool
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -1137,6 +1150,8 @@ func Load() (*Config, error) {
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),
 		HiddenPrefsServeSSR:              boolEnv("FEED_GO_HIDDEN_PREFS_SERVE_SSR", false),
+		HiddenPrefsServeFieldMiss:        boolEnv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", false),
+		HiddenPrefsFieldMissWriteBack:    boolEnv("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
@@ -1444,6 +1459,9 @@ func Load() (*Config, error) {
 	}
 	if c.RecordAPIKeyClientSignal && !c.BearerAuth {
 		return nil, errors.New("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL is on without FEED_GO_BEARER_AUTH")
+	}
+	if c.HiddenPrefsFieldMissWriteBack && !c.HiddenPrefsServeFieldMiss {
+		return nil, errors.New("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK is on without FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS")
 	}
 	if c.BearerLastUsedWrite && !c.BearerAuth {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH")

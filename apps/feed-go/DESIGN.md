@@ -7746,7 +7746,7 @@ No moderator branch.
 Served (`internal/hiddenprefs`, `computeHiddenPrefs`): a page's prefetch with no input, for a signed-out
 viewer (the `-1` hash; a verified crawler likewise: the answer depends on the user id alone) or a
 signed-in session that is not an API key's user or banned, moderators included, when the hash holds
-all eight fields and the moderated list is there. It writes nothing and reads no flag: the wire shape
+all eight fields and the moderated list is there. It writes nothing (but §27.5's write-back) and reads no flag: the wire shape
 is named by the app (`x-feed-go-ssr-hidden-prefs-shape: compact | legacy`, written by the app from the
 request's own `hiddenPrefsCompact` feature, the `features` object the procedure's context reads, never
 forwarded from the page request).
@@ -7772,7 +7772,8 @@ therefore never receives the signed-out (`-1`) lists.
 | `hidden-prefs-wire-shape`                           | the shape header absent, or neither `compact` nor `legacy`                                                                                               |
 | `hidden-prefs-viewer`                               | the page's own viewer (`x-feed-go-ssr-viewer`: its session's user id, or `anon`) is absent or is not the viewer resolved here from the forwarded session |
 | `hidden-prefs-hash-failed`                          | the HGETALL failed (Node reads the database)                                                                                                             |
-| `hidden-prefs-field-miss`                           | a field absent, empty, null or not unpacking (Node reads the database and writes it back)                                                                |
+| `hidden-prefs-field-miss`                           | a field absent, empty, null or not unpacking (Node reads the database and writes it back); with `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS` only a block-list field with the primary pool not opened (§27.5) |
+| `hidden-prefs-fill-failed`                          | `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS`: a missing field's database read failed or ran out of the request budget                                        |
 | `hidden-prefs-moderated-miss`                       | the moderated list absent, unreadable or not unpacking (Node rebuilds it)                                                                                |
 | `hidden-prefs-shape`                                | a field or the list that is not an array, a user or tag entry that is not an object, or (compact) an implicit entry that is not an object                |
 | `hidden-prefs-value`                                | a value superjson writes otherwise than the writer here (`jspack.Wire`)                                                                                  |
@@ -7791,10 +7792,12 @@ app's flag off, or this switch.
 
 `testdata/golden/hidden-prefs/cases.json` (written by `gen-hidden-prefs.mjs`) runs the REAL
 `getAllHiddenForUser`, with the cache cluster and the database replaced by in-memory stores of the
-case's bytes, for seven specs, each in both wire shapes (`<spec>/compact`: the router's `compact: true`,
+case's bytes, for ten specs, each in both wire shapes (`<spec>/compact`: the router's `compact: true`,
 so toCompactHiddenPreferences runs): signed out, a full signed-in viewer, a moderator, nothing hidden,
-an entry already holding `hidden`, implicit entries whose `tagId` is `0`, null or absent, and a field
-missing (handed back here in both shapes; it records Node's database read and write-back).
+an entry already holding `hidden`, implicit entries whose `tagId` is `0`, null or absent, and four
+field misses (a field missing, the whole hash missing, only the implicit images missing, a null field:
+handed back here in both shapes with `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS` off, served with it on,
+§27.5; each records Node's database rows, reads and write-back).
 `TestHiddenPrefsSSRGolden` requires the envelope inside Node's superjson body, byte for byte, for all
 twelve served cases, from the same bytes, with and without the crawler header; `feed-go-ssr-prefetch-query.test.ts`
 pins that the app names the shape from its own features; `TestHiddenPrefsSSRGoldenHandBacks` and
@@ -7804,6 +7807,68 @@ Known divergences: none in the body. Node's cache-health counters and spans coun
 still answers. The answer is as fresh as the hash Node itself reads: every write path drops the field it
 changes (`refreshCache`), and a dropped field is a hand-back here, so a page never sees an answer Node
 would have rebuilt.
+
+### 27.5 Missing fields (`FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS`, default off)
+
+`hidden-prefs-field-miss` was the route's largest hand-back: the hash is built lazily, field by field
+(each `createUserCache` fill writes only its own field, the hash's TTL is set `NX` on the first one and
+it expires whole, and every write path drops the field it changes), so a viewer whose hash has expired,
+or holds only the fields another reader filled (`getHiddenOrBlockedUserIds` fills three), is handed
+back. With the switch on, `hiddenprefs.Serve` reads each missing field (absent, empty, null or not
+unpacking, as Node's `??` misses it) from its callback's own query, as `getAllHiddenForUsersCached`
+does (`internal/hiddenprefs/fill.go`): the hidden tags, images, models, 3D models and users from the
+replica (`dbRead`), the two block lists from the primary (`dbWrite`; with the primary pool not opened
+such a miss still hands back), all in parallel, then the implicit images (`getVotedHideImages`: the
+viewer's `applied = false` up-votes on any resolved hidden tag or moderated tag, those on a hidden tag
+first, then those on a moderated tag, a vote on a tag in both listed twice; no tag ids, no query). The
+findMany callbacks are written as the SQL Prisma sends (no `ORDER BY`, as Node's has none, so the rows
+come in the order the same query returns them to Node). A failed read is `hidden-prefs-fill-failed`. The moderated list's miss is still `hidden-prefs-moderated-miss`, and an
+unreadable hash `hidden-prefs-hash-failed`.
+
+#### Write-back (`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`, default off)
+
+Its own switch (Load refuses it without the fill switch; never wired in eval mode or with a frozen
+clock): a write to the shared hash is read by every Node reader for hours, so it must be possible to
+stop writing without stopping the fill. With it on, each filled field is written as createUserCache's
+`get` writes it: msgpackr's `pack` of the value (`jspack.Pack`, byte for byte), then `EXPIRE <ttl> NX`
+with getHiddenCacheExpiry's TTL (4 h plus up to 30 min of jitter), so a hash keeps the expiry of its
+first population.
+
+The hazard is resurrection: every write path commits to the database and then drops the field it
+changed (`refreshCache`, HDEL), and a fill that read before the commit and writes after the drop puts
+the old value back until the hash expires. Node's own fill has that race; this port closes it with a
+per-field lease (`internal/hiddenprefs/writeback.go`):
+
+1. before the database read, one EVAL `HSETNX`es each missing field to a per-request sentinel (`0xc1`
+   plus a random token: msgpackr throws on it and its packed `hGet`/`hGetAll` evict it, and every
+   reader here takes it as a miss) and sets the hash's `EXPIRE NX`, so a lease a crashed process leaves
+   ages out with the hash;
+2. after the read, one EVAL writes each field only if it still holds this request's sentinel (a
+   compare-and-set), then `EXPIRE NX`.
+
+Anything that touched the field in between, a write path's HDEL, Node's fill (HSET), or a Node reader
+evicting the sentinel, removes the lease, and the write is skipped (`writeback_skipped`). A field the
+hash already held (null, or not unpacking) is never leased, so never overwritten (Node's fill would
+overwrite it). A failed read releases its leases (compare-and-delete). Residual: a change committed on
+the primary and dropped BEFORE the lease, but not yet on the replica the fill reads, is written stale,
+exactly as Node's own replica fills are (which is why the block lists read the primary, here as there).
+Every round trip is bounded (250 ms), detached from the request, and never fails it
+(`writeback_failed`).
+
+`feed_go_hidden_prefs_fill_total{feed_endpoint="hidden-prefs",field,outcome}` counts each field (`filled`, `failed`, `written_back`,
+`writeback_skipped`, `writeback_failed`), and `feed_go_hidden_prefs_fill_seconds{feed_endpoint,outcome}` times each
+request's reads (`filled`, `failed`).
+
+`gen-hidden-prefs.mjs` records each fill case's rows (`db`) and the queries Node sent;
+`TestHiddenPrefsSSRGoldenFieldMissFilled` requires Node's body byte for byte from the same rows for a
+field missing, the whole hash missing, only the implicit images missing and a null field, in both
+shapes, by the same queries on the same database: each query's SQL is pinned to the call Node sent
+(its table, columns and every WHERE predicate with Node's values), and the implicit read takes Node's
+tag ids. `TestHiddenPrefsSSRFieldMissWriteBack` requires the bytes Node's fill wrote (the generator's
+`written`), the hash's expiry set as Node sets it and every held field untouched;
+`TestHiddenPrefsSSRFieldMissWriteBackRaces` a write path's delete and Node's fill during the read (the
+write skipped), a refused write (still served) and a failed read (no lease left);
+`TestHiddenPrefsSSRFieldMissFillHandBacks` the fill's hand-backs.
 
 ## 28. `model.getActiveSales` (tRPC; served only behind `FEED_GO_SERVE_ACTIVE_SALES`, default off)
 
