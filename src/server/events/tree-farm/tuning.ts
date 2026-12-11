@@ -64,7 +64,6 @@ export const paceKnobsSchema = z.object({
 });
 const paceKnobFields = paceKnobsSchema.shape;
 
-/** The row's valid fields only, so a hand-edited row with one bad field keeps the others. */
 /** The valid fields of a stored row, each parsed alone, so one bad field never drops the rest. */
 function storedOverrides<T extends Record<string, z.ZodType>>(shape: T, value: unknown) {
   const stored = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
@@ -133,7 +132,6 @@ export const DEFAULT_AUTO_HANG_KNOBS: AutoHangKnobs = {
   skipUnhangableMs: 900_000,
 };
 
-/** The row's valid fields only, so a hand-edited row with one bad field keeps the others. */
 const storedAutoHangOverrides = (value: unknown) =>
   storedOverrides(autoHangKnobsSchema.shape, value);
 
