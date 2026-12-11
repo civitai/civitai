@@ -790,6 +790,10 @@ type Server struct {
 	// `model-associated-off` fallback (proxied to the Node app) before anything is computed or a serve
 	// slot taken. The shadow runs either way.
 	ServeAssociated bool
+	// ServeAssociatedSignedIn is FEED_GO_SERVE_ASSOCIATED_SIGNED_IN (default off): with ServeAssociated,
+	// compute a public-route request that carries a session too. Off, such a request is the
+	// `model-associated-signed-in` hand-back and only signed-out requests are computed.
+	ServeAssociatedSignedIn bool
 	// WildcardsReader reads the `wildcards` Flipt flag per viewer (WildcardsFlag) for a Wildcards card's
 	// canGenerate on model.getAssociatedResourcesCardData; nil = such a card falls back
 	// (`model-assoc-wildcards`).

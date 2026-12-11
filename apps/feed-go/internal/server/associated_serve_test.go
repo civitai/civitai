@@ -218,3 +218,54 @@ func TestWildcardsFlagTargeting(t *testing.T) {
 		t.Error("no reader: want nil (a Wildcards card is handed back)")
 	}
 }
+
+// Signed-out first: with FEED_GO_SERVE_ASSOCIATED on alone, a public request that carries a session
+// (signed in, banned, an API key's user) is the `model-associated-signed-in` hand-back, read nothing;
+// with FEED_GO_SERVE_ASSOCIATED_SIGNED_IN on too it is computed as before. A signed-out request is
+// computed either way. The shadow is never gated (TestComputeAssociatedDevalue computes a session).
+func TestAssociatedSignedInGate(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		user     *auth.SessionUser
+		signedIn bool
+		reason   string // "" = served
+	}{
+		{"signed out, base switch only", nil, false, ""},
+		{"signed out, both switches", nil, true, ""},
+		{"session, base switch only", &auth.SessionUser{ID: 1003}, false, ReasonAssociatedSignedIn},
+		{"banned session, base switch only", &auth.SessionUser{ID: 1003, Banned: true}, false, ReasonAssociatedSignedIn},
+		{"API key, base switch only", &auth.SessionUser{ID: 1003, APIKey: true}, false, ReasonAssociatedSignedIn},
+		{"session, both switches", &auth.SessionUser{ID: 1003}, true, ""},
+	} {
+		db := &testkit.DB{Routes: []testkit.Route{
+			{Match: `FROM "Model" WHERE "id" = $1`, Rows: func([]any) (*testkit.Rows, error) {
+				return testkit.NewRows([]string{"poi", "userId"}, []any{false, 1001}), nil
+			}},
+			{Match: `FROM "ModelAssociations"`, Rows: func([]any) (*testkit.Rows, error) {
+				return testkit.NewRows([]string{"toModelId", "toArticleId"}), nil
+			}},
+		}}
+		reg := prometheus.NewRegistry()
+		s, up := assocServeServer(reg, true, nil)
+		s.ServeAssociatedSignedIn = c.signedIn
+		s.Associated = &modelfeed.AssocDeps{Deps: &modelfeed.Deps{DB: db}, Promotions: feed.PromotionsOff}
+		r := assocPublicRequest()
+		r = r.WithContext(auth.WithResolved(r.Context(), c.user, nil))
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, r)
+		if c.reason == "" {
+			if w.Code != http.StatusOK || up.calls != 0 || w.Header().Get(ServedByHeader) != ServedByGo {
+				t.Errorf("%s: status %d, proxied %d, served by %q; want served here (reasons %v)", c.name, w.Code, up.calls,
+					w.Header().Get(ServedByHeader), endpointFallbackReasons(t, reg, EndpointAssociated))
+			}
+			continue
+		}
+		if up.calls != 1 || len(db.Calls) != 0 {
+			t.Errorf("%s: proxied %d, statements %v; want 1 and none", c.name, up.calls, db.Calls)
+		}
+		l := map[string]string{"feed_endpoint": EndpointAssociated, "mode": "serve", "reason": c.reason}
+		if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 {
+			t.Errorf("%s: fallback%v = %v, want 1", c.name, l, v)
+		}
+	}
+}

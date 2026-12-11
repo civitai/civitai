@@ -1021,7 +1021,10 @@ func RequestFallbackReasons() map[string][]string {
 	// image.getGenerationData (generationdata.go): the same set (generationdata.ParseInput).
 	generationData := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	// model.getAssociatedResourcesCardData (associated.go): the same set (modelfeed.ParseAssociated).
-	associated := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// Its viewer hand-backs too: an API key's user, and with FEED_GO_SERVE_ASSOCIATED_SIGNED_IN off any
+	// request with a session.
+	associated := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key",
+		ReasonAssociatedAPIKey, ReasonAssociatedSignedIn})
 	return map[string][]string{
 		EndpointAsPosts:            asPosts,
 		EndpointInfinite:           infinite,
@@ -1178,7 +1181,14 @@ func (m *Metrics) seedOutcomes() {
 			m.Fallbacks.WithLabelValues(e, "probe", r)
 		}
 	}
+	for _, r := range AssociatedShadowReasons {
+		m.Fallbacks.WithLabelValues(EndpointAssociated, "shadow", r)
+	}
 }
+
+// AssociatedShadowReasons are the model-associated shadow's hand-backs seeded at 0, so a pod's first
+// one is an increase from 0 that rate() counts: the three it hands back in production.
+var AssociatedShadowReasons = []string{"verified-bot", "model-assoc-articles", "model-assoc-wildcards"}
 
 // ServedEndpoints are the endpoints with a public route (each takes its serve slot from the one
 // shared pool): the three tRPC feed procedures, the two REST model routes, the REST images route, site

@@ -278,7 +278,8 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
 	// (TestViewerStateFallbackReasonsAreSeeded); and the flag-state serve series, generationDataRequiresLogin's
 	// and imageHotSort's (TestFlagStateFallbackReasonsAreSeeded).
-	const want = 24*5 + 7*3 + 4*3 + 424 + 2 + 1 + 8
+	// The last 3: model-associated's shadow hand-backs (AssociatedShadowReasons).
+	const want = 24*5 + 7*3 + 4*3 + 426 + 2 + 1 + 8 + 3
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -288,6 +289,15 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
 		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"}, []string{"deadline", "canceled", "panic"}},
 		"probe":  {[]string{"as-posts", "infinite", "model-getall", "v1-images"}, []string{"deadline", "canceled", "panic"}},
+	}
+	// model-associated's shadow hand-backs are 0 series; another of its reasons stays lazy.
+	for _, r := range []string{"verified-bot", "model-assoc-articles", "model-assoc-wildcards"} {
+		if v, found := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": "model-associated", "mode": "shadow", "reason": r}); !found || v != 0 {
+			t.Errorf("fallback{model-associated,shadow,%s} = %v found=%v, want a 0 series", r, v, found)
+		}
+	}
+	if _, found := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": "model-associated", "mode": "shadow", "reason": "model-assoc-sponsored"}); found {
+		t.Error("fallback{model-associated,shadow,model-assoc-sponsored} is seeded")
 	}
 	// Site search has no shadow (its Node implementation is deleted): none of its shadow series.
 	for _, r := range []string{"deadline", "canceled", "panic"} {
@@ -497,6 +507,7 @@ var wantRequestFallbackReasons = map[string][]string{
 		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key",
+		"model-assoc-api-key", "model-associated-signed-in",
 	},
 }
 
@@ -516,8 +527,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 424 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 424", total)
+	if total != 426 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 426", total)
 	}
 
 	reg := prometheus.NewRegistry()

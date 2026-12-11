@@ -31,21 +31,36 @@ const WildcardsFlag = "wildcards"
 // port does not model. The web client never sends one.
 const ReasonAssociatedAPIKey = "model-assoc-api-key" //nolint:gosec // G101: a fallback reason, not a credential
 
+// ReasonAssociatedSignedIn is a public-route request with a session (signed in, banned, or an API
+// key's user) while FEED_GO_SERVE_ASSOCIATED_SIGNED_IN is off: the route serves signed-out sessions
+// first, the class the shadow has measured (DESIGN.md §17.5). The shadow is not gated.
+const ReasonAssociatedSignedIn = "model-associated-signed-in"
+
 // errAssociatedOff is the `model-associated-off` fallback: the public route with the switch off.
 var errAssociatedOff = fallback.New("model-associated-off")
+
+// assocServeKey marks a request computed for the public route (not a shadow sample): the signed-in
+// gate applies to it only.
+type assocServeKey struct{}
 
 // ServeAssociatedHTTP is the public route of `model.getAssociatedResourcesCardData`. Off (the
 // default), every request is the `model-associated-off` fallback: nothing is computed or read and no
 // serve slot is taken, the request is proxied to the Node app as it came. On, it runs the gates every
-// public tRPC route runs and then computeAssociated, the compute the shadow compares.
+// public tRPC route runs and then computeAssociated, the compute the shadow compares, with the
+// signed-in gate: a request with a session is the `model-associated-signed-in` hand-back unless
+// ServeAssociatedSignedIn (FEED_GO_SERVE_ASSOCIATED_SIGNED_IN) is on too.
 func (s *Server) ServeAssociatedHTTP(w http.ResponseWriter, r *http.Request) {
 	var off error
 	if !s.ServeAssociated {
 		off = errAssociatedOff
 	}
-	fn := s.computeAssociated
+	compute := s.computeAssociated
 	if s.computeAssociatedFn != nil {
-		fn = s.computeAssociatedFn
+		compute = s.computeAssociatedFn
+	}
+	fn := func(ctx context.Context, r *http.Request) (*computed, error) {
+		ctx = context.WithValue(ctx, assocServeKey{}, true)
+		return compute(ctx, r.WithContext(ctx))
 	}
 	s.serve(w, r, EndpointAssociated, ProcedureAssociated, off, fn)
 }
@@ -128,6 +143,9 @@ func (s *Server) prepareAssociated(ctx context.Context, r *http.Request) (modelf
 	user, err := s.Resolver.Resolve(ctx, r)
 	if err != nil {
 		return modelfeed.AssocRequest{}, false, err
+	}
+	if serving, _ := ctx.Value(assocServeKey{}).(bool); serving && user != nil && !s.ServeAssociatedSignedIn {
+		return modelfeed.AssocRequest{}, false, fallback.New(ReasonAssociatedSignedIn)
 	}
 	if user != nil && user.APIKey {
 		return modelfeed.AssocRequest{}, false, fallback.New(ReasonAssociatedAPIKey)

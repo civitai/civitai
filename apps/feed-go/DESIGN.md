@@ -5621,7 +5621,10 @@ per-call capture inside a batch, or a signed-in cohort with batching off), or th
 answers are compared after the fact (serve-side parity, §7.2, which does not cover this endpoint yet).
 The public route itself takes unbatched calls only (a batch path is not routed here), and the web Go
 transport never batches a procedure it moves; but the signed-in classes it would serve (`user`,
-`owner`, `moderator`) are the ones the shadow has measured least. §17.5 is the rollout this implies.
+`owner`, `moderator`) are the ones the shadow has measured least. The code enforces it: with
+`FEED_GO_SERVE_ASSOCIATED` on, a public request that carries a session is the
+`model-associated-signed-in` hand-back unless `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN` (default off) is on
+too (§17.5). Turn that one on only once the gate above holds.
 
 ```promql
 sum by (viewer) (increase(feed_go_shadow_compare_viewer_total{feed_endpoint="model-associated"}[7d]))
@@ -5663,10 +5666,20 @@ answer carries the private Cache-Control and is devalue for a web client that re
 answer the public TTL and superjson, as Node's (createContext; the response headers are compared in the
 shadow). Every fallback of §17.2 is a hand-back to the Node app, which answers the request itself.
 
+**Signed-out first, in code.** With `FEED_GO_SERVE_ASSOCIATED` on alone, only signed-out requests are
+computed: a request whose credential resolves to a session (signed in, banned, or an API key's user) is
+the `model-associated-signed-in` hand-back, decided right after the session is resolved and before any
+store is read. `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN=true` (default off, read only with the base switch
+on) lifts it. The gate is the public route's only (a request marked by `ServeAssociatedHTTP`): the
+shadow still computes and compares sessions, which is how the signed-in classes get measured.
+
 Nothing reaches the route until the ingress sends `/api/trpc-go/model.getAssociatedResourcesCardData`
 here (the web Go transport's per-procedure flag, which never batches the procedure it moves). The
-rollout this section's 🔴 implies: the transport flag on for signed-out sessions first (the class the
-shadow has measured most), signed-in only once their classes are measured.
+rollout §17.3's 🔴 implies: the base switch on, which serves signed-out sessions only (the class the
+shadow has measured most) whatever cohort the transport flag moves, signed-in hand-backs going to
+Node; `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN` only once the signed-in classes are measured. The transport
+flag can still be ramped for signed-out sessions only, so signed-in calls do not take the extra hop
+while they are handed back.
 
 ### 17.6 Wildcards cards
 

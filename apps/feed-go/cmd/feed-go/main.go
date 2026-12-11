@@ -1699,10 +1699,12 @@ func run(log *slog.Logger) error {
 		// FEED_GO_SERVE_ASSOCIATED: model.getAssociatedResourcesCardData's public route; the `wildcards`
 		// flag per viewer for a Wildcards card (nil without FLIPT_URL: such a card is handed back).
 		ServeAssociated: cfg.ServeAssociated,
-		WildcardsReader: wildcards,
-		Search:          searchDeps,
-		SearchProfanity: searchProfanity,
-		ServeSearch:     sc.Serve,
+		// FEED_GO_SERVE_ASSOCIATED_SIGNED_IN: off, a request with a session is handed back (signed-out first).
+		ServeAssociatedSignedIn: cfg.ServeAssociatedSignedIn,
+		WildcardsReader:         wildcards,
+		Search:                  searchDeps,
+		SearchProfanity:         searchProfanity,
+		ServeSearch:             sc.Serve,
 		// FEED_GO_SEARCH_SERVE_PROFANITY: the SFW site's profanity refusal (422) written here.
 		SearchServeProfanity: sc.ServeProfanity,
 		// FEED_GO_SEARCH_ANSWER_METHOD: the route's 405 and CORS preflight written here.
@@ -1873,7 +1875,8 @@ func run(log *slog.Logger) error {
 	log.Info("public tag.getVotableTags", "FEED_GO_SERVE_VOTABLE_TAGS", cfg.ServeVotableTags, "flag_read", music != nil)
 	log.Info("public user.getEngagedModelsByIds", "FEED_GO_SERVE_ENGAGED_MODELS", cfg.ServeEngagedModels)
 	log.Info("public modelVersion.donationGoal", "FEED_GO_SERVE_DONATION_GOAL", cfg.ServeDonationGoal)
-	log.Info("public model.getAssociatedResourcesCardData", "FEED_GO_SERVE_ASSOCIATED", cfg.ServeAssociated, "wildcards_flag_read", wildcards != nil)
+	log.Info("public model.getAssociatedResourcesCardData", "FEED_GO_SERVE_ASSOCIATED", cfg.ServeAssociated,
+		"FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", cfg.ServeAssociatedSignedIn, "wildcards_flag_read", wildcards != nil)
 	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil,
 		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy)
 	log.Info("public placement.getSpace", "FEED_GO_SERVE_PLACEMENT_SPACE", cfg.ServePlacementSpace,
