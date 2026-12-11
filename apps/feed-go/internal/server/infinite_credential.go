@@ -205,10 +205,7 @@ func (s *Server) infiniteOAuthKey(endpoint string) bool {
 // comes back as the `bearer-scoped-key` hand-back marked Uncacheable (and OAuthClient when its row has
 // a clientId), instead of `bearer-key-uncacheable`.
 func (s *Server) keyResolve(ctx context.Context, r *http.Request, endpoint string) (*auth.SessionUser, error) {
-	return s.Resolver.ResolveWith(ctx, r, auth.ResolveOptions{
-		Uncacheable: s.infiniteOAuthKey(endpoint),
-		Latin1:      endpoint == EndpointInfinite && s.InfiniteServeBearerLatin1,
-	})
+	return s.Resolver.ResolveWith(ctx, r, auth.ResolveOptions{Uncacheable: s.infiniteOAuthKey(endpoint)})
 }
 
 // keyScopeRoute is what enforceTokenScope reads of one procedure: its requiredScope, and refuse, the

@@ -198,38 +198,113 @@ func TestInfiniteOAuthAuditHandBackOffIsNodeOwned(t *testing.T) {
 	}
 }
 
-// FEED_GO_INFINITE_SERVE_BEARER_LATIN1 on image.getInfinite: a key with a trailing NBSP is the key itself
-// (its user, the session's views), and a key holding a latin-1 byte no key holds is the unknown key,
-// signed out with FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY. Off: `bearer-malformed`. Red before the change:
-// `bearer-malformed` with the switch on.
-func TestInfiniteServeBearerLatin1Route(t *testing.T) {
-	key42 := &feed.Viewer{ID: 42, IsModerator: false, CanSeeSongs: true}
-	malformed := pathsWant{status: 418, reason: "bearer-malformed"}
-	for _, c := range []struct {
-		name, auth string
-		on, off    pathsWant
-	}{
-		{"a trailing NBSP on a full-scope personal key", "Bearer k-full-user\xa0", pathsWant{status: 200, viewer: key42, username: "viewer-a"}, malformed},
-		{"a latin-1 byte no key holds: the unknown key, signed out", "Bearer k-f\xe9ll", pathsWant{status: 200}, malformed},
-		{"a control byte inside: still malformed", "Bearer k-\x01\xe9", malformed, malformed},
-	} {
-		for _, on := range []bool{true, false} {
-			want := c.off
-			if on {
-				want = c.on
-			}
-			name := c.name + map[bool]string{true: " / on", false: " / off"}[on]
-			t.Run(name, func(t *testing.T) {
-				reg := prometheus.NewRegistry()
-				up := &proxyRecorder{}
-				s, got, _ := infiniteUnknownKeyServer(t, reg, true, up)
-				s.InfiniteServeBearerLatin1 = on
-				r := methodRequest(http.MethodGet, infiniteTarget(`{"json":{"limit":10}}`), nil,
-					map[string]string{"Origin": allowedOrigin, "Authorization": c.auth})
-				rec := httptest.NewRecorder()
-				infiniteRoute.serve(s, rec, r)
-				want.check(t, name, reg, rec, up, got)
-			})
+// With FEED_GO_INFINITE_OAUTH_AUDIT_WRITE on and image.getInfinite in FEED_GO_HANDBACK_OFF, an admitted
+// OAuth client's call whose compute then falls back (a reason that is not node-owned) is the hand-back-off
+// 503, which this service writes (X-Feed-Go-Served: go) with the reason in HandbackReasonHeader: no audit
+// row, as the app writes none for a call it never answered and this one never settled. Kills the
+// hand-back-reason guard in writeOAuthAudit (the 503 carries X-Feed-Go-Served: go, so no other check
+// stops the row).
+func TestInfiniteOAuthAuditHandBackOff503WritesNoRow(t *testing.T) {
+	fresh := time.Now().Add(-10 * time.Minute)
+	reg := prometheus.NewRegistry()
+	up := &proxyRecorder{}
+	s, got := pathsServer(t, reg, true, true, up)
+	s.Resolver.APIKeys.Primary = oauthRowDB([]any{91, 42, auth.ScopeMediaRead, nil, fresh, nil, "client-1", "Access", nil})
+	s.InfiniteServeOAuthKey = true
+	s.HandBackOff = map[string]bool{EndpointInfinite: true}
+	w := &auditWriter{}
+	s.OAuthAudit = w
+	admitted := false
+	inner := s.computeInfiniteFn
+	s.computeInfiniteFn = func(ctx context.Context, r *http.Request) (*computed, error) {
+		if _, err := inner(ctx, r); err != nil {
+			return nil, err
 		}
+		admitted = true
+		return nil, fallback.New("input-something")
+	}
+	r := methodRequest(http.MethodGet, infiniteTarget(`{"json":{"limit":10}}`), nil,
+		map[string]string{"Origin": allowedOrigin, "Authorization": "Bearer k-cold-oauth"})
+	rec := httptest.NewRecorder()
+	infiniteRoute.serve(s, rec, r)
+	s.WaitOAuthAudit()
+	if !admitted || got.calls != 1 {
+		t.Fatalf("admitted %v computed %d, want the key admitted and computed once", admitted, got.calls)
+	}
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get(ServedByHeader) != ServedByGo ||
+		rec.Header().Get(HandbackReasonHeader) != "input-something" || up.calls != 0 {
+		t.Fatalf("code %d served %q reason %q proxied %d, want the hand-back-off 503 (go, input-something, 0)",
+			rec.Code, rec.Header().Get(ServedByHeader), rec.Header().Get(HandbackReasonHeader), up.calls)
+	}
+	if rows := w.rows(); len(rows) != 0 {
+		t.Fatalf("audit rows %v on the hand-back-off 503, want none", rows)
+	}
+	for _, res := range OAuthAuditResults {
+		if v := auditCount(t, reg, res); v != 0 {
+			t.Fatalf("%s = %v, want 0", res, v)
+		}
+	}
+}
+
+// With FEED_GO_INFINITE_OAUTH_AUDIT_WRITE on, an admitted OAuth client's call whose client goes away
+// before anything is written (the `canceled` fallback: neither answered nor proxied) writes no audit
+// row. On the route this is stopped twice: no status was written (the w.status == 0 guard), and serve
+// sets X-Feed-Go-Served: go only just before it writes, so the served-by check rejects it too; deleting
+// the status guard alone leaves the route case green. The second part reaches that guard alone: an
+// answer marked go with nothing written is no row.
+func TestInfiniteOAuthAuditClientGoneWritesNoRow(t *testing.T) {
+	fresh := time.Now().Add(-10 * time.Minute)
+	reg := prometheus.NewRegistry()
+	up := &proxyRecorder{}
+	s, got := pathsServer(t, reg, true, true, up)
+	s.Resolver.APIKeys.Primary = oauthRowDB([]any{91, 42, auth.ScopeMediaRead, nil, fresh, nil, "client-1", "Access", nil})
+	s.InfiniteServeOAuthKey = true
+	w := &auditWriter{}
+	s.OAuthAudit = w
+	ctx, leave := context.WithCancel(context.Background())
+	defer leave()
+	inner := s.computeInfiniteFn
+	s.computeInfiniteFn = func(c context.Context, r *http.Request) (*computed, error) {
+		out, err := inner(c, r)
+		if err != nil {
+			return nil, err
+		}
+		leave() // the client goes away once the key is admitted, before any answer is written
+		<-c.Done()
+		return out, nil
+	}
+	r := methodRequest(http.MethodGet, infiniteTarget(`{"json":{"limit":10}}`), nil,
+		map[string]string{"Origin": allowedOrigin, "Authorization": "Bearer k-cold-oauth"}).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	infiniteRoute.serve(s, rec, r)
+	s.WaitOAuthAudit()
+	if got.calls != 1 || up.calls != 0 || rec.Body.Len() != 0 {
+		t.Fatalf("computed %d proxied %d body %q, want the key admitted, nothing proxied or written", got.calls, up.calls, rec.Body.String())
+	}
+	if rows := w.rows(); len(rows) != 0 {
+		t.Fatalf("audit rows %v for a client that left, want none", rows)
+	}
+	for _, res := range OAuthAuditResults {
+		if v := auditCount(t, reg, res); v != 0 {
+			t.Fatalf("%s = %v, want 0", res, v)
+		}
+	}
+
+	// The status guard alone: an admitted row, the answer marked go, no status written.
+	_, a := withOAuthAudit(context.Background())
+	a.admit(42, "client-1")
+	sw := &statusWriter{ResponseWriter: httptest.NewRecorder()}
+	sw.Header().Set(ServedByHeader, ServedByGo)
+	s.writeOAuthAudit(context.Background(), a, sw)
+	s.WaitOAuthAudit()
+	if rows := w.rows(); len(rows) != 0 {
+		t.Fatalf("audit rows %v with no status written, want none", rows)
+	}
+	// Control: the same row once a status is written is written, so the case above stops at the guard.
+	sw.WriteHeader(http.StatusOK)
+	s.writeOAuthAudit(context.Background(), a, sw)
+	s.WaitOAuthAudit()
+	if rows := w.rows(); len(rows) != 1 {
+		t.Fatalf("audit rows %v after a written 200, want one", rows)
 	}
 }

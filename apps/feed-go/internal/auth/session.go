@@ -180,12 +180,6 @@ type ResolveOptions struct {
 	// `bearer-scoped-key` hand-back carrying the key with ScopedKey.Uncacheable set, for the caller to
 	// decide. It needs the miss fill (APIKeys.Primary); without it the miss is `bearer-key-cache-miss`.
 	Uncacheable bool
-	// Latin1 is FEED_GO_INFINITE_SERVE_BEARER_LATIN1 (image.getInfinite only): an API key holding a byte
-	// outside printable ASCII is read as getSessionFromBearerToken reads it (latin1Bearer: the header
-	// decoded as latin-1, JS-trimmed, hashed as UTF-8) instead of handed back (`bearer-malformed`). A
-	// key still holding such a byte is no issued key, so its lookup finds no row: the unknown key. A
-	// control byte (below 0x20 but tab, or 0x7f) is still `bearer-malformed`.
-	Latin1 bool
 }
 
 // ResolveWith is Resolve with opts.
@@ -212,7 +206,7 @@ func (r *Resolver) resolve(ctx context.Context, req *http.Request, opts ResolveO
 			return nil, err
 		}
 		if present {
-			return r.resolveBearer(ctx, key, opts)
+			return r.resolveBearer(ctx, key, opts.Uncacheable)
 		}
 	}
 	// Several Cookie header lines are joined with "; ", as Node's http server joins them (and Next's

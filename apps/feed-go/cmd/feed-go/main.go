@@ -578,6 +578,42 @@ func musicReader(cfg *config.Config) (server.UserFlagReader, error) {
 // writes themselves; a write waits for a connection inside its own timeout).
 const lastUsedMaxConns = 2
 
+// oauthAuditMaxConns bounds the pool the external-OAuth scope-usage audit rows use
+// (server.MaxOAuthAuditInFlight bounds the inserts themselves; an insert waits for a connection inside
+// its own timeout). Its own pool, never the lastUsedAt write's: a burst of OAuth calls holding the
+// lastUsedAt pool's connections would stall those writes until auth.MaxLastUsedInFlight is reached, and
+// then every API-key request on every route due a write would fall back (`bearer-last-used-busy`).
+const oauthAuditMaxConns = 2
+
+// openWritePool opens a pool of at most maxConns connections on the API-key write database url,
+// traced with tp when set. Connections open lazily, on the first write.
+func openWritePool(ctx context.Context, url string, maxConns int, tp *tracing.Provider) (*pgxpool.Pool, error) {
+	pc, err := dbpool.Config(url, dbpool.Settings{MaxConns: maxConns})
+	if err != nil {
+		return nil, err
+	}
+	if tp != nil {
+		pc.ConnConfig.Tracer = tracing.PgxTracer{Tracer: tp.Tracer}
+	}
+	return pgxpool.NewWithConfig(ctx, pc)
+}
+
+// wireOAuthAudit gives srv the external-OAuth scope-usage audit row's writer (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE)
+// when the switch is on and the lastUsedAt write is wired (lastUsed non-nil: never in eval mode nor with a
+// frozen clock): a pool of its own on FEED_GO_API_KEY_WRITE_DATABASE_URL (oauthAuditMaxConns), opened only
+// then. It returns that pool for the caller to close (nil: none opened).
+func wireOAuthAudit(ctx context.Context, cfg *config.Config, srv *server.Server, lastUsed auth.Execer, tp *tracing.Provider) (*pgxpool.Pool, error) {
+	if !cfg.InfiniteOAuthAuditWrite || lastUsed == nil {
+		return nil, nil
+	}
+	p, err := openWritePool(ctx, cfg.APIKeyWriteDatabaseURL, oauthAuditMaxConns, tp)
+	if err != nil {
+		return nil, err
+	}
+	srv.OAuthAudit = p
+	return p, nil
+}
+
 // lastUsedOn is whether run() opens the lastUsedAt write pool: FEED_GO_BEARER_LAST_USED_WRITE on, and
 // never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and a
 // frozen now must never be written as a key's lastUsedAt.
@@ -963,14 +999,7 @@ func run(log *slog.Logger) error {
 	// The hourly API-key lastUsedAt write (FEED_GO_BEARER_LAST_USED_WRITE), through its own pool.
 	var lastUsed auth.Execer
 	if lastUsedOn(cfg) && resolver.APIKeys != nil {
-		lastUsedCfg, err := dbpool.Config(cfg.APIKeyWriteDatabaseURL, dbpool.Settings{MaxConns: lastUsedMaxConns})
-		if err != nil {
-			return err
-		}
-		if tp != nil {
-			lastUsedCfg.ConnConfig.Tracer = tracing.PgxTracer{Tracer: tp.Tracer}
-		}
-		lastUsedPool, err := pgxpool.NewWithConfig(ctx, lastUsedCfg)
+		lastUsedPool, err := openWritePool(ctx, cfg.APIKeyWriteDatabaseURL, lastUsedMaxConns, tp)
 		if err != nil {
 			return err
 		}
@@ -1752,8 +1781,6 @@ func run(log *slog.Logger) error {
 		// row read as no session, and its keys the app never caches decided as enforceTokenScope decides them.
 		InfiniteAnswerUnknownKey: cfg.InfiniteAnswerUnknownKey,
 		InfiniteServeOAuthKey:    cfg.InfiniteServeOAuthKey,
-		// FEED_GO_INFINITE_SERVE_BEARER_LATIN1: image.getInfinite's API keys holding a latin-1 byte read as the app reads them.
-		InfiniteServeBearerLatin1: cfg.InfiniteServeBearerLatin1,
 		// FEED_GO_GETALL_SERVE_CREDENTIAL: model.getAll's narrow-scope API keys decided here, as
 		// createContext and enforceTokenScope decide them, on every path that reads the key.
 		GetAllServeCredential: cfg.GetAllServeCredential,
@@ -1866,10 +1893,14 @@ func run(log *slog.Logger) error {
 				endpoint, strings.Join(server.ParityEndpoints, ", "))
 		}
 	}
-	// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE: the external-OAuth scope-usage audit row, through the write pool
-	// of the lastUsedAt write (nil outside it: eval mode, a frozen clock).
-	if cfg.InfiniteOAuthAuditWrite && lastUsed != nil {
-		srv.OAuthAudit = lastUsed
+	// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE: the external-OAuth scope-usage audit row, through a write pool of
+	// its own (wireOAuthAudit), opened only with the lastUsedAt write (not in eval mode, nor with a frozen clock).
+	oauthAuditPool, err := wireOAuthAudit(ctx, cfg, srv, lastUsed, tp)
+	if err != nil {
+		return err
+	}
+	if oauthAuditPool != nil {
+		defer oauthAuditPool.Close()
 		// Deferred after the pool's close, so it runs first: the rows in flight finish before it closes.
 		defer srv.WaitOAuthAudit()
 	}
@@ -1991,7 +2022,6 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", cfg.InfiniteServeCredentialPaths,
 		"FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY", cfg.InfiniteAnswerUnknownKey,
 		"FEED_GO_INFINITE_SERVE_OAUTH_KEY", cfg.InfiniteServeOAuthKey,
-		"FEED_GO_INFINITE_SERVE_BEARER_LATIN1", cfg.InfiniteServeBearerLatin1,
 		"FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", cfg.InfiniteOAuthAuditWrite,
 		"FEED_GO_GETALL_SERVE_CREDENTIAL", cfg.GetAllServeCredential,
 		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", cfg.InfiniteServeIncludeMetaSelect,

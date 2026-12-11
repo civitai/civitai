@@ -874,11 +874,6 @@ type Server struct {
 	// an `Access` token) is read from its primary row (auth.ResolveOptions.Uncacheable) and decided by
 	// keyScopeViewer (infinite_credential.go). Off, the `bearer-key-uncacheable` hand-back.
 	InfiniteServeOAuthKey bool
-	// InfiniteServeBearerLatin1 is FEED_GO_INFINITE_SERVE_BEARER_LATIN1 (default off): on
-	// image.getInfinite, an API key holding a byte outside printable ASCII is read as
-	// getSessionFromBearerToken reads it (auth.ResolveOptions.Latin1) instead of handed back
-	// (`bearer-malformed`).
-	InfiniteServeBearerLatin1 bool
 	// OAuthAudit is FEED_GO_INFINITE_OAUTH_AUDIT_WRITE (nil: off): the pool the external-OAuth
 	// scope-usage audit row is inserted through (oauth_audit.go). With it, an OAuth client's key that
 	// enforceTokenScope admits on image.getInfinite is answered here, and its row written, instead of

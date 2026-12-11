@@ -1257,13 +1257,12 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 		"FEED_GO_GETALL_SERVE_CREDENTIAL",
 		"FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY",
 		"FEED_GO_INFINITE_SERVE_OAUTH_KEY",
-		"FEED_GO_INFINITE_SERVE_BEARER_LATIN1",
 	}
 	read := func(c *Config) []bool {
 		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys,
 			c.InfiniteAnswerFeedRefused, c.InfiniteServeUsernameMiss, c.InfiniteAnswerInputSort,
 			c.InfiniteServeIncludeMetaSelect, c.InfiniteServeCredential, c.InfiniteServeCredentialPaths,
-			c.GetAllServeCredential, c.InfiniteAnswerUnknownKey, c.InfiniteServeOAuthKey, c.InfiniteServeBearerLatin1}
+			c.GetAllServeCredential, c.InfiniteAnswerUnknownKey, c.InfiniteServeOAuthKey}
 	}
 	for _, n := range names {
 		t.Setenv(n, "")
@@ -2367,7 +2366,7 @@ func TestLoadBearerLastUsedWrite(t *testing.T) {
 }
 
 // FEED_GO_INFINITE_OAUTH_AUDIT_WRITE is off by default; on, Load refuses it without
-// FEED_GO_BEARER_LAST_USED_WRITE (the write pool it inserts through), and accepts it with that on.
+// FEED_GO_BEARER_LAST_USED_WRITE (the write database it inserts into), and accepts it with that on.
 func TestLoadInfiniteOAuthAuditWrite(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
 		t.Setenv(k, "x://"+k)
