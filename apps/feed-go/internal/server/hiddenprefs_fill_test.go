@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strconv"
 	"strings"
@@ -248,6 +249,9 @@ func init() {
 		r.SetHashTTL(key, h, ttl)
 	}
 	testkit.Scripts[hiddenprefs.LeaseScript] = func(r *testkit.Redis, keys []string, args []any) (any, error) {
+		if len(keys) != 1 {
+			return nil, errors.New("one key: the hash")
+		}
 		var out []any
 		anyLeased := false
 		for _, f := range args[2:] {
@@ -265,6 +269,9 @@ func init() {
 		return out, nil
 	}
 	testkit.Scripts[hiddenprefs.WriteScript] = func(r *testkit.Redis, keys []string, args []any) (any, error) {
+		if len(keys) != 1 {
+			return nil, errors.New("one key: the hash")
+		}
 		var out []any
 		wrote := false
 		for i := 2; i+1 < len(args); i += 2 {
@@ -282,6 +289,9 @@ func init() {
 		return out, nil
 	}
 	testkit.Scripts[hiddenprefs.ReleaseScript] = func(r *testkit.Redis, keys []string, args []any) (any, error) {
+		if len(keys) != 1 {
+			return nil, errors.New("one key: the hash")
+		}
 		h, ttl := r.Hash(keys[0]), r.Expiry(keys[0])
 		for _, f := range args[1:] {
 			if h[str(f)] == str(args[0]) {
@@ -322,10 +332,9 @@ func fillServer(t *testing.T, reg *prometheus.Registry, c hiddenPrefsCase, write
 	return s, rdb, replica, primary
 }
 
-func postFill(t *testing.T, s *Server, c hiddenPrefsCase) *http.Response {
+func postFill(t *testing.T, s *Server, c hiddenPrefsCase) *httptest.ResponseRecorder {
 	t.Helper()
-	w := postHiddenPrefsSSR(t, s, c.session(), "", map[string]string{"host": "civitai.example", hiddenPrefsShapeHeader: c.shapeOf()})
-	return w.Result()
+	return postHiddenPrefsSSR(t, s, c.session(), "", map[string]string{"host": "civitai.example", hiddenPrefsShapeHeader: c.shapeOf()})
 }
 
 // With FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS, every field-miss golden case (a field absent, the whole
@@ -341,11 +350,10 @@ func TestHiddenPrefsSSRGoldenFieldMissFilled(t *testing.T) {
 			s, rdb, replica, primary := fillServer(t, reg, c, false, nil)
 			before := homeBlockCacheState(rdb)
 			res := postFill(t, s, c)
-			body := new(bytes.Buffer)
-			_, _ = body.ReadFrom(res.Body)
-			if res.StatusCode != http.StatusOK || res.Header.Get(ServedByHeader) != ServedByGo {
-				t.Fatalf("status %d served by %q (reason %q), want 200 go", res.StatusCode,
-					res.Header.Get(ServedByHeader), res.Header.Get(HandbackReasonHeader))
+			body := res.Body
+			if res.Code != http.StatusOK || res.Header().Get(ServedByHeader) != ServedByGo {
+				t.Fatalf("status %d served by %q (reason %q), want 200 go", res.Code,
+					res.Header().Get(ServedByHeader), res.Header().Get(HandbackReasonHeader))
 			}
 			if got, want := body.String(), ssrEnvelope(t, c.SuperjsonBody); got != want {
 				t.Errorf("body:\n got %s\nwant %s", got, want)
@@ -406,10 +414,9 @@ func TestHiddenPrefsSSRFieldMissWriteBack(t *testing.T) {
 			s, rdb, _, _ := fillServer(t, reg, c, true, nil)
 			before := rdb.Hash(c.Hash.Key)
 			res := postFill(t, s, c)
-			body := new(bytes.Buffer)
-			_, _ = body.ReadFrom(res.Body)
-			if res.StatusCode != http.StatusOK || body.String() != ssrEnvelope(t, c.SuperjsonBody) {
-				t.Fatalf("status %d (reason %q) or body differs from Node's", res.StatusCode, res.Header.Get(HandbackReasonHeader))
+			body := res.Body
+			if res.Code != http.StatusOK || body.String() != ssrEnvelope(t, c.SuperjsonBody) {
+				t.Fatalf("status %d (reason %q) or body differs from Node's", res.Code, res.Header().Get(HandbackReasonHeader))
 			}
 			after := rdb.Hash(c.Hash.Key)
 			wrote := 0
@@ -462,8 +469,8 @@ func TestHiddenPrefsSSRFieldMissWriteBackKeepsExpiry(t *testing.T) {
 	c := fillCaseNamed(t, "field-miss")
 	s, rdb, _, _ := fillServer(t, prometheus.NewRegistry(), c, true, nil)
 	rdb.SetHashTTL(c.Hash.Key, rdb.Hash(c.Hash.Key), 17*time.Minute)
-	if res := postFill(t, s, c); res.StatusCode != http.StatusOK {
-		t.Fatalf("status %d", res.StatusCode)
+	if res := postFill(t, s, c); res.Code != http.StatusOK {
+		t.Fatalf("status %d", res.Code)
 	}
 	if _, ok := rdb.Hash(c.Hash.Key)[hiddenprefs.FieldHiddenModel3Ds]; !ok {
 		t.Fatal("the field was not written")
@@ -540,8 +547,8 @@ func TestHiddenPrefsSSRFieldMissWriteBackRaces(t *testing.T) {
 				}}}, replica.Routes...)
 			}
 			res := postFill(t, s, c)
-			if served := res.StatusCode == http.StatusOK; served != tc.served {
-				t.Fatalf("status %d (reason %q), served want %v", res.StatusCode, res.Header.Get(HandbackReasonHeader), tc.served)
+			if served := res.Code == http.StatusOK; served != tc.served {
+				t.Fatalf("status %d (reason %q), served want %v", res.Code, res.Header().Get(HandbackReasonHeader), tc.served)
 			}
 			got, held := rdb.Hash(c.Hash.Key)[field]
 			if (tc.want == "" && held) || (tc.want != "" && got != tc.want) {
@@ -578,8 +585,8 @@ func TestHiddenPrefsSSRFieldMissFillHandBacks(t *testing.T) {
 				s.HiddenPrefs.Primary = nil
 			}
 			res := postFill(t, s, all)
-			if res.StatusCode != http.StatusNoContent || res.Header.Get(HandbackReasonHeader) != tc.want {
-				t.Fatalf("%d reason %q, want 204 %q", res.StatusCode, res.Header.Get(HandbackReasonHeader), tc.want)
+			if res.Code != http.StatusNoContent || res.Header().Get(HandbackReasonHeader) != tc.want {
+				t.Fatalf("%d reason %q, want 204 %q", res.Code, res.Header().Get(HandbackReasonHeader), tc.want)
 			}
 			if !tc.primary && len(replica.Calls) != 0 {
 				t.Errorf("handed back after %d queries, want none started", len(replica.Calls))

@@ -114,7 +114,7 @@ type lease struct {
 
 // NodeExpiry is getHiddenCacheExpiry: 4 hours plus up to 30 minutes of jitter (whole seconds).
 func NodeExpiry() time.Duration {
-	return time.Duration(60*60*4+rand.IntN(60*30)) * time.Second
+	return time.Duration(60*60*4+rand.IntN(60*30)) * time.Second //nolint:gosec // G404: expiry jitter (Node's Math.random), not a secret
 }
 
 func (d *Deps) writesBack() bool { return d.FillMisses && d.WriteBack && d.Writer != nil }
@@ -160,7 +160,8 @@ func (d *Deps) takeLease(ctx context.Context, key string, missing []string) *lea
 	var b [16]byte
 	_, _ = crand.Read(b[:])
 	l := &lease{sentinel: SentinelPrefix + hex.EncodeToString(b[:]), ttl: d.expiry()}
-	args := []any{strconv.Itoa(int(l.ttl / time.Second)), l.sentinel}
+	args := make([]any, 0, 2+len(missing))
+	args = append(args, strconv.Itoa(int(l.ttl/time.Second)), l.sentinel)
 	for _, f := range missing {
 		args = append(args, f)
 	}
@@ -187,7 +188,8 @@ func (d *Deps) releaseLease(ctx context.Context, key string, l *lease) {
 	if l == nil || len(l.fields) == 0 {
 		return
 	}
-	args := []any{l.sentinel}
+	args := make([]any, 0, 1+len(l.fields))
+	args = append(args, l.sentinel)
 	for _, f := range l.fields {
 		args = append(args, f)
 	}
@@ -205,7 +207,8 @@ func (d *Deps) writeLeased(ctx context.Context, key string, l *lease, lists map[
 	if l == nil || len(l.fields) == 0 {
 		return
 	}
-	args := []any{strconv.Itoa(int(l.ttl / time.Second)), l.sentinel}
+	args := make([]any, 0, 2+2*len(l.fields))
+	args = append(args, strconv.Itoa(int(l.ttl/time.Second)), l.sentinel)
 	for _, f := range l.fields {
 		args = append(args, f, string(jspack.Pack(lists[f])))
 	}
