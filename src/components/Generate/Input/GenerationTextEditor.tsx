@@ -9,7 +9,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { IconEye, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { CSSProperties } from 'react';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { editPromptAttentionRange } from '~/components/ImageGeneration/GenerationForm/generation.utils';
 import type { SnippetReference, SnippetsNodeValue } from '~/shared/generation/values';
@@ -109,6 +109,11 @@ export type GenerationTextEditorProps = {
    * inline insertion shortcut, etc.). Pass-through is harmless when empty.
    */
   triggerWords?: string[];
+  /**
+   * The field's length cap. The form store silently cuts a longer value to it, so the editor
+   * shows a counter near the cap and says so when text was cut.
+   */
+  maxLength?: number;
 } & Omit<React.HTMLAttributes<HTMLDivElement>, 'onChange' | 'onBlur' | 'onPaste'>;
 
 // Approximate per-row height for sizing math. Matches `text-sm` + `leading-snug`
@@ -261,6 +266,7 @@ function EditorBody({
   _onPreview,
   _currentSeed,
   _onClearSeed,
+  maxLength,
   ...rest
 }: GenerationTextEditorProps & {
   _categories?: SnippetCategoryItem[];
@@ -297,6 +303,13 @@ function EditorBody({
   useEffect(() => {
     onPasteRef.current = onPaste;
   }, [onPaste]);
+  const maxLengthRef = useRef(maxLength);
+  useEffect(() => {
+    maxLengthRef.current = maxLength;
+  }, [maxLength]);
+  // The last edit went over the cap, so the store cut it. The cut value syncs back with
+  // `emitUpdate: false`, so it stays set until the next edit.
+  const [clipped, setClipped] = useState(false);
   const onSubmitRef = useRef(onSubmit);
   useEffect(() => {
     onSubmitRef.current = onSubmit;
@@ -405,7 +418,10 @@ function EditorBody({
         // existing chips — the serialized text is byte-identical, so skip
         // the emit to avoid round-tripping a no-op value through the form.
         if (transaction.getMeta('orphanScan')) return;
-        onChange?.(serializeEditorToText(editor));
+        const text = serializeEditorToText(editor);
+        const max = maxLengthRef.current;
+        if (max != null) setClipped(text.trim().length > max);
+        onChange?.(text);
       },
       onBlur: () => {
         onBlur?.();
@@ -612,6 +628,9 @@ function EditorBody({
       >
         <EditorContent editor={editor} />
       </div>
+      {maxLength != null ? (
+        <PromptLengthNotice length={value.trim().length} maxLength={maxLength} clipped={clipped} />
+      ) : null}
       {/* Snippets-aware footer: separator + seed pill + preview button.
           Rendered only when `SnippetsAwareEditor` supplies the callback —
           i.e. snippets enabled, at least one wildcard set loaded, and this
@@ -803,4 +822,39 @@ function charOffsetToPmPos(editor: Editor, charOffset: number): number {
   });
   if (result === -1) result = editor.state.doc.content.size;
   return result;
+}
+
+/** Shown from this share of the cap, so a short prompt carries no counter. */
+const COUNTER_FROM = 0.8;
+
+function PromptLengthNotice({
+  length,
+  maxLength,
+  clipped,
+}: {
+  length: number;
+  maxLength: number;
+  clipped: boolean;
+}) {
+  const atCap = length >= maxLength;
+  // An outside write (reset, remix) can shrink the value with no edit to clear `clipped`.
+  const cut = clipped && atCap;
+  if (length < maxLength * COUNTER_FROM) return null;
+  return (
+    <div
+      className={clsx(
+        'mt-1 flex justify-between gap-2 px-1 text-xs',
+        atCap ? 'text-red-6 dark:text-red-4' : 'text-gray-6 dark:text-dark-1'
+      )}
+    >
+      <span role={cut ? 'alert' : undefined}>
+        {cut
+          ? `Text past the ${maxLength.toLocaleString()}-character limit was cut off. Check the end.`
+          : null}
+      </span>
+      <span className="shrink-0 tabular-nums">
+        {length.toLocaleString()} / {maxLength.toLocaleString()}
+      </span>
+    </div>
+  );
 }

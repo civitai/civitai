@@ -288,3 +288,20 @@ describe.each([
     expect(dbMock.dbWrite.apiKey.create).toHaveBeenCalledTimes(1);
   });
 });
+
+// The generator's Cancel greys its button on success. A cancel the orchestrator refused used to
+// resolve as success, so the job ran on and was charged with no error shown.
+describe('a cancel the orchestrator refuses', () => {
+  beforeEach(() => answerWith(() => snapshot(500)));
+
+  it('fails the mutation instead of reporting success', async () => {
+    vi.mocked(clientUpdateWorkflow).mockResolvedValueOnce({
+      error: { detail: 'workflow cannot be canceled' },
+      response: { ok: false, status: 409 },
+    } as never);
+    expect(await caught(caller('session').cancelWorkflow({ workflowId: 'w1' }))).toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'This job can no longer be cancelled.',
+    });
+  });
+});

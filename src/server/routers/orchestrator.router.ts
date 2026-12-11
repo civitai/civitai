@@ -31,6 +31,7 @@ import { getWorkflow as clientGetWorkflow } from '@civitai/orchestration-client'
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import {
   logToAxiom,
+  safeError,
   classifyErrorFault,
   buildServerFaultErrorLog,
   markServerFaultLogged,
@@ -340,7 +341,29 @@ export const orchestratorRouter = router({
     .meta({ requiredScope: TokenScope.AIServicesWrite })
     .input(workflowIdSchema)
     .mutation(async ({ ctx, input }) => {
-      const result = await cancelWorkflow({ ...input, token: ctx.token });
+      // throwOnError: without it a refused cancel resolved as success, and the queue greyed out
+      // its Cancel button while the job ran on and was charged.
+      const result = await cancelWorkflow({
+        ...input,
+        token: ctx.token,
+        throwOnError: true,
+      }).catch((e: Error & { status?: number }) => {
+        logToAxiom({
+          name: 'orchestrator-cancel-workflow',
+          type: 'info',
+          workflowId: input.workflowId,
+          status: e.status,
+          error: safeError(e),
+        });
+        const refused = e.status != null && e.status < 500;
+        throw new TRPCError({
+          code: refused ? 'BAD_REQUEST' : 'INTERNAL_SERVER_ERROR',
+          message: refused
+            ? 'This job can no longer be cancelled.'
+            : 'Could not cancel this job. Please try again.',
+          cause: e,
+        });
+      });
       // Bust so a refetch within the TTL doesn't show the cancelled workflow
       // back in a non-cancelled state. Owner is ctx.user.id (own token).
       bustQueriedWorkflowsCache(ctx.user.id).catch(() => null);
