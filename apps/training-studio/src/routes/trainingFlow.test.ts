@@ -975,6 +975,16 @@ describe('Kohya engine selection and options', () => {
     });
   });
 
+  it.each([
+    ['flux', '2', '16'],
+    ['chroma', '2', '16'],
+    ['sdxl', '32', '16'],
+    ['pony', '32', '32'],
+  ])('defaults Kohya %s to the main trainer network dim/alpha', (cardType, dim, alpha) => {
+    const kohya = { ...run(cardType), engine: 'kohya' };
+    expect(defaultRunParams(kohya)).toMatchObject({ networkDim: dim, networkAlpha: alpha });
+  });
+
   it.each(['flux', 'chroma'])('offers custom %s checkpoints only for Kohya', (cardType) => {
     const card = cardByType(cardType)!;
     expect(versionOptions(card).some((v) => v.key === CUSTOM_VERSION_KEY)).toBe(false);
