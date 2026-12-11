@@ -39,8 +39,8 @@ only the target architecture.
   first-party spoke's `/api/auth/authorize` on a **different registrable domain**, the hub does **not** set
   its own cookie — that cookie is civitai.com's session too, and re-pointing it is the cross-domain switch
   bug. The identity travels instead as a single-use, path-scoped `civ-pending` record consumed once at
-  `/api/auth/oauth/authorize`. See §7. The same single-use record carries an account picked for one app on
-  the hub's `/choose` page or the consent page (§5).
+  `/api/auth/oauth/authorize`. See §7. An account picked for one app on the hub's `/choose` page or the
+  consent page travels the same way, as a single-use `civ-pick` record (§5).
 - **Logout** — the spoke clears its cookies and asks the hub to **revoke** the token (best-effort; a hub blip
   must never block logout).
 - **Rolling refresh** — the thin token is a fixed window from issue. When it ages past the update age (~24h of
@@ -100,8 +100,8 @@ issuer's. *(Same mechanism for `.red` and localhost.)*
 `Domain=civitai.com` (`src/server/auth/civ-cookie.ts`) — RFC 6265 treats those as one slot. So a login
 performed *in order to reach `civitai.red`* used to silently re-point civitai.com to the new account, while
 switching back on `.red` used the device switch, which never touches the hub cookie — leaving `.com` on the
-wrong account. The `civ-pending` hand-off was introduced to break that coupling; an account pick for one app
-uses it too, so picking never re-points the hub cookie.
+wrong account. The `civ-pending` hand-off exists to break that coupling. An account pick for one app is carried
+the same way in its own `civ-pick` record, so picking never re-points the hub cookie.
 
 ## 8. Security invariants (must always hold)
 
