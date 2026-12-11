@@ -3,7 +3,8 @@
  * scripts/oneoffs/clear-size-limited-virus-scans.ts, once the run has been read back.
  *
  * POST { fileIds: number[] (1-50), dryRun?: boolean (default true), maxCleared?: number (required to write) }
- * 400: bad input. 409: a stop fired (`refused` names it) and nothing was written. 200 otherwise.
+ * 400: bad input. 409: a stop fired (`refused` names it) and nothing was written. 500: the run
+ * stopped at a file it could not clear (`failed`). 200 otherwise.
  */
 import type { NextApiRequest, NextApiResponse } from 'next';
 import {
@@ -20,7 +21,7 @@ export default WebhookEndpoint(
       return res.status(400).json({ error: 'Invalid request', issues: input.error.issues });
 
     const result = await clearSizeLimitedVirusScans(input.data);
-    return res.status(result.refused ? 409 : 200).json(result);
+    return res.status(result.refused ? 409 : result.failed.length ? 500 : 200).json(result);
   },
   { audit: 'clear-size-limited-virus-scans' }
 );

@@ -87,6 +87,15 @@ describe('clearSizeLimitedVirusScansSchema', () => {
     expect(
       clearSizeLimitedVirusScansSchema.safeParse({ fileIds: [1], dryRun: false }).success
     ).toBe(false);
+    expect(parse({ fileIds: [1], dryRun: false, maxCleared: 50 })).toEqual({
+      fileIds: [1],
+      dryRun: false,
+      maxCleared: 50,
+    });
+    expect(
+      clearSizeLimitedVirusScansSchema.safeParse({ fileIds: [1], dryRun: false, maxCleared: 51 })
+        .success
+    ).toBe(false);
   });
 });
 
@@ -131,7 +140,7 @@ describe('clearSizeLimitedVirusScans', () => {
       maxCleared: 30,
     });
     expect(result.notClearable).toEqual([2]);
-    expect(result.cleared).toEqual([]);
+    expect(result).toMatchObject({ cleared: [], notAttempted: [1] });
     expect(await verdicts()).toEqual([
       [1, 'Pending'],
       [2, 'Success'],
@@ -150,6 +159,7 @@ describe('clearSizeLimitedVirusScans', () => {
       notClearable: 0,
       maxCleared: 1,
     });
+    expect(result).toMatchObject({ cleared: [], notAttempted: [1, 2] });
     expect(await verdicts()).toEqual([
       [1, 'Pending'],
       [2, 'Pending'],
@@ -170,7 +180,51 @@ describe('clearSizeLimitedVirusScans', () => {
     ]);
   });
 
-  it('stops at the first file that does not read back Success', async () => {
+  it('stops at the first file whose write leaves it unchanged', async () => {
+    await insert(1);
+    await insert(2);
+    await insert(3);
+
+    // applyScanOutcome's guarded write matches no row when the verdicts moved since its own read.
+    const result = await run(
+      { fileIds: [1, 2, 3], dryRun: false, maxCleared: 3 },
+      { apply: async (file) => (file.id === 2 ? undefined : apply(file)) }
+    );
+
+    expect(result).toMatchObject({
+      cleared: [1],
+      failed: [{ id: 2, reason: 'virusScanResult is Pending after the write' }],
+      notAttempted: [3],
+    });
+    expect(await verdicts()).toEqual([
+      [1, 'Success'],
+      [2, 'Pending'],
+      [3, 'Pending'],
+    ]);
+  });
+
+  it('says when a write that threw had already landed', async () => {
+    await insert(1);
+    await insert(2);
+
+    const result = await run(
+      { fileIds: [1, 2], dryRun: false, maxCleared: 2 },
+      {
+        apply: async (file) => {
+          await apply(file);
+          throw new Error('cache refresh failed');
+        },
+      }
+    );
+
+    expect(result).toMatchObject({
+      cleared: [],
+      failed: [{ id: 1, reason: 'cache refresh failed (virusScanResult is Success)' }],
+      notAttempted: [2],
+    });
+  });
+
+  it('stops at the first write that throws', async () => {
     await insert(1);
     await insert(2);
     await insert(3);
@@ -187,7 +241,7 @@ describe('clearSizeLimitedVirusScans', () => {
 
     expect(result).toMatchObject({
       cleared: [1],
-      failed: [{ id: 2, reason: 'write failed' }],
+      failed: [{ id: 2, reason: 'write failed (virusScanResult is Pending)' }],
       notAttempted: [3],
     });
     expect(await verdicts()).toEqual([
@@ -215,7 +269,7 @@ describe('clearSizeLimitedVirusScans', () => {
 
     expect(result).toMatchObject({
       cleared: [1],
-      failed: [{ id: 2, reason: 'no longer clearable' }],
+      failed: [{ id: 2, reason: 'no longer clearable (virusScanResult is Pending)' }],
     });
     expect(await verdicts()).toEqual([
       [1, 'Success'],

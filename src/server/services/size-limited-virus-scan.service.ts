@@ -119,21 +119,25 @@ async function clearOne(
   file: ClearableFile,
   apply: typeof applySizeLimitedClear
 ): Promise<string | undefined> {
+  const verdict = async () =>
+    (
+      await db
+        .selectFrom('ModelFile')
+        .select('virusScanResult')
+        .where('id', '=', file.id)
+        .executeTakeFirst()
+    )?.virusScanResult ?? 'missing';
   try {
     // Judged again: a reset or a rescan since the batch read stands.
     const [current] = await unverifiedVirusScanCandidates(db, { fileIds: [file.id] });
     if (!current || !storedScanClearedPastSizeLimit(current.rawScanResult))
-      return 'no longer clearable';
+      return `no longer clearable (virusScanResult is ${await verdict()})`;
     await apply(file);
-    const after = await db
-      .selectFrom('ModelFile')
-      .select('virusScanResult')
-      .where('id', '=', file.id)
-      .executeTakeFirst();
-    return after?.virusScanResult === 'Success'
-      ? undefined
-      : `virusScanResult is ${after?.virusScanResult ?? 'missing'} after the write`;
+    const after = await verdict();
+    return after === 'Success' ? undefined : `virusScanResult is ${after} after the write`;
   } catch (e) {
-    return e instanceof Error ? e.message : String(e);
+    // applyScanOutcome refreshes caches after its write, so a throw can follow a landed verdict.
+    const message = e instanceof Error ? e.message : String(e);
+    return `${message} (virusScanResult is ${await verdict().catch(() => 'unread')})`;
   }
 }

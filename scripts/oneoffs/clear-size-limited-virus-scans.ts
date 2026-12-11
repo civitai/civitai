@@ -11,7 +11,8 @@
  *   --execute     Write. Without it nothing is written.
  *   --target=T    Required with --execute: production or non-production, and it must match the
  *                 DATABASE_ENVIRONMENT this run is configured for.
- *   --file-ids=a,b  Only these files (still subject to the selection). Required with --execute.
+ *   --file-ids=a,b  Only these files (still subject to the selection). Required with --execute,
+ *                 at most 50.
  */
 import { unverifiedVirusScanCandidates } from '@civitai/db-queries/model-file-scan';
 import { resolveDatabaseEnvironment } from '~/env/database-target';
@@ -20,6 +21,7 @@ import { storedScanClearedPastSizeLimit } from '~/server/services/model-file-sca
 import {
   clearSizeLimitedVirusScans,
   clearSizeLimitedVirusScansSchema,
+  MAX_SIZE_LIMITED_CLEAR_FILES,
 } from '~/server/services/size-limited-virus-scan.service';
 import { idFilter } from './rescan-unread-pickle-files.lib';
 
@@ -41,6 +43,8 @@ async function main() {
       throw new Error('--target must be production or non-production');
     if (target !== database) throw new Error(`--target=${target} but the database is ${database}`);
     if (!fileIds) throw new Error('--file-ids is required with --execute');
+    if (fileIds.length > MAX_SIZE_LIMITED_CLEAR_FILES)
+      throw new Error(`--execute takes at most ${MAX_SIZE_LIMITED_CLEAR_FILES} --file-ids`);
   }
 
   const candidates = await unverifiedVirusScanCandidates(kyselyRead, { fileIds });
@@ -60,6 +64,7 @@ async function main() {
   );
   console.log(result);
   await new Promise((resolve) => setTimeout(resolve, DRAIN_MS));
+  if (result.refused || result.failed.length) throw new Error('Not every named file was cleared');
 }
 
 main()
