@@ -78,6 +78,8 @@ describe('"Report this app" in the app chrome', () => {
       target: { slug: SLUG },
       appRoute: '/gallery/42',
       reason: 'broken',
+      // Added by the app's own tRPC client link, as on every signed-in request.
+      authed: true,
     });
     // Spent once the report lands: a second one would be the server's one-open-report CONFLICT.
     await expect.element(reportButton()).toBeDisabled();
@@ -96,6 +98,7 @@ describe('"Report this app" in the app chrome', () => {
     expect(reportCalls()[0].input).toEqual({
       target: { appBlockId: APP_BLOCK_ID },
       reason: 'spam',
+      authed: true,
     });
   });
 
