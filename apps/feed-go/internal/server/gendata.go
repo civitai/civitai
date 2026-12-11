@@ -350,14 +350,25 @@ func (s *Server) v1MetaRefusal(ctx context.Context, key string) error {
 // `{ error, message, code }` with `rateLimit: { retryAfterSeconds, retryAt }` (retryAt is
 // Date.toISOString of now plus secs: UTC, milliseconds).
 func v1MetaRateLimitedAnswer(secs int64, now time.Time) nodeanswer.Answer {
+	return nodeanswer.Answer{
+		Kind: nodeanswer.V1ImagesMetaRateLimited, Status: http.StatusTooManyRequests,
+		Body: restRateLimitedBody(v1MetaRateLimitedMessage, secs, now), CacheControl: restNoStore,
+		RetryAfter: strconv.FormatInt(secs, 10),
+	}
+}
+
+// restNoStore is noStore's Cache-Control (src/server/utils/endpoint-helpers.ts).
+const restNoStore = "no-store, max-age=0"
+
+// restRateLimitedBody is sendRestRateLimited's body for message (a constant with no character
+// JSON.stringify escapes) and rateLimitMetaFor(secs) at now: JSON.stringify of restErrorBody's
+// `{ error, message, code }` with `rateLimit: { retryAfterSeconds, retryAt }` (retryAt is
+// Date.toISOString of now plus secs: UTC, milliseconds).
+func restRateLimitedBody(message string, secs int64, now time.Time) []byte {
 	n := strconv.FormatInt(secs, 10)
 	retryAt := now.Add(time.Duration(secs) * time.Second).UTC().Format("2006-01-02T15:04:05.000Z")
-	body := `{"error":"` + v1MetaRateLimitedMessage + `","message":"` + v1MetaRateLimitedMessage +
-		`","code":"TOO_MANY_REQUESTS","rateLimit":{"retryAfterSeconds":` + n + `,"retryAt":"` + retryAt + `"}}`
-	return nodeanswer.Answer{
-		Kind: nodeanswer.V1ImagesMetaRateLimited, Status: http.StatusTooManyRequests, Body: []byte(body),
-		CacheControl: "no-store, max-age=0", RetryAfter: n,
-	}
+	return []byte(`{"error":"` + message + `","message":"` + message +
+		`","code":"TOO_MANY_REQUESTS","rateLimit":{"retryAfterSeconds":` + n + `,"retryAt":"` + retryAt + `"}}`)
 }
 
 // v1MetaChargedError is an error computeV1For returns after it marked the request for the

@@ -226,8 +226,11 @@ type Server struct {
 	// Readiness answers the internal /readyz (the zero value is ready); Drain fails it at shutdown.
 	Readiness Readiness
 	Resolver  *auth.Resolver
-	Deps      *feed.Deps
-	Hosts     browsing.HostColors
+	// KeyThrottle is the failed-API-key-authentication throttle (behind the app's api-key-auth-throttle
+	// flag; nil: none), applied to every public request by PublicMux (withKeyThrottle).
+	KeyThrottle *auth.KeyThrottle
+	Deps        *feed.Deps
+	Hosts       browsing.HostColors
 	// HostPrimaries is each color's SERVER_DOMAIN_<COLOR> (config.HostPrimaries): the board color of
 	// image.getInfinite's `newCreators` reads it.
 	HostPrimaries map[string]string
@@ -2337,6 +2340,8 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 	if privateHandBackEndpoints[endpoint] {
 		w = &privateCacheWriter{ResponseWriter: w}
 	}
+	// The app answers it, and counts a failed API key itself (key_throttle.go).
+	auth.MarkHandedBack(r.Context())
 	s.proxyVia(upstream, w, r, endpoint)
 }
 
