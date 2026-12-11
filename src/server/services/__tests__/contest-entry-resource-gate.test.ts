@@ -405,6 +405,7 @@ describe('validateContestCollectionEntry — contest entries must be your own im
   const NOT_YOURS = 'You can only submit your own images to a contest.';
 
   beforeEach(() => {
+    wireChallengeFindFirst({ hasResourceChallenge: false, hasFeeChallenge: true });
     mockDbRead.image.findMany.mockImplementation(
       async ({ where }: { where: { id: { in: number[] } } }) =>
         where.id.in.map((id) => ({ id, userId: owners[id], nsfwLevel: 1, modelRestricted: false }))
@@ -417,20 +418,24 @@ describe('validateContestCollectionEntry — contest entries must be your own im
       collectionId: COLLECTION_ID,
       userId: USER_ID,
       isModerator,
+      canAccessUserChallenges: true,
       imageIds,
       metadata: {},
     });
 
-  it("refuses another user's image", async () => {
+  it("refuses another user's image, before charging", async () => {
     await expect(enter([OTHERS_IMAGE])).rejects.toThrow(NOT_YOURS);
+    expect(mockChargeEntryFees).not.toHaveBeenCalled();
   });
 
   it('refuses a batch with one image that is not yours', async () => {
     await expect(enter([IMAGE_ID, OTHERS_IMAGE])).rejects.toThrow(NOT_YOURS);
+    expect(mockChargeEntryFees).not.toHaveBeenCalled();
   });
 
   it('accepts your own image', async () => {
     await expect(enter([IMAGE_ID])).resolves.toBeUndefined();
+    expect(mockChargeEntryFees).toHaveBeenCalledTimes(1);
   });
 
   it("lets a moderator enter another user's image", async () => {

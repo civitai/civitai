@@ -4181,7 +4181,7 @@ export const validateContestCollectionEntry = async ({
       where: { id: { in: imageIds } },
       select: { userId: true, nsfwLevel: true, modelRestricted: true },
     });
-    // As for models below. Before the entry fee, which the submitter pays.
+    // Runs before this function charges the entry fee; a refusal after the charge keeps the fee.
     if (!isModerator && entryImages.some((image) => image.userId !== userId)) {
       throw throwBadRequestError('You can only submit your own images to a contest.');
     }
