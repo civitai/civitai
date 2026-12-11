@@ -4047,6 +4047,32 @@ const findFeeChallenge = (collectionId: number) =>
     select: { id: true, entryFee: true, buzzType: true },
   });
 
+/**
+ * Refuses, with the entry save's own message, a member whose balance cannot cover the entry fee
+ * for `imageIds`. Writes and charges nothing; the save still charges, and decides a balance that
+ * drops in between.
+ */
+export const assertCanPayContestEntryFee = async ({
+  collectionId,
+  userId,
+  imageIds,
+}: {
+  collectionId: number;
+  userId: number;
+  imageIds: number[];
+}) => {
+  if (imageIds.length === 0) return;
+  const feeChallenge = await findFeeChallenge(collectionId);
+  if (!feeChallenge || feeChallenge.entryFee <= 0) return;
+  const { getUserBuzzAccount } = await import('~/server/services/buzz.service');
+  const [account] = await getUserBuzzAccount({
+    accountId: userId,
+    accountType: feeChallenge.buzzType === 'green' ? 'green' : 'yellow',
+  });
+  if ((account?.balance ?? 0) < feeChallenge.entryFee * imageIds.length)
+    throw throwInsufficientFundsError('You do not have enough Buzz to pay the entry fee.');
+};
+
 // Charge the active user-challenge entry fee for `imageIds` on this collection, if any.
 // Idempotent per (challenge, image) — see chargeEntryFees. No-op for empty input or collections
 // without an Active fee challenge. Returns the paid/unpaid partition when a charge ran; entry

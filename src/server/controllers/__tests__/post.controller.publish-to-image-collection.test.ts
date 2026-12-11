@@ -291,6 +291,62 @@ describe('updatePostHandler publishing into a contest collection', () => {
     expect(published).toBeLessThan(saved);
   });
 
+  describe("when the post continues someone else's storyline", () => {
+    // updatePost charges the continuation (createStorylinePlacement) before the entry save
+    // charges the fee, and the take-back restores only the post, so a contributor who cannot pay
+    // the fee is refused before updatePost runs.
+    const contributor = {
+      ...ctx,
+      user: { id: POST_OWNER, isModerator: false },
+      features: { storylines: true },
+    } as unknown as ProtectedContext;
+    const publish = () =>
+      updatePostHandler({
+        input: { id: 1, publishedAt: new Date(), collectionId: COLLECTION_ID },
+        ctx: contributor,
+      } as unknown as Parameters<typeof updatePostHandler>[0]);
+
+    beforeEach(() => {
+      dbMock.dbWrite.storylinePendingChapter.findUnique.mockResolvedValue({
+        userId: POST_OWNER,
+        parentChapterId: 7,
+        storyline: { userId: 99 },
+      } as never);
+      dbMock.dbWrite.challenge.findFirst.mockResolvedValue({
+        id: 5,
+        entryFee: 50,
+        buzzType: 'yellow',
+      } as never);
+      mockBulkSave.mockResolvedValue({ imageIds: [IMAGE_ID] });
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+    // The Buzz service's balance read, over HTTP.
+    const balance = (amount: number) =>
+      vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(
+          new Response(JSON.stringify({ id: POST_OWNER, balance: amount, lifetimeBalance: amount }))
+        );
+
+    it('refuses a contributor who cannot pay the fee before the publish spends anything', async () => {
+      balance(49);
+
+      await expect(publish()).rejects.toThrow('You do not have enough Buzz to pay the entry fee.');
+      expect(mockUpdatePost).not.toHaveBeenCalled();
+      expect(mockBulkSave).not.toHaveBeenCalled();
+    });
+
+    it('publishes a contributor who can pay the fee', async () => {
+      const read = balance(50);
+
+      await publish();
+      expect(String(read.mock.calls[0]?.[0])).toMatch(new RegExp(`/account/\\w+/${POST_OWNER}$`));
+      expect(mockUpdatePost).toHaveBeenCalled();
+    });
+  });
+
   describe('when the entry save refuses the fee', () => {
     const pg = { db: null as unknown as PGlite };
     const readPost = async () =>
@@ -340,6 +396,14 @@ describe('updatePostHandler publishing into a contest collection', () => {
 
       await expect(publish()).rejects.toThrow(error.message);
       expect(await readPost()).toEqual({ publishedAt: null });
+    });
+
+    it('keeps the post published when the entry read fails', async () => {
+      mockBulkSave.mockRejectedValueOnce(new Error('buzz service down'));
+      dbMock.dbWrite.collectionItem.findFirst.mockRejectedValueOnce(new Error('db down'));
+
+      await expect(publish()).rejects.toThrow('buzz service down');
+      expect(await readPost()).toEqual({ publishedAt: expect.any(Date) });
     });
 
     it('keeps the post published when a paid entry survived a partial payment', async () => {

@@ -27,6 +27,7 @@ import type {
   GetPostResourceCoversInput,
 } from '~/server/schema/post.schema';
 import {
+  assertCanPayContestEntryFee,
   bulkSaveItems,
   getCollectionById,
   getUserCollectionPermissionsById,
@@ -470,6 +471,34 @@ export const updatePostHandler = async ({
           // publish that fails or writes no entry charges nothing.
           deferEntryFeeCharge: true,
         });
+
+        // A contributor's continuation is charged inside updatePost, and the take-back below
+        // restores only the post, so a member who cannot pay the fee is refused before it.
+        const readsStoryline =
+          ctx.features.storylines && isSessionOrFullUserKey(ctx) && images.length > 0;
+        const storylineLink =
+          readsStoryline &&
+          // primary: the draft's link as the publish below will read it.
+          (await dbWrite.storylinePendingChapter.findUnique({
+            where: { postId: input.id },
+            select: {
+              userId: true,
+              parentChapterId: true,
+              storyline: { select: { userId: true } },
+            },
+          }));
+        if (
+          storylineLink &&
+          storylineLink.parentChapterId != null &&
+          storylineLink.userId === ctx.user.id &&
+          storylineLink.userId !== storylineLink.storyline.userId
+        ) {
+          await assertCanPayContestEntryFee({
+            collectionId: collection.id,
+            userId: ctx.user.id,
+            imageIds: images.map((i) => i.id),
+          });
+        }
       }
     }
 
