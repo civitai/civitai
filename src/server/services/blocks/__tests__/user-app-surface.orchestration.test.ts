@@ -1246,4 +1246,35 @@ describe('recordScopeInvocation', () => {
       })
     ).resolves.toBeUndefined();
   });
+
+  describe('mustPersist: a row that must exist before the action it records', () => {
+    const row = {
+      userId: 42,
+      appBlockId: 'apb_1',
+      blockInstanceId: 'bki_1',
+      scope: 's',
+      endpoint: 'publish:output',
+      statusCode: 202,
+      privateRun: true,
+      mustPersist: true as const,
+    };
+
+    it('returns the new row id, written with the same private-run mapping', async () => {
+      const { recordScopeInvocation } = await import('../user-app-surface.service');
+      mockDbWrite.blockScopeInvocation.create.mockResolvedValueOnce({ id: 77n } as never);
+      await expect(recordScopeInvocation(row)).resolves.toBe(77n);
+      const arg = mockDbWrite.blockScopeInvocation.create.mock.calls.at(-1)?.[0] as {
+        data: { source?: string };
+        select?: unknown;
+      };
+      expect(arg.data.source).toBe('private-run');
+      expect(arg.select).toEqual({ id: true });
+    });
+
+    it('rethrows a failed write, so the caller can refuse the action', async () => {
+      const { recordScopeInvocation } = await import('../user-app-surface.service');
+      mockDbWrite.blockScopeInvocation.create.mockRejectedValueOnce(new Error('db down'));
+      await expect(recordScopeInvocation(row)).rejects.toThrow('db down');
+    });
+  });
 });

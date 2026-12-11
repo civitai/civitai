@@ -20,9 +20,12 @@ vi.mock('~/server/services/orchestrator/blobRatings', async (importOriginal) => 
   readBlobState: (blobId: string) => blobState(blobId),
 }));
 
-const { snapshotFromWorkflow, projectAppWorkflowWithPositions, BLOCK_STEP_NAME } = await import(
-  '~/server/services/blocks/workflow.service'
-);
+const {
+  snapshotFromWorkflow,
+  snapshotWorkflowCreatedAt,
+  projectAppWorkflowWithPositions,
+  BLOCK_STEP_NAME,
+} = await import('~/server/services/blocks/workflow.service');
 const { blockOutputCeilingFromClaims, classifyBlockOutput } = await import(
   '~/server/services/blocks/block-output-restriction'
 );
@@ -133,6 +136,13 @@ describe('serving off: the read is what it was before serving existed', () => {
     textToImage([image('p1', 'pg'), image('r1', 'r')]),
     meshStep(mesh('g1', 'pg')),
   ]);
+
+  it('keeps the workflow createdAt beside the snapshot, not on it', () => {
+    const snap = snapshotFromWorkflow(workflow, OFF);
+    expect(snapshotWorkflowCreatedAt(snap)).toBe('2026-11-17T00:00:00.000Z');
+    expect(snap).not.toHaveProperty('createdAt');
+    expect(snapshotWorkflowCreatedAt({ ...snap })).toBeUndefined();
+  });
 
   it('snapshot: orchestrator urls, no mediaRef', () => {
     const snap = snapshotFromWorkflow(workflow, OFF);

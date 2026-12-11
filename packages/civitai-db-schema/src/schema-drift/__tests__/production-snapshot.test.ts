@@ -420,6 +420,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'Image.nsfwAxes',
       'Image.firstVisibleAt',
       'app_user_scope_grants.confirm_within_limit_max_job',
+      'app_user_scope_grants.publish_standing_version',
       'app_block_publish_requests.actions_run_repository',
       'app_block_publish_requests.actions_run_repository_id',
       'app_block_publish_requests.actions_run_repository_owner_id',

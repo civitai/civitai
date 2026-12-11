@@ -3045,6 +3045,7 @@ export interface AppUserScopeGrant {
   revokedScopesAt: Date | null;
   buzzBudgetPerDay: number | null;
   confirmWithinLimitMaxJob: number | null;
+  publishStandingVersion: string | null;
 }
 
 export interface AppBlockUploadBatch {

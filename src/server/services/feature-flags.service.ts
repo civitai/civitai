@@ -1232,6 +1232,10 @@ const featureFlags = createFeatureFlags({
   // The in-app raise of a viewer's own per-app daily Buzz limit. `[]`: dark for everyone until
   // the Flipt flag turns it on; the server twin `isAppDailyLimitRaiseEnabled` gates the procedures.
   appDailyLimitRaise: { availability: [], fliptKey: 'app-daily-limit-raise' },
+  // Publish an app's outputs to its shared grid without asking, per app, opt-in. `[]`: dark for
+  // everyone until the Flipt flag turns it on; the server twin `isAppPublishStandingConsentEnabled`
+  // gates the publish without asking and the opt-in write.
+  appPublishStandingConsent: { availability: [], fliptKey: 'app-publish-standing-consent' },
   // 🔴 THE PRIVATE-RUN SURFACE HAS NO ENTRY HERE, DELIBERATELY — do not "complete the
   // set" by adding one. Its gate is the server accessor `isAppBlocksPrivateRunEnabled`
   // (`app-blocks-flag.ts`), which reads the `app-blocks-private-run-enabled` Flipt key
