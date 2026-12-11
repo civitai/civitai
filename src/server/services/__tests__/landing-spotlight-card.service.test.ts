@@ -124,12 +124,8 @@ const input = (overrides: Record<string, unknown> = {}) =>
   createSpotlightCardSchema.parse(fields(overrides));
 const create = async (fields: Record<string, unknown> = {}) =>
   createSpotlightCard(input({ cover: await seedImage(), ...fields }), AS_MOD, { db });
-const enable = (card: { id: number; updatedAt: Date }, who = SESSION) =>
-  enableSpotlightCard(
-    { id: card.id, updatedAt: card.updatedAt },
-    { caller: who, csamReview: false },
-    { db }
-  );
+const enable = (card: { id: number; updatedAt: Date }) =>
+  enableSpotlightCard({ id: card.id, updatedAt: card.updatedAt }, { csamReview: false }, { db });
 const shown = async (surface: 'Models' | 'Music' = 'Models') =>
   (await getSpotlightCards({ surface }, db)).map((card) => card.title);
 
@@ -146,16 +142,16 @@ beforeEach(async () => {
 });
 
 describe('putting a card live', () => {
-  it('creates it offline and lets an agent put it live at the reviewed version', async () => {
+  it('creates it offline and puts it live only at the reviewed version', async () => {
     const card = await create();
     expect(card).toMatchObject({ live: false, skipReason: null, enabled: false });
     expect(await shown()).toEqual([]);
 
     await expect(
-      enable({ id: card.id, updatedAt: new Date(card.updatedAt.getTime() - 1000) }, AGENT)
+      enable({ id: card.id, updatedAt: new Date(card.updatedAt.getTime() - 1000) })
     ).rejects.toThrow(/changed since you loaded it/);
 
-    const live = await enable(card, AGENT);
+    const live = await enable(card);
 
     expect(live).toMatchObject({ live: true, heroPosition: 1 });
     await vi.waitFor(async () => expect(await shown()).toEqual(['Launch week']));

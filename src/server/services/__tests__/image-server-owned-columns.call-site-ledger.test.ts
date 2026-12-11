@@ -88,6 +88,9 @@ const SCHEMA_REFERENCE_LEDGER: Record<string, Partial<Record<SchemaName, number>
   'src/server/schema/challenge.schema.ts': { imageReferenceInputSchema: 3 },
   'src/server/schema/creator-service.schema.ts': { imageReferenceInputSchema: 2 },
   'src/server/schema/user-profile.schema.ts': { imageReferenceInputSchema: 5 },
+  // Landing spotlight card cover, on moderator-only routes: an `id` must be a moderator's or the
+  // official account's upload (resolveCover's assertStaffUpload).
+  'src/server/schema/landing-spotlight-card.schema.ts': { imageReferenceInputSchema: 2 },
   // storyline.update's cover and banner uploads: no `id`, so always a new image of the caller's.
   'src/server/schema/storyline.schema.ts': { imageInputSchema: 2 },
   // collection.upsert cover (a reference any collection manager may set; see
@@ -377,6 +380,12 @@ const COVER_RESOLVER_CALLER_LEDGER: Record<
   // A starting image may name an existing row: a creator's must be their own image, a moderator's
   // may be anyone's (isModerator comes from the session, not the input).
   'src/server/services/crucible.service.ts#resolveStartingImages': {
+    calls: 1,
+    decision: 'assertOwnership',
+  },
+  // Landing spotlight card cover (moderator-only routes): an uploaded cover becomes the moderator's
+  // own image; an existing id passes assertStaffUpload, a moderator's or the official account's upload.
+  'src/server/services/landing-spotlight-card.service.ts#resolveCover': {
     calls: 1,
     decision: 'assertOwnership',
   },
@@ -767,6 +776,16 @@ const IMAGE_FK_WRITE_LEDGER: Record<
   'src/server/services/image.service.ts#updateImageNsfwLevel': {
     writes: ['imageId: id'],
     decision: 'subject',
+  },
+  // The v2 card cover: what resolveCover (resolveCoverImageId, assertStaffUpload for an existing id)
+  // returned, on the /api/mod/landing-spotlight-card create and update routes.
+  'src/server/services/landing-spotlight-card.service.ts#createSpotlightCard': {
+    writes: ['coverImageId'],
+    decision: 'resolver',
+  },
+  'src/server/services/landing-spotlight-card.service.ts#updateSpotlightCard': {
+    writes: ['coverImageId'],
+    decision: 'resolver',
   },
   // Called only from the /api/mod/landing-spotlight create route; assertCover also requires the
   // official account's public PG image on that model.

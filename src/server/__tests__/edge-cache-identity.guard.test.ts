@@ -191,8 +191,9 @@ export function procedureWrapsEdgeCache(block: string, aliases: Set<string>): bo
  * edge TTL based on who is calling. Four spellings exist today:
  *   - `noEdgeCache({ authedOnly: true })` — skips caching for logged-in callers.
  *   - `noEdgeCache()`                     — blanket; kills edge caching outright.
- *   - a local middleware `.use(name)` whose `cache.skip` VALUE is read off `ctx.user`
- *     (`model.router.ts`'s `skipEdgeCache` once #4347 lands).
+ *   - a middleware `.use(name)` whose `cache.skip` VALUE is read off `ctx.user`
+ *     (`edgeCacheSignedOutOnly`, imported from `middleware.trpc.ts`; a middleware defined
+ *     in the router file is read from there, an imported one from its module).
  *   - a local middleware `.use(name)` that sets a CONSTANT `cache.skip` behind an
  *     identity GUARD — `if (!ctx.user?.isModerator) return next();` then
  *     `next({ ctx: { …, cache: { …ctx.cache, skip: true } } })`. This is
@@ -216,7 +217,12 @@ export function procedureWrapsEdgeCache(block: string, aliases: Set<string>): bo
  *     Treating a conditional as an opt-out would silently exempt the caller-varying
  *     path it does not cover.
  */
-export function callerAwareOptOut(block: string, routerContent: string): string | null {
+export function callerAwareOptOut(
+  block: string,
+  routerContent: string,
+  /** Source of the module a `.use(name)` middleware is imported from, when it is not local. */
+  importedSource: (name: string) => string | null = () => null
+): string | null {
   if (/noEdgeCache\(\s*\{\s*authedOnly/.test(block)) return 'noEdgeCache({authedOnly})';
   if (/noEdgeCache\(\s*\)/.test(block)) return 'noEdgeCache()';
   // A locally-defined middleware referenced only by name.
@@ -225,9 +231,16 @@ export function callerAwareOptOut(block: string, routerContent: string): string 
   while ((m = useRe.exec(block))) {
     const name = m[1];
     const defRe = new RegExp(`(?:const|let|var)\\s+${name}\\s*(?::[^=]+)?=\\s*middleware\\(`);
-    const def = defRe.exec(routerContent);
+    // A shared middleware (`edgeCacheSignedOutOnly` in middleware.trpc.ts) is judged by the
+    // same rules as a local one, read from the module it is imported from.
+    let source = routerContent;
+    let def = defRe.exec(source);
+    if (!def) {
+      source = importedSource(name) ?? '';
+      def = defRe.exec(source);
+    }
     if (!def) continue;
-    const body = balancedFrom(routerContent, def.index + def[0].length - 1);
+    const body = balancedFrom(source, def.index + def[0].length - 1);
     if (!body) continue;
     // Only an identity-derived `skip` counts. `model.router.ts`'s `skipEdgeCache`
     // computes it from the INPUT (`favorites || hidden`), which does not make the
@@ -616,7 +629,9 @@ export function deriveEdgeCachedProcedures(): { all: Derived[]; missingKey: stri
       all.push({
         path: `${key}.${name}`,
         file,
-        optOut: callerAwareOptOut(block, content),
+        optOut: callerAwareOptOut(block, content, (name) =>
+          imports[name] ? readSource(imports[name]) : null
+        ),
         // Every identity expression the resolver touches, forwarded or not.
         identity: [...new Set(identitySites(handlerText).map((s) => s.expr))].sort(),
         forwards: resolvedForwards,
@@ -899,6 +914,19 @@ describe('parsing primitives (instrument validation)', () => {
       found: true,
       optOut: 'skipEdgeCacheForModerators (skip gated on ctx identity)',
     });
+  });
+
+  it('the real model and landingSpotlight routers are derived as opted-out by the shared edgeCacheSignedOutOnly', () => {
+    // The middleware is imported from middleware.trpc.ts, not defined in either router: if the
+    // derivation stops resolving imports, both procedures fall back into the risky set.
+    const optOuts = deriveEdgeCachedProcedures()
+      .all.filter((d) => d.path === 'model.getLanding' || d.path === 'landingSpotlight.getCards')
+      .map((d) => [d.path, d.optOut])
+      .sort();
+    expect(optOuts).toEqual([
+      ['landingSpotlight.getCards', 'edgeCacheSignedOutOnly (skip from ctx identity)'],
+      ['model.getLanding', 'edgeCacheSignedOutOnly (skip from ctx identity)'],
+    ]);
   });
 
   it('callerAwareOptOut recognises all three spellings and rejects an input-derived skip', () => {
