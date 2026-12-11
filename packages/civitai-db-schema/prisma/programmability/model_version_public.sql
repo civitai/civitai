@@ -1,0 +1,49 @@
+-- model_version_public: every model version that civitai.com lists to a signed-out viewer who is
+-- neither the owner nor a moderator, as ("id", "modelId").
+--
+-- For a read-only consumer (e.g. the models registry origin) that must serve only what the site
+-- serves publicly, without restating the rules. A view runs with its OWNER's rights (do not set
+-- security_invoker), so such a role needs SELECT on this view only: no column grants on the flag
+-- columns below. A new hide flag is a change to this body alone, and every consumer picks it up.
+-- Use it as `mv.id IN (SELECT id FROM model_version_public)` or as a join; it is a plain SELECT
+-- over JOINs (no DISTINCT, no aggregate, no function call besides now()) so the planner inlines it.
+--
+-- Gates, the site's anonymous arm (paths from the repo root):
+-- - model published, not private, not taken down, not POI: getModelsRaw
+--   (src/server/services/model.service.ts), modelNotWithheldSql (src/server/utils/model-withheld.ts),
+--   OWNER_ONLY_LISTING_AVAILABILITY (src/server/utils/listing-availability.ts), poiModelVisibleSql
+--   (src/server/utils/poi-model-visibility.ts).
+-- - version published, release time passed (or none recorded), not private: canViewModelVersionStatus
+--   (src/server/common/model-version-visibility.ts) and filterViewableModelVersions
+--   (src/server/services/model-version-visibility.service.ts), as the model page and the by-id reads
+--   apply them.
+-- - model not soft-deleted. Redundant with status today (a delete sets status 'Deleted', a publish
+--   clears "deletedAt"), kept so a row left half-written stays hidden.
+-- Stricter than the site's listing, which does not read these; other public surfaces do, and the
+-- consumer this was written for already applied them:
+-- - not unlisted, not a ToS violation, not minor-flagged (the site hides minor-flagged models only
+--   at mature browsing levels); the owner is not deleted or banned (a ban unpublishes the owner's
+--   models unless the moderator opts out).
+-- Left to the consumer, because they depend on the viewer's settings: the browsing level
+-- ("nsfwLevel", "nsfw", mature-restricted base models), hidden users/models/tags, blocked users.
+-- Not here either: usage gates (paid or early access, usageControl, weights locks), which decide
+-- what a viewer may download, not whether the version is listed.
+-- model-version-public.pglite.test.ts pins each gate.
+CREATE OR REPLACE VIEW model_version_public AS
+SELECT mv.id, mv."modelId"
+FROM "ModelVersion" mv
+JOIN "Model" m ON m.id = mv."modelId"
+JOIN "User" u ON u.id = m."userId"
+WHERE m.status = 'Published'
+  AND m."deletedAt" IS NULL
+  AND m.availability <> 'Private'
+  AND m.mode IS DISTINCT FROM 'TakenDown'
+  AND NOT m.poi
+  AND NOT m.unlisted
+  AND NOT m."tosViolation"
+  AND NOT m.minor
+  AND mv.status = 'Published'
+  AND mv.availability <> 'Private'
+  AND (mv."publishedAt" IS NULL OR mv."publishedAt" <= now())
+  AND u."deletedAt" IS NULL
+  AND u."bannedAt" IS NULL;
