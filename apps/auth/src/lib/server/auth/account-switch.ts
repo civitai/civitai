@@ -24,8 +24,8 @@ type SwitchLocals = Pick<App.Locals, 'user' | 'session' | 'impersonatedBy'>;
 
 export type ChooserAccount = {
   userId: number;
-  username?: string | null;
-  image?: string | null;
+  username?: string;
+  image?: string;
   /** Absent for the active account when it is shown without being in the list. */
   lastSwitchedAt?: number;
   active: boolean;
