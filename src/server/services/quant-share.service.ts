@@ -9,9 +9,9 @@ import {
   internalOrchestratorClient,
 } from '~/server/services/orchestrator/client';
 import { isQuantStudioOn } from '~/server/services/quant-studio.service';
+import { TRPCError } from '@trpc/server';
 import {
   isPrismaUniqueViolation,
-  throwAuthorizationError,
   throwBadRequestError,
   throwConflictError,
   throwNotFoundError,
@@ -30,6 +30,9 @@ import type { SessionUser } from '~/types/session';
 /** The orchestrator keeps a quant for this long after it was last made or touched. */
 const BLOB_TTL_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+// 403, not 401: the caller is signed in, so a client must not take it as an expired session.
+const forbidden = (message: string) => new TRPCError({ code: 'FORBIDDEN', message });
 
 type QuantBlob = { id: string; available: boolean; url?: string | null; size?: number };
 
@@ -70,8 +73,7 @@ export async function shareQuant({
   user: SessionUser;
   req: NextApiRequest;
 }) {
-  if (!(await isQuantStudioOn(user)))
-    throw throwAuthorizationError('Quant Studio is not available');
+  if (!(await isQuantStudioOn(user))) throw forbidden('Quant Studio is not available');
 
   const token = await getOrchestratorToken(user.id);
   const workflow = await getWorkflow({
@@ -85,7 +87,7 @@ export async function shareQuant({
   const modelVersionId = versionIdFromAir(step.input.model);
   if (!modelVersionId) throw throwBadRequestError('Only quants of Civitai models can be shared');
   if (!(await mayDownloadModelVersion(modelVersionId, user)))
-    throw throwAuthorizationError('You cannot share quants of this model');
+    throw forbidden('You cannot share quants of this model');
 
   const files = await dbRead.modelFile.findMany({
     where: { modelVersionId },
@@ -159,7 +161,7 @@ export async function removeQuantShare({ id, user }: { id: number; user: Session
   });
   if (!share) throw throwNotFoundError('No shared quant with that id');
   if (!user.isModerator && share.modelVersion.model.userId !== user.id)
-    throw throwAuthorizationError('Only the creator of this model or a moderator can remove it');
+    throw forbidden('Only the creator of this model or a moderator can remove it');
   await dbWrite.quantShare.update({
     where: { id },
     data: { status: 'removed', removedAt: new Date(), removedBy: user.id },
