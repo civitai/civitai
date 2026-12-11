@@ -44,8 +44,8 @@ const PUBLIC_PATHS = new Set([
 const FORBIDDEN_REDIRECT = 'https://civitai.com';
 
 // A signed-in user who isn't in the closed-beta segment (see `isTrainingStudioAllowed`) gets this instead
-// of the app — a plain page, not a redirect, since re-login can't help. Self-contained (the hook runs
-// before SvelteKit rendering).
+// of the app, with a way to switch to another account. Self-contained (the hook runs before SvelteKit
+// rendering).
 const closedBetaPage = (switchUrl: string) =>
   new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8" />

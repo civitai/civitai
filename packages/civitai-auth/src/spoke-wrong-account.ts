@@ -47,7 +47,7 @@ export function wrongAccountHtml(opts: WrongAccountPageOptions): string {
 
 /**
  * The answer to a guard `forbidden` (signed in, but this account can't use the app). A page load gets the
- * wrong-account page; every other request keeps the `303` to `backUrl` it has always had.
+ * wrong-account page; every other request gets a `303` to `backUrl`.
  */
 export function spokeForbiddenResponse(
   request: Request,

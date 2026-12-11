@@ -47,4 +47,21 @@ describe('spokeForbiddenResponse', () => {
     expect(html).not.toContain('<img');
     expect(html).toContain("&lt;img src=x onerror=alert(1)&gt; can't use Moderator");
   });
+
+  it('a HEAD page load gets the 403 with no body', async () => {
+    const res = spokeForbiddenResponse(
+      req('/', { method: 'HEAD', headers: { 'sec-fetch-mode': 'navigate' } }),
+      opts
+    );
+    expect(res.status).toBe(403);
+    expect(await res.text()).toBe('');
+  });
+
+  it('without a username the page names no one', async () => {
+    const res = spokeForbiddenResponse(req('/', { headers: { accept: 'text/html' } }), {
+      ...opts,
+      username: null,
+    });
+    expect(await res.text()).toContain("This account can't use Moderator");
+  });
 });
