@@ -1,6 +1,8 @@
+import { TRAINING_RUN_WITHHELD_CODE } from '@civitai/shared/training-options';
 import {
   archiveForSessionUser,
   STUDIO_EPOCH_ARCHIVE_RATE_LIMIT,
+  TrainingRunWithheldError,
 } from '~/server/services/training-studio-epoch-archive.service';
 import { studioEpochArchiveSchema } from '~/server/schema/training-studio-epoch-archive.schema';
 import { AuthedEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
@@ -33,6 +35,8 @@ export default AuthedEndpoint(
         )
       );
     } catch (e) {
+      if (e instanceof TrainingRunWithheldError)
+        return res.status(403).json({ error: e.message, code: TRAINING_RUN_WITHHELD_CODE });
       return handleEndpointError(res, e);
     }
   },

@@ -17,6 +17,13 @@ import {
 } from '~/server/utils/errorHandling';
 import { usageLimits, type UsageLimitRef } from '~/shared/constants/usage-limits';
 
+/** A withheld run's refusal; the endpoint answers it as 403 with `TRAINING_RUN_WITHHELD_CODE`. */
+export class TrainingRunWithheldError extends TRPCError {
+  constructor() {
+    super({ code: 'FORBIDDEN', message: "This training's files aren't available." });
+  }
+}
+
 /**
  * Training Studio's "download all" checkpoint zips, built on the site's own orchestrator credential
  * (as the Studio's auto-label is) so the user is not charged for the archive step. That credential
@@ -148,9 +155,7 @@ export async function createStudioEpochArchive(
   const workflow = await deps.readWorkflow(userId, workflowId);
   if (!workflow) throw throwNotFoundError('Training not found');
   assertArchivableParts(workflow, parts);
-  if (await deps.isWithheld(userId, workflowId, isModerator))
-    // FORBIDDEN (403): the Studio reads a 403 as withheld; UNAUTHORIZED would answer 401.
-    throw new TRPCError({ code: 'FORBIDDEN', message: "This training's files aren't available." });
+  if (await deps.isWithheld(userId, workflowId, isModerator)) throw new TrainingRunWithheldError();
 
   const archives: Array<BlobArchiveOutput & { archiveName: string }> = [];
   for (const { entries, archiveName } of parts)

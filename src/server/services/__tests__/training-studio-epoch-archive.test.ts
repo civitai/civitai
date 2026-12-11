@@ -6,6 +6,7 @@ import {
   createStudioEpochArchive,
   isWithheldVia,
   STUDIO_EPOCH_ARCHIVE_RATE_LIMIT,
+  TrainingRunWithheldError,
 } from '~/server/services/training-studio-epoch-archive.service';
 import { studioEpochArchiveSchema } from '~/server/schema/training-studio-epoch-archive.schema';
 
@@ -129,16 +130,19 @@ describe('createStudioEpochArchive', () => {
 describe('a withheld run', () => {
   it('refuses a taken-down, deleted or weights-locked run its checkpoints', async () => {
     const { archive, isWithheld, run } = setup(trainingRun, true);
-    await expect(run([part('ckpt-1.safetensors')])).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // The endpoint answers only this error with the withheld code the Studio keys on.
+    await expect(run([part('ckpt-1.safetensors')])).rejects.toBeInstanceOf(
+      TrainingRunWithheldError
+    );
     expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', false);
     expect(archive).not.toHaveBeenCalled();
   });
 
   it("asks a moderator's check with the moderator flag, and still refuses what it withholds", async () => {
     const { archive, isWithheld, run } = setup(trainingRun, true);
-    await expect(run([part('ckpt-1.safetensors')], true)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
+    await expect(run([part('ckpt-1.safetensors')], true)).rejects.toBeInstanceOf(
+      TrainingRunWithheldError
+    );
     expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', true);
     expect(archive).not.toHaveBeenCalled();
   });

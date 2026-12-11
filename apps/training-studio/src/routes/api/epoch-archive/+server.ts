@@ -8,7 +8,7 @@ import {
   RunNotFoundError,
 } from '$lib/orchestrator-core';
 import { askerOf, assertNotWithheld, RunWithheldError } from '$lib/server/withheld';
-import { mainAppEpochArchive } from '$lib/server/main-app-epoch-archive';
+import { MainAppRefusalError, mainAppEpochArchive } from '$lib/server/main-app-epoch-archive';
 import { textCheckCookie } from '$lib/server/text-check';
 
 // POST — it builds archives, so it must not be a prefetchable GET.
@@ -26,6 +26,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
   } catch (err) {
     if (err instanceof RunNotFoundError) error(404, 'Training not found.');
     if (err instanceof RunWithheldError) error(403, err.message);
+    if (err instanceof MainAppRefusalError) error(err.status, err.message);
     if (err instanceof NothingToArchiveError)
       error(
         409,
