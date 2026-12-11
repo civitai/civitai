@@ -120,6 +120,7 @@ async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Sess
       if (result && 'tokenScope' in result) {
         req.context.tokenScope = result.tokenScope;
         req.context.buzzLimit = (result as any).buzzLimit ?? null;
+        req.context.buzzLimitSource = (result as any).buzzLimitSource ?? null;
         req.context.apiKeyId = (result as any).apiKeyId ?? null;
         req.context.apiKeyType = (result as any).apiKeyType ?? null;
         req.context.subject = (result as any).subject ?? null;
