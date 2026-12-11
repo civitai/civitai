@@ -4,6 +4,10 @@ import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-tok
 import type { StudioEpochArchiveInput } from '~/server/schema/training-studio-epoch-archive.schema';
 import { createBlobArchive } from '~/server/services/orchestrator/blobArchive';
 import { createOrchestratorClient } from '~/server/services/orchestrator/client';
+import {
+  finishedEpochCheckpoints,
+  type AnyEpoch,
+} from '~/server/services/orchestrator/training/training-epoch-blobs';
 import { studioWithheldWorkflowIds } from '~/server/services/orchestrator/training/studio-withheld';
 import { TRPCError } from '@trpc/server';
 import {
@@ -44,8 +48,8 @@ type WorkflowLike = {
 };
 
 /**
- * The checkpoint blobs a Training Studio run produced: the available `model` blob of every epoch in
- * its `training` steps' output. Empty for anything that is not a training run.
+ * The checkpoint blob ids a training run produced: the shared finished-checkpoint rule over its
+ * `training` steps, narrowed to epochs marked available. Empty for anything that is not a training run.
  */
 export function trainingRunCheckpointBlobIds(workflow: WorkflowLike): Set<string> {
   const ids = new Set<string>();
@@ -54,10 +58,14 @@ export function trainingRunCheckpointBlobIds(workflow: WorkflowLike): Set<string
     if (step?.$type !== 'training') continue;
     const epochs = (step.output as { epochs?: unknown } | undefined)?.epochs;
     if (!Array.isArray(epochs)) continue;
-    for (const epoch of epochs) {
-      const model = (epoch as { model?: { id?: unknown; available?: unknown } } | null)?.model;
-      if (model?.available && typeof model.id === 'string') ids.add(model.id);
-    }
+    // Stricter than the shared rule on this gate: only an epoch marked available, by its model id.
+    const strict = (epochs as AnyEpoch[]).flatMap((e) =>
+      e?.model?.available && typeof e.model.id === 'string'
+        ? [{ model: { id: e.model.id, available: true } } as AnyEpoch]
+        : []
+    );
+    for (const checkpoint of finishedEpochCheckpoints(strict))
+      for (const key of checkpoint.keys) ids.add(key);
   }
   return ids;
 }
@@ -83,7 +91,7 @@ export function assertArchivableParts(
 
 type Deps = {
   readWorkflow: (userId: number, workflowId: string) => Promise<WorkflowLike | undefined>;
-  /** Taken down, deleted by a moderator, or weights-locked: the Studio withholds such a run's epochs. */
+  /** Taken down, deleted by anyone but its owner, or weights-locked: the Studio withholds such a run's epochs. */
   isWithheld: (userId: number, workflowId: string, isModerator: boolean) => Promise<boolean>;
   archive: typeof createBlobArchive;
 };
@@ -111,6 +119,21 @@ const defaultDeps: Deps = {
   isWithheld: isWithheldVia(studioWithheldWorkflowIds),
   archive: createBlobArchive,
 };
+
+/** The endpoint's work for the session user: one rate-limit attempt per part, then the archives.
+ *  Moderator status comes from the session, never the request. */
+export async function archiveForSessionUser(
+  user: { id: number; isModerator?: boolean },
+  input: StudioEpochArchiveInput,
+  claim: () => Promise<() => Promise<unknown>>,
+  deps: Deps = defaultDeps
+) {
+  await claimArchiveAttempts(input.parts.length, claim);
+  return createStudioEpochArchive(
+    { ...input, userId: user.id, isModerator: !!user.isModerator },
+    deps
+  );
+}
 
 export async function createStudioEpochArchive(
   {

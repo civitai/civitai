@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import {
+  archiveForSessionUser,
   claimArchiveAttempts,
   createStudioEpochArchive,
   isWithheldVia,
@@ -139,6 +140,56 @@ describe('a withheld run', () => {
       code: 'FORBIDDEN',
     });
     expect(isWithheld).toHaveBeenCalledWith(7, 'wf-1', true);
+    expect(archive).not.toHaveBeenCalled();
+  });
+});
+
+describe('the endpoint for the session user', () => {
+  const deps = () => ({
+    readWorkflow: vi.fn(async () => trainingRun),
+    isWithheld: vi.fn(async () => false),
+    archive: vi.fn(async () => ({ url: 'u', entryCount: 1 })) as never,
+  });
+  const record = vi.fn(async () => undefined);
+  const claim = vi.fn(async () => record);
+  // A request that claims moderator status for itself.
+  const input = {
+    workflowId: 'wf-1',
+    parts: [part('ckpt-1.safetensors'), part('ckpt-2.safetensors')],
+    isModerator: true,
+  } as never;
+
+  it('takes moderator status from the session, never the request', async () => {
+    const user = deps();
+    await archiveForSessionUser({ id: 7 }, input, claim, user);
+    expect(user.isWithheld).toHaveBeenCalledWith(7, 'wf-1', false);
+
+    const mod = deps();
+    await archiveForSessionUser({ id: 7, isModerator: true }, input, claim, mod);
+    expect(mod.isWithheld).toHaveBeenCalledWith(7, 'wf-1', true);
+  });
+
+  it('claims one rate-limit attempt per part before any archive', async () => {
+    claim.mockClear();
+    const d = deps();
+    await archiveForSessionUser({ id: 7 }, input, claim, d);
+    expect(claim).toHaveBeenCalledTimes(2);
+    expect(claim.mock.invocationCallOrder[1]).toBeLessThan(
+      (d.archive as unknown as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
+    );
+  });
+});
+
+describe('an epoch the run never marked available', () => {
+  it('is refused, though the shared rule would count it', async () => {
+    const run = {
+      tags: ['training'],
+      steps: [
+        { $type: 'training', output: { epochs: [{ epochNumber: 1, model: { id: 'ckpt-u' } }] } },
+      ],
+    };
+    const { archive, run: archiveRun } = setup(run);
+    await expect(archiveRun([part('ckpt-u')])).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(archive).not.toHaveBeenCalled();
   });
 });
