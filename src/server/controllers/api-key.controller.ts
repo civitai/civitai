@@ -9,6 +9,7 @@ import type {
 } from '~/server/schema/api-key.schema';
 import {
   deleteApiKey,
+  deleteApiKeys,
   getApiKey,
   getUserApiKeys,
   mintApiKey,
@@ -16,7 +17,10 @@ import {
 } from '~/server/services/api-key.service';
 import { preventReplicationLag } from '~/server/db/db-lag-helpers';
 import { throwDbError, throwNotFoundError } from '~/server/utils/errorHandling';
-import { dbRead } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
+import { trackModActivity } from '~/server/services/moderator.service';
+import { generateSecretHash } from '~/server/utils/key-generator';
 import { RESTRICTED_ACCOUNT_MESSAGE } from '~/server/common/content-restriction';
 import { assertAccountNotRestricted } from '~/server/services/account-restriction.service';
 import { getBuzzSpendForSubjects, type Subject } from '~/server/http/orchestrator/api-key-spend';
@@ -71,9 +75,53 @@ export async function addApiKeyHandler({
     { ...input, userId: user.id },
     { refusalMessage: RESTRICTED_ACCOUNT_MESSAGE, logName: 'add-api-key-closed-account-expire' }
   );
+  if (ctx.impersonatedBy != null)
+    await auditImpersonatedMint(ctx.impersonatedBy, user.id, input.name, apiKey);
   await preventReplicationLag('userApiKeys', user.id);
 
   return apiKey;
+}
+
+/**
+ * Records which moderator created a key while impersonating its owner. A key whose audit row cannot be
+ * written is deleted again, so none is left unattributed.
+ */
+async function auditImpersonatedMint(
+  moderatorId: number,
+  userId: number,
+  name: string,
+  apiKey: string
+) {
+  const hash = generateSecretHash(apiKey);
+  try {
+    // primary: the key was inserted a moment ago.
+    const { id } = await dbWrite.apiKey.findUniqueOrThrow({
+      where: { key: hash },
+      select: { id: true },
+    });
+    await trackModActivity(moderatorId, {
+      entityType: 'user',
+      activity: 'mintApiKeyWhileImpersonating',
+      entityId: userId,
+      details: { apiKeyId: String(id), name },
+    });
+  } catch (error) {
+    // Should the delete fail too, this line is the only record of the key.
+    await deleteApiKeys({ key: hash, userId }).catch((deleteError) =>
+      logToAxiom({
+        type: 'error',
+        name: 'impersonated-api-key-unaudited',
+        userId,
+        moderatorId,
+        error: safeError(deleteError),
+      })
+    );
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'The API key could not be created. Try again.',
+      cause: error,
+    });
+  }
 }
 
 export async function setBuzzLimitHandler({

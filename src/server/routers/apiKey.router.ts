@@ -34,10 +34,7 @@ export const apiKeyRouter = router({
     .meta({ requiredScope: TokenScope.Full, requireFullUserCredential: true })
     .use(refusePersonalApiKeysForKeyManagement)
     .input(addApiKeyInputSchema)
-    .mutation((opts) => {
-      assertNotImpersonating(opts.ctx, "API keys can't be created while impersonating");
-      return addApiKeyHandler(opts);
-    }),
+    .mutation(addApiKeyHandler),
   setBuzzLimit: protectedProcedure
     .meta({ requiredScope: TokenScope.Full, requireFullUserCredential: true })
     .use(refusePersonalApiKeysForKeyManagement)
