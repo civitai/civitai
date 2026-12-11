@@ -2028,6 +2028,13 @@ describe('STAFF ACT-AS — the spend reservation for an impersonated token', () 
     expect(keysWith('system:blocks:private-run-buzz-cap')).toEqual([]);
   });
 
+  it('a staff act-as token missing its impersonation id is refused, nothing reserved', async () => {
+    grant(STAFF_A, 'apb_test');
+    expect(await spendAs(s(STAFF_A, 'apb_test', { impId: undefined }), 500)).toBe(REFUSED);
+    expect(loggedGate()).toEqual(['not a staff act-as token']);
+    expect(keysWith('system:blocks:private-run-buzz-cap')).toEqual([]);
+  });
+
   it('a moderator taken off the list mid-session is refused', async () => {
     grant(STAFF_A, 'apb_test');
     envMock.set({ STAFF_ACT_AS_MODERATORS: [] });
