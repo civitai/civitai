@@ -714,6 +714,16 @@ describe('🔴 round 4 — never-rated delivery is gated on exactly what it clai
     expect(JSON.stringify(snap)).not.toContain('tv.mp4');
   });
 
+  it('a delivered video names its kind, as the listing does', () => {
+    const snap = snapshotFromWorkflow(
+      step('videoGen', { engine: 'wan' }, { video: { ...video, nsfwLevel: 'pg' } }),
+      SFW
+    );
+    expect(snap.outputs).toStrictEqual([
+      { url: 'https://cdn/tv.mp4', nsfwLevel: 'pg', kind: 'video' },
+    ]);
+  });
+
   it('only a VIDEO is delivered: an unrated image from a kling videoGen step is held', () => {
     const snap = snapshotFromWorkflow(
       step('videoGen', { engine: 'kling' }, { images: [image('ki', null)] }),

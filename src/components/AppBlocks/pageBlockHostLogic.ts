@@ -643,11 +643,11 @@ export function resolvePublishGenerationOutputsRequest(
 
 export type PublishOutputKind = 'image' | 'video';
 
-/** Each workflow's output kinds by position, as one queryAppWorkflows result reports them. */
+/** Each workflow's output kinds by position, from a queryAppWorkflows result or a polled snapshot. */
 export type PublishOutputKinds = Map<string, (PublishOutputKind | undefined)[]>;
 
 /**
- * Remember the server-reported `kind` of every output position in a queryAppWorkflows result,
+ * Remember the server-reported `kind` of every output position in `result.workflows`,
  * so the publish confirm can say what it publishes. Only a succeeded workflow is remembered: a
  * running one can still gain outputs ahead of a position. Anything malformed is skipped.
  */
@@ -696,10 +696,8 @@ export async function learnPublishOutputKinds(
   const polls = [...unknown].map((workflowId) =>
     Promise.resolve()
       .then(() => poll(workflowId))
-      .then(
-        (snapshot) => rememberOutputKinds(kinds, { workflows: [snapshot] }),
-        () => undefined
-      )
+      .then((snapshot) => rememberOutputKinds(kinds, { workflows: [snapshot] }))
+      .catch(() => undefined)
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([

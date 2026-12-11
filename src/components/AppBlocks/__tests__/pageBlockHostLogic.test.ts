@@ -2568,6 +2568,14 @@ describe('learnPublishOutputKinds: the confirm names outputs the host has not li
     expect(describePublishSelection(portrait, kinds)).toBe('1 image');
   });
 
+  it('a polled clip reads "1 clip"', async () => {
+    const kinds: PublishOutputKinds = new Map();
+    await learnPublishOutputKinds(portrait, kinds, () =>
+      Promise.resolve({ ...succeeded, outputs: [{ url: 'v', kind: 'video' }] })
+    );
+    expect(describePublishSelection(portrait, kinds)).toBe('1 clip');
+  });
+
   it('does not poll when every selected kind is known', async () => {
     const kinds: PublishOutputKinds = new Map([['stored', ['image']]]);
     const poll = vi.fn();
