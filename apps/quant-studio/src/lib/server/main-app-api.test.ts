@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mayQuantize, shareQuant } from './main-app-api';
+import { mayQuantize, readVersion, shareQuant } from './main-app-api';
 
 const fetchMock = vi.fn<typeof fetch>();
 vi.stubGlobal('fetch', fetchMock);
@@ -9,6 +9,18 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const askedPermission = (call: number) =>
   new URL(String(fetchMock.mock.calls[call]![0])).searchParams.get('permission');
+
+describe('readVersion', () => {
+  it('reads a 404 as a version the user cannot see', async () => {
+    fetchMock.mockResolvedValueOnce(json({ error: 'Model not found' }, 404));
+    await expect(readVersion('t', 20)).resolves.toBeNull();
+  });
+
+  it('throws on a rejected token rather than calling the version missing', async () => {
+    fetchMock.mockResolvedValueOnce(json({ error: 'Unauthorized' }, 401));
+    await expect(readVersion('t', 20)).rejects.toThrow('401');
+  });
+});
 
 describe('mayQuantize', () => {
   it('uses the Quantize answer when the main app gives one', async () => {

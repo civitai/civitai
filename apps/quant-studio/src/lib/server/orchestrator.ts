@@ -1,3 +1,4 @@
+import { error as kitError } from '@sveltejs/kit';
 import {
   createCivitaiClient,
   getWorkflow,
@@ -96,7 +97,11 @@ export async function listQuants(token: string): Promise<QuantRow[]> {
 
 /** One of the caller's quants; null when the orchestrator has no such workflow for this token. */
 export async function getQuant(token: string, workflowId: string): Promise<QuantRow | null> {
-  const { data, response } = await getWorkflow({ client: client(token), path: { workflowId } });
+  const { data, response } = await getWorkflow({
+    client: client(token),
+    path: { workflowId },
+    query: { hideMatureContent: false },
+  });
   if (!data) {
     if (response?.status === 404) return null;
     throw new OrchestratorError('Could not read this quant.', response?.status);
@@ -104,9 +109,25 @@ export async function getQuant(token: string, workflowId: string): Promise<Quant
   return workflowToQuant(data);
 }
 
+/** One of the caller's quants, or the HTTP error a route should answer with. */
+export async function requireQuant(token: string, workflowId: string): Promise<QuantRow> {
+  let row: QuantRow | null;
+  try {
+    row = await getQuant(token, workflowId);
+  } catch (err) {
+    if (err instanceof OrchestratorError) kitError(502, `${err.message} Try again in a minute.`);
+    throw err;
+  }
+  if (!row) kitError(404, 'Quant not found.');
+  return row;
+}
+
 /** A fresh signed URL for a ready quant's file, from the blob refresh route, which also renews the
- *  file's lifetime: downloading through the Studio keeps a used quant alive. */
+ *  file's lifetime: downloading through the Studio keeps a used quant alive. Null only when the
+ *  orchestrator no longer has the file. */
 export async function quantDownloadUrl(token: string, blobId: string): Promise<string | null> {
-  const { data } = await refreshBlob({ client: client(token), path: { blobId } });
-  return data?.url ?? null;
+  const { data, error, response } = await refreshBlob({ client: client(token), path: { blobId } });
+  if (data?.url) return data.url;
+  if (response?.status === 404) return null;
+  throw new OrchestratorError(describeError(error, response?.status), response?.status);
 }

@@ -16,7 +16,17 @@
 
   // The host property can land before or after upgrade. Context must be set during init, so the
   // seam reads through to whichever host is current; nothing renders until one has arrived.
-  let current = $state<HostContext | null>(null);
+  const current: HostContext | null = $derived.by(() => {
+    const h = elementHost;
+    if (!h) return null;
+    return {
+      backend: createBackend((path, init) => h.studioServer(path, init)),
+      civitaiUrl: h.config.civitaiUrl,
+      shareEnabled: h.config.shareEnabled,
+      hrefFor: (loc) => h.hrefFor(loc),
+      navigate: (loc) => h.navigate(loc),
+    };
+  });
   setHostContext({
     get backend() {
       return current!.backend;
@@ -29,19 +39,6 @@
     },
     hrefFor: (loc) => current!.hrefFor(loc),
     navigate: (loc) => current!.navigate(loc),
-  });
-
-  $effect(() => {
-    const h = elementHost;
-    current = h
-      ? {
-          backend: createBackend((path, init) => h.studioServer(path, init)),
-          civitaiUrl: h.config.civitaiUrl,
-          shareEnabled: h.config.shareEnabled,
-          hrefFor: (loc) => h.hrefFor(loc),
-          navigate: (loc) => h.navigate(loc),
-        }
-      : null;
   });
 </script>
 

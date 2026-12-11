@@ -38,8 +38,8 @@ orchestrator token. The element's host contract is `element/host.ts`; `pnpm buil
 bundle to `static/element/`.
 
 Copied from Training Studio until they move to a shared package: `src/lib/server/orchestrator-token.ts`
-(with `redis-atomic.ts`) and the selector scoping in `vite.element.config.ts`. Keep each in step with
-its original.
+(with `redis-atomic.ts`), `main-app.ts` (the main-app origin check), `db.ts`, and the selector scoping
+in `vite.element.config.ts`. Keep each in step with its original.
 
 ## Running it
 

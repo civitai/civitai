@@ -17,9 +17,7 @@
 
   // Re-read the list only while something is converting.
   $effect(() => {
-    if (!running) return;
-    const timer = setInterval(() => void quants.refresh(), POLL_MS);
-    return () => clearInterval(timer);
+    if (running) return quants.poll(POLL_MS);
   });
 
   const newHref = host.hrefFor({ view: 'new' });
@@ -35,10 +33,10 @@
   </div>
 
   {#if quants.error && !quants.value}
-    <p class="text-sm text-red-400">{quants.error}</p>
+    <p class="text-sm text-red-400" role="alert">{quants.error}</p>
     <Button class="mt-2" size="sm" variant="outline" onclick={() => quants.refresh()}>Try again</Button>
   {:else if !quants.value}
-    <p class="text-sm text-dark-2">Loading your quants…</p>
+    <p class="text-sm text-dark-2" role="status">Loading your quants…</p>
   {:else if quants.value.length === 0}
     <div class="rounded-lg border border-dashed border-dark-4 p-10 text-center">
       <h2 class="text-lg font-semibold text-white">No quants yet</h2>
@@ -49,6 +47,11 @@
       <Button class="mt-4" href={newHref}>+ New quant</Button>
     </div>
   {:else}
+    {#if quants.error}
+      <p class="mb-2 text-sm text-red-400" role="alert">
+        Couldn't refresh the list ({quants.error}). Retrying.
+      </p>
+    {/if}
     <div class="grid gap-3">
       {#each quants.value as row (row.workflowId)}
         <QuantCard {row} />

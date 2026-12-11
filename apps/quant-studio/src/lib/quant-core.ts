@@ -76,7 +76,8 @@ const QUANTIZABLE_TYPES = new Set(['Checkpoint']);
 export function toQuantSource(
   version: VersionResponse
 ): { ok: true; source: QuantSource } | { ok: false; reason: 'not-quantizable' } {
-  const primary = version.files.find((f) => f.primary) ?? version.files[0];
+  // The submit names only the version, so the check must be about the file the orchestrator takes.
+  const primary = version.files.find((f) => f.primary);
   const fp = primary?.metadata?.fp;
   if (
     !primary ||
@@ -132,7 +133,7 @@ export function quantWorkflowBody(source: QuantSource, format: ModelQuantization
   };
 }
 
-export type QuantState = 'running' | 'ready' | 'expired' | 'failed';
+export type QuantState = 'running' | 'ready' | 'expired' | 'blocked' | 'failed';
 
 export interface QuantRow {
   workflowId: string;
@@ -166,7 +167,7 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
         status?: string;
         estimatedProgressRate?: number | null;
         input?: { format?: string };
-        output?: { model?: { id?: string; available?: boolean } };
+        output?: { model?: { id?: string; available?: boolean; blockedReason?: string | null } };
       }
     | undefined;
   if (!workflow.id || !step) return null;
@@ -176,7 +177,9 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
   const blob = step.output?.model;
   const state: QuantState =
     status === 'succeeded'
-      ? blob?.available === false
+      ? blob?.blockedReason
+        ? 'blocked'
+        : blob?.available === false
         ? 'expired'
         : 'ready'
       : RUNNING.has(status)

@@ -1,16 +1,25 @@
 import { error, json } from '@sveltejs/kit';
-import { getQuant, quantDownloadUrl } from '$lib/server/orchestrator';
+import { OrchestratorError, quantDownloadUrl, requireQuant } from '$lib/server/orchestrator';
 import { requireToken } from '$lib/server/token';
 import type { RequestHandler } from './$types';
+
+const EXPIRED = 'This quant expired. Re-create it to download it again.';
 
 // POST, not a GET redirect: the web component reaches this through its host, so it needs the URL back.
 export const POST: RequestHandler = async ({ params, locals }) => {
   const token = await requireToken(locals);
-  const row = await getQuant(token, params.id);
-  if (!row) error(404, 'Quant not found.');
-  if (row.state === 'expired') error(410, 'This quant expired. Re-create it to download it again.');
+  const row = await requireQuant(token, params.id);
+  if (row.state === 'expired') error(410, EXPIRED);
+  if (row.state === 'blocked') error(403, 'This quant was blocked and cannot be downloaded.');
   if (row.state !== 'ready' || !row.blobId) error(409, "This quant isn't ready yet.");
-  const url = await quantDownloadUrl(token, row.blobId);
-  if (!url) error(410, 'This quant expired. Re-create it to download it again.');
+  let url: string | null;
+  try {
+    url = await quantDownloadUrl(token, row.blobId);
+  } catch (err) {
+    if (err instanceof OrchestratorError)
+      error(502, "Couldn't prepare the download. Try again in a minute.");
+    throw err;
+  }
+  if (!url) error(410, EXPIRED);
   return json({ url });
 };

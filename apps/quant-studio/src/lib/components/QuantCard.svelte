@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Button } from '@civitai/ui/components/ui/button/index.js';
+  import { Progress } from '@civitai/ui/components/ui/progress/index.js';
   import { formatLabel, formatSize, type QuantRow } from '$lib/quant-core';
   import { getHost, modelPageUrl } from '$lib/host';
   import { StudioError } from '$lib/backend';
@@ -7,11 +8,18 @@
   let { row }: { row: QuantRow } = $props();
   const host = getHost();
 
-  const STATE_LABEL = { running: 'Converting', ready: 'Ready', expired: 'Expired', failed: 'Failed' };
+  const STATE_LABEL = {
+    running: 'Converting',
+    ready: 'Ready',
+    expired: 'Expired',
+    blocked: 'Blocked',
+    failed: 'Failed',
+  };
   const STATE_CLASS = {
     running: 'bg-blue-500/15 text-blue-300',
     ready: 'bg-emerald-500/15 text-emerald-300',
     expired: 'bg-dark-5 text-dark-2',
+    blocked: 'bg-red-500/15 text-red-300',
     failed: 'bg-red-500/15 text-red-300',
   };
 
@@ -55,7 +63,7 @@
   );
 </script>
 
-<article class="rounded-lg border border-dark-4 bg-dark-6 p-4" data-testid="quant-card">
+<article class="rounded-xl border border-dark-4 bg-dark-6 p-5" data-testid="quant-card">
   <div class="flex flex-wrap items-start justify-between gap-3">
     <div class="min-w-0">
       <h3 class="truncate font-semibold text-white">{row.modelName}</h3>
@@ -73,12 +81,11 @@
 
   {#if row.state === 'running'}
     <div class="mt-3">
-      <div class="h-1.5 overflow-hidden rounded bg-dark-5">
-        <div
-          class="h-full bg-blue-500 transition-all"
-          style="width: {Math.round((row.progress ?? 0.03) * 100)}%"
-        ></div>
-      </div>
+      <Progress
+        class="h-1.5"
+        value={row.progress != null ? Math.round(row.progress * 100) : null}
+        aria-label="Conversion progress"
+      />
       <p class="mt-1 text-xs text-dark-2">
         {row.progress != null ? `${Math.round(row.progress * 100)}% · ` : ''}Running on the
         orchestrator. You can leave this page and find it in My quants.
@@ -91,11 +98,15 @@
           >{downloading ? 'Preparing…' : 'Download'}</Button
         >
         {#if host.shareEnabled && !shareResult?.ok}
-          <Button size="sm" variant="outline" onclick={() => (shareOpen = !shareOpen)}
+          <Button
+            size="sm"
+            variant="outline"
+            aria-expanded={shareOpen}
+            onclick={() => (shareOpen = !shareOpen)}
             >Share on model page</Button
           >
         {/if}
-      {:else if rerun}
+      {:else if rerun && row.state !== 'blocked'}
         <Button size="sm" variant="outline" href={rerun}
           >{row.state === 'expired' ? 'Re-create' : 'Retry'}</Button
         >
@@ -109,11 +120,13 @@
     </div>
     {#if row.state === 'expired'}
       <p class="mt-2 text-xs text-dark-2">Nobody used this quant, so it went away. Re-create it to download it again.</p>
+    {:else if row.state === 'blocked'}
+      <p class="mt-2 text-xs text-dark-2">This quant was blocked, so it can't be downloaded.</p>
     {:else if row.state === 'failed'}
-      <p class="mt-2 text-xs text-dark-2">The conversion failed. A failed run is refunded.</p>
+      <p class="mt-2 text-xs text-dark-2">The conversion failed. Retry it to try again.</p>
     {/if}
     {#if downloadError}
-      <p class="mt-2 text-sm text-red-400">{downloadError}</p>
+      <p class="mt-2 text-sm text-red-400" role="alert">{downloadError}</p>
     {/if}
   {/if}
 
@@ -130,7 +143,7 @@
         <li>Anyone who can download {row.modelName} can download this copy.</li>
       </ul>
       {#if shareResult && !shareResult.ok}
-        <p class="mt-2 text-red-400">{shareResult.message}</p>
+        <p class="mt-2 text-red-400" role="alert">{shareResult.message}</p>
       {/if}
       <div class="mt-3 flex gap-2">
         <Button size="sm" onclick={share} disabled={sharing}

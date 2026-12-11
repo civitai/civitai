@@ -19,7 +19,7 @@ export async function readVersion(
   modelVersionId: number
 ): Promise<VersionResponse | null> {
   const res = await call(token, `/api/v1/model-versions/${modelVersionId}`);
-  if (res.status === 404 || res.status === 401 || res.status === 403) return null;
+  if (res.status === 404) return null;
   if (!res.ok) throw new Error(`model-version read answered HTTP ${res.status}`);
   return (await res.json()) as VersionResponse;
 }

@@ -35,6 +35,14 @@ describe('toQuantSource', () => {
     ['a GGUF file', version({}, 'fp16', 'GGUF')],
     ['a LoRA', version({ model: { name: 'x', type: 'LORA' } })],
     ['a version without an AIR', version({ air: undefined })],
+    [
+      'a version with no primary file',
+      version({
+        files: [
+          { id: 2, sizeKB: 1, primary: false, metadata: { format: 'SafeTensor', fp: 'fp16' } },
+        ],
+      }),
+    ],
   ])('refuses %s', (_label, v) => {
     expect(toQuantSource(v)).toEqual({ ok: false, reason: 'not-quantizable' });
   });
@@ -94,6 +102,17 @@ describe('workflowToQuant', () => {
         workflow({ status: 'succeeded', output: { model: { id: 'b1', available: false } } })
       )
     ).toMatchObject({ state: 'expired', blobId: null });
+  });
+
+  it('reads a finished step whose file was blocked as blocked, not expired', () => {
+    expect(
+      workflowToQuant(
+        workflow({
+          status: 'succeeded',
+          output: { model: { id: 'b1', available: false, blockedReason: 'policy' } },
+        })
+      )
+    ).toMatchObject({ state: 'blocked', blobId: null });
   });
 
   it.each(['failed', 'canceled', 'expired'])('reads a %s step as failed', (status) => {
