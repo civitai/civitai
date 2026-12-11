@@ -125,8 +125,8 @@ describe('a generation card in the per-account history', () => {
     const root = show(
       workflow({
         withheld: [
-          { id: 'b.png', reason: 'tos', nsfwLevel: null },
-          { id: 'c.png', reason: 'SomethingNew', nsfwLevel: null },
+          { id: 'b.png', reason: 'tos', nsfwLevel: null, unserved: null },
+          { id: 'c.png', reason: 'SomethingNew', nsfwLevel: null, unserved: null },
         ],
       })
     );
@@ -150,7 +150,13 @@ describe('a generation card in the per-account history', () => {
 
   it('renders no media or link for a withheld output', () => {
     // The url travels in the payload only if the service leaks it; the card must not draw one anyway.
-    const leaked = { id: 'b.png', reason: 'tos', nsfwLevel: null, url: 'https://blobs/b.png' };
+    const leaked = {
+      id: 'b.png',
+      reason: 'tos',
+      nsfwLevel: null,
+      unserved: null,
+      url: 'https://blobs/b.png',
+    };
     const root = show(workflow({ withheld: [leaked] }));
     expect(root.querySelector('[data-withheld]')).not.toBeNull();
     expect(root.querySelectorAll('img, video, a, [src], [href]')).toHaveLength(0);

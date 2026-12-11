@@ -1,5 +1,6 @@
 <script lang="ts">
   import LookupSearch from '$lib/components/LookupSearch.svelte';
+  import OrchestratorSignInPrompt from '$lib/components/OrchestratorSignInPrompt.svelte';
   import { userLookupUrl } from '$lib/entity-url';
   import { LINK_CLASS } from '$lib/format';
   import type { PageData } from './$types';
@@ -34,6 +35,8 @@
       >. Requests are kept for about 30 days, so an older one is gone; a deleted one is too.
     </p>
   </section>
+{:else if data.request.kind === 'signInRequired'}
+  <OrchestratorSignInPrompt returnTo={data.returnTo} what="this request" />
 {:else if data.request.kind === 'unavailable'}
   <section class="rounded-xl border border-red-500/30 bg-red-500/10 p-5">
     <p class="text-sm text-red-300">

@@ -5,11 +5,18 @@ import { canAccess } from '$lib/server/access';
 import { requireIdParam, requirePermission } from '$lib/server/api-guard';
 import { GENERATION_REQUEST_PATH } from '$lib/server/generation-request';
 import {
+  moderatorOrchestratorFetch,
+  OrchestratorSignInRequired,
+  requireOrchestratorSignIn,
+} from '$lib/server/moderator-orchestrator';
+import { ORCHESTRATOR_SIGN_IN_REQUIRED } from '$lib/orchestrator-sign-in';
+import {
   ORCHESTRATOR_TIMEOUT_MS,
   getUserGeneratedWorkflows,
   getUserWorkflowsByIds,
   isWorkflowSource,
   type GeneratedWorkflow,
+  type ManagerFetch,
 } from '$lib/server/user-workflows.service';
 import { nameWorkflowResources } from '$lib/server/workflow-resources.service';
 
@@ -22,6 +29,19 @@ const PAGES = [...RESTRICTION_PAGES, '/retool/user-lookup'];
 export const GET: RequestHandler = async ({ params, url, locals }) => {
   const userId = requireIdParam(locals, params.userId, PAGES, 'userId');
   requirePermission(locals, 'user.generations.view');
+  // Read as the moderator, signed in to the orchestrator as themselves. Checked up front: the by-id read
+  // fans out into calls that swallow their errors, which would turn a missing sign-in into "unchecked".
+  const moderatorId = locals.user.id;
+  try {
+    await requireOrchestratorSignIn(moderatorId);
+  } catch (e) {
+    if (e instanceof OrchestratorSignInRequired)
+      return json({ error: e.message, code: ORCHESTRATOR_SIGN_IN_REQUIRED }, { status: 401 });
+    console.error('[user-workflows] orchestrator sign-in unavailable', e);
+    return json({ error: 'The orchestrator sign-in is not configured.' }, { status: 503 });
+  }
+  const fetchManager: ManagerFetch = (path, init) =>
+    moderatorOrchestratorFetch(moderatorId, path, init);
   const canOpenRequest = canAccess(locals.user, GENERATION_REQUEST_PATH);
   const present = async (items: GeneratedWorkflow[]) =>
     (await nameWorkflowResources(items)).map((w) =>
@@ -32,7 +52,7 @@ export const GET: RequestHandler = async ({ params, url, locals }) => {
   const ids = url.searchParams.get('ids');
   if (ids !== null) {
     try {
-      const result = await getUserWorkflowsByIds(userId, ids);
+      const result = await getUserWorkflowsByIds(userId, ids, fetchManager);
       return json({ ...result, items: await present(result.items) });
     } catch (e) {
       console.error('[user-workflows] by-id query failed', e);
@@ -54,6 +74,7 @@ export const GET: RequestHandler = async ({ params, url, locals }) => {
       take: take !== undefined && Number.isInteger(take) ? take : undefined,
       cursor,
       source,
+      fetchManager,
     });
     return json({ ...page, items: await present(page.items) });
   } catch (e) {

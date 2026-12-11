@@ -12,7 +12,6 @@ import type { Cookies } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { getRedis } from './redis';
 
-const SIGN_IN_PATH = '/api/auth/orchestrator/authorize';
 const CALLBACK_PATH = '/api/auth/orchestrator/callback';
 const FLOW_COOKIE = 'mods_orchestrator_oauth';
 const FLOW_TTL_SECONDS = 600;
@@ -28,9 +27,9 @@ export class OrchestratorSignInRequired extends Error {
   }
 }
 
-/** Where a page sends a moderator to sign in to the orchestrator, coming back to `returnTo`. */
-export const signInPath = (returnTo: string) =>
-  `${SIGN_IN_PATH}?returnTo=${encodeURIComponent(returnTo)}`;
+/** Where a page sends a moderator to sign in to the orchestrator, coming back to `returnTo`. Client-safe,
+ *  so it lives in `$lib/orchestrator-sign-in` and a panel can build the link itself. */
+export { signInPath } from '$lib/orchestrator-sign-in';
 
 type Client = { id: string; secret: string };
 
@@ -158,6 +157,17 @@ export async function moderatorOrchestratorFetch(
   const res = await fetch(`${base}${path}`, { ...init, headers });
   if (res.status === 401) exchangedTokens.delete(userId);
   return res;
+}
+
+/**
+ * Resolves when the moderator `userId` has an orchestrator sign-in, throwing `OrchestratorSignInRequired`
+ * when not. For a read that fans out into calls that swallow their errors, so the missing sign-in is
+ * still told apart from an orchestrator that did not answer.
+ */
+export async function requireOrchestratorSignIn(userId: number): Promise<void> {
+  const app = client();
+  if (!orchestratorBase() || !app) throw new Error('The orchestrator sign-in is not configured.');
+  await orchestratorToken(app, userId);
 }
 
 type ExchangedToken = { token: string; userId: number; expiresAt: number };

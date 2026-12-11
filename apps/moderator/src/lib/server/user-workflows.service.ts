@@ -428,11 +428,21 @@ function managerBase(): string {
   return base;
 }
 
+/**
+ * A call to the orchestrator's manager API by path. `asService` is the app's own credential; a page
+ * that reads as the signed-in moderator passes `moderatorOrchestratorFetch` bound to them instead.
+ */
+export type ManagerFetch = (path: string, init: RequestInit) => Promise<Response>;
+
+export const asService: ManagerFetch = (path, init) =>
+  orchestratorFetch(`${managerBase()}${path}`, init);
+
 async function queryManagerWorkflows(
   query: URLSearchParams,
-  timeoutMs: number
+  timeoutMs: number,
+  fetchManager: ManagerFetch
 ): Promise<{ items: unknown[] | null; next: string | null }> {
-  const res = await orchestratorFetch(`${managerBase()}/v1/manager/workflows?${query}`, {
+  const res = await fetchManager(`/v1/manager/workflows?${query}`, {
     headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -443,9 +453,14 @@ async function queryManagerWorkflows(
 
 export async function getUserGeneratedWorkflows(
   userId: number,
-  options: { take?: number; cursor?: string | null; source?: WorkflowSource } = {}
+  options: {
+    take?: number;
+    cursor?: string | null;
+    source?: WorkflowSource;
+    fetchManager?: ManagerFetch;
+  } = {}
 ): Promise<GeneratedWorkflowPage> {
-  managerBase();
+  if (!options.fetchManager) managerBase();
   const query = new URLSearchParams({
     UserId: String(userId),
     Take: String(Math.min(Math.max(options.take ?? 20, 1), 100)),
@@ -459,7 +474,11 @@ export async function getUserGeneratedWorkflows(
   let outcome = 'error';
   let body: { items: unknown[] | null; next: string | null };
   try {
-    body = await queryManagerWorkflows(query, ORCHESTRATOR_TIMEOUT_MS);
+    body = await queryManagerWorkflows(
+      query,
+      ORCHESTRATOR_TIMEOUT_MS,
+      options.fetchManager ?? asService
+    );
     outcome = 'ok';
   } catch (e) {
     if (e instanceof Error && e.name === 'TimeoutError') outcome = 'timeout';
@@ -524,9 +543,11 @@ export const splitWorkflowIds = (raw: string): string[] => [
  */
 export async function getUserWorkflowsByIds(
   userId: number,
-  rawIds: string
+  rawIds: string,
+  fetchManager: ManagerFetch = asService
 ): Promise<WorkflowsByIdResult> {
-  managerBase();
+  // Up front, so an unconfigured service credential is an error, not every id "unchecked".
+  if (fetchManager === asService) managerBase();
   let invalid = 0;
   const valid: string[] = [];
   for (const id of splitWorkflowIds(rawIds)) {
@@ -537,20 +558,10 @@ export async function getUserWorkflowsByIds(
   const overCap = valid.length - wanted.length;
   const own = wanted.filter((id) => parseWorkflowId(id)!.ownerId === userId);
 
-  const answers = await mapBounded(
-    own,
-    async (id) => {
-      const { items } = await queryManagerWorkflows(
-        new URLSearchParams({ UserId: String(userId), Take: '1', Cursor: id }),
-        BY_ID_CALL_TIMEOUT_MS
-      );
-      // A 2xx without a list is not an answer about the id, so it must not read as "not found".
-      if (!items) throw new Error('The orchestrator answered without a workflow list.');
-      const match = items.map(readWorkflow).find((w) => w?.id === id);
-      return match ?? null;
-    },
-    { concurrency: BY_ID_CONCURRENCY, budgetMs: BY_ID_BUDGET_MS }
-  );
+  const answers = await mapBounded(own, (id) => getUserWorkflowById(userId, id, fetchManager), {
+    concurrency: BY_ID_CONCURRENCY,
+    budgetMs: BY_ID_BUDGET_MS,
+  });
   const byId = new Map(own.map((id, i) => [id, answers[i]]));
 
   const result: WorkflowsByIdResult = {
@@ -568,4 +579,24 @@ export async function getUserWorkflowsByIds(
     else result.notFound.push(id);
   }
   return result;
+}
+
+/**
+ * One workflow of one account, by the same per-user listing (see `getUserWorkflowsByIds`). Null when the
+ * account has no such workflow; throws when the orchestrator could not be asked, so a caller can tell
+ * the two apart, and tell a missing moderator sign-in apart from both.
+ */
+export async function getUserWorkflowById(
+  userId: number,
+  id: string,
+  fetchManager: ManagerFetch = asService
+): Promise<GeneratedWorkflow | null> {
+  const { items } = await queryManagerWorkflows(
+    new URLSearchParams({ UserId: String(userId), Take: '1', Cursor: id }),
+    BY_ID_CALL_TIMEOUT_MS,
+    fetchManager
+  );
+  // A 2xx without a list is not an answer about the id, so it must not read as "not found".
+  if (!items) throw new Error('The orchestrator answered without a workflow list.');
+  return items.map(readWorkflow).find((w) => w?.id === id) ?? null;
 }

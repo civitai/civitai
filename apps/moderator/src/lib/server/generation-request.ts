@@ -28,6 +28,8 @@ export type GenerationRequestResult =
   | { kind: 'notFound'; ownerId: number }
   /** The orchestrator could not be asked, so whether the request exists is unknown. */
   | { kind: 'unavailable'; ownerId: number; error: string }
+  /** The moderator has not signed in to the orchestrator as themselves; nothing was read. */
+  | { kind: 'signInRequired'; ownerId: number }
   | {
       kind: 'found';
       workflow: GeneratedWorkflow;
