@@ -176,7 +176,11 @@ describe('processImageScanningWorkflow', () => {
       ageFrames: expect.any(Array),
       log: IMAGE_SCANNING_LOG,
     });
-    expect(mockSettleJobQueue).toHaveBeenCalledWith(7, expect.anything());
+    // The caller's own outcome, whose `refused` decides park or drop.
+    expect(mockSettleJobQueue).toHaveBeenCalledWith(
+      7,
+      await vi.mocked(pipeline.resolveScanOutcome).mock.results[0].value
+    );
     expect(mockRecordAudit).toHaveBeenCalledWith(
       expect.objectContaining({
         workflowId: 'wf',

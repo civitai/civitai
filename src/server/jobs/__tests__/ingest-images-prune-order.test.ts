@@ -118,4 +118,18 @@ describe('ingest-images parked rows', () => {
       })
     );
   });
+
+  it('re-checks parked rows on a run whose pull is empty', async () => {
+    // Parked rows are left out of the pull, so a queue holding only parked rows pulls nothing.
+    mockDbRead.jobQueue.findMany.mockResolvedValueOnce([] as never);
+    mockDbWrite.$queryRaw.mockResolvedValueOnce([{ checked: 1, unparked: 1 }] as never);
+
+    await runJob(ingestImages);
+
+    expect(
+      mockDbWrite.$queryRaw.mock.calls.some(([strings]) =>
+        (strings as unknown as string[]).join('').includes('withheldRefusedAt')
+      )
+    ).toBe(true);
+  });
 });

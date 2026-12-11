@@ -113,7 +113,11 @@ describe('a song the scan did not flag', () => {
         fixed: { nsfwLevel: NsfwLevel.PG },
       })
     );
-    expect(settleImageScanJobQueue).toHaveBeenCalledWith(7, expect.anything());
+    // The caller's own outcome, whose `refused` decides park or drop.
+    expect(settleImageScanJobQueue).toHaveBeenCalledWith(
+      7,
+      await vi.mocked(pipeline.resolveScanOutcome).mock.results[0].value
+    );
     expect(pipeline.applyIngestionSideEffects).toHaveBeenCalledTimes(1);
   });
 

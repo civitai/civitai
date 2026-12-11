@@ -150,8 +150,27 @@ type IngestImageRow = IngestImageInput & {
   createdAt: Date;
 };
 
-// Parked ImageScan rows re-checked per run (see unparkReleasedImageScans).
 const PARKED_CHECKS_PER_RUN = 100;
+
+// Runs on every prod run, an empty pull included: parked rows are left out of the pull, so a queue
+// holding only parked rows is empty. A failed re-check must not end the run; the rows stay parked.
+async function recheckParkedScans() {
+  if (!isProd) return;
+  await unparkReleasedImageScans(PARKED_CHECKS_PER_RUN).then(
+    (parked) =>
+      logToAxiom({ name: 'image-ingestion', type: 'parked-scans', ...parked }, 'webhooks'),
+    (error: Error) =>
+      logToAxiom(
+        {
+          name: 'image-ingestion',
+          type: 'error',
+          message: 'parked scan re-check failed',
+          error: error.message,
+        },
+        'webhooks'
+      )
+  );
+}
 
 export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx) => {
   const now = new Date();
@@ -186,6 +205,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   if (!jobQueue.length) {
     imageIngestCronQueueDepth.set(0);
     console.log('No images in queue');
+    await recheckParkedScans();
     return { processed: 0 };
   }
 
@@ -452,25 +472,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
 
   if (!isProd) return;
 
-  // Parked rows (a refused scan of a withheld image) stay out of the pull until the withhold is released; the
-  // ones released here are pulled from the next run.
-  // A failed re-check leaves them parked for the next run; it never holds up the pull.
-  if (isProd) {
-    await unparkReleasedImageScans(PARKED_CHECKS_PER_RUN).then(
-      (parked) =>
-        logToAxiom({ name: 'image-ingestion', type: 'parked-scans', ...parked }, 'webhooks'),
-      (error: Error) =>
-        logToAxiom(
-          {
-            name: 'image-ingestion',
-            type: 'error',
-            message: 'parked scan re-check failed',
-            error: error.message,
-          },
-          'webhooks'
-        )
-    );
-  }
+  await recheckParkedScans();
 
   // Prune stale rows (status changed to non-scannable or retry limit exceeded)
   // BEFORE the send loop, not after: the sends fan out hundreds–thousands of
