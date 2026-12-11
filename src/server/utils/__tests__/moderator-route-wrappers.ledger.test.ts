@@ -198,8 +198,6 @@ const OUTSIDE_WRAPPERS: Record<string, string> = {
   'testing/model3d-seed': FULL_CREDENTIAL,
   'blocks/submit-version':
     'App Blocks author submit: moderators may queue a version of an app they do not own (the owner gate in submitVersion)',
-  'v1/blocks/submit-version':
-    'App Blocks author submit (CLI): moderators may queue a version of an app they do not own (the owner gate in submitVersion)',
   'download/[...key]': FULL_CREDENTIAL,
   'download/attachments/[fileId]': 'file access check that also admits owners and public files',
   'download/training/[modelVersionId]': FULL_CREDENTIAL,
@@ -246,7 +244,7 @@ const OUTSIDE_WRAPPERS: Record<string, string> = {
 const APP_BLOCKS_CLI_ROUTES = ['v1/blocks/dev-token'];
 
 /**
- * Every route that calls `requireAppBlocksAuthorCredential` (the App Blocks author credential rule:
+ * Every route that calls `respondUnlessAppBlocksAuthorCredential` (the App Blocks author credential rule:
  * a session or the `civitai login` token, never a personal API key), so a route gaining or losing
  * the call has to be listed here on purpose.
  */
@@ -632,7 +630,7 @@ describe('API routes outside the moderator wrappers', () => {
         callsImported(
           route,
           source,
-          'requireAppBlocksAuthorCredential',
+          'respondUnlessAppBlocksAuthorCredential',
           '~/server/utils/require-full-scope-session'
         )
       )

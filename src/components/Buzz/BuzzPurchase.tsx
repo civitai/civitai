@@ -26,10 +26,7 @@ import {
   IconInfoCircle,
   IconMoodDollar,
 } from '@tabler/icons-react';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
-import PaddleTransactionModal from '~/components/Paddle/PaddleTransacionModal';
-import { useMutatePaddle } from '~/components/Paddle/util';
+import React, { useCallback, useEffect, useState } from 'react';
 import { usePaymentProvider } from '~/components/Payments/usePaymentProvider';
 import { MembershipUpsell } from '~/components/Stripe/MembershipUpsell';
 import { BuzzPurchaseMultiplierFeature } from '~/components/Subscriptions/SubscriptionFeature';
@@ -52,7 +49,6 @@ import { useQueryBuzzPackages } from '~/components/Buzz/useQueryBuzzPackages';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { openAlert } from '~/components/Dialog/Common/AlertDialog';
 // import { BuzzPaypalButton } from './BuzzPaypalButton';
-import { dialogStore } from '~/components/Dialog/dialogStore';
 import { BuzzCoinbaseButton } from '~/components/Buzz/BuzzPurchase/Buttons/BuzzCoinbaseButton';
 import classes from '~/components/Buzz/buzz.module.scss';
 import clsx from 'clsx';
@@ -73,7 +69,6 @@ const BuzzPurchasePaymentButton = ({
   priceId,
   onValidate,
   onPurchaseSuccess,
-  purchaseSuccessMessage,
   disabled,
 }: Pick<BuzzPurchaseProps, 'onPurchaseSuccess' | 'purchaseSuccessMessage'> & {
   disabled: boolean;
@@ -87,26 +82,11 @@ const BuzzPurchasePaymentButton = ({
   const currentUser = useCurrentUser();
   const isMobile = useIsMobile();
 
-  const successMessage = useMemo(
-    () =>
-      purchaseSuccessMessage ? (
-        purchaseSuccessMessage(buzzAmount)
-      ) : (
-        <Stack>
-          <Text>Thank you for your purchase!</Text>
-          <Text>Purchased Buzz has been credited to your account.</Text>
-        </Stack>
-      ),
-    [buzzAmount, purchaseSuccessMessage]
-  );
-
   const { completeStripeBuzzPurchaseMutation } = useQueryBuzzPackages({
     onPurchaseSuccess: () => {
       onPurchaseSuccess?.();
     },
   });
-
-  const { processCompleteBuzzTransaction } = useMutatePaddle();
 
   const handleStripeSubmit = async () => {
     if (!onValidate()) {
@@ -153,48 +133,10 @@ const BuzzPurchasePaymentButton = ({
     // );
   };
 
-  const handlePaddleSubmit = async () => {
-    if (!onValidate()) {
-      return;
-    }
-
-    if (!currentUser) {
-      return;
-    }
-
-    dialogStore.trigger({
-      component: PaddleTransactionModal,
-      props: {
-        unitAmount,
-        currency: 'USD',
-        message: (
-          <Stack>
-            <Text>
-              You are about to purchase{' '}
-              <CurrencyBadge currency={Currency.BUZZ} unitAmount={buzzAmount} />
-            </Text>
-            <Text>Please fill in your data and complete your purchase.</Text>
-          </Stack>
-        ),
-        successMessage,
-        onSuccess: async (transactionId) => {
-          await processCompleteBuzzTransaction({ id: transactionId });
-          onPurchaseSuccess?.();
-        },
-      },
-    });
-  };
-
   return (
     <Button
       disabled={disabled || features.disablePayments}
-      onClick={
-        paymentProvider === 'Paddle'
-          ? handlePaddleSubmit
-          : paymentProvider === 'Stripe'
-          ? handleStripeSubmit
-          : undefined
-      }
+      onClick={paymentProvider === 'Stripe' ? handleStripeSubmit : undefined}
       radius="xl"
     >
       {features.disablePayments ? (

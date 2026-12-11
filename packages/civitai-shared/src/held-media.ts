@@ -574,5 +574,8 @@ export function playedFraction(video: {
   return Math.min(total / duration, 1);
 }
 
-/** The share of a video that must have played before it counts as watched. */
+/** The share of a video or song that must have played before it counts as watched. */
 export const WATCHED_FRACTION = 0.95;
+
+/** A video or a song is opened by playing it, which takes longer than an image takes to load. */
+export const isPlayedMedia = (type: string) => type === 'video' || type === 'audio';

@@ -3653,6 +3653,12 @@ export interface EventTree {
   id: number;
   event: string;
   status: string;
+  kind: string;
+  sponsorId: number | null;
+  inviteCode: string | null;
+  plantKey: string | null;
+  plantedAt: Date | null;
+  refundedAt: Date | null;
   recipe: string;
   band: string | null;
   workflowId: string | null;
@@ -3666,6 +3672,15 @@ export interface EventTree {
   fullAt: Date | null;
   shippedAt: Date | null;
   shipDoneAt: Date | null;
+  members?: EventTreeMember[];
+}
+
+export interface EventTreeMember {
+  treeId: number;
+  tree?: EventTree;
+  userId: number;
+  joinedAt: Date;
+  removedAt: Date | null;
 }
 
 export interface CreatorMilestone {
@@ -4832,6 +4847,16 @@ export interface ImageCdnHardDelete {
   retractedAt: Date | null;
   nextAttemptAt: Date;
   attempts: number;
+}
+
+export interface RetractedEdgePurgeRetry {
+  id: number;
+  imageKey: string;
+  urls: string[];
+  by: string;
+  attempts: number;
+  nextAttemptAt: Date;
+  createdAt: Date;
 }
 
 export interface ShopArtworkKeyOwner {

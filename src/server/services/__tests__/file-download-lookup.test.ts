@@ -123,6 +123,12 @@ vi.mock('~/server/services/training-data-restricted.service', async (importOrigi
   trainingDataShareRestricted: shareRestrictedMock,
 }));
 
+// Every version here is clear of the moderator training-data check; its own cases are in
+// file-download.hot-reads-6.kysely.test.ts.
+vi.mock('@civitai/db-queries/training-data-restricted', () => ({
+  isTrainingDataRestricted: async () => false,
+}));
+
 function publishedModelVersion(overrides: Record<string, unknown> = {}) {
   return {
     id: 1,

@@ -51,8 +51,6 @@ export const oauthConsentRouter = router({
   // Set or clear the buzz spend limit for a connected app. The limit lives on
   // the consent so it persists across access-token rotations — refresh-issued
   // tokens for the same consent inherit it automatically.
-  // A browser session only: `requireFullUserCredential` refuses every OAuth token and
-  // `refusePersonalApiKeysForConnectedApps` every personal API key, Full included.
   setBuzzLimit: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite, requireFullUserCredential: true })
     .use(refusePersonalApiKeysForConnectedApps)

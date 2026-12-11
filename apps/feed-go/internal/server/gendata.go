@@ -177,18 +177,12 @@ func (s *Server) v1MetaDecision(ctx context.Context, r *http.Request, user *auth
 // (fliptuser.TargetFromSession's doubt), and a moderator on a credential short of the full scope,
 // whose `isModerator` applySessionScope may withhold from the context.
 func (s *Server) v1MetaViewerDecision(ctx context.Context, r *http.Request, user *auth.SessionUser, full bool) (bool, error) {
-	if user.IsModerator && !full {
+	// The caller is signed in (v1MetaDecision): restFlagSubject evaluates it as its user.
+	entity, evalCtx, ok := s.restFlagSubject(r, user, full)
+	if !ok {
 		return false, errV1MetaViewer()
 	}
-	target, doubt := user.FliptTarget()
-	if doubt != "" {
-		return false, errV1MetaViewer()
-	}
-	evalCtx := fliptuser.UserContext(target, s.FliptDeploymentID)
-	if color := GenerationDataColor(r.Host, s.Hosts, s.HostPrimaries); color != "" {
-		evalCtx["domain"] = color
-	}
-	on, err := s.GenerationDataViewer.Enabled(ctx, strconv.Itoa(user.ID), evalCtx)
+	on, err := s.GenerationDataViewer.Enabled(ctx, entity, evalCtx)
 	switch {
 	case errors.Is(err, flipt.ErrFlagNotFound):
 		return false, nil

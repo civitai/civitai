@@ -198,8 +198,6 @@ export const remixAppRouter = router({
   admin: remixAppAdminRouter,
   /** Creates or replaces the caller's own app, which waits for a mod's review out of menus. */
   submit: remixAppBuilderProcedure
-    // Files user-written app code for review: an App Blocks author action, so never on a personal
-    // API key.
     .use(requireAppBlocksAuthorCredential)
     .use(submitRateLimit)
     .input(remixAppSubmitSchema)

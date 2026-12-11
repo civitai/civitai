@@ -246,6 +246,11 @@ type Server struct {
 	// with V1ImagesServeMetaViewer on (v1MetaViewerDecision); nil (no FLIPT_URL): such a caller is
 	// decided as before the switch.
 	GenerationDataViewer UserFlagReader
+	// ImageHotSort reads ImageHotSortFlag (`imageHotSort`) as the images handler's getFeatureFlags
+	// evaluates it for the caller (v1hotsort.go), for a `sort=Hot` request read as Most Reactions
+	// (feed.V1Ports.HotAsReactions, FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS). nil (no FLIPT_URL, or the
+	// switch off): every such request is handed back (ReasonV1HotSortFlag).
+	ImageHotSort UserFlagReader
 	// V1ImagesServeMetaViewer is FEED_GO_V1_IMAGES_SERVE_META_VIEWER (default off): a signed-in or keyed
 	// `/api/v1/images?withMeta=true` is decided on the flag as evaluated for its user
 	// (GenerationDataViewer): off, served uncounted; on, counted on its user's `images-meta` window.
@@ -1127,7 +1132,7 @@ func (s *Server) galleryPorts() feed.GalleryPorts {
 // session user (a banned user still has one) and without a verified crawler, unless
 // noEdgeCacheWhen(isViewerScopedImageFeed) lowers it for a viewer-scoped input.
 func galleryCacheable(user *auth.SessionUser, crawler bool, in *feed.Input) bool {
-	return user == nil && !crawler && !in.ViewerScopedGallery()
+	return user == nil && !crawler && !in.ViewerScopedGallery() && !in.SortByRegion
 }
 
 // prepare is compute up to the handler call: the request's input, viewer and domain cap as
@@ -1168,6 +1173,15 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	canViewNsfw := browsing.CanViewNsfw(color, restricted, isModerator)
 	// requestDomainBrowsingLevelCap: a verified crawler counts as signed in where NSFW is viewable.
 	cap := browsing.DomainCap(authorized || (s.servesCrawler(r) && canViewNsfw), canViewNsfw)
+	sessionUserID := 0
+	if authorized {
+		sessionUserID = user.ID
+	}
+	if !browsing.FeedSortExempt(0, in.UserID, sessionUserID) {
+		sortFor := browsing.SortAvailability{IsModerator: isModerator, CanViewNsfw: canViewNsfw, ShowNsfw: authorized && user.ShowNsfw}
+		in.SortByRegion = browsing.SortByRegion(browsing.FeedModelImages, in.Sort, sortFor, browsing.CanViewNsfw(color, false, isModerator))
+		in.Sort = browsing.ResolveFeedSort(browsing.FeedModelImages, in.Sort, sortFor)
+	}
 
 	req := feed.Request{Input: in, Cap: cap, BannedSession: user != nil && user.Banned, BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries)}
 	if authorized {
@@ -1175,6 +1189,20 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 		req.ViewerUsername = user.Username
 	}
 	return req, user, nil
+}
+
+// infiniteFeedType is the feed menu an image.getInfinite input comes from, as withViewerFeedSort
+// (src/server/utils/image-feed-sort.ts) reads it: an audio-only feed is the music feed.
+func infiniteFeedType(types []string) string {
+	if len(types) == 0 {
+		return browsing.FeedImages
+	}
+	for _, t := range types {
+		if t != "audio" {
+			return browsing.FeedImages
+		}
+	}
+	return browsing.FeedMusic
 }
 
 // computeInfinite answers an `image.getInfinite` request (getInfiniteImagesHandler), or returns a
@@ -1193,7 +1221,7 @@ func (s *Server) computeInfinite(ctx context.Context, r *http.Request) (*compute
 		return nil, err
 	}
 	out := &computed{value: ans.Value, trivial: ans.Trivial, viewerClass: feedViewerClass(user, crawler)}
-	if cacheable && !req.Input.ViewerScoped() {
+	if cacheable && !req.Input.ViewerScoped() && !req.Input.SortByRegion {
 		// createContext: cacheable without a session user and without a verified crawler, unless
 		// noEdgeCacheWhen(isViewerScopedInfiniteFeed) lowers it, as it does for a viewer-scoped input.
 		out.ttl = &trpc.SignedOutTTL
@@ -1260,6 +1288,15 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	color := s.Hosts.ColorOf(r.Host)
 	restricted := regionMatches(s.RegionRules, r)
 	canViewNsfw := browsing.CanViewNsfw(color, restricted, isModerator)
+	sessionUserID := 0
+	if authorized {
+		sessionUserID = user.ID
+	}
+	if !browsing.FeedSortExempt(in.CollectionID, in.UserID, sessionUserID) {
+		sortFor := browsing.SortAvailability{IsModerator: isModerator, CanViewNsfw: canViewNsfw, ShowNsfw: authorized && user.ShowNsfw}
+		in.SortByRegion = browsing.SortByRegion(infiniteFeedType(in.Types), in.Sort, sortFor, browsing.CanViewNsfw(color, false, isModerator))
+		in.Sort = browsing.ResolveFeedSort(infiniteFeedType(in.Types), in.Sort, sortFor)
+	}
 	req := feed.InfiniteRequest{
 		Input:      in,
 		Cap:        browsing.DomainCap(authorized || (crawler && canViewNsfw), canViewNsfw),
@@ -1477,6 +1514,15 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		// An absolute-form request line: r.Host is the URL's host and the Host header Node reads for
 		// nextPage is gone (v1ModelsHost). A Node sample is rebuilt in origin form.
 		return nil, fallback.New("v1-host")
+	}
+	// imageHotSort: a `sort=Hot` read as Most Reactions is answered only while the flag is known off for
+	// this caller (withHotSortGate); otherwise handed back, before the meta window is read. The legacy
+	// path reads Hot as Most Reactions whatever the flag (runImageSearch's `useLegacyMethod ?
+	// withoutHotSort(data)`), so it reads no flag.
+	if in.HotAsReactions && !in.Legacy() {
+		if err := s.v1HotAsReactions(ctx, r, user, full); err != nil {
+			return nil, err
+		}
 	}
 	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on for the caller a served
 	// request is counted against the `images-meta` limit (its window read here, before the page;

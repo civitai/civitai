@@ -145,6 +145,13 @@ type Metrics struct {
 	// auth.LastUsedResults) with FEED_GO_BEARER_LAST_USED_WRITE. Not per endpoint: a key is resolved
 	// before any endpoint's compute. Seeded only with the switch on (SeedBearerLastUsed).
 	BearerLastUsed *prometheus.CounterVec
+	// APIKeyClientSignal counts each public request's API-key client signals
+	// (feed_go_api_key_client_signal_total: result, auth.ClientSignalResults) and APIKeyClientSignalReports
+	// the reports they made (feed_go_api_key_client_signal_reports_total: signal,
+	// auth.ClientSignalReports), with FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL. Seeded only with the switch on
+	// (SeedAPIKeyClientSignal).
+	APIKeyClientSignal        *prometheus.CounterVec
+	APIKeyClientSignalReports *prometheus.CounterVec
 	// APIKeySessionHub counts the by-id hub reads of an API key's uncached session user
 	// (feed_go_apikey_session_hub_total: result, auth.HubByIDResults) with
 	// FEED_GO_APIKEY_SESSION_HUB_FETCH. Not per endpoint: a key is resolved before any endpoint's
@@ -315,6 +322,27 @@ func (m *Metrics) ObserveBearerLastUsed(result string) {
 	m.BearerLastUsed.WithLabelValues(result).Inc()
 }
 
+// ObserveAPIKeyClientSignal is auth.ClientSignals' Observe.
+func (m *Metrics) ObserveAPIKeyClientSignal(result string) {
+	m.APIKeyClientSignal.WithLabelValues(result).Inc()
+}
+
+// ReportAPIKeyClientSignal is auth.ClientSignals' Report.
+func (m *Metrics) ReportAPIKeyClientSignal(signal string) {
+	m.APIKeyClientSignalReports.WithLabelValues(signal).Inc()
+}
+
+// SeedAPIKeyClientSignal creates both client-signal counters' series, so a process with the switch on
+// that has recorded nothing reads 0 rather than an absent series.
+func (m *Metrics) SeedAPIKeyClientSignal() {
+	for _, r := range auth.ClientSignalResults {
+		m.APIKeyClientSignal.WithLabelValues(r)
+	}
+	for _, s := range auth.ClientSignalReports {
+		m.APIKeyClientSignalReports.WithLabelValues(s)
+	}
+}
+
 // ObserveAPIKeySessionHub is auth.Resolver's OnHubByID.
 func (m *Metrics) ObserveAPIKeySessionHub(result string) {
 	m.APIKeySessionHub.WithLabelValues(result).Inc()
@@ -478,6 +506,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_bearer_last_used_total",
 			Help: "Due API-key lastUsedAt writes (FEED_GO_BEARER_LAST_USED_WRITE), by result: written (the row updated), failed (the update failed or matched no row; the hour's claim released), nx_lost (another request, here or in the app, holds the hour's claim: no write) or busy (too many writes in flight: handed back unclaimed, bearer-last-used-busy).",
 		}, []string{"result"}),
+		APIKeyClientSignal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_api_key_client_signal_total",
+			Help: "Public requests whose personal API key was read here and whose API-key client signals ran (FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL), by result: recorded (each enabled signal's cache-cluster calls answered), error (one failed or passed its deadline), busy (too many in flight: dropped) or no_session (the key's user, read in the background, stands for no session or was not in the session cache: nothing recorded).",
+		}, []string{"result"}),
+		APIKeyClientSignalReports: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_api_key_client_signal_reports_total",
+			Help: "API-key client signal reports this service made (FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL), by signal: multi_account (the app's civitai_api_key_multi_account_client_total: one address presented personal keys of API_KEY_CLIENT_ACCOUNTS_THRESHOLD accounts in a window) or rejected_client (the app's civitai_api_key_used_by_rejected_client_total: a personal key authenticated from an address with API_KEY_REJECTED_CLIENT_THRESHOLD privileged-route refusals in the window). Each window reports once across this service and the app: add the two.",
+		}, []string{"signal"}),
 		APIKeySessionHub: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_apikey_session_hub_total",
 			Help: "By-id auth hub reads of an API key's session user the session cache did not hold (FEED_GO_APIKEY_SESSION_HUB_FETCH), by result: user (the hub answered a user, then held to the cached user's checks), no_user (the hub answered 404 or null: the key stands for no session, answered signed out) or unavailable (any other failure: handed back session-hub-by-id-unavailable). A no_user rise with user flat is the signature of a hub answering 404 for users who exist.",
@@ -704,7 +740,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
@@ -836,12 +872,12 @@ var viewerStateFallbackReasons = map[string][]string{
 // flagStateFallbackReasons are, per public route, the hand-back reasons seeded at 0 for mode serve
 // that generationDataRequiresLogin's state decides with the viewer and the window (gendata.go), not
 // the request alone: the flag not read yet or stale (`generation-data-flag`), a viewer Node evaluates as
-// its user (`generation-data-viewer`), and on the images route the `images-meta` window's hand-backs.
-// Seeded so the hand-back volume, a pod's first included, reads as an increase from 0.
+// its user (`generation-data-viewer`), and on the images route the `images-meta` window's hand-backs
+// and imageHotSort's unread evaluation (ReasonV1HotSortFlag, v1hotsort.go). Seeded so the hand-back volume, a pod's first included, reads as an increase from 0.
 var flagStateFallbackReasons = map[string][]string{
 	EndpointInfinite: {"generation-data-flag", "generation-data-viewer"},
 	EndpointV1Images: {"generation-data-flag", "generation-data-viewer", "v1-images-meta-rate-ip",
-		"v1-images-meta-rate-limited", "v1-images-meta-rate-unconfigured"},
+		"v1-images-meta-rate-limited", "v1-images-meta-rate-unconfigured", ReasonV1HotSortFlag},
 }
 
 // RequestFallbackReasons is, per public route, every fallback reason the request alone decides (its

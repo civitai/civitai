@@ -58,7 +58,7 @@ export function requireFullScopeSession(req: NextApiRequest, res: NextApiRespons
  * route) or `req.context` (a route that also takes the session cookie; pass `req` too so the
  * header and `?token=` are judged as `isSessionOrAcceptedBearer` judges them).
  */
-export function requireAppBlocksAuthorCredential(
+export function respondUnlessAppBlocksAuthorCredential(
   res: NextApiResponse,
   credential: CredentialContext | null | undefined,
   req?: NextApiRequest

@@ -30,8 +30,6 @@ export const apiKeyRouter = router({
   getSpend: protectedProcedure
     .meta({ requiredScope: TokenScope.Full })
     .query(getApiKeySpendHandler),
-  // Managing keys needs a browser session: `requireFullUserCredential` refuses every OAuth token
-  // and `refusePersonalApiKeysForKeyManagement` every personal API key, Full included.
   add: verifiedProcedure
     .meta({ requiredScope: TokenScope.Full, requireFullUserCredential: true })
     .use(refusePersonalApiKeysForKeyManagement)
