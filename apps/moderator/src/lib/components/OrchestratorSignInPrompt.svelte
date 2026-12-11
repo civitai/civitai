@@ -8,7 +8,6 @@
 </script>
 
 <div
-  data-orchestrator-sign-in
   class="flex flex-wrap items-center gap-3 rounded-xl border border-blue-500/30 bg-blue-500/10 p-4"
 >
   <p class="m-0 flex-1 text-sm text-blue-200">

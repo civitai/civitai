@@ -5,8 +5,10 @@ import { canAccess } from '$lib/server/access';
 import { requireIdParam, requirePermission } from '$lib/server/api-guard';
 import { GENERATION_REQUEST_PATH } from '$lib/server/generation-request';
 import {
-  moderatorOrchestratorFetch,
+  asModerator,
+  OrchestratorSignInNotConfigured,
   OrchestratorSignInRequired,
+  OrchestratorSignInUnavailable,
   requireOrchestratorSignIn,
 } from '$lib/server/moderator-orchestrator';
 import { ORCHESTRATOR_SIGN_IN_REQUIRED } from '$lib/orchestrator-sign-in';
@@ -16,7 +18,6 @@ import {
   getUserWorkflowsByIds,
   isWorkflowSource,
   type GeneratedWorkflow,
-  type ManagerFetch,
 } from '$lib/server/user-workflows.service';
 import { nameWorkflowResources } from '$lib/server/workflow-resources.service';
 
@@ -38,10 +39,17 @@ export const GET: RequestHandler = async ({ params, url, locals }) => {
     if (e instanceof OrchestratorSignInRequired)
       return json({ error: e.message, code: ORCHESTRATOR_SIGN_IN_REQUIRED }, { status: 401 });
     console.error('[user-workflows] orchestrator sign-in unavailable', e);
-    return json({ error: 'The orchestrator sign-in is not configured.' }, { status: 503 });
+    return json(
+      {
+        error:
+          e instanceof OrchestratorSignInUnavailable || e instanceof OrchestratorSignInNotConfigured
+            ? e.message
+            : 'Could not sign you in to the orchestrator.',
+      },
+      { status: 503 }
+    );
   }
-  const fetchManager: ManagerFetch = (path, init) =>
-    moderatorOrchestratorFetch(moderatorId, path, init);
+  const fetchManager = asModerator(moderatorId);
   const canOpenRequest = canAccess(locals.user, GENERATION_REQUEST_PATH);
   const present = async (items: GeneratedWorkflow[]) =>
     (await nameWorkflowResources(items)).map((w) =>

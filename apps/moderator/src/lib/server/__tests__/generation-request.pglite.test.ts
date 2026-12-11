@@ -210,6 +210,50 @@ describe('the request page', () => {
   });
 });
 
+describe('the request page when the auth hub fails', () => {
+  // A fresh moderator per case: the exchanged token is cached in-process once a case succeeds.
+  const loadAsModerator = (id: number) =>
+    load({
+      params: { workflowId: ID },
+      locals: { user: { id }, grants: { 'user.generations.view': true } },
+      url: new URL(`https://mods.example/generation/${ID}`),
+    } as never) as Promise<{ request: { kind: string; error?: string } }>;
+  const stored = async (id: number) => {
+    const { REDIS_KEYS } = await import('@civitai/redis');
+    const { getRedis } = await import('../redis');
+    return getRedis().get(`${REDIS_KEYS.APP.ORCHESTRATOR_TOKEN}:${id}` as never);
+  };
+
+  it.each([
+    ['unreachable', () => Promise.reject(new TypeError('fetch failed'))],
+    ['answering 503', async () => ({ ok: false, status: 503, body: null } as unknown as Response)],
+  ])('says the hub is %s, keeps the sign-in, and never blames the orchestrator', async (_, hub) => {
+    const id = 990000100 + Math.floor(Math.random() * 1000);
+    signIn(id);
+    fetchMock.mockImplementation((url: string) =>
+      String(url).startsWith(ORCHESTRATOR) ? Promise.reject(new Error('not reached')) : hub()
+    );
+
+    const { request } = await loadAsModerator(id);
+
+    expect(request).toMatchObject({
+      kind: 'unavailable',
+      error: expect.stringMatching(/auth hub/),
+    });
+    expect(await stored(id)).toBe('hub-access-token');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith(ORCHESTRATOR))).toBe(false);
+  });
+
+  it('signs the moderator out when the hub refuses their token', async () => {
+    const id = 990000200;
+    signIn(id);
+    fetchMock.mockResolvedValue({ ok: false, status: 400, body: null } as unknown as Response);
+
+    expect((await loadAsModerator(id)).request.kind).toBe('signInRequired');
+    expect(await stored(id)).toBeNull();
+  });
+});
+
 describe('extractWorkflowId', () => {
   it.each([
     [ID, ID],

@@ -1,5 +1,9 @@
 import type { GenerationRequestResult, RequestOwner } from './generation-request';
-import { OrchestratorSignInRequired } from './moderator-orchestrator';
+import {
+  OrchestratorSignInNotConfigured,
+  OrchestratorSignInRequired,
+  OrchestratorSignInUnavailable,
+} from './moderator-orchestrator';
 import { getUserWorkflowById, type ManagerFetch } from './user-workflows.service';
 import { usersByIds } from './users.service';
 import { parseWorkflowId } from './workflow-id';
@@ -27,6 +31,9 @@ export async function getGenerationRequest(
     found = await getUserWorkflowById(ownerId, workflowId, fetchManager);
   } catch (e) {
     if (e instanceof OrchestratorSignInRequired) return { kind: 'signInRequired', ownerId };
+    // The orchestrator was never asked: say what failed instead.
+    if (e instanceof OrchestratorSignInUnavailable || e instanceof OrchestratorSignInNotConfigured)
+      return { kind: 'unavailable', ownerId, error: e.message };
     console.error('[generation-request] read failed', e);
     return {
       kind: 'unavailable',

@@ -94,7 +94,7 @@ const videoWorkflow = {
  * `customComfy` response (2026-09-01).
  */
 const comfyWorkflow = {
-  id: '990200015-20260901071941000',
+  id: '5-20260901071941000',
   createdAt: '2026-09-01T07:19:41.782Z',
   status: 'Succeeded',
   metadata: {},
@@ -131,7 +131,7 @@ describe('getUserGeneratedWorkflows', () => {
   it('reads prompts, params and media, and keeps what cannot be served', async () => {
     respond({ items: [imageWorkflow, videoWorkflow], next: 'cursor-2' });
 
-    const page = await getUserGeneratedWorkflows(7);
+    const page = await getUserGeneratedWorkflows(5);
 
     expect(page.nextCursor).toBe('cursor-2');
     expect(page.items).toHaveLength(2);
@@ -186,7 +186,7 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const page = await getUserGeneratedWorkflows(7);
+    const page = await getUserGeneratedWorkflows(5);
 
     expect(page.items[0].withheld).toStrictEqual([
       { id: 'x.png', reason: 'tos', nsfwLevel: null, unserved: null },
@@ -224,14 +224,29 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const [w] = (await getUserGeneratedWorkflows(7)).items;
+    const [w] = (await getUserGeneratedWorkflows(5)).items;
 
     expect(Object.keys(w.withheld[0]).sort()).toEqual(['id', 'nsfwLevel', 'reason', 'unserved']);
   });
 
+  it("drops a listed workflow that isn't the requested account's", async () => {
+    // A listing scoped to the caller instead (a moderator's own token, say) must not show their
+    // generations as this account's.
+    respond({
+      items: [
+        { id: '5-20260818171734290', steps: [] },
+        { id: '990000001-20260818171734291', steps: [] },
+      ],
+      next: null,
+    });
+    expect((await getUserGeneratedWorkflows(5)).items.map((w) => w.id)).toEqual([
+      '5-20260818171734290',
+    ]);
+  });
+
   it('points each workflow at its request view, by its encoded id', async () => {
     respond({ items: [{ id: '5-20260818171734279-ab1', steps: [] }], next: null });
-    expect((await getUserGeneratedWorkflows(7)).items[0].requestUrl).toBe(
+    expect((await getUserGeneratedWorkflows(5)).items[0].requestUrl).toBe(
       '/generation/5-20260818171734279-ab1'
     );
   });
@@ -262,7 +277,7 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const { settings } = (await getUserGeneratedWorkflows(7)).items[0];
+    const { settings } = (await getUserGeneratedWorkflows(5)).items[0];
 
     expect(settings.map((s) => s.key)).toEqual(['width', 'steps', 'sampler', 'priority', 'long']);
     expect(settings.find((s) => s.key === 'long')!.value).toHaveLength(301);
@@ -277,7 +292,7 @@ describe('getUserGeneratedWorkflows', () => {
       items: [{ id: '5-20260818171734282', metadata: { params }, steps: [] }],
       next: null,
     });
-    expect((await getUserGeneratedWorkflows(7)).items[0].settings).toHaveLength(
+    expect((await getUserGeneratedWorkflows(5)).items[0].settings).toHaveLength(
       MAX_SETTINGS_PER_WORKFLOW
     );
   });
@@ -303,7 +318,7 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const [charged, unknown] = (await getUserGeneratedWorkflows(7)).items;
+    const [charged, unknown] = (await getUserGeneratedWorkflows(5)).items;
 
     expect(charged.charges).toEqual([
       { accountType: 'blue', debited: 20, credited: 20 },
@@ -349,7 +364,7 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const [w] = (await getUserGeneratedWorkflows(7)).items;
+    const [w] = (await getUserGeneratedWorkflows(5)).items;
 
     expect(w.media.map((m) => m.id)).toEqual(['k.png', 'n.png']);
     // A blob with no id must not fall back to its url as one.
@@ -379,7 +394,7 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const [notAllowed, allowed] = (await getUserGeneratedWorkflows(7)).items;
+    const [notAllowed, allowed] = (await getUserGeneratedWorkflows(5)).items;
 
     expect(notAllowed.media.map((m) => m.id)).toEqual(['p.png']);
     expect(notAllowed.withheld).toStrictEqual([
@@ -409,7 +424,7 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const items = (await getUserGeneratedWorkflows(7)).items;
+    const items = (await getUserGeneratedWorkflows(5)).items;
 
     expect(items.map((w) => w.withheld[0].unserved)).toEqual(['generating', 'failed', null]);
   });
@@ -423,7 +438,7 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const [w] = (await getUserGeneratedWorkflows(7)).items;
+    const [w] = (await getUserGeneratedWorkflows(5)).items;
 
     expect(w.resources).toHaveLength(MAX_RESOURCES_PER_WORKFLOW);
   });
@@ -450,7 +465,7 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const [w] = (await getUserGeneratedWorkflows(7)).items;
+    const [w] = (await getUserGeneratedWorkflows(5)).items;
 
     expect(w.resources).toEqual([
       { versionId: 101, air: null, name: null, strength: 0.8, model: null },
@@ -567,7 +582,7 @@ describe('getUserGeneratedWorkflows', () => {
   it('reads customComfy output, typing each blob by its filename', async () => {
     respond({ items: [comfyWorkflow], next: null });
 
-    const [comfy] = (await getUserGeneratedWorkflows(1, { source: 'comfy' })).items;
+    const [comfy] = (await getUserGeneratedWorkflows(5, { source: 'comfy' })).items;
 
     // The step carries no media type at all, so a `.mp4` served as an <img> is the failure this guards.
     expect(comfy.media.map((m) => m.type)).toEqual(['image', 'video']);
@@ -601,7 +616,7 @@ describe('getUserGeneratedWorkflows', () => {
   it('drops rows with no id rather than keying a list on undefined', async () => {
     respond({ items: [{ createdAt: 'x' }, imageWorkflow], next: null });
 
-    const page = await getUserGeneratedWorkflows(1);
+    const page = await getUserGeneratedWorkflows(5);
 
     expect(page.items.map((w) => w.id)).toEqual([imageWorkflow.id]);
   });
@@ -625,7 +640,7 @@ describe('a slow orchestrator', () => {
   it('allows a call long enough for the measured account, inside the edge limit', async () => {
     const timeout = vi.spyOn(AbortSignal, 'timeout');
     respond({ items: [] });
-    await getUserGeneratedWorkflows(7);
+    await getUserGeneratedWorkflows(5);
     const ms = timeout.mock.calls[0][0];
     expect(ms).toBeGreaterThan(70_000);
     expect(ms).toBeLessThanOrEqual(95_000);
@@ -633,15 +648,15 @@ describe('a slow orchestrator', () => {
 
   it('logs a call over 30 s with how long it took', async () => {
     takes(45_000, async () => ({ ok: true, status: 200, json: async () => ({ items: [] }) }));
-    await getUserGeneratedWorkflows(7);
+    await getUserGeneratedWorkflows(5);
     expect(logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'user-workflows-slow', userId: 7, ms: 45_000, outcome: 'ok' })
+      expect.objectContaining({ name: 'user-workflows-slow', userId: 5, ms: 45_000, outcome: 'ok' })
     );
   });
 
   it('does not log a call that came back quickly', async () => {
     takes(2_000, async () => ({ ok: true, status: 200, json: async () => ({ items: [] }) }));
-    await getUserGeneratedWorkflows(7);
+    await getUserGeneratedWorkflows(5);
     expect(logToAxiom).not.toHaveBeenCalled();
   });
 
@@ -649,7 +664,7 @@ describe('a slow orchestrator', () => {
     takes(90_000, async () => {
       throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
     });
-    await expect(getUserGeneratedWorkflows(7)).rejects.toThrow(/timeout/);
+    await expect(getUserGeneratedWorkflows(5)).rejects.toThrow(/timeout/);
     expect(logToAxiom).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'timeout' }));
   });
 });

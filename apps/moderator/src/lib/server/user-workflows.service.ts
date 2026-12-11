@@ -13,8 +13,9 @@ import { parseWorkflowId } from './workflow-id';
  * The main app's `orchestrator.queryUserGeneratedImages` reaches the same data by minting a token for
  * the TARGET user and calling the consumer API as them. That path is not available here — minting is a
  * main-app concern (api keys, sysRedis) and duplicating it would put a cross-user token mint in a
- * second codebase. The orchestrator's `/v1/manager/workflows` takes `UserId` directly and authenticates
- * with the service token this app already holds, so it asks the question without impersonating anyone.
+ * second codebase. The orchestrator's `/v1/manager/workflows` takes `UserId` directly, so it asks the
+ * question without impersonating anyone. Who asks is the caller's `ManagerFetch`: the moderator, signed in
+ * to the orchestrator as themselves (`asModerator`), or this app's own credential (`asService`).
  *
  * Shapes are read defensively: a step's output is `$type`-dependent (`images` for imageGen, `video` for
  * videoGen, `blobs` for customComfy, `blob` elsewhere) and the orchestrator adds step types without
@@ -451,6 +452,11 @@ async function queryManagerWorkflows(
   return { items: Array.isArray(body.items) ? body.items : null, next: str(body.next) };
 }
 
+const ownedByAnother = (workflowId: string, userId: number) => {
+  const owner = parseWorkflowId(workflowId)?.ownerId;
+  return owner !== undefined && owner !== userId;
+};
+
 export async function getUserGeneratedWorkflows(
   userId: number,
   options: {
@@ -497,7 +503,11 @@ export async function getUserGeneratedWorkflows(
     }
   }
   return {
-    items: (body.items ?? []).map(readWorkflow).filter((w): w is GeneratedWorkflow => w !== null),
+    // Never another account's: the owner is in the id, so a listing scoped to someone else (say, to
+    // the moderator asking) can never pass its rows off as this account's.
+    items: (body.items ?? [])
+      .map(readWorkflow)
+      .filter((w): w is GeneratedWorkflow => w !== null && !ownedByAnother(w.id, userId)),
     nextCursor: body.next,
   };
 }
