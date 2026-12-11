@@ -89,6 +89,7 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
       url: `${baseUrl}/folders`,
       icon: (props) => <IconFolder {...props} />,
       label: 'Folders',
+      count: userOverview?.folderCount ?? 0,
       disabled: !features.profileRedesign || !features.profileFolders,
     },
     about: {
