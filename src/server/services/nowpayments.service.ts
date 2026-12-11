@@ -85,6 +85,42 @@ export { manualPayinCreditExternalId };
 const DEPOSIT_HELD_MESSAGE = 'Deposit held: a hand grant cites this payment';
 
 
+/**
+ * NowPayments' outcome may exceed the USD value of what was paid by this much before a deposit is
+ * held. The invoice price is no ceiling: a deposit address takes any amount. Real deposits settle
+ * a little under the value paid (fees), and the slack covers the rate moving before a late credit.
+ */
+const OUTCOME_MAX_RATIO_TO_PAID = 1.5;
+const OUTCOME_SLACK_USD = 5;
+const DEPOSIT_OUTCOME_HELD_MESSAGE = 'Deposit held: outcome out of line with the amount paid';
+
+/**
+ * Values what was paid in USD at NowPayments' rate and holds an outcome far above it, or one it
+ * cannot value. Outcomes settle in USDC, which outcomeAmountToBuzz already counts as USD.
+ */
+export const checkDepositOutcome = async (
+  event: NOWPayments.WebhookEvent
+): Promise<
+  | { ok: true; paidUsd: number }
+  | { ok: false; reason: 'outcome_exceeds_paid' | 'paid_value_unknown'; paidUsd: number | null }
+> => {
+  const paid = event.actually_paid;
+  const estimate =
+    paid && paid > 0 && event.pay_currency
+      ? await nowpaymentsCaller.getPriceEstimate({
+          amount: paid,
+          currency_from: event.pay_currency,
+          currency_to: 'usd',
+        })
+      : null;
+  const paidUsd = estimate ? Number(estimate.estimated_amount) : NaN;
+  if (!Number.isFinite(paidUsd) || paidUsd <= 0)
+    return { ok: false, reason: 'paid_value_unknown', paidUsd: null };
+  if ((event.outcome_amount ?? 0) > paidUsd * OUTCOME_MAX_RATIO_TO_PAID + OUTCOME_SLACK_USD)
+    return { ok: false, reason: 'outcome_exceeds_paid', paidUsd };
+  return { ok: true, paidUsd };
+};
+
 // The IPN body carries no payin_hash, so an IPN-driven event costs one status lookup. A null on
 // the event is not trusted as "no hash": the status response is the authority.
 const resolvePayinHash = async (paymentId: number, event: NOWPayments.WebhookEvent) => {
@@ -365,6 +401,25 @@ export const processDeposit = async (
                 matches: decision.matches.map((m) => `${m.strength}:${m.ref} (${m.why})`),
                 unscanned: decision.unscanned,
               });
+            return HELD;
+          }
+
+          const outcomeCheck = await checkDepositOutcome(event);
+          if (!outcomeCheck.ok) {
+            heldReason = outcomeCheck.reason;
+            await log({
+              type: 'warning',
+              message: DEPOSIT_OUTCOME_HELD_MESSAGE,
+              paymentId,
+              userId,
+              reason: outcomeCheck.reason,
+              payload: {
+                payCurrency: event.pay_currency,
+                actuallyPaid: event.actually_paid,
+                paidUsd: outcomeCheck.paidUsd,
+                outcomeAmount,
+              },
+            });
             return HELD;
           }
 

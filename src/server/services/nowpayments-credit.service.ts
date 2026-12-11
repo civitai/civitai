@@ -6,6 +6,7 @@ import { getMultipliersForUser, getTransactionByExternalId } from '~/server/serv
 import { trackModActivity } from '~/server/services/moderator.service';
 import { HAND_PAID } from '~/server/services/nowpayments-settle-decision';
 import {
+  checkDepositOutcome,
   eventFromPayment,
   manualPayinCreditExternalId,
   processDeposit,
@@ -132,6 +133,14 @@ export async function assessDepositCredit(
   if (payinHash && (await getTransactionByExternalId(manualPayinCreditExternalId(payinHash))))
     return refuse('Already credited by hand against its payin hash');
 
+  const outcomeCheck = await checkDepositOutcome(event);
+  if (!outcomeCheck.ok)
+    return refuse(
+      outcomeCheck.paidUsd == null
+        ? 'Could not value what was paid in USD'
+        : `NowPayments' outcome is far above the ${outcomeCheck.paidUsd.toFixed(2)} USD paid`
+    );
+
   try {
     assessment.matches = await findManualCredits(userId, {
       paymentId,
@@ -203,10 +212,15 @@ export async function creditDeposit({
       if (assessment.decision !== 'credit' || !event || !assessment.status || !assessment.user)
         return { assessment, credited: false, transactionId: null };
 
-      const { transactionId } = await processDeposit(paymentId, assessment.status, event, {
-        modUserId,
-        ticketId,
-      });
+      const { transactionId, heldReason } = await processDeposit(
+        paymentId,
+        assessment.status,
+        event,
+        {
+          modUserId,
+          ticketId,
+        }
+      );
       const credited = !!transactionId && transactionId !== 'already_granted';
       return {
         assessment: credited
@@ -214,7 +228,9 @@ export async function creditDeposit({
           : {
               ...assessment,
               decision: 'refused' as const,
-              reason: transactionId
+              reason: heldReason
+                ? `Held: ${heldReason}`
+                : transactionId
                 ? 'Already credited by the deposit flow'
                 : 'Buzz grant failed; the deposit retry sweep will pick it up',
             },
