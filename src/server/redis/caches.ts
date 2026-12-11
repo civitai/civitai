@@ -1274,6 +1274,7 @@ export const userCollectionCountCache = createUserContentCountCache<UserCollecti
       AND "read" = 'Public'
       AND availability != 'Private'
       AND "type" IS DISTINCT FROM 'Music'
+      AND "mode" IS DISTINCT FROM 'Folder'
     GROUP BY "userId"
   `
 );
@@ -1288,6 +1289,7 @@ export const userCollectionCountSfwCache = createUserContentCountCache<UserColle
       AND "read" = 'Public'
       AND availability != 'Private'
       AND "type" IS DISTINCT FROM 'Music'
+      AND "mode" IS DISTINCT FROM 'Folder'
       AND ("nsfwLevel" & ${sfwBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
   `
@@ -1303,6 +1305,7 @@ export const userCollectionCountPublicCache = createUserContentCountCache<UserCo
       AND "read" = 'Public'
       AND availability != 'Private'
       AND "type" IS DISTINCT FROM 'Music'
+      AND "mode" IS DISTINCT FROM 'Folder'
       AND ("nsfwLevel" & ${publicBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
   `
