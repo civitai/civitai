@@ -360,7 +360,7 @@ export async function requeuePendingTrainingDataScans({
 
   const { claimed, submitted, failed, failedBy } = await claimAndSubmit(files, 'requeue', {
     neverSubmitted: true,
-    // Left Pending, an unreadable zip would wait for the self-heal's 24 unreadable answers.
+    // Left Pending, an unreadable zip would wait for the self-heal's HEAL_MAX_UNREADABLE answers.
     onSubmitted: async (file, outcome) => {
       if (outcome === 'unreadable')
         await markTrainingDataScanError(file.id, file.url, TRAINING_DATA_SCAN_GAVE_UP);

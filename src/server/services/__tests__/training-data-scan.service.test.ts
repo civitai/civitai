@@ -458,7 +458,6 @@ describe('requeuePendingTrainingDataScans', () => {
     expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledTimes(1);
     expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith({
       where: { id: 1, url: rows[0].url, type: 'Training Data', virusScanResult: 'Pending' },
-      // The message the givenUp requeue takes back.
       data: expect.objectContaining({
         virusScanResult: 'Error',
         virusScanMessage: TRAINING_DATA_SCAN_GAVE_UP,
