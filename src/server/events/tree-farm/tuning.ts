@@ -102,7 +102,7 @@ export const autoHangKnobsSchema = z.object({
   maxPerTick: z.number().int().min(0).max(1_000),
   /** A tick stops here, before the next one starts. */
   wallMs: z.number().int().min(5_000).max(50_000),
-  /** How often tree state is re-read during a tick; 0 re-reads the chosen tree before every hang. */
+  /** How often tree state is re-read during a tick; 0 re-reads it before every hang. */
   refetchMs: z.number().int().min(0).max(50_000),
   /** The tree a tick starts on. */
   treeOrder: z.enum(['fullest', 'most-room']),

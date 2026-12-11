@@ -341,8 +341,15 @@ const REFUSAL_CLASS: Record<HangRefusalCode, RefusalClass> = {
   eventClosed: 'event',
 };
 
-const isLockTimeout = (e: unknown) =>
-  /lock timeout|55P03/.test(`${(e as Error)?.message ?? ''} ${JSON.stringify(e ?? '')}`);
+function isLockTimeout(e: unknown) {
+  let text = (e as Error)?.message ?? '';
+  try {
+    text += JSON.stringify(e ?? '');
+  } catch {
+    // A circular error: the message alone decides.
+  }
+  return /lock timeout|55P03/.test(text);
+}
 
 export type AutoHangTickResult = {
   tick: string;
@@ -453,9 +460,11 @@ export async function runAutoHangTick({
   }
 
   let tree = firstAutoHangTree(trees, knobs.treeOrder);
+  // Trees that refused full or off-line stay out for the tick, so a stale count cannot bounce her between two.
+  const refusedTrees = new Set<number>();
   const refetchMs = Math.min(knobs.refetchMs, knobs.wallMs);
   const reread = async () => {
-    trees = await readAutoHangTrees();
+    trees = (await readAutoHangTrees()).filter((t) => !refusedTrees.has(t.id));
     readAt = Date.now();
     const same = tree && trees.find((t) => t.id === tree?.id);
     tree =
@@ -529,8 +538,8 @@ export async function runAutoHangTick({
         player.due.shift();
         if (!player.due.length) pending.shift();
       } else if (kind === 'tree') {
+        refusedTrees.add(on.id);
         await reread();
-        if (tree?.id === on.id) moveOn(on);
       } else if (kind === 'lock') {
         moveOn(on);
       } else {
