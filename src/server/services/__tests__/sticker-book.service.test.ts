@@ -593,8 +593,9 @@ describe('getStickerBookSection — the drill-in page', () => {
 
   it('fills every page past withheld images and walks the section exactly once', async () => {
     // A page that does not overfetch comes back short, and a cursor that counts
-    // the wrong groups repeats or skips them. Irregular on purpose: with a withheld image at every page boundary, a
-    // cursor one past the right place skips nothing anybody could see.
+    // the wrong groups repeats or skips them. Irregular on purpose: a regular
+    // pattern can land a withheld image right after every page, where a cursor
+    // off by one skips nothing visible and the test stays green.
     const COUNT = 50;
     const LIMIT = 10;
     manyStickeredImages(COUNT);
