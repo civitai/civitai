@@ -123,7 +123,16 @@ describe('"Report this app" in the app chrome', () => {
     await expect.element(reportButton()).toBeVisible();
     (await signedIn).unmount();
 
-    renderWithProviders(<ChromeReportEntry {...props} />, { flags: FLAGS_ON });
+    // A sibling in the same tree: once it is in the DOM, the entry's own render has committed too,
+    // so the count below is the entry's answer, not a tree that has not rendered yet.
+    renderWithProviders(
+      <>
+        <ChromeReportEntry {...props} />
+        <span data-testid="signed-out-tree-rendered" />
+      </>,
+      { flags: FLAGS_ON }
+    );
+    await expect.element(page.getByTestId('signed-out-tree-rendered')).toBeInTheDocument();
     expect(reportButton().elements()).toHaveLength(0);
   });
 });
