@@ -55,6 +55,141 @@ const pickerInput = {
   publishedOnly: true,
 } as never;
 
+describe('getInfiniteImagesHandler and the Hot sort', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getAllImagesIndexMock.mockResolvedValue({ nextCursor: '10', items: [], source: 'feed' });
+  });
+  const hotInput = { ...(indexBoundInput as object), sort: 'Hot' } as never;
+  const sentSort = () => getAllImagesIndexMock.mock.calls[0][0].sort;
+
+  // `sort` is a plain input: an open tab or a shared link sends Hot whatever the menu offers.
+  it('asks for Most Reactions while imageHotSort is off', async () => {
+    await getInfiniteImagesHandler({ input: hotInput, ctx });
+    expect(sentSort()).toBe('Most Reactions');
+  });
+
+  it('asks for Hot with imageHotSort on, and passes on the sort a refusal was served in', async () => {
+    const hotCtx = {
+      ...ctx,
+      features: { ...(ctx as unknown as { features: object }).features, imageHotSort: true },
+    } as typeof ctx;
+    getAllImagesIndexMock.mockResolvedValue({
+      items: [],
+      source: 'feed',
+      servedSort: 'Most Reactions',
+    });
+    const result = await getInfiniteImagesHandler({ input: hotInput, ctx: hotCtx });
+    expect(sentSort()).toBe('Hot');
+    expect(result).toMatchObject({ servedSort: 'Most Reactions' });
+  });
+
+  // getAllImages has no Hot order: left as Hot, the page would come back newest-first under a Hot menu.
+  it('serves a DB-path Hot request as Most Reactions and says so', async () => {
+    const hotCtx = {
+      ...ctx,
+      features: { ...(ctx as unknown as { features: object }).features, imageHotSort: true },
+    } as typeof ctx;
+    getAllImagesMock.mockResolvedValue({ nextCursor: undefined, items: [] });
+    const input = { ...(dbBoundInput as object), sort: 'Hot' } as never;
+    const result = await getInfiniteImagesHandler({ input, ctx: hotCtx });
+    expect(getAllImagesMock.mock.calls[0][0].sort).toBe('Most Reactions');
+    expect(result).toMatchObject({ source: 'db', servedSort: 'Most Reactions' });
+  });
+});
+
+describe('getInfiniteImagesHandler and a sort the feed menu withholds', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getAllImagesIndexMock.mockResolvedValue({ nextCursor: '10', items: [], source: 'feed' });
+  });
+  const sentSort = () => getAllImagesIndexMock.mock.calls[0][0].sort;
+  const withViewer = (user: object | undefined, canViewNsfw: boolean) =>
+    ({
+      ...ctx,
+      user,
+      features: { ...(ctx as unknown as { features: object }).features, canViewNsfw },
+    } as typeof ctx);
+  // Every mature level asked for, and a showNsfw the input schema has no field for: neither is
+  // the viewer's setting.
+  const asking = (sort: string, extra: object = {}) =>
+    ({
+      ...(indexBoundInput as object),
+      browsingLevel: 31,
+      showNsfw: true,
+      sort,
+      ...extra,
+    } as never);
+
+  it('serves a signed-out Newest request as Most Reactions whatever the input says', async () => {
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: withViewer(undefined, true) });
+    expect(sentSort()).toBe('Most Reactions');
+  });
+
+  it('serves Oldest as Most Reactions where mature content is not viewable', async () => {
+    const user = { id: 7, isModerator: false, showNsfw: true };
+    await getInfiniteImagesHandler({ input: asking('Oldest'), ctx: withViewer(user, false) });
+    expect(sentSort()).toBe('Most Reactions');
+  });
+
+  it('keeps Newest for a viewer with mature content on, and for a moderator anywhere', async () => {
+    const user = { id: 7, isModerator: false, showNsfw: true };
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: withViewer(user, true) });
+    const moderator = { id: 8, isModerator: true, showNsfw: false };
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: withViewer(moderator, false) });
+    expect(getAllImagesIndexMock.mock.calls.map(([input]) => input.sort)).toEqual([
+      'Newest',
+      'Newest',
+    ]);
+  });
+
+  // The edge cache keys on the URL, not the region: an answer the region alone decides is not cached.
+  it('turns the edge cache off when the region alone decides the sort', async () => {
+    const guestOn = (canViewNsfw: boolean) =>
+      ({
+        ...withViewer(undefined, canViewNsfw),
+        domain: 'blue',
+        cache: { edgeTTL: 60, browserTTL: 60 },
+      } as unknown as typeof ctx & { cache: { edgeTTL: number; browserTTL: number } });
+    const restricted = guestOn(false);
+    await getInfiniteImagesHandler({ input: asking('Oldest'), ctx: restricted });
+    expect(restricted.cache).toEqual({ edgeTTL: 0, browserTTL: 0 });
+    // A signed-out Newest is Most Reactions in every region: still cacheable.
+    const open = guestOn(true);
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: open });
+    expect(open.cache).toEqual({ edgeTTL: 60, browserTTL: 60 });
+  });
+
+  it("keeps Newest on the session user's own media, not on another user's", async () => {
+    const user = { id: 7, isModerator: false, showNsfw: false };
+    await getInfiniteImagesHandler({
+      input: asking('Newest', { userId: 7 }),
+      ctx: withViewer(user, false),
+    });
+    // The owner exemption is the session's id: a guest or another user naming userId 7 gets none.
+    await getInfiniteImagesHandler({
+      input: asking('Newest', { userId: 7 }),
+      ctx: withViewer(undefined, true),
+    });
+    const other = { id: 8, isModerator: false, showNsfw: false };
+    await getInfiniteImagesHandler({
+      input: asking('Newest', { userId: 7 }),
+      ctx: withViewer(other, true),
+    });
+    expect(getAllImagesIndexMock.mock.calls.map(([input]) => input.sort)).toEqual([
+      'Newest',
+      'Most Reactions',
+      'Most Reactions',
+    ]);
+  });
+
+  it('keeps Newest on the music feed for a signed-out viewer where mature content is viewable', async () => {
+    const input = asking('Newest', { types: ['audio'] });
+    await getInfiniteImagesHandler({ input, ctx: withViewer(undefined, true) });
+    expect(sentSort()).toBe('Newest');
+  });
+});
+
 describe('getInfiniteImagesHandler names the backend that served the page', () => {
   beforeEach(() => {
     vi.clearAllMocks();

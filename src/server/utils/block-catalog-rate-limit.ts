@@ -823,20 +823,55 @@ export function claimBlockStandingSubmitSlot(userId: number, appBlockId: string)
   return claimStandingSlot('standing-submit', userId, appBlockId);
 }
 
-async function claimStandingSlot(
-  bucket: 'standing-consent' | 'standing-submit',
+/**
+ * Publishes to an app's shared grid without a per-publish confirm, per (viewer, app): the same
+ * fail-closed bound, its own bucket. A refusal sends the host back to the confirm.
+ */
+export function claimBlockStandingPublishSlot(
   userId: number,
   appBlockId: string
+): Promise<boolean> {
+  return claimStandingSlot('standing-publish', userId, appBlockId);
+}
+
+/**
+ * The same publishes counted in images, so a call's size is bounded as well as its rate: up to
+ * this many images per (viewer, app) per window, fail closed. Charged with the call's image count
+ * before any image is minted; a call that would cross it is refused whole.
+ */
+// Policy values, like the call cap above: a change is a product decision, and the tests pin both.
+export const BLOCK_STANDING_PUBLISH_IMAGE_LIMIT_MAX = 20;
+
+export function claimBlockStandingPublishImages(
+  userId: number,
+  appBlockId: string,
+  images: number
+): Promise<boolean> {
+  return claimStandingSlot(
+    'standing-publish-images',
+    userId,
+    appBlockId,
+    images,
+    BLOCK_STANDING_PUBLISH_IMAGE_LIMIT_MAX
+  );
+}
+
+async function claimStandingSlot(
+  bucket: 'standing-consent' | 'standing-submit' | 'standing-publish' | 'standing-publish-images',
+  userId: number,
+  appBlockId: string,
+  by = 1,
+  max = BLOCK_STANDING_CONSENT_RATE_LIMIT_MAX
 ): Promise<boolean> {
   const key = `${REDIS_KEYS.BLOCKS.TOKEN_RATE_LIMIT}:${bucket}:${userId}:${appBlockId}` as const;
   try {
     const replies = await redis
       .multi()
       .set(key as never, '0', { NX: true, EX: BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS })
-      .incr(key as never)
+      .incrBy(key as never, by)
       .exec();
     const count = Number(replies?.[1]);
-    return Number.isFinite(count) && count <= BLOCK_STANDING_CONSENT_RATE_LIMIT_MAX;
+    return Number.isFinite(count) && count <= max;
   } catch {
     return false;
   }

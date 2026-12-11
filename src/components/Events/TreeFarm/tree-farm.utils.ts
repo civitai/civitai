@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
-import type { TreeFarmMilestone, TreeFarmTree } from './tree-farm.types';
+import { TREE_FARM_2026_ENDS_AT } from '~/shared/constants/treefarm2026.constants';
+import type { TreeFarmGoal, TreeFarmMilestone, TreeFarmTree } from './tree-farm.types';
 import { STICKER_MAX_SCALE_KEY } from '~/shared/utils/sticker-placement';
 import { TREE_CAPACITY } from './tree-farm.types';
 
@@ -34,13 +35,39 @@ export function goalProgress(
 }
 
 /**
+ * When the next rung should open at the recent pace, or null with no target, nothing left to ship,
+ * no ships in the window to project from, or a time at or after `endsAt`: trees stop shipping at the
+ * end, so a later ETA promises an unlock that cannot happen.
+ */
+export function goalEta(
+  remaining: number | null,
+  pace: TreeFarmGoal['pace'],
+  endsAt = TREE_FARM_2026_ENDS_AT
+) {
+  if (!pace || !remaining || pace.trees <= 0) return null;
+  const hours = remaining / (pace.trees / pace.hours);
+  const at = new Date(new Date(pace.asOf).getTime() + hours * 60 * 60 * 1000);
+  return at < endsAt ? { hours, at } : null;
+}
+
+/** "Under an hour", "About 4 hours", "About 3 days". */
+export function formatEtaDuration(hours: number) {
+  if (hours < 1) return 'Under an hour';
+  if (hours < 48) {
+    const n = Math.round(hours);
+    return `About ${n} hour${n === 1 ? '' : 's'}`;
+  }
+  return `About ${Math.round(hours / 24)} days`;
+}
+
+/**
  * What the sticker tray reads as a tree's placement space: nothing to pay, nothing free to claim,
  * and the ornament size ceiling the line reports. The server's own space for the tree post is
  * `off`, so a tree the client has not marked would show "not accepting stickers" instead.
  */
-export const treePlacementSpace = (maxScale: number) =>
+export const treePlacementSpace = (maxScale: number, open = true) =>
   ({
-    mode: 'auto',
+    mode: open ? 'auto' : 'off',
     price: 0,
     settings: { [STICKER_MAX_SCALE_KEY]: maxScale },
     freeSlotsRemaining: 0,
@@ -52,18 +79,6 @@ export function ornamentTray(mine: { ornaments: { cosmeticId: number; hungToday:
     ids: new Set(mine.ornaments.map((o) => o.cosmeticId)),
     hungToday: new Set(mine.ornaments.filter((o) => o.hungToday).map((o) => o.cosmeticId)),
   };
-}
-
-/**
- * Where a freshly hung ornament lands before the player moves it (fractions of the tree): a
- * zig-zag down the tree, one step per ornament already on it, so a fuller tree starts lower.
- */
-export function defaultSpot(hung: number) {
-  const n = Math.max(0, Math.min(hung, TREE_CAPACITY - 1));
-  const y = 0.2 + n * 0.03;
-  const halfWidth = (0.34 * (y - 0.09)) / 0.83;
-  const side = n % 2 === 0 ? -1 : 1;
-  return { x: 0.5 + side * halfWidth * (0.3 + (n % 5) * 0.15), y };
 }
 
 /** Owned ornaments with the ones still hangable today first; each group keeps the server's order. */
@@ -164,3 +179,6 @@ export function rewardLabel(name: string, type: string | null, rungId?: string) 
   const kind = [animated && 'Animated', type && REWARD_KINDS[type]].filter(Boolean).join(' ');
   return { title: name.replace(ANIMATED_SUFFIX, ''), kind: kind || null };
 }
+
+/** A private tree's invite page; the code is the only thing that finds it. */
+export const privateTreePath = (code: string) => `/events/treefarm2026/tree/${code}`;

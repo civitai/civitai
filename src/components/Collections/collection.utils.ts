@@ -33,6 +33,7 @@ import type {
 } from '~/server/schema/collection.schema';
 import type { CollectionItemExpanded } from '~/server/services/collection.service';
 import {
+  CollectionItemStatus,
   CollectionMode,
   CollectionReadConfiguration,
   CollectionType,
@@ -85,6 +86,12 @@ export const useCollectionQueryParams = () => {
       },
     };
   }, [query, pathname, push]);
+};
+
+export const collectionItemStatusColor: Record<CollectionItemStatus, string> = {
+  [CollectionItemStatus.ACCEPTED]: 'green',
+  [CollectionItemStatus.REJECTED]: 'red',
+  [CollectionItemStatus.REVIEW]: 'yellow',
 };
 
 export const getCollectionItemReviewData = (collectionItem: CollectionItemExpanded) => {
@@ -431,6 +438,7 @@ export const useRefreshCollectionFeeds = () => {
     async (type: CollectionType | null | undefined, collectionId: number) => {
       const feeds: Promise<unknown>[] = [
         queryUtils.collection.getById.invalidate({ id: collectionId }),
+        queryUtils.collection.getEntryCount.invalidate({ id: collectionId }),
         queryUtils.collection.getAllCollectionItems.invalidate({ collectionId }),
       ];
       if (type === CollectionType.Model)

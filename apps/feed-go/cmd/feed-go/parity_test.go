@@ -18,10 +18,10 @@ import (
 // (literals: the constants are the only setting).
 func TestNewServeParity(t *testing.T) {
 	target, _ := url.Parse("http://node.test")
-	if p := newServeParity(0, target, target, nil); p != nil {
+	if p := newServeParity(0, nil, target, target, nil); p != nil {
 		t.Fatalf("rate 0: %+v, want nil (off)", p)
 	}
-	if p := newServeParity(0.5, nil, nil, nil); p != nil {
+	if p := newServeParity(0.5, nil, nil, nil, nil); p != nil {
 		t.Fatalf("no target: %+v, want nil (off)", p)
 	}
 	type hit struct{ app, url, host string }
@@ -42,7 +42,7 @@ func TestNewServeParity(t *testing.T) {
 	defer v1App.Close()
 	trpcTarget, _ := url.Parse(trpcApp.URL)
 	v1Target, _ := url.Parse(v1App.URL)
-	p := newServeParity(0.005, trpcTarget, v1Target, nil)
+	p := newServeParity(0.005, nil, trpcTarget, v1Target, nil)
 	if p == nil || p.Rate != 0.005 || cap(p.Queue) != 4 || p.Timeout != 10*time.Second || p.Upstream == nil || p.V1Upstream == nil {
 		t.Fatalf("on: %+v, want rate 0.005, 4 slots, 10s, both upstreams", p)
 	}
@@ -53,7 +53,7 @@ func TestNewServeParity(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Code
 	}
-	c1 := send(p.Upstream, http.MethodGet, "/api/trpc/model.getAll?input=%7B%7D")
+	c1 := send(p.Upstream, http.MethodGet, "/api/trpc/image.getInfinite?input=%7B%7D")
 	c2 := send(p.V1Upstream, http.MethodGet, "/api/v1/models?limit=2")
 	if c1 != http.StatusTeapot || c2 != http.StatusTeapot {
 		t.Fatalf("codes %d, %d, want 418, 418", c1, c2)
@@ -61,15 +61,15 @@ func TestNewServeParity(t *testing.T) {
 	mu.Lock()
 	got := append([]hit(nil), hits...)
 	mu.Unlock()
-	want := []hit{{"trpc", "/api/trpc/model.getAll?input=%7B%7D", "civitai.example"}, {"v1", "/api/v1/models?limit=2", "civitai.example"}}
+	want := []hit{{"trpc", "/api/trpc/image.getInfinite?input=%7B%7D", "civitai.example"}, {"v1", "/api/v1/models?limit=2", "civitai.example"}}
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("replays reached %+v, want %+v", got, want)
 	}
 	// Any target alone: only its upstream is set.
-	if p := newServeParity(0.005, trpcTarget, nil, nil); p == nil || p.Upstream == nil || p.V1Upstream != nil {
+	if p := newServeParity(0.005, nil, trpcTarget, nil, nil); p == nil || p.Upstream == nil || p.V1Upstream != nil {
 		t.Fatalf("tRPC target only: %+v, want Upstream set, V1Upstream nil", p)
 	}
-	if p := newServeParity(0.005, nil, v1Target, nil); p == nil || p.Upstream != nil || p.V1Upstream == nil {
+	if p := newServeParity(0.005, nil, nil, v1Target, nil); p == nil || p.Upstream != nil || p.V1Upstream == nil {
 		t.Fatalf("v1 target only: %+v, want V1Upstream set, Upstream nil", p)
 	}
 }

@@ -14,6 +14,8 @@ describe('shopItemDisplayMeta publishes the card fields and nothing else', () =>
   const fullMeta = {
     purchases: 7,
     acceptsBlueBuzz: true,
+    // Published as the derived `shopItem.dailyBlue`, never as the raw meta key.
+    dailyBlue: true,
     coverUrl: 'cover.png',
     coverTiles: ['a.png', 'b.png'],
     packMemberCount: 3,

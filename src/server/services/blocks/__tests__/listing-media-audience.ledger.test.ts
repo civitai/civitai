@@ -118,6 +118,7 @@ const EXPECTED_PROJECTORS: Record<
   | 'raw: author'
   | 'gated + raw: moderator'
   | 'ceiling only: labels'
+  | 'ceiling only: published outputs'
   | 'hydrates for the gate'
   | 'carries the gated social image'
   | 'raw: review model input'
@@ -144,6 +145,8 @@ const EXPECTED_PROJECTORS: Record<
   'server/services/blocks/offsite-listing.service.ts': 'raw: author',
   // Author/moderator audience labels: reads the civitai.com ceiling, builds no url.
   'shared/utils/listing-media-split.ts': 'ceiling only: labels',
+  // An app's published outputs are bounded by its rating: reads the rating's ceiling, builds no url.
+  'server/services/blocks/app-published-rating-ceiling.ts': 'ceiling only: published outputs',
   // Reads the civitai.red icon / cover overrides WITH the gate's columns (its type), builds no
   // url; `app-listing.service.ts` gates them in `projectListingMedia`. Its render read is called
   // only for a red-capable request — pinned behaviourally in `listing-media-red-slots.seam.test.ts`.

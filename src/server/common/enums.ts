@@ -42,6 +42,8 @@ export enum ReviewFilter {
 
 export enum ImageSort {
   MostReactions = 'Most Reactions',
+  // Never remove once shipped: saved filters and shared links carry it.
+  Hot = 'Hot',
   MostComments = 'Most Comments',
   MostCollected = 'Most Collected',
   Newest = 'Newest',
@@ -222,6 +224,13 @@ export enum CollectionReviewSort {
   Oldest = 'Oldest',
 }
 
+/** The collection page's sorts that select mode can mirror; values match the page's sort names. */
+export enum CollectionItemSort {
+  RecentlyAdded = 'Recently Added',
+  Newest = 'Newest',
+  Oldest = 'Oldest',
+}
+
 export enum BlockedReason {
   TOS = 'tos',
   Moderated = 'moderated',
@@ -312,7 +321,17 @@ export enum ImageConnectionType {
   BountyEntry = 'BountyEntry',
   Article = 'Article',
   CrucibleStartingImage = 'CrucibleStartingImage',
+  /** An image in a model's `description`. */
+  Model = 'Model',
+  /** An image in a model's .com face description (`sfwDescription`). */
+  ModelSfw = 'ModelSfw',
 }
+
+/** The connection types of a model's description images. */
+export const MODEL_DESCRIPTION_CONNECTION_TYPES: readonly string[] = [
+  ImageConnectionType.Model,
+  ImageConnectionType.ModelSfw,
+];
 
 export enum SearchIndexUpdateQueueAction {
   Update = 'Update',

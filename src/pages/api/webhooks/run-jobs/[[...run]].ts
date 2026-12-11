@@ -50,6 +50,10 @@ import { reconcileCollectionCollaboration } from '~/server/jobs/reconcile-collec
 import { contestCollectionVimeoUpload } from '~/server/jobs/collection-contest-vimeo-upload';
 import { contestCollectionYoutubeUpload } from '~/server/jobs/collection-contest-youtube-upload';
 import { collectionAiReview } from '~/server/jobs/collection-ai-review';
+import {
+  refundMinorReviewFeesCatchUpJob,
+  refundMinorReviewFeesJob,
+} from '~/server/jobs/refund-minor-review-fees';
 import { collectionGameProcessing } from '~/server/jobs/collection-game-processing';
 import { updateCollectionItemRandomId } from '~/server/jobs/collection-item-random-id';
 import { checkImageExistence } from '~/server/jobs/confirm-image-existence';
@@ -129,6 +133,8 @@ import {
 } from '~/server/jobs/feature-pages-mirror';
 import { missedNotificationDigest } from '~/server/jobs/missed-notification-digest';
 import { idempotencyKeyPurge } from '~/server/jobs/idempotency-key-purge';
+import { searchUploadAlertPurge } from '~/server/jobs/search-upload-alert-purge';
+import { searchUploadNoSourceSweep } from '~/server/jobs/search-upload-no-source-sweep';
 import { ingestImages, removeBlockedImages } from '~/server/jobs/image-ingestion';
 import { imagesCreatedEvents } from '~/server/jobs/images-created-events';
 import type { Job } from '~/server/jobs/job';
@@ -183,6 +189,7 @@ import { resetToDraftWithoutRequirements } from '~/server/jobs/reset-to-draft-wi
 import { resourceGenerationAvailability } from '~/server/jobs/resource-generation-availability';
 import { minorHashSweep } from '~/server/jobs/minor-hash-sweep';
 import { csamBlocklistSelfHeal } from '~/server/jobs/csam-blocklist-self-heal';
+import { pushGatedBaseModelsJob } from '~/server/jobs/push-gated-base-models';
 import {
   csamReportListingDiffHeartbeatJob,
   csamReportListingDiffJob,
@@ -228,6 +235,7 @@ import { restoreUserImages } from '~/server/jobs/restore-user-images';
 import { expireStrikesJob, processTimedUnmutesJob } from '~/server/jobs/process-strikes';
 import { processEnqueuedComicPanelsJob } from '~/server/jobs/process-enqueued-comic-panels';
 import { treeFarmLineJob } from '~/server/jobs/tree-farm-line';
+import { treeFarmAutoHangJob } from '~/server/jobs/tree-farm-auto-hang';
 import { crucibleJobs } from '~/server/jobs/finalize-crucibles';
 import { crucibleSyncJobs } from '~/server/jobs/sync-crucible-scores';
 import { crucibleEntryAcceptedJob } from '~/server/jobs/crucible-entry-accepted';
@@ -275,6 +283,8 @@ export const jobs: Job[] = [
   featurePagesReconcile,
   missedNotificationDigest,
   idempotencyKeyPurge,
+  searchUploadAlertPurge,
+  searchUploadNoSourceSweep,
   removeReplacedImages,
   purgeFeedbackCaptures,
   imageStorageDeletes,
@@ -384,6 +394,8 @@ export const jobs: Job[] = [
   sweepAppAssistantTracesJob,
   checkImageExistence,
   collectionAiReview,
+  refundMinorReviewFeesJob,
+  refundMinorReviewFeesCatchUpJob,
   collectionGameProcessing,
   sendCollectionNotifications,
   checkProcessingResourceTrainingV2,
@@ -401,6 +413,7 @@ export const jobs: Job[] = [
   minorHashSweep,
   poiHashSweep,
   csamBlocklistSelfHeal,
+  pushGatedBaseModelsJob,
   csamReportListingDiffJob,
   csamReportListingDiffHeartbeatJob,
   ...creatorProgramJobs,
@@ -438,6 +451,7 @@ export const jobs: Job[] = [
   watchOpenNowpaymentsJob,
   processEnqueuedComicPanelsJob,
   treeFarmLineJob,
+  treeFarmAutoHangJob,
   auditRemixSourcesJob,
   dedupeOfficialUploadsJob,
   announcementDismissalCleanupJob,

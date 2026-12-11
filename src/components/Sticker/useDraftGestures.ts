@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { Gesture } from '~/components/Sticker/draft-gesture';
 import { knobRotation, rotate } from '~/components/Sticker/draft-gesture';
+import { wrapDegrees } from '~/shared/utils/sticker-track';
 import { capScaleFromWidth, STICKER_PLACEMENT_MIN_SCALE } from '~/shared/utils/sticker-placement';
 import { pointerToSurfaceFraction, useDraftStoreHook } from '~/store/sticker-placement-draft.store';
 
@@ -9,7 +10,7 @@ import { pointerToSurfaceFraction, useDraftStoreHook } from '~/store/sticker-pla
  * corner resize and the rotate knob. Returns the `onGesture` each `DraftSticker`
  * calls on pointer down. `maxScale` caps a resize.
  */
-export function useDraftGestures(maxScale: number) {
+export function useDraftGestures(maxScale: number | ((draftId: string) => number)) {
   const useStore = useDraftStoreHook();
   const move = useStore((state) => state.move);
   const setInteraction = useStore((state) => state.setInteraction);
@@ -20,6 +21,10 @@ export function useDraftGestures(maxScale: number) {
   // the space loads would drop the moves in flight at that moment.
   const maxScaleRef = useRef(maxScale);
   maxScaleRef.current = maxScale;
+  const capFor = (draftId: string) => {
+    const cap = maxScaleRef.current;
+    return typeof cap === 'number' ? cap : cap(draftId);
+  };
 
   // First pointer down wins until it comes up. A second finger landing on
   // another sticker used to overwrite the gesture, which sent the first finger's
@@ -73,7 +78,8 @@ export function useDraftGestures(maxScale: number) {
       if (active.mode === 'rotate') {
         const dx = pointerX - current.x * bounds.width;
         const dy = pointerY - current.y * bounds.height;
-        move(active.draftId, { rotation: knobRotation(dx, dy, active.knobBelow) });
+        const angle = knobRotation(dx, dy, active.knobBelow) - (active.grab ?? 0);
+        move(active.draftId, { rotation: wrapDegrees(angle) });
         return;
       }
 
@@ -83,20 +89,20 @@ export function useDraftGestures(maxScale: number) {
       const local = rotate(pointerX - active.anchorX, pointerY - active.anchorY, -current.rotation);
       const width = Math.min(
         Math.max(Math.abs(local.x), STICKER_PLACEMENT_MIN_SCALE * bounds.width),
-        maxScaleRef.current * bounds.width
+        capFor(active.draftId) * bounds.width
       );
-      // Clamped first, then the centre is derived from the clamped size — the
-      // other order lets the anchor drift once a drag hits either bound.
-      const centre = rotate(
-        (active.sx * width) / 2,
-        (active.sy * width) / active.aspect / 2,
+      // Clamped first, then the pinned point is derived from the clamped size — the
+      // other order lets the fixed corner drift once a drag hits either bound.
+      const pinned = rotate(
+        (active.sx / 2 + active.pin.x) * width,
+        ((active.sy / 2 + active.pin.y) * width) / active.aspect,
         current.rotation
       );
 
       move(active.draftId, {
-        scale: capScaleFromWidth(width, bounds.width, maxScaleRef.current),
-        x: (active.anchorX + centre.x) / bounds.width,
-        y: (active.anchorY + centre.y) / bounds.height,
+        scale: capScaleFromWidth(width, bounds.width, capFor(active.draftId)),
+        x: (active.anchorX + pinned.x) / bounds.width,
+        y: (active.anchorY + pinned.y) / bounds.height,
       });
     };
 

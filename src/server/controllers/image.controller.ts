@@ -5,8 +5,11 @@ import { TRPCError } from '@trpc/server';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { imageFeedInputForViewer } from '~/server/utils/generation-data-access';
+import { withHotSortGate, withoutHotSort } from '~/server/utils/image-hot-sort';
+import { withViewerFeedSort } from '~/server/utils/image-feed-sort';
 import { isAppealableImage } from '~/shared/utils/appeal';
 import {
+  ImageSort,
   NotificationCategory,
   SearchIndexUpdateQueueAction,
   ViolationType,
@@ -39,6 +42,7 @@ import {
   updateImageAcceptableMinor,
   raiseOwnImageNsfwLevel,
   updateImageNsfwLevel,
+  rerateLiftedSongs,
   getOpenImageReportIds,
   updateImageReportStatusByReason,
   logCsamBlocklistNoHash,
@@ -182,10 +186,14 @@ export const moderateImageHandler = async ({
       userId: ctx.user.id,
       ip: resolveClientIpOrNull(ctx.req) ?? undefined,
       userAgent: ctx.req.headers['user-agent'],
-      ...(input.reviewAction === 'block' && {
-        canConfirmReRemoval: await canConfirmReRemoval(ctx.user),
-      }),
     });
+    // The spoke, called with the service token, has no moderator session to ask for a lifted song's
+    // re-rate: rated here. Songs only: other images keep the spoke's own unblock. The unblock has
+    // landed, so a failure only logs.
+    if (input.reviewAction === 'unblock')
+      await rerateLiftedSongs(input.ids).catch((e: Error) =>
+        logToAxiom({ type: 'error', name: 'unblock-rerate', imageIds: input.ids, error: e.message })
+      );
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     // A spoke 4xx is a refusal, not a server fault: surface it as the matching tRPC code with the
@@ -553,7 +561,21 @@ export const getInfiniteImagesHandler = async ({
   const eventViewer = eventViewerOf(ctx);
   // `generationDataRequiresLogin`: a signed-out viewer's feed carries no `meta`. Only a signed-out
   // answer is edge-cached here (createContext), so a signed-in answer with `meta` never reaches it.
-  const input = imageFeedInputForViewer(requested, ctx);
+  const { input, byRegion } = withViewerFeedSort(
+    withHotSortGate(imageFeedInputForViewer(requested, ctx), features),
+    {
+      isModerator: actsAsModerator(ctx),
+      canViewNsfw: !!features.canViewNsfw,
+      showNsfw: !!user?.showNsfw,
+      userId: user?.id,
+    },
+    'infinite',
+    ctx.domain
+  );
+  if (byRegion && ctx.cache) {
+    ctx.cache.edgeTTL = 0;
+    ctx.cache.browserTTL = 0;
+  }
 
   // The hub pages and the whole hub router are behind `userHubs`, but `hubId` is a
   // plain feed input, so `/images?hubId=N` would keep serving a hub after the flag
@@ -631,6 +653,10 @@ export const getInfiniteImagesHandler = async ({
   if (!useIndex) {
     imagesFeedWithoutIndexCounter.inc();
   }
+  // getAllImages has no Hot order, so a DB-path page asked for Hot is served as Most Reactions and
+  // says so, as a feed-service refusal does: the menu reads `servedSort` whatever the query shape.
+  const hotRefused = !useIndex && scopedInput.sort === ImageSort.Hot;
+  if (hotRefused) scopedInput = withoutHotSort(scopedInput);
 
   try {
     // A minor or SFW-only model's images are served only at its gallery's held level, and a
@@ -762,6 +788,7 @@ export const getInfiniteImagesHandler = async ({
         ...result,
         items: byId ? await withoutHeldFromViewer(ctx, result.items) : result.items,
         source: 'db' as const,
+        ...(hotRefused ? { servedSort: ImageSort.MostReactions } : {}),
       };
     }
   }

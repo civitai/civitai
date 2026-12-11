@@ -25,11 +25,6 @@ export const ARTICLE_STATUS_NOTES: Partial<Record<string, string>> = {
   Processing: 'still processing',
 };
 
-// Humanize the stored reason key; 'other' falls back to the moderator's custom message.
-export function humanizeUnpublishReason(reason: string): string {
-  return reason.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
 export type ArticleMetadata = {
   unpublishedReason?: string | null;
   customMessage?: string | null;

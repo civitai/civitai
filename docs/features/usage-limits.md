@@ -56,12 +56,14 @@ or `abuse` with `reportsCounts: true`) and names its one bucket in `bucketKey`: 
 tRPC path with `:` (`user:requestEmailChange`), or the `sharedKey` its procedures share.
 `rateLimit()` then counts every procedure using the entry in that bucket, and refuses at load a
 `sharedKey` that disagrees. An entry several procedures use, each in its own bucket, has no
-`bucketKey` and no row: one row could not show their counts. A calendar-window limit gets a
-row only once you register a counter in `usageLimitCounters`
+`bucketKey` and no row: one row could not show their counts. A calendar-window or standing limit
+gets a row only once you register a counter in `usageLimitCounters`
 (`src/server/services/usage-limit-counters.ts`). The counter returns how many times the user used
-the limit in `[start, end)`, or `null` when the user cannot reach the feature (for example, its
-flag is off). Count from the same store the enforcing code writes, so the page and the refusal
-cannot disagree.
+the limit in `[start, end)` (a standing limit: how many are running now), or `null` when the user
+cannot reach the feature (for example, its flag is off). When the enforcing service resolves the
+limit from something the session lacks, such as the tier on the subscription, return
+`{ used, limit }` with the limit it enforces. Count from the same store the enforcing code writes,
+so the page and the refusal cannot disagree.
 
 ## 4. Decide what an override may do
 
@@ -73,5 +75,5 @@ and pin that choice with a test named for it.
 
 - [ ] Registry entry with a stable id, area, kind, label, window and base.
 - [ ] Enforced through `rateLimit(usageLimits(...))`, or through `resolveUsageLimit` plus `throwRateLimited`.
-- [ ] A calendar window has a counter in `usageLimitCounters`.
+- [ ] A calendar or standing window has a counter in `usageLimitCounters`.
 - [ ] A test that a request over the limit gets a 429 carrying the id, and that it fails if the check is removed.

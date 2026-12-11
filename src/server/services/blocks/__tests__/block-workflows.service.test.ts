@@ -35,6 +35,7 @@ describe('upsertBlockWorkflowOnSubmit', () => {
     blockInstanceId: 'bki_1',
     userId: 42,
     status: 'pending',
+    mountToken: { jti: 'jti_1', iat: 0, exp: 0, workflowCreatedAt: null },
   };
 
   it('writes a row with the server-derived values', async () => {

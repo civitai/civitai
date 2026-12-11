@@ -33,6 +33,7 @@ import { useEffect, useState } from 'react';
 import { GeneratedOutput } from '~/components/ImageGeneration/GeneratedOutput';
 import { openGeneratedOutputLightbox } from '~/components/Dialog/triggers/generated-output-lightbox';
 import { GenerationDetailsTable } from '~/components/ImageGeneration/GenerationDetails';
+import { songPromptOf } from '~/components/Music/song-prompt';
 import { PopoverOrSheet } from '~/components/generation_v2/PopoverOrSheet';
 import { useMobileGenerator } from '~/hooks/useMobileGenerator';
 import { useGenerationConfig } from '~/components/ImageGeneration/GenerationForm/generation.utils';
@@ -168,7 +169,7 @@ export function QueueItem({
     .flatMap((s) => s.errors ?? []);
   const failureReason = stepErrors.length
     ? stepErrors.join(',\n')
-    : allImages.find((x) => !x.available && x.blockedReason)?.blockedReason;
+    : request.shownOutput.find((x) => !x.available && x.blockedReason)?.blockedReason;
 
   const processing = status === 'processing';
   const pending = orchestratorPendingStatuses.includes(status);
@@ -230,7 +231,8 @@ export function QueueItem({
     });
   };
 
-  const { prompt, ...details } = params as { prompt: string };
+  const { prompt: _prompt, ...details } = params as { prompt: string };
+  const prompt = songPromptOf(params as Record<string, unknown>).text;
 
   const hasUnstableResources = resources.some((x) => unstableResources.includes(x.id));
   const overwriteStatusLabel = canceled
@@ -317,7 +319,9 @@ export function QueueItem({
                   status={status}
                   complete={completedCount}
                   processing={processingCount}
-                  quantity={allImages.length}
+                  // A hidden first stage (a ControlNet preprocess) runs before any shown step has
+                  // outputs; counting it keeps the badge, and its refund tooltip, on the card.
+                  quantity={request.outputCount || allImages.length}
                   tooltipLabel={overwriteStatusLabel}
                   progress
                 />
@@ -833,9 +837,7 @@ function CancelOrDeleteWorkflow({
   };
 
   const handleCancel = () => {
-    cancelMutation.mutateAsync({ workflowId }).then(() => {
-      setCancelling(true);
-    });
+    cancelMutation.mutate({ workflowId }, { onSuccess: () => setCancelling(true) });
   };
 
   useEffect(() => {
@@ -870,7 +872,9 @@ function SubmitBlockedImagesForReviewButton({
   const currentUser = useCurrentUser();
   if (!request.blockedCount || !currentUser?.username) return null;
 
-  const prompt = hideDetails ? '' : (request.params?.prompt as string) ?? '';
+  const prompt = hideDetails
+    ? ''
+    : songPromptOf(request.params as Record<string, unknown>).text ?? '';
   const negativePrompt = hideDetails ? '' : (request.params?.negativePrompt as string) ?? '';
 
   return (

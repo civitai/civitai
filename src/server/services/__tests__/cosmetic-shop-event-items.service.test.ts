@@ -794,3 +794,161 @@ describe('Tree Farm ornaments, sold while the sticker flag is off', () => {
     });
   });
 });
+
+describe('the daily Blue Buzz ornament', () => {
+  const blueTxId = (key: string) => `cosmetic-purchase-v2-blue-${BUYER_ID}-${SHOP_ITEM_ID}-${key}`;
+  const dailyBlueRow = (
+    over: { meta?: object; cosmetic?: object; cosmeticId?: number | null } = {}
+  ) => {
+    const row = ornamentRow(ornamentData);
+    return {
+      ...row,
+      meta: over.meta ?? { dailyBlue: true },
+      cosmeticId: over.cosmeticId === undefined ? row.cosmeticId : over.cosmeticId,
+      cosmetic: over.cosmeticId === null ? null : { ...row.cosmetic, ...over.cosmetic },
+    };
+  };
+  const buyBlue = (key: string) =>
+    purchaseCosmeticShopItem({
+      userId: BUYER_ID,
+      shopItemId: SHOP_ITEM_ID,
+      buzzType: 'green',
+      payWith: 'blue',
+      idempotencyKey: key,
+      expectedUnitAmount: PRICE,
+      stickersEnabled: false,
+    });
+  const seedClaim = (key: string, fields: { status: string; createdAt?: Date }) =>
+    claims.rows.set(blueTxId(key), {
+      transactionId: blueTxId(key),
+      userId: BUYER_ID,
+      shopItemId: SHOP_ITEM_ID,
+      amount: PRICE,
+      attempts: 1,
+      ...fields,
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(TREE_FARM_DAY);
+    testerFlag.reset({ testers: [BUYER_ID] });
+    Object.values(mocks).forEach((m) => m.mockReset());
+    mocks.getBlockedPairIds.mockResolvedValue([]);
+    mocks.shopItemFindUnique.mockResolvedValue(dailyBlueRow());
+    mocks.userCosmeticFindFirst.mockResolvedValue(null);
+    mocks.userCosmeticCreate.mockImplementation(async ({ data }) => data);
+    mocks.createMultiTx.mockImplementation(async ({ fromAccountTypes }) =>
+      chargeResponse(fromAccountTypes[0])
+    );
+    mocks.listMultiTx.mockResolvedValue([]);
+  });
+
+  it('charges the whole price to Blue alone, under the daily Blue claim prefix', async () => {
+    await buyBlue('a');
+    expect(mocks.createMultiTx).toHaveBeenCalledTimes(1);
+    expect(mocks.createMultiTx.mock.calls[0][0]).toMatchObject({
+      fromAccountTypes: ['blue'],
+      amount: PRICE,
+      externalTransactionIdPrefix: blueTxId('a'),
+    });
+    expect(claims.rows.get(blueTxId('a'))?.status).toBe('paid');
+  });
+
+  it('refuses a second one the same UTC day, before any charge', async () => {
+    await buyBlue('a');
+    mocks.createMultiTx.mockClear();
+    await expect(buyBlue('b')).rejects.toThrow('Come back tomorrow');
+    expect(mocks.createMultiTx).not.toHaveBeenCalled();
+    expect(claims.rows.has(blueTxId('b'))).toBe(false);
+  });
+
+  it('refuses while today’s is still pending', async () => {
+    seedClaim('a', { status: 'pending' });
+    await expect(buyBlue('b')).rejects.toThrow('Come back tomorrow');
+    expect(mocks.createMultiTx).not.toHaveBeenCalled();
+  });
+
+  it('sells again after one bought yesterday (control for the day boundary)', async () => {
+    seedClaim('a', { status: 'paid', createdAt: new Date(TREE_FARM_DAY.getTime() - 86_400_000) });
+    await buyBlue('b');
+    expect(mocks.createMultiTx).toHaveBeenCalledTimes(1);
+  });
+
+  it('is a separate allowance from the daily Blue box', async () => {
+    const boxTx = `item-purchase-v1-blue-${BUYER_ID}-99-a`;
+    claims.rows.set(boxTx, {
+      transactionId: boxTx,
+      userId: BUYER_ID,
+      shopItemId: 99,
+      amount: PRICE,
+      attempts: 1,
+      status: 'paid',
+    });
+    await buyBlue('b');
+    expect(mocks.createMultiTx).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a listing that has not opted in', { meta: {} }],
+    ['a listing that accepts Blue but not daily', { meta: { acceptsBlueBuzz: true } }],
+    ['a creator-made ornament', { cosmetic: { createdById: 5 } }],
+    ['an event sticker that is not an ornament', { cosmetic: { data: eventStickerData } }],
+    ['a pack', { cosmeticId: null }],
+  ])('refuses Blue on %s, before any charge', async (_, over) => {
+    mocks.shopItemFindUnique.mockResolvedValue(dailyBlueRow(over));
+    await expect(buyBlue('a')).rejects.toThrow('does not accept Blue Buzz');
+    expect(mocks.createMultiTx).not.toHaveBeenCalled();
+  });
+
+  describe('on the shelf', () => {
+    const listing = (id: number, meta: object, creator: object | null = null) => ({
+      createdAt: new Date(),
+      shopItem: {
+        id,
+        title: `item ${id}`,
+        unitAmount: PRICE,
+        addedById: 999,
+        cosmetic: { id: id + 100, type: 'Sticker', creator, data: ornamentData },
+        meta,
+      },
+    });
+    const shelfBlue = async () => {
+      const sections = await getShopSectionsWithItems({
+        userId: BUYER_ID,
+        event: TREE_FARM_2026_EVENT,
+        stickersEnabled: false,
+      });
+      return Object.fromEntries(
+        sections.flatMap((s) => s.items.map((i) => [i.shopItem.id, i.shopItem.dailyBlue]))
+      );
+    };
+    beforeEach(() => {
+      dbMock.dbRead.$queryRaw.mockImplementation(soldCountsFake({}));
+      mocks.sectionFindMany.mockResolvedValue([
+        {
+          id: 10,
+          title: 'Ornaments',
+          description: null,
+          placement: 1,
+          meta: {},
+          image: null,
+          _count: { items: 3 },
+          items: [
+            listing(21, { dailyBlue: true }),
+            listing(22, {}),
+            listing(23, { dailyBlue: true }, { id: 5 }),
+          ],
+        },
+      ]);
+    });
+
+    it('offers it only on an opted-in house ornament, unused until bought', async () => {
+      expect(await shelfBlue()).toEqual({ 21: { usedToday: false }, 22: null, 23: null });
+    });
+
+    it('shows it used once today’s is bought', async () => {
+      seedClaim('a', { status: 'paid' });
+      expect((await shelfBlue())[21]).toEqual({ usedToday: true });
+    });
+  });
+});

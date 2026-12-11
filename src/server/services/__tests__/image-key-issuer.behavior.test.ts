@@ -15,24 +15,30 @@ const holder = vi.hoisted(() => ({
   issued: [] as { key: string; userId: number }[],
   logDown: false,
   logHangs: false,
+  logUnset: false,
   sql: [] as string[],
 }));
 
+const requestLog = vi.hoisted(() => ({
+  $query: async (sql: string) => {
+    holder.sql.push(sql);
+    if (holder.logHangs) return new Promise(() => undefined);
+    if (holder.logDown) throw new Error('unavailable');
+    // As ClickHouse does: a WHERE name matching a SELECT alias resolves to that aggregate.
+    const alias = sql.match(/any\(userId\) AS (\w+)/)?.[1];
+    const at = sql.indexOf('WHERE');
+    if (!alias || at < 0 || new RegExp(`\\b${alias}\\b`).test(sql.slice(at)))
+      throw new Error('Aggregate function any(userId) is found in WHERE');
+    return holder.issued
+      .filter(({ key }) => sql.includes(`'${key}'`))
+      .map(({ key, userId }) => ({ key, [alias]: userId }));
+  },
+}));
+
 vi.mock('~/server/clickhouse/client', () => ({
-  clickhouse: {
-    $query: async (sql: string) => {
-      holder.sql.push(sql);
-      if (holder.logHangs) return new Promise(() => undefined);
-      if (holder.logDown) throw new Error('unavailable');
-      // As ClickHouse does: a WHERE name matching a SELECT alias resolves to that aggregate.
-      const alias = sql.match(/any\(userId\) AS (\w+)/)?.[1];
-      const at = sql.indexOf('WHERE');
-      if (!alias || at < 0 || new RegExp(`\\b${alias}\\b`).test(sql.slice(at)))
-        throw new Error('Aggregate function any(userId) is found in WHERE');
-      return holder.issued
-        .filter(({ key }) => sql.includes(`'${key}'`))
-        .map(({ key, userId }) => ({ key, [alias]: userId }));
-    },
+  // A deployment with no ClickHouse configured gets a null client.
+  get clickhouse() {
+    return holder.logUnset ? null : requestLog;
   },
 }));
 
@@ -88,6 +94,7 @@ beforeEach(async () => {
   holder.issued = [];
   holder.logDown = false;
   holder.logHangs = false;
+  holder.logUnset = false;
   holder.sql = [];
   redis.clear();
   sys.clear();
@@ -507,6 +514,12 @@ describe('keyIssueRecords', () => {
     holder.logDown = false;
     redisMock.redis.mGet.mockRejectedValueOnce(new Error('down'));
     expect((await keyIssueRecords([KEY])).failed).toBe(true);
+  });
+
+  it('takes an unconfigured request log as unread, not as holding no record', async () => {
+    holder.logUnset = true;
+    expect((await keyIssueRecords([KEY])).failed).toBe(true);
+    expect((await keyIssuers({ urls: [KEY], userId: CALLER })).requestLogReadFailed).toBe(true);
   });
 });
 

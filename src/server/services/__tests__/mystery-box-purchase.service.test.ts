@@ -544,20 +544,6 @@ describe('buying a pack of boxes', () => {
     expect(world.items).toHaveLength(4);
   });
 
-  it('a pending pack holds the last guaranteed hat against another pack', async () => {
-    world.contents = [hat(1), hat(2), hat(3), hat(5), hat(6), hat(7), rare(4)];
-    claims.rows.set(packTxId(KEY_B), {
-      transactionId: packTxId(KEY_B),
-      userId: BUYER_ID,
-      shopItemId: SECOND_LISTING_ID,
-      amount: PACK_PRICE,
-      attempts: 1,
-      status: 'pending',
-    });
-    await expect(buyPack()).rejects.toThrow('guaranteed pull');
-    expect(mocks.createMultiTx).not.toHaveBeenCalled();
-  });
-
   it('refuses when fewer than a pack are left beyond the boxes already held', async () => {
     world.contents = [hat(1), hat(2), rare(4)];
     world.items.push({
@@ -572,17 +558,22 @@ describe('buying a pack of boxes', () => {
     expect(world.items).toHaveLength(1);
   });
 
-  it('refuses when nothing is left in the guaranteed tiers', async () => {
-    world.contents = [hat(1), hat(2), hat(3), hat(5)];
-    await expect(buyPack()).rejects.toThrow('guaranteed pull');
-    expect(mocks.createMultiTx).not.toHaveBeenCalled();
+  // Product decision: owning every guaranteed hat does not stop a pack selling. Its guaranteed box
+  // draws from the rarest tier left instead (mystery-box-open's pack tests), so no refusal belongs here.
+  it('sells a pack to a buyer who owns every hat in its guaranteed tiers', async () => {
+    world.contents = [hat(1), hat(2), hat(3), rare(4)];
+    world.owned = [{ userId: BUYER_ID, cosmeticId: 1004 }];
+    await buyPack();
+    expect(world.items).toHaveLength(3);
+    expect(mocks.createMultiTx).toHaveBeenCalledTimes(1);
   });
 
-  it("an unopened pack's guaranteed box holds the last guaranteed hat against a second pack", async () => {
+  it("sells a second pack while the first pack's guaranteed box holds the last guaranteed hat", async () => {
     world.contents = [hat(1), hat(2), hat(3), hat(5), hat(6), hat(7), rare(4)];
     await buyPack();
-    await expect(buyPack({ idempotencyKey: KEY_B })).rejects.toThrow('guaranteed pull');
-    expect(mocks.createMultiTx).toHaveBeenCalledTimes(1);
+    await buyPack({ idempotencyKey: KEY_B });
+    expect(world.items).toHaveLength(6);
+    expect(mocks.createMultiTx).toHaveBeenCalledTimes(2);
   });
 
   it('a pending pack purchase reserves its whole size against a single box', async () => {

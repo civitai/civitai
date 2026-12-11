@@ -81,6 +81,8 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		ServeModelGetAll:            true,
 		ServeInfinite:               true,
 		ServeV1Models:               true,
+		ServeV1ModelVersions:        true,
+		computeV1ModelVersionsFn:    compute,
 		ServeV1Images:               true,
 		ServeHomeBlock:              true,
 		ServeRemixCards:             true,
@@ -119,6 +121,8 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		computeCheckNotificationsFn: compute,
 		ServeGenerationData:         true,
 		computeGenerationDataFn:     compute,
+		ServeAssociated:             true,
+		computeAssociatedFn:         compute,
 	}
 	return s, computes, up
 }

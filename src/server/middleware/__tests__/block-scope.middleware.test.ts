@@ -216,12 +216,29 @@ describe('verifyBlockToken fail-closed shapes (L-VERIFY / L-M6)', () => {
     const withLevel = await BlockTokenService.sign({
       userId: 1,
       ...baseClaims,
+      domain: 'red',
       maxBrowsingLevel: 31,
       viewerBrowsingLevel: 3,
     });
     expect((await verifyBlockToken(withLevel.token))?.viewerBrowsingLevel).toBe(3);
     const without = await BlockTokenService.sign({ userId: 1, ...baseClaims });
     expect(await verifyBlockToken(without.token)).not.toHaveProperty('viewerBrowsingLevel');
+  });
+
+  it('a real mint carries runningVersionSha (a sha, or null) through verify, and omits it when not given', async () => {
+    const { BlockTokenService } = await import('~/server/services/block-token.service');
+    for (const runningVersionSha of ['abc123', null]) {
+      const r = await BlockTokenService.sign({ userId: 1, ...baseClaims, runningVersionSha });
+      expect((await verifyBlockToken(r.token))?.runningVersionSha).toBe(runningVersionSha);
+    }
+    const without = await BlockTokenService.sign({ userId: 1, ...baseClaims });
+    expect(await verifyBlockToken(without.token)).not.toHaveProperty('runningVersionSha');
+  });
+
+  it('rejects a token whose runningVersionSha is neither a string nor null', async () => {
+    for (const runningVersionSha of [1, true, ['abc']]) {
+      expect(await verifyBlockToken(await signRaw({ runningVersionSha }))).toBeNull();
+    }
   });
 
   it('rejects a validly-signed token that omits kid (no fan-out to all keys)', async () => {

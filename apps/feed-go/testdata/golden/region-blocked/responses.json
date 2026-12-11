@@ -197,6 +197,19 @@
       "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
     },
     {
+      "endpoint": "model-associated",
+      "path": "/api/trpc/model.getAssociatedResourcesCardData?input=%7B%22json%22%3A%7B%22fromId%22%3A1%2C%22type%22%3A%22Suggested%22%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
       "endpoint": "user-creator",
       "path": "/api/trpc/user.getCreator?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D",
       "requestHeaders": {
@@ -251,6 +264,19 @@
     {
       "endpoint": "v1-models-id",
       "path": "/api/v1/models/123",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
+      "endpoint": "v1-model-versions",
+      "path": "/api/v1/model-versions/123",
       "requestHeaders": {
         "cf-ipcountry": "GB"
       },

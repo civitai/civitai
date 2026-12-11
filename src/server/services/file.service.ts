@@ -8,6 +8,7 @@ import { EntityAccessPermission, UploadType } from '~/server/common/enums';
 import type { BaseFileSchema, GetFilesByEntitySchema } from '~/server/schema/file.schema';
 import { getBountyEntryFilteredFiles } from '~/server/services/bountyEntry.service';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
+import { preferCurrentFiles } from '~/server/schema/model-file.schema';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import { ModelUsageControl } from '~/shared/utils/prisma/enums';
 import { articleReadSelect, canReadArticle } from '~/server/services/article-read';
@@ -33,6 +34,7 @@ import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { classifyUploadKey, parseUploadObjectUrl } from '~/server/utils/model-file-url-bound';
 import { dbRead } from '../db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
+import { isUserDownloadBlocklisted } from '~/server/services/download-blocklist.service';
 import { readModelVersionForFileViaKysely } from '~/server/services/hot-reads-5.reads';
 import {
   downloadFileSelect,
@@ -383,6 +385,136 @@ function fileTypeToComponentType(type: string): ModelFileComponentType | undefin
   return fileTypeToComponentTypeMap[type];
 }
 
+type VersionDownloadAccessArgs = {
+  modelVersionId: number;
+  user?: { isModerator?: boolean | null; id?: number };
+  poiOwnerView?: boolean;
+  noAuth?: boolean;
+  weightsLockExempt?: 'csam-report';
+};
+
+/**
+ * The download route's version-level rule: whether `user` may download some file of this version.
+ * File-level checks (visibility, scans, the training-data rules) come after it, in
+ * `getFileForModelVersion`.
+ */
+async function resolveVersionDownloadAccess({
+  modelVersionId,
+  user,
+  poiOwnerView = true,
+  noAuth,
+  weightsLockExempt,
+}: VersionDownloadAccessArgs) {
+  const refuse = (result: ModelVersionFileResult) => ({ ok: false as const, result });
+  const { kyselyRead } = await loadKyselyDb();
+  // The version and its model. The read's inner join drops a version whose model row was
+  // hard-deleted (an orphaned foreign key), so that version is `not-found` (404), not a 500.
+  const modelVersion = await readModelVersionForFileViaKysely(kyselyRead, modelVersionId);
+
+  if (!modelVersion) return refuse({ status: 'not-found' });
+
+  // disablePoi - Disables downloads for POI resources.
+  const poiViewer = ownerViewOrModerator(user, poiOwnerView);
+  if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, poiViewer)) {
+    return refuse({ status: 'not-found' });
+  }
+
+  const [versionAccess] = await hasEntityAccess({
+    entityIds: [modelVersion?.id],
+    entityType: 'ModelVersion',
+    userId: user?.id,
+    isModerator: user?.isModerator ?? undefined,
+  });
+
+  // Paid-access gate now sourced from PaidAccess (mirrors the old columns during Phase 1).
+  const { inEarlyAccess, deadline } = await getVersionEarlyAccess(modelVersion.id);
+  const isDownloadable = modelVersion.usageControl === ModelUsageControl.Download;
+
+  if (!noAuth && isModelArchived(modelVersion)) return refuse({ status: 'archived' });
+
+  const isMod = user?.isModerator;
+  const userId = user?.id;
+  const isOwner = !!userId && modelVersion.model.userId === userId;
+
+  // A deleted or taken-down model is downloadable by moderators only — no exceptions. This
+  // gate runs before every other access path (owner, internal noAuth callers,
+  // and the published-state check) so such a model can never be served to its
+  // owner or anyone else. Owners are otherwise allowed to download their own
+  // unpublished work, but the owner is frequently the exact party a takedown
+  // targets (the uploader). Both answer the same `not-found`.
+  if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !isMod)
+    return refuse({ status: 'not-found' });
+
+  const canDownload = noAuth || isMod || isOwner || isVersionPublished(modelVersion);
+
+  if (!canDownload) return refuse({ status: 'not-found' });
+  // After the not-found gates, so a caller who can't see the version can't learn it is locked;
+  // before every exception below (grant, buyer), and it binds owners and moderators too.
+  if (isVersionWeightsLocked(modelVersion) && weightsLockExempt !== 'csam-report')
+    return refuse({ status: 'downloads-disabled' });
+
+  let grantedDownload = false;
+  if (modelVersion.usageControl !== ModelUsageControl.Download && !isMod && !isOwner) {
+    const heldPermissions = userId
+      ? await getModelVersionAccessPermissions(userId, modelVersion.id)
+      : 0;
+    grantedDownload = isVersionDownloadableFor({
+      usageControl: modelVersion.usageControl,
+      isOwnerOrMod: false,
+      holdsDownload: holdsDownloadGrant(heldPermissions),
+    });
+    if (!grantedDownload) return refuse({ status: 'downloads-disabled' });
+  }
+
+  const requireAuth = modelVersion.requireAuth || !env.UNAUTHENTICATED_DOWNLOAD;
+  if (requireAuth && !userId) return refuse({ status: 'unauthorized' });
+
+  // The paid gate is checked BEFORE the generic access check so a gated version routes the user to
+  // the purchase flow; the other order collapses it into a bare denial and loses the reason.
+  // `permissions` only carries grant bits when there IS a grant — hasEntityAccess reports "no grant"
+  // as -1 (every bit set), so testing the bit alone reads a buyer-less user as already owning the
+  // download and skips the purchase route.
+  const boughtDownload =
+    !!versionAccess?.hasAccess &&
+    (versionAccess.permissions & EntityAccessPermission.EarlyAccessDownload) !== 0;
+  if (inEarlyAccess && !boughtDownload && !isMod && !isOwner) {
+    return refuse({
+      status: 'early-access',
+      details: { deadline, baseModel: modelVersion.baseModel },
+    });
+  }
+
+  // `unauthorized` means "no session" and callers answer it with a login redirect. A signed-in user
+  // who lacks a grant must NOT get that — they bounce off /login straight back to the page they came
+  // from, which reads as the download button doing nothing at all.
+  if (!(versionAccess?.hasAccess ?? true)) {
+    return refuse({ status: userId ? 'no-access' : 'unauthorized' });
+  }
+
+  return {
+    ok: true as const,
+    modelVersion,
+    inEarlyAccess,
+    isDownloadable,
+    grantedDownload,
+    isMod,
+    isOwner,
+    userId,
+  };
+}
+
+/**
+ * Whether `user` may download this version, by the download route's own rules: its user blocklist
+ * and the version rule. Not its per-user download rate limit, nor the file-level checks.
+ */
+export async function mayDownloadModelVersion(
+  modelVersionId: number,
+  user: { id?: number; isModerator?: boolean | null } | undefined
+) {
+  if (user?.id && (await isUserDownloadBlocklisted(user.id))) return false;
+  return (await resolveVersionDownloadAccess({ modelVersionId, user })).ok;
+}
+
 export const getFileForModelVersion = async ({
   modelVersionId,
   type,
@@ -399,6 +531,7 @@ export const getFileForModelVersion = async ({
   redCapable,
   showSfwFace = false,
   weightsLockExempt,
+  keptTrainingDataFallback,
 }: {
   modelVersionId: number;
   type?: ModelFileType;
@@ -409,6 +542,7 @@ export const getFileForModelVersion = async ({
   user?: {
     isModerator?: boolean | null;
     id?: number;
+    permissions?: string[];
     tier?: string;
     filePreferences?: UserFilePreferences;
   };
@@ -436,100 +570,42 @@ export const getFileForModelVersion = async ({
   /** The CSAM report archiver's own server-side fetch, the one path the weights lock exempts.
    *  Every other check still applies. */
   weightsLockExempt?: 'csam-report';
+  /** Take the latest kept (soft-deleted) Training Data when none is live. Only the report pack sets it. */
+  keptTrainingDataFallback?: boolean;
 }): Promise<ModelVersionFileResult> => {
-  // The version and its model. The read's inner join drops a version whose model row was
-  // hard-deleted (an orphaned foreign key), so that version is `not-found` (404), not a 500.
   const { kyselyRead } = await loadKyselyDb();
-  const modelVersion = await readModelVersionForFileViaKysely(kyselyRead, modelVersionId);
-
-  if (!modelVersion) return { status: 'not-found' };
-
-  // disablePoi - Disables downloads for POI resources.
-  const poiViewer = ownerViewOrModerator(user, poiOwnerView);
-  if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, poiViewer)) {
-    return { status: 'not-found' };
-  }
-
-  const [versionAccess] = await hasEntityAccess({
-    entityIds: [modelVersion?.id],
-    entityType: 'ModelVersion',
-    userId: user?.id,
-    isModerator: user?.isModerator ?? undefined,
+  const access = await resolveVersionDownloadAccess({
+    modelVersionId,
+    user,
+    poiOwnerView,
+    noAuth,
+    weightsLockExempt,
   });
-
-  // Paid-access gate now sourced from PaidAccess (mirrors the old columns during Phase 1).
-  const { inEarlyAccess, deadline } = await getVersionEarlyAccess(modelVersion.id);
-  const isDownloadable = modelVersion.usageControl === ModelUsageControl.Download;
-
-  if (!noAuth && isModelArchived(modelVersion)) return { status: 'archived' };
-
-  const isMod = user?.isModerator;
-  const userId = user?.id;
-  const isOwner = !!userId && modelVersion.model.userId === userId;
-
-  // A deleted or taken-down model is downloadable by moderators only — no exceptions. This
-  // gate runs before every other access path (owner, internal noAuth callers,
-  // and the published-state check) so such a model can never be served to its
-  // owner or anyone else. Owners are otherwise allowed to download their own
-  // unpublished work, but the owner is frequently the exact party a takedown
-  // targets (the uploader). Both answer the same `not-found`.
-  if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !isMod)
-    return { status: 'not-found' };
-
-  const canDownload = noAuth || isMod || isOwner || isVersionPublished(modelVersion);
-
-  if (!canDownload) return { status: 'not-found' };
-  // After the not-found gates, so a caller who can't see the version can't learn it is locked;
-  // before every exception below (grant, buyer), and it binds owners and moderators too.
-  if (isVersionWeightsLocked(modelVersion) && weightsLockExempt !== 'csam-report')
-    return { status: 'downloads-disabled' };
-
-  let grantedDownload = false;
-  if (modelVersion.usageControl !== ModelUsageControl.Download && !isMod && !isOwner) {
-    const heldPermissions = userId
-      ? await getModelVersionAccessPermissions(userId, modelVersion.id)
-      : 0;
-    grantedDownload = isVersionDownloadableFor({
-      usageControl: modelVersion.usageControl,
-      isOwnerOrMod: false,
-      holdsDownload: holdsDownloadGrant(heldPermissions),
-    });
-    if (!grantedDownload) return { status: 'downloads-disabled' };
-  }
-
-  const requireAuth = modelVersion.requireAuth || !env.UNAUTHENTICATED_DOWNLOAD;
-  if (requireAuth && !userId) return { status: 'unauthorized' };
-
-  // The paid gate is checked BEFORE the generic access check so a gated version routes the user to
-  // the purchase flow; the other order collapses it into a bare denial and loses the reason.
-  // `permissions` only carries grant bits when there IS a grant — hasEntityAccess reports "no grant"
-  // as -1 (every bit set), so testing the bit alone reads a buyer-less user as already owning the
-  // download and skips the purchase route.
-  const boughtDownload =
-    !!versionAccess?.hasAccess &&
-    (versionAccess.permissions & EntityAccessPermission.EarlyAccessDownload) !== 0;
-  if (inEarlyAccess && !boughtDownload && !isMod && !isOwner) {
-    return { status: 'early-access', details: { deadline, baseModel: modelVersion.baseModel } };
-  }
-
-  // `unauthorized` means "no session" and callers answer it with a login redirect. A signed-in user
-  // who lacks a grant must NOT get that — they bounce off /login straight back to the page they came
-  // from, which reads as the download button doing nothing at all.
-  if (!(versionAccess?.hasAccess ?? true)) {
-    return { status: userId ? 'no-access' : 'unauthorized' };
-  }
+  if (!access.ok) return access.result;
+  const { modelVersion, inEarlyAccess, isDownloadable, grantedDownload, isMod, isOwner, userId } =
+    access;
 
   // Get the correct file
   let file: FileResult | null = null;
   let versionFiles: FileResult[] = [];
   const readFiles = (where: DownloadFilesWhere) => readDownloadFilesViaKysely(kyselyRead, where);
+  // Kept Training Data is evidence: only moderators (by file id) and the report pack reach it.
   if (fileId) {
     // Direct file lookup by ID — bypasses type-based resolution. Fetched as the whole version's
     // files rather than the one row so the siblings come along; it is the same single query.
-    const found = await readFiles({ modelVersionId, publicOnly: !isOwner && !isMod });
-    versionFiles = found as FileResult[];
-    file = versionFiles.find((candidate) => candidate.id === fileId) ?? null;
+    const found = await readFiles({
+      modelVersionId,
+      publicOnly: !isOwner && !isMod,
+      ...(isMod && { includeDeleted: true }),
+    });
+    versionFiles = found.filter((candidate) => !candidate.deletedAt) as FileResult[];
+    file =
+      (found.find(
+        (candidate) =>
+          candidate.id === fileId && (!candidate.deletedAt || candidate.type === 'Training Data')
+      ) as FileResult | undefined) ?? null;
   } else {
+    const keptFallback = !!keptTrainingDataFallback && type === 'Training Data';
     // Try local files on this model version first. A replaced file is a quarantined component whose
     // linked replacement is the fallback below, so it must not win here.
     const files = await readFiles({
@@ -537,13 +613,16 @@ export const getFileForModelVersion = async ({
       notReplaced: true,
       type,
       publicOnly: !isOwner && !isMod,
+      ...(keptFallback && { includeDeleted: true }),
     });
-    versionFiles = files as FileResult[];
+    versionFiles = files.filter((candidate) => !candidate.deletedAt) as FileResult[];
     const metadata = {
       ...user?.filePreferences,
       ...removeEmpty({ format, size, fp, quantType }),
     } as FileMetadata;
-    const castedFiles = files as Array<Omit<FileResult, 'metadata'> & { metadata: FileMetadata }>;
+    const castedFiles = preferCurrentFiles(files) as Array<
+      Omit<FileResult, 'metadata'> & { metadata: FileMetadata }
+    >;
     file = getPrimaryFile(castedFiles, { metadata });
 
     // If no local file found and the requested type is a component type,
@@ -592,6 +671,14 @@ export const getFileForModelVersion = async ({
     }
   }
   if (!file) return { status: 'not-found' };
+  // The report archiver's own fetch is exempt: it packs the data a report is about.
+  if (file.type === 'Training Data' && isMod && !isOwner && weightsLockExempt !== 'csam-report') {
+    const { moderatorMayTakeTrainingData } = await import(
+      '~/server/services/training-data-moderator-access.service'
+    );
+    if (!userId || !(await moderatorMayTakeTrainingData({ ...user, id: userId }, modelVersionId)))
+      return { status: 'not-found' };
+  }
   if (
     file.type === 'Training Data' &&
     !isOwner &&
@@ -712,6 +799,22 @@ export function getDownloadFilename({
   versionFiles?: NameableFile[];
 }) {
   return resolveModelFileName({ model, modelVersion, file, versionFiles });
+}
+
+/** The report pack's server-side Training Data fetch. */
+export function getReportPackTrainingDataFile(
+  modelVersionId: number,
+  user: Parameters<typeof getFileForModelVersion>[0]['user']
+) {
+  return getFileForModelVersion({
+    modelVersionId,
+    type: 'Training Data',
+    user,
+    attribution: { caller: 'other', actor: 'internal' },
+    redCapable: true,
+    weightsLockExempt: 'csam-report',
+    keptTrainingDataFallback: true,
+  });
 }
 
 type ModelVersionFileResult =

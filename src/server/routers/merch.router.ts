@@ -14,6 +14,7 @@ const toTRPCError = (error: unknown) =>
 export const merchRouter = router({
   claimByKey: protectedProcedure
     .use(refuseImpersonatedMoney)
+    .meta({ blockApiKeys: true })
     .use(rateLimit(usageLimits('merch.claim-attempts')))
     .input(claimMerchByKeySchema)
     .mutation(async ({ input, ctx }) => {

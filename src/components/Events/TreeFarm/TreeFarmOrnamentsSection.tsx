@@ -1,7 +1,7 @@
 import { Button, SimpleGrid, Text } from '@mantine/core';
 import { IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { EventJoinHero } from '~/components/Events/ScoredEvent/EventHowItWorks';
@@ -14,9 +14,11 @@ import styles from './TreeFarm.module.scss';
 import {
   useClaimStarter,
   useTreeFarmAccess,
+  useTreeFarmAutoHangToggles,
   useTreeFarmMine,
   useTreeFarmStarters,
 } from './tree-farm.data';
+import { TreeFarmCivchanSlice } from './TreeFarmCivchanSlice';
 import { TreeFarmOrnamentCard } from './TreeFarmOrnamentCard';
 import { orderOrnaments } from './tree-farm.utils';
 import type { TreeFarmStarter } from './tree-farm.types';
@@ -48,12 +50,19 @@ const label = (v: string) => v.replace(/-/g, ' ');
 
 const dataOf = (s: TreeFarmStarter) => s.data as { shape: string; color: string; url?: string };
 
-export function TreeFarmOrnamentsSection({ signedIn }: { signedIn: boolean }) {
+export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
+  signedIn,
+}: {
+  signedIn: boolean;
+}) {
   const { data: mine } = useTreeFarmMine();
   const { canPlay } = useTreeFarmAccess();
   const needsStarter = signedIn && mine.starterCosmeticId == null;
 
   const cards = signedIn && !needsStarter;
+  const civchan = useTreeFarmAutoHangToggles();
+  const autoHang = cards ? mine.autoHang : null;
+  const optedOut = new Set(autoHang?.optedOut);
   return (
     <section className="flex flex-col gap-4" aria-label="Your ornaments">
       <EventSectionHeading
@@ -71,19 +80,38 @@ export function TreeFarmOrnamentsSection({ signedIn }: { signedIn: boolean }) {
           <StarterPicker />
         </div>
       ) : cards ? (
-        <SimpleGrid
-          cols={{ base: 2, xs: 3, sm: 4, md: 5, lg: 6 }}
-          spacing="sm"
-          data-testid="my-ornaments-grid"
-        >
-          {orderOrnaments(mine.ornaments).map((o) => (
-            <TreeFarmOrnamentCard
-              key={o.cosmeticId}
-              ornament={o}
-              resetLabel={formatDate(mine.nextResetAt, 'MMM D, h:mm A')}
+        <>
+          {autoHang && (
+            <TreeFarmCivchanSlice
+              autoHang={autoHang}
+              pending={civchan.pending}
+              onChange={civchan.setOn}
             />
-          ))}
-        </SimpleGrid>
+          )}
+          <SimpleGrid
+            cols={{ base: 2, xs: 3, sm: 4, md: 5, lg: 6 }}
+            spacing="sm"
+            data-testid="my-ornaments-grid"
+          >
+            {orderOrnaments(mine.ornaments).map((o) => (
+              <TreeFarmOrnamentCard
+                key={o.cosmeticId}
+                ornament={o}
+                resetLabel={formatDate(mine.nextResetAt, 'MMM D, h:mm A')}
+                civchan={
+                  autoHang?.on && autoHang.eligible
+                    ? {
+                        hangs: !optedOut.has(o.cosmeticId),
+                        disabled: civchan.ornamentPending,
+                        onToggle: () =>
+                          civchan.setOrnament(o.cosmeticId, optedOut.has(o.cosmeticId)),
+                      }
+                    : undefined
+                }
+              />
+            ))}
+          </SimpleGrid>
+        </>
       ) : (
         <LoginRedirect reason="perform-action">
           <Button radius="xl" className="self-start">
@@ -93,7 +121,7 @@ export function TreeFarmOrnamentsSection({ signedIn }: { signedIn: boolean }) {
       )}
     </section>
   );
-}
+});
 
 function StarterPicker() {
   const { data: starters } = useTreeFarmStarters();

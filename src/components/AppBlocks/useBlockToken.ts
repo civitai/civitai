@@ -91,6 +91,11 @@ export function readMintAppData(value: unknown): { url: string; slug: string } |
 export interface UseBlockTokenOptions {
   /** A dev-tunnel preview: the mint then signs no document-store scopes. */
   devTunnel?: boolean;
+  /**
+   * The app version (commit sha) the frame loaded, `null` for an app without one. Signed into a
+   * page token so a publish without asking runs only on the version the viewer opted in on.
+   */
+  runningVersionSha?: string | null;
 }
 
 const REFRESH_LEAD_MS = 2 * 60 * 1000; // refresh 2 minutes before expiry
@@ -200,6 +205,8 @@ export function useBlockToken(
   // re-key `requestToken` (and so re-mint) on every render.
   const devTunnelRef = useRef<boolean>(options.devTunnel === true);
   devTunnelRef.current = options.devTunnel === true;
+  const runningVersionShaRef = useRef(options.runningVersionSha);
+  runningVersionShaRef.current = options.runningVersionSha;
 
   const requestToken = useCallback(async (): Promise<void> => {
     // 🔴 BAIL BEFORE CLAIMING `abortRef`. This check used to sit just below the
@@ -244,6 +251,9 @@ export function useBlockToken(
             blockInstanceId: instanceId,
             slotContext: contextRef.current,
             ...(devTunnelRef.current ? { devTunnel: true } : {}),
+            ...(runningVersionShaRef.current !== undefined
+              ? { runningVersionSha: runningVersionShaRef.current }
+              : {}),
           }),
         });
         if (res.status === 429 && attempt === 0) {

@@ -713,6 +713,10 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 		"feed_go_bearer_last_used_total": true,
 		// An API key's uncached user is read from the hub while resolving it, likewise.
 		"feed_go_apikey_session_hub_total": true,
+		// An API key's client signals are recorded while resolving it, likewise.
+		"feed_go_api_key_client_signal_total": true, "feed_go_api_key_client_signal_reports_total": true,
+		// So are an API key's personal-key auth metrics.
+		"feed_go_personal_key_auth_total": true, "feed_go_personal_key_query_hll_total": true,
 		// A writer's batch mixes endpoints: its dropped rows are per table.
 		"feed_go_eval_capture_rows_dropped_total": true}
 	checked := 0
@@ -744,7 +748,7 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// (seeded on infinite, model-getall, v1-models and v1-images); 29-32: the page-prefetch shadow
 	// families feed_go_ssr_shadow_compare_total, feed_go_ssr_shadow_field_diffs_total,
 	// feed_go_ssr_shadow_response_total and feed_go_ssr_shadow_compare_viewer_total; 33:
-	// feed_go_trpc_entry_total (seeded on the eighteen tRPC endpoints); 34: feed_go_v1_models_list_key_total
+	// feed_go_trpc_entry_total (seeded on the nineteen tRPC endpoints); 34: feed_go_v1_models_list_key_total
 	// (seeded on v1-models); 35: feed_go_v1_models_list_session_total (seeded on v1-models); 36:
 	// feed_go_feed_hydrate_retry_total (seeded on as-posts); 37: feed_go_v1_images_query_token_total
 	// (seeded on v1-images); 38: feed_go_personal_lead_miss_total (seeded on model-getall); 39:
@@ -756,12 +760,14 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// feed_go_check_notifications_degraded_total (seeded on check-notifications); 47:
 	// feed_go_generation_data_resources_cache_total (seeded on generation-data); 48:
 	// feed_go_personal_lead_compute_seconds and 49: feed_go_personal_lead_timeout_total (both seeded on
-	// model-getall). Gone with site search's
+	// model-getall); 50: feed_go_comment_section_entity_other_total (seeded on comment-section); 51:
+	// feed_go_oauth_audit_writes_total (seeded on infinite); 52: feed_go_hidden_prefs_fill_total and 53:
+	// feed_go_hidden_prefs_fill_seconds (both seeded on hidden-prefs). Gone with site search's
 	// Node implementation (DESIGN.md §20.3): feed_go_shadow_servable_total (its shadow's servable probe),
 	// feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (its serve-parity
 	// churn check).
-	if checked != 49 {
-		t.Fatalf("checked %d per-endpoint families, want 49 (a family was renamed or lost)", checked)
+	if checked != 53 {
+		t.Fatalf("checked %d per-endpoint families, want 53 (a family was renamed or lost)", checked)
 	}
 }
 

@@ -30,6 +30,14 @@ export const NUMBER_ROWS: Record<NumberKey, { description: string }> = {
     description:
       'Share of skill checks drawn from probation: candidates built from unanimous player verdicts. They grade no one until enough other players confirm them. 0% turns probation off.',
   },
+  skillCheckRetireFailureRate: {
+    description:
+      'A mod-confirmed skill check retires once more than this share of its graded Knight answers are two or more levels off, after 20 graded answers. Players split on it.',
+  },
+  skillCheckRetireMissRate: {
+    description:
+      'A mod-confirmed skill check retires once more than this share of its Knight answers miss it, one level off included, after 30 answers. The image is borderline.',
+  },
 };
 
 export const defaultLabel = (value: string) => `Default (${value})`;

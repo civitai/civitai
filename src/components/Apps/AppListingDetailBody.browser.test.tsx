@@ -53,6 +53,9 @@ const mocks = vi.hoisted(() => ({
   // Every `recordRecentlyOpenedApp(...)` CALL seen this test, in order —
   // `{ app, ownerId }`, because the owner is now half the contract (#4048).
   recorded: [] as unknown[],
+  // What the mocked `appListings.getReleaseNotes` answers ("What's new"); `null` = flag off.
+  releaseNotes: null as unknown,
+  releaseNotesInputs: [] as unknown[],
   // What the mocked `user.getCreator` resolves to (the SmartCreatorCard's data).
   creator: null as null | Record<string, unknown>,
   reportMutate: vi.fn(),
@@ -142,6 +145,13 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
   trpc: {
     appListings: {
+      // The "What's new" section (nothing to show here).
+      getReleaseNotes: {
+        useQuery: (input: unknown) => {
+          mocks.releaseNotesInputs.push(input);
+          return { data: mocks.releaseNotes };
+        },
+      },
       listAvailable: {
         useQuery: (
           input: { category?: string; userId?: number } | undefined,
@@ -335,6 +345,8 @@ beforeEach(async () => {
   mocks.relatedPopularItems = null;
   mocks.relatedPending = false;
   mocks.recorded = [];
+  mocks.releaseNotes = null;
+  mocks.releaseNotesInputs = [];
   mocks.creator = null;
   mocks.reportMutate.mockClear();
   mocks.upsertMutate.mockClear();
@@ -1829,6 +1841,70 @@ describe('AppListingDetailBody', () => {
  * pinned HERE is that the surface consumes the field at all and that it neither widens
  * nor re-filters it.
  */
+describe("AppListingDetailBody — What's new (approved versions' release notes)", () => {
+  const NOTES = {
+    current: {
+      publishRequestId: 'pubreq_store_3',
+      version: '2.1.0',
+      approvedAt: '2026-03-04T12:00:00.000Z',
+      text: 'Albums can now be shared.',
+      source: 'developer',
+    },
+    earlier: [
+      {
+        publishRequestId: 'pubreq_store_2',
+        version: '2.0.0',
+        approvedAt: '2026-02-01T12:00:00.000Z',
+        text: '- Faster album loading.',
+        source: 'generated',
+      },
+      {
+        publishRequestId: 'pubreq_store_1',
+        version: '1.0.0',
+        approvedAt: '2026-01-01T12:00:00.000Z',
+        text: 'First release.',
+        source: 'developer',
+      },
+    ],
+  };
+
+  test("shows the live version's notes, its version and where the text came from", async () => {
+    mocks.releaseNotes = NOTES;
+    const { within } = await renderScoped(<AppListingDetailBody detail={base({})} />);
+    const current = within.getByTestId('apps-listing-release-notes-current');
+    await expect.element(current).toBeInTheDocument();
+    await expect.element(current.getByText('v2.1.0')).toBeInTheDocument();
+    await expect.element(current.getByText('Albums can now be shared.')).toBeInTheDocument();
+    await expect.element(current.getByText('From the developer')).toBeInTheDocument();
+    expect(mocks.releaseNotesInputs[0]).toEqual({ slug: base({}).slug });
+  });
+
+  test('lists earlier versions newest first behind a toggle', async () => {
+    mocks.releaseNotes = NOTES;
+    const { container, within } = await renderScoped(<AppListingDetailBody detail={base({})} />);
+    const toggle = within.getByTestId('apps-listing-release-notes-toggle');
+    await expect.element(toggle).toHaveTextContent('Earlier versions (2)');
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute('aria-expanded', 'true');
+    const earlier = within.getByTestId('apps-listing-release-notes-earlier');
+    await expect.element(earlier.getByText('- Faster album loading.')).toBeVisible();
+    const texts = Array.from(
+      container.querySelectorAll('[data-testid="apps-listing-release-notes-earlier"] p')
+    )
+      .map((el) => el.textContent)
+      .filter((t) => t === '- Faster album loading.' || t === 'First release.');
+    expect(texts).toEqual(['- Faster album loading.', 'First release.']);
+    await expect.element(earlier.getByText('Summarised from the changes')).toBeVisible();
+  });
+
+  test('renders no section while the server answers null (the flag is off)', async () => {
+    const { container, within } = await renderScoped(<AppListingDetailBody detail={base({})} />);
+    await expect.element(within.getByText('My App')).toBeInTheDocument();
+    expect(mocks.releaseNotesInputs.length).toBeGreaterThan(0);
+    expect(container.querySelector('[data-testid="apps-listing-release-notes"]')).toBeNull();
+  });
+});
+
 describe('AppListingDetailBody — the public collaborator byline (anonymous view)', () => {
   test('a DISPLAYED accepted collaborator appears in the byline for a logged-out viewer', async () => {
     expect(mocks.currentUser).toBeNull();

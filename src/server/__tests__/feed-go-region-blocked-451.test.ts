@@ -126,6 +126,7 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
         'generation-data',
         'home-block',
         'infinite',
+        'model-associated',
         'model-getall',
         'placement-space',
         'remix-gallery-cards',
@@ -137,6 +138,7 @@ describe('feed-go region-blocked golden: the app answer on every route feed-go a
         'v1-images',
         'v1-models',
         'v1-models-id',
+        'v1-model-versions',
         'votable-tags',
       ].sort()
     );

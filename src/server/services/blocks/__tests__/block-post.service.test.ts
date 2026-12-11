@@ -14,6 +14,8 @@ import {
   writeBlockPost,
 } from '~/server/services/blocks/block-post.service';
 import { BLOCK_POST_MAX_IMAGES } from '~/server/services/blocks/block-post.logic';
+import { APP_RATING_EXCEEDED } from '~/server/services/blocks/app-published-rating-ceiling';
+import { NsfwLevel } from '~/server/common/enums';
 
 /**
  * The guard matrix for `blocks.createPostFromApp`'s server half. Every control
@@ -296,6 +298,7 @@ describe('resolveAppPublishedImages', () => {
       userId: VIEWER_USER_ID,
       appId: APP_ID,
       browsingLevel: BROWSING,
+      appBlockId: 'apb_test',
     });
   }
 
@@ -324,6 +327,35 @@ describe('resolveAppPublishedImages', () => {
     expect(video.url).toMatch(/[,/]transcode=true[,/]/);
     expect(image.url).not.toContain('transcode=true');
     expect(image.url).toContain('width=450');
+  });
+
+  // Per the moderation ruling on published app outputs (civitai/civitai#12265): a Post is
+  // public, so a published output above the app's content rating is refused with a code the
+  // app can read.
+  it.each([
+    ['above the app rating', 'g', NsfwLevel.R, true],
+    ['within the app rating (control)', 'r', NsfwLevel.R, false],
+    ['with no app_blocks row (PG)', null, NsfwLevel.R, true],
+  ] as const)('a published output %s', async (_label, rating, nsfwLevel, refused) => {
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValueOnce(
+      (rating ? { appId: APP_ID, contentRating: rating } : null) as never
+    );
+    dbMock.dbRead.$queryRaw.mockResolvedValue([imageRow({ nsfwLevel, viaPublished: true })]);
+    const p = resolveAppPublishedImages({
+      imageIds: [7001],
+      userId: VIEWER_USER_ID,
+      appId: APP_ID,
+      appBlockId: 'apb_test',
+      browsingLevel: NsfwLevel.PG | NsfwLevel.R,
+    });
+    if (refused) {
+      await expect(p).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringMatching(new RegExp(`^${APP_RATING_EXCEEDED}:`)),
+      });
+    } else {
+      expect((await p).map((i) => i.nsfwLevel)).toEqual([NsfwLevel.R]);
+    }
   });
 
   it('REFUSES (does not silently skip) an id the scoped query did not return', async () => {
@@ -1251,5 +1283,53 @@ describe('🔴 the attribution marker is NOT client-settable — a structural cl
       metadata: { blockPublishedAppId: 'appblk-evil' },
     } as never);
     expect('metadata' in parsed).toBe(false);
+  });
+});
+
+// Per the moderation ruling on published app outputs (civitai/civitai#12265): a workflow output
+// posted straight to a public Post goes no higher than the app's content rating, whatever the
+// token's ceiling.
+describe('a workflow output and the app content rating', () => {
+  const url = 'https://orchestration.civitai.com/v2/blobs/out.jpg';
+  const workflowAt = (nsfwLevel: string) => ({
+    status: 'succeeded',
+    tags: [`app-block:${APP_ID}`],
+    steps: [
+      {
+        $type: 'textToImage',
+        output: { images: [{ url, available: true, width: 1, height: 1, nsfwLevel }] },
+      },
+    ],
+  });
+  // A civitai.red token: every browsing level, so only the app rating can refuse.
+  const resolveAt = (nsfwLevel: string, imageIndexes?: number[]) =>
+    resolveBlockPostSources({
+      sources: [
+        { kind: 'workflow', workflowId: 'wf_1', ...(imageIndexes ? { imageIndexes } : {}) },
+      ],
+      actor: ACTOR,
+      getWorkflow: vi.fn().mockResolvedValue(workflowAt(nsfwLevel)),
+    });
+
+  beforeEach(() => {
+    OWNED_WORKFLOW.mockResolvedValue(true);
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValue({
+      appId: APP_ID,
+      contentRating: 'g',
+    } as never);
+  });
+
+  it.each([[undefined], [[0]]])(
+    'refuses an X output of a "g" app with APP_RATING_EXCEEDED (imageIndexes %j)',
+    async (imageIndexes) => {
+      await expect(resolveAt('x', imageIndexes)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringMatching(new RegExp(`^${APP_RATING_EXCEEDED}:`)),
+      });
+    }
+  );
+
+  it('posts a PG output of a "g" app (control)', async () => {
+    expect(await resolveAt('pg')).toEqual([{ kind: 'workflow', url, width: 1, height: 1 }]);
   });
 });

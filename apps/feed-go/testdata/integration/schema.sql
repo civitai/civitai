@@ -272,10 +272,14 @@ CREATE TABLE "RecommendedResource" (
 );
 
 CREATE TABLE "Model3D" (
-  id          integer PRIMARY KEY,
-  "userId"    integer NOT NULL,
-  status      "Model3DStatus" NOT NULL DEFAULT 'Draft',
-  "deletedAt" timestamp(3)
+  id             integer PRIMARY KEY,
+  "userId"       integer NOT NULL,
+  status         "Model3DStatus" NOT NULL DEFAULT 'Draft',
+  "deletedAt"    timestamp(3),
+  "nsfwLevel"    integer NOT NULL DEFAULT 0,
+  "tosViolation" boolean NOT NULL DEFAULT false,
+  poi            boolean NOT NULL DEFAULT false,
+  availability   "Availability" NOT NULL DEFAULT 'Public'
 );
 
 CREATE TABLE "ResourceReview" (
@@ -702,4 +706,18 @@ CREATE TABLE "Prize" (
   "userId"    integer NOT NULL,
   "claimedAt" timestamp(3),
   "voidedAt"  timestamp(3)
+);
+
+-- source: model.getAssociatedResourcesCardData (internal/modelfeed ReplicaWildcardSets): a Wildcards
+-- card's visible System wildcard set. The app's other columns are not read.
+CREATE TYPE "WildcardSetKind" AS ENUM ('System', 'User');
+
+CREATE TABLE "WildcardSet" (
+  id               integer PRIMARY KEY,
+  kind             "WildcardSetKind" NOT NULL,
+  "modelVersionId" integer UNIQUE,
+  "ownerUserId"    integer,
+  nsfw             boolean NOT NULL DEFAULT false,
+  usable           boolean NOT NULL DEFAULT false,
+  "isInvalidated"  boolean NOT NULL DEFAULT false
 );

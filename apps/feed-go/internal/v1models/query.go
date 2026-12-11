@@ -30,8 +30,11 @@ type ListInput struct {
 	EarlyAccess     bool
 	Archived        bool
 	IDs             []int // nil = absent
-	// Tag is the `tag` filter's name ("" = none: the empty string is falsy to `tagname ?? tag`).
+	// Tag is the tag filter's name, modelFeedTagNames' one name: `tagname` when the query has it, else
+	// `tag` ("" = none: modelFeedTagNames drops a falsy name).
 	Tag string
+	// tagnamed: the query has `tagname` (read under ListPorts.Tagname), so `tag` names nothing.
+	tagnamed bool
 	// Text is a truthy `query`: the text search (DESIGN.md §16.11); "" = the database path.
 	Text string
 	// TextOffset is the text search's offset, the `cursor` read as a number (0 = none).
@@ -61,6 +64,13 @@ type ListInput struct {
 	// User is `user` (z.string(), not slugified; "" = none: the empty string is falsy to `username ||
 	// user`), read only with ListPorts.User.
 	User string
+	// PriceMin and PriceMax are the price range (`priceMin` / `priceMax`), read only with
+	// ListPorts.Price (filters.go, priceParam): PriceMin 0 is no lower bound (getModelsRaw's falsy
+	// `priceMin`), a nil PriceMax no upper bound (`priceMax != null`).
+	PriceMin int
+	PriceMax *int
+	// Downloadable is `downloadable` (booleanString), read only with ListPorts.Downloadable.
+	Downloadable bool
 }
 
 // ownList reports whether the query asks for one of the caller's own lists (a truthy `favorites`,
@@ -89,6 +99,11 @@ type ListPorts struct {
 	// (filters.go): `hidePaid`, `onSale`, `checkpointType`, `fileFormats`, `modelVersionIds` and
 	// `rating`; `availability`; `user`. Off, each key falls back with its `v1-models-<key>` reason.
 	Filters, Availability, User bool
+	// Tagname is Config.ServeTagname: `tagname` is read (z.string(), as given) and, present, replaces
+	// `tag` (modelFeedTagNames, src/shared/utils/model-feed-tags.ts: `tagname !== undefined ?
+	// [tagname] : tag`), an empty one leaving no tag filter at all. Off, it falls back
+	// (`v1-models-tagname`).
+	Tagname bool
 	// IDsNumber is Config.ServeIDsNumber: an `ids` part Number() reads as an integer within int4 in a
 	// spelling other than plain digits (`+5`, `5.0`, `1e3`, `0x10`, `-5`, an empty part's 0) is that id
 	// (idsParam) instead of the `v1-models-ids-number` fallback.
@@ -102,6 +117,10 @@ type ListPorts struct {
 	// UTF-8 are read as URLSearchParams reads them, each maximal invalid subpart one U+FFFD
 	// (feed.ParseSearchReplacing), instead of the `v1-models-query-utf8` fallback.
 	QueryUTF8 bool
+	// Price is Config.ServePrice: `priceMin` and `priceMax` are read (priceParam) instead of their
+	// `v1-models-<key>` fallback. Downloadable is Config.ServeDownloadable: `downloadable` is read
+	// (booleanString) instead of `v1-models-downloadable`.
+	Price, Downloadable bool
 	// OwnList: the request's caller was decided as one Node lets read its own lists
 	// (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a public request only: the server's signedInViewer and scopedOwnList), so
 	// `favorites`, `hidden` and `followed` are read (ListInput.Favorites and the rest) instead of the
@@ -126,6 +145,12 @@ func (p ListPorts) lifts(key string) bool {
 		return p.Availability
 	case "user":
 		return p.User
+	case "tagname":
+		return p.Tagname
+	case "priceMin", "priceMax":
+		return p.Price
+	case "downloadable":
+		return p.Downloadable
 	}
 	return false
 }
@@ -290,7 +315,8 @@ func (d *Deps) ParseListOwn(raw string, serving, ownList bool) (*ListInput, erro
 			p = d.Config.answerPorts()
 		}
 		p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = true, true, true
-		p.Filters, p.Availability, p.User = true, true, true
+		p.Filters, p.Availability, p.User, p.Tagname = true, true, true, true
+		p.Price, p.Downloadable = true, true
 		return ParseListWith(raw, p)
 	}
 	if d == nil {
@@ -539,7 +565,21 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 			// Go's tables do not follow exactly (TagUnicode decides them: feed.JSLower).
 			return fallback.New("v1-models-tag")
 		}
-		in.Tag = s
+		if !in.tagnamed {
+			in.Tag = s
+		}
+	case "tagname":
+		s, err := scalar(v)
+		if err != nil {
+			return err
+		}
+		if !feed.IsASCII(s) && !ports.TagUnicode {
+			// The blocked-name test lowercases it, as it does `tag`.
+			return fallback.New("v1-models-tagname")
+		}
+		// modelFeedTagNames: a present `tagname` is the one name, whatever `tag` says, in either
+		// order of the two keys; "" is dropped as falsy, so no tag filter at all.
+		in.Tag, in.tagnamed = s, true
 	case "allowCommercialUse":
 		// licensingSchema: `z.preprocess((val) => !val ? undefined : Array.isArray(val) ? val : [val],
 		// z.enum(CommercialUse).array())`. A lone empty value is falsy (no filter); a repeated key is an
@@ -579,6 +619,22 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 		}
 	case "checkpointType", "fileFormats", "modelVersionIds", "rating", "availability", "user":
 		return readFilter(in, p.Key, v)
+	case "priceMin":
+		n, err := priceParam(p.Key, v)
+		if err != nil {
+			return err
+		}
+		in.PriceMin = n
+	case "priceMax":
+		n, err := priceParam(p.Key, v)
+		if err != nil {
+			return err
+		}
+		in.PriceMax = &n
+	case "downloadable":
+		if in.Downloadable, err = c.boolParam(p.Key, v); err != nil {
+			return err
+		}
 	case "favorites", "hidden", "followed":
 		b, err := ownListBool(v)
 		if err != nil {

@@ -47,6 +47,7 @@ const { loadPageAccessGrants, guardCheck, logToAxiom, logAxiomError } = vi.hoist
 
 vi.mock('$lib/server/page-access', () => ({ loadPageAccessGrants }));
 vi.mock('$lib/server/auth', () => ({ guard: { check: guardCheck } }));
+vi.mock('$app/environment', () => ({ building: false, dev: false }));
 vi.mock('$lib/server/axiom', () => ({
   logToAxiom,
   logAxiomError,
@@ -58,24 +59,29 @@ const { handle, CREDENTIAL_ATTRIBUTION_EVENT } = await import('../hooks.server')
 /**
  * Fixture values, chosen pairwise distinct and distinct from every constant an assertion below names —
  * neither secret spells a credential class, the path is not `/api/`, the method is not the `GET` a
- * bare `new Request()` would default to, and the user-agent is not a substring of anything else. A
+ * bare `new Request()` would default to (and is one the path's scope accepts), and the user-agent is not a substring of anything else. A
  * fixture that can only ever produce the value an assertion hardcodes cannot see a hardcode mutant.
  */
 const INBOUND_SECRET = 'sk-inbound-9f31c2';
 const LEGACY_SECRET = 'sk-legacy-4a70de';
 const CASES_SECRET = 'sk-cases-77b0e1';
 const PATH = '/api/mod/abuse-report';
-const METHOD = 'PATCH';
+const METHOD = 'POST';
 const USER_AGENT = 'civitai-web/2026.08 (delegated-moderation)';
 
-function eventFor(options: { query?: string; authorization?: string; path?: string }) {
+function eventFor(options: {
+  query?: string;
+  authorization?: string;
+  path?: string;
+  method?: string;
+}) {
   const url = new URL(`https://moderator.civitai.com${options.path ?? PATH}`);
   if (options.query !== undefined) url.searchParams.set('token', options.query);
   const headers = new Headers({ 'user-agent': USER_AGENT });
   if (options.authorization !== undefined) headers.set('authorization', options.authorization);
   return {
     url,
-    request: new Request(url, { method: METHOD, headers }),
+    request: new Request(url, { method: options.method ?? METHOD, headers }),
     locals: {} as Record<string, unknown>,
     route: { id: PATH },
   };
@@ -103,6 +109,8 @@ type TokenEnv = {
   MOD_INBOUND_TOKEN?: string;
   MOD_CASES_TOKEN?: string;
   MOD_CASES_READ_TOKEN?: string;
+  MOD_CASE_DETAIL_TOKEN?: string;
+  MOD_CASE_ACT_TOKEN?: string;
 };
 function setEnv(vars: TokenEnv) {
   for (const k of [
@@ -110,6 +118,8 @@ function setEnv(vars: TokenEnv) {
     'MOD_INBOUND_TOKEN',
     'MOD_CASES_TOKEN',
     'MOD_CASES_READ_TOKEN',
+    'MOD_CASE_DETAIL_TOKEN',
+    'MOD_CASE_ACT_TOKEN',
   ] as const) {
     delete process.env[k];
     if (vars[k] !== undefined) process.env[k] = vars[k];
@@ -121,6 +131,8 @@ const saved: TokenEnv = {
   MOD_INBOUND_TOKEN: process.env.MOD_INBOUND_TOKEN,
   MOD_CASES_TOKEN: process.env.MOD_CASES_TOKEN,
   MOD_CASES_READ_TOKEN: process.env.MOD_CASES_READ_TOKEN,
+  MOD_CASE_DETAIL_TOKEN: process.env.MOD_CASE_DETAIL_TOKEN,
+  MOD_CASE_ACT_TOKEN: process.env.MOD_CASE_ACT_TOKEN,
 };
 
 /**
@@ -143,7 +155,7 @@ afterEach(() => setEnv(saved));
 
 describe('inbound credential attribution', () => {
   it('records MOD_INBOUND_TOKEN, with exactly the fields the migration read needs and nothing else', async () => {
-    const { resolve } = await run(eventFor({ query: INBOUND_SECRET }));
+    const { resolve } = await run(eventFor({ authorization: `Bearer ${INBOUND_SECRET}` }));
 
     expect(resolve).toHaveBeenCalledTimes(1);
     // An EXACT match, not a `toMatchObject`: the strongest available guard against a future edit
@@ -165,7 +177,7 @@ describe('inbound credential attribution', () => {
     // emitted, its count could never fall to zero and would read as ongoing use forever — the signal
     // this whole mechanism exists to provide would be permanently stuck. `beforeEach` still SETS the
     // variable (four outbound callers need it), so this is a statement about the accepted set.
-    await run(eventFor({ query: LEGACY_SECRET }));
+    await run(eventFor({ authorization: `Bearer ${LEGACY_SECRET}` }));
     expect(emitted()).toEqual([]);
   });
 
@@ -173,27 +185,28 @@ describe('inbound credential attribution', () => {
   // when a retiring class's count read zero, so EVERY accepted class emits. Asserted as a SET, so two
   // lines naming the same class cannot satisfy it.
   it('both accepted classes emit from one deployment', async () => {
-    await run(eventFor({ query: INBOUND_SECRET }));
-    await run(eventFor({ query: CASES_SECRET }));
+    await run(eventFor({ authorization: `Bearer ${INBOUND_SECRET}` }));
+    await run(eventFor({ authorization: `Bearer ${CASES_SECRET}`, path: '/api/mod/case-intake' }));
     expect(new Set(emitted().map((e) => e.credential))).toEqual(
       new Set(['MOD_INBOUND_TOKEN', 'MOD_CASES_TOKEN'])
     );
   });
 
-  it('attributes a Bearer-presented credential the same as a query-presented one', async () => {
-    await run(eventFor({ authorization: `Bearer ${INBOUND_SECRET}` }));
-    expect(emitted()).toHaveLength(1);
-    expect(emitted()[0].credential).toBe('MOD_INBOUND_TOKEN');
+  it('refuses a valid credential presented as ?token=, and records nothing', async () => {
+    const { response, resolve } = await run(eventFor({ query: INBOUND_SECRET }));
+    expect(response.status).toBe(401);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(emitted()).toEqual([]);
   });
 
-  it('🔴 carries NOTHING derived from the token bytes, even when the token is in the URL', async () => {
-    // `?token=` is how the main app calls in, so `url.href`/`url.search` would put the live secret on
-    // a log stream far more readable than the secret store. `pathname` is what keeps it out.
+  it('🔴 carries NOTHING derived from the token bytes', async () => {
+    // The record must not let the live secret onto a log stream far more readable than the secret
+    // store: `pathname`, never `url.href`/`url.search`, and nothing from the header.
     //
     // 🔴 Driven with the ACCEPTED secret deliberately. Presenting the retired one emits nothing, so
     // every assertion below would run against an EMPTY array and pass without testing anything — a
     // vacuous green on the one test here that guards a secret.
-    await run(eventFor({ query: INBOUND_SECRET }));
+    await run(eventFor({ authorization: `Bearer ${INBOUND_SECRET}` }));
     expect(emitted()).toHaveLength(1); // the record exists, so the assertions below have a subject
     const serialized = JSON.stringify(emitted());
     expect(serialized).not.toContain(INBOUND_SECRET);
@@ -223,17 +236,19 @@ describe('what must NOT be recorded', () => {
 
   it('the 503 no-secret-configured path is unchanged, and records nothing', async () => {
     setEnv({});
-    const { response, resolve } = await run(eventFor({ query: LEGACY_SECRET }));
+    const { response, resolve } = await run(eventFor({ authorization: `Bearer ${LEGACY_SECRET}` }));
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({
-      message: 'Neither MOD_INBOUND_TOKEN nor MOD_CASES_TOKEN is configured on this deployment.',
+      message: 'MOD_INBOUND_TOKEN is not configured on this deployment.',
     });
     expect(resolve).not.toHaveBeenCalled();
     expect(logToAxiom).not.toHaveBeenCalled();
   });
 
   it('a non-/api/ path is not treated as token ingress even when a token is presented', async () => {
-    const { response } = await run(eventFor({ query: INBOUND_SECRET, path: '/reports/abc' }));
+    const { response } = await run(
+      eventFor({ authorization: `Bearer ${INBOUND_SECRET}`, path: '/reports/abc' })
+    );
     expect(guardCheck).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(302);
     expect(logToAxiom).not.toHaveBeenCalled();
@@ -250,13 +265,16 @@ describe('locals.tokenClient stays exactly "webhook"', () => {
    * `toBe` on the literal, not a truthiness check: `'webhook:legacy'` is truthy too.
    */
   it('for MOD_INBOUND_TOKEN', async () => {
-    const event = eventFor({ query: INBOUND_SECRET });
+    const event = eventFor({ authorization: `Bearer ${INBOUND_SECRET}` });
     await run(event);
     expect(event.locals.tokenClient).toBe('webhook');
   });
 
   it("is 'cases' for MOD_CASES_TOKEN, which the general wrappers refuse", async () => {
-    const event = eventFor({ query: CASES_SECRET });
+    const event = eventFor({
+      authorization: `Bearer ${CASES_SECRET}`,
+      path: '/api/mod/case-intake',
+    });
     await run(event);
     expect(event.locals.tokenClient).toBe('cases');
   });
@@ -265,13 +283,13 @@ describe('locals.tokenClient stays exactly "webhook"', () => {
     // The mirror of the case above. A refused credential must leave `tokenClient` unset, so nothing
     // downstream can treat a retired token as a webhook caller — `WebhookEndpoint` and
     // `defineWebhookEndpoint` gate on this field, and a stale `'webhook'` here would wave it through.
-    const event = eventFor({ query: LEGACY_SECRET });
+    const event = eventFor({ authorization: `Bearer ${LEGACY_SECRET}` });
     await run(event);
     expect(event.locals.tokenClient).toBeUndefined();
   });
 
   it('and grants are emptied on token ingress, so nothing reached this way inherits a permission', async () => {
-    const event = eventFor({ query: INBOUND_SECRET });
+    const event = eventFor({ authorization: `Bearer ${INBOUND_SECRET}` });
     await run(event);
     expect(event.locals.grants).toEqual({});
     expect(event.locals.user).toBeUndefined();
@@ -285,7 +303,9 @@ describe('attribution never breaks a request', () => {
     logToAxiom.mockImplementation(() => {
       throw new Error('logger constructed badly');
     });
-    const { response, resolve } = await run(eventFor({ query: INBOUND_SECRET }));
+    const { response, resolve } = await run(
+      eventFor({ authorization: `Bearer ${INBOUND_SECRET}` })
+    );
     expect(resolve).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(204);
   });
@@ -349,11 +369,43 @@ describe('moved views', () => {
   );
 });
 
+describe('the case detail credential', () => {
+  const DETAIL_SECRET = 'sk-case-detail-8b20';
+  beforeEach(() =>
+    setEnv({ MOD_INBOUND_TOKEN: INBOUND_SECRET, MOD_CASE_DETAIL_TOKEN: DETAIL_SECRET })
+  );
+
+  it("sets tokenClient 'case-detail' on its path", async () => {
+    const event = Object.assign(
+      eventFor({ authorization: `Bearer ${DETAIL_SECRET}`, path: '/api/cases/detail' }),
+      { getClientAddress: () => '198.51.100.4' }
+    );
+    const { resolve } = await run(event);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(event.locals.tokenClient).toBe('case-detail');
+  });
+});
+
+describe('the case act credential', () => {
+  const ACT_SECRET = 'sk-case-act-4c71';
+  beforeEach(() => setEnv({ MOD_INBOUND_TOKEN: INBOUND_SECRET, MOD_CASE_ACT_TOKEN: ACT_SECRET }));
+
+  it("sets tokenClient 'case-act' on its path", async () => {
+    const event = Object.assign(
+      eventFor({ authorization: `Bearer ${ACT_SECRET}`, path: '/api/cases/act' }),
+      { getClientAddress: () => '198.51.100.4' }
+    );
+    const { resolve } = await run(event);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(event.locals.tokenClient).toBe('case-act');
+  });
+});
+
 describe('the case feed read credential', () => {
   const READ_SECRET = 'sk-cases-read-3e91';
   const FEED = '/api/cases/feed';
   const feedEvent = (secret: string, caller?: string) => {
-    const event = eventFor({ authorization: `Bearer ${secret}`, path: FEED });
+    const event = eventFor({ authorization: `Bearer ${secret}`, path: FEED, method: 'GET' });
     if (caller) event.request.headers.set('x-caller', caller);
     return Object.assign(event, { getClientAddress: () => '198.51.100.4' });
   };
@@ -370,6 +422,7 @@ describe('the case feed read credential', () => {
       expect.objectContaining({
         credential: 'MOD_CASES_READ_TOKEN',
         path: FEED,
+        method: 'GET',
         payload: { ip: '198.51.100.4', caller: 'legal-watch' },
       }),
     ]);
@@ -378,8 +431,10 @@ describe('the case feed read credential', () => {
   it('logs an error and does not accept it when it shares a value with another class', async () => {
     setEnv({ MOD_INBOUND_TOKEN: INBOUND_SECRET, MOD_CASES_READ_TOKEN: INBOUND_SECRET });
     const event = feedEvent(INBOUND_SECRET);
-    await run(event);
-    expect(event.locals.tokenClient).toBe('webhook');
+    const { response } = await run(event);
+    // Dropped, it leaves nothing configured on the feed: MOD_INBOUND_TOKEN is not accepted there.
+    expect(response.status).toBe(503);
+    expect(event.locals.tokenClient).toBeUndefined();
     expect(logAxiomError).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({ credential: 'MOD_CASES_READ_TOKEN' })

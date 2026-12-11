@@ -39,6 +39,7 @@ vi.mock('~/components/Post/EditV2/PostEditProvider', async (orig) => ({
       updateImage: vi.fn(),
       setImages: vi.fn(),
       post: { id: 1, user: { id: 9 } },
+      registerPendingSave: () => () => undefined,
     }),
   usePendingSave: () => undefined,
   usePostPreviewContext: () => ({ showPreview: mocks.showPreview }),
@@ -250,7 +251,12 @@ describe('a song in the post editor', () => {
     await userEvent.clear(title);
     await userEvent.type(title, 'Neon Rain');
     await userEvent.tab();
-    expect(mocks.updateImage).toHaveBeenLastCalledWith({ id: 7, title: 'Neon Rain' });
+    // Blur commits the title, so the save asks for its scan (civitai/civitai#11931).
+    expect(mocks.updateImage).toHaveBeenLastCalledWith({
+      id: 7,
+      title: 'Neon Rain',
+      scanTitle: true,
+    });
     expect(mocks.updateImage).toHaveBeenCalledTimes(1);
   });
 
@@ -325,6 +331,18 @@ describe('a song in the post editor', () => {
   test('a song without lyrics shows no lyrics block', async () => {
     await renderCard(song());
     await expect.element(page.getByText('Lyrics', { exact: true })).not.toBeInTheDocument();
+  });
+
+  test("shows a song's style when it was made from a style and lyrics", async () => {
+    await renderCard(song({ meta: { musicDescription: 'Death metal, screams, dark', seed: 1 } }));
+    await expect.element(page.getByText('Style', { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText('Death metal, screams, dark')).toBeInTheDocument();
+  });
+
+  test("shows a song's prompt when it was made from a single prompt", async () => {
+    await renderCard(song());
+    await expect.element(page.getByText('synthwave, neon arcade')).toBeInTheDocument();
+    await expect.element(page.getByText('Style', { exact: true })).not.toBeInTheDocument();
   });
 
   test('has one Hide prompt control, with the song description, that saves hideMeta', async () => {

@@ -112,6 +112,7 @@ const SPECS: Spec[] = [
       'setListingVisibilityAsModerator',
       'setListingOfficial',
       'setReviewExclude',
+      'updateReleaseNotes',
     ],
     exempt: {
       hideMyApp: "only the user sees it: hides an app from the user's own launcher",

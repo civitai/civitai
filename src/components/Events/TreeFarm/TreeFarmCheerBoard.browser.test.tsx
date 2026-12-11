@@ -42,6 +42,7 @@ let wire: ReturnType<typeof installTrpcWire> | undefined;
 let mounted: { unmount: () => void } | undefined;
 afterEach(() => {
   mounted?.unmount();
+  localStorage.clear();
   wire?.restore();
   mounted = wire = undefined;
 });
@@ -83,6 +84,35 @@ describe('the Celebration board', () => {
     ).toEqual([true]);
     expect(page.getByRole('switch').all()).toHaveLength(0);
     expect(page.getByRole('heading', { level: 1 }).all()).toHaveLength(1);
+  });
+
+  // Every card, not only the first, carries the large showcase ornament.
+  const showcased = () =>
+    [
+      VIEWER,
+      { id: 8, username: 'snowmaker' },
+      { id: 9, username: 'tinselbot' },
+      { id: 10, username: 'garland' },
+    ].map((u, i) => ({
+      ...player(u.id, u.username, i + 1),
+      showcase: { cosmeticId: u.id, url: `ornament-${u.id}` },
+    })) as Roster['items'];
+  const installShowcased = () => {
+    const items = showcased();
+    wire = installTrpcWire({
+      'treeFarm.getRoster': () => ({ ...roster, total: items.length, items }),
+      'treeFarm.getMyRosterOptIn': () => ({ optedIn: true }),
+    });
+  };
+
+  test('every card shows its showcase ornament', async () => {
+    installShowcased();
+    mounted = await renderWithTrpcWire(<TreeFarmCheerBoard />, { viewer: VIEWER, flags: {} });
+    await expect.element(page.getByText('garland')).toBeVisible();
+    const cards = page.getByTestId('cheer-card').all();
+    expect(cards).toHaveLength(4);
+    for (const card of cards)
+      expect(card.element().querySelector('[data-testid="cheer-showcase"] img')).not.toBeNull();
   });
 
   // Each page is an offset into a board that can rebuild between fetches, so a player can come
@@ -153,15 +183,15 @@ describe('the event page celebration board', () => {
 
     await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('snowmaker')).toBeVisible();
-    await expect.element(page.getByRole('link', { name: 'View all' })).toBeVisible();
+    await expect.element(page.getByRole('link', { name: 'See everyone' })).toBeVisible();
+    expect(page.getByRole('link', { name: 'View all' }).all()).toHaveLength(0);
     await expect.element(page.getByTestId('showcase-hat-button')).toBeVisible();
-    await expect.element(page.getByText("You're in.", { exact: true })).toBeVisible();
 
     await page.getByRole('switch', { name: 'Show me the celebration board' }).click();
     await expect.element(page.getByText('Want a spot on the celebration board?')).toBeVisible();
     expect(optedIn).toBe(false);
     expect(page.getByText('snowmaker').all()).toHaveLength(0);
-    expect(page.getByRole('link', { name: 'View all' }).all()).toHaveLength(0);
+    expect(page.getByRole('link', { name: 'See everyone' }).all()).toHaveLength(0);
     expect(page.getByTestId('showcase-hat-button').all()).toHaveLength(0);
   });
 
@@ -270,5 +300,55 @@ describe('the celebration board page', () => {
     await expect.element(page.getByRole('link', { name: 'Sign in to join' })).toBeVisible();
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(wire?.callsTo('treeFarm.getLeaderboard')).toHaveLength(0);
+  });
+});
+
+describe('the event page celebration list', () => {
+  test('every row shows its showcase ornament, and the banner tabs re-sort the list', async () => {
+    const items = [VIEWER, { id: 8, username: 'snowmaker' }, { id: 9, username: 'garland' }].map(
+      (u, i) => ({
+        ...player(u.id, u.username, i + 1),
+        showcase: { cosmeticId: u.id, url: `ornament-${u.id}` },
+      })
+    ) as Roster['items'];
+    wire = installTrpcWire({
+      'treeFarm.getRoster': () => ({ ...roster, total: items.length, items }),
+      'treeFarm.getMyRosterOptIn': () => ({ optedIn: true }),
+    });
+    mounted = await renderWithTrpcWire(<TreeFarmLeaderboardPreview signedIn />, {
+      viewer: VIEWER,
+      flags: {},
+    });
+    await expect.element(page.getByText('garland')).toBeVisible();
+    const rows = page.getByTestId('cheer-row').all();
+    expect(rows).toHaveLength(3);
+    for (const row of rows)
+      expect(row.element().querySelector('[data-testid="cheer-showcase"] img')).not.toBeNull();
+
+    expect(wire?.callsTo('treeFarm.getRoster')[0]?.input).toEqual(
+      expect.objectContaining({ sort: 'trees', limit: 10 })
+    );
+    await page.getByText('Ornaments owned').click();
+    await expect
+      .poll(() => wire?.callsTo('treeFarm.getRoster').map((c) => c.input))
+      .toContainEqual(expect.objectContaining({ sort: 'owned', limit: 10 }));
+    await expect
+      .poll(() => localStorage.getItem('tree-farm-2026-celebration-sort'))
+      .toBe(JSON.stringify('owned'));
+  });
+
+  test('a player with no ornament to show gets tree art, not a blank', async () => {
+    const items = [
+      { ...player(VIEWER.id, VIEWER.username, 1), showcase: null },
+    ] as unknown as Roster['items'];
+    wire = installTrpcWire({
+      'treeFarm.getRoster': () => ({ ...roster, total: 1, items }),
+      'treeFarm.getMyRosterOptIn': () => ({ optedIn: true }),
+    });
+    mounted = await renderWithTrpcWire(<TreeFarmLeaderboardPreview signedIn />, {
+      viewer: VIEWER,
+      flags: {},
+    });
+    await expect.element(page.getByTestId('cheer-showcase-placeholder')).toBeVisible();
   });
 });

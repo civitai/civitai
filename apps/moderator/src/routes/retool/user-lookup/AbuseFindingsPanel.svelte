@@ -3,6 +3,7 @@
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { LINK_CLASS, dateTime } from '$lib/format';
   import ListCard from './ListCard.svelte';
+  import { exclusionMessage, type ExclusionOutcome } from '$lib/reaction-exclusion';
 
   // What the automated abuse detectors have said about THIS account.
   //
@@ -30,14 +31,60 @@
 
   let { userId }: { userId: number } = $props();
 
+  let reload = $state(0);
+  let undoing = $state(false);
+  let undoNote = $state<{ tone: 'ok' | 'warn'; text: string } | null>(null);
+
+  async function undoExclusion() {
+    undoing = true;
+    undoNote = null;
+    try {
+      const r = await fetch(`/api/user-abuse-findings/${userId}/undo-exclusion`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+      // A 5xx or 408 may come from a proxy after the lift applied, so only a 4xx is a refusal.
+      if (!r.ok && r.status < 500 && r.status !== 408) {
+        const body = (await r.json().catch(() => null)) as { message?: string } | null;
+        undoNote = {
+          tone: 'warn',
+          text: `Exclusion still active: ${body?.message ?? `request failed (${r.status})`}`,
+        };
+        return;
+      }
+      if (!r.ok) throw new Error(String(r.status));
+      const { exclusion } = (await r.json()) as { exclusion: ExclusionOutcome };
+      // `none`: lifted elsewhere since this panel read it (an fp verdict, another moderator).
+      undoNote = exclusionMessage(exclusion) ?? {
+        tone: 'ok',
+        text: 'Nothing to undo: this account is no longer excluded.',
+      };
+      reload++;
+    } catch {
+      // Lost or unreadable response: the lift may have applied. Re-read rather than guess.
+      undoNote = {
+        tone: 'warn',
+        text: 'Outcome unknown: the change may have gone through. The exclusion state below was re-read.',
+      };
+      reload++;
+    } finally {
+      undoing = false;
+    }
+  }
+
   // Same decimal as /abuse, for the same reason: producers do not share a calibration, so a
   // percentage invites a cross-detector ranking that would be meaningless.
   const confidence = (v: number) => v.toFixed(2);
 
   const findings = $derived(
-    browser
+    browser && reload >= 0
       ? fetch(`/api/user-abuse-findings/${userId}`).then(
-          (r): Promise<{ findings: AbuseFindingRow[]; truncated: boolean }> => {
+          (r): Promise<{
+            findings: AbuseFindingRow[];
+            truncated: boolean;
+            excluded: boolean | null;
+          }> => {
             if (!r.ok) throw new Error(String(r.status));
             return r.json();
           }
@@ -49,7 +96,28 @@
 {#if findings}
   {#await findings}
     <p class="text-dark-2">Loading abuse detections…</p>
-  {:then { findings: rows, truncated }}
+  {:then { findings: rows, truncated, excluded }}
+    {#if excluded === true}
+      <div class="mb-3 flex flex-wrap items-center gap-3">
+        <span class="text-sm">This account is excluded from reaction metrics.</span>
+        <button
+          type="button"
+          disabled={undoing}
+          onclick={undoExclusion}
+          class="border-dark-4 hover:bg-dark-5 rounded border px-3 py-1 text-sm font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+          >{undoing ? 'Undoing…' : 'Undo exclusion'}</button
+        >
+      </div>
+    {:else if excluded === null}
+      <p class="text-dark-2 mb-3 text-sm">
+        Could not check whether this account is excluded from reaction metrics.
+      </p>
+    {/if}
+    {#if undoNote}
+      <p class="mb-3 text-sm {undoNote.tone === 'ok' ? 'text-green-400' : 'text-amber-400'}">
+        {undoNote.text}
+      </p>
+    {/if}
     <!-- 🔴 `capped` is what stops the heading reporting a LIMIT as a TOTAL. The service returns at
          most 50 and says which via `truncated`; without this an account with 300 findings renders
          "Abuse detections (50)" and a moderator concludes they have seen the whole record. On a

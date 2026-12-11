@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 
 const h = vi.hoisted(() => ({
   submitWorkflow: vi.fn(),
@@ -19,11 +20,14 @@ vi.mock('~/utils/delivery-worker', () => ({
 }));
 
 import {
+  TRAINING_DATA_SCAN_GAVE_UP,
   TrainingDataSourceUnreadable,
   uncountUnconfirmedResubmit,
   healStalledTrainingDataScans,
   trainingDataObjectUnchanged,
+  requeueGivenUpTrainingDataScans,
   requeuePendingTrainingDataScans,
+  reverifyTrainingDataScans,
   submitTrainingDataScan,
   submitTrainingDataScanSafe,
 } from '~/server/services/training-data-scan.service';
@@ -32,12 +36,16 @@ const TARGET = { fileId: 56, modelVersionId: 7, url: 'https://bucket/data.zip' }
 const ZIP_BYTES = 2048;
 
 const ETAG = '"e1"';
-const source = (init: { status?: number; length?: string | null; etag?: string | null } = {}) =>
+const B2_FILE_ID = '4_z27c88f1d_f1_d20261209_m134020_c004_v0402011_t0004_u01700000000000';
+const source = (
+  init: { status?: number; length?: string | null; etag?: string | null; b2FileId?: string } = {}
+) =>
   new Response(init.status && init.status >= 400 ? null : 'zipbytes', {
     status: init.status ?? 200,
     headers: {
       ...(init.length !== null && { 'content-length': init.length ?? String(ZIP_BYTES) }),
       ...(init.etag !== null && { etag: init.etag ?? ETAG }),
+      ...(init.b2FileId && { 'x-bz-file-id': init.b2FileId }),
     },
   });
 
@@ -79,7 +87,7 @@ describe('submitTrainingDataScan', () => {
     expect(dbMock.dbWrite.modelFile.update).toHaveBeenCalledWith({
       where: { id: 56 },
       data: { scanRequestedAt: expect.any(Date) },
-      select: { metadata: true },
+      select: { id: true },
     });
     expect(dbMock.dbWrite.modelFile.update.mock.invocationCallOrder[0]).toBeLessThan(
       h.fetch.mock.invocationCallOrder[0]
@@ -113,7 +121,7 @@ describe('submitTrainingDataScan', () => {
         metadata,
         input: { model: 'urn:air:other:other:orchestrator:blob@BLOB1' },
       },
-      // An uploaded zip is rated from its entries (the webhook's extractionRating).
+      // The webhook checks the scan against the zip's entries, and rates an uploaded zip from them.
       {
         $type: 'archiveExtraction',
         name: 'extract',
@@ -127,13 +135,58 @@ describe('submitTrainingDataScan', () => {
     ]);
   });
 
+  it('scans a B2 zip, which has no ETag, by its B2 file id', async () => {
+    h.fetch.mockImplementation(async (input: string) =>
+      input.endsWith('/v2/consumer/blobs')
+        ? new Response(JSON.stringify({ id: 'BLOB1' }))
+        : source({ etag: null, b2FileId: B2_FILE_ID })
+    );
+
+    expect(await submitTrainingDataScan(TARGET)).toBe(true);
+
+    const { metadata } = h.submitWorkflow.mock.calls[0][0].body;
+    expect(metadata).toMatchObject({ b2FileId: B2_FILE_ID, size: ZIP_BYTES });
+    expect(metadata).not.toHaveProperty('etag');
+  });
+
+  it('refuses a zip with neither an ETag nor a B2 file id, and copies nothing', async () => {
+    h.fetch.mockImplementation(async () => source({ etag: null }));
+
+    await expect(submitTrainingDataScan(TARGET)).rejects.toBeInstanceOf(
+      TrainingDataSourceUnreadable
+    );
+    expect(h.fetch).toHaveBeenCalledTimes(1);
+    expect(h.submitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('leaves a zip too large to copy in time Pending, and copies nothing', async () => {
+    h.fetch.mockImplementation(async () => source({ length: String(5 * 1024 ** 3) }));
+
+    expect(await submitTrainingDataScan(TARGET)).toBe(false);
+
+    expect(h.fetch).toHaveBeenCalledTimes(1);
+    expect(h.submitWorkflow).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'training-data-scan-too-large',
+        fileId: 56,
+        payload: { size: 5 * 1024 ** 3 },
+      })
+    );
+  });
+
   it("doesn't rate a Studio dataset's zip, whose rating the archive writes", async () => {
     dbMock.dbWrite.modelFile.update.mockResolvedValue({
       metadata: { datasetArchive: { status: 'archived' }, nsfwLevel: 4, fullyRated: true },
     });
     await submitTrainingDataScan(TARGET);
     const { body } = h.submitWorkflow.mock.calls[0][0];
-    expect(body.steps.map((s: { $type: string }) => s.$type)).toEqual(['modelClamScan']);
+    // Extracted all the same, for the check against its entries: the rating write refuses the row.
+    expect(body.steps.map((s: { $type: string }) => s.$type)).toEqual([
+      'modelClamScan',
+      'archiveExtraction',
+    ]);
   });
 
   it.each([
@@ -199,6 +252,8 @@ describe('submitTrainingDataScan', () => {
     ],
     ['no length', () => h.fetch.mockResolvedValueOnce(source({ length: null }))],
     ['no ETag', () => h.fetch.mockResolvedValueOnce(source({ etag: null }))],
+    ['a read answering 404', () => h.fetch.mockResolvedValueOnce(source({ status: 404 }))],
+    ['a read answering 410', () => h.fetch.mockResolvedValueOnce(source({ status: 410 }))],
   ])('calls a source with %s unreadable', async (_, arrange) => {
     arrange();
     await expect(submitTrainingDataScan(TARGET)).rejects.toBeInstanceOf(
@@ -270,6 +325,28 @@ describe('trainingDataObjectUnchanged', () => {
     expect(await trainingDataObjectUnchanged(scanned)).toBe(false);
     expect(h.fetch).not.toHaveBeenCalled();
   });
+
+  describe('a B2 zip, which has no ETag', () => {
+    const B2_SCANNED = { fileId: 56, url: TARGET.url, b2FileId: B2_FILE_ID, size: ZIP_BYTES };
+
+    it('confirms the same B2 file id and length', async () => {
+      answer(206, { 'x-bz-file-id': B2_FILE_ID, 'content-range': `bytes 0-0/${ZIP_BYTES}` });
+      expect(await trainingDataObjectUnchanged(B2_SCANNED)).toBe(true);
+    });
+
+    it.each([
+      [
+        'another B2 file id (a re-upload, or a stale cached copy)',
+        { 'x-bz-file-id': '4_zOTHER', 'content-range': `bytes 0-0/${ZIP_BYTES}` },
+      ],
+      ['another length', { 'x-bz-file-id': B2_FILE_ID, 'content-range': 'bytes 0-0/4096' }],
+      ['no file id', { 'content-range': `bytes 0-0/${ZIP_BYTES}` }],
+      ['an ETag in its place', { etag: B2_FILE_ID, 'content-range': `bytes 0-0/${ZIP_BYTES}` }],
+    ])('does not confirm %s', async (_, headers) => {
+      answer(206, headers);
+      expect(await trainingDataObjectUnchanged(B2_SCANNED)).toBe(false);
+    });
+  });
 });
 
 describe('submitTrainingDataScanSafe', () => {
@@ -333,6 +410,31 @@ describe('requeuePendingTrainingDataScans', () => {
 
     expect(h.submitWorkflow).toHaveBeenCalledTimes(2);
     expect(result).toMatchObject({ submitted: 1, failed: [2], nextAfterId: null });
+  });
+
+  it('says why each zip failed: unreadable, too large to copy, or an error', async () => {
+    dbMock.dbWrite.modelFile.findMany.mockResolvedValue([
+      ...rows,
+      { id: 3, url: 'https://bucket/3.zip', modelVersionId: 30 },
+    ]);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    h.resolveDownloadUrl.mockImplementation(async (fileId: number) => ({
+      url: `https://signed/${fileId}.zip`,
+    }));
+    h.fetch.mockImplementation(async (input: string) => {
+      if (input.endsWith('/1.zip')) return source({ status: 404 });
+      if (input.endsWith('/2.zip')) return source({ length: String(5 * 1024 ** 3) });
+      return source({ status: 503 });
+    });
+
+    const result = await requeuePendingTrainingDataScans({ limit: 50, dryRun: false });
+
+    expect(h.submitWorkflow).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      submitted: 0,
+      failedBy: { unreadable: [1], skipped: [2], error: [3] },
+    });
+    expect([...(result.failed ?? [])].sort()).toEqual([1, 2, 3]);
   });
 
   it('skips a zip another request claimed first', async () => {
@@ -444,7 +546,11 @@ describe('healStalledTrainingDataScans', () => {
     expect(h.submitWorkflow).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith({
       where: { id: 3, url: stalled.url, type: 'Training Data', virusScanResult: 'Pending' },
-      data: expect.objectContaining({ virusScanResult: 'Error' }),
+      // The message the givenUp requeue takes back.
+      data: expect.objectContaining({
+        virusScanResult: 'Error',
+        virusScanMessage: TRAINING_DATA_SCAN_GAVE_UP,
+      }),
     });
     expect(loggingMock.logToAxiom).toHaveBeenCalledWith({
       type: 'error',
@@ -471,6 +577,21 @@ describe('healStalledTrainingDataScans', () => {
       name: 'training-data-scan-heal-submit-failed',
       count: 1,
     });
+  });
+
+  it('leaves a zip too large to copy Pending, uncounted, and not logged as a failed resubmit', async () => {
+    loggingMock.logToAxiom.mockClear();
+    h.fetch.mockImplementation(async () => source({ length: String(5 * 1024 ** 3) }));
+
+    const result = await healStalledTrainingDataScans();
+
+    expect(h.submitWorkflow).not.toHaveBeenCalled();
+    expect(redisMock.redis.incrBy).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'training-data-scan-heal-submit-failed' })
+    );
+    expect(result).toMatchObject({ submitted: 0, gaveUp: [] });
   });
 
   describe('a zip whose source answers', () => {
@@ -502,6 +623,27 @@ describe('healStalledTrainingDataScans', () => {
       expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ virusScanResult: 'Error' }) })
       );
+    });
+
+    it('a zip read answering 404 24 times, is marked Error', async () => {
+      h.fetch.mockImplementation(async () => source({ status: 404 }));
+
+      for (let run = 0; run < 24; run++) await healStalledTrainingDataScans();
+      expect(gaveUp()).toBe(false);
+      await healStalledTrainingDataScans();
+
+      expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ virusScanResult: 'Error' }) })
+      );
+    });
+
+    it('a zip read answering 503 30 times, stays Pending', async () => {
+      h.fetch.mockImplementation(async () => source({ status: 503 }));
+
+      for (let run = 0; run < 30; run++) await healStalledTrainingDataScans();
+
+      expect(gaveUp()).toBe(false);
+      expect(counts.size).toBe(0);
     });
 
     it('a transient failure 30 times, stays Pending', async () => {
@@ -644,5 +786,349 @@ describe('healStalledTrainingDataScans', () => {
 
     expect(h.submitWorkflow).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
+  });
+
+  // The heal comes back to a zip about every 11 days; each count must renew the 14-day TTL.
+  it('reaches the cap when the zip comes round only every 11 days', async () => {
+    const DAY = 24 * 60 * 60_000;
+    const store = new Map<string, { value: number; expiresAt: number }>();
+    const live = (key: string) => {
+      const entry = store.get(key);
+      if (entry && entry.expiresAt <= Date.now()) store.delete(key);
+      return store.get(key);
+    };
+    redisMock.redis.get.mockImplementation(async (key: string) => {
+      const entry = live(key);
+      return entry ? String(entry.value) : null;
+    });
+    redisMock.redis.incrBy.mockImplementation(async (key: string, by: number) => {
+      const entry = live(key) ?? { value: 0, expiresAt: Infinity };
+      entry.value += by;
+      store.set(key, entry);
+      return entry.value;
+    });
+    redisMock.redis.expire.mockImplementation(async (key: string, seconds: number) => {
+      const entry = live(key);
+      if (entry) entry.expiresAt = Date.now() + seconds * 1000;
+      return entry ? 1 : 0;
+    });
+    redisMock.redis.multi.mockImplementation(() => {
+      const queued: Array<() => unknown> = [];
+      const chain = {
+        set: vi.fn((key: string, _value: string, opts: { NX: boolean; EX: number }) => {
+          queued.push(() => {
+            if (!live(key)) store.set(key, { value: 0, expiresAt: Date.now() + opts.EX * 1000 });
+            return 'OK';
+          });
+          return chain;
+        }),
+        incr: vi.fn((key: string) => {
+          queued.push(() => redisMock.redis.incrBy(key, 1));
+          return chain;
+        }),
+        exec: vi.fn(async () => {
+          const replies = [];
+          for (const op of queued) replies.push(await op());
+          return replies;
+        }),
+      };
+      return chain;
+    });
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = Date.now();
+      // Three accepted resubmits, then the fourth turn gives up.
+      for (let turn = 0; turn < 4; turn++) {
+        vi.setSystemTime(start + turn * 11 * DAY);
+        await healStalledTrainingDataScans();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(h.submitWorkflow).toHaveBeenCalledTimes(3);
+    expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ virusScanResult: 'Error' }) })
+    );
+  });
+});
+
+/** The requeues against a real Postgres: which rows go back to Pending, and which are left alone. */
+describe('Training Data scan requeues', () => {
+  const SCHEMA = `
+    CREATE TYPE "ScanResultCode" AS ENUM ('Pending', 'Success', 'Danger', 'Error');
+    CREATE TABLE "ModelFile" (
+      id int PRIMARY KEY, url text NOT NULL, type text NOT NULL, "modelVersionId" int NOT NULL,
+      "sizeKB" float8 NOT NULL, "virusScanResult" "ScanResultCode" NOT NULL, "virusScanMessage" text,
+      "scanRequestedAt" timestamp(3), "scannedAt" timestamp(3), "rawScanResult" jsonb, metadata jsonb
+    );
+  `;
+  const zip = (id: number) => `https://bucket/${id}.zip`;
+  const REQUEUE_ZIP_BYTES = 118_392_703;
+
+  /**
+   * A stored orchestrator scan result whose summary reports these MiB scanned and read, with the zip
+   * size the scan recorded (none on a result stored before it did).
+   */
+  const stored = (scannedMB: string, readMB: string, size?: number) => ({
+    source: 'orchestrator',
+    workflowId: 'wf-0',
+    ...(size !== undefined && { size }),
+    steps: [
+      {
+        $type: 'modelClamScan',
+        output: {
+          status: 'clean',
+          output: `blob.bin: OK\n----------- SCAN SUMMARY -----------\nScanned files: 1\nInfected files: 0\nData scanned: ${scannedMB} MB\nData read: ${readMB} MB (ratio 0.00:1)`,
+        },
+      },
+    ],
+  });
+  const HOLLOW = stored('0.00', '112.91');
+  const WHOLE = stored('230.40', '112.91');
+  const wholeWith = (line: string) => {
+    const [step] = WHOLE.steps;
+    return {
+      ...WHOLE,
+      steps: [{ ...step, output: { ...step.output, output: `${line}\n${step.output.output}` } }],
+    };
+  };
+
+  /** The window a rescan covers, and a verdict written inside and outside it. */
+  const WINDOW = { from: new Date('2026-12-01T00:00Z'), to: new Date('2026-12-08T00:00Z') };
+  const INSIDE = new Date('2026-12-03T00:00Z');
+  const OUTSIDE = new Date('2026-11-20T00:00Z');
+
+  let db: Awaited<ReturnType<typeof startPglitePrisma>>;
+  beforeAll(async () => {
+    db = await startPglitePrisma(SCHEMA);
+  }, 60_000);
+  afterAll(async () => db?.stop());
+
+  beforeEach(async () => {
+    const { prisma } = db;
+    dbMock.dbWrite.modelFile.updateMany
+      .mockReset()
+      .mockImplementation(((a: never) => prisma.modelFile.updateMany(a)) as never);
+    dbMock.dbWrite.modelFile.update
+      .mockReset()
+      .mockImplementation(((a: never) => prisma.modelFile.update(a)) as never);
+    dbMock.dbWrite.$queryRaw
+      .mockReset()
+      .mockImplementation(((...a: never[]) =>
+        (prisma.$queryRaw as (...b: never[]) => unknown)(...a)) as never);
+    h.fetch.mockReset().mockImplementation(async (input: string) =>
+      input.endsWith('/v2/consumer/blobs')
+        ? new Response(JSON.stringify({ id: 'BLOB1' }))
+        : new Response('zipbytes', {
+            headers: { 'content-length': String(REQUEUE_ZIP_BYTES), etag: '"e1"' },
+          })
+    );
+    redisMock.redis.del.mockClear();
+    await db.pg.exec(`TRUNCATE "ModelFile"`);
+  });
+
+  const insert = async (
+    id: number,
+    virusScanResult: string,
+    {
+      message = null,
+      raw = null,
+      scannedAt = OUTSIDE,
+      sizeKB = REQUEUE_ZIP_BYTES / 1024,
+    }: { message?: string | null; raw?: object | null; scannedAt?: Date; sizeKB?: number } = {}
+  ) =>
+    db.pg.query(
+      `INSERT INTO "ModelFile" (id, url, type, "modelVersionId", "sizeKB", "virusScanResult",
+         "virusScanMessage", "scanRequestedAt", "scannedAt", "rawScanResult")
+       VALUES ($1, $2, 'Training Data', 7, $3, $4, $5, now() - interval '2 days', $6, $7)`,
+      [id, zip(id), sizeKB, virusScanResult, message, scannedAt, raw && JSON.stringify(raw)]
+    );
+  const row = async (id: number) =>
+    (
+      await db.pg.query<{ virusScanResult: string; virusScanMessage: string | null }>(
+        `SELECT "virusScanResult", "virusScanMessage" FROM "ModelFile" WHERE id = $1`,
+        [id]
+      )
+    ).rows[0];
+  const submittedIds = () =>
+    h.submitWorkflow.mock.calls.map(([{ body }]) => body.metadata.fileId as number);
+  /** What the page read returns: the rows as they were when the page was read. */
+  const pageRead = (rows: unknown[]) =>
+    dbMock.dbRead.modelFile.findMany.mockReset().mockResolvedValue(rows as never);
+
+  describe('givenUp', () => {
+    const read = (id: number, url = zip(id)) => ({ id, url, modelVersionId: 7 });
+    beforeEach(() => dbMock.dbRead.modelFile.count.mockReset().mockResolvedValue(1));
+
+    it('selects only Training Data the self-heal gave up on', async () => {
+      pageRead([]);
+      await requeueGivenUpTrainingDataScans({ limit: 5, dryRun: true });
+      const { where } = dbMock.dbRead.modelFile.findMany.mock.calls[0][0] as never as {
+        where: Record<string, unknown>;
+      };
+      expect(where).toMatchObject({
+        type: 'Training Data',
+        virusScanResult: 'Error',
+        virusScanMessage: TRAINING_DATA_SCAN_GAVE_UP,
+        sizeKB: { gt: 0 },
+      });
+    });
+
+    it('puts a given-up zip back to Pending and submits it, with its self-heal counts cleared', async () => {
+      await insert(1, 'Error', { message: TRAINING_DATA_SCAN_GAVE_UP });
+      pageRead([read(1)]);
+
+      const result = await requeueGivenUpTrainingDataScans({ limit: 5, dryRun: false });
+
+      expect(await row(1)).toEqual({ virusScanResult: 'Pending', virusScanMessage: null });
+      expect(submittedIds()).toEqual([1]);
+      expect(result).toMatchObject({ page: 1, submitted: 1, failed: [] });
+      expect(redisMock.redis.del).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves a Danger, another Error and a swapped zip alone, though the page read them', async () => {
+      await insert(2, 'Danger', { message: TRAINING_DATA_SCAN_GAVE_UP });
+      await insert(3, 'Error', { message: 'The virus scan read no files' });
+      await insert(4, 'Error', { message: TRAINING_DATA_SCAN_GAVE_UP });
+      // Read as given up; since then 2 turned Danger, 3 another Error, and 4 holds another zip.
+      pageRead([read(2), read(3), read(4, 'https://bucket/old.zip')]);
+
+      const result = await requeueGivenUpTrainingDataScans({ limit: 5, dryRun: false });
+
+      expect((await row(2)).virusScanResult).toBe('Danger');
+      expect(await row(3)).toEqual({
+        virusScanResult: 'Error',
+        virusScanMessage: 'The virus scan read no files',
+      });
+      expect((await row(4)).virusScanResult).toBe('Error');
+      expect(submittedIds()).toEqual([]);
+      expect(result).toMatchObject({ page: 0, submitted: 0 });
+    });
+  });
+
+  describe('reverify', () => {
+    const read = async (id: number) =>
+      (
+        await db.pg.query(
+          `SELECT id, url, "modelVersionId", "sizeKB", "scannedAt", "rawScanResult"
+           FROM "ModelFile" WHERE id = $1`,
+          [id]
+        )
+      ).rows[0];
+
+    it('puts back a Success whose stored scan did not read the zip, and submits it', async () => {
+      await insert(1, 'Success', { raw: HOLLOW });
+      await insert(2, 'Success', { raw: WHOLE });
+      pageRead([await read(1), await read(2)]);
+
+      const result = await reverifyTrainingDataScans({ limit: 5, dryRun: false });
+
+      expect((await row(1)).virusScanResult).toBe('Pending');
+      expect((await row(2)).virusScanResult).toBe('Success');
+      expect(submittedIds()).toEqual([1]);
+      expect(result).toMatchObject({ read: 2, due: 1, submitted: 1 });
+    });
+
+    it.each([
+      '/tmp/x.zip: Win.Test.EICAR_HDB-1 FOUND',
+      '/tmp/x.zip: Heuristics.Limits.Exceeded.MaxFileSize FOUND',
+    ])('puts back a Success whose stored scan read the whole zip but names %s', async (line) => {
+      await insert(1, 'Success', { raw: wholeWith(line) });
+      await insert(2, 'Success', { raw: WHOLE });
+      pageRead([await read(1), await read(2)]);
+
+      await reverifyTrainingDataScans({ limit: 5, dryRun: false });
+
+      expect((await row(1)).virusScanResult).toBe('Pending');
+      expect((await row(2)).virusScanResult).toBe('Success');
+      expect(submittedIds()).toEqual([1]);
+    });
+
+    it('takes a Success written inside the window, and none outside it', async () => {
+      await insert(1, 'Success', { raw: WHOLE, scannedAt: INSIDE });
+      await insert(2, 'Success', { raw: WHOLE, scannedAt: OUTSIDE });
+      pageRead([await read(1), await read(2)]);
+
+      await reverifyTrainingDataScans({ limit: 5, dryRun: false, window: WINDOW });
+
+      expect((await row(1)).virusScanResult).toBe('Pending');
+      expect((await row(2)).virusScanResult).toBe('Success');
+      expect(submittedIds()).toEqual([1]);
+    });
+
+    it('leaves a row whose verdict changed since the page read it', async () => {
+      await insert(1, 'Success', { raw: HOLLOW });
+      await insert(2, 'Success', { raw: HOLLOW });
+      pageRead([await read(1), await read(2)]);
+      // Since the read: 1 turned Danger, 2 was scanned again in full.
+      await db.pg.query(`UPDATE "ModelFile" SET "virusScanResult" = 'Danger' WHERE id = 1`);
+      await db.pg.query(`UPDATE "ModelFile" SET "rawScanResult" = $1 WHERE id = 2`, [
+        JSON.stringify(WHOLE),
+      ]);
+
+      await reverifyTrainingDataScans({ limit: 5, dryRun: false });
+
+      expect((await row(1)).virusScanResult).toBe('Danger');
+      expect((await row(2)).virusScanResult).toBe('Success');
+      expect(submittedIds()).toEqual([]);
+    });
+
+    it('counts on a dry run and changes nothing', async () => {
+      await insert(1, 'Success', { raw: HOLLOW });
+      pageRead([await read(1)]);
+
+      expect(await reverifyTrainingDataScans({ limit: 5, dryRun: true })).toEqual({
+        dryRun: true,
+        read: 1,
+        due: 1,
+        dueOverCopyLimit: 0,
+        nextAfterId: null,
+      });
+      expect((await row(1)).virusScanResult).toBe('Success');
+    });
+
+    it("judges a short read by the size the scan recorded, not the row's own", async () => {
+      // The row claims a tiny zip; the scan recorded the real one, which it read only part of.
+      await insert(1, 'Success', { raw: stored('50.00', '50.00', REQUEUE_ZIP_BYTES), sizeKB: 1 });
+      // Stored before scans recorded a size: judged on its totals alone, which show it inspected.
+      await insert(2, 'Success', { raw: stored('50.00', '50.00') });
+      pageRead([await read(1), await read(2)]);
+
+      await reverifyTrainingDataScans({ limit: 5, dryRun: false });
+
+      expect(submittedIds()).toEqual([1]);
+    });
+
+    it('leaves a Success with no orchestrator summary, unless it is in the window', async () => {
+      await insert(1, 'Success', { raw: null });
+      await insert(2, 'Success', { raw: { source: 'model-scanner', steps: [] } });
+      await insert(3, 'Success', { raw: { source: 'model-scanner' }, scannedAt: INSIDE });
+      // The window's end is not in it.
+      await insert(4, 'Success', { raw: null, scannedAt: WINDOW.to });
+      pageRead([await read(1), await read(2), await read(3), await read(4)]);
+
+      await reverifyTrainingDataScans({ limit: 5, dryRun: false, window: WINDOW });
+
+      expect(submittedIds()).toEqual([3]);
+    });
+
+    it('pages without skipping a row, and counts the zips too large to copy', async () => {
+      await insert(1, 'Success', { raw: HOLLOW });
+      await insert(2, 'Success', { raw: HOLLOW, sizeKB: 5 * 1024 ** 2 });
+      pageRead([await read(1), await read(2)]);
+
+      const first = await reverifyTrainingDataScans({ limit: 1, dryRun: true });
+      expect(first).toMatchObject({ due: 1, dueOverCopyLimit: 0, nextAfterId: 1 });
+
+      pageRead([await read(2)]);
+      const second = await reverifyTrainingDataScans({ limit: 1, afterId: 1, dryRun: true });
+      expect(second).toMatchObject({ due: 1, dueOverCopyLimit: 1 });
+      expect(
+        (dbMock.dbRead.modelFile.findMany.mock.calls[0][0] as never as { where: { id: unknown } })
+          .where.id
+      ).toEqual({ gt: 1 });
+    });
   });
 });

@@ -1186,10 +1186,10 @@ describe('getImageGenerationData: the resource names the model page serves', () 
   const resourcesOn = async (viewer: Viewer, canViewNsfw: boolean) =>
     (await getImageGenerationData({ id: 1, viewer: ctxFor(viewer, { canViewNsfw }) })).resources;
 
-  it('civitai.com names a mature model not listed there, and its version, neutrally', async () => {
+  it('civitai.com names a mature model not listed there by its own title', async () => {
     dbMock.dbRead.model.findMany.mockResolvedValue([unlisted] as never);
     expect(await resourcesOn(ANON, false)).toEqual([
-      expect.objectContaining({ modelName: 'LoRA on Civitai', versionName: 'V2' }),
+      expect.objectContaining({ modelName: 'Red title' }),
     ]);
   });
 

@@ -54,7 +54,7 @@ const LEDGER: Record<string, string> = {
   // `const outputView = await resolveBlockOutputView(claims)`, once for the page.
   'src/server/routers/blocks.router.ts::queryAppWorkflows::projectAppWorkflow': 'outputView',
   'src/server/routers/blocks.router.ts::cancelAppWorkflow::projectAppWorkflow': VIEW,
-  'src/server/routers/blocks.router.ts::publishGenerationOutputs::projectAppWorkflowWithPositions':
+  'src/server/routers/blocks.router.ts::publishOutputsForBlock::projectAppWorkflowWithPositions':
     RULES_NO_MINT,
   'src/server/services/blocks/block-post.service.ts::resolveOwnedWorkflowOutputs::projectAppWorkflowWithPositions':
     '{...input.ceiling,mint:null}',

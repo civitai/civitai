@@ -275,7 +275,7 @@ export function snapshotFromWorkflow(
   const eta = selectWorkflowEta(workflow.steps ?? [], workflowTerminal);
   // Failed or expired only — see `workflowFailure`.
   const failure = workflowFailure(workflow);
-  return {
+  const snapshot: BlockWorkflowSnapshot = {
     // The orchestrator stamps a server-minted id on EVERY workflow it returns,
     // whatIf included (`WorkflowGrain.TryInitializeAsync` sets `Id` from the
     // grain key before the estimate-only early return), so `workflow.id` is not
@@ -319,6 +319,20 @@ export function snapshotFromWorkflow(
     ...(eta ? { eta } : {}),
     ...(failure ?? {}),
   };
+  submittedCreatedAt.set(snapshot, workflow.createdAt);
+  return snapshot;
+}
+
+/**
+ * The orchestrator's createdAt for the workflow a snapshot was built from, kept off the snapshot
+ * the app sees. A submit can return an existing workflow (an idempotency key dedupes to an
+ * earlier one), and only the creation time tells the two apart. `undefined` for any object
+ * `snapshotFromWorkflow` did not return.
+ */
+const submittedCreatedAt = new WeakMap<object, string | undefined>();
+
+export function snapshotWorkflowCreatedAt(snapshot: object): string | undefined {
+  return submittedCreatedAt.get(snapshot);
 }
 
 /**
@@ -363,6 +377,11 @@ function classifyOutputs(
           { neverRated: m.neverRated === true }
         );
   });
+}
+
+function withOutputKind(output: BlockWorkflowOutput, type: string | null): BlockWorkflowOutput {
+  if (!isUnrestrictedOutput(output) || (type !== 'image' && type !== 'video')) return output;
+  return { ...output, kind: type };
 }
 
 /**
@@ -1247,7 +1266,11 @@ export function projectAppWorkflowWithPositions(
   const outputs: BlockWorkflowOutput[] = [];
   const add = (step: Parameters<typeof classifyOutputs>[1], slots: readonly StepOutputSlot[]) => {
     available.push(...slots);
-    outputs.push(...classifyOutputs(slots, step, workflow, view));
+    outputs.push(
+      ...classifyOutputs(slots, step, workflow, view).map((output, i) =>
+        withOutputKind(output, slots[i].type)
+      )
+    );
   };
   const trainedEpochs: TrainedEpoch[] = [];
   const model3dOutputs: BlockModel3dOutput[] = [];

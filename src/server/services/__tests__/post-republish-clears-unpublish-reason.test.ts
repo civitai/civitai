@@ -26,7 +26,9 @@ vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
   preventReplicationLag: vi.fn(async () => undefined),
 }));
 
-const { unpublishPostAsModerator, updatePost } = await import('~/server/services/post.service');
+const { revertRefusedPublish, unpublishPostAsModerator, updatePost } = await import(
+  '~/server/services/post.service'
+);
 
 const OWNER = 10;
 const MOD = 900;
@@ -63,11 +65,16 @@ beforeEach(async () => {
   );
   dbMock.dbWrite.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) =>
     fn(dbMock.dbWrite)) as never);
-  dbMock.dbWrite.post.update.mockImplementation((async () => ({
-    id: 5,
-    userId: OWNER,
-    publishedAt: null,
-  })) as never);
+  // The Prisma write a publish makes sets no column; it returns the row as it stands.
+  dbMock.dbWrite.post.update.mockImplementation(
+    (async ({ where }: { where: { id: number } }) =>
+      (
+        await pg.db.query(
+          `SELECT id, "userId", "publishedAt", metadata FROM "Post" WHERE id = $1`,
+          [where.id]
+        )
+      ).rows[0]) as never
+  );
   dbMock.dbWrite.image.findMany.mockResolvedValue([]);
 });
 
@@ -97,5 +104,58 @@ describe('republishing a post a moderator unpublished', () => {
     }>(`SELECT "publishedAt", metadata FROM "Post" WHERE id = 5`);
     expect(rows[0].publishedAt).not.toBeNull();
     expect(rows[0].metadata).toEqual({});
+  });
+});
+
+/**
+ * A publish into a collection is written before the collection's entry limit is checked; when the
+ * limit refuses it, the controller takes it back with `revertRefusedPublish` (civitai#12175).
+ */
+describe('a publish its collection entry limit refuses', () => {
+  const readPost = async () =>
+    (
+      await pg.db.query<{ publishedAt: Date | null; metadata: Record<string, unknown> | null }>(
+        `SELECT "publishedAt", metadata FROM "Post" WHERE id = 5`
+      )
+    ).rows[0];
+  const publishThenRefuse = async (publishedBefore: Date | null) => {
+    const published = await updatePost({
+      id: 5,
+      user: { id: OWNER, isModerator: false } as SessionUser,
+      publishedAt: new Date(),
+    });
+    expect((await readPost()).publishedAt).not.toBeNull();
+    await revertRefusedPublish({
+      id: 5,
+      publishedAt: publishedBefore,
+      stamps: 'clearedUnpublishStamps' in published ? published.clearedUnpublishStamps : {},
+    });
+  };
+
+  it("keeps a moderator's takedown stamps, through a second refused publish", async () => {
+    await pg.db.query(
+      `INSERT INTO "Post" (id, "userId", "publishedAt") VALUES (5, $1, now() - interval '1 day')`,
+      [OWNER]
+    );
+    await unpublishPostAsModerator({ id: 5, userId: MOD, reason: 'tos-violation' });
+    const takenDown = await readPost();
+    expect(takenDown.metadata).toMatchObject({
+      unpublishedBy: MOD,
+      unpublishedReason: 'tos-violation',
+      prevPublishedAt: expect.any(String),
+      unpublishedAt: expect.any(String),
+    });
+
+    await publishThenRefuse(null);
+    expect(await readPost()).toEqual(takenDown);
+    await publishThenRefuse(null);
+    expect(await readPost()).toEqual(takenDown);
+  });
+
+  it('puts an ordinary draft back as a draft, adding nothing', async () => {
+    await pg.db.query(`INSERT INTO "Post" (id, "userId") VALUES (5, $1)`, [OWNER]);
+
+    await publishThenRefuse(null);
+    expect(await readPost()).toEqual({ publishedAt: null, metadata: null });
   });
 });

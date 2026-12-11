@@ -3,6 +3,7 @@ import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { appRouter } from './trpc/router';
 import { createContext } from './trpc/context';
 import { register } from './lib/server/metrics';
+import { warmSessionStore } from './lib/server/auth/verifier';
 
 // tRPC is mounted under this base path. Keeping /api/trpc matches the monolith's mount so the eventual
 // same-origin path-prefix cutover (P2, Traefik `PathPrefix(/api/trpc/orchestrator)`) is a routing change
@@ -40,6 +41,10 @@ export async function buildServer(): Promise<FastifyInstance> {
     // ADDRESS_HEADER/XFF posture). Depth is bounded by Traefik; Fastify just needs the flag on.
     trustProxy: true,
   });
+
+  // listen() waits for onReady, so the first request finds the session store connected. A store that is
+  // down delays startup by warm()'s 5 s cap, no more.
+  app.addHook('onReady', warmSessionStore);
 
   // --- liveness/readiness: zero external dependencies, so a transient DB/redis blip can't flap the pod ---
   app.get('/health', async () => ({ status: 'ok', service: 'orchestrator-gateway' }));

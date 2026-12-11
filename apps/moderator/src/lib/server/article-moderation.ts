@@ -1,11 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { sql } from '@civitai/db/kysely';
+import { NotificationCategory } from '@civitai/notifications';
 import { REDIS_KEYS } from '@civitai/redis';
 import { articleModerationFloorText } from '@civitai/shared/rated-entity-sql';
 import { dbWrite } from './db';
 import { bustCachedObject } from './cache';
 import { getClickhouse } from './clickhouse';
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
+import { articleImageLevelText } from '@civitai/db-queries/article-nsfw-level';
 import { syncSearchIndex } from './search-index';
+import { insertModActivity } from './mod-activity';
+import { getNotifications } from './notifications';
 import {
   ArticleStatus,
   canRestoreArticle,
@@ -54,6 +59,114 @@ export async function moderateArticle(
     void recordArticleEvent('Unpublish', input.articleId, input.userId);
 
   return { ok: true };
+}
+
+export const CLEAR_VIOLATION_REASON_MAX = 1000;
+
+const VIOLATION_METADATA_KEYS = [
+  'unpublishedReason',
+  'customMessage',
+  'unpublishedBy',
+  'statusBeforeViolation',
+] as const;
+
+/**
+ * Hands a violation back to its author to fix, through the author's own edit and publish path, scans
+ * included. Never publishes. Unpublished when it had been live; Draft when it was a blocked draft or
+ * never went live, since the main app republishes an Unpublished article with the publishedAt it has.
+ * Clearing `unpublishedBy` also keeps the queue's Restore from offering to publish it.
+ */
+export async function clearArticleViolation(input: {
+  articleId: number;
+  userId: number;
+  /** Internal: recorded in the mod activity, never shown to the author. */
+  reason: string | null;
+}): Promise<ModerateResult> {
+  const { articleId: id, userId: moderatorId } = input;
+  const reason = input.reason?.trim().slice(0, CLEAR_VIOLATION_REASON_MAX) || null;
+  let cleared: { ownerId: number; title: string | null; status: ArticleStatus };
+  try {
+    cleared = await dbWrite.transaction().execute(async (trx) => {
+      const article = await trx
+        .selectFrom('Article')
+        .select(['status', 'metadata', 'userId', 'title', 'publishedAt'])
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!article) throw new Error(`No article with id ${id}`);
+      if (article.status !== ArticleStatus.UnpublishedViolation)
+        throw new Error('Article is not unpublished as a violation');
+
+      const before = (article.metadata as ArticleMetadata) ?? {};
+      const status =
+        before.statusBeforeViolation === ArticleStatus.Draft || !article.publishedAt
+          ? ArticleStatus.Draft
+          : ArticleStatus.Unpublished;
+      const meta = { ...before } as Record<string, unknown>;
+      for (const key of VIOLATION_METADATA_KEYS) delete meta[key];
+
+      const result = await trx
+        .updateTable('Article')
+        .set({
+          status,
+          metadata: sql`${JSON.stringify(meta)}::jsonb`,
+          // The author schedules it again: a lapsed schedule would publish it with no new publish.
+          ...(status === ArticleStatus.Draft ? { scheduledAt: null } : {}),
+        })
+        .where('id', '=', id)
+        .where('status', '=', ArticleStatus.UnpublishedViolation)
+        .executeTakeFirst();
+      if (!result.numUpdatedRows) throw new Error('Article is not unpublished as a violation');
+
+      // In the transaction: the clear does not happen without its record.
+      await insertModActivity(
+        {
+          userId: moderatorId,
+          entityType: 'article',
+          entityId: id,
+          activity: 'clearViolation',
+          details: {
+            to: status,
+            unpublishedReason: before.unpublishedReason ?? null,
+            customMessage: before.customMessage ?? null,
+            unpublishedBy: before.unpublishedBy ?? null,
+            ...(reason ? { reason } : {}),
+          },
+        },
+        trx
+      );
+      return { ownerId: article.userId, title: article.title, status };
+    });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+
+  void notifyViolationCleared(id, cleared);
+  return { ok: true };
+}
+
+async function notifyViolationCleared(
+  id: number,
+  { ownerId, title, status }: { ownerId: number; title: string | null; status: ArticleStatus }
+): Promise<void> {
+  try {
+    await getNotifications().createNotification({
+      userId: ownerId,
+      category: NotificationCategory.System,
+      type: 'system-message',
+      key: `article-violation-cleared:${id}:${randomUUID()}`,
+      details: {
+        message: `Your article${
+          title ? ` "${title}"` : ''
+        } is no longer removed. It is back with you as ${
+          status === ArticleStatus.Draft ? 'a draft' : 'unpublished'
+        }: edit it and publish it again when it is ready.`,
+        url: `/articles/${id}/edit`,
+      },
+    });
+  } catch {
+    // The client already logged the failure.
+  }
 }
 
 async function recordArticleEvent(
@@ -186,11 +299,8 @@ async function restoreArticle(id: number): Promise<void> {
       throw new Error('The author unpublished this article; only they can republish it.');
 
     const meta = { ...((article.metadata as ArticleMetadata) ?? {}) } as Record<string, unknown>;
-    delete meta.unpublishedReason;
-    delete meta.customMessage;
+    for (const key of VIOLATION_METADATA_KEYS) delete meta[key];
     delete meta.unpublishedAt;
-    delete meta.unpublishedBy;
-    delete meta.statusBeforeViolation;
     const status = restoreStatus(article.metadata as ArticleMetadata, article.publishedAt);
 
     await trx
@@ -213,20 +323,7 @@ async function restoreArticle(id: number): Promise<void> {
     // republish; a moderator override still wins (the COALESCE).
     await sql`
       WITH level AS (
-        SELECT a.id, GREATEST(
-          COALESCE(max(cover."nsfwLevel"), 0),
-          COALESCE(max(banner."nsfwLevel"), 0),
-          COALESCE(max(content_imgs."nsfwLevel"), 0)
-        ) AS "nsfwLevel"
-        FROM "Article" a
-        LEFT JOIN "Image" cover
-          ON a."coverId" = cover.id AND cover."ingestion" IN ('Scanned', 'Blocked')
-        LEFT JOIN "Image" banner
-          ON a."bannerId" = banner.id AND banner."ingestion" IN ('Scanned', 'Blocked')
-        LEFT JOIN "ImageConnection" ic
-          ON ic."entityId" = a.id AND ic."entityType" = 'Article'
-        LEFT JOIN "Image" content_imgs
-          ON ic."imageId" = content_imgs.id AND content_imgs."ingestion" = 'Scanned'
+        ${sql.raw(articleImageLevelText())}
         WHERE a.id = ${id}
         GROUP BY a.id
       ),

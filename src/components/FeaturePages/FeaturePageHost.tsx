@@ -9,6 +9,7 @@ import type {
   FeaturePageCommentEditInput,
   FeaturePageCommentInput,
   FeaturePageCommentReportInput,
+  FeaturePageLiveCommentsInput,
   FeaturePageCommentRetractInput,
   FeaturePageVoteInput,
   FeaturePageMineInput,
@@ -79,6 +80,10 @@ export function FeaturePageHost({
       reportComment: (input) => reportComment(input as FeaturePageCommentReportInput),
       mine: (input) =>
         utils.featurePages.mine.fetch(input as FeaturePageMineInput, { staleTime: 0 }),
+      comments: (input) =>
+        utils.featurePages.comments.list.fetch(input as FeaturePageLiveCommentsInput, {
+          staleTime: 0,
+        }),
       navigate: (req) => {
         if (req.target === 'new_tab') window.open(req.href, '_blank', 'noopener');
         else void router.push(req.href);
@@ -141,7 +146,8 @@ export function FeaturePageFrame({
       title={title}
       sandbox={FEATURE_PAGE_SANDBOX}
       referrerPolicy="no-referrer"
-      className="block w-full border-0"
+      // -mt-3 cancels the sub nav's mb-3 so the banner meets it.
+      className="-mt-3 block w-full border-0"
       style={
         height !== null
           ? { height }

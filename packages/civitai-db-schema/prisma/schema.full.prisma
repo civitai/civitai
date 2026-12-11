@@ -403,6 +403,7 @@ enum RewardsEligibility {
 
 model User {
   id                      Int                    @id @default(autoincrement())
+  landingSpotlights LandingSpotlight[]
   name                    String?
   username                String?                @unique @db.Citext
   email                   String?                @unique @db.Citext
@@ -1331,6 +1332,7 @@ model ModelVersionMonetization {
 
 model ModelVersion {
   id                   Int               @id @default(autoincrement())
+  landingSpotlights LandingSpotlight[]
   index                Int?
   name                 String
   description          String?
@@ -1777,6 +1779,7 @@ model ModActivity {
   @@index([entityType, entityId, createdAt])
   @@index([userId, createdAt])
   @@index([createdAt])
+  @@index([activity, createdAt])
 }
 
 /// Which moderator is answering a Civitai Moderation thread, so two never reply at once. Expires
@@ -2217,6 +2220,7 @@ enum MediaType {
 
 model Image {
   id                Int                     @id @default(autoincrement())
+  landingSpotlights LandingSpotlight[]
   pHash             BigInt?
   name              String?
   url               String
@@ -2932,6 +2936,18 @@ model IdempotencyKey {
   @@index([expiresAt])
 }
 
+/// A no-source search-by-image upload the scan refused or never finished, kept for the moderator
+/// read whether or not its Discord alert was delivered. Ids, the reason and the time only, never the image.
+model SearchUploadAlert {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  reason     String
+  workflowId String
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([createdAt])
+}
+
 /// Free-text feedback captured from in-product prompts. `area` is a plain
 /// string, not an enum, so adding a feedback surface needs no migration.
 model Feedback {
@@ -3209,6 +3225,21 @@ model AppBlock {
   currentVersionSha         String?   @map("current_version_sha")
   currentVersionDeployedAt  DateTime? @map("current_version_deployed_at") @db.Timestamptz(6)
   repoUrl                   String?   @map("repo_url")
+
+  // The GitHub repository the app's OWNER linked: a personal API key can submit the app from that
+  // repository's GitHub Actions workflows (a verified OIDC token) and from nowhere else. GitHub's
+  // numeric ids (owner id too: a transfer keeps the repository id). Manual-apply and no-type (raw
+  // SQL only, in actions-repository-link.service.ts); migration
+  // `20280115120000_app_block_actions_repository_link`.
+  actionsRepositoryId              String?   @map("actions_repository_id") // @no-type
+  actionsRepositoryOwnerId         String?   @map("actions_repository_owner_id") // @no-type
+  actionsRepository                String?   @map("actions_repository") // @no-type
+  actionsRepositoryLinkedByUserId  Int?      @map("actions_repository_linked_by_user_id") // @no-type
+  actionsRepositoryLinkedAt        DateTime? @map("actions_repository_linked_at") @db.Timestamptz(6) // @no-type
+  // The artifact digest the app serves after its last successful live deploy (see
+  // `AppBlockPublishRequest.shippedArtifactDigest`). Manual-apply and no-type (raw SQL only, in
+  // artifact-digest.service.ts); migration `20280120120000_app_block_artifact_digest`.
+  currentArtifactDigest            String?   @map("current_artifact_digest") // @no-type
 
   // F-E E3 marketplace browse metadata — platform-controlled, mod-assigned at
   // review (NOT manifest/publisher fields, to avoid SEO gaming + the SDK/npm
@@ -3516,6 +3547,9 @@ model AppBlockPublishRequest {
   reviewedAt            DateTime? @map("reviewed_at") @db.Timestamptz(6)
   rejectionReason       String?   @map("rejection_reason")
   approvalNotes         String?   @map("approval_notes")
+  /// Moderator-only: why the version was approved while its newest agentic review had not
+  /// completed. Never shown to the developer (`approvalNotes` is).
+  agentReviewOverrideReason String? @map("agent_review_override_reason")
   forgejoCommitSha      String?   @map("forgejo_commit_sha")                                // populated on approve after Forgejo commit succeeds
   // #4059 build provenance — an UNTRUSTED CLIENT CLAIM about the tree the bundle
   // was built from. NOT interchangeable with forgejoCommitSha above: that is a
@@ -3553,6 +3587,15 @@ model AppBlockPublishRequest {
   actionsRunWorkflowRef          String? @map("actions_run_workflow_ref") // @no-type
   actionsRunRepositoryVisibility String? @map("actions_run_repository_visibility") // @no-type
   actionsRunId                   String? @map("actions_run_id") // @no-type
+  // ARTIFACT DIGEST of the built output (`~/shared/utils/app-artifact-digest`): the latest passed
+  // review build's, the review commit it was built from, the one frozen at approve (write-once in
+  // the database) and the live build's. Recorded and compared, not enforced. Manual-apply and
+  // no-type (raw SQL only, in artifact-digest.service.ts); migration
+  // `20280120120000_app_block_artifact_digest`.
+  reviewedArtifactDigest         String? @map("reviewed_artifact_digest") // @no-type
+  reviewedArtifactSourceSha      String? @map("reviewed_artifact_source_sha") // @no-type
+  approvedArtifactDigest         String? @map("approved_artifact_digest") // @no-type
+  shippedArtifactDigest          String? @map("shipped_artifact_digest") // @no-type
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   assistantTrace        AppPublishRequestTrace?
@@ -4038,6 +4081,33 @@ model AppListingMetric {
   updatedAt         DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@map("app_listing_metrics")
+}
+
+/// "What's new" for one App version: the developer's typed notes and the notes generated from
+/// the version's diff, keyed by the publish request they describe — an `AppBlockPublishRequest`
+/// (`pubreq_…`, request_kind 'block') or an `AppListingPublishRequest` (`alpr_…`, 'listing').
+/// No foreign key (two parent tables); a row for a request that never got created is inert.
+/// The public store shows only approved requests' rows (`app-release-notes.service.ts`).
+/// MANUAL-APPLY migration `20280110120000_app_release_notes`; every read degrades to "no notes"
+/// while the table is absent, and a submit's typed notes are then not stored (the submit succeeds).
+model AppReleaseNote {
+  publishRequestId String    @id @map("publish_request_id")
+  requestKind      String    @map("request_kind") // 'block' | 'listing'
+  slug             String
+  // The publish request's submitter: whose notes these are (the personal-data export reads it).
+  submittedByUserId Int?     @map("submitted_by_user_id")
+  developerNotes   String?   @map("developer_notes")
+  generatedNotes   String?   @map("generated_notes")
+  generatedAt      DateTime? @map("generated_at") @db.Timestamptz(6)
+  // The last moderator to edit either text; the edit itself is in app_listing_moderation_events.
+  editedByUserId   Int?      @map("edited_by_user_id")
+  editedAt         DateTime? @map("edited_at") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([slug], map: "app_release_notes_slug_idx")
+  @@index([submittedByUserId], map: "app_release_notes_submitted_by_idx")
+  @@map("app_release_notes")
 }
 
 /// Sibling to AppBlockPublishRequest, for the OFF-SITE submission + unified
@@ -5264,6 +5334,12 @@ model AppUserScopeGrant {
   /// 20271116180000). Read only through `readConfirmWithinLimit`, never in a shared grant
   /// select, so a database without it breaks no other grant read.
   confirmWithinLimitMaxJob Int? @map("confirm_within_limit_max_job")
+  /// The app version key (`publishStandingVersionKey`) the viewer opted in on to publish this
+  /// app's outputs to its shared grid without a per-publish confirm; NULL = not opted in. A new
+  /// approved version no longer matches, so the opt-in lapses. MANUALLY APPLIED (migration
+  /// 20280116190000). Read only by the publish-standing functions in scope-grant.service, never in
+  /// a shared grant select.
+  publishStandingVersion String? @map("publish_standing_version")
 
   @@unique([userId, appBlockId], map: "app_user_scope_grants_user_app_uniq")
   @@map("app_user_scope_grants")
@@ -6567,8 +6643,16 @@ model EventTurfFlagSticker {
 model EventTree {
   id         Int       @id @default(autoincrement())
   event      String
-  /// generating | ready | line | full | shipped | failed
+  /// generating | ready | line | full | private_open | private_full | shipped | failed
   status     String
+  /// line | private. A private tree is planted by `sponsorId` and filled by its members.
+  kind       String    @default("line")
+  sponsorId  Int?
+  inviteCode String?   @unique
+  /// The plant's charge key, so a retried plant finds the tree it already paid for.
+  plantKey   String?   @unique
+  plantedAt  DateTime?
+  refundedAt DateTime?
   /// The recipe that made it, as key@version.
   recipe     String
   /// The North Pole time band (dawn | day | dusk | night) its sky was generated for.
@@ -6576,7 +6660,7 @@ model EventTree {
   workflowId String?
   postId     Int?
   imageId    Int?      @unique
-  /// 0..2 while the tree is on the line (line or full); null otherwise.
+  /// 0..11 while the tree is on the line (line or full); null otherwise.
   slot       Int?
   failReason String?
   createdAt  DateTime  @default(now())
@@ -6586,8 +6670,21 @@ model EventTree {
   shippedAt  DateTime?
   /// Every ship side effect finished; the job repairs shipped trees without it.
   shipDoneAt DateTime?
+  members    EventTreeMember[]
 
   @@index([event, status])
+}
+
+/// A player invited to a private `EventTree`. The sponsor has a row too.
+model EventTreeMember {
+  treeId    Int
+  tree      EventTree @relation(fields: [treeId], references: [id], onDelete: Cascade)
+  userId    Int
+  joinedAt  DateTime  @default(now())
+  removedAt DateTime?
+
+  @@id([treeId, userId])
+  @@index([userId])
 }
 
 /// `track` is TEXT behind a CHECK constraint, not an enum, so adding a track needs no deploy-first enum migration.
@@ -7026,6 +7123,7 @@ enum ArticleIngestionStatus {
 
 model Article {
   id               Int           @id @default(autoincrement())
+  landingSpotlights LandingSpotlight[]
   createdAt        DateTime?     @default(now())
   updatedAt        DateTime?     @updatedAt
   nsfw             Boolean       @default(false)
@@ -7486,8 +7584,8 @@ model Bounty {
   user                    User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
   name                    String // Locked after created
   description             String
-  startsAt                DateTime        @db.Date
-  expiresAt               DateTime        @db.Date // Locked after created
+  startsAt                DateTime
+  expiresAt               DateTime // Locked after created
   createdAt               DateTime        @default(now())
   updatedAt               DateTime        @updatedAt
   details                 Json?
@@ -8401,6 +8499,20 @@ model ImageCdnHardDelete {
   @@index([url])
 }
 
+/// A CDN edge purge that failed after a retraction, kept so the cdn-access-sync job can send exactly
+/// those urls again. Written by `purgeRetractedEdge`, drained by `retryRetractedEdgePurges`.
+model RetractedEdgePurgeRetry {
+  id            Int      @id @default(autoincrement())
+  imageKey      String
+  urls          String[]
+  by            String
+  attempts      Int      @default(0)
+  nextAttemptAt DateTime @default(now())
+  createdAt     DateTime @default(now())
+
+  @@index([nextAttemptAt])
+}
+
 /// The user an upload key's issue record named, kept when the key is saved as shop artwork so the
 /// proof outlives the record. Written only by `assertShopArtworkKeysIssued`.
 model ShopArtworkKeyOwner {
@@ -8920,6 +9032,9 @@ model Track {
   /// The waveform the player draws: `SONG_WAVEFORM_PEAKS` levels (0-255) from the orchestrator's
   /// audioPeaks step. Empty until a viewer's request has measured them.
   peaks        Int[]   @default([]) @db.SmallInt
+  /// The orchestrator's musicTagging output (Discogs genres and styles with scores), kept raw so the
+  /// genre suggestions and tag thresholds can change without tagging again. Null until tagged.
+  musicTags    Json?
 }
 
 model ScanLabelVote {
@@ -9688,6 +9803,7 @@ model Challenge {
   reports     ChallengeReport[]
   engagements ChallengeEngagement[]
   standings   ChallengeEntryStanding[]
+  entryFees   ChallengeEntryFee[]
   comparisons ChallengeEntryComparison[]
 
   // Event grouping
@@ -9714,6 +9830,22 @@ model Challenge {
 // what the judge decided. Users are soft-deleted, so a userId FK enforces nothing. Orphans are
 // inert — nothing outside the store reads standings, and the challenge cascade cleans both tables.
 // Full reasoning in migrations/20260811090000_challenge_judging_engines/migration.sql.
+/// A (challenge, image) whose entry fee is fully paid. Written with the prizePool credit; a
+/// trigger on CollectionItem stamps entryRemovedAt (migration 20280113120000_challenge_entry_fee).
+model ChallengeEntryFee {
+  challengeId    Int
+  challenge      Challenge @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+  imageId        Int
+  collectionId   Int
+  userId         Int
+  paidAt         DateTime  @default(now())
+  entryRemovedAt DateTime?
+  backfilled     Boolean   @default(false) // charged before the table existed: no removal trace
+
+  @@id([challengeId, imageId])
+  @@index([collectionId, imageId])
+}
+
 model ChallengeEntryStanding {
   challengeId Int
   challenge   Challenge @relation(fields: [challengeId], references: [id], onDelete: Cascade)
@@ -13028,6 +13160,26 @@ model CrucibleEntry {
   @@index([crucibleId, score(sort: Desc)])
 }
 
+// A crucible entry removed from the check review queue (removing deletes the entry row, so this is
+// the only record moderators can read on the crucible page). No foreign keys: it outlives the entry.
+model CrucibleEntryRemoval {
+  id             Int      @id @default(autoincrement())
+  crucibleId     Int
+  entryId        Int
+  entrantId      Int
+  removerId      Int
+  // 'owner' | 'moderator'
+  role           String
+  checkFlagged   Boolean  @default(false)
+  // 'starting-image' | 'theme'
+  check          String?
+  reason         String?
+  refundedAmount Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  @@index([crucibleId])
+}
+
 enum PrizeSourceType {
   Crucible
   Challenge
@@ -13166,4 +13318,39 @@ model RecipeRunSeq {
   seq       Decimal  @db.Decimal(40, 0)
   rev       String
   updatedAt DateTime @default(now())
+}
+
+enum LandingSpotlightSurface {
+  Models
+  Music
+}
+
+/// Hand-picked items at the top of a landing page (the Models hero; Music and others later), managed by
+/// moderators and their agents through api-routes/mod/landing-spotlight.
+model LandingSpotlight {
+  id             Int                     @id @default(autoincrement())
+  surface        LandingSpotlightSurface @default(Models)
+  position       Int
+  title          String
+  hook           String?
+  coverImageId   Int?
+  coverImage     Image?                  @relation(fields: [coverImageId], references: [id], onDelete: SetNull)
+  /// What the row features: a Model now; Image (songs, videos), Article and the rest as their
+  /// landing pages ship. No foreign key, so the read path skips a row whose entity is gone.
+  entityType     EntityType
+  entityId       Int
+  /// Only for entityType Model.
+  modelVersionId Int?
+  modelVersion   ModelVersion?           @relation(fields: [modelVersionId], references: [id], onDelete: SetNull)
+  articleId      Int?
+  article        Article?                @relation(fields: [articleId], references: [id], onDelete: SetNull)
+  isLaunch       Boolean                 @default(false)
+  enabled        Boolean                 @default(false)
+  createdById    Int?
+  createdBy      User?                   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+
+  @@index([surface, position])
+  @@index([entityType, entityId])
 }

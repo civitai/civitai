@@ -176,6 +176,19 @@ describe('the Embed dialog card option', () => {
 });
 
 describe('collectCivitaiEmbedIds', () => {
+  it('caps the linked versions too, so one model cannot fan out into many requests', () => {
+    const items = Array.from({ length: CIVITAI_EMBED_MAX_PER_TYPE + 20 }, (_, i) => ({
+      type: 'model',
+      id: 1,
+      versionId: i + 1,
+    }));
+    const { modelVersions } = collectCivitaiEmbedIds({
+      type: 'doc',
+      content: [{ type: 'civitaiEmbed', attrs: { items } }],
+    });
+    expect(modelVersions).toHaveLength(CIVITAI_EMBED_MAX_PER_TYPE);
+  });
+
   it('dedupes ids per type across blocks', () => {
     const twoBlocks = {
       type: 'doc',
@@ -184,7 +197,33 @@ describe('collectCivitaiEmbedIds', () => {
         { type: 'civitaiEmbed', attrs: { items: [{ type: 'model', id: 11 }] } },
       ],
     };
-    expect(collectCivitaiEmbedIds(twoBlocks)).toEqual({ modelIds: [11, 12], imageIds: [13] });
+    expect(collectCivitaiEmbedIds(twoBlocks)).toEqual({
+      modelIds: [11, 12],
+      imageIds: [13],
+      modelVersions: [{ modelId: 12, versionId: 99 }],
+    });
+  });
+
+  it('lists each linked version with its model, so an older version is fetched as itself', () => {
+    const { modelVersions } = collectCivitaiEmbedIds({
+      type: 'doc',
+      content: [
+        {
+          type: 'civitaiEmbed',
+          attrs: {
+            items: [
+              { type: 'model', id: 5, versionId: 50 },
+              { type: 'model', id: 5, versionId: 51 },
+              { type: 'model', id: 5 },
+            ],
+          },
+        },
+      ],
+    });
+    expect(modelVersions).toEqual([
+      { modelId: 5, versionId: 50 },
+      { modelId: 5, versionId: 51 },
+    ]);
   });
 
   it('caps each type at one request', () => {

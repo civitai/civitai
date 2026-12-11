@@ -40,6 +40,7 @@ type FeedSearchFlags = Partial<
     | 'videoFeedSearch'
     | 'semanticVideoSearch'
     | 'music'
+    | 'semanticModel3DSearch'
   >
 >;
 
@@ -66,6 +67,7 @@ const FEED_SEARCH = {
   },
   bounties: { flag: 'semanticBountySearch', pathname: '/bounties', profilePathname: undefined },
   songs: { flag: 'music', pathname: '/music', profilePathname: undefined },
+  model3d: { flag: 'semanticModel3DSearch', pathname: '/3d-models', profilePathname: undefined },
 } as const satisfies Partial<
   Record<
     SearchIndexKey,

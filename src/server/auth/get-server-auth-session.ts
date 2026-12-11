@@ -13,8 +13,9 @@ import {
 import { env } from '~/env/server';
 import { isDevDatabasePreview, isPreviewApiAllowed } from './preview-access';
 import { isPageRenderAuthContext } from './page-render-auth-context';
-import { readRequestBearerToken } from './request-bearer-token';
+import { readRequestBearerCredential } from './request-bearer-token';
 import { getSessionFromBearerToken } from './bearer-token';
+import { recordPersonalApiKeyAuthentication } from './api-key-client-signals';
 import { applySessionScope, type SessionScope } from './session-scope';
 import { refuseModerationAccountSession } from './moderation-account';
 import { decodePreviewSessionCookie, previewCookieSignInEnabled } from './preview-session-cookie';
@@ -106,7 +107,8 @@ async function previewGatedSession(req: AuthRequest, session: Session | null) {
 async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Session | null> {
   if (req.context?.session) return req.context.session as Session | null;
 
-  const token = readRequestBearerToken(req);
+  const credential = readRequestBearerCredential(req);
+  const token = credential.token;
 
   if (!req.context) req.context = {};
   if (token) {
@@ -118,9 +120,11 @@ async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Sess
       if (result && 'tokenScope' in result) {
         req.context.tokenScope = result.tokenScope;
         req.context.buzzLimit = (result as any).buzzLimit ?? null;
+        req.context.buzzLimitSource = (result as any).buzzLimitSource ?? null;
         req.context.apiKeyId = (result as any).apiKeyId ?? null;
         req.context.apiKeyType = (result as any).apiKeyType ?? null;
         req.context.subject = (result as any).subject ?? null;
+        recordPersonalApiKeyAuthentication(req, result, credential);
       }
     }
     return req.context.session as Session | null;

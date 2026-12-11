@@ -1,5 +1,5 @@
 import { env } from '~/env/server';
-import { webhookTokenValues } from '~/server/utils/webhook-token';
+import { scopedWebhookTokenValues, webhookTokenValues } from '~/server/utils/webhook-token';
 
 const ADMIN_ENDPOINT_TOKENS = [
   'SYSTEM_ACCOUNT_KEY_TOKEN',
@@ -10,10 +10,14 @@ const ADMIN_ENDPOINT_TOKENS = [
 
 export type AdminEndpointTokenName = (typeof ADMIN_ENDPOINT_TOKENS)[number];
 
-/** Every configured shared or admin token value: webhook, probe, job and each admin endpoint's. */
+/**
+ * Every configured shared or admin token value: webhook, scoped webhook, probe, job and each admin
+ * endpoint's.
+ */
 export function configuredTokenValues(except?: AdminEndpointTokenName): string[] {
   return [
     ...webhookTokenValues(),
+    ...scopedWebhookTokenValues(),
     env.PROBE_TOKEN,
     env.JOB_TOKEN,
     ...ADMIN_ENDPOINT_TOKENS.filter((other) => other !== except).map((other) => env[other]),

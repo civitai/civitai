@@ -1,21 +1,22 @@
 # Holiday Tree Farm
 
 A December event. Three bare, generated trees (the count is tunable, see below) stand "on the line" on the event page. Players hang
-ornaments on them; a tree that reaches 20 ships about a minute later into the feed and the
+ornaments on them; a tree that reaches 20 ships 30 seconds later (tunable) into the feed and the
 CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 
 ## Pieces
 
-| Piece                                      | Where                                                                                                                     |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| Event registration (window, flag, preview) | `src/server/events/treefarm2026.event.ts`, constants in `src/shared/constants/treefarm2026.constants.ts`                  |
-| Hanging an ornament                        | `placeOrnament` in `src/server/events/tree-farm/tree-farm.service.ts`, reached from the normal sticker placement mutation |
-| The line: generate, stage, ship            | `src/server/events/tree-farm/line.service.ts`, job `tree-farm-line` (every minute)                                        |
-| Tree prompt                                | `src/server/events/tree-farm/recipes.ts`                                                                                  |
-| North Pole time (sky bands, crossfade)     | `src/shared/utils/north-pole-time.ts`                                                                                     |
-| Who may play                               | `treeFarmPlayerSql` in `src/server/events/tree-farm/player.ts`                                                            |
-| Reads                                      | `treeFarm.getLine`, `treeFarm.getMine` (`src/server/routers/tree-farm.router.ts`)                                         |
-| Table                                      | `EventTree` (migration `20271231181500_event_tree`)                                                                       |
+| Piece                                      | Where                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Event registration (window, flag, preview) | `src/server/events/treefarm2026.event.ts`, constants in `src/shared/constants/treefarm2026.constants.ts`                                                                                                                                                                                                                                |
+| Hanging an ornament                        | `placeOrnament` in `src/server/events/tree-farm/tree-farm.service.ts`, reached from the normal sticker placement mutation                                                                                                                                                                                                               |
+| The line: generate, stage, ship            | `src/server/events/tree-farm/line.service.ts`, job `tree-farm-line` (every minute)                                                                                                                                                                                                                                                      |
+| Tree prompt                                | `src/server/events/tree-farm/recipes.ts`                                                                                                                                                                                                                                                                                                |
+| North Pole time (sky bands, crossfade)     | `src/shared/utils/north-pole-time.ts`                                                                                                                                                                                                                                                                                                   |
+| Who may play                               | `treeFarmPlayerSql` in `src/server/events/tree-farm/player.ts`                                                                                                                                                                                                                                                                          |
+| Reads                                      | `treeFarm.getLine`, `treeFarm.getMine` (`src/server/routers/tree-farm.router.ts`)                                                                                                                                                                                                                                                       |
+| Table                                      | `EventTree` (migration `20271231181500_event_tree`)                                                                                                                                                                                                                                                                                     |
+| Civchan (auto-hang)                        | `src/server/events/tree-farm/auto-hang.service.ts`, job `tree-farm-auto-hang` (every minute). Opt-in in `User.settings.treeFarmAutoHang`, per-ornament opt-out in `UserCosmetic.data.autoHang`. `scripts/oneoffs/clear-tree-farm-auto-hang.ts` forgets every choice (dry run by default): run it after a rollback, before any re-enable |
 
 ## Rules
 
@@ -44,9 +45,13 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
   (Boise wall clock) it will be staged in. Generation pauses after repeated failures and is capped
   per day. A tree goes on the line only after its image passes the scan; it is re-checked on the line
   and at ship.
-- A full tree ships about a minute after it fills: the event page's read ships what is due, and the
-  job is the backstop. Shipping adds the tree to Fresh Trees, publishes the post, and stamps
+- A full tree ships 30 seconds after it fills unless the `KeyValue` row `tree-farm:load-in-seconds`
+  says otherwise (a whole number, 1 to 3600; `treeFarm.setTuning` `{ "loadInSeconds": <n> }`, pods
+  pick it up within a minute). The event page's read ships what is due, and the job is the backstop. Shipping adds the tree to Fresh Trees, publishes the post, and stamps
   `shipDoneAt`; the job finishes any ship that stopped part way.
+- A shipped tree shows on the images feed, Fresh Trees and the event page, but not on the Followed
+  image or post feed of anyone following CivitaiOfficial (`followed-feed.ts`; the image clause is
+  mirrored in feed-go's `query.go`).
 - Sky bands follow Boise's December sun (MST all month; sunrise 7:58 to 8:18, sunset 5:06 to 5:18 PM):
   dawn 07:15, day 08:45, dusk 16:45, night 18:00.
 - Staging prefers a tree for the current band and falls back to the nearest band, so a dry band never
@@ -60,16 +65,21 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 
 ## Switches
 
-| Flag                | Default    | What it does                                                                                                                               |
-| ------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `treeFarm2026`      | moderators | Who can play (with the event window and preview, via event access).                                                                        |
-| `treeFarm2026Line`  | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`. |
-| `treeFarm2026Notes` | on         | Ornament notes.                                                                                                                            |
+| Flag                      | Default    | What it does                                                                                                                                          |
+| ------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `treeFarm2026`            | moderators | Who can play (with the event window and preview, via event access).                                                                                   |
+| `treeFarm2026Line`        | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`.            |
+| `treeFarm2026Notes`       | on         | Ornament notes.                                                                                                                                       |
+| `treeFarm2026AutoHang`    | moderators | Civchan's slice under "Your ornaments", the per-ornament toggle, and turning her on. A player who has her on keeps the off switch whatever this says. |
+| `treeFarm2026AutoHangRun` | off (dark) | The `tree-farm-auto-hang` job (it also needs `treeFarm2026Line`) and turning her on. Off stops all auto-hanging; turning her off is never gated.      |
 
 ## Cheer Board
 
 `treeFarm.getRoster` pages the players who opted in, sorted by ornaments owned, ornaments placed or trees helped
-ship. Each row has the player's showcase ornament, all three counts, and the ornaments they hold.
+ship. Each row has the player's showcase ornament, all three counts, and the ornaments they hold. The boards and
+this list ignore the showcase "off" switch and show the pick while the player still holds it, else the first
+owned ornament, else the one they hung most (the most recently hung on a tie). With none, a list card shows tree
+art and a top-10 card shows no art.
 The `tree-farm-boards` job writes all three counts to Redis every 2 minutes. "Owned" counts distinct
 Tree Farm ornaments from any source. Ornaments withheld from the shop or rated off the trees are
 left out of the count and the shelf. Players excluded from leaderboards are not listed. All three

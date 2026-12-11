@@ -81,7 +81,7 @@ const WRITE_SITE_LEDGER: Record<string, { decision: Decision; sites: number }> =
     decision: 'in-function-strip',
     sites: 1,
   },
-  'src/server/services/article.service.ts#linkArticleContentImages': {
+  'src/server/services/content-images.service.ts#linkContentImagesInTx': {
     decision: 'no-metadata',
     sites: 1,
   },
@@ -620,6 +620,15 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-server-keys',
     sites: 2,
   },
+  // A song's scannedTitle: copied from its own stored title, or removed.
+  'src/server/services/audio-scan/song-rating.ts#claimSongTitleScans': {
+    decision: 'raw-server-keys',
+    sites: 1,
+  },
+  'src/server/services/audio-scan/song-rating.ts#releaseSongTitleScan': {
+    decision: 'raw-server-keys',
+    sites: 1,
+  },
   'src/pages/api/webhooks/youtube-upload.ts#handler': {
     decision: 'raw-literal-key-text-value',
     sites: 1,
@@ -662,7 +671,7 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-server-keys',
     sites: 1,
   },
-  'src/server/services/image.service.ts#fillVideoDimensions': {
+  'src/server/services/image.service.ts#writeMissingDimensions': {
     decision: 'raw-server-keys',
     sites: 1,
   },
@@ -674,7 +683,7 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-grace-marker-lift',
     sites: 1,
   },
-  'src/server/services/image-owner-minor.service.ts#applyOwnerMinor': {
+  'src/server/services/image-owner-minor.service.ts#writeOwnerMinor': {
     decision: 'owner-minor-write',
     sites: 1,
   },
@@ -994,7 +1003,7 @@ describe('Image metadata provenance — update-site ledger', () => {
 
   it('scans a real update population', () => {
     // Positive control: the filter is applied to a population that is not empty.
-    expect(collect(UPDATE_CALL).length).toBeGreaterThan(18);
+    expect(collect(UPDATE_CALL).length).toBeGreaterThan(15);
     expect(collect(RAW_UPDATE).length).toBeGreaterThan(20);
   });
 

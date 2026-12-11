@@ -82,6 +82,8 @@ type PlayerData = {
   showTimedComments: boolean;
   /** Ids of the last songs started, newest first, each once; kept per browser. */
   recentlyPlayed: number[];
+  /** False while the viewer hides /music's Recently played: plays then go unrecorded. */
+  recordsRecentlyPlayed: boolean;
 };
 
 type PlayerActions = {
@@ -131,6 +133,7 @@ type PlayerActions = {
   /** The audio element's own length, once known. */
   reportDuration: (durationSec: number) => void;
   toggleTimedComments: () => void;
+  setRecordsRecentlyPlayed: (records: boolean) => void;
 };
 
 export type MusicPlayerState = PlayerData & PlayerActions;
@@ -297,11 +300,14 @@ export function createMusicPlayerStore({
           });
         };
 
-        const playedNow = (track: MusicTrack) =>
-          [track.id, ...get().recentlyPlayed.filter((id) => id !== track.id)].slice(
+        const playedNow = (track: MusicTrack) => {
+          const { recentlyPlayed, recordsRecentlyPlayed } = get();
+          if (!recordsRecentlyPlayed) return recentlyPlayed;
+          return [track.id, ...recentlyPlayed.filter((id) => id !== track.id)].slice(
             0,
             RECENTLY_PLAYED_MAX
           );
+        };
 
         const restart = (playing: boolean) => {
           const { current } = get();
@@ -386,7 +392,9 @@ export function createMusicPlayerStore({
           repeat: 'off',
           showTimedComments: takeLegacyShowTimedComments(storage),
           recentlyPlayed: [],
+          recordsRecentlyPlayed: true,
 
+          setRecordsRecentlyPlayed: (recordsRecentlyPlayed) => set({ recordsRecentlyPlayed }),
           playTrack: (track, options) => {
             if (!options?.list) return startFrom(track, null);
             const { name, tracks } = options.list;

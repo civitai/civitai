@@ -133,9 +133,10 @@ export function isLargeQuery(op: { type: string; input: unknown }) {
   }
 }
 
-/** Queries whose input carries a private upload's blob URL (`uploadUrl`), kept out of request URLs. */
+/** Queries whose input names a private upload (its blob URL or id), kept out of request URLs. */
 export const PRIVATE_URL_QUERY_PROCEDURES: ReadonlySet<string> = new Set([
   'imageSearchUpload.search',
+  'imageSearchUpload.status',
 ]);
 
 /**

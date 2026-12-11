@@ -126,6 +126,8 @@ type UserModActivity = {
     | 'revokeTimedMute'
     | 'createSystemAccount'
     | 'mintSystemAccountApiKey'
+    // `userId` is the impersonating moderator; `details` is { apiKeyId, name }.
+    | 'mintApiKeyWhileImpersonating'
     // An admin minted, retired, unretired or re-ceilinged a per-provider download token
     // (`providerDownloadToken:<action>:<provider>`). `userId` is the asserted actor.
     | `providerDownloadToken:${string}`
@@ -264,6 +266,14 @@ type PublishRequestHoldModActivity = {
   activity: 'publishRequestHoldOverride' | 'publishRequestHoldLateResuspend';
 };
 
+type PublishRequestModActivity = {
+  entityType: 'publishRequest';
+  activity:
+    | 'publishRequestAgentReviewOverride'
+    | 'publishRequestFirstPartyAutoApprove'
+    | 'publishRequestFirstPartyAutoshipClaim';
+};
+
 type CommentV3ModActivity = {
   entityType: 'commentV3';
   activity: 'fpHide' | 'fpUnhide';
@@ -284,15 +294,21 @@ type CsamReportModActivity = {
   activity: `generatorEvidence:view:${string}` | 'csamReport:clearUnconfirmedOpen';
 };
 
+type TrainingDataModActivity = {
+  entityType: 'modelVersion';
+  activity: 'trainingData:resolveRestricted';
+};
+
 type ModActivity = {
   entityId?: number | number[];
-  /** Stored in `ModActivity.details`; written only for rows with an `entityId`. */
   details?: Record<string, string>;
 } & (
   | PublishRequestHoldModActivity
+  | PublishRequestModActivity
   | ServiceDealReviewModActivity
   | ProfanityListModActivity
   | CsamReportModActivity
+  | TrainingDataModActivity
   | ModelModActivity
   | ModelVersionModActivity
   | ImageTagModActivity
@@ -335,8 +351,9 @@ export async function trackModActivity(
 ) {
   if (!input.entityId) {
     await client.$executeRaw`
-      INSERT INTO "ModActivity" ("userId", "entityType", activity)
-      VALUES (${userId}, ${input.entityType}, ${input.activity})
+      INSERT INTO "ModActivity" ("userId", "entityType", activity, details)
+      VALUES (${userId}, ${input.entityType}, ${input.activity},
+        ${input.details ? JSON.stringify(input.details) : null}::jsonb)
       ON CONFLICT DO NOTHING
     `;
     return;

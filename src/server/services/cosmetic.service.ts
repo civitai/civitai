@@ -5,6 +5,7 @@ import type { CosmeticEntity } from '~/shared/utils/prisma/enums';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
 import type { UserSettingsSchema } from '~/server/schema/user.schema';
 import dayjs from '~/shared/utils/dayjs';
+import { parseStickerAnchor, parseStickerContentScale } from '~/shared/utils/sticker-anchor';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
 import {
@@ -100,7 +101,15 @@ export async function getStickerCosmetics({ ids }: GetStickerCosmeticsInput) {
     .filter((cosmetic) => cosmetic.type === CosmeticType.Sticker)
     .map(({ id, name, data }) => {
       const { slug, url, animated } = (data ?? {}) as StickerCosmetic['data'];
-      return { id, name, slug, url, animated };
+      return {
+        id,
+        name,
+        slug,
+        url,
+        animated,
+        anchor: parseStickerAnchor(data),
+        contentScale: parseStickerContentScale(data),
+      };
     })
     .filter((sticker) => !!sticker.slug && !!sticker.url);
 }

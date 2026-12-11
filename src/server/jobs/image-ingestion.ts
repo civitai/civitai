@@ -9,6 +9,7 @@ import { createJob, type JobContext } from '~/server/jobs/job';
 import { logToAxiom } from '~/server/logging/client';
 import type { IngestImageInput } from '~/server/schema/image.schema';
 import { deleteImages, ingestImage } from '~/server/services/image.service';
+import { unparkReleasedImageScans } from '~/server/services/job-queue.service';
 import {
   MAX_IN_FLIGHT_RETRACTIONS,
   newRetractionGate,
@@ -16,6 +17,7 @@ import {
 import { imageIngestCronCounter, imageIngestCronQueueDepth } from '~/server/prom/client';
 import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
+import { ImageConnectionType } from '~/server/common/enums';
 import {
   effectiveScanFailureClass,
   getImageScanRetryDelayMinutes,
@@ -39,6 +41,7 @@ const SUBMIT_IN_FLIGHT_GRACE = 2;
 
 // Hours a Pending upload that keeps getting 429s is spared the age-out to Error.
 const RATE_LIMIT_AGE_OUT_GRACE_HOURS = 6;
+const MODEL_DESCRIPTION_PENDING_TIMEOUT_HOURS = 24;
 
 // Hard per-image backstop. The orchestrator submit is bounded per attempt (~15s), but the
 // Flipt flag read before it and the scanJobs UPDATE after it are not, so this keeps one hung
@@ -131,10 +134,13 @@ type IngestImageRow = IngestImageInput & {
   /**
    * True when the image is connected to an already-Published Article (via
    * ImageConnection) and therefore represents backfill work from the article
-   * content-image migration. These are routed through the low-priority
+   * content-image migration, or is a model description image (set after the
+   * SELECT). These are routed through the low-priority
    * orchestrator lane so they don't starve live user uploads.
    */
   isBackfill: boolean;
+  /** Connected to a model description: on the backfill lane, aged out after a day Pending. */
+  isModelDescription: boolean;
   /**
    * First-upload timestamp. Used ONLY as the age-out clock for never-returning
    * Pending scans: unlike `scanRequestedAt` (reset to `now` on every re-send by
@@ -143,6 +149,28 @@ type IngestImageRow = IngestImageInput & {
    */
   createdAt: Date;
 };
+
+const PARKED_CHECKS_PER_RUN = 100;
+
+// Runs on every prod run, an empty pull included: parked rows are left out of the pull, so a queue
+// holding only parked rows is empty. A failed re-check must not end the run; the rows stay parked.
+async function recheckParkedScans() {
+  if (!isProd) return;
+  await unparkReleasedImageScans(PARKED_CHECKS_PER_RUN).then(
+    (parked) =>
+      logToAxiom({ name: 'image-ingestion', type: 'parked-scans', ...parked }, 'webhooks'),
+    (error: Error) =>
+      logToAxiom(
+        {
+          name: 'image-ingestion',
+          type: 'error',
+          message: 'parked scan re-check failed',
+          error: error.message,
+        },
+        'webhooks'
+      )
+  );
+}
 
 export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx) => {
   const now = new Date();
@@ -162,9 +190,14 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // cap — this cron is only the retry/backfill path.
   const maxPerRun = env.IMAGE_SCANNING_MAX_PER_RUN;
 
-  // Pull from JobQueue instead of scanning Image table with partial indexes
+  // Pull from JobQueue instead of scanning Image table with partial indexes. A NULL `data` leaves
+  // out the parked rows, so they never take a slot in the cap.
   const jobQueue = await dbRead.jobQueue.findMany({
-    where: { type: JobQueueType.ImageScan, entityType: EntityType.Image },
+    where: {
+      type: JobQueueType.ImageScan,
+      entityType: EntityType.Image,
+      data: { equals: Prisma.DbNull },
+    },
     take: maxPerRun,
     orderBy: { createdAt: 'asc' },
   });
@@ -172,6 +205,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   if (!jobQueue.length) {
     imageIngestCronQueueDepth.set(0);
     console.log('No images in queue');
+    await recheckParkedScans();
     return { processed: 0 };
   }
 
@@ -202,12 +236,19 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
              WHERE ic."imageId" = i.id
                AND ic."entityType" = 'Article'
                AND a.status = 'Published'::"ArticleStatus"
-           ) AS "isBackfill"
+           ) AS "isBackfill",
+           EXISTS (
+             SELECT 1 FROM "ImageConnection" ic
+             WHERE ic."imageId" = i.id
+               AND ic."entityType" IN (${ImageConnectionType.Model}, ${ImageConnectionType.ModelSfw})
+           ) AS "isModelDescription"
     FROM "Image" i
     WHERE i.id = ANY(${imageIds})
   `) ?? [];
 
-  const images = loadedImages;
+  const images = loadedImages.map((img) =>
+    img.isModelDescription ? { ...img, isBackfill: true } : img
+  );
   // A row stamped Unknown before its reason was recognised retries as what it is now.
   // A song's rating dispute reads the class the same way (`songNeverReviewable`).
   for (const img of images)
@@ -267,8 +308,9 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // ingestImage on creation) and is never rewritten, so it's the one signal the
   // re-drive loop can't push forward.
   //
-  // Scope: user uploads only (`!isBackfill`). Article-content backfill images are
-  // legitimately old (createdAt months back) and drain slowly through the
+  // Scope: user uploads (`!isBackfill`), plus model description images
+  // (`isModelDescription`, on their own longer clock below). Article-content backfill
+  // images are legitimately old (createdAt months back) and drain slowly through the
   // low-priority lane — an age-out keyed on createdAt would wrongly terminalize
   // the entire backfill on its first pass, so it is excluded outright.
   //
@@ -286,28 +328,48 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   const rateLimitGraceDate = decreaseDate(now, RATE_LIMIT_AGE_OUT_GRACE_HOURS, 'hours');
   const isRateLimitExempt = (img: IngestImageRow) =>
     !!img.rateLimitedSince && img.rateLimitedSince > rateLimitGraceDate;
+  // Backfill lane rows are exempt, except a model description image, which ages out a day after it
+  // was created so a lost scan cannot leave it Pending (hidden from readers) forever. Only once a
+  // scan was requested: the Error lane retries only a stamped row, so an old row never sent (one a
+  // backfill linked) would stay in Error unscanned. It is sent here first, which stamps it.
+  const descriptionTimeoutDate = decreaseDate(
+    now,
+    MODEL_DESCRIPTION_PENDING_TIMEOUT_HOURS,
+    'hours'
+  );
   const agedOutPendingIds = images
     .filter(
       (img) =>
         img.ingestion === 'Pending' &&
-        !img.isBackfill &&
-        !isRateLimitExempt(img) &&
-        // A song never sent (no scan requested) has had no scan to lose: it is sent, not failed unsent.
-        !(img.type === 'audio' && !img.scanRequestedAt) &&
-        img.createdAt <= pendingTimeoutDate
+        img.isModelDescription &&
+        !!img.scanRequestedAt &&
+        img.createdAt <= descriptionTimeoutDate
     )
-    .map((img) => img.id);
+    .map((img) => img.id)
+    .concat(
+      images
+        .filter(
+          (img) =>
+            img.ingestion === 'Pending' &&
+            !img.isBackfill &&
+            !isRateLimitExempt(img) &&
+            // A song never sent (no scan requested) has had no scan to lose: it is sent, not failed unsent.
+            !(img.type === 'audio' && !img.scanRequestedAt) &&
+            img.createdAt <= pendingTimeoutDate
+        )
+        .map((img) => img.id)
+    );
   const agedOutPendingSet = new Set(agedOutPendingIds);
 
-  // Split pending into backfill (article-connected, low-priority) and user
-  // uploads (default high-priority). Backfill work shouldn't starve live
-  // uploads. Published-article connection is determined by the isBackfill
-  // flag populated in the image SELECT above. Aged-out user uploads are excluded
-  // from the send fan-out: they are terminalized to Error this run, so re-sending
-  // them as Pending would be wasted work (and re-stamp scanRequestedAt). They
-  // still stay in the JobQueue via `processedIds` below (they remain in
-  // `pendingImages`), so next run they are picked up through the Error path.
-  const pendingBackfill = pendingImages.filter((img) => img.isBackfill);
+  // Split pending into backfill (article or model description, low-priority) and user
+  // uploads (default high-priority). Backfill work shouldn't starve live uploads. An aged-out
+  // image is in neither lane: it is terminalized to Error this run, so re-sending it as Pending
+  // would be wasted work (and re-stamp scanRequestedAt). It stays in the JobQueue via
+  // `processedIds` below (it remains in `pendingImages`), so next run it is picked up through
+  // the Error path.
+  const pendingBackfill = pendingImages.filter(
+    (img) => img.isBackfill && !agedOutPendingSet.has(img.id)
+  );
   const pendingUserUploads = pendingImages.filter(
     (img) => !img.isBackfill && !agedOutPendingSet.has(img.id)
   );
@@ -409,6 +471,8 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   });
 
   if (!isProd) return;
+
+  await recheckParkedScans();
 
   // Prune stale rows (status changed to non-scannable or retry limit exceeded)
   // BEFORE the send loop, not after: the sends fan out hundreds–thousands of

@@ -15,7 +15,8 @@ import (
 
 // Redis is an in-memory redis.UniversalClient for the commands this service sends: GET, HGET,
 // HGETALL, SET, SET NX, SET with SetArgs (NX and an absolute expiry), SADD and (pipelined) DEL,
-// EXISTS, EXPIRE and EVAL of a registered script, directly or in a pipeline. Any other command panics (the embedded nil
+// EXISTS, EXPIRE, HSETNX, HLEN, PFADD and EVAL of a registered script, directly or in a pipeline (MULTI
+// included: TxPipelined). Any other command panics (the embedded nil
 // interface), so a test never passes on a command the fake silently ignored.
 //
 // Failure modes: Err makes every command fail with it (a transport failure); KeyErr, when it returns
@@ -27,6 +28,7 @@ type Redis struct {
 	redis.UniversalClient
 
 	mu      sync.Mutex
+	tx      sync.Mutex // held by TxPipelined
 	strings map[string][]byte
 	hashes  map[string]map[string]string
 	sets    map[string]map[string]bool
@@ -266,12 +268,22 @@ func (r *Redis) HGetAll(ctx context.Context, key string) *redis.MapStringStringC
 // Pipelined runs fn against a pipeline whose commands all answer at once, as one round trip. Like
 // go-redis it returns the first command error (redis.Nil included).
 func (r *Redis) Pipelined(ctx context.Context, fn func(redis.Pipeliner) error) ([]redis.Cmder, error) {
+	return r.pipelined(ctx, fn, nil)
+}
+
+// pipelined is Pipelined, running the queued commands under tx when it is set (after Delay, so a
+// stalled transaction does not hold the others).
+func (r *Redis) pipelined(ctx context.Context, fn func(redis.Pipeliner) error, tx *sync.Mutex) ([]redis.Cmder, error) {
 	r.count()
 	p := &pipe{r: r, ctx: ctx}
 	if err := fn(p); err != nil {
 		return nil, err
 	}
 	failErr := r.wait(ctx)
+	if tx != nil {
+		tx.Lock()
+		defer tx.Unlock()
+	}
 	for _, op := range p.ops {
 		op(failErr)
 	}
@@ -282,6 +294,12 @@ func (r *Redis) Pipelined(ctx context.Context, fn func(redis.Pipeliner) error) (
 		}
 	}
 	return p.cmds, first
+}
+
+// TxPipelined is MULTI ... EXEC: Pipelined, with the queued commands run while no other transaction
+// runs, so concurrent transactions each see the state the one before left (as Redis runs a MULTI).
+func (r *Redis) TxPipelined(ctx context.Context, fn func(redis.Pipeliner) error) ([]redis.Cmder, error) {
+	return r.pipelined(ctx, fn, &r.tx)
 }
 
 // pipe queues commands; their results are filled in when Pipelined executes them.
@@ -406,6 +424,81 @@ func (p *pipe) SAdd(ctx context.Context, key string, members ...any) *redis.IntC
 			return
 		}
 		cmd.SetVal(p.r.sadd(key, members...))
+	})
+	return cmd
+}
+
+// PFAdd is PFADD, pipelined: the fake keeps the members as a set (Members reads them), where a real
+// HyperLogLog keeps only an estimate; 1 when a member was new, else 0, as PFADD answers whether its
+// estimate changed.
+func (p *pipe) PFAdd(ctx context.Context, key string, members ...any) *redis.IntCmd {
+	cmd := redis.NewIntCmd(ctx, "pfadd", key)
+	p.cmds = append(p.cmds, cmd)
+	p.ops = append(p.ops, func(failErr error) {
+		if failErr == nil {
+			failErr = p.r.keyErr(key)
+		}
+		if failErr != nil {
+			cmd.SetErr(failErr)
+			return
+		}
+		if p.r.sadd(key, members...) > 0 {
+			cmd.SetVal(1)
+			return
+		}
+		cmd.SetVal(0)
+	})
+	return cmd
+}
+
+// HSetNX is HSETNX, pipelined: true (and the field written) only when the hash did not hold field.
+func (p *pipe) HSetNX(ctx context.Context, key, field string, val any) *redis.BoolCmd {
+	v, ok := val.(string)
+	if !ok {
+		panic("testkit.Redis: HSETNX of a non-string value")
+	}
+	cmd := redis.NewBoolCmd(ctx, "hsetnx", key, field)
+	p.cmds = append(p.cmds, cmd)
+	p.ops = append(p.ops, func(failErr error) {
+		if failErr == nil {
+			failErr = p.r.keyErr(key)
+		}
+		if failErr != nil {
+			cmd.SetErr(failErr)
+			return
+		}
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		h := p.r.hashes[key]
+		if h == nil {
+			h = map[string]string{}
+			p.r.hashes[key] = h
+		}
+		if _, held := h[field]; held {
+			cmd.SetVal(false)
+			return
+		}
+		h[field] = v
+		cmd.SetVal(true)
+	})
+	return cmd
+}
+
+// HLen is HLEN, pipelined: the number of fields of the hash (0 when absent).
+func (p *pipe) HLen(ctx context.Context, key string) *redis.IntCmd {
+	cmd := redis.NewIntCmd(ctx, "hlen", key)
+	p.cmds = append(p.cmds, cmd)
+	p.ops = append(p.ops, func(failErr error) {
+		if failErr == nil {
+			failErr = p.r.keyErr(key)
+		}
+		if failErr != nil {
+			cmd.SetErr(failErr)
+			return
+		}
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		cmd.SetVal(int64(len(p.r.hashes[key])))
 	})
 	return cmd
 }

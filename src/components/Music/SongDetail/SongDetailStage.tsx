@@ -7,6 +7,7 @@ import { ViewerBrowsingLevelScope } from '~/components/BrowsingLevel/BrowsingLev
 import { Tooltip } from '~/components/MantineOverlays';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { SongLyrics } from '~/components/Music/SongDetail/SongLyrics';
+import { hasSungLines } from '~/components/Music/SongDetail/song-lyrics';
 import { ACCENT_FILL, musicAccentVars } from '~/components/MusicPlayer/music-accent';
 import { useMoreFromCreator } from '~/components/Music/SongDetail/useMoreFromCreator';
 import {
@@ -78,7 +79,7 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
     ? 'loading'
     : lyricsFailed
     ? 'failed'
-    : lyrics?.length
+    : lyrics && hasSungLines(lyrics)
     ? 'lyrics'
     : 'none';
   // On a narrow stage only: from 728px up the cover and the lyrics sit side by side.
@@ -89,7 +90,9 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
     // Sized by its own width, not the detail's: beside the open sidebar the stage is the window
     // less 450px, and side by side at 1024px that left the lyrics 86px. 728px keeps them at least
     // 240px beside the cover.
-    <div className="size-full @container/song-stage">
+    // A size container so the cover can shrink with the stage's height (cqh): centred, a column
+    // taller than a short stage was cut off at both ends.
+    <div className="size-full @container/song-stage" style={{ containerType: 'size' }}>
       <div
         data-lyrics-scroll
         data-testid="song-detail-stage"
@@ -99,7 +102,7 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
         <div className="flex w-full shrink-0 flex-col gap-3.5 @[728px]/song-stage:w-80 @[728px]/song-stage:gap-[18px] @[1024px]/song-stage:w-[400px]">
           <div
             className={clsx(
-              'relative h-[300px] w-full shrink-0 rounded-2xl @[728px]/song-stage:size-80 @[728px]/song-stage:rounded-3xl @[1024px]/song-stage:size-[400px]',
+              'relative aspect-square w-full shrink-0 rounded-2xl @[728px]/song-stage:size-[clamp(120px,100cqh-170px,320px)] @[728px]/song-stage:rounded-3xl @[1024px]/song-stage:size-[clamp(120px,100cqh-170px,400px)]',
               showLyrics && '@max-[728px]/song-stage:hidden'
             )}
             style={{ boxShadow: `0 20px 60px ${accentAt(40)}` }}
@@ -193,7 +196,7 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
             // In the cover's spot and size, above the toggle and title; or out of the way.
             toggled &&
               (showLyrics
-                ? '@max-[728px]/song-stage:order-first @max-[728px]/song-stage:h-[300px] @max-[728px]/song-stage:flex-none @max-[728px]/song-stage:overflow-y-auto'
+                ? '@max-[728px]/song-stage:order-first @max-[728px]/song-stage:aspect-square @max-[728px]/song-stage:flex-none @max-[728px]/song-stage:overflow-y-auto'
                 : '@max-[728px]/song-stage:hidden'),
             '@[728px]/song-stage:max-w-[720px] @[728px]/song-stage:self-stretch @[728px]/song-stage:overflow-y-auto @[728px]/song-stage:py-[10%] @[728px]/song-stage:[mask-image:linear-gradient(to_bottom,transparent,black_8%,black_92%,transparent)]'
           )}

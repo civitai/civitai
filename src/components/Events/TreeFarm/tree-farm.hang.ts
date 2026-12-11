@@ -9,19 +9,20 @@ import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.s
 import type { TreeFarmTree } from './tree-farm.types';
 import { useTreeFarmLineIsLive } from './tree-farm-live';
 import { useTreeFarmImagesStore } from './tree-farm.store';
-import { defaultSpot } from './tree-farm.utils';
+import { defaultSpot } from '~/shared/utils/tree-farm-spot';
+import { scaleForContent } from '~/shared/utils/sticker-placement';
 
 /** Puts an ornament on a tree as a draft at its default spot, ready to drag and place. */
-export function startHang(tree: TreeFarmTree, cosmeticId: number) {
-  const { open, begin, closeTray } = useStickerPlacementDraftStore.getState();
+export function startHang(tree: TreeFarmTree, cosmeticId: number, contentScale?: number) {
+  const { open, beginOnce, closeTray } = useStickerPlacementDraftStore.getState();
   const { ornamentScale } = useTreeFarmImagesStore.getState();
   open(tree.imageId);
-  begin(
+  beginOnce(
     cosmeticId,
     defaultSpot(tree.ornaments),
-    ornamentScale.max,
+    scaleForContent(ornamentScale.max, contentScale),
     undefined,
-    ornamentScale.default
+    scaleForContent(ornamentScale.default, contentScale)
   );
   // `open` raises the sticker tray; the ornaments under the tree are the picker.
   closeTray();
@@ -55,6 +56,8 @@ export function useRefreshAfterHang(trees: TreeFarmTree[]) {
       if (!isTreeHang(event, ids)) return;
       if (!live.current) void utils.treeFarm.getLine.invalidate();
       void utils.treeFarm.getMine.invalidate();
+      void utils.treeFarm.getMyPrivate.invalidate();
+      void utils.treeFarm.getReadyCount.invalidate();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queryClient, utils, key]);

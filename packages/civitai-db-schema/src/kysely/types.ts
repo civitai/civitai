@@ -158,6 +158,7 @@ import type {
   CrucibleIngestionStatus,
   CrucibleEngagementType,
   PrizeSourceType,
+  LandingSpotlightSurface,
 } from './enums';
 
 export type AccessToken = {
@@ -422,6 +423,11 @@ export type AppBlockPublishRequest = {
   reviewed_at: Timestamp | null;
   rejection_reason: string | null;
   approval_notes: string | null;
+  /**
+   * Moderator-only: why the version was approved while its newest agentic review had not
+   * completed. Never shown to the developer (`approvalNotes` is).
+   */
+  agent_review_override_reason: string | null;
   forgejo_commit_sha: string | null;
   source_commit: string | null;
   source_dirty: boolean | null;
@@ -785,6 +791,19 @@ export type AppPublishRequestTrace = {
   snapshot_error: string | null;
   created_at: Generated<Timestamp>;
 };
+export type AppReleaseNote = {
+  publish_request_id: string;
+  request_kind: string;
+  slug: string;
+  submitted_by_user_id: number | null;
+  developer_notes: string | null;
+  generated_notes: string | null;
+  generated_at: Timestamp | null;
+  edited_by_user_id: number | null;
+  edited_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+};
 export type AppReviewAgentReport = {
   id: string;
   publish_request_id: string;
@@ -914,6 +933,14 @@ export type AppUserScopeGrant = {
    * select, so a database without it breaks no other grant read.
    */
   confirm_within_limit_max_job: number | null;
+  /**
+   * The app version key (`publishStandingVersionKey`) the viewer opted in on to publish this
+   * app's outputs to its shared grid without a per-publish confirm; NULL = not opted in. A new
+   * approved version no longer matches, so the opt-in lapses. MANUALLY APPLIED (migration
+   * 20280116190000). Read only by the publish-standing functions in scope-grant.service, never in
+   * a shared grant select.
+   */
+  publish_standing_version: string | null;
 };
 export type Article = {
   id: Generated<number>;
@@ -2274,6 +2301,15 @@ export type ChallengeEntryComparison = {
   buzzCost: Generated<number>;
   createdAt: Generated<Timestamp>;
 };
+export type ChallengeEntryFee = {
+  challengeId: number;
+  imageId: number;
+  collectionId: number;
+  userId: number;
+  paidAt: Generated<Timestamp>;
+  entryRemovedAt: Timestamp | null;
+  backfilled: Generated<boolean>;
+};
 export type ChallengeEntryStanding = {
   challengeId: number;
   imageId: number;
@@ -3042,6 +3078,19 @@ export type CrucibleEntry = {
   referenceCheckedAt: Timestamp | null;
   referenceDetail: unknown | null;
 };
+export type CrucibleEntryRemoval = {
+  id: Generated<number>;
+  crucibleId: number;
+  entryId: number;
+  entrantId: number;
+  removerId: number;
+  role: string;
+  checkFlagged: Generated<boolean>;
+  check: string | null;
+  reason: string | null;
+  refundedAmount: Generated<number>;
+  createdAt: Generated<Timestamp>;
+};
 export type CrucibleReport = {
   crucibleId: number;
   reportId: number;
@@ -3339,9 +3388,21 @@ export type EventTree = {
   id: Generated<number>;
   event: string;
   /**
-   * generating | ready | line | full | shipped | failed
+   * generating | ready | line | full | private_open | private_full | shipped | failed
    */
   status: string;
+  /**
+   * line | private. A private tree is planted by `sponsorId` and filled by its members.
+   */
+  kind: Generated<string>;
+  sponsorId: number | null;
+  inviteCode: string | null;
+  /**
+   * The plant's charge key, so a retried plant finds the tree it already paid for.
+   */
+  plantKey: string | null;
+  plantedAt: Timestamp | null;
+  refundedAt: Timestamp | null;
   /**
    * The recipe that made it, as key@version.
    */
@@ -3354,7 +3415,7 @@ export type EventTree = {
   postId: number | null;
   imageId: number | null;
   /**
-   * 0..2 while the tree is on the line (line or full); null otherwise.
+   * 0..11 while the tree is on the line (line or full); null otherwise.
    */
   slot: number | null;
   failReason: string | null;
@@ -3367,6 +3428,12 @@ export type EventTree = {
    * Every ship side effect finished; the job repairs shipped trees without it.
    */
   shipDoneAt: Timestamp | null;
+};
+export type EventTreeMember = {
+  treeId: number;
+  userId: number;
+  joinedAt: Generated<Timestamp>;
+  removedAt: Timestamp | null;
 };
 export type EventTurfFlagSticker = {
   id: Generated<string>;
@@ -4312,6 +4379,30 @@ export type KnightsYesNoReference = {
   prompt: string | null;
   active: Generated<boolean>;
   createdBy: number;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Timestamp;
+};
+export type LandingSpotlight = {
+  id: Generated<number>;
+  surface: Generated<LandingSpotlightSurface>;
+  position: number;
+  title: string;
+  hook: string | null;
+  coverImageId: number | null;
+  /**
+   * What the row features: a Model now; Image (songs, videos), Article and the rest as their
+   * landing pages ship. No foreign key, so the read path skips a row whose entity is gone.
+   */
+  entityType: EntityType;
+  entityId: number;
+  /**
+   * Only for entityType Model.
+   */
+  modelVersionId: number | null;
+  articleId: number | null;
+  isLaunch: Generated<boolean>;
+  enabled: Generated<boolean>;
+  createdById: number | null;
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
 };
@@ -5855,6 +5946,15 @@ export type ResourceReviewReport = {
   resourceReviewId: number;
   reportId: number;
 };
+export type RetractedEdgePurgeRetry = {
+  id: Generated<number>;
+  imageKey: string;
+  urls: string[];
+  by: string;
+  attempts: Generated<number>;
+  nextAttemptAt: Generated<Timestamp>;
+  createdAt: Generated<Timestamp>;
+};
 export type ReviewVector = {
   imageId: number;
   userId: number;
@@ -6019,6 +6119,13 @@ export type ScannerLabelReview = {
   reviewedAt: Generated<Timestamp>;
   verdict: ReviewVerdict;
   note: string | null;
+};
+export type SearchUploadAlert = {
+  id: Generated<number>;
+  userId: number;
+  reason: string;
+  workflowId: string;
+  createdAt: Generated<Timestamp>;
 };
 export type ServiceDeal = {
   id: Generated<number>;
@@ -6891,6 +6998,11 @@ export type Track = {
    * audioPeaks step. Empty until a viewer's request has measured them.
    */
   peaks: Generated<number[]>;
+  /**
+   * The orchestrator's musicTagging output (Discogs genres and styles with scores), kept raw so the
+   * genre suggestions and tag thresholds can change without tagging again. Null until tagged.
+   */
+  musicTags: unknown | null;
 };
 export type TrackLyrics = {
   imageId: number;
@@ -7398,6 +7510,7 @@ export type DB = {
   app_ownership_transfers: AppOwnershipTransfer;
   app_post_intents: AppPostIntent;
   app_publish_request_traces: AppPublishRequestTrace;
+  app_release_notes: AppReleaseNote;
   app_review_agent_report_checks: AppReviewAgentReportCheck;
   app_review_agent_reports: AppReviewAgentReport;
   app_review_messages: AppReviewMessage;
@@ -7467,6 +7580,7 @@ export type DB = {
   ChallengeCategory: ChallengeCategory;
   ChallengeEngagement: ChallengeEngagement;
   ChallengeEntryComparison: ChallengeEntryComparison;
+  ChallengeEntryFee: ChallengeEntryFee;
   ChallengeEntryStanding: ChallengeEntryStanding;
   ChallengeEvent: ChallengeEvent;
   ChallengeJudge: ChallengeJudge;
@@ -7532,6 +7646,7 @@ export type DB = {
   Crucible: Crucible;
   CrucibleEngagement: CrucibleEngagement;
   CrucibleEntry: CrucibleEntry;
+  CrucibleEntryRemoval: CrucibleEntryRemoval;
   CrucibleReport: CrucibleReport;
   CryptoDeposit: CryptoDeposit;
   CryptoTransaction: CryptoTransaction;
@@ -7556,6 +7671,7 @@ export type DB = {
   EventCosmeticPlacement: EventCosmeticPlacement;
   EventCosmeticScoreDaily: EventCosmeticScoreDaily;
   EventTree: EventTree;
+  EventTreeMember: EventTreeMember;
   EventTurfFlagSticker: EventTurfFlagSticker;
   EventTurfSticker: EventTurfSticker;
   EventTurfStock: EventTurfStock;
@@ -7628,6 +7744,7 @@ export type DB = {
   KnightsUnsure: KnightsUnsure;
   KnightsVote: KnightsVote;
   KnightsYesNoReference: KnightsYesNoReference;
+  LandingSpotlight: LandingSpotlight;
   Leaderboard: Leaderboard;
   LeaderboardResult: LeaderboardResult;
   License: License;
@@ -7735,6 +7852,7 @@ export type DB = {
   ResourceReviewHelper: ResourceReviewHelper;
   ResourceReviewReaction: ResourceReviewReaction;
   ResourceReviewReport: ResourceReviewReport;
+  RetractedEdgePurgeRetry: RetractedEdgePurgeRetry;
   ReviewVector: ReviewVector;
   ReviewVectorBlobDeletion: ReviewVectorBlobDeletion;
   ReviewVectorDay: ReviewVectorDay;
@@ -7750,6 +7868,7 @@ export type DB = {
   ScanLabelVote: ScanLabelVote;
   ScannerContentSnapshot: ScannerContentSnapshot;
   ScannerLabelReview: ScannerLabelReview;
+  SearchUploadAlert: SearchUploadAlert;
   ServiceDeal: ServiceDeal;
   ServiceDealEvent: ServiceDealEvent;
   ServiceDealFile: ServiceDealFile;

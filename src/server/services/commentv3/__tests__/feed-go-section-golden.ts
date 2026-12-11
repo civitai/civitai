@@ -12,8 +12,8 @@
  *   same statements (SQL and parameters) and the same answer; its integration test runs the same
  *   cases on real Postgres over the same seed.
  *
- * Masking is off here (no `maskedContent`): a blocked word may not be written into this public
- * repository, and the mask is held to Node by the profanity-mask goldens.
+ * Masking is stubbed to clean text here (every `maskedContent` is null): a blocked word may not be
+ * written into this public repository, and the mask is held to Node by the profanity-mask goldens.
  */
 import type { PGlite } from '@electric-sql/pglite';
 import {

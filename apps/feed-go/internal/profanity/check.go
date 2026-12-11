@@ -17,17 +17,16 @@ import (
 
 // The lists profaneSearchCheck enforces, and where Node reads them:
 //
-//   - Flag `profanity-managed-list` (isFlipt, boolean, no context). OFF: the shipped block list with
-//     obscenity's English dataset, allowing the ProfanityBenignWord row's words (its `data` when the
-//     row has an `id`, else the shipped allow list). ON: the ProfanityWord row's usable entries
-//     (managedProfanityEntries) when at least MIN_MANAGED_PROFANITY_ENTRIES distinct ones remain, else
-//     the shipped block list; either way allowing the ProfanityBenignWord row as above.
+//   - The ProfanityWord row's usable entries (managedProfanityEntries) when at least
+//     MIN_MANAGED_PROFANITY_ENTRIES distinct ones remain, else the shipped block list with
+//     obscenity's English dataset; either way allowing the ProfanityBenignWord row's words (its
+//     `data` when the row has an `id`, else the shipped allow list).
 //   - Each row through readBlocklistWithSource: the cache cluster's `system:blocklist:<type>` (Node's
 //     cache prefix included), a JSON BlocklistDTO the Node app, the moderator spoke and the auth hub
 //     write for 5 minutes from the database row and delete on every write; on a miss the database.
 //
 // This reads the same keys with the same client prefix, and nothing else: a miss, an unreadable key, a
-// value not shaped as a DTO, an unknown flag, a list that will not build, or a block entry outside
+// value not shaped as a DTO, a list that will not build, or a block entry outside
 // ASCII is Unproven, never clean. Node's own failure paths (its last good list while its read fails,
 // the shipped list when its check throws) are not reproduced: they are what Node does when ITS reads
 // fail, which this process cannot see.
@@ -39,13 +38,6 @@ const (
 	TypeBenign  = "ProfanityBenignWord"
 	KeyPrefix   = "system:blocklist:"
 )
-
-// Flag is the `profanity-managed-list` flag's state (flipt.Switch): On, Off (known off), or neither
-// (never read, or unread past its staleness bound), which is Unproven.
-type Flag interface {
-	On() bool
-	Off() bool
-}
 
 // Getter is the part of the cache-cluster client the check reads.
 type Getter interface {
@@ -70,11 +62,10 @@ type Result struct {
 
 // Unproven reasons.
 const (
-	ReasonUnconfigured = "unconfigured" // no checker, no cache client or no flag
+	ReasonUnconfigured = "unconfigured" // no checker or no cache client
 	ReasonText         = "text"         // a query outside ASCII, Unicode off (ErrUnproven)
 	ReasonTextInvalid  = "text-invalid" // Unicode on: a query with invalid UTF-8 or U+FFFD
 	ReasonTextLength   = "text-length"  // a query longer than MaxQueryBytes
-	ReasonFlag         = "flag"         // the flag's state is not known
 	ReasonListMiss     = "list-miss"    // a row's cache key is absent (Node reads the database)
 	ReasonListRead     = "list-read"    // the cache read failed
 	ReasonListShape    = "list-shape"   // the cached value is not a BlocklistDTO of strings
@@ -83,7 +74,7 @@ const (
 )
 
 // UnprovenReasons are every Unproven reason, for seeding.
-var UnprovenReasons = []string{ReasonUnconfigured, ReasonText, ReasonTextInvalid, ReasonTextLength, ReasonFlag,
+var UnprovenReasons = []string{ReasonUnconfigured, ReasonText, ReasonTextInvalid, ReasonTextLength,
 	ReasonListMiss, ReasonListRead, ReasonListShape, ReasonListBuild, ReasonListUnicode}
 
 // MaxQueryBytes bounds the text one query may carry for the check to run here: the check is a regexp
@@ -101,7 +92,6 @@ type Checker struct {
 	Data   *Data
 	Redis  Getter
 	Prefix string // the cache key namespace (CACHE_KEY_NAMESPACE + ":", empty in production)
-	Flag   Flag
 	Now    func() time.Time
 	// Verdicts is NewMetrics' counter (nil: not counted).
 	Verdicts *prometheus.CounterVec
@@ -110,7 +100,7 @@ type Checker struct {
 	Unicode bool
 
 	mu     sync.Mutex
-	shared map[bool]sharedRead // by flag state
+	shared *sharedRead
 	built  map[[32]byte]builtFilter
 }
 
@@ -151,7 +141,7 @@ func (c *Checker) Check(ctx context.Context, queries []string) Result {
 	if len(texts) == 0 {
 		return Result{Verdict: Clean}
 	}
-	if c == nil || c.Data == nil || c.Redis == nil || c.Flag == nil {
+	if c == nil || c.Data == nil || c.Redis == nil {
 		return Result{Unproven, ReasonUnconfigured}
 	}
 	f, reason := c.filter(ctx)
@@ -195,59 +185,37 @@ func (c *Checker) now() time.Time {
 	return time.Now()
 }
 
-// filter is the filter Node enforces now, or why that is not known.
+// filter is the filter Node enforces now (or why that is not known), shared for ShareInterval.
 func (c *Checker) filter(ctx context.Context) (*Filter, string) {
-	var on bool
-	switch {
-	case c.Flag.On():
-		on = true
-	case c.Flag.Off():
-	default:
-		return nil, ReasonFlag
-	}
-	return c.filterFor(ctx, on)
-}
-
-// filterFor is the filter Node enforces with the flag in the state on, shared for ShareInterval.
-func (c *Checker) filterFor(ctx context.Context, on bool) (*Filter, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if s, ok := c.shared[on]; ok && now.Sub(s.at) < ShareInterval && !now.Before(s.at) {
+	if s := c.shared; s != nil && now.Sub(s.at) < ShareInterval && !now.Before(s.at) {
 		return s.filter, s.reason
 	}
-	f, reason := c.read(ctx, on)
-	if c.shared == nil {
-		c.shared = map[bool]sharedRead{}
-	}
-	c.shared[on] = sharedRead{at: now, filter: f, reason: reason}
+	f, reason := c.read(ctx)
+	c.shared = &sharedRead{at: now, filter: f, reason: reason}
 	return f, reason
 }
 
-// read is one read of the rows the flag state names, and the filter they build.
-func (c *Checker) read(ctx context.Context, on bool) (*Filter, string) {
+// read is one read of the rows, and the filter they build.
+func (c *Checker) read(ctx context.Context) (*Filter, string) {
 	benign, err := c.row(ctx, TypeBenign)
 	if err != nil {
 		return nil, reasonOf(err)
 	}
 	var blocked []string // nil: the shipped list
-	if on {
-		row, err := c.row(ctx, TypeBlocked)
-		if err != nil {
-			return nil, reasonOf(err)
+	entries, err := c.row(ctx, TypeBlocked)
+	if err != nil {
+		return nil, reasonOf(err)
+	}
+	for _, e := range entries {
+		if !isASCII(e) {
+			return nil, ReasonListBuild
 		}
-		var entries []string
-		if row != nil {
-			entries = row
-		}
-		for _, e := range entries {
-			if !isASCII(e) {
-				return nil, ReasonListBuild
-			}
-		}
-		if usable, enforced := c.Data.rules.managed(entries); enforced {
-			blocked = usable
-		}
+	}
+	if usable, enforced := c.Data.rules.managed(entries); enforced {
+		blocked = usable
 	}
 	f, err := c.build(blocked, benign)
 	if err != nil {

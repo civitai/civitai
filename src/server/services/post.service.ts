@@ -1,3 +1,4 @@
+import { followedFeedTreeExclusion } from '~/server/events/tree-farm/followed-feed';
 import { credentialViews, ownerViewerId } from '~/server/auth/full-user-credential';
 import { ilikeContains } from '~/server/utils/ilike';
 import {
@@ -200,6 +201,10 @@ import {
   submitTrackLyricsLanguageScan,
   submitTrackLyricsScan,
 } from '~/server/services/audio-scan/track-lyrics';
+import {
+  claimSongTitleScans,
+  submitClaimedTitleScan,
+} from '~/server/services/audio-scan/song-rating';
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
 import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
 import {
@@ -242,9 +247,19 @@ import {
   searchSongTags,
   songTagsSql,
 } from '~/server/services/tagsOnSong.service';
+import type { MusicTags } from '~/server/services/audio-scan/song-music-tags';
+import {
+  songGenreOptions,
+  songStyleTagNames,
+  suggestSongGenres,
+  toMusicTags,
+} from '~/server/services/audio-scan/song-music-tags';
+import { tagSong } from '~/server/services/song-music-tags.service';
 import {
   isSongGenreTagName,
+  SONG_GENRE_NOT_SUGGESTED_MESSAGE,
   SONG_GENRE_REQUIRED_MESSAGE,
+  SONG_GENRES,
   SONG_TAG_LIMIT,
   SONG_TAG_LIMIT_MESSAGE,
   SONG_TAG_NOT_REMOVABLE_MESSAGE,
@@ -456,6 +471,8 @@ export const getPostsInfinite = async ({
         followedUsersIds.length > 0 ? Prisma.join(followedUsersIds) : null
       })`
     );
+    const withoutTrees = followedFeedTreeExclusion(followedUsersIds, 'post');
+    if (withoutTrees) AND.push(withoutTrees);
   }
 
   if (modelVersionId) {
@@ -1092,7 +1109,7 @@ type SongTrack = { coverImageId: number | null; genre?: string | null };
  * Each song's cover, in one read for all of them: the fields `coverSelect` names (by default its
  * scan state, for the editor). The link is the song's `Track.coverImageId`.
  */
-async function getSongCovers<S extends Prisma.ImageSelect = typeof songCoverSelect>(
+export async function getSongCovers<S extends Prisma.ImageSelect = typeof songCoverSelect>(
   images: { id: number; type: MediaType; track?: SongTrack | null }[],
   db: SongTrackDb,
   coverSelect: S = songCoverSelect as unknown as S
@@ -1545,6 +1562,7 @@ export const updatePost = async ({
       : undefined;
 
   let publishedAtWritten = false;
+  let clearedUnpublishStamps: PostUnpublishStamps = {};
   const post = await dbWrite.$transaction(async (tx) => {
     const [target] =
       publishedAt !== undefined && !user.isModerator
@@ -1600,7 +1618,7 @@ export const updatePost = async ({
             THEN ("metadata"->>'prevPublishedAt')::timestamptz
             ELSE ${publishedAt}
           END,
-          "metadata" = "metadata" - 'unpublishedAt' - 'unpublishedBy' - 'prevPublishedAt' - 'unpublishedReason'
+          "metadata" = "metadata" - ${[...POST_UNPUBLISH_STAMPS]}::text[]
         WHERE id = ${id}
         AND ("publishedAt" IS NULL OR "publishedAt" > NOW())
         AND (${!!user.isModerator} OR NOT ${onDownedVersionSql(
@@ -1627,6 +1645,8 @@ export const updatePost = async ({
         if (!writtenRows[0].publishedAt) throw throwBadRequestError(POST_PUBLISH_REFUSED_ERROR);
         updated.publishedAt = writtenRows[0].publishedAt;
         publishedAtWritten = true;
+        // `updated` was read before the strip, so it still carries what the publish cleared.
+        clearedUnpublishStamps = pickUnpublishStamps(updated.metadata);
       }
     }
     return updated;
@@ -1651,8 +1671,59 @@ export const updatePost = async ({
     publishedAtWritten && storylinePublish && storylineStep
       ? await storylinePublish.finishStorylinePublish(storylineStep)
       : undefined;
-  return storylineOutcome ? { ...post, storyline: storylineOutcome } : post;
+  // Only a publish that cleared a takedown carries them, for `revertRefusedPublish`.
+  const result = Object.keys(clearedUnpublishStamps).length
+    ? { ...post, clearedUnpublishStamps }
+    : post;
+  return storylineOutcome ? { ...result, storyline: storylineOutcome } : result;
 };
+
+/** The metadata keys a takedown writes and a successful publish clears. */
+const POST_UNPUBLISH_STAMPS = [
+  'unpublishedAt',
+  'unpublishedBy',
+  'prevPublishedAt',
+  'unpublishedReason',
+] as const;
+export type PostUnpublishStamps = Partial<
+  Record<(typeof POST_UNPUBLISH_STAMPS)[number], Prisma.JsonValue>
+>;
+
+function pickUnpublishStamps(metadata: Prisma.JsonValue): PostUnpublishStamps {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return {};
+  const stamps: PostUnpublishStamps = {};
+  for (const key of POST_UNPUBLISH_STAMPS) if (key in metadata) stamps[key] = metadata[key];
+  return stamps;
+}
+
+/**
+ * Takes back a publish that its collection refused after the write: the post gets its earlier
+ * `publishedAt` and the unpublish stamps the publish cleared (`updatePost`'s
+ * `clearedUnpublishStamps`), so a moderator's takedown still reads as one.
+ */
+export async function revertRefusedPublish({
+  id,
+  publishedAt,
+  stamps,
+}: {
+  id: number;
+  publishedAt: Date | null;
+  stamps: PostUnpublishStamps;
+}) {
+  const rows = await dbWrite.$queryRaw<{ id: number; userId: number }[]>`
+    UPDATE "Post"
+    SET
+      "publishedAt" = ${publishedAt},
+      "metadata" = ${
+        Object.keys(stamps).length
+          ? Prisma.sql`COALESCE("metadata", '{}'::jsonb) || ${JSON.stringify(stamps)}::jsonb`
+          : Prisma.sql`"metadata"`
+      }
+    WHERE id = ${id}
+    RETURNING id, "userId"
+  `;
+  await afterPostsUnpublish(rows.map(({ id: postId, userId }) => ({ postId, userId })));
+}
 
 /**
  * A moderator takes a post off the site without destroying anything: `publishedAt` is cleared and the
@@ -1712,6 +1783,8 @@ export async function afterPostsPublish(posts: { postId: number; userId: number 
       ids: images.map((i) => i.id),
       action: SearchIndexUpdateQueueAction.Update,
     });
+    // A draft title the editor never committed is scanned now.
+    await scanChangedSongTitles(images.map((i) => i.id));
   }
   await userImageVideoCountCaches.refresh(userIds);
 }
@@ -2086,9 +2159,9 @@ export const addPostImage = async ({
     }
   }
 
-  // A song's read is on the primary: it guards the scheduled-post refusal below, and a post
-  // scheduled a moment ago may still read as a draft on the replica.
-  const post = await (props.type === MediaType.audio ? dbWrite : dbRead).post.findFirst({
+  // primary: several callers create the post a moment before (batch scheduler, headless posts),
+  // and the scheduled-song refusal below must not see a just-scheduled post as a draft.
+  const post = await dbWrite.post.findFirst({
     where: { id: props.postId },
     select: { userId: true, publishedAt: true },
   });
@@ -2185,7 +2258,11 @@ export const addPostImage = async ({
       text: song.lyrics,
     }).catch(handleLogError);
     if (saved) {
-      submitTrackLyricsScan({ imageId: partialResult.id }).catch(handleLogError);
+      // The title the song is created with is scanned with its lyrics.
+      const [claim] = await claimSongTitleScans([partialResult.id]);
+      submitClaimedTitleScan(claim, () =>
+        submitTrackLyricsScan({ imageId: partialResult.id })
+      ).catch(handleLogError);
       submitTrackLyricsLanguageScan({ imageId: partialResult.id }).catch(handleLogError);
       // Not awaited: the recipe is slow on a cold worker.
       alignTrackLyrics({ imageId: partialResult.id, url: imageProps.url }).catch(handleLogError);
@@ -2197,6 +2274,8 @@ export const addPostImage = async ({
       userId: user.id,
       workflow: songWorkflow,
     }).catch(handleLogError);
+  // Not awaited: the editor asks again while the tagger runs.
+  if (song) tagAndApplySong(partialResult.id).catch(handleLogError);
   await createImageResources({ imageId: partialResult.id }).catch(handleLogError);
   if (generatedOutput)
     await dbWrite.generatedImageSource
@@ -2347,6 +2426,31 @@ async function refreshModelShowcases(versionIds: number[], modelIds: number[]) {
     );
 }
 
+/**
+ * Scans each song whose title changed since its last scan; not awaited, as at post time. A submit
+ * that throws gives its claim back (`submitClaimedTitleScan`).
+ */
+async function scanChangedSongTitles(
+  imageIds: number[],
+  options?: Parameters<typeof claimSongTitleScans>[1]
+) {
+  for (const claim of await claimSongTitleScans(imageIds, options))
+    submitClaimedTitleScan(claim, () => submitTrackLyricsScan({ imageId: claim.id })).catch(
+      handleLogError
+    );
+}
+
+/** Scans the changed song titles of posts put live without `afterPostsPublish`. */
+export async function scanSongTitlesOfPosts(postIds: number[]) {
+  if (!postIds.length) return;
+  // primary: the posts were just restored
+  const songs = await dbWrite.image.findMany({
+    where: { postId: { in: postIds }, type: MediaType.audio },
+    select: { id: true },
+  });
+  await scanChangedSongTitles(songs.map((song) => song.id));
+}
+
 function writeSongTitle(imageId: number, title: string) {
   return dbWrite.$executeRaw`
     UPDATE "Image"
@@ -2375,7 +2479,7 @@ function writeSongAllowRemix(imageId: number, allowRemix: boolean) {
 
 /** `asModerator`: `actsAsModerator(ctx)`. */
 export const updatePostImage = async (
-  { title, allowRemix, ...image }: UpdatePostImageInput,
+  { title, scanTitle, allowRemix, ...image }: UpdatePostImageInput,
   { asModerator = false }: { asModerator?: boolean } = {}
 ) => {
   const currentImage = await dbWrite.image.findUniqueOrThrow({
@@ -2451,10 +2555,11 @@ export const updatePostImage = async (
     ...(title ? [writeSongTitle(image.id, title)] : title === '' ? [clearSongTitle(image.id)] : []),
     ...(allowRemix !== undefined ? [writeSongAllowRemix(image.id, allowRemix)] : []),
   ]);
-  // A new title is scanned with the lyrics, or alone on a song without them; not awaited, as at post
-  // time. A cleared one leaves no text to scan on a song without lyrics.
+  // A cleared title leaves no text to scan on a song without lyrics.
   if (title === '') await dropTitleVerdictWithoutLyrics(image.id);
-  if (title !== undefined) submitTrackLyricsScan({ imageId: image.id }).catch(handleLogError);
+  // Whether the post is public is read in the claim, after the title write: a publish that landed
+  // since this save's read claimed the old title.
+  if (title !== undefined) await scanChangedSongTitles([image.id], { onlyPublished: !scanTitle });
   if (result.type === MediaType.audio && (title !== undefined || allowRemix !== undefined))
     await queueSongSearchUpdate([image.id]);
   // Blocked for missing metadata: another scan, decided on the row as it stands now.
@@ -2650,13 +2755,26 @@ async function readEditableSong(id: number, user: SessionUser) {
       userId: true,
       postId: true,
       type: true,
-      track: { select: { genre: true } },
+      track: { select: { genre: true, musicTags: true } },
     },
   });
   if (!song || (song.userId !== user.id && !user.isModerator)) throw throwAuthorizationError();
   if (song.type !== MediaType.audio)
     throw throwBadRequestError('Only a song has a genre and tags.');
-  return { id: song.id, postId: song.postId, genre: toSongGenre(song.track?.genre) };
+  return {
+    id: song.id,
+    postId: song.postId,
+    genre: toSongGenre(song.track?.genre),
+    musicTags: toMusicTags(song.track?.musicTags),
+  };
+}
+
+/** The genres the user may pick: any for a moderator; for the owner, see `songGenreOptions`. */
+function genreOptionsFor(
+  song: { genre: SongGenre | undefined; musicTags: MusicTags | undefined },
+  user: SessionUser
+): SongGenre[] {
+  return user.isModerator ? [...SONG_GENRES] : songGenreOptions(song.musicTags, song.genre);
 }
 
 /** The song's own tags, its genre's tag left out (the genre select shows that one). */
@@ -2690,7 +2808,23 @@ async function afterSongTagsChanged(song: { id: number; postId: number | null })
 export async function setSongGenre({ id, genre, user }: SetSongGenreInput & { user: SessionUser }) {
   const song = await readEditableSong(id, user);
   if (song.genre === genre) return { genre, tags: await readOwnSongTags(song.id, genre) };
+  // Once tagged, the owner may only move the genre to another of the tagger's suggestions.
+  if (!genreOptionsFor(song, user).includes(genre))
+    throw throwBadRequestError(SONG_GENRE_NOT_SUGGESTED_MESSAGE);
 
+  await writeSongGenre(song, genre);
+  return { genre, tags: await readOwnSongTags(song.id, genre) };
+}
+
+/**
+ * Sets the genre and swaps its mirror tag (see `setSongGenre`). `onlyIfUnset` leaves a genre the
+ * song already has, for the tagger filling one in.
+ */
+async function writeSongGenre(
+  song: { id: number; postId: number | null },
+  genre: SongGenre,
+  { onlyIfUnset = false } = {}
+) {
   // The list is fixed, so a missing genre tag is created as a plain user tag (after the blocklist
   // check); a same-named tag that is not a plain label is left off the song.
   await findOrCreateTagsByName([songGenreTagName(genre)]);
@@ -2708,7 +2842,7 @@ export async function setSongGenre({ id, genre, user }: SetSongGenreInput & { us
       [song.id]
     );
     const previous = toSongGenre(rows[0]?.genre);
-    if (previous === genre) return;
+    if (previous === genre || (onlyIfUnset && previous)) return;
     await tx.client.query(`UPDATE "Track" SET genre = $2 WHERE "imageId" = $1`, [song.id, genre]);
 
     if (tag) await attachSongTag(song.id, tag.id, tx);
@@ -2720,8 +2854,79 @@ export async function setSongGenre({ id, genre, user }: SetSongGenreInput & { us
     }
   });
   await afterSongTagsChanged(song);
+}
 
-  return { genre, tags: await readOwnSongTags(song.id, genre) };
+/**
+ * Applies a song's musicTagging result: stores the scores, fills in the genre with the first
+ * suggestion when the song has none, and attaches the top styles as its tags while it has room.
+ */
+export async function applySongMusicTags(imageId: number, musicTags: MusicTags) {
+  // primary: the song's own row, read for the writes below
+  const song = await dbWrite.image.findUnique({
+    where: { id: imageId },
+    select: { id: true, postId: true, type: true },
+  });
+  if (!song || song.type !== MediaType.audio) return;
+
+  const [suggested] = suggestSongGenres(musicTags);
+  if (suggested) await writeSongGenre(song, suggested, { onlyIfUnset: true });
+  // After the genre, so no reader sees scores on a song without one; before the tags, which are a
+  // bonus: a song with scores is never tagged again.
+  await dbWrite.track.upsert({
+    where: { imageId },
+    create: { imageId, musicTags },
+    update: { musicTags },
+  });
+
+  // primary: the genre just written decides which tag is the genre's
+  const track = await dbWrite.track.findUnique({ where: { imageId }, select: { genre: true } });
+  const genre = toSongGenre(track?.genre);
+  const names: string[] = [];
+  for (const name of songStyleTagNames(musicTags)) {
+    // A name the blocklist refuses is skipped, not a failed tagging.
+    const created = await findOrCreateTagsByName([name]).then(
+      () => true,
+      () => false
+    );
+    if (created) names.push(name);
+  }
+  let tags = await readOwnSongTags(song.id, genre);
+  let added = false;
+  for (const name of names) {
+    if (tags.length >= SONG_TAG_LIMIT) break;
+    if (tags.some((t) => t.name === name)) continue;
+    const tag = await findAttachableTag(name);
+    if (!tag || (await hasSongTagRow(song.id, tag.id))) continue;
+    await attachSongTag(song.id, tag.id);
+    tags = [...tags, tag];
+    added = true;
+  }
+  if (added) await afterSongTagsChanged(song);
+}
+
+/** Tags the song (see `tagSong`) and stores a new result. */
+async function tagAndApplySong(imageId: number) {
+  const tagging = await tagSong(imageId);
+  if (tagging.state === 'tagged' && tagging.tags) {
+    await applySongMusicTags(imageId, tagging.tags);
+  }
+  return tagging.state;
+}
+
+/**
+ * The song's genre choices for its editor. Tags the song first when it hasn't been yet (a bounded
+ * wait), so `pending` asks the editor to call again.
+ */
+export async function getSongGenreOptions({ id, user }: { id: number; user: SessionUser }) {
+  let song = await readEditableSong(id, user);
+  const state = song.musicTags ? 'tagged' : await tagAndApplySong(song.id);
+  if (state === 'tagged' && !song.musicTags) song = await readEditableSong(id, user);
+  return {
+    pending: state === 'pending',
+    genre: song.genre ?? null,
+    options: genreOptionsFor(song, user),
+    tags: await readOwnSongTags(song.id, song.genre),
+  };
 }
 
 /**

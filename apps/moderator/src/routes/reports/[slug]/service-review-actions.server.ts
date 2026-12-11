@@ -1,3 +1,4 @@
+import { clientAddress } from '$lib/server/request-meta';
 import { fail, type RequestEvent } from '@sveltejs/kit';
 import { canAccess } from '$lib/server/access';
 import { setReportStatus } from '$lib/server/reports.service';
@@ -70,7 +71,7 @@ const reviewAction =
       id,
       status: REVIEW_ACTION_RULING[action],
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
     });
     const done = REVIEW_ACTION_DONE[action][result.changed ? 0 : 1];
     if (!ruled.ok) return fail(410, { error: `${done}, but ${ruled.error}`, gone: true });

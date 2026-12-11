@@ -3,7 +3,6 @@ import { featuredNotifications } from '~/server/notifications/featured.notificat
 import { mentionNotifications } from '~/server/notifications/mention.notifications';
 import { modelNotifications } from '~/server/notifications/model.notifications';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
-import { servedVersionName } from '~/shared/utils/model-sfw-face';
 import { commentNotifications } from '~/server/notifications/comment.notifications';
 import { minorFlagNotifications } from '~/server/notifications/minor-flag.notifications';
 import { reactionNotifications } from '~/server/notifications/reaction.notifications';
@@ -12,7 +11,7 @@ import { unpublishNotifications } from '~/server/notifications/unpublish.notific
 import { textScanFlagNotifications } from '~/server/notifications/text-scan-flag.notifications';
 
 /**
- * Renders a model's served name, and its version's, at read time. The names are stored when the
+ * Renders a model's served name at read time. The names are stored when the
  * notification is written, for a recipient whose site is unknown, and a face set later would never
  * reach them.
  */
@@ -41,12 +40,7 @@ export const modelFaceDetailFetcher = createDetailFetcher({
       const modelId = n.details.modelId as number;
       const modelName = served.models.get(modelId);
       if (!modelName) continue;
-      const details: Record<string, unknown> = { ...n.details, modelName };
-      const versionId = (details.versionId ?? details.modelVersionId) as number | undefined;
-      for (const key of ['versionName', 'modelVersionName'] as const)
-        if (typeof details[key] === 'string')
-          details[key] = servedVersionName(served, modelId, versionId, details[key] as string);
-      n.details = details;
+      n.details = { ...n.details, modelName };
     }
   },
 });

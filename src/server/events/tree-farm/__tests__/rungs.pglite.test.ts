@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -8,6 +8,7 @@ import {
   getTreeFarmGoal,
   MILESTONE_TARGETS_KEY,
   openReachedRungs,
+  openRungsIfReached,
   participationAvailableQuery,
   setTreeFarmMilestoneTarget,
   TREE_FARM_CLAIM_END,
@@ -66,6 +67,8 @@ const SCHEMA = `
 `;
 
 const AFTER_START = new Date(START.getTime() + 60 * 60 * 1000);
+// A read after the job's run: a window opened at AFTER_START is not open at that instant.
+const READ_AFTER_RUN = new Date(AFTER_START.getTime() + 60_000);
 const PARTICIPANT = 1;
 const BYSTANDER = 2;
 const [FIRST, SECOND, THIRD] = TREE_FARM_MILESTONES;
@@ -131,7 +134,15 @@ const rungRow = async (id: number) =>
     ])
   ).rows[0];
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(async () => {
+  // The job runs at AFTER_START and stamps rungs with Postgres now(), which follows the faked
+  // Date: frozen there, the two clocks agree whatever the real time is.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(AFTER_START);
   // fetchThroughCache (the rung cache): its refill lock and its entries, empty per test.
   const packed = new Map<string, unknown>();
   redisMock.redis.setNxKeepTtlWithEx.mockImplementation(async () => true as never);
@@ -200,6 +211,7 @@ describe('openReachedRungs', () => {
   it('opens exactly the rungs reached, claimable until the claim end, with the participation check', async () => {
     await setTargets(TARGETS);
     expect(await openReachedRungs(AT[1], AFTER_START)).toEqual([idOf(0), idOf(1)]);
+    vi.setSystemTime(READ_AFTER_RUN);
     const opened = await rungRow(idOf(0));
     expect(opened.availableStart).not.toBeNull();
     expect(opened.availableEnd).toEqual(TREE_FARM_CLAIM_END);
@@ -265,6 +277,33 @@ describe('openReachedRungs', () => {
     expect(await openReachedRungs(AT[1], AFTER_START)).toEqual([]);
     for (const id of [idOf(0), idOf(1), 2000, 2001, 2002])
       expect((await rungRow(id)).availableStart).toBeNull();
+  });
+});
+
+// Ships go out between boards runs: a count past the target with the rung still locked reads as
+// "51/50" on the page until the next run.
+describe('openRungsIfReached, after a ship', () => {
+  const launched = async () => true;
+
+  it('opens the rung the count reaches and pushes the unlock, with no boards run', async () => {
+    const send = vi.fn();
+    expect(await openRungsIfReached(49, AFTER_START, { launched, send })).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    expect(await openRungsIfReached(50, AFTER_START, { launched, send })).toEqual([idOf(0)]);
+    expect((await rungRow(idOf(0))).availableEnd).toEqual(TREE_FARM_CLAIM_END);
+    expect(send.mock.calls).toEqual([[50, true, []]]);
+  });
+
+  it('opens nothing before launch or on a preview count', async () => {
+    const send = vi.fn();
+    expect(
+      await openRungsIfReached(50, AFTER_START, { launched: async () => false, send })
+    ).toEqual([]);
+    expect(await openRungsIfReached(50, new Date(START.getTime() - 1), { launched, send })).toEqual(
+      []
+    );
+    expect((await rungRow(idOf(0))).availableStart).toBeNull();
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
@@ -522,6 +561,7 @@ describe('getMyTreeFarmMilestones', () => {
 
   it('says claimable only for an open rung and a participant, and claimed once owned', async () => {
     await openReachedRungs(50, AFTER_START);
+    vi.setSystemTime(READ_AFTER_RUN);
     await h.pg.query(`INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES ($1, $2)`, [
       BYSTANDER,
       idOf(0),
@@ -572,6 +612,7 @@ describe('getMyTreeFarmMilestones', () => {
   // The claim runs the text stored on the cosmetic, not today's code: the page must answer the same.
   it("answers from the rung's stored query", async () => {
     await openReachedRungs(50, AFTER_START);
+    vi.setSystemTime(READ_AFTER_RUN);
     await h.pg.query(
       `UPDATE "Cosmetic" SET "availableQuery" = 'SELECT false AS available' WHERE id = $1`,
       [idOf(0)]
@@ -586,6 +627,7 @@ describe('getMyTreeFarmMilestones', () => {
 describe('isCosmeticAvailable on an opened rung', () => {
   it('lets a participant claim and refuses a bystander', async () => {
     await openReachedRungs(50, AFTER_START);
+    vi.setSystemTime(READ_AFTER_RUN);
     expect(await isCosmeticAvailable(idOf(0), PARTICIPANT)).toBe(true);
     expect(await isCosmeticAvailable(idOf(0), BYSTANDER)).toBe(false);
     const [page] = await getMyTreeFarmMilestones(PARTICIPANT);

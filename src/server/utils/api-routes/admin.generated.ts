@@ -55,6 +55,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/apply-models-index-filterable-attributes'),
   'temp/apply-models-index-ranking-rules': () =>
     import('~/server/api-routes/admin/temp/apply-models-index-ranking-rules'),
+  'temp/article-category-media-rescan': () =>
+    import('~/server/api-routes/admin/temp/article-category-media-rescan'),
   'temp/backfill-announcement-cover-blurhash': () =>
     import('~/server/api-routes/admin/temp/backfill-announcement-cover-blurhash'),
   'temp/backfill-base-model-hot-score': () =>
@@ -63,6 +65,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/backfill-block-image-blurhash'),
   'temp/backfill-creator-milestones': () =>
     import('~/server/api-routes/admin/temp/backfill-creator-milestones'),
+  'temp/backfill-image-dimensions': () =>
+    import('~/server/api-routes/admin/temp/backfill-image-dimensions'),
   'temp/backfill-image-meta-flags': () =>
     import('~/server/api-routes/admin/temp/backfill-image-meta-flags'),
   'temp/backfill-image-scores': () =>
@@ -84,12 +88,15 @@ export const routes: ApiRoutes = {
   'temp/clamp-publishedat-bumps': () =>
     import('~/server/api-routes/admin/temp/clamp-publishedat-bumps'),
   'temp/convert-model-rules': () => import('~/server/api-routes/admin/temp/convert-model-rules'),
+  'temp/import-radio-songs': () => import('~/server/api-routes/admin/temp/import-radio-songs'),
   'temp/knights-v1-final-settle': () =>
     import('~/server/api-routes/admin/temp/knights-v1-final-settle'),
   'temp/merge-moss-image-base': () =>
     import('~/server/api-routes/admin/temp/merge-moss-image-base'),
   'temp/migrate-article-images': () =>
     import('~/server/api-routes/admin/temp/migrate-article-images'),
+  'temp/migrate-model-description-images': () =>
+    import('~/server/api-routes/admin/temp/migrate-model-description-images'),
   'temp/minor-hash-sweep': () => import('~/server/api-routes/admin/temp/minor-hash-sweep'),
   'temp/model-image-count': () => import('~/server/api-routes/admin/temp/model-image-count'),
   'temp/model-nsfw-lock-backfill': () =>
@@ -98,8 +105,6 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/model-text-moderation-backfill'),
   'temp/prune-article-orphan-connections': () =>
     import('~/server/api-routes/admin/temp/prune-article-orphan-connections'),
-  'temp/queue-accelerator-models-reindex': () =>
-    import('~/server/api-routes/admin/temp/queue-accelerator-models-reindex'),
   'temp/queue-held-cover-collections-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-held-cover-collections-reindex'),
   'temp/queue-held-showcase-models-reindex': () =>
@@ -108,6 +113,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/queue-legacy-cover-collections-reindex'),
   'temp/queue-paid-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-paid-models-reindex'),
+  'temp/queue-sampling-mode-models-reindex': () =>
+    import('~/server/api-routes/admin/temp/queue-sampling-mode-models-reindex'),
   'temp/queue-takendown-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-takendown-models-reindex'),
   'temp/recompute-removal-scores': () =>

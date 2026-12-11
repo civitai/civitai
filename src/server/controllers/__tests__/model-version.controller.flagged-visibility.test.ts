@@ -277,10 +277,7 @@ describe('the public sibling reads of a version', () => {
   // Every read of these rows goes through `dbRead.modelVersion.findMany` with an id list.
   const serveRows = (rows: ReturnType<typeof row>[]) => {
     dbMock.dbRead.modelVersion.findMany.mockImplementation(async (args: any) =>
-      args.where.id
-        ? rows.filter((r) => args.where.id.in.includes(r.id))
-        : // The served-name read: a neutral model's listed versions, in display order.
-          rows.map((r) => ({ id: r.id, modelId: r.model.id }))
+      rows.filter((r) => args.where.id.in.includes(r.id))
     );
     dbMock.dbRead.model.findMany.mockResolvedValue([]);
     mockExistingIds.mockImplementation(async (_db: unknown, ids: number[]) =>
@@ -316,7 +313,7 @@ describe('the public sibling reads of a version', () => {
       await getVersionsByIdsHandler({ input: { ids: [100, 101] }, ctx: ctxFor(viewer, credential) })
     ).map((v) => v.id);
 
-  it('modelVersion.getVersionsByIds names a mature model not listed on civitai.com neutrally', async () => {
+  it('modelVersion.getVersionsByIds names a mature model not listed on civitai.com by its own title', async () => {
     serveRows([row(100), row(101)]);
     dbMock.dbRead.model.findMany.mockResolvedValue([
       {
@@ -335,8 +332,8 @@ describe('the public sibling reads of a version', () => {
       ctx: ctxFor('anon'),
     });
     expect(versions.map((v) => [v.modelName, v.name])).toEqual([
-      ['LoRA on Civitai', 'V2'],
-      ['LoRA on Civitai', 'V1'],
+      ['m', 'v100'],
+      ['m', 'v101'],
     ]);
   });
 

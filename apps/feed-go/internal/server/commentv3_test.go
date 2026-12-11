@@ -94,7 +94,6 @@ func TestCommentSectionHandBacks(t *testing.T) {
 		{name: "no music reader", user: session, mutate: func(s *Server) { s.Music = nil }, reason: ReasonCommentMusicUnknown},
 		{name: "music unreadable", user: session, mutate: func(s *Server) { s.Music = &stubUserFlag{err: errors.New("flipt down")} }, reason: ReasonCommentMusicUnknown},
 		{name: "no masking filter", user: session, mutate: func(s *Server) { s.CommentProfanity = nil }, reason: "comment-mask-unconfigured"},
-		{name: "masking flag unknown", user: session, mutate: func(s *Server) { s.CommentProfanity.Flag = searchFlag{} }, reason: "comment-mask-flag"},
 		{name: "inside the showcase window", user: session, now: &inside, reason: commentv3.ReasonShowcaseWindow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,5 +149,51 @@ func TestCommentSectionMusicFlagContext(t *testing.T) {
 	want := []stubFlagCall{{strconv.Itoa(c.Viewer.ID), fliptuser.UserContext(personalHotLeadTarget(user), "dep-1")}}
 	if got := flag.asked(); !reflect.DeepEqual(got, want) {
 		t.Errorf("music reads %v, want %v", got, want)
+	}
+}
+
+// A comment-entity-other hand-back is counted by the entity type it named, bounded to the enum
+// (feed_go_comment_section_entity_other_total); a model section (the case's own, served), and a
+// hand-back for another reason, count nothing. Every label is seeded at 0.
+func TestCommentSectionEntityOtherCounted(t *testing.T) {
+	// Any signed-in case's server: the inputs below are the test's own.
+	g, c := commentRouteCaseNamed(t, "model-first-page")
+	reg := prometheus.NewRegistry()
+	s, _, _, _ := commentRouteServer(t, reg, g, c)
+	for _, in := range []string{
+		`{"json":{"entityType":"post","entityId":10}}`,
+		`{"json":{"entityType":"post","entityId":11}}`,
+		`{"json":{"entityType":"article","entityId":10}}`,
+		`{"json":{"entityType":"bogus","entityId":10}}`,
+		`{"json":{"entityType":7,"entityId":10}}`,
+		`{"json":{"entityType":"model","entityId":3,"sort":"Oldest"}}`,
+		`{"json":{"entityType":"image","entityId":12,"limit":1}}`,
+	} {
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+ProcedureCommentSection+"?input="+url.QueryEscape(in), nil)
+		r.Header.Set("Origin", "https://site.example")
+		r = r.WithContext(auth.WithResolved(r.Context(), &auth.SessionUser{ID: c.Viewer.ID, Username: "viewer"}, nil))
+		_, _ = s.computeCommentSection(r.Context(), r)
+	}
+	want := map[string]float64{"post": 2, "article": 1}
+	seen := 0
+	for _, e := range append(append([]string{}, commentv3.OtherEntityTypes...), commentv3.EntityInvalid) {
+		v, found := metricValue(t, reg, "feed_go_comment_section_entity_other_total", map[string]string{"feed_endpoint": EndpointCommentSection, "entity_type": e})
+		if !found {
+			t.Errorf("entity_type %s is not seeded", e)
+			continue
+		}
+		seen++
+		w := want[e]
+		if e == commentv3.EntityInvalid {
+			// "bogus" (a string outside the enum) and 7 (not a string): the input-invalid branch never
+			// reaches the parse of a non-string, so only "bogus" is counted.
+			w = 1
+		}
+		if v != w {
+			t.Errorf("entity_type %s = %v, want %v", e, v, w)
+		}
+	}
+	if seen != 15 {
+		t.Errorf("%d entity_type series, want 15 (14 enum members and invalid)", seen)
 	}
 }

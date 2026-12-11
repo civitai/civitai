@@ -118,6 +118,13 @@ const GATE_LEDGER: Record<string, string> = {
     'the owner makes code public; unpublish and the takedown lift also admit a moderator ' +
     '(actsAsModerator), so a takedown never needs the owner. Read on the primary (dbWrite). ' +
     'Pinned in app-source-publish.service.test.ts.',
+  'src/server/services/blocks/actions-repository-link.service.ts':
+    'assertActionsRepositoryLinkOwner gates reading, confirming and removing the GitHub ' +
+    "repository an app's personal-API-key submits from GitHub Actions must come from on the " +
+    "app block's OWNER (`app.userId`) ONLY: no collaborator and no moderator bypass, because " +
+    'the link decides where a copied personal key can submit the app from. A collaborator can ' +
+    'still SUBMIT from the linked repository (mayShipAppVersion); only the owner sets it. ' +
+    'Pinned in actions-repository-link.service.test.ts.',
   'src/server/services/blocks/app-platform-update.service.ts':
     'appForOwner gates the OWNER half of staff platform updates (listPending, verifyCommit, ' +
     'resolve) on assertAppEditAccess: owner | ACCEPTED collaborator, the same cell as the ' +
@@ -368,6 +375,11 @@ const GATE_LEDGER: Record<string, string> = {
     '(b) the isSelfPurchase / isSelfSpend business-logic branch for revenue share. No ' +
     'caller is being authorised. 🔴 The stamp is deliberately never rewritten by an ' +
     'ownership transfer — see the money-invariance decision.',
+  'src/server/services/blocks/first-party-autoship.service.ts':
+    'Owner-only on purpose, NOT widened to collaborators. readAutoshipSubject reads ' +
+    '`app.userId` so the unattended approve refuses unless the app is OWNED by the official ' +
+    'account; a collaborator on an official app is never the owner, so its upgrade queues ' +
+    'for a moderator. It only ever narrows what ships without a person; it opens nothing.',
   'src/server/services/blocks/known-app-blocks.service.ts':
     'NOT a gate — listed so the population stays closed. getApprovedAppBlockAnalytics ' +
     'reads `app.userId` so the custom-events ingest can LABEL a row `isOwner` (team) when ' +

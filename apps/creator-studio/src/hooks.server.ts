@@ -1,4 +1,5 @@
 import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit';
+import { building } from '$app/environment';
 import { env } from '$env/dynamic/private';
 import {
   isNavigationRequest,
@@ -7,7 +8,7 @@ import {
   withSetCookies,
 } from '@civitai/auth';
 import { registerEnumArrayTypeParsers } from '@civitai/db/kysely';
-import { guard } from '$lib/server/auth';
+import { guard, isRevoked } from '$lib/server/auth';
 import { dbPool } from '$lib/server/db';
 import { getLogger } from '$lib/server/logger';
 
@@ -23,6 +24,8 @@ console.info(`[creator-studio] version ${__APP_VERSION__}`);
  * so read sites still have to tolerate the unparsed shape.
  */
 export const init: ServerInit = async () => {
+  // The first signed-in request then finds the session store connected. Capped; skipped at build.
+  if (!building) await isRevoked.warm();
   try {
     await registerEnumArrayTypeParsers(dbPool);
   } catch (err) {

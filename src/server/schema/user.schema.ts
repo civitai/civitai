@@ -36,6 +36,8 @@ import {
   numericString,
 } from '~/utils/zod-helpers';
 import { HIDDEN_APP_SLUG_MAX, HIDDEN_APPS_MAX } from '~/shared/utils/my-apps-hidden';
+import { MODELS_LANDING_SECTIONS } from '~/shared/constants/models-landing.constants';
+import { MUSIC_LANDING_SECTIONS } from '~/components/Music/music-landing.constants';
 
 export const userTierSchema = z.enum(userTiers);
 export type UserTier = z.infer<typeof userTierSchema>;
@@ -366,6 +368,17 @@ export const remixAppsSettingsSchema = z.object({
     .refine((slugs) => new Set(slugs).size === slugs.length, 'An app cannot be pinned twice'),
 });
 
+/** A landing page's sections the viewer hid. An object for the same reason as `userMenuSettingsSchema`. */
+const hiddenLandingSectionsSchema = <T extends readonly [string, ...string[]]>(sections: T) =>
+  z.object({
+    hidden: z
+      .array(z.enum(sections))
+      .max(sections.length)
+      .refine((keys) => new Set(keys).size === keys.length, 'A section cannot be hidden twice'),
+  });
+export const modelsLandingSettingsSchema = hiddenLandingSectionsSchema(MODELS_LANDING_SECTIONS);
+export const musicLandingSettingsSchema = hiddenLandingSectionsSchema(MUSIC_LANDING_SECTIONS);
+
 /** `hiddenApps` — see the key in `userSettingsSchema`. */
 export const hiddenAppsSettingSchema = z
   .record(z.string().min(1).max(HIDDEN_APP_SLUG_MAX), z.iso.datetime())
@@ -429,6 +442,9 @@ export const userSettingsSchema = z.object({
   // the Redis roster is rebuilt from; absent means hidden. Written only by event.setRosterOptIn and,
   // for the Tree Farm Cheer Board, treeFarm.setRosterOptIn.
   eventRosterOptIn: z.record(z.string(), z.boolean()).optional(),
+  // Opt-in, per event name: Civchan hangs my Tree Farm ornaments (tree-farm/auto-hang.service.ts).
+  // Read by the job through a partial index on this exact path. Written by treeFarm.setAutoHang; cleared by scripts/oneoffs/clear-tree-farm-auto-hang.ts.
+  treeFarmAutoHang: z.record(z.string(), z.boolean()).optional(),
   // Opt-in, per event name: take part in Hat Turf (events/turf). Placing needs it. Written only by
   // hatTurf.setOptIn.
   eventTurfOptIn: z.record(z.string(), z.boolean()).optional(),
@@ -445,6 +461,8 @@ export const userSettingsSchema = z.object({
   // shared/utils/my-apps-hidden.ts). Written only by appListings.hideMyApp / unhideMyApp, as an
   // atomic per-slug merge/remove; capped at HIDDEN_APPS_MAX entries, oldest dropped.
   hiddenApps: hiddenAppsSettingSchema.optional(),
+  modelsLanding: modelsLandingSettingsSchema.optional(),
+  musicLanding: musicLandingSettingsSchema.optional(),
   // Opt-out: the arrival pop and idle sway on placed stickers. Animation that
   // never ends is the kind a viewer wants a way out of, and `prefers-reduced-motion`
   // only covers people who set it at the OS level.
@@ -545,6 +563,9 @@ export const setUserSettingsInput = z.object({
   userMenu: userMenuSettingsSchema.optional(),
   // Whole-object writes: the Remix menu sends every pin.
   remixApps: remixAppsSettingsSchema.optional(),
+  // Whole-object writes: the page modal sends every hidden section.
+  modelsLanding: modelsLandingSettingsSchema.optional(),
+  musicLanding: musicLandingSettingsSchema.optional(),
   creatorProgramToSAccepted: z.date().optional(),
   assistantPersonality: userAssistantPersonality.optional(),
   tosLastSeenDate: z.date().optional(),

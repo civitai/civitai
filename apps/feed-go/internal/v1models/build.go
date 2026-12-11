@@ -84,7 +84,9 @@ type Config struct {
 	ServeTagNameStale bool
 	// ServeShowcaseMiss is FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS (default off): on a public request, a
 	// version-showcase miss Node's fetch would look up (a debounce marker; a lag-flagged version, on
-	// the primary) is decided here instead of falling back (`v1-models-showcase-miss`).
+	// the primary) is decided here instead of falling back (`v1-models-showcase-miss`), and a stale
+	// uncurated entry is revalidated on the replica (`v1-models-showcase-stale`), unless a recent
+	// write flagged its version. With it off a shadow sample keeps the stale fallback too.
 	ServeShowcaseMiss bool
 	// ServeFilesMiss is FEED_GO_V1_MODELS_SERVE_FILES_MISS (default off): on a public request, a
 	// version-files miss is computed and a stale entry revalidated as Node's fetch does
@@ -229,6 +231,24 @@ type Config struct {
 	// user lookup of `username || user`, its 404 as the username's) instead of falling back
 	// (`v1-models-user`); a shadow sample always computes it.
 	ServeUser bool
+	// ServeTagname is FEED_GO_V1_MODELS_SERVE_TAGNAME: a list request with `tagname` is read as
+	// modelFeedTagNames reads it (a present `tagname` replaces `tag`; ListPorts.Tagname) instead of
+	// falling back (`v1-models-tagname`); a shadow sample always reads it.
+	ServeTagname bool
+	// ServePrice is FEED_GO_V1_MODELS_SERVE_PRICE: a list request with `priceMin` / `priceMax` is
+	// computed with getModelsRaw's price range clause (ListPorts.Price, priceParam) instead of falling
+	// back (`v1-models-priceMin` / `v1-models-priceMax`); a shadow sample always reads them.
+	ServePrice bool
+	// ServeDownloadable is FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE: a list request with `downloadable` is
+	// computed with getModelsRaw's Download Available clause (ListPorts.Downloadable) instead of falling
+	// back (`v1-models-downloadable`); a shadow sample always reads it.
+	ServeDownloadable bool
+	// ServeDescriptionOwner is FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER: a signed-in viewer's list page
+	// holding one of the viewer's own models whose description may name media is answered with the
+	// owner view of the description (servedBody for its owner: every medium but those withheld from
+	// the author; ownerDescription) instead of handed back (`v1-models-description-owner`). A
+	// description whose owner view this service does not decide exactly is still handed back.
+	ServeDescriptionOwner bool
 	// ServeIDsNumber is FEED_GO_V1_MODELS_SERVE_IDS_NUMBER: an `ids` part Number() reads as an integer
 	// within int4 in a spelling other than plain digits is that id (ListPorts.IDsNumber) instead of the
 	// `v1-models-ids-number` fallback, on a public request and a shadow sample alike.
@@ -255,6 +275,8 @@ func (c Config) listPorts() ListPorts {
 	p := c.answerPorts()
 	p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = c.ServeAllowCommercialUse, c.ServePaidAccess, c.ServeSupportsGeneration
 	p.Filters, p.Availability, p.User = c.ServeFilters, c.ServeAvailability, c.ServeUser
+	p.Tagname = c.ServeTagname
+	p.Price, p.Downloadable = c.ServePrice, c.ServeDownloadable
 	return p
 }
 
@@ -280,8 +302,11 @@ func (c Config) AnswersInput() bool {
 type missServe struct {
 	// data: a model-data miss (computeDataMisses); tags: a model-tags miss; tagNameStale: a stale
 	// tag-name entry; showcase: a version-showcase miss Node's fetch would look up
-	// (hydrate.Sources.ShowcaseStateReadThrough).
-	data, tags, tagNameStale, showcase bool
+	// (hydrate.Sources.ShowcaseStateReadThrough); showcaseStale (with showcase): a stale uncurated
+	// version-showcase entry, revalidated on the replica (hydrate.Sources.ShowcaseStateRevalidating).
+	// showcaseStale follows FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS in a shadow sample too, so with the
+	// switch off a sample still falls back on a stale entry as it did before.
+	data, tags, tagNameStale, showcase, showcaseStale bool
 	// files: a version-files miss or stale entry (hydrate.Sources.ComputeVersionFiles); filename: a
 	// file name over non-ASCII text (nameModel.unicode), which reads nothing.
 	files, filename bool
@@ -299,20 +324,21 @@ type missServe struct {
 
 // misses is the request's missServe: on a public request each miss its switch turns on (each cache
 // miss needs the miss computation, Config.ComputeMisses; the file name reads nothing); in a shadow
-// sample every cache miss whenever the miss computation is on, and the file name always, so the
-// shadow compares a computed answer before it is served.
+// sample every cache miss whenever the miss computation is on (a stale showcase entry only with
+// FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS on as well), and the file name always, so the shadow compares
+// a computed answer before it is served.
 func (d *Deps) misses(serving bool) missServe {
 	c := d.Config.ComputeMisses
 	if serving {
 		return missServe{
 			data: c && d.Config.ServeDataMiss, tags: c && d.Config.ServeTagsMiss,
 			tagNameStale: c && d.Config.ServeTagNameStale, showcase: c && d.Config.ServeShowcaseMiss,
-			files: c && d.Config.ServeFilesMiss, filename: d.Config.ServeFilename,
+			files: c && d.Config.ServeFilesMiss, filename: d.Config.ServeFilename, showcaseStale: c && d.Config.ServeShowcaseMiss,
 			gallery: c && d.Config.ServeGallerySettingsMiss, membership: c && d.Config.ServeMembershipMiss,
 			write: true,
 		}
 	}
-	return missServe{data: c, tags: c, tagNameStale: c, showcase: c, files: c, filename: true,
+	return missServe{data: c, tags: c, tagNameStale: c, showcase: c, showcaseStale: c && d.Config.ServeShowcaseMiss, files: c, filename: true,
 		gallery:    c && d.Config.ServeGallerySettingsMiss,
 		membership: c && d.Config.ServeMembershipMiss && !d.writesBack(hydrate.MissCreatorMemberships)}
 }
@@ -342,6 +368,9 @@ type Deps struct {
 	Primary Querier
 	Config  Config
 	Now     func() time.Time
+	// DescriptionMediaRaw is the DescriptionMediaRawFlag switch's On: true serves each description as
+	// stored. nil reads off, so the description filter applies.
+	DescriptionMediaRaw func() bool
 }
 
 func (d *Deps) now() time.Time {
@@ -463,11 +492,9 @@ type rawItem struct {
 }
 
 // fileFace is the face a model's files are named under: the download route's, which reads the model
-// row (its own nsfwLevel). stored is each version's stored name and trigger words, by version id: a
-// version's served ones differ under a neutral response face.
+// row (its own nsfwLevel).
 type fileFace struct {
-	face   modelface.Face
-	stored map[int]nameVersion
+	face modelface.Face
 }
 
 // getModelsWithVersions runs getModelsRaw (include ['details']) and getModelsWithVersions.
@@ -584,18 +611,9 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 		}
 		// apiModelFaceSite: .red unless the request shows .com faces.
 		served := modelface.Served(face, !showSfwFace, showSfwFace)
-		files := fileFace{stored: make(map[int]nameVersion, len(md.versions))}
+		files := fileFace{}
 		if in.FileShowSfwFace {
 			files.face = modelface.Served(face, false, true)
-		}
-		var listed []int
-		for _, v := range md.versions {
-			id, _ := intOf(getVal(v, "id"))
-			files.stored[id] = versionNaming(v)
-			status, _ := getVal(v, "status").(string)
-			if served == modelface.Neutral && modelface.Listed(r.Status, status, getVal(v, "publishedAt"), in.Now) {
-				listed = append(listed, id)
-			}
 		}
 		versions := make([]superjson.Object, 0, len(md.versions))
 		for _, v := range md.versions {
@@ -603,14 +621,8 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			flags, _ := intOf(getVal(v, "flags"))
 			nv.Set("flags", int64(flags&^partnerFlags))
 			if served != modelface.Own {
-				// Neither the .com face nor the neutral name has a per-version description, and the
-				// neutral name hides version names and trigger words too.
+				// The .com face has no per-version description.
 				nv.Set("description", "")
-				if served == modelface.Neutral {
-					id, _ := intOf(getVal(v, "id"))
-					nv.Set("name", modelface.NeutralVersionName(listed, id))
-					nv.Set("trainedWords", []any{})
-				}
 			}
 			if s, _ := getVal(nv, "status").(string); s != "Published" {
 				continue
@@ -686,6 +698,9 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			face: served, files: files,
 		})
 	}
+	if err := d.filterDescriptions(ctx, items, in.ViewerID, in.BrowsingLevel); err != nil {
+		return nil, "", 0, err
+	}
 	return items, nextCursor, statementRows, nil
 }
 
@@ -758,13 +773,9 @@ func baseObject(r *rawItem, supportsGeneration bool, stats superjson.Object) sup
 	row := r.row
 	name := any(row.Name)
 	desc := nullable(row.Description)
-	switch r.face {
-	case modelface.Com:
+	if r.face == modelface.Com {
 		name = *row.SfwName
 		desc = nullable(row.SfwDescription)
-	case modelface.Neutral:
-		name = modelface.NeutralModelName(modelface.DisplayName(row.Type))
-		desc = nil
 	}
 	hasSfwFace := modelface.HasComplete(row.SfwName, row.SfwCoverImageID, row.ModelNsfwLevel)
 	var acu any

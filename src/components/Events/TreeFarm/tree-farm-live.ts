@@ -133,6 +133,32 @@ export function useRefetchOnScreen(refetch: () => unknown) {
   }, [onScreen, refetch]);
 }
 
+/**
+ * A signed-out list read is cached for up to 90 s (60 s max-age plus 30 s stale), so a re-read at
+ * the rise can return the list from before the ship; the second one is past that window.
+ */
+export const SHIPPED_POLL_REREAD_AGAIN_MS = 95_000;
+
+/**
+ * Re-reads the shipped list when the polled count rises and no push reaches the page: signals
+ * connect for signed-in viewers only, so a signed-out list would otherwise never gain a tree.
+ * `treesShipped` is null until the line has loaded.
+ */
+export function useRereadShippedOnCountRise(treesShipped: number | null, reread: () => unknown) {
+  const live = useTreeFarmLineIsLive();
+  const was = useRef(treesShipped);
+  const again = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => {
+    const rose = was.current !== null && treesShipped !== null && treesShipped > was.current;
+    was.current = treesShipped;
+    if (live || !rose) return;
+    reread();
+    clearTimeout(again.current);
+    again.current = setTimeout(reread, SHIPPED_POLL_REREAD_AGAIN_MS);
+  }, [treesShipped, live, reread]);
+  useEffect(() => () => clearTimeout(again.current), []);
+}
+
 /** A shipped tree as the shipped list draws it, with the level the hook filters it by. */
 export type PushedShippedTree = { id: number; url: string; number: number; nsfwLevel: number };
 
@@ -159,6 +185,11 @@ export function usePushedShippedTrees() {
   return useSyncExternalStore(subscribeShipped, getPushedShippedTrees, () => NO_SHIPPED);
 }
 
+const cachedLine = (queryClient: QueryClient, browsingLevel: number) =>
+  queryClient.getQueryData<{
+    trees: (LineTree & { number: number; image: LineTreeImage | null })[];
+  }>(getQueryKey(trpc.treeFarm.getLine, { browsingLevel }, 'query'));
+
 /**
  * Adds the pushed trees found on the cached line at the viewer's level, skipping any whose image the
  * server masked for this viewer. True when every tree was found on the line, so the shipped list
@@ -169,9 +200,7 @@ export function addShippedFromLine(
   treeIds: number[],
   browsingLevel: number
 ) {
-  const line = queryClient.getQueryData<{
-    trees: (LineTree & { number: number; image: LineTreeImage | null })[];
-  }>(getQueryKey(trpc.treeFarm.getLine, { browsingLevel }, 'query'));
+  const line = cachedLine(queryClient, browsingLevel);
   const added: PushedShippedTree[] = [];
   let found = 0;
   for (const treeId of treeIds) {
@@ -184,6 +213,43 @@ export function addShippedFromLine(
   }
   if (added.length) setPushedShipped([...added, ...pushedShipped]);
   return found === treeIds.length;
+}
+
+/**
+ * The pushed trees that were on the cached line, with their numbers. A push also lists private trees,
+ * which the line never has.
+ */
+export function shippedLineTrees(
+  queryClient: QueryClient,
+  treeIds: number[],
+  browsingLevel: number
+) {
+  const trees = cachedLine(queryClient, browsingLevel)?.trees ?? [];
+  return trees
+    .filter((t) => treeIds.includes(t.treeId))
+    .map(({ treeId, number }) => ({ treeId, number }));
+}
+
+// Line trees a push shipped, faded until the line's re-read drops them. Never cleared: a shipped
+// tree does not come back to the line.
+let leavingTrees = new Set<number>();
+const leavingListeners = new Set<() => void>();
+const subscribeLeaving = (listener: () => void) => {
+  leavingListeners.add(listener);
+  return () => void leavingListeners.delete(listener);
+};
+
+export function markTreesLeaving(treeIds: number[]) {
+  leavingTrees = new Set([...leavingTrees, ...treeIds]);
+  leavingListeners.forEach((listener) => listener());
+}
+
+export function useTreeLeaving(treeId: number) {
+  return useSyncExternalStore(
+    subscribeLeaving,
+    () => leavingTrees.has(treeId),
+    () => false
+  );
 }
 
 /**
@@ -339,6 +405,27 @@ export async function refreshShippedList(queryClient: QueryClient) {
   dropPushedShipped(pending);
 }
 
+type TreesPerHour = { hour: string; shipped: number }[];
+
+/**
+ * Adds `count` ships to `hour` ("2026-12-09T19", UTC), appending it when the series ends earlier. An
+ * empty series stays empty: before the start the server counts no ship.
+ */
+export function addShipsToHour(series: TreesPerHour, hour: string, count: number): TreesPerHour {
+  const last = series[series.length - 1];
+  if (!last || last.hour > hour) return series;
+  if (last.hour === hour) return [...series.slice(0, -1), { hour, shipped: last.shipped + count }];
+  return [...series, { hour, shipped: count }];
+}
+
+function applyShipsToPerHour(queryClient: QueryClient, count: number) {
+  const hour = new Date().toISOString().slice(0, 13);
+  queryClient.setQueriesData(
+    { queryKey: getQueryKey(trpc.treeFarm.getTreesPerHour), exact: false },
+    (series: TreesPerHour | undefined) => series && addShipsToHour(series, hour, count)
+  );
+}
+
 /**
  * Applies a line push: its count and shipped trees now, the re-reads it asks for spread over time.
  * Returns it, or null when it is not this event's.
@@ -347,6 +434,7 @@ export function applyLinePush(queryClient: QueryClient, raw: unknown, browsingLe
   const push = readLinePush(raw, TREE_FARM_EVENT);
   if (!push) return null;
   if (push.treesShipped !== null) applyShippedCount(queryClient, push.treesShipped);
+  if (push.shipped?.length) applyShipsToPerHour(queryClient, push.shipped.length);
   // Before the line's re-read drops the shipped trees from the cache.
   const added =
     !!push.shipped?.length && addShippedFromLine(queryClient, push.shipped, browsingLevel);
@@ -402,8 +490,12 @@ export function useTreeFarmLive({
     (raw: unknown) => {
       const pushes = applyHungPushes(queryClient, raw, {
         viewerId,
-        refreshMine: () =>
-          void queryClient.invalidateQueries({ queryKey: getQueryKey(trpc.treeFarm.getMine) }),
+        refreshMine: () => {
+          void queryClient.invalidateQueries({ queryKey: getQueryKey(trpc.treeFarm.getMine) });
+          void queryClient.invalidateQueries({
+            queryKey: getQueryKey(trpc.treeFarm.getReadyCount),
+          });
+        },
       });
       for (const push of pushes) callbacks.current.onHung?.(push);
     },

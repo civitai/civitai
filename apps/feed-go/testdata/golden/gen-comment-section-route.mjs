@@ -93,7 +93,7 @@ Module._load = function (request, ...rest) {
   if (/profanity-mask\.service(\.ts)?$/.test(request))
     return {
       maskProfanityInHtml: async (htmls) =>
-        htmls.map(() => (current.spec.masking === 'on-clean' ? null : undefined)),
+        htmls.map(() => null),
       maskProfanityInChat: async (texts) => texts.map(() => undefined),
     };
   if (/server\/utils\/cache-helpers(\.ts)?$/.test(request)) {
@@ -348,7 +348,6 @@ const SPECS = [
     music: true,
     prefs: { hidden: [6], blockedBy: [], blocked: [8] },
     image: { visible: true, ownerId: 50 },
-    masking: 'off',
   },
   {
     // The next page, with the transport key an infinite query adds; songs off for the viewer, and
@@ -360,7 +359,6 @@ const SPECS = [
     music: false,
     prefs: { hidden: [], blockedBy: [4], blocked: [] },
     image: { visible: true, ownerId: 50 },
-    masking: 'off',
   },
   {
     // The viewer owns the image: users who blocked them are not excluded on it (the owner read runs
@@ -371,7 +369,6 @@ const SPECS = [
     music: true,
     prefs: { hidden: [6], blockedBy: [4, 9], blocked: [] },
     image: { visible: true, ownerId: 1 },
-    masking: 'on-clean',
   },
   {
     // Not the viewer's image: users who blocked them stay excluded. Masking on, over clean text.
@@ -381,7 +378,6 @@ const SPECS = [
     music: true,
     prefs: { hidden: [6], blockedBy: [4, 9], blocked: [] },
     image: { visible: true, ownerId: 50 },
-    masking: 'on-clean',
   },
   {
     // `hidden` means nothing on an image section: hidden comments stay folded in; no counts.
@@ -391,7 +387,6 @@ const SPECS = [
     music: true,
     prefs: noPrefs,
     image: { visible: true, ownerId: 50 },
-    masking: 'off',
   },
   {
     name: 'image-not-visible',
@@ -400,7 +395,6 @@ const SPECS = [
     music: true,
     prefs: noPrefs,
     image: { visible: false },
-    masking: 'off',
   },
   {
     // The image's owner blocked the viewer: not found.
@@ -410,7 +404,6 @@ const SPECS = [
     music: false,
     prefs: { hidden: [], blockedBy: [70], blocked: [] },
     image: { visible: true, ownerId: 70 },
-    masking: 'off',
   },
   {
     // A published model: hidden comments left out, counted on the first page.
@@ -420,7 +413,6 @@ const SPECS = [
     music: true,
     prefs: { hidden: [6], blockedBy: [], blocked: [] },
     prisma: model('Published', 50),
-    masking: 'off',
   },
   {
     name: 'model-hidden-only',
@@ -429,7 +421,6 @@ const SPECS = [
     music: false,
     prefs: noPrefs,
     prisma: model('Published', 50),
-    masking: 'off',
   },
   {
     // The owner's draft, past a cursor (no counts), with a user who blocked them (not excluded on
@@ -440,7 +431,6 @@ const SPECS = [
     music: true,
     prefs: { hidden: [], blockedBy: [2], blocked: [] },
     prisma: model('Draft', 1),
-    masking: 'on-clean',
   },
   {
     // A published model past a cursor (no counts), masking on.
@@ -450,7 +440,6 @@ const SPECS = [
     music: true,
     prefs: { hidden: [], blockedBy: [2], blocked: [] },
     prisma: model('Published', 50),
-    masking: 'on-clean',
   },
   {
     name: 'model-poi-not-owner',
@@ -459,7 +448,6 @@ const SPECS = [
     music: true,
     prefs: noPrefs,
     prisma: model('Published', 50, true),
-    masking: 'off',
   },
   {
     name: 'model-draft-not-owner',
@@ -468,7 +456,6 @@ const SPECS = [
     music: true,
     prefs: noPrefs,
     prisma: model('Draft', 50),
-    masking: 'off',
   },
   {
     name: 'model-missing',
@@ -477,7 +464,6 @@ const SPECS = [
     music: true,
     prefs: noPrefs,
     prisma: { 'model.findUnique': null },
-    masking: 'off',
   },
 ];
 
@@ -555,7 +541,6 @@ for (const spec of SPECS) {
     input: input(json),
     viewer: spec.viewer,
     music: spec.music,
-    masking: spec.masking,
     prefs: spec.prefs,
   };
   let value;

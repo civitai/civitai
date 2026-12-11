@@ -83,6 +83,7 @@ vi.mock('~/components/Image/image.utils', async (importOriginal) => ({
 vi.mock('~/components/Image/Infinite/useImageFeedSearch', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageFeedSearch>()),
   useSemanticImageFeed: () => ({ images: [], isError: false }),
+  useSearchUploadFeed: () => ({ images: [], isError: false }),
 }));
 // The provider's batch fetches are not under test; the cards read the items it holds.
 vi.mock('~/components/Image/Providers/ImagesProvider', () => ({
@@ -199,6 +200,20 @@ const sized = (data: unknown, width: number) => {
 };
 
 describe('songs in an image feed', () => {
+  test("a page's empty state replaces the feed's own when nothing comes back, and only then", async () => {
+    feed.images = [];
+    const { rerender } = await renderWithProviders(
+      <ImagesInfiniteContent disableStoreFilters emptyState={<p>Nothing in this genre</p>} />
+    );
+    await expect.element(page.getByText('Nothing in this genre')).toBeVisible();
+    feed.images = songs;
+    await rerender(
+      <ImagesInfiniteContent disableStoreFilters emptyState={<p>Nothing in this genre</p>} />
+    );
+    await expect.element(page.getByRole('button', { name: 'Play Palm Static' })).toBeVisible();
+    expect(page.getByText('Nothing in this genre').query()).toBeNull();
+  });
+
   test("a collection's songs play as a list named after the collection", async () => {
     await renderWithProviders(
       <ImagesInfiniteContent disableStoreFilters collectionId={5} songListName="Summer mix" />
@@ -256,7 +271,7 @@ describe('songs in an image feed', () => {
     await renderWithProviders(<ImagesInfiniteContent songListName="All music" />);
     await expect.poll(() => feed.masonry).toBeDefined();
     const wide = { ...songs[0], width: 1920, height: 1080 };
-    expect(sized(wide, 213)).toBeCloseTo(200 + SONG_CARD_TEXT_HEIGHT);
+    expect(sized(wide, 213)).toBeCloseTo(213 + SONG_CARD_TEXT_HEIGHT);
     expect(sized(songs[1], 320)).toBeCloseTo(320 * SONG_COVER_RATIO + SONG_CARD_TEXT_HEIGHT);
   });
 

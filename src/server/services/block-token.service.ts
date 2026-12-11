@@ -1,4 +1,5 @@
 import { createHash, createPrivateKey, createPublicKey, randomBytes, type KeyObject } from 'crypto';
+import { isAboveSfwLevel } from '~/shared/constants/browsingLevel.constants';
 import { SignJWT } from 'jose';
 import { env } from '~/env/server';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
@@ -294,6 +295,8 @@ export interface SignBlockTokenInput {
    * never with `runner`, `dev`, `reviewRunForReal` or `privateRun` (the verifier refuses those too).
    */
   delegate?: { clientId: string };
+  /** The app version the page's frame loaded; see `BlockTokenClaims.runningVersionSha`. */
+  runningVersionSha?: string | null;
 }
 
 export interface SignBlockTokenResult {
@@ -398,8 +401,20 @@ export class BlockTokenService {
     if (typeof input.viewerBrowsingLevel === 'number') {
       claims.viewerBrowsingLevel = input.viewerBrowsingLevel;
     }
+    if (
+      typeof input.maxBrowsingLevel === 'number' &&
+      isAboveSfwLevel(input.maxBrowsingLevel) &&
+      input.domain !== 'red'
+    ) {
+      // Any token not on 'red' reads as 'com' for a doc-store origin stamp (writerOriginOf),
+      // which is only true while every such token is held to the SFW ceiling.
+      throw new Error('A block token above the SFW browsing ceiling must carry the red domain');
+    }
     if (input.domain != null) {
       claims.domain = input.domain;
+    }
+    if (input.runningVersionSha !== undefined) {
+      claims.runningVersionSha = input.runningVersionSha;
     }
     // DEV marker — stamped ONLY for dev:live tokens. The verifier reads this
     // (after signature + iss/aud/exp validation) to pick the per-token-type

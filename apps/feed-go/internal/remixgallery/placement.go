@@ -87,10 +87,12 @@ type subscriptionRow struct {
 	metadata, productMetadata any
 }
 
-// errTier is an owner with a good-standing subscription whose cap tier would change the answer. Node reads
-// the tier from the product metadata under env.TIER_METADATA_KEY, a deployment setting this route does
-// not read, so it reads no tier at all: an answer that is the same for every tier (free, bronze, silver,
-// gold; anything else reads as free) is served, any other is handed back.
+// errTier is an owner with a good-standing subscription whose cap tier would change the answer, when the
+// tier is not read here. Node reads the tier from the product metadata under env.TIER_METADATA_KEY. With
+// Deps.TierKey `tier` (FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER on, TIER_METADATA_KEY unset or `tier`)
+// the owner's one tier is read as Node reads it (placement.CapTiers) and errTier is never returned; with
+// none (the default) or another key, no tier is read: an answer that is the same for every tier (free,
+// bronze, silver, gold; anything else reads as free) is served, any other is handed back.
 var errTier = fallback.New("remix-visibility-tier")
 
 // capTiers is placement.CapTiers with no tier key: free alone when no row is in good standing, else every

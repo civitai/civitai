@@ -206,7 +206,7 @@ export default function BlockConsentModal({
               <NumberInput
                 size="xs"
                 label="Buzz per day"
-                description={`This app can spend at most this much of your Buzz each day. Max ${BLOCK_CONSENT_BUDGET_MAX_PER_DAY.toLocaleString()}.`}
+                description={`This app can spend at most this much of your Buzz each day. Max ${BLOCK_CONSENT_BUDGET_MAX_PER_DAY.toLocaleString()}. If your plan's daily app limit is lower, that limit applies.`}
                 min={BLOCK_CONSENT_BUDGET_MIN_PER_DAY}
                 max={BLOCK_CONSENT_BUDGET_MAX_PER_DAY}
                 step={100}

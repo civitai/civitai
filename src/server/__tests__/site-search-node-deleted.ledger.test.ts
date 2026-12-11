@@ -221,7 +221,7 @@ const CACHE_WRITERS: CacheRow[] = [
       },
       {
         file: 'src/server/utils/refuse-profane-search.ts',
-        pattern: /if \(\(await profaneSearchCheck\(\[query\]\)\) === 'profane'\)/,
+        pattern: /if \(\(await profaneSearchCheck\(texts\)\) === 'profane'\)/,
       },
       {
         file: 'src/server/routers/semantic-article-search.router.ts',

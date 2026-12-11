@@ -4,16 +4,17 @@ import { SongContextMenu } from '~/components/Music/SongContextMenu';
 import {
   FeedSongMenuItems,
   FeedSongPlayButton,
-  useFeedSongCover,
   useFeedSongGenre,
   useFeedSongPlays,
 } from '~/components/Music/FeedSongList';
 import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
-import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { totalReactionCount } from '~/components/Reaction/image-reaction-metrics';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
+import { useMusicPlayerStore } from '~/store/music-player.store';
 import { formatPlaybackTime } from '~/utils/audio-player';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import clsx from 'clsx';
@@ -43,22 +44,29 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
   const track = songTrack(data);
   const title = track.title || UNTITLED_SONG;
   const genre = useFeedSongGenre(data);
-  const cover = useFeedSongCover(data.id);
   const plays = useFeedSongPlays(data.id);
+  const playing = useMusicPlayerStore((s) => s.current?.id === data.id && s.playing);
   return (
     // Pencil `AECSM`: the text sits on the card surface other cards use, under the cover.
     <div
       className="flex flex-col overflow-hidden rounded-[14px] bg-gray-0 dark:bg-dark-6"
       style={{ height }}
     >
-      <div className="relative min-h-0 w-full flex-1 overflow-hidden">
+      <div className="group relative min-h-0 w-full flex-1 overflow-hidden">
         <RoutedDialogLink
           name="imageDetail"
           state={{ imageId: data.id }}
           className="absolute inset-0"
           aria-label={`Open ${title}`}
         >
-          <SongArt url={cover?.url} width={320} iconSize={48} className="size-full" gradient />
+          <SongCardArt
+            songId={data.id}
+            showCover
+            width={320}
+            iconSize={48}
+            className="size-full"
+            gradient
+          />
         </RoutedDialogLink>
         <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-center justify-between">
           <FeedSongPlayButton
@@ -67,7 +75,12 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
             size={40}
             iconSize={18}
             variant="disc"
-            className="pointer-events-auto"
+            // Touch screens have no hover, so there it always shows.
+            className={clsx(
+              'pointer-events-auto',
+              !playing &&
+                '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100'
+            )}
           />
           <span className="rounded-[10px] bg-black/60 px-2 py-[3px] text-[11px] font-semibold leading-[13px] text-white">
             {formatPlaybackTime(track.durationSec)}

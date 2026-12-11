@@ -1,4 +1,5 @@
 import { Stack, Center, Loader, Title, Text, ThemeIcon, Checkbox } from '@mantine/core';
+import { searchUsernames } from '~/components/Search/searchUsernames';
 import { useInstantSearch } from 'react-instantsearch';
 
 import {
@@ -36,6 +37,9 @@ import {
   freeModelsSearchFilterClause,
   paidModelsSearchFilterClause,
 } from '~/components/Search/paid-model-search-filter';
+import { ModelLicenseSearchFilter } from '~/components/Search/ModelLicenseSearchFilter';
+import type { ModelLicenseTermKey } from '~/shared/constants/model-license-terms.constants';
+import { modelLicenseFilterClause } from '~/shared/search/model-license-filter';
 import { Availability } from '~/shared/utils/prisma/enums';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
 import { isDefined } from '~/utils/type-guards';
@@ -65,6 +69,7 @@ const RenderFilters = () => {
   const [paidFilter, setPaidFilter] = useState<'hidePaid' | 'hideFree' | null>(null);
   const hidePaid = paidFilter === 'hidePaid';
   const hideFree = paidFilter === 'hideFree';
+  const [licenseTerms, setLicenseTerms] = useState<ModelLicenseTermKey[]>([]);
 
   const filters = [
     browsingSettingsAddons.settings.disablePoi
@@ -80,6 +85,7 @@ const RenderFilters = () => {
     }`,
     paidModelsSearchFilterClause(features.paidModelSearchFilter, hidePaid),
     freeModelsSearchFilterClause(features.paidModelSearchFilter, hideFree),
+    features.modelSearchLicenseFilter ? modelLicenseFilterClause(licenseTerms) : null,
     `NOT (nsfwLevel IN [${nsfwBrowsingLevelsArray.join(
       ', '
     )}] AND version.baseModel IN [${matureRestrictedBaseModels('models')
@@ -131,7 +137,12 @@ const RenderFilters = () => {
         attribute="category.name"
         limit={SEARCH_FACET_LIMIT}
       />
-      <SearchableMultiSelectRefinementList title="Users" attribute="user.username" searchable />
+      <SearchableMultiSelectRefinementList
+        title="Users"
+        attribute="user.username"
+        searchable
+        lookupItems={searchUsernames}
+      />
       <SearchableMultiSelectRefinementList
         title="Tags"
         attribute="tags.name"
@@ -151,6 +162,9 @@ const RenderFilters = () => {
             onChange={(event) => setPaidFilter(event.currentTarget.checked ? 'hideFree' : null)}
           />
         </Stack>
+      )}
+      {features.modelSearchLicenseFilter && (
+        <ModelLicenseSearchFilter value={licenseTerms} onChange={setLicenseTerms} />
       )}
       <ClearRefinements />
     </>

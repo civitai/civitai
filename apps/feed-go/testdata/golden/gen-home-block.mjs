@@ -74,6 +74,13 @@ function jsonbText(v) {
 
 // REDIS_KEYS.HOMEBLOCKS.BASE (packages/civitai-redis/src/client.ts).
 const BASE = 'packed:home-blocks';
+// The entry getHomeBlockCached (home-block-cache.service.ts) stores for a CosmeticShop section that
+// builds to null: `{ ...(homeBlockWithData || {}), ...homeBlock, metadata }` with homeBlockWithData null,
+// homeBlock the row getHomeBlockById passes and metadata the resolved one (JSON.parse of the jsonb).
+function emptyShopEntry(row) {
+  return { ...(null || {}), ...row, metadata: JSON.parse(jsonbText(row.metadata)) };
+}
+
 // getHomeBlockIdentifier (home-block-cache.service.ts), for a row with no sourceId.
 function identifier(row, metadata) {
   switch (row.type) {
@@ -327,6 +334,104 @@ const cases = [
       },
     }),
   },
+  // CosmeticShop blocks, served with FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP (DESIGN.md §21.6). Keyed by
+  // the metadata's section id, which differs from the row id in each.
+  {
+    name: 'cosmetic-shop-empty-green',
+    description:
+      'A system CosmeticShop block on the green host whose section has nothing to show: the entry is what getHomeBlockCached stores for a null build, `{ ...(null || {}), ...homeBlock, metadata }` (the row and its metadata, no cosmeticShopSection). Keyed by the section id (23), not the row id.',
+    host: 'green.example.test',
+    row: {
+      id: 107,
+      metadata: { title: 'Shop', cosmeticShopSection: { id: 23, maxItems: 6 } },
+      type: 'CosmeticShop',
+      userId: -1,
+      sourceId: null,
+    },
+    cached: emptyShopEntry,
+  },
+  {
+    name: 'cosmetic-shop-empty-random-unscoped',
+    description:
+      "An empty CosmeticShop section whose block is marked `random`, on a host with no board color (the key's `unscoped` segment): getHomeBlockById rotates only a block holding a section, so it returns this one as it is.",
+    host: 'unknown.example.test',
+    row: {
+      id: 108,
+      metadata: { title: 'Shop', cosmeticShopSection: { id: 24, random: true, rotateHours: 3 } },
+      type: 'CosmeticShop',
+      userId: -1,
+      sourceId: null,
+    },
+    cached: emptyShopEntry,
+  },
+  {
+    name: 'cosmetic-shop-section-red',
+    description:
+      "A CosmeticShop block on the red host whose section holds items and does not rotate (no `random`): getHomeBlockData's `{ ...homeBlock, metadata, cosmeticShopSection }` through the same spread. The items hold Dates, nulls and a cosmetic's data; the entry's userId (the block that filled it) is replaced by the row's in place.",
+    host: 'red.example.test',
+    row: {
+      id: 109,
+      metadata: { title: 'New in the shop', link: '/shop', cosmeticShopSection: { id: 25, maxItems: 8 } },
+      type: 'CosmeticShop',
+      userId: -1,
+      sourceId: null,
+    },
+    cached: (row) => ({
+      ...row,
+      metadata: JSON.parse(jsonbText(row.metadata)),
+      userId: 3003,
+      cosmeticShopSection: {
+        id: 25,
+        title: 'New in the shop',
+        description: 'Fresh this week',
+        placement: 2,
+        published: true,
+        meta: { hideTitle: false },
+        image: null,
+        _count: { items: 2 },
+        items: [
+          {
+            index: 0,
+            createdAt: d('2026-11-28T08:00:00.000Z'),
+            shopItem: {
+              id: 501,
+              title: 'Aurora frame',
+              description: null,
+              unitAmount: 500,
+              availableFrom: d('2026-11-28T00:00:00.000Z'),
+              availableTo: null,
+              availableQuantity: null,
+              addedById: null,
+              meta: { purchases: 12 },
+              cosmetic: {
+                id: 701,
+                name: 'Aurora frame',
+                type: 'ProfileDecoration',
+                data: { url: '00000000-0000-4000-8000-000000000701', animated: true },
+                creator: null,
+              },
+            },
+          },
+          {
+            index: 1,
+            createdAt: d('2026-11-29T09:30:15.250Z'),
+            shopItem: {
+              id: 502,
+              title: 'Starter pack',
+              description: 'Three badges',
+              unitAmount: 1200,
+              availableFrom: null,
+              availableTo: d('2026-12-31T23:59:59.999Z'),
+              availableQuantity: 100,
+              addedById: 1001,
+              meta: {},
+              cosmetic: null,
+            },
+          },
+        ],
+      },
+    }),
+  },
 ];
 
 // The instant every fixture runs at (`now`): the system-metadata entry's freshness is read against it.
@@ -417,7 +522,13 @@ async function nodeAnswer(host, input, entries, rows) {
           const packed = entries[key];
           if (!packed) throw new Error(`no cache entry ${key}`);
           const cachedHomeBlock = unpack(Buffer.from(packed, 'base64'));
-          return { ...cachedHomeBlock, ...row, metadata };
+          const block = { ...cachedHomeBlock, ...row, metadata };
+          // getHomeBlockById's rotation (home-block.service.ts): a block holding a section whose
+          // metadata section is `random` is rotated per request, which feed-go hands back; no fixture
+          // here may reach it.
+          const rotation = metadata.cosmeticShopSection;
+          if (!block?.cosmeticShopSection || !rotation?.random) return block;
+          throw new Error(`a rotating shop section (${key}): handed back, not a golden`);
         }),
     }),
   });

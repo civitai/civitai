@@ -1,6 +1,6 @@
 {
   "name": "@civitai/auth-app",
-  "version": "0.1.88",
+  "version": "0.1.90",
   "private": true,
   "type": "module",
   "scripts": {
@@ -31,7 +31,8 @@
     "kysely": "^0.28.7",
     "msgpackr": "^1.11.5",
     "pg": "^8.13.1",
-    "prom-client": "^14.2.0"
+    "prom-client": "^14.2.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.4.6",

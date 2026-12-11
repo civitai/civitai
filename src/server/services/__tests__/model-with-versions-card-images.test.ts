@@ -579,12 +579,12 @@ describe('a mature model with no complete .com face, on the REST model routes', 
     return { name: model.name, files: model.modelVersions[0].files };
   };
 
-  it('serves the neutral name at safe levels, with no version text', async () => {
+  it('serves the stored names at safe levels', async () => {
     expect(await served(publicBrowsingLevelsFlag)).toEqual({
-      name: 'Checkpoint on Civitai',
-      version: 'V1',
-      description: '',
-      trainedWords: [],
+      name: STORED,
+      version: 'v1',
+      description: '<p>stored version text</p>',
+      trainedWords: ['stored trigger'],
     });
   });
 
@@ -597,25 +597,25 @@ describe('a mature model with no complete .com face, on the REST model routes', 
     });
   });
 
-  it('names its files by type at safe levels, with no override', async () => {
+  it('keeps the owner override on its files at safe levels', async () => {
     const [file] = (await getFilesForModelVersionCache([VERSION]))[VERSION].files;
     vi.mocked(getFilesForModelVersionCache).mockResolvedValueOnce({
       [VERSION]: { files: [{ ...file, overrideName: 'Owner Override.safetensors' }] },
     } as never);
     const { name, files } = await searched(publicBrowsingLevelsFlag);
-    expect(name).toBe('Checkpoint on Civitai');
-    expect(files.map((f) => [f.name, f.overrideName])).toEqual([['Checkpoint.safetensors', null]]);
+    expect(name).toBe(STORED);
+    expect(files.map((f) => f.overrideName)).toEqual(['Owner Override.safetensors']);
   });
 
   it('names its files by the stored names when the download serves them', async () => {
     const { name, files } = await searched(publicBrowsingLevelsFlag, false);
-    expect(name).toBe('Checkpoint on Civitai');
+    expect(name).toBe(STORED);
     expect(files[0].name).toMatch(/^storedTitle_v1/i);
   });
 
-  it('names its files neutrally when the download serves .com names at every level', async () => {
+  it('names its files by the stored names when the download serves .com names at every level', async () => {
     const { name, files } = await searched(allBrowsingLevelsFlag, true);
     expect(name).toBe(STORED);
-    expect(files[0].name).toBe('Checkpoint.safetensors');
+    expect(files[0].name).toMatch(/^storedTitle_v1/i);
   });
 });

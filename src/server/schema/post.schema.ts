@@ -200,6 +200,8 @@ export const updatePostImageSchema = z.object({
   hideMeta: z.boolean().optional(),
   /** Songs only. An empty title clears it. */
   title: z.string().trim().max(POST_TITLE_MAX_LENGTH).optional(),
+  /** The editor committed a draft's title (blur). A hint: the server decides whether it scans. */
+  scanTitle: z.boolean().optional(),
   /** Songs only. */
   allowRemix: z.boolean().optional(),
 });
@@ -209,6 +211,12 @@ export const setSongGenreSchema = z.object({
   /** The song. */
   id: z.number().int().positive(),
   genre: z.enum(SONG_GENRES),
+});
+
+export type SongGenreOptionsInput = z.infer<typeof songGenreOptionsSchema>;
+export const songGenreOptionsSchema = z.object({
+  /** The song. */
+  id: z.number().int().positive(),
 });
 
 export type AddSongTagInput = z.infer<typeof addSongTagSchema>;

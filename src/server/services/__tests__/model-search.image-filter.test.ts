@@ -44,11 +44,7 @@ vi.mock('~/server/meilisearch/client', () => ({
   MeiliCallTimeoutError: class extends Error {},
 }));
 vi.mock('~/server/services/model-sfw-face.service', () => ({
-  getServedModelNames: vi.fn(async () => ({
-    models: new Map(),
-    versions: new Map(),
-    neutral: new Set(),
-  })),
+  getServedModelNames: vi.fn(async () => ({ models: new Map() })),
 }));
 vi.mock('~/client-utils/edge-url', () => ({
   getEdgeUrl: (url: string) => url,

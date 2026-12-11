@@ -317,7 +317,9 @@ func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (conte
 		}
 		return ctx, apiKey, fallback.New("v1-models-unconfigured")
 	}
-	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredentialWith(ctx, r, auth.DetailOptions{InnerSpace: s.V1ModelsIDServeBearerSpace})); err != nil {
+	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredentialWith(ctx, r, auth.DetailOptions{
+		InnerSpace: s.V1ModelsIDServeBearerSpace, Latin1: s.V1ModelsIDServeBearerLatin1, OAuthKey: s.V1ModelsIDServeOAuthKey,
+	})); err != nil {
 		return ctx, apiKey, err
 	}
 	return context.WithValue(ctx, credentialDecidedKey{}, true), apiKey, nil
@@ -607,7 +609,7 @@ var ownListStoreReasons = []string{
 	"v1-models-membership-miss", "v1-models-membership-read-failed", "v1-models-filename",
 	"v1-models-training-data", "v1-models-training-data-drift", "v1-models-training-data-unread",
 	"v1-models-held-level-unset", "v1-models-lag-flag-failed", "v1-models-gallery-unconfigured",
-	"v1-models-invalid-utf8",
+	"v1-models-invalid-utf8", "v1-models-description-owner",
 	"blocked-tags-miss", "blocked-tags-read-failed", "blocked-tags-stale", "blocked-tags-unconfigured",
 	"gallery-settings-miss", "gallery-settings-miss-failed", "gallery-settings-read-failed", "gallery-settings-stale",
 	"statement-timeout", "bulkhead",

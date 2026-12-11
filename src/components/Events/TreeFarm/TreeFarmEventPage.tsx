@@ -3,23 +3,27 @@ import { openDialog } from '~/components/Dialog/openDialog';
 import { HeroVideoButton } from '~/components/Events/ScoredEvent/HeroVideoButton';
 import { Meta } from '~/components/Meta/Meta';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
 import clsx from 'clsx';
-import { Text } from '@mantine/core';
+import { Button, Text } from '@mantine/core';
+import { IconShoppingBag } from '@tabler/icons-react';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { TreeFarmGoalCard } from './TreeFarmGoalCard';
 import { TreeFarmGoalSection } from './TreeFarmGoalSection';
 import { TreeFarmHangHint } from './TreeFarmHangHint';
 import { TreeFarmLeaderboardPreview } from './TreeFarmLeaderboardPreview';
 import { TreeFarmLineSection } from './TreeFarmLineSection';
 import { TreeFarmOrnamentsSection } from './TreeFarmOrnamentsSection';
+import { TreeFarmPrivateTreesSection } from './TreeFarmPrivateTreesSection';
 import { TreeFarmSkyArt } from './TreeFarmSkyArt';
 import { TreeFarmShippedSection } from './TreeFarmShippedSection';
+import { celebrateShips, TreeFarmShipCelebration } from './TreeFarmShipCelebration';
 import { TreeFarmShopSection } from './TreeFarmShopSection';
 import {
   useSkyBlend,
   useTreeFarmGoal,
-  useTreeFarmLine,
+  useTreeFarmLineValue,
+  selectLineTopic,
   useTreeFarmMine,
   useTreeFarmMyMilestones,
 } from './tree-farm.data';
@@ -29,18 +33,20 @@ import { TREE_FARM_HERO_VIDEO } from './tree-farm.types';
 export function TreeFarmEventPage() {
   const currentUser = useCurrentUser();
   const signedIn = !!currentUser;
-  const { data: line } = useTreeFarmLine();
-  useTreeFarmLive({ topic: line.liveTopic });
+  // Not the whole line: a page subscribed to it re-renders every section on every hang.
+  useTreeFarmLive({ topic: useTreeFarmLineValue(selectLineTopic, null), onLine: celebrateShips });
   const { data: goal } = useTreeFarmGoal();
   const { data: mine } = useTreeFarmMyMilestones();
   const { data: ornaments } = useTreeFarmMine();
   const ownsOrnament = signedIn && ornaments.ornaments.length > 0;
   const sky = useSkyBlend();
-  const utils = trpc.useUtils();
+  const features = useFeatureFlags();
+  const canPlant = signedIn && !!features.treeFarm2026Private;
 
   return (
     <>
       <Meta title="Holiday Tree Farm | Civitai" canonical="/events/treefarm2026" />
+      <TreeFarmShipCelebration />
       <Container size="lg" className="@container">
         <div className="flex flex-col gap-10 pb-10">
           <header
@@ -94,27 +100,30 @@ export function TreeFarmEventPage() {
                 moves the community goal.
               </Text>
               <TreeFarmGoalCard goal={goal} />
+              <Button
+                onClick={() =>
+                  document.getElementById('shop')?.scrollIntoView({ behavior: 'smooth' })
+                }
+                variant="light"
+                color="red"
+                radius="xl"
+                leftSection={<IconShoppingBag size={16} />}
+                className="self-start"
+              >
+                Visit the shop
+              </Button>
             </div>
           </header>
           {ownsOrnament && (
             <div className="flex flex-col gap-4">
               <TreeFarmHangHint />
-              <TreeFarmLineSection trees={line.trees} ornamentScale={line.ornamentScale} />
+              <TreeFarmLineSection />
             </div>
           )}
+          {canPlant && <TreeFarmPrivateTreesSection />}
           <TreeFarmOrnamentsSection signedIn={signedIn} />
           <GoalSurface>
-            <TreeFarmGoalSection
-              goal={goal}
-              mine={signedIn ? mine : []}
-              signedIn={signedIn}
-              onClaimed={() =>
-                Promise.all([
-                  utils.user.getById.invalidate(),
-                  utils.treeFarm.getMyMilestones.invalidate(),
-                ])
-              }
-            />
+            <TreeFarmGoalSection goal={goal} mine={signedIn ? mine : []} signedIn={signedIn} />
           </GoalSurface>
           <TreeFarmLeaderboardPreview signedIn={signedIn} />
           <TreeFarmShopSection />

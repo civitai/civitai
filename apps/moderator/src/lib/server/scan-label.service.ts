@@ -1,6 +1,7 @@
 import { sql, type ExpressionBuilder, type Kysely, type Transaction } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
+import { PRE_CUTOFF_VOID_REASON } from '@civitai/shared/scan-label-void';
 import { dbRead, dbWrite } from './db';
 import { listWithheldIds, restrictedImageIds } from './retracted-media';
 import { logToAxiom } from './axiom';
@@ -34,9 +35,27 @@ export type VoteResult =
       reachedBlockMajority: boolean;
       decided: boolean;
     }
-  | { ok: false; reason: 'not-open' | 'already-voted' | 'full' | 'released' | 'blocked-elsewhere' };
+  | {
+      ok: false;
+      reason:
+        | 'not-open'
+        | 'already-voted'
+        | 'full'
+        | 'released'
+        | 'blocked-elsewhere'
+        | 'dismissed';
+    };
 
 type Db = Kysely<DB> | Transaction<DB>;
+
+/**
+ * Void reasons a CSAM-realistic vote still gets through, from a moderator who holds an unreleased claim
+ * on the item; each maps to the refusal any other vote on such an item gets.
+ */
+const LATE_HOLD_VOIDS: Readonly<Record<string, 'blocked-elsewhere' | 'dismissed'>> = {
+  [BLOCKED_ELSEWHERE_VOID_REASON]: 'blocked-elsewhere',
+  [PRE_CUTOFF_VOID_REASON]: 'dismissed',
+};
 
 /** Control items are a blind calibration sample: their flag version must never be a way to pick them. */
 const CONTROL_SOURCE = 'control-sample';
@@ -171,10 +190,13 @@ async function voteRefusal(
   if (!item) return 'not-open';
   // Before the other refusals, so a repeat vote from a second tab is told it already landed.
   if (await hasVoted(db, itemId, userId)) return 'already-voted';
-  const blockedElsewhere =
-    item.status === 'void' && item.voidReason === BLOCKED_ELSEWHERE_VOID_REASON;
-  if (!blockedElsewhere && (item.status !== 'open' || item.votes >= VOTES_PER_ITEM))
-    return 'not-open';
+  const lateHoldVoid =
+    item.status === 'void' &&
+    item.voidReason !== null &&
+    Object.hasOwn(LATE_HOLD_VOIDS, item.voidReason)
+      ? LATE_HOLD_VOIDS[item.voidReason]
+      : undefined;
+  if (!lateHoldVoid && (item.status !== 'open' || item.votes >= VOTES_PER_ITEM)) return 'not-open';
 
   const mine = await db
     .selectFrom('ScanLabelClaim')
@@ -184,8 +206,8 @@ async function voteRefusal(
     .executeTakeFirst();
   // Skipped or dropped: another tab still showing the card can neither vote nor load it.
   if (mine?.releasedAt) return 'released';
-  // After `released`: castVote lets a CSAM hold through this one refusal, and only this one.
-  if (blockedElsewhere) return 'blocked-elsewhere';
+  // After `released`: castVote lets a CSAM hold through these refusals (`LATE_HOLD_VOIDS`), and only these.
+  if (lateHoldVoid) return lateHoldVoid;
   const holdsLiveLease = !!mine && mine.expiresAt > now;
   if (!holdsLiveLease) {
     const leases = await otherLiveLeases(db, itemId, userId, now);
@@ -530,11 +552,13 @@ export async function castVote(
       .executeTakeFirst();
     const csamHold = choice.block && choice.reason === CSAM_HOLD_REASON;
     const refusal = await voteRefusal(trx, item, itemId, userId, now);
-    // A CSAM call on an item the blocked-elsewhere void closed still reaches the hold sweep: an image
-    // blocked for another reason may still need its CSAM report. Only from a moderator the item was
-    // served to: a claim row, its lease expired or not.
+    // A CSAM call on an item a void closed (`LATE_HOLD_VOIDS`) still reaches the hold sweep: the image
+    // may still need its CSAM report. Only from a moderator the item was served to: a claim row, its
+    // lease expired or not.
     const lateHold =
-      csamHold && refusal === 'blocked-elsewhere' && (await hasClaim(trx, itemId, userId));
+      csamHold &&
+      (refusal === 'blocked-elsewhere' || refusal === 'dismissed') &&
+      (await hasClaim(trx, itemId, userId));
     if ((refusal && !lateHold) || !item) return { ok: false, reason: refusal ?? 'not-open' };
 
     const inserted = await trx
