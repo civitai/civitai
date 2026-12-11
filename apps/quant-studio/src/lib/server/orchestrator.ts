@@ -22,6 +22,9 @@ import {
 const CURRENCIES: BuzzClientAccount[] = ['yellow', 'blue'];
 /** Days of history My quants pulls: the orchestrator's workflow retention. */
 const RETENTION_DAYS = 30;
+const PAGE_SIZE = 100;
+// A bound on one list read; far above what one user makes in the retention window.
+const MAX_PAGES = 10;
 
 function client(token: string) {
   return createCivitaiClient({
@@ -87,12 +90,24 @@ export async function submitQuant(
 
 export async function listQuants(token: string): Promise<QuantRow[]> {
   const fromDate = new Date(Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
-  const { data, error, response } = await queryWorkflows({
-    client: client(token),
-    query: { tags: [QUANT_TAG], take: 100, fromDate, hideMatureContent: false },
-  });
-  if (!data) throw new OrchestratorError(describeError(error, response?.status), response?.status);
-  return (data.items ?? []).map(workflowToQuant).filter((r): r is QuantRow => r !== null);
+  const rows: QuantRow[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const { data, error, response } = await queryWorkflows({
+      client: client(token),
+      query: { tags: [QUANT_TAG], take: PAGE_SIZE, fromDate, hideMatureContent: false, cursor },
+    });
+    if (!data)
+      throw new OrchestratorError(describeError(error, response?.status), response?.status);
+    const items = data.items ?? [];
+    for (const item of items) {
+      const row = workflowToQuant(item);
+      if (row) rows.push(row);
+    }
+    if (!data.next || items.length < PAGE_SIZE) break;
+    cursor = data.next;
+  }
+  return rows;
 }
 
 /** One of the caller's quants; null when the orchestrator has no such workflow for this token. */

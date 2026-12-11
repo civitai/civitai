@@ -7,8 +7,7 @@ export const versionTag = (modelVersionId: number) => `mv:${modelVersionId}`;
 export interface FormatInfo {
   format: ModelQuantizationFormat;
   note: string;
-  /** Output size as a share of the source. Measured for int8_convrot, fp8, int4 and nvfp4; the rest are
-   *  estimates until the orchestrator team measures them. */
+  /** Output size as a share of the source, for the size estimate shown before a run. */
   sizeRatio: number;
 }
 

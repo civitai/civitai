@@ -15,7 +15,7 @@ function getFlipt(): FliptFeatureFlags {
   return g.qsFlipt;
 }
 
-/** The rollout gate, shared with the main app's model-page entry. */
+/** The rollout gate. */
 export const QUANT_STUDIO_FLAG = 'quantStudio';
 /** Sharing to the model page, off until the main app serves the share routes. */
 export const QUANT_SHARE_FLAG = 'quantStudioShare';
