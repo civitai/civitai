@@ -6,10 +6,9 @@ import { useSession } from '~/providers/SessionProvider';
 export function impersonationRunNotice(username: string | null | undefined): string {
   return `Viewing as ${
     username ?? 'this user'
-  } — read-only. The app cannot write, spend or post for them.`;
+  } — the app can't post for them, and can't write or spend unless you granted it a budget.`;
 }
 
-/** The app run page's notice while a moderator is viewing the site as another user. */
 export function ImpersonationRunNotice() {
   const { data: session } = useSession();
   const currentUser = useCurrentUser();

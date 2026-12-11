@@ -1738,15 +1738,26 @@ function staffActAsBudgetKey(
   return `${REDIS_SYS_KEYS.BLOCKS.PRIVATE_RUN_BUZZ_CAP}:mod:${moderatorId}:${userId}:${appBlockId}`;
 }
 
-function refuseStaffActAsSpend(reason: string): never {
-  throw new TRPCError({ code: 'FORBIDDEN', message: `staff_act_as_cap: ${reason}` });
+const STAFF_ACT_AS_SPEND_REFUSED = 'staff_act_as_cap: this session cannot spend on this app';
+
+// The app token learns only that it was refused; which gate fired goes to the server log.
+function refuseStaffActAsSpend(gate: string, claims: BlockTokenClaims): never {
+  logToAxiom({
+    name: 'staff-act-as-spend-refused',
+    type: 'warning',
+    payload: {
+      gate,
+      impersonatedBy: claims.impersonatedBy,
+      sub: claims.sub,
+      appBlockId: claims.appBlockId,
+    },
+  });
+  throw new TRPCError({ code: 'FORBIDDEN', message: STAFF_ACT_AS_SPEND_REFUSED });
 }
 
 /**
- * The spend reservation for an impersonated token. Only a staff act-as token on a staff-owned
- * app with this impersonation's grant may spend. It reserves on the moderator's ceiling and on
- * the grant's daily budget, and refuses (both counters unwound) when either would pass its
- * limit. Its refusal is its own: the account's consent-limit state is never marked.
+ * Reserves on the moderator's ceiling and the grant's daily budget. A refusal unwinds both and
+ * never marks the account's consent-limit state.
  */
 async function reserveStaffActAsLegs(
   claims: BlockTokenClaims,
@@ -1755,19 +1766,19 @@ async function reserveStaffActAsLegs(
 ): Promise<BlockBuzzReservation> {
   const moderatorId = claims.impersonatedBy as number;
   if (claims.staffActAs !== true || claims.impExp === undefined || claims.impId === undefined) {
-    refuseStaffActAsSpend('this session cannot spend while viewing as another user');
+    refuseStaffActAsSpend('not a staff act-as token', claims);
   }
   const { isImpersonationBrakeOn, isStaffActAsPair, isStaffOwnedApp, readStaffActAsGrant } =
     await import('~/server/services/blocks/staff-act-as.service');
-  if (!isStaffActAsPair(moderatorId, userId)) refuseStaffActAsSpend('not an allowlisted pair');
-  if (!(await isImpersonationBrakeOn(moderatorId))) refuseStaffActAsSpend('not enabled');
-  if (!(await isStaffOwnedApp(claims.appBlockId))) refuseStaffActAsSpend('not a staff-owned app');
+  if (!isStaffActAsPair(moderatorId, userId)) refuseStaffActAsSpend('pair', claims);
+  if (!(await isImpersonationBrakeOn(moderatorId))) refuseStaffActAsSpend('brake', claims);
+  if (!(await isStaffOwnedApp(claims.appBlockId, userId))) refuseStaffActAsSpend('owner', claims);
   const grant = await readStaffActAsGrant(
     { impersonatedBy: moderatorId, userId, impExp: claims.impExp, impId: claims.impId },
     claims.appBlockId
   );
   if (!grant || !grant.scopes.includes('ai:write:budgeted')) {
-    refuseStaffActAsSpend('no spend grant for this app in this session');
+    refuseStaffActAsSpend('grant', claims);
   }
 
   const capKey = staffActAsCapKey(moderatorId);
@@ -1783,11 +1794,13 @@ async function reserveStaffActAsLegs(
   if (total > PRIVATE_RUN_BUZZ_CAP || budgetTotal > grant.budget) {
     await refundBlockBuzzSpend(capKey, cost);
     await refundBlockBuzzSpend(budgetKey, cost);
-    refuseStaffActAsSpend(
-      total > PRIVATE_RUN_BUZZ_CAP
-        ? `the ${PRIVATE_RUN_BUZZ_CAP} Buzz ceiling for acting as staff accounts is reached`
-        : `the ${grant.budget} Buzz daily budget granted to this app is reached`
-    );
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message:
+        total > PRIVATE_RUN_BUZZ_CAP
+          ? `staff_act_as_cap: the ${PRIVATE_RUN_BUZZ_CAP} Buzz ceiling for acting as staff accounts is reached`
+          : `staff_act_as_cap: the ${grant.budget} Buzz daily budget granted to this app is reached`,
+    });
   }
   return {
     total,
@@ -2209,7 +2222,7 @@ async function reservePlatformAndConsentLegs(
   userId: number,
   cost: number
 ): Promise<BlockBuzzReservation> {
-  // First, ahead of every other arm: an impersonated token never reaches the account's own caps.
+  // Must stay first: an impersonated token must never reach the account's own caps.
   if (claims.impersonatedBy !== undefined) return reserveStaffActAsLegs(claims, userId, cost);
   if (claims.reviewRunForReal === true) {
     const { total, key } = await reserveReviewRunForRealBuzzSpend(userId, claims.appBlockId, cost);

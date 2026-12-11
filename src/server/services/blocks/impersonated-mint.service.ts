@@ -78,7 +78,7 @@ export function mintRacedImpersonationCut(
   });
 }
 
-/** Writes the mint's audit row; false when no row was written, which refuses the mint. */
+/** False when no row was written; the caller must refuse the mint. */
 export async function recordImpersonatedMint(args: {
   impersonation: Impersonation;
   userId: number;

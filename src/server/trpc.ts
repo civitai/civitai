@@ -174,9 +174,8 @@ const t = initTRPC
 export const { router, middleware, createCallerFactory } = t;
 
 /**
- * Refuses an impersonated session. Put it ahead of a rate limit so a refusal is not counted. With
- * `staffOwnerVerb`, a moderator acting as a staff account on a listing that account owns may run
- * it, audited first (`admitStaffOwnerAction`).
+ * Put it ahead of a rate limit so a refusal is not counted. With `staffOwnerVerb`, an audited staff
+ * act-as owner action passes.
  */
 export const rejectImpersonation = (message: string, staffOwnerVerb?: StaffOwnerVerb) =>
   t.middleware(async ({ ctx, next, getRawInput }) => {

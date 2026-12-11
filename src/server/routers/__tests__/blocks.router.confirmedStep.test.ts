@@ -1934,6 +1934,13 @@ describe('STAFF ACT-AS — the spend reservation for an impersonated token', () 
       JSON.stringify({ scopes, budget })
     );
   }
+  const REFUSED = 'FORBIDDEN: staff_act_as_cap: this session cannot spend on this app';
+  // The caller sees one message whatever gate fired; the gate is only in the server log.
+  const loggedGate = () =>
+    loggingMock.logToAxiom.mock.calls
+      .map(([e]) => e as { name?: string; payload?: { gate?: string } })
+      .filter((e) => e.name === 'staff-act-as-spend-refused')
+      .map((e) => e.payload?.gate);
   async function spendAs(tokenClaims: ReturnType<typeof claims>, price: number) {
     h.authorize.mockImplementation(async () => tokenClaims);
     whatifPrice = { total: price };
@@ -1947,19 +1954,39 @@ describe('STAFF ACT-AS — the spend reservation for an impersonated token', () 
   beforeEach(() => {
     envMock.set({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [STAFF_A, STAFF_B] });
     redisMock.redis.get.mockImplementation((async (k: string) => store.get(k) ?? null) as never);
-    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue({ app: { userId: STAFF_A } } as never);
+    const owners: Record<string, number> = {
+      apb_test: STAFF_A,
+      apb_other: STAFF_A,
+      apb_b: STAFF_B,
+    };
+    dbMock.dbWrite.appBlock.findUnique.mockImplementation((async (args: {
+      where: { id: string };
+    }) => {
+      const userId = owners[args.where.id];
+      return userId === undefined ? null : { app: { userId } };
+    }) as never);
   });
   afterEach(() => envMock.reset());
 
   it('one ceiling per moderator across accounts: 1500 as A runs, 1500 more as B is refused', async () => {
     grant(STAFF_A, 'apb_test');
-    grant(STAFF_B, 'apb_test');
+    grant(STAFF_B, 'apb_b');
     expect(await spendAs(s(STAFF_A), 1500)).toBe('ran');
-    expect(await spendAs(s(STAFF_B), 1500)).toMatch(/staff_act_as_cap: .*2500 Buzz ceiling/);
+    expect(await spendAs(s(STAFF_B, 'apb_b'), 1500)).toMatch(
+      /staff_act_as_cap: .*2500 Buzz ceiling/
+    );
     expect(realSubmits()).toHaveLength(1);
     // The refused spend left both of its counters as they were.
     expect(store.get(MOD_CAP)).toBe('1500');
-    expect(Number(store.get(budgetKey(STAFF_B, 'apb_test')) ?? 0)).toBe(0);
+    expect(Number(store.get(budgetKey(STAFF_B, 'apb_b')) ?? 0)).toBe(0);
+  });
+
+  it('a grant as A cannot reach an app B owns, even though B is a staff account', async () => {
+    grant(STAFF_A, 'apb_b');
+    expect(await spendAs(s(STAFF_A, 'apb_b'), 500)).toBe(REFUSED);
+    expect(loggedGate()).toEqual(['owner']);
+    expect(realSubmits()).toHaveLength(0);
+    expect(keysWith('system:blocks:private-run-buzz-cap')).toEqual([]);
   });
 
   it('…and across apps for one account', async () => {
@@ -1981,16 +2008,16 @@ describe('STAFF ACT-AS — the spend reservation for an impersonated token', () 
   });
 
   it('no grant for this session and app: refused, nothing reserved', async () => {
-    expect(await spendAs(s(STAFF_A), 500)).toMatch(/no spend grant/);
+    expect(await spendAs(s(STAFF_A), 500)).toBe(REFUSED);
+    expect(loggedGate()).toEqual(['grant']);
     expect(realSubmits()).toHaveLength(0);
     expect(keysWith('system:blocks:private-run-buzz-cap')).toEqual([]);
   });
 
   it('a grant from another impersonation session does not carry over', async () => {
     grant(STAFF_A, 'apb_test');
-    expect(await spendAs(s(STAFF_A, 'apb_test', { impId: 'other_nonce' }), 500)).toMatch(
-      /no spend grant/
-    );
+    expect(await spendAs(s(STAFF_A, 'apb_test', { impId: 'other_nonce' }), 500)).toBe(REFUSED);
+    expect(loggedGate()).toEqual(['grant']);
   });
 
   it('an impersonated token that is not a staff act-as token has no budget to spend', async () => {
@@ -2004,7 +2031,8 @@ describe('STAFF ACT-AS — the spend reservation for an impersonated token', () 
   it('a moderator taken off the list mid-session is refused', async () => {
     grant(STAFF_A, 'apb_test');
     envMock.set({ STAFF_ACT_AS_MODERATORS: [] });
-    expect(await spendAs(s(STAFF_A), 500)).toMatch(/not an allowlisted pair/);
+    expect(await spendAs(s(STAFF_A), 500)).toBe(REFUSED);
+    expect(loggedGate()).toEqual(['pair']);
   });
 
   it.each([
@@ -2015,7 +2043,8 @@ describe('STAFF ACT-AS — the spend reservation for an impersonated token', () 
     async (_n, value) => {
       grant(STAFF_A, 'apb_test');
       h.impersonationBrake.mockResolvedValueOnce(value);
-      expect(await spendAs(s(STAFF_A), 500)).toMatch(/staff_act_as_cap: not enabled/);
+      expect(await spendAs(s(STAFF_A), 500)).toBe(REFUSED);
+      expect(loggedGate()).toEqual(['brake']);
       expect(realSubmits()).toHaveLength(0);
       expect(keysWith('system:blocks:private-run-buzz-cap')).toEqual([]);
     }
@@ -2024,7 +2053,8 @@ describe('STAFF ACT-AS — the spend reservation for an impersonated token', () 
   it('an app the staff accounts do not own is refused', async () => {
     grant(STAFF_A, 'apb_test');
     dbMock.dbWrite.appBlock.findUnique.mockResolvedValue({ app: { userId: 999 } } as never);
-    expect(await spendAs(s(STAFF_A), 500)).toMatch(/not a staff-owned app/);
+    expect(await spendAs(s(STAFF_A), 500)).toBe(REFUSED);
+    expect(loggedGate()).toEqual(['owner']);
   });
 
   it.each([

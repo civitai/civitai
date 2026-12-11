@@ -264,7 +264,7 @@ export type SubmitVersionParams = {
    * only queue one of an app they own or are an accepted editor of (`resolveAppAccess`).
    */
   submitterIsModerator: boolean;
-  /** Only the app's owner may queue a version of it; an accepted editor is refused. */
+  /** Only the app's owner may queue a version of it; an accepted editor and a new slug are refused. */
   ownerOnly?: boolean;
   /**
    * #4059 build provenance — an UNTRUSTED CLIENT CLAIM about the tree the bundle
@@ -352,6 +352,8 @@ export function staffPendingSubmitRefusal(slug: string): string {
 /** An on-behalf submit whose recorded owner is not the app's owner (or whose app is gone). */
 export const ON_BEHALF_OWNER_MISMATCH =
   "the app's owner is not the owner this update was submitted for; reload and retry";
+
+export const OWNER_ONLY_NEW_APP = 'a new app cannot be created while viewing as another user';
 
 /** What `fileSummary.onBehalf` records for a staff submit on the owner's behalf. */
 export type OnBehalfSubmission = {
@@ -1403,6 +1405,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     if (!(await mayShipAppVersion(existingApp.id, submittedByUserId, { ownerOnly })))
       throw new Error(appOwnedByAnotherUser(slug));
   }
+  if (!existingApp && ownerOnly) throw new Error(OWNER_ONLY_NEW_APP);
   // An editor ships in the owner's name, so the owner must have accepted too.
   const ownerUserId = existingApp
     ? await resolveAppTermsOwner(existingApp.id, existingApp.app?.userId)

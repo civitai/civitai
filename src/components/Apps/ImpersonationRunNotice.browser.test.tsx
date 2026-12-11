@@ -25,7 +25,9 @@ describe('ImpersonationRunNotice', () => {
     await renderWith({ user: USER, impersonatedBy: 5 } as unknown as Session);
     await expect
       .element(page.getByTestId('apps-run-impersonation-notice'))
-      .toHaveTextContent('Viewing as viewed-user — read-only');
+      .toHaveTextContent(
+        "Viewing as viewed-user — the app can't post for them, and can't write or spend unless you granted it a budget."
+      );
   });
 
   test('is absent on the user’s own session', async () => {

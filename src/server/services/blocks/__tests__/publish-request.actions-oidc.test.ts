@@ -55,7 +55,7 @@ vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOri
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-const { submitVersion, appOwnedByAnotherUser } = await import(
+const { submitVersion, appOwnedByAnotherUser, OWNER_ONLY_NEW_APP } = await import(
   '~/server/services/blocks/publish-request.service'
 );
 const { GithubActionsOidcRefusal } = await import(
@@ -352,6 +352,27 @@ describe('submitVersion — ownerOnly (a staff account acted as by a moderator)'
       submittedByUserId: OWNER_ID,
       submitterIsModerator: false,
       ownerOnly: true,
+    });
+    expect(result.publishRequestId).toMatch(/^pubreq_/);
+  });
+
+  it('a new slug is refused under ownerOnly, and nothing is uploaded', async () => {
+    await expect(
+      submitVersion({
+        bundleBuffer: await bundle(),
+        submittedByUserId: OWNER_ID,
+        submitterIsModerator: false,
+        ownerOnly: true,
+      })
+    ).rejects.toThrow(OWNER_ONLY_NEW_APP);
+    expect(m.putObject).not.toHaveBeenCalled();
+  });
+
+  it('control: the same new slug without ownerOnly is queued', async () => {
+    const result = await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: OWNER_ID,
+      submitterIsModerator: false,
     });
     expect(result.publishRequestId).toMatch(/^pubreq_/);
   });

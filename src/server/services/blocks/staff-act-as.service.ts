@@ -20,7 +20,7 @@ export type StaffActAsSubject = {
 
 export type StaffActAsGrant = { scopes: string[]; budget: number };
 
-/** Both server allowlists admit the pair. An unset or malformed list is empty. */
+/** An unset or malformed allowlist is empty, so the pair is refused. */
 export function isStaffActAsPair(moderatorId: number, userId: number): boolean {
   return (
     env.STAFF_ACT_AS_MODERATORS.includes(moderatorId) && env.STAFF_ACT_AS_ACCOUNTS.includes(userId)
@@ -36,14 +36,14 @@ export async function isImpersonationBrakeOn(moderatorId: number): Promise<boole
   );
 }
 
-/** The app's owner is a staff account. A missing app is not. */
-export async function isStaffOwnedApp(appBlockId: string): Promise<boolean> {
+/** The app's owner is this staff account, not merely some staff account. A missing app is not. */
+export async function isStaffOwnedApp(appBlockId: string, accountId: number): Promise<boolean> {
   // primary: guards a staff grant and a staff spend; an ownership change must refuse at once.
   const block = await dbWrite.appBlock.findUnique({
     where: { id: appBlockId },
     select: { app: { select: { userId: true } } },
   });
-  return !!block && env.STAFF_ACT_AS_ACCOUNTS.includes(block.app.userId);
+  return !!block && block.app.userId === accountId && env.STAFF_ACT_AS_ACCOUNTS.includes(accountId);
 }
 
 export function staffActAsGrantKey(
@@ -100,7 +100,7 @@ export async function writeStaffActAsGrant(
 }
 
 /**
- * The staff act-as grant a mint may sign for: the pair is allowlisted, the app is staff-owned
+ * The staff act-as grant a mint may sign for: the pair is allowlisted, the account owns the app
  * and this impersonation granted it. Null otherwise, and on any read failure.
  */
 export async function resolveStaffActAs(
@@ -109,7 +109,7 @@ export async function resolveStaffActAs(
 ): Promise<StaffActAsGrant | null> {
   if (!isStaffActAsPair(subject.impersonatedBy, subject.userId)) return null;
   try {
-    if (!(await isStaffOwnedApp(appBlockId))) return null;
+    if (!(await isStaffOwnedApp(appBlockId, subject.userId))) return null;
   } catch {
     return null;
   }
@@ -134,11 +134,6 @@ export function impersonatedMintScopes(
 const refuse = (message: string, code: 'FORBIDDEN' | 'BAD_REQUEST' = 'FORBIDDEN') =>
   new TRPCError({ code, message, cause: new Error('impersonation_refused') });
 
-/**
- * Admits a grant request from an impersonated session, or throws. The session's own parts,
- * both allowlists and the brake are read here, not trusted from the caller. Only scopes on the
- * staff list, a budget no higher than the moderator's ceiling, and no grant on another app.
- */
 type ImpersonatedSession = {
   impersonatedBy?: number | null;
   impExp?: number;
@@ -172,6 +167,7 @@ async function admitStaffSession(
   };
 }
 
+/** Reads the session parts, allowlists and brake itself rather than trusting the caller. */
 export async function admitStaffActAsGrant(
   session: ImpersonatedSession,
   input: {
@@ -201,16 +197,15 @@ export async function admitStaffActAsGrant(
 }
 
 /**
- * Records an admitted grant: the app must be staff-owned; the audit row is written first and a
- * missing row refuses; then the grant is stored for this impersonation only. The account's own
- * grant and consent rows are never written.
+ * The audit row is written first and a missing row refuses; the account's own grant and consent
+ * rows are never written.
  */
 export async function grantStaffActAs(
   subject: StaffActAsSubject & { budget: number },
   appBlockId: string,
   scopes: string[]
 ): Promise<{ ok: true; granted: string[]; buzzBudgetPerDay: number }> {
-  if (!(await isStaffOwnedApp(appBlockId))) {
+  if (!(await isStaffOwnedApp(appBlockId, subject.userId))) {
     throw refuse('This app is not available to act on while viewing as another user');
   }
   await recordOwnerAction(subject, 'grantScopes', {
@@ -248,7 +243,6 @@ async function recordOwnerAction(
   }
 }
 
-/** The owner actions a moderator may take while acting as a staff account. */
 export type StaffOwnerVerb =
   | 'invite'
   | 'remove'
@@ -289,10 +283,6 @@ export async function admitStaffOwnerAction(
   });
 }
 
-/**
- * The submit-version route's form: the session's parts, both allowlists and the brake, then the
- * audit row. The route then submits with `ownerOnly`, so only an app the account owns.
- */
 export async function admitStaffSubmitVersion(
   session: ImpersonatedSession,
   refusedMessage: string,

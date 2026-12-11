@@ -64,8 +64,9 @@ export const POST: RequestHandler = async ({ cookies, locals, url }) => {
   // already signed out by an earlier leg of the same logout.
   const caller = locals.session ?? (await signedOutCaller(readHubSession(cookies)?.value));
   await endDeviceSessions(caller, locals.deviceId);
-  // Signing out of an impersonation ends what it minted (App Block tokens included), as exit does. Unlike exit,
-  // a failed write doesn't stop the sign-out: refusing it would keep the impersonation session itself live.
+  // Signing out of an impersonation ends everything minted under this moderator's impersonations (App Block
+  // tokens included), as exit does. Unlike exit, a failed write doesn't stop the sign-out: refusing it would
+  // keep the impersonation session itself live.
   if (caller?.impersonatedBy != null) {
     const moderatorId = caller.impersonatedBy;
     await sessions.invalidateImpersonationsBy(moderatorId).catch((err) => {

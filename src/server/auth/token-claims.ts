@@ -18,7 +18,6 @@ export function decodeTokenClaim(token: string, field: string): number | undefin
   return typeof value === 'number' ? value : undefined;
 }
 
-/** Read a string claim (returns undefined if absent/non-string/undecodable). */
 export function decodeTokenStringClaim(token: string, field: string): string | undefined {
   const value = decodeTokenPayload(token)?.[field];
   return typeof value === 'string' ? value : undefined;

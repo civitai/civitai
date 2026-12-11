@@ -256,7 +256,8 @@ export interface BlockTokenClaims {
 
 /**
  * The impersonation claims are all present or all absent, well-formed, end no later than the
- * impersonation, sit on no other token kind, and carry only read scopes.
+ * impersonation, sit on no other token kind, and carry only read scopes (plus the staff act-as
+ * scopes on a `staffActAs` token).
  */
 function impersonationClaimsValid(claims: BlockTokenClaims): boolean {
   const { impersonatedBy, impExp, impId, staffActAs } = claims;
@@ -800,7 +801,6 @@ export const STAFF_ACT_AS_DOC_WRITE_OPS: ReadonlySet<string> = new Set([
   'deleteMine',
 ]);
 
-/** A refusal unless the token is not impersonated or `op` is one the token may run. */
 export function refuseImpersonatedDocOp(
   claims: Pick<BlockTokenClaims, 'impersonatedBy' | 'staffActAs'>,
   op: string | undefined
@@ -819,8 +819,7 @@ export function refuseImpersonatedDocOp(
 }
 
 /**
- * A staff act-as document write is admitted on its signed claim, then re-checked at use: the pair
- * still on both allowlists and the impersonation brake still on, as a staff spend is.
+ * Admitted on its signed claim, then re-checked at use: pair still allowlisted and brake still on.
  */
 async function refuseRevokedStaffActAsDocWrite(
   claims: Pick<BlockTokenClaims, 'impersonatedBy' | 'staffActAs' | 'sub'>,

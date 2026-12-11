@@ -104,7 +104,7 @@ type ReportModActivity = {
 
 type ImpersonateModActivity = {
   entityType: 'impersonate';
-  activity: 'on' | 'off' | 'app-token' | `impersonated-owner-action:${string}`; // off is currently not used
+  activity: 'on' | 'off' | 'app-token' | `impersonated-owner-action:${string}`; // 'off' is written by the auth hub, not here
 };
 
 type UserModActivity = {

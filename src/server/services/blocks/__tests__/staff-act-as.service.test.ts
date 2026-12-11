@@ -22,6 +22,7 @@ import {
 
 const MOD = 5;
 const STAFF = 900;
+const OTHER_STAFF = 901;
 const OTHER_MOD = 6;
 const REAL_USER = 4242;
 const APP = 'apb_staff';
@@ -153,6 +154,14 @@ describe('grantStaffActAs', () => {
     expect(await refusal(grantStaffActAs(admitted, APP, ['ai:write:budgeted']))).toBe('FORBIDDEN');
     expect(redisMock.redis.set).not.toHaveBeenCalled();
   });
+
+  it("refuses an app another staff account owns: only the viewed account's own apps", async () => {
+    setEnv({ STAFF_ACT_AS_ACCOUNTS: [STAFF, OTHER_STAFF] });
+    owner = OTHER_STAFF;
+    expect(await refusal(grantStaffActAs(admitted, APP, ['ai:write:budgeted']))).toBe('FORBIDDEN');
+    expect(redisMock.redis.set).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
 });
 
 describe('resolveStaffActAs', () => {
@@ -163,6 +172,12 @@ describe('resolveStaffActAs', () => {
   it('a new impersonation of the same account finds no grant', async () => {
     expect(await resolveStaffActAs({ ...SUBJECT, impId: 'imp-2' }, APP)).toBeNull();
     expect(await resolveStaffActAs({ ...SUBJECT, impExp: SUBJECT.impExp + 1 }, APP)).toBeNull();
+  });
+
+  it('a mint for an app another staff account owns finds no grant', async () => {
+    setEnv({ STAFF_ACT_AS_ACCOUNTS: [STAFF, OTHER_STAFF] });
+    owner = OTHER_STAFF;
+    expect(await resolveStaffActAs(SUBJECT, APP)).toBeNull();
   });
 
   it('a pair that leaves the allowlist loses the grant', async () => {
