@@ -3236,6 +3236,10 @@ model AppBlock {
   actionsRepository                String?   @map("actions_repository") // @no-type
   actionsRepositoryLinkedByUserId  Int?      @map("actions_repository_linked_by_user_id") // @no-type
   actionsRepositoryLinkedAt        DateTime? @map("actions_repository_linked_at") @db.Timestamptz(6) // @no-type
+  // The artifact digest the app serves after its last successful live deploy (see
+  // `AppBlockPublishRequest.shippedArtifactDigest`). Manual-apply and no-type (raw SQL only, in
+  // artifact-digest.service.ts); migration `20280120120000_app_block_artifact_digest`.
+  currentArtifactDigest            String?   @map("current_artifact_digest") // @no-type
 
   // F-E E3 marketplace browse metadata — platform-controlled, mod-assigned at
   // review (NOT manifest/publisher fields, to avoid SEO gaming + the SDK/npm
@@ -3583,6 +3587,15 @@ model AppBlockPublishRequest {
   actionsRunWorkflowRef          String? @map("actions_run_workflow_ref") // @no-type
   actionsRunRepositoryVisibility String? @map("actions_run_repository_visibility") // @no-type
   actionsRunId                   String? @map("actions_run_id") // @no-type
+  // ARTIFACT DIGEST of the built output (`~/shared/utils/app-artifact-digest`): the latest passed
+  // review build's, the review commit it was built from, the one frozen at approve (write-once in
+  // the database) and the live build's. Recorded and compared, not enforced. Manual-apply and
+  // no-type (raw SQL only, in artifact-digest.service.ts); migration
+  // `20280120120000_app_block_artifact_digest`.
+  reviewedArtifactDigest         String? @map("reviewed_artifact_digest") // @no-type
+  reviewedArtifactSourceSha      String? @map("reviewed_artifact_source_sha") // @no-type
+  approvedArtifactDigest         String? @map("approved_artifact_digest") // @no-type
+  shippedArtifactDigest          String? @map("shipped_artifact_digest") // @no-type
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   assistantTrace        AppPublishRequestTrace?

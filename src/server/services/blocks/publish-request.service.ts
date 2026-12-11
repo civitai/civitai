@@ -1,5 +1,10 @@
 import { appDisplayName } from '~/shared/utils/app-display-name';
 import {
+  carriedBuildDigests,
+  type BuildDigestEntry,
+  type ReviewArtifactDigestView,
+} from '~/shared/utils/app-artifact-digest';
+import {
   NO_LONGER_PENDING_REFUSAL,
   type ReplacedBy,
 } from '~/shared/utils/publish-request-replaced';
@@ -5986,6 +5991,12 @@ async function approveRequestUnderClaim(
     );
   }
 
+  // (6b') ARTIFACT DIGEST (flag `app-blocks-artifact-digest`): approve writes NOTHING. The
+  // request's reviewed digest stops changing once it is no longer pending
+  // (`recordReviewedArtifactDigest` writes pending rows only), so it is the non-binding
+  // approved-digest shadow the live comparison reads. 🔴 `approved_artifact_digest` (write-once,
+  // binding in a later phase) is left NULL until approve carries the digest the moderator saw.
+
   // (6c) APP STORAGE SCHEMA MIGRATIONS — the new manifest (and so every collection's new schema)
   // has been live on `app_blocks` since (3); run the plan computed above over the existing
   // production documents. Recorded synchronously, run in the background, resumed by the
@@ -6814,6 +6825,14 @@ export type ReviewPreviewDetail = {
   deferReason?: 'daily-limit' | 'counter-unreadable';
   /** The classified failure of the latest failed review build (`review-build-failure`). */
   buildFailure?: ReviewBuildFailureRecord;
+  /**
+   * ARTIFACT DIGEST (flag `app-blocks-artifact-digest`, `~/shared/utils/app-artifact-digest`): the
+   * output digests of this request's last passed review builds (newest last, bounded), and whether
+   * two builds of one commit produced different output (a warning only). Carried like the build
+   * gate (see {@link carriedVerification}), so a rebuild or a teardown keeps them.
+   */
+  buildDigests?: BuildDigestEntry[];
+  nondeterministicBuild?: true;
 };
 
 /** The failure of a review build, as stored on the preview detail. */
@@ -6840,18 +6859,28 @@ export type ReviewBuildFailureRecord = {
  */
 export function carriedVerification(
   previous: ReviewPreviewDetail | string | null | undefined
-): Pick<ReviewPreviewDetail, 'verifiedSha' | 'verifiedAt'> {
+): Pick<
+  ReviewPreviewDetail,
+  'verifiedSha' | 'verifiedAt' | 'buildDigests' | 'nondeterministicBuild'
+> {
   const prev =
     typeof previous === 'string' || previous == null ? parseReviewDetail(previous) : previous;
+  // The artifact-digest history goes with the build gate: it is a fact about this request's passed
+  // builds. Absent keys add nothing, so a detail without them is carried exactly as before.
+  const digests = carriedBuildDigests(prev as Record<string, unknown>);
   if (typeof prev.verifiedSha !== 'string' || !/^[0-9a-f]{40}$/.test(prev.verifiedSha)) return {};
   return {
     verifiedSha: prev.verifiedSha,
     ...(typeof prev.verifiedAt === 'string' ? { verifiedAt: prev.verifiedAt } : {}),
+    ...digests,
   };
 }
 
 /** What a build-slot claim carries into the new build's detail. */
-export type ReviewBuildCarry = Pick<ReviewPreviewDetail, 'verifiedSha' | 'verifiedAt' | 'attempt'>;
+export type ReviewBuildCarry = Pick<
+  ReviewPreviewDetail,
+  'verifiedSha' | 'verifiedAt' | 'attempt' | 'buildDigests' | 'nondeterministicBuild'
+>;
 
 /** Pack a ReviewPreviewDetail into the deploy_detail string column. */
 function packReviewDetail(detail: ReviewPreviewDetail): string {
@@ -7612,13 +7641,17 @@ export async function getReviewRequestById(publishRequestId: string): Promise<{
   // slug-joined store-listing facts the review surfaces render).
   const { status, sourceCommit, sourceDirty, deployState, deployDetail, ...rest } = r;
   const { readActionsRunSourcesForRender } = await import('./actions-run-source.service');
-  const [listingFacts, actionsRuns] = await Promise.all([
+  const [listingFacts, actionsRuns, artifactDigest] = await Promise.all([
     listingFactsForRequests([r as ListingJoinSubject]),
     readActionsRunSourcesForRender(dbRead, [r.id]),
+    readReviewArtifactDigestView(r.id, deployDetail),
   ]);
   const request = {
     ...rest,
     ...listingFacts(r.id),
+    // ARTIFACT DIGEST (flag `app-blocks-artifact-digest`): absent when the flag is off or nothing
+    // is recorded, so the response is then exactly what it was before.
+    ...(artifactDigest ? { artifactDigest } : {}),
     sourceProvenance: reviewSourceProvenance({ sourceCommit, sourceDirty }, actionsRuns.get(r.id)),
     // Same projections as listPendingRequests.
     previewBootCheck: reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail)),
@@ -7636,6 +7669,32 @@ export async function getReviewRequestById(publishRequestId: string): Promise<{
       !r.bundleSha256 && r.forgejoCommitSha ? repoCommitUrl(r.slug, r.forgejoCommitSha) : null,
   };
   return { mode, request };
+}
+
+/**
+ * The moderator's artifact-digest view of one request (flag `app-blocks-artifact-digest`): the
+ * stored digests plus the non-determinism warning the review detail carries. Null when the flag
+ * is off, nothing is recorded, or anything fails: a digest line never takes the review page down.
+ */
+async function readReviewArtifactDigestView(
+  publishRequestId: string,
+  deployDetail: string | null
+): Promise<ReviewArtifactDigestView | null> {
+  try {
+    const { isAppBlocksArtifactDigestEnabled } = await import('~/server/services/app-blocks-flag');
+    if (!(await isAppBlocksArtifactDigestEnabled())) return null;
+    const { readArtifactDigests, toReviewArtifactDigestView } = await import(
+      './artifact-digest.service'
+    );
+    const { dbRead } = await import('~/server/db/client');
+    const stored = await readArtifactDigests(dbRead, [publishRequestId]);
+    return toReviewArtifactDigestView(
+      stored.get(publishRequestId),
+      parseReviewDetail(deployDetail).nondeterministicBuild === true
+    );
+  } catch {
+    return null;
+  }
 }
 
 export type MintReviewBlockTokenResult = {
