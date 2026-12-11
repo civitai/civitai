@@ -82,6 +82,7 @@ export const DOC_STORE_MOD_ACTIONS = {
   unhide: 'storage-doc-unhide',
   delete: 'storage-doc-delete',
   dismiss: 'storage-doc-dismiss',
+  release: 'storage-doc-release',
 } as const;
 
 export class DocStoreModerationError extends Error {
@@ -733,9 +734,14 @@ export async function deleteModeratedDoc(input: {
   return audited(
     { ...input, app, action: 'delete', expectedRevision: input.revision },
     async (ifRevision) =>
-      getDocStoreModeration().delete(app.appBlockId, MOD_NS, input.collection, input.key, {
-        ifRevision,
-      }),
+      getDocStoreModeration().delete(
+        app.appBlockId,
+        MOD_NS,
+        input.collection,
+        input.key,
+        input.actorUserId,
+        { ifRevision }
+      ),
     (before) => hideStoreCard(app.appBlockId, before, input.actorUserId)
   );
 }
@@ -777,4 +783,88 @@ export async function dismissModeratedDocReports(input: {
         ifRevision,
       })
   );
+}
+
+/** The keys a moderator deleted in one app, newest first, with who authored and closed each. */
+export async function listClosedDocKeys(input: { appBlockId: string }) {
+  const app = await resolveApp(input.appBlockId);
+  const rows = await getDocStoreModeration().listClosed(app.appBlockId, MOD_NS, {
+    limit: MOD_QUEUE_PER_APP + 1,
+  });
+  const page = rows.slice(0, MOD_QUEUE_PER_APP);
+  const names = await usernames(page.flatMap((r) => [r.authorUid, r.closedBy]));
+  return {
+    appBlockId: app.appBlockId,
+    appSlug: app.slug,
+    truncated: rows.length > MOD_QUEUE_PER_APP,
+    items: page.map((r) => ({
+      collection: r.collection,
+      key: r.key,
+      closedAt: r.closedAt,
+      closedBy: { userId: r.closedBy, username: names.get(r.closedBy) ?? null },
+      author: {
+        userId: r.authorUid,
+        username: r.authorUid === null ? null : names.get(r.authorUid) ?? null,
+      },
+    })),
+  };
+}
+
+/**
+ * Reopen a key a moderator deleted, so the app can create it again. Audited like the other
+ * actions: the row is written first, and a key that is not closed is refused (`doc_not_found`).
+ */
+export async function releaseClosedDocKey(input: {
+  actorUserId: number;
+  appBlockId: string;
+  collection: string;
+  key: string;
+  reason: string;
+}) {
+  const app = await resolveApp(input.appBlockId);
+  const { collection, key } = input;
+  const id = newAppListingModerationEventId();
+  await dbWrite.appListingModerationEvent.create({
+    data: {
+      id,
+      appListingId: app.appListingId,
+      slug: app.slug,
+      action: DOC_STORE_MOD_ACTIONS.release,
+      actorUserId: input.actorUserId,
+      reason: input.reason,
+      detail: `release shared document key ${collection}/${key} in ${app.slug}`,
+      before: { appBlockId: app.appBlockId, ns: MOD_NS, collection, key } as Prisma.InputJsonValue,
+    },
+  });
+  let released;
+  try {
+    released = await getDocStoreModeration().release(app.appBlockId, MOD_NS, collection, key);
+  } catch (err) {
+    await dbWrite.appListingModerationEvent
+      .update({
+        where: { id },
+        data: {
+          after: {
+            outcome: isDocStoreError(err) ? 'failed' : 'unknown',
+            error: err instanceof Error ? err.message : String(err),
+            failedAt: new Date().toISOString(),
+          } as Prisma.InputJsonValue,
+        },
+      })
+      .catch(() => undefined);
+    if (isDocStoreError(err, 'not_found')) throw new DocStoreModerationError('doc_not_found');
+    throw err;
+  }
+  const after = {
+    outcome: 'applied',
+    closedAt: released.closedAt.toISOString(),
+    closedBy: released.closedBy,
+    authorUserId: released.authorUid,
+    completedAt: new Date().toISOString(),
+  };
+  // Best-effort: the key is open; failing here would report that it was not.
+  await dbWrite.appListingModerationEvent
+    .update({ where: { id }, data: { after: after as Prisma.InputJsonValue } })
+    .catch(() => undefined);
+  return { released: true as const, auditEventId: id };
 }

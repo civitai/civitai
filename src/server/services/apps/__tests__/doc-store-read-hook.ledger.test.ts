@@ -75,8 +75,8 @@ const FACET_METHODS: Record<string, { read: string[]; other: string[] }> = {
     ],
   },
   DocStoreModeration: {
-    read: ['get', 'listByApp', 'listReported'],
-    other: ['delete', 'dismissReports', 'setHidden'],
+    read: ['get', 'listByApp', 'listClosed', 'listReported'],
+    other: ['delete', 'dismissReports', 'release', 'setHidden'],
   },
   DocStoreRater: {
     read: ['getForRating', 'listUnrated'],
@@ -191,6 +191,8 @@ const SITES: Record<string, { n: number; kind: Kind }> = {
     n: 1,
     kind: 'notViewer',
   },
+  [`src/server/services/apps/doc-store-moderation.service.ts listClosedDocKeys DocStoreModeration.listClosed`]:
+    { n: 1, kind: 'notViewer' },
   [`src/server/services/apps/doc-rater-subject.ts loadAppDocSubjects DocStoreRater.getForRating`]: {
     n: 1,
     kind: 'notViewer',

@@ -142,7 +142,7 @@ afterAll(async () => {
 
 async function reset() {
   await harness.raw(
-    `TRUNCATE appdata.doc, appdata.doc_index, appdata.doc_mark, appdata.doc_tomb,
+    `TRUNCATE appdata.doc, appdata.doc_index, appdata.doc_mark, appdata.doc_tomb, appdata.doc_closed,
        appdata.usage_app, appdata.usage_user`
   );
   audit = [];
@@ -257,6 +257,8 @@ describe('access: session moderators only', () => {
       ['get', () => c.get(target)],
       ['setHidden', () => c.setHidden({ ...target, hidden: true, reason: 'abuse report' })],
       ['delete', () => c.delete({ ...target, reason: 'abuse report' })],
+      ['listClosed', () => c.listClosed({ appBlockId: APP_A.id })],
+      ['release', () => c.release({ ...target, reason: 'abuse report' })],
       ['listByApp', () => c.listByApp({ appBlockId: APP_A.id, collection: 'posts' })],
       [
         'bulkHideByAuthor',
@@ -680,6 +682,50 @@ describe('setHidden / delete: effects through the app reads, and the audit trail
     expect(audit).toEqual([]);
   });
 
+  it('a deleted key is listed as closed until a moderator releases it; the release is audited', async () => {
+    await seedQueue();
+    await caller().delete({ ...A1, reason: 'illegal content' });
+    await expect(
+      h.store.put(v(APP_A), POSTS, 'a1', { status: 'open', score: 5 })
+    ).rejects.toMatchObject({ code: 'moderator_removed' });
+    expect((await caller().listClosed({ appBlockId: APP_A.id })).items).toEqual([
+      {
+        collection: 'posts',
+        key: 'a1',
+        closedAt: expect.any(Date),
+        closedBy: { userId: MOD.id, username: `user${MOD.id}` },
+        author: { userId: VIEWER_1, username: `user${VIEWER_1}` },
+      },
+    ]);
+
+    expect(await caller().release({ ...A1, reason: 'reviewed on appeal' })).toMatchObject({
+      released: true,
+    });
+    expect(audit.map((r) => [r.action, r.after?.outcome])).toEqual([
+      ['storage-doc-delete', 'applied'],
+      ['storage-doc-release', 'applied'],
+    ]);
+    expect(audit[1]).toMatchObject({
+      actorUserId: MOD.id,
+      reason: 'reviewed on appeal',
+      before: { appBlockId: APP_A.id, collection: 'posts', key: 'a1' },
+      after: { closedBy: MOD.id, authorUserId: VIEWER_1 },
+    });
+    expect((await caller().listClosed({ appBlockId: APP_A.id })).items).toEqual([]);
+    expect(await h.store.put(v(APP_A), POSTS, 'a1', { status: 'open' })).toMatchObject({
+      version: 1,
+    });
+
+    // A key that is not closed: NOT_FOUND, and the audit row says it failed.
+    await expect(caller().release({ ...A1, reason: 'reviewed on appeal' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(audit[2]).toMatchObject({
+      action: 'storage-doc-release',
+      after: { outcome: 'failed' },
+    });
+  });
+
   it('when the audit row cannot be written, nothing is hidden or deleted', async () => {
     await seedQueue();
     mockWrite.appListingModerationEvent.create.mockRejectedValue(
@@ -738,7 +784,8 @@ describe('setHidden / delete: effects through the app reads, and the audit trail
       { ifRevision: audit[0].before.revision },
       { ifRevision: audit[1].before.revision },
     ]);
-    expect(del.mock.calls.map((c) => c[4])).toEqual([{ ifRevision: audit[2].before.revision }]);
+    expect(del.mock.calls.map((c) => c[4])).toEqual([MOD.id]);
+    expect(del.mock.calls.map((c) => c[5])).toEqual([{ ifRevision: audit[2].before.revision }]);
     // Unhide moved the revision, so each action carried its own snapshot's.
     expect(audit[2].before.revision).not.toBe(audit[0].before.revision);
   });

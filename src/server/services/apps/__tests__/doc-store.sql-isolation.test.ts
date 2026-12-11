@@ -189,7 +189,7 @@ describe('doc-store.ts SQL', () => {
   it('finds the statements (positive control: the extractor sees the module SQL)', () => {
     const refs = literals.flatMap((l) => [
       ...l.text.matchAll(
-        /appdata\.(doc|doc_index|doc_tally|doc_mark|doc_tomb|mark_head|maint_run|usage_app|usage_user)\b/g
+        /appdata\.(doc|doc_closed|doc_index|doc_tally|doc_mark|doc_tomb|mark_head|maint_run|usage_app|usage_user)\b/g
       ),
     ]);
     expect(literals.length).toBeGreaterThanOrEqual(25);
@@ -246,9 +246,10 @@ describe('review maintenance and account-wipe enumeration are confined to their 
     });
     expect(maint.map((n) => owner(n, 'variable')).sort()).toEqual([
       'SQL_REVIEW_APP_IDS',
-      // One delete per appdata table the store names (the maintenance runs' `maint_run`
-      // included; the retired `doc_tally` and `mark_head` are not deleted from any more).
-      ...Array(7).fill('SQL_REVIEW_PURGE'),
+      // One delete per appdata table the store names (the maintenance runs' `maint_run` and
+      // the closed keys' `doc_closed` included; the retired `doc_tally` and `mark_head` are not
+      // deleted from any more).
+      ...Array(8).fill('SQL_REVIEW_PURGE'),
     ]);
   });
 
@@ -295,6 +296,8 @@ describe('review maintenance and account-wipe enumeration are confined to their 
       'server/services/apps/migrations/20261122120000_appdata_mark_head.sql',
       // So does the maintenance-run table.
       'server/services/apps/migrations/20261123120000_appdata_maint_run.sql',
+      // And the closed-keys table.
+      'server/services/apps/migrations/20261210143000_appdata_doc_closed.sql',
     ]);
   });
 
@@ -530,13 +533,15 @@ describe('only the doc-store module touches the appdata tables', () => {
     'server/services/apps/migrations/20261123120000_appdata_maint_run.sql',
     // The partial index of unstamped documents (DDL only; its rollback names only the index).
     'server/services/apps/migrations/20261130120000_appdata_doc_unstamped_idx.sql',
+    'server/services/apps/migrations/20261210143000_appdata_doc_closed.down.sql',
+    'server/services/apps/migrations/20261210143000_appdata_doc_closed.sql',
     // Marks every document of the serve-time app stamped for the approve guard's control case.
     'server/services/blocks/__tests__/publish-request.storage-hooks.approve.test.ts',
     // Sets an item's rating columns directly (no rater yet) for the card-path cases.
     'server/services/blocks/__tests__/shared-item-doc-store.pglite.test.ts',
   ];
   const PATTERN =
-    /appdata\.(doc|doc_index|doc_tally|doc_mark|doc_tomb|mark_head|maint_run|usage_app|usage_user)\b|SCHEMA (IF (NOT )?EXISTS )?appdata\b/;
+    /appdata\.(doc|doc_closed|doc_index|doc_tally|doc_mark|doc_tomb|mark_head|maint_run|usage_app|usage_user)\b|SCHEMA (IF (NOT )?EXISTS )?appdata\b/;
 
   function walk(dir: string, out: string[]) {
     for (const name of readdirSync(dir)) {
