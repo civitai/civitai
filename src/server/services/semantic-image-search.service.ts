@@ -115,12 +115,7 @@ export async function searchSemanticImages({
    * Search by uploaded image: the upload's scanned level and the URL to embed, from an upload that
    * passed the scan gate. Replaces `imageId` and `query`.
    */
-  uploadAnchor?: {
-    nsfwLevel: number;
-    imageUrl: string;
-    /** Passed with no age check: searched at PG only, whatever the viewer asked for. */
-    pgOnly?: boolean;
-  };
+  uploadAnchor?: { nsfwLevel: number; imageUrl: string };
 }) {
   const user = searchViewer(sessionUser, asModerator);
   let browsingLevel = resolveSemanticBrowsingLevel(
@@ -270,7 +265,6 @@ export async function searchSemanticImages({
   if (uploadAnchor && collection === 'videos')
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Search by upload covers images only' });
   if (uploadAnchor) {
-    if (uploadAnchor.pgOnly) level = NsfwLevel.PG;
     // An upload is never served, so no visibility check refuses it: refuse a level the viewer
     // (already capped to the domain) may not see here.
     if (!Flags.intersects(level, uploadAnchor.nsfwLevel))

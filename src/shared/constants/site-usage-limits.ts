@@ -26,6 +26,8 @@ const rolling = (seconds: number): UsageLimitWindow => ({ type: 'rolling', secon
 const BLOCK_USER_MESSAGE = "You're blocking users too quickly. Please try again later.";
 
 export const SEARCH_UPLOAD_CAPACITY_MESSAGE = 'Search by image is busy right now. Try again later.';
+export const SEARCH_UPLOAD_USER_DAILY_MESSAGE =
+  "You've reached today's search-by-image limit. Try again tomorrow.";
 
 /**
  * A listed entry: counted in `bucketKey`, a row on `/api/v1/me/limits`. On the Usage page it sits
@@ -419,14 +421,15 @@ export const siteUsageLimitDefs = [
     ...listed('imageSearchUpload:search'),
   },
   {
-    // Counts moderators too, so it is not listed.
+    // Counts moderators too, so it is not listed. Everyone else reaches search.image-uploads-daily
+    // first, so in practice this is the moderators' cap.
     id: 'search.image-uploads-user-daily',
     area: 'search',
     kind: 'abuse',
-    label: 'Search by image uploads per day, moderators included',
+    label: "Moderators' search by image uploads per day",
     window: rolling(DAY),
     base: 100,
-    message: SEARCH_UPLOAD_CAPACITY_MESSAGE,
+    message: SEARCH_UPLOAD_USER_DAILY_MESSAGE,
   },
   {
     id: 'search.image-searches-user-daily',
@@ -435,6 +438,25 @@ export const siteUsageLimitDefs = [
     label: 'Search by image result pages per day, moderators included',
     window: rolling(DAY),
     base: 1000,
+    message: SEARCH_UPLOAD_USER_DAILY_MESSAGE,
+  },
+  {
+    // One bucket for every viewer, so it is not listed.
+    id: 'search.image-uploads-site-daily',
+    area: 'search',
+    kind: 'abuse',
+    label: 'Search by image uploads per day, whole site',
+    window: rolling(DAY),
+    base: 5000,
+    message: SEARCH_UPLOAD_CAPACITY_MESSAGE,
+  },
+  {
+    id: 'search.image-searches-site-daily',
+    area: 'search',
+    kind: 'abuse',
+    label: 'Search by image result pages per day, whole site',
+    window: rolling(DAY),
+    base: 10_000,
     message: SEARCH_UPLOAD_CAPACITY_MESSAGE,
   },
   {
