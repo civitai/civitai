@@ -154,10 +154,11 @@ func TestCommentSectionMusicFlagContext(t *testing.T) {
 }
 
 // A comment-entity-other hand-back is counted by the entity type it named, bounded to the enum
-// (feed_go_comment_section_entity_other_total); an image or model section, and a hand-back for another
-// reason, count nothing. Every label is seeded at 0.
+// (feed_go_comment_section_entity_other_total); a model section (the case's own, served), and a
+// hand-back for another reason, count nothing. Every label is seeded at 0.
 func TestCommentSectionEntityOtherCounted(t *testing.T) {
-	g, c := commentRouteCaseNamed(t, "image-music-on")
+	// Any signed-in case's server: the inputs below are the test's own.
+	g, c := commentRouteCaseNamed(t, "model-first-page")
 	reg := prometheus.NewRegistry()
 	s, _, _, _ := commentRouteServer(t, reg, g, c)
 	for _, in := range []string{
@@ -166,8 +167,8 @@ func TestCommentSectionEntityOtherCounted(t *testing.T) {
 		`{"json":{"entityType":"article","entityId":10}}`,
 		`{"json":{"entityType":"bogus","entityId":10}}`,
 		`{"json":{"entityType":7,"entityId":10}}`,
-		`{"json":{"entityType":"image","entityId":12}}`,
-		`{"json":{"entityType":"model","entityId":3,"limit":1}}`,
+		`{"json":{"entityType":"model","entityId":3,"sort":"Oldest"}}`,
+		`{"json":{"entityType":"image","entityId":12,"limit":1}}`,
 	} {
 		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+ProcedureCommentSection+"?input="+url.QueryEscape(in), nil)
 		r.Header.Set("Origin", "https://site.example")
