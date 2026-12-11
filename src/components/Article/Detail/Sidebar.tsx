@@ -46,6 +46,10 @@ export function Sidebar({ articleId, attachments, creator, hiddenNotice }: Props
       style={{
         position: 'sticky',
         top: 'calc(var(--header-height) + var(--mantine-spacing-md))',
+        maxHeight:
+          'calc(100dvh - var(--header-height) - var(--footer-height, 0px) - 2 * var(--mantine-spacing-md))',
+        overflowY: 'auto',
+        overscrollBehavior: 'contain',
       }}
     >
       <Stack>
