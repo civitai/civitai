@@ -723,8 +723,11 @@ describe('getUnshownContentImages', () => {
     expect(await getUnshownContentImages({ id: ARTICLE, userId: CALLER })).toEqual([KEY]);
   });
 
-  it('names nothing while the upload request log cannot be read', async () => {
+  it('names nothing while either upload store cannot be read', async () => {
     holder.logDown = true;
+    expect(await getUnshownContentImages({ id: ARTICLE, userId: CALLER })).toEqual([]);
+    holder.logDown = false;
+    redisMock.redis.mGet.mockRejectedValueOnce(new Error('down'));
     expect(await getUnshownContentImages({ id: ARTICLE, userId: CALLER })).toEqual([]);
   });
 

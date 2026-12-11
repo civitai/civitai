@@ -303,7 +303,7 @@ export const articleRouter = router({
     .query(({ input, ctx }) =>
       getArticleScanStatus({ ...input, viewerIsModerator: actsAsModerator(ctx) })
     ),
-  // Owner only: which of their body images readers aren't shown, so the editor can ask for a re-upload.
+  // Owner only; the service refuses anyone else.
   getUnshownContentImages: protectedProcedure
     .meta({ requiredScope: TokenScope.ArticlesRead })
     .input(getByIdSchema)
