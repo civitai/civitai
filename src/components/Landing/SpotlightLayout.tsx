@@ -13,8 +13,9 @@ const spotlightColumns = (count: number) => Math.min(2 + Math.ceil((count - 1) /
 
 /**
  * A landing page's Featured hero. At `md` and up: fixed fifth-width columns (so a tile is the same
- * size on every page) of a section at most 1600px wide and centred (square tiles would otherwise grow
- * taller with the screen), the first item as a big tile beside the rest, two per column (a 3x2 grid at
+ * size on every page) of a section at most 1664px wide and centred (square tiles would otherwise grow
+ * taller with the screen; 1664 is five model-card feed columns, so the hero lines up with the feed
+ * until the feed steps wider), the first item as a big tile beside the rest, two per column (a 3x2 grid at
  * 7), every small tile square, so an odd number leaves the last column's lower cell empty. Below
  * `md`: one hero tile plus a thumbnail strip of every item, auto-advancing until touched, hovered or
  * focused.
@@ -61,7 +62,7 @@ export function SpotlightLayout<T extends SpotlightLayoutItem>({
   return (
     <section
       aria-label="Featured"
-      className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 max-md:gap-2.5"
+      className="mx-auto flex w-full max-w-[1664px] flex-col gap-5 max-md:gap-2.5"
     >
       <div
         // 80px = the four gap-5 gaps; keep in step with the gap.

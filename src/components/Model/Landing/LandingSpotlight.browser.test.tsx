@@ -228,7 +228,7 @@ describe('LandingSpotlight', () => {
     expect(getComputedStyle(grid).gridTemplateColumns.split(' ')).toHaveLength(5);
   });
 
-  test('on a wide screen the hero stops growing at 1600px, centred', async () => {
+  test('on a wide screen the hero stops growing at 1664px, centred', async () => {
     await page.viewport(2560, 1440);
     await show(Array.from({ length: 7 }, (_, i) => makeItem(i + 1)));
     await expect.element(page.getByRole('heading', { name: 'Spotlight 1' })).toBeVisible();
@@ -236,8 +236,8 @@ describe('LandingSpotlight', () => {
     const section = page.getByRole('region', { name: 'Featured' }).element();
     const box = section.getBoundingClientRect();
     const parent = section.parentElement!.getBoundingClientRect();
-    expect(parent.width).toBeGreaterThan(1600);
-    expect(Math.round(box.width)).toBe(1600);
+    expect(parent.width).toBeGreaterThan(1664);
+    expect(Math.round(box.width)).toBe(1664);
     expect(Math.round(box.left - parent.left)).toBe(Math.round(parent.right - box.right));
     const tile = document
       .querySelector<HTMLElement>('[data-testid="spotlight-hero"]')!
