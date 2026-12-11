@@ -62,9 +62,6 @@ export async function getUserApiKeysHandler({
   return apiKeys;
 }
 
-/** A key made while impersonating outlives the impersonation, so it expires on its own. */
-const IMPERSONATED_API_KEY_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
-
 export async function addApiKeyHandler({
   ctx,
   input,
@@ -73,20 +70,10 @@ export async function addApiKeyHandler({
   input: AddAPIKeyInput;
 }) {
   const { user } = ctx;
-  const impersonated = ctx.impersonatedBy != null;
-  // A moderator's key acts as a moderator, which an impersonation never may (see isMod).
-  if (impersonated && user.isModerator)
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: "API keys can't be created for a moderator account while impersonating",
-    });
+  if (ctx.impersonatedBy != null) await assertNotModeratorAccount(user.id);
   await assertAccountNotRestricted(user.id, user);
   const apiKey = await mintApiKey(
-    {
-      ...input,
-      userId: user.id,
-      ...(impersonated ? { maxAge: IMPERSONATED_API_KEY_MAX_AGE_SECONDS } : {}),
-    },
+    { ...input, userId: user.id },
     { refusalMessage: RESTRICTED_ACCOUNT_MESSAGE, logName: 'add-api-key-closed-account-expire' }
   );
   if (ctx.impersonatedBy != null)
@@ -97,8 +84,26 @@ export async function addApiKeyHandler({
 }
 
 /**
- * Records which moderator created a key while impersonating its owner. A key whose audit row cannot be
- * written is deleted again, so none is left unattributed.
+ * A key on a moderator account acts as a moderator, which an impersonation never may (see isMod).
+ * Read from the account: an impersonated session's user always has `isModerator` false.
+ */
+async function assertNotModeratorAccount(userId: number) {
+  // primary: decides whether a credential is minted.
+  const account = await dbWrite.user.findUnique({
+    where: { id: userId },
+    select: { isModerator: true },
+  });
+  if (account?.isModerator)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: "API keys can't be created for a moderator account while impersonating",
+    });
+}
+
+/**
+ * A key whose audit row cannot be written is deleted again, so none is left unattributed. The
+ * system-account route (api-routes/admin/system-account-api-key.ts) audits its mints the same way
+ * but keeps the key when the audit fails.
  */
 async function auditImpersonatedMint(
   moderatorId: number,
@@ -107,17 +112,18 @@ async function auditImpersonatedMint(
   apiKey: string
 ) {
   const hash = generateSecretHash(apiKey);
+  let apiKeyId: number | undefined;
   try {
     // primary: the key was inserted a moment ago.
-    const { id } = await dbWrite.apiKey.findUniqueOrThrow({
+    ({ id: apiKeyId } = await dbWrite.apiKey.findUniqueOrThrow({
       where: { key: hash },
       select: { id: true },
-    });
+    }));
     await trackModActivity(moderatorId, {
       entityType: 'user',
       activity: 'mintApiKeyWhileImpersonating',
       entityId: userId,
-      details: { apiKeyId: String(id), name },
+      details: { apiKeyId: String(apiKeyId), name },
     });
   } catch (error) {
     // Should the delete fail too, this line is the only record of the key.
@@ -127,6 +133,7 @@ async function auditImpersonatedMint(
         name: 'impersonated-api-key-unaudited',
         userId,
         moderatorId,
+        payload: { apiKeyId },
         error: safeError(deleteError),
       })
     );

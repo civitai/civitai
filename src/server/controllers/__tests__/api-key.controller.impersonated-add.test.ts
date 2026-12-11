@@ -8,15 +8,20 @@ const USER_ID = 31;
 const MODERATOR_ID = 5;
 const OPEN = { muted: false, mutedAt: null, bannedAt: null, deletedAt: null };
 
-type KeyRow = { id: number; userId: number; key: string; expiresAt?: Date };
+type KeyRow = { id: number; userId: number; key: string };
 let keys: KeyRow[] = [];
 type ModActivityRow = { userId: number; activity: string; entityId: number[]; details: unknown };
 let modActivity: ModActivityRow[] = [];
 
-function add(impersonatedBy?: number, { isModerator = false } = {}) {
+// As the real session builds it: an impersonated user never carries isModerator.
+function givenModeratorAccount() {
+  dbMock.dbWrite.user.findUnique.mockResolvedValue({ ...OPEN, isModerator: true } as never);
+}
+
+function add(impersonatedBy?: number) {
   return addApiKeyHandler({
     ctx: {
-      user: { id: USER_ID, muted: false, mutedAt: null, isModerator },
+      user: { id: USER_ID, muted: false, mutedAt: null, isModerator: false },
       ...(impersonatedBy != null ? { impersonatedBy } : {}),
     } as never,
     input: { name: 'dev key', tokenScope: 1n } as never,
@@ -92,9 +97,6 @@ describe('apiKey.add while a moderator is impersonating', () => {
   it('creates the key and records the moderator, the account and the key', async () => {
     await expect(add(MODERATOR_ID)).resolves.toEqual(expect.any(String));
     expect(keys).toEqual([expect.objectContaining({ id: 100, userId: USER_ID })]);
-    const days = (keys[0].expiresAt!.getTime() - Date.now()) / 86_400_000;
-    expect(days).toBeGreaterThan(29.9);
-    expect(days).toBeLessThanOrEqual(30);
     expect(modActivity).toEqual([
       {
         userId: MODERATOR_ID,
@@ -112,22 +114,31 @@ describe('apiKey.add while a moderator is impersonating', () => {
     expect(keys).toEqual([]);
   });
 
+  it('still fails, not with the delete error, when the delete fails too', async () => {
+    dbMock.dbWrite.$executeRaw.mockRejectedValue(new Error('primary unavailable'));
+    dbMock.dbWrite.apiKey.findMany.mockRejectedValue(new Error('delete failed'));
+    await expect(add(MODERATOR_ID)).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+  });
+
   it('refuses a moderator account, creating nothing', async () => {
-    await expect(add(MODERATOR_ID, { isModerator: true })).rejects.toMatchObject({
+    givenModeratorAccount();
+    await expect(add(MODERATOR_ID)).rejects.toMatchObject({
       code: 'FORBIDDEN',
+      message: "API keys can't be created for a moderator account while impersonating",
     });
     expect(keys).toEqual([]);
     expect(modActivity).toEqual([]);
   });
 
-  it("CONTROL: the user's own session creates a key that does not expire and records nothing", async () => {
+  it("CONTROL: the user's own session creates a key and records nothing", async () => {
     await expect(add()).resolves.toEqual(expect.any(String));
-    expect(keys).toEqual([expect.objectContaining({ expiresAt: undefined })]);
+    expect(keys).toHaveLength(1);
     expect(modActivity).toEqual([]);
   });
 
   it("CONTROL: a moderator's own session still creates a key", async () => {
-    await expect(add(undefined, { isModerator: true })).resolves.toEqual(expect.any(String));
+    givenModeratorAccount();
+    await expect(add()).resolves.toEqual(expect.any(String));
     expect(keys).toHaveLength(1);
   });
 });

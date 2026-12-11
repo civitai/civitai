@@ -126,7 +126,7 @@ type UserModActivity = {
     | 'revokeTimedMute'
     | 'createSystemAccount'
     | 'mintSystemAccountApiKey'
-    // A moderator impersonating the account created an API key for it. `details` names the key.
+    // `userId` is the impersonating moderator; `details` is { apiKeyId, name }.
     | 'mintApiKeyWhileImpersonating'
     // An admin minted, retired, unretired or re-ceilinged a per-provider download token
     // (`providerDownloadToken:<action>:<provider>`). `userId` is the asserted actor.
