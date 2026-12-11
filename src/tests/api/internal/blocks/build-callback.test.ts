@@ -28,6 +28,7 @@ const {
   mockMarkDeploy,
   mockAfterDeploy,
   attempts,
+  mockQueryRaw,
 } = vi.hoisted(() => {
   /**
    * An in-memory `app_block_build_attempts`: append-only rows and newest-first `findFirst`.
@@ -71,7 +72,9 @@ const {
     // BLOCK_BUILD_CALLBACK_SECRET[_NEXT] per case. Defaults to the single
     // current secret so the existing handler tests are unchanged.
     mockEnvStore: { BLOCK_BUILD_CALLBACK_SECRET: SECRET } as Record<string, unknown>,
-    mockFlag: { enabled: true, perAppObjects: false },
+    mockFlag: { enabled: true, perAppObjects: false, artifactDigest: false },
+    // The artifact-digest store's raw statements (UPDATE ... RETURNING).
+    mockQueryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => []),
     mockRedis,
     // mirrors redis.setNxKeepTtlWithEx(key, value, ttl): Promise<boolean>
     mockSetNx: vi.fn(async () => {
@@ -104,6 +107,7 @@ vi.mock('~/env/server', () => ({
 vi.mock('~/server/db/client', () => ({
   dbRead: {},
   dbWrite: {
+    $queryRaw: mockQueryRaw,
     appBlock: { update: mockAppBlockUpdate },
     appBlockBuildAttempt: {
       create: attempts.create,
@@ -122,6 +126,7 @@ vi.mock('~/server/flipt/client', () => ({
   isFlipt: vi.fn(async (flag: string) => {
     if (flag === 'app-blocks-pipeline-enabled') return mockFlag.enabled;
     if (flag === 'app-blocks-per-app-objects') return mockFlag.perAppObjects;
+    if (flag === 'app-blocks-artifact-digest') return mockFlag.artifactDigest;
     return false;
   }),
 }));
@@ -1056,5 +1061,116 @@ describe('build-callback handler — structured signals and build attempts', () 
     // Positive control on the same series: the CURRENT run's failure does move it.
     await invoke(signedReq(failBody({ failedStep: 'scan', runId: RUN_NEW })), makeRes());
     expect((await series('build/failed/scan/unknown')) - before).toBe(1);
+  });
+});
+
+describe('artifact digest of the live build (shadow, flag app-blocks-artifact-digest)', () => {
+  const APPROVED = `sha256:${'4'.repeat(64)}`;
+  const LIVE_OTHER = `sha256:${'5'.repeat(64)}`;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFlag.enabled = true;
+    mockFlag.perAppObjects = false;
+    mockFlag.artifactDigest = true;
+    mockRedis.nxResult = true;
+    mockRedis.nxThrows = false;
+    mockTriggerApply.mockResolvedValue({ name: 'apply-job-1' });
+    mockWaitApply.mockResolvedValue('succeeded');
+    mockQueryRaw.mockReset();
+    mockQueryRaw.mockResolvedValue([]);
+  });
+  afterEach(async () => {
+    mockFlag.artifactDigest = false;
+    await flush();
+  });
+
+  const statements = (column: string) =>
+    (mockQueryRaw.mock.calls as unknown as [TemplateStringsArray, ...unknown[]][])
+      .filter(([sql]) => sql.join('?').includes(column))
+      .map(([, ...values]) => values);
+  const compareCount = async (result: string): Promise<number> => {
+    const { default: client } = await import('prom-client');
+    const metric = client.register.getSingleMetric(
+      'civitai_app_block_artifact_digest_compare_total'
+    ) as unknown as
+      | { get(): Promise<{ values: { labels: Record<string, string>; value: number }[] }> }
+      | undefined;
+    if (!metric) return 0;
+    return (await metric.get()).values.find((v) => v.labels.result === result)?.value ?? 0;
+  };
+  const send = async (over: Record<string, unknown>) => {
+    const res = makeRes();
+    await invoke(signedReq({ ...validSuccessBody(), ...over }), res);
+    return res;
+  };
+
+  it('stores the live digest on the approved request and counts a MATCH with the approved one', async () => {
+    mockQueryRaw.mockImplementation(async (sql: unknown) =>
+      (sql as string[]).join('?').includes('shipped_artifact_digest')
+        ? [{ approved: APPROVED }]
+        : []
+    );
+    const before = await compareCount('match');
+    const res = await send({ artifactDigest: APPROVED });
+    expect(res._status).toBe(200);
+    expect(statements('shipped_artifact_digest')).toEqual([[APPROVED, SLUG, SHA]]);
+    expect(await compareCount('match')).toBe(before + 1);
+    // The deploy went ahead, and once it is live the served digest is recorded on the block.
+    expect(mockTriggerApply).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(statements('current_artifact_digest')).toEqual([[APPROVED, APB]])
+    );
+  });
+
+  it('counts a MISMATCH and still deploys (measured, not enforced)', async () => {
+    mockQueryRaw.mockImplementation(async (sql: unknown) =>
+      (sql as string[]).join('?').includes('shipped_artifact_digest')
+        ? [{ approved: APPROVED }]
+        : []
+    );
+    const before = await compareCount('mismatch');
+    const res = await send({ artifactDigest: LIVE_OTHER });
+    expect(res._body).toMatchObject({ ok: true, applied: true });
+    expect(await compareCount('mismatch')).toBe(before + 1);
+    expect(mockTriggerApply).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts no_reviewed_digest when the approved request has none', async () => {
+    mockQueryRaw.mockImplementation(async (sql: unknown) =>
+      (sql as string[]).join('?').includes('shipped_artifact_digest') ? [{ approved: null }] : []
+    );
+    const before = await compareCount('no_reviewed_digest');
+    await send({ artifactDigest: LIVE_OTHER });
+    expect(await compareCount('no_reviewed_digest')).toBe(before + 1);
+  });
+
+  it('a malformed digest is ignored: no statement, the deploy is untouched', async () => {
+    const res = await send({ artifactDigest: 'sha256:nothex' });
+    expect(res._status).toBe(200);
+    expect(mockQueryRaw).not.toHaveBeenCalled();
+    expect(mockTriggerApply).toHaveBeenCalledTimes(1);
+  });
+
+  it('flag off: no statement and no count, the deploy is untouched', async () => {
+    mockFlag.artifactDigest = false;
+    const before = await compareCount('match');
+    await send({ artifactDigest: APPROVED });
+    await flush();
+    expect(mockQueryRaw).not.toHaveBeenCalled();
+    expect(await compareCount('match')).toBe(before);
+    expect(mockTriggerApply).toHaveBeenCalledTimes(1);
+  });
+
+  it('columns not migrated yet (42703): nothing counted, the deploy goes ahead', async () => {
+    mockQueryRaw.mockRejectedValue(
+      Object.assign(new Error('column "shipped_artifact_digest" does not exist'), {
+        code: '42703',
+      })
+    );
+    const before = await compareCount('match');
+    const res = await send({ artifactDigest: APPROVED });
+    expect(res._body).toMatchObject({ ok: true, applied: true });
+    expect(await compareCount('match')).toBe(before);
   });
 });

@@ -1314,7 +1314,13 @@ export const appListingsRouter = router({
   listMine: appDeveloperProcedure.meta(listingMediaCliScope).query(async ({ ctx }) => {
     if (!ctx.user) return [];
     const { listMyAppListings } = await import('~/server/services/blocks/app-access.service');
-    return listMyAppListings({ userId: ctx.user.id });
+    const rows = await listMyAppListings({ userId: ctx.user.id });
+    // ARTIFACT DIGEST (flag `app-blocks-artifact-digest`): each on-site app's approved and served
+    // output digest, for the /apps/build table. Rows are unchanged when it is off or none exist.
+    const { withAppArtifactDigests } = await import(
+      '~/server/services/blocks/artifact-digest.service'
+    );
+    return withAppArtifactDigests(rows);
   }),
 
   /**

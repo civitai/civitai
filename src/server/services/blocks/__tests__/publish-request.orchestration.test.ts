@@ -1,10 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ManifestSubmitValidation from '~/server/services/blocks/manifest-submit-validation';
+import type * as FliptClient from '~/server/flipt/client';
 // Submit-time deep manifest validation is pinned in publish-request.submitValidation.test.ts;
 // this file's fixtures are not full manifests, so that seam is a no-op here (approve's own
 // validator is untouched).
 const { mockRevokeOrchestratorTokens } = vi.hoisted(() => ({
   mockRevokeOrchestratorTokens: vi.fn(async (_a: { userId: number }) => undefined),
+}));
+// The `app-blocks-artifact-digest` flag, per test (default off); every other flag answers as the
+// real client does here (unconfigured: false).
+const { artifactDigestFlag } = vi.hoisted(() => ({ artifactDigestFlag: { on: false } }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: async (flag: string) =>
+    flag === 'app-blocks-artifact-digest' ? artifactDigestFlag.on : false,
 }));
 vi.mock('~/server/services/orchestrator/civitai', () => ({
   revokeCivitaiUserTokens: mockRevokeOrchestratorTokens,
@@ -2460,6 +2469,53 @@ describe('approveRequest', () => {
     expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
     expect(mockForgejo.createRepoFromTemplate).not.toHaveBeenCalled();
     expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
+  });
+
+  describe('the approved artifact digest (record only, flag app-blocks-artifact-digest)', () => {
+    const approvedDigestWrites = () =>
+      (mockDbWrite.$queryRaw.mock.calls as unknown as [TemplateStringsArray, ...unknown[]][])
+        .filter(([sql]) => Array.isArray(sql) && sql.join('?').includes('approved_artifact_digest'))
+        .map(([, ...values]) => values);
+    const approve = async () => {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+      mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+      mockBundleBuffer.current = await makeValidBundle();
+      return approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+    };
+    afterEach(() => {
+      artifactDigestFlag.on = false;
+    });
+
+    it('flag on: approve freezes the reviewed digest on this request', async () => {
+      artifactDigestFlag.on = true;
+      mockDbWrite.$queryRaw.mockClear();
+      await expect(approve()).resolves.toMatchObject({ isFirstVersion: true });
+      expect(approvedDigestWrites()).toEqual([['pubreq_1']]);
+    });
+
+    it('flag off: approve writes no digest', async () => {
+      mockDbWrite.$queryRaw.mockClear();
+      await expect(approve()).resolves.toMatchObject({ isFirstVersion: true });
+      expect(approvedDigestWrites()).toEqual([]);
+    });
+
+    it('flag on, columns not migrated (42703): approve still succeeds and still builds', async () => {
+      artifactDigestFlag.on = true;
+      const original = mockDbWrite.$queryRaw.getMockImplementation();
+      mockDbWrite.$queryRaw.mockImplementation((async (sql: unknown) => {
+        if (Array.isArray(sql) && sql.join('?').includes('approved_artifact_digest')) {
+          throw Object.assign(new Error('column does not exist'), { code: '42703' });
+        }
+        return [];
+      }) as never);
+      try {
+        await expect(approve()).resolves.toMatchObject({ isFirstVersion: true });
+        expect(mockTriggerBuild).toHaveBeenCalled();
+      } finally {
+        mockDbWrite.$queryRaw.mockImplementation((original ?? (async () => [])) as never);
+      }
+    });
   });
 
   it.each(['my-app', 'ab-c-d', 'plainapp'])('approves a first version of %s', async (slug) => {

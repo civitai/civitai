@@ -104,6 +104,12 @@ export type MyAppRow = {
    * Optional on the type so a fixture need not spell it, never optional in the payload.
    */
   problems?: ListingProblem[];
+  /**
+   * The output digest approved for the serving version and the one the last live deploy recorded
+   * (`~/shared/utils/app-artifact-digest`). Present only while the `app-blocks-artifact-digest`
+   * flag is on and one was recorded.
+   */
+  artifactDigest?: { approved: string | null; serving: string | null };
 };
 
 /**

@@ -13,7 +13,12 @@ import {
   readActionsRunSourcesForRender,
 } from '~/server/services/blocks/actions-run-source.service';
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
-import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
+import {
+  isAppBlocksArtifactDigestEnabled,
+  isAppBlocksAuthorEnabled,
+  isAppBlocksEnabled,
+} from '~/server/services/app-blocks-flag';
+import { readArtifactDigests } from '~/server/services/blocks/artifact-digest.service';
 import { isApprovedAndServing } from '~/shared/constants/app-block-deploy.constants';
 import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
@@ -147,6 +152,23 @@ async function readActionsRunSources(
 }
 
 /**
+ * The approved artifact digest of each row (flag `app-blocks-artifact-digest`): id → digest, only
+ * for rows that have one. Empty when the flag is off; never throws (the read degrades to "none").
+ */
+async function readApprovedArtifactDigests(ids: readonly string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  try {
+    if (ids.length === 0 || !(await isAppBlocksArtifactDigestEnabled())) return out;
+    for (const [id, d] of await readArtifactDigests(dbRead, ids)) {
+      if (d.approved) out.set(id, d.approved);
+    }
+  } catch {
+    // a digest never takes the status read down
+  }
+  return out;
+}
+
+/**
  * Shape one DB row into the safe, CLI-friendly response. NO internal-only
  * columns (bundleKey/bundleSha256/forgejoCommitSha/manifest/file diffs/reviewer
  * id), and never another user's data (rows are self-scoped at the query).
@@ -166,10 +188,17 @@ async function readActionsRunSources(
 function shapeRow(
   row: SubmissionRow,
   appsDomain: string,
-  actionsRunSource: ListingActionsRunSource | null
+  actionsRunSource: ListingActionsRunSource | null,
+  approvedArtifactDigests: Map<string, string> | null = null
 ) {
   const isLive = isApprovedAndServing(row);
+  const approvedArtifactDigest = approvedArtifactDigests?.get(row.id);
   return {
+    // The digest of the built output a moderator approved for this version
+    // (`~/shared/utils/app-artifact-digest`). Present only while the `app-blocks-artifact-digest`
+    // flag is on and one was recorded, so the response is otherwise exactly what it was. It lets an
+    // author check that what is serving is what was reviewed; nothing is enforced on it yet.
+    ...(approvedArtifactDigest ? { approvedArtifactDigest } : {}),
     id: row.id,
     blockId: row.slug, // the app slug == `block_id` that builds <slug>.civit.ai
     appBlockId: row.appBlockId,
@@ -386,8 +415,13 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       res.status(404).json({ message: 'Submission not found' });
       return;
     }
-    const runs = await readActionsRunSources([row.id]);
-    res.status(200).json({ submission: shapeRow(row, appsDomain, runs.get(row.id) ?? null) });
+    const [runs, digests] = await Promise.all([
+      readActionsRunSources([row.id]),
+      readApprovedArtifactDigests([row.id]),
+    ]);
+    res.status(200).json({
+      submission: shapeRow(row, appsDomain, runs.get(row.id) ?? null, digests),
+    });
     return;
   }
 
@@ -399,8 +433,11 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     select: SELECT,
   })) as SubmissionRow[];
 
-  const runs = await readActionsRunSources(rows.map((r) => r.id));
+  const [runs, digests] = await Promise.all([
+    readActionsRunSources(rows.map((r) => r.id)),
+    readApprovedArtifactDigests(rows.map((r) => r.id)),
+  ]);
   res.status(200).json({
-    submissions: rows.map((r) => shapeRow(r, appsDomain, runs.get(r.id) ?? null)),
+    submissions: rows.map((r) => shapeRow(r, appsDomain, runs.get(r.id) ?? null, digests)),
   });
 });
