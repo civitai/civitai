@@ -25,6 +25,11 @@ import {
 
 vi.setConfig({ hookTimeout: 120_000, testTimeout: 60_000 });
 
+// Masking over clean text, as the generator runs it: every `maskedContent` is null.
+vi.mock('~/server/services/profanity-mask.service', () => ({
+  maskProfanityInHtml: async (htmls: string[]) => htmls.map(() => null),
+}));
+
 const dir = join(process.cwd(), GOLDEN_DIR);
 const seed = readFileSync(join(dir, 'seed.sql'), 'utf8');
 const golden: GoldenFile = JSON.parse(readFileSync(join(dir, 'cases.json'), 'utf8'));

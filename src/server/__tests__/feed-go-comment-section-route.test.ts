@@ -194,6 +194,7 @@ describe('feed-go comment-section route golden: the real handler over each case'
     expect(served.length).toBeGreaterThanOrEqual(7);
     expect(golden.cases.filter((c) => c.error === 'NOT_FOUND').length).toBeGreaterThanOrEqual(5);
     expect(served.some((c) => !c.music)).toBe(true);
+    expect(served.some((c) => c.superjsonBody?.includes('maskedContent'))).toBe(true);
   });
 
   it.each(golden.cases.map((c) => [c.name, c] as const))(
