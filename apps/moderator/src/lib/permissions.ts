@@ -245,10 +245,7 @@ export const PERMISSIONS = [
   // - acting sends legal notices;
   // - reading claimants' names and addresses is personal data, and every read is recorded;
   // - resuming sends overrides a pause someone else (or the hourly ceiling) set.
-  // Reviewing records a copy verdict per takedown target and nothing else: it removes nothing, so a
-  // reviewer needs neither the right to send nor the claimant's details.
   { id: 'cases.act', label: 'Import, send, pause and act on takedown cases' },
-  { id: 'cases.review', label: 'Record copy verdicts on takedown targets' },
   { id: 'cases.pii', label: 'Read claimant and recipient details on takedown cases' },
   { id: 'cases.unpause', label: 'Resume paused takedown notice sends' },
   // The scan minor review list decides which scanned images go to a moderator for minor review, so

@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * The case page's verdict actions and load: `cases.review` (or `cases.act`) is the only thing between a
- * moderator and a recorded verdict, since recordVerdict itself checks no grant.
+ * The case page's verdict actions and load: `cases.act` is the only thing between a moderator and a
+ * recorded verdict, since recordVerdict itself checks no grant.
  */
 
 const recordVerdict = vi.hoisted(() => vi.fn(async () => ({ eventId: 1, label: 'saved' })));
@@ -57,7 +57,7 @@ beforeEach(() => {
 });
 
 describe('case page verdict actions', () => {
-  it('refuses a verdict and a label retry without cases.review or cases.act', async () => {
+  it('refuses a verdict and a label retry without cases.act', async () => {
     const pii = { 'cases.pii': true };
     expect(await actions.verdict(event(pii, VERDICT))).toMatchObject({
       status: 403,
@@ -68,8 +68,8 @@ describe('case page verdict actions', () => {
     expect(retryVerdictLabel).not.toHaveBeenCalled();
   });
 
-  it('control: either grant reaches the service, with what the page saw', async () => {
-    await actions.verdict(event({ 'cases.review': true }, VERDICT));
+  it('control: cases.act reaches the service, with what the page saw', async () => {
+    await actions.verdict(event({ 'cases.act': true }, VERDICT));
     await actions.verdict(event({ 'cases.act': true }, { ...VERDICT, seen: '9' }));
     expect(recordVerdict).toHaveBeenCalledTimes(2);
     expect(recordVerdict.mock.calls.map((c) => (c as unknown[])[2])).toEqual([
@@ -89,7 +89,7 @@ describe('case page verdict actions', () => {
     expect(plain.verdictView).toBeNull();
     expect(loadTargetVerdicts).not.toHaveBeenCalled();
     // Control: the grant brings them.
-    const review = (await load(loadEvent({ 'cases.review': true }))) as { verdictView: unknown };
-    expect(review.verdictView).not.toBeNull();
+    const intake = (await load(loadEvent({ 'cases.act': true }))) as { verdictView: unknown };
+    expect(intake.verdictView).not.toBeNull();
   });
 });

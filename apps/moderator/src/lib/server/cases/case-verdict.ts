@@ -10,7 +10,7 @@ import { claimedWorkUrls } from './claimed-work';
 import { targetEntityType } from './cases-tables';
 
 /** Imported DMCA cases carry `dmca`; filed ones the form's key. */
-export const TAKEDOWN_PROCESSES = ['dmca', 'dmca-notice'] as const;
+const TAKEDOWN_PROCESSES = ['dmca', 'dmca-notice'] as const;
 const isTakedownProcess = (key: string) => (TAKEDOWN_PROCESSES as readonly string[]).includes(key);
 
 export const VERDICTS = ['near_copy', 'style_only', 'unsure'] as const;
@@ -41,7 +41,7 @@ type Deps = { actorId: number; origin: string; db?: CasesDb; mainDb: Kysely<DB> 
 
 /**
  * Whether a target takes a verdict: only while Pending. Once intake has kept, removed or restored it,
- * a verdict no longer applies. The /cases queues state the same rule in SQL.
+ * a verdict no longer applies.
  */
 export const isOpenForVerdict = (state: string) => state === 'Pending';
 
@@ -483,64 +483,5 @@ export async function loadTargetVerdicts(
     decided: c.decision != null,
     verdicts,
     claimedWork: pii ? null : { links: claimedWorkUrls(c.work) },
-  };
-}
-
-/** Rows per queue list; at a few targets a week, more means something is stuck. */
-export const VERDICT_QUEUE_LIMIT = 100;
-
-const latestVerdictSql = sql`LEFT JOIN LATERAL (
-  SELECT e.data->>'verdict' AS verdict, e.at, e.actor_id
-  FROM case_event e
-  WHERE e.case_target_id = t.id AND e.type = 'verdict_set'
-  ORDER BY e.id DESC LIMIT 1
-) lv ON true`;
-
-/**
- * The two verdict lists on /cases. Needs verdict: open takedown cases with an image or model target
- * still Pending and no verdict, or an Unsure one. Awaiting intake: Pending targets with a near-copy or
- * style-only verdict, which intake turns into a decision (or a removal run), with each verdict's author.
- */
-export async function listVerdictQueues({ db = casesDb() }: { db?: CasesDb } = {}) {
-  const takedown = sql.join(TAKEDOWN_PROCESSES.map((p) => sql`${p}`));
-  const [needs, awaiting] = await Promise.all([
-    sql<{ publicRef: string; receivedAt: Date; isTest: boolean; waiting: number; unsure: number }>`
-      SELECT c.public_ref AS "publicRef", c.received_at AS "receivedAt", c.is_test AS "isTest",
-        count(*)::int AS waiting, count(*) FILTER (WHERE lv.verdict = 'unsure')::int AS unsure
-      FROM case_record c
-      JOIN case_target t ON t.case_id = c.id
-      ${latestVerdictSql}
-      WHERE c.process_key IN (${takedown}) AND c.decision IS NULL
-        AND t.state = 'Pending' AND lower(t.entity_type) IN ('image', 'model')
-        AND (lv.verdict IS NULL OR lv.verdict = 'unsure')
-      GROUP BY c.id
-      ORDER BY c.received_at
-      LIMIT ${VERDICT_QUEUE_LIMIT}
-    `.execute(db),
-    sql<{
-      publicRef: string;
-      isTest: boolean;
-      targetId: number;
-      verdict: Verdict;
-      at: Date;
-      actorId: number | null;
-    }>`
-      SELECT c.public_ref AS "publicRef", c.is_test AS "isTest", t.id::int AS "targetId", lv.verdict, lv.at,
-        lv.actor_id AS "actorId"
-      FROM case_record c
-      JOIN case_target t ON t.case_id = c.id
-      ${latestVerdictSql}
-      WHERE c.process_key IN (${takedown}) AND c.decision IS NULL
-        AND t.state = 'Pending' AND lv.verdict IN ('near_copy', 'style_only')
-      ORDER BY lv.at
-      LIMIT ${VERDICT_QUEUE_LIMIT}
-    `.execute(db),
-  ]);
-  return {
-    needsVerdict: needs.rows.map((r) => ({
-      ...r,
-      receivedAt: new Date(r.receivedAt).toISOString(),
-    })),
-    awaitingIntake: awaiting.rows.map((r) => ({ ...r, at: new Date(r.at).toISOString() })),
   };
 }

@@ -1,7 +1,7 @@
 import { error, fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import { loadCaseDetail } from '$lib/server/cases/case-detail';
-import { canReviewCases, caseActionFailure, withCaseData } from '$lib/server/cases/case-routes';
+import { caseActionFailure, withCaseData } from '$lib/server/cases/case-routes';
 import {
   loadTargetVerdicts,
   recordVerdict,
@@ -20,10 +20,10 @@ export const load: PageServerLoad = async ({ params, locals, setHeaders }) => {
   setHeaders({ 'cache-control': 'no-store' });
   if (!PUBLIC_REF_PATTERN.test(params.ref)) error(404, 'Unknown case.');
   const pii = !!locals.grants['cases.pii'];
-  const review = canReviewCases(locals.grants);
+  const intake = !!locals.grants['cases.act'];
   const read = await withCaseData(async () => {
     const detail = await loadCaseDetail(params.ref, { pii, actorId: locals.user.id, via: 'page' });
-    if (!detail || !review) return { detail, verdicts: null };
+    if (!detail || !intake) return { detail, verdicts: null };
     return { detail, verdicts: await loadTargetVerdicts(params.ref, { pii }) };
   });
   if (read.ok && !read.value.detail) error(404, 'Unknown case.');
@@ -68,8 +68,8 @@ async function guarded(
   event: RequestEvent,
   run: () => Promise<Record<string, unknown>>
 ) {
-  if (!canReviewCases(event.locals.grants))
-    return fail(403, { scope, targetId, error: 'Recording a verdict needs cases.review.' });
+  if (!event.locals.grants['cases.act'])
+    return fail(403, { scope, targetId, error: 'Recording a verdict needs cases.act.' });
   if (!PUBLIC_REF_PATTERN.test(event.params.ref))
     return fail(404, { scope, targetId, error: 'Unknown case.' });
   try {

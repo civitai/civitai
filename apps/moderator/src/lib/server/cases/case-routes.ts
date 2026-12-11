@@ -23,10 +23,6 @@ export async function withCaseData<T>(
   }
 }
 
-/** Recording a copy verdict, and seeing the verdict queues: the reviewer grant, or the full case grant. */
-export const canReviewCases = (grants: App.Locals['grants']) =>
-  !!grants['cases.review'] || !!grants['cases.act'];
-
 /** The failure an action returns for an error thrown by the case services. */
 export function caseActionFailure(scope: string, e: unknown) {
   if (e instanceof ImportRefusedError) return fail(409, { scope, error: e.message });

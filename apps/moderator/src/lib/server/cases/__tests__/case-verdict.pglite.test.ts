@@ -16,13 +16,9 @@ vi.mock('@civitai/email', async (importOriginal) => ({
   sendEmailStrict,
 }));
 vi.mock('../../redis', () => ({ getSysRedis: () => ({}) }));
-const {
-  recordVerdict,
-  retryVerdictLabel,
-  verdictSourceRef,
-  loadTargetVerdicts,
-  listVerdictQueues,
-} = await import('../case-verdict');
+const { recordVerdict, retryVerdictLabel, verdictSourceRef, loadTargetVerdicts } = await import(
+  '../case-verdict'
+);
 const { verdictTargetViews } = await import('../case-verdict-view');
 
 const MOD = 42;
@@ -550,83 +546,5 @@ describe('the case page verdict view', () => {
     );
     expect(views[1]).toMatchObject({ open: false, withheld: true, media: null });
     expect(targets[0]).toMatchObject({ url: null, entityId: null });
-  });
-});
-
-describe('listVerdictQueues', () => {
-  it('lists imported and filed DMCA cases waiting on a verdict, Unsure ones too, and no likeness claim', async () => {
-    const imported = await seedCase('dmca', [{ type: 'Image', id: 7 }]);
-    const filed = await seedCase('dmca-notice', [{ type: 'Model', id: 99 }]);
-    const unsure = await seedCase('dmca-notice', [{ type: 'Image', id: 8 }]);
-    const likeness = await seedCase('likeness-claim', [{ type: 'Image', id: 7 }]);
-    await recordVerdict(
-      unsure.ref,
-      unsure.ids[0],
-      { verdict: 'unsure', reason: 'needs-legal', note: 'n' },
-      deps()
-    );
-
-    const refs = (await listVerdictQueues({ db })).needsVerdict.map((r) => r.publicRef);
-    expect(refs).toEqual(expect.arrayContaining([imported.ref, filed.ref, unsure.ref]));
-    expect(refs).not.toContain(likeness.ref);
-  });
-
-  it('moves a case to No run yet once every target has a verdict, with who gave it', async () => {
-    const { ref, ids } = await seedCase('dmca-notice', [
-      { type: 'Image', id: 7 },
-      { type: 'Image', id: 8 },
-    ]);
-    await recordVerdict(
-      ref,
-      ids[0],
-      { verdict: 'near_copy', reason: 'copies-specific-work' },
-      deps()
-    );
-    // Control: one target still waits, so the case is still listed.
-    expect((await listVerdictQueues({ db })).needsVerdict.map((r) => r.publicRef)).toContain(ref);
-
-    await recordVerdict(ref, ids[1], { verdict: 'style_only', reason: 'style-only' }, deps());
-    const q = await listVerdictQueues({ db });
-    expect(q.needsVerdict.map((r) => r.publicRef)).not.toContain(ref);
-    expect(q.awaitingIntake).toEqual([
-      expect.objectContaining({
-        publicRef: ref,
-        targetId: ids[0],
-        verdict: 'near_copy',
-        actorId: MOD,
-      }),
-      expect.objectContaining({
-        publicRef: ref,
-        targetId: ids[1],
-        verdict: 'style_only',
-        actorId: MOD,
-      }),
-    ]);
-  });
-
-  it('lists nothing from a decided case, and no target of another entity type', async () => {
-    const decided = await seedCase('dmca-notice', [
-      { type: 'Image', id: 7 },
-      { type: 'Image', id: 8 },
-    ]);
-    await recordVerdict(
-      decided.ref,
-      decided.ids[0],
-      { verdict: 'near_copy', reason: 'copies-specific-work' },
-      deps()
-    );
-    const post = await seedCase('dmca-notice', [{ type: 'Post', id: 5 }]);
-    // Control: before the decision, the case is in both lists.
-    let q = await listVerdictQueues({ db });
-    expect(q.needsVerdict.map((r) => r.publicRef)).toContain(decided.ref);
-    expect(q.awaitingIntake.map((r) => r.publicRef)).toContain(decided.ref);
-
-    await pg.query(`UPDATE case_record SET decision = 'withdrawn' WHERE public_ref = $1`, [
-      decided.ref,
-    ]);
-    q = await listVerdictQueues({ db });
-    const listed = [...q.needsVerdict, ...q.awaitingIntake].map((r) => r.publicRef);
-    expect(listed).not.toContain(decided.ref);
-    expect(listed).not.toContain(post.ref);
   });
 });
