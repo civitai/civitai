@@ -85,6 +85,9 @@ export type ScanOutcome = {
   virusScan?: { result: ScanResultCode; message: string | null };
   /** The virus scan came back unverified for a model file, so no virusScan is written. */
   virusUnverified?: boolean;
+  /** The file was too large for the virus scanner and its pickle scan cleared it
+   *  (`clearedPastSizeLimit`). Settles a Pending virus verdict as Success; any other verdict stands. */
+  virusSizeLimited?: boolean;
   pickleScan?: {
     result: ScanResultCode;
     message: string | null;
@@ -302,7 +305,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   // ran — legacy callers that request just `Hash`/`ParseMetadata` (e.g.
   // clean-up.ts) shouldn't appear "scanned" without virus/pickle results.
   const data: Prisma.ModelFileUpdateInput = {};
-  const ranScan = Boolean(outcome.virusScan || outcome.pickleScan);
+  let ranScan = Boolean(outcome.virusScan || outcome.pickleScan);
   // scannedAt counts the file as scanned for generation, so neither an unverified first scan nor a
   // write that leaves the virus verdict Pending stamps it.
   const unverifiedFirstScan =
@@ -337,6 +340,27 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     data,
     select: { pickleScanResult: true, virusScanResult: true, scannedAt: true },
   });
+  if (outcome.virusSizeLimited && file.virusScanResult === ScanResultCode.Pending) {
+    // Only over the Pending verdict and Success pickle verdict judged: a reset, a rescan or another
+    // verdict written since stands.
+    const scannedAt = new Date();
+    const { count } = await dbWrite.modelFile.updateMany({
+      where: {
+        id: fileId,
+        virusScanResult: ScanResultCode.Pending,
+        pickleScanResult: ScanResultCode.Success,
+      },
+      data: {
+        virusScanResult: ScanResultCode.Success,
+        virusScanMessage: SIZE_LIMIT_VIRUS_MESSAGE,
+        scannedAt,
+      },
+    });
+    if (count) {
+      Object.assign(written, { virusScanResult: ScanResultCode.Success, scannedAt });
+      ranScan = true;
+    }
+  }
   if (isTrainingData && outcome.trainingDataRating)
     await writeTrainingDataRating(dbWrite, {
       fileId,
@@ -965,6 +989,38 @@ export function unverifiedVirusVerdict(
   return trainingData ? ScanResultCode.Pending : 'keep';
 }
 
+const SIZE_LIMIT_SIGNATURE = 'Heuristics.Limits.Exceeded.MaxFileSize';
+const SIZE_LIMIT_VIRUS_MESSAGE =
+  'Not virus-scanned: the file is too large for the virus scanner. Its pickle scan found no code.';
+
+/**
+ * Whether a safetensors model file the virus scanner reported only as over its file-size limit is
+ * settled by its pickle scan. Not for a dataset.
+ */
+export function clearedPastSizeLimit(
+  clam: ClamScanOutput,
+  pickle: PickleScanOutput | null | undefined
+): boolean {
+  if (unverifiedVirusVerdict(clam, { trainingData: false }) !== 'keep') return false;
+  if (clam.status?.toLowerCase() !== 'limitsexceeded') return false;
+  const signatures = clamSignatures(clam.output);
+  if (!signatures.length || signatures.some((sig) => sig !== SIZE_LIMIT_SIGNATURE)) return false;
+  if (!pickle || pickleOutcomeFrom(pickle).result !== ScanResultCode.Success) return false;
+  return pickle.status?.toLowerCase() === 'skippedsafetensors';
+}
+
+type StoredScanStep = { $type?: string; output?: unknown };
+
+/** `clearedPastSizeLimit` over a stored orchestrator `rawScanResult`. */
+export function storedScanClearedPastSizeLimit(rawScanResult: unknown): boolean {
+  const steps = (rawScanResult as { steps?: unknown } | null)?.steps;
+  if (!Array.isArray(steps)) return false;
+  const output = ($type: string) =>
+    (steps as StoredScanStep[]).find((step) => step?.$type === $type)?.output;
+  const clam = output('modelClamScan') as ClamScanOutput | undefined;
+  return !!clam && clearedPastSizeLimit(clam, output('modelPickleScan') as PickleScanOutput);
+}
+
 // Orchestrator now reports scan outcomes via a `status` enum (and explicit
 // boolean flags) instead of POSIX exit codes. Map the known status strings,
 // fall through to the legacy exitCode path to remain compatible with any
@@ -1008,6 +1064,32 @@ function pickleUnreadReason(output: PickleScanOutput): ScanOutcomeUnread | undef
   }
   const clean = status ? status === 'clean' : output.exitCode === 0;
   return clean && clamFilesScanned(output) === 0 ? 'nothing-read' : undefined;
+}
+
+function pickleOutcomeFrom(pickleOut: PickleScanOutput): NonNullable<ScanOutcome['pickleScan']> {
+  // Skipped (e.g. safetensors) means picklescan never inspected imports —
+  // don't synthesize a "No Pickle imports" message; the Success result code
+  // is the source of truth.
+  const { pickleScanMessage, hasDanger: importsDanger } = pickleOut.skipped
+    ? { pickleScanMessage: null, hasDanger: false }
+    : examinePickleImports({
+        // exitCode is no longer reported by the orchestrator; pass 0 to opt
+        // examinePickleImports out of its null/-1 short-circuit and let it
+        // build the imports list as it always has.
+        exitCode: 0,
+        dangerousImports: pickleOut.dangerousImports,
+        globalImports: pickleOut.globalImports,
+      });
+
+  const baseResult = derivePickleScanResult(pickleOut);
+  const hasDanger = pickleOut.dangerousImportsFound === true || importsDanger;
+  const result = hasDanger ? ScanResultCode.Danger : baseResult;
+  return {
+    result,
+    message: result === ScanResultCode.Error ? PICKLE_NOT_READ_MESSAGE : pickleScanMessage,
+    dangerousImports: pickleOut.dangerousImports ?? undefined,
+    unread: hasDanger ? undefined : pickleUnreadReason(pickleOut),
+  };
 }
 
 function derivePickleScanResult(output: PickleScanOutput): ScanResultCode {
@@ -1255,32 +1337,14 @@ async function handleScanWorkflow(event: WorkflowEvent) {
   )
     outcome.trainingDataRating = await extractionRating(extraction.output, event.workflowId);
 
-  if (pickleScan?.output) {
-    const pickleOut = pickleScan.output;
-    // Skipped (e.g. safetensors) means picklescan never inspected imports —
-    // don't synthesize a "No Pickle imports" message; the Success result code
-    // is the source of truth.
-    const { pickleScanMessage, hasDanger: importsDanger } = pickleOut.skipped
-      ? { pickleScanMessage: null, hasDanger: false }
-      : examinePickleImports({
-          // exitCode is no longer reported by the orchestrator; pass 0 to opt
-          // examinePickleImports out of its null/-1 short-circuit and let it
-          // build the imports list as it always has.
-          exitCode: 0,
-          dangerousImports: pickleOut.dangerousImports,
-          globalImports: pickleOut.globalImports,
-        });
-
-    const baseResult = derivePickleScanResult(pickleOut);
-    const hasDanger = pickleOut.dangerousImportsFound === true || importsDanger;
-    const result = hasDanger ? ScanResultCode.Danger : baseResult;
-    outcome.pickleScan = {
-      result,
-      message: result === ScanResultCode.Error ? PICKLE_NOT_READ_MESSAGE : pickleScanMessage,
-      dangerousImports: pickleOut.dangerousImports ?? undefined,
-      unread: hasDanger ? undefined : pickleUnreadReason(pickleOut),
-    };
-  }
+  if (pickleScan?.output) outcome.pickleScan = pickleOutcomeFrom(pickleScan.output);
+  // Never set for a dataset: its unverified scan is Pending, not 'keep'.
+  if (
+    outcome.virusUnverified &&
+    clamScan?.output &&
+    clearedPastSizeLimit(clamScan.output, pickleScan?.output)
+  )
+    outcome.virusSizeLimited = true;
 
   if (hashStep?.output) {
     const hashes: Partial<Record<ModelHashType, string>> = {};
