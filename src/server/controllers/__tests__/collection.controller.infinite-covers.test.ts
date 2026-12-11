@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CollectionService from '~/server/services/collection.service';
 import { upsertCollection as upsertCollectionService } from '~/server/services/collection.service';
+import { getRequestCredential } from '~/server/auth/request-credential';
 
 /**
  * The collections feed shows a collection's own cover only when the viewer may see it; otherwise
@@ -228,10 +229,15 @@ describe('feed covers and meta', () => {
     subject: { type: 'oauth', id: 'c' },
     tokenScope: 33554431n,
   };
+  /**
+   * `requestContext` is what auth recorded on `req.context` (nothing for a cookie session). The
+   * credential fields are derived from it by `getRequestCredential`, as createContext does, so a
+   * session ctx carries what a real one does (`tokenScope` = Full, no key fields).
+   */
   const feedMeta = async (
     user: typeof VIEWER | undefined,
     flagOn: boolean,
-    credential: object = {}
+    requestContext?: object
   ) => {
     mockGetAllCollections.mockResolvedValue([
       { ...row(1), image: { ...row(1).image, meta: { ...META } } },
@@ -247,7 +253,7 @@ describe('feed covers and meta', () => {
         user,
         features: flagOn ? { generationDataRequiresLogin: true } : {},
         req: { headers: {} },
-        ...credential,
+        ...getRequestCredential({ context: requestContext }),
       } as never,
     });
     return [items[0].image?.meta ?? null, ...items[1].images.map((i) => i.meta ?? null)];
@@ -267,11 +273,13 @@ describe('feed covers and meta', () => {
     expect(reads()).toEqual([false, false]);
   });
 
+  // Invariant guards, not regression coverage: main already sent meta to every caller, so these
+  // never failed before the fix. They pin that a bearer caller KEEPS meta now that sessions don't.
   it.each([
     ['a scoped key, flag off', BEARER, false],
     ['a scoped key, flag on', BEARER, true],
     ['an app token', APP_TOKEN, false],
-  ] as const)('a bearer caller (%s) reads meta and gets it', async (_l, credential, flagOn) => {
+  ] as const)('guard: a bearer caller (%s) keeps meta', async (_l, credential, flagOn) => {
     expect(await feedMeta(VIEWER, flagOn, credential)).toEqual([META, META]);
     expect(reads()).toEqual([true, true]);
   });

@@ -125,7 +125,7 @@ export const getAllCollectionsInfiniteHandler = async ({
   // app token). The site's collection card never reads it, and it is most of the response: a
   // ComfyUI workflow is stored in it as one long string, for the cover and for each of up to ten
   // fallback covers per collection. A session caller gets `meta: null`, as when it is withheld.
-  const withMeta = presentsBearerCredential(ctx);
+  const withMeta = ctx.tokenScope != null; // MUTANT (CI probe, reverted in the next commit)
 
   try {
     const rows = await getAllCollections({
