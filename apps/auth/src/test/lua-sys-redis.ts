@@ -36,6 +36,9 @@ export function luaSysRedis() {
         { keys: [key], arguments: [String(ttlSeconds), ...fields] }
       );
     },
+    async get(key: string) {
+      return lua.string(key) ?? null;
+    },
     async hGet(key: string, field: string) {
       return lua.hash(key)?.[field] ?? null;
     },

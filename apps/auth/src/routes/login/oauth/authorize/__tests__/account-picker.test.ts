@@ -120,6 +120,38 @@ describe('consent screen account picker', () => {
   });
 });
 
+// "Sign out everywhere" (or a ban) on another device writes the per-user cutoff; this browser's list still
+// holds the account until it signs in as it again.
+describe('accounts signed out everywhere', () => {
+  const signedOutEverywhere = (userId: number, offsetMs: number) => {
+    const linkedAt = Number(h.sys.lua.hash(`${REDIS_SYS_KEYS.DEVICE.ACCOUNTS}:${DEVICE}`)![userId]);
+    h.sys.lua.setString(
+      `${REDIS_SYS_KEYS.SESSION.USER_CUT}:${userId}`,
+      String(linkedAt + offsetMs)
+    );
+  };
+  const listed = async (userId: number) =>
+    ((await loadAs(userId)).accounts as { userId: number }[]).map((a) => a.userId).sort();
+
+  it('leaves out an account signed out after this browser last used it, and refuses switching to it', async () => {
+    signedOutEverywhere(200, 1000);
+    expect(await listed(100)).toEqual([]); // one account left: no picker
+    expect(await switchAs(100, 200)).toBe(403);
+    expect(h.setSessionCookie).not.toHaveBeenCalled();
+  });
+
+  it('keeps an account signed in on this browser after the sign-out', async () => {
+    signedOutEverywhere(200, -1000);
+    expect(await listed(100)).toEqual([100, 200]);
+    expect(await switchAs(100, 200)).toBe(303);
+  });
+
+  it('keeps the signed-in account, whose session is live', async () => {
+    signedOutEverywhere(100, 1000);
+    expect(await listed(100)).toEqual([100, 200]);
+  });
+});
+
 describe('consent screen switch', () => {
   it('switches an account in the list to another in it', async () => {
     expect(await switchAs(100, 200)).toBe(303);
