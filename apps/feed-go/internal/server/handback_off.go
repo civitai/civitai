@@ -68,6 +68,7 @@ var trpcProcedures = map[string]string{
 	EndpointPlacementSpace:     ProcedurePlacementSpace,
 	EndpointCheckNotifications: ProcedureCheckNotifications,
 	EndpointGenerationData:     ProcedureGenerationData,
+	EndpointAssociated:         ProcedureAssociated,
 }
 
 // handBackOff reports whether a request on endpoint that this service does not answer is answered with
@@ -166,6 +167,9 @@ var nodeOwnedReasons = map[string][]string{
 		"bearer-key-cache-shape",
 		"bearer-last-used",
 		"bearer-last-used-busy",
+		"v1-models-block-oauth-dev",
+		"v1-models-block-oauth-app",
+		"v1-models-block-oauth-read",
 	},
 }
 
@@ -247,6 +251,7 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointPlacementSpace:     "FEED_GO_FALLBACK_URL",
 	EndpointCheckNotifications: "FEED_GO_FALLBACK_URL",
 	EndpointGenerationData:     "FEED_GO_FALLBACK_URL",
+	EndpointAssociated:         "FEED_GO_FALLBACK_URL",
 }
 
 // CheckHandBackOff refuses a FEED_GO_HANDBACK_OFF naming anything but a public route's endpoint label

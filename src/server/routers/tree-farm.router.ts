@@ -6,7 +6,13 @@ import {
   getLineHealth,
 } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
-import { getMyReadyCount, getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
+import { getMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
+import {
+  assertCanTurnOnAutoHang,
+  getMyTreeFarmWithAutoHang,
+  setAutoHang,
+  setOrnamentAutoHang,
+} from '~/server/events/tree-farm/auto-hang.service';
 import { joinPrivateTree, plantPrivateTree } from '~/server/events/tree-farm/private-tree.service';
 import { getMyPrivateTrees, getPrivateTree } from '~/server/events/tree-farm/private-tree.read';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
@@ -52,6 +58,29 @@ export const treeFarmRouter = router({
     .mutation(async ({ ctx, input }) => {
       await assertTreeFarmReadable(ctx);
       return setTreeFarmRosterOptIn(ctx.user.id, input.optIn);
+    }),
+  // Civchan. protectedProcedure for the same reason as setRosterOptIn: "off" must always work.
+  setAutoHang: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserWrite })
+    .input(z.object({ on: z.boolean() }))
+    .use(rateLimit(usageLimits('events.settings')))
+    .mutation(async ({ ctx, input }) => {
+      if (input.on) {
+        await assertTreeFarmReadable(ctx);
+        await assertCanTurnOnAutoHang(ctx.user.id, !!ctx.features.treeFarm2026AutoHang);
+      }
+      return setAutoHang(ctx.user.id, input.on);
+    }),
+  setOrnamentAutoHang: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserWrite })
+    .input(z.object({ cosmeticId: z.number().int().positive(), on: z.boolean() }))
+    .use(rateLimit(usageLimits('events.settings')))
+    .mutation(async ({ ctx, input }) => {
+      if (input.on) {
+        await assertTreeFarmReadable(ctx);
+        await assertCanTurnOnAutoHang(ctx.user.id, !!ctx.features.treeFarm2026AutoHang);
+      }
+      return setOrnamentAutoHang(ctx.user.id, input.cosmeticId, input.on);
     }),
   // The trees on the line, masked per viewer; moderators also get the line job's health.
   getLine: publicProcedure
@@ -178,7 +207,7 @@ export const treeFarmRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .query(async ({ ctx }) => {
       await assertTreeFarmReadable(ctx);
-      return getMyTreeFarm(ctx.user.id);
+      return getMyTreeFarmWithAutoHang(ctx.user.id, !!ctx.features.treeFarm2026AutoHang);
     }),
   // getMine's readyToday alone, cached: the site-wide event strip reads it on every page.
   getReadyCount: protectedProcedure

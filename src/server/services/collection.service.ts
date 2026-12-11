@@ -4969,12 +4969,15 @@ type CollectionImageRaw = {
 export const getCollectionCoverImages = async ({
   collectionIds,
   imagesPerCollection,
+  withMeta,
   browsingLevel,
   showsImage,
   viewer,
 }: {
   collectionIds: number[];
   imagesPerCollection: number;
+  /** Read each image's generation data (`meta`); without it `meta` is null and never read. */
+  withMeta: boolean;
   browsingLevel: number;
   /** Who the covers are for: songs only for `canSeeSongs`, or their owner. */
   viewer: SessionUser | undefined;
@@ -5001,7 +5004,7 @@ export const getCollectionCoverImages = async ({
         'mimeType', i."mimeType",
         'scannedAt', i."scannedAt",
         'type', i."type",
-        'meta', i."meta",
+        'meta', ${withMeta ? Prisma.sql`i."meta"` : Prisma.sql`NULL`},
         'userId', i."userId",
         'poi', i."poi",
         'minor', i."minor",

@@ -67,9 +67,6 @@ func TestAssociatedShadowSample(t *testing.T) {
 	if n, _ := metricValue(t, reg, "feed_go_shadow_field_diffs_total", map[string]string{"feed_endpoint": EndpointAssociated, "category": "*.name", "kind": "value"}); n < 1 {
 		t.Fatalf("*.name diffs = %v", n)
 	}
-	if code := statusOf(PublicMux(s), "/api/trpc/"+ProcedureAssociated); code != http.StatusNotFound {
-		t.Fatalf("public route for the procedure: %d, want 404 (shadow only)", code)
-	}
 }
 
 // Without deps every sample is the `model-assoc-unconfigured` fallback (the real compute ran).

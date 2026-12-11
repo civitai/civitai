@@ -270,6 +270,23 @@ func TestLoadHomeBlockUserCollectionsDefaultOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP is off unless set to a true value (DESIGN.md §21.6).
+func TestLoadHomeBlockCosmeticShopDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HomeBlockServeCosmeticShop != want {
+			t.Errorf("%q -> %v, want %v", in, c.HomeBlockServeCosmeticShop, want)
+		}
+	}
+}
+
 // FEED_GO_SERVE_HOME_BLOCK is off unless set to a true value (homeBlock.getHomeBlock, DESIGN.md §21).
 func TestLoadServeHomeBlockDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -300,6 +317,40 @@ func TestLoadRemixGalleryServeCardsDefaultsOff(t *testing.T) {
 		}
 		if c.RemixGalleryServeCards != want {
 			t.Errorf("FEED_GO_REMIX_GALLERY_SERVE_CARDS=%q -> %v, want %v", in, c.RemixGalleryServeCards, want)
+		}
+	}
+}
+
+// FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER is off unless set to a true value (DESIGN.md §25).
+func TestLoadRemixGalleryVisibilityReadTierDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryVisibilityReadTier != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER=%q -> %v, want %v", in, c.RemixGalleryVisibilityReadTier, want)
+		}
+	}
+}
+
+// FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER is off unless set to a true value (DESIGN.md §25).
+func TestLoadRemixGalleryVisibilityServeOwnerDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryVisibilityServeOwner != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER=%q -> %v, want %v", in, c.RemixGalleryVisibilityServeOwner, want)
 		}
 	}
 }
@@ -412,6 +463,28 @@ func TestLoadServeCommentSectionDefaultsOff(t *testing.T) {
 		}
 		if c.ServeCommentSection != want {
 			t.Errorf("FEED_GO_SERVE_COMMENT_SECTION=%q -> %v, want %v", in, c.ServeCommentSection, want)
+		}
+	}
+}
+
+// FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW is off unless set to a true value (DESIGN.md §24.2), and
+// independent of the route's own switch.
+func TestLoadCommentSectionServeOwnerViewDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_COMMENT_SECTION", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.CommentSectionServeOwnerView != want {
+			t.Errorf("FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW=%q -> %v, want %v", in, c.CommentSectionServeOwnerView, want)
+		}
+		if !c.ServeCommentSection {
+			t.Errorf("FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW=%q turned the route's switch off", in)
 		}
 	}
 }
@@ -552,6 +625,40 @@ func TestLoadServeGenerationDataDefaultsOff(t *testing.T) {
 		}
 		if c.ServeGenerationData != want {
 			t.Errorf("FEED_GO_SERVE_GENERATION_DATA=%q -> %v, want %v", in, c.ServeGenerationData, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_ASSOCIATED is off unless set to a true value (DESIGN.md §17).
+func TestLoadServeAssociatedDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_ASSOCIATED", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeAssociated != want {
+			t.Errorf("FEED_GO_SERVE_ASSOCIATED=%q -> %v, want %v", in, c.ServeAssociated, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_ASSOCIATED_SIGNED_IN is off unless set to a true value (DESIGN.md §17.5).
+func TestLoadServeAssociatedSignedInDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeAssociatedSignedIn != want {
+			t.Errorf("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN=%q -> %v, want %v", in, c.ServeAssociatedSignedIn, want)
 		}
 	}
 }
@@ -1148,12 +1255,14 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL",
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS",
 		"FEED_GO_GETALL_SERVE_CREDENTIAL",
+		"FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY",
+		"FEED_GO_INFINITE_SERVE_OAUTH_KEY",
 	}
 	read := func(c *Config) []bool {
 		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys,
 			c.InfiniteAnswerFeedRefused, c.InfiniteServeUsernameMiss, c.InfiniteAnswerInputSort,
 			c.InfiniteServeIncludeMetaSelect, c.InfiniteServeCredential, c.InfiniteServeCredentialPaths,
-			c.GetAllServeCredential}
+			c.GetAllServeCredential, c.InfiniteAnswerUnknownKey, c.InfiniteServeOAuthKey}
 	}
 	for _, n := range names {
 		t.Setenv(n, "")

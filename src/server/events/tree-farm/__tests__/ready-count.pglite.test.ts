@@ -47,7 +47,8 @@ const SCHEMA = `
     flags int NOT NULL DEFAULT 0, type "CosmeticType" NOT NULL
   );
   CREATE TABLE "UserCosmetic" (
-    "userId" int NOT NULL, "cosmeticId" int NOT NULL, "claimKey" text NOT NULL DEFAULT 'claimed'
+    "userId" int NOT NULL, "cosmeticId" int NOT NULL, "claimKey" text NOT NULL DEFAULT 'claimed',
+    data jsonb
   );
   CREATE TABLE "Image" (
     id int PRIMARY KEY, "nsfwLevel" int NOT NULL DEFAULT 1, ingestion text NOT NULL DEFAULT 'Scanned',
