@@ -2471,11 +2471,14 @@ describe('approveRequest', () => {
     expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
   });
 
-  describe('the approved artifact digest (record only, flag app-blocks-artifact-digest)', () => {
-    const approvedDigestWrites = () =>
+  describe('the approved artifact digest (flag app-blocks-artifact-digest)', () => {
+    // Slice 1 never writes the write-once, later-binding `approved_artifact_digest`: approve does
+    // not carry the digest the moderator saw yet. The non-binding shadow is the frozen reviewed
+    // digest (artifact-digest.service), so approve writes no digest statement at all.
+    const digestStatements = () =>
       (mockDbWrite.$queryRaw.mock.calls as unknown as [TemplateStringsArray, ...unknown[]][])
-        .filter(([sql]) => Array.isArray(sql) && sql.join('?').includes('approved_artifact_digest'))
-        .map(([, ...values]) => values);
+        .filter(([sql]) => Array.isArray(sql) && sql.join('?').includes('_artifact_'))
+        .map(([sql]) => sql.join('?'));
     const approve = async () => {
       const { approveRequest } = await import('../publish-request.service');
       mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
@@ -2487,34 +2490,18 @@ describe('approveRequest', () => {
       artifactDigestFlag.on = false;
     });
 
-    it('flag on: approve freezes the reviewed digest on this request', async () => {
+    it('flag on: approve leaves approved_artifact_digest unwritten and still builds', async () => {
       artifactDigestFlag.on = true;
       mockDbWrite.$queryRaw.mockClear();
       await expect(approve()).resolves.toMatchObject({ isFirstVersion: true });
-      expect(approvedDigestWrites()).toEqual([['pubreq_1']]);
+      expect(digestStatements()).toEqual([]);
+      expect(mockTriggerBuild).toHaveBeenCalled();
     });
 
     it('flag off: approve writes no digest', async () => {
       mockDbWrite.$queryRaw.mockClear();
       await expect(approve()).resolves.toMatchObject({ isFirstVersion: true });
-      expect(approvedDigestWrites()).toEqual([]);
-    });
-
-    it('flag on, columns not migrated (42703): approve still succeeds and still builds', async () => {
-      artifactDigestFlag.on = true;
-      const original = mockDbWrite.$queryRaw.getMockImplementation();
-      mockDbWrite.$queryRaw.mockImplementation((async (sql: unknown) => {
-        if (Array.isArray(sql) && sql.join('?').includes('approved_artifact_digest')) {
-          throw Object.assign(new Error('column does not exist'), { code: '42703' });
-        }
-        return [];
-      }) as never);
-      try {
-        await expect(approve()).resolves.toMatchObject({ isFirstVersion: true });
-        expect(mockTriggerBuild).toHaveBeenCalled();
-      } finally {
-        mockDbWrite.$queryRaw.mockImplementation((original ?? (async () => [])) as never);
-      }
+      expect(digestStatements()).toEqual([]);
     });
   });
 

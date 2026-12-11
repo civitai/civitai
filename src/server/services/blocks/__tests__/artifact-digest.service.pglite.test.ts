@@ -5,7 +5,6 @@ import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import {
   readAppArtifactDigests,
   readArtifactDigests,
-  recordApprovedArtifactDigest,
   recordCurrentArtifactDigest,
   recordReviewedArtifactDigest,
   recordShippedArtifactDigest,
@@ -73,6 +72,16 @@ const row = async () =>
     )
   ).rows[0];
 
+const recordReviewed = (digest: string, sha = REVIEW_SHA, slug = SLUG) =>
+  recordReviewedArtifactDigest(h.prisma, { publishRequestId: REQ, slug, sha, digest });
+const currentDigest = async () =>
+  (
+    await h.pg.query<{ current_artifact_digest: string | null }>(
+      `SELECT current_artifact_digest FROM app_blocks WHERE id = $1`,
+      [APB]
+    )
+  ).rows[0].current_artifact_digest;
+
 describe('with the migration applied', () => {
   beforeEach(async () => {
     await h.pg.exec(BASE_TABLES);
@@ -81,71 +90,37 @@ describe('with the migration applied', () => {
   });
 
   it('records a pending request’s reviewed digest and returns the pair stored before it', async () => {
-    expect(
-      await recordReviewedArtifactDigest(h.prisma, {
-        publishRequestId: REQ,
-        sha: REVIEW_SHA,
-        digest: D1,
-      })
-    ).toBeNull();
+    expect(await recordReviewed(D1)).toBeNull();
     expect(await row()).toMatchObject({
       reviewed_artifact_digest: D1,
       reviewed_artifact_source_sha: REVIEW_SHA,
     });
-    expect(
-      await recordReviewedArtifactDigest(h.prisma, {
-        publishRequestId: REQ,
-        sha: OTHER_REVIEW_SHA,
-        digest: D2,
-      })
-    ).toEqual({ sha: REVIEW_SHA, digest: D1 });
+    expect(await recordReviewed(D2, OTHER_REVIEW_SHA)).toEqual({ sha: REVIEW_SHA, digest: D1 });
     expect((await row()).reviewed_artifact_digest).toBe(D2);
+  });
+
+  it('records nothing when the callback’s slug is not the request’s (bound to its own app)', async () => {
+    expect(await recordReviewed(D1, REVIEW_SHA, 'another-app')).toBe('not-recorded');
+    expect((await row()).reviewed_artifact_digest).toBeNull();
   });
 
   it('does not write a request that is no longer pending', async () => {
     await setStatus('rejected');
-    expect(
-      await recordReviewedArtifactDigest(h.prisma, {
-        publishRequestId: REQ,
-        sha: REVIEW_SHA,
-        digest: D1,
-      })
-    ).toBe('not-recorded');
+    expect(await recordReviewed(D1)).toBe('not-recorded');
     expect((await row()).reviewed_artifact_digest).toBeNull();
   });
 
   it('refuses a malformed digest before touching the database', async () => {
-    expect(
-      await recordReviewedArtifactDigest(h.prisma, {
-        publishRequestId: REQ,
-        sha: REVIEW_SHA,
-        digest: 'sha256:short',
-      })
-    ).toBe('not-recorded');
+    expect(await recordReviewed('sha256:short')).toBe('not-recorded');
     expect((await row()).reviewed_artifact_digest).toBeNull();
   });
 
-  it('approve freezes the reviewed digest, once', async () => {
-    await recordReviewedArtifactDigest(h.prisma, {
-      publishRequestId: REQ,
-      sha: REVIEW_SHA,
-      digest: D1,
-    });
+  it('after approve the reviewed digest is frozen: it is the approved-digest shadow', async () => {
+    await recordReviewed(D1);
     await setStatus('approved');
-    expect(await recordApprovedArtifactDigest(h.prisma, REQ)).toBe(D1);
-    expect((await row()).approved_artifact_digest).toBe(D1);
-    // A second approve-time write finds it already set and writes nothing.
-    await h.pg.query(
-      `UPDATE app_block_publish_requests SET reviewed_artifact_digest = $1 WHERE id = $2`,
-      [D2, REQ]
-    );
-    expect(await recordApprovedArtifactDigest(h.prisma, REQ)).toBeNull();
-    expect((await row()).approved_artifact_digest).toBe(D1);
-  });
-
-  it('approve records nothing for a request with no reviewed digest (record only, no refusal)', async () => {
-    await setStatus('approved');
-    expect(await recordApprovedArtifactDigest(h.prisma, REQ)).toBeNull();
+    // A late callback of a rebuild cannot move it once the request is decided.
+    expect(await recordReviewed(D2)).toBe('not-recorded');
+    expect((await readArtifactDigests(h.prisma, [REQ])).get(REQ)?.approvedShadow).toBe(D1);
     expect((await row()).approved_artifact_digest).toBeNull();
   });
 
@@ -185,18 +160,16 @@ describe('with the migration applied', () => {
     ).rejects.toThrow('app_blocks_current_artifact_digest_shape');
   });
 
-  it('the live build stores its digest on the approved request it deploys and returns the approved one', async () => {
-    await recordReviewedArtifactDigest(h.prisma, {
-      publishRequestId: REQ,
-      sha: REVIEW_SHA,
-      digest: D1,
-    });
+  it('the live build stores its digest and returns the approved-digest shadow; approved_artifact_digest stays NULL', async () => {
+    await recordReviewed(D1);
     await setStatus('approved');
-    await recordApprovedArtifactDigest(h.prisma, REQ);
     expect(
       await recordShippedArtifactDigest(h.prisma, { slug: SLUG, sha: LIVE_SHA, digest: D3 })
-    ).toEqual({ approved: D1 });
-    expect((await row()).shipped_artifact_digest).toBe(D3);
+    ).toEqual({ approvedShadow: D1 });
+    expect(await row()).toMatchObject({
+      shipped_artifact_digest: D3,
+      approved_artifact_digest: null,
+    });
   });
 
   it('the live build records nothing when no approved request matches its commit', async () => {
@@ -207,27 +180,33 @@ describe('with the migration applied', () => {
     expect((await row()).shipped_artifact_digest).toBeNull();
   });
 
-  it('reads the stored digests per request and per serving app', async () => {
-    await recordReviewedArtifactDigest(h.prisma, {
-      publishRequestId: REQ,
-      sha: REVIEW_SHA,
-      digest: D1,
-    });
-    await setStatus('approved');
-    await recordApprovedArtifactDigest(h.prisma, REQ);
-    await recordShippedArtifactDigest(h.prisma, { slug: SLUG, sha: LIVE_SHA, digest: D2 });
+  it('the current digest is set by a live deploy and CLEARED by one that reported none', async () => {
     expect(await recordCurrentArtifactDigest(h.prisma, APB, D2)).toBe(true);
+    expect(await currentDigest()).toBe(D2);
+    expect(await recordCurrentArtifactDigest(h.prisma, APB, null)).toBe(true);
+    expect(await currentDigest()).toBeNull();
+  });
+
+  it('reads the stored digests per request and the approved shadow per serving app', async () => {
+    await recordReviewed(D1);
+    await setStatus('approved');
+    await recordShippedArtifactDigest(h.prisma, { slug: SLUG, sha: LIVE_SHA, digest: D2 });
 
     expect((await readArtifactDigests(h.prisma, [REQ, 'pubreq_absent'])).get(REQ)).toEqual({
       reviewed: D1,
       reviewedSourceSha: REVIEW_SHA,
-      approved: D1,
+      approvedShadow: D1,
       shipped: D2,
     });
     expect((await readAppArtifactDigests(h.prisma, [APB])).get(APB)).toEqual({
-      approved: D1,
-      serving: D2,
+      approvedShadow: D1,
     });
+  });
+
+  it('a pending request has a reviewed digest but no approved shadow', async () => {
+    await recordReviewed(D1);
+    expect((await readArtifactDigests(h.prisma, [REQ])).get(REQ)?.approvedShadow).toBeNull();
+    expect((await readAppArtifactDigests(h.prisma, [APB])).size).toBe(0);
   });
 });
 
@@ -238,19 +217,13 @@ describe('without the migration (columns absent): nothing is recorded, nothing t
   });
 
   it('every write answers "not recorded"', async () => {
-    expect(
-      await recordReviewedArtifactDigest(h.prisma, {
-        publishRequestId: REQ,
-        sha: REVIEW_SHA,
-        digest: D1,
-      })
-    ).toBe('not-recorded');
+    expect(await recordReviewed(D1)).toBe('not-recorded');
     await setStatus('approved');
-    expect(await recordApprovedArtifactDigest(h.prisma, REQ)).toBeNull();
     expect(
       await recordShippedArtifactDigest(h.prisma, { slug: SLUG, sha: LIVE_SHA, digest: D1 })
     ).toBe('not-recorded');
     expect(await recordCurrentArtifactDigest(h.prisma, APB, D1)).toBe(false);
+    expect(await recordCurrentArtifactDigest(h.prisma, APB, null)).toBe(false);
   });
 
   it('every read answers an empty map', async () => {

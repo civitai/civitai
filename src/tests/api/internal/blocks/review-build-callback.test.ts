@@ -1755,7 +1755,8 @@ describe('artifact digest of a passed review build (record only, flag app-blocks
   it('stores the digest and the review commit, and starts the bounded history', async () => {
     const res = await run(body());
     expect(res.statusCode).toBe(200);
-    expect(digestWrites()).toEqual([[PUBREQ, D1, SHA]]);
+    // Bound to the request id AND the callback's own slug (a request of another app records nothing).
+    expect(digestWrites()).toEqual([[PUBREQ, SLUG, D1, SHA]]);
     expect(deployingDetail()?.buildDigests).toEqual([
       { sha: SHA, digest: D1, at: expect.any(String) },
     ]);

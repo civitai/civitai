@@ -873,16 +873,18 @@ export function passedBuild(
  * the build sent no valid digest, so the detail is then exactly what it was before. Never throws.
  */
 export async function recordPassedBuildDigest(
-  body: { publishRequestId?: string; sha?: string; artifactDigest?: unknown },
+  body: { publishRequestId?: string; slug?: string; sha?: string; artifactDigest?: unknown },
   baseDetail: { buildDigests?: unknown; nondeterministicBuild?: unknown }
 ): Promise<ReturnType<typeof appendBuildDigest> | Record<string, never>> {
   const digest = parseArtifactDigest(body.artifactDigest);
-  if (!digest || !body.publishRequestId || !body.sha) return {};
+  if (!digest || !body.publishRequestId || !body.slug || !body.sha) return {};
   try {
     if (!(await isAppBlocksArtifactDigestEnabled())) return {};
     const { dbWrite } = await import('~/server/db/client');
     const previous = await recordReviewedArtifactDigest(dbWrite, {
       publishRequestId: body.publishRequestId,
+      // Bound to the callback's own app: a request of another slug records nothing.
+      slug: body.slug,
       sha: body.sha,
       digest,
     });

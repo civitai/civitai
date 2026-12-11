@@ -105,11 +105,11 @@ export type MyAppRow = {
    */
   problems?: ListingProblem[];
   /**
-   * The output digest approved for the serving version and the one the last live deploy recorded
+   * The output digest approved for the serving version: the non-binding approved-digest shadow
    * (`~/shared/utils/app-artifact-digest`). Present only while the `app-blocks-artifact-digest`
    * flag is on and one was recorded.
    */
-  artifactDigest?: { approved: string | null; serving: string | null };
+  artifactDigest?: { approvedShadow: string };
 };
 
 /**

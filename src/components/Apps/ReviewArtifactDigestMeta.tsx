@@ -10,7 +10,8 @@ import {
 /**
  * The request's artifact digests on the moderator review page (flag `app-blocks-artifact-digest`;
  * the server omits the field when it is off). Record + shadow: the digest of the reviewed build's
- * output, the one frozen at approve, and how the live build compared with it. Nothing here gates
+ * output, the non-binding approved-digest shadow (the reviewed digest approve saw), and how the
+ * live build compared with it. Nothing here gates
  * an action.
  */
 
@@ -68,12 +69,12 @@ export function ReviewArtifactDigestMeta({
           ) : null}
         </Group>
       ) : null}
-      {digest.approved ? (
+      {digest.approvedShadow ? (
         <Group gap={4} wrap="nowrap">
           <Text size="xs" c="dimmed">
-            Approved output:
+            Approved output (recorded, not binding):
           </Text>
-          <DigestValue digest={digest.approved} testId="apps-review-artifact-approved" />
+          <DigestValue digest={digest.approvedShadow} testId="apps-review-artifact-approved" />
         </Group>
       ) : null}
       {digest.shipped && digest.comparison ? (

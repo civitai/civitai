@@ -10,7 +10,7 @@ import type { ReviewArtifactDigestView } from '~/shared/utils/app-artifact-diges
 
 /**
  * The artifact-digest lines on the moderator review page: the reviewed digest (short, full value
- * on copy/title), the approved one, the shadow comparison with the live build, and the
+ * on copy/title), the approved-digest shadow, the shadow comparison with the live build, and the
  * non-determinism warning. Values are invented and pairwise distinct.
  */
 const REVIEWED = `sha256:a1b2c3${'0'.repeat(54)}d4e5`;
@@ -20,7 +20,7 @@ const SOURCE_SHA = '0123456789abcdef0123456789abcdef01234567';
 const view = (over: Partial<ReviewArtifactDigestView> = {}): ReviewArtifactDigestView => ({
   reviewed: REVIEWED,
   reviewedSourceSha: SOURCE_SHA,
-  approved: null,
+  approvedShadow: null,
   shipped: null,
   comparison: null,
   nondeterministicBuild: false,
@@ -45,7 +45,7 @@ describe('ReviewArtifactDigestMeta', () => {
   test('shows the shadow comparison with the live digest: mismatch', async () => {
     renderWithProviders(
       <ReviewArtifactDigestMeta
-        digest={view({ approved: REVIEWED, shipped: LIVE, comparison: 'mismatch' })}
+        digest={view({ approvedShadow: REVIEWED, shipped: LIVE, comparison: 'mismatch' })}
       />
     );
     const cmp = page.getByTestId('apps-review-artifact-comparison');
@@ -60,7 +60,7 @@ describe('ReviewArtifactDigestMeta', () => {
   test('shows the comparison: match', async () => {
     renderWithProviders(
       <ReviewArtifactDigestMeta
-        digest={view({ approved: REVIEWED, shipped: REVIEWED, comparison: 'match' })}
+        digest={view({ approvedShadow: REVIEWED, shipped: REVIEWED, comparison: 'match' })}
       />
     );
     await expect

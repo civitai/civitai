@@ -5902,23 +5902,11 @@ async function approveRequestUnderClaim(
     );
   }
 
-  // (6b') ARTIFACT DIGEST, RECORD ONLY (flag `app-blocks-artifact-digest`): freeze the reviewed
-  // build's output digest as this request's approved digest, before the live build below can
-  // report its own. Nothing is enforced and nothing waits on it: a request with no reviewed digest
-  // is approved exactly as before, and the helper never throws.
-  try {
-    const { isAppBlocksArtifactDigestEnabled } = await import('~/server/services/app-blocks-flag');
-    if (await isAppBlocksArtifactDigestEnabled()) {
-      const { recordApprovedArtifactDigest } = await import('./artifact-digest.service');
-      await recordApprovedArtifactDigest(dbWrite, request.id);
-    }
-  } catch (err) {
-    // eslint-disable-next-line no-console
-    console.warn(
-      `[approveRequest] approved artifact digest not recorded (id=${request.id}); ` +
-        `approve/deploy CONTINUES: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
+  // (6b') ARTIFACT DIGEST (flag `app-blocks-artifact-digest`): approve writes NOTHING. The
+  // request's reviewed digest stops changing once it is no longer pending
+  // (`recordReviewedArtifactDigest` writes pending rows only), so it is the non-binding
+  // approved-digest shadow the live comparison reads. 🔴 `approved_artifact_digest` (write-once,
+  // binding in a later phase) is left NULL until approve carries the digest the moderator saw.
 
   // (6c) APP STORAGE SCHEMA MIGRATIONS — the new manifest (and so every collection's new schema)
   // has been live on `app_blocks` since (3); run the plan computed above over the existing

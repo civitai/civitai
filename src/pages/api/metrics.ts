@@ -90,7 +90,7 @@ import { seedAppBlockSourceMetrics } from '~/server/prom/app-block-source.metric
 import { ensureRegisterAppBlockBuildMetrics } from '~/server/prom/app-block-build.metrics';
 // Seeds civitai_app_block_review_boot_checks_total's series at 0 (same reason).
 import { ensureRegisterAppBlockBootCheckMetrics } from '~/server/prom/app-block-boot-check.metrics';
-// Seeds civitai_app_block_artifact_digest_compare_total's three results at 0 (same reason).
+// Seeds app_blocks_artifact_digest_compare_total's three results at 0 (same reason).
 import { ensureRegisterAppBlockArtifactDigestMetrics } from '~/server/prom/app-block-artifact-digest.metrics';
 import { ensureRegisterAppReviewAutodeployMetrics } from '~/server/prom/app-review-autodeploy.metrics';
 import { ensureRegisterFeedbackHqSyncMetrics } from '~/server/prom/feedback-hq-sync.metrics';

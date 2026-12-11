@@ -48,13 +48,16 @@ function degraded(err: unknown): void {
 
 /**
  * A PASSED review build's output digest: becomes the request's reviewed digest, built from review
- * commit `sha`. Only a PENDING request is written. Returns the pair that was stored BEFORE this
+ * commit `sha`. Only a PENDING request of the callback's own `slug` is written (a signed callback
+ * naming another app's request records nothing). Once the request is decided it is never written
+ * again, so for an approved request the reviewed digest is exactly the one approve saw: the
+ * APPROVED-DIGEST SHADOW the live comparison uses. Returns the pair that was stored BEFORE this
  * write (for the non-determinism check), `null` when there was none, or `'not-recorded'` when
  * nothing was written (columns missing, not pending, or an error).
  */
 export async function recordReviewedArtifactDigest(
   db: ArtifactDigestReadClient,
-  args: { publishRequestId: string; sha: string; digest: string }
+  args: { publishRequestId: string; slug: string; sha: string; digest: string }
 ): Promise<{ sha: string | null; digest: string | null } | null | 'not-recorded'> {
   if (!ARTIFACT_DIGEST_RE.test(args.digest) || !SHA_RE.test(args.sha)) return 'not-recorded';
   try {
@@ -62,7 +65,9 @@ export async function recordReviewedArtifactDigest(
     const rows = await db.$queryRaw`WITH old AS (
           SELECT "id", "reviewed_artifact_digest" AS "digest", "reviewed_artifact_source_sha" AS "sha"
           FROM "app_block_publish_requests"
-          WHERE "id" = ${args.publishRequestId} AND "status" = 'pending'
+          WHERE "id" = ${args.publishRequestId}
+            AND "slug" = ${args.slug}
+            AND "status" = 'pending'
           FOR UPDATE
         )
         UPDATE "app_block_publish_requests" pr SET
@@ -83,38 +88,19 @@ export async function recordReviewedArtifactDigest(
 }
 
 /**
- * Freeze the request's current reviewed digest as its APPROVED digest. Record only: approve never
- * waits on it and never refuses for it. Written once (the column is write-once in the database),
- * only for an approved request that has a reviewed digest. Returns the digest written, or null.
- */
-export async function recordApprovedArtifactDigest(
-  db: ArtifactDigestReadClient,
-  publishRequestId: string
-): Promise<string | null> {
-  try {
-    const rows = await db.$queryRaw`UPDATE "app_block_publish_requests"
-        SET "approved_artifact_digest" = "reviewed_artifact_digest"
-        WHERE "id" = ${publishRequestId}
-          AND "status" = 'approved'
-          AND "approved_artifact_digest" IS NULL
-          AND "reviewed_artifact_digest" IS NOT NULL
-        RETURNING "approved_artifact_digest" AS "digest"`;
-    return digestOrNull(firstRow(rows)?.digest);
-  } catch (err) {
-    degraded(err);
-    return null;
-  }
-}
-
-/**
  * The LIVE build's output digest for the approved request that build deploys (`slug` at platform
- * commit `sha`). Returns that request's approved digest for the shadow comparison, or
+ * commit `sha`). Returns that request's APPROVED-DIGEST SHADOW (its reviewed digest, frozen when
+ * approve decided it; see {@link recordReviewedArtifactDigest}) for the shadow comparison, or
  * `'not-recorded'` when no approved request matched or nothing could be written.
+ *
+ * 🔴 `approved_artifact_digest` is deliberately NOT read or written in this phase. It is write-once
+ * and a later phase makes it binding, so it may only be set from the digest the moderator was
+ * shown, which approve does not carry yet.
  */
 export async function recordShippedArtifactDigest(
   db: ArtifactDigestReadClient,
   args: { slug: string; sha: string; digest: string }
-): Promise<{ approved: string | null } | 'not-recorded'> {
+): Promise<{ approvedShadow: string | null } | 'not-recorded'> {
   if (!ARTIFACT_DIGEST_RE.test(args.digest)) return 'not-recorded';
   try {
     const rows = await db.$queryRaw`UPDATE "app_block_publish_requests"
@@ -122,23 +108,27 @@ export async function recordShippedArtifactDigest(
         WHERE "slug" = ${args.slug}
           AND "forgejo_commit_sha" = ${args.sha}
           AND "status" = 'approved'
-        RETURNING "approved_artifact_digest" AS "approved"`;
+        RETURNING "reviewed_artifact_digest" AS "approvedShadow"`;
     const row = firstRow(rows);
     if (!row) return 'not-recorded';
-    return { approved: digestOrNull(row.approved) };
+    return { approvedShadow: digestOrNull(row.approvedShadow) };
   } catch (err) {
     degraded(err);
     return 'not-recorded';
   }
 }
 
-/** The digest an app is now serving, once its live deploy succeeded. Best-effort. */
+/**
+ * The digest an app is now serving, once its live deploy succeeded: the live build's digest, or
+ * NULL when that build reported none (so a previous version's digest is never left standing for
+ * the new one). Best-effort.
+ */
 export async function recordCurrentArtifactDigest(
   db: ArtifactDigestReadClient,
   appBlockId: string,
-  digest: string
+  digest: string | null
 ): Promise<boolean> {
-  if (!ARTIFACT_DIGEST_RE.test(digest)) return false;
+  if (digest !== null && !ARTIFACT_DIGEST_RE.test(digest)) return false;
   try {
     const rows = await db.$queryRaw`UPDATE "app_blocks"
         SET "current_artifact_digest" = ${digest}
@@ -151,11 +141,15 @@ export async function recordCurrentArtifactDigest(
   }
 }
 
-/** A request's stored digests. */
+/**
+ * A request's stored digests. `approvedShadow` is the reviewed digest of an APPROVED request (frozen
+ * when approve decided it): non-binding, and distinct from the write-once
+ * `approved_artifact_digest`, which this phase never writes.
+ */
 export type StoredArtifactDigests = {
   reviewed: string | null;
   reviewedSourceSha: string | null;
-  approved: string | null;
+  approvedShadow: string | null;
   shipped: string | null;
 };
 
@@ -170,22 +164,22 @@ export async function readArtifactDigests(
   const out = new Map<string, StoredArtifactDigests>();
   if (publishRequestIds.length === 0) return out;
   try {
-    const rows = await db.$queryRaw`SELECT "id",
+    const rows = await db.$queryRaw`SELECT "id", "status",
           "reviewed_artifact_digest" AS "reviewed",
           "reviewed_artifact_source_sha" AS "reviewedSourceSha",
-          "approved_artifact_digest" AS "approved",
           "shipped_artifact_digest" AS "shipped"
         FROM "app_block_publish_requests"
         WHERE "id" IN (${Prisma.join([...publishRequestIds])})`;
     for (const row of Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []) {
       if (typeof row.id !== 'string') continue;
+      const reviewed = digestOrNull(row.reviewed);
       const d: StoredArtifactDigests = {
-        reviewed: digestOrNull(row.reviewed),
+        reviewed,
         reviewedSourceSha: shaOrNull(row.reviewedSourceSha),
-        approved: digestOrNull(row.approved),
+        approvedShadow: row.status === 'approved' ? reviewed : null,
         shipped: digestOrNull(row.shipped),
       };
-      if (d.reviewed || d.approved || d.shipped) out.set(row.id, d);
+      if (d.reviewed || d.shipped) out.set(row.id, d);
     }
     return out;
   } catch (err) {
@@ -200,21 +194,26 @@ export function toReviewArtifactDigestView(
   nondeterministicBuild: boolean
 ): ReviewArtifactDigestView | null {
   if (!stored && !nondeterministicBuild) return null;
-  const s = stored ?? { reviewed: null, reviewedSourceSha: null, approved: null, shipped: null };
+  const s = stored ?? {
+    reviewed: null,
+    reviewedSourceSha: null,
+    approvedShadow: null,
+    shipped: null,
+  };
   return {
     ...s,
-    comparison: s.shipped ? compareArtifactDigests(s.approved, s.shipped) : null,
+    comparison: s.shipped ? compareArtifactDigests(s.approvedShadow, s.shipped) : null,
     nondeterministicBuild,
   };
 }
 
-/** What an app's author is shown: the digest approved for the serving version, and the served one. */
-export type AppArtifactDigests = { approved: string | null; serving: string | null };
+/** What an app's author is shown: the approved-digest shadow of the version it serves. */
+export type AppArtifactDigests = { approvedShadow: string };
 
 /**
- * Per app: the approved digest of the version it serves (the approved request whose platform
- * commit is the block's current one) and the digest its last live deploy recorded. Only apps with
- * at least one. ANY error (a missing column included) yields an empty map.
+ * Per app: the approved-digest shadow of the version it serves (the reviewed digest of the
+ * approved request whose platform commit is the block's current one). Only apps with one. ANY
+ * error (a missing column included) yields an empty map.
  */
 export async function readAppArtifactDigests(
   db: ArtifactDigestReadClient,
@@ -224,20 +223,18 @@ export async function readAppArtifactDigests(
   if (appBlockIds.length === 0) return out;
   try {
     const rows = await db.$queryRaw`SELECT ab."id" AS "id",
-          ab."current_artifact_digest" AS "serving",
-          (SELECT pr."approved_artifact_digest"
+          (SELECT pr."reviewed_artifact_digest"
              FROM "app_block_publish_requests" pr
              WHERE pr."app_block_id" = ab."id"
                AND pr."status" = 'approved'
                AND pr."forgejo_commit_sha" = ab."current_version_sha"
              ORDER BY pr."reviewed_at" DESC NULLS LAST
-             LIMIT 1) AS "approved"
+             LIMIT 1) AS "approvedShadow"
         FROM "app_blocks" ab
         WHERE ab."id" IN (${Prisma.join([...appBlockIds])})`;
     for (const row of Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []) {
-      if (typeof row.id !== 'string') continue;
-      const d = { approved: digestOrNull(row.approved), serving: digestOrNull(row.serving) };
-      if (d.approved || d.serving) out.set(row.id, d);
+      const approvedShadow = digestOrNull(row.approvedShadow);
+      if (typeof row.id === 'string' && approvedShadow) out.set(row.id, { approvedShadow });
     }
     return out;
   } catch (err) {
@@ -245,7 +242,6 @@ export async function readAppArtifactDigests(
     return new Map();
   }
 }
-
 /**
  * The caller's app rows with `artifactDigest` attached where one is recorded (flag
  * `app-blocks-artifact-digest`). Rows come back as given when the flag is off, when nothing is

@@ -152,15 +152,15 @@ async function readActionsRunSources(
 }
 
 /**
- * The approved artifact digest of each row (flag `app-blocks-artifact-digest`): id → digest, only
- * for rows that have one. Empty when the flag is off; never throws (the read degrades to "none").
+ * The approved-digest shadow of each APPROVED row (flag `app-blocks-artifact-digest`): the reviewed
+ * digest approve saw, non-binding. id → digest, only for rows that have one. Empty when the flag is off; never throws (the read degrades to "none").
  */
 async function readApprovedArtifactDigests(ids: readonly string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   try {
     if (ids.length === 0 || !(await isAppBlocksArtifactDigestEnabled())) return out;
     for (const [id, d] of await readArtifactDigests(dbRead, ids)) {
-      if (d.approved) out.set(id, d.approved);
+      if (d.approvedShadow) out.set(id, d.approvedShadow);
     }
   } catch {
     // a digest never takes the status read down
@@ -194,8 +194,8 @@ function shapeRow(
   const isLive = isApprovedAndServing(row);
   const approvedArtifactDigest = approvedArtifactDigests?.get(row.id);
   return {
-    // The digest of the built output a moderator approved for this version
-    // (`~/shared/utils/app-artifact-digest`). Present only while the `app-blocks-artifact-digest`
+    // The digest of the built output approved for this version (the non-binding shadow:
+    // `~/shared/utils/app-artifact-digest`). Present only while the `app-blocks-artifact-digest`
     // flag is on and one was recorded, so the response is otherwise exactly what it was. It lets an
     // author check that what is serving is what was reviewed; nothing is enforced on it yet.
     ...(approvedArtifactDigest ? { approvedArtifactDigest } : {}),

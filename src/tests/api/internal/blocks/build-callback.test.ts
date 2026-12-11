@@ -1092,7 +1092,7 @@ describe('artifact digest of the live build (shadow, flag app-blocks-artifact-di
   const compareCount = async (result: string): Promise<number> => {
     const { default: client } = await import('prom-client');
     const metric = client.register.getSingleMetric(
-      'civitai_app_block_artifact_digest_compare_total'
+      'app_blocks_artifact_digest_compare_total'
     ) as unknown as
       | { get(): Promise<{ values: { labels: Record<string, string>; value: number }[] }> }
       | undefined;
@@ -1108,7 +1108,7 @@ describe('artifact digest of the live build (shadow, flag app-blocks-artifact-di
   it('stores the live digest on the approved request and counts a MATCH with the approved one', async () => {
     mockQueryRaw.mockImplementation(async (sql: unknown) =>
       (sql as string[]).join('?').includes('shipped_artifact_digest')
-        ? [{ approved: APPROVED }]
+        ? [{ approvedShadow: APPROVED }]
         : []
     );
     const before = await compareCount('match');
@@ -1126,7 +1126,7 @@ describe('artifact digest of the live build (shadow, flag app-blocks-artifact-di
   it('counts a MISMATCH and still deploys (measured, not enforced)', async () => {
     mockQueryRaw.mockImplementation(async (sql: unknown) =>
       (sql as string[]).join('?').includes('shipped_artifact_digest')
-        ? [{ approved: APPROVED }]
+        ? [{ approvedShadow: APPROVED }]
         : []
     );
     const before = await compareCount('mismatch');
@@ -1138,18 +1138,34 @@ describe('artifact digest of the live build (shadow, flag app-blocks-artifact-di
 
   it('counts no_reviewed_digest when the approved request has none', async () => {
     mockQueryRaw.mockImplementation(async (sql: unknown) =>
-      (sql as string[]).join('?').includes('shipped_artifact_digest') ? [{ approved: null }] : []
+      (sql as string[]).join('?').includes('shipped_artifact_digest')
+        ? [{ approvedShadow: null }]
+        : []
     );
     const before = await compareCount('no_reviewed_digest');
     await send({ artifactDigest: LIVE_OTHER });
     expect(await compareCount('no_reviewed_digest')).toBe(before + 1);
   });
 
-  it('a malformed digest is ignored: no statement, the deploy is untouched', async () => {
+  it('a malformed digest is ignored: nothing shipped is stored, the deploy is untouched', async () => {
     const res = await send({ artifactDigest: 'sha256:nothex' });
     expect(res._status).toBe(200);
-    expect(mockQueryRaw).not.toHaveBeenCalled();
+    expect(statements('shipped_artifact_digest')).toEqual([]);
     expect(mockTriggerApply).toHaveBeenCalledTimes(1);
+  });
+
+  it('a live build that reported NO digest clears the previous version’s current digest once live', async () => {
+    const res = await send({});
+    expect(res._status).toBe(200);
+    expect(statements('shipped_artifact_digest')).toEqual([]);
+    await vi.waitFor(() => expect(statements('current_artifact_digest')).toEqual([[null, APB]]));
+  });
+
+  it('flag off and no digest: the current digest is not touched', async () => {
+    mockFlag.artifactDigest = false;
+    await send({});
+    await flush();
+    expect(mockQueryRaw).not.toHaveBeenCalled();
   });
 
   it('flag off: no statement and no count, the deploy is untouched', async () => {

@@ -473,34 +473,42 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     slug: body.slug,
     sha: body.sha,
     jobName: applyJob.name,
-    ...(liveDigest ? { artifactDigest: liveDigest } : {}),
+    ...(liveDigest !== undefined ? { artifactDigest: liveDigest } : {}),
   });
 });
 
 /**
  * ARTIFACT DIGEST, SHADOW (flag `app-blocks-artifact-digest`): the live build's output digest is
- * stored on the approved request it deploys and compared with the digest frozen at approve (the
- * reviewed build's). The result is counted (`app-block-artifact-digest.metrics`) and logged, and is
- * derivable at any time from the two stored digests. MEASURED ONLY: the deploy goes ahead whatever
- * the comparison says. Returns the digest when it was valid and the flag is on (the deploy watcher
- * then records it as the app's current digest), else null. Never throws.
+ * stored on the approved request it deploys and compared with that request's approved-digest
+ * shadow (the reviewed digest approve saw; non-binding). The result is counted
+ * (`app-block-artifact-digest.metrics`) and logged, and is derivable at any time from the two stored
+ * digests. MEASURED ONLY: the deploy goes ahead whatever the comparison says.
+ *
+ * Returns what the deploy watcher records as the app's current digest once the deploy succeeds:
+ * the digest, or `null` when the flag is on and this build reported none (so the previous
+ * version's digest is cleared, never left standing for the new one). `undefined` when the flag is
+ * off or anything failed: the watcher then writes nothing. Never throws.
  */
 export async function recordLiveBuildDigest(body: {
   slug?: string;
   sha?: string;
   artifactDigest?: unknown;
-}): Promise<string | null> {
+}): Promise<string | null | undefined> {
+  if (!body.slug || !body.sha) return undefined;
   const digest = parseArtifactDigest(body.artifactDigest);
-  if (!digest || !body.slug || !body.sha) return null;
   try {
-    if (!(await isAppBlocksArtifactDigestEnabled())) return null;
+    if (!(await isAppBlocksArtifactDigestEnabled())) return undefined;
+    if (!digest) return null;
     const stored = await recordShippedArtifactDigest(dbWrite, {
       slug: body.slug,
       sha: body.sha,
       digest,
     });
     if (stored !== 'not-recorded') {
-      const result: ArtifactDigestComparison = compareArtifactDigests(stored.approved, digest);
+      const result: ArtifactDigestComparison = compareArtifactDigests(
+        stored.approvedShadow,
+        digest
+      );
       recordArtifactDigestComparison(result);
       // eslint-disable-next-line no-console
       console.info(
@@ -512,7 +520,7 @@ export async function recordLiveBuildDigest(body: {
     }
   } catch {
     // never let the shadow measurement touch the deploy
-    return null;
+    return undefined;
   }
   return digest;
 }
@@ -529,7 +537,8 @@ async function watchApplyJobAndRecord(args: {
   sha: string;
   jobName: string;
   /** The live build's output digest (flag on and reported), recorded once the deploy succeeds. */
-  artifactDigest?: string;
+  /** What to record as the app's current digest (see `recordLiveBuildDigest`); absent: nothing. */
+  artifactDigest?: string | null;
 }): Promise<void> {
   try {
     const outcome = await waitForApplyJob(args.jobName, { timeoutMs: APPLY_WATCH_TIMEOUT_MS });
@@ -546,7 +555,7 @@ async function watchApplyJobAndRecord(args: {
       await bustAppListingCatalogCache().catch(() => undefined);
 
       await markRequestDeployState(args.slug, args.sha, 'live');
-      if (args.artifactDigest) {
+      if (args.artifactDigest !== undefined) {
         await recordCurrentArtifactDigest(dbWrite, args.appBlockId, args.artifactDigest);
       }
       // This publish wrote the app's live pointer, so it is no longer taken down; a delist that

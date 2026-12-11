@@ -3,9 +3,11 @@
  * (`sha256:` + 64 lowercase hex). The build pipeline computes it and reports it on the signed build
  * callbacks as `artifactDigest`; the platform records it per publish request:
  *
- *   reviewed  the latest PASSED review build's output (what a moderator is shown)
- *   approved  the reviewed digest at the moment of approval (frozen, write-once in the database)
- *   shipped   the live build's output (the build that actually deploys)
+ *   reviewed         the latest PASSED review build's output (what a moderator is shown)
+ *   approved shadow  the reviewed digest of an approved request, frozen when approve decided it.
+ *                    NON-BINDING: approve does not yet carry the digest the moderator saw, so the
+ *                    write-once `approved_artifact_digest` column is left NULL in this phase
+ *   shipped          the live build's output (the build that actually deploys)
  *
  * In this phase nothing is enforced: the live lane still rebuilds, and comparing `approved` with
  * `shipped` only MEASURES whether the live build reproduced the reviewed bytes.
@@ -101,7 +103,7 @@ export function carriedBuildDigests(prev: Record<string, unknown>): {
   };
 }
 
-/** Shadow comparison of the approved (reviewed) digest with the live build's digest. */
+/** Shadow comparison of the approved-digest shadow with the live build's digest. */
 export type ArtifactDigestComparison = 'match' | 'mismatch' | 'no_reviewed_digest';
 
 export function compareArtifactDigests(
@@ -123,9 +125,10 @@ export function shortArtifactDigest(digest: string): string {
 export type ReviewArtifactDigestView = {
   reviewed: string | null;
   reviewedSourceSha: string | null;
-  approved: string | null;
+  /** The non-binding approved-digest shadow (see the header). */
+  approvedShadow: string | null;
   shipped: string | null;
-  /** approved vs shipped, once both exist; null before the live build reported. */
+  /** approved shadow vs shipped, once shipped exists; null before the live build reported. */
   comparison: ArtifactDigestComparison | null;
   nondeterministicBuild: boolean;
 };

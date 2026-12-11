@@ -188,7 +188,7 @@ function ListingCover({
  * reviewed. Only present while the `app-blocks-artifact-digest` flag is on; record only for now.
  */
 function AppArtifactDigestLine({ row }: { row: MyAppRow }) {
-  const approved = row.artifactDigest?.approved;
+  const approved = row.artifactDigest?.approvedShadow;
   if (!approved) return null;
   return (
     <Text

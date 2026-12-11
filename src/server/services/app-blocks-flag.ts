@@ -1036,8 +1036,9 @@ export async function isAppBlocksReviewDirectPublishEnabled(): Promise<boolean> 
 /**
  * GLOBAL flag: RECORD and SHOW the artifact digest of each build's output (record + shadow; see
  * `~/shared/utils/app-artifact-digest`). ON: a passed review build's `artifactDigest` is stored on
- * its publish request and shown to moderators, approve freezes it as the approved digest, and the
- * live build's digest is stored and compared with it (match / mismatch, measured only). OFF, absent
+ * its publish request and shown to moderators; approve leaves it as the request's non-binding
+ * approved-digest shadow (the write-once `approved_artifact_digest` is NOT written in this phase);
+ * the live build's digest is stored and compared with that shadow (match / mismatch, measured only). OFF, absent
  * or Flipt unreachable: nothing is read or written and every response is unchanged. Nothing is
  * enforced either way: the live lane still rebuilds. Base-value evaluation (no user).
  */
