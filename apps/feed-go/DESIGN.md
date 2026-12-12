@@ -9161,3 +9161,43 @@ the request, about 15 ms on this route.
   (`v1-model-versions-path`). Before this route's Node implementation is deleted (§20), those paths need a
   `nodeKeptPath` rule (a prefix, not today's exact paths) or the deployment must route only
   `^/api/v1/model-versions/[0-9]+$` here, or `FEED_GO_HANDBACK_OFF` would answer them 503.
+
+### 37.5 Callers: keys, tokens and sessions (`FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL`, default off)
+
+The handler is `MixedAuthEndpoint(handler, ['GET'], { scope: MODEL_VIEW_SCOPE })`, so it reads its
+caller exactly as the list does (§16.12-§16.14), and uses it twice: `restModeratorViewer` drops the
+statement's Published filter for a moderator, and `restOwnerOrModeratorViewer` is the viewer
+`getHiddenModelVersionIds` checks a `poi` or Private version against. Both keep the user only on a
+session or a full-scope personal key (withModeratorRightsFor, isSessionOrFullUserKey); the system
+account's own read-only keys keep moderator rights too, but readPrincipal refuses that user, so they
+are handed back. Every other credential (a scoped key, an OAuth client's or uncacheable key, a key that
+stands for no session) reads as no one: its body is the anonymous one.
+
+With the switch on, `v1ModelVersionsCaller` reuses the list's readings instead of a copy of them:
+
+- a token `readRequestBearerToken` reads (the Authorization header's second part, else the first
+  non-empty `?token=`) goes through `auth.Resolver.ListCredentialKey` with the list's own switches
+  (`FEED_GO_V1_MODELS_SERVE_OAUTH_KEY`, `FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER`) and
+  `answerUnknownKey` (`FEED_GO_V1_ANSWER_UNKNOWN_KEY`): the principal is read once, its miss fill and the
+  due `lastUsedAt` write behave as on the list, and every refusal keeps its own reason
+  (`bearer-last-used`, `bearer-key-cache-miss`, `bearer-malformed`, ...). A full-scope key's user is the
+  viewer. A `?token=` beside a session cookie is handed back (`v1-model-versions-session-cookie`): a
+  webhook token there is no bearer to Node, which then reads the cookie;
+- no token (no credential, or an Authorization header with no token part): the session cookie through
+  `Resolver.Resolve`; its user is the viewer, a banned user is getApiAuthSession's 403, handed back
+  (`v1-model-versions-session-banned`), and nobody is no viewer.
+
+The port then answers for that viewer: the moderator statement (`sqlModelVersionModerator`, the
+Published term removed as Prisma.empty removes it), and a `poi` or Private version shown to a moderator
+or the model's owner (a positive id equal to `userId`, canViewOwnerOnly) and answered with the 404 a
+missing version gets to anyone else, anonymous callers included (so `v1-model-versions-restricted` is
+not handed back at all with the switch on). A Private version answered here is `private, no-store`
+(resModelVersionDetails). A request carrying a caller credential is answered on MixedAuthEndpoint's
+credentialed arm (Vary `Authorization, Cookie`, the private cache), whatever its viewer.
+
+The caller x version matrix is held to the real handler by `testdata/golden/v1-model-versions/
+visibility.json` (`gen-v1-model-versions.mjs`): the app's `private-visibility.test.ts` runs the
+handler over every case, `internal/v1models/modelversion_golden_test.go` this port.
+
+`FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD` (default off) answers a method other than GET with the
+wrapper's preflight 200 or 405, as `FEED_GO_V1_MODELS_ANSWER_METHOD` does for the list (`v1Method`).

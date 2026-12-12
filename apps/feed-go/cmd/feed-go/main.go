@@ -1830,6 +1830,9 @@ func run(log *slog.Logger) error {
 		ServeV1Models:  mc.Serve,
 		// FEED_GO_SERVE_V1_MODEL_VERSIONS: `GET /api/v1/model-versions/{id}` (DESIGN.md §37).
 		ServeV1ModelVersions: mc.ServeModelVersions,
+		// FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL / _ANSWER_METHOD: its callers and methods (§37.5).
+		V1ModelVersionsServeCredential: mc.ModelVersionsServeCredential,
+		V1ModelVersionsAnswerMethod:    mc.ModelVersionsAnswerMethod,
 		// FEED_GO_V1_MODELS_SERVE_ORIGIN: `[id]`'s Origin, with the app's block-app allow-list.
 		V1ModelsServeOrigin: mc.ServeOrigin,
 		BlockOrigins:        blockOrigins,

@@ -3,7 +3,7 @@
 One JSON file per request shape: `as-posts/` for `image.getImagesAsPostsInfinite`, `infinite/` for
 `image.getInfinite`, `v1-images/` for `GET /api/v1/images`, `model-getall/` for `model.getAll`,
 `v1-models/` for `GET /api/v1/models` and `/api/v1/models/[id]` (that directory has its own format and
-harness: see "v1-models" below), and `metrics/populate.json` for the image metric-hash miss path
+harness: see "v1-models" below), `v1-model-versions/visibility.json` for `GET /api/v1/model-versions/[id]`'s caller x version visibility (written by `gen-v1-model-versions.mjs`, its `expect` required of the real handler by the app's `private-visibility.test.ts` and of feed-go by `internal/v1models/modelversion_golden_test.go`), and `metrics/populate.json` for the image metric-hash miss path
 (see "metrics" below).
 `internal/server/golden_test.go` loads every file, builds a real `*Server`
 over in-memory fakes (`internal/testkit`) holding exactly what the fixture records, computes the

@@ -644,6 +644,17 @@ type Server struct {
 	// /api/v1/model-versions/{id}` (v1modelversions.go, mounted with V1Fallback); off, every request is
 	// the v1-model-versions-off fallback.
 	ServeV1ModelVersions bool
+	// V1ModelVersionsServeCredential is FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL (default off): the
+	// public model-versions route decides its caller as MixedAuthEndpoint does (v1ModelVersionsCaller:
+	// an API key or `?token=` through the list's key reading, a session cookie through Resolve) instead of
+	// handing back `bearer-token` / `v1-model-versions-session-cookie`, and decides a `poi` or Private
+	// version for that caller (the owner and a moderator see it, anyone else gets Node's 404) instead of
+	// `v1-model-versions-restricted`; a moderator reads unpublished versions (DESIGN.md §37.5).
+	V1ModelVersionsServeCredential bool
+	// V1ModelVersionsAnswerMethod is FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD (default off): a public
+	// model-versions request with a method other than GET is answered with MixedAuthEndpoint's preflight
+	// 200 or 405 (v1Method) instead of the `method` hand-back.
+	V1ModelVersionsAnswerMethod bool
 	// V1ModelsServeOrigin is FEED_GO_V1_MODELS_SERVE_ORIGIN (default off): a public `[id]` request with
 	// an Origin is answered with withBlockScope's CORS decided by BlockOrigins (DESIGN.md §16.8) instead
 	// of falling back (`v1-models-origin`). Off, it falls back as before the switch existed.
@@ -1012,6 +1023,9 @@ type Server struct {
 	computeV1ModelsFn func(context.Context, *http.Request) (*computed, error)
 	// computeV1ModelVersionsFn replaces the `GET /api/v1/model-versions/{id}` compute (tests only).
 	computeV1ModelVersionsFn func(context.Context, *http.Request) (*computed, error)
+	// serveModelVersionFn replaces the model-versions port (v1models.ServeModelVersion) behind the real
+	// request checks and caller decision (tests only).
+	serveModelVersionFn func(context.Context, *v1models.Deps, v1models.VersionRequest) (*v1models.VersionAnswer, error)
 	// computeAssociatedFn replaces computeAssociated (tests only).
 	computeAssociatedFn func(context.Context, *http.Request) (*computed, error)
 	// computeHomeBlockFn replaces computeHomeBlock (tests only).
