@@ -492,6 +492,26 @@ export const workflowConfigs: WorkflowConfigs = {
     stepDisplay: 'separate',
   },
 
+  txt2speech: {
+    outputUses: OUTPUT_USES,
+    label: 'Create Voice',
+    modeLabel: 'Text to Speech',
+    description: 'Generate speech from a voice description and the words to speak',
+    category: 'audio',
+    ecosystemIds: [ECO.SeedAudio],
+    isNew: true,
+  },
+
+  txt2sfx: {
+    outputUses: OUTPUT_USES,
+    label: 'Create Sound Effect',
+    modeLabel: 'Text to Sound Effect',
+    description: 'Generate a sound effect from a text description',
+    category: 'audio',
+    ecosystemIds: [ECO.SeedAudio],
+    isNew: true,
+  },
+
   // ===========================================================================
   // 3D Model Workflows (PolyGen / Meshy via Fal)
   // ===========================================================================

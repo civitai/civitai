@@ -95,35 +95,7 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
       />
       <Controller
         graph={audioHub}
-        name="aceAudioMode"
-        render={({ value, meta, onChange }) => (
-          <div className="flex flex-col gap-1">
-            <Input.Label>Mode</Input.Label>
-            <ChoiceGroup
-              value={value}
-              onChange={(v) => onChange(v as typeof value)}
-              data={meta?.options?.map((o) => ({ label: o.label, value: o.value })) ?? []}
-            />
-          </div>
-        )}
-      />
-      <Controller
-        graph={audioHub}
-        name="minimaxMusicMode"
-        render={({ value, meta, onChange }) => (
-          <div className="flex flex-col gap-1">
-            <Input.Label>Mode</Input.Label>
-            <ChoiceGroup
-              value={value}
-              onChange={(v) => onChange(v as typeof value)}
-              data={meta?.options?.map((o) => ({ label: o.label, value: o.value })) ?? []}
-            />
-          </div>
-        )}
-      />
-      <Controller
-        graph={audioHub}
-        name="yue2MusicMode"
+        name="musicMode"
         render={({ value, meta, onChange }) => (
           <div className="flex flex-col gap-1">
             <Input.Label>Mode</Input.Label>
@@ -170,7 +142,7 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
               <PromptLabel
                 store={store}
                 prompt={value}
-                label="Prompt"
+                label={meta && 'label' in meta ? meta.label : 'Prompt'}
                 info={
                   meta && 'info' in meta
                     ? meta.info
@@ -199,22 +171,6 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
       />
       <Controller
         graph={audioHub}
-        name="musicDescription"
-        render={({ value, onChange, error }) => (
-          <Textarea
-            label="Music Description"
-            description="Describe the music style, genre, mood, and instruments"
-            placeholder="Neo-Soul: A warm, organic neo-soul track with smooth Rhodes chords..."
-            value={value}
-            onChange={(e) => onChange(e.currentTarget.value)}
-            error={error?.message}
-            autosize
-            minRows={2}
-          />
-        )}
-      />
-      <Controller
-        graph={audioHub}
         name="lyrics"
         render={({ value, onChange, error }) => (
           <Textarea
@@ -228,6 +184,23 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
             error={error?.message}
             autosize
             minRows={4}
+          />
+        )}
+      />
+      <Controller
+        graph={audioHub}
+        name="speechText"
+        render={({ value, onChange, error }) => (
+          <Textarea
+            label="Words to speak"
+            description="The words the voice says, as you write them."
+            placeholder="The garden remembers every season, even the ones we forget."
+            value={value}
+            onChange={(e) => onChange(e.currentTarget.value)}
+            error={error?.message}
+            withAsterisk
+            autosize
+            minRows={3}
           />
         )}
       />
@@ -319,6 +292,8 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
             description={
               ecosystem === 'MiniMaxMusic3'
                 ? 'The model picks the length, up to this limit.'
+                : ecosystem === 'SeedAudio'
+                ? 'The model aims for this length. You pay for what it makes, never more than this.'
                 : undefined
             }
             value={value}

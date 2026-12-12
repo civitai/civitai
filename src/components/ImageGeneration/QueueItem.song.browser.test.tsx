@@ -47,7 +47,7 @@ describe('a song in the generation queue', () => {
   test('shows its style when it was made from a style and lyrics', async () => {
     renderQueueItem(
       songRequest({
-        minimaxMusicMode: 'custom',
+        musicMode: 'custom',
         musicDescription: 'Hard house rave anthem at 145 BPM',
         lyrics: '[Verse]\nGo fetch them',
       })
@@ -56,7 +56,7 @@ describe('a song in the generation queue', () => {
   });
 
   test('shows its prompt when it was made from a single prompt', async () => {
-    renderQueueItem(songRequest({ minimaxMusicMode: 'simple', prompt: 'a song about rain' }));
+    renderQueueItem(songRequest({ musicMode: 'simple', prompt: 'a song about rain' }));
     await expect.element(page.getByText('a song about rain')).toBeVisible();
   });
 });

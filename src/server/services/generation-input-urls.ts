@@ -39,6 +39,7 @@ import { isTrustedOrchestratorUrl } from '~/server/services/orchestrator/trusted
 import { ORCHESTRATOR_PROXY_HOST } from '~/server/orchestrator/region-proxy';
 import { INLINE_MEDIA_MAX_VISITS } from '~/server/schema/blocks/inline-media';
 import { EXTERNAL_LINK_INTERSTITIAL_PATH } from '~/utils/external-link';
+import { AUDIO_CREATIVE_TEXT_FIELDS } from '~/shared/generation/audio-creative-text';
 
 export const GENERATION_IMAGE_UNAVAILABLE_MESSAGE =
   'One of the images for this generation is no longer available. Please choose or upload another.';
@@ -460,8 +461,7 @@ const FETCH_SCHEMES = new Set([
 const FREE_TEXT_FIELDS = new Set([
   'prompt',
   'negativePrompt',
-  'musicDescription',
-  'lyrics',
+  ...AUDIO_CREATIVE_TEXT_FIELDS,
   'description',
   'title',
   'texturePrompt',

@@ -5,6 +5,7 @@ import { resolveCompatibleEcosystem } from './ecosystem-gates';
 import { ECOSYSTEM_UNAVAILABLE, gateRefusalText } from '~/shared/generation/gates';
 
 import type { GenerationCtx } from '~/shared/generation/context';
+
 import {
   MAX_NEGATIVE_PROMPT_LENGTH,
   MAX_PROMPT_LENGTH,
@@ -17,6 +18,13 @@ import {
   type ResourceData,
   type SnippetsValue,
 } from './defs';
+
+/** Where the shared image/video text block is stored; `migrate-text-block.ts` moves older records here. */
+export const TEXT_BLOCK_SCOPE = rootScope('text');
+
+/** A text def's `refine` for a required field: refuses an empty or whitespace-only value. */
+export const nonBlank = (message: string) => (output: z.ZodString) =>
+  output.refine((v) => v.trim().length > 0, { message });
 
 /** What the root resolved before dispatching to a per-output-type hub. */
 export type RootCtx = GenerationCtx & {
@@ -128,9 +136,10 @@ export function makeTextBlock(
   );
 
   return (
-    // The text block is stored globally — detach from whatever family
-    // bucket this mounts under
-    defineGraph<TextBlockNeeds>({ scope: () => rootScope() })
+    // One text block for every image and video family, at its own `text` address. Not the bare
+    // key: a scoped `prompt` with nothing stored falls back to the bare key and writing it deletes
+    // that entry, so other families' prompts would inherit, then erase, this one.
+    defineGraph<TextBlockNeeds>({ scope: () => TEXT_BLOCK_SCOPE })
       .computed('triggerWords', ({ _ext }) => {
         const resources = _ext.resources ?? [];
         const all = _ext.model ? [_ext.model, ...resources] : resources;
@@ -153,10 +162,7 @@ export function makeTextBlock(
         const required = promptAlwaysRequired || !_ext.images?.length;
         return {
           ...textDef('prompt'),
-          refine: required
-            ? (output: z.ZodString) =>
-                output.refine((v) => v.trim().length > 0, { message: 'Prompt is required' })
-            : undefined,
+          refine: required ? nonBlank('Prompt is required') : undefined,
           meta: {
             required,
             maxLength: MAX_PROMPT_LENGTH,

@@ -30,8 +30,8 @@ const ctx = {
 const base = {
   workflow: 'txt2music',
   ecosystem: 'YuE2',
-  yue2MusicMode: 'custom',
-  musicDescription: 'Warm synth-pop, female vocals, 105 BPM',
+  musicMode: 'custom',
+  prompt: 'Warm synth-pop, female vocals, 105 BPM',
   lyrics: '[verse]\nMorning light is on the water',
   seed: 42,
 };
@@ -55,7 +55,7 @@ describe('YuE2', () => {
       ecosystem: 'YuE2',
       workflow: 'txt2music',
       model: { id: 3337846 },
-      yue2MusicMode: 'simple',
+      musicMode: 'simple',
     });
   });
 
@@ -73,10 +73,22 @@ describe('YuE2', () => {
     return dispatch(parsed.data, ctx);
   }
 
+  // A snippet variant's steps follow earlier ones in the same workflow.
+  it('reads the draft by its place in the whole workflow', async () => {
+    const parsed = parse({ ...base, musicMode: 'simple', prompt: 'a song about rain' });
+    if (!parsed.success) throw new Error(JSON.stringify(parsed.errors));
+    if (!('ecosystem' in parsed.data)) throw new Error('Missing ecosystem');
+    const [, music] = await dispatch(parsed.data, { ...ctx, baseStepIndex: 3 });
+    expect((music.input as { style: unknown }).style).toEqual({
+      $ref: '$3',
+      path: 'output.parsed.caption',
+    });
+  });
+
   it('defaults to a single prompt and drops inactive Custom controls', () => {
     const parsed = parse({
       ...base,
-      yue2MusicMode: undefined,
+      musicMode: undefined,
       prompt: 'A hopeful synth-pop song about sunrise',
       steps: 80,
       yue2Mode: 'off',
@@ -84,8 +96,8 @@ describe('YuE2', () => {
     });
     expect(parsed.success).toBe(true);
     if (!parsed.success) return;
-    expect(parsed.data).toMatchObject({ yue2MusicMode: 'simple', duration: 120 });
-    for (const key of ['musicDescription', 'lyrics', 'steps', 'yue2Mode', 'yue2Abc']) {
+    expect(parsed.data).toMatchObject({ musicMode: 'simple', duration: 120 });
+    for (const key of ['lyrics', 'steps', 'yue2Mode', 'yue2Abc']) {
       expect(parsed.data).not.toHaveProperty(key);
     }
   });
@@ -98,7 +110,7 @@ describe('YuE2', () => {
 
   it('drafts lyrics with the same hidden chat step and schema as MiniMax', async () => {
     const prompt = 'A hopeful synth-pop song about sunrise';
-    const result = await submit({ yue2MusicMode: 'simple', prompt, duration: 60 });
+    const result = await submit({ musicMode: 'simple', prompt, duration: 60 });
     expect(result.map((step) => step.$type)).toEqual(['chatCompletion', 'yuE2']);
     const [chat, music] = result;
     expect(chat).toMatchObject({
@@ -144,7 +156,7 @@ describe('YuE2', () => {
 
   it('uses automatic score planning and default steps despite stale Custom values', async () => {
     const [, music] = await submit({
-      yue2MusicMode: 'simple',
+      musicMode: 'simple',
       prompt: 'A hopeful synth-pop song',
       yue2Mode: 'off',
       yue2Abc: 'X:1\nK:C\nC D E G |',
@@ -161,7 +173,7 @@ describe('YuE2', () => {
 
   it('sends a Simple instrumental with empty lyrics, whatever the draft writes', async () => {
     const [, music] = await submit({
-      yue2MusicMode: 'simple',
+      musicMode: 'simple',
       instrumental: true,
       prompt: 'A quiet piano instrumental',
     });
@@ -175,7 +187,7 @@ describe('YuE2', () => {
         $type: 'yuE2',
         input: {
           loras: {},
-          style: base.musicDescription,
+          style: base.prompt,
           lyrics: base.lyrics,
           seed: 42,
           maxDuration: 120,
@@ -187,7 +199,7 @@ describe('YuE2', () => {
     ]);
   });
 
-  it.each(['musicDescription', 'lyrics'])('rejects blank %s', (key) => {
+  it.each(['prompt', 'lyrics'])('rejects blank %s', (key) => {
     const parsed = parse({ ...base, [key]: '   ' });
     expect(parsed.success).toBe(false);
     if (!parsed.success) expect(Object.keys(parsed.errors)).toContain(key);

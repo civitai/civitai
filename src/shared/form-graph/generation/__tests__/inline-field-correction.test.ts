@@ -162,9 +162,8 @@ describe('an inline field heals a trusted write it would otherwise refuse', () =
       store.set({
         workflow: 'txt2music',
         ecosystem: 'Ace',
-        aceAudioMode: 'custom',
-        prompt: 'a tune',
-        musicDescription: 'a calm piano piece',
+        musicMode: 'custom',
+        prompt: 'a calm piano piece',
       });
       expect(
         store.getField('title'),
@@ -180,9 +179,8 @@ describe('an inline field heals a trusted write it would otherwise refuse', () =
       store.set({
         workflow: 'txt2music',
         ecosystem: 'Ace',
-        aceAudioMode: 'custom',
-        prompt: 'a tune',
-        musicDescription: 'a calm piano piece',
+        musicMode: 'custom',
+        prompt: 'a calm piano piece',
       });
       const meta = store.getField('bpm')?.meta as { min: number; max: number } | undefined;
       expect(meta, 'the field is not mounted — the row asserts nothing').toBeDefined();

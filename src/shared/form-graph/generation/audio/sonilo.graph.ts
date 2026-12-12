@@ -1,4 +1,3 @@
-import type { z } from 'zod';
 import { branch, defineGraph } from 'form-graph';
 import {
   soniloDuration,
@@ -8,8 +7,9 @@ import {
   type SoniloOperation,
 } from '~/shared/constants/sonilo.constants';
 import { checkpointDef } from '../checkpoint';
-import { enumDef, sliderDef, textDef } from '../defs';
+import { enumDef, sliderDef } from '../defs';
 import { familyScope, type FamilyExt } from '../shared';
+import { audioPromptDef } from './audio-fields';
 
 type SoniloExt = FamilyExt & { soniloOperation?: SoniloOperation };
 
@@ -34,16 +34,6 @@ export const sonilo = defineGraph<FamilyExt>({ scope: familyScope })
       defaultModelId: soniloVersionIds['V1.1'],
     })
   )
-  .field('prompt', {
-    ...textDef('prompt', SONILO_MAX_PROMPT_LENGTH),
-    refine: (output: z.ZodString) =>
-      output.refine((v) => v.trim().length > 0, { message: 'Prompt is required' }),
-    meta: {
-      required: true,
-      targetKey: 'prompt',
-      snippets: undefined,
-      triggerWords: [] as string[],
-    },
-  })
+  .field('prompt', audioPromptDef({ maxLength: SONILO_MAX_PROMPT_LENGTH }))
   .field('soniloOperation', enumDef({ options: soniloOperationOptions, default: 'music' }))
   .use(operations);

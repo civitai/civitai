@@ -16,6 +16,7 @@
  * cost estimation.
  */
 
+import { AUDIO_CREATIVE_TEXT_FIELDS } from '~/shared/generation/audio-creative-text';
 import type {
   ControlNetsNodeValue,
   ControlVideoNodeValue,
@@ -68,8 +69,7 @@ export const whatIfFingerprints: Record<string, WhatIfFingerprint> = {
   prompt: () => undefined,
   negativePrompt: () => undefined,
   seed: () => undefined,
-  musicDescription: () => undefined,
-  lyrics: () => undefined,
+  ...Object.fromEntries(AUDIO_CREATIVE_TEXT_FIELDS.map((key) => [key, () => undefined])),
   // A supplied score skips the billed score-planning stage.
   yue2Abc: (value) => typeof value === 'string' && value.trim().length > 0,
 };

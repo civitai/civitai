@@ -82,9 +82,8 @@ const MAX_NESTED_DEPTH = 4;
 
 /**
  * Top-level entry. Given a snippets node + the templates that reference it
- * (`prompt`, `negativePrompt`, future `musicDescription`, etc.) plus a
- * deterministic seed, produces N substituted target records — one per
- * workflow step the form wants to fan out into.
+ * (`prompt`, `negativePrompt`, etc.) plus a deterministic seed, produces N
+ * substituted target records — one per workflow step the form wants to fan out into.
  *
  * Authorization is enforced inline against the loaded `wildcardSetIds`:
  * System-kind sets are public, User-kind sets must match `userId`. IDs that

@@ -169,7 +169,7 @@ type SnippetsNode = {
   targets: Record<string, SnippetReference[]>;
   // Conventional target keys for v1: 'prompt', 'negativePrompt'. Each value is a
   // SnippetReference[] (no wrapper object). Empty target = [].
-  // Future editor nodes (e.g. 'musicDescription') just add their own key.
+  // Future editor nodes (e.g. 'lyrics') just add their own key.
 };
 
 type GenerateFromGraphInput = {
@@ -221,7 +221,7 @@ async function expandSnippetsToTargets(input: {
 }
 ```
 
-The cartesian space is unified across **all targets**. A single combination produces substituted text for every target simultaneously (e.g., one `prompt` AND one `negativePrompt`). References on any target contribute to the total combination count multiplicatively. Adding a new target (e.g. `musicDescription`) automatically participates in the cartesian without resolver code changes.
+The cartesian space is unified across **all targets**. A single combination produces substituted text for every target simultaneously (e.g., one `prompt` AND one `negativePrompt`). References on any target contribute to the total combination count multiplicatively. Adding a new target (e.g. `lyrics`) automatically participates in the cartesian without resolver code changes.
 
 **Determinism contract:** all randomness (over-cap sampling, random-mode picks, nested-ref alternation) is a pure function of `(seed, wildcardSetIds, references, selections, template)`. Implementation uses a seeded PRNG (e.g. `mulberry32`); no wall-clock or process-level randomness.
 
