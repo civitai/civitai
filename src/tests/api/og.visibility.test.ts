@@ -114,6 +114,7 @@ describe('/api/og?type=post', () => {
   const post = (over: Record<string, unknown>) => ({
     id: 7,
     availability: 'Public',
+    tosViolation: false,
     publishedAt: past,
     nsfwLevel: 1,
     ...over,
@@ -126,6 +127,7 @@ describe('/api/og?type=post', () => {
 
   it.each([
     ['private', { availability: 'Private' }],
+    ['removed for a ToS violation', { tosViolation: true }],
     ['scheduled for later', { publishedAt: future }],
     ['not yet rated', { nsfwLevel: 0 }],
   ])('hides a post that is %s', async (_, over) => {

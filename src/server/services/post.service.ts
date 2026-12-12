@@ -50,6 +50,7 @@ import {
 } from '~/server/services/hot-reads-6.reads';
 import { canViewPoiModel, postModelVisibleSql } from '~/server/utils/poi-model-visibility';
 import { postDetailReader } from '~/server/services/post-detail-visibility';
+import { postDetailAccess } from '~/server/services/post-detail-access';
 import {
   getDbWithoutLag,
   getKyselyWithoutLag,
@@ -895,6 +896,24 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
   if (post === undefined) post = await readPostDetailViaPrisma(db, { id, viewer: user });
 
   if (!post) throw throwNotFoundError();
+  // A Private or ToS-removed post: its owner, moderators and (Private only) an EntityAccess grant.
+  // Every caller gets this rule: post.get and the reads that answer only where it does, the post
+  // page's SSR, the editor and the public API.
+  const access = postDetailAccess(post, user);
+  if (access === 'refused') throw throwNotFoundError();
+  if (access === 'grant' && user) {
+    // Loaded on demand: only a Private post read by someone other than its owner gets here.
+    const { hasEntityAccess } = await import('~/server/services/common.service');
+    const [grant] = await hasEntityAccess({
+      userId: user.id,
+      isModerator: false,
+      entityIds: [id],
+      entityType: 'Post',
+    });
+    if (!grant?.hasAccess) throw throwNotFoundError();
+  }
+  // `tosViolation` is read for the rule above only; post.get's payload is unchanged.
+  const { tosViolation, ...shown } = post;
 
   // Only fetch the unpublish-context JOIN when the post is currently
   // unpublished (publishedAt = NULL). Public reads are the hot path and
@@ -910,9 +929,9 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
     : await getPostUnpublishContext({ id, db });
 
   return {
-    ...post,
-    detail: post.detail,
-    tags: post.tags.flatMap((x) => x.tag),
+    ...shown,
+    detail: shown.detail,
+    tags: shown.tags.flatMap((x) => x.tag),
     ...unpublishContext,
   };
 };

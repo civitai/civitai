@@ -35,7 +35,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, nsfw boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL DEFAULT 1,
       title text, detail text, "modelVersionId" int, "userId" int NOT NULL,
       "publishedAt" timestamp(3), availability text NOT NULL DEFAULT 'Public',
-      "collectionId" int REFERENCES "Collection"(id)
+      "collectionId" int REFERENCES "Collection"(id), "tosViolation" boolean NOT NULL DEFAULT false
     );
     INSERT INTO "Collection" VALUES (1);
     INSERT INTO "CollectionContributor" VALUES (1, ${MANAGER}, ARRAY['MANAGE']);
