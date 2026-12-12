@@ -1,0 +1,151 @@
+package server
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
+)
+
+// FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS (DESIGN.md §37.6): a served `GET /api/v1/model-versions/[id]`
+// answer to an API-key request is replayed to the Node app with its credential, signed so the app skips
+// the per-key bookkeeping this service already did (src/server/auth/feed-go-parity-replay-auth.ts). The
+// proof is checked here against a vector computed outside this code base (Python hmac/hashlib), the
+// same vector the Node side's feed-go-parity-replay-auth.test.ts accepts.
+
+const (
+	replaySecret = "parity-replay-test-secret"
+	replayNowS   = 1767614400 // 2026-01-05T12:00:00Z
+	replayMAC    = "c3f6966f4e5346761c47d585e90406efd9cd3c3cd50d1414a95d5d92c1b556fb"
+)
+
+func TestSignReplayVector(t *testing.T) {
+	got := signReplay(replaySecret, time.Unix(replayNowS, 0), http.MethodGet, "/api/v1/model-versions/6001?token=k")
+	if want := "v1.1767614400." + replayMAC; got != want {
+		t.Fatalf("proof %q, want %q", got, want)
+	}
+	if ParityReplayAuthHeader != "X-Feed-Go-Parity-Replay-Auth" {
+		t.Fatalf("wire name %q", ParityReplayAuthHeader)
+	}
+}
+
+// verifyProof is the Node app's check, written here independently: the marker, then the proof over
+// the request URI the replay names, at the clock the test pins.
+func verifyProof(t *testing.T, h http.Header, requestURI string) bool {
+	t.Helper()
+	if h.Get(ParityReplayHeader) == "" {
+		return false
+	}
+	parts := strings.Split(h.Get(ParityReplayAuthHeader), ".")
+	if len(parts) != 3 || parts[0] != "v1" || parts[1] != strconv.Itoa(replayNowS) {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(replaySecret))
+	mac.Write([]byte("feed-go-parity-replay:v1\n" + parts[1] + "\nGET\n" + requestURI))
+	return hmac.Equal([]byte(hex.EncodeToString(mac.Sum(nil))), []byte(parts[2]))
+}
+
+// keyReplayServer is versionServer with every served answer replayed to node (rate 1).
+func keyReplayServer(t *testing.T, reg *prometheus.Registry, node http.Handler, keys bool, secret string) *Server {
+	t.Helper()
+	s, _ := versionServer(t, reg, true, &v1models.VersionAnswer{Body: versionBody})
+	s.Parity = &ServeParity{V1Upstream: node, Queue: make(chan struct{}, 4), Timeout: 2 * time.Second,
+		Rates: map[string]float64{EndpointV1ModelVersions: 1}, Random: func() float64 { return 0 },
+		V1ModelVersionsKeys: keys, KeyReplaySecret: secret, Now: func() time.Time { return time.Unix(replayNowS, 0) }}
+	return s
+}
+
+func TestServeParityV1ModelVersionsKeyReplay(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		target  string
+		headers map[string]string
+		keys    bool
+		secret  string
+		outcome string
+		signed  bool
+	}{
+		{"an Authorization key, the switch on: replayed signed, with the key", "/api/v1/model-versions/42",
+			map[string]string{"Authorization": "Bearer k-full"}, true, replaySecret, ParityCompared, true},
+		{"a ?token= key, the switch on: replayed signed, with the token", "/api/v1/model-versions/42?token=k-full",
+			nil, true, replaySecret, ParityCompared, true},
+		{"an Authorization key, the switch off: skipped_credential (today)", "/api/v1/model-versions/42",
+			map[string]string{"Authorization": "Bearer k-full"}, false, replaySecret, ParitySkippedCredential, false},
+		{"an Authorization key, no secret: skipped_credential", "/api/v1/model-versions/42",
+			map[string]string{"Authorization": "Bearer k-full"}, true, "", ParitySkippedCredential, false},
+		{"no credential: replayed unsigned (today)", "/api/v1/model-versions/42", nil, true, replaySecret, ParityCompared, false},
+		{"a session cookie: replayed unsigned (no API credential)", "/api/v1/model-versions/42",
+			map[string]string{"Cookie": "__Secure-civitai-token=x"}, true, replaySecret, ParityCompared, false},
+		{"a client's own proof is never carried over", "/api/v1/model-versions/42",
+			map[string]string{ParityReplayAuthHeader: "v1.1767614400." + replayMAC}, true, replaySecret, ParityCompared, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			node := restAnswer(http.StatusOK, v1DetailBody, v1PublicCC, v1DetailETag)
+			s := keyReplayServer(t, reg, node, c.keys, c.secret)
+			w := httptest.NewRecorder()
+			s.ServeV1ModelVersionsHTTP(w, v1Request(c.target, c.headers))
+			s.shadows.Wait()
+			if v := v1ParityOutcome(t, reg, EndpointV1ModelVersions, c.outcome); v != 1 {
+				t.Fatalf("outcome %s = %v, want 1", c.outcome, v)
+			}
+			if c.outcome == ParitySkippedCredential {
+				if node.callCount() != 0 {
+					t.Fatalf("%d replays, want none", node.callCount())
+				}
+				return
+			}
+			if node.callCount() != 1 {
+				t.Fatalf("%d replays, want 1", node.callCount())
+			}
+			h := node.headers[0]
+			proof := h.Get(ParityReplayAuthHeader)
+			if c.signed != (proof != "") {
+				t.Fatalf("proof %q, want signed=%v", proof, c.signed)
+			}
+			if c.signed {
+				if !verifyProof(t, h, c.target) {
+					t.Fatalf("proof %q does not verify for %s", proof, c.target)
+				}
+				// The credential travels as the request carried it, and nothing else of the secret.
+				if c.headers["Authorization"] != "" && h.Get("Authorization") != c.headers["Authorization"] {
+					t.Fatalf("Authorization %q not carried", h.Get("Authorization"))
+				}
+				if node.urls[0] != c.target {
+					t.Fatalf("replay URL %q, want %q", node.urls[0], c.target)
+				}
+				for k, vs := range h {
+					for _, v := range vs {
+						if strings.Contains(v, replaySecret) {
+							t.Fatalf("header %s carries the secret", k)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// Another endpoint's key answers are not signed by the model-versions switch (the list keeps its own,
+// unsigned, replay; site search none). Invariant guard for the scope of the switch.
+func TestKeyReplayIsModelVersionsOnly(t *testing.T) {
+	p := &ServeParity{V1ModelVersionsKeys: true, KeyReplaySecret: replaySecret}
+	r := v1Request("/api/v1/models?limit=1", map[string]string{"Authorization": "Bearer k"})
+	for _, e := range []string{EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch} {
+		if p.keyReplay(e, r) {
+			t.Errorf("%s: signed key replay, want none", e)
+		}
+	}
+	if !p.keyReplay(EndpointV1ModelVersions, r) || (*ServeParity)(nil).keyReplay(EndpointV1ModelVersions, r) {
+		t.Fatal("control: model versions signs, a nil sampler does not")
+	}
+}

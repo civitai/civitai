@@ -103,13 +103,14 @@ var evalNeeds = []evalNeed{
 // or an unwired fill, so eval mode leaves their switches alone: each reads other settings, which eval
 // mode does not change.
 var evalIndependent = []string{
-	"Validate",                 // V1Models, SiteSearch: fallback URLs, bearer auth
-	"ValidateOrigin",           // block-app origin settings
-	"ValidateOwnList",          // sibling serve switches
-	"ValidateMisses",           // FEED_GO_COMPUTE_MISSES, which eval mode leaves as set (replica reads)
-	"ValidateV1ImagesInput",    // images input switch pairs (tags, date cursor, other methods)
-	"ValidateUnknownKey",       // SiteSearch: bearer auth and the route's credential switch (the miss fill only makes it act)
-	"ValidateGetAllUnknownKey", // model.getAll: bearer auth (the miss fill only makes it act)
+	"Validate",                        // V1Models, SiteSearch: fallback URLs, bearer auth
+	"ValidateOrigin",                  // block-app origin settings
+	"ValidateModelVersionsParityKeys", // AUTH_INTERNAL_TOKEN, which eval mode does not change
+	"ValidateOwnList",                 // sibling serve switches
+	"ValidateMisses",                  // FEED_GO_COMPUTE_MISSES, which eval mode leaves as set (replica reads)
+	"ValidateV1ImagesInput",           // images input switch pairs (tags, date cursor, other methods)
+	"ValidateUnknownKey",              // SiteSearch: bearer auth and the route's credential switch (the miss fill only makes it act)
+	"ValidateGetAllUnknownKey",        // model.getAll: bearer auth (the miss fill only makes it act)
 }
 
 func v1Switch(mc *V1Models, f func(*V1Models) *bool) *bool {

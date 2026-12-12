@@ -9292,3 +9292,38 @@ the request, about 15 ms on this route.
   (`v1-model-versions-path`). Before this route's Node implementation is deleted (§20), those paths need a
   `nodeKeptPath` rule (a prefix, not today's exact paths) or the deployment must route only
   `^/api/v1/model-versions/[0-9]+$` here, or `FEED_GO_HANDBACK_OFF` would answer them 503.
+
+### 37.6 Key callers in the parity replay (`FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS`, default off)
+
+The serve-side replay (§37.3) skips every request carrying an API credential (`skipped_credential`),
+so a soak of this route would hold only signed-out answers to Node's. With the switch on, a served
+answer to an API-key request (an Authorization line or a `?token=`) is replayed with that credential,
+as the request carried it, and compared into the same serve-parity series. A session cookie is no API
+credential: its answers are replayed already, as every cookie answer is.
+
+The replay must change nothing in the Node app, and this service has already done the request's
+per-key bookkeeping when it served it (`internal/auth`: the `lastUsedAt` write, the failed-key throttle,
+the API-key client signals; shared keys on the cache cluster). So the replay carries
+`X-Feed-Go-Parity-Replay-Auth: v1.<unix seconds>.<hex>`, HMAC-SHA256 under `AUTH_INTERNAL_TOKEN` (the
+service credential both services hold; only the MAC is sent) of
+`feed-go-parity-replay:v1\n<seconds>\n<METHOD>\n<request URI>` (`signReplay`). The Node app
+(`src/server/auth/feed-go-parity-replay-auth.ts`) accepts it beside the plain replay marker, for 60 s
+either side of its time, for that method and URI only, compared in constant time, and then skips,
+for that request only:
+
+- the failed-key throttle (`api-key-auth-throttle.ts` `decide`): no cooldown read, no decision
+  count, no 429, and so no key-miss failure count (`recordApiKeyAuthFailure`);
+- the `lastUsedAt` claim and write (`authenticateRequestBearer` passes `skipLastUsedWrite` to
+  `getSessionFromBearerToken`);
+- the API-key client signals and the personal-key metrics (`recordPersonalApiKeyAuthentication`).
+
+Anything else (no marker, the marker alone, a forged, stale, misdirected or malformed proof, an unset
+token) is an ordinary request, bookkept as before: a client cannot buy itself out of the throttle with
+a header. A proof the client sent is removed from every replay before this service adds its own. What
+the replay still does in the Node app: idempotent read-through cache fills (the principal cache, the
+shared session cache, the response caches), the per-route Prometheus count under
+`parity_replay="true"`, and the failure-path logs of the reads.
+
+Startup refuses the switch without `AUTH_INTERNAL_TOKEN` (`ValidateModelVersionsParityKeys`). If a
+proxy between the services rewrote the path or query, the proof would not verify and the replay would
+only be bookkept twice (the fail-safe direction).

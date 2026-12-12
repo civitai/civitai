@@ -24,6 +24,11 @@ type V1Models struct {
 	// that answers `/api/v1`; DESIGN.md §37). Off, every request there is proxied to FallbackURL as the
 	// `v1-model-versions-off` fallback.
 	ServeModelVersions bool
+	// ModelVersionsParityKeys is FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS (default off): the serve-side
+	// parity sampler replays the route's answers to API-key requests with their credential, signed with
+	// AUTH_INTERNAL_TOKEN so the Node app skips the per-key bookkeeping (DESIGN.md §37.6). Needs
+	// AUTH_INTERNAL_TOKEN (ValidateModelVersionsParityKeys).
+	ModelVersionsParityKeys bool
 	// ServeImages is FEED_GO_SERVE_V1_IMAGES (default off): compute `GET /api/v1/images` on the public
 	// listener. Off, every request there is proxied to FallbackURL (the same upstream: the Node app
 	// that answers `/api/v1`).
@@ -397,9 +402,10 @@ func LoadV1Models() V1Models {
 		BaseURL: os.Getenv("NEXTAUTH_URL"),
 		Serve:   boolEnv("FEED_GO_SERVE_V1_MODELS", false),
 		// `GET /api/v1/model-versions/{id}`: its own switch, under its own clock prefix.
-		ServeModelVersions: boolEnv("FEED_GO_SERVE_V1_MODEL_VERSIONS", false),
-		ServeImages:        boolEnv("FEED_GO_SERVE_V1_IMAGES", false),
-		FallbackURL:        strings.TrimSpace(os.Getenv("FEED_GO_V1_FALLBACK_URL")),
+		ServeModelVersions:      boolEnv("FEED_GO_SERVE_V1_MODEL_VERSIONS", false),
+		ModelVersionsParityKeys: boolEnv("FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS", false),
+		ServeImages:             boolEnv("FEED_GO_SERVE_V1_IMAGES", false),
+		FallbackURL:             strings.TrimSpace(os.Getenv("FEED_GO_V1_FALLBACK_URL")),
 		// The images route's own upstream (never FallbackURL's).
 		ImagesFallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_IMAGES_FALLBACK_URL")),
 		BearerAuth:        boolEnv("FEED_GO_V1_BEARER_AUTH", false),
@@ -632,6 +638,16 @@ func (c V1Models) Validate(bearerAuth bool) error {
 // APP_ASSISTANT_PREVIEW_DOMAIN are each set (to "" where the app has none): the decision reads the
 // app's values, and an unset one here where the app sets it would answer an origin the app allows as
 // one it does not, so each must be mirrored explicitly.
+// ValidateModelVersionsParityKeys refuses FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS without the
+// AUTH_INTERNAL_TOKEN that signs the key replays (authInternalToken: Config.AuthInternalToken): unsigned,
+// the Node app would do every replayed key's bookkeeping a second time.
+func (c V1Models) ValidateModelVersionsParityKeys(authInternalToken string) error {
+	if c.ModelVersionsParityKeys && strings.TrimSpace(authInternalToken) == "" {
+		return errors.New("FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS is on without AUTH_INTERNAL_TOKEN: a key replay to the Node app must be signed with it")
+	}
+	return nil
+}
+
 func (c V1Models) ValidateOrigin() error {
 	if !c.ServeOrigin {
 		return nil

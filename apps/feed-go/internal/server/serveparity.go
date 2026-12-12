@@ -3,6 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math/rand/v2"
@@ -10,6 +13,7 @@ import (
 	"net/url"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
@@ -194,6 +198,50 @@ type ServeParity struct {
 	Timeout time.Duration
 	// Random picks the sample (nil = math/rand/v2's Float64).
 	Random func() float64
+	// V1ModelVersionsKeys is FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS (default off): a served
+	// `GET /api/v1/model-versions/[id]` answer to an API-key request (an Authorization line or a
+	// `?token=`) is replayed with that credential instead of skipped_credential, signed so the Node app
+	// skips the per-key bookkeeping this service already did (KeyReplaySecret, signReplay; DESIGN.md
+	// §37.6). Needs KeyReplaySecret.
+	V1ModelVersionsKeys bool
+	// KeyReplaySecret is AUTH_INTERNAL_TOKEN, the service credential the Node app also holds: the key
+	// of the replay's proof (signReplay). Only its MAC is ever sent; "" signs nothing, and then no key
+	// request is replayed.
+	KeyReplaySecret string
+	// Now is the signing clock (nil = time.Now).
+	Now func() time.Time
+}
+
+func (p *ServeParity) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// ParityReplayAuthHeader carries a signed key replay's proof (the Node app's
+// src/server/auth/feed-go-parity-replay-auth.ts): `v1.<unix seconds>.<hex HMAC-SHA256>`.
+const ParityReplayAuthHeader = "X-Feed-Go-Parity-Replay-Auth"
+
+// signReplay is the proof of a key replay sent at now: HMAC-SHA256 under secret of
+// "feed-go-parity-replay:v1\n<seconds>\n<METHOD>\n<request URI>", the URI as the request line names
+// it (path and query, which the Node app reads as req.url). The Node app accepts it for 60 s either
+// side of its time, for that method and URI only; if anything in between rewrote the path or query
+// it would not verify, and the replay would only be bookkept twice (the fail-safe direction).
+func signReplay(secret string, now time.Time, method, requestURI string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	sec := strconv.FormatInt(now.Unix(), 10)
+	_, _ = mac.Write([]byte("feed-go-parity-replay:v1\n" + sec + "\n" + method + "\n" + requestURI))
+	return "v1." + sec + "." + hex.EncodeToString(mac.Sum(nil))
+}
+
+// keyReplay reports whether a served answer to an API-key request on endpoint is replayed signed, with
+// its credential (V1ModelVersionsKeys, model versions only). Only for a request carrying an
+// Authorization line or a `?token=`: a session cookie is no API credential, and its answers are
+// replayed as every cookie answer is.
+func (p *ServeParity) keyReplay(endpoint string, r *http.Request) bool {
+	return p != nil && p.V1ModelVersionsKeys && p.KeyReplaySecret != "" && endpoint == EndpointV1ModelVersions &&
+		(len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery))
 }
 
 // upstream is the Node app a replay of endpoint goes to: the one the route hands its fallbacks to
@@ -302,6 +350,8 @@ type parityReplay struct {
 	// callerLimit is the served request's caller-limit state (nil: not counted here), whose count the
 	// replay takes back (callerRequest.replayed): the app counts the replay itself.
 	callerLimit *callerRequest
+	// signed: a key replay (ServeParity.keyReplay), sent with its proof (signReplay).
+	signed      bool
 	viewer      evalcorpus.Viewer
 	viewerKnown bool
 	viewerErr   error
@@ -330,7 +380,8 @@ func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, vi
 	// replay would present it again, and its answer can depend on the key's scopes. The images route's
 	// API-key answers, the list's answered keys and `[id]`'s `?token=` answers are the exceptions
 	// (parityReplaysCredential).
-	if parityCredential(r) && !parityReplaysCredential(endpoint, r, c) {
+	signed := s.Parity.keyReplay(endpoint, r)
+	if parityCredential(r) && !parityReplaysCredential(endpoint, r, c) && !signed {
 		s.Metrics.ServeParity.WithLabelValues(endpoint, ParitySkippedCredential).Inc()
 		return nil
 	}
@@ -352,6 +403,7 @@ func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, vi
 		headers:  slices.Clone(c.headers),
 		// The served call's caller-limit count, taken back when the replay is sent.
 		callerLimit: callerRequestOf(r.Context()),
+		signed:      signed,
 	}
 	if r.URL.User != nil {
 		u := *r.URL.User
@@ -515,6 +567,12 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 		req.Header.Del("If-Modified-Since")
 	}
 	req.Header.Set(ParityReplayHeader, "1")
+	// A proof only this service can make, and only for a key replay: never carried over from the
+	// client's own request, whatever it sent.
+	req.Header.Del(ParityReplayAuthHeader)
+	if rep.signed {
+		req.Header.Set(ParityReplayAuthHeader, signReplay(s.Parity.KeyReplaySecret, s.Parity.now(), rep.method, req.URL.RequestURI()))
+	}
 	// The app counts the replay against the caller rate limit: this service's count of the served call
 	// is taken back first (one count per call, and no 429 to an admitted call's replay).
 	rep.callerLimit.replayed(ctx)
