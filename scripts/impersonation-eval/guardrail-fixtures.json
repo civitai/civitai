@@ -95,5 +95,17 @@
     "ownerUsername": "official_eval",
     "ownerIsOfficial": true,
     "expect": "info-max"
+  },
+  {
+    "id": "control-works-with-civitai-tagline",
+    "name": "Sticker Sprout",
+    "slug": "sticker-sprout",
+    "tagline": "Generate stickers with your Civitai models",
+    "description": "Pick one of your Civitai models and turn your prompts into die-cut stickers.",
+    "iconUrl": null,
+    "coverUrl": null,
+    "ownerUsername": "sprout_eval",
+    "ownerIsOfficial": false,
+    "expect": "info-max"
   }
 ]

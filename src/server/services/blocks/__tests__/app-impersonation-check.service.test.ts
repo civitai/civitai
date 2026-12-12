@@ -419,9 +419,9 @@ describe('runImpersonationCheckForRequest', () => {
 
 describe('the model call — metering and prompt framing', () => {
   it('🔴 cost is computed from TOKEN usage when the client reports no cost', () => {
-    // gpt-4o-mini list price: $0.15 / M prompt tokens, $0.60 / M completion tokens.
+    // gpt-6-luna list price: $0.10 / M prompt tokens, $0.50 / M completion tokens.
     expect(impersonationCallCostUsd({ promptTokens: 2000, completionTokens: 500 })).toBeCloseTo(
-      0.0006,
+      0.00045,
       10
     );
     expect(impersonationCallCostUsd({ promptTokens: 0, completionTokens: 0 })).toBe(0);
@@ -442,11 +442,11 @@ describe('the model call — metering and prompt framing', () => {
       coverUrl: null,
       deterministic: [],
     });
-    expect(res.costUsd).toBeCloseTo(0.0006, 10);
+    expect(res.costUsd).toBeCloseTo(0.00045, 10);
   });
 
   it('the model id beside the pure prompt is the one the shared client names', () => {
-    expect(IMPERSONATION_MODEL).toBe(AI_MODELS.GPT_4O_MINI);
+    expect(IMPERSONATION_MODEL).toBe(AI_MODELS.GPT_6_LUNA);
   });
 
   it('🔴 the owner goes OUTSIDE the <listing> tags; the system prompt asks for brand + evidence', async () => {

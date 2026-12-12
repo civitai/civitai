@@ -160,7 +160,7 @@ export const callImpersonationModel: ModelCall = async ({
  * List price of {@link IMPERSONATION_MODEL}, USD per million tokens — the ONE place this rate
  * lives. Image inputs are billed as prompt tokens, so they are inside `promptTokens`.
  */
-export const IMPERSONATION_MODEL_USD_PER_MTOK = { prompt: 0.15, completion: 0.6 } as const;
+export const IMPERSONATION_MODEL_USD_PER_MTOK = { prompt: 0.1, completion: 0.5 } as const;
 
 /**
  * What one model call cost: the vendor-reported `usage.cost` when the call carried one, else the
