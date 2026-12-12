@@ -53,7 +53,7 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   blue), up to 3 badges (text and colour) and a panel `color` (a theme colour, default indigo). A link is a site path, resolved on the viewer's domain,
   or an `https://` URL, opened behind the leaving-the-site warning.
 - Read: `landingSpotlight.getCards({ surface })`. The first 7 enabled cards by position whose cover
-  is scanned, visible and rated PG, and, when the cover comes from a post, whose post is published;
+  is scanned, visible and rated PG, and, when the cover comes from a post, whose post is published and not private;
   cached per surface (`CacheTTL.sm`), the same for every viewer,
   busted on every write, edge-cached for signed-out callers. A failed read logs and caches an empty
   hero for the TTL.

@@ -28,7 +28,7 @@ import { CommittedRetryableError, isSessionCaller } from '~/server/utils/moderat
 import { isPublicCoverImage, publicCoverImageSelect } from '~/server/utils/public-cover-image';
 import { isPublicOnlyBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import type { LandingSpotlightSurface } from '~/shared/utils/prisma/enums';
-import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
+import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 
 type Db = typeof dbWrite;
 type Surface = LandingSpotlightSurface;
@@ -119,7 +119,7 @@ const cardSelect = {
       ...publicCoverImageSelect,
       hash: true,
       metadata: true,
-      post: { select: { publishedAt: true } },
+      post: { select: { publishedAt: true, availability: true } },
     },
   },
 } as const;
@@ -149,9 +149,11 @@ function cardSkipReason(card: StoredCard): string | null {
   if (!cover) return 'cover removed';
   if (cover.ingestion !== ImageIngestionStatus.Scanned) return 'cover not scanned yet';
   if (!isPublicCover(cover)) return 'cover hidden or not rated PG';
-  // A cover uploaded for the card has no post; one taken from a post shows once the post is out.
+  // A cover uploaded for the card has no post; one taken from a post shows while the post is out
+  // and public.
   if (cover.post && !(cover.post.publishedAt && cover.post.publishedAt <= new Date()))
     return 'cover post not published';
+  if (cover.post?.availability === Availability.Private) return 'cover post is private';
   if (!storedContentSchema.safeParse(card).success) return 'stored links or badges are invalid';
   return null;
 }

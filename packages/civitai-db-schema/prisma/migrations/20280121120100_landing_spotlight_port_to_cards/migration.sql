@@ -1,5 +1,5 @@
 -- Spotlight v2 replaces v1: copies every LandingSpotlight row into a LandingSpotlightCard, keeping
--- its surface, order, title, hook, enabled state and author. Each card goes after any card already
+-- its surface, order, title, hook, author and (see below) enabled state. Each card goes after any card already
 -- on its surface.
 --   Models rows: cover kept; the card and a "View model" button link to the model (and its version
 --   when the row named one); a "Read the launch" button when the row named an article; a blue
@@ -9,11 +9,11 @@
 --   the song page.
 -- A cover that is not public at PG keeps the card off the hero, as for any card; the moderator
 -- editor shows the reason.
--- A row goes live only if it passes v1's read-time checks now (Models: the model, its version and
--- article published and public, owned by the official account; Music: the song scanned, unrestricted,
--- rated PG, in a published post). v2 cards do not re-check the entity they link to, so an enabled row
--- v1 was holding back (a launch staged before its model went public) ports disabled; a moderator
--- enables it once it is public.
+-- A row goes live only if it passes v1's read-time checks now. Models: the model, its version and
+-- article published and public, owned by the official account. Music: the song scanned, unrestricted
+-- and rated PG, in a published post that is not private, and not listed on a report. v2 cards do not
+-- re-check the entity they link to, so an enabled row v1 was holding back (a launch staged before its
+-- model went public) ports disabled; a moderator enables it once it is public.
 --
 -- MANUAL APPLY, after 20280121120000_landing_spotlight_card_color. Run it once: a row whose surface,
 -- title and link already exist as a card is skipped, so a second run copies nothing new.
@@ -43,7 +43,8 @@ SELECT
     WHERE i."id" = s."entityId" AND i."type" = 'audio' AND i."ingestion" = 'Scanned'
       AND i."blockedFor" IS NULL AND i."needsReview" IS NULL AND NOT i."tosViolation"
       AND NOT i."acceptableMinor" AND NOT i."minor" AND i."nsfwLevel" = 1
-      AND p."publishedAt" <= NOW()
+      AND p."publishedAt" <= NOW() AND p."availability" <> 'Private'
+      AND NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i."id")
   ) ELSE EXISTS (
     SELECT 1 FROM "Model" m
     WHERE m."id" = s."entityId" AND m."status" = 'Published' AND m."deletedAt" IS NULL

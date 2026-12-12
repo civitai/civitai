@@ -1,9 +1,8 @@
 -- Spotlight v2: plain hero cards (title, hook, own cover, optional link and buttons, colour badges),
--- shown on /models and /music instead of LandingSpotlight while the `landing-spotlight-cards` Flipt
--- key is on.
+-- the Featured hero on /models and /music.
 --
--- MANUAL APPLY, after the code that reads it deploys. Until then the landing reads no cards and keeps
--- showing LandingSpotlight, and the moderator card routes report the table as not created yet.
+-- MANUAL APPLY, before the code that reads it deploys, then 20280121120000_landing_spotlight_card_color.
+-- Until both are applied the card read fails open and the landing shows no hero.
 -- Reuses the "LandingSpotlightSurface" enum from 20280107120000_landing_spotlight.
 CREATE TABLE IF NOT EXISTS "LandingSpotlightCard" (
   "id"           SERIAL NOT NULL,

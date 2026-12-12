@@ -54,7 +54,11 @@ const SCHEMA = `
   CREATE TABLE "Model" (id int PRIMARY KEY);
   CREATE TABLE "ModelVersion" (id int PRIMARY KEY);
   CREATE TABLE "Article" (id int PRIMARY KEY);
-  CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int, "publishedAt" timestamp(3));
+  CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
+  CREATE TABLE "Post" (
+    id int PRIMARY KEY, "userId" int, "publishedAt" timestamp(3),
+    availability "Availability" NOT NULL DEFAULT 'Public'
+  );
   CREATE TABLE "Image" (
     id int PRIMARY KEY, url text NOT NULL, type "MediaType" NOT NULL DEFAULT 'image', width int,
     height int, hash text, "nsfwLevel" int NOT NULL DEFAULT 1,
@@ -251,6 +255,9 @@ describe('putting a card live', () => {
 
     await sql(`UPDATE "Post" SET "publishedAt" = NOW() - interval '1 day' WHERE id = ${coverId}`);
     expect(await status()).toMatchObject({ live: true, skipReason: null });
+
+    await sql(`UPDATE "Post" SET availability = 'Private' WHERE id = ${coverId}`);
+    expect(await status()).toMatchObject({ live: false, skipReason: 'cover post is private' });
   });
 
   it('skips a row whose stored link was written past the service', async () => {
