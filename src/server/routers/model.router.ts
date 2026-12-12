@@ -377,7 +377,7 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(recentModelsShelfSchema)
     .query(getRecentShelfHandler),
-  getAllPagedSimple: publicProcedure
+  getAllPagedSimple: moderatorProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getAllModelsSchema.extend({ cursor: z.never().optional() }))
     .use(
