@@ -39,7 +39,13 @@ export async function isQuantStudioAllowed(user: SessionUser): Promise<boolean> 
   }
   const allowed = typeof flag === 'boolean' ? flag : user.isModerator === true;
   // Delete logGateDenial once a moderator gets past this gate on quant.civitai.com.
-  if (!allowed) logGateDenial(user, flag);
+  if (!allowed) {
+    try {
+      logGateDenial(user, flag);
+    } catch {
+      // The log must never change the decision.
+    }
+  }
   return allowed;
 }
 
