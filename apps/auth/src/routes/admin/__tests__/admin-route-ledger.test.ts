@@ -109,6 +109,7 @@ const ENDPOINT_ROUTES = [
   '/login/email/verify',
   '/logout',
   '/metrics',
+  '/switch/follow',
 ];
 
 describe('hub form-action route ledger', () => {
