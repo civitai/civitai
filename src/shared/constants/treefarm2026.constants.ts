@@ -22,8 +22,8 @@ export const TREE_CAPACITY = 20;
 /** The line job alerts when fewer ready trees of the current band than this are left. */
 export const BUFFER_LOW_AT = 5;
 
-/** What planting a private tree costs, in Buzz of any colour. */
-export const PRIVATE_TREE_PRICE = 1000;
+/** What planting a private tree costs, in Buzz of any colour. A player's first one is free. */
+export const PRIVATE_TREE_PRICE = 100;
 /** Blue first, as the shop's 'blue-first'. */
 export const PRIVATE_TREE_ACCOUNT_TYPES: BuzzSpendType[] = ['blue', 'green', 'yellow'];
 /** The most shipped trees one getShippedNumbers read labels: the list stops numbering past this. */

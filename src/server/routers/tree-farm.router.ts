@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { dbRead } from '~/server/db/client';
 import {
   getFreshTreesCollectionId,
   getShippedTreeNumbers,
@@ -13,7 +14,11 @@ import {
   setAutoHang,
   setOrnamentAutoHang,
 } from '~/server/events/tree-farm/auto-hang.service';
-import { joinPrivateTree, plantPrivateTree } from '~/server/events/tree-farm/private-tree.service';
+import {
+  getPrivateTreePrice,
+  joinPrivateTree,
+  plantPrivateTree,
+} from '~/server/events/tree-farm/private-tree.service';
 import { getMyPrivateTrees, getPrivateTree } from '~/server/events/tree-farm/private-tree.read';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { getTreeCards } from '~/server/events/tree-farm/tree-card';
@@ -138,6 +143,7 @@ export const treeFarmRouter = router({
         accountType: z
           .enum(PRIVATE_TREE_ACCOUNT_TYPES as [BuzzSpendType, ...BuzzSpendType[]])
           .optional(),
+        expectedPrice: z.number().int().min(0).optional(),
       })
     )
     .use(rateLimit(usageLimits('events.settings')))
@@ -148,6 +154,7 @@ export const treeFarmRouter = router({
         isModerator: ctx.user.isModerator,
         attemptId: input.attemptId,
         accountType: input.accountType,
+        expectedPrice: input.expectedPrice,
       });
     }),
   joinPrivate: protectedProcedure
@@ -161,6 +168,15 @@ export const treeFarmRouter = router({
         isModerator: ctx.user.isModerator,
         code: input.code,
       });
+    }),
+  /** What this viewer's next private tree costs: 0 for their first, PRIVATE_TREE_PRICE after. */
+  getPrivatePlantPrice: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserRead })
+    .use(rateLimit(usageLimits('events.tree-farm-reads')))
+    .query(async ({ ctx }) => {
+      if (!ctx.features.treeFarm2026Private) throw throwAuthorizationError('Not available yet');
+      // The replica: a lagging read only shows a stale price, which plantPrivate refuses (expectedPrice).
+      return { price: await getPrivateTreePrice(ctx.user.id, dbRead) };
     }),
   getMyPrivate: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

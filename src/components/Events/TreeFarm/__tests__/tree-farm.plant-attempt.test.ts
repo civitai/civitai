@@ -63,6 +63,22 @@ describe('plant attempt key', () => {
     expect(loadPlantAttemptId(1, COLOURS, store).resumed).toBe(false);
   });
 
+  it('resumes with the price the first try showed, with or without a colour', () => {
+    const store = memoryStore();
+    const first = loadPlantAttemptId(1, COLOURS, store);
+    savePlantAttemptId(1, COLOURS, first.attemptId, store, undefined, 0);
+    expect(loadPlantAttemptId(1, COLOURS, store)).toEqual({
+      attemptId: first.attemptId,
+      resumed: true,
+      expectedPrice: 0,
+    });
+    savePlantAttemptId(1, COLOURS, first.attemptId, store, 'yellow', 100);
+    expect(loadPlantAttemptId(1, COLOURS, store)).toMatchObject({
+      accountType: 'yellow',
+      expectedPrice: 100,
+    });
+  });
+
   it("leaves another tab's newer key in place", () => {
     const store = memoryStore();
     const old = send(store).attemptId;
