@@ -46,7 +46,7 @@ export const getLoadInMs = async () =>
 
 export const PRIVATE_PLANTS_PER_DAY_KEY = `${TREE_FARM_2026_EVENT}:private-plants-per-day`;
 /** Private plants a day across all players, so private trees never starve the public line. */
-export const PRIVATE_PLANTS_PER_DAY = 50;
+export const PRIVATE_PLANTS_PER_DAY = 250;
 export const PRIVATE_PLANTS_PER_DAY_MAX = 1000;
 
 export const resolvePrivatePlantsPerDay = (value: unknown) =>
