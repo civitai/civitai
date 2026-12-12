@@ -752,3 +752,60 @@ describe('on a video, the owner can answer and reach the video controls in the s
     expect((toggle.element() as HTMLElement).contains(hit)).toBe(true);
   });
 });
+
+const lifted = {
+  id: 1,
+  imageId: 74,
+  placerId: 3,
+  ownerId: 99,
+  status: 'Accepted',
+  amount: 0,
+  free: false,
+  hasComment: false,
+  isPending: false,
+  placedAt: new Date(0),
+  data: { cosmeticId: 9, x: 0.5, y: 0.5, scale: 0.2, rotation: 0, flip: false, opacity: 1 },
+} as PlacedSticker;
+
+async function renderLift(liftOnLayer: boolean, placement: PlacedSticker = lifted) {
+  renderWithProviders(
+    <div style={{ position: 'relative', width: 400, height: 400 }}>
+      <StickerPlacementOverlay
+        placements={[placement]}
+        viewerId={99}
+        sticker={sticker as never}
+        surface="card"
+        treatment="lift"
+        liftOnLayer={liftOnLayer}
+      />
+    </div>
+  );
+  await expect.element(page.getByAltText(':test:')).toBeInTheDocument();
+  const img = page.getByAltText(':test:').element() as HTMLElement;
+  const layer = img.closest('.isolate') as HTMLElement;
+  return { img: img.style.filter, layer: layer.style.filter };
+}
+
+describe('liftOnLayer', () => {
+  test('draws the Lift shadow once on the layer and none on the sticker', async () => {
+    const { img, layer } = await renderLift(true);
+    expect(img).toBe('');
+    expect(layer).toContain('drop-shadow');
+  });
+
+  test('a pending sticker keeps drawing with no shadow at all', async () => {
+    const { img, layer } = await renderLift(true, {
+      ...lifted,
+      isPending: true,
+      status: 'Pending',
+    });
+    expect(img).toBe('');
+    expect(layer).toBe('');
+  });
+
+  test('without it, each sticker keeps its own shadow and the layer has none', async () => {
+    const { img, layer } = await renderLift(false);
+    expect(img).toContain('drop-shadow');
+    expect(layer).toBe('');
+  });
+});
