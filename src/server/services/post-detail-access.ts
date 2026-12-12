@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { Availability } from '~/shared/utils/prisma/enums';
 
 type PostAccessViewer = { id: number; isModerator?: boolean | null } | undefined;
@@ -20,8 +21,12 @@ export function canViewRestrictedPost(
  * The same rule as a Prisma `where` on Post, for reads that list or look up posts by something other
  * than their detail row: a non-moderator sees a Private or ToS-removed post only when it is their own.
  */
-export function restrictedPostWhere(viewer: PostAccessViewer) {
+export function restrictedPostWhere(viewer: PostAccessViewer): Prisma.PostWhereInput {
   if (viewer?.isModerator) return {};
-  const open = { availability: { not: Availability.Private }, tosViolation: false };
+  // Key order is the comment section's recorded read (feed-go comment-section-route golden).
+  const open: Prisma.PostWhereInput = {
+    tosViolation: false,
+    availability: { not: Availability.Private },
+  };
   return viewer ? { OR: [{ userId: viewer.id }, open] } : open;
 }
