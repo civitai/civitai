@@ -120,8 +120,8 @@ func publicRoutes(s *Server) []publicRoute {
 }
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
-// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search and
-// GET /api/v1/models/[id]), the Go-first
+// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search and the two
+// GET /api/v1/models routes), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
 // (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator` and
 // `/internal/serve/hiddenPreferences.getHidden`, ssr_serve.go), the heap-threshold dump's
@@ -149,10 +149,10 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	// No shadow endpoint for image.getImagesAsPostsInfinite (Procedure): the Node app's implementation
 	// is deleted, so it has no answer to post here.
 	mux.HandleFunc("/internal/shadow"+V1ImagesPath, s.ShadowV1Handler)
-	mux.HandleFunc("/internal/shadow"+V1ModelsPath, s.ShadowV1ModelsHandler)
-	// No shadow endpoint for GET /api/v1/models/[id] (V1ModelsPath + "/id"): the Node app's
-	// implementation of it is deleted, so it has no answer to post here. ShadowV1ModelsIDHandler stays:
-	// the golden and port tests drive it with Node's recorded answers.
+	// No shadow endpoint for either public model route, the list (V1ModelsPath) or GET
+	// /api/v1/models/[id] (V1ModelsPath + "/id"): the Node app's implementation of each is deleted, so
+	// it has no answer to post here. ShadowV1ModelsHandler and ShadowV1ModelsIDHandler stay: the golden
+	// and port tests drive them with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow/"+ProcedureInfinite, s.ShadowInfiniteHandler)
 	// No shadow endpoint for model.getAll (ProcedureModelGetAll): the Node app's implementation is
 	// deleted, so it has no answer to post here. ShadowModelGetAllHandler stays: the golden and port

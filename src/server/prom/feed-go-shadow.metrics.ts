@@ -52,12 +52,7 @@ export const FEED_GO_SHADOW_OUTCOMES = [
 export type FeedGoShadowOutcome = (typeof FEED_GO_SHADOW_OUTCOMES)[number];
 
 /** The mirrored routes, as feed-go labels them (`feed_endpoint` on its feed_go_* series too). */
-export const FEED_GO_SHADOW_ENDPOINTS = [
-  'v1-images',
-  'infinite',
-  'v1-models',
-  'model-associated',
-] as const;
+export const FEED_GO_SHADOW_ENDPOINTS = ['v1-images', 'infinite', 'model-associated'] as const;
 export type FeedGoShadowEndpoint = (typeof FEED_GO_SHADOW_ENDPOINTS)[number];
 
 const NAME = 'civitai_app_feed_go_shadow_samples_total';
@@ -72,8 +67,7 @@ const feedGoShadowCounter = registerInstrumentationMetric(
         '(v1-images: GET /api/v1/images, flag feed-go-shadow-v1-images; infinite: ' +
         'image.getInfinite, flag ' +
         'feed-go-shadow-infinite; ' +
-        'v1-models: GET /api/v1/models, flag feed-go-shadow-v1-models; model-associated: ' +
-        'model.getAssociatedResourcesCardData, flag ' +
+        'model-associated: model.getAssociatedResourcesCardData, flag ' +
         'feed-go-shadow-model-associated). Only sampled requests are counted ' +
         '(FEED_GO_SHADOW_URL set, FEED_GO_SHADOW_SAMPLE_RATE > 0).',
       labelNames: ['outcome', 'feed_endpoint'],

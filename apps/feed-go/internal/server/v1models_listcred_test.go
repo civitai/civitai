@@ -214,68 +214,6 @@ func TestV1ModelsListKeyIsSeeded(t *testing.T) {
 	}
 }
 
-// Serve-parity replays a list answer served for an API key with that key, to the /api/v1 Node app
-// a hand-back reaches (V1Upstream, never the tRPC upstream), counted compared, never
-// skipped_credential: Node's own reading of the key is what the signed-out body is held to. A key
-// handed back is never replayed (nothing was served), and `[id]`'s credentialed answers are still
-// skipped_credential (TestServeParityV1ModelsNeverReplaysACredential).
-func TestServeParityV1ModelsListReplaysAnsweredKeys(t *testing.T) {
-	run := func(t *testing.T, target string, headers [][2]string) (*httptest.ResponseRecorder, *nodeStub, *nodeStub, *prometheus.Registry) {
-		t.Helper()
-		reg := prometheus.NewRegistry()
-		node := restAnswer(http.StatusOK, v1ListBody, "max-age=0, private, no-cache", v1ListETag)
-		s, trpcNode := v1ParitySrv(t, reg, node)
-		s.Resolver, _ = v1BearerResolver(t)
-		s.V1ModelsServeCredential = true
-		r := v1Request(target, nil)
-		for _, h := range headers {
-			r.Header.Add(h[0], h[1])
-		}
-		w := httptest.NewRecorder()
-		s.ServeV1ModelsHTTP(w, r)
-		s.shadows.Wait()
-		return w, node, trpcNode, reg
-	}
-	for _, tc := range []struct {
-		name, target, wantAuth, wantURL string
-		headers                         [][2]string
-	}{
-		{"a header key", "/api/v1/models?limit=2", "Bearer k-read", "/api/v1/models?limit=2", [][2]string{{"Authorization", "Bearer k-read"}}},
-		{"a ?token= key", "/api/v1/models?limit=2&token=k-read", "", "/api/v1/models?limit=2&token=k-read", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w, node, trpcNode, reg := run(t, tc.target, tc.headers)
-			if w.Code != http.StatusOK || w.Header().Get(ServedByHeader) != ServedByGo {
-				t.Fatalf("precondition: code=%d served-by=%q, want Go's 200", w.Code, w.Header().Get(ServedByHeader))
-			}
-			if node.callCount() != 1 || trpcNode.callCount() != 0 {
-				t.Fatalf("replays = %d (v1), %d (tRPC), want 1, 0", node.callCount(), trpcNode.callCount())
-			}
-			if got := node.headers[0].Get("Authorization"); got != tc.wantAuth {
-				t.Fatalf("replayed Authorization = %q, want %q", got, tc.wantAuth)
-			}
-			if node.urls[0] != tc.wantURL || node.headers[0].Get(ParityReplayHeader) != "1" {
-				t.Fatalf("replayed %q (marker %q), want %q with the replay marker", node.urls[0], node.headers[0].Get(ParityReplayHeader), tc.wantURL)
-			}
-			if v := v1ParityOutcome(t, reg, EndpointV1Models, ParityCompared); v != 1 {
-				t.Fatalf("serve_parity{compared} = %v, want 1 (total %v)", v, v1ParityTotal(t, reg, EndpointV1Models))
-			}
-			if v := v1ParityOutcome(t, reg, EndpointV1Models, ParitySkippedCredential); v != 0 {
-				t.Fatalf("serve_parity{skipped_credential} = %v, want 0", v)
-			}
-		})
-	}
-	t.Run("a handed-back key is not replayed", func(t *testing.T) {
-		w, node, trpcNode, reg := run(t, "/api/v1/models?limit=2", [][2]string{{"Authorization", "Bearer k-full"}})
-		if w.Code != http.StatusTeapot {
-			t.Fatalf("precondition: code=%d, want the hand-back's 418", w.Code)
-		}
-		if node.callCount() != 0 || trpcNode.callCount() != 0 || v1ParityTotal(t, reg, EndpointV1Models) != 0 {
-			t.Fatalf("replays %d/%d outcomes %v, want 0, 0, 0", node.callCount(), trpcNode.callCount(), v1ParityTotal(t, reg, EndpointV1Models))
-		}
-	})
-}
-
 // parityReplaysCredential on the list: exactly the answered-key class; any other class (a signed-out
 // answer, `[id]`'s api-key class) or a nil answer is no credentialed replay. Literal ledger.
 func TestParityReplaysCredentialOnListKeyAnswers(t *testing.T) {

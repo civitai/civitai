@@ -4588,9 +4588,10 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 
 ### 16.4 The Node sampler (flag `feed-go-shadow-v1-models`, default OFF)
 
-**Historical for `[id]`:** the Node implementation of `GET /api/v1/models/[id]` is deleted (§20.7), and
-its sample with it (its credential descriptions, `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS`, and its REST
-corpus-only samples). What follows still holds for the list, and describes `[id]`'s sample as it ran.
+**Historical:** the Node implementations of both model routes are deleted, and with them every
+sample described here: the list's (§20.6, and `FEED_GO_SHADOW_V1_MODELS_QUERY`) and `[id]`'s (§20.7: its
+credential descriptions, `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS`, and its REST corpus-only samples). The
+app samples neither route now; what follows describes the samples as they ran.
 
 One flag for both routes, sampled through the REST sampler of §13.4 (`beginFeedGoShadowV1Models`,
 `captureFeedGoShadowRest`), with its own per-second bucket per route and the shared rate and
@@ -4629,11 +4630,12 @@ the go/no-go per endpoint with §13.6's queries and `feed_endpoint="v1-models"` 
 ### 16.6 Parity evidence
 
 The golden fixtures (`testdata/golden/v1-models`, written by `gen-v1-models.mjs`) hold a request and
-the world it reads. `src/server/__tests__/feed-go-v1-models.golden.test.ts` runs the REAL route
+the world it reads. `src/server/__tests__/feed-go-v1-models.golden.test.ts` ran the REAL route
 handlers over each world (only I/O mocked: the model statement, the caches' fetch, the small replica
-reads) and requires the fixture's `expect.body` to be the exact bytes `res.json` writes and
-`expect.sql` the statement it builds; `internal/v1models/golden_test.go` requires the same bytes and
-the same statement (text and bound values) from Go.
+reads) and required the fixture's `expect.body` to be the exact bytes `res.json` writes and
+`expect.sql` the statement it builds, until both handlers were deleted (§20.6, §20.7) and that test
+with them; the fixtures are now a frozen record of Node's answers. `internal/v1models/golden_test.go`
+requires the same bytes and the same statement (text and bound values) from Go.
 
 The Training Data statement is held to Node in two more ways: the golden fixtures pin its text and
 candidates (`expect.trainingDataSql`), and
@@ -4953,8 +4955,8 @@ whose decision rests on caches rather than the statement, unless
 `skipped_status`), so a Go not-found against a Node 200 is the only disagreement it counts
 (`membership`, ClassifyV1ModelID). The 404's bytes and headers are pinned instead by the goldens
 (`detail-not-found` in `v1-models/` and `v1-models-headers/`, each held to the real Node handler and
-wrappers by `src/server/__tests__/feed-go-v1-models.golden.test.ts`, which also requires the
-status) and by `TestServeV1ModelsAnswersNotFound` in `internal/server`.
+wrappers by `src/server/__tests__/feed-go-v1-models.golden.test.ts` until both handlers were deleted,
+§20.6 and §20.7, status included) and by `TestServeV1ModelsAnswersNotFound` in `internal/server`.
 
 **Conditional requests (304).** Next's `res.json` (`sendData`, then `sendEtagResponse` in
 `next/dist/server/send-payload.js`) sets the ETag and answers 304 with no body when
@@ -5241,8 +5243,9 @@ calls, with the same request, then reading the hits' ids through the model state
 
 **Switches.** `FEED_GO_V1_MODELS_SERVE_QUERY` (default off) decides the public route; off, every text
 query there is `v1-models-query`, with no search made. A shadow sample is computed whenever
-`SEARCH_HOST` is set, but the Node sampler sends one only with `FEED_GO_SHADOW_V1_MODELS_QUERY=true`
-(default off), so neither switch changes anything alone. The switch on without `SEARCH_HOST` fails
+`SEARCH_HOST` is set, but the Node sampler sent one only with `FEED_GO_SHADOW_V1_MODELS_QUERY=true`
+(default off; the sampler and the switch are gone with the list's Node implementation, §20.6), so
+neither switch changed anything alone. The switch on without `SEARCH_HOST` fails
 startup.
 
 **Failure.** Any failed search (a transport error, a status other than 2xx, a body without integer
@@ -6948,6 +6951,53 @@ and keeps `FEED_GO_SERVE_SEARCH` on (off, every request is `search-off`, a 503 o
   moderation) and the other writers named in 18.3. A row absent here is still `list-miss`, a 503 once
   hand-back is off.
 - **No eval-harness cases**: site search was never an eval-corpus endpoint (`evalcorpus.Endpoints`).
+
+### 20.6 Deleted: `GET /api/v1/models`, the list (`v1-models`)
+
+The Node app's implementation of the public model list is deleted (its handler, the text-search
+rounds, the own-list 401 and favorites lookup, the viewer narrowing, and the shared session-scope
+helper only it called). The route keeps its wrapper (`MixedAuthEndpoint`, GET only, the route's scope:
+its metrics, CORS and preflight, the 405, the session read with its banned-user refusal, the `etag`
+query's X-Expires, the default cache headers) and answers through the app's REST forwarder
+(`src/pages/api/v1/models/index.ts`), so the app's middleware (the region policy, the `/api/v1` cache
+headers) still runs first. `GET /api/v1/models/[id]` was deleted before it (§20.7), so with the list
+the app keeps no Node implementation of either public model route. With the list went:
+
+- the app's shadow sample of it, the last model-route sample (`beginFeedGoShadowV1Models`, the
+  `feed-go-shadow-v1-models` flag's reader, `FEED_GO_SHADOW_V1_MODELS_QUERY`, the Training Data
+  statement header the samples carried, and the `v1-models` label of the app's sample counter), and this
+  service's shadow endpoint for it (`/internal/shadow/api/v1/models` is no longer mounted;
+  `ShadowV1ModelsHandler` stays, the golden and port tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2: `ParityEndpoints`). Neither model route is replayed now;
+  `V1Upstream` (`FEED_GO_V1_FALLBACK_URL`) stays for `GET /api/v1/model-versions/[id]` (§37), whose
+  replays now pin the training-data-omitted skip the list's did. `parityReplaysCredential`'s list
+  classes stay, unreached, as `[id]`'s do;
+- the Node golden test of the v1-models fixtures (`src/server/__tests__/feed-go-v1-models.golden.test.ts`,
+  which ran the list's fixtures only after §20.7): with neither route left to run, it is deleted. Its
+  checks of the Node constants this service mirrors (the SFW mask, the mature-restricted and
+  non-commercial base models) move to `src/server/__tests__/feed-go-v1-models-constants.test.ts`. This
+  service's golden tests still run every fixture, now all a frozen record of Node's answers.
+
+The eval harness never replayed this route (`evalcorpus.Endpoints` does not list it), so it has no cases
+to mark `node-deleted`. The route takes exactly `/api/v1/models` (`[id]` takes the subtree, with its own
+`nodeKeptPath`), so the list's deletion keeps no app page under its prefix.
+
+A `?token=` is forwarded as received, not as `Authorization: Bearer`
+(`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not list `v1-models`): this route decides a query token
+itself (§16.12, `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, which must stay on), and keeps it in
+`metadata.nextPage` as Node did; converting it would drop it from `nextPage`.
+
+The deploy lists `v1-models` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_FALLBACK_URL` set:
+`/api/v1/models/com-face` and the model-versions route are still handed back through it). The cache
+keys the deleted implementation wrote or rebuilt on a miss all keep a Node writer on a surviving path
+(`getModelsWithVersions`, through `runModelSearch` for `/api/v1/blocks/models` and
+`/api/v1/blocks/tools`), or are written by this service itself (`model-data`, `model-tags`,
+`version-files`, `version-images`, `creator-memberships`, `gallery-settings`, `tag-ids` in
+`FEED_GO_CACHE_WRITEBACK`). The Training Data rule-set hash (`feed-go:training-data-rules-live`, §16.8)
+is written only by the scheduled rule-set writer (`training-data-rules-live-writer`, civitai#11238), as
+§20.7 records; the list had stopped writing it with that change. The keys whose writer this deletion
+changes are pinned in `src/server/__tests__/v1-models-list-node-deleted.ledger.test.ts`. Every fallback
+of §16.2 is a 503 with hand-back off.
 
 ### 20.7 Deleted: `GET /api/v1/models/[id]` (`v1-models-id`)
 

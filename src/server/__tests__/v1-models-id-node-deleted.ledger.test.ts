@@ -6,8 +6,8 @@ import { describe, expect, it } from 'vitest';
 /**
  * Node's implementation of `GET /api/v1/models/[id]` is deleted: the Go feed service computes it, and
  * the route forwards there (src/pages/api/v1/models/[id].ts, feed-go-forwarder.ts). The list
- * (`GET /api/v1/models`) is not deleted here: it shares the model service code with `[id]`, and has
- * its own deletion change.
+ * (`GET /api/v1/models`) was not deleted here: it shares the model service code with `[id]`, and was
+ * deleted by its own later change (v1-models-list-node-deleted.ledger.test.ts).
  *
  * 1. Nothing calls what was deleted: each removed symbol appears nowhere in the tracked sources,
  *    outside an allowlist (the Go service, whose docs and code name the Node originals they port; and
@@ -102,7 +102,7 @@ describe('the deleted Node implementation of GET /api/v1/models/[id]', () => {
   it('scans the tree (positive control: a surviving symbol is found, the tree is not empty)', () => {
     expect(scanned.length).toBeGreaterThan(1000);
     expect(scanned).toContain(ROUTE);
-    // Kept because other code calls them (the list, the block catalogs, the model-version routes).
+    // Kept because other code calls them (the block catalogs, the model-version routes).
     expect(occurrences(scanned, /\bgetModelsWithVersions\b/).length).toBeGreaterThan(1);
     expect(occurrences(scanned, /\btrainingDataListing\b/).length).toBeGreaterThan(1);
     expect(occurrences(scanned, /\bapiCredentialDescriptor\b/).length).toBeGreaterThan(1);
@@ -163,13 +163,13 @@ type CacheRow = {
 /**
  * The cache keys whose writer this deletion changes, and that the Go service reads on this route.
  * The `[id]` handler is no longer one of their writers. Pinned: each surviving writer is still
- * defined and still reached from a surviving caller. The list's deletion (its own change) removes the
- * list's sites below, and must name the writer that replaces each.
+ * defined and still reached from a surviving caller. (The list's sites went with its own later
+ * deletion: its ledger names the writers left.)
  */
 const CACHE_WRITERS: CacheRow[] = [
   {
     // getModelsWithVersions (over getModelsRaw) fills these per model, version, tag or user on a miss.
-    // `[id]` called it directly; runModelSearch calls it for the list and the block catalogs. The Go
+    // `[id]` called it directly; runModelSearch calls it for the block catalogs. The Go
     // service also computes each miss itself and writes back the ones FEED_GO_CACHE_WRITEBACK lists.
     key:
       'packed:caches:data-for-model-2:<modelId>, packed:caches:model-tags:<modelId>, ' +
@@ -182,10 +182,6 @@ const CACHE_WRITERS: CacheRow[] = [
       {
         file: 'src/server/services/model-search.service.ts',
         pattern: /const \{ items, nextCursor \} = await getModelsWithVersions\(\{/,
-      },
-      {
-        file: 'src/pages/api/v1/models/index.ts',
-        pattern: /\n {6}runModelSearch\(\n/,
       },
       {
         file: 'src/pages/api/v1/blocks/models.ts',

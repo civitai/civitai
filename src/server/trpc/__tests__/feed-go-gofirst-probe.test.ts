@@ -28,7 +28,6 @@ function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig
     infiniteUrl: 'http://feed-go.test:9090/internal/shadow/image.getInfinite',
     modelAssociatedUrl:
       'http://feed-go.test:9090/internal/shadow/model.getAssociatedResourcesCardData',
-    v1ModelsUrl: 'http://feed-go.test:9090/internal/shadow/api/v1/models',
     rate: 1,
     timeoutMs: 500,
     maxInFlight: 4,

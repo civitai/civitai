@@ -104,7 +104,10 @@ export type FeedGoForwardRestRoute = keyof typeof FEED_GO_FORWARD_REST_ROUTES;
  * (apps/feed-go/internal/auth/bearer.go): `v1-models-id`'s Node handler reads only the header, and its
  * Go `DetailCredential` reads no query, so converting there would turn a token Node ignores into a Go
  * fallback (its deleted Node handler, too, read none: the Go route answers a `?token=` request as any
- * caller's while FEED_GO_V1_BEARER_AUTH is on, which must stay on).
+ * caller's while FEED_GO_V1_BEARER_AUTH is on, which must stay on). Not `v1-models` (the list) either,
+ * though its deleted Node handler read `?token=`: its Go route reads the query token itself
+ * (FEED_GO_V1_MODELS_SERVE_CREDENTIAL) and keeps it in `metadata.nextPage` as Node did, which
+ * converting would drop.
  *
  * - `site-search`: its route is `MixedAuthEndpoint`, whose session read (getApiAuthSession →
  *   getServerAuthSession → readRequestBearerToken) takes `?token=` when there is no Authorization

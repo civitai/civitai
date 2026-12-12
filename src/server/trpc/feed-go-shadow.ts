@@ -18,7 +18,6 @@ import {
   headerValue,
   pickShadowHeaders,
 } from '~/server/trpc/feed-go-forwarded-headers';
-import { trainingDataListingRulesId } from '~/server/services/training-data-restricted.service';
 import { createCachedFlagGate, readFliptSwitch } from '~/server/utils/otel-withspan-gate';
 import { createPerSecondBuckets, envNumber } from '~/server/utils/shadow-sampler';
 import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
@@ -34,14 +33,13 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
  * - `model.getAssociatedResourcesCardData` (tRPC; flag `feed-go-shadow-model-associated`): the same
  *   capture, posted to its own compare path (`feed_endpoint="model-associated"`). A signed-in browser
  *   batches it when `trpcBatching` is on for that user, and a batched call is never sampled;
- * - the REST routes, `GET /api/v1/images` (flag `feed-go-shadow-v1-images`) and
- *   `GET /api/v1/models` (flag `feed-go-shadow-v1-models`; `GET /api/v1/models/[id]` is no longer
- *   sampled: its Node implementation is deleted): the raw query string, the path and the JSON body
- *   the handler passed to `res.json`, captured by the handler itself. A request carrying an API
- *   credential is not mirrored (`skipped_credential`): the body can echo it. The exception, off unless
- *   `FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS=true`: an images request whose credential is an Authorization
- *   header (never a `?token=`) is mirrored with a description of it in place of the key
- *   (`feed-go-shadow-credential.ts`). The model list never.
+ * - the REST route `GET /api/v1/images` (flag `feed-go-shadow-v1-images`; the two `GET /api/v1/models`
+ *   routes, the list and `[id]`, are no longer sampled: the Node implementation of each is deleted):
+ *   the raw query string, the path and the JSON body the handler passed to `res.json`, captured by the
+ *   handler itself. A request carrying an API credential is not mirrored (`skipped_credential`): the
+ *   body can echo it. The exception, off unless `FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS=true`: an images
+ *   request whose credential is an Authorization header (never a `?token=`) is mirrored with a
+ *   description of it in place of the key (`feed-go-shadow-credential.ts`).
  *   Corpus-only samples (`FEED_GO_SHADOW_CORPUS_ONLY_RATE`, default 0: off; feed-go DESIGN.md §19.6
  *   T4): a further fraction of the sampled credentialed `image.getInfinite` requests (in place of
  *   their shadow sample) is posted with the credential taken out (`corpusOnly`), for feed-go's eval
@@ -95,12 +93,6 @@ export const FEED_GO_SHADOW_INFINITE_PATH = `/internal/shadow/${FEED_GO_SHADOW_I
 /** The REST route mirrored under its own flag, and feed-go's compare path for it. */
 export const FEED_GO_SHADOW_V1_IMAGES_ROUTE = '/api/v1/images';
 export const FEED_GO_SHADOW_V1_IMAGES_PATH = `/internal/shadow${FEED_GO_SHADOW_V1_IMAGES_ROUTE}`;
-/**
- * The REST model list, and feed-go's compare path for it. (Not `/api/v1/models/[id]`: its Node
- * implementation is deleted, and feed-go no longer mounts its compare path.)
- */
-export const FEED_GO_SHADOW_V1_MODELS_ROUTE = '/api/v1/models';
-export const FEED_GO_SHADOW_V1_MODELS_PATH = `/internal/shadow${FEED_GO_SHADOW_V1_MODELS_ROUTE}`;
 /** The third tRPC procedure mirrored under its own flag, and feed-go's compare path for it. */
 export const FEED_GO_SHADOW_MODEL_ASSOCIATED_PROCEDURE = 'model.getAssociatedResourcesCardData';
 export const FEED_GO_SHADOW_MODEL_ASSOCIATED_PATH = `/internal/shadow/${FEED_GO_SHADOW_MODEL_ASSOCIATED_PROCEDURE}`;
@@ -199,8 +191,6 @@ export function pickShadowResponseHeaders(
 export type FeedGoShadowConfig = {
   /** Full compare endpoint URL for `/api/v1/images`, or undefined (disabled). */
   v1ImagesUrl: string | undefined;
-  /** Full compare endpoint URL for `/api/v1/models`. */
-  v1ModelsUrl: string | undefined;
   /** Full compare endpoint URL for `image.getInfinite`, or undefined (disabled). */
   infiniteUrl: string | undefined;
   /** Full compare endpoint URL for `model.getAssociatedResourcesCardData`, or undefined (disabled). */
@@ -229,12 +219,6 @@ export type FeedGoShadowConfig = {
    */
   v1ImagesCredentials?: boolean;
   /**
-   * `FEED_GO_SHADOW_V1_MODELS_QUERY` (`true` or `1`; default off): mirror a `GET /api/v1/models`
-   * request with a text `query` (the search path). Off, such a request is never sampled, as before
-   * feed-go answered it.
-   */
-  v1ModelsQuery?: boolean;
-  /**
    * `FEED_GO_SHADOW_CORPUS_ONLY_RATE` (default 0: off; clamped to [0, 1], junk reads 0): the fraction
    * of sampled `image.getInfinite` requests carrying an API credential that are posted as corpus-only
    * samples (see `corpusOnly`), in place of their shadow sample.
@@ -250,7 +234,6 @@ type Env = Record<string, string | undefined>;
  */
 export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConfig {
   let v1ImagesUrl: string | undefined;
-  let v1ModelsUrl: string | undefined;
   let infiniteUrl: string | undefined;
   let modelAssociatedUrl: string | undefined;
   let probeInfiniteUrl: string | undefined;
@@ -261,7 +244,6 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
       const parsed = new URL(base);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
         v1ImagesUrl = new URL(FEED_GO_SHADOW_V1_IMAGES_PATH, parsed).toString();
-        v1ModelsUrl = new URL(FEED_GO_SHADOW_V1_MODELS_PATH, parsed).toString();
         infiniteUrl = new URL(FEED_GO_SHADOW_INFINITE_PATH, parsed).toString();
         modelAssociatedUrl = new URL(FEED_GO_SHADOW_MODEL_ASSOCIATED_PATH, parsed).toString();
         probeInfiniteUrl = new URL(FEED_GO_PROBE_INFINITE_PATH, parsed).toString();
@@ -269,7 +251,6 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
       }
     } catch {
       v1ImagesUrl = undefined;
-      v1ModelsUrl = undefined;
       infiniteUrl = undefined;
       modelAssociatedUrl = undefined;
       probeInfiniteUrl = undefined;
@@ -278,16 +259,12 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
   }
   return {
     v1ImagesUrl,
-    v1ModelsUrl,
     infiniteUrl,
     modelAssociatedUrl,
     probeInfiniteUrl,
     probeRate: envNumber(env.FEED_GO_GOFIRST_PROBE_SAMPLE_RATE, 0, 0, 1),
     probeV1ImagesUrl,
     probeV1ImagesRate: envNumber(env.FEED_GO_GOFIRST_PROBE_V1_IMAGES_SAMPLE_RATE, 0, 0, 1),
-    v1ModelsQuery: ['true', '1'].includes(
-      (env.FEED_GO_SHADOW_V1_MODELS_QUERY ?? '').trim().toLowerCase()
-    ),
     v1ImagesCredentials: ['true', '1'].includes(
       (env.FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS ?? '').trim().toLowerCase()
     ),
@@ -420,10 +397,9 @@ export const SAMPLE_RATE_MIN_OBSERVATIONS = 20;
 type Captured = { envelope: unknown } | { data: unknown };
 
 /** The REST routes: their samples carry a path and capture their own JSON body. */
-type RestEndpoint = Extract<FeedGoShadowEndpoint, 'v1-images' | 'v1-models'>;
+type RestEndpoint = Extract<FeedGoShadowEndpoint, 'v1-images'>;
 const REST_ENDPOINTS: ReadonlySet<FeedGoShadowEndpoint> = new Set<FeedGoShadowEndpoint>([
   'v1-images',
-  'v1-models',
 ]);
 function isRestEndpoint(endpoint: FeedGoShadowEndpoint): endpoint is RestEndpoint {
   return REST_ENDPOINTS.has(endpoint);
@@ -481,8 +457,6 @@ export type FeedGoShadowDeps = {
   config: FeedGoShadowConfig;
   /** The `feed-go-shadow-v1-images` flag (absent: the REST route is never sampled). */
   enabledV1Images?: () => boolean;
-  /** The `feed-go-shadow-v1-models` flag (absent: `/api/v1/models` is never sampled). */
-  enabledV1Models?: () => boolean;
   /** The `feed-go-shadow-infinite` flag (absent: `image.getInfinite` is never sampled). */
   enabledInfinite?: () => boolean;
   /**
@@ -505,27 +479,12 @@ export type FeedGoShadowDeps = {
   recordProbe?: (outcome: FeedGoProbeOutcome, endpoint: FeedGoShadowEndpoint) => void;
   /** Epoch milliseconds clock for the probe's start time (production: timeOrigin + now). */
   epochNow?: () => number;
-  /**
-   * Headers a model sample (`v1-models`) carries besides the request's (production:
-   * the Training Data statement hash, FEED_GO_TRAINING_DATA_SQL_HEADER). Absent or throwing: none.
-   */
-  modelSampleHeaders?: () => Record<string, string>;
 };
-
-/**
- * The header a model sample carries this build's Training Data rule set in
- * (`trainingDataListingRulesId`: the statement's SHA-256 and the decision's version). feed-go lists
- * Training Data files only when it equals its own, and falls back otherwise (absent included): it
- * never lists by rules other than these. The production wiring is pinned in
- * src/server/__tests__/trpc-feed-go-shadow.test.ts.
- */
-export const FEED_GO_TRAINING_DATA_SQL_HEADER = 'x-feed-go-training-data-sql';
 
 /** A sampler instance. The module exports one wired to the env, the flag and the counter. */
 export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   const { config } = deps;
   const enabledV1Images = deps.enabledV1Images ?? (() => false);
-  const enabledV1Models = deps.enabledV1Models ?? (() => false);
   const enabledInfinite = deps.enabledInfinite ?? (() => false);
   const enabledModelAssociated = deps.enabledModelAssociated ?? (() => false);
   const random = deps.random ?? Math.random;
@@ -558,7 +517,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   /** The mirrored REST routes: each one's compare URL and flag. */
   const restRoutes: Record<RestEndpoint, { url: string | undefined; enabled: () => boolean }> = {
     'v1-images': { url: config.v1ImagesUrl, enabled: enabledV1Images },
-    'v1-models': { url: config.v1ModelsUrl, enabled: enabledV1Models },
   };
 
   function release(sample: FeedGoShadowSample) {
@@ -711,12 +669,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
       // feed-go's own replay of a model-route request it served (feed-go-parity-replay.ts), as in
       // `begin`: it compares that answer itself.
       if (isFeedGoParityReplay(req.headers)) return undefined;
-      // The list's text search is mirrored only with FEED_GO_SHADOW_V1_MODELS_QUERY. A text query is
-      // any value other than the one empty string (the handler's `if (query)`).
-      if (endpoint === 'v1-models' && !config.v1ModelsQuery) {
-        const q = req.query.query;
-        if (q !== undefined && q !== '') return undefined;
-      }
       if (!route.enabled()) return undefined;
       if (random() >= config.rate) return undefined;
       // Node's body can echo the credential (`metadata.nextPage` keeps `?token=`): never mirrored,
@@ -735,13 +687,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
       const path = q < 0 ? target : target.slice(0, q);
       const input = q < 0 ? '' : target.slice(q + 1);
       const headers = pickShadowHeaders(req);
-      if (endpoint === 'v1-models') {
-        try {
-          Object.assign(headers, deps.modelSampleHeaders?.());
-        } catch {
-          // Without the hash feed-go falls back on any body with a Training Data file.
-        }
-      }
       if (described) Object.assign(headers, described);
       return {
         endpoint,
@@ -760,7 +705,7 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
 
   /**
    * The header describing the request's credential (FEED_GO_SAMPLE_CREDENTIAL_HEADER), or undefined
-   * when the request is not mirrored: another route (the model list included), the images route's
+   * when the request is not mirrored: another route, the images route's
    * credential sampling off (v1ImagesCredentials; the route hands its own description in as
    * `opts.credential`), a `?token=` (the query string itself carries it, and the images body's
    * `nextPage` keeps it), or no description.
@@ -1243,9 +1188,6 @@ function getInstance(): FeedGoShadow {
     enabledV1Images: createCachedFlagGate(
       readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_SHADOW_V1_IMAGES)
     ),
-    enabledV1Models: createCachedFlagGate(
-      readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_SHADOW_V1_MODELS)
-    ),
     enabledInfinite: createCachedFlagGate(
       readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_SHADOW_INFINITE)
     ),
@@ -1255,9 +1197,6 @@ function getInstance(): FeedGoShadow {
     enabledProbe: createCachedFlagGate(
       readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_GOFIRST_PROBE)
     ),
-    modelSampleHeaders: () => ({
-      [FEED_GO_TRAINING_DATA_SQL_HEADER]: trainingDataListingRulesId(),
-    }),
   });
   return instance;
 }
@@ -1288,26 +1227,6 @@ export function beginFeedGoShadowV1Images(
   try {
     const owner = getInstance();
     const sample = owner.beginV1Images(req, opts);
-    if (sample) owners.set(sample, owner);
-    return sample;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * `GET /api/v1/models` (`kind: 'list'`): whether this request is sampled (see `beginRest`). Never
- * throws. `GET /api/v1/models/[id]` is no longer sampled: its Node implementation is deleted.
- */
-export function beginFeedGoShadowV1Models(
-  req: ShadowRequestLike,
-  kind: 'list',
-  opts?: RestSampleOptions
-): FeedGoShadowSample | undefined {
-  try {
-    if (kind !== 'list') return undefined;
-    const owner = getInstance();
-    const sample = owner.beginRest('v1-models', req, opts);
     if (sample) owners.set(sample, owner);
     return sample;
   } catch {

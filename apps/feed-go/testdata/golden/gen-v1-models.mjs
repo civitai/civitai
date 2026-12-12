@@ -12,7 +12,9 @@
 // [id].ts (with getModelsRaw, getModelsWithVersions, the shapers, the file naming, the edge URLs —
 // everything but I/O) and requires `expect.body` (the bytes `res.json` writes) and `expect.sql` (the
 // model statement) to equal what that code produces; on a mismatch it prints the actual answer.
-// This script keeps an existing fixture's `expect` when it rewrites the file.
+// This script keeps an existing fixture's `expect` when it rewrites the file. Both Node handlers are
+// deleted now (DESIGN.md §20.6, §20.7), and that test with them: a new fixture has no Node answer to
+// take, so the existing ones are a frozen record.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';

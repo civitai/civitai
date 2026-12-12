@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -150,40 +149,42 @@ func TestServeV1ModelsTrainingDataDriftKeepsTheFallback(t *testing.T) {
 
 // An answer without its Training Data files is not Node's while Node lists one: the serve-side
 // parity sampler never replays it (skipped_training_data_omitted, counted after the draw), so it is
-// never counted as a match nor a mismatch. Control: the same route's ordinary answer is replayed.
-func TestServeParityV1ModelsSkipsTrainingDataOmitted(t *testing.T) {
+// never counted as a match nor a mismatch. Control: the same route's ordinary answer is replayed. The
+// route is model-versions, the one replayed route that can omit them: the model list, where this skip
+// was first pinned, is no longer replayed (its Node implementation is deleted,
+// modellist_node_deleted_test.go).
+func TestServeParitySkipsTrainingDataOmitted(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	node := restAnswer(http.StatusOK, v1ListBody, v1PublicCC, v1ListETag)
-	s, _ := v1ParitySrv(t, reg, node)
-	omitted := true
-	s.computeV1ModelsFn = func(context.Context, *http.Request) (*computed, error) {
-		return &computed{payload: []byte(v1ListBody), trainingDataOmitted: omitted}, nil
-	}
+	ans := v1models.VersionAnswer{Body: versionBody, TrainingDataOmitted: true}
+	s, _ := versionServer(t, reg, true, &ans)
+	node := restAnswer(http.StatusOK, v1DetailBody, v1PublicCC, v1DetailETag)
+	s.Parity = &ServeParity{V1Upstream: node, Queue: make(chan struct{}, 4), Timeout: 2 * time.Second,
+		Rates: map[string]float64{EndpointV1ModelVersions: 1}, Random: func() float64 { return 0 }}
 	w := httptest.NewRecorder()
-	s.ServeV1ModelsHTTP(w, v1Request("/api/v1/models?limit=2", nil))
+	s.ServeV1ModelVersionsHTTP(w, v1Request("/api/v1/model-versions/42", nil))
 	s.shadows.Wait()
 	if w.Code != http.StatusOK || node.callCount() != 0 {
 		t.Fatalf("code=%d replays=%d, want Go's 200 and no replay", w.Code, node.callCount())
 	}
-	if v := v1ParityOutcome(t, reg, EndpointV1Models, ParitySkippedTrainingDataOmitted); v != 1 {
+	if v := v1ParityOutcome(t, reg, EndpointV1ModelVersions, ParitySkippedTrainingDataOmitted); v != 1 {
 		t.Errorf("serve_parity{skipped_training_data_omitted} = %v, want 1", v)
 	}
-	if v := v1ParityTotal(t, reg, EndpointV1Models); v != 1 {
+	if v := v1ParityTotal(t, reg, EndpointV1ModelVersions); v != 1 {
 		t.Errorf("serve_parity total = %v, want 1 (the skip alone)", v)
 	}
-	for _, r := range []string{"match", "fields", "membership", "order"} {
-		if v := compareCount(t, reg, EndpointV1Models, r, SourceServeParity); v != 0 {
+	for _, r := range []string{"match", "fields", "membership", "match_empty"} {
+		if v := compareCount(t, reg, EndpointV1ModelVersions, r, SourceServeParity); v != 0 {
 			t.Errorf("compare{%s,serve-parity} = %v, want 0", r, v)
 		}
 	}
-	if n := v1Count(t, reg, EndpointV1Models, "feed_go_requests_total", map[string]string{"outcome": OutcomeTrainingDataOmitted}); n != 1 {
+	if n := v1Count(t, reg, EndpointV1ModelVersions, "feed_go_requests_total", map[string]string{"outcome": OutcomeTrainingDataOmitted}); n != 1 {
 		t.Errorf("training_data_omitted = %v, want 1", n)
 	}
 	// Control: an ordinary answer on the same server is replayed and compared.
-	omitted = false
-	s.ServeV1ModelsHTTP(httptest.NewRecorder(), v1Request("/api/v1/models?limit=2", nil))
+	ans.TrainingDataOmitted = false
+	s.ServeV1ModelVersionsHTTP(httptest.NewRecorder(), v1Request("/api/v1/model-versions/42", nil))
 	s.shadows.Wait()
-	if node.callCount() != 1 || v1ParityOutcome(t, reg, EndpointV1Models, ParityCompared) != 1 {
-		t.Errorf("control: replays=%d compared=%v, want 1 and 1", node.callCount(), v1ParityOutcome(t, reg, EndpointV1Models, ParityCompared))
+	if node.callCount() != 1 || v1ParityOutcome(t, reg, EndpointV1ModelVersions, ParityCompared) != 1 {
+		t.Errorf("control: replays=%d compared=%v, want 1 and 1", node.callCount(), v1ParityOutcome(t, reg, EndpointV1ModelVersions, ParityCompared))
 	}
 }

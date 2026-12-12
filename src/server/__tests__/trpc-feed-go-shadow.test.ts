@@ -6,18 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { instrumentationRegistry } from '@civitai/telemetry/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import type * as FliptClient from '~/server/flipt/client';
-import { createHash } from 'node:crypto';
 import {
-  TRAINING_DATA_LISTING_RULES_VERSION,
-  trainingDataListingRulesId,
-  trainingDataListingSql,
-} from '~/server/services/training-data-restricted.service';
-import {
-  beginFeedGoShadowV1Models,
-  captureFeedGoShadowRest,
-  finishFeedGoShadow,
-  FEED_GO_SHADOW_V1_MODELS_PATH,
-  FEED_GO_TRAINING_DATA_SQL_HEADER,
   FEED_GO_PROBE_INFINITE_PATH,
   FEED_GO_SHADOW_INFINITE_PATH,
   resetFeedGoShadowForTests,
@@ -61,7 +50,6 @@ const flag = vi.hoisted(() => ({
   shadow: null as boolean | null,
   /** `feed-go-shadow-model-getall`: declared, read by nothing (model.getAll is not mirrored). */
   models: null as boolean | null,
-  v1Models: null as boolean | null,
   probe: null as boolean | null,
 }));
 const handler = vi.hoisted(() => ({
@@ -84,8 +72,6 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
         ? flag.probe
         : key === 'feed-go-shadow-model-getall'
         ? flag.models
-        : key === 'feed-go-shadow-v1-models'
-        ? flag.v1Models
         : actual.isFliptSync(key, ...rest),
   };
 });
@@ -226,7 +212,6 @@ beforeEach(() => {
   flag.shadow = true;
   flag.probe = false;
   flag.models = false;
-  flag.v1Models = false;
   handler.fail = false;
   handler.awaitProbe = false;
   handler.probeSeen = undefined;
@@ -415,18 +400,15 @@ describe('feed-go shadow, end to end', () => {
       expect(metric, name).toBeDefined();
       const { values } = await metric!.get();
       expect(values.map((v) => v.labels.feed_endpoint).sort(), name).toEqual(
-        expect.arrayContaining([
-          'v1-images',
-          'infinite',
-          'v1-models',
-          'model-associated',
-        ])
+        expect.arrayContaining(['v1-images', 'infinite', 'model-associated'])
       );
-      // The [id] route's Node implementation is deleted: no `v1-models-id` series is seeded any more.
-      expect(
-        values.map((v) => v.labels.feed_endpoint),
-        name
-      ).not.toContain('v1-models-id');
+      // The Node implementations of both model routes, the list and [id], are deleted: no
+      // `v1-models` or `v1-models-id` series is seeded any more.
+      for (const deleted of ['v1-models', 'v1-models-id'])
+        expect(
+          values.map((v) => v.labels.feed_endpoint),
+          name
+        ).not.toContain(deleted);
       for (const v of values) expect(Object.keys(v.labels), name).not.toContain('endpoint');
       // model.getAll is not mirrored any more (its Node implementation is deleted): no series.
       expect(
@@ -477,9 +459,7 @@ describe('feed-go Go-first probe, end to end', () => {
     handler.probePath = FEED_GO_SHADOW_INFINITE_PATH;
     expect((await get(PROCEDURE)).status).toBe(200);
     expect(handler.probeSeen).toBe(false);
-    expect((await receivedWithin(1)).map((p) => p.path)).toEqual([
-      FEED_GO_SHADOW_INFINITE_PATH,
-    ]);
+    expect((await receivedWithin(1)).map((p) => p.path)).toEqual([FEED_GO_SHADOW_INFINITE_PATH]);
   });
 
   it('the sampler off: no probe either', async () => {
@@ -544,65 +524,5 @@ describe('feed-go shadow, model.getAll end to end', () => {
     const posts = await receivedWithin(1);
     expect(posts).toHaveLength(1);
     expect(posts[0].path).toBe(FEED_GO_SHADOW_INFINITE_PATH);
-  });
-});
-
-// The module-level sampler as the model routes use it (getInstance's wiring, not a test harness):
-// every model sample carries this build's Training Data rule set, the statement's SHA-256 and the
-// decision's version, which feed-go requires before it lists a Training Data file.
-describe('feed-go shadow: /api/v1/models samples carry the Training Data rule set', () => {
-  const expected = `${createHash('sha256')
-    .update(trainingDataListingSql([]).text)
-    .digest('hex')};rules=${TRAINING_DATA_LISTING_RULES_VERSION}`;
-
-  it.each([['list', '/api/v1/models?limit=1', FEED_GO_SHADOW_V1_MODELS_PATH]] as const)(
-    'the %s route',
-    async (kind, url, path) => {
-      flag.v1Models = true;
-      resetFeedGoShadowForTests();
-      const sample = beginFeedGoShadowV1Models(
-        { method: 'GET', url, headers: { host: 'site.example.test' }, query: {} },
-        kind
-      );
-      expect(sample, 'sampled').toBeDefined();
-      captureFeedGoShadowRest(sample!, { items: [], metadata: {} });
-      finishFeedGoShadow(sample!, 200);
-      const received = await receivedWithin(1);
-      expect(received.map((r) => r.path)).toEqual([path]);
-      expect(received[0].body.headers[FEED_GO_TRAINING_DATA_SQL_HEADER]).toBe(expected);
-      expect(trainingDataListingRulesId()).toBe(expected);
-    }
-  );
-
-  // The [id] route's Node implementation is deleted: the module sampler takes no [id] sample, with
-  // the flag on and a rate of 1, while the list on the same sampler is sampled (the control).
-  it('[id] is never sampled', async () => {
-    flag.v1Models = true;
-    resetFeedGoShadowForTests();
-    const id = beginFeedGoShadowV1Models(
-      {
-        method: 'GET',
-        url: '/api/v1/models/42',
-        headers: { host: 'site.example.test' },
-        query: {},
-      },
-      'id' as never
-    );
-    expect(id).toBeUndefined();
-    const control = beginFeedGoShadowV1Models(
-      {
-        method: 'GET',
-        url: '/api/v1/models?limit=1',
-        headers: { host: 'site.example.test' },
-        query: {},
-      },
-      'list'
-    );
-    expect(control, 'the list control is sampled').toBeDefined();
-    captureFeedGoShadowRest(control!, { items: [], metadata: {} });
-    finishFeedGoShadow(control!, 200);
-    const received = await receivedWithin(1);
-    expect(received.map((r) => r.path)).toEqual([FEED_GO_SHADOW_V1_MODELS_PATH]);
-    expect(received.map((r) => r.path)).not.toContain(`${FEED_GO_SHADOW_V1_MODELS_PATH}/id`);
   });
 });

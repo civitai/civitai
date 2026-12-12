@@ -9,10 +9,10 @@ import { createFeedGoShadow, type FeedGoShadowSample } from '~/server/trpc/feed-
 
 /**
  * The response headers a REST feed-go shadow sample carries, on the path a deployed
- * `/api/v1/models` request takes (it was `/api/v1/models/[id]`'s until that route's Node
- * implementation was deleted; the sampler's REST path is the same): Next's own API resolver (whose `res.json` sets the ETag, its
+ * `/api/v1/images` request takes (it was the two `/api/v1/models` routes' until the Node
+ * implementation of each was deleted; the sampler's REST path is the same): Next's own API resolver (whose `res.json` sets the ETag, its
  * `generateETag` over the body string), the REAL `PublicEndpoint` wrapper and the REAL `withAxiom`
- * inside it, over a real socket. The route below is shaped like the model routes: begin, capture
+ * inside it, over a real socket. The route below is shaped like the REST routes: begin, capture
  * the body, `res.status(200).json(body)`, and the sampler's `finish` in `finally`.
  *
  * `withAxiom` replaces `res.json` with one that flushes the request's logs and only then calls
@@ -22,7 +22,7 @@ import { createFeedGoShadow, type FeedGoShadowSample } from '~/server/trpc/feed-
  * Here the sampled ETag must equal the one the client received. Nothing here is mocked.
  */
 
-const COMPARE_URL = 'http://feed-go.test:9090/internal/shadow/api/v1/models';
+const COMPARE_URL = 'http://feed-go.test:9090/internal/shadow/api/v1/images';
 
 // The body this route answers: a fixed object, so its ETag is a fixed string.
 const BODY = {
@@ -37,10 +37,9 @@ const etagAtFinally: boolean[] = [];
 
 const shadow = createFeedGoShadow({
   config: {
-    v1ImagesUrl: undefined,
+    v1ImagesUrl: COMPARE_URL,
     infiniteUrl: undefined,
     modelAssociatedUrl: undefined,
-    v1ModelsUrl: COMPARE_URL,
     rate: 1,
     timeoutMs: 500,
     maxInFlight: 4,
@@ -48,7 +47,7 @@ const shadow = createFeedGoShadow({
     probeInfiniteUrl: undefined,
     probeRate: 0,
   },
-  enabledV1Models: () => true,
+  enabledV1Images: () => true,
   random: () => 0,
   fetch: (async (url: string, init: RequestInit) => {
     posted.push({ url, body: JSON.parse(init.body as string) });
@@ -61,7 +60,7 @@ const shadow = createFeedGoShadow({
 
 const route = PublicEndpoint(async function handler(req, res: NextApiResponse) {
   res.setHeader('Cache-Control', 'private, no-store');
-  const sample: FeedGoShadowSample | undefined = shadow.beginRest('v1-models', req);
+  const sample: FeedGoShadowSample | undefined = shadow.beginRest('v1-images', req);
   try {
     if (sample) shadow.captureRest(sample, BODY);
     return res.status(200).json(BODY);
@@ -94,7 +93,7 @@ function get(headers: Record<string, string> = {}) {
   return new Promise<{ status: number; headers: IncomingHttpHeaders; text: string }>(
     (resolve, reject) => {
       const req = request(
-        { host: '127.0.0.1', port, path: '/api/v1/models?limit=1', method: 'GET', headers },
+        { host: '127.0.0.1', port, path: '/api/v1/images?limit=1', method: 'GET', headers },
         (res) => {
           let text = '';
           res.setEncoding('utf8');
@@ -123,7 +122,7 @@ async function settled() {
   });
 }
 
-describe('feed-go shadow, /api/v1/models shape: the sampled ETag is the one sent', () => {
+describe('feed-go shadow, REST route shape: the sampled ETag is the one sent', () => {
   it('a sampled 200 carries the ETag Next set on the response', async () => {
     reset();
     const res = await get();

@@ -145,16 +145,17 @@ Raise `assocGoldenMin` with the count.
 
 `gen-v1-models.mjs` writes each fixture's request and `world` (the model statement's rows, every cache
 value, every replica row) and packs the cache values under their real keys (`redis`). It does NOT write
-the expected answer: `src/server/__tests__/feed-go-v1-models.golden.test.ts` runs the real Node route
-handlers over the world and requires `expect.body` (the bytes `res.json` writes) and `expect.sql` (the
-model statement) to equal what that code produces. A new fixture starts with `expect: {body: null}`;
-that test fails with `GOLDEN-ACTUAL <file> <json>`, the real answer, which is copied into the fixture.
+the expected answer: `src/server/__tests__/feed-go-v1-models.golden.test.ts` ran the real Node route
+handlers over the world and required `expect.body` (the bytes `res.json` writes) and `expect.sql` (the
+model statement) to equal what that code produced. A new fixture started with `expect: {body: null}`;
+that test failed with `GOLDEN-ACTUAL <file> <json>`, the real answer, which was copied into the fixture.
 `internal/v1models/golden_test.go` then requires the same bytes and statement from Go.
 
-The `[id]` route's Node implementation (`GET /api/v1/models/[id]`) is deleted (DESIGN.md §20.7): the
-Node test runs only the list's fixtures (path `/api/v1/models`) and their header cases. The `[id]`
-fixtures and their header cases are a frozen record of Node's answers, still required from Go; a new
-`[id]` fixture has no Node answer to take, so its expectation cannot be set this way any more.
+The Node implementations of both routes are deleted, the list's (`GET /api/v1/models`, DESIGN.md §20.6)
+and `[id]`'s (`GET /api/v1/models/[id]`, §20.7), and that Node test with them (its checks of the Node
+constants Go mirrors are `src/server/__tests__/feed-go-v1-models-constants.test.ts` now). Every fixture
+and header case here is a frozen record of Node's answers, still required from Go; a new fixture has no
+Node answer to take, so its expectation cannot be set this way any more.
 
 ```bash
 GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-v1-models.mjs
@@ -164,8 +165,8 @@ GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-v
 `gen-v1-models-headers.mjs` writes one case per header arm, naming a `v1-models/` body fixture, extra
 request headers, and the headers Node's route sets on its 200 (written by hand there), plus the ETag,
 which it computes with Next's own `generateETag` over the fixture's `expect.body`: re-run it after a
-body fixture changes. The same Node golden test runs each case through the REAL endpoint wrappers and
-requires exactly those headers (`HEADERS-ACTUAL <file> <json>` on a mismatch);
+body fixture changes. The same Node golden test ran each case through the REAL endpoint wrappers and
+required exactly those headers (`HEADERS-ACTUAL <file> <json>` on a mismatch), until it was deleted;
 `internal/v1models/headers_golden_test.go` requires them from Go. The router's `headers()` from
 next.config (X-Frame-Options) are not in the cases: `internal/v1models/configheaders.json` holds them,
 pinned to the real config by `src/server/__tests__/feed-go-v1-models-config-headers.test.ts`.

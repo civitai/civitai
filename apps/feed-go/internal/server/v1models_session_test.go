@@ -199,35 +199,6 @@ func TestServeV1ModelsListSessionAnonNotOnID(t *testing.T) {
 	assertListSessionCounts(t, reg, "")
 }
 
-// A served unresolved-cookie answer is replayed by the serve-side parity sampler like any other served
-// answer, with the request's own cookies: Node resolves the same cookie, so a cookie it reads as a user
-// shows as a difference. Compared and matched against Node's credentialed answer.
-func TestServeV1ModelsListSessionAnonIsReplayed(t *testing.T) {
-	f := newComputeFixture(t)
-	reg := prometheus.NewRegistry()
-	node := restAnswer(http.StatusOK, v1ListBody, privateCacheControl, v1ListETag)
-	node.respHdr["Vary"] = "Authorization, Cookie"
-	s, _ := v1ParitySrv(t, reg, node)
-	s.Resolver = f.s.Resolver
-	s.V1ListAnonSessions = true
-	const cookie = "civ-token=not-a-token"
-	w := httptest.NewRecorder()
-	s.ServeV1ModelsHTTP(w, v1Request("/api/v1/models?limit=2", map[string]string{"Cookie": cookie}))
-	s.shadows.Wait()
-	if w.Header().Get(ServedByHeader) != ServedByGo {
-		t.Fatalf("precondition: not served by Go (code %d)", w.Code)
-	}
-	if node.callCount() != 1 || node.headers[0].Get("Cookie") != cookie {
-		t.Fatalf("replays=%d cookie=%q, want 1 with %q", node.callCount(), node.headers, cookie)
-	}
-	if v := compareCount(t, reg, EndpointV1Models, "match", SourceServeParity); v != 1 {
-		t.Fatalf("compare{match,serve-parity} = %v, want 1", v)
-	}
-	if v, _ := metricValue(t, reg, "feed_go_shadow_response_total", map[string]string{"feed_endpoint": EndpointV1Models, "result": "match", SourceLabel: SourceServeParity}); v != 1 {
-		t.Fatalf("response{match,serve-parity} = %v, want 1", v)
-	}
-}
-
 // Every class is exported from the start on the list, reading 0, and on no other route. The class
 // names are a literal ledger (they are the metric's label values).
 func TestV1ModelsListSessionIsSeeded(t *testing.T) {

@@ -673,8 +673,6 @@
     "src/tests/api/v1/model-versions/by-hash-index-base-url.test.ts",
     "src/tests/api/v1/model-versions/id-file-download-url.test.ts",
     "src/tests/api/v1/models/id-overflow-validation.test.ts",
-    "src/tests/api/v1/models/index-refactor.test.ts",
-    "src/tests/api/v1/models/transient-503.test.ts",
     "src/tests/api/v1/tags.test.ts",
     "src/tests/api/v1/users/index.test.ts",
     "src/tests/api/webhooks/resource-training-v2.service-contract.test.ts",
