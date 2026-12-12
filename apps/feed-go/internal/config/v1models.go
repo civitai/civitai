@@ -370,8 +370,8 @@ type V1Models struct {
 	ServeDescriptionOwner bool
 	// ServeBaseModelsEmpty is FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY, ServeFollowedSignedOut
 	// FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT and ServeFromPlatform FEED_GO_V1_MODELS_SERVE_FROM_PLATFORM
-	// (default off each): a lone empty `baseModels` read as no base model filter (with a text query, else
-	// `v1-models-query`), `followed` from a caller with no user answered as the signed-out search (else
+	// (default off each): a lone empty `baseModels` read as no base model filter (else `v1-models-query`
+	// with a text query, `v1-models-base-models-empty` without), `followed` from a caller with no user answered as the signed-out search (else
 	// `v1-models-followed`), and `fromPlatform` computed with getModelsRaw's trainingStatus clause (else
 	// `v1-models-fromPlatform`). They read nothing a list request does not already read.
 	ServeBaseModelsEmpty, ServeFollowedSignedOut, ServeFromPlatform bool

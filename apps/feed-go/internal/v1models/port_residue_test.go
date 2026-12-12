@@ -44,6 +44,7 @@ func TestResidueSwitches(t *testing.T) {
 		raw, reason, sw string
 	}{
 		{"query=golden&baseModels=&limit=2", "v1-models-query", "ServeBaseModelsEmpty"},
+		{"baseModels=&limit=2", "v1-models-base-models-empty", "ServeBaseModelsEmpty"},
 		{"followed=true&limit=2", "v1-models-followed", "ServeFollowedSignedOut"},
 		{"followed=false", "v1-models-followed", "ServeFollowedSignedOut"},
 		{"fromPlatform=true&limit=2", "v1-models-fromPlatform", "ServeFromPlatform"},
@@ -97,10 +98,32 @@ func TestBaseModelsEmptyParse(t *testing.T) {
 			t.Errorf("%s: reason %q, want v1-models-query (an empty value in an array is still not read)", raw, reason(err))
 		}
 	}
-	// Off, a public request keeps the lone empty value: the statement then binds IN ('').
-	in, err := residueDeps().ParseList("baseModels=&limit=3", true)
-	if err != nil || !reflect.DeepEqual(in.BaseModels, []string{""}) {
-		t.Fatalf("off: %q %v, want [\"\"] (unchanged)", in.BaseModels, err)
+	// Off, a public request with a lone empty value is handed back (the statement here would bind
+	// IN (''), listing nothing where Node filters nothing); any other spelling is read as before.
+	for raw, want := range map[string]string{
+		"baseModels=&limit=3":      "v1-models-base-models-empty",
+		"limit=3&baseModels":       "v1-models-base-models-empty",
+		"query=golden&baseModels=": "v1-models-query",
+		// A key the schema rejects first keeps its own reason (Node's 400 precedes getModelsRaw).
+		"baseModels=&nsfw=true&sort=New": "v1-models-sort",
+	} {
+		if _, err := residueDeps().ParseList(raw, true); reason(err) != want {
+			t.Errorf("off %s: reason %q (%v), want %q", raw, reason(err), err, want)
+		}
+	}
+	for raw, want := range map[string][]string{
+		"baseModels=Pony&baseModels=": {"Pony", ""},
+		"baseModels=&baseModels=":     {"", ""},
+		"baseModels=SDXL%201.0":       {"SDXL 1.0"},
+	} {
+		in, err := residueDeps().ParseList(raw, true)
+		if err != nil {
+			t.Errorf("off %s: %v (%s), want %q (unchanged)", raw, err, reason(err), want)
+			continue
+		}
+		if !reflect.DeepEqual(in.BaseModels, want) {
+			t.Errorf("off %s: %q, want %q (unchanged)", raw, in.BaseModels, want)
+		}
 	}
 }
 

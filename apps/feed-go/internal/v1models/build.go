@@ -244,8 +244,9 @@ type Config struct {
 	// back (`v1-models-downloadable`); a shadow sample always reads it.
 	ServeDownloadable bool
 	// ServeBaseModelsEmpty is FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY: a lone empty `baseModels` is
-	// read as no base model filter (ListPorts.BaseModelsEmpty) instead of kept, which with a text query
-	// falls back (`v1-models-query`); a shadow sample always reads it so.
+	// read as no base model filter (ListPorts.BaseModelsEmpty) instead of falling back
+	// (`v1-models-query` with a text query, `v1-models-base-models-empty` without); a shadow sample
+	// always reads it so.
 	ServeBaseModelsEmpty bool
 	// ServeFollowedSignedOut is FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT: `followed` from a caller
 	// with no user is answered as the handler's signed-out search (ListPorts.FollowedSignedOut) instead

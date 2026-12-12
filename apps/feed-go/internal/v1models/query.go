@@ -128,8 +128,8 @@ type ListPorts struct {
 	Price, Downloadable bool
 	// BaseModelsEmpty is Config.ServeBaseModelsEmpty: a lone empty `baseModels` value is read as
 	// modelsEndpointSchema's transform reads it (`if (!rel) return undefined`): no base model filter,
-	// on the statement and the text search alike. Off, the value is kept (the statement binds IN ('')),
-	// and with a text query it falls back (`v1-models-query`).
+	// on the statement and the text search alike. Off, it falls back: `v1-models-query` with a text
+	// query, `v1-models-base-models-empty` without one.
 	BaseModelsEmpty bool
 	// FollowedSignedOut is Config.ServeFollowedSignedOut: `followed` from a caller with no user (not an
 	// own-list caller, OwnList false) is read as the handler reads it: not an authedOnlyOption, so the
@@ -467,6 +467,11 @@ func parseListParams(params []feed.QueryParam, ports ListPorts) (*ListInput, err
 			// not ported.
 			return nil, fallback.New("v1-models-sort-recently-added-query")
 		}
+	} else if len(in.BaseModels) == 1 && in.BaseModels[0] == "" {
+		// A lone empty `baseModels` is no filter to the schema's transform, where the statement here would
+		// bind `IN ('')` and list nothing. Only left here without ListPorts.BaseModelsEmpty, whose read
+		// drops it. (With a text query parseTextSearch hands it back as `v1-models-query`.)
+		return nil, fallback.New("v1-models-base-models-empty")
 	}
 	return in, nil
 }
