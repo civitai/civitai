@@ -1345,7 +1345,7 @@ async function deleteListedImages(
       collections,
       profilePictureUserIds,
     });
-    // Not awaited: the deletion and the retraction below never wait on the orchestrator.
+    // Not awaited, so the retraction below and the return never wait on the orchestrator.
     void deleteScanWorkflows(rows, scanWorkflows);
 
     if (!retractPublicBlobs) return rows;

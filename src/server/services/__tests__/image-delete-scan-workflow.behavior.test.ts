@@ -7,7 +7,8 @@ import type * as PromClient from '~/server/prom/client';
 
 /**
  * A deleted image's ingestion scan workflow is deleted after the row, through the real
- * `deleteImages` over PGlite. Only the orchestrator call and the flag read are faked.
+ * `deleteImages` with its SQL on PGlite. The orchestrator call and the flag read are faked, as
+ * are the metrics and caches the delete only invalidates.
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -117,7 +118,7 @@ const deletedWorkflowIds = () =>
   mocks.deleteWorkflow.mock.calls.map(([options]) => options.path.workflowId);
 /** The workflow delete runs after the image delete returns, so a test waits for it. */
 const workflowCalls = () => vi.waitFor(() => expect(deletedWorkflowIds()).toEqual([WORKFLOW]));
-/** Long enough for an unawaited call to have started, as the waits above show it does. */
+/** Long enough for an unawaited call to have started. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
 
 describe('deleting an image with the flag on', () => {
@@ -193,8 +194,9 @@ describe('deleting an image with the flag on', () => {
   });
 });
 
-it('queues a burst over the concurrency cap instead of dropping it', async () => {
-  const burst = Array.from({ length: 12 }, (_, i) => 100 + i);
+it('queues a burst over the concurrency cap, across batches, instead of dropping it', async () => {
+  // More than one `Limiter` batch, which run at once, so the cap must hold across batches.
+  const burst = Array.from({ length: 160 }, (_, i) => 100 + i);
   await pg.exec(`
     INSERT INTO "Image" (id, "userId", url, "scanJobs")
     SELECT id, ${OWNER}, 'u' || id, jsonb_build_object('workflowId', 'wf-' || id)
