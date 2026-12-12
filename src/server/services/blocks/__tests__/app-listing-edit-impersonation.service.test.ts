@@ -140,14 +140,14 @@ describe('runListingEditImpersonationCheck', () => {
     });
   });
 
-  it("🔴 the owner is the LIVE listing's account; the owner's own brand is stored at info and does not flag", async () => {
+  it("🔴 the owner is the LIVE listing's account; the app's own name as the brand is stored at info and does not flag", async () => {
     seed({ shadow: { name: 'Lantern Sketch' } });
     dbMock.dbWrite.user.findUnique.mockClear();
     dbMock.dbWrite.user.findUnique.mockResolvedValue({ username: 'ember_works' } as never);
     const ownBrand = vi.fn<ModelCall>(async () => ({
       judgement: {
         findings: [
-          { severity: 'high', title: 'Owner brand', brand: 'Ember Works', quote: 'by Ember Works' },
+          { severity: 'high', title: 'Own name', brand: 'Lantern Sketch', quote: 'Lantern Sketch' },
         ],
       },
       costUsd: 0.001,
