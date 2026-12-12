@@ -270,8 +270,6 @@ describe('PageBlockHost — publishing without asking', () => {
   });
 
   test('a workflow the host never saw submitted (the app posted it to the REST submit itself): tries the standing path', async () => {
-    // Apps such as Custom Generators submit with a direct fetch to /api/v1/blocks/workflows/submit,
-    // so no submit reply passes through the host; the server's per-mount record decides.
     standingMutate.mockResolvedValue({ imageIds: [701] });
     await mountReady();
     const replies = listenForReply();

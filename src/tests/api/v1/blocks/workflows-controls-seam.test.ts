@@ -770,10 +770,7 @@ describe('the budget and cap ladder reaches the wire as a PRICED 200, not an err
     expect(mockOrchSubmitWorkflow).toHaveBeenCalledTimes(2);
   });
 
-  // Apps that submit with their own fetch (Custom Generators) never pass a submit reply through
-  // the host, so a publish without asking rests on this record: written by the procedure the
-  // REST route reaches, under the page load's `mountId`, and read by `allSubmittedOnMount`.
-  // Everything from the route to the Redis call is real here, including the queue write.
+  // A publish without asking from a REST-submitting app rests on this record alone.
   it('a REST submit records its workflow under the page load, found from that load only', async () => {
     const now = Math.floor(Date.now() / 1000);
     mockVerifyBlockToken.mockResolvedValue(
