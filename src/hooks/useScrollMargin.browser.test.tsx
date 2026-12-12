@@ -179,10 +179,10 @@ describe('useScrollMargin', () => {
     try {
       for (let i = 0; i < 10; i++) {
         bump();
-        await new Promise((resolve) => requestAnimationFrame(resolve));
+        // One commit per bump, waited for: zero reads only means something if the hook's
+        // component actually re-committed, and two bumps in one frame would batch into one.
+        await vi.waitFor(() => expect(targetCommits - commitsBefore).toBe(i + 1));
       }
-      // Zero reads only means something if the hook's component actually re-committed.
-      expect(targetCommits - commitsBefore).toBe(10);
       expect(reads).toHaveBeenCalledTimes(0);
     } finally {
       reads.mockRestore();
