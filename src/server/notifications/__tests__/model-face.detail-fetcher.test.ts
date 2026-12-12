@@ -5,6 +5,8 @@ import { offSiteReader, populateNotificationDetails } from '~/server/notificatio
 import { getNotificationMessage } from '~/server/notifications/utils.notifications';
 
 const findMany = dbMock.dbRead.model.findMany;
+const imageResources = dbMock.dbRead.imageResourceNew.findMany;
+const posts = dbMock.dbRead.post.findMany;
 
 const stored = { name: 'Red title', type: 'LORA', sfwCoverImageId: null, meta: null };
 // What `Model` holds: model 7 has a .com face, model 8 does not, model 9 is mature with no face.
@@ -25,6 +27,22 @@ function notification(type: string, details: Record<string, unknown>): BareNotif
 describe('model face on notifications', () => {
   beforeEach(() => {
     findMany.mockClear();
+    imageResources.mockClear();
+    posts.mockClear();
+    // Image 50 uses two versions of model 7 and one of model 8.
+    imageResources.mockImplementation(async ({ where }: { where: { imageId: { in: number[] } } }) =>
+      where.imageId.in.includes(50)
+        ? [
+            { imageId: 50, modelVersion: { model: { id: 7, name: 'Red title' } } },
+            { imageId: 50, modelVersion: { model: { id: 7, name: 'Red title' } } },
+            { imageId: 50, modelVersion: { model: { id: 8, name: 'Plain' } } },
+          ]
+        : []
+    );
+    // Post 60 is on model 7.
+    posts.mockImplementation(async ({ where }: { where: { id: { in: number[] } } }) =>
+      where.id.in.includes(60) ? [{ id: 60, modelVersion: { modelId: 7 } }] : []
+    );
     findMany.mockImplementation(async ({ where }: { where: { id: { in: number[] } } }) => {
       // As Prisma does: an int filter refuses a value that is not a number.
       if (where.id.in.some((id) => typeof id !== 'number')) throw new Error('Invalid id');
@@ -132,5 +150,64 @@ describe('model face on notifications', () => {
     const own = notification('model-flagged-minor', { modelId: 7, modelName: 'Red title' });
     await populateNotificationDetails([own], RED_MATURE);
     expect(getNotificationMessage(own)?.url).toBe('/models/7/red-title');
+  });
+
+  // Stored with model names and no ids, so the face is found from the image.
+  const milestone = () =>
+    notification('image-reaction-milestone', {
+      version: 2,
+      imageId: 50,
+      postId: 60,
+      models: ['Red title', 'Plain'],
+      reactionCount: 10,
+    });
+
+  it('names the image models of a reaction milestone by their .com face', async () => {
+    const n = milestone();
+    await populateNotificationDetails([n], COM);
+
+    expect(getNotificationMessage(n)?.message).toBe(
+      'Your image using Com title, and Plain has received 10 reactions'
+    );
+  });
+
+  it('control: a reaction milestone keeps its names for a civitai.red reader of mature content', async () => {
+    const n = milestone();
+    await populateNotificationDetails([n], RED_MATURE);
+
+    expect(getNotificationMessage(n)?.message).toBe(
+      'Your image using Red title, and Plain has received 10 reactions'
+    );
+    expect(imageResources).not.toHaveBeenCalled();
+  });
+
+  it('keeps the stored names of a milestone whose image models cannot be read', async () => {
+    const n = notification('image-reaction-milestone', {
+      version: 2,
+      imageId: 51,
+      models: ['Red title'],
+      reactionCount: 5,
+    });
+    await populateNotificationDetails([n], COM);
+
+    expect(n.details.models).toEqual(['Red title']);
+  });
+
+  it.each([
+    ['stored before it carried modelId', { modelName: 'Red title' }],
+    ['carrying modelId', { modelName: 'Red title', modelId: 7 }],
+  ])('names the model of a new-post-comment %s by its .com face', async (_, model) => {
+    const n = notification('new-post-comment', {
+      version: 3,
+      postId: 60,
+      postTitle: null,
+      username: 'u',
+      ...model,
+    });
+    await populateNotificationDetails([n], COM);
+
+    expect(getNotificationMessage(n)?.message).toBe(
+      'u commented on your post on the Com title model'
+    );
   });
 });
