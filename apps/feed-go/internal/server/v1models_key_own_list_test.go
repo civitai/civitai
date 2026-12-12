@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
 // FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION: a public list request whose API credential stands
@@ -60,6 +62,11 @@ func TestServeV1ModelsKeyOwnListNoSession(t *testing.T) {
 			s.Resolver, s.V1ModelsServeCredential, s.V1AnswerUnknownKey, s.V1ListSignedIn = resolver, true, true, true
 			s.V1ModelsServeOwnList, s.RestScopeEnforce = c.ownList, "enforce"
 			setServerSwitch(s, "V1ModelsAnswerKeyOwnListNoSession", c.on)
+			// The route's own parse of the query (after the stubbed compute) reads `followed` alone from a
+			// caller with no user under its own switch, on here.
+			cfg := v1models.Config{BaseURL: "https://s.example"}
+			withV1Switch(&cfg, "ServeFollowedSignedOut")
+			s.V1Models = &V1ModelsDeps{Deps: &v1models.Deps{Config: cfg}}
 			var signedOut []bool
 			inner := s.computeV1ModelsFn
 			s.computeV1ModelsFn = func(ctx context.Context, r *http.Request) (*computed, error) {

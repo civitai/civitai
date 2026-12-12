@@ -205,8 +205,11 @@ func TestFromPlatform(t *testing.T) {
 			t.Fatalf("FromPlatform %v: clause present %v", on, at >= 0)
 		}
 		if on {
-			tagAt, userAt := strings.Index(text, `tom."tagId" = `), strings.Index(text, `mm."userId" = `)
-			if !(tagAt < at && at < userAt) {
+			// The listed user's clause is the first `mm."userId" = ` after the tag's (an earlier one is
+			// the withheld clause's owner arm).
+			tagAt := strings.Index(text, `tom."tagId" = `)
+			userAt := tagAt + strings.Index(text[tagAt:], `mm."userId" = `)
+			if !(tagAt >= 0 && tagAt < at && at < userAt) {
 				t.Fatalf("clause at %d, want after the tag's (%d) and before the user's (%d)", at, tagAt, userAt)
 			}
 		}
