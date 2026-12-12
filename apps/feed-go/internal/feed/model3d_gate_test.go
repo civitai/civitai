@@ -2,6 +2,7 @@ package feed
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -14,12 +15,14 @@ import (
 func TestServeGalleryModel3DGate(t *testing.T) {
 	for _, c := range []struct {
 		name    string
-		served  model3dGate
+		served  Hydrator
 		viewer  Viewer
 		queries int
 	}{
 		{"a model the viewer cannot reach", model3dGate{}, Viewer{ID: 2118901}, 0},
 		{"a model the viewer can reach", model3dServed5, Viewer{ID: 2118901}, 1},
+		{"a model only a moderator reaches, a moderator", moderatorOnly{}, Viewer{ID: 2118901, IsModerator: true}, 1},
+		{"a model only a moderator reaches, a stranger", moderatorOnly{}, Viewer{ID: 2118901}, 0},
 	} {
 		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
 		d := &Deps{Hydrator: c.served, Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
@@ -55,5 +58,33 @@ func TestServeInfiniteModel3DGate(t *testing.T) {
 	_, _, _, _ = serveInf(t, f, map[string]any{"model3dId": num("5")}, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 8}})
 	if len(f.sql)+len(f.feed.queries) == 0 {
 		t.Errorf("reachable: no read; want the page queried")
+	}
+}
+
+// moderatorOnly serves 3D model 5 to a moderator only: the gate passes the viewer's moderator flag.
+type moderatorOnly struct{ model3dGate }
+
+func (moderatorOnly) VisibleModel3DIDs(_ context.Context, _ []int, _ int, isModerator bool) (map[int]bool, error) {
+	return map[int]bool{5: isModerator}, nil
+}
+
+// failingGate fails the 3D read: the request fails with it rather than answering a page.
+type failingGate struct{ model3dGate }
+
+var errGate = errors.New("replica down")
+
+func (failingGate) VisibleModel3DIDs(context.Context, []int, int, bool) (map[int]bool, error) {
+	return nil, errGate
+}
+
+func TestServeGalleryModel3DGateReadFails(t *testing.T) {
+	feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
+	d := &Deps{Hydrator: failingGate{}, Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+	in, err := ParseGallery(parseObj(t, `{"model3dId":5,"limit":10}`), GalleryPorts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Serve(context.Background(), d, Request{Input: in, Viewer: &Viewer{ID: 2118901}}); !errors.Is(err, errGate) || len(feed.queries) != 0 {
+		t.Errorf("err %v, feed queries %v; want the read's error and no feed call", err, feed.queries)
 	}
 }

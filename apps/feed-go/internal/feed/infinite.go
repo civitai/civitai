@@ -1504,7 +1504,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		}
 		return &InfiniteAnswer{Value: v, Trivial: true}, nil
 	}
-	// model3dGalleryRefused, on both paths after the blocked-tag check: the same empty page.
+	// A feed scoped to a 3D model the viewer cannot reach by id (canServeModel3DById) is the empty page.
 	if served, err := model3dServed(ctx, d.Hydrator, in.Model3DID, viewer); err != nil {
 		return nil, err
 	} else if !served {

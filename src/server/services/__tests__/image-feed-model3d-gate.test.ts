@@ -85,13 +85,13 @@ describe('getAllImagesIndex for a 3D model gallery', () => {
       nextCursor: undefined,
       items: [],
     });
+    expect(queryWithTimeoutMock).not.toHaveBeenCalled();
   });
 
-  it('goes on to the feed when the model is served to the viewer', async () => {
+  it('goes on to serve the page when the model is served to the viewer', async () => {
+    // Without a feed service (as here) the index path answers from Postgres: the page query runs.
     dbMock.dbRead.model3D.findFirst.mockResolvedValue({ userId: 7, poi: false } as never);
-    expect(await indexGallery({ id: STRANGER, isModerator: false })).not.toEqual({
-      nextCursor: undefined,
-      items: [],
-    });
+    expect(await indexGallery({ id: STRANGER, isModerator: false })).toBe('reached the feed');
+    expect(queryWithTimeoutMock).toHaveBeenCalled();
   });
 });
