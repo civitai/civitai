@@ -66,6 +66,7 @@ import {
   updateArticleNsfwLevels,
 } from '~/server/services/nsfwLevels.service';
 import { trackModActivity } from '~/server/services/moderator.service';
+import { getWritableModel3DById } from '~/server/services/model3d.service';
 import { createNotification } from '~/server/services/notification.service';
 import { notifyImageAutoBlocked } from '~/server/services/image-rule-block-notice';
 import { bustCachesForPosts } from '~/server/services/post.service';
@@ -581,6 +582,7 @@ export const createReport = async ({
     !(await dbRead.storyline.findUnique({ where: { id }, select: { id: true } }))
   )
     throw throwNotFoundError('That storyline no longer exists.');
+  if (type === ReportEntity.Model3D) await getWritableModel3DById(id, { userId, isModerator });
   if (
     type === ReportEntity.ServiceOffering &&
     !(await dbRead.serviceOffering.findUnique({ where: { id }, select: { id: true } }))

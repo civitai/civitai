@@ -294,6 +294,24 @@ export const canServeModel3DById = async (
   return !!row && canViewPoiModel(row.poi, row.userId, { id: userId });
 };
 
+/** For writes keyed by a 3D model's id: a deleted or unservable model answers as a missing one. */
+export const getWritableModel3DById = async (
+  id: number,
+  { userId, isModerator }: { userId?: number; isModerator?: boolean | null }
+) => {
+  const model3d = await dbRead.model3D.findUnique({
+    where: { id },
+    select: { id: true, userId: true, deletedAt: true },
+  });
+  if (
+    !model3d ||
+    model3d.deletedAt ||
+    !(await canServeModel3DById(id, { userId, isModerator: !!isModerator }))
+  )
+    throw throwNotFoundError(`No 3D model with id ${id}`);
+  return model3d;
+};
+
 export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DById>>>;
 export const getModel3DById = async ({
   id,
