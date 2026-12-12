@@ -74,8 +74,11 @@ const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 // read as node_not_found.
 //
 // `GET /api/v1/model-versions/[id]` (EndpointV1ModelVersions) is replayed from the day its port ships
-// (DESIGN.md §37): its Node implementation stays, and the replay is how its serving ladder is judged
-// on parity. Its 404 is an answer, compared like a 200 (as `[id]`'s was).
+// (DESIGN.md §37). Its 404 is an answer, compared like a 200 (as `[id]`'s was). Its Node implementation
+// is deleted (DESIGN.md §20.8): a replay now reaches the app's forwarder, which forwards it back here, so
+// it compares this service with itself. It leaves this list by its own change, AFTER the deployment's
+// FEED_GO_SERVE_PARITY_ENDPOINT_RATES stops naming it: startup refuses a rate for an endpoint not listed
+// here (cmd/feed-go/main.go), so the other order fails the release's rollout.
 var ParityEndpoints = []string{EndpointInfinite, EndpointV1Models, EndpointV1ModelVersions, EndpointV1Images, EndpointRemixVisibility}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.

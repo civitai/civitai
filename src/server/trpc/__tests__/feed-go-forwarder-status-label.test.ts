@@ -254,6 +254,7 @@ describe('civitai_app_feed_go_forward_total status label', () => {
       'v1-images',
       'v1-models',
       'v1-models-id',
+      'v1-model-versions',
       'site-search',
     ]) {
       want.push(`${route}|served|none|200`, `${route}|go_status|none|404`);

@@ -44,6 +44,7 @@ export const FEED_GO_FORWARD_ROUTE_LABELS = [
   'v1-images',
   'v1-models',
   'v1-models-id',
+  'v1-model-versions',
   'site-search',
 ] as const;
 export type FeedGoForwardRouteLabel = (typeof FEED_GO_FORWARD_ROUTE_LABELS)[number];
