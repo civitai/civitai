@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { dbRead } from '~/server/db/client';
 import {
   getFreshTreesCollectionId,
   getShippedTreeNumbers,
@@ -174,7 +175,8 @@ export const treeFarmRouter = router({
     .use(rateLimit(usageLimits('events.tree-farm-reads')))
     .query(async ({ ctx }) => {
       if (!ctx.features.treeFarm2026Private) throw throwAuthorizationError('Not available yet');
-      return { price: await getPrivateTreePrice(ctx.user.id) };
+      // The replica: a lagging read only shows a stale price, which plantPrivate refuses (expectedPrice).
+      return { price: await getPrivateTreePrice(ctx.user.id, dbRead) };
     }),
   getMyPrivate: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

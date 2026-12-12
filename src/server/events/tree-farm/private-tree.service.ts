@@ -57,7 +57,7 @@ export const PRIVATE_STATUSES = ['private_open', 'private_full'] as const;
 
 export const plantChargePrefix = (userId: number, attemptId: string) =>
   `treeFarmPlant:${userId}:${attemptId}`;
-/** The plant key of a free tree: no charge is made under it, so the refund job skips it. */
+/** The plant key of a free tree: nothing is charged under it, so the refund job moves no Buzz for it. */
 export const freePlantKey = (userId: number, attemptId: string) =>
   `treeFarmPlantFree:${userId}:${attemptId}`;
 const isFreePlantKey = (key: string) => key.startsWith('treeFarmPlantFree:');

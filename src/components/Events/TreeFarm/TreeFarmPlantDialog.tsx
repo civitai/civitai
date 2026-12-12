@@ -29,7 +29,7 @@ import { privateTreePath } from './tree-farm.utils';
 const POINTS = [
   { icon: IconUsers, text: 'You and up to 19 friends' },
   { icon: IconSparkles, text: 'Ships to the feed under your name at 20 ornaments' },
-  { icon: IconReceiptRefund, text: 'Buzz back if it does not ship' },
+  { icon: IconReceiptRefund, text: 'Buzz back if it does not ship', paidOnly: true },
 ];
 
 /** Pays for a private tree and hands back its invite link; the tree shows in Your private trees. */
@@ -63,21 +63,19 @@ export default function TreeFarmPlantDialog() {
       : payWith !== 'auto'
       ? payWith
       : undefined;
+    // A resumed plant is checked against the price its first try showed, never a new read.
+    const expectedPrice = attempt.resumed ? attempt.expectedPrice : price?.price;
     savePlantAttemptId(
       currentUser.id,
       PRIVATE_TREE_ACCOUNT_TYPES,
       attempt.attemptId,
       undefined,
-      accountType
-    );
-    // Kept on the attempt too, so "Finish planting" in this dialog resends it after a failure.
-    setAttempt((current) => ({ ...current, accountType }));
-    // A resumed plant continues its first try's charge, whatever the price now.
-    plant.mutate({
-      attemptId: attempt.attemptId,
       accountType,
-      expectedPrice: attempt.resumed ? undefined : price?.price,
-    });
+      expectedPrice
+    );
+    // Kept on the attempt too, so "Finish planting" in this dialog resends them after a failure.
+    setAttempt((current) => ({ ...current, accountType, expectedPrice }));
+    plant.mutate({ attemptId: attempt.attemptId, accountType, expectedPrice });
   };
   const planted = plant.data;
   const path = planted ? privateTreePath(planted.inviteCode) : null;
@@ -113,14 +111,16 @@ export default function TreeFarmPlantDialog() {
             <Title order={3}>Plant a private tree</Title>
           </Stack>
           <Stack gap="sm">
-            {POINTS.map(({ icon: Icon, text }) => (
-              <Group key={text} gap="sm" wrap="nowrap">
-                <ThemeIcon size="md" radius="xl" variant="default">
-                  <Icon size={16} />
-                </ThemeIcon>
-                <Text size="sm">{text}</Text>
-              </Group>
-            ))}
+            {POINTS.filter((p) => !(p.paidOnly && price?.price === 0)).map(
+              ({ icon: Icon, text }) => (
+                <Group key={text} gap="sm" wrap="nowrap">
+                  <ThemeIcon size="md" radius="xl" variant="default">
+                    <Icon size={16} />
+                  </ThemeIcon>
+                  <Text size="sm">{text}</Text>
+                </Group>
+              )
+            )}
           </Stack>
           {attempt.resumed ? (
             // An earlier plant may have charged and not finished. Its charge may have spent the

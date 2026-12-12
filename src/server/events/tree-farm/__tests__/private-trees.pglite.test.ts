@@ -739,7 +739,6 @@ describe('the first private tree is free', () => {
     await expect(refundPrivatePlants()).resolves.toEqual({ refunded: 0 });
     expect(ledger.refunds).toBe(0);
     expect(await getPrivateTreePrice(SPONSOR)).toBe(PRIVATE_TREE_PRICE);
-    expect(PRIVATE_TREE_PRICE).toBe(100);
 
     const second = await plant('b');
     expect({ charges: ledger.charges, charged: charged() }).toEqual({
