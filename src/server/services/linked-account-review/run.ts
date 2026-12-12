@@ -1,11 +1,13 @@
 import type { AbuseReportInput } from '@civitai/moderation';
 import { MAX_FINDINGS_PER_REPORT, MAX_REASON_LENGTH } from '@civitai/moderation';
-import { parseConfig } from './config';
+import { parseConfig, type LinkedAccountReviewConfig } from './config';
 import {
   candidateUsers,
+  controlPositions,
   controlState,
   findLinkedGroups,
   groupSignature,
+  type ControlPosition,
   type ControlState,
   type Flow,
   type GroupMember,
@@ -16,6 +18,8 @@ import type { LinkedAccountReader, Standing } from './read';
 export const LINKED_ACCOUNT_REVIEW_DETECTOR = 'linked-account-review';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** How far ahead the run looks for a control link about to age out of its windows. */
+export const CONTROL_AGING_DAYS = 7;
 
 export type FiledStore = {
   get: (signatures: string[]) => Promise<Map<string, string>>;
@@ -41,6 +45,29 @@ export type LinkedAccountReviewResult =
       counters: Record<string, number>;
       findings: number;
     };
+
+/**
+ * Control positions grouped now that would not be if nothing new happened for
+ * CONTROL_AGING_DAYS: the same grouping over windows that many days shorter. Reads only
+ * flow sent by control accounts, so a link that rests on a non-control account's sending
+ * is not seen; comparing against the same narrow read today keeps that from warning.
+ */
+async function agingControlPositions(
+  reader: LinkedAccountReader,
+  config: LinkedAccountReviewConfig,
+  startedAt: Date
+): Promise<ControlPosition[]> {
+  const ids = config.controlUserIds;
+  if (ids.length === 0 || config.flowDays <= CONTROL_AGING_DAYS) return [];
+  const ago = (days: number) => new Date(startedAt.getTime() - days * DAY_MS);
+  const positionsIn = async (shortenBy: number) => {
+    const flows = await reader.flows(config, ago(config.flowDays - shortenBy), ids);
+    const signIns = await reader.signIns(candidateUsers(flows), ago(config.linkDays - shortenBy));
+    return controlPositions(flows, findLinkedGroups(flows, signIns, config), ids);
+  };
+  const [now, later] = await Promise.all([positionsIn(0), positionsIn(CONTROL_AGING_DAYS)]);
+  return later.filter((p, i) => now[i].verdict === 'grouped' && p.verdict !== 'grouped');
+}
 
 const pct = (f: Flow) => (f.total > 0 ? Math.round((f.toGroup / f.total) * 100) : 0);
 const hasGroupFlow = (m: GroupMember) =>
@@ -118,10 +145,31 @@ export async function runLinkedAccountReview(
     users,
     new Date(startedAt.getTime() - config.linkDays * DAY_MS)
   );
-  const { candidatePairs, linkedPairs, groups } = findLinkedGroups(flows, signIns, config);
+  const found = findLinkedGroups(flows, signIns, config);
+  const { candidatePairs, linkedPairs, groups } = found;
 
   const control = controlState(groups, config.controlUserIds);
-  if (control !== 'grouped') deps.log('error', 'linked-account-review-control', { control });
+  const fellOut = controlPositions(flows, found, config.controlUserIds).filter(
+    (p) => p.verdict !== 'grouped'
+  );
+  if (control !== 'grouped')
+    deps.log('error', 'linked-account-review-control', { control, fellOut });
+
+  let aging: ControlPosition[] = [];
+  if (control === 'grouped') {
+    try {
+      aging = await agingControlPositions(deps.reader, config, startedAt);
+    } catch (e) {
+      deps.log('error', 'linked-account-review-control-aging-failed', {
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+    if (aging.length)
+      deps.log('error', 'linked-account-review-control-aging', {
+        days: CONTROL_AGING_DAYS,
+        positions: aging,
+      });
+  }
 
   const members = groups.flatMap((g) => g.members.map((m) => m.userId));
   const [standings, excludedIds] = await Promise.all([
@@ -185,10 +233,11 @@ export async function runLinkedAccountReview(
     control_split: control === 'split' ? 1 : 0,
     control_missing: control === 'missing' ? 1 : 0,
     control_unset: control === 'unset' ? 1 : 0,
+    control_aging_positions: aging.length,
   };
 
   if (!dryRun && control !== 'grouped') {
-    deps.log('error', 'linked-account-review-control-failed', { control, ...counters });
+    deps.log('error', 'linked-account-review-control-failed', { control, fellOut, ...counters });
     return { status: 'control-failed', control, counters };
   }
 
