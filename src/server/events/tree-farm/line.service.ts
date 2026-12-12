@@ -53,7 +53,6 @@ const FRESH_TREES_NAME = 'Fresh Trees';
 /** Generation limits. Constants until a budget is set (each tree is one real orchestrator job). */
 export const TREE_BUFFER_TARGET = 15;
 const MAX_SUBMIT_PER_RUN = 5;
-export const MAX_TREES_PER_DAY = 500;
 const BREAKER_FAILURES = 5;
 const BREAKER_PAUSE_S = 30 * 60;
 const ALERT_EVERY_S = 15 * 60;
@@ -76,7 +75,7 @@ const keys = {
   shipOnRead: `${EVENT}:line:ship-on-read`,
 } as const;
 
-type AlertType = 'bufferLow' | 'breaker' | 'dayCap' | 'generationFailed';
+type AlertType = 'bufferLow' | 'breaker' | 'generationFailed';
 
 /** One stable Axiom event per alert type, at most once per ALERT_EVERY_S. */
 async function alert(type: AlertType, details: Record<string, unknown>) {
@@ -127,25 +126,16 @@ async function submitTrees(now: Date) {
   const band = skyBandAt(new Date(now.getTime() + GENERATE_AHEAD_MS));
   // Only trees for the band being generated fill the buffer. Ready trees of other bands stay as
   // fallbacks and are staged first when their band comes round again, so nothing is wasted.
-  const [counts] = await dbWrite.$queryRaw<{ ready: number; generating: number; today: number }[]>`
+  const [counts] = await dbWrite.$queryRaw<{ ready: number; generating: number }[]>`
     SELECT
       COUNT(*) FILTER (WHERE status = 'ready' AND band = ${band})::int AS ready,
-      COUNT(*) FILTER (WHERE status = 'generating')::int AS generating,
-      COUNT(*) FILTER (WHERE "createdAt" >= ${utcDayStartSql})::int AS today
+      COUNT(*) FILTER (WHERE status = 'generating')::int AS generating
     FROM "EventTree" WHERE event = ${EVENT}
   `;
-  const { ready = 0, generating = 0, today = 0 } = counts ?? {};
+  const { ready = 0, generating = 0 } = counts ?? {};
   if (ready < BUFFER_LOW_AT) await alert('bufferLow', { ready, generating, band });
-  if (today >= MAX_TREES_PER_DAY) {
-    await alert('dayCap', { today });
-    return { submitted: 0, paused: false };
-  }
 
-  const wanted = Math.min(
-    TREE_BUFFER_TARGET - ready - generating,
-    MAX_SUBMIT_PER_RUN,
-    MAX_TREES_PER_DAY - today
-  );
+  const wanted = Math.min(TREE_BUFFER_TARGET - ready - generating, MAX_SUBMIT_PER_RUN);
   let submitted = 0;
   for (let i = 0; i < wanted; i++) {
     const step = ACTIVE_TREE_RECIPE.buildStep(Math.random, band);

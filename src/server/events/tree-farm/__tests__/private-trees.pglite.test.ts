@@ -177,7 +177,6 @@ const { shipDueTrees } = await import('~/server/events/tree-farm/line.service');
 const { treesShippedSql } = await import('~/server/events/tree-farm/boards.service');
 const {
   PRIVATE_PLANT_RESERVE,
-  PRIVATE_PLANTS_PER_DAY,
   PRIVATE_TREE_MEMBER_CAP,
   freePlantKey,
   getPrivateTreePrice,
@@ -188,6 +187,13 @@ const {
 const { getMyPrivateTrees, getPrivateTree } = await import(
   '~/server/events/tree-farm/private-tree.read'
 );
+const {
+  PRIVATE_PLANTS_PER_DAY,
+  PRIVATE_PLANTS_PER_DAY_KEY,
+  PRIVATE_PLANTS_PER_DAY_MAX,
+  __clearTuningMemosForTests,
+  setTreeFarmTuning,
+} = await import('~/server/events/tree-farm/tuning');
 const { constants } = await import('~/server/common/constants');
 const { skyBandAt } = await import('~/shared/utils/north-pole-time');
 const {
@@ -295,9 +301,12 @@ beforeEach(async () => {
   w.image.findFirst.mockImplementation(((a: never) => h.prisma.image.findFirst(a)) as never);
   w.placementSuspension.findUnique.mockImplementation(((a: never) =>
     h.prisma.placementSuspension.findUnique(a)) as never);
+  w.keyValue.findUnique.mockImplementation(((a: never) =>
+    h.prisma.keyValue.findUnique(a)) as never);
   ledger.reset();
+  __clearTuningMemosForTests();
   await h.pg.exec(
-    `TRUNCATE "EventTree", "EventTreeMember", "Placement", "Image", "Post", "CollectionItem"
+    `TRUNCATE "EventTree", "EventTreeMember", "Placement", "Image", "Post", "CollectionItem", "KeyValue"
      RESTART IDENTITY CASCADE`
   );
 });
@@ -604,6 +613,78 @@ describe('planting (checks 2 and 3)', () => {
         `SELECT "plantKey" FROM "EventTree" WHERE kind = 'private' AND "plantKey" IS NOT NULL`
       )
     ).toEqual([{ plantKey: 'other-key' }]);
+  });
+
+  describe('the daily plant cap', () => {
+    const plantedToday = (n: number) =>
+      h.pg.exec(
+        `INSERT INTO "EventTree" (event, status, recipe, kind, "sponsorId", "plantedAt")
+         SELECT '${EVENT}', 'failed', 'test', 'private', 5000 + g, now()
+         FROM generate_series(1, ${n}) g`
+      );
+    const storeCap = (value: unknown) =>
+      h.pg.query(`INSERT INTO "KeyValue" (key, value) VALUES ($1, $2::jsonb)`, [
+        PRIVATE_PLANTS_PER_DAY_KEY,
+        JSON.stringify(value),
+      ]);
+
+    it('allows the last plant under the default and refuses at it', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 2);
+      await plantedToday(PRIVATE_PLANTS_PER_DAY - 1);
+      await expect(plant()).resolves.toMatchObject({ inviteCode: expect.any(String) });
+      await expect(
+        plantPrivateTree({ userId: SPONSOR + 1, attemptId: 'attempt-2' })
+      ).rejects.toThrow('The farm has planted all it can today');
+    });
+
+    it('refuses at a stored cap below the default', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      await storeCap(3);
+      await plantedToday(3);
+      await expect(plant()).rejects.toThrow('The farm has planted all it can today');
+    });
+
+    it('allows past the default under a stored cap above it', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      await storeCap(PRIVATE_PLANTS_PER_DAY + 10);
+      await plantedToday(PRIVATE_PLANTS_PER_DAY);
+      await expect(plant()).resolves.toMatchObject({ inviteCode: expect.any(String) });
+    });
+
+    it('keeps planting under the default when the cap row cannot be read', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      await plantedToday(3);
+      dbMock.dbWrite.keyValue.findUnique.mockRejectedValue(new Error('connection refused'));
+      await expect(plant()).resolves.toMatchObject({ inviteCode: expect.any(String) });
+    });
+
+    it('applies a cap set through setTuning to the next plant on this pod', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      await plantedToday(3);
+      await expect(
+        plantPrivateTree({ userId: SPONSOR + 1, attemptId: 'attempt-2' })
+      ).resolves.toMatchObject({ inviteCode: expect.any(String) }); // memo now holds the default
+      expect(await setTreeFarmTuning({ privatePlantsPerDay: 4, moderatorId: 9 })).toMatchObject({
+        privatePlantsPerDay: 4,
+      });
+      await expect(plant()).rejects.toThrow('The farm has planted all it can today');
+    });
+
+    // Below the default: honoured, these would refuse at 3 planted.
+    it.each([0, '3', 2.5])('ignores a stored cap of %j and keeps the default', async (bad) => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      await storeCap(bad);
+      await plantedToday(3);
+      await expect(plant()).resolves.toMatchObject({ inviteCode: expect.any(String) });
+    });
+
+    // Above the default: honoured, it would allow at the default.
+    it('ignores a stored cap over the max and keeps the default', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      await storeCap(PRIVATE_PLANTS_PER_DAY_MAX + 1);
+      await plantedToday(PRIVATE_PLANTS_PER_DAY);
+      await expect(plant()).rejects.toThrow('The farm has planted all it can today');
+    });
   });
 
   it('refunds and refuses when the day filled up since the check', async () => {
