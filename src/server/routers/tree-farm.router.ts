@@ -16,7 +16,7 @@ import {
 } from '~/server/events/tree-farm/auto-hang.service';
 import {
   getPrivateTreePrice,
-  isPrivateFarmFullToday,
+  getPrivateFarmFull,
   joinPrivateTree,
   plantPrivateTree,
 } from '~/server/events/tree-farm/private-tree.service';
@@ -180,10 +180,10 @@ export const treeFarmRouter = router({
     .query(async ({ ctx }) => {
       if (!ctx.features.treeFarm2026Private) throw throwAuthorizationError('Not available yet');
       // The replica: a lagging read only shows a stale price, which plantPrivate refuses
-      // (expectedPrice), or a stale full farm, which plantPrivate re-checks.
+      // (expectedPrice), or a full farm up to 30 s stale, which plantPrivate re-checks.
       const [price, farmFull] = await Promise.all([
         getPrivateTreePrice(ctx.user.id, dbRead),
-        isPrivateFarmFullToday(dbRead),
+        getPrivateFarmFull(),
       ]);
       return { price, farmFull };
     }),

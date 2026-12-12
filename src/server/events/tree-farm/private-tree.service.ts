@@ -2,7 +2,7 @@ import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   CHARGE_LOCKED_READ,
@@ -26,6 +26,7 @@ import {
   isPlacementSuspended,
 } from '~/server/services/placement-moderation.service';
 import { generateCleanCode } from '~/server/utils/clean-code';
+import { createTtlMemo } from '~/server/utils/ttl-memoize';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import {
@@ -94,6 +95,11 @@ export async function isPrivateFarmFullToday(
   >`SELECT (${privatePlantedTodaySql}) AS today`;
   return (row?.today ?? 0) >= (await getPrivatePlantsPerDay());
 }
+
+// The same answer for every viewer, so one replica count per pod per 30 s.
+const farmFullMemo = createTtlMemo(() => isPrivateFarmFullToday(dbRead), 30_000);
+/** The plant dialog's read. A failed count shows the farm open; the plant is still checked. */
+export const getPrivateFarmFull = () => farmFullMemo().catch(() => false);
 
 /**
  * Every refusal a plant can meet, checked before the charge and again inside the claim. Two claims

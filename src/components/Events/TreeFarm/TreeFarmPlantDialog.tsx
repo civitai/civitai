@@ -42,8 +42,8 @@ export default function TreeFarmPlantDialog() {
   const utils = trpc.useUtils();
   const { data: price } = trpc.treeFarm.getPrivatePlantPrice.useQuery(undefined, {
     refetchOnMount: 'always',
-    // A dialog left open on a full farm opens up after the reset or a raised cap. A minute, not a
-    // timer to the reset: a clock ahead of the server would re-read too early, then wait a day.
+    // A minute, not a timer to the reset: a clock ahead of the server would re-read too early,
+    // then wait a day.
     refetchInterval: (query) => (query.state.data?.farmFull ? 60_000 : false),
   });
   const plant = trpc.treeFarm.plantPrivate.useMutation({
@@ -80,7 +80,7 @@ export default function TreeFarmPlantDialog() {
     setAttempt((current) => ({ ...current, accountType, expectedPrice }));
     plant.mutate({ attemptId: attempt.attemptId, accountType, expectedPrice });
   };
-  // A resumed plant may already hold a charge, so it can still finish on a full day.
+  // A resumed plant may hold a charge: keep its retry, which settles (refunds) it on a full day.
   const farmFull = price?.farmFull && !attempt.resumed;
   const planted = plant.data;
   const path = planted ? privateTreePath(planted.inviteCode) : null;
