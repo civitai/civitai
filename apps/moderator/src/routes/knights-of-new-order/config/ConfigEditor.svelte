@@ -88,6 +88,7 @@
 
   const SKILL_CHECKS: KnightsGameSettingKey[] = [
     'inquisitorQueue',
+    'restrictDownRating',
     'hiddenCheckRate',
     'skillCheckServeJudged',
     'hiddenCheckProbationShare',
@@ -281,8 +282,6 @@
             oninput={(value) => (draft.sources.restrictedReviewDrip = value)}
           />
         </SettingRow>
-        <Separator />
-        {@render rows(['restrictDownRating'])}
       </Card.Content>
     </Card.Root>
 
