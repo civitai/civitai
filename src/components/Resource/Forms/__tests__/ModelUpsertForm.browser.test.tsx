@@ -410,4 +410,11 @@ describe('ModelUpsertForm sfwOnly under minor and an actual person', () => {
 
     expect(await savedSfwOnly()).toBe(false);
   });
+
+  test('picking private turns sfwOnly on', async () => {
+    renderTrainedDraft({ sfwOnly: false });
+    await page.getByText('Keep it private').click();
+
+    await expect.element(sfwOnlyBox()).toBeChecked();
+  });
 });
