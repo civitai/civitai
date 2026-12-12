@@ -2078,17 +2078,17 @@ describe('STAFF ACT-AS — the spend reservation for an impersonated token', () 
     h.authorize.mockImplementation(async () => s(STAFF_A));
     whatifPrice = { total: 1500 };
     chargedPrice = 2600;
-    const key = 'ab12cd34-ef56-4a7b-8c9d-0e1f2a3b4c5d';
+    const imageUuid = 'ab12cd34-ef56-4a7b-8c9d-0e1f2a3b4c5d';
     dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
       strings.join('').includes('FROM "Image" i')
-        ? [{ url: key, userId: STAFF_A, visible: true, blocked: false, scanComplete: true }]
+        ? [{ url: imageUuid, userId: STAFF_A, visible: true, blocked: false, scanComplete: true }]
         : []) as never);
     // A prepaidFixed registry step: the only plan that corrects an overage after billing.
     const r = await submit({
       kind: 'step',
       step: 'convert-image',
       params: {
-        image: `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${key}/original=true`,
+        image: `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${imageUuid}/original=true`,
         output: { format: 'webp' },
       },
     } as never).finally(() => dbMock.dbWrite.$queryRaw.mockReset());
