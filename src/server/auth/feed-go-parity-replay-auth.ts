@@ -22,7 +22,9 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
  *   - api-key-auth-throttle.ts `decide`: no throttle read, count or 429, and so no failure recorded;
  *   - api-key-auth-throttle.ts `authenticateRequestBearer`: the lookup without the `lastUsedAt` claim
  *     and write (bearer-token.ts `skipLastUsedWrite`);
- *   - api-key-client-signals.ts `recordPersonalApiKeyAuthentication`: no client signal or its metrics.
+ *   - api-key-client-signals.ts `recordPersonalApiKeyAuthentication`: no client signal or its metrics;
+ *   - session-scope.ts `logScopeDecision`: no second `rest-scope-decision` log line for a request the
+ *     Go service already logged.
  */
 export const FEED_GO_PARITY_REPLAY_AUTH_HEADER = 'x-feed-go-parity-replay-auth';
 export const REPLAY_AUTH_MAX_SKEW_SECONDS = 60;

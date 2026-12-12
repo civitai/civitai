@@ -40,6 +40,8 @@ describe('ledger: what an authenticated parity replay skips', () => {
       'src/server/auth/api-key-auth-throttle.ts': 2,
       // recordPersonalApiKeyAuthentication: no client signal, no personal-key metric.
       'src/server/auth/api-key-client-signals.ts': 1,
+      // logScopeDecision: no second rest-scope-decision log line for a request already logged.
+      'src/server/auth/session-scope.ts': 1,
     });
   });
 

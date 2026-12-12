@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
-import '~/__tests__/mocks/logging.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type * as CivitaiRedis from '@civitai/redis';
 import type * as FliptClient from '~/server/flipt/client';
@@ -55,6 +56,7 @@ const {
   requestApiKeyAuthRefusal,
 } = await import('~/server/auth/api-key-auth-throttle');
 const { recordPersonalApiKeyAuthentication } = await import('~/server/auth/api-key-client-signals');
+const { applySessionScope } = await import('~/server/auth/session-scope');
 
 // 2026-01-05T12:00:00Z, and the vector computed for it outside this code base (Python hmac/hashlib):
 // HMAC-SHA256('parity-replay-test-secret',
@@ -299,5 +301,42 @@ describe('the API-key client signals', () => {
     recordPersonalApiKeyAuthentication(keyRequest('forged'), session);
     await settle();
     expect(redisMock.redis.multi).toHaveBeenCalled();
+  });
+});
+
+describe('the REST scope decision log', () => {
+  // A ModelsRead key on a route needing VaultRead, under REST_SCOPE_ENFORCE=report: the decision is
+  // logged (and served). The credential as getServerAuthSession records it on the request.
+  const scoped = (kind: 'signed' | 'forged' | 'none') => ({
+    ...keyRequest(kind),
+    query: {},
+    context: {
+      tokenScope: TokenScope.ModelsRead,
+      apiKeyId: 77,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 77 },
+    } as Record<string, unknown>,
+  });
+  const session = { user: { id: KEY_HOLDER.id, isModerator: false } } as never;
+  const decisionLogs = () =>
+    loggingMock.logToAxiom.mock.calls.filter(
+      ([entry]: unknown[]) => (entry as { name?: string })?.name === 'rest-scope-decision'
+    );
+
+  beforeEach(() => setEnv({ REST_SCOPE_ENFORCE: 'report' }));
+
+  it('is written for an ordinary or forged request (control), never for a signed replay', () => {
+    applySessionScope(scoped('signed'), session, TokenScope.VaultRead);
+    expect(decisionLogs()).toHaveLength(0);
+    applySessionScope(scoped('forged'), session, TokenScope.VaultRead);
+    expect(decisionLogs()).toHaveLength(1);
+    applySessionScope(scoped('none'), session, TokenScope.VaultRead);
+    expect(decisionLogs()).toHaveLength(2);
+  });
+
+  it('a signed replay is still served as report mode serves it (only the log is skipped)', () => {
+    expect(applySessionScope(scoped('signed'), session, TokenScope.VaultRead)).toMatchObject({
+      insufficient: false,
+    });
   });
 });
