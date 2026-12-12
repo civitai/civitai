@@ -39,13 +39,12 @@ import {
 import { skyBandAt } from '~/shared/utils/north-pole-time';
 import { utcDayStartSql } from './ornament-row';
 import { assertCanPlayTreeFarm } from './tree-farm.service';
+import { getPrivatePlantsPerDay } from './tuning';
 
 const EVENT = TREE_FARM_2026_EVENT;
 
 /** The sponsor plus 19 invited, one ornament each fills the tree. */
 export const PRIVATE_TREE_MEMBER_CAP = TREE_CAPACITY;
-/** Tuning value: plants a day across all players, so private trees never starve the public line. */
-export const PRIVATE_PLANTS_PER_DAY = 50;
 /** Ready trees of the current band kept for the line: a plant is refused at or under this. */
 export const PRIVATE_PLANT_RESERVE = BUFFER_LOW_AT + 3;
 /** 16 characters of a 32-character alphabet: 80 bits, so a link can't be guessed. */
@@ -100,7 +99,7 @@ async function assertCanPlant(
       (${readyInBandSql(band)}) AS ready
   `;
   if (state?.active) throw throwBadRequestError('You already have a tree growing');
-  if ((state?.today ?? 0) >= PRIVATE_PLANTS_PER_DAY)
+  if ((state?.today ?? 0) >= (await getPrivatePlantsPerDay()))
     throw throwBadRequestError('The farm has planted all it can today. Try again tomorrow');
   if ((state?.ready ?? 0) <= PRIVATE_PLANT_RESERVE)
     throw throwBadRequestError('No saplings are ready right now. Try again in a few minutes');
