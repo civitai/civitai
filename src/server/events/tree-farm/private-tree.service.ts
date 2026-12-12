@@ -80,6 +80,21 @@ const readyInBandSql = (band: string) => Prisma.sql`
   WHERE event = ${EVENT} AND status = 'ready' AND band = ${band}
 `;
 
+const privatePlantedTodaySql = Prisma.sql`
+  SELECT COUNT(*)::int FROM "EventTree"
+  WHERE event = ${EVENT} AND kind = 'private' AND "plantedAt" >= ${utcDayStartSql}
+`;
+
+/** Whether today's private plants have reached the cap. Display only: assertCanPlant is the gate. */
+export async function isPrivateFarmFullToday(
+  db: Pick<typeof dbWrite, '$queryRaw'> = dbWrite
+): Promise<boolean> {
+  const [row] = await db.$queryRaw<
+    { today: number }[]
+  >`SELECT (${privatePlantedTodaySql}) AS today`;
+  return (row?.today ?? 0) >= (await getPrivatePlantsPerDay());
+}
+
 /**
  * Every refusal a plant can meet, checked before the charge and again inside the claim. Two claims
  * in flight at once can both pass the daily count (a tuning cap, so that overshoot is accepted);
@@ -94,8 +109,7 @@ async function assertCanPlant(
     SELECT
       EXISTS (SELECT 1 FROM "EventTree" WHERE "sponsorId" = ${userId}
               AND status IN ('private_open', 'private_full')) AS active,
-      (SELECT COUNT(*)::int FROM "EventTree"
-       WHERE event = ${EVENT} AND kind = 'private' AND "plantedAt" >= ${utcDayStartSql}) AS today,
+      (${privatePlantedTodaySql}) AS today,
       (${readyInBandSql(band)}) AS ready
   `;
   if (state?.active) throw throwBadRequestError('You already have a tree growing');

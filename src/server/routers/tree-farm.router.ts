@@ -16,6 +16,7 @@ import {
 } from '~/server/events/tree-farm/auto-hang.service';
 import {
   getPrivateTreePrice,
+  isPrivateFarmFullToday,
   joinPrivateTree,
   plantPrivateTree,
 } from '~/server/events/tree-farm/private-tree.service';
@@ -169,14 +170,22 @@ export const treeFarmRouter = router({
         code: input.code,
       });
     }),
-  /** What this viewer's next private tree costs: 0 for their first, PRIVATE_TREE_PRICE after. */
+  /**
+   * What this viewer's next private tree costs (0 for their first, PRIVATE_TREE_PRICE after), and
+   * whether the farm has planted all it can today.
+   */
   getPrivatePlantPrice: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .use(rateLimit(usageLimits('events.tree-farm-reads')))
     .query(async ({ ctx }) => {
       if (!ctx.features.treeFarm2026Private) throw throwAuthorizationError('Not available yet');
-      // The replica: a lagging read only shows a stale price, which plantPrivate refuses (expectedPrice).
-      return { price: await getPrivateTreePrice(ctx.user.id, dbRead) };
+      // The replica: a lagging read only shows a stale price, which plantPrivate refuses
+      // (expectedPrice), or a stale full farm, which plantPrivate re-checks.
+      const [price, farmFull] = await Promise.all([
+        getPrivateTreePrice(ctx.user.id, dbRead),
+        isPrivateFarmFullToday(dbRead),
+      ]);
+      return { price, farmFull };
     }),
   getMyPrivate: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
