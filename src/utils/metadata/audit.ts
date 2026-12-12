@@ -16,7 +16,7 @@ import {
 import { prepareWordRegex, prepareWordRegexBody } from '@civitai/mod-utils/prompt-audit/word-regex';
 import {
   ages,
-  compileAgeMatch,
+  buildAgePattern,
   templateParts,
   templates,
 } from '@civitai/mod-utils/prompt-audit/lists/ages';
@@ -582,10 +582,6 @@ export function __getAgesForTest() {
 // Build regex patterns for each age separately
 const yearsPattern = templateParts.years.join('|');
 const oldPattern = templateParts.old.join('|');
-
-// `compileAgeMatch` in `lists/ages.ts` carries why canonical spellings get a trailing `\b`
-// and units words a tens-word lookbehind.
-const buildAgePattern = (matches: string[]) => matches.map(compileAgeMatch).join('|');
 
 const perAgeRegexes = ages.map((ageEntry) => {
   const agePattern = buildAgePattern(ageEntry.matches);

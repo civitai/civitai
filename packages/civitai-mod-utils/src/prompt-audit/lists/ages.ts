@@ -124,8 +124,10 @@ const unitNumberWords = new Set(
 const tensLookbehind =
   '(?<!(?:twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety)[\\s_-]{0,2})';
 
-/** One `ages` match compiled for the `{age}` slot of a template. */
-export function compileAgeMatch(m: string) {
+function compileAgeMatch(m: string) {
   const body = canonicalNumberWords.has(m) ? `${m}\\b` : m;
   return unitNumberWords.has(m) ? tensLookbehind + body : body;
 }
+
+/** The alternation for the `{age}` slot of a template, over some of `ages`' matches. */
+export const buildAgePattern = (matches: string[]) => matches.map(compileAgeMatch).join('|');
