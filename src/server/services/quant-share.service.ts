@@ -64,8 +64,8 @@ export async function readQuantBlob(share: { workflowId: string }) {
 }
 
 /**
- * Lists a quant the caller made, on its source version's page. Everything but the workflow id is
- * read from the caller's own succeeded workflow, read with their own orchestrator token.
+ * Lists a quant the caller made, on its source version's page. The version, format and blob are
+ * read from the caller's own succeeded workflow, with their own orchestrator token.
  */
 export async function shareQuant({
   workflowId,

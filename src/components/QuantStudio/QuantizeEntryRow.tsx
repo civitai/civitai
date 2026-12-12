@@ -34,7 +34,7 @@ export function useQuantizable({
   return !!candidate && FULL_PRECISIONS.has(summary?.precision ?? '');
 }
 
-/** The download picker's last row: opens Quant Studio with this version preselected. */
+/** A row in the download picker that opens Quant Studio with this version preselected. */
 export function QuantizeEntryRow({ versionId }: { versionId: number }) {
   return (
     <Link
