@@ -22,16 +22,16 @@ import { makeInertSubRouter, makeTrpcProxy } from '../../../test/trpcProxyStub';
  * cross-origin frame does produce activation + frame focus is a separate check (see the PR).
  */
 
-const { publishMutate, standingMutate, optOutMutate, submitMutate, flags, notify } = vi.hoisted(
-  () => ({
+const { publishMutate, standingMutate, optOutMutate, submitMutate, pollMutate, flags, notify } =
+  vi.hoisted(() => ({
     notify: vi.fn(),
+    pollMutate: vi.fn(),
     publishMutate: vi.fn(),
     standingMutate: vi.fn(),
     optOutMutate: vi.fn(),
     submitMutate: vi.fn(),
     flags: { standingOn: true },
-  })
-);
+  }));
 
 // The notice is a Mantine notification; capture it and render its body below.
 vi.mock('@mantine/notifications', async (importOriginal) => ({
@@ -57,6 +57,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
     {
       'blocks.submitWorkflow': { useMutation: () => ({ mutateAsync: submitMutate }) },
       'blocks.publishGenerationOutputs': { useMutation: () => ({ mutateAsync: publishMutate }) },
+      'blocks.pollWorkflow': { useMutation: () => ({ mutateAsync: pollMutate }) },
       'apps.shared': makeInertSubRouter(),
       'apps.storage': makeInertSubRouter(),
     },
@@ -189,7 +190,14 @@ const dialogCount = () => useDialogStore.getState().dialogs.length;
 
 beforeEach(() => {
   useDialogStore.getState().closeAll();
-  for (const fn of [publishMutate, standingMutate, optOutMutate, submitMutate, notify]) {
+  for (const fn of [
+    publishMutate,
+    standingMutate,
+    optOutMutate,
+    submitMutate,
+    pollMutate,
+    notify,
+  ]) {
     fn.mockReset();
   }
   flags.standingOn = true;
@@ -373,5 +381,30 @@ describe('PageBlockHost — the opt-in on the confirm', () => {
     await userEvent.click(page.getByRole('button', { name: 'Publish' }));
     await vi.waitFor(() => expect(publishMutate).toHaveBeenCalledTimes(1));
     expect(publishMutate).toHaveBeenLastCalledWith({ blockToken: 'tok_abc', workflowId: 'wf_c' });
+  });
+});
+
+describe('PageBlockHost — the confirm names a workflow the app never listed', () => {
+  test('polls it once before the confirm and says "1 image"', async () => {
+    pollMutate.mockResolvedValue({
+      snapshot: {
+        workflowId: 'wf_stored',
+        status: 'succeeded',
+        outputs: [{ url: 'https://cdn/p.png', kind: 'image' }],
+      },
+    });
+    await mountReady();
+    postFromBlock('PUBLISH_GENERATION_OUTPUTS', {
+      requestId: 'rq_kind',
+      workflowId: 'wf_stored',
+      imageIndexes: [0],
+    });
+    await vi.waitFor(() => expect(dialogCount()).toBe(1));
+    expect(pollMutate).toHaveBeenCalledExactlyOnceWith({
+      blockToken: 'tok_abc',
+      workflowId: 'wf_stored',
+      waitSeconds: 0,
+    });
+    await expect.element(page.getByText(/Publish 1 image/)).toBeVisible();
   });
 });
