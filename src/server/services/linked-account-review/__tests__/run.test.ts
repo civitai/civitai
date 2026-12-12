@@ -319,6 +319,16 @@ describe('runLinkedAccountReview', () => {
       expect(reports[0].counters).toMatchObject({ control_aging_positions: 1 });
     });
 
+    it('skips the aging read when a window is no longer than the aging days', async () => {
+      let narrowReads = 0;
+      const { logged } = await run({
+        config: { linkDays: CONTROL_AGING_DAYS },
+        read: agingReader(() => (narrowReads++, [])),
+      });
+      expect(narrowReads).toBe(0);
+      expect(logged('linked-account-review-control-aging')).toBeUndefined();
+    });
+
     it('stays quiet while every control link outlasts the aging days', async () => {
       const { logged, reports } = await run();
       expect(logged('linked-account-review-control-aging')).toBeUndefined();

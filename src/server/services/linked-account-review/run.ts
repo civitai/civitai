@@ -58,7 +58,8 @@ async function agingControlPositions(
   startedAt: Date
 ): Promise<ControlPosition[]> {
   const ids = config.controlUserIds;
-  if (ids.length === 0 || config.flowDays <= CONTROL_AGING_DAYS) return [];
+  const shortest = Math.min(config.flowDays, config.linkDays);
+  if (ids.length === 0 || shortest <= CONTROL_AGING_DAYS) return [];
   const ago = (days: number) => new Date(startedAt.getTime() - days * DAY_MS);
   const positionsIn = async (shortenBy: number) => {
     const flows = await reader.flows(config, ago(config.flowDays - shortenBy), ids);
