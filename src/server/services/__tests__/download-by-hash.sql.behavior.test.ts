@@ -475,7 +475,23 @@ describe('taken-down copies are logged, not refused', () => {
     const result = await pick(fakeGate([1]));
 
     expect(result.fileResult).toMatchObject({ status: 'success', fileId: 1 });
-    expect(messages()).toEqual(['served_with_taken_down_copy']);
+    // Only these top-level keys reach the prod Axiom dataset; anything else must sit in `payload`.
+    expect(logs()).toEqual([
+      {
+        name: 'download-by-hash',
+        type: 'info',
+        message: 'served_with_taken_down_copy',
+        payload: expect.objectContaining({
+          hash: HASH,
+          urlKind: 'sha256',
+          groupSize: 3,
+          liveCount: 1,
+          servedFileId: 1,
+          takenDownFileIds: expect.arrayContaining([2, 3]),
+          sizeMismatch: true,
+        }),
+      },
+    ]);
   });
 
   it.each([
@@ -618,9 +634,11 @@ describe('a provider token holder', () => {
     expect(logs()).toContainEqual(
       expect.objectContaining({
         message: 'served_with_taken_down_copy',
-        urlKind: 'sha256',
-        provider: 'RunPods',
-        servedFileId: 2,
+        payload: expect.objectContaining({
+          urlKind: 'sha256',
+          provider: 'RunPods',
+          servedFileId: 2,
+        }),
       })
     );
   });

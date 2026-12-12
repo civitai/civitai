@@ -198,8 +198,10 @@ const PROVIDER_REFUSAL_PRECEDENCE: GenerationFetchRefusal[] = [
   'not-found',
 ];
 
+// Axiom can drop top-level field names a capped dataset has not seen; `payload` is one object
+// column, so fields nested in it survive ingest.
 function log(message: string, data: Record<string, unknown>) {
-  logToAxiom({ name: 'download-by-hash', type: 'info', message, ...data });
+  logToAxiom({ name: 'download-by-hash', type: 'info', message, payload: data });
 }
 
 /**
