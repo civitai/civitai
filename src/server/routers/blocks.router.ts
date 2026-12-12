@@ -14791,6 +14791,9 @@ async function submitStepWorkflow(opts: {
           // deliberately has no deny path, so a consent budget that this pushes over
           // its cap simply binds on the NEXT submit rather than retroactively refusing
           // one that already billed.
+          // A staff act-as token instead charges the moderator ceiling and the grant budget
+          // (`chargeStaffActAsOverage`); those keys carry no day window, so the midnight note
+          // above does not apply to them.
           // The platform and consent legs only: a delegate attempt is settled to the actual charge
           // by its reconciler, and a runner token never reaches this arm.
           await reservePlatformAndConsentLegs(claims, userId, capOverage, 'correction');
