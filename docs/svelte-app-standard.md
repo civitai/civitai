@@ -1,7 +1,7 @@
 # SvelteKit app standard
 
 The shared conventions for **every** SvelteKit app in this repo — `apps/moderator`, `apps/auth`,
-`apps/creator-studio`, `apps/training-studio`. Each app's own `CLAUDE.md` points here and records only what genuinely differs.
+`apps/creator-studio`, `apps/training-studio`, `apps/quant-studio`. Each app's own `CLAUDE.md` points here and records only what genuinely differs.
 
 The root [`CLAUDE.md`](../CLAUDE.md) describes the **main Next.js app** (Mantine, tRPC, Prisma). None of
 that applies here: these are SvelteKit 5 + Kysely + shadcn-svelte + Tailwind v4.
