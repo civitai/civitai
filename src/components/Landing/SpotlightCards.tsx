@@ -15,30 +15,15 @@ import { trpc } from '~/utils/trpc';
 
 type Surface = 'Models' | 'Music';
 
-/**
- * A landing page's Featured hero: its live cards, or nothing while they load, when none is live or
- * when the read failed. `frame` wraps the cards (the /music page sizes its hero to the /models columns).
- */
-export function SpotlightCardsSection({
-  surface,
-  frame,
-}: {
-  surface: Surface;
-  frame?: (cards: ReactNode) => ReactNode;
-}) {
+/** A landing page's Featured hero: its live cards, or nothing while they load, when none is live or when the read failed. */
+export function SpotlightCardsSection({ surface }: { surface: Surface }) {
   const { data } = trpc.landingSpotlight.getCards.useQuery({ surface });
-  return <SpotlightCardsView cards={data} frame={frame} />;
+  return <SpotlightCardsView cards={data} />;
 }
 
-export function SpotlightCardsView({
-  cards,
-  frame = (node) => node,
-}: {
-  cards: SpotlightCardItem[] | undefined;
-  frame?: (cards: ReactNode) => ReactNode;
-}) {
+export function SpotlightCardsView({ cards }: { cards: SpotlightCardItem[] | undefined }) {
   if (!cards?.length) return null;
-  return <>{frame(<SpotlightCards items={cards} />)}</>;
+  return <SpotlightCards items={cards} />;
 }
 
 export function SpotlightCards({ items }: { items: SpotlightCardItem[] }) {
@@ -47,7 +32,6 @@ export function SpotlightCards({ items }: { items: SpotlightCardItem[] }) {
       items={items}
       cover={(card, size) => <StageCover card={card} preload={size === 'preload'} />}
       words={(card) => <StageWords card={card} />}
-      tile={(card) => <AlsoTile card={card} />}
       thumb={(card) => <SpotlightCover cover={card.cover} alt="" width={96} />}
     />
   );
@@ -138,31 +122,6 @@ function StageWords({ card }: { card: SpotlightCardItem }) {
           ))}
         </div>
       )}
-    </>
-  );
-}
-
-/** An "Also featured" tile: its cover, first badge, title and hook. A click brings it on stage. */
-function AlsoTile({ card }: { card: SpotlightCardItem }) {
-  const [badge] = card.badges;
-  return (
-    <>
-      <SpotlightCover cover={card.cover} alt="" width={450} />
-      {badge && (
-        <span className="absolute left-0 top-0 p-3">
-          <Badge color={badge.color} variant="filled" radius="xl" tt="none">
-            {badge.label}
-          </Badge>
-        </span>
-      )}
-      <span className="absolute inset-x-0 bottom-0 flex flex-col gap-1 bg-gradient-to-b from-transparent to-black/85 px-3.5 pb-3.5 pt-9">
-        <span className="line-clamp-2 text-lg font-extrabold leading-[1.2] text-white">
-          {card.title}
-        </span>
-        {card.hook && (
-          <span className="line-clamp-2 text-[13px] leading-[1.3] text-white/85">{card.hook}</span>
-        )}
-      </span>
     </>
   );
 }

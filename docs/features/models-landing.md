@@ -67,11 +67,11 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   180 s plus a 30 s stale window, and a browser may keep its copy up to 60 s more.
 - The hero is the **Stage** (`src/components/Landing/SpotlightLayout.tsx`, shared with /music): a
   panel tinted with the active card's `color`, fading to the next card's when it changes. At `md`
-  and up: the card's square cover, then its badges, title, hook and buttons, a thumbnail strip with
-  an "n / N" counter and previous/next arrows; from `lg`, "Also featured" tiles of the cards that come
-  next (2, or 4 on screens 2200px and wider) and a "+N more" count. The cards are a queue: next
-  brings the first tile on stage and sends the current card to the back, previous reverses it, and a
-  tile or thumbnail jumps to its card. It moves only on a click.
+  and up: the card's square cover, then its badges, title, hook and buttons, and a thumbnail strip
+  with an "n / N" counter and previous/next arrows. Next and previous step through the cards,
+  wrapping round, and a thumbnail jumps to its card. It moves only on a click. The other cards show
+  only as strip thumbnails: board 07's large "Also featured" tiles were dropped, because with two
+  cards the one tile outgrew the active card's cover.
 - Below `md` (phones and tablets) the Stage stacks: a 16:9 cover, the words, full-width buttons and
   the thumbnail strip. It advances every 6 s, stops for good at the first interaction, and never
   advances under `prefers-reduced-motion`.

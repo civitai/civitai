@@ -86,8 +86,8 @@ hidden user or with a hidden tag) drops out.
 ### Featured
 
 The spotlight cards of the Music surface (`landingSpotlight.getCards({ surface: 'Music' })`), the
-same cards, reads, writes and layout as the /models hero (`models-landing.md`, Spotlight), sized to
-the /models card columns so the tiles match on both pages. Hidden when no Music card is live.
+same cards, reads, writes and layout as the /models hero (`models-landing.md`, Spotlight), the full
+width of the sections below it. Hidden when no Music card is live.
 
 Play counts (`image.getSongPlays`) are the songs' counted plays (see `entity-metrics.md`), only for
 songs the viewer can open. A count cached before plays were read shows no number until the

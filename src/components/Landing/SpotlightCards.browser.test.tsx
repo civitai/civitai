@@ -42,10 +42,6 @@ beforeEach(async () => {
   await page.viewport(1440, 900);
 });
 
-const tiles = () =>
-  [...document.querySelectorAll<HTMLElement>('[data-testid="spotlight-tile"]')]
-    .filter((tile) => tile.checkVisibility())
-    .map((tile) => tile.querySelector('span.font-extrabold')?.textContent);
 const counter = () => page.getByText(/^\d+ \/ \d+$/);
 const panelColor = () =>
   document.querySelector<HTMLElement>('[data-panel-color].opacity-100')?.dataset.panelColor;
@@ -86,7 +82,7 @@ describe('SpotlightCards (the Stage)', () => {
     expect(decodeURIComponent(external.getAttribute('href')!)).toContain(
       'https://education.civitai.com/rules'
     );
-    // The cover and the title link to the card; one card has no strip, arrows or tiles.
+    // The cover and the title link to the card; one card has no strip or arrows.
     const cardLinks = page.getByRole('link', { name: 'Card 1', exact: true }).elements();
     expect(cardLinks.map((link) => link.getAttribute('href'))).toEqual([
       '/challenges',
@@ -95,47 +91,35 @@ describe('SpotlightCards (the Stage)', () => {
     await expect
       .element(page.getByRole('button', { name: 'Next featured' }))
       .not.toBeInTheDocument();
-    expect(tiles()).toEqual([]);
   });
 
-  test('next brings the first tile on stage and sends the current card to the back; previous reverses it', async () => {
+  test('next and previous step through the cards, wrapping round the ends', async () => {
     await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
     await expect.poll(heroTitle).toBe('Card 1');
-    await expect.poll(tiles).toEqual(['Card 2', 'Card 3']);
-    await expect.element(page.getByText('+2 more')).toBeVisible();
     await expect.element(counter()).toHaveTextContent('1 / 5');
 
     await page.getByRole('button', { name: 'Next featured' }).click();
     await expect.poll(heroTitle).toBe('Card 2');
-    await expect.poll(tiles).toEqual(['Card 3', 'Card 4']);
     await expect.element(counter()).toHaveTextContent('2 / 5');
 
     await page.getByRole('button', { name: 'Previous featured' }).click();
     await page.getByRole('button', { name: 'Previous featured' }).click();
     await expect.poll(heroTitle).toBe('Card 5');
-    // Card 1, sent to the back, comes round first.
-    await expect.poll(tiles).toEqual(['Card 1', 'Card 2']);
+    await expect.element(counter()).toHaveTextContent('5 / 5');
+
+    await page.getByRole('button', { name: 'Next featured' }).click();
+    await expect.poll(heroTitle).toBe('Card 1');
   });
 
-  test('a tile or a thumbnail jumps to its card', async () => {
+  test('a thumbnail jumps to its card', async () => {
     await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
 
-    await page.getByTestId('spotlight-tile').nth(1).click();
+    await page.getByRole('button', { name: 'Show Card 3' }).click();
     await expect.poll(heroTitle).toBe('Card 3');
-    await expect.poll(tiles).toEqual(['Card 4', 'Card 5']);
-
-    await page.getByRole('button', { name: 'Show Card 2' }).click();
-    await expect.poll(heroTitle).toBe('Card 2');
     await expect
-      .element(page.getByRole('button', { name: 'Show Card 2' }))
+      .element(page.getByRole('button', { name: 'Show Card 3' }))
       .toHaveAttribute('aria-pressed', 'true');
-  });
-
-  test('shows four tiles on a 2560 screen', async () => {
-    await page.viewport(2560, 1300);
-    await renderWithProviders(withSettings(<SpotlightCards items={[...five(), card(6)]} />));
-    await expect.poll(tiles).toEqual(['Card 2', 'Card 3', 'Card 4', 'Card 5']);
-    await expect.element(page.getByText('+1 more')).toBeVisible();
+    await expect.element(counter()).toHaveTextContent('3 / 5');
   });
 
   test("the panel takes the active card's colour, indigo by default", async () => {
@@ -148,10 +132,9 @@ describe('SpotlightCards (the Stage)', () => {
     await expect.poll(panelColor).toBe('teal');
   });
 
-  test('on a phone the stage stacks, with no tiles or arrows, and the strip still jumps', async () => {
+  test('on a phone the stage stacks, with no arrows, and the strip still jumps', async () => {
     await page.viewport(390, 844);
     await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
-    expect(tiles()).toEqual([]);
     expect(page.getByRole('button', { name: 'Next featured' }).query()).toBeNull();
 
     await page.getByRole('button', { name: 'Show Card 4' }).click();
@@ -162,27 +145,19 @@ describe('SpotlightCards (the Stage)', () => {
 
 describe('SpotlightCardsView', () => {
   const show = (cards: SpotlightCardItem[] | undefined) =>
-    renderWithProviders(
-      withSettings(
-        <SpotlightCardsView cards={cards} frame={(node) => <div data-testid="frame">{node}</div>} />
-      )
-    );
+    renderWithProviders(withSettings(<SpotlightCardsView cards={cards} />));
 
   test('renders nothing while loading, when no card is live or when the read failed', async () => {
     const empty = await show([]);
-    expect(document.querySelector('[data-testid="frame"]')).toBeNull();
     expect(document.querySelector('[data-testid="spotlight-hero"]')).toBeNull();
     await empty.unmount();
     await show(undefined);
-    expect(document.querySelector('[data-testid="frame"]')).toBeNull();
     expect(document.querySelector('[data-testid="spotlight-hero"]')).toBeNull();
   });
 
-  test('renders the live cards inside the frame', async () => {
+  test('renders the live cards', async () => {
     await show([card(1, { badges: [{ label: 'Fresh', color: 'teal' }] })]);
-    await expect
-      .element(page.getByTestId('frame').getByRole('heading', { name: 'Card 1' }))
-      .toBeVisible();
+    await expect.element(page.getByRole('heading', { name: 'Card 1' })).toBeVisible();
     await expect.element(page.getByText('Fresh')).toBeVisible();
   });
 });

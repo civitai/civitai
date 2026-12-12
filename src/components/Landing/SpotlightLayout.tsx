@@ -1,4 +1,4 @@
-import { useMediaQuery, useReducedMotion } from '@mantine/hooks';
+import { useReducedMotion } from '@mantine/hooks';
 import { IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
@@ -10,9 +10,6 @@ import type {
 } from '~/server/schema/landing-spotlight-card.schema';
 
 export const SPOTLIGHT_ADVANCE_MS = 6000;
-/** "Also featured" tiles from `lg` (1184px); the larger count from 2200px, the Stage's wide breakpoint. */
-const TILES = 2;
-const WIDE_TILES = 4;
 
 /** The panel behind the stage: the card's colour, darkened into the page's dark grey. */
 const panelBackground = (color: SpotlightColor) =>
@@ -22,33 +19,25 @@ const panelBorder = (color: SpotlightColor) =>
 
 /**
  * A landing page's Featured hero, the Stage: a tinted panel with the active card's cover, its words
- * and buttons, and a thumbnail strip. At `lg` and up the cards that come next stand to the right as
- * "Also featured" tiles (four on screens 2200px and wider). The cards are a queue: next brings the
- * first tile on stage and sends the current card to the back, previous reverses it, and a tile or
+ * and buttons, and a thumbnail strip. Next and previous step through the cards, wrapping, and a
  * thumbnail jumps to its card. Below `md` the stage stacks and advances every 6s until touched,
  * hovered or focused; at `md` and up it moves only on a click. The panel's colour fades between cards.
  *
  * Render props return elements (not hook calls): `cover` fills a square (or, on phones, 16:9) frame,
- * `words` is the badges, title, hook and buttons, `tile` an "Also featured" tile's content, `thumb`
- * a strip thumbnail's content.
+ * `words` is the badges, title, hook and buttons, `thumb` a strip thumbnail's content.
  */
 export function SpotlightLayout({
   items,
   cover: renderCover,
   words: renderWords,
-  tile: renderTile,
   thumb: renderThumb,
 }: {
   items: SpotlightCardItem[];
   cover: (item: SpotlightCardItem, size: 'stage' | 'preload') => ReactNode;
   words: (item: SpotlightCardItem) => ReactNode;
-  tile: (item: SpotlightCardItem) => ReactNode;
   thumb: (item: SpotlightCardItem) => ReactNode;
 }) {
   const isCompact = useIsMobile({ type: 'media', breakpoint: 'md' });
-  // Tiles mount only where they show: CSS-hidden covers would still be fetched.
-  const showTiles = useMediaQuery('(min-width: 1184px)');
-  const wide = useMediaQuery('(min-width: 2200px)');
   const reducedMotion = useReducedMotion();
   const [selected, setSelected] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -68,9 +57,6 @@ export function SpotlightLayout({
 
   const active = selected < count ? selected : 0;
   const card = items[active];
-  // The queue after the active card: what the tiles show and what next brings on stage.
-  const queue = Array.from({ length: count - 1 }, (_, i) => (active + 1 + i) % count);
-  const tiles = showTiles ? queue.slice(0, wide ? WIDE_TILES : TILES) : [];
   const pause = () => setPaused(true);
   const go = (index: number) => setSelected(((index % count) + count) % count);
   const colors = [...new Set(items.map((item) => item.color))];
@@ -108,9 +94,12 @@ export function SpotlightLayout({
 
       <div
         data-testid="spotlight-hero"
-        className="flex min-w-0 flex-[0_1_520px] flex-col gap-3 pb-2 pt-3 max-md:flex-none max-md:p-0 min-[2200px]:flex-[0_1_640px] min-[2200px]:gap-3.5"
+        className="flex min-w-0 flex-1 flex-col gap-3 pb-2 pt-3 max-md:flex-none max-md:p-0 min-[2200px]:gap-3.5"
       >
-        {renderWords(card)}
+        {/* Capped so the hook keeps a readable line length on wide screens. */}
+        <div className="flex max-w-[720px] flex-col gap-3 min-[2200px]:max-w-[880px] min-[2200px]:gap-3.5">
+          {renderWords(card)}
+        </div>
         <div className="grow max-md:hidden" />
         {count > 1 && (
           <div className="flex items-center gap-3 max-md:gap-2 max-md:pt-1">
@@ -146,32 +135,10 @@ export function SpotlightLayout({
         )}
       </div>
 
-      {tiles.length > 0 && (
-        <div className="flex min-w-[300px] flex-1 flex-col gap-2.5">
-          <div className="flex items-center justify-between px-0.5 pt-0.5 text-sm">
-            <span className="font-bold text-dark-0">Also featured</span>
-            <MoreCount count={count - 1 - tiles.length} />
-          </div>
-          <div className="flex min-h-0 flex-1 gap-3.5">
-            {tiles.map((index) => (
-              <button
-                key={items[index].id}
-                type="button"
-                data-testid="spotlight-tile"
-                onClick={() => go(index)}
-                className="relative min-w-0 flex-1 overflow-hidden rounded-xl border border-solid border-white/10 bg-dark-5 p-0 text-left [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300 hover:[&_:is(img,video)]:scale-105"
-              >
-                {renderTile(items[index])}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
       {count > 1 && (
         // Loaded ahead so next shows the photo, not its blurhash.
         <div className="hidden" aria-hidden>
-          {renderCover(items[queue[0]], 'preload')}
+          {renderCover(items[(active + 1) % count], 'preload')}
         </div>
       )}
     </section>
@@ -197,9 +164,4 @@ function StageArrow({
       {children}
     </button>
   );
-}
-
-function MoreCount({ count, className }: { count: number; className?: string }) {
-  if (count <= 0) return null;
-  return <span className={clsx('text-dark-2', className)}>+{count} more</span>;
 }
