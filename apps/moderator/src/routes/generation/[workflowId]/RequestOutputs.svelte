@@ -60,8 +60,8 @@
     {#if unreadable}
       <p data-unreadable-note class="text-xs text-red-300">
         The orchestrator could not be asked for {unreadable === 1
-          ? "one blocked output's original"
-          : `${unreadable} blocked outputs' originals`}; reload to try again.
+          ? "one withheld output's original"
+          : `${unreadable} withheld outputs' originals`}; reload to try again.
       </p>
     {/if}
     <ul
@@ -117,9 +117,7 @@
                 >
                   Blocked for the user
                 </span>
-                {#if output.id && failed.has(output.id)}
-                  <span class="text-xs text-red-300">The original didn't load; reload to try again.</span>
-                {/if}
+
               {:else}
                 {@const copy = unservedCopy(output.unserved)}
                 <span
@@ -133,6 +131,9 @@
                   {copy.badge}
                 </span>
                 <span class="text-xs text-dark-2">{copy.detail}</span>
+              {/if}
+              {#if output.id && failed.has(output.id)}
+                <span class="text-xs text-red-300">The original didn't load; reload to try again.</span>
               {/if}
             </div>
           {/if}
