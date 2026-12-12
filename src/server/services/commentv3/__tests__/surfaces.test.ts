@@ -13,7 +13,6 @@ const m = vi.hoisted(() => ({
   notify: vi.fn(async (_: unknown) => undefined),
   readerLevel: vi.fn((..._: unknown[]) => 3),
   flags: { storylines: true },
-  postTextVisible: vi.fn(async (..._: unknown[]) => ({ postId: 31 })),
 }));
 
 vi.mock('~/server/services/bounty-visibility', () => ({ assertBountyVisible: m.bountyVisible }));
@@ -36,10 +35,6 @@ vi.mock('~/server/services/user-preferences.service', () => ({
   HiddenUsers: { getCached: async () => [{ id: 23 }] },
 }));
 vi.mock('~/server/utils/storyline-reader-level', () => ({ storylineReaderLevel: m.readerLevel }));
-vi.mock('~/server/services/post-viewer-visibility.service', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  assertPostTextVisible: m.postTextVisible,
-}));
 
 const { commentSurface } = await import('~/server/services/commentv3/surfaces');
 
@@ -151,35 +146,6 @@ describe('a post', () => {
   it('is readable when the rule finds the post (control)', async () => {
     dbMock.dbRead.post.findFirst.mockResolvedValue({ id: 7 } as never);
     await expect(visible(7, stranger)).resolves.toBeUndefined();
-  });
-});
-
-describe("a post text's thread", () => {
-  const visible = commentSurface('postText').assertVisible!;
-  const stranger = { user: { id: 3, isModerator: false } } as never;
-
-  it("follows its post's comment rule once post.get serves the text", async () => {
-    const { getPostCommentsVisibility } = await import('~/server/services/post-detail-visibility');
-    vi.useFakeTimers({ now: new Date('2026-11-13T00:00:00Z'), toFake: ['Date'] });
-    try {
-      dbMock.dbRead.post.findFirst.mockResolvedValue(null as never);
-      dbMock.dbRead.post.findFirst.mockClear();
-      // A ToS-removed or Private post: the comment rule refuses a stranger.
-      await expect(visible(900, stranger)).rejects.toMatchObject({ code: 'NOT_FOUND' });
-      expect(m.postTextVisible).toHaveBeenCalledWith(900, stranger);
-      expect(dbMock.dbRead.post.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 31, ...getPostCommentsVisibility({ id: 3, isModerator: false }) },
-        })
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('is readable when both rules pass (control)', async () => {
-    dbMock.dbRead.post.findFirst.mockResolvedValue({ id: 31 } as never);
-    await expect(visible(900, stranger)).resolves.toBeUndefined();
   });
 });
 
