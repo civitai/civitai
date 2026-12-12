@@ -669,6 +669,7 @@ function ModelVersionDetailsContent({
           isLoadingAccess={isLoadingAccess}
           archived={archived}
           notCommerciallyLocked={notCommerciallyLocked}
+          canQuantize={quantizable}
           onPurchase={() => onPurchase('download')}
         />
       </Card.Section>

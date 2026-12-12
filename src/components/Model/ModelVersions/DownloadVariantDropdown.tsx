@@ -14,7 +14,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { IconCategory, IconCheck, IconChevronDown, IconDownload } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import { DownloadButton } from '~/components/Model/ModelVersions/DownloadButton';
-import { QuantizeEntryRow, useQuantizable } from '~/components/QuantStudio/QuantizeEntryRow';
+import { QuantizeEntryRow } from '~/components/QuantStudio/QuantizeEntryRow';
 import { VerifiedText } from '~/components/VerifiedText/VerifiedText';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
 import {
@@ -48,6 +48,8 @@ interface DownloadVariantDropdownProps {
   archived?: boolean;
   /** Base model is non-commercial and the viewer has no access: keep the lock, no purchase path. */
   notCommerciallyLocked?: boolean;
+  /** Adds the Quant Studio row to the picker (`useQuantizable`). */
+  canQuantize?: boolean;
   onPurchase?: () => void;
   /**
    * Optional controlled selection. When `onSelectFileId` is provided the parent
@@ -70,6 +72,7 @@ export function DownloadVariantDropdown({
   isLoadingAccess,
   archived,
   notCommerciallyLocked,
+  canQuantize,
   onPurchase,
   selectedFileId: controlledFileId,
   onSelectFileId,
@@ -107,7 +110,6 @@ export function DownloadVariantDropdown({
     else setInternalFileId(fileId);
   };
   const activeFile = resolveActiveFile(modelFiles, selectedFileId, { metadata: userPreferences });
-  const quantizable = useQuantizable({ files: modelFiles, modelType, canDownload });
 
   // Calculate download URL
   const downloadUrl = activeFile
@@ -155,7 +157,7 @@ export function DownloadVariantDropdown({
         <Box p="sm">
           <FileSummaryRow file={file} />
         </Box>
-        {quantizable && <QuantizeEntryRow versionId={versionId} />}
+        {canQuantize && <QuantizeEntryRow versionId={versionId} />}
         <Box
           p="sm"
           style={{
@@ -404,7 +406,7 @@ export function DownloadVariantDropdown({
             'Other Formats',
             groupedFiles.safeTensorVariants.length > 0 || groupedFiles.ggufVariants.length > 0
           )}
-          {quantizable && <QuantizeEntryRow versionId={versionId} />}
+          {canQuantize && <QuantizeEntryRow versionId={versionId} />}
         </Box>
       </Collapse>
 
