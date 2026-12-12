@@ -651,6 +651,13 @@ describe('planting (checks 2 and 3)', () => {
       await expect(plant()).resolves.toMatchObject({ inviteCode: expect.any(String) });
     });
 
+    it('keeps planting under the default when the cap row cannot be read', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      await plantedToday(3);
+      dbMock.dbWrite.keyValue.findUnique.mockRejectedValue(new Error('connection refused'));
+      await expect(plant()).resolves.toMatchObject({ inviteCode: expect.any(String) });
+    });
+
     it('applies a cap set through setTuning to the next plant on this pod', async () => {
       await readyTrees(PRIVATE_PLANT_RESERVE + 1);
       await plantedToday(3);
