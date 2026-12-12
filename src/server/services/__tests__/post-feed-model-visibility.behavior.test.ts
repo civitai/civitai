@@ -42,6 +42,9 @@ const POI_POST = 1001;
 const PLAIN_POST = 1002;
 const LOOSE_POST = 1003; // no model version
 const AUTHOR_POST = 1004;
+const REMOVED_AUTHOR = 14; // owns only a post removed for a ToS violation, and a Private one
+const TOS_POST = 1005;
+const PRIVATE_POST = 1006;
 
 beforeAll(async () => {
   holder.db = new PGlite();
@@ -50,7 +53,8 @@ beforeAll(async () => {
     CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int);
     CREATE TABLE "Post" (
       id int PRIMARY KEY, "userId" int, "modelVersionId" int, "nsfwLevel" int, title text,
-      "publishedAt" timestamp, "collectionId" int, availability text, detail text
+      "publishedAt" timestamp, "collectionId" int, availability text, detail text,
+      "tosViolation" boolean NOT NULL DEFAULT false
     );
     INSERT INTO "Model" VALUES (${POI_MODEL}, ${CREATOR}, true), (${PLAIN_MODEL}, ${CREATOR}, false);
     INSERT INTO "ModelVersion" VALUES (${POI_VERSION}, ${POI_MODEL}), (${PLAIN_VERSION}, ${PLAIN_MODEL});
@@ -58,7 +62,10 @@ beforeAll(async () => {
       (${POI_POST}, ${CREATOR}, ${POI_VERSION}, 1, 'a', now() - interval '3 day', null, 'Public', null),
       (${PLAIN_POST}, ${CREATOR}, ${PLAIN_VERSION}, 1, 'b', now() - interval '2 day', null, 'Public', null),
       (${LOOSE_POST}, ${CREATOR}, null, 1, 'c', now() - interval '1 day', null, 'Public', null),
-      (${AUTHOR_POST}, ${AUTHOR}, ${POI_VERSION}, 1, 'd', now() - interval '1 day', null, 'Public', null);
+      (${AUTHOR_POST}, ${AUTHOR}, ${POI_VERSION}, 1, 'd', now() - interval '1 day', null, 'Public', null),
+      (${PRIVATE_POST}, ${REMOVED_AUTHOR}, null, 1, 'f', now() - interval '1 day', null, 'Private', null);
+    INSERT INTO "Post" VALUES
+      (${TOS_POST}, ${REMOVED_AUTHOR}, null, 1, 'e', now() - interval '1 day', null, 'Public', 'd', true);
   `);
 });
 
@@ -131,6 +138,36 @@ describe('post feeds and models restricted to their owner', () => {
     await feed({}, viewer(STRANGER + 1), { asOwner: true });
 
     expect(new Set(statements).size).toBe(1);
+  });
+});
+
+// A Private or ToS-removed post shows only to its owner (on their own profile) and moderators, the
+// rule post.get applies (`canViewRestrictedPost`).
+describe('post feeds and Private or ToS-removed posts', () => {
+  it.each([
+    ['anonymous', undefined, {}],
+    ['a signed-in stranger', viewer(STRANGER), { asOwner: true }],
+  ])("leave them out of their author's profile for %s", async (_l, user, roles) => {
+    expect(await feed({ userId: REMOVED_AUTHOR }, user, roles)).toEqual([]);
+    expect(await feed({ userId: REMOVED_AUTHOR, include: ['detail'] }, user, roles)).toEqual([]);
+  });
+
+  it('leave them out of the general feed', async () => {
+    expect(await feed({}, undefined)).not.toContain(TOS_POST);
+    expect(await feed({}, viewer(STRANGER), { asOwner: true })).not.toContain(TOS_POST);
+  });
+
+  it.each([
+    ['their owner on their own profile', viewer(REMOVED_AUTHOR), { asOwner: true }],
+    ['a moderator', viewer(MODERATOR, true), { asModerator: true }],
+  ])('still show them to %s', async (_l, user, roles) => {
+    expect(await feed({ userId: REMOVED_AUTHOR }, user, roles)).toEqual([TOS_POST, PRIVATE_POST]);
+  });
+
+  it("leave them out for the owner's narrow-scope key, which reads as a stranger", async () => {
+    expect(
+      await feed({ userId: REMOVED_AUTHOR }, viewer(REMOVED_AUTHOR), { asOwner: false })
+    ).toEqual([]);
   });
 });
 

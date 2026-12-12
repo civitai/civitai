@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import type { CredentialViews } from '~/server/auth/full-user-credential';
-import { Availability, CollectionContributorPermission } from '~/shared/utils/prisma/enums';
+import { CollectionContributorPermission } from '~/shared/utils/prisma/enums';
+import { restrictedPostWhere } from '~/server/services/post-detail-access';
 
 /**
  * Which posts `getPostDetail` may return to a viewer.
@@ -50,26 +51,17 @@ export function getPostDetailVisibility(
 
 /**
  * Which posts a post's comment section may be read on: `getPostDetailVisibility`, less a post removed
- * for a ToS violation or set to Private, which only its owner and moderators keep. A collection's
- * manager is refused both, as any other viewer.
- *
- * Private is the post page's own gate (`/posts/[postId]` answers 404 on a Private post unless
- * `hasEntityAccess` grants it: the owner or a moderator; no code in this repo writes a Post
- * EntityAccess grant, so that grant is not read here and a holder of one is refused). The post page
- * does not gate on `tosViolation`; the comment section does. Only the comment section reads this: the
- * post page and every other `getPostDetailVisibility` caller are unchanged.
+ * for a ToS violation or set to Private, which only its owner and moderators keep
+ * (`restrictedPostWhere`, the rule `getPostDetail` applies after its read). A collection's manager and
+ * a holder of a Post EntityAccess row are refused both, as any other viewer.
  */
 export function getPostCommentsVisibility(
   user: { id: number; isModerator?: boolean } | undefined
 ): Prisma.PostWhereInput {
   const detail = getPostDetailVisibility(user);
   if (user?.isModerator) return detail;
-  const open: Prisma.PostWhereInput = {
-    tosViolation: false,
-    availability: { not: Availability.Private },
-  };
   // Nested, not spread: a top-level key the detail rule adds (an AND of its own) is kept.
-  return { AND: [detail, user ? { OR: [{ userId: user.id }, open] } : open] };
+  return { AND: [detail, restrictedPostWhere(user)] };
 }
 
 /**
