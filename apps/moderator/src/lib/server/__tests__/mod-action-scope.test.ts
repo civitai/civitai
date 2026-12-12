@@ -189,6 +189,16 @@ describe('an action naming its acting moderator needs the caller signature', () 
     expect(logAxiomError).not.toHaveBeenCalled();
   });
 
+  it('a refused signature is logged with the action and reason only', async () => {
+    expect(await statusOf(call('image-moderate', 'MOD_INBOUND_TOKEN'))).toBe(401);
+    expect(logAxiomError).toHaveBeenCalledTimes(1);
+    expect(logAxiomError.mock.calls[0][1]).toEqual({
+      event: 'mod action actor signature refused',
+      action: 'image-moderate',
+      reason: 'unsigned',
+    });
+  });
+
   it('with no key configured, an actor action is refused as a deployment fault (503)', async () => {
     delete process.env.MOD_ACTOR_SIGNING_KEY;
     expect(await statusOf(call('image-moderate', 'MOD_INBOUND_TOKEN'))).toBe(503);

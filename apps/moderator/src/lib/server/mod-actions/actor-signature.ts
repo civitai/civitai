@@ -38,16 +38,22 @@ export function checkActorSignature(args: {
     });
     return NOT_CONFIGURED;
   }
+  const signature = args.request.headers.get(ACTOR_SIGNATURE_HEADERS.signature);
   const result = verifySignedRequest({
     secrets: [key],
     method: args.request.method,
     path: args.path,
     timestamp: args.request.headers.get(ACTOR_SIGNATURE_HEADERS.timestamp),
-    signature: args.request.headers.get(ACTOR_SIGNATURE_HEADERS.signature),
+    signature,
     body: args.body,
     nowSeconds: Math.floor(args.nowSeconds ?? Date.now() / 1000),
   });
-  return result.ok
-    ? { ok: true }
-    : { ok: false, status: 401, message: 'This action must carry a valid caller signature.' };
+  if (result.ok) return { ok: true };
+  // A refusal throws an HttpError, which SvelteKit never logs: this line is the only record of it.
+  void logAxiomError(new Error('mod action caller signature refused'), {
+    event: 'mod action actor signature refused',
+    action: args.action,
+    reason: signature ? result.code : 'unsigned',
+  });
+  return { ok: false, status: 401, message: 'This action must carry a valid caller signature.' };
 }
