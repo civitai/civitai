@@ -16,10 +16,7 @@ const MAX_DESCRIPTION_CHARS = 4000;
 
 /**
  * What the platform already guarantees is stated so the model does not spend findings on it.
- * Each line is backed by code: the store renders the owner's username on every listing card and
- * the creator card on the listing page; the "Official" badge renders only from the
- * moderator-set listing flag; app and listing slugs are unique in the database; the two
- * deterministic checks run before the model and their hits are listed in the user message.
+ * Each guarantee listed must hold in code; remove its line when it no longer does.
  */
 export const IMPERSONATION_SYSTEM_PROMPT = [
   'You review an app submitted to the Civitai app store for IMPERSONATION only: whether the listing tries to make users believe the app is, or is made by, or is endorsed by a specific real third party that it is not.',

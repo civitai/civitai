@@ -419,7 +419,6 @@ describe('runImpersonationCheckForRequest', () => {
 
 describe('the model call — metering and prompt framing', () => {
   it('🔴 cost is computed from TOKEN usage when the client reports no cost', () => {
-    // gpt-6-luna list price: $0.10 / M prompt tokens, $0.50 / M completion tokens.
     expect(impersonationCallCostUsd({ promptTokens: 2000, completionTokens: 500 })).toBeCloseTo(
       0.00045,
       10

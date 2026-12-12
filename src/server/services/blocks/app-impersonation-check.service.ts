@@ -34,7 +34,6 @@ import {
  * in the fast lane.
  */
 
-/** Model the listing is read by ({@link IMPERSONATION_MODEL_ID}, defined beside the prompt). */
 export const IMPERSONATION_MODEL: string = IMPERSONATION_MODEL_ID;
 const MODEL_TIMEOUT_MS = 45_000;
 

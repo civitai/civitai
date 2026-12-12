@@ -358,10 +358,6 @@ const CIVITAI_SKELETON = impersonationSkeleton('Civitai');
  * own only when the owner IS the official Civitai account (server-derived). For anyone else it is
  * always third-party, even when the app or the account is itself named with it: an app called
  * "Civitai Helper" must not exempt itself by being called that.
- *
- * Known gap, by design of the own-name rule: a listing whose WHOLE name is a real brand (an app
- * called exactly "Zorblex") is not reported above `info` by the model judgement; the name match
- * and the protected-term list are what catch it.
  */
 export function modelFindingHeldAtInfo(
   finding: { brand: string | null; quote: string | null; media: string | null },
@@ -380,16 +376,9 @@ export function modelFindingHeldAtInfo(
 }
 
 /**
- * The model's answer, validated and held to the evidence rule. A well-formed answer is
- * `{ findings: [ {…}, … ] }`; anything else (no object, `findings` not an array, an entry that is
- * not an object) is a MODEL ERROR and the check is incomplete — never "found nothing". Findings
- * are normalised: at most a few, an untitled one kept under a placeholder title, text bounded.
- *
- * Severity: the model's `high` / `medium` / `low` / `info`; an unknown one reads as `medium`, so
- * an odd answer still flags. Then {@link modelFindingHeldAtInfo} lowers any finding without a
- * named third-party brand and its evidence to `info` (recorded, never flagging), noting the
- * model's own rating and the reason in the evidence. Adversarial-input caveat: these strings
- * were produced while reading author-written text and are rendered as inert text only.
+ * Malformed output is a MODEL ERROR (the check is incomplete), never "found nothing". An unknown
+ * severity reads as `medium`, so an odd answer still flags; {@link modelFindingHeldAtInfo} then
+ * holds findings without a named brand plus evidence at `info`.
  */
 export function parseModelJudgement(
   judgement: unknown,
