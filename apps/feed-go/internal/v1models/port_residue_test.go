@@ -209,7 +209,7 @@ func TestFromPlatform(t *testing.T) {
 			// the withheld clause's owner arm).
 			tagAt := strings.Index(text, `tom."tagId" = `)
 			userAt := tagAt + strings.Index(text[tagAt:], `mm."userId" = `)
-			if !(tagAt >= 0 && tagAt < at && at < userAt) {
+			if tagAt < 0 || at <= tagAt || userAt <= at {
 				t.Fatalf("clause at %d, want after the tag's (%d) and before the user's (%d)", at, tagAt, userAt)
 			}
 		}
