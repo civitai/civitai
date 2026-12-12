@@ -318,6 +318,8 @@ describe('the REST scope decision log', () => {
     } as Record<string, unknown>,
   });
   const session = { user: { id: KEY_HOLDER.id, isModerator: false } } as never;
+  // A SessionScope (a route's required scope), which the key's ModelsRead does not hold.
+  const VAULT_READ = { scope: TokenScope.VaultRead };
   const decisionLogs = () =>
     loggingMock.logToAxiom.mock.calls.filter(
       ([entry]: unknown[]) => (entry as { name?: string })?.name === 'rest-scope-decision'
@@ -326,16 +328,16 @@ describe('the REST scope decision log', () => {
   beforeEach(() => setEnv({ REST_SCOPE_ENFORCE: 'report' }));
 
   it('is written for an ordinary or forged request (control), never for a signed replay', () => {
-    applySessionScope(scoped('signed'), session, TokenScope.VaultRead);
+    applySessionScope(scoped('signed'), session, VAULT_READ);
     expect(decisionLogs()).toHaveLength(0);
-    applySessionScope(scoped('forged'), session, TokenScope.VaultRead);
+    applySessionScope(scoped('forged'), session, VAULT_READ);
     expect(decisionLogs()).toHaveLength(1);
-    applySessionScope(scoped('none'), session, TokenScope.VaultRead);
+    applySessionScope(scoped('none'), session, VAULT_READ);
     expect(decisionLogs()).toHaveLength(2);
   });
 
   it('a signed replay is still served as report mode serves it (only the log is skipped)', () => {
-    expect(applySessionScope(scoped('signed'), session, TokenScope.VaultRead)).toMatchObject({
+    expect(applySessionScope(scoped('signed'), session, VAULT_READ)).toMatchObject({
       insufficient: false,
     });
   });
