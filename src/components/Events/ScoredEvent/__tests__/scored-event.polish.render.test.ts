@@ -327,6 +327,29 @@ describe('PlaceHatModal tabs', () => {
   });
 });
 
+// A frame belongs to no event: it can go on any image, model or article of the viewer's.
+describe('PlaceHatModal for a frame', () => {
+  afterEach(() => {
+    placeableCalls.length = 0;
+  });
+
+  it('asks for every type with no event, and says a frame swaps off the one there', () => {
+    placeable = [{ entityType: 'Image', entityId: 5, image: null, title: 'Mine' }];
+    const frame = { cosmeticId: 7, claimKey: 'k', name: 'Garland', data: {}, placedOn: null };
+    const page = render(React.createElement(PlaceHatModal, { hat: frame, myHats: [frame] }));
+    expect(
+      placeableCalls.slice(-3).map((c) => [c.input.event, c.input.entityType, c.opts.enabled])
+    ).toEqual([
+      [undefined, 'Image', true],
+      [undefined, 'Model', true],
+      [undefined, 'Article', true],
+    ]);
+    expect(page.querySelector('[data-tile="Image:5"]')).not.toBeNull();
+    expect(page.textContent).toContain('swaps off any frame already on it');
+    expect(page.textContent).not.toContain('A hat scores');
+  });
+});
+
 describe('PlaceHatModal tiles', () => {
   // No id or type line: an untitled image is its picture alone, a titled model shows its title.
   it('labels a candidate only with a real title', () => {

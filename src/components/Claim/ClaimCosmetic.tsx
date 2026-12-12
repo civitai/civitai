@@ -15,11 +15,14 @@ import { IconCircleCheck, IconX } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
-import { useQueryCosmetic } from '~/components/Cosmetics/cosmetics.util';
+import {
+  refreshHeldCosmetics,
+  useQueryCosmetic,
+  useQueryUserCosmetics,
+} from '~/components/Cosmetics/cosmetics.util';
+import { heldCopy, openPlaceDecoration } from '~/components/Events/ScoredEvent/place-decoration';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
-import { NextLink } from '~/components/NextLink/NextLink';
 import { PageLoader } from '~/components/PageLoader/PageLoader';
-import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import animationClasses from '~/libs/animations.module.scss';
@@ -41,10 +44,10 @@ type ClaimStatus = 'unavailable' | 'pending' | 'claimed' | 'equipped';
 
 export function ClaimCosmetic({ id }: { id: number }) {
   const queryUtils = trpc.useUtils();
-  const currentUser = useCurrentUser();
   const [status, setStatus] = useState<ClaimStatus | null>();
   const { cosmetic, isLoading: cosmeticLoading } = useQueryCosmetic({ id });
   const { data: cosmeticStatus, refetch } = trpc.user.cosmeticStatus.useQuery({ id });
+  const heldDecorations = useQueryUserCosmetics().data?.contentDecorations;
 
   useEffect(() => {
     if (!cosmeticStatus) return;
@@ -63,7 +66,7 @@ export function ClaimCosmetic({ id }: { id: number }) {
   const claimComesticMutation = trpc.user.claimCosmetic.useMutation({
     onSuccess: async () => {
       setStatus('claimed');
-      await queryUtils.user.getById.invalidate();
+      await Promise.all([queryUtils.user.getById.invalidate(), refreshHeldCosmetics(queryUtils)]);
     },
     onError: (error) => {
       showErrorNotification({
@@ -103,22 +106,23 @@ export function ClaimCosmetic({ id }: { id: number }) {
     (!cosmetic.availableEnd || cosmetic.availableEnd > new Date());
 
   // A content decoration is placed on one piece of content, never worn, so there is nothing to equip.
+  const held = heldCopy(heldDecorations, cosmetic.id);
   const placeOnContent = (
     <Stack gap="sm" align="center">
       <Text size="lg" ta="center">
-        {`Claimed! Add it to one of your images: open the image's ⋯ menu and choose Add Content Decoration.`}
+        {status === 'equipped'
+          ? 'It is on your content. Move it any time.'
+          : 'Claimed! Pick which of your images, models or articles wears it.'}
       </Text>
-      {currentUser?.username && (
-        <Button
-          component={NextLink}
-          href={`/user/${currentUser.username}/images`}
-          color="green"
-          size="lg"
-          w={300}
-        >
-          Go to my images
-        </Button>
-      )}
+      <Button
+        onClick={() => held && openPlaceDecoration(held, heldDecorations ?? [])}
+        disabled={!held}
+        color="green"
+        size="lg"
+        w={300}
+      >
+        {status === 'equipped' ? 'Move it' : 'Choose where it goes'}
+      </Button>
     </Stack>
   );
 
