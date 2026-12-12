@@ -2284,14 +2284,39 @@ async function assertStaffActAsStillAdmitted(
 }
 
 /**
+ * Charges an overage the orchestrator already billed to the moderator's ceiling and the grant's
+ * budget. No admission check, refund or deny: the money is spent, so a counter pushed over its
+ * cap binds on the next submit instead.
+ */
+async function chargeStaffActAsOverage(
+  claims: BlockTokenClaims,
+  userId: number,
+  cost: number
+): Promise<BlockBuzzReservation> {
+  const moderatorId = claims.impersonatedBy;
+  if (moderatorId === undefined) refuseStaffActAsSpend('not a staff act-as token', claims);
+  const capKey = staffActAsCapKey(moderatorId);
+  const budgetKey = staffActAsBudgetKey(moderatorId, userId, claims.appBlockId);
+  const [cap, budget] = await Promise.allSettled([
+    reserveCumulativeBuzzKey(capKey, cost, PRIVATE_RUN_BUZZ_CAP_TTL_SECONDS),
+    reserveCumulativeBuzzKey(budgetKey, cost, PRIVATE_RUN_BUZZ_CAP_TTL_SECONDS),
+  ]);
+  if (cap.status === 'rejected') throw cap.reason;
+  if (budget.status === 'rejected') throw budget.reason;
+  return { total: cap.value, key: capKey, cap: PRIVATE_RUN_BUZZ_CAP, consent: null };
+}
+
+/**
  * Reserves on the moderator's ceiling and the grant's daily budget. A refusal unwinds both and
  * never marks the account's consent-limit state.
  */
 async function reserveStaffActAsLegs(
   claims: BlockTokenClaims,
   userId: number,
-  cost: number
+  cost: number,
+  mode: SpendLegMode
 ): Promise<BlockBuzzReservation> {
+  if (mode === 'correction') return chargeStaffActAsOverage(claims, userId, cost);
   const staff = await assertStaffActAsStillAdmitted(claims, userId);
   if (!staff) refuseStaffActAsSpend('not a staff act-as token', claims);
   const moderatorId = staff.impersonatedBy;
@@ -2737,13 +2762,19 @@ async function reserveRunnerLeg(
   return { attemptId: result.attemptId, state: 'reserved' };
 }
 
+/** `correction` charges an overage already billed: the staff arm then skips its deny and refund. */
+type SpendLegMode = 'reserve' | 'correction';
+
 async function reservePlatformAndConsentLegs(
   claims: BlockTokenClaims,
   userId: number,
-  cost: number
+  cost: number,
+  mode: SpendLegMode = 'reserve'
 ): Promise<BlockBuzzReservation> {
   // Must stay first: an impersonated token must never reach the account's own caps.
-  if (claims.impersonatedBy !== undefined) return reserveStaffActAsLegs(claims, userId, cost);
+  if (claims.impersonatedBy !== undefined) {
+    return reserveStaffActAsLegs(claims, userId, cost, mode);
+  }
   if (claims.reviewRunForReal === true) {
     const { total, key } = await reserveReviewRunForRealBuzzSpend(userId, claims.appBlockId, cost);
     return { total, key, cap: REVIEW_RUN_FOR_REAL_BUZZ_CAP, consent: null };
@@ -14762,7 +14793,7 @@ async function submitStepWorkflow(opts: {
           // one that already billed.
           // The platform and consent legs only: a delegate attempt is settled to the actual charge
           // by its reconciler, and a runner token never reaches this arm.
-          await reservePlatformAndConsentLegs(claims, userId, capOverage);
+          await reservePlatformAndConsentLegs(claims, userId, capOverage, 'correction');
         } catch {
           /* best-effort correction — a lost one under-counts by the overage only */
         }
