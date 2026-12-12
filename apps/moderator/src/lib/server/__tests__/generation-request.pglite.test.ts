@@ -33,7 +33,7 @@ const { asService } = await import('../user-workflows.service');
 const { extractWorkflowId } = await import('../generation-request');
 const { load } = await import('../../../routes/generation/[workflowId]/+page.server');
 const { GET: originalGET } = await import(
-  '../../../routes/api/generation-original/[workflowId]/[index]/+server'
+  '../../../routes/api/generation-original/[workflowId]/[blobId]/+server'
 );
 
 const ID = '990004821-20261206183012345-k2xq';
@@ -285,25 +285,41 @@ describe("withheld outputs' originals", () => {
   });
 
   describe('the original, streamed per view', () => {
+    const VIEWER = 990000060;
     const view = (
-      index: string,
-      grants: Record<string, boolean> = { 'user.generations.view': true }
+      blobId: string,
+      {
+        grants = { 'user.generations.view': true },
+        range,
+        moderator = VIEWER,
+      }: { grants?: Record<string, boolean>; range?: string; moderator?: number } = {}
     ) =>
       originalGET({
-        params: { workflowId: ID, index },
+        params: { workflowId: ID, blobId },
         // The super role reaches every page, so only the permission is under test here.
-        locals: { user: { id: 990000001, roles: ['moderator:admin'] }, grants },
+        locals: { user: { id: moderator, roles: ['moderator:admin'] }, grants },
+        request: new Request('https://mods.example/x', { headers: range ? { range } : {} }),
       } as never) as Promise<Response>;
+    // Signed in: the workflow is re-read as the moderator, like the page.
+    const signedIn = (blobs: Parameters<typeof routed>[0]) => {
+      signIn(VIEWER);
+      routed(blobs);
+      const prior = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation(
+        async (url: string, init?: RequestInit) =>
+          hubAnswer(String(url), VIEWER) ?? prior(url, init)
+      );
+    };
+    const originalCalls = () => fetchMock.mock.calls.filter(([url]) => String(url) === ORIGINAL);
 
     it('streams the original from this origin, uncached, and records the view', async () => {
-      routed({
+      signedIn({
         'served-blocked.png': {
           status: 200,
           body: { url: ORIGINAL, metadata: { 'Content-Type': 'image/png' } },
         },
       });
-      // served-blocked.png is the first withheld output of the request.
-      const res = await view('0');
+      const res = await view('served-blocked.png');
       expect(res.status).toBe(200);
       expect(res.headers.get('cache-control')).toBe('private, no-store');
       expect(res.headers.get('content-type')).toBe('image/png');
@@ -311,23 +327,44 @@ describe("withheld outputs' originals", () => {
       expect(logToAxiom).toHaveBeenCalledWith(
         expect.objectContaining({
           name: 'generation-original-viewed',
-          moderatorId: 990000001,
+          moderatorId: VIEWER,
           blobId: 'served-blocked.png',
         })
       );
     });
 
-    it('never fetches a prohibited output, whatever position is asked', async () => {
-      routed({ 'csam.png': { status: 200, body: { url: ORIGINAL, metadata: {} } } });
-      // csam.png is the third withheld output.
-      await expect(view('2')).rejects.toMatchObject({ status: 404 });
+    it('passes a range through, so a video can seek', async () => {
+      signedIn({ 'served-blocked.png': { status: 200, body: { url: ORIGINAL, metadata: {} } } });
+      await view('served-blocked.png', { range: 'bytes=100-' });
+      expect(new Headers(originalCalls()[0]?.[1]?.headers).get('range')).toBe('bytes=100-');
+    });
+
+    it('never fetches a prohibited output, or a blob that is not one of the withheld outputs', async () => {
+      signedIn({
+        'csam.png': { status: 200, body: { url: ORIGINAL, metadata: {} } },
+        'shown.png': { status: 200, body: { url: ORIGINAL, metadata: {} } },
+      });
+      await expect(view('csam.png')).rejects.toMatchObject({ status: 404 });
+      // Served normally, so not withheld: a blob id cannot borrow this route.
+      await expect(view('shown.png')).rejects.toMatchObject({ status: 404 });
       expect(blobCalls()).toEqual([]);
-      expect(fetchMock.mock.calls.some(([url]) => String(url) === ORIGINAL)).toBe(false);
+      expect(originalCalls()).toEqual([]);
+    });
+
+    it('asks a moderator with no orchestrator sign-in to sign in, like the page', async () => {
+      routed({ 'served-blocked.png': { status: 200, body: { url: ORIGINAL, metadata: {} } } });
+      // Another moderator than VIEWER, whose exchanged token the process still holds.
+      await expect(view('served-blocked.png', { moderator: 990000061 })).rejects.toMatchObject({
+        status: 401,
+      });
+      expect(originalCalls()).toEqual([]);
     });
 
     it('refuses a moderator without the generated-media permission', async () => {
       routed({});
-      await expect(view('0', {})).rejects.toMatchObject({ status: 403 });
+      await expect(view('served-blocked.png', { grants: {} })).rejects.toMatchObject({
+        status: 403,
+      });
       expect(fetchMock).not.toHaveBeenCalled();
     });
   });

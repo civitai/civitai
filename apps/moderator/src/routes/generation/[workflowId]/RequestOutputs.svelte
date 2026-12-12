@@ -4,6 +4,7 @@
     ORCHESTRATOR_NSFW_LEVEL_LABELS,
     type OrchestratorNsfwLevel,
   } from '@civitai/shared/orchestrator-nsfw-level';
+  import { SvelteSet } from 'svelte/reactivity';
   import { generationOriginalUrl } from '$lib/generation-original';
   import type { BlobView } from '$lib/server/manager-blobs';
   import type { GeneratedMedia, WithheldOutput } from '$lib/server/user-workflows.service';
@@ -30,12 +31,16 @@
       ? 'Unrated'
       : (ORCHESTRATOR_NSFW_LEVEL_LABELS[level.toLowerCase() as OrchestratorNsfwLevel] ?? level);
 
-  const blockedWith = (status: BlobView['status']) =>
-    withheld.filter((o) => o.reason && originalOf(o)?.status === status).length;
   // No original for moderators: the route withholds it (moderation-blocked, CSAM-reviewed).
-  const withheldOriginals = $derived(blockedWith('withheld'));
+  const withheldOriginals = $derived(
+    withheld.filter((o) => o.reason && originalOf(o)?.status === 'withheld').length
+  );
   // The route could not be asked: whether an original exists is unknown, and a reload may show it.
-  const unreadable = $derived(blockedWith('unreadable'));
+  const unreadable = $derived(
+    withheld.filter((o) => originalOf(o)?.status === 'unreadable').length
+  );
+  // Originals the proxy refused when the browser asked (the output changed, or the orchestrator failed).
+  const failed = new SvelteSet<string>();
 </script>
 
 <section aria-label="Outputs" class="space-y-2">
@@ -72,13 +77,14 @@
             output.reason || output.unserved !== 'generating' ? 'border-red-500/40' : 'border-dark-4',
           ]}
         >
-          {#if original?.status === 'original'}
+          {#if original?.status === 'original' && output.id && !failed.has(output.id)}
             <!-- Streamed from this app per view (resolved fresh, never cached, every view recorded):
                  the orchestrator's link never reaches the browser. -->
             <div class="relative">
               {#if original.contentType?.startsWith('video/')}
                 <video
-                  src={generationOriginalUrl(workflowId, i)}
+                  src={generationOriginalUrl(workflowId, output.id)}
+                  onerror={() => output.id && failed.add(output.id)}
                   controls
                   muted
                   preload="metadata"
@@ -86,7 +92,8 @@
                 ></video>
               {:else}
                 <img
-                  src={generationOriginalUrl(workflowId, i)}
+                  src={generationOriginalUrl(workflowId, output.id)}
+                  onerror={() => output.id && failed.add(output.id)}
                   alt=""
                   loading="lazy"
                   class="aspect-square w-full bg-dark-7 object-contain"
@@ -110,6 +117,9 @@
                 >
                   Blocked for the user
                 </span>
+                {#if output.id && failed.has(output.id)}
+                  <span class="text-xs text-red-300">The original didn't load; reload to try again.</span>
+                {/if}
               {:else}
                 {@const copy = unservedCopy(output.unserved)}
                 <span

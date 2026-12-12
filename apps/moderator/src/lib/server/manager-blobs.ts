@@ -104,9 +104,13 @@ export async function getBlobViews(
       out[id] = { status: answer.blob.url ? 'original' : 'withheld', ...answer.blob.meta };
     else if (answer?.kind === 'gone') out[id] = { status: 'gone', ...NO_META };
     else {
-      // The status only: a body could carry a link.
-      if (answer?.kind === 'refused')
-        void logToAxiom({ name: 'manager-blob-refused', type: 'warning', status: answer.status });
+      // The status only: a body could carry a link. No answer at all is a timeout, the budget running
+      // out, or an unconfigured credential.
+      void logToAxiom({
+        name: 'manager-blob-unreadable',
+        type: 'warning',
+        status: answer?.kind === 'refused' ? answer.status : null,
+      });
       out[id] = { status: 'unreadable', ...NO_META };
     }
   });
