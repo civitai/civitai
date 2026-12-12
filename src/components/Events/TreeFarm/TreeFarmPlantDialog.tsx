@@ -16,10 +16,7 @@ import { useCurrentUserRequired } from '~/hooks/useCurrentUser';
 import { showErrorNotification } from '~/utils/notifications';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { Currency } from '~/shared/utils/prisma/enums';
-import {
-  PRIVATE_TREE_ACCOUNT_TYPES,
-  PRIVATE_TREE_PRICE,
-} from '~/shared/constants/treefarm2026.constants';
+import { PRIVATE_TREE_ACCOUNT_TYPES } from '~/shared/constants/treefarm2026.constants';
 import { trpc } from '~/utils/trpc';
 import {
   clearPlantAttemptId,
@@ -42,7 +39,12 @@ export default function TreeFarmPlantDialog() {
   const [attempt, setAttempt] = useState(() =>
     loadPlantAttemptId(currentUser.id, PRIVATE_TREE_ACCOUNT_TYPES)
   );
+  const utils = trpc.useUtils();
+  const { data: price } = trpc.treeFarm.getPrivatePlantPrice.useQuery(undefined, {
+    refetchOnMount: 'always',
+  });
   const plant = trpc.treeFarm.plantPrivate.useMutation({
+    onSettled: () => utils.treeFarm.getPrivatePlantPrice.invalidate(),
     onSuccess: () =>
       clearPlantAttemptId(currentUser.id, PRIVATE_TREE_ACCOUNT_TYPES, attempt.attemptId),
     onError: (error) => {
@@ -70,7 +72,12 @@ export default function TreeFarmPlantDialog() {
     );
     // Kept on the attempt too, so "Finish planting" in this dialog resends it after a failure.
     setAttempt((current) => ({ ...current, accountType }));
-    plant.mutate({ attemptId: attempt.attemptId, accountType });
+    // A resumed plant continues its first try's charge, whatever the price now.
+    plant.mutate({
+      attemptId: attempt.attemptId,
+      accountType,
+      expectedPrice: attempt.resumed ? undefined : price?.price,
+    });
   };
   const planted = plant.data;
   const path = planted ? privateTreePath(planted.inviteCode) : null;
@@ -128,11 +135,23 @@ export default function TreeFarmPlantDialog() {
             >
               Finish planting
             </Button>
+          ) : price?.price === 0 ? (
+            <Button
+              onClick={submit}
+              loading={plant.isPending}
+              radius="xl"
+              color="green"
+              fullWidth
+              data-testid="tree-farm-plant"
+            >
+              Plant for free
+            </Button>
           ) : (
             <>
-              <BuzzPicker value={payWith} onChange={setPayWith} />
+              <BuzzPicker price={price?.price ?? 0} value={payWith} onChange={setPayWith} />
               <BuzzTransactionButton
-                buzzAmount={PRIVATE_TREE_PRICE}
+                buzzAmount={price?.price ?? 0}
+                disabled={!price}
                 exactAccountTypes={payWith === 'auto' ? PRIVATE_TREE_ACCOUNT_TYPES : [payWith]}
                 label="Plant"
                 loading={plant.isPending}
@@ -157,7 +176,15 @@ export default function TreeFarmPlantDialog() {
 type PayWith = 'auto' | BuzzSpendType;
 
 /** Which Buzz pays: Auto spends PRIVATE_TREE_ACCOUNT_TYPES in order, or one colour pays it all. */
-function BuzzPicker({ value, onChange }: { value: PayWith; onChange: (v: PayWith) => void }) {
+function BuzzPicker({
+  price,
+  value,
+  onChange,
+}: {
+  price: number;
+  value: PayWith;
+  onChange: (v: PayWith) => void;
+}) {
   const { data } = useQueryBuzz(PRIVATE_TREE_ACCOUNT_TYPES);
   return (
     <Radio.Group value={value} onChange={(v) => onChange(v as PayWith)} label="Pay with">
@@ -177,7 +204,7 @@ function BuzzPicker({ value, onChange }: { value: PayWith; onChange: (v: PayWith
         </Radio.Card>
         {PRIVATE_TREE_ACCOUNT_TYPES.map((type) => {
           const balance = data.accounts.find((a) => a.type === type)?.balance ?? 0;
-          const short = balance < PRIVATE_TREE_PRICE;
+          const short = balance < price;
           return (
             <Radio.Card
               key={type}

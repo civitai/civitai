@@ -17,7 +17,10 @@ import {
   readPrefixRefundState,
 } from '~/server/services/buzz-keyed-charge';
 import { refundAllLegsByPrefix } from '~/server/services/buzz-prefix-refund';
-import { createMultiAccountBuzzTransaction } from '~/server/services/buzz.service';
+import {
+  createMultiAccountBuzzTransaction,
+  getMultiAccountTransactionsByPrefix,
+} from '~/server/services/buzz.service';
 import {
   isPlacementBlocked,
   isPlacementSuspended,
@@ -47,11 +50,29 @@ export const PRIVATE_PLANTS_PER_DAY = 50;
 export const PRIVATE_PLANT_RESERVE = BUFFER_LOW_AT + 3;
 /** 16 characters of a 32-character alphabet: 80 bits, so a link can't be guessed. */
 const INVITE_CODE_LENGTH = 16;
+/** Serialises one player's plants, so two at once can't both take the free first tree. */
+const PRIVATE_PLANT_LOCK = 0x74ee0012;
 
 export const PRIVATE_STATUSES = ['private_open', 'private_full'] as const;
 
 export const plantChargePrefix = (userId: number, attemptId: string) =>
   `treeFarmPlant:${userId}:${attemptId}`;
+/** The plant key of a free tree: no charge is made under it, so the refund job skips it. */
+export const freePlantKey = (userId: number, attemptId: string) =>
+  `treeFarmPlantFree:${userId}:${attemptId}`;
+const isFreePlantKey = (key: string) => key.startsWith('treeFarmPlantFree:');
+
+/** A player's first private tree of the event is free; every one after costs PRIVATE_TREE_PRICE. */
+export async function getPrivateTreePrice(
+  userId: number,
+  db: Pick<typeof dbWrite, '$queryRaw'> = dbWrite
+): Promise<number> {
+  const [row] = await db.$queryRaw<{ planted: boolean }[]>`
+    SELECT EXISTS (SELECT 1 FROM "EventTree"
+                   WHERE event = ${EVENT} AND kind = 'private' AND "sponsorId" = ${userId}) AS planted
+  `;
+  return row?.planted ? PRIVATE_TREE_PRICE : 0;
+}
 
 type PlantedTree = { id: number; inviteCode: string };
 
@@ -98,19 +119,23 @@ export async function plantPrivateTree({
   isModerator,
   attemptId,
   accountType,
+  expectedPrice,
 }: {
   userId: number;
   isModerator?: boolean;
   attemptId: string;
+  /** The price the player was shown; a plant at another price is refused before anything moves. */
+  expectedPrice?: number;
   /** The one colour the player chose to pay with; unset spends PRIVATE_TREE_ACCOUNT_TYPES in order. */
   accountType?: BuzzSpendType;
 }): Promise<PlantedTree> {
   const prefix = plantChargePrefix(userId, attemptId);
+  const freeKey = freePlantKey(userId, attemptId);
   const context = { userId, amount: PRIVATE_TREE_PRICE };
 
   const findPlanted = async (db: Pick<typeof dbWrite, '$queryRaw'>) => {
     const [tree] = await db.$queryRaw<PlantedTree[]>`
-      SELECT id, "inviteCode" FROM "EventTree" WHERE "plantKey" = ${prefix}
+      SELECT id, "inviteCode" FROM "EventTree" WHERE "plantKey" IN (${prefix}, ${freeKey})
     `;
     return tree ?? null;
   };
@@ -154,6 +179,30 @@ export async function plantPrivateTree({
   const earlier = await findPlanted(dbWrite);
   if (earlier) return earlier;
   const inviteCode = await generateCleanCode(INVITE_CODE_LENGTH);
+  // A charge already held under this key (one made at an older price) takes the paid path, which
+  // refunds a charge that doesn't match the price now. A failed lookup throws: a 500 keeps the key.
+  const price = await getPrivateTreePrice(userId);
+  const held = (await getMultiAccountTransactionsByPrefix(prefix)).length > 0;
+  // Another tab may still say Free after the free tree was planted. Nothing is held, so a 400 is safe.
+  if (!held && expectedPrice !== undefined && expectedPrice !== price)
+    throw throwBadRequestError('The price of a tree has changed. Check it and try again');
+  if (!held && price === 0) {
+    await assertCanPlayTreeFarm(userId, isModerator);
+    await assertCanPlant(dbWrite, userId);
+    try {
+      return await dbWrite.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '3s'`);
+        return claimTree(tx, { userId, prefix: freeKey, inviteCode, free: true });
+      });
+    } catch (error) {
+      // A unique index refused it: a concurrent request on this key planted it, or one on another
+      // key took the sponsor's one active tree. Answer that as the refusal it is, not a 500.
+      const planted = await findPlanted(dbWrite);
+      if (planted) return planted;
+      if (!(error instanceof TRPCError)) await assertCanPlant(dbWrite, userId);
+      throw error;
+    }
+  }
   try {
     await assertCanPlayTreeFarm(userId, isModerator);
     await chargeByPrefix(prefix, context, {
@@ -215,11 +264,23 @@ export async function plantPrivateTree({
   }
 }
 
-/** On the charge key's transaction: takes a current-band ready tree for the sponsor. */
+/**
+ * On the charge key's transaction (or its own, for a free tree): takes a current-band ready tree
+ * for the sponsor. `free` is re-checked under the player's lock: a free plant that finds a tree
+ * the player planted since is refused, so only one plant can ever be free.
+ */
 async function claimTree(
   tx: Prisma.TransactionClient,
-  { userId, prefix, inviteCode }: { userId: number; prefix: string; inviteCode: string }
+  {
+    userId,
+    prefix,
+    inviteCode,
+    free = false,
+  }: { userId: number; prefix: string; inviteCode: string; free?: boolean }
 ): Promise<PlantedTree> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PRIVATE_PLANT_LOCK}::int, ${userId}::int)`;
+  if (free && (await getPrivateTreePrice(userId, tx)) !== 0)
+    throw throwBadRequestError('Your free tree is already planted. Try again to plant another');
   const band = skyBandAt();
   // A plant on another attempt key may have claimed or used up the day since the pre-charge check.
   await assertCanPlant(tx, userId, band);
@@ -326,14 +387,17 @@ export async function refundPrivatePlants(now = new Date(), { lineOn = true } = 
       `;
       if (!taken) continue;
       // Reverses each leg still unrefunded, so a part-refunded plant is finished, never skipped.
-      await refundAllLegsByPrefix({
-        externalTransactionIdPrefix: tree.plantKey,
-        description: ended
-          ? 'Tree Farm: your tree did not ship'
-          : 'Tree Farm: your tree was pulled',
-      });
+      // A free tree charged nothing and gives nothing back.
+      const free = isFreePlantKey(tree.plantKey);
+      if (!free)
+        await refundAllLegsByPrefix({
+          externalTransactionIdPrefix: tree.plantKey,
+          description: ended
+            ? 'Tree Farm: your tree did not ship'
+            : 'Tree Farm: your tree was pulled',
+        });
       await dbWrite.$executeRaw`UPDATE "EventTree" SET "refundedAt" = now() WHERE id = ${tree.id}`;
-      refunded++;
+      if (!free) refunded++;
     } catch (error) {
       logToAxiom({
         name: 'treefarm.private-refund',

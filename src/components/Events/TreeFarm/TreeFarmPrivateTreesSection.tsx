@@ -8,10 +8,7 @@ import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectio
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import {
-  PRIVATE_TREE_ACCOUNT_TYPES,
-  PRIVATE_TREE_PRICE,
-} from '~/shared/constants/treefarm2026.constants';
+import { PRIVATE_TREE_ACCOUNT_TYPES } from '~/shared/constants/treefarm2026.constants';
 import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
 import { TreeCard } from './TreeFarmLineSection';
@@ -34,6 +31,7 @@ export function TreeFarmPrivateTreesSection() {
   const openPlant = () =>
     openDialog(() => import('~/components/Events/TreeFarm/TreeFarmPlantDialog'), {});
   const { data = [] } = trpc.treeFarm.getMyPrivate.useQuery({ browsingLevel });
+  const { data: price } = trpc.treeFarm.getPrivatePlantPrice.useQuery();
   const trees = data.map((t) => t.tree);
   // Re-read when the trees change: a finished plant clears the key and adds its tree.
   useEffect(() => {
@@ -65,9 +63,14 @@ export function TreeFarmPrivateTreesSection() {
           >
             Finish planting
           </Button>
+        ) : price?.price === 0 ? (
+          <Button onClick={openPlant} radius="xl" color="green" data-testid="tree-farm-open-plant">
+            Plant a free tree
+          </Button>
         ) : (
           <BuzzTransactionButton
-            buzzAmount={PRIVATE_TREE_PRICE}
+            buzzAmount={price?.price ?? 0}
+            disabled={!price}
             exactAccountTypes={PRIVATE_TREE_ACCOUNT_TYPES}
             label="Plant a private tree"
             onPerformTransaction={openPlant}
