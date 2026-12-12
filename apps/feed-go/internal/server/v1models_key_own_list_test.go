@@ -79,7 +79,7 @@ func TestServeV1ModelsKeyOwnListNoSession(t *testing.T) {
 				resolver = oauthKeyResolver(t, c.row)
 			}
 			s.Resolver, s.V1ModelsServeCredential, s.V1AnswerUnknownKey, s.V1ListSignedIn = resolver, true, true, true
-			s.V1ModelsServeOAuthKey, s.V1ModelsServeKeyProvider = c.oauth, c.provider
+			s.V1ModelsServeKeyProvider, s.V1ModelsServeOAuthKey = c.provider, c.oauth
 			s.V1ModelsServeOwnList, s.RestScopeEnforce = c.ownList, "enforce"
 			setServerSwitch(s, "V1ModelsAnswerKeyOwnListNoSession", c.on)
 			// The route's own parse of the query (after the stubbed compute) reads `followed` alone from a
