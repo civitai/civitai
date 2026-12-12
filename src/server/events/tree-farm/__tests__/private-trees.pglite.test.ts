@@ -180,6 +180,7 @@ const {
   PRIVATE_TREE_MEMBER_CAP,
   freePlantKey,
   getPrivateTreePrice,
+  isPrivateFarmFullToday,
   joinPrivateTree,
   plantPrivateTree,
   refundPrivatePlants,
@@ -627,6 +628,16 @@ describe('planting (checks 2 and 3)', () => {
         PRIVATE_PLANTS_PER_DAY_KEY,
         JSON.stringify(value),
       ]);
+
+    it('shows the farm full exactly when a plant would be refused for the day', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      await storeCap(3);
+      await plantedToday(2);
+      expect(await isPrivateFarmFullToday()).toBe(false);
+      await plantedToday(1);
+      expect(await isPrivateFarmFullToday()).toBe(true);
+      await expect(plant()).rejects.toThrow('The farm has planted all it can today');
+    });
 
     it('allows the last plant under the default and refuses at it', async () => {
       await readyTrees(PRIVATE_PLANT_RESERVE + 2);

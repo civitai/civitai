@@ -4,6 +4,7 @@ import {
   loadPlantAttemptId,
   plantErrorSettled,
   savePlantAttemptId,
+  showFarmFull,
 } from '../tree-farm.plant-attempt';
 
 const memoryStore = () => {
@@ -113,5 +114,16 @@ describe('plantErrorSettled: only a BAD_REQUEST settles a plant', () => {
     [undefined, false],
   ])('%s -> %s', (code, settled) => {
     expect(plantErrorSettled(code)).toBe(settled);
+  });
+});
+
+// Whoever removes the resumed check: a resumed plant may hold a charge, and on a full day its
+// retry is the only thing that refunds it. Hiding the retry behind "Farm is full" strands it.
+describe('a resumed plant keeps its retry on a full farm', () => {
+  it('shows the farm full to a new plant and never to a resumed one', () => {
+    expect(showFarmFull(true, false)).toBe(true);
+    expect(showFarmFull(true, true)).toBe(false);
+    expect(showFarmFull(false, false)).toBe(false);
+    expect(showFarmFull(undefined, false)).toBe(false);
   });
 });
