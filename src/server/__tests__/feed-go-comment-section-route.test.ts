@@ -9,7 +9,7 @@
  * What is faked: the process boundaries only. The CommentV3 reads run on PGlite over the
  * comment-section seed; the image visibility read (loadKyselyDb) answers with the case's recorded rows
  * after its text and arguments are checked; Prisma (the model, image, post and article reads) answers
- * from the case's recorded calls, matched by their arguments (a post's `where` is getPostDetailVisibility,
+ * from the case's recorded calls, matched by their arguments (a post's `where` is getPostCommentsVisibility,
  * so a change to the post rule fails here; its clock, `new Date()`, is recorded as `"<now>"`); the cache
  * cluster (the shared redis mock) holds the case's entries, the same ones
  * feed-go reads: the viewer's hidden-preferences hash and the user caches. Masking reads the block lists

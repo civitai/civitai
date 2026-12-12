@@ -14,7 +14,7 @@ import { assertImageVisibleToViewer } from '~/server/services/image-visibility.s
 import { getModelVisibleToViewer } from '~/server/services/model-visibility.service';
 import { credentialViews, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
-  getPostDetailVisibility,
+  getPostCommentsVisibility,
   postDetailReader,
 } from '~/server/services/post-detail-visibility';
 import { assertPostTextVisible } from '~/server/services/post-viewer-visibility.service';
@@ -150,12 +150,16 @@ async function assertModelOpen(modelId: number, ctx: ProtectedContext) {
  * An unpublished article's comments are its owner's, moderators', and those of a viewer whose share
  * link for it still opens the draft (round 1's cookie, re-resolved on every call).
  */
-/** A post's thread is readable to whoever may open the post: the post detail rule. */
+/**
+ * A post's thread is readable to whoever may open the post: the post detail rule, less a post removed
+ * for a ToS violation or set to Private, which only its owner and moderators keep
+ * (getPostCommentsVisibility).
+ */
 async function assertPostCommentsVisible(postId: number, ctx: CommentReadContext) {
   const post = await dbRead.post.findFirst({
     where: {
       id: postId,
-      ...getPostDetailVisibility(postDetailReader(ctx.user, credentialViews(ctx))),
+      ...getPostCommentsVisibility(postDetailReader(ctx.user, credentialViews(ctx))),
     },
     select: { id: true },
   });
