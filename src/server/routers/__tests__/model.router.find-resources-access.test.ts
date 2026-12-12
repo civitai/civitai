@@ -5,8 +5,6 @@ import { OnboardingSteps } from '~/server/common/enums';
 import { modelRouter } from '~/server/routers/model.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-// getModels applies no browsing-level filter and selects the stored name; nothing in the app calls
-// this procedure, so it is moderator-only.
 const ctx = (user: object | null) =>
   ({
     user,
