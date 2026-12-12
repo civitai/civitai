@@ -19,7 +19,8 @@ import {
   uploadConsumerBlob,
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
-import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
+import { claimOnce } from '~/server/redis/claim-once';
+import { boundedClusterCall, takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { isDefiniteNotFound, resolveDownloadUrl } from '~/utils/delivery-worker';
 import { ModelStatus, ScanResultCode } from '~/shared/utils/prisma/enums';
 
@@ -394,11 +395,11 @@ const { virusScanResult: _pending, ...trainingDataOnLiveModelWhere } = pendingTr
 /**
  * Puts a zip that already has a verdict back to Pending, then submits it like a new one. `guard`
  * names the verdict it must still hold, so a row that changed since it was read (another zip, a
- * Danger, a newer scan) is left alone. Its self-heal counts start again.
+ * Danger, a newer scan) is left alone. Its attempt and extraction-failure counts start again.
  */
 async function resetAndSubmit(
   files: (PendingZip & { guard: Prisma.ModelFileWhereInput })[],
-  op: string
+  op: CountedOp
 ) {
   const reset: PendingZip[] = [];
   for (const { guard, ...file } of files) {
@@ -414,14 +415,17 @@ async function resetAndSubmit(
     // A run that stops between this reset and the claim leaves the zip Pending and never submitted,
     // which the Pending requeue picks up.
     reset.push(file);
-    await Promise.all([redis.del(healAttemptsKey(file)), redis.del(healUnreadableKey(file))]).catch(
-      (error) =>
-        logToAxiom({
-          type: 'warning',
-          ...safeError(error),
-          name: 'training-data-scan-requeue-uncleared',
-          fileId: file.id,
-        })
+    await Promise.all([
+      redis.del(healAttemptsKey(file)),
+      redis.del(healUnreadableKey(file)),
+      redis.del(extractionFailuresKey(file)),
+    ]).catch((error) =>
+      logToAxiom({
+        type: 'warning',
+        ...safeError(error),
+        name: 'training-data-scan-requeue-uncleared',
+        fileId: file.id,
+      })
     );
   }
   return claimAndSubmit(reset, op, { neverSubmitted: true });
@@ -568,7 +572,7 @@ export async function reverifyTrainingDataScans({
  */
 async function claimAndSubmit(
   files: PendingZip[],
-  op: string,
+  op: CountedOp,
   {
     neverSubmitted,
     onClaimed = async () => true,
@@ -605,8 +609,10 @@ async function claimAndSubmit(
         op,
         { quietUnreadable }
       );
-      if (outcome === 'submitted') submitted++;
-      else {
+      if (outcome === 'submitted') {
+        submitted++;
+        await countFor(healAttemptsKey(file));
+      } else {
         failed.push(file.id);
         failedBy[outcome === 'failed' ? 'error' : outcome].push(file.id);
       }
@@ -626,7 +632,10 @@ type FailedBy = Record<'unreadable' | 'skipped' | 'error', number[]>;
 
 /** Two waves at the copy concurrency. */
 export const HEAL_PAGE = 6;
-/** Accepted resubmits after the first submit before the zip is given up on. */
+/**
+ * Accepted resubmits after the first submit before the self-heal gives the zip up, from any of
+ * `SUBMIT_COUNTED_OPS`.
+ */
 const HEAL_MAX_RESUBMITS = 3;
 const HEAL_ATTEMPTS_TTL_SECONDS = 14 * 24 * 60 * 60;
 
@@ -643,15 +652,52 @@ const healAttemptsKey = (file: PendingZip) =>
   zipKey(REDIS_KEYS.TRAINING_DATA_SCAN.HEAL_ATTEMPTS, file);
 const healUnreadableKey = (file: PendingZip) =>
   zipKey(REDIS_KEYS.TRAINING_DATA_SCAN.HEAL_UNREADABLE, file);
+const extractionFailuresKey = (file: PendingZip) =>
+  zipKey(REDIS_KEYS.TRAINING_DATA_SCAN.EXTRACTION_FAILURES, file);
+
+type ZipCountKey = ReturnType<
+  typeof healAttemptsKey | typeof healUnreadableKey | typeof extractionFailuresKey
+>;
+
+async function countFor(key: ZipCountKey) {
+  try {
+    const count = await takeClusterWindowCount('countHealResubmit', key, HEAL_ATTEMPTS_TTL_SECONDS);
+    // takeClusterWindowCount sets the TTL only on a new key; without renewal, a count that grows
+    // about every 11 days would lapse before reaching its cap.
+    await boundedClusterCall('countHealResubmit', () =>
+      redis.expire(key, HEAL_ATTEMPTS_TTL_SECONDS)
+    );
+    return count;
+  } catch {
+    // A lost count only delays a give-up.
+    return undefined;
+  }
+}
 
 export const HEAL_OP = 'self-heal';
 
+/** The submit paths whose accepted submits count toward `HEAL_MAX_RESUBMITS`. */
+type CountedOp = typeof HEAL_OP | 'requeue' | 'requeue-given-up' | 'reverify';
+const SUBMIT_COUNTED_OPS: ReadonlySet<string> = new Set<CountedOp>([
+  HEAL_OP,
+  'requeue',
+  'requeue-given-up',
+  'reverify',
+]);
+
+const EXTRACTION_MAX_FAILURES = 2;
 /**
- * Moves a self-heal resubmit whose clean verdict could not be confirmed against the object off the
- * resubmit count and onto the unreadable one: it was answered, but by an object that doesn't hold
- * still. Once per workflow, so a callback delivered twice is counted once.
+ * What the scan webhook writes on a zip whose archive could not be listed `EXTRACTION_MAX_FAILURES`
+ * times. Not `TRAINING_DATA_SCAN_GAVE_UP`, so the givenUp requeue leaves it alone.
  */
-export async function uncountUnconfirmedResubmit({
+export const TRAINING_DATA_EXTRACTION_GAVE_UP = `The archive could not be listed after ${EXTRACTION_MAX_FAILURES} scans.`;
+
+/**
+ * Counts a scan whose clean virus verdict could not be proven because the zip's archive listing
+ * failed, once per workflow, and says whether the zip has now failed that many times. A count that
+ * can't be kept says no, and the zip stays Pending.
+ */
+export async function extractionFailedTooOften({
   fileId,
   url,
   workflowId,
@@ -660,6 +706,39 @@ export async function uncountUnconfirmedResubmit({
   url: string;
   workflowId: string;
 }) {
+  const key = extractionFailuresKey({ id: fileId, url, modelVersionId: 0 });
+  const once = `${REDIS_KEYS.TRAINING_DATA_SCAN.EXTRACTION_FAILURE_COUNTED}:${workflowId}` as const;
+  try {
+    const first = await boundedClusterCall('countExtractionFailure', () =>
+      claimOnce(once, HEAL_ATTEMPTS_TTL_SECONDS)
+    );
+    const count = first
+      ? await countFor(key)
+      : Number((await boundedClusterCall('countExtractionFailure', () => redis.get(key))) ?? 0);
+    return count !== undefined && count >= EXTRACTION_MAX_FAILURES;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Moves a counted resubmit whose clean verdict could not be confirmed against the object off the
+ * resubmit count and onto the unreadable one: it was answered, but by an object that doesn't hold
+ * still. Once per workflow, so a callback delivered twice is counted once. A submit `op` that was
+ * never counted is left alone.
+ */
+export async function uncountUnconfirmedResubmit({
+  fileId,
+  url,
+  workflowId,
+  op,
+}: {
+  fileId: number;
+  url: string;
+  workflowId: string;
+  op: unknown;
+}) {
+  if (typeof op !== 'string' || !SUBMIT_COUNTED_OPS.has(op)) return;
   const zip = { id: fileId, url, modelVersionId: 0 };
   const once = `${REDIS_KEYS.TRAINING_DATA_SCAN.HEAL_TAKEN_BACK}:${workflowId}` as const;
   try {
@@ -732,22 +811,9 @@ export async function healStalledTrainingDataScans() {
     },
     onSubmitted: async (file, outcome) => {
       if (outcome === 'skipped') skippedRuns++;
-      const key =
-        outcome === 'submitted'
-          ? healAttemptsKey(file)
-          : outcome === 'unreadable'
-          ? healUnreadableKey(file)
-          : undefined;
-      if (!key) return;
-      if (outcome === 'unreadable') unreadableRuns++;
-      try {
-        await takeClusterWindowCount('countHealResubmit', key, HEAL_ATTEMPTS_TTL_SECONDS);
-        // takeClusterWindowCount sets the TTL only on a new key; without renewal, counts the heal
-        // adds about every 11 days would lapse before reaching the cap.
-        await redis.expire(key, HEAL_ATTEMPTS_TTL_SECONDS);
-      } catch {
-        // An uncounted resubmit only allows one more.
-      }
+      if (outcome !== 'unreadable') return;
+      unreadableRuns++;
+      await countFor(healUnreadableKey(file));
     },
   });
   // Unreadable zips are logged once, when they are given up on; a skipped zip is not an outage.

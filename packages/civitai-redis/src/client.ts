@@ -3437,12 +3437,16 @@ const REDIS_KEYS_UNPREFIXED = {
     HQ_FILING: 'system:feedback:hq-filing',
   },
   TRAINING_DATA_SCAN: {
-    // Self-heal resubmits per zip — `system:training-data-scan:heal-attempts:${fileId}:${urlHash}`.
+    // Resubmits per zip, from any counted path — `system:training-data-scan:heal-attempts:${fileId}:${urlHash}`.
     HEAL_ATTEMPTS: 'system:training-data-scan:heal-attempts',
     // Definite "can't read the zip" answers per zip — same key shape.
     HEAL_UNREADABLE: 'system:training-data-scan:heal-unreadable',
-    // Self-heal workflows already taken back — `system:training-data-scan:heal-taken-back:${workflowId}`.
+    // Counted resubmit workflows already taken back — `system:training-data-scan:heal-taken-back:${workflowId}`.
     HEAL_TAKEN_BACK: 'system:training-data-scan:heal-taken-back',
+    // Scans whose archive listing failed, per zip — same key shape as HEAL_ATTEMPTS.
+    EXTRACTION_FAILURES: 'system:training-data-scan:extraction-failures',
+    // Workflows already counted there — `system:training-data-scan:extraction-failure-counted:${workflowId}`.
+    EXTRACTION_FAILURE_COUNTED: 'system:training-data-scan:extraction-failure-counted',
   },
   WEBHOOKS: {
     // Delivery ids already handled by the HQ task webhook — `webhooks:hq:processed:${webhookId}`.
