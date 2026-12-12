@@ -205,8 +205,8 @@ export type ImpersonationSubject = {
   forkOfListingId?: string | null;
   /**
    * The listing OWNER's account, read server-side from the user table — never from anything
-   * the author wrote in the listing. `null` when it could not be read: the model judgement then
-   * exempts nothing as the owner's brand (fail-closed).
+   * the author wrote in the listing. `null` when it could not be read: the owner is then not the
+   * official Civitai account, so Civitai branding is not exempted (fail-closed).
    */
   owner: ImpersonationOwner | null;
 };
@@ -344,7 +344,10 @@ const CIVITAI_SKELETON = impersonationSkeleton('Civitai');
  * A finding is reported above `info` ONLY when it names a specific real third-party brand or
  * person (`brand`) AND backs it with the listing text that uses it (`quote`) or a description of
  * the icon/cover elements that evoke it (`media`). The brand is NOT third-party when, by
- * skeleton, it equals the app's own name or slug, or the owner's username.
+ * skeleton, it equals the app's own name or slug.
+ *
+ * 🔴 The owner's USERNAME is deliberately not an exemption: it is picked at signup, so an account
+ * named "disney" (or after a real artist) would otherwise get that real brand held at info.
  *
  * 🔴 Civitai is the exception to the own-brand rule. A brand containing "Civitai" is the owner's
  * own only when the owner IS the official Civitai account (server-derived). For anyone else it is
@@ -372,8 +375,6 @@ export function modelFindingHeldAtInfo(
     brand === impersonationSkeleton(subject.slug)
   )
     return "the brand is the app's own name";
-  const username = subject.owner?.username ? impersonationSkeleton(subject.owner.username) : '';
-  if (username && brand === username) return "the brand is the owner's own account name";
   return null;
 }
 

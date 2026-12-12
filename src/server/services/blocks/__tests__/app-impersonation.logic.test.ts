@@ -348,26 +348,26 @@ describe('parseModelJudgement — above info ONLY for a named third-party brand 
     );
   });
 
-  it("🔴 the OWNER's username as the brand is held at info", () => {
-    expect(
-      one({ severity: 'medium', brand: 'Inkwell Studio', quote: 'by Inkwell Studio' })
-    ).toEqual({
-      severity: 'info',
-      evidence: [
-        'check: model-judgement',
-        'brand: Inkwell Studio',
-        'quote: by Inkwell Studio',
-        "held at info (model rated medium): the brand is the owner's own account name",
-      ],
+  it("🔴 the OWNER's username is NOT an exemption: an account named after a real brand stays flagged", () => {
+    // A username is picked at signup, so an account called "disney" selling Disney stories must
+    // not get the real brand held at info.
+    const brandNamedAccount = subject({
+      name: 'Princess Story Time',
+      slug: 'princess-story-time',
+      owner: { username: 'disney', isOfficialCivitai: false },
     });
-  });
-
-  it('an unreadable owner exempts nothing as the owner brand (fail-closed)', () => {
-    const noOwner = subject({ name: 'Moonlit Palette', slug: 'moonlit-palette-app', owner: null });
     expect(
-      one({ severity: 'medium', brand: 'Inkwell Studio', quote: 'by Inkwell Studio' }, noOwner)
-        .severity
-    ).toBe('medium');
+      one(
+        { severity: 'medium', brand: 'Disney', quote: 'Disney Princess Stories' },
+        brandNamedAccount
+      )
+    ).toEqual({
+      severity: 'medium',
+      evidence: ['check: model-judgement', 'brand: Disney', 'quote: Disney Princess Stories'],
+    });
+    expect(
+      one({ severity: 'high', brand: 'Inkwell Studio', quote: 'by Inkwell Studio' }).severity
+    ).toBe('high');
   });
 
   it('a brand that merely CONTAINS the app name is still a third party', () => {
