@@ -33,6 +33,8 @@ const { ledger } = vi.hoisted(() => {
     afterCharge: null as null | (() => Promise<unknown>),
     /** Runs on a held-legs lookup: before a free plant claims its tree. */
     onList: null as null | (() => Promise<unknown>),
+    /** The next held-legs lookup sees nothing: the read lagging a committed charge. */
+    lagOnce: false,
     charges: 0,
     refunds: 0,
     /** The colours the last new charge was allowed to spend. */
@@ -42,6 +44,7 @@ const { ledger } = vi.hoisted(() => {
       ledger.chargedFrom = null;
       ledger.afterCharge = null;
       ledger.onList = null;
+      ledger.lagOnce = false;
       ledger.charges = 0;
       ledger.refunds = 0;
     },
@@ -100,6 +103,7 @@ vi.mock('@civitai/buzz', async (importOriginal) => {
         externalTransactionIdPrefix: string;
       }) {
         await ledger.onList?.();
+        if (ledger.lagOnce) return (ledger.lagOnce = false), [];
         return legs(externalTransactionIdPrefix).map((t) => ({
           ...leg(t),
           externalTransactionId: t.externalTransactionId,
@@ -773,6 +777,29 @@ describe('the first private tree is free', () => {
 
     await plant('new');
     expect(ledger.charges).toBe(0);
+  });
+
+  it('refunds a held charge a lagging read missed, once the free tree is planted', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 2);
+    const held = `treeFarmPlant:${SPONSOR}:lagged:yellow`;
+    ledger.txs.set(held, {
+      transactionId: 'tx-lagged',
+      externalTransactionId: held,
+      from: SPONSOR,
+      amount: 1000,
+    });
+    ledger.lagOnce = true;
+    await plant('lagged');
+    expect(ledger.txs.has('refund-tx-lagged')).toBe(true);
+    expect(ledger.charges).toBe(0);
+  });
+
+  it('refuses a muted player their free tree, with nothing planted or charged', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 2);
+    await h.pg.exec(`UPDATE "User" SET muted = true WHERE id = ${SPONSOR}`);
+    await expect(plant('muted')).rejects.toThrow("can't hang ornaments");
+    expect(ledger.charges).toBe(0);
+    expect(await rows(`SELECT id FROM "EventTree" WHERE kind = 'private'`)).toEqual([]);
   });
 
   // The one case the one-active-tree rule can't catch: another request's free tree is planted and

@@ -190,10 +190,22 @@ export async function plantPrivateTree({
     await assertCanPlayTreeFarm(userId, isModerator);
     await assertCanPlant(dbWrite, userId);
     try {
-      return await dbWrite.$transaction(async (tx) => {
+      const planted = await dbWrite.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '3s'`);
         return claimTree(tx, { userId, prefix: freeKey, inviteCode, free: true });
       });
+      // The held-legs read can lag a charge an older request made under this key: once the free
+      // tree answers the key, nothing else would refund it. No legs is a no-op.
+      await refund().catch((error) =>
+        logToAxiom({
+          name: 'tree-farm-plant-charge-with-no-tree',
+          type: 'warning',
+          message: 'free plant could not clear its key',
+          userId,
+          payload: { externalTransactionIdPrefix: prefix, error: (error as Error).message },
+        })
+      );
+      return planted;
     } catch (error) {
       // A unique index refused it: a concurrent request on this key planted it, or one on another
       // key took the sponsor's one active tree. Answer that as the refusal it is, not a 500.
