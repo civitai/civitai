@@ -1,5 +1,10 @@
 import { fail, type RequestEvent } from '@sveltejs/kit';
-import { BLOB_ACTIONS, blockedByCeiling, isReviewVerdict } from '$lib/blob-actions';
+import {
+  BLOB_ACTIONS,
+  blockedByCeiling,
+  isReviewVerdict,
+  type BlobAction,
+} from '$lib/blob-actions';
 import { logToAxiom } from './axiom';
 import { releaseBlobCeiling, reviewBlob, type BlobWriteResult } from './blob-actions';
 import { getBlobViews } from './manager-blobs';
@@ -14,13 +19,13 @@ type Event = RequestEvent<{ workflowId: string }>;
  * moderator is signed in to the orchestrator (the write is theirs). The blob id is the form's; which
  * workflow it must belong to is the route's.
  */
-async function target(event: Event) {
+async function target(event: Event, action: BlobAction) {
   const form = await event.request.formData();
   const raw = form.get('blobId');
   const blobId = typeof raw === 'string' ? raw : '';
   // Every refusal carries the blob id, so the tile that asked shows it.
   const refuse = (status: number, error: string) => ({ refused: fail(status, { error, blobId }) });
-  if (!BLOB_ACTIONS.ready) return refuse(409, BLOB_ACTIONS.waitingNote);
+  if (!BLOB_ACTIONS[action].ready) return refuse(409, BLOB_ACTIONS[action].note);
   const resolved = await resolveWithheldOutput(
     event.params.workflowId,
     blobId,
@@ -55,7 +60,7 @@ function settle(event: Event, action: string, blobId: string, result: BlobWriteR
 
 /** Clear the inherited ceiling on an output it holds back. */
 export async function releaseAction(event: Event) {
-  const t = await target(event);
+  const t = await target(event, 'release');
   if ('refused' in t) return t.refused;
   if (!blockedByCeiling(t.view.nsfwLevel, t.view.nsfwCeiling))
     return fail(409, { error: 'Its ceiling does not hold this output back.', blobId: t.blobId });
@@ -64,7 +69,7 @@ export async function releaseAction(event: Event) {
 
 /** Record a review verdict on an output. */
 export async function reviewAction(event: Event) {
-  const t = await target(event);
+  const t = await target(event, 'review');
   if ('refused' in t) return t.refused;
   const verdict = t.form.get('verdict');
   if (!isReviewVerdict(verdict)) return fail(400, { error: 'Pick a verdict.', blobId: t.blobId });

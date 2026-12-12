@@ -8,13 +8,16 @@ import { orchestratorNsfwSeverity } from '@civitai/shared/orchestrator-nsfw-leve
  * validation errors (no manager spec is published): `PATCH /v1/manager/blobs/{id}` takes
  * `UpdateBlobRequest { nsfwCeiling: NSFWLevel | null }`, and `PUT …/review` takes
  * `SetReviewRequest { verdict: BlobReviewVerdict }` with verdicts unreviewed, csam, notCsam, flagged.
- * No note field exists. Off until a first live test is approved; then set `ready`.
+ * No note field exists. Each action is off until its own `ready` is set.
  */
-export const BLOB_ACTIONS = {
-  ready: false,
-  /** Shown on the disabled controls while `ready` is false. */
-  waitingNote: 'Waiting on a first live test',
-} as const;
+export const BLOB_ACTIONS: Record<'release' | 'review', { ready: boolean; note: string }> = {
+  release: { ready: false, note: 'Waiting on a first live test' },
+  // `flagged` and `notCsam` are child-safety review verdicts: what each triggers downstream is the
+  // orchestrator owner's to confirm before any of them is sent from here.
+  review: { ready: false, note: 'Waiting on the orchestrator owner: what each verdict triggers' },
+};
+
+export type BlobAction = keyof typeof BLOB_ACTIONS;
 
 /** Changing an output's rating has no orchestrator route (`UpdateBlobRequest` has no level field). */
 export const RERATE_NOTE = 'Needs orchestrator support';

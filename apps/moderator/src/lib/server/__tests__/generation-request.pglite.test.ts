@@ -33,6 +33,10 @@ const { asService } = await import('../user-workflows.service');
 const { extractWorkflowId } = await import('../generation-request');
 const { load, actions } = await import('../../../routes/generation/[workflowId]/+page.server');
 const { BLOB_ACTIONS } = await import('$lib/blob-actions');
+const setReady = (ready: boolean) => {
+  BLOB_ACTIONS.release.ready = ready;
+  BLOB_ACTIONS.review.ready = ready;
+};
 const { GET: originalGET } = await import(
   '../../../routes/api/generation-original/[workflowId]/[blobId]/+server'
 );
@@ -464,7 +468,7 @@ describe('writes on an output', () => {
     });
   });
   afterEach(() => {
-    (BLOB_ACTIONS as { ready: boolean }).ready = false;
+    setReady(false);
   });
 
   const act = (
@@ -486,13 +490,21 @@ describe('writes on an output', () => {
   const writes = () =>
     fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH' || init?.method === 'PUT');
 
+  it('keeps each action behind its own switch', async () => {
+    BLOB_ACTIONS.release.ready = true;
+    expect(await act('review', { blobId: 'withheld.png', verdict: 'notCsam' })).toMatchObject({
+      status: 409,
+    });
+    expect(writes()).toEqual([]);
+  });
+
   it('refuses every write while the actions are off, and calls nothing', async () => {
     expect(await act('release', { blobId: 'served-blocked.png' })).toMatchObject({ status: 409 });
     expect(writes()).toEqual([]);
   });
 
   it('refuses a moderator without the moderate permission', async () => {
-    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    setReady(true);
     const res = await act(
       'release',
       { blobId: 'served-blocked.png' },
@@ -503,7 +515,7 @@ describe('writes on an output', () => {
   });
 
   it('releases a ceiling-held output as the moderator, clearing only the ceiling', async () => {
-    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    setReady(true);
     expect(await act('release', { blobId: 'served-blocked.png' })).toMatchObject({
       done: 'release',
     });
@@ -517,20 +529,20 @@ describe('writes on an output', () => {
   });
 
   it('refuses to release an output its ceiling does not hold back', async () => {
-    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    setReady(true);
     expect(await act('release', { blobId: 'withheld.png' })).toMatchObject({ status: 409 });
     expect(writes()).toEqual([]);
   });
 
   it("refuses a blob that is not one of this request's withheld outputs", async () => {
-    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    setReady(true);
     for (const blobId of ['shown.png', 'someone-elses.png'])
       expect(await act('review', { blobId, verdict: 'notCsam' })).toMatchObject({ status: 404 });
     expect(writes()).toEqual([]);
   });
 
   it('refuses a blob whose own record says CSAM-reviewed or prohibited, whatever the workflow said', async () => {
-    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    setReady(true);
     blobMeta['withheld.png'] = { 'nsfw-level': 'PG', review: 'csam' };
     blobMeta['served-blocked.png'] = { 'blocked-reason': 'Child Sexual - Realistic' };
     try {
@@ -554,7 +566,7 @@ describe('writes on an output', () => {
   });
 
   it('records a review verdict as the moderator, and never a CSAM verdict', async () => {
-    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    setReady(true);
     expect(await act('review', { blobId: 'withheld.png', verdict: 'csam' })).toMatchObject({
       status: 400,
     });

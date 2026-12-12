@@ -9,6 +9,7 @@
   } from '@civitai/shared/orchestrator-nsfw-level';
   import {
     BLOB_ACTIONS,
+    type BlobAction,
     blockedByCeiling,
     RERATE_NOTE,
     REVIEW_VERDICT_LABELS,
@@ -20,14 +21,13 @@
 
   // What a moderator can do to one withheld output. Rating has no orchestrator route yet, so its
   // picker is shown, disabled. Release and review go to the orchestrator as the moderator, each behind
-  // a confirm and `generation.output.moderate`, and only once `BLOB_ACTIONS.ready` is set.
+  // a confirm and `generation.output.moderate`, and each only once its own `BLOB_ACTIONS` entry is ready.
   let { blobId, view }: { blobId: string; view: BlobView } = $props();
 
   const canModerate = $derived(!!page.data.grants?.['generation.output.moderate']);
-  const enabled = $derived(BLOB_ACTIONS.ready && canModerate);
-  const why = $derived(
-    !BLOB_ACTIONS.ready ? BLOB_ACTIONS.waitingNote : denied('generation.output.moderate')
-  );
+  const why = (action: BlobAction) =>
+    !BLOB_ACTIONS[action].ready ? BLOB_ACTIONS[action].note : denied('generation.output.moderate');
+  const enabled = (action: BlobAction) => BLOB_ACTIONS[action].ready && canModerate;
   const level = $derived(view.nsfwLevel?.toLowerCase() ?? '');
   const ceilingHolds = $derived(blockedByCeiling(view.nsfwLevel, view.nsfwCeiling));
 
@@ -84,11 +84,12 @@
         type="submit"
         size="sm"
         variant="outline"
-        disabled={!enabled || release.submitting}
-        title={enabled ? undefined : why}
+        disabled={!enabled('release') || release.submitting}
+        title={enabled('release') ? undefined : why('release')}
       >
         Release (clear the {view.nsfwCeiling} ceiling)
       </Button>
+      {#if !enabled('release')}<p class="mt-1 text-[11px] text-dark-2">{why('release')}</p>{/if}
       {#if release.error}<p class="mt-1 text-red-300">{release.error}</p>{/if}
     </form>
   {/if}
@@ -104,16 +105,16 @@
           value={verdict}
           size="sm"
           variant="outline"
-          disabled={!enabled || review.submitting}
-          title={enabled ? undefined : why}
+          disabled={!enabled('review') || review.submitting}
+          title={enabled('review') ? undefined : why('review')}
         >
           {REVIEW_VERDICT_LABELS[verdict]}
         </Button>
       {/each}
     </div>
+    {#if !enabled('review')}<p class="mt-1 text-[11px] text-dark-2">{why('review')}</p>{/if}
     {#if review.error}<p class="mt-1 text-red-300">{review.error}</p>{/if}
   </form>
 
-  {#if !enabled}<p class="text-[11px] text-dark-2">{why}</p>{/if}
   {#if done}<p class="text-emerald-300">{done}</p>{/if}
 </div>
