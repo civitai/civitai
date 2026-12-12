@@ -4,9 +4,9 @@ import { yue2Steps } from '~/shared/constants/yue2.constants';
 import { createMusicConceptStep } from '../music-concept';
 import { defineHandler } from '../handlers/handler-factory';
 import type { StepInput } from '../handlers';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export const createYuE2Input = defineHandler<EcosystemData<'YuE2'>, StepInput[]>((data) => {
+export const createYuE2Input = defineHandler<SurfaceData<'YuE2'>, StepInput[]>((data) => {
   const shared = {
     ...(data.instrumental ? { instrumental: true } : {}),
     maxDuration: data.duration,

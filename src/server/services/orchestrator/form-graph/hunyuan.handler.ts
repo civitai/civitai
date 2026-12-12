@@ -3,9 +3,9 @@
 import type { HunyuanVdeoGenInput, VideoGenStepTemplate } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export const createHunyuanInput = defineHandler<EcosystemData<'HyV1'>, [VideoGenStepTemplate]>(
+export const createHunyuanInput = defineHandler<SurfaceData<'HyV1'>, [VideoGenStepTemplate]>(
   (data, ctx) => {
     const loras: { air: string; strength: number }[] = [];
     for (const resource of data.resources ?? []) {

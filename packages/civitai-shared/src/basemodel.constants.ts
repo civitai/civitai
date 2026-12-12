@@ -1156,6 +1156,12 @@ export const SELF_HOSTED_ECOSYSTEM_KEYS = [
   // Trellis2ImageTo3dComfyPolyGenInput (3D; Pixal3D + Trellis.2 are modelVersions of trellis2)
   'Pixal3D',
   'Trellis2',
+  // ComfyBoogu*, ComfyMageFlow4b*, ComfyKrea2* (Krea 2's medium and large tiers are fal)
+  'Boogu',
+  'MageFlow',
+  'Krea2',
+  // HunyuanVdeoGenInput (engine hunyuan)
+  'HyV1',
 ] as const;
 
 const selfHostedEcosystemKeySet = new Set<string>(SELF_HOSTED_ECOSYSTEM_KEYS);
@@ -1433,9 +1439,6 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // Boogu - checkpoint and LORA (training upcoming per orchestrator)
   { ecosystemId: ECO.Boogu, supportType: 'generation', modelTypes: checkpointAndLora },
-
-  // LTXV - checkpoint only (parent ecosystem)
-  { ecosystemId: ECO.LTXV, supportType: 'generation', modelTypes: checkpointOnly },
 
   // LTXV2 - checkpoint and LORA
   { ecosystemId: ECO.LTXV2, supportType: 'generation', modelTypes: checkpointAndLora },

@@ -11,7 +11,7 @@ const EXT: GenerationCtx = {
 
 const storeOn = (workflow: string) => {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow, ecosystem: 'Tripo' });
+  store.set({ workflow, baseModel: 'Tripo' });
   return store;
 };
 

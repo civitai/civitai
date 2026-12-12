@@ -37,7 +37,7 @@ const renderRow = (
         onChange={onChange}
         onBack={onBack}
         modes={modes}
-        ecosystemInput={<div>Ecosystem</div>}
+        baseModelInput={<div>Ecosystem</div>}
       />
       <GenerationSetupModel>
         <div>Model card</div>
@@ -72,7 +72,7 @@ describe('WorkflowRow', () => {
           { label: 'Text', value: 'txt2vid' },
           { label: 'Image', value: 'img2vid' },
         ]}
-        ecosystemInput={<div>Ecosystem</div>}
+        baseModelInput={<div>Ecosystem</div>}
       />
     );
 
@@ -90,7 +90,7 @@ describe('WorkflowRow', () => {
         workflow="img2img"
         onChange={vi.fn()}
         modes={[]}
-        ecosystemInput={<div>Ecosystem</div>}
+        baseModelInput={<div>Ecosystem</div>}
       />
     );
 

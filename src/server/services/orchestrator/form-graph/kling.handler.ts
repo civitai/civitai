@@ -10,9 +10,9 @@ import type {
 import { removeEmpty } from '~/utils/object-helpers';
 import { klingVersionIds } from '~/shared/generation/version-ids';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-type KlingData = EcosystemData<'Kling'>;
+type KlingData = SurfaceData<'Kling'>;
 type KlingLegacyData = Extract<KlingData, { klingVersion: 'legacy' }>;
 type KlingV3Data = Extract<KlingData, { klingVersion: 'v3' }>;
 type KlingV4Data = Extract<KlingData, { klingVersion: 'v4' }>;

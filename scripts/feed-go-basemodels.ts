@@ -2,7 +2,8 @@
  * The base-model facts the Go feed service's `model.getAll` port reads (apps/feed-go, DESIGN.md §14),
  * as Node's own functions answer them: which model types each base model (and ecosystem key) can
  * generate, which base models are model-locked or mature-restricted on model surfaces, which ecosystem
- * keys a generation gate rule names to reach each base model (the `model.getAssociatedResourcesCardData`
+ * keys an older generation gate rule (one without base models) names to reach each base model (the
+ * `model.getAssociatedResourcesCardData`
  * port's canGenerate), and the level and version-flag constants. Built by CALLING the functions over every name and model type, not by
  * reading the tables they consult, so a change to how they decide is caught too.
  *
@@ -28,7 +29,7 @@ import {
 import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
 import { nonCommercialBaseModels } from '~/server/common/constants';
 import { isMatureRestricted } from '~/shared/constants/basemodel.constants';
-import { isTargetedBy } from '~/shared/generation/gates';
+import { targetBaseModels } from '~/shared/generation/gates';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   allBrowsingLevelsFlag,
@@ -53,18 +54,14 @@ export function buildFeedGoBaseModels() {
     const types = modelTypes.filter((type) => isBaseModelGenerationSupported(name, type));
     if (types.length) generation[name] = types;
   }
-  // isTargetedBy (getResourceCanGenerate's hidden gate test), asked for every name and every
-  // ecosystem key: the keys an ecosystem target must hold to reach a version on that base model. A
-  // base model it is not asked about (not a record name) is never targeted by an ecosystem.
+  // targetBaseModels (what getResourceCanGenerate's hidden gate test reads an older rule as), asked
+  // for every ecosystem key: the keys a rule without base models must hold to reach a version on
+  // that base model. A base model it is not asked about (not a record name) is never reached.
   const ecosystemKeys = [...new Set(ecosystems.map((e) => e.key))].sort();
-  const noVersions = new Set<number>();
   const gateEcosystems: Record<string, string[]> = {};
   for (const name of names) {
     const keys = ecosystemKeys.filter((key) =>
-      isTargetedBy(
-        { id: 0, baseModel: name },
-        { versionIds: noVersions, ecosystems: new Set([key]) }
-      )
+      targetBaseModels({ ecosystems: [key] }).includes(name)
     );
     if (keys.length) gateEcosystems[name] = keys;
   }

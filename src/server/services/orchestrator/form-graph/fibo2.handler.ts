@@ -11,9 +11,9 @@ import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export const createFibo2Input = defineHandler<EcosystemData<'Fibo2'>, [ImageGenStepTemplate]>(
+export const createFibo2Input = defineHandler<SurfaceData<'Fibo2'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     const shared = {
       engine: 'comfy' as const,

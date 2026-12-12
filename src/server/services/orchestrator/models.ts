@@ -20,8 +20,13 @@ import {
 } from '~/server/utils/resource-air';
 import { modelFileScanAir, type ModelFileScanAirInput } from '~/shared/utils/model-file-scan-air';
 import { Prisma } from '@prisma/client';
-import { gatingTargets, isTargetedBy, type GateRule } from '~/shared/generation/gates';
-import { baseModelByName } from '~/shared/constants/basemodel.constants';
+import {
+  gatingTargets,
+  isTargetedBy,
+  targetBaseModels,
+  type GateRule,
+} from '~/shared/generation/gates';
+import { allBaseModels } from '@civitai/shared/basemodel2';
 import type { LastKnownRead } from '~/server/services/generation/last-known-good';
 
 export async function getModelClient({
@@ -132,17 +137,17 @@ export async function invalidateOrchestratorVersionsOrThrow(versionIds: number[]
 
 /**
  * The versions whose cached orchestrator answer a gate rule change makes stale: the versions the
- * rules name, and alias versions whose target the rules name by id or by ecosystem (an alias's own
+ * rules name, and alias versions whose target the rules name by id or by base model (an alias's own
  * AIR carries its own ecosystem, so an ecosystem clear never reaches it).
  */
 export async function gateChangeVersionIds(rules: (GateRule | undefined)[]): Promise<number[]> {
-  const targets = { ecosystems: new Set<string>(), versionIds: new Set<number>() };
+  const targets = { baseModels: new Set<string>(), versionIds: new Set<number>() };
   for (const rule of rules) {
     if (!rule) continue;
-    rule.ecosystems.forEach((e) => targets.ecosystems.add(e));
+    targetBaseModels(rule).forEach((b) => targets.baseModels.add(b));
     rule.modelVersionIds.forEach((id) => targets.versionIds.add(id));
   }
-  if (!targets.ecosystems.size && !targets.versionIds.size) return [];
+  if (!targets.baseModels.size && !targets.versionIds.size) return [];
   const aliases = await dbRead.$queryRaw<
     { id: number; targetId: number; targetBaseModel: string }[]
   >(
@@ -166,7 +171,8 @@ export async function gateChangeVersionIds(rules: (GateRule | undefined)[]): Pro
  */
 export function gatedBaseModelNames(rules: GateRule[]): string[] {
   const targets = gatingTargets(rules);
-  return [...baseModelByName.keys()]
+  return allBaseModels
+    .map((b) => b.key)
     .filter((baseModel) => isTargetedBy({ id: 0, baseModel }, targets))
     .sort();
 }

@@ -4,9 +4,9 @@ import { useGenerationConfig } from '~/components/ImageGeneration/GenerationForm
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
   filterWorkflowsByFeatureFlags,
-  filterWorkflowsByGatedEcosystems,
   getAllWorkflowsGrouped,
 } from '~/shared/generation/config/workflows';
+import { filterWorkflowsByHiddenBaseModels } from '~/shared/generation/config/workflow-availability';
 import { mergeGateStates, rulesToStates, type GateItemState } from '~/shared/generation/gates';
 
 /**
@@ -16,7 +16,7 @@ import { mergeGateStates, rulesToStates, type GateItemState } from '~/shared/gen
 
 /**
  * Workflows grouped by output category, with the two list-level filters
- * applied: options whose backing ecosystems are ALL hidden by a gate rule, and
+ * applied: options whose base models are ALL hidden by a gate rule, and
  * options behind a feature flag this user does not have.
  */
 export function useAvailableWorkflowGroups() {
@@ -24,12 +24,12 @@ export function useAvailableWorkflowGroups() {
   const features = useFeatureFlags();
 
   return useMemo(() => {
-    const hiddenEcosystems = new Set<string>();
-    for (const [key, rule] of rulesToStates(gateRules).ecosystems)
-      if (rule.state === 'hidden') hiddenEcosystems.add(key);
+    const hiddenBaseModels = new Set<string>();
+    for (const [key, rule] of rulesToStates(gateRules).baseModels)
+      if (rule.state === 'hidden') hiddenBaseModels.add(key);
 
     return filterWorkflowsByFeatureFlags(
-      filterWorkflowsByGatedEcosystems(getAllWorkflowsGrouped(), hiddenEcosystems),
+      filterWorkflowsByHiddenBaseModels(getAllWorkflowsGrouped(), hiddenBaseModels),
       features as unknown as Record<string, boolean | undefined>
     );
   }, [gateRules, features]);

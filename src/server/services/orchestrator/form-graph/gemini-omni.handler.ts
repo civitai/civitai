@@ -8,10 +8,10 @@ import {
   geminiOmniModelOf,
 } from '~/shared/form-graph/generation/video/gemini-omni.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 export const createGeminiOmniInput = defineHandler<
-  EcosystemData<'GeminiOmni'>,
+  SurfaceData<'GeminiOmni'>,
   [VideoGenStepTemplate]
 >((data) => {
   const images = data.images ?? [];

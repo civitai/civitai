@@ -17,23 +17,23 @@ const state = (store: ReturnType<typeof makeStore>) =>
 describe('Create on /music opens the music generator', () => {
   it('switches a video generator to music', () => {
     const store = makeStore();
-    store.set({ workflow: 'img2vid', ecosystem: 'WanVideo' });
+    store.set({ workflow: 'img2vid', baseModel: 'Wan Video 14B i2v 720p' });
     applyGenerationData(store, MUSIC_GENERATOR_DATA);
     expect(state(store).workflow).toBe('txt2music');
   });
 
   it('brings back the music model used last', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2music', ecosystem: 'MiniMaxMusic3' });
-    store.set({ workflow: 'txt2img', ecosystem: 'Flux1' });
+    store.set({ workflow: 'txt2music', baseModel: 'MiniMax Music 3' });
+    store.set({ workflow: 'txt2img', baseModel: 'Flux.1 D' });
     applyGenerationData(store, MUSIC_GENERATOR_DATA);
-    expect(state(store)).toMatchObject({ workflow: 'txt2music', ecosystem: 'MiniMaxMusic3' });
+    expect(state(store)).toMatchObject({ workflow: 'txt2music', baseModel: 'MiniMax Music 3' });
   });
 
   it('leaves an open music generator as it is', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2music', ecosystem: 'Ace' });
+    store.set({ workflow: 'txt2music', baseModel: 'ACE Audio' });
     applyGenerationData(store, MUSIC_GENERATOR_DATA);
-    expect(state(store)).toMatchObject({ workflow: 'txt2music', ecosystem: 'Ace' });
+    expect(state(store)).toMatchObject({ workflow: 'txt2music', baseModel: 'ACE Audio' });
   });
 });

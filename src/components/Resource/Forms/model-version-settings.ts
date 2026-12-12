@@ -3,21 +3,20 @@ import type { ModelVersionUpsertInput } from '~/server/schema/model-version.sche
 type Settings = ModelVersionUpsertInput['settings'];
 
 /**
- * Each recommended-settings block belongs to one model type and one opted-in ecosystem, and the
- * editor renders only the blocks that apply. A value left in the form from a template, a stale
- * draft or a base-model change is a leftover, not a choice: sent as-is, the server refuses the
- * whole save, so the blocks the editor did not render are dropped here.
+ * Drops the settings blocks the editor did not render. A value left in the form by a template, a
+ * stale draft or a base-model change is a leftover, not a choice, and the server refuses the whole
+ * save on it.
  */
 export function scopeRecommendedSettings(
   settings: Settings,
-  rendered: { turboSection: boolean; turboLoraPicker: boolean }
+  rendered: { samplingModeSection: boolean }
 ): Settings {
   if (!settings) return settings;
+  const samplingMode = rendered.samplingModeSection ? settings.samplingMode : undefined;
   return {
     ...settings,
-    generation: rendered.turboLoraPicker
-      ? { turboLora: settings.generation?.turboLora }
-      : undefined,
-    turbo: rendered.turboSection ? settings.turbo : undefined,
+    samplingMode,
+    sampling: samplingMode ? settings.sampling : undefined,
+    turbo: undefined,
   };
 }

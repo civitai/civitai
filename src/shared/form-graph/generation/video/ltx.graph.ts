@@ -1,7 +1,7 @@
 import { branch, defFamily, defineGraph } from 'form-graph';
 import { isWorkflowOrVariant } from '~/shared/generation/config/workflows';
 import { checkpointDef, type VersionGroup } from '../checkpoint';
-import { effectiveEcosystemOf } from '../reconcile';
+import { effectiveBaseModelOf } from '../reconcile';
 import {
   SEED,
   aspectRatioDef,
@@ -16,13 +16,13 @@ import {
   type ImageEntry,
   refusingRangeDef,
 } from '../defs';
-import { familyScope, textBlock, type FamilyExt, narrowEcosystem } from '../shared';
+import { familyScope, textBlock, type FamilyExt, narrowKey } from '../shared';
 
 /**
  * LTX (LTXV2 + LTXV23 + LTXV25). The three versions share one `shared` graph and
  * branch on a TAGGED key: the picked member's key is stamped into state as
  * `ltxVersion`, which is what makes the state union discriminable. The
- * ecosystem-switching behaviour is a rule on the hub, not here.
+ * base model switching behaviour is a rule on the hub, not here.
  */
 
 const LTXV2_DEV_ID = 2578325;
@@ -31,11 +31,11 @@ const LTXV23_DEV_ID = 2749908;
 const LTXV23_DISTILLED_ID = 2749948;
 const LTXV25_DEV_ID = 3220143;
 const LTXV25_DISTILLED_ID = 3220250;
-/** Sulphur 2 — routes through the LTXV23 ecosystem with a diffusionModel AIR override. */
+/** Sulphur 2 — routes through LTXV 2.3 with a diffusionModel AIR override. */
 const SULPHUR2_DEV_ID = 2921800;
 const SULPHUR2_DISTILLED_ID = 2923808;
 
-/** Set of all distilled version IDs (across every LTX ecosystem) */
+/** Set of all distilled version IDs (across every LTX version) */
 export const DISTILLED_IDS = new Set<number>([
   LTXV2_DISTILLED_ID,
   LTXV23_DISTILLED_ID,
@@ -46,12 +46,12 @@ export const DISTILLED_IDS = new Set<number>([
 export const SULPHUR2_IDS = new Set<number>([SULPHUR2_DEV_ID, SULPHUR2_DISTILLED_ID]);
 
 /**
- * Registered base model names — must match `baseModelRecords` entries; the
- * checkpoint graph resolves an option's ecosystem via `baseModelByName`.
+ * Registered base model keys — must match the catalogue's; a version pick moves the selection to
+ * its option's base model.
  */
-const LTXV2_BASE_MODEL = 'LTXV2';
-const LTXV23_BASE_MODEL = 'LTXV 2.3';
-const LTXV25_BASE_MODEL = 'LTXV 2.5';
+export const LTXV2_BASE_MODEL = 'LTXV2';
+export const LTXV23_BASE_MODEL = 'LTXV 2.3';
+export const LTXV25_BASE_MODEL = 'LTXV 2.5';
 
 /**
  * Hierarchical version options: top level LTX version (plus the Sulphur 2
@@ -248,13 +248,13 @@ const sharedAspectRatioValues = ['16:9', '3:2', '1:1', '2:3', '9:16'];
 const isFirstLast = (workflow: string) =>
   isWorkflowOrVariant(workflow, 'img2vid') && workflow !== 'img2vid:ref2vid';
 
-const versionOf = (ecosystem: string) => {
-  switch (ecosystem) {
-    case 'LTXV25':
+const versionOf = (baseModel: string) => {
+  switch (baseModel) {
+    case LTXV25_BASE_MODEL:
       return 'v25' as const;
-    case 'LTXV23':
+    case LTXV23_BASE_MODEL:
       return 'v23' as const;
-    case 'LTXV2':
+    case LTXV2_BASE_MODEL:
     default:
       return 'v2' as const;
   }
@@ -280,7 +280,7 @@ const shared = defineGraph<FamilyExt>()
   )
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: ltxVersionOptions,
@@ -289,17 +289,17 @@ const shared = defineGraph<FamilyExt>()
     })
   )
   // LTX is unlocked and its version options carry baseModel precisely so a
-  // model choice drags the ecosystem — same split as
+  // model choice drags the base model — same split as
   // image/sd.ts. The version BRANCH still picks on the selection; the
   // cross-version re-pick happens at the boundary via reconcileSelectors.
   .computed(
-    'effectiveEcosystem',
+    'effectiveBaseModel',
     ({ model, _ext }) =>
-      narrowEcosystem(
-        ['LTXV2', 'LTXV23', 'LTXV25'],
-        effectiveEcosystemOf(model, _ext.ecosystem, _ext.workflow)
+      narrowKey(
+        [LTXV2_BASE_MODEL, LTXV23_BASE_MODEL, LTXV25_BASE_MODEL],
+        effectiveBaseModelOf(model, _ext.baseModel, _ext.workflow)
       ),
-    { emit: 'ecosystem' }
+    { emit: 'baseModel' }
   )
   .field('seed', SEED)
   // cfgScale + steps are hidden for distilled checkpoints
@@ -310,8 +310,8 @@ const shared = defineGraph<FamilyExt>()
       ? FRAME_GUIDE
       : null
   )
-  .field('resources', ({ effectiveEcosystem, _ext }) =>
-    resourcesDef({ ecosystem: effectiveEcosystem, limit: _ext.limits.maxResources })
+  .field('resources', ({ effectiveBaseModel, _ext }) =>
+    resourcesDef({ baseModel: effectiveBaseModel, limit: _ext.limits.maxResources })
   );
 
 // ---- one graph per LTX version ---------------------------------------------
@@ -353,7 +353,7 @@ const v25 = defineGraph<FamilyExt>({ scope: familyScope })
   .field('generateAudio', GENERATE_AUDIO)
   .use(textBlock);
 
-export const ltx = branch('ltxVersion', (ext: FamilyExt) => versionOf(ext.ecosystem), {
+export const ltx = branch('ltxVersion', (ext: FamilyExt) => versionOf(ext.baseModel), {
   v2,
   v23,
   v25,

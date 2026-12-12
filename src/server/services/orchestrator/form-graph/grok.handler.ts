@@ -25,7 +25,7 @@ import {
 } from '~/shared/constants/generation.constants';
 import { isGrokV15, isGrokV2 } from '~/shared/form-graph/generation/grok-shared';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 const grokVideoAspectRatioList: GenerationAspectRatio[] = [
   '16:9',
@@ -37,7 +37,7 @@ const grokVideoAspectRatioList: GenerationAspectRatio[] = [
   '9:16',
 ];
 
-export const createGrokImageInput = defineHandler<EcosystemData<'Grok'>, [ImageGenStepTemplate]>(
+export const createGrokImageInput = defineHandler<SurfaceData<'Grok'>, [ImageGenStepTemplate]>(
   (data) => {
     const hasImages = !!data.images?.length;
 
@@ -83,7 +83,7 @@ export const createGrokImageInput = defineHandler<EcosystemData<'Grok'>, [ImageG
   }
 );
 
-export const createGrokVideoInput = defineHandler<EcosystemData<'Grok'>, [VideoGenStepTemplate]>(
+export const createGrokVideoInput = defineHandler<SurfaceData<'Grok'>, [VideoGenStepTemplate]>(
   (data) => {
     const hasImages = !!data.images?.length;
     const resolution: string = data.resolution ?? '720p';

@@ -12,7 +12,7 @@ const EXT: GenerationCtx = {
 
 const storeOn = (workflow: string, modelId: number) => {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow, ecosystem: 'Vidu', prompt: 'x' });
+  store.set({ workflow, baseModel: 'Vidu Q1', prompt: 'x' });
   store.set({ model: { id: modelId } });
   return store;
 };

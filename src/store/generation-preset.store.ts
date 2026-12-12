@@ -49,7 +49,7 @@ type ActivePreset = { id: number; name: string; userId: number; values: PresetVa
  * in the generation tabs header). Populated by a hook inside the form.
  */
 type GraphBridge = {
-  ecosystem: string | null;
+  surface: string | null;
   getFilteredSnapshot: (() => PresetValues) | null;
 };
 
@@ -67,7 +67,7 @@ type State = {
   clearBridge: () => void;
 };
 
-const EMPTY_BRIDGE: GraphBridge = { ecosystem: null, getFilteredSnapshot: null };
+const EMPTY_BRIDGE: GraphBridge = { surface: null, getFilteredSnapshot: null };
 
 export const useGenerationPresetStore = create<State>((set) => ({
   activePresetId: null,

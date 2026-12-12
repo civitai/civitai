@@ -11,7 +11,7 @@ const EXT: GenerationCtx = {
 
 function aceForm() {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow: 'txt2music', ecosystem: 'Ace' });
+  store.set({ workflow: 'txt2music', baseModel: 'ACE Audio' });
   // BPM is a Custom-mode field.
   store.set({ aceAudioMode: 'custom' });
   return store;

@@ -30,8 +30,13 @@ import { REDIS_SYS_KEYS } from '~/server/redis/client';
 import {
   getGateRuleState,
   getGenerationConfig,
+  getSelfHostedDisabledBaseModels,
   saveGateRule,
 } from '~/server/services/generation/generation.service';
+import { selfHostedBaseModels } from '@civitai/shared/basemodel2';
+import { data } from '../../../../../packages/civitai-shared/src/catalogue/explicit/data';
+import { SELF_HOSTED_ECOSYSTEM_KEYS } from '~/shared/constants/basemodel.constants';
+import { legacyEcosystemsOf, selfHostedDisabledBaseModelsOf } from '~/shared/generation/gates';
 import {
   experimentalTargets,
   gateMessage,
@@ -47,7 +52,8 @@ const rules: GateRule[] = [
     availableTo: 'moderators',
     presentation: 'hidden',
     message: 'MESSAGE-MOD-HIDDEN',
-    ecosystems: ['EcoHidden'],
+    baseModels: ['Pony'],
+    ecosystems: [],
     workflows: [],
     modelVersionIds: [101],
   },
@@ -57,7 +63,8 @@ const rules: GateRule[] = [
     availableTo: 'moderators',
     presentation: 'disabled',
     message: 'Back soon.',
-    ecosystems: ['EcoModDisabled'],
+    baseModels: ['Illustrious'],
+    ecosystems: [],
     workflows: [],
     modelVersionIds: [],
   },
@@ -67,7 +74,8 @@ const rules: GateRule[] = [
     availableTo: 'nobody',
     presentation: 'disabled',
     message: 'Provider outage.',
-    ecosystems: ['EcoDown'],
+    baseModels: ['SDXL 1.0'],
+    ecosystems: [],
     workflows: [],
     modelVersionIds: [202],
   },
@@ -77,7 +85,8 @@ const rules: GateRule[] = [
     availableTo: 'moderators',
     presentation: 'experimental',
     message: 'Early build.',
-    ecosystems: ['EcoNew'],
+    baseModels: ['Flux.1 D'],
+    ecosystems: [],
     workflows: [],
     modelVersionIds: [],
   },
@@ -130,31 +139,31 @@ describe('getGenerationConfig gate rules', () => {
 
     expect(allStrings(config)).not.toContain('MESSAGE-MOD-HIDDEN');
     const states = rulesToStates(config.gateRules);
-    expect(states.ecosystems.get('EcoHidden')?.state).toBe('hidden');
+    expect(states.baseModels.get('Pony')?.state).toBe('hidden');
     expect(states.modelVersionIds.get(101)?.state).toBe('hidden');
   });
 
   it('a rule meant for everyone still arrives, gates its target and shows its message', async () => {
     const config = await getGenerationConfig({});
 
-    const [gate] = selectionGates(config.gateRules, { ecosystem: 'EcoDown' });
-    expect(gate).toEqual({ subject: 'ecosystem', state: 'disabled', message: 'Provider outage.' });
+    const [gate] = selectionGates(config.gateRules, { baseModel: 'SDXL 1.0' });
+    expect(gate).toEqual({ subject: 'baseModel', state: 'disabled', message: 'Provider outage.' });
     expect(gateMessage(gate)).toBe('This base model is currently unavailable. Provider outage.');
     expect(selectionGates(config.gateRules, { versionIds: [202] })).toHaveLength(1);
-    expect(experimentalTargets(config.gateRules).ecosystems.get('EcoNew')).toBe('Early build.');
+    expect(experimentalTargets(config.gateRules).baseModels.get('Flux.1 D')).toBe('Early build.');
   });
 
   it("a moderator keeps access to moderator rules and still sees the everyone rule's gate", async () => {
     const config = await getGenerationConfig({ id: 1, isModerator: true });
     const states = rulesToStates(config.gateRules);
 
-    expect(states.ecosystems.has('EcoHidden')).toBe(false);
-    expect(states.ecosystems.has('EcoModDisabled')).toBe(false);
-    expect(states.ecosystems.get('EcoDown')).toEqual({
+    expect(states.baseModels.has('Pony')).toBe(false);
+    expect(states.baseModels.has('Illustrious')).toBe(false);
+    expect(states.baseModels.get('SDXL 1.0')).toEqual({
       state: 'disabled',
       message: 'Provider outage.',
     });
-    expect(experimentalTargets(config.gateRules).ecosystems.get('EcoNew')).toBe('Early build.');
+    expect(experimentalTargets(config.gateRules).baseModels.get('Flux.1 D')).toBe('Early build.');
     expect(allStrings(config).filter((s) => s.startsWith('NAME-'))).toEqual([]);
   });
 });
@@ -245,5 +254,78 @@ describe('gate rule reads', () => {
     sysRedis.set.mockResolvedValue('OK');
 
     expect(ruleIds(await getGateRuleState())).toEqual(['rule-everyone']);
+  });
+});
+
+// docs/features/self-hosted-generation-toggle.md
+describe('the self-hosted toggle', () => {
+  it('switches off the self-hosted base models by mode and membership', () => {
+    const off = (selfHostedMode: 'enabled' | 'memberOnly' | 'disabled', isMember: boolean) =>
+      getSelfHostedDisabledBaseModels({ selfHostedMode, isMember });
+    expect(off('memberOnly', false)).toContain('SDXL 1.0');
+    expect(off('memberOnly', false)).not.toContain('Grok');
+    expect(off('memberOnly', true)).toEqual([]);
+    expect(off('disabled', false)).toContain('SDXL 1.0');
+    expect(off('disabled', true)).toContain('SDXL 1.0');
+    expect(off('enabled', false)).toEqual([]);
+    expect(
+      getSelfHostedDisabledBaseModels({
+        selfHostedMode: 'disabled',
+        isMember: true,
+        isModerator: true,
+      })
+    ).toEqual([]);
+  });
+
+  // What each generator handler sends: a Comfy (or other in-house) job, or a provider's. Krea 2's
+  // FAL tiers share its base model, so the toggle switches them off too.
+  it("covers the base models with an in-house job, and no API-only provider's", () => {
+    for (const b of ['SDXL 1.0', 'Boogu', 'MageFlow', 'Krea 2', 'Hunyuan Video'])
+      expect(selfHostedBaseModels).toContain(b);
+    for (const b of ['Ideogram 4.5', 'Grok', 'Wan Video 2.5 T2V', 'Flux.2 D'])
+      expect(selfHostedBaseModels).not.toContain(b);
+  });
+
+  // A client of the release before base models reads the ecosystem copy, which may cover more.
+  // A rule or message saved with base models carries their ecosystem keys for a rollback; one
+  // that maps to none would reach the previous release with no target at all.
+  it('gives every base model an ecosystem key for a rollback', () => {
+    expect(
+      data.baseModel.filter((b) => !legacyEcosystemsOf([b.key]).length).map((b) => b.key)
+    ).toEqual([]);
+  });
+
+  it('names every ecosystem the constants list as self-hosted', () => {
+    expect(legacyEcosystemsOf([...selfHostedBaseModels])).toEqual(
+      expect.arrayContaining([...SELF_HOSTED_ECOSYSTEM_KEYS])
+    );
+  });
+
+  it('sends both lists in the config', async () => {
+    await redisMock.sysRedis.hSet(
+      REDIS_SYS_KEYS.SYSTEM.FEATURES,
+      REDIS_SYS_KEYS.GENERATION.STATUS,
+      JSON.stringify({ available: true, selfHostedMode: 'memberOnly' })
+    );
+    const config = await getGenerationConfig({});
+    expect(config.selfHostedDisabledBaseModels).toContain('SDXL 1.0');
+    expect(config.selfHostedDisabledEcosystems).toContain('SDXL');
+  });
+
+  // A server of the release before base models sends only the ecosystem keys.
+  it('reads the ecosystem list from an older server', () => {
+    // A split family's key reaches only its own base model.
+    expect(
+      selfHostedDisabledBaseModelsOf({ selfHostedDisabledEcosystems: ['Flux2Klein_9B'] })
+    ).toEqual(['Flux.2 Klein 9B']);
+    expect(selfHostedDisabledBaseModelsOf({ selfHostedDisabledEcosystems: ['SDXL'] })).toContain(
+      'SDXL 1.0'
+    );
+    expect(
+      selfHostedDisabledBaseModelsOf({
+        selfHostedDisabledBaseModels: [],
+        selfHostedDisabledEcosystems: ['SDXL'],
+      })
+    ).toEqual([]);
   });
 });

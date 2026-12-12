@@ -1,12 +1,8 @@
 import { branch, defineGraph, rootScope } from 'form-graph';
-import {
-  getEcosystemStates,
-  supportsEnhancedCompatibility,
-  supportsSdcpp,
-} from '../ecosystem-gates';
+import { supportsEnhancedCompatibility, supportsSdcpp } from '../surface-gates';
 import { boolDef, quantityDef } from '../defs';
 import { modelSelectorRules } from '../reconcile';
-import { ecosystemFieldSchemas, familyScope, type RootCtx } from '../shared';
+import { baseModelDef, familyScope, surfaceDef, type RootCtx } from '../shared';
 
 import { chroma } from './chroma.graph';
 import { flux } from './flux.graph';
@@ -42,7 +38,7 @@ import { sd } from './sd.graph';
 import { zimage } from './zimage.graph';
 
 /**
- * The IMAGE hub: ecosystem selection scoped to image output, the image-only
+ * The IMAGE hub: base model selection scoped to image output, the image-only
  * family dispatch (a keyed branch whose table types each arm) and the two
  * fields declared AFTER the family discriminator because they read family state (`enhancedCompatibility` reads the model; `quantity` reads
  * both). Workflow and the output/input computeds live on the root
@@ -50,45 +46,21 @@ import { zimage } from './zimage.graph';
  */
 
 export const imageHub = defineGraph<RootCtx>()
-  .field('ecosystem', ({ _ext }) => {
-    const { compatibleEcosystems, hiddenEcosystems, ecosystemStates } = getEcosystemStates(
-      _ext.workflow,
-      _ext
-    );
-    const disabledSet = new Set(ecosystemStates.map((e) => e.key));
-    const usableEcosystems = disabledSet.size
-      ? compatibleEcosystems.filter((key) => !disabledSet.has(key))
-      : compatibleEcosystems;
-    const defaultValue = usableEcosystems.includes('ZImageTurbo')
-      ? 'ZImageTurbo'
-      : usableEcosystems[0] ?? compatibleEcosystems[0] ?? 'SDXL';
-
-    return {
-      ...ecosystemFieldSchemas(_ext.workflow, hiddenEcosystems, ecosystemStates, usableEcosystems),
-      default: defaultValue,
-      // The ecosystem selection is stored per OUTPUT type.
-      scope: 'image',
-      meta: {
-        compatibleEcosystems,
-        hiddenEcosystems,
-        ecosystemStates,
-        mediaType: 'image' as const,
-      },
-    };
-  })
+  .field('baseModel', ({ _ext }) => baseModelDef(_ext, 'image'))
+  .field('surface', surfaceDef)
   .use(
-    // one entry per family, however many ecosystems it serves — the keys
-    // type each arm's `ecosystem` literal
-    branch('ecosystem', [
+    // one entry per family, however many surfaces it serves — the keys
+    // type each arm's `surface` literal
+    branch('surface', [
       [['SD1', 'SDXL', 'Pony', 'Illustrious', 'NoobAI'], sd],
-      [['ZImageTurbo', 'ZImageBase'], zimage],
+      [['ZImage'], zimage],
       [['Chroma'], chroma],
       [['Flux1', 'FluxKrea'], flux],
       [['Flux1Kontext'], fluxKontext],
       [['Flux2'], flux2],
       [['Flux3'], flux3],
-      [['Flux2Klein_9B', 'Flux2Klein_9B_base', 'Flux2Klein_4B', 'Flux2Klein_4B_base'], flux2Klein],
-      [['Flux3Klein', 'Flux3Klein_base'], flux3Klein],
+      [['Flux2Klein'], flux2Klein],
+      [['Flux3Klein'], flux3Klein],
       [['MossImage'], mossImage],
       [['Boogu'], boogu],
       [['Krea2'], krea2],
@@ -110,23 +82,23 @@ export const imageHub = defineGraph<RootCtx>()
       [['Lens'], lens],
       [['Qwen', 'Qwen2', 'Qwen21', 'Qwen3'], qwen],
       [['NanoBanana'], nanoBanana],
-      [['WanImage27'], wanImage],
+      [['WanImage'], wanImage],
       [['Grok'], grokImage],
     ] as const)
   )
-  // Both read the family's DERIVED ecosystem where one exists; families without a
+  // Both read the family's DERIVED surface where one exists; families without a
   // derivation declare nothing and the selection stands.
-  .field('enhancedCompatibility', ({ model, effectiveEcosystem, ecosystem, _ext }) =>
+  .field('enhancedCompatibility', ({ model, effectiveSurface, surface, _ext }) =>
     _ext.workflow === 'txt2img' &&
-    supportsEnhancedCompatibility(effectiveEcosystem ?? ecosystem, model?.id)
-      ? { ...boolDef(false), scope: familyScope({ ecosystem }) }
+    supportsEnhancedCompatibility(effectiveSurface ?? surface, model?.id)
+      ? { ...boolDef(false), scope: familyScope({ surface }) }
       : null
   )
-  .field('quantity', ({ model, effectiveEcosystem, ecosystem, enhancedCompatibility, _ext }) => {
+  .field('quantity', ({ model, effectiveSurface, surface, enhancedCompatibility, _ext }) => {
     const bogoActive =
       !!_ext.flags?.enhancedCompatibilitySdcpp &&
       _ext.workflow === 'txt2img' &&
-      supportsSdcpp(effectiveEcosystem ?? ecosystem, model?.id) &&
+      supportsSdcpp(effectiveSurface ?? surface, model?.id) &&
       enhancedCompatibility !== true;
     const step = bogoActive ? 2 : 1;
     // quantity is shared across image families, so a stored value below bogo's

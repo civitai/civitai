@@ -18,7 +18,7 @@ import {
   sliderDef,
   type ImageEntry,
 } from '../defs';
-import { familyScope, makeTextBlock, type FamilyExt, narrowEcosystem } from '../shared';
+import { familyScope, makeTextBlock, type FamilyExt, narrowKey } from '../shared';
 
 /**
  * Wan (2.1 / 2.2 / 2.2-5b / 2.5 / 2.7 / 3.0).
@@ -26,55 +26,49 @@ import { familyScope, makeTextBlock, type FamilyExt, narrowEcosystem } from '../
  * `.computed('wanVersion') + .discriminator('wanVersion', …)` becomes a TAGGED
  * branch, so the picked version is stamped into state under `wanVersion` and
  * the state union discriminates exactly as before. The parent's
- * workflow→ecosystem sync effect becomes a rule on the hub; v2.1's
- * resolution→ecosystem effect is a rule on v2.1 itself, auto-scoped by the tag.
+ * workflow→base model sync effect becomes a rule on the hub; v2.1's
+ * resolution→base model effect is a rule on v2.1 itself, auto-scoped by the tag.
  */
 
-/** Wan version definitions - single source of truth for versions, ecosystems, and models */
+/** Wan version definitions - single source of truth for versions and their base models */
 export const wanVersionDefs = [
   {
     version: 'v2.1',
     label: '2.1',
-    ecosystems: {
-      t2v: 'WanVideo14B_T2V',
-      i2v: 'WanVideo14B_I2V_720p',
+    baseModels: {
+      t2v: 'Wan Video 14B t2v',
+      i2v: 'Wan Video 14B i2v 720p',
       // v2.1 has resolution-dependent I2V variants
-      i2v_480p: 'WanVideo14B_I2V_480p',
+      i2v_480p: 'Wan Video 14B i2v 480p',
     },
-    // Extra ecosystem keys that also map to this version (root WanVideo)
-    extraEcosystems: ['WanVideo'] as string[],
   },
   {
     version: 'v2.2',
     label: '2.2',
-    ecosystems: { t2v: 'WanVideo-22-T2V-A14B', i2v: 'WanVideo-22-I2V-A14B' },
+    baseModels: { t2v: 'Wan Video 2.2 T2V-A14B', i2v: 'Wan Video 2.2 I2V-A14B' },
   },
   {
     version: 'v2.2-5b',
     label: '2.2 5B',
-    ecosystems: { t2v: 'WanVideo-22-TI2V-5B', i2v: 'WanVideo-22-TI2V-5B' },
+    baseModels: { t2v: 'Wan Video 2.2 TI2V-5B', i2v: 'Wan Video 2.2 TI2V-5B' },
   },
   {
     version: 'v2.5',
     label: '2.5',
-    ecosystems: { t2v: 'WanVideo-25-T2V', i2v: 'WanVideo-25-I2V' },
+    baseModels: { t2v: 'Wan Video 2.5 T2V', i2v: 'Wan Video 2.5 I2V' },
   },
-  { version: 'v2.7', label: '2.7', ecosystems: { t2v: 'WanVideo27', i2v: 'WanVideo27' } },
-  { version: 'v3.0', label: '3.0', ecosystems: { t2v: 'WanVideo30', i2v: 'WanVideo30' } },
+  { version: 'v2.7', label: '2.7', baseModels: { t2v: 'Wan Video 2.7', i2v: 'Wan Video 2.7' } },
+  { version: 'v3.0', label: '3.0', baseModels: { t2v: 'Wan Video 3.0', i2v: 'Wan Video 3.0' } },
 ] as const;
 
 /** Version picker options, derived from the defs. */
 export const wanVersionOptions = wanVersionDefs.map((d) => ({ label: d.label, value: d.version }));
 
-/** Reverse lookup: ecosystem key → Wan version def */
-export const ecosystemToVersionDef = new Map(
-  wanVersionDefs.flatMap((def) => {
-    const entries: [string, typeof def][] = Object.values(def.ecosystems).map((eco) => [eco, def]);
-    if ('extraEcosystems' in def) {
-      for (const eco of def.extraEcosystems) entries.push([eco, def]);
-    }
-    return entries;
-  })
+/** Reverse lookup: base model key → Wan version def */
+export const versionDefByBaseModel = new Map<string, (typeof wanVersionDefs)[number]>(
+  wanVersionDefs.flatMap((def) =>
+    Object.values(def.baseModels).map((baseModel) => [baseModel, def] as const)
+  )
 );
 
 /** Wan aspect ratio options (basic 3 — used by v2.2-5b; 1024×1024 1:1 diverges from table) */
@@ -131,34 +125,42 @@ const wanInterpolatorModels = [
   { label: 'RIFE', value: 'rife' },
 ] as const;
 
-const versionOf = (ecosystem: string) => ecosystemToVersionDef.get(ecosystem)?.version ?? 'v2.1';
-
-/** Whether an ecosystem key belongs to the Wan family (any version, any variant). */
-export const isWanEcosystem = (ecosystem: string) => ecosystemToVersionDef.has(ecosystem);
+/** A base model's Wan version; v2.1 for one no version lists (Wan Video 1.3B). */
+export const wanVersionOf = (baseModel: string) =>
+  versionDefByBaseModel.get(baseModel)?.version ?? 'v2.1';
 
 /**
- * The backend ecosystem for a Wan generation, DERIVED from what the user
- * actually chose. The retired lane stored it in the same `ecosystem` key as
- * the user's selection and kept the conflation consistent with an iterating
- * effect; here it is a pure function used where its inputs exist — the model
- * definition (declared after `resolution`) and the submission boundary.
- * Non-wan selections pass through unchanged.
+ * The base model a Wan generation runs on, DERIVED from what the user chose: the version's
+ * text- or image-to-video build, and for v2.1 image-to-video the build for the resolution. A pure
+ * function used where its inputs exist — the model definition (declared after `resolution`) and
+ * the submission boundary. A base model no version lists passes through unchanged.
  */
-function deriveWanBackendEcosystem(
+function deriveWanBackendBaseModel(
   selection: string,
   workflow: string,
   resolution?: string
 ): string {
-  const def = ecosystemToVersionDef.get(selection);
+  const def = versionDefByBaseModel.get(selection);
   if (!def) return selection;
   const isImg2vid = workflow === 'img2vid';
   if (def.version === 'v2.1') {
-    if (!isImg2vid) return def.ecosystems.t2v;
+    if (!isImg2vid) return def.baseModels.t2v;
     return resolution === '720p'
-      ? def.ecosystems.i2v
-      : (def.ecosystems as { i2v_480p: string }).i2v_480p;
+      ? def.baseModels.i2v
+      : (def.baseModels as { i2v_480p: string }).i2v_480p;
   }
-  return isImg2vid ? def.ecosystems.i2v : def.ecosystems.t2v;
+  return isImg2vid ? def.baseModels.i2v : def.baseModels.t2v;
+}
+
+/**
+ * The version picker's value: the base model a Wan version generates with under a workflow, at
+ * the version's default resolution. Resolution is scoped per version, so the picker cannot see the
+ * one the version will open on; where it differs (v2.1 image-to-video at 720p), the checkpoint
+ * that resolution loads moves the selection to its base model.
+ */
+export function wanBaseModelFor(version: string, workflow: string | undefined): string | undefined {
+  const def = wanVersionDefs.find((d) => d.version === version);
+  return def && deriveWanBackendBaseModel(def.baseModels.t2v, workflow ?? '');
 }
 
 // Module-local lists; the option tables they build are
@@ -267,7 +269,7 @@ const shared = defineGraph<FamilyExt>()
   .field(
     'images',
     workflowScoped(({ _ext }) => {
-      const version = versionOf(_ext.ecosystem);
+      const version = wanVersionOf(_ext.baseModel);
       const isV27 = version === 'v2.7';
       const isRef2vid = _ext.workflow === 'img2vid:ref2vid';
       const isImg2vid = _ext.workflow === 'img2vid' || _ext.workflow === 'img2vid:first-last';
@@ -293,39 +295,39 @@ const shared = defineGraph<FamilyExt>()
   // scoped per version so a pick absent from another version's set (5B's 580p,
   // 2.5's 1080p) can't ride into the shared family bucket and fail validate
   .field('resolution', ({ _ext }) => {
-    const version = versionOf(_ext.ecosystem);
+    const version = wanVersionOf(_ext.baseModel);
     return { ...RESOLUTION_BY_VERSION[version], scope: version };
   })
-  // THE two-facts split: the selection stays in `ecosystem` (hub field,
-  // shadowed off the wire by this emit); the backend target is derived where
+  // THE two-facts split: the selection stays in `baseModel` (hub field,
+  // shadowed off the wire by this emit); the backend base model is derived where
   // its inputs exist and carries the wire name. Only v2.1 consults resolution.
   .computed(
-    'backendEcosystem',
+    'backendBaseModel',
     ({ resolution, _ext }) =>
-      narrowEcosystem(
+      narrowKey(
         [
-          'WanVideo14B_T2V',
-          'WanVideo14B_I2V_720p',
-          'WanVideo14B_I2V_480p',
-          'WanVideo-22-T2V-A14B',
-          'WanVideo-22-I2V-A14B',
-          'WanVideo-22-TI2V-5B',
-          'WanVideo-25-T2V',
-          'WanVideo-25-I2V',
-          'WanVideo27',
-          'WanVideo30',
+          'Wan Video 14B t2v',
+          'Wan Video 14B i2v 720p',
+          'Wan Video 14B i2v 480p',
+          'Wan Video 2.2 T2V-A14B',
+          'Wan Video 2.2 I2V-A14B',
+          'Wan Video 2.2 TI2V-5B',
+          'Wan Video 2.5 T2V',
+          'Wan Video 2.5 I2V',
+          'Wan Video 2.7',
+          'Wan Video 3.0',
         ],
-        deriveWanBackendEcosystem(_ext.ecosystem, _ext.workflow, resolution)
+        deriveWanBackendBaseModel(_ext.baseModel, _ext.workflow, resolution)
       ),
-    { emit: 'ecosystem' }
+    { emit: 'baseModel' }
   )
-  // checkpointDef's defaults and locked substitution are per BACKEND ecosystem
+  // checkpointDef's defaults and locked substitution are per BACKEND base model
   // (v2.1's 480p and 720p I2V variants have different default models)
-  .field('model', ({ backendEcosystem, _ext }) =>
-    checkpointDef({ ecosystem: backendEcosystem, workflow: _ext.workflow, ext: _ext })
+  .field('model', ({ backendBaseModel, _ext }) =>
+    checkpointDef({ baseModel: backendBaseModel, workflow: _ext.workflow, ext: _ext })
   )
   // Alibaba's wan3.0 API documents no cfgScale, so it is hidden there.
-  .field('cfgScale', ({ _ext }) => (versionOf(_ext.ecosystem) === 'v3.0' ? null : CFG));
+  .field('cfgScale', ({ _ext }) => (wanVersionOf(_ext.baseModel) === 'v3.0' ? null : CFG));
 
 // ---- one graph per Wan version ---------------------------------------------
 const v21 = defineGraph<FamilyExt>({ scope: familyScope })
@@ -334,8 +336,8 @@ const v21 = defineGraph<FamilyExt>({ scope: familyScope })
   // duration option sets differ per version in the shared family bucket —
   // scoped so 2.5's 10s pick can't fail 2.1/2.2's enum ('wan' shared: same def)
   .field('duration', { ...DURATION_WAN, scope: 'wan' })
-  .field('resources', ({ backendEcosystem, _ext }) =>
-    resourcesDef({ ecosystem: backendEcosystem, limit: _ext.limits.maxResources })
+  .field('resources', ({ backendBaseModel, _ext }) =>
+    resourcesDef({ baseModel: backendBaseModel, limit: _ext.limits.maxResources })
   )
   // wan2.1 has no negative prompt
   .use(makeTextBlock({ negativePrompt: false }));
@@ -346,8 +348,8 @@ const v22 = defineGraph<FamilyExt>({ scope: familyScope })
   .field('aspectRatio', ({ images, resolution }) => (noImages(images) ? AR_22(resolution) : null))
   .field('shift', SHIFT)
   .field('duration', { ...DURATION_WAN, scope: 'wan' })
-  .field('resources', ({ backendEcosystem }) =>
-    resourcesDef({ ecosystem: backendEcosystem, limit: 2 })
+  .field('resources', ({ backendBaseModel }) =>
+    resourcesDef({ baseModel: backendBaseModel, limit: 2 })
   );
 
 const v5b = defineGraph<FamilyExt>({ scope: familyScope })
@@ -357,8 +359,8 @@ const v5b = defineGraph<FamilyExt>({ scope: familyScope })
   .field('steps', STEPS_5B)
   .field('shift', SHIFT)
   .field('interpolatorModel', INTERPOLATOR)
-  .field('resources', ({ backendEcosystem }) =>
-    resourcesDef({ ecosystem: backendEcosystem, limit: 2 })
+  .field('resources', ({ backendBaseModel }) =>
+    resourcesDef({ baseModel: backendBaseModel, limit: 2 })
   );
 
 const v25 = defineGraph<FamilyExt>({ scope: familyScope })
@@ -407,7 +409,7 @@ const v30 = defineGraph<FamilyExt>({ scope: familyScope })
   .field('enablePromptEnhancer', boolDef(false))
   .field('usePrime', boolDef(false));
 
-export const wan = branch('wanVersion', (ext: FamilyExt) => versionOf(ext.ecosystem), {
+export const wan = branch('wanVersion', (ext: FamilyExt) => wanVersionOf(ext.baseModel), {
   'v2.1': v21,
   'v2.2': v22,
   'v2.2-5b': v5b,

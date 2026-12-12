@@ -160,7 +160,7 @@ describe('getSamplerCatalog — coverage', () => {
       const family = getSamplerCatalog().ecosystems[eco];
       for (const workflow of ['img2img', 'img2img:edit']) {
         if (!isWorkflowAvailable(workflow, id)) continue;
-        const probe = probeField('sampler', { workflow, ecosystem: eco }, PROBE_CTX);
+        const probe = probeField('sampler', { workflow, baseModel: eco }, PROBE_CTX);
         expect(probe.kind, `${eco} ${workflow}`).not.toBe('undetermined');
         const choice =
           probe.kind === 'present'

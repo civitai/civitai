@@ -21,6 +21,7 @@ type Input struct {
 	Resources                     []Resource
 	FilterTypes, FilterBaseModels []string
 	FilterLoaded, FilterTurbo     bool
+	FilterSamplingMode            string
 	TagName                       string
 	// CanGenerate and HidePaid are optional booleans (nil: absent).
 	CanGenerate, HidePaid *bool
@@ -46,6 +47,8 @@ var (
 	tabs    = map[string]bool{"all": true, "official": true, "featured": true, "recent": true, "liked": true, "mine": true}
 	sources = map[string]bool{"generation": true, "training": true, "addResource": true, "modelVersion": true, "auction": true}
 	sorts   = map[string]bool{"relevance": true, "popularity": true, "newest": true}
+	// samplingModes mirrors samplingModes in packages/civitai-shared/src/catalogue/explicit/model.ts.
+	samplingModes = map[string]bool{"turbo": true, "lightning": true, "hyper": true, "lcm": true}
 	// modelTypes is the ModelType enum (src/shared/utils/prisma/enums.ts).
 	modelTypes = map[string]bool{
 		"Checkpoint": true, "TextualInversion": true, "Hypernetwork": true, "AestheticGradient": true,
@@ -57,7 +60,7 @@ var (
 	inputKeys = map[string]bool{
 		"tab": true, "selectSource": true, "query": true, "sort": true, "cursor": true, "limit": true,
 		"resources": true, "filterTypes": true, "filterBaseModels": true, "filterLoaded": true,
-		"filterTurbo": true, "tagName": true, "canGenerate": true, "hidePaid": true,
+		"filterTurbo": true, "filterSamplingMode": true, "tagName": true, "canGenerate": true, "hidePaid": true,
 		"excludedVersionIds": true, "restrictToIds": true, "lookup": true,
 	}
 	// transportKeys are the keys the tRPC client adds to every infinite query's input (`direction`) and
@@ -133,6 +136,11 @@ func Parse(raw map[string]any) (Input, error) {
 	}
 	if in.FilterTurbo, err = boolDefault(raw, "filterTurbo"); err != nil {
 		return Input{}, err
+	}
+	if v, has := raw["filterSamplingMode"]; has {
+		if in.FilterSamplingMode, ok = enum(v, samplingModes); !ok {
+			return Input{}, errInvalid
+		}
 	}
 	if v, has := raw["tagName"]; has {
 		if in.TagName, ok = text(v); !ok {

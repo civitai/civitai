@@ -9,10 +9,10 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { minimaxH3ImageResolutionScale } from '~/shared/form-graph/generation/image/minimax-h3-image.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 export const createMinimaxH3ImageInput = defineHandler<
-  EcosystemData<'MiniMaxH3Image'>,
+  SurfaceData<'MiniMaxH3Image'>,
   [ImageGenStepTemplate]
 >((data, ctx) => {
   if (!data.aspectRatio) throw new Error('Aspect ratio is required');

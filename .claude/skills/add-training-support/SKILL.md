@@ -169,11 +169,18 @@ Wait for confirmation, then make all edits in one pass.
   generic; resolve the ecosystem via `getAiToolkitEcosystem` once 3a is done.
 - `src/server/common/enums.ts` `OrchEngineTypes` — `ai-toolkit` already present.
 
-## Step 4 — Typecheck
+## Step 4 — Re-render the catalogue, then typecheck
+
+Until `basemodel.constants.ts` is deleted, the catalogue's training rows (`packages/civitai-shared/src/catalogue/explicit/data.ts`) are rendered from the constants and both trainers' offers, this one included. Re-render after the edits above:
 
 ```bash
+pnpm exec tsx scripts/catalogue/render-explicit-catalogue.ts
+pnpm run prettier:write
 pnpm run typecheck
+pnpm exec vitest run --project 'unit*' src/shared/utils/__tests__/catalogue-training-parity.test.ts
 ```
+
+If the script fails partway, restore `data.ts` and `src/shared/generation/config/workflow-base-models.ts` before running it again.
 
 Common failures: a `baseType`/key typo (the literal won't match the `TrainingBaseModelType`
 union), a missing spread in the aggregate array, or a `baseModel` string that isn't a valid

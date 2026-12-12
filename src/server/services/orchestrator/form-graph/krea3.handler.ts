@@ -2,12 +2,12 @@ import type { ImageGenStepTemplate } from '@civitai/orchestration-client';
 import type { Krea3ImageGenInput } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type Krea3AspectRatio = NonNullable<Krea3ImageGenInput['aspectRatio']>;
 type Krea3ThinkingMode = Krea3ImageGenInput['thinkingMode'];
 
-export const createKrea3Input = defineHandler<EcosystemData<'Krea3'>, [ImageGenStepTemplate]>(
+export const createKrea3Input = defineHandler<SurfaceData<'Krea3'>, [ImageGenStepTemplate]>(
   (data) => [
     {
       $type: 'imageGen',

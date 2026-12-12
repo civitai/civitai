@@ -68,7 +68,7 @@ const VALIDATION_PREFIX_RE = /^validation failed\b/i;
  * (absent for a failure the server RETURNED as a failed snapshot rather than threw); `message` is
  * only ever matched, never stored.
  *
- * Order matters: the ecosystem refusal arrives as `Validation failed: ecosystem: Ecosystem is
+ * Order matters: the base model refusal arrives as `Validation failed: baseModel: Ecosystem is
  * currently unavailable` with code BAD_REQUEST, so it is checked before the generic validation
  * arm; a funds refusal is also a BAD_REQUEST, so it is checked before the code arms too.
  */

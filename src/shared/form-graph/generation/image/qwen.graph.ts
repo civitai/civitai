@@ -14,7 +14,7 @@ import { familyScope, familyResources, makeTextBlock, type FamilyExt } from '../
 
 /**
  * Qwen family (Qwen / Qwen2 / Qwen21 / Qwen3). Four
- * ecosystems, one graph: Qwen is the comfy build (LoRAs, cfg/steps,
+ * surfaces, one graph: Qwen is the comfy build (LoRAs, cfg/steps,
  * workflow-scoped version lists — a cross-workflow version hits the LOCK and
  * substitutes to the current workflow's default, probed); Qwen2 is the fal
  * build (negative prompt only); Qwen21 is the unified 7B Comfy build;
@@ -38,7 +38,7 @@ const qwenImg2ImgVersionOptions = [
   { label: 'v2511', value: qwenVersionIds.img2img_v2511 },
 ];
 
-/** The `Qwen` ecosystem only; `Qwen2` and `Qwen3` have their own lists. */
+/** The `Qwen` surface only; `Qwen2` and `Qwen3` have their own lists. */
 const qwenAspectRatios = [
   { label: '2:3', value: '2:3', width: 832, height: 1216 },
   { label: '1:1', value: '1:1', width: 1024, height: 1024 },
@@ -69,16 +69,15 @@ const qwen1 = defineGraph<FamilyExt>()
   .field('model', ({ _ext }) => {
     const isEdit = isEditWorkflow(_ext.workflow);
     return checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: isEdit ? qwenImg2ImgVersionOptions : qwenTxt2ImgVersionOptions },
       defaultModelId: isEdit ? qwenVersionIds.img2img_v2511 : qwenVersionIds.txt2img_v2512,
     });
   })
-  // Hardcoded 'Qwen' ecosystem, and no cross-ecosystem filter.
   .field('resources', ({ _ext }) =>
-    resourcesDef({ ecosystem: 'Qwen', limit: _ext.limits.maxResources, filterIncompatible: false })
+    resourcesDef({ baseModel: 'Qwen', limit: _ext.limits.maxResources, filterIncompatible: false })
   )
   .field('aspectRatio', aspectRatioDef({ options: qwenAspectRatios, default: '1:1' }))
   .field('cfgScale', sliderDef({ min: 2, max: 20, default: 3.5, step: 0.5 }))
@@ -86,13 +85,13 @@ const qwen1 = defineGraph<FamilyExt>()
 
 const qwen2 = defineGraph<FamilyExt>()
   .field('model', ({ _ext }) =>
-    checkpointDef({ ecosystem: _ext.ecosystem, workflow: _ext.workflow, ext: _ext })
+    checkpointDef({ baseModel: _ext.baseModel, workflow: _ext.workflow, ext: _ext })
   )
   .field('aspectRatio', aspectRatioDef({ options: qwen2AspectRatios, default: '1:1' }));
 
 const qwen21 = defineGraph<FamilyExt>()
   .field('model', ({ _ext }) =>
-    checkpointDef({ ecosystem: _ext.ecosystem, workflow: _ext.workflow, ext: _ext })
+    checkpointDef({ baseModel: _ext.baseModel, workflow: _ext.workflow, ext: _ext })
   )
   .field('resources', familyResources)
   .field('resolution', {
@@ -115,7 +114,7 @@ const qwen21 = defineGraph<FamilyExt>()
 
 const qwen3 = defineGraph<FamilyExt>()
   .field('model', ({ _ext }) =>
-    checkpointDef({ ecosystem: _ext.ecosystem, workflow: _ext.workflow, ext: _ext })
+    checkpointDef({ baseModel: _ext.baseModel, workflow: _ext.workflow, ext: _ext })
   )
   .field(
     'aspectRatio',
@@ -131,8 +130,8 @@ const qwen3 = defineGraph<FamilyExt>()
     default: true,
   });
 
-/** Keyed on `ecosystem` — the hub resolves it before this family mounts. */
-const subFamilies = branch('ecosystem', [
+/** Keyed on `surface` — the hub resolves it before this family mounts. */
+const subFamilies = branch('surface', [
   [['Qwen'], qwen1],
   [['Qwen2'], qwen2],
   [['Qwen21'], qwen21],
@@ -140,7 +139,7 @@ const subFamilies = branch('ecosystem', [
 ] as const);
 
 export const qwen = defineGraph<FamilyExt>({ scope: familyScope })
-  .field('images', (bag) => img2imgImages({ max: bag._ext.ecosystem === 'Qwen21' ? 10 : 3 })(bag))
+  .field('images', (bag) => img2imgImages({ max: bag._ext.surface === 'Qwen21' ? 10 : 3 })(bag))
   .field('seed', SEED)
   .use(subFamilies)
   // negativePrompt exists in the Qwen2/Qwen21/Qwen3 subgraphs; its in-branch
@@ -148,7 +147,7 @@ export const qwen = defineGraph<FamilyExt>({ scope: familyScope })
   .use(
     makeTextBlock({
       negativePrompt: (ext) =>
-        ext.ecosystem === 'Qwen2' || ext.ecosystem === 'Qwen21' || ext.ecosystem === 'Qwen3',
+        ext.surface === 'Qwen2' || ext.surface === 'Qwen21' || ext.surface === 'Qwen3',
       negativePromptRegistersTarget: false,
     })
   );

@@ -20,7 +20,7 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { qwen21DiffusionModel } from '~/shared/constants/qwen21.constants';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type Txt2ImgVersion = '2509' | '2512';
 type Img2ImgVersion = '2509' | '2511';
@@ -45,13 +45,13 @@ const imageSizeMap: Record<string, Qwen2CreateFalImageGenInput['imageSize']> = {
 const QWEN3_MODEL: QwenApiCreateImageGenInput['model'] = '3.0-pro';
 
 export const createQwenInput = defineHandler<
-  EcosystemData<'Qwen' | 'Qwen2' | 'Qwen21' | 'Qwen3'>,
+  SurfaceData<'Qwen' | 'Qwen2' | 'Qwen21' | 'Qwen3'>,
   [ImageGenStepTemplateWritable]
 >((data, ctx) => {
   const isTxt2Img = (data.workflow ?? '').startsWith('txt');
   const quantity = data.quantity ?? 1;
 
-  if (data.ecosystem === 'Qwen21') {
+  if (data.surface === 'Qwen21') {
     const loras: Record<string, number> = {};
     for (const resource of data.resources ?? []) {
       loras[ctx.airs.getOrThrow(resource.id)] = resource.strength ?? 1;
@@ -91,7 +91,7 @@ export const createQwenInput = defineHandler<
     return [{ $type: 'imageGen', input: removeEmpty(input) }];
   }
 
-  if (data.ecosystem === 'Qwen3') {
+  if (data.surface === 'Qwen3') {
     const baseInput = {
       engine: 'qwen' as const,
       prompt: data.prompt,
@@ -120,7 +120,7 @@ export const createQwenInput = defineHandler<
     ];
   }
 
-  if (data.ecosystem === 'Qwen2') {
+  if (data.surface === 'Qwen2') {
     const imageSize = data.aspectRatio?.value ? imageSizeMap[data.aspectRatio.value] : undefined;
 
     const baseInput = {

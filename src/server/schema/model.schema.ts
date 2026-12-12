@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { samplingModes } from '@civitai/shared/basemodel2/model';
 import { constants } from '~/server/common/constants';
 import { ModelSort } from '~/server/common/enums';
 import type { UnpublishReason } from '~/server/common/moderation-helpers';
@@ -748,7 +749,9 @@ export const getResourceSelectSchema = z.object({
   filterTypes: z.enum(ModelType).array().default([]),
   filterBaseModels: z.string().array().default([]),
   filterLoaded: z.boolean().default(false),
+  // Sent by clients from before filterSamplingMode; the same as filterSamplingMode: 'turbo'.
   filterTurbo: z.boolean().default(false),
+  filterSamplingMode: z.enum(samplingModes).optional(),
   tagName: z.string().optional(),
   canGenerate: z.boolean().optional(),
   hidePaid: z.boolean().optional(),

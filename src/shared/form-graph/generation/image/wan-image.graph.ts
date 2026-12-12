@@ -15,7 +15,7 @@ const wanImageVersionDefs = [
   {
     version: 'v2.7',
     label: '2.7',
-    ecosystems: { t2i: 'WanImage27' },
+    baseModels: { t2i: 'Wan Image 2.7' },
   },
 ] as const;
 
@@ -26,9 +26,9 @@ const wanImageVersionOptions = wanImageVersionDefs.map((d) => ({
   value: d.version,
 }));
 
-export const ecosystemToImageVersionDef = new Map<string, (typeof wanImageVersionDefs)[number]>(
+const imageVersionDefByBaseModel = new Map<string, (typeof wanImageVersionDefs)[number]>(
   wanImageVersionDefs.flatMap((def) =>
-    Object.values(def.ecosystems).map((eco) => [eco, def] as const)
+    Object.values(def.baseModels).map((baseModel) => [baseModel, def] as const)
   )
 );
 
@@ -58,7 +58,7 @@ const v27 = defineGraph<FamilyExt & { images?: { url: string }[] }>()
 /** Tagged: the picked key is stamped into state as `wanImageVersion`. */
 const versions = branch(
   'wanImageVersion',
-  (ext: FamilyExt) => ecosystemToImageVersionDef.get(ext.ecosystem)?.version ?? 'v2.7',
+  (ext: FamilyExt) => imageVersionDefByBaseModel.get(ext.baseModel)?.version ?? 'v2.7',
   { 'v2.7': v27 }
 );
 
@@ -70,7 +70,7 @@ export const wanImage = defineGraph<FamilyExt>({ scope: familyScope })
     )
   )
   .field('model', ({ _ext }) =>
-    checkpointDef({ ecosystem: _ext.ecosystem, workflow: _ext.workflow, ext: _ext })
+    checkpointDef({ baseModel: _ext.baseModel, workflow: _ext.workflow, ext: _ext })
   )
   .field('seed', SEED)
   .field(

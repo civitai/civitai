@@ -15,9 +15,9 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { getRandomInt } from '~/utils/number-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { buildControlNetSteps } from '../handlers/controlnets.helper';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-type FluxData = EcosystemData<'Flux1' | 'FluxKrea'>;
+type FluxData = SurfaceData<'Flux1' | 'FluxKrea'>;
 
 export const createFluxInput = defineHandler<
   FluxData,

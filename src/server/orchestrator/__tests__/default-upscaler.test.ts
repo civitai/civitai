@@ -33,7 +33,7 @@ async function hiresUpscalerInput(
 ) {
   const steps = await createStableDiffusionInput(
     {
-      ecosystem: 'SDXL',
+      surface: 'SDXL',
       workflow: 'img2img:hires-fix',
       model: { id: 1 },
       upscaler: { id: upscalerId },
@@ -130,7 +130,7 @@ function parseUpscaler(workflow: string) {
     ? [{ url: 'https://example.test/a.png', width: 1024, height: 1024 }]
     : undefined;
   const result = generationHub.parse(
-    { workflow, ecosystem: 'SDXL', model: { id: 1 }, prompt: 'a cat', images },
+    { workflow, surface: 'SDXL', model: { id: 1 }, prompt: 'a cat', images },
     EXT
   );
   if (!result.success) throw new Error(`parse failed: ${JSON.stringify(result.errors)}`);

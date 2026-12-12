@@ -27,7 +27,13 @@ const RESET = REMIX_RESET;
 
 function formWithDenoise(denoise: number) {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow: 'img2img', ecosystem: 'SDXL', model: SDXL, prompt: 'mine', images: [IMG] });
+  store.set({
+    workflow: 'img2img',
+    baseModel: 'SDXL 1.0',
+    model: SDXL,
+    prompt: 'mine',
+    images: [IMG],
+  });
   store.set({ denoise });
   return store;
 }
@@ -46,7 +52,7 @@ describe('denoise belongs to the operation, not the source image', () => {
     store.reset(RESET);
     store.set({
       workflow: 'img2img:hires-fix',
-      ecosystem: 'SDXL',
+      baseModel: 'SDXL 1.0',
       model: SDXL,
       prompt: 'from the image',
       images: [IMG],
@@ -61,7 +67,7 @@ describe('denoise belongs to the operation, not the source image', () => {
     store.reset(RESET);
     store.set({
       workflow: 'img2img:hires-fix',
-      ecosystem: 'SDXL',
+      baseModel: 'SDXL 1.0',
       model: SDXL,
       prompt: 'from the image',
       images: [IMG],
@@ -82,7 +88,7 @@ describe('denoise belongs to the operation, not the source image', () => {
     store.reset(RESET);
     store.set({
       workflow: 'img2img:hires-fix',
-      ecosystem: 'SDXL',
+      baseModel: 'SDXL 1.0',
       model: SDXL,
       prompt: 'from the image',
       images: [IMG],

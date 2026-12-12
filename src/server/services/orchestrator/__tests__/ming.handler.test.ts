@@ -25,7 +25,7 @@ describe('Ming graph and request', () => {
   function data(input: Record<string, unknown> = {}) {
     const result = parse({ ...base, ...input });
     if (!result.success) throw new Error(JSON.stringify(result.errors));
-    if (!('ecosystem' in result.data) || result.data.ecosystem !== 'Ming')
+    if (!('surface' in result.data) || result.data.surface !== 'Ming')
       throw new Error('Ming must remain selected');
     return result.data;
   }

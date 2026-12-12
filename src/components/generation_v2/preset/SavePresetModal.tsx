@@ -53,10 +53,10 @@ export function SavePresetModal() {
     // while the modal was open.
     const getFilteredSnapshot = useGenerationPresetStore.getState().bridge.getFilteredSnapshot;
     const values = getFilteredSnapshot?.();
-    if (!values || typeof values.ecosystem !== 'string' || !values.ecosystem) {
+    if (!values || typeof values.surface !== 'string' || !values.surface) {
       showErrorNotification({
         title: 'Cannot save preset',
-        error: new Error('No ecosystem selected in the generation form.'),
+        error: new Error('No base model selected in the generation form.'),
       });
       return;
     }

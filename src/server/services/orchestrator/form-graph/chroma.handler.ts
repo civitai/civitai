@@ -9,9 +9,9 @@ import { samplersToComfySamplers } from '~/shared/constants/generation.constants
 import { removeEmpty } from '~/utils/object-helpers';
 import { getRandomInt } from '~/utils/number-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import { resourcesToLoras, type EcosystemData } from './types';
+import { resourcesToLoras, type SurfaceData } from './types';
 
-export const createChromaInput = defineHandler<EcosystemData<'Chroma'>, [ImageGenStepTemplate]>(
+export const createChromaInput = defineHandler<SurfaceData<'Chroma'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     if (!data.aspectRatio) throw new Error('Aspect ratio is required for Chroma workflows');
 

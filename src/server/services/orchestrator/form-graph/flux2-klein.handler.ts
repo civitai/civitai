@@ -12,15 +12,15 @@ import { removeEmpty } from '~/utils/object-helpers';
 import type { Flux2KleinMode } from '~/shared/form-graph/generation/image/flux2-klein.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type Flux2KleinInput = Flux2KleinCreateImageInput | Flux2KleinEditImageInput;
 
 const baseModelToVariant: Record<string, Flux2KleinMode> = {
-  Flux2Klein_9B: '9b',
-  Flux2Klein_9B_base: '9b-base',
-  Flux2Klein_4B: '4b',
-  Flux2Klein_4B_base: '4b-base',
+  'Flux.2 Klein 9B': '9b',
+  'Flux.2 Klein 9B-base': '9b-base',
+  'Flux.2 Klein 4B': '4b',
+  'Flux.2 Klein 4B-base': '4b-base',
 };
 
 const variantDefaults: Record<Flux2KleinMode, { steps: number; cfgScale: number }> = {
@@ -31,10 +31,10 @@ const variantDefaults: Record<Flux2KleinMode, { steps: number; cfgScale: number 
 };
 
 export const createFlux2KleinInput = defineHandler<
-  EcosystemData<'Flux2Klein_9B' | 'Flux2Klein_9B_base' | 'Flux2Klein_4B' | 'Flux2Klein_4B_base'>,
+  SurfaceData<'Flux2Klein'>,
   [ImageGenStepTemplate]
 >((data, ctx) => {
-  const modelVersion = baseModelToVariant[data.ecosystem] ?? '9b';
+  const modelVersion = baseModelToVariant[data.baseModel] ?? '9b';
   const isDistilled = modelVersion === '9b' || modelVersion === '4b';
   const defaults = variantDefaults[modelVersion];
 

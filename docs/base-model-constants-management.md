@@ -1,5 +1,8 @@
 # Base Model Constants Management
 
+> **Superseded** by `docs/basemodel-catalogue-design.md` and `docs/catalogue-integration-plan.md`
+> (steps 6 and 8). Kept for its history; do not build from it.
+
 ## Overview
 
 This document outlines a plan to migrate base model constants from hardcoded TypeScript files to database-managed records, enabling runtime configuration via an admin interface without requiring deployments.

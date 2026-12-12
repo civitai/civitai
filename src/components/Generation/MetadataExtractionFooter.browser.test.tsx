@@ -31,6 +31,7 @@ describe('metadata extraction footer media forwarding', () => {
         prompt: 'extracted prompt',
         workflow: 'img2img',
         ecosystem: 'SDXL',
+        baseModel: 'SDXL 1.0',
         ...(isVideo ? {} : { images: [{ url: fileUrl }] }),
       },
       resources: [],

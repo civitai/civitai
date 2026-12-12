@@ -10,15 +10,15 @@ const EXT: GenerationCtx = {
   gateRules: [],
 };
 
-/** Enhance from a form, then Apply: the form's Back restores the workflow and ecosystem. */
-function enhanceAndApply(workflow: string, ecosystem: string, negativePrompt?: string) {
+/** Enhance from a form, then Apply: the form's Back restores the workflow and base model. */
+function enhanceAndApply(workflow: string, baseModel: string, negativePrompt?: string) {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow, ecosystem });
+  store.set({ workflow, baseModel });
   store.set({ prompt: 'a song about rain' });
   store.set({ workflow: 'prompt:enhance' });
   applyEnhancedPrompt(
     store,
-    () => store.set({ workflow, ecosystem }),
+    () => store.set({ workflow, baseModel }),
     'a melancholic lo-fi song about rain on a tin roof',
     negativePrompt
   );
@@ -30,22 +30,25 @@ function enhanceAndApply(workflow: string, ecosystem: string, negativePrompt?: s
 }
 
 describe('applying an enhanced prompt', () => {
-  it.each(['Ace', 'MiniMaxMusic3', 'SeedAudio'])('fills the %s music prompt', (ecosystem) => {
-    expect(enhanceAndApply('txt2music', ecosystem)).toMatchObject({
-      workflow: 'txt2music',
-      prompt: 'a melancholic lo-fi song about rain on a tin roof',
-    });
-  });
+  it.each(['ACE Audio', 'MiniMax Music 3', 'Seed Audio'])(
+    'fills the %s music prompt',
+    (baseModel) => {
+      expect(enhanceAndApply('txt2music', baseModel)).toMatchObject({
+        workflow: 'txt2music',
+        prompt: 'a melancholic lo-fi song about rain on a tin roof',
+      });
+    }
+  );
 
   it('still fills an image prompt', () => {
-    expect(enhanceAndApply('txt2img', 'Flux1')).toMatchObject({
+    expect(enhanceAndApply('txt2img', 'Flux.1 D')).toMatchObject({
       workflow: 'txt2img',
       prompt: 'a melancholic lo-fi song about rain on a tin roof',
     });
   });
 
   it('fills the negative prompt too, when the enhancement has one', () => {
-    expect(enhanceAndApply('txt2img', 'SDXL', 'blurry, low quality')).toMatchObject({
+    expect(enhanceAndApply('txt2img', 'SDXL 1.0', 'blurry, low quality')).toMatchObject({
       workflow: 'txt2img',
       negativePrompt: 'blurry, low quality',
     });

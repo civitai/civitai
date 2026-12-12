@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { resolveCompatibleEcosystem } from '../ecosystem-gates';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { resolveCompatibleBaseModel } from '../surface-gates';
 import { generationHub } from '../hub.graph';
+import { normalizeSelection } from '../base-model';
 
 const EXT = {
   limits: { maxQuantity: 4, maxResources: 9, vidQuantity: 4 },
@@ -10,26 +12,33 @@ const EXT = {
   workflow: 'txt2img',
 } as never;
 
-describe('an ecosystem the workflow does not support', () => {
+const ACE = normalizeSelection({ ecosystem: 'Ace' }).baseModel as string;
+
+describe('a base model the workflow does not offer', () => {
   const parsed = () =>
-    generationHub.parse({ workflow: 'txt2img', ecosystem: 'Ace', prompt: 'a cat' }, EXT);
+    generationHub.parse(
+      normalizeSelection({ workflow: 'txt2img', ecosystem: 'Ace', prompt: 'a cat' }),
+      EXT
+    );
 
   it('is corrected rather than refused', () => {
     const result = parsed();
     expect(result.success).toBe(true);
     if (!result.success) return;
-    expect((result.data as Record<string, unknown>).ecosystem).not.toBe('Ace');
+    const data = result.data as Record<string, unknown>;
+    expect(data.baseModel).not.toBe(ACE);
+    expect(data.surface).not.toBe('Ace');
   });
 
   it('says why, so the UI and the metrics tap can read it', () => {
     const result = parsed();
     expect(result.notes).toContainEqual(
-      expect.objectContaining({ key: 'ecosystem', kind: 'ecosystem_workflow_unavailable' })
+      expect.objectContaining({ key: 'baseModel', kind: 'base_model_workflow_unavailable' })
     );
   });
 
-  // The hazard in correcting a DISCRIMINATOR: if the branch resolved before the
-  // correction landed, the payload would carry audio fields under an image ecosystem.
+  // The hazard in correcting what the DISCRIMINATOR derives from: if the branch resolved before the
+  // correction landed, the payload would carry audio fields under an image surface.
   it('takes the family branch of the corrected value, not the submitted one', () => {
     const result = parsed();
     if (!result.success) throw new Error('parse failed');
@@ -40,21 +49,22 @@ describe('an ecosystem the workflow does not support', () => {
 });
 
 describe('the redirect target', () => {
-  // The default comes from the usable set; `getDefaultEcosystemForWorkflow` is
-  // `ecosystemIds[0]` and cannot see the gate, so without this the redirect can land
-  // on a disabled ecosystem the output schema then refuses.
-  it('skips a gated ecosystem instead of landing on it', () => {
-    const ungated = resolveCompatibleEcosystem('txt2img', 'Ace');
-    const gated = resolveCompatibleEcosystem(
-      'txt2img',
-      'Ace',
-      ['SDXL', 'Illustrious'].filter((k) => k !== ungated)
+  // The default comes from the usable set; the workflow's default base model is its list's first
+  // and cannot see the gate, so without this the redirect can land on a disabled surface the
+  // output schema then refuses.
+  it('skips a gated surface instead of landing on it', () => {
+    const ungated = getSurfaceKeyFor(
+      resolveCompatibleBaseModel('txt2img', ACE, ['SDXL', 'Illustrious'])
     );
+    const usable = ['SDXL', 'Illustrious'].filter((k) => k !== ungated);
+    const gated = getSurfaceKeyFor(resolveCompatibleBaseModel('txt2img', ACE, usable));
     expect(gated).not.toBe(ungated);
-    expect(['SDXL', 'Illustrious']).toContain(gated);
+    expect(usable).toContain(gated);
   });
 
-  it('leaves a value the workflow already supports alone', () => {
-    expect(resolveCompatibleEcosystem('txt2img', 'SDXL', ['SDXL', 'Illustrious'])).toBe('SDXL');
+  it('leaves a base model the workflow already offers alone', () => {
+    expect(resolveCompatibleBaseModel('txt2img', 'SDXL Lightning', ['SDXL', 'Illustrious'])).toBe(
+      'SDXL Lightning'
+    );
   });
 });

@@ -19,7 +19,7 @@ vi.mock('~/components/ImageGeneration/GenerationForm/ResourceSelectProvider', ()
     onSelect: vi.fn(),
     selectSource: 'generation',
     resources: [{ type: 'Checkpoint', baseModels: ['Illustrious'] }],
-    filters: { types: [], baseModels: [], loadedOnly: false, turboOnly: false },
+    filters: { types: [], baseModels: [], loadedOnly: false, samplingMode: undefined },
     multiSelect: false,
     isStaged: () => false,
     staged: [],

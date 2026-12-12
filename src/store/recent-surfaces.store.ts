@@ -1,6 +1,7 @@
 /**
- * The ecosystems picked in the generation form or generated with, most recent first: the base model
- * picker's Recent tab.
+ * The surfaces picked in the generation form or generated with, most recent first: the base model
+ * picker's Recent tab. Stored under its old name: the picker's keys were already surface keys, and
+ * a split family's key recorded on submit matches no surface, so it drops out of the tab.
  */
 
 import { create } from 'zustand';
@@ -20,7 +21,7 @@ function readLegacy(): string[] {
   }
 }
 
-export const useRecentEcosystemsStore = create<{ recent: string[] }>()(
+export const useRecentSurfacesStore = create<{ recent: string[] }>()(
   persist(() => ({ recent: typeof window === 'undefined' ? [] : readLegacy() }), {
     name: 'recent-ecosystems',
     storage: createJSONStorage(() => localStorage),
@@ -28,9 +29,9 @@ export const useRecentEcosystemsStore = create<{ recent: string[] }>()(
   })
 );
 
-/** Moves an ecosystem to the front of the list. */
-export function trackRecentEcosystem(ecosystem: string) {
-  useRecentEcosystemsStore.setState((state) => ({
-    recent: [ecosystem, ...state.recent.filter((key) => key !== ecosystem)],
+/** Moves a surface to the front of the list. */
+export function trackRecentSurface(surface: string) {
+  useRecentSurfacesStore.setState((state) => ({
+    recent: [surface, ...state.recent.filter((key) => key !== surface)],
   }));
 }

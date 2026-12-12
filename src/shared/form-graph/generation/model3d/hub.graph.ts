@@ -1,48 +1,23 @@
 import { branch, defineGraph } from 'form-graph';
-import { getEcosystemStates } from '../ecosystem-gates';
-import { ecosystemFieldSchemas, type RootCtx } from '../shared';
+import { baseModelDef, surfaceDef, type RootCtx } from '../shared';
 
 import { polygen } from './polygen.graph';
 import { tripo } from './tripo.graph';
 import { pixal3d, trellis2 } from './trellis-family.graph';
 
 /**
- * The MODEL3D hub: ecosystem selection scoped to model3d output, dispatching
+ * The MODEL3D hub: base model selection scoped to model3d output, dispatching
  * to the family graphs via a keyed branch — the table keys type each arm's
- * `ecosystem` as its literal. No quantity/priority/outputFormat — those are
+ * `surface` as its literal. No quantity/priority/outputFormat — those are
  * image and video concerns only. Workflow and the
  * output/input computeds live on the root (`../hub.graph.ts`).
  */
 
 export const model3dHub = defineGraph<RootCtx>()
-  .field('ecosystem', ({ _ext }) => {
-    const { compatibleEcosystems, hiddenEcosystems, ecosystemStates } = getEcosystemStates(
-      _ext.workflow,
-      _ext
-    );
-    const disabledSet = new Set(ecosystemStates.map((e) => e.key));
-    const usableEcosystems = disabledSet.size
-      ? compatibleEcosystems.filter((key) => !disabledSet.has(key))
-      : compatibleEcosystems;
-    const defaultValue = usableEcosystems.includes('PolyGen')
-      ? 'PolyGen'
-      : usableEcosystems[0] ?? compatibleEcosystems[0] ?? 'PolyGen';
-
-    return {
-      ...ecosystemFieldSchemas(_ext.workflow, hiddenEcosystems, ecosystemStates, usableEcosystems),
-      default: defaultValue,
-      // The ecosystem selection is stored per OUTPUT type.
-      scope: 'model3d',
-      meta: {
-        compatibleEcosystems,
-        hiddenEcosystems,
-        ecosystemStates,
-        mediaType: 'model3d' as const,
-      },
-    };
-  })
+  .field('baseModel', ({ _ext }) => baseModelDef(_ext, 'model3d'))
+  .field('surface', surfaceDef)
   .use(
-    branch('ecosystem', [
+    branch('surface', [
       [['PolyGen'], polygen],
       [['Tripo'], tripo],
       [['Pixal3D'], pixal3d],

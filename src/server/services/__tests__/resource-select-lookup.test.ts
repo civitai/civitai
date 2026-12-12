@@ -107,6 +107,16 @@ describe('resource picker lookup by pasted link', () => {
     expect(filter).not.toContain('type = ');
   });
 
+  it('does not apply the sampling mode chip', async () => {
+    await getResourceSelectModels(
+      lookupInput({ modelId: 123 }, { filterSamplingMode: 'lightning', filterTurbo: true }),
+      { user: undefined }
+    );
+    const filter = sentFilter();
+    expect(filter).not.toContain('versions.samplingMode');
+    expect(filter).not.toContain('versions.turbo');
+  });
+
   it('ignores the tab restriction, so a paste on Recent still finds the model', async () => {
     await getResourceSelectModels(lookupInput({ modelId: 123 }, { tab: 'recent' }), {
       user: { id: 7 },

@@ -9,7 +9,7 @@
 
 import { ReportProblemButton } from '~/components/Feedback/ReportProblemButton';
 import { ORCHESTRATION_FEEDBACK_AREA } from '~/shared/constants/feedback.constants';
-import { trackRecentEcosystem } from '~/store/recent-ecosystems.store';
+import { trackRecentSurface } from '~/store/recent-surfaces.store';
 import { ActionIcon, Alert, Button, Card, NumberInput, Text, UnstyledButton } from '@mantine/core';
 import { Popover, Tooltip } from '~/components/MantineOverlays';
 import {
@@ -50,7 +50,7 @@ import { useSelectedBuzzType } from '~/components/Generation/footer-parts';
 import { DownloadReadyAlert } from '~/components/generation_v2/ResourceAlerts';
 import { resolveBoostSubmitFields } from '~/components/generation_v2/hooks/usePreBoost';
 import { useGeneratorLayout, useMobileGenerator } from '~/hooks/useMobileGenerator';
-import { EcosystemBaseModelWarnings } from '~/components/generation_v2/BaseModelWarnings';
+import { SelectionBaseModelWarnings } from '~/components/generation_v2/BaseModelWarnings';
 import { GeneratorMessageWarnings } from './GateRuleWarnings';
 import { StepWarningsNotification } from '~/components/Generation/footer-parts';
 import { DismissibleAlert } from '~/components/DismissibleAlert/DismissibleAlert';
@@ -63,16 +63,12 @@ import { useResourceDataContext } from '~/components/generation_v2/inputs/Resour
 import { filterSnapshotForSubmit } from '~/components/generation_v2/utils';
 import { resolveRemixOfId, type RemixClaimFormState } from '~/utils/remix-claim';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
-import {
-  ecosystemByKey,
-  getBaseModelLicense,
-  getBaseModelsByEcosystemId,
-} from '~/shared/constants/basemodel.constants';
+import { getBaseModelLicence } from '@civitai/shared/basemodel2';
 import {
   SDCPP_EXCLUDED_MODEL_IDS,
-  SDCPP_SUPPORTED_ECOSYSTEMS,
+  SDCPP_SUPPORTED_SURFACES,
   VID_MAX_QUANTITY,
-  VID_QUANTITY_ECOSYSTEMS,
+  VID_QUANTITY_BASE_MODELS,
   WORKFLOW_TAGS,
 } from '~/shared/constants/generation.constants';
 import { buzzSpendTypes } from '~/shared/constants/buzz.constants';
@@ -370,19 +366,19 @@ function PriorityAlertSpace({
     priorityAlert = (
       <MultiController
         graph={generationHub}
-        names={['workflow', 'ecosystem', 'model', 'enhancedCompatibility'] as const}
+        names={['workflow', 'surface', 'model', 'enhancedCompatibility'] as const}
         render={({ values }) => {
           const workflow = values.workflow as string | undefined;
-          const ecosystem = values.ecosystem as string | undefined;
+          const surface = values.surface as string | undefined;
           const model = values.model as { id?: number } | undefined;
           const enhancedCompatibility = values.enhancedCompatibility as boolean | undefined;
           if (workflow !== 'txt2img') return null;
-          if (!ecosystem || !SDCPP_SUPPORTED_ECOSYSTEMS.includes(ecosystem)) return null;
+          if (!surface || !SDCPP_SUPPORTED_SURFACES.includes(surface)) return null;
           if (model?.id !== undefined && SDCPP_EXCLUDED_MODEL_IDS.includes(model.id)) return null;
           if (enhancedCompatibility) {
             return (
               <DismissibleAlert
-                id={`bogo-sdcpp-warn-${ecosystem}`}
+                id={`bogo-sdcpp-warn-${surface}`}
                 color="yellow"
                 size="sm"
                 title="Miss Out on 2-for-1 Bonus"
@@ -393,7 +389,7 @@ function PriorityAlertSpace({
           }
           return (
             <DismissibleAlert
-              id={`bogo-sdcpp-${ecosystem}`}
+              id={`bogo-sdcpp-${surface}`}
               color="blue"
               size="sm"
               title="2-for-1 Bonus Active"
@@ -428,8 +424,8 @@ function BaseModelWarnings() {
   return (
     <Controller
       graph={generationHub}
-      name="ecosystem"
-      render={({ value: ecosystem }) => <EcosystemBaseModelWarnings ecosystem={ecosystem} />}
+      name="baseModel"
+      render={({ value: baseModel }) => <SelectionBaseModelWarnings baseModel={baseModel} />}
     />
   );
 }
@@ -555,10 +551,10 @@ function QuantityField() {
   return (
     <MultiController
       graph={generationHub}
-      names={['ecosystem', 'quantity'] as const}
+      names={['baseModel', 'quantity'] as const}
       render={({ values }) => {
-        const ecosystem = values.ecosystem as string | undefined;
-        const batchesVideos = !!ecosystem && VID_QUANTITY_ECOSYSTEMS.has(ecosystem);
+        const baseModel = values.baseModel as string | undefined;
+        const batchesVideos = !!baseModel && VID_QUANTITY_BASE_MODELS.has(baseModel);
         return (
           <Controller
             graph={generationHub}
@@ -803,32 +799,25 @@ function BlueBuzzMatureReminder() {
 // =============================================================================
 
 /** Licences that oblige naming the model in the product's own UI, or bind the user to terms by its use. */
-function EcosystemLicenseNotices() {
+function BaseModelLicenceNotices() {
   return (
     <Controller
       graph={generationHub}
-      name="ecosystem"
-      render={({ value: ecosystem }) => {
-        const ecosystemId = ecosystem ? ecosystemByKey.get(ecosystem)?.id : undefined;
-        const licenses =
-          ecosystemId == null
-            ? []
-            : getBaseModelsByEcosystemId(ecosystemId).map((baseModel) =>
-                getBaseModelLicense(baseModel.id)
-              );
-        const attributed = licenses.find((found) => !!found?.attribution);
-        const usageTerms = licenses.find((found) => !!found?.usageTerms)?.usageTerms;
+      name="baseModel"
+      render={({ value: baseModel }) => {
+        const license = baseModel ? getBaseModelLicence(baseModel) : undefined;
+        if (!license?.attribution && !license?.usageTerms) return null;
         return (
           <>
-            {attributed?.attribution && (
+            {license.attribution && (
               <Text size="xs" ta="center">
-                {attributed.attribution}
-                {attributed.url && (
+                {license.attribution}
+                {license.url && (
                   <>
                     {' · '}
                     <Text
                       component="a"
-                      href={attributed.url}
+                      href={license.url}
                       target="_blank"
                       rel="noreferrer"
                       td="underline"
@@ -840,7 +829,7 @@ function EcosystemLicenseNotices() {
                 )}
               </Text>
             )}
-            {usageTerms && <LicenseUsageTerms parts={usageTerms} ta="center" />}
+            {license.usageTerms && <LicenseUsageTerms parts={license.usageTerms} ta="center" />}
           </>
         );
       }}
@@ -1049,7 +1038,7 @@ export function FormFooter({
 
     const snapshot = store.getSnapshot().state as SelectedResources & {
       workflow?: string;
-      ecosystem?: string;
+      surface?: string;
       images?: Array<{ url: string }>;
       video?: { url: string };
       snippets?: { seed?: number };
@@ -1148,7 +1137,7 @@ export function FormFooter({
         store.set({ snippets: rest });
       }
 
-      if (snapshot.ecosystem) trackRecentEcosystem(snapshot.ecosystem);
+      if (snapshot.surface) trackRecentSurface(snapshot.surface);
       // After the clean-up above, so what it cleared doesn't read as an edit.
       setLastSubmitted({ key: formStateKey(store), at: Date.now() });
       onSubmitSuccess?.();
@@ -1250,7 +1239,7 @@ export function FormFooter({
         </div>
       )}
 
-      <EcosystemLicenseNotices />
+      <BaseModelLicenceNotices />
     </>
   );
 }

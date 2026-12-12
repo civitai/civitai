@@ -24,14 +24,14 @@ import {
 import { buildControlVideoStep } from '../handlers/control-video.helper';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 const minimaxComfyDefaultAspectRatio =
   minimaxComfyAspectRatios.find((option) => option.value === MINIMAX_DEFAULT_ASPECT_RATIO) ??
   minimaxComfyAspectRatios[0];
 
 export const createMiniMaxInput = defineHandler<
-  EcosystemData<'MiniMaxH3'>,
+  SurfaceData<'MiniMaxH3'>,
   (VideoGenStepTemplateWritable | PreprocessVideoStepTemplateWritable)[]
 >((data, ctx) => {
   const images = data.images;

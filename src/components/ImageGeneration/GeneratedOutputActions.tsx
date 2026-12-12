@@ -55,7 +55,7 @@ export function GeneratedOutputActions({
 }) {
   const { groups } = useGeneratedItemWorkflows({
     outputType: output.mediaType,
-    ecosystemKey: output.ecosystemKey,
+    baseModel: output.baseModel,
   });
   const hasWorkflows = output.canUse('derive') && groups.some((g) => g.workflows.length > 0);
   const { downloading, handleDownload } = useDownloadOutput(output);

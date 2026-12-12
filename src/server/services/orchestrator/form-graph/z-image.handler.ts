@@ -15,7 +15,7 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { buildControlNetSteps } from '../handlers/controlnets.helper';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type ZImageInput = ComfyZImageTurboCreateImageGenInput | ComfyZImageBaseCreateImageGenInput;
 
@@ -25,13 +25,13 @@ const baseModelToModel: Record<string, 'turbo' | 'base'> = {
 };
 
 export const createZImageInput = defineHandler<
-  EcosystemData<'ZImageTurbo' | 'ZImageBase'>,
+  SurfaceData<'ZImage'>,
   (ImageGenStepTemplate | PreprocessImageStepTemplate)[]
 >((data, ctx) => {
   if (!data.aspectRatio) throw new Error('Aspect ratio is required for ZImage workflows');
 
   const quantity = data.quantity ?? 1;
-  const model = baseModelToModel[data.ecosystem] ?? 'turbo';
+  const model = baseModelToModel[data.baseModel] ?? 'turbo';
   const sampler = data.zImageMode === 'base' ? data.sampler : undefined;
   const scheduler = data.zImageMode === 'base' ? data.scheduler : undefined;
 

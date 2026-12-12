@@ -16,13 +16,13 @@ const EXT: GenerationCtx = {
   gateRules: [],
 };
 
-// No `ecosystem` — a browser with nothing stored for the video output.
+// No `baseModel` — a browser with nothing stored for the video output.
 const FRESH = { output: 'video', workflow: 'txt2vid', prompt: 'a cat' };
 
 describe('default video engine', () => {
   it('resolves to MiniMaxH3', () => {
     const result = generationHub.parse(reconcileSelectors(FRESH).raw, EXT);
     expect(result.success).toBe(true);
-    expect((result as { data: { ecosystem?: string } }).data.ecosystem).toBe('MiniMaxH3');
+    expect((result as { data: { surface?: string } }).data.surface).toBe('MiniMaxH3');
   });
 });

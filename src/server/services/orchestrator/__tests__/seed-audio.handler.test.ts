@@ -20,7 +20,7 @@ const ctx = {
   baseStepIndex: 0,
 } as unknown as GenerationHandlerCtx;
 const prompt = 'A calm narrator says "Welcome back to the show." Soft piano underneath.';
-const base = { workflow: 'txt2music', ecosystem: 'SeedAudio', prompt };
+const base = { workflow: 'txt2music', baseModel: 'Seed Audio', prompt };
 
 const parse = (input: Record<string, unknown>) => generationHub.parse(input, ext);
 
@@ -28,9 +28,11 @@ describe('Seed Audio', () => {
   async function submit(overrides: Record<string, unknown> = {}) {
     const parsed = parse({ ...base, ...overrides });
     if (!parsed.success) throw new Error(JSON.stringify(parsed.errors));
-    if (!('ecosystem' in parsed.data)) throw new Error('Missing ecosystem');
-    expect(parsed.data.ecosystem).toBe('SeedAudio');
-    return createFormGraphStepInput(parsed.data, ctx);
+    expect((parsed.data as { surface?: string }).surface).toBe('SeedAudio');
+    return createFormGraphStepInput(
+      parsed.data as Parameters<typeof createFormGraphStepInput>[0],
+      ctx
+    );
   }
 
   it('sends a generate step with no model', async () => {
@@ -47,10 +49,13 @@ describe('Seed Audio', () => {
   });
 
   it('refuses Seed Audio when its flag is off', () => {
-    const parsed = generationHub.parse(base, { ...ext, flags: {} });
-    expect(parsed.success && 'ecosystem' in parsed.data && parsed.data.ecosystem).not.toBe(
-      'SeedAudio'
-    );
+    const surfaceOf = (flags: GenerationCtx['flags']) => {
+      const parsed = generationHub.parse(base, { ...ext, flags });
+      return parsed.success ? (parsed.data as { surface?: string }).surface : undefined;
+    };
+    // Control: with the flag on, the same input reaches Seed Audio.
+    expect(surfaceOf({ seedAudioGenerator: true })).toBe('SeedAudio');
+    expect(surfaceOf({})).not.toBe('SeedAudio');
   });
 
   // BytePlus refuses a prompt with no speech itself; the form must not refuse it first.

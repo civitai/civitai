@@ -10,7 +10,7 @@ import type {
 import { removeEmpty } from '~/utils/object-helpers';
 import { openaiVersionIds } from '~/shared/form-graph/generation/image/openai.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type OpenAIModel = 'gpt-image-2.5-flare' | 'gpt-image-2.5-sunburst';
 const versionIdToModel = new Map<number, OpenAIModel>([
@@ -18,7 +18,7 @@ const versionIdToModel = new Map<number, OpenAIModel>([
   [openaiVersionIds['v2.5-sunburst'], 'gpt-image-2.5-sunburst'],
 ]);
 
-export const createOpenAIInput = defineHandler<EcosystemData<'OpenAI'>, [ImageGenStepTemplate]>(
+export const createOpenAIInput = defineHandler<SurfaceData<'OpenAI'>, [ImageGenStepTemplate]>(
   (data) => {
     const model: OpenAIModel =
       (data.model?.id != null ? versionIdToModel.get(data.model.id) : undefined) ??

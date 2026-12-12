@@ -31,7 +31,7 @@ import { videoInterpolation, videoPreprocess, videoUpscale } from './workflows/v
 /**
  * The composed root: workflow (key migration + gate refusal) and the output/input
  * computeds, then a dispatch to ONE hub per output type — each hub owns its own
- * ecosystems, defaults and head fields. Deliberately NOT one shared `ecosystem`
+ * surfaces, defaults and head fields. Deliberately NOT one shared `baseModel`
  * field serving all four outputs.
  */
 
@@ -80,8 +80,8 @@ const outputHubs = branch('output', [
 ] as const);
 
 /**
- * The standalone (no-ecosystem) workflows, each its own branch off the root
- * discriminator. Everything else routes to the per-output ecosystem hubs.
+ * The standalone (no-base-model) workflows, each its own branch off the root
+ * discriminator. Everything else routes to the per-output hubs.
  */
 const STANDALONE_WORKFLOWS = new Set([
   'vid2vid:interpolate',
@@ -105,7 +105,7 @@ const workflowKinds = branch('workflowKind', [
   [['vid2vid:preprocess'], videoPreprocess],
   [['img2meta'], metadataExtraction],
   [['prompt:enhance'], promptEnhancement],
-  [['ecosystem'], outputHubs],
+  [['hub'], outputHubs],
 ] as const);
 
 const WORKFLOW_INPUT = z.string().optional().transform(migrateWorkflowKey);
@@ -134,6 +134,10 @@ const PRIORITY_OUTPUT = z.enum(priorityOptions);
 const OUTPUT_FORMAT_INPUT = z.enum(outputFormatOptions).optional();
 const OUTPUT_FORMAT_OUTPUT = z.enum(outputFormatOptions);
 
+/**
+ * Parse callers run the raw payload through `reconcileSelectors` first, which also reads an
+ * ecosystem key sent in place of `baseModel` (older params, presets, API callers).
+ */
 export const generationHub = defineGraph<GenerationCtx>()
   .field('workflow', ({ _ext }) => {
     const { hidden, states } = mergeGateStates(
@@ -195,10 +199,10 @@ export const generationHub = defineGraph<GenerationCtx>()
         }
   )
   // state-only — `emit: false`, so this key is absent from `parse().data`: standalone
-  // workflows get their own arm; everything else rides the per-output ecosystem hubs
+  // workflows get their own arm; everything else rides the per-output hubs
   .computed(
     'workflowKind',
-    ({ workflow }) => (STANDALONE_WORKFLOWS.has(workflow) ? workflow : 'ecosystem'),
+    ({ workflow }) => (STANDALONE_WORKFLOWS.has(workflow) ? workflow : 'hub'),
     { emit: false }
   )
   .use(workflowKinds)

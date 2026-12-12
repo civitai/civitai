@@ -29,7 +29,7 @@ import { describe, expect, it } from 'vitest';
  * behaviourally.
  *
  * 🔴 A `coerce` IS NOT ENOUGH ON ITS OWN. It is read from the resolution as it stands BEFORE
- * the patch lands, so a single `store.set({ workflow, ecosystem, prompt })` coerces against
+ * the patch lands, so a single `store.set({ workflow, baseModel, prompt })` coerces against
  * the OLD family's constraint. Ingestion therefore stages the discriminators first and the
  * values second — see `applyGenerationData` — and `ingestion.test.ts` pins it. `correct` has
  * no such asymmetry: it runs inside resolution, after the patch.

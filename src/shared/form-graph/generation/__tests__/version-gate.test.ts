@@ -24,6 +24,7 @@ const v2Hidden: GenerationCtx = {
     {
       availableTo: 'moderators',
       presentation: 'hidden',
+      baseModels: [],
       ecosystems: [],
       workflows: [],
       modelVersionIds: [grokVersionIds['v2.0']],
@@ -36,7 +37,7 @@ const versionIds = (store: ReturnType<typeof generationHub.createStore>) =>
 
 const openGrok = (ext: GenerationCtx, modelId: number) => {
   const store = generationHub.createStore({ ext });
-  store.set({ workflow: 'txt2img', ecosystem: 'Grok', prompt: 'x' });
+  store.set({ workflow: 'txt2img', baseModel: 'Grok', prompt: 'x' });
   store.set({ model: { id: modelId, model: { type: 'Checkpoint' } } });
   return store;
 };

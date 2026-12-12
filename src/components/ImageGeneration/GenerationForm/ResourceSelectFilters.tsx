@@ -50,14 +50,14 @@ export function ResourceSelectFiltersDropdown() {
     selectSource,
     filters: selectFilters,
     setFilters: setSelectFilters,
-    turboPinned,
-    excludeTurbo,
+    samplingModePinned,
+    excludeSamplingModes,
   } = useResourceSelectContext();
   const features = useFeatureFlags();
   const canFilterLoaded = features.imageGeneration && selectSource === 'generation';
   const canFilterTurbo =
-    !turboPinned &&
-    !excludeTurbo &&
+    !samplingModePinned &&
+    !excludeSamplingModes.includes('turbo') &&
     (resources.length === 0 ||
       resources.some((r) => TURBO_VARIANT_MODEL_TYPES.includes(r.type as ModelType)));
   // `selectSource` is caller-supplied and defaults to 'generation', so this reads wider than "the
@@ -98,7 +98,7 @@ export function ResourceSelectFiltersDropdown() {
     (selectFilters.types.length > 0 ? 1 : 0) +
     (selectFilters.baseModels.length > 0 ? 1 : 0) +
     (selectFilters.loadedOnly ? 1 : 0) +
-    (canFilterTurbo && selectFilters.turboOnly ? 1 : 0) +
+    (canFilterTurbo && selectFilters.samplingMode === 'turbo' ? 1 : 0) +
     (showPaidFilter && selectFilters.hidePaid ? 1 : 0);
 
   const clearFilters = () => {
@@ -106,7 +106,7 @@ export function ResourceSelectFiltersDropdown() {
       types: [],
       baseModels: [],
       loadedOnly: false,
-      turboOnly: false,
+      samplingMode: undefined,
       hidePaid: false,
     };
     setSelectFilters(reset);
@@ -238,8 +238,10 @@ export function ResourceSelectFiltersDropdown() {
             {canFilterTurbo && (
               <Chip
                 {...chipProps}
-                checked={selectFilters.turboOnly}
-                onChange={(checked) => setSelectFilters((f) => ({ ...f, turboOnly: checked }))}
+                checked={selectFilters.samplingMode === 'turbo'}
+                onChange={(checked) =>
+                  setSelectFilters((f) => ({ ...f, samplingMode: checked ? 'turbo' : undefined }))
+                }
               >
                 <span>Turbo only</span>
               </Chip>

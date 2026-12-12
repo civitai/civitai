@@ -4,7 +4,7 @@ import { GateRuleAlerts } from '~/components/generation_v2/Experimental';
 import { GeneratorMessageAlerts } from '~/components/generation_v2/GeneratorMessages';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 
-const SELECTION = ['ecosystem', 'workflow', 'model', 'resources', 'vae'] as const;
+const SELECTION = ['baseModel', 'workflow', 'model', 'resources', 'vae'] as const;
 
 export function GateRuleWarnings() {
   return (

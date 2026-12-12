@@ -24,7 +24,7 @@ describe('createFormGraphStepInput — enhanced compatibility', () => {
 
   it('should name the comfy engine for single-step SDXL when enhancedCompatibility is true', async () => {
     const data = {
-      ecosystem: 'SDXL',
+      surface: 'SDXL',
       workflow: 'txt2img',
       model: { id: 123 },
       prompt: 'a cat',
@@ -41,7 +41,7 @@ describe('createFormGraphStepInput — enhanced compatibility', () => {
 
   it('should name the comfy engine for multi-step SDXL (ControlNet) when enhancedCompatibility is true', async () => {
     const data = {
-      ecosystem: 'SDXL',
+      surface: 'SDXL',
       workflow: 'txt2img',
       model: { id: 123 },
       prompt: 'a cat',
@@ -72,7 +72,7 @@ describe('createFormGraphStepInput — enhanced compatibility', () => {
 
   it('should name the comfy engine for SD1 when enhancedCompatibility is true', async () => {
     const data = {
-      ecosystem: 'SD1',
+      surface: 'SD1',
       workflow: 'txt2img',
       model: { id: 123 },
       prompt: 'a cat',
@@ -89,7 +89,7 @@ describe('createFormGraphStepInput — enhanced compatibility', () => {
 
   it('should name the sdcpp engine when enhancedCompatibility is false', async () => {
     const data = {
-      ecosystem: 'SDXL',
+      surface: 'SDXL',
       workflow: 'txt2img',
       model: { id: 123 },
       prompt: 'a cat',
@@ -110,7 +110,7 @@ describe('createFormGraphStepInput — enhanced compatibility', () => {
  * payload (`sampleMethod`/`schedule`) under engine 'comfy' silently drops the sampler, and the
  * handlers' casts hide it from typecheck.
  */
-describe('dispatcher — imageGen ecosystems run on comfy', () => {
+describe('dispatcher — imageGen surfaces run on comfy', () => {
   const dispatch = createFormGraphStepInput;
 
   const mockCtx = {
@@ -135,10 +135,17 @@ describe('dispatcher — imageGen ecosystems run on comfy', () => {
   // zImageMode 'base': the form-graph lane only forwards sampler/scheduler in base mode.
   it.each(['ZImageTurbo', 'ZImageBase'])(
     '%s submits comfy with comfy field names',
-    async (ecosystem) => {
+    async (baseModel) => {
       const input = imageGenInput(
         await dispatch(
-          { ...base, ecosystem, zImageMode: 'base', sampler: 'heun', scheduler: 'simple' } as never,
+          {
+            ...base,
+            surface: 'ZImage',
+            baseModel,
+            zImageMode: 'base',
+            sampler: 'heun',
+            scheduler: 'simple',
+          } as never,
           mockCtx
         )
       );
@@ -150,7 +157,7 @@ describe('dispatcher — imageGen ecosystems run on comfy', () => {
   );
 
   it('Qwen submits comfy', async () => {
-    const input = imageGenInput(await dispatch({ ...base, ecosystem: 'Qwen' } as never, mockCtx));
+    const input = imageGenInput(await dispatch({ ...base, surface: 'Qwen' } as never, mockCtx));
     expect(input.engine).toBe('comfy');
   });
 });
@@ -178,18 +185,18 @@ describe('dispatcher — engine defaults after the sdcpp/comfy split', () => {
     return (step as { input: { engine?: string } }).input.engine;
   }
 
-  // Comfy-only ecosystems: no toggle, and falling through to sdcpp would silently re-route them.
+  // Comfy-only surfaces: no toggle, and falling through to sdcpp would silently re-route them.
   it.each(['Flux1', 'FluxKrea'])(
     '%s runs comfy with no enhancedCompatibility flag at all',
-    async (ecosystem) => {
-      const steps = await dispatch({ ...base, ecosystem, model: { id: 123 } } as never, mockCtx);
+    async (key) => {
+      const steps = await dispatch({ ...base, surface: key, model: { id: 123 } } as never, mockCtx);
       expect(engineOf(steps)).toBe('comfy');
     }
   );
 
   it('Flux1 runs comfy even when enhancedCompatibility is explicitly false', async () => {
     const steps = await dispatch(
-      { ...base, ecosystem: 'Flux1', model: { id: 123 }, enhancedCompatibility: false } as never,
+      { ...base, surface: 'Flux1', model: { id: 123 }, enhancedCompatibility: false } as never,
       mockCtx
     );
     expect(engineOf(steps)).toBe('comfy');
@@ -201,22 +208,19 @@ describe('dispatcher — engine defaults after the sdcpp/comfy split', () => {
   it.each([fluxUltraAirId, fluxProAirId])(
     'Flux1 AIR id %i takes comfy with no fluxMode',
     async (id) => {
-      const steps = await dispatch(
-        { ...base, ecosystem: 'Flux1', model: { id } } as never,
-        mockCtx
-      );
+      const steps = await dispatch({ ...base, surface: 'Flux1', model: { id } } as never, mockCtx);
       expect(engineOf(steps)).toBe('comfy');
     }
   );
 
-  describe.each(['SDXL', 'Pony', 'Illustrious', 'NoobAI'])('%s', (ecosystem) => {
+  describe.each(['SDXL', 'Pony', 'Illustrious', 'NoobAI'])('%s', (surface) => {
     it.each([
       [undefined, 'sdcpp'],
       [false, 'sdcpp'],
       [true, 'comfy'],
     ])('with enhancedCompatibility=%s runs %s', async (flag, expected) => {
       const steps = await dispatch(
-        { ...base, ecosystem, model: { id: 123 }, enhancedCompatibility: flag } as never,
+        { ...base, surface, model: { id: 123 }, enhancedCompatibility: flag } as never,
         mockCtx
       );
       expect(engineOf(steps)).toBe(expected);

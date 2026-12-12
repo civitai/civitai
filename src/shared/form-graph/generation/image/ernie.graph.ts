@@ -38,7 +38,7 @@ const base = defineGraph<ErnieModeExt>()
   .field('resources', ({ _ext }) =>
     // Ernie takes resources with NO cross-ecosystem filter.
     resourcesDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       limit: _ext.limits.maxResources,
       filterIncompatible: false,
     })
@@ -56,7 +56,7 @@ const variants = branch('ernieVariant', variantOf, { base, turbo });
 export const ernie = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: ernieVersionOptions },

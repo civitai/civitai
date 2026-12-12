@@ -18,13 +18,15 @@ import (
 // generation.service.ts) reads them for canGenerate: the operator-authored rules
 // (src/shared/generation/gates.ts), narrowed to the ones that gate this viewer, then the targets the
 // `hidden` ones name. Only the parts canGenerate reads are ported: the `hidden` presentation and the
-// version-id and ecosystem targets. An ecosystem target reaches a version through its base model's
-// ecosystem key, read from basemodels.json (gateEcosystems: isTargetedBy's own answers).
+// version-id, base model and ecosystem targets. A rule with base models names them; one without
+// (an older rule) reaches a version through its base model's ecosystem key, read from
+// basemodels.json (gateEcosystems: targetBaseModels' own answers).
 
 // GateRule is one stored rule, the fields gateRuleSchema keeps that canGenerate reads.
 type GateRule struct {
 	AvailableTo     string // moderators | testers | members | nobody
 	Presentation    string // disabled | hidden | experimental
+	BaseModels      []string
 	Ecosystems      []string
 	ModelVersionIDs []int
 }
@@ -129,6 +131,9 @@ func parseGateRule(raw []byte) (GateRule, bool) {
 		}
 	}
 	var ok bool
+	if r.BaseModels, ok = stringList(obj, "baseModels"); !ok {
+		return GateRule{}, false
+	}
 	if r.Ecosystems, ok = stringList(obj, "ecosystems"); !ok {
 		return GateRule{}, false
 	}
@@ -224,14 +229,23 @@ func gateApplies(r GateRule, viewer *Viewer) (applies, known bool) {
 	return false, true
 }
 
-// ruleTargets is isTargetedBy for one rule's targets: the version by id, or its base model through
-// an ecosystem key that reaches it (only the base model's own ecosystem: a parent's key does not).
-// A base model basemodels.json does not hold is reached by no ecosystem target.
+// ruleTargets is isTargetedBy for one rule's targets: the version by id, or its base model. A rule
+// with base models names them, and its ecosystems (kept for an earlier release) are ignored; one
+// without reaches a base model through an ecosystem key (only its own ecosystem: a parent's key
+// does not). A base model basemodels.json does not hold is reached by no ecosystem target.
 func ruleTargets(r GateRule, versionID int, baseModel string) bool {
 	for _, id := range r.ModelVersionIDs {
 		if id == versionID {
 			return true
 		}
+	}
+	if len(r.BaseModels) > 0 {
+		for _, b := range r.BaseModels {
+			if b == baseModel {
+				return true
+			}
+		}
+		return false
 	}
 	if len(r.Ecosystems) == 0 {
 		return false

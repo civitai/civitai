@@ -11,7 +11,7 @@ import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
  * Hidden admin route. Guarded by WEBHOOK_TOKEN via `?token=` query param.
  *
  * Purpose: the indexer writes `versions.samplingMode` only on documents it rewrites, so queue the
- * models whose versions carry a sampling mode, an accelerator or a turbo block; every other
+ * models whose versions carry a sampling mode or a turbo block; every other
  * document is right with the field absent. Apply the filterable attribute first
  * (`apply-models-index-filterable-attributes`), or a filter on the field fails until it is.
  *
@@ -30,7 +30,6 @@ async function querySamplingModeModelIds() {
     SELECT DISTINCT "modelId"
     FROM "ModelVersion"
     WHERE settings->>'samplingMode' IS NOT NULL
-       OR settings->>'accelerator' IS NOT NULL
        OR jsonb_typeof(settings->'turbo') = 'object'
   `;
   return rows.map((r) => Number(r.modelId));

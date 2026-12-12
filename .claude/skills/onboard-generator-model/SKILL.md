@@ -77,7 +77,7 @@ Show the user the case, the kind, the phases and where the run will stop, for de
       (`src/shared/constants/partner-ecosystems.constants.ts`).
 
 4. **Gate, before the deploy.** `generation-gate-rules add`:
-   - case A: with `--ecosystem <key>`;
+   - case A: with `--ecosystem <key>` (re-render the catalogue first, so it knows the new base model);
    - cases B, C and D: with `--version <id>`.
 
 5. **Generation support.** Run `add-generation-support` with the version ID from Phase 3. Both lanes, including its step 5g.

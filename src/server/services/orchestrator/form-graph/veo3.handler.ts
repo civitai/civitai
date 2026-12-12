@@ -5,7 +5,7 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { findClosestAspectRatio } from '~/utils/aspect-ratio-helpers';
 import { veo3AspectRatios, veo3VersionIds } from '~/shared/form-graph/generation/video/veo3.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type Veo3Mode = 'fast' | 'standard';
 const versionIdToMode = new Map<number, Veo3Mode>([
@@ -20,7 +20,7 @@ function getImageAspectRatio(images: { width: number; height: number }[] | undef
     .value;
 }
 
-export const createVeo3Input = defineHandler<EcosystemData<'Veo3'>, [VideoGenStepTemplate]>(
+export const createVeo3Input = defineHandler<SurfaceData<'Veo3'>, [VideoGenStepTemplate]>(
   (data, ctx) => {
     const images = data.images;
     const isRef2Vid = data.workflow === 'img2vid:ref2vid';

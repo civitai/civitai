@@ -20,7 +20,7 @@ const ctx = {
 
 const storeOn = (modelId: number) => {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow: 'txt2img', ecosystem: 'NanoBanana', prompt: 'x' });
+  store.set({ workflow: 'txt2img', baseModel: 'Nano Banana', prompt: 'x' });
   store.set({ model: { id: modelId } });
   return store;
 };
@@ -50,7 +50,8 @@ describe('Nano Banana 2.1', () => {
   it('builds a nano-banana-2.1 google input', async () => {
     const [step] = await createNanoBananaInput(
       {
-        ecosystem: 'NanoBanana',
+        surface: 'NanoBanana',
+        baseModel: 'Nano Banana',
         nanoBananaMode: 'v21',
         prompt: 'a banana',
         quantity: 2,

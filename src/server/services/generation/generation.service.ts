@@ -1,4 +1,5 @@
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
+import { getLoraSamplingMode } from '~/shared/utils/lora-sampling-mode';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
   GENERATION_CONFIG_UNAVAILABLE_MESSAGE,
@@ -93,6 +94,7 @@ import {
   gateRuleSchema,
   gatingTargets,
   isTargetedBy,
+  legacyEcosystemsOf,
   type CanGenerateBlockedTargets,
   type GateRule,
   type GateRuleView,
@@ -120,10 +122,8 @@ import { pickPreviewImage } from '~/shared/utils/resource-preview';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isDefined } from '~/utils/type-guards';
 import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
-import {
-  isBaseModelGenerationDisabled,
-  SELF_HOSTED_ECOSYSTEM_KEYS,
-} from '~/shared/constants/basemodel.constants';
+import { isBaseModelGenerationDisabled } from '~/shared/constants/basemodel.constants';
+import { selfHostedBaseModels } from '@civitai/shared/basemodel2';
 import { getVisibleSystemWildcardSetIdsByVersionId } from '~/server/services/generation/version-generation-state.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { isFliptOnForTesters } from '~/server/flipt/tester-segment';
@@ -479,10 +479,14 @@ function resolveGraphParamsFromImageMeta({
       ? (metaRecord.type as string)
       : (metaRecord.process as string | undefined);
 
+  // Meta written since the base model selection names its base model and no ecosystem; the
+  // resources' answer wins, but an image with none keeps the meta's.
+  const selected =
+    baseModel ?? (typeof metaRecord.baseModel === 'string' ? metaRecord.baseModel : undefined);
   // If the ecosystem is 'other' or missing, try to infer from the checkpoint resource
   let ecosystem =
     (metaRecord.ecosystem as string | undefined) ??
-    (baseModel ? getEcosystem(baseModel)?.key : undefined);
+    (selected ? getEcosystem(selected)?.key : undefined);
   if (!ecosystem || ecosystem === 'Other') {
     const checkpoint = allResources.find((x) => x.model.type === 'Checkpoint');
     if (checkpoint) {
@@ -502,7 +506,7 @@ function resolveGraphParamsFromImageMeta({
   const meta = {
     ...restMeta,
     ...cleanedPrompts,
-    baseModel,
+    baseModel: selected,
     engine,
     ecosystem,
     process,
@@ -1039,10 +1043,11 @@ export const deleteGeneratorMessage = (id: string) => generatorMessageStore.remo
 export type GenerationConfig = {
   unstableResources: number[];
   /**
-   * Self-hosted ecosystem keys disabled FOR THIS USER, resolved against the
-   * `selfHostedMode` toggle + the user's membership/mod status. Shown-but-disabled
-   * in the picker. Empty when self-hosted generation is enabled for the user.
+   * Self-hosted base models disabled FOR THIS USER (`selfHostedMode` + membership/mod status).
+   * Empty when the toggle is on for them.
    */
+  selfHostedDisabledBaseModels: string[];
+  /** The same entries as ecosystem keys, for clients that predate base models. */
   selfHostedDisabledEcosystems: string[];
   /**
    * The raw self-hosted toggle state, surfaced so the client can pick the
@@ -1060,7 +1065,7 @@ export type GenerationConfig = {
 };
 
 /**
- * Pure resolver for the self-hosted toggle. Returns the ecosystem keys the
+ * Pure resolver for the self-hosted toggle. Returns the base models the
  * given user can't use right now. Shared by `getGenerationConfig` (client UI)
  * and `buildGenerationContext` (server-side graph validation) so both agree.
  *
@@ -1069,7 +1074,7 @@ export type GenerationConfig = {
  *  - `memberOnly` → the full set for non-members, `[]` for members
  *  - `enabled` → `[]`
  */
-export function getSelfHostedDisabledEcosystems({
+export function getSelfHostedDisabledBaseModels({
   selfHostedMode,
   isMember,
   isModerator,
@@ -1080,7 +1085,7 @@ export function getSelfHostedDisabledEcosystems({
 }): string[] {
   if (isModerator) return [];
   const blocked = selfHostedMode === 'disabled' || (selfHostedMode === 'memberOnly' && !isMember);
-  return blocked ? [...SELF_HOSTED_ECOSYSTEM_KEYS] : [];
+  return blocked ? [...selfHostedBaseModels] : [];
 }
 
 /**
@@ -1105,14 +1110,16 @@ export async function getGenerationConfig(
   const gateRules = gateRuleState.known ? gateRuleState.value : [];
   const selfHostedMode = status.selfHostedMode;
   const isMember = (user.tier ?? 'free') !== 'free';
+  const selfHostedDisabledBaseModels = getSelfHostedDisabledBaseModels({
+    selfHostedMode,
+    isMember,
+    isModerator: user.isModerator,
+  });
   return {
     unstableResources,
     selfHostedMode,
-    selfHostedDisabledEcosystems: getSelfHostedDisabledEcosystems({
-      selfHostedMode,
-      isMember,
-      isModerator: user.isModerator,
-    }),
+    selfHostedDisabledBaseModels,
+    selfHostedDisabledEcosystems: legacyEcosystemsOf(selfHostedDisabledBaseModels),
     gateRules: toGateRuleViews(
       applicableRulesFor(gateRules, {
         isModerator: !!user.isModerator,
@@ -1296,7 +1303,7 @@ const explicitCoveredModelAirs = [fluxUltraAir, ponyV7Air];
 const explicitCoveredModelVersionIds = explicitCoveredModelAirs.map((air) => parseAIR(air).version);
 
 /**
- * The ecosystems / version IDs the gate rules HIDE for this user — the only state
+ * The base models / version IDs the gate rules HIDE for this user — the only state
  * that hard-blocks `canGenerate`. Membership is intentionally ignored (no tier
  * lookup): `isMember: true` drops member-restricted rules, leaving the
  * moderator / tester / kill-switch rules, which need only the (already-resolved)
@@ -1434,7 +1441,7 @@ export async function resolveCanGenerateForVersions(
     needsStandardGate && !ctx.ignoreGateRules
       ? getCanGenerateHiddenGates(ctx.user)
       : Promise.resolve<CanGenerateBlockedTargets>({
-          ecosystems: new Set(),
+          baseModels: new Set(),
           versionIds: new Set(),
         }),
   ]);
@@ -1604,6 +1611,7 @@ export async function getResourceData(
     const isOwnedByUser = !!user.id && user.id === item.model.userId;
     const hasAccess = !!(item.hasAccess || isOwnedByUser || user.isModerator);
     const isPrivate = isRestrictedGenerationResource(item);
+    const samplingMode = getLoraSamplingMode(settings);
 
     const coverageAudienceFor = {
       member,
@@ -1670,6 +1678,7 @@ export async function getResourceData(
           default: settings?.strength ?? 1,
         },
         ...(clipSkip != null && { clipSkip }),
+        // The previous release starts its Turbo toggle on this.
         ...(settings?.generation?.turboLora && {
           turboLora: {
             id: settings.generation.turboLora.id,
@@ -1677,7 +1686,11 @@ export async function getResourceData(
           },
         }),
       },
-      ...(settings?.turbo && { turbo: true, recommendedSettings: settings.turbo }),
+      ...(samplingMode && {
+        samplingMode: samplingMode.mode,
+        ...(samplingMode.mode === 'turbo' && { turbo: true as const }),
+        recommendedSettings: samplingMode.sampling,
+      }),
       hasAccess,
       canGenerate,
       epochNumber,

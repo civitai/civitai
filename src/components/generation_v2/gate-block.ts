@@ -2,7 +2,7 @@
  * The `disabled` gates on the current selection.
  *
  * `disabled` leaves a MODEL VERSION in the pickers so the form can say why
- * generation is blocked instead of the choice vanishing; a disabled ecosystem or
+ * generation is blocked instead of the choice vanishing; a disabled base model or
  * workflow is still rejected by its node's output refine. Drives the body alert
  * and gates the whatIf query. The server's refusal is `gatedSelectionRefusal`.
  *
@@ -20,7 +20,7 @@ import { useExperimentalRulesStore } from '~/store/experimental-rules.store';
 
 /** The generation form's selection fields, as every lane's snapshot carries them. */
 export type GateSelectionValues = {
-  ecosystem?: unknown;
+  baseModel?: unknown;
   workflow?: unknown;
   model?: unknown;
   resources?: unknown;
@@ -34,9 +34,9 @@ const hasId = (value: unknown): value is { id: number } =>
   typeof (value as { id: unknown }).id === 'number';
 
 export function gateSelectionFrom(values: GateSelectionValues | undefined): GateSelection {
-  const { ecosystem, workflow, model, resources, vae } = values ?? {};
+  const { baseModel, workflow, model, resources, vae } = values ?? {};
   return {
-    ecosystem: typeof ecosystem === 'string' ? ecosystem : undefined,
+    baseModel: typeof baseModel === 'string' ? baseModel : undefined,
     workflow: typeof workflow === 'string' ? workflow : undefined,
     versionIds: [model, ...(Array.isArray(resources) ? resources : []), vae]
       .filter(hasId)
@@ -47,7 +47,7 @@ export function gateSelectionFrom(values: GateSelectionValues | undefined): Gate
 export function useDisabledGates(values: GateSelectionValues | undefined): SelectionGate[] {
   const rules = useExperimentalRulesStore((state) => state.rules);
   const selection = gateSelectionFrom(values);
-  const fingerprint = `${selection.ecosystem ?? ''}|${selection.workflow ?? ''}|${
+  const fingerprint = `${selection.baseModel ?? ''}|${selection.workflow ?? ''}|${
     selection.versionIds?.join(',') ?? ''
   }`;
 

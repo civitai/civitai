@@ -77,10 +77,10 @@ describe('useGenerationLicenseFor', () => {
   let root: ReturnType<typeof createRoot>;
   let latest: ReturnType<typeof useGenerationLicenseFor>;
 
-  async function render(ecosystem: string | undefined) {
+  async function render(baseModel: string | undefined) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     function Probe() {
-      latest = useGenerationLicenseFor(ecosystem);
+      latest = useGenerationLicenseFor(baseModel);
       return null;
     }
     await act(async () => {
@@ -114,7 +114,7 @@ describe('useGenerationLicenseFor', () => {
   });
 
   it('blocks a signed-in user on H3 until they accept, then clears', async () => {
-    await render('MiniMaxH3Image');
+    await render('MiniMax H3 Image');
     expect(latest.blocked).toBe(true);
     expect(latest.terms?.key).toBe(h3Terms.key);
 
@@ -131,13 +131,13 @@ describe('useGenerationLicenseFor', () => {
 
   it('does not block a signed-in user who already accepted the current version', async () => {
     mocks.acceptances[h3Terms.key] = { version: h3Terms.version, acceptedAt: '2026-11-11' };
-    await render('MiniMaxH3Image');
+    await render('MiniMax H3 Image');
     expect(latest.blocked).toBe(false);
   });
 
   it('does not block when signed out: the sign-in gate comes first', async () => {
     mocks.session = null;
-    await render('MiniMaxH3Image');
+    await render('MiniMax H3 Image');
     expect(latest.blocked).toBe(false);
     expect(mocks.getSettings).not.toHaveBeenCalled();
   });
@@ -145,7 +145,7 @@ describe('useGenerationLicenseFor', () => {
   it('does not flash the panel at a user who accepted while their settings load', async () => {
     let resolve!: (v: unknown) => void;
     mocks.getSettings.mockImplementation(() => new Promise((r) => (resolve = r)));
-    await render('MiniMaxH3Image');
+    await render('MiniMax H3 Image');
     expect(latest.blocked).toBe(false);
 
     await act(async () => {
@@ -158,8 +158,8 @@ describe('useGenerationLicenseFor', () => {
     expect(latest.blocked).toBe(false);
   });
 
-  it('costs nothing for an ecosystem without terms', async () => {
-    await render('SDXL');
+  it('costs nothing for a base model without terms', async () => {
+    await render('SDXL 1.0');
     expect(latest.blocked).toBe(false);
     expect(mocks.getSettings).not.toHaveBeenCalled();
   });
