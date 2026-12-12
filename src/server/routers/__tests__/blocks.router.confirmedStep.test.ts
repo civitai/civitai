@@ -2073,6 +2073,40 @@ describe('STAFF ACT-AS — the spend reservation for an impersonated token', () 
     expect(keysWith('system:blocks:review-run')).toEqual([]);
   });
 
+  it('a submit billed above its reservation charges the overage to both counters, and the next submit is refused', async () => {
+    grant(STAFF_A, 'apb_test', 5000);
+    h.authorize.mockImplementation(async () => s(STAFF_A));
+    whatifPrice = { total: 1500 };
+    chargedPrice = 2600;
+    const imageUuid = 'ab12cd34-ef56-4a7b-8c9d-0e1f2a3b4c5d';
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
+      strings.join('').includes('FROM "Image" i')
+        ? [{ url: imageUuid, userId: STAFF_A, visible: true, blocked: false, scanComplete: true }]
+        : []) as never);
+    // A prepaidFixed registry step: the only plan that corrects an overage after billing.
+    const r = await submit({
+      kind: 'step',
+      step: 'convert-image',
+      params: {
+        image: `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${imageUuid}/original=true`,
+        output: { format: 'webp' },
+      },
+    } as never).finally(() => dbMock.dbWrite.$queryRaw.mockReset());
+    expect(r.snapshot.status).not.toBe('failed');
+    expect(store.get(MOD_CAP)).toBe('2600');
+    expect(store.get(budgetKey(STAFF_A, 'apb_test'))).toBe('2600');
+    expect(await spendAs(s(STAFF_A), 200)).toMatch(/2500 Buzz ceiling/);
+    expect(realSubmits()).toHaveLength(1);
+    expect(store.get(MOD_CAP)).toBe('2600');
+  });
+
+  it('control: a submit billed at its reservation leaves room for the next one', async () => {
+    grant(STAFF_A, 'apb_test', 5000);
+    expect(await spendAs(s(STAFF_A), 1500)).toBe('ran');
+    expect(await spendAs(s(STAFF_A), 200)).toBe('ran');
+    expect(store.get(MOD_CAP)).toBe('1700');
+  });
+
   it('the moderator ceiling is separate from the account’s own private-run cap', async () => {
     grant(STAFF_A, 'apb_test');
     store.set(`system:blocks:private-run-buzz-cap:${STAFF_A}:apb_test`, '2400');
