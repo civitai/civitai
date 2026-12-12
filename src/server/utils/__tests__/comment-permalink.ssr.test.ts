@@ -1,6 +1,7 @@
 import type * as CommentPermalink from '~/server/utils/comment-permalink';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 // Module scope, not a test body: from a body this transform is charged to one test's 60s
 // budget. See vitest.config.mts.
 import { getServerSideProps } from '~/pages/comments/[id]';
@@ -32,7 +33,8 @@ vi.mock('~/server/auth/get-server-auth-session', () => ({
   getServerAuthSession: getSession,
 }));
 
-// A text's thread is gated by its text's visibility; that rule is tested where it lives.
+// A text's thread is gated by its text's visibility, then by its post's comment rule (the post row,
+// read from the db mock); both rules are tested where they live.
 const textVisible = vi.hoisted(() => vi.fn());
 vi.mock('~/server/services/post-viewer-visibility.service', () => ({
   assertPostTextVisible: textVisible,
@@ -80,10 +82,21 @@ describe('/comments/<id> — a storyline text comment', () => {
   it('redirects to the text slide when the viewer may read the text', async () => {
     getRow.mockResolvedValue(textRow);
     textVisible.mockResolvedValue({ postId: 31 });
+    dbMock.dbRead.post.findFirst.mockResolvedValue({ id: 31 } as never);
     expect(await run()).toEqual({
       redirect: { destination: `/images/10?text=50&${QUERY}`, permanent: false },
     });
     expect(textVisible).toHaveBeenCalledWith(50, expect.anything());
+    expect(dbMock.dbRead.post.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: 31 }) })
+    );
+  });
+
+  it("is not found when the text's post refuses its comments (ToS-removed or Private)", async () => {
+    getRow.mockResolvedValue(textRow);
+    textVisible.mockResolvedValue({ postId: 31 });
+    dbMock.dbRead.post.findFirst.mockResolvedValue(null as never);
+    expect(await run()).toEqual({ notFound: true });
   });
 
   it('is not found, not redirected, when the viewer may not', async () => {

@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { indexedPermissions } from '~/server/search-index/models-index-permissions';
 import { CommercialUse } from '~/shared/utils/prisma/enums';
 
-// The license filter on Search > Models reads these fields. A Krea 2 checkpoint whose creator ticked
-// "different permissions on merges" came back for that term although its page says it isn't allowed.
+// The license filter on Search > Models reads these fields, and must match what the model page shows.
 const permissive = {
   allowNoCredit: true,
   allowCommercialUse: [CommercialUse.Image, CommercialUse.RentCivit, CommercialUse.Sell],
@@ -12,8 +11,8 @@ const permissive = {
 };
 
 describe('indexedPermissions', () => {
-  it('indexes merges as same-license on a base that requires it', () => {
-    expect(indexedPermissions(permissive, 'Krea 2').allowDifferentLicense).toBe(false);
+  it("keeps the creator's merge term on a base whose license binds merges", () => {
+    expect(indexedPermissions(permissive, 'Krea 2').allowDifferentLicense).toBe(true);
   });
 
   it('indexes no commercial use on a non-commercial base', () => {

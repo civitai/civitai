@@ -57,7 +57,8 @@ only the target architecture.
     the user always sees which accounts they've used here. Switchability is the device set; an account that
     ages out of the 30-day window stays listed but requires a fresh login when clicked.
 - **Account chooser (`/choose`).** With flag `hub-account-chooser` on, `/api/auth/oauth/authorize` sends
-  `prompt=select_account` from a first-party app with no consent screen to `/choose`. A registered app picks
+  `prompt=select_account` from a first-party app with no consent screen to `/choose` (flag off: to the
+  add-account sign-in, `/login?reason=switch-accounts`, which returns to `/authorize`). A registered app picks
   on its consent page, whose picker switches the hub session as the account switcher does. A pick on `/choose`
   offers the accounts the switcher offers, is single-use, applies to one first-party client, and leaves the hub
   session as it was; picking the session's own account records nothing. While viewing as another user,

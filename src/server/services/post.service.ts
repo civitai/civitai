@@ -50,6 +50,7 @@ import {
 } from '~/server/services/hot-reads-6.reads';
 import { canViewPoiModel, postModelVisibleSql } from '~/server/utils/poi-model-visibility';
 import { postDetailReader } from '~/server/services/post-detail-visibility';
+import { canViewRestrictedPost } from '~/server/services/post-detail-access';
 import {
   getDbWithoutLag,
   getKyselyWithoutLag,
@@ -448,8 +449,9 @@ export const getPostsInfinite = async ({
   const isOwnerRequest = !!ownerId && targetUser === ownerId;
 
   if (!isOwnerRequest && !isModerator) {
-    // Makes it so private posts are not shown to the public
+    // Private and ToS-removed posts show only to their owner and moderators (`canViewRestrictedPost`).
     AND.push(Prisma.sql`p."availability" != 'Private'`);
+    AND.push(Prisma.sql`p."tosViolation" = false`);
   }
 
   // Filter only followed users
@@ -895,6 +897,12 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
   if (post === undefined) post = await readPostDetailViaPrisma(db, { id, viewer: user });
 
   if (!post) throw throwNotFoundError();
+  // A Private or ToS-removed post: its owner and moderators only. Every caller gets this rule:
+  // post.get and the reads that answer only where it does, the post page's SSR, the editor and the
+  // public API.
+  if (!canViewRestrictedPost({ ...post, userId: post.user.id }, user)) throw throwNotFoundError();
+  // `tosViolation` is read for the rule above only; post.get's payload is unchanged.
+  const { tosViolation, ...shown } = post;
 
   // Only fetch the unpublish-context JOIN when the post is currently
   // unpublished (publishedAt = NULL). Public reads are the hot path and
@@ -910,9 +918,9 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
     : await getPostUnpublishContext({ id, db });
 
   return {
-    ...post,
-    detail: post.detail,
-    tags: post.tags.flatMap((x) => x.tag),
+    ...shown,
+    detail: shown.detail,
+    tags: shown.tags.flatMap((x) => x.tag),
     ...unpublishContext,
   };
 };

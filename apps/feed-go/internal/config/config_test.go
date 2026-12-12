@@ -489,6 +489,36 @@ func TestLoadCommentSectionServeOwnerViewDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_COMMENT_SECTION_SERVE_POST and FEED_GO_COMMENT_SECTION_SERVE_ARTICLE are each off unless set
+// to a true value (DESIGN.md §24.3), and independent of each other and of the route's own switch.
+func TestLoadCommentSectionServePostArticleDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_COMMENT_SECTION", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_COMMENT_SECTION_SERVE_POST", in)
+		t.Setenv("FEED_GO_COMMENT_SECTION_SERVE_ARTICLE", "")
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.CommentSectionServePost != want || c.CommentSectionServeArticle || !c.ServeCommentSection {
+			t.Errorf("FEED_GO_COMMENT_SECTION_SERVE_POST=%q -> post %v article %v route %v, want post %v, article off, route on",
+				in, c.CommentSectionServePost, c.CommentSectionServeArticle, c.ServeCommentSection, want)
+		}
+		t.Setenv("FEED_GO_COMMENT_SECTION_SERVE_POST", "")
+		t.Setenv("FEED_GO_COMMENT_SECTION_SERVE_ARTICLE", in)
+		if c, err = Load(); err != nil {
+			t.Fatal(err)
+		}
+		if c.CommentSectionServeArticle != want || c.CommentSectionServePost || !c.ServeCommentSection {
+			t.Errorf("FEED_GO_COMMENT_SECTION_SERVE_ARTICLE=%q -> article %v post %v route %v, want article %v, post off, route on",
+				in, c.CommentSectionServeArticle, c.CommentSectionServePost, c.ServeCommentSection, want)
+		}
+	}
+}
+
 // FEED_GO_SERVE_USER_CREATOR is off unless set to a true value (DESIGN.md §26).
 func TestLoadServeUserCreatorDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -522,6 +552,37 @@ func TestLoadUserCreatorServeSSRDefaultsOff(t *testing.T) {
 		if c.UserCreatorServeSSR != want {
 			t.Errorf("FEED_GO_USER_CREATOR_SERVE_SSR=%q -> %v, want %v", in, c.UserCreatorServeSSR, want)
 		}
+	}
+}
+
+// FEED_GO_USER_CREATOR_SERVE_CACHE_MISS and FEED_GO_USER_CREATOR_SERVE_USERNAME are each off unless set
+// to a true value, and apart from each other and from the route's own switches.
+func TestLoadUserCreatorFillSwitchesDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_USER_CREATOR", "true")
+	t.Setenv("FEED_GO_USER_CREATOR_SERVE_SSR", "true")
+	for _, sw := range []struct {
+		env, other string
+		get        func(*Config) bool
+	}{
+		{"FEED_GO_USER_CREATOR_SERVE_CACHE_MISS", "FEED_GO_USER_CREATOR_SERVE_USERNAME", func(c *Config) bool { return c.UserCreatorServeCacheMiss }},
+		{"FEED_GO_USER_CREATOR_SERVE_USERNAME", "FEED_GO_USER_CREATOR_SERVE_CACHE_MISS", func(c *Config) bool { return c.UserCreatorServeUsername }},
+	} {
+		t.Setenv(sw.other, "true")
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			t.Setenv(sw.env, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := sw.get(c); got != want {
+				t.Errorf("%s=%q -> %v, want %v", sw.env, in, got, want)
+			}
+		}
+		t.Setenv(sw.env, "")
+		t.Setenv(sw.other, "")
 	}
 }
 

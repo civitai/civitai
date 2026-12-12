@@ -1669,12 +1669,12 @@ user, Node answers only the fallbacks, and the body parity of what Go serves goe
 serve-side sampler (`internal/server/serveparity.go`) keeps it lit from the Go side: for a sampled
 fraction of the requests this service **served** (`served` / `served_empty`) on `infinite`,
 `remix-gallery-visibility` (§25: no Node shadow, so its replays are the only body parity it has),
-`v1-models`, `v1-model-versions` (§37: no Node shadow either) and `v1-images` (only with
-`FEED_GO_SERVE_PARITY_V1_IMAGES`), it replays the same request to the Node app and compares Node's
-body with what Go served. Not `as-posts` (§20.1), `model-getall` (§20.2), `site-search` (§20.3) or
-`v1-models-id` (§20.7) any more: the Node app's implementation of each is
-deleted, so a replay would reach the app's forwarder back to this service and compare this service
-with itself (§18.6 "Serve-side parity" is the record of how site search was replayed).
+`v1-models` and `v1-model-versions` (§37: no Node shadow either), it replays the same request to the
+Node app and compares Node's body with what Go served. Not `as-posts` (§20.1), `model-getall` (§20.2),
+`site-search` (§20.3), `v1-images` (§20.5) or `v1-models-id` (§20.7) any more: the Node app's
+implementation of each is deleted, so a replay would reach the app's forwarder back to this service
+and compare this service with itself (§18.6 "Serve-side parity" is the record of how site search was
+replayed; `FEED_GO_SERVE_PARITY_V1_IMAGES` still builds an upstream no replay uses).
 
 - **Off the latency path.** The sample is decided after `trpc.WriteResult` (the model routes: after
   `writeV1Models`); it copies the served superjson envelope (an answer written as devalue keeps its
@@ -1696,9 +1696,9 @@ with itself (§18.6 "Serve-side parity" is the record of how site search was rep
   them). A request with an API credential is never replayed (`skipped_credential`): Node would
   resolve the key's own viewer and scopes again. The credential is read as loosely as any route reads
   it (`parityCredential`): any `Authorization` line, an empty one included, or any non-empty `token`
-  query value. The exceptions (`parityReplaysCredential`) are the images route's key answers (§13.8.1),
-  the list's answered keys (§16.12), and `[id]`'s answers to a `?token=` with no `Authorization` line
-  (§16.10), each replayed with its credential to the Node app a hand-back reaches. A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
+  query value. The exception (`parityReplaysCredential`) is the list's answered keys (§16.12),
+  replayed with its credential to the Node app a hand-back reaches; its images-route (§13.8.1) and
+  `[id]` (§16.10) classes stay in the code, unreached, as those routes are not replayed. A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
   a 304 without a body, and Go's answer (a 200 or a 304) was computed over the whole body.
 - **Marked.** The replay carries `X-Feed-Go-Parity-Replay: 1` (`ParityReplayHeader`). The Node app
   (`src/server/trpc/feed-go-parity-replay.ts`) then does not shadow-sample it (it would be posted
@@ -1741,8 +1741,7 @@ with itself (§18.6 "Serve-side parity" is the record of how site search was rep
   `feed_go_shadow_response_total`, each with a `source` label, `shadow` for a Node sample and
   `serve-parity` for a replay. A query that sums by `feed_endpoint` (the recorded parity ratios)
   reads both; `source` splits them. The replay results are seeded at 0 per endpoint (`match`,
-  `fields`, `membership`, `bad_request`; `order` except on `v1-models-id`; `match_empty` where an
-  answer can be trivial, `v1-models-id`'s not-found answer included; `match_cached` on `v1-models-id`).
+  `fields`, `membership`, `bad_request`, `order`; `match_empty` where an answer can be trivial).
   The REST routes' replays (the model routes) are compared, not written to the eval
   capture (T2 is the tRPC routes' only, §19.6).
 
@@ -2422,6 +2421,9 @@ image's own (the feed path publishes `sortAt`), and an empty page is an answer (
 | `image-hot-sort`             | `imageHotSort` off: `sort=Hot` is searched as Most Reactions (withHotSortGate)                                                                     | read per viewer with `FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS` (§13.2.3) |
 
 ### 13.4 The Node sampler (flag `feed-go-shadow-v1-images`, default OFF)
+
+**Historical:** the Node implementation of this route is deleted (§20.5), and the sampler with it. What
+follows describes it as it ran.
 
 `src/server/trpc/feed-go-shadow.ts` (`beginV1Images` / `captureV1Images`), wired in the route's
 handler. Its own Flipt flag, so the REST route is enabled separately from the gallery procedure; it
@@ -6821,8 +6823,9 @@ itself can only turn its own request's hand-back into this 503: it reads nothing
 nothing. The fallback proxy never forwards it (`fallbackProxy`).
 
 **The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; its callers are `image.getImagesAsPostsInfinite`
-and `model.getAll` through `callFeedGoForwardTrpc`, §20.1 and §20.2, and site search and
-`GET /api/v1/models/[id]` through `serveFeedGoForwardRest`, §20.3 and §20.7). For the callers
+and `model.getAll` through `callFeedGoForwardTrpc`, §20.1 and §20.2, and site search,
+`GET /api/v1/models/[id]` and `GET /api/v1/images` through `serveFeedGoForwardRest`, §20.3, §20.7 and
+§20.5). For the callers
 that reach the app directly once its implementation is gone (a batched tRPC call, a page's in-process
 SSR call, an API host), the route's handler forwards to this service's PUBLIC route
 (`FEED_GO_PUBLIC_URL`, the public listener as the app reaches it), with the no-hand-back header:
@@ -6965,6 +6968,43 @@ and keeps `FEED_GO_SERVE_SEARCH` on (off, every request is `search-off`, a 503 o
   moderation) and the other writers named in 18.3. A row absent here is still `list-miss`, a 503 once
   hand-back is off.
 - **No eval-harness cases**: site search was never an eval-corpus endpoint (`evalcorpus.Endpoints`).
+### 20.5 Deleted: `GET /api/v1/images` (`v1-images`)
+
+The Node app's implementation of the public images API is deleted (`handleImagesRequest`). The route
+keeps its wrapper (`PublicEndpoint`, GET only: its metrics, CORS and preflight, the default cache
+headers) and answers through the app's REST forwarder (`src/pages/api/v1/images/index.ts`), so the
+app's middleware (the region policy, the `/api/v1` cache headers) still runs first. With it went:
+
+- the app's shadow sample of it (`feed-go-shadow-v1-images`), its Go-first probe POST and its shape
+  counter (`civitai_app_feed_go_v1_shape_total`) (`feed-go-shadow.ts`), and this service's shadow
+  endpoint for it (`/internal/shadow/api/v1/images` is no longer mounted; `ShadowV1Handler` stays, the
+  golden and port tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2, §13.8.1: `ParityEndpoints`). `FEED_GO_SERVE_PARITY_V1_IMAGES` still
+  builds its upstream, which no replay uses any more.
+
+Kept: this service's Go-first probe endpoint for it (`/internal/probe/api/v1/images`, read-only, never
+calls Node; nothing posts to it any more), and its golden fixtures, now a frozen record of Node's answers
+(the app's run of the Node handler over `testdata/golden/v1-images-meta`, in
+`src/tests/api/v1/images/index.test.ts`, went with the handler). The eval harness never replayed this
+route (`evalcorpus.Endpoints` does not list it), so it has no cases to mark `node-deleted`. The route
+takes exactly `/api/v1/images` (no subtree), so the app keeps no page under its prefix (`nodeKeptPath`).
+
+A `?token=` is forwarded as received, not as `Authorization: Bearer`
+(`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not list `v1-images`): this route decides a query token
+itself (§13.8.1, `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`), and keeps it in `metadata.nextPage` as Node did;
+converting it would drop it from `nextPage`.
+
+The deploy lists `v1-images` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_IMAGES_FALLBACK_URL` set). The
+cache keys the deleted implementation wrote or rebuilt on a miss all keep a Node writer on a surviving path
+(`runImageSearch`, shared with `/api/v1/blocks/images`, `/api/v1/blocks/gated-images` and
+`/api/v1/posts/[id]`; the image feed hydration of `getAllImages`), or are written by this service itself
+(`gallery-settings`, `metrics`, `tag-ids` in `FEED_GO_CACHE_WRITEBACK`). The ones whose writer the deletion
+changes are pinned in `src/server/__tests__/v1-images-node-deleted.ledger.test.ts`. Every fallback of §13.2
+and §13.8 is a 503 with hand-back off, and so are the `withMeta` window's and the generation-data
+flag's (`v1-images-meta-rate-limited`, `v1-images-meta-rate-ip`, `v1-images-meta-rate-unconfigured`,
+`generation-data-viewer`, `generation-data-flag`; §8 `generation-data-requires-login`): where Node
+answered a `withMeta=true` caller over the `images-meta` window with its 429, the forwarder now gets
+this service's 503.
 
 ### 20.7 Deleted: `GET /api/v1/models/[id]` (`v1-models-id`)
 
@@ -7507,16 +7547,33 @@ source, name } }`. `showcaseHat` is null: outside SHOWCASE_EVENT's window (the l
 Node answers none for anyone; inside it (with five minutes of skew) the request is handed back.
 A session's answer is never cacheable, so it carries no TTL.
 
+Post and article sections are served each behind its own switch (`FEED_GO_COMMENT_SECTION_SERVE_POST`,
+`FEED_GO_COMMENT_SECTION_SERVE_ARTICLE`); off, they stay `comment-entity-other`. Only the visibility read
+and the surface's options differ from an image's: the page, the lock, the excluded authors and the
+answer are the same read core. A post: budget 15, no reply levels, hidden comments folded in;
+`assertPostCommentsVisible` is a Prisma `findFirst` over `getPostCommentsVisibility` (`getPostDetailVisibility`
+less a post removed for a ToS violation or set to Private, which only its owner and moderators keep),
+ported as `PostVisibleSQL` after `getPostDetailRow`, the Kysely twin of its detail part: the viewer's own
+post, or one with `tosViolation` false and `availability` not Private that (unless it is on a version of a
+`poi` model someone else owns) is published before now with `nsfwLevel` not 0, or is in a collection the
+viewer MANAGEs. Node reads nothing else: not the post's `unlisted`, not the viewer's browsing level, and
+no owner block check (a post whose owner blocked the
+viewer is answered, the owner's comments left out as a blocker's). An article: budget 40, nine reply
+levels, hidden comments folded in; `assertArticleCommentsVisible` reads `{ userId, status, availability }`
+(`ArticleVisibleSQL`): published and not Private, or the viewer's own. A draft someone else owns is
+handed back rather than refused, since its share-link cookie can open it in Node.
+
 | Reason                                                                            | Why                                                                                                                 |
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `comment-section-off`, `comment-section-unconfigured`                             | the switch is off (nothing read); no stores wired                                                                   |
 | `method`, `input-envelope`, `input-invalid`, `input-unknown-key`                  | as every tRPC route; also a cursor past ASCII                                                                       |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`               | the shared gates                                                                                                    |
 | `comment-signed-out`, `comment-api-key`, `comment-banned`, `comment-moderator`    | viewers not answered here (signed out is edge-cached in Node; a moderator's visibility branch is not ported)        |
-| `comment-entity-other`, `comment-entity-id-range`                                 | an entity type other than image and model; an id past int4                                                          |
+| `comment-entity-other`, `comment-entity-id-range`                                 | an entity type not served (post and article only with their switch on); an id past int4                            |
 | `comment-music-flag-unknown`                                                      | the viewer's `music` flag unread (no Flipt, or a failed read): the image rule depends on it                         |
 | `comment-mask-*`                                                                  | the masking filter's lists unread, or a text it does not prove (§18's reasons, prefixed)                            |
 | `comment-image-not-visible`, `comment-owner-blocked`, `comment-model-not-visible` | every visibility failure (Node answers NOT_FOUND)                                                                   |
+| `comment-post-not-visible`, `comment-article-not-visible`                         | the same for a post or an article (an article's also covers a draft a share link may open)                           |
 | `comment-owner-view`                                                              | the viewer owns the image or model and `FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW` is off (the default)              |
 | `comment-prefs-miss`, `comment-prefs-unread`                                      | the hidden-preferences hash lacks a list (Node fills it from the database) or failed                                |
 | `user-cosmetics-miss`                                                             | an author's user-cosmetics entry is not cached (its lookup reads the primary)                                       |
@@ -7533,7 +7590,8 @@ the sizing input for porting the other surfaces, each with its own visibility ru
 ### 24.3 Flags and settings
 
 `FEED_GO_SERVE_COMMENT_SECTION` (default off); `FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW` (default off:
-the owner's view is the `comment-owner-view` hand-back). Every env name of this route starts
+the owner's view is the `comment-owner-view` hand-back); `FEED_GO_COMMENT_SECTION_SERVE_POST` and
+`FEED_GO_COMMENT_SECTION_SERVE_ARTICLE` (each default off: that entity type is `comment-entity-other`). Every env name of this route starts
 `FEED_GO_COMMENT_SECTION_` or is that switch. The `music` flag is read per viewer from Flipt (the reader
 the image feeds use); the masking filter is the site-search check's (the same lists
 maskProfanityInHtml reads).
@@ -7549,7 +7607,13 @@ Prisma reads, the cache entries (packed, as feed-go reads them) and the answer a
 view on: devalue byte for byte (object identity included), superjson by value;
 `TestCommentSectionGoldenOwnerViewOff` holds the owner cases to the hand-back with it off; `TestServeGolden` and `TestImageVisibleStmtIsNodes`
 (internal/commentv3) hold the package and the statement; `TestIntegrationSectionVisibility` runs both
-visibility reads on Postgres.
+visibility reads on Postgres. The post cases' visibility is not answered from the case: the generator
+runs Node's real Prisma `findFirst` over PGlite holding `postSeed` (every branch: unpublished, unrated,
+scheduled, each browsing level, a poi model either owner's, a collection managed or not, deleted, ToS
+removed or Private for the owner, a stranger and a collection manager, each other availability, unlisted), and
+`TestIntegrationPostVisibleIsNodes` runs `PostVisibleSQL` on Postgres over the same `postSeed`, holding
+each case's verdict and owner to Node's. `TestCommentSectionGoldenEntitySwitchesOff` holds every post and
+article case to `comment-entity-other` with its switch off.
 
 Known divergences: superjson's `meta.referentialEqualities` are not written (§9); the per-caller headers
 every Go-served tRPC route lacks (§9). The route has no shadow: the fallback ledger by reason is what
@@ -7686,8 +7750,9 @@ Known divergences, each accepted:
 The creator card: the header's own card for every signed-in page, CreatorCard and the hover card. Its
 Node CPU is payload handling, not a build: the id lookup is answered from a per-user Redis entry, and
 the cost is unpacking it and serializing the answer (on 2026-12-03 about 2% of the tRPC pool's CPU, ~51
-calls/s, ~1.1 ms CPU per call). So this port answers exactly that entry's hit, for signed-in sessions,
-and hands everything else back. It writes nothing. No shadow: parity is pinned by goldens the real
+calls/s, ~1.1 ms CPU per call). So this port answers that entry's hit, for signed-in sessions, and, behind
+their own switches, a missing entry (filled from the replica and written back through a lease) and a
+username lookup (§26.6); everything else is handed back. No shadow: parity is pinned by goldens the real
 handler writes from the entry its own lookup wrote (§26.4).
 
 ### 26.1 What the Node path does
@@ -7730,14 +7795,16 @@ signed-in web client that reads it, else superjson, with the private Cache-Contr
 | `user-creator-off`                                                  | the switch is off (nothing is read)                                                                                                                                          |
 | `user-creator-unconfigured`                                         | no cache cluster wired                                                                                                                                                       |
 | `method`, `input-envelope`, `input-invalid`, `input-unknown-key`    | not a GET, a batch or an envelope the app reads differently; the schema's 400; a key zod strips other than `authed`                                                          |
-| `user-creator-username`                                             | a `username` key: Node reads the database for it, uncached                                                                                                                   |
+| `user-creator-username`                                             | a `username` key while `FEED_GO_USER_CREATOR_SERVE_USERNAME` is off (Node reads the database for it, uncached), or an empty one                                              |
 | `user-creator-no-id`, `user-creator-id`                             | no id (the handler's BAD_REQUEST); an id that is neither -1 nor a positive int4 (0 is BAD_REQUEST; a fraction or a larger id is a key this port does not spell as Node does) |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares                                                                                                                                     |
 | `user-creator-signed-out`                                           | Node's answer is edge-cached for everyone signed out, and the client sends signed-out browsers to `/api/trpc`                                                                |
 | `user-creator-moderator`                                            | a moderator sees both masked fields as they are                                                                                                                              |
 | `user-creator-banned`, `user-creator-api-key`                       | viewers this port does not answer yet                                                                                                                                        |
 | `user-creator-showcase-window`                                      | the showcase hat may be live; its read is not ported                                                                                                                         |
-| `user-creator-cache-miss`, `user-creator-cache-failed`              | Node looks the card up (and writes it); a failed read fails open to the lookup                                                                                               |
+| `user-creator-cache-miss`, `user-creator-cache-failed`              | no entry while `FEED_GO_USER_CREATOR_SERVE_CACHE_MISS` is off (Node looks the card up and writes it); a failed read fails open to the lookup                                 |
+| `user-creator-fill-not-found`                                       | the fill or username lookup found no creator: Node's NOT_FOUND (§26.6)                                                                                                       |
+| `user-creator-fill-failed`, `user-creator-fill-value`               | its read failed; a row it does not map as Node does (§26.6)                                                                                                                  |
 | `user-creator-cache-debounce`, `user-creator-cache-not-found`       | a bust's marker (Node looks it up and writes nothing); a negative marker (never written by this cache; Node answers NOT_FOUND)                                               |
 | `user-creator-cache-decode`, `user-creator-cache-id`                | not a msgpack object; a record whose `id` is not the one it is filed under (Node reads it as a miss)                                                                         |
 | `user-creator-value`                                                | a value superjson writes otherwise than the writer here (`jspack.Wire`)                                                                                                      |
@@ -7752,6 +7819,10 @@ anything else. It shares the serve slots, `FEED_GO_FALLBACK_URL` and the request
 public routes, and `user-creator` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web
 client's Go transport (Flipt `feed-go-transport-user-creator`) and an exact-path edge route send
 `/api/trpc-go/user.getCreator` here; nothing in this change does.
+
+`FEED_GO_USER_CREATOR_SERVE_CACHE_MISS` and `FEED_GO_USER_CREATOR_SERVE_USERNAME` (both default off) open
+the fill of a missing entry (with its write-back) and the username lookup, on the public route and the
+SSR serve endpoint alike (§26.6).
 
 ### 26.4 Parity evidence and known divergences
 
@@ -7819,6 +7890,66 @@ read by the page as no answer and runs Node's resolver.
 
 Known divergences: none in the body. An entry Node would read as a miss is handed back, so a served
 answer is never older than Node's own read of the same entry (60 s, no stale-while-revalidate).
+
+### 26.6 A missing entry and a username lookup (`FEED_GO_USER_CREATOR_SERVE_CACHE_MISS`, `FEED_GO_USER_CREATOR_SERVE_USERNAME`, both default off)
+
+At 50% of the Go transport the cache-miss hand-back was about half of the route's calls (483k/day), and
+each one is Node's most expensive path: the lookup, the record build and the write. With
+`FEED_GO_USER_CREATOR_SERVE_CACHE_MISS` a missing entry is filled here (`internal/usercreator/fill.go`):
+
+- **The read.** `readUserCreatorViaKysely`'s two statements, as Kysely compiles them, on ONE replica
+  connection (Node's `kyselyRead`, `db.connection().execute`): `getUserCreatorRow` (`$1` 'Published',
+  `$2` -1, `$3` 'civitai', `$4` the id, `$5` 1), then `getUserStatRow` (the id, 1). Columns are read as
+  node-postgres hands them to Kysely with `@civitai/db`'s parsers: int8 and numeric through parseFloat,
+  `timestamp` as UTC, json and jsonb as JSON.parse reads their text (integer-like keys first).
+- **The record.** `readUserCreatorViaKysely`'s mapping then `fetchUserCreator`'s: the `image` fallback
+  (`fallbackUserImage`), both flag bits, the rank and cosmetics shapes, the picture rules
+  (`withoutHeldPicture`, `servableProfilePicture`, `imageForViewer`'s metadata strip),
+  `creatorShopEnabled`, `_count.models` (`?? 0`), `settings` dropped. The answer is that record read back
+  through msgpack, so it is the one the entry answers.
+- **The write-back** (`writeback.go`). Node's fill is a plain `SET ... EX 60` of `{ ...record, cachedAt }`
+  (no stale-while-revalidate, no negatives, no `fillIfAbsent`), which can write a card read before a
+  bust over the bust's `{ id, debounce: true }` marker. This port must not: the key is leased (a 0xc1
+  sentinel `SET` where the key is absent) before the read and the entry written only where it still holds
+  that sentinel (compare-and-set). A bust, Node's own fill, or a Node reader (the sentinel does not
+  unpack, so it unlinks the key and looks the card up) each remove the lease, and the write is skipped.
+  A lease older than 30 s is taken over; a lease has its own 60 s EX. Each round trip is bounded at
+  250 ms on its own client and never fails the request. Never in eval mode or with a frozen clock.
+- **Hand-backs.** No creator (`user-creator-fill-not-found`: deleted, or none; Node's NOT_FOUND, never a
+  negative entry), a failed read (`user-creator-fill-failed`), a row this port does not map as Node does
+  (`user-creator-fill-value`: the image fallback's case-insensitive match on non-ASCII text). Each releases
+  the lease. A record holding a value superjson writes otherwise (U+2028) is written back, then handed
+  back as `user-creator-value`: Node answers it from that entry.
+
+One switch for the fill and its write-back: a fill that wrote nothing back would read the database on
+every request for that creator, where Node's reads once per TTL.
+
+With `FEED_GO_USER_CREATOR_SERVE_USERNAME` a username lookup (41k/day) is read the same way with the
+username (lowercased; the schema allows ASCII only) and, given, the id (`$4` id, `$5` username), and
+answered; it reads and writes no cache entry, as Node's does not. The system user's name is `null` before
+anything is read; an empty username is handed back.
+
+Readers of the entry: Node's `getCachedUserCreator` (the handler and `/user-link/[userId]`), and this
+route. The entry written here is Node's byte for byte (only `cachedAt`, the time of the write, differs
+between any two fills), so no reader can tell which service wrote it.
+
+Parity: the golden (§26.4) also records, per case, Node's statements and parameters on the miss, the
+entry its fill wrote (msgpackr bytes at the file's `cachedAt`), its answer to that miss, and the real
+`createUserCreatorCache` options. `TestUserCreatorFillGolden` requires, for every case Node filled, the
+same statements on one connection, the same bodies and the same entry bytes with EX 60;
+`TestUserCreatorFillStatementsPinned` that every statement Node sent is one of this port's and back;
+`TestUserCreatorUsernameGolden` the username cases; `TestUserCreatorFillCacheOptions` the TTL and the
+cache's shape. Cases: a full card, banned and memorialized, every picture rule (held, blocked at
+ingestion with `image` naming it through `%2D`, a block reason, a restricted model, a Blocked rating,
+unrated, pending, under appeal), the largest int4 ids and stats past 2^53, non-ASCII text and
+integer-like keys, missing optional values, a non-`true` shop flag, a deleted creator, and the username
+lookups. The write-back's races are `internal/usercreator`'s unit tests (Go stand-ins of the Lua); the
+Lua itself, the fill over the real cluster, and the statements on the real schema are its integration
+tests.
+
+Metrics: `feed_go_user_creator_fill_total{lookup="cache_miss"|"username",outcome}` (filled, not_found,
+failed, then written_back, writeback_skipped, writeback_failed) and
+`feed_go_user_creator_fill_seconds{lookup,outcome}`. Rollback: either switch off.
 
 ## 27. `hiddenPreferences.getHidden` (tRPC; the SSR serve endpoint only, behind `FEED_GO_HIDDEN_PREFS_SERVE_SSR`, default off)
 

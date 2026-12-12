@@ -12,9 +12,9 @@ import { makeInertSubRouter, makeTrpcProxy } from '../../../test/trpcProxyStub';
 /**
  * PUBLISH_GENERATION_OUTPUTS without the host's confirm, on the viewer's standing opt-in.
  *
- * The host may TRY the standing procedure only on a real gesture in this app's frame, for
- * workflows this page submitted; anything else, and any refusal of the standing step, draws the
- * confirm for the same request. The 🔴 case is the Moderation Lead's red control: consent
+ * The host may TRY the standing procedure only on a real gesture in this app's frame; the server
+ * decides whether each workflow was submitted on this page load. Anything else, and any refusal
+ * of the standing step, draws the confirm for the same request. The 🔴 case is the Moderation Lead's red control: consent
  * remembered + no gesture = no publish without a click.
  *
  * A driven MessageEvent carries no activation, so `navigator.userActivation` is stubbed and focus
@@ -269,19 +269,19 @@ describe('PageBlockHost — publishing without asking', () => {
     expect(standingMutate).not.toHaveBeenCalled();
   });
 
-  test('a workflow this page did not submit (an older output): confirm', async () => {
+  test('a workflow the host never saw submitted (the app posted it to the REST submit itself): tries the standing path', async () => {
+    standingMutate.mockResolvedValue({ imageIds: [701] });
     await mountReady();
-    await submitThisMount('wf_1');
+    const replies = listenForReply();
+
     clickInApp();
-    postFromBlock('PUBLISH_GENERATION_OUTPUTS', {
-      requestId: 'rq_old',
-      items: [
-        { workflowId: 'wf_1', imageIndexes: [0] },
-        { workflowId: 'wf_from_last_week', imageIndexes: [0] },
-      ],
-    });
-    await vi.waitFor(() => expect(dialogCount()).toBe(1));
-    expect(standingMutate).not.toHaveBeenCalled();
+    postFromBlock('PUBLISH_GENERATION_OUTPUTS', { requestId: 'rq_rest', workflowId: 'wf_rest' });
+
+    expect(await lastReply(replies)).toEqual({ requestId: 'rq_rest', result: { imageIds: [701] } });
+    expect(standingMutate).toHaveBeenCalledWith({ blockToken: 'tok_abc', workflowId: 'wf_rest' });
+    expect(dialogCount()).toBe(0);
+    expect(publishMutate).not.toHaveBeenCalled();
+    replies.stop();
   });
 
   test('flag off: confirm, with no opt-in offered', async () => {

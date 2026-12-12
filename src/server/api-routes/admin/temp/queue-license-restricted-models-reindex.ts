@@ -12,11 +12,11 @@ import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
  *
  * Hidden admin route. Guarded by WEBHOOK_TOKEN via `?token=` query param.
  *
- * Purpose: the indexer now writes `permissions.allowCommercialUse` and
- * `permissions.allowDifferentLicense` as the model page shows them (non-commercial bases force
- * [None], same-license bases force merges to match), but only on documents it rewrites. Every
- * document whose card version is on such a base is a model with a version on one, so this set
- * covers them; models on other bases already index what they show.
+ * Purpose: the indexer now writes `permissions.allowCommercialUse` as the model page shows it
+ * (non-commercial bases force [None]), but only on documents it rewrites. Same-license bases are
+ * included because their documents may have been written with the creator's merge term forced off.
+ * Every document whose card version is on such a base is a model with a version on one, so this
+ * set covers them; models on other bases already index what they show.
  *
  * Usage:
  *   POST /api/admin/temp/queue-license-restricted-models-reindex?token=$WEBHOOK_TOKEN&dryRun=false

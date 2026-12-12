@@ -3309,6 +3309,10 @@ const REDIS_KEYS_UNPREFIXED = {
   EMAIL_VERIFICATION: 'email:verification',
   SESSION: {
     USER_TOKENS: 'session:user-tokens2',
+    // `${SWITCH_FOLLOW}:${sha256(ticket)}` → the account civitai.com just switched to, for the hub to follow when
+    // the browser visits /switch/follow with that ticket. Short TTL, deleted on first read; a lost ticket only
+    // means the hub does not follow.
+    SWITCH_FOLLOW: 'session:switch-follow',
   },
   BUZZ_EVENTS: 'buzz-events',
   GENERATION: {

@@ -23,6 +23,7 @@ import {
   hubPath,
   isChooserOn,
   skipsConsentScreen,
+  withoutSelectAccount,
 } from '$lib/server/oauth/account-chooser';
 import { accountChooserTotal } from '$lib/server/metrics';
 import {
@@ -74,8 +75,8 @@ import { offlineAllowedForClient } from '$lib/server/oauth/listing-offline';
 //                    skips consent.
 //   select_account — show the consent screen's account picker, even when a remembered consent covers it.
 //                    With flag `hub-account-chooser` on for the signed-in account, a first-party client goes
-//                    to the hub's /choose instead (a pick, not a session switch); flag off, it ignores
-//                    select_account. A registered app always uses the consent picker.
+//                    to the hub's /choose instead (a pick, not a session switch); flag off, to the
+//                    add-account sign-in. A registered app always uses the consent picker.
 // First-party clients have no consent screen, so `consent` doesn't apply to them.
 //
 // OFFLINE ACCESS (flag `oauth-offline-grant`; offline-grant.ts). Off, `offline_access` changes nothing.
@@ -355,16 +356,21 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
 
   // select_account from a first-party app goes to /choose, which returns here with a pick
   // (`lineage`). A pick, or a hand-off identity that isn't the session's, has already chosen.
+  // Chooser off, it goes to the add-account sign-in, which returns here without select_account.
   if (
     prompt.has('select_account') &&
     choosesOnHub(client, redirectUri) &&
     !lineage &&
     locals.user &&
-    user.id === locals.user.id &&
-    (await isChooserOn(locals))
+    user.id === locals.user.id
   ) {
-    accountChooserTotal.inc({ outcome: 'sent_to_chooser' });
-    redirect(303, hubPath('/choose', params));
+    if (await isChooserOn(locals)) {
+      accountChooserTotal.inc({ outcome: 'sent_to_chooser' });
+      redirect(303, hubPath('/choose', params));
+    }
+    accountChooserTotal.inc({ outcome: 'sent_to_add_account' });
+    const back = hubPath('/api/auth/oauth/authorize', withoutSelectAccount(params));
+    redirect(303, `/login?reason=switch-accounts&returnUrl=${encodeURIComponent(back)}`);
   }
 
   const skipsConsent =
