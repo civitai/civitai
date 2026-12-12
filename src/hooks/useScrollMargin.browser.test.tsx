@@ -144,6 +144,21 @@ describe('useScrollMargin', () => {
     await vi.waitFor(() => expect(margin()).toBe(800));
   });
 
+  // The usual feed shape: the scroll root holds one page wrapper, and a filter bar or banner
+  // loads late inside it, above the list. Only the wrapper's ResizeObserver sees that.
+  test('re-measures when a banner loads inside the wrapper above it', async () => {
+    renderWithProviders(<Harness spacerHeight={300} nested />);
+    await vi.waitFor(() => expect(margin()).toBe(350));
+
+    const wrapper = document.querySelector('[data-testid="scroll-area"]')!
+      .firstElementChild as HTMLElement;
+    const banner = document.createElement('div');
+    banner.style.height = '500px';
+    wrapper.insertBefore(banner, wrapper.firstChild);
+
+    await vi.waitFor(() => expect(margin()).toBe(850));
+  });
+
   // Decision, not an accident: a virtualizer commits on every scroll frame, and reading the
   // offset there forced a layout per frame on the tree feed. Content above the list moving is
   // the observers' job once the margin has settled. Do not restore the per-commit read.
