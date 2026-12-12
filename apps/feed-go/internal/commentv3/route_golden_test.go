@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -32,7 +33,9 @@ type routeCase struct {
 		ID int `json:"id"`
 	} `json:"viewer"`
 	Music bool `json:"music"`
-	Prefs struct {
+	// EntityOwner is a post case's Post.userId in the post database (null: no such post).
+	EntityOwner *int `json:"entityOwner"`
+	Prefs       struct {
 		Hidden    []int `json:"hidden"`
 		BlockedBy []int `json:"blockedBy"`
 		Blocked   []int `json:"blocked"`
@@ -82,6 +85,58 @@ type routeReplay struct {
 	mu         sync.Mutex
 	used       []int
 	model      int
+	// post and article count the post and article visibility reads answered.
+	post, article int
+}
+
+// entityRead answers Go's post or article visibility read (Prisma in Node) from the case's recorded
+// call: the post read with the post's owner when Node's findFirst found it, the article read with the
+// row Node's findUnique returned. ok false: the statement is neither.
+func entityRead(norm string, args []any, c routeCase) (rows *testkit.Rows, ok bool, err error) {
+	switch norm {
+	case normalizeSQL(PostVisibleSQL):
+		for _, p := range c.Prisma {
+			if p.Call != "post.findFirst" {
+				continue
+			}
+			if want, _ := json.Marshal([]any{p.Args.Where["id"], c.Viewer.ID}); string(want) != string(mustJSON(args)) {
+				return nil, true, fmt.Errorf("post read %s, want %s", mustJSON(args), want)
+			}
+			rows := testkit.NewRows([]string{"userId"})
+			if p.Result != nil {
+				if c.EntityOwner == nil {
+					return nil, true, errors.New("Node found a post the seed does not hold")
+				}
+				rows.Data = append(rows.Data, []any{int64(*c.EntityOwner)})
+			}
+			return rows, true, nil
+		}
+		return nil, true, errors.New("a post read Node did not make")
+	case normalizeSQL(ArticleVisibleSQL):
+		for _, p := range c.Prisma {
+			if p.Call != "article.findUnique" || !p.Args.Select["status"] {
+				continue
+			}
+			if want, _ := json.Marshal([]any{p.Args.Where["id"]}); string(want) != string(mustJSON(args)) {
+				return nil, true, fmt.Errorf("article read %s, want %s", mustJSON(args), want)
+			}
+			rows := testkit.NewRows([]string{"userId", "status", "availability"})
+			if p.Result != nil {
+				rows.Data = append(rows.Data, []any{p.Result["userId"], p.Result["status"], p.Result["availability"]})
+			}
+			return rows, true, nil
+		}
+		return nil, true, errors.New("an article read Node did not make")
+	}
+	return nil, false, nil
+}
+
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
 }
 
 func (d *routeReplay) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -108,6 +163,14 @@ func (d *routeReplay) Query(_ context.Context, sql string, args ...any) (pgx.Row
 			return rows, nil
 		}
 		return nil, errors.New("a model read Node did not make")
+	}
+	if rows, ok, err := entityRead(norm, args, d.c); ok {
+		if err == nil && norm == normalizeSQL(PostVisibleSQL) {
+			d.post++
+		} else if err == nil {
+			d.article++
+		}
+		return rows, err
 	}
 	for i, q := range d.c.Queries {
 		if d.used[i] > 0 || normalizeSQL(d.statements[q.Statement]) != norm {
@@ -152,6 +215,9 @@ func TestServeGolden(t *testing.T) {
 		"model-poi-not-owner":        ReasonModelNotVisible,
 		"model-draft-not-owner":      ReasonModelNotVisible,
 		"model-missing":              ReasonModelNotVisible,
+	}
+	for name, reason := range goldenEntityHandBacks {
+		handBacks[name] = reason
 	}
 	compared, owners := 0, 0
 	for _, c := range cases {
@@ -198,6 +264,19 @@ func TestServeGolden(t *testing.T) {
 	if compared < 5 {
 		t.Fatalf("%d served cases compared by value, want at least 5", compared)
 	}
+	// Positive control: the post and article cases are in the file and were taken (served or not).
+	posts, articles := 0, 0
+	for _, c := range cases {
+		switch entityTypeOf(t, c) {
+		case "post":
+			posts++
+		case "article":
+			articles++
+		}
+	}
+	if posts < 20 || articles < 8 {
+		t.Fatalf("%d post and %d article cases, want at least 20 and 8", posts, articles)
+	}
 	if owners != len(goldenOwnerViews) {
 		t.Fatalf("%d owner cases served, want %d", owners, len(goldenOwnerViews))
 	}
@@ -207,6 +286,43 @@ func TestServeGolden(t *testing.T) {
 var goldenOwnerViews = map[string]bool{
 	"image-owner-newest-masking-on": true,
 	"model-owner-draft-cursor":      true,
+	"post-owner-view":               true,
+	"post-unpublished-owner":        true,
+	"post-unrated-owner":            true,
+	"post-own-on-poi-model":         true,
+	"article-private-owner":         true,
+	"article-draft-owner":           true,
+}
+
+// goldenEntityHandBacks are the post and article cases Node answers NOT_FOUND, by the reason Serve hands
+// each back under.
+var goldenEntityHandBacks = map[string]string{
+	"post-unpublished-not-owner":        ReasonPostNotVisible,
+	"post-unrated-not-owner":            ReasonPostNotVisible,
+	"post-scheduled-not-owner":          ReasonPostNotVisible,
+	"post-poi-model-not-owner":          ReasonPostNotVisible,
+	"post-collection-not-manager":       ReasonPostNotVisible,
+	"post-collection-manager-poi-model": ReasonPostNotVisible,
+	"post-deleted":                      ReasonPostNotVisible,
+	"article-private-not-owner":         ReasonArticleNotVisible,
+	"article-draft-not-owner":           ReasonArticleNotVisible,
+	"article-unpublished-not-owner":     ReasonArticleNotVisible,
+	"article-violation-not-owner":       ReasonArticleNotVisible,
+	"article-missing":                   ReasonArticleNotVisible,
+}
+
+// entityTypeOf is the case input's entityType.
+func entityTypeOf(t *testing.T, c routeCase) string {
+	t.Helper()
+	var in struct {
+		JSON struct {
+			EntityType string `json:"entityType"`
+		} `json:"json"`
+	}
+	if err := json.Unmarshal([]byte(c.Input), &in); err != nil {
+		t.Fatal(err)
+	}
+	return in.JSON.EntityType
 }
 
 // goldenDeps are Deps over the case's recorded statements and cache entries.
@@ -225,6 +341,8 @@ func goldenDeps(statements []string, c routeCase, ownerView bool) (*Deps, *route
 		Prefs:          &fakePrefs{hidden: c.Prefs.Hidden, blockedBy: c.Prefs.BlockedBy, blocked: c.Prefs.Blocked, ok: true},
 		Authors:        HydrateAuthors{Sources: &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: rdb}, Replica: db}},
 		ServeOwnerView: ownerView,
+		ServePost:      true,
+		ServeArticle:   true,
 	}, db
 }
 
@@ -240,7 +358,7 @@ func goldenRequest(t *testing.T, c routeCase) Request {
 	if err := dec.Decode(&env); err != nil {
 		t.Fatal(err)
 	}
-	in, err := ParseInput(env.JSON)
+	in, err := ParseInput(env.JSON, (&Deps{ServePost: true, ServeArticle: true}).Serves)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,5 +384,45 @@ func TestServeGoldenOwnerViewOff(t *testing.T) {
 	}
 	if seen != len(goldenOwnerViews) {
 		t.Fatalf("%d owner cases in the golden, want %d", seen, len(goldenOwnerViews))
+	}
+}
+
+// With their switch off (the default), every post and article case is the ReasonEntityOther hand-back
+// before anything is read, both at the input and in Serve; image and model cases are unaffected.
+func TestServeGoldenEntitySwitchesOff(t *testing.T) {
+	statements, cases := loadRouteCases(t)
+	seen := map[string]int{}
+	for _, c := range cases {
+		typ := entityTypeOf(t, c)
+		if typ != "post" && typ != "article" {
+			continue
+		}
+		seen[typ]++
+		t.Run(c.Name, func(t *testing.T) {
+			deps, db := goldenDeps(statements, c, true)
+			// Only the other switch on: each is its own.
+			deps.ServePost, deps.ServeArticle = typ == "article", typ == "post"
+			dec := json.NewDecoder(bytes.NewReader([]byte(c.Input)))
+			dec.UseNumber()
+			var env struct {
+				JSON map[string]any `json:"json"`
+			}
+			if err := dec.Decode(&env); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParseInput(env.JSON, deps.Serves); fallback.Reason(err) != ReasonEntityOther {
+				t.Fatalf("ParseInput: %v, want the %s hand-back", err, ReasonEntityOther)
+			}
+			req := goldenRequest(t, c)
+			if _, err := Serve(context.Background(), deps, req); fallback.Reason(err) != ReasonEntityOther {
+				t.Fatalf("Serve: %v, want the %s hand-back", err, ReasonEntityOther)
+			}
+			if db.post+db.article+db.model != 0 || slices.ContainsFunc(db.used, func(n int) bool { return n > 0 }) {
+				t.Errorf("read the replica with the switch off")
+			}
+		})
+	}
+	if seen["post"] < 20 || seen["article"] < 8 {
+		t.Fatalf("%v cases, want at least 20 post and 8 article", seen)
 	}
 }

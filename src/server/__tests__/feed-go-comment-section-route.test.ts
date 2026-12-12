@@ -8,8 +8,10 @@
  *
  * What is faked: the process boundaries only. The CommentV3 reads run on PGlite over the
  * comment-section seed; the image visibility read (loadKyselyDb) answers with the case's recorded rows
- * after its text and arguments are checked; Prisma (the model and image reads) answers from the case's
- * recorded calls; the cache cluster (the shared redis mock) holds the case's entries, the same ones
+ * after its text and arguments are checked; Prisma (the model, image, post and article reads) answers
+ * from the case's recorded calls, matched by their arguments (a post's `where` is getPostDetailVisibility,
+ * so a change to the post rule fails here; its clock, `new Date()`, is recorded as `"<now>"`); the cache
+ * cluster (the shared redis mock) holds the case's entries, the same ones
  * feed-go reads: the viewer's hidden-preferences hash and the user caches. Masking reads the block lists
  * from the cache cluster (empty rows: the shipped lists).
  */
@@ -117,6 +119,15 @@ function revive(v: unknown): unknown {
   return v;
 }
 
+/** A call's arguments as the generator records them: a Date within a minute of the clock is `"<now>"`. */
+function recordedArgs(v: unknown): unknown {
+  if (v instanceof Date) return Math.abs(v.getTime() - Date.now()) <= 60_000 ? '<now>' : v;
+  if (Array.isArray(v)) return v.map(recordedArgs);
+  if (v && typeof v === 'object')
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, recordedArgs(x)]));
+  return v;
+}
+
 const HIDDEN_FIELDS: Record<string, 'hidden' | 'blockedBy' | 'blocked'> = {
   'hidden-users-5': 'hidden',
   'blocked-by-users-2': 'blockedBy',
@@ -154,7 +165,7 @@ beforeEach(() => {
   });
   const prisma = (call: string) => async (args: { select: Record<string, boolean> }) => {
     const recorded = state.current.prisma.find(
-      (p) => p.call === call && JSON.stringify(p.args) === JSON.stringify(args)
+      (p) => p.call === call && JSON.stringify(p.args) === JSON.stringify(recordedArgs(args))
     );
     if (!recorded) {
       state.failures.push(`${call} ${JSON.stringify(args)}: not a read the golden recorded`);
@@ -164,6 +175,9 @@ beforeEach(() => {
   };
   dbMock.dbRead.model.findUnique.mockImplementation(prisma('model.findUnique'));
   dbMock.dbRead.image.findUnique.mockImplementation(prisma('image.findUnique'));
+  dbMock.dbRead.post.findFirst.mockImplementation(prisma('post.findFirst'));
+  dbMock.dbRead.post.findUnique.mockImplementation(prisma('post.findUnique'));
+  dbMock.dbRead.article.findUnique.mockImplementation(prisma('article.findUnique'));
   kysely.read
     .mockReset()
     .mockImplementation(async (strings: readonly string[], ...values: unknown[]) => {
@@ -195,6 +209,14 @@ describe('feed-go comment-section route golden: the real handler over each case'
     expect(golden.cases.filter((c) => c.error === 'NOT_FOUND').length).toBeGreaterThanOrEqual(5);
     expect(served.some((c) => !c.music)).toBe(true);
     expect(served.some((c) => c.superjsonBody?.includes('maskedContent'))).toBe(true);
+    // Post and article sections, served and refused; every post read is the real rule's answer.
+    const of = (type: string) =>
+      golden.cases.filter((c) => c.input.includes(`"entityType":"${type}"`));
+    for (const type of ['post', 'article']) {
+      expect(of(type).filter((c) => !c.error).length).toBeGreaterThanOrEqual(5);
+      expect(of(type).filter((c) => c.error === 'NOT_FOUND').length).toBeGreaterThanOrEqual(5);
+    }
+    expect(of('post').every((c) => c.prisma.some((p) => p.call === 'post.findFirst'))).toBe(true);
   });
 
   it.each(golden.cases.map((c) => [c.name, c] as const))(

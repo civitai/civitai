@@ -89,7 +89,11 @@ func TestCommentSectionHandBacks(t *testing.T) {
 		{name: "banned", user: &auth.SessionUser{ID: 1, Banned: true}, reason: "comment-banned"},
 		{name: "verified crawler", user: session, headers: map[string]string{verifiedBotHeader: "googlebot"}, reason: "verified-bot"},
 		{name: "POST", user: session, method: http.MethodPost, reason: "method"},
-		{name: "another entity type", user: session, input: `{"json":{"entityType":"article","entityId":10}}`, reason: commentv3.ReasonEntityOther},
+		{name: "another entity type", user: session, input: `{"json":{"entityType":"crucible","entityId":10}}`, reason: commentv3.ReasonEntityOther},
+		{name: "an article, its switch off", user: session, input: `{"json":{"entityType":"article","entityId":10}}`,
+			mutate: func(s *Server) { s.CommentSection.ServeArticle = false }, reason: commentv3.ReasonEntityOther},
+		{name: "a post, its switch off", user: session, input: `{"json":{"entityType":"post","entityId":40}}`,
+			mutate: func(s *Server) { s.CommentSection.ServePost = false }, reason: commentv3.ReasonEntityOther},
 		{name: "an unknown key", user: session, input: `{"json":{"entityType":"image","entityId":12,"limit":1}}`, reason: "input-unknown-key"},
 		{name: "no music reader", user: session, mutate: func(s *Server) { s.Music = nil }, reason: ReasonCommentMusicUnknown},
 		{name: "music unreadable", user: session, mutate: func(s *Server) { s.Music = &stubUserFlag{err: errors.New("flipt down")} }, reason: ReasonCommentMusicUnknown},
@@ -160,6 +164,8 @@ func TestCommentSectionEntityOtherCounted(t *testing.T) {
 	g, c := commentRouteCaseNamed(t, "model-first-page")
 	reg := prometheus.NewRegistry()
 	s, _, _, _ := commentRouteServer(t, reg, g, c)
+	// The post and article switches off (their default): those types are still counted here.
+	s.CommentSection.ServePost, s.CommentSection.ServeArticle = false, false
 	for _, in := range []string{
 		`{"json":{"entityType":"post","entityId":10}}`,
 		`{"json":{"entityType":"post","entityId":11}}`,

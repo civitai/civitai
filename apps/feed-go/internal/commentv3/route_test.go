@@ -61,7 +61,7 @@ func TestParseInput(t *testing.T) {
 		{`{"entityType":"image","entityId":12,"cursor":"é_1"}`, Input{}, "input-invalid"},
 		{`{"entityType":"image","entityId":12,"hidden":"true"}`, Input{}, "input-invalid"},
 	} {
-		got, err := ParseInput(rawInput(t, c.in))
+		got, err := ParseInput(rawInput(t, c.in), nil)
 		if c.reason != "" {
 			if fallback.Reason(err) != c.reason {
 				t.Errorf("%s: %v, want the %s hand-back", c.in, err, c.reason)
@@ -73,8 +73,76 @@ func TestParseInput(t *testing.T) {
 		}
 	}
 	// The cap is the schema's 64, inclusive.
-	if _, err := ParseInput(rawInput(t, `{"entityType":"image","entityId":12,"cursor":"`+strings.Repeat("7", 64)+`"}`)); err != nil {
+	if _, err := ParseInput(rawInput(t, `{"entityType":"image","entityId":12,"cursor":"`+strings.Repeat("7", 64)+`"}`), nil); err != nil {
 		t.Errorf("a 64-character cursor: %v", err)
+	}
+}
+
+// A post or an article is parsed only with its own switch on: off (the default, and a nil Deps) it is
+// ReasonEntityOther before any other key is read, as before the port; on, it parses as an image does.
+// Every other entity type stays ReasonEntityOther with both on.
+func TestParseInputEntitySwitches(t *testing.T) {
+	both := (&Deps{ServePost: true, ServeArticle: true}).Serves
+	for _, c := range []struct {
+		in     string
+		serves func(string) bool
+		want   Input
+		reason string
+	}{
+		{`{"entityType":"post","entityId":40}`, nil, Input{}, ReasonEntityOther},
+		{`{"entityType":"post","entityId":40}`, (&Deps{}).Serves, Input{}, ReasonEntityOther},
+		{`{"entityType":"post","entityId":40}`, (&Deps{ServeArticle: true}).Serves, Input{}, ReasonEntityOther},
+		// Off, even a malformed post input is the entity hand-back (the metric's label stays the type).
+		{`{"entityType":"post","entityId":40,"sort":"Top"}`, (&Deps{ServeArticle: true}).Serves, Input{}, ReasonEntityOther},
+		{`{"entityType":"post","entityId":40,"sort":"Newest","direction":"forward"}`, (&Deps{ServePost: true}).Serves,
+			Input{Entity: Entity{"post", 40}, Sort: SortNewest}, ""},
+		{`{"entityType":"post","entityId":40,"sort":"Top"}`, (&Deps{ServePost: true}).Serves, Input{}, "input-invalid"},
+		{`{"entityType":"article","entityId":10}`, (&Deps{ServePost: true}).Serves, Input{}, ReasonEntityOther},
+		{`{"entityType":"article","entityId":10,"hidden":true}`, (&Deps{ServeArticle: true}).Serves,
+			Input{Entity: Entity{"article", 10}, Sort: SortOldest, Hidden: true}, ""},
+		{`{"entityType":"image","entityId":12}`, (&Deps{}).Serves, Input{Entity: Entity{"image", 12}, Sort: SortOldest}, ""},
+		{`{"entityType":"model","entityId":3}`, nil, Input{Entity: Entity{"model", 3}, Sort: SortOldest}, ""},
+		{`{"entityType":"crucible","entityId":3}`, both, Input{}, ReasonEntityOther},
+		{`{"entityType":"postText","entityId":3}`, both, Input{}, ReasonEntityOther},
+		{`{"entityType":"nope","entityId":3}`, both, Input{}, ReasonEntityOther},
+	} {
+		got, err := ParseInput(rawInput(t, c.in), c.serves)
+		if c.reason != "" {
+			if fallback.Reason(err) != c.reason {
+				t.Errorf("%s: %v, want the %s hand-back", c.in, err, c.reason)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%s: %+v %v, want %+v", c.in, got, err, c.want)
+		}
+	}
+}
+
+// assertArticleCommentsVisible for a viewer who is not a moderator, as far as it answers without a share link: a
+// published article that is not Private, or the viewer's own (any status, any availability).
+func TestArticleVisibleTo(t *testing.T) {
+	for _, c := range []struct {
+		status, availability string
+		owner, viewer        int
+		want                 bool
+	}{
+		{"Published", "Public", 50, 1, true},
+		{"Published", "Unsearchable", 50, 1, true},
+		{"Published", "EarlyAccess", 50, 1, true},
+		{"Published", "Private", 50, 1, false},
+		{"Published", "Private", 1, 1, true},
+		{"Draft", "Public", 50, 1, false},
+		{"Draft", "Public", 1, 1, true},
+		{"Unpublished", "Public", 50, 1, false},
+		{"UnpublishedViolation", "Public", 50, 1, false},
+		{"Processing", "Public", 50, 1, false},
+		{"Draft", "Private", 1, 1, true},
+		{"Draft", "Public", 0, 0, false},
+	} {
+		if got := ArticleVisibleTo(c.status, c.availability, c.owner, c.viewer); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
 	}
 }
 
@@ -302,6 +370,105 @@ func imageDB(owner int) *testkit.DB {
 			return testkit.NewRows([]string{"id"}), nil
 		}},
 	}}
+}
+
+// postDB answers the post visibility read with owner's row (none when owner is 0) after checking its
+// arguments are the post and the viewer, and the page's reads with nothing (an empty section).
+func postDB(t *testing.T, postID, viewerID, owner int) *testkit.DB {
+	return &testkit.DB{Routes: []testkit.Route{
+		{Match: `SELECT p."userId" FROM "Post" p`, Rows: func(args []any) (*testkit.Rows, error) {
+			if !reflect.DeepEqual(args, []any{postID, viewerID}) {
+				t.Errorf("post read args %v, want [%d %d]", args, postID, viewerID)
+			}
+			rows := testkit.NewRows([]string{"userId"})
+			if owner != 0 {
+				rows.Data = append(rows.Data, []any{int64(owner)})
+			}
+			return rows, nil
+		}},
+		{Match: `ct.locked`, Rows: func([]any) (*testkit.Rows, error) {
+			return testkit.NewRows([]string{"topic", "comment"}, []any{nil, false}), nil
+		}},
+		{Match: `FROM "CommentV3" c`, Rows: func([]any) (*testkit.Rows, error) {
+			return testkit.NewRows([]string{"id"}), nil
+		}},
+	}}
+}
+
+// articleDB answers the article read with the row (none when status is ""), the page's reads with
+// nothing.
+func articleDB(status, availability string, owner int) *testkit.DB {
+	return &testkit.DB{Routes: []testkit.Route{
+		{Match: `FROM "Article" WHERE id = $1`, Rows: func([]any) (*testkit.Rows, error) {
+			rows := testkit.NewRows([]string{"userId", "status", "availability"})
+			if status != "" {
+				rows.Data = append(rows.Data, []any{int64(owner), status, availability})
+			}
+			return rows, nil
+		}},
+		{Match: `ct.locked`, Rows: func([]any) (*testkit.Rows, error) {
+			return testkit.NewRows([]string{"topic", "comment"}, []any{nil, false}), nil
+		}},
+		{Match: `FROM "CommentV3" c`, Rows: func([]any) (*testkit.Rows, error) {
+			return testkit.NewRows([]string{"id"}), nil
+		}},
+	}}
+}
+
+// The post and article branches of Serve: each switch gates its type alone; a section the viewer may
+// not see is handed back under its own reason; the owner's view is the owner-view hand-back unless
+// ServeOwnerView; and, unlike an image, a post or an article whose owner blocked the viewer is answered.
+func TestServePostAndArticle(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	post := Input{Entity: Entity{"post", 40}, Sort: SortOldest}
+	article := Input{Entity: Entity{"article", 10}, Sort: SortOldest}
+	ok := &fakePrefs{ok: true}
+	for _, c := range []struct {
+		name   string
+		deps   Deps
+		req    Request
+		reason string // "" = answered
+	}{
+		{"post, switch off", Deps{Replica: failDB{}, Prefs: ok, ServeArticle: true},
+			Request{Input: post, ViewerID: 1, Now: now}, ReasonEntityOther},
+		{"article, switch off", Deps{Replica: failDB{}, Prefs: ok, ServePost: true},
+			Request{Input: article, ViewerID: 1, Now: now}, ReasonEntityOther},
+		{"post not visible", Deps{Replica: postDB(t, 40, 1, 0), Prefs: ok, Authors: fakeAuthors{}, ServePost: true},
+			Request{Input: post, ViewerID: 1, Now: now}, ReasonPostNotVisible},
+		{"post visible", Deps{Replica: postDB(t, 40, 1, 7), Prefs: ok, Authors: fakeAuthors{}, ServePost: true},
+			Request{Input: post, ViewerID: 1, Now: now}, ""},
+		{"post whose owner blocked the viewer", Deps{Replica: postDB(t, 40, 1, 7), Prefs: &fakePrefs{ok: true, blockedBy: []int{7}}, Authors: fakeAuthors{}, ServePost: true},
+			Request{Input: post, ViewerID: 1, Now: now}, ""},
+		{"the viewer's own post, owner view off", Deps{Replica: postDB(t, 40, 7, 7), Prefs: ok, Authors: fakeAuthors{}, ServePost: true},
+			Request{Input: post, ViewerID: 7, Now: now}, ReasonOwnerView},
+		{"the viewer's own post, owner view on", Deps{Replica: postDB(t, 40, 7, 7), Prefs: ok, Authors: fakeAuthors{}, ServePost: true, ServeOwnerView: true},
+			Request{Input: post, ViewerID: 7, Now: now}, ""},
+		{"article missing", Deps{Replica: articleDB("", "", 0), Prefs: ok, Authors: fakeAuthors{}, ServeArticle: true},
+			Request{Input: article, ViewerID: 1, Now: now}, ReasonArticleNotVisible},
+		{"article draft, someone else's", Deps{Replica: articleDB("Draft", "Public", 50), Prefs: ok, Authors: fakeAuthors{}, ServeArticle: true},
+			Request{Input: article, ViewerID: 1, Now: now}, ReasonArticleNotVisible},
+		{"article Private, someone else's", Deps{Replica: articleDB("Published", "Private", 50), Prefs: ok, Authors: fakeAuthors{}, ServeArticle: true},
+			Request{Input: article, ViewerID: 1, Now: now}, ReasonArticleNotVisible},
+		{"article published", Deps{Replica: articleDB("Published", "Public", 50), Prefs: &fakePrefs{ok: true, blockedBy: []int{50}}, Authors: fakeAuthors{}, ServeArticle: true},
+			Request{Input: article, ViewerID: 1, Now: now}, ""},
+		{"the viewer's own draft, owner view off", Deps{Replica: articleDB("Draft", "Public", 1), Prefs: ok, Authors: fakeAuthors{}, ServeArticle: true},
+			Request{Input: article, ViewerID: 1, Now: now}, ReasonOwnerView},
+	} {
+		v, err := Serve(context.Background(), &c.deps, c.req)
+		if c.reason != "" {
+			if fallback.Reason(err) != c.reason {
+				t.Errorf("%s: %v, want the %s hand-back", c.name, err, c.reason)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v, want it answered", c.name, err)
+			continue
+		}
+		if got, _ := v.Get("counts"); got != (superjson.Undefined{}) {
+			t.Errorf("%s: counts %v, want undefined", c.name, got)
+		}
+	}
 }
 
 // Every hand-back Serve answers with, each reached with a case no earlier check refuses.

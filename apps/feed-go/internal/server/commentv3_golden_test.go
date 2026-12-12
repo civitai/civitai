@@ -53,11 +53,13 @@ type commentRouteCase struct {
 	Viewer struct {
 		ID int `json:"id"`
 	} `json:"viewer"`
-	Music   bool                 `json:"music"`
-	Error   string               `json:"error"`
-	Queries []commentRouteQuery  `json:"queries"`
-	Prisma  []commentRoutePrisma `json:"prisma"`
-	Redis   struct {
+	Music bool `json:"music"`
+	// EntityOwner is a post case's Post.userId in the post database (null: no such post).
+	EntityOwner *int                 `json:"entityOwner"`
+	Error       string               `json:"error"`
+	Queries     []commentRouteQuery  `json:"queries"`
+	Prisma      []commentRoutePrisma `json:"prisma"`
+	Redis       struct {
 		Packed map[string]struct {
 			Packed string `json:"packed"`
 		} `json:"packed"`
@@ -83,6 +85,19 @@ var commentRouteHandBacks = map[string]string{
 	"model-poi-not-owner":        commentv3.ReasonModelNotVisible,
 	"model-draft-not-owner":      commentv3.ReasonModelNotVisible,
 	"model-missing":              commentv3.ReasonModelNotVisible,
+
+	"post-unpublished-not-owner":        commentv3.ReasonPostNotVisible,
+	"post-unrated-not-owner":            commentv3.ReasonPostNotVisible,
+	"post-scheduled-not-owner":          commentv3.ReasonPostNotVisible,
+	"post-poi-model-not-owner":          commentv3.ReasonPostNotVisible,
+	"post-collection-not-manager":       commentv3.ReasonPostNotVisible,
+	"post-collection-manager-poi-model": commentv3.ReasonPostNotVisible,
+	"post-deleted":                      commentv3.ReasonPostNotVisible,
+	"article-private-not-owner":         commentv3.ReasonArticleNotVisible,
+	"article-draft-not-owner":           commentv3.ReasonArticleNotVisible,
+	"article-unpublished-not-owner":     commentv3.ReasonArticleNotVisible,
+	"article-violation-not-owner":       commentv3.ReasonArticleNotVisible,
+	"article-missing":                   commentv3.ReasonArticleNotVisible,
 }
 
 // commentRouteOwnerViews are the cases whose viewer owns the section's entity: served with the owner's
@@ -91,6 +106,12 @@ var commentRouteHandBacks = map[string]string{
 var commentRouteOwnerViews = map[string]bool{
 	"image-owner-newest-masking-on": true,
 	"model-owner-draft-cursor":      true,
+	"post-owner-view":               true,
+	"post-unpublished-owner":        true,
+	"post-unrated-owner":            true,
+	"post-own-on-poi-model":         true,
+	"article-private-owner":         true,
+	"article-draft-owner":           true,
 }
 
 func loadCommentRouteGolden(t *testing.T) commentRouteGolden {
@@ -123,6 +144,16 @@ func loadCommentRouteGolden(t *testing.T) commentRouteGolden {
 		t.Fatalf("%d served, %d handed back, %d owner cases; want at least 9 and 5, and %d", served,
 			refused, owners, len(commentRouteOwnerViews))
 	}
+	// And every hand-back named here is a case the file holds, refused there.
+	for name := range commentRouteHandBacks {
+		found := false
+		for _, c := range g.Cases {
+			found = found || (c.Name == name && c.Error == "NOT_FOUND")
+		}
+		if !found {
+			t.Fatalf("%s: no NOT_FOUND case of that name in the golden", name)
+		}
+	}
 	return g
 }
 
@@ -135,6 +166,8 @@ type commentRouteDB struct {
 	mu    sync.Mutex
 	used  []int
 	model int
+	// post and article count the post and article visibility reads answered.
+	post, article int
 }
 
 func (d *commentRouteDB) route() testkit.Route {
@@ -163,6 +196,46 @@ func (d *commentRouteDB) route() testkit.Route {
 			}
 			d.t.Errorf("a model read Node did not make")
 			return nil, errors.New("unexpected model read")
+		}
+		if norm == commentv3.NormalizeSQL(commentv3.PostVisibleSQL) {
+			for _, p := range d.c.Prisma {
+				if p.Call != "post.findFirst" {
+					continue
+				}
+				d.post++
+				if a, w := jsonOf(d.t, args), jsonOf(d.t, []any{p.Args.Where["id"], d.c.Viewer.ID}); !reflect.DeepEqual(a, w) {
+					d.t.Errorf("post read args %v, want Node's post and viewer %v", a, w)
+				}
+				rows := testkit.NewRows([]string{"userId"})
+				if p.Result != nil {
+					if d.c.EntityOwner == nil {
+						d.t.Errorf("Node found a post the seed does not hold")
+						return nil, errors.New("no owner")
+					}
+					rows.Data = append(rows.Data, []any{int64(*d.c.EntityOwner)})
+				}
+				return rows, nil
+			}
+			d.t.Errorf("a post read Node did not make")
+			return nil, errors.New("unexpected post read")
+		}
+		if norm == commentv3.NormalizeSQL(commentv3.ArticleVisibleSQL) {
+			for _, p := range d.c.Prisma {
+				if p.Call != "article.findUnique" || !p.Args.Select["status"] {
+					continue
+				}
+				d.article++
+				if a, w := jsonOf(d.t, args), jsonOf(d.t, []any{p.Args.Where["id"]}); !reflect.DeepEqual(a, w) {
+					d.t.Errorf("article read args %v, want Node's id %v", a, w)
+				}
+				rows := testkit.NewRows([]string{"userId", "status", "availability"})
+				if p.Result != nil {
+					rows.Data = append(rows.Data, []any{p.Result["userId"], p.Result["status"], p.Result["availability"]})
+				}
+				return rows, nil
+			}
+			d.t.Errorf("an article read Node did not make")
+			return nil, errors.New("unexpected article read")
 		}
 		for i, q := range d.c.Queries {
 			if d.used[i] > 0 || commentv3.NormalizeSQL(d.g.Statements[q.Statement]) != norm {
@@ -225,6 +298,8 @@ func commentRouteServer(t *testing.T, reg *prometheus.Registry, g commentRouteGo
 			Prefs:          &modelfeed.PackedHiddenPrefs{Redis: rdb},
 			Authors:        commentv3.HydrateAuthors{Sources: &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: rdb}, Replica: replica}},
 			ServeOwnerView: true,
+			ServePost:      true,
+			ServeArticle:   true,
 		},
 		Music: &stubUserFlag{on: c.Music},
 		CommentProfanity: &profanity.Checker{Data: data, Redis: searchRows{
@@ -335,14 +410,20 @@ func TestCommentSectionGolden(t *testing.T) {
 							commentv3.NormalizeSQL(g.Statements[c.Queries[i].Statement]), n)
 					}
 				}
-				wantModel := 0
+				wantModel, wantPost, wantArticle := 0, 0, 0
 				for _, p := range c.Prisma {
-					if p.Call == "model.findUnique" && p.Args.Select["status"] {
+					switch {
+					case p.Call == "model.findUnique" && p.Args.Select["status"]:
 						wantModel++
+					case p.Call == "post.findFirst":
+						wantPost++
+					case p.Call == "article.findUnique" && p.Args.Select["status"]:
+						wantArticle++
 					}
 				}
-				if db.model != wantModel {
-					t.Errorf("%s: %d model reads, want Node's %d", f.name, db.model, wantModel)
+				if db.model != wantModel || db.post != wantPost || db.article != wantArticle {
+					t.Errorf("%s: %d model, %d post, %d article reads, want Node's %d, %d, %d", f.name,
+						db.model, db.post, db.article, wantModel, wantPost, wantArticle)
 				}
 			}
 		})
@@ -405,4 +486,47 @@ func commentFallbackReasons(t *testing.T, reg *prometheus.Registry) []string {
 		}
 	}
 	return out
+}
+
+// With FEED_GO_COMMENT_SECTION_SERVE_POST / _ARTICLE off (the default), every post and article case is
+// the comment-entity-other hand-back, proxied to Node once, counted under its entity type, with nothing
+// read; with the other entity's switch on it is still handed back (each switch is its own).
+func TestCommentSectionGoldenEntitySwitchesOff(t *testing.T) {
+	g := loadCommentRouteGolden(t)
+	seen := map[string]int{}
+	for _, c := range g.Cases {
+		var in struct {
+			JSON struct {
+				EntityType string `json:"entityType"`
+			} `json:"json"`
+		}
+		if err := json.Unmarshal([]byte(c.Input), &in); err != nil {
+			t.Fatal(err)
+		}
+		typ := in.JSON.EntityType
+		if typ != "post" && typ != "article" {
+			continue
+		}
+		seen[typ]++
+		reg := prometheus.NewRegistry()
+		s, _, up, db := commentRouteServer(t, reg, g, c)
+		s.CommentSection.ServePost, s.CommentSection.ServeArticle = typ == "article", typ == "post"
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, commentRouteRequest(c.Input, c.Viewer.ID, nil))
+		if up.calls != 1 || w.Header().Get(ServedByHeader) == ServedByGo {
+			t.Errorf("%s: proxied %d times, served by %q; want handed back once", c.Name, up.calls, w.Header().Get(ServedByHeader))
+		}
+		if got := commentFallbackReasons(t, reg); !reflect.DeepEqual(got, []string{commentv3.ReasonEntityOther}) {
+			t.Errorf("%s: fallback reasons %v, want [%s]", c.Name, got, commentv3.ReasonEntityOther)
+		}
+		if v, _ := metricValue(t, reg, "feed_go_comment_section_entity_other_total", map[string]string{"feed_endpoint": EndpointCommentSection, "entity_type": typ}); v != 1 {
+			t.Errorf("%s: entity_other{%s} = %v, want 1", c.Name, typ, v)
+		}
+		if db.post+db.article+db.model != 0 {
+			t.Errorf("%s: read the replica with the switch off", c.Name)
+		}
+	}
+	if seen["post"] < 20 || seen["article"] < 8 {
+		t.Fatalf("%v cases, want at least 20 post and 8 article", seen)
+	}
 }
