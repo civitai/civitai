@@ -10129,6 +10129,7 @@ export const blocksRouter = router({
             status: snapshot.status,
             mountToken: {
               jti: claims.jti,
+              mountId: claims.mountId,
               iat: claims.iat,
               exp: claims.exp,
               workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
@@ -13282,6 +13283,7 @@ async function submitCustomComfyWorkflow(opts: {
           status: snapshot.status,
           mountToken: {
             jti: claims.jti,
+            mountId: claims.mountId,
             iat: claims.iat,
             exp: claims.exp,
             workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
@@ -14895,6 +14897,7 @@ async function submitStepWorkflow(opts: {
         status: snapshot.status,
         mountToken: {
           jti: claims.jti,
+          mountId: claims.mountId,
           iat: claims.iat,
           exp: claims.exp,
           workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
@@ -15696,6 +15699,7 @@ async function submitPassThroughStepWorkflow(opts: {
           status: snapshot.status,
           mountToken: {
             jti: claims.jti,
+            mountId: claims.mountId,
             iat: claims.iat,
             exp: claims.exp,
             workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
@@ -16403,6 +16407,7 @@ async function submitMultiStepWorkflow(opts: {
           status: snapshot.status,
           mountToken: {
             jti: claims.jti,
+            mountId: claims.mountId,
             iat: claims.iat,
             exp: claims.exp,
             workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
@@ -17510,6 +17515,7 @@ async function submitConfirmedQuoteWorkflow(opts: {
         status: snapshot.status,
         mountToken: {
           jti: claims.jti,
+          mountId: claims.mountId,
           iat: claims.iat,
           exp: claims.exp,
           workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),

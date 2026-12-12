@@ -241,6 +241,16 @@ describe('verifyBlockToken fail-closed shapes (L-VERIFY / L-M6)', () => {
     }
   });
 
+  it('a real mint carries the page load id through verify, and a malformed one is refused', async () => {
+    const { BlockTokenService } = await import('~/server/services/block-token.service');
+    const mountId = '0b6f3c2e-8d1a-4f7b-9c3e-2a5d6e7f8091';
+    const r = await BlockTokenService.sign({ userId: 1, ...baseClaims, mountId });
+    expect((await verifyBlockToken(r.token))?.mountId).toBe(mountId);
+    for (const bad of [1, '', 'not-a-uuid', 'jti_other']) {
+      expect(await verifyBlockToken(await signRaw({ mountId: bad }))).toBeNull();
+    }
+  });
+
   it('rejects a validly-signed token that omits kid (no fan-out to all keys)', async () => {
     // Same RSA key the service signs with, but the header carries no kid.
     // The previous code fell open and tried every configured key; the fix

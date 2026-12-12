@@ -93,7 +93,13 @@ export async function upsertBlockWorkflowOnSubmit(input: {
   userId: number;
   status: string;
   /** The submitting token, so a publish without a confirm can tell this token's outputs. */
-  mountToken: { jti: string; iat: number; exp: number; workflowCreatedAt?: string | Date | null };
+  mountToken: {
+    jti: string;
+    mountId?: string;
+    iat: number;
+    exp: number;
+    workflowCreatedAt?: string | Date | null;
+  };
 }): Promise<void> {
   const { workflowId, appBlockId, blockInstanceId, userId, status } = input;
   const { rememberMountWorkflow } = await import(

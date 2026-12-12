@@ -52,6 +52,7 @@ import {
   USER_SUB_RE,
 } from '~/server/services/block-token-subject';
 import { effectiveBlockScopes } from '~/shared/constants/block-effective-scopes';
+import { isBlockMountId } from '~/shared/utils/block-mount-id';
 import {
   resolvePerCallBuzzBudget,
   isKnownBlockScope,
@@ -243,6 +244,12 @@ export interface BlockTokenClaims {
    * an OAuth mint do not). A publish without asking requires it to be the app's current version.
    */
   runningVersionSha?: string | null;
+  /**
+   * The run page's load this token was minted for: the same value on every re-mint of one page
+   * load, so a publish without asking can tell the outputs that page made (`allSubmittedOnMount`)
+   * across token refreshes. Set only on a page token whose mint request named it.
+   */
+  mountId?: string;
   /** The recipe run a runner token was minted for; present exactly when `mintOrigin` is. */
   runId?: string;
   /** The run authorization a runner token spends under; present exactly when `mintOrigin` is. */
@@ -1281,6 +1288,9 @@ export async function verifyBlockToken(
         claims.runningVersionSha !== null &&
         typeof claims.runningVersionSha !== 'string'
       ) {
+        return null;
+      }
+      if (claims.mountId !== undefined && !isBlockMountId(claims.mountId)) {
         return null;
       }
       // DEV-marker shape guard. The claim is optional (absent on every

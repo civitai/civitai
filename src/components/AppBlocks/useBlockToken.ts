@@ -207,6 +207,9 @@ export function useBlockToken(
   devTunnelRef.current = options.devTunnel === true;
   const runningVersionShaRef = useRef(options.runningVersionSha);
   runningVersionShaRef.current = options.runningVersionSha;
+  // One id per app load, sent on every mint so each re-minted token names the same load. A new
+  // `blockInstanceId` (a soft navigation to another app) is a new load.
+  const mountIdRef = useRef<{ blockInstanceId: string; id: string } | null>(null);
 
   const requestToken = useCallback(async (): Promise<void> => {
     // 🔴 BAIL BEFORE CLAIMING `abortRef`. This check used to sit just below the
@@ -240,6 +243,10 @@ export function useBlockToken(
     inFlightRef.current = true;
 
     const instanceId = install.blockInstanceId;
+    if (mountIdRef.current?.blockInstanceId !== instanceId) {
+      mountIdRef.current = { blockInstanceId: instanceId, id: crypto.randomUUID() };
+    }
+    const mountId = mountIdRef.current.id;
     const fetchOnce = async (signal: AbortSignal): Promise<TokenResponse> => {
       for (let attempt = 0; attempt < 2; attempt++) {
         const res = await fetch('/api/v1/block-tokens', {
@@ -254,6 +261,7 @@ export function useBlockToken(
             ...(runningVersionShaRef.current !== undefined
               ? { runningVersionSha: runningVersionShaRef.current }
               : {}),
+            mountId,
           }),
         });
         if (res.status === 429 && attempt === 0) {

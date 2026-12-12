@@ -52,6 +52,23 @@ describe('the workflows created under a token', () => {
     expect(await allSubmittedOnMount({ jti: 'jti_b' }, ['wf_1'])).toBe(false);
   });
 
+  // A page's token is re-minted every ~13 minutes and on each consent change, so a generation
+  // submitted under one token is often kept under the next. Live repro: an opted-in viewer was
+  // asked again on Keep. The record belongs to the page load (`mountId`), not the token.
+  it('a submit is still found after the same page re-mints its token, and not from another page', async () => {
+    const { rememberMountWorkflow, allSubmittedOnMount } = await import(
+      '../standing-mount-workflows'
+    );
+    await rememberMountWorkflow({ ...token('jti_first'), mountId: 'mount_page_1' }, 'wf_1');
+
+    expect(
+      await allSubmittedOnMount({ jti: 'jti_refreshed', mountId: 'mount_page_1' }, ['wf_1'])
+    ).toBe(true);
+    expect(await allSubmittedOnMount({ jti: 'jti_other', mountId: 'mount_page_2' }, ['wf_1'])).toBe(
+      false
+    );
+  });
+
   // 🔴 RED CONTROL for the idempotency dedupe: a resubmit whose key dedupes to a workflow created
   // before this token was issued returns that OLD workflow, which must not be recorded.
   it('does not record a workflow created before the token was issued (a deduped resubmit)', async () => {

@@ -107,6 +107,7 @@ import {
 } from '~/server/services/blocks/block-viewer-image';
 import { appRateLimitMeta, sendAppRateLimited } from '~/server/utils/app-rate-limit';
 import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
+import { isBlockMountId } from '~/shared/utils/block-mount-id';
 
 /**
  * `BLOCK_INIT.viewer.image` for this mint, as `{ viewerImage }` — or `{}` (the key ABSENT)
@@ -234,6 +235,8 @@ const requestSchema = z.object({
   devTunnel: z.boolean().optional(),
   // The app version the run page's frame loaded; signed into a page token only.
   runningVersionSha: z.string().max(64).nullable().optional(),
+  // This page load's id (`isBlockMountId`); signed into a page token only.
+  mountId: z.string().refine(isBlockMountId).optional(),
 });
 
 // W10 — synthetic block-instance id prefix for a stateless full-page app. The
@@ -1294,7 +1297,7 @@ const blockTokensHandler = withAxiom(async function handler(
     res.status(400).json({ error: 'Invalid request body', details: parsed.error.flatten() });
     return;
   }
-  const { blockInstanceId, slotContext, devTunnel, runningVersionSha } = parsed.data;
+  const { blockInstanceId, slotContext, devTunnel, runningVersionSha, mountId } = parsed.data;
 
   // H3 order: per-IP rate limit FIRST (before any DB read). The per-(subject,
   // instance) limit runs after the session lookup but BEFORE findUnique.
@@ -2019,6 +2022,7 @@ const blockTokensHandler = withAxiom(async function handler(
           maxBrowsingLevel,
           viewerBrowsingLevel: effectiveBrowsingLevel,
           runningVersionSha: entityType === 'none' ? runningVersionSha : undefined,
+          mountId: entityType === 'none' ? mountId : undefined,
           impersonation: impersonation
             ? { ...impersonation, ...(staff ? { staffActAs: true as const } : {}) }
             : undefined,
