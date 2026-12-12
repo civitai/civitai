@@ -777,7 +777,7 @@ const LEDGER: Record<string, LedgerEntry> = {
   // retired with the defect. The opt-out is pinned below ('the real user router is derived as
   // opted-out') and its headers by src/server/routers/__tests__/user.router.get-creator-edge-cache.test.ts.
   // `model.getAll` was here as `accepted-variance` ("PRE-EXISTING, NOT SAFE"):
-  // getModelsInfiniteHandler reads two feature flags off ctx.features and forwards
+  // its then Node handler read two feature flags off ctx.features and forwarded
   // `user: ctx.user` into getModelsWithImagesAndModelVersions, which uses it, while the
   // local `skipEdgeCache` derived `skip` from the INPUT (favorites/hidden) only. This
   // change makes that middleware caller-aware (`!!ctx.user`), which is the exact closing

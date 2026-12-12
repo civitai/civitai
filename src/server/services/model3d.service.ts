@@ -34,7 +34,6 @@ import {
   parseBitwiseBrowsingLevel,
   publicBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { canViewModel3d } from '~/server/services/model3d.visibility';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import {
@@ -42,6 +41,7 @@ import {
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
 import { enforceBlockedBrowsingTags } from '~/server/services/blocked-browsing-tags.service';
+import { getBlockedBrowsingTags } from '~/server/services/system-cache';
 import {
   model3dListedToOthersWhere,
   model3dReachableByIdWhere,
@@ -268,6 +268,19 @@ const periodStartDate = (period: MetricTimeframe): Date | null => {
 // Read helpers
 // ---------------------------------------------------------------------------
 
+/** The 3D models a non-moderator viewer may reach by id, before the POI check on the row. */
+const model3dServableWhere = (userId?: number): Prisma.Model3DWhereInput => ({
+  OR: [
+    ...(userId ? [{ userId }] : []),
+    {
+      status: Model3DStatus.Published,
+      deletedAt: null,
+      nsfwLevel: { not: NsfwLevel.Blocked },
+      ...model3dReachableByIdWhere,
+    },
+  ],
+});
+
 /** Whether reads keyed by a 3D model's id answer this viewer. */
 export const canServeModel3DById = async (
   id: number,
@@ -275,18 +288,7 @@ export const canServeModel3DById = async (
 ) => {
   if (isModerator) return true;
   const row = await dbRead.model3D.findFirst({
-    where: {
-      id,
-      OR: [
-        ...(userId ? [{ userId }] : []),
-        {
-          status: Model3DStatus.Published,
-          deletedAt: null,
-          nsfwLevel: { not: NsfwLevel.Blocked },
-          ...model3dReachableByIdWhere,
-        },
-      ],
-    },
+    where: { id, ...model3dServableWhere(userId) },
     select: { userId: true, poi: true },
   });
   return !!row && canViewPoiModel(row.poi, row.userId, { id: userId });
@@ -810,14 +812,23 @@ export const getModel3DsInfinite = async ({
 };
 
 /**
- * Tags actually used by Model3Ds, ranked by usage count. Drives the chip row
+ * Tags on published Model3Ds listed to others, minus blocked browsing tags, ranked by usage count. Drives the chip row
  * above the /3d-models feed. Mirrors `tag.getAll` shape (id + name) but scoped
  * to the Model3D corpus so empty/irrelevant tags don't pollute the row.
  */
 export const getModel3DTags = async ({ query, limit }: GetModel3DTagsInput) => {
   try {
+    const blockedTagIds = (await getBlockedBrowsingTags()).map((t) => t.id);
     const rows = await dbRead.tagsOnModel3D.groupBy({
       by: ['tagId'],
+      where: {
+        tagId: { notIn: blockedTagIds },
+        model3d: {
+          status: Model3DStatus.Published,
+          deletedAt: null,
+          ...model3dListedToOthersWhere,
+        },
+      },
       _count: { tagId: true },
       orderBy: { _count: { tagId: 'desc' } },
       take: Math.min(limit, 200),
@@ -1630,12 +1641,7 @@ export const getModel3DByPostId = async ({
   };
 };
 
-// Durable replacement for the ambient `model3d.getByPostId` chip call: resolve
-// JUST the linked Model3D id for a post, applying the SAME visibility rule, so
-// the image-detail payload (`image.get`) can carry `model3dId` and the chip
-// renders from the prop without firing a per-image tRPC query. Returns the id
-// when the viewer may see the Model3D, else null (no link / hidden draft /
-// deleted) — never leaks a hidden model's existence as a clickable chip.
+/** The id of the 3D model linked to a post, when `canServeModel3DById` would answer the viewer. */
 export const getVisibleModel3DIdForPost = async ({
   postId,
   userId,
@@ -1646,30 +1652,16 @@ export const getVisibleModel3DIdForPost = async ({
   isModerator?: boolean;
 }): Promise<number | null> => {
   const post = await readPostModel3dViaKysely((await loadKyselyDb()).kyselyRead, postId);
-  const model3d = post?.model3d;
-  if (!model3d) return null;
-  if (
-    !canViewModel3d({
-      status: model3d.status,
-      deletedAt: model3d.deletedAt,
-      ownerId: model3d.userId,
-      userId,
-      isModerator,
-    })
-  )
-    return null;
-  return model3d.id;
+  const id = post?.model3d?.id;
+  if (!id) return null;
+  const visible = await getVisibleModel3DIds({ model3dIds: [id], userId, isModerator });
+  return visible.has(id) ? id : null;
 };
 
-// Batched sibling of `getVisibleModel3DIdForPost` for the image FEED path.
-// The feed payload (`getAllImages` / `getAllImagesIndex`) already carries a RAW
-// `Post.model3dId` (selected from SQL or read from the Meili doc) that is NOT
-// visibility-checked — a hidden Draft / deleted Model3D's id would otherwise
-// leak to the client as a clickable chip. Most feed images aren't linked to a
-// Model3D at all (model3dId is null), so callers pass ONLY the handful of
-// non-null ids per page; this resolves them in ONE query (no per-image N+1) and
-// returns the set the viewer may see. Applies the SAME `canViewModel3d`
-// predicate as the single-post lookup, so a hidden model is nulled identically.
+/**
+ * Of the 3D model ids an image page carries, the ones `canServeModel3DById` would answer, in one
+ * query. A moderator keeps every id that exists.
+ */
 export const getVisibleModel3DIds = async ({
   model3dIds,
   userId,
@@ -1682,23 +1674,14 @@ export const getVisibleModel3DIds = async ({
   const ids = [...new Set(model3dIds)];
   if (!ids.length) return new Set();
   const rows = await dbRead.model3D.findMany({
-    where: { id: { in: ids } },
-    select: { id: true, userId: true, status: true, deletedAt: true },
+    where: { id: { in: ids }, ...(isModerator ? {} : model3dServableWhere(userId)) },
+    select: { id: true, userId: true, poi: true },
   });
-  const visible = new Set<number>();
-  for (const row of rows) {
-    if (
-      canViewModel3d({
-        status: row.status,
-        deletedAt: row.deletedAt,
-        ownerId: row.userId,
-        userId,
-        isModerator,
-      })
-    )
-      visible.add(row.id);
-  }
-  return visible;
+  return new Set(
+    rows
+      .filter((row) => isModerator || canViewPoiModel(row.poi, row.userId, { id: userId }))
+      .map((row) => row.id)
+  );
 };
 
 // ---------------------------------------------------------------------------

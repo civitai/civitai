@@ -6,6 +6,7 @@ import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { imageFeedInputForViewer } from '~/server/utils/generation-data-access';
 import { withHotSortGate, withoutHotSort } from '~/server/utils/image-hot-sort';
+import { withViewerFeedSort } from '~/server/utils/image-feed-sort';
 import { isAppealableImage } from '~/shared/utils/appeal';
 import {
   ImageSort,
@@ -185,9 +186,6 @@ export const moderateImageHandler = async ({
       userId: ctx.user.id,
       ip: resolveClientIpOrNull(ctx.req) ?? undefined,
       userAgent: ctx.req.headers['user-agent'],
-      ...(input.reviewAction === 'block' && {
-        canConfirmReRemoval: await canConfirmReRemoval(ctx.user),
-      }),
     });
     // The spoke, called with the service token, has no moderator session to ask for a lifted song's
     // re-rate: rated here. Songs only: other images keep the spoke's own unblock. The unblock has
@@ -563,7 +561,21 @@ export const getInfiniteImagesHandler = async ({
   const eventViewer = eventViewerOf(ctx);
   // `generationDataRequiresLogin`: a signed-out viewer's feed carries no `meta`. Only a signed-out
   // answer is edge-cached here (createContext), so a signed-in answer with `meta` never reaches it.
-  const input = withHotSortGate(imageFeedInputForViewer(requested, ctx), features);
+  const { input, byRegion } = withViewerFeedSort(
+    withHotSortGate(imageFeedInputForViewer(requested, ctx), features),
+    {
+      isModerator: actsAsModerator(ctx),
+      canViewNsfw: !!features.canViewNsfw,
+      showNsfw: !!user?.showNsfw,
+      userId: user?.id,
+    },
+    'infinite',
+    ctx.domain
+  );
+  if (byRegion && ctx.cache) {
+    ctx.cache.edgeTTL = 0;
+    ctx.cache.browserTTL = 0;
+  }
 
   // The hub pages and the whole hub router are behind `userHubs`, but `hubId` is a
   // plain feed input, so `/images?hubId=N` would keep serving a hub after the flag

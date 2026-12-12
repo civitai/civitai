@@ -8,10 +8,11 @@ import type {
 import {
   APP_FEEDBACK_APP_ROUTE_MAX,
   APP_FEEDBACK_ERROR_MESSAGE_MAX,
-  APP_FEEDBACK_LONE_SURROGATE,
   APP_FEEDBACK_RECENT_ERRORS_MAX,
   APP_FEEDBACK_UNSAFE_CHARS,
 } from '~/server/schema/app-feedback.schema';
+import { stripAppRouteQuery } from '~/shared/utils/app-report-route';
+import { clampUtf16Units } from '~/shared/utils/clamp-utf16';
 
 /**
  * The diagnostics a feedback report carries about the running APP (never about civitai.com):
@@ -30,22 +31,13 @@ const FALLBACK_MESSAGE = 'request failed';
 
 const CONTROL_CHARS = APP_FEEDBACK_UNSAFE_CHARS;
 
-/**
- * At most `max` UTF-16 units (the unit the server's `.max()` counts), never ending on half of a
- * surrogate pair, and with any lone surrogate already in the text removed: either would make the
- * stored JSON invalid and the report fail to save.
- */
-function clampUnits(text: string, max: number): string {
-  const whole = text.replace(APP_FEEDBACK_LONE_SURROGATE, '');
-  if (whole.length <= max) return whole;
-  const cut = whole.slice(0, max);
-  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
-}
-
 export function clampErrorText(text: string): string {
-  const flat = clampUnits(text.replace(CONTROL_CHARS, ' ').replace(/\s+/g, ' ').trim(), Infinity);
+  const flat = clampUtf16Units(
+    text.replace(CONTROL_CHARS, ' ').replace(/\s+/g, ' ').trim(),
+    Infinity
+  );
   if (flat.length <= APP_FEEDBACK_ERROR_MESSAGE_MAX) return flat;
-  return `${clampUnits(flat, APP_FEEDBACK_ERROR_MESSAGE_MAX - 1)}…`;
+  return `${clampUtf16Units(flat, APP_FEEDBACK_ERROR_MESSAGE_MAX - 1)}…`;
 }
 
 function opaqueId(value: unknown, max = 128): string | undefined {
@@ -178,9 +170,9 @@ export function hostRefusal(
 }
 
 /** The app-relative path of a NAVIGATE: no query, no fragment, no control characters, capped. */
-function appRelativeRoute(path: string): string {
-  const bare = path.split(/[?#]/, 1)[0].replace(CONTROL_CHARS, '').trim();
-  return clampUnits(`/${bare.replace(/^\/+/, '')}`, APP_FEEDBACK_APP_ROUTE_MAX);
+export function appRelativeRoute(path: string): string {
+  const bare = stripAppRouteQuery(path).replace(CONTROL_CHARS, '').trim();
+  return clampUtf16Units(`/${bare.replace(/^\/+/, '')}`, APP_FEEDBACK_APP_ROUTE_MAX);
 }
 
 /**
@@ -332,7 +324,10 @@ export function buildAppFeedbackEnvironment(input: {
   const dpr = Math.round(input.devicePixelRatio * 100) / 100;
   const route =
     input.appRoute !== undefined
-      ? clampUnits(input.appRoute.replace(CONTROL_CHARS, '').trim(), APP_FEEDBACK_APP_ROUTE_MAX)
+      ? clampUtf16Units(
+          input.appRoute.replace(CONTROL_CHARS, '').trim(),
+          APP_FEEDBACK_APP_ROUTE_MAX
+        )
       : undefined;
   return {
     browser: browserFromUserAgent(input.userAgent, input.brands),

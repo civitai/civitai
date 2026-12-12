@@ -125,19 +125,24 @@ vi.mock('~/server/utils/concurrency-helpers', () => ({
   limitConcurrency: mockLimitConcurrency,
 }));
 
-const { mockSubmitTrainingDataScanSafe, mockTrainingDataObjectUnchanged, mockUncount } = vi.hoisted(
-  () => ({
-    mockSubmitTrainingDataScanSafe: vi.fn(),
-    mockTrainingDataObjectUnchanged: vi.fn(),
-    mockUncount: vi.fn(),
-  })
-);
+const {
+  mockSubmitTrainingDataScanSafe,
+  mockTrainingDataObjectUnchanged,
+  mockUncount,
+  mockExtractionFailedTooOften,
+} = vi.hoisted(() => ({
+  mockSubmitTrainingDataScanSafe: vi.fn(),
+  mockTrainingDataObjectUnchanged: vi.fn(),
+  mockUncount: vi.fn(),
+  mockExtractionFailedTooOften: vi.fn(),
+}));
 vi.mock('~/server/services/training-data-scan.service', () => ({
   TRAINING_DATA_BLOB_SCAN: 'training-data-blob',
+  TRAINING_DATA_EXTRACTION_GAVE_UP: 'The archive could not be listed after 2 scans.',
   submitTrainingDataScanSafe: mockSubmitTrainingDataScanSafe,
   trainingDataObjectUnchanged: mockTrainingDataObjectUnchanged,
   uncountUnconfirmedResubmit: mockUncount,
-  HEAL_OP: 'self-heal',
+  extractionFailedTooOften: mockExtractionFailedTooOften,
 }));
 
 // model.service.ts has a heavy import surface (clickhouse, redis, search-index,
@@ -181,6 +186,7 @@ import {
   normalizeScanHashes,
   processModelFileScanResult,
   rescanModel,
+  storedScanClearedPastSizeLimit,
   unpublishBlockedModel,
 } from '~/server/services/model-file-scan.service';
 import { ModelHashType, ScanResultCode } from '~/shared/utils/prisma/enums';
@@ -189,6 +195,7 @@ import { addLinkedComponent } from '~/server/services/model-version.service';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { constants } from '~/server/common/constants';
 import { hasFailedScan } from '~/server/utils/failed-scan';
+import { TRAINING_DATA_MAX_RATED_ENTRIES } from '~/server/services/training-data-rating';
 
 // Every hash writer runs through normalizeScanHashes, which DERIVES rows (SHA256_12 from SHA256,
 // a truncated AutoV3) on top of what the orchestrator sent. So these assertions name the exact
@@ -1484,7 +1491,7 @@ describe('model-file-scan.service', () => {
     describe('an unverified virus scan of a model file', () => {
       const scanned = (
         clam: Record<string, unknown>,
-        pickle = true,
+        pickle: boolean | Record<string, unknown> = true,
         stored: ScanResultCode = ScanResultCode.Success
       ) => {
         mockDbWrite.modelFile.findUnique.mockResolvedValue({
@@ -1507,13 +1514,19 @@ describe('model-file-scan.service', () => {
           modelId: 200,
         });
         mockDbWrite.modelVersion.count.mockResolvedValue(1);
+        mockDbWrite.modelFile.updateMany.mockResolvedValue({ count: 1 });
         mockGetWorkflow.mockResolvedValue({
           data: {
             metadata: { fileId: 1 },
             steps: [
               { $type: 'modelClamScan', output: clam },
               ...(pickle
-                ? [{ $type: 'modelPickleScan', output: { status: 'skippedSafetensors' } }]
+                ? [
+                    {
+                      $type: 'modelPickleScan',
+                      output: pickle === true ? { status: 'skippedSafetensors' } : pickle,
+                    },
+                  ]
                 : []),
             ],
           },
@@ -1523,6 +1536,7 @@ describe('model-file-scan.service', () => {
         );
       };
       const written = () => mockDbWrite.modelFile.update.mock.calls[0][0].data;
+      const settled = () => mockDbWrite.modelFile.updateMany.mock.calls;
 
       it.each([
         ['status limitsExceeded', { status: 'limitsExceeded', exitCode: 0 }],
@@ -1610,6 +1624,143 @@ describe('model-file-scan.service', () => {
         await scanned(clam);
 
         expect(written().virusScanResult).toBe(ScanResultCode.Danger);
+      });
+
+      describe('too large for the virus scanner', () => {
+        // The scanner's shape for a file over its size limit. Its summary counts the alert as an
+        // infected file beside infected:false, so the summary is no infection signal.
+        const OVER_SIZE = {
+          status: 'limitsExceeded',
+          infected: false,
+          output:
+            '/scratch/resources/urn:air:sdxl:checkpoint:civitai:100@200+300.safetensors: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n----------- SCAN SUMMARY -----------\nKnown viruses: 3628211\nEngine version: 1.4.6\nScanned directories: 0\nScanned files: 1\nInfected files: 1\nData scanned: 0.00 MB\nData read: 4096.00 MB (ratio 0.00:1)\nTime: 15.351 sec ...',
+        };
+        const SKIPPED_SAFETENSORS = {
+          output: 'safetensors-magic',
+          status: 'skippedSafetensors',
+          skipped: true,
+          skipReason: 'safetensors-magic',
+          globalImports: [],
+          dangerousImports: [],
+          dangerousImportsFound: false,
+        };
+        const FILE = '/m/a.safetensors';
+        const found = (...signatures: string[]) => ({
+          status: 'limitsExceeded',
+          infected: false,
+          output: signatures.map((sig) => `${FILE}: ${sig} FOUND\n`).join(''),
+        });
+
+        it('clears a Pending safetensors file whose only alert is MaxFileSize', async () => {
+          await scanned(OVER_SIZE, SKIPPED_SAFETENSORS, ScanResultCode.Pending);
+
+          expect(written().pickleScanResult).toBe(ScanResultCode.Success);
+          expect(written()).not.toHaveProperty('virusScanResult');
+          // Only over the verdicts it was judged on: a reset or another verdict since stands.
+          expect(settled()).toEqual([
+            [
+              {
+                where: {
+                  id: 1,
+                  virusScanResult: ScanResultCode.Pending,
+                  pickleScanResult: ScanResultCode.Success,
+                },
+                data: {
+                  virusScanResult: ScanResultCode.Success,
+                  virusScanMessage:
+                    'Not virus-scanned: the file is too large for the virus scanner. Its pickle scan found no code.',
+                  scannedAt: expect.any(Date),
+                },
+              },
+            ],
+          ]);
+          // The stored result still says what the scanner said.
+          const clamStep = written().rawScanResult.steps.find(
+            (step: { $type: string }) => step.$type === 'modelClamScan'
+          );
+          expect(clamStep.output).toEqual(OVER_SIZE);
+        });
+
+        it.each([
+          ['MaxScanTime only', found('Heuristics.Limits.Exceeded.MaxScanTime'), true],
+          ['MaxScanSize only', found('Heuristics.Limits.Exceeded.MaxScanSize'), true],
+          [
+            'MaxFileSize beside MaxScanTime',
+            found(
+              'Heuristics.Limits.Exceeded.MaxFileSize',
+              'Heuristics.Limits.Exceeded.MaxScanTime'
+            ),
+            true,
+          ],
+          [
+            'MaxFileSize beside an encrypted alert',
+            found('Heuristics.Limits.Exceeded.MaxFileSize', 'Heuristics.Encrypted.Zip'),
+            true,
+          ],
+          ['a limitsExceeded status with no alert line', { status: 'limitsExceeded' }, true],
+          [
+            'a legacy alert with no status',
+            { ...found('Heuristics.Limits.Exceeded.MaxFileSize'), status: null, exitCode: 0 },
+            true,
+          ],
+          [
+            'a legacy safetensors skip with no status',
+            OVER_SIZE,
+            { skipped: true, skipReason: 'safetensors-magic' },
+          ],
+          [
+            'an encrypted status',
+            { ...found('Heuristics.Limits.Exceeded.MaxFileSize'), status: 'encrypted' },
+            true,
+          ],
+          ['a pickle scan that read the file', OVER_SIZE, { status: 'clean', scannedFileCount: 1 }],
+          ['no pickle scan', OVER_SIZE, false],
+          [
+            'a pickle scan that skipped a gguf file',
+            OVER_SIZE,
+            { status: 'skippedGguf', skipped: true, skipReason: 'gguf-magic' },
+          ],
+          [
+            'a pickle scan that skipped an unknown format',
+            OVER_SIZE,
+            { status: 'skippedUnknownFormat', skipped: true },
+          ],
+          ['a pickle scan that read nothing', OVER_SIZE, { status: 'clean', scannedFileCount: 0 }],
+          ['a pickle scan that errored', OVER_SIZE, { status: 'error' }],
+        ])('leaves a Pending file unverified for %s', async (_, clam, pickle) => {
+          await scanned(clam, pickle, ScanResultCode.Pending);
+
+          expect(written()).not.toHaveProperty('virusScanResult');
+          expect(written()).not.toHaveProperty('scannedAt');
+          expect(settled()).toEqual([]);
+        });
+
+        it('leaves the virus verdict unwritten and blocks on a dangerous pickle', async () => {
+          await scanned(
+            OVER_SIZE,
+            {
+              status: 'dangerous',
+              dangerousImportsFound: true,
+              dangerousImports: ['os.system'],
+              globalImports: ['os.system'],
+            },
+            ScanResultCode.Pending
+          );
+
+          expect(written()).not.toHaveProperty('virusScanResult');
+          expect(settled()).toEqual([]);
+          expect(written().pickleScanResult).toBe(ScanResultCode.Danger);
+        });
+
+        it.each([ScanResultCode.Danger, ScanResultCode.Error])(
+          'keeps a stored %s verdict',
+          async (stored) => {
+            await scanned(OVER_SIZE, SKIPPED_SAFETENSORS, stored);
+
+            expect(written()).not.toHaveProperty('virusScanResult');
+            expect(settled()).toEqual([]);
+          }
+        );
       });
     });
 
@@ -1925,22 +2076,22 @@ describe('model-file-scan.service', () => {
         expect(mockDbWrite.modelFile.update).not.toHaveBeenCalled();
       });
 
-      it.each([
-        ['a self-heal resubmit, which is taken back', { op: 'self-heal' }, 1],
-        ['any other submit, which was never counted', {}, 0],
-      ])('when the object is not confirmed after %s', async (_, op, calls) => {
+      it('offers the submit back to the attempt count, naming its op, when the object is not confirmed', async () => {
         mockUncount.mockReset();
         mockTrainingDataObjectUnchanged.mockResolvedValue(false);
         scanned(
           { scannedFileCount: 12 },
-          { scan: 'training-data-blob', url: ZIP, etag: '"e1"', size: 2048, ...op }
+          { scan: 'training-data-blob', url: ZIP, etag: '"e1"', size: 2048, op: 'requeue' }
         );
 
         await deliver();
 
-        expect(mockUncount).toHaveBeenCalledTimes(calls);
-        if (calls)
-          expect(mockUncount).toHaveBeenCalledWith({ fileId: 1, url: ZIP, workflowId: 'wf-1' });
+        expect(mockUncount).toHaveBeenCalledWith({
+          fileId: 1,
+          url: ZIP,
+          workflowId: 'wf-1',
+          op: 'requeue',
+        });
       });
 
       it('takes nothing back when the reset wrote nothing (a Danger or a given-up Error stands)', async () => {
@@ -1970,6 +2121,15 @@ describe('model-file-scan.service', () => {
         ['limitsExceeded', '/m/a.zip: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n'],
       ])('stores the %s verdict as Pending with its output', async (status, output) => {
         scanned({ status, output, scannedFileCount: 1 });
+        expect(await verdict()).toEqual({ result: ScanResultCode.Pending, message: output });
+      });
+
+      it('keeps a MaxFileSize-only verdict Pending even beside a cleared pickle scan', async () => {
+        const output = '/m/a.zip: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n';
+        scanned({ status: 'limitsExceeded', output, scannedFileCount: 1 }, undefined, {
+          $type: 'modelPickleScan',
+          output: { status: 'skippedSafetensors', skipped: true, skipReason: 'safetensors-magic' },
+        });
         expect(await verdict()).toEqual({ result: ScanResultCode.Pending, message: output });
       });
 
@@ -2075,6 +2235,91 @@ describe('model-file-scan.service', () => {
         });
       });
 
+      // A clean scan whose archive could not be listed is not clean (#12426).
+      describe('a clean scan whose archive listing failed', () => {
+        const listingFailed = (extracted: Record<string, unknown>) =>
+          mockGetWorkflow.mockResolvedValue({
+            data: {
+              metadata: {
+                fileId: 1,
+                scan: 'training-data-blob',
+                url: ZIP,
+                etag: '"e1"',
+                size: 2048,
+              },
+              steps: [
+                {
+                  $type: 'modelClamScan',
+                  status: 'succeeded',
+                  output: { status: 'clean', scannedFileCount: 1, output: WHOLE_ZIP },
+                },
+                extracted,
+              ],
+            },
+          });
+        const FAILED = { $type: 'archiveExtraction', status: 'failed' };
+        const written = async (status: string) => {
+          await deliver(status);
+          const { data } = mockDbWrite.modelFile.update.mock.calls[0][0];
+          return { result: data.virusScanResult, message: data.virusScanMessage };
+        };
+        beforeEach(() => mockExtractionFailedTooOften.mockReset().mockResolvedValue(false));
+
+        it('stays Pending the first time, and counts the failure for the zip', async () => {
+          listingFailed(FAILED);
+          expect((await written('failed')).result).toBe(ScanResultCode.Pending);
+          expect(mockExtractionFailedTooOften).toHaveBeenCalledWith({
+            fileId: 1,
+            url: ZIP,
+            workflowId: 'wf-1',
+          });
+        });
+
+        it('gives up as Error, with its own message, once the zip has failed too often', async () => {
+          mockExtractionFailedTooOften.mockResolvedValue(true);
+          listingFailed(FAILED);
+          expect(await written('failed')).toEqual({
+            result: ScanResultCode.Error,
+            message: 'The archive could not be listed after 2 scans.',
+          });
+          // Error is final: no check of the object, and nothing for the self-heal to resubmit.
+          expect(mockTrainingDataObjectUnchanged).not.toHaveBeenCalled();
+        });
+
+        it('is a Success when a later listing succeeds, and counts nothing', async () => {
+          listingFailed(extraction([1024]));
+          expect(await written('succeeded')).toEqual({
+            result: ScanResultCode.Success,
+            message: null,
+          });
+          expect(mockExtractionFailedTooOften).not.toHaveBeenCalled();
+        });
+
+        it('still records malware the scan found', async () => {
+          mockExtractionFailedTooOften.mockResolvedValue(true);
+          mockGetWorkflow.mockResolvedValue({
+            data: {
+              metadata: {
+                fileId: 1,
+                scan: 'training-data-blob',
+                url: ZIP,
+                etag: '"e1"',
+                size: 2048,
+              },
+              steps: [
+                {
+                  $type: 'modelClamScan',
+                  status: 'succeeded',
+                  output: { status: 'infected', infected: true, output: 'blob.bin: Eicar FOUND' },
+                },
+                FAILED,
+              ],
+            },
+          });
+          expect((await written('failed')).result).toBe(ScanResultCode.Danger);
+        });
+      });
+
       describe('a clean scan that did not inspect every entry of the zip', () => {
         const GIB_ZIP = { scan: 'training-data-blob', url: ZIP, etag: '"e1"', size: 1024 * MIB };
         const TEN_ENTRIES = Array.from({ length: 10 }, () => 100 * MIB);
@@ -2108,6 +2353,21 @@ describe('model-file-scan.service', () => {
             'webhooks'
           );
         });
+
+        it.each([
+          ['stays Pending', TRAINING_DATA_MAX_RATED_ENTRIES, ScanResultCode.Pending],
+          ['is a Success', TRAINING_DATA_MAX_RATED_ENTRIES - 1, ScanResultCode.Success],
+        ])(
+          '%s when the extraction listed %i entries, bytes all scanned',
+          async (_, count, result) => {
+            scanned(
+              { scannedFileCount: 1, output: summary('8.00', '2.00') },
+              { ...GIB_ZIP, size: 2 * MIB },
+              extraction(Array.from({ length: count }, () => 1024))
+            );
+            expect((await verdict()).result).toBe(result);
+          }
+        );
 
         it.each([
           ['over the entry cap', 'limitExceeded'],
@@ -2749,6 +3009,70 @@ describe('model-file-scan.service', () => {
         workflowId: 'wf-abc',
         steps,
       });
+    });
+  });
+
+  describe('storedScanClearedPastSizeLimit', () => {
+    // Stored steps in the shape the scan workflow writes.
+    const clam = (output: Record<string, unknown> = {}) => ({
+      name: 'clamScan',
+      $type: 'modelClamScan',
+      status: 'succeeded',
+      output: {
+        status: 'limitsExceeded',
+        infected: false,
+        output:
+          '/scratch/resources/urn:air:sdxl:checkpoint:civitai:100@200+300.safetensors: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n----------- SCAN SUMMARY -----------\nKnown viruses: 3628211\nEngine version: 1.4.6\nScanned directories: 0\nScanned files: 1\nInfected files: 1\nData scanned: 0.00 MB\nData read: 4096.00 MB (ratio 0.00:1)\nTime: 15.351 sec ...',
+        ...output,
+      },
+    });
+    const pickle = (output: Record<string, unknown> = {}) => ({
+      name: 'pickleScan',
+      $type: 'modelPickleScan',
+      status: 'succeeded',
+      output: {
+        output: 'safetensors-magic',
+        status: 'skippedSafetensors',
+        skipped: true,
+        skipReason: 'safetensors-magic',
+        globalImports: [],
+        dangerousImports: [],
+        dangerousImportsFound: false,
+        ...output,
+      },
+    });
+    const stored = (...steps: unknown[]) => ({ source: 'orchestrator', workflowId: 'wf', steps });
+
+    it('clears the stored scan of a file skipped only for its size', () => {
+      expect(storedScanClearedPastSizeLimit(stored(clam(), pickle()))).toBe(true);
+    });
+
+    it.each([
+      [
+        'a MaxScanTime alert',
+        stored(
+          clam({ output: '/m/a.safetensors: Heuristics.Limits.Exceeded.MaxScanTime FOUND\n' }),
+          pickle()
+        ),
+      ],
+      [
+        'a second alert beside MaxFileSize',
+        stored(
+          clam({
+            output:
+              '/m/a.safetensors: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n/m/a.safetensors: Win.Test.EICAR_HDB-1 FOUND\n',
+          }),
+          pickle()
+        ),
+      ],
+      ['an infected scan', stored(clam({ infected: true }), pickle())],
+      ['a dangerous pickle', stored(clam(), pickle({ dangerousImportsFound: true }))],
+      ['no pickle step', stored(clam())],
+      ['no clam step', stored(pickle())],
+      ['steps that are not a list', { steps: { 0: clam() } }],
+      ['no stored result', null],
+    ])('does not clear %s', (_, raw) => {
+      expect(storedScanClearedPastSizeLimit(raw)).toBe(false);
     });
   });
 

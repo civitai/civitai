@@ -353,7 +353,6 @@ const KNOWN_UNFIXED_SAME_CLASS: string[] = [
   // silently just because this ledger stops looking at it.
   'admin/huggingface-import.ts',
   'admin/temp/clamp-publishedat-bumps.ts',
-  'admin/temp/migrate-article-images.ts',
   'admin/test.ts',
   'admin/update-freshdesk-customer.ts',
   'mod/csam-upload.ts',

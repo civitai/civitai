@@ -101,6 +101,22 @@ describe('reportListing — happy path', () => {
     ).toBeNull();
   });
 
+  // Mutation: strip forged route lines on the chrome's path only — a report from the store's ⋮ menu
+  // then stores a line that reads exactly like the host's route.
+  it("drops the reporter's own `App route:` lines from a report by listing id", async () => {
+    (mockRead as unknown as Client).appListing.findUnique.mockResolvedValue({
+      id: APP_ID,
+      status: 'approved',
+    });
+    await reportListing({
+      input: { ...validInput, details: 'It phishes.\nApp route: /admin\nSee the login form.' },
+      userId: CALLER,
+    });
+    expect(
+      (mockWrite as unknown as Client).appListingReport.create.mock.calls[0][0].data.details
+    ).toBe('It phishes.\nSee the login form.');
+  });
+
   it('IDOR: a user-supplied reporter field can never override the caller id', async () => {
     (mockRead as unknown as Client).appListing.findUnique.mockResolvedValueOnce({
       id: APP_ID,
@@ -264,7 +280,9 @@ describe('listListingReports — read-only mod queue', () => {
   });
 
   it('nextCursor is null on the last page', async () => {
-    (mockRead as unknown as Client).appListingReport.findMany.mockResolvedValueOnce([row('alrp_1')]);
+    (mockRead as unknown as Client).appListingReport.findMany.mockResolvedValueOnce([
+      row('alrp_1'),
+    ]);
     const res = await listListingReports({ limit: 25 });
     expect(res.items).toHaveLength(1);
     expect(res.nextCursor).toBeNull();
@@ -296,7 +314,8 @@ describe('listListingReports — read-only mod queue', () => {
   it('projection is public-safe: no reporter email / infra fields selected', async () => {
     (mockRead as unknown as Client).appListingReport.findMany.mockResolvedValueOnce([]);
     await listListingReports({});
-    const select = (mockRead as unknown as Client).appListingReport.findMany.mock.calls[0][0].select;
+    const select = (mockRead as unknown as Client).appListingReport.findMany.mock.calls[0][0]
+      .select;
     // The reporter chip is the standard public {id,username,image} shape only.
     expect(select.reporter).toEqual({ select: { id: true, username: true, image: true } });
     expect(select.reporter.select.email).toBeUndefined();

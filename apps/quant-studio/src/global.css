@@ -1,0 +1,55 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import '@civitai/ui/theme.css';
+
+/* Tailwind v4 skips node_modules; point it at the shared component package so its classes stay. */
+@source '../../../packages/civitai-ui/src/lib';
+
+@theme {
+  --color-buzz: #f59f00;
+}
+
+/* Civitai's accent is blue; the shared theme's `--primary` is near-white. Unlayered so it beats the
+   theme's layered `.dark`. */
+.dark {
+  --primary: #1971c2;
+  --primary-foreground: #ffffff;
+}
+
+/* Light scheme for the web component: the element build maps `.light` onto
+   `civitai-quant-studio.light`, so a host opts in with a `light` class on the element. Inert
+   standalone, where the shell is always dark. */
+.light {
+  color-scheme: light;
+  --color-white: #141517;
+  --color-dark-0: #212529;
+  --color-dark-1: #343a40;
+  --color-dark-2: #495057;
+  --color-dark-3: #868e96;
+  --color-dark-4: #dee2e6;
+  --color-dark-5: #e9ecef;
+  --color-dark-6: #ffffff;
+  --color-dark-7: #f8f9fa;
+  --primary: #1971c2;
+  --primary-foreground: #ffffff;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html,
+  body {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+  }
+}

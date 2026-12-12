@@ -27,6 +27,7 @@ import type {
   GetPostResourceCoversInput,
 } from '~/server/schema/post.schema';
 import {
+  assertCanPayContestEntryFee,
   bulkSaveItems,
   getCollectionById,
   getUserCollectionPermissionsById,
@@ -466,7 +467,40 @@ export const updatePostHandler = async ({
           impersonatedBy: ctx.impersonatedBy,
           postIds,
           imageIds: images.map((i) => i.id),
+          // The entry save after the publish charges the fee once its entries are written, so a
+          // publish that fails or writes no entry charges nothing.
+          deferEntryFeeCharge: true,
         });
+
+        // A contributor's continuation is charged inside updatePost, and the take-back below
+        // restores only the post, so a member who cannot pay the fee is refused before it.
+        const readsStoryline =
+          ctx.features.storylines && isSessionOrFullUserKey(ctx) && images.length > 0;
+        const storylineLink =
+          readsStoryline &&
+          // primary: the draft's link as the publish below will read it.
+          (await dbWrite.storylinePendingChapter.findUnique({
+            where: { postId: input.id },
+            select: {
+              userId: true,
+              parentChapterId: true,
+              storyline: { select: { userId: true } },
+            },
+          }));
+        if (
+          storylineLink &&
+          storylineLink.parentChapterId != null &&
+          storylineLink.userId === ctx.user.id &&
+          storylineLink.userId !== storylineLink.storyline.userId
+        ) {
+          await assertCanPayContestEntryFee({
+            collectionId: collection.id,
+            userId: ctx.user.id,
+            imageIds: images.map((i) => i.id),
+            // createStorylinePlacement charges only this price; any other refuses unspent.
+            spentFirst: { amount: expectedPrice ?? 0, spendType: domainSpendType(ctx.features) },
+          });
+        }
       }
     }
 
@@ -492,11 +526,32 @@ export const updatePostHandler = async ({
         })
       : undefined;
 
+    const entryLanded = async ({
+      collectionId,
+      imageIds = [],
+      postIds = [],
+    }: Parameters<typeof bulkSaveItems>[0]['input']) =>
+      // primary: read-your-write of the entry save that just failed, deciding the take-back.
+      !!(await dbWrite.collectionItem.findFirst({
+        where: {
+          collectionId,
+          OR: [{ imageId: { in: imageIds } }, { postId: { in: postIds } }],
+        },
+        select: { id: true },
+      }));
     const saveCollectionEntry = async (args: Parameters<typeof bulkSaveItems>[0]) => {
       try {
         return await bulkSaveItems(args);
       } catch (error) {
-        if (error instanceof CollectionSubmissionLimitError) {
+        // A contest entry's fee is charged in the save, after the publish, so a save that refuses
+        // it (no Buzz, or a charge that threw) takes the publish back, as the cap refusal does,
+        // unless a paid entry survived: a post hidden under a paid entry is worse than a partial
+        // entry. An unreadable outcome keeps the post as it is.
+        if (
+          error instanceof CollectionSubmissionLimitError ||
+          (collection?.mode === CollectionMode.Contest &&
+            !(await entryLanded(args.input).catch(() => true)))
+        ) {
           await revertRefusedPublish({
             id: updatedPost.id,
             publishedAt: post?.publishedAt ?? null,

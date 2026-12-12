@@ -108,6 +108,53 @@ func imageVisibleStmt(imageID, viewerID int, music bool) (string, []any) {
 // select: { status, userId, poi } })`): a Prisma read, so its text is this port's own.
 const ModelVisibleSQL = `SELECT status::text AS status, "userId", poi FROM "Model" WHERE id = $1`
 
+// PostVisibleSQL is assertPostCommentsVisible's read (src/server/services/commentv3/surfaces.ts):
+// `dbRead.post.findFirst({ where: { id, ...getPostDetailVisibility(viewer) } })`
+// (src/server/services/post-detail-visibility.ts) for a signed-in viewer who is not a moderator, the
+// session's user (postDetailReader with a session's credentialViews). A Prisma read, so its text is this
+// port's own, written after getPostDetailRow's Kysely twin (packages/civitai-db-queries/src/
+// hot-reads-6.db.ts): the viewer's own post; else, unless the post is on a version of a `poi` model
+// someone else owns, a post published before now and rated (nsfwLevel not 0), or one in a collection
+// the viewer MANAGEs. Nothing else is read: not the post's tosViolation, availability or unlisted, not
+// the viewer's browsing level, not whether its owner blocked the viewer. It also returns the post's
+// userId, the owner isViewerContentOwner reads from the same row. $1 the post, $2 the viewer.
+const PostVisibleSQL = `SELECT p."userId" FROM "Post" p
+WHERE p.id = $1 AND (
+  p."userId" = $2
+  OR (
+    NOT EXISTS (
+      SELECT 1 FROM "ModelVersion" pmv
+      JOIN "Model" pm ON pm.id = pmv."modelId"
+      WHERE pmv.id = p."modelVersionId" AND pm.poi = TRUE AND pm."userId" <> $2
+    )
+    AND (
+      (p."publishedAt" < now() AND p."nsfwLevel" <> 0)
+      OR (p."collectionId" IS NOT NULL AND EXISTS (
+        SELECT 1 FROM "Collection" col
+        JOIN "CollectionContributor" cc ON cc."collectionId" = col.id
+        WHERE col.id = p."collectionId" AND cc."userId" = $2
+          AND cc.permissions::text[] @> ARRAY['MANAGE']::text[]
+      ))
+    )
+  )
+)`
+
+// ArticleVisibleSQL is assertArticleCommentsVisible's read (`dbRead.article.findUnique({ where: { id },
+// select: { userId, status, availability } })`): a Prisma read, so its text is this port's own.
+const ArticleVisibleSQL = `SELECT "userId", status::text AS status, availability::text AS availability FROM "Article" WHERE id = $1`
+
+// ArticleVisibleTo is assertArticleCommentsVisible for a signed-in viewer who is not a moderator, as far
+// as it answers without the request: a published article that is not Private (canViewArticle with no
+// viewer), or the viewer's own. Every other article is false here, though Node may still answer it: an
+// unpublished one opens to a viewer holding its share-link cookie (getArticleByShareToken), so the
+// caller hands it back rather than answering NOT_FOUND itself.
+func ArticleVisibleTo(status, availability string, ownerID, viewerID int) bool {
+	if status == "Published" && availability != "Private" {
+		return true
+	}
+	return viewerID > 0 && viewerID == ownerID
+}
+
 // rawStmt is a statement whose text is written whole.
 func rawStmt(sql string, args []any) *stmt {
 	s := &stmt{args: args}
@@ -184,7 +231,8 @@ func ImageVisible(ctx context.Context, db Querier, imageID, viewerID int, music 
 //
 // Image: the visibility statement; a row is visible, and its userId is the owner. Model: published or
 // the viewer's own, and not `poi` unless the viewer's (isModelVisibleTo, with the session's user as
-// the poi viewer).
+// the poi viewer). Post: PostVisibleSQL returns a row. Article: ArticleVisibleTo (a draft another user
+// owns is handed back, as a share link may open it).
 func assertReadable(ctx context.Context, db Querier, req Request) (ownerID int, err error) {
 	switch req.Input.Entity.Type {
 	case "image":
@@ -218,6 +266,43 @@ func assertReadable(ctx context.Context, db Querier, req Request) (ownerID int, 
 		}
 		if !ModelVisibleTo(status, owner, poi != nil && *poi, req.ViewerID) {
 			return 0, fallback.New(ReasonModelNotVisible)
+		}
+		return owner, nil
+	case "post":
+		rows, err := queryMaps(ctx, db, rawStmt(PostVisibleSQL, []any{req.Input.Entity.ID, req.ViewerID}))
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 {
+			return 0, fallback.New(ReasonPostNotVisible)
+		}
+		owner, err := toInt(rows[0]["userId"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: post userId: %w", err)
+		}
+		return owner, nil
+	case "article":
+		rows, err := queryMaps(ctx, db, rawStmt(ArticleVisibleSQL, []any{req.Input.Entity.ID}))
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 {
+			return 0, fallback.New(ReasonArticleNotVisible)
+		}
+		owner, err := toInt(rows[0]["userId"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: article userId: %w", err)
+		}
+		status, err := toString(rows[0]["status"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: article status: %w", err)
+		}
+		availability, err := toString(rows[0]["availability"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: article availability: %w", err)
+		}
+		if !ArticleVisibleTo(status, availability, owner, req.ViewerID) {
+			return 0, fallback.New(ReasonArticleNotVisible)
 		}
 		return owner, nil
 	}

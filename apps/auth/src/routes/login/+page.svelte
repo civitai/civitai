@@ -335,6 +335,8 @@
       <p class="error">Sign-in was cancelled. Choose a sign-in method to try again.</p>
     {:else if data.error === 'SystemAccount'}
       <p class="error">This account can't be used to sign in.</p>
+    {:else if data.error === 'SignInIncomplete'}
+      <p class="error">Sign-in couldn't finish. Please sign in again.</p>
     {:else if data.error === 'OAuthCallback'}
       <p class="error">That sign-in provider couldn't complete the login. Please try again.</p>
     {:else if data.error}

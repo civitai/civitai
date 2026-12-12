@@ -83,7 +83,14 @@ type RawInput struct {
 	FileFormats      []string
 	ModelVersionIDs  []int
 	Availability     string
-	// hidePrivate is hidePrivateModels, which HidePaid's free-version arm reads (publicOnly); set by
+	// PriceMin and PriceMax are the price range (ListPorts.Price): PriceMin 0 is getModelsRaw's falsy
+	// `priceMin` (no lower bound), a nil PriceMax its absent `priceMax` (no upper bound).
+	PriceMin int
+	PriceMax *int
+	// Downloadable is `downloadable` (ListPorts.Downloadable): the Download Available clause.
+	Downloadable bool
+	// hidePrivate is hidePrivateModels, which HidePaid's free-version arm, the price range and
+	// Downloadable read (publicOnly: the REST list never sets publicVersionsOnly); set by
 	// Deps.getModelsRaw.
 	hidePrivate bool
 	// misses: the cache misses computed instead of falling back (Deps.misses).
@@ -203,6 +210,87 @@ const int4Max = 2147483647
 const paidAccessLiveSQL = `pa."entityType" = 'ModelVersion'
       AND (pa."endsAt" IS NULL OR pa."endsAt" > NOW())
       AND mv.status = 'Published'::"ModelStatus"`
+
+// paidAccessPriceSQL is paidAccessPriceSql (src/server/services/paid-access-sql.ts): accessPrice in
+// SQL, the download price, else the generation price unless the grant is a free one, each read only
+// where it is a JSON number.
+const paidAccessPriceSQL = `COALESCE(
+      CASE WHEN jsonb_typeof(pa.terms->'download'->'price') = 'number'
+        THEN (pa.terms->'download'->>'price')::numeric END,
+      CASE WHEN pa.terms->'generation'->'free' IS NULL
+        AND jsonb_typeof(pa.terms->'generation'->'price') = 'number'
+        THEN (pa.terms->'generation'->>'price')::numeric END)`
+
+// freePublishedVersionExistsSQL is freePublishedVersionExistsSql over `m.id` (paid-access-sql.ts):
+// the model has a Published version with no live gate; publicOnly also requires that version be
+// Public.
+func freePublishedVersionExistsSQL(publicOnly bool) string {
+	public := ""
+	if publicOnly {
+		public = `AND fv.availability = 'Public'::"Availability"`
+	}
+	return `EXISTS (
+      SELECT 1 FROM "ModelVersion" fv
+      WHERE fv."modelId" = m.id
+        AND fv.status = 'Published'::"ModelStatus"
+        ` + public + `
+        AND NOT EXISTS (
+          SELECT 1 FROM "PaidAccess" pa
+          JOIN "ModelVersion" mv ON mv.id = pa."entityId"
+          WHERE ` + paidAccessLiveSQL + `
+            AND mv.id = fv.id
+        )
+    )`
+}
+
+// priceRangeSQL is getModelsRaw's price range clause (civitai#11385, `if (priceMin || priceMax !=
+// null)`, after onSale): a live gate on a Published version of the model whose list price is within
+// the bounds set (both inclusive), ORed after a free Published version when there is no minimum;
+// publicOnly (`hidePrivateModels || publicVersionsOnly`) holds both arms to Public versions. It binds
+// the bounds, the minimum first.
+func priceRangeSQL(min int, max *int, publicOnly bool) *sqlFrag {
+	public := ""
+	if publicOnly {
+		public = `AND mv.availability = 'Public'::"Availability"`
+	}
+	var bounds []*sqlFrag
+	if min != 0 {
+		bounds = append(bounds, sqlRaw(paidAccessPriceSQL+` >= `).arg(min))
+	}
+	if max != nil {
+		bounds = append(bounds, sqlRaw(paidAccessPriceSQL+` <= `).arg(*max))
+	}
+	gated := sqlRaw(`EXISTS (
+        SELECT 1 FROM "PaidAccess" pa
+        JOIN "ModelVersion" mv ON mv.id = pa."entityId"
+        WHERE ` + paidAccessLiveSQL + `
+          AND mv."modelId" = m.id
+          ` + public + `
+          AND `).sub(sqlJoin(bounds, " AND ")).raw(`
+      )`)
+	if min != 0 {
+		return gated
+	}
+	return sqlRaw(`(` + freePublishedVersionExistsSQL(publicOnly) + ` OR `).sub(gated).raw(`)`)
+}
+
+// downloadableSQL is getModelsRaw's Download Available clause (civitai#11689, `if (downloadable)`,
+// after supportsGeneration): a Published version of the model whose usageControl is Download, held to
+// Public versions when publicOnly (`hidePrivateModels || publicVersionsOnly`). Paid versions count. It
+// binds nothing.
+func downloadableSQL(publicOnly bool) string {
+	public := ""
+	if publicOnly {
+		public = `AND dmv.availability = 'Public'::"Availability"`
+	}
+	return `EXISTS (
+        SELECT 1 FROM "ModelVersion" dmv
+        WHERE dmv."modelId" = m.id
+          AND dmv.status = 'Published'::"ModelStatus"
+          AND dmv."usageControl" = 'Download'::"ModelUsageControl"
+          ` + public + `
+      )`
+}
 
 // cursorValues is parseCursor for a string cursor over fields: one value per `|`-separated token,
 // a date (dayjs.utc) for a token with a `-` that is not an integer, else parseInt. Every input Node
@@ -564,6 +652,9 @@ func RawQuery(in *RawInput) (string, []any, error) {
           AND (s."canceledAt" IS NULL OR s."canceledAt" > NOW())
       )`))
 	}
+	if in.PriceMin != 0 || in.PriceMax != nil {
+		and = append(and, priceRangeSQL(in.PriceMin, in.PriceMax, in.hidePrivate))
+	}
 	if in.Availability != "" {
 		and = append(and, sqlRaw(pAlias+`."availability" = `).arg(in.Availability).raw(`::"Availability"`))
 	} else {
@@ -577,6 +668,9 @@ func RawQuery(in *RawInput) (string, []any, error) {
 			col = "coveredNext"
 		}
 		and = append(and, sqlRaw(`EXISTS (SELECT 1 FROM "GenerationCoverage" gc WHERE gc."modelId" = m."id" AND gc."`+col+`")`))
+	}
+	if in.Downloadable {
+		and = append(and, sqlRaw(downloadableSQL(in.hidePrivate)))
 	}
 	// collectionJoin is getModelsRaw's (model.service.ts:1211-1215): a Recently Added collection is joined,
 	// so its ORDER BY can read ci."id" (CollectionItem is unique on ("collectionId", "modelId"): the join

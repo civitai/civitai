@@ -370,9 +370,10 @@ export const workflowConfigs: WorkflowConfigs = {
       klingVersionIds.v1_6,
       klingVersionIds.v2,
       klingVersionIds.v2_5_turbo,
-      // HeyGen and Vidu Q4 take a first frame only
+      // HeyGen, Vidu Q4 and Flux 3 Video v3.1 take a first frame only
       minimaxVersionIds.heygen,
       viduVersionIds.q4,
+      flux3VideoVersionIds['v3.1'],
     ],
     variantOf: 'img2vid',
   },
@@ -395,9 +396,16 @@ export const workflowConfigs: WorkflowConfigs = {
       ECO.MiniMaxH3,
       ECO.Grok,
       ECO.Seedance,
+      ECO.Flux3Video,
     ],
-    // Grok referenceToVideo is a v1.5-only operation.
-    excludeModelVersionIds: [viduVersionIds.q3, grokVersionIds['v1.0'], grokVersionIds['v2.0']],
+    // Grok runs referenceToVideo only on v1.5, Flux 3 Video only on v3.1.
+    excludeModelVersionIds: [
+      viduVersionIds.q3,
+      grokVersionIds['v1.0'],
+      grokVersionIds['v2.0'],
+      flux3VideoVersionIds['v3.0'],
+      flux3VideoVersionIds['v3.0-max'],
+    ],
   },
 
   'img2vid:keyframes': {
@@ -406,7 +414,7 @@ export const workflowConfigs: WorkflowConfigs = {
     description: 'Generate video that passes through your images at chosen moments',
     category: 'video',
     ecosystemIds: [ECO.Flux3Video],
-    excludeModelVersionIds: [flux3VideoVersionIds['v3.0']],
+    excludeModelVersionIds: [flux3VideoVersionIds['v3.0'], flux3VideoVersionIds['v3.1']],
     isNew: true,
   },
 

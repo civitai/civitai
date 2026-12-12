@@ -35,6 +35,7 @@ const FEATURED = {
     width: 512,
     height: 512,
     hash: null,
+    metadata: null,
   },
 } as LandingSpotlightItem;
 

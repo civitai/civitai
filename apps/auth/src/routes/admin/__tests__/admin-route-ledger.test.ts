@@ -45,9 +45,16 @@ function endpointRouteIds(): string[] {
 }
 
 // Routes whose form actions are reachable without a hub-admin session BY DESIGN — they are the
-// unauthenticated / pre-consent steps of signing in. Anything else showing up outside /admin is a new
-// privileged surface that has to be looked at, which is what makes this list worth pinning.
-const PUBLIC_ACTION_ROUTES = ['/invite', '/login', '/login/oauth/authorize', '/login/oauth/device'];
+// unauthenticated / pre-consent steps of signing in, or choosing the account to sign in with. Anything else
+// showing up outside /admin is a new privileged surface that has to be looked at, which is what makes this
+// list worth pinning.
+const PUBLIC_ACTION_ROUTES = [
+  '/choose',
+  '/invite',
+  '/login',
+  '/login/oauth/authorize',
+  '/login/oauth/device',
+];
 
 const ADMIN_ACTION_ROUTES = [
   '/admin/access',

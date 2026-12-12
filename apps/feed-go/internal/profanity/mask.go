@@ -147,25 +147,14 @@ func (f *Filter) MaskHTML(html string) (*string, error) {
 	return &masked, nil
 }
 
-// Masking is the filter maskProfanityInHtml masks with now: with `profanity-managed-list` on, the
-// filter the two rows build (the same read and build Check uses: getServerProfanityFilter's lists);
-// off reports off (Node computes no mask: every MaskedText is undefined). A nil filter that is not
-// off is unproven, with the reason (a metric label).
-func (c *Checker) Masking(ctx context.Context) (f *Filter, off bool, reason string) {
-	if c == nil || c.Data == nil || c.Redis == nil || c.Flag == nil || c.Data.uni == nil {
-		return nil, false, ReasonUnconfigured
+// Masking is the filter maskProfanityInHtml masks with now: the filter the two rows build (the same
+// read and build Check uses: getServerProfanityFilter's lists). A nil filter is unproven, with the
+// reason (a metric label).
+func (c *Checker) Masking(ctx context.Context) (*Filter, string) {
+	if c == nil || c.Data == nil || c.Redis == nil || c.Data.uni == nil {
+		return nil, ReasonUnconfigured
 	}
-	switch {
-	case c.Flag.On():
-	case c.Flag.Off():
-		return nil, true, ""
-	default:
-		return nil, false, ReasonFlag
-	}
-	// The state read above, not a second read: a flip between two reads would mask with the flag-off
-	// filter while reporting the flag on.
-	f, reason = c.filterFor(ctx, true)
-	return f, false, reason
+	return c.filter(ctx)
 }
 
 // MaskReason is the unproven reason for a Clean / MaskHTML error.

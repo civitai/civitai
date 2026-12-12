@@ -16,6 +16,7 @@ import {
 } from './cases-tables';
 import { newPublicRef } from './public-ref';
 import { hashAddress } from './send-notice';
+import { findRelatedCase } from './intake';
 
 /**
  * A one-off import of messages already approved word for word (the 2026-11 takedown backlog). Its input
@@ -148,6 +149,15 @@ export async function importBatch(
 
     let notices = 0;
     for (const c of input.cases) {
+      const related = c.submitter.email
+        ? await findRelatedCase(tx as unknown as CasesDb, {
+            addressHash: hashAddress(c.submitter.email),
+            targets: c.targets.map((t) => ({
+              entityType: t.entityType ?? null,
+              entityId: t.entityId ?? null,
+            })),
+          })
+        : null;
       const record = await tx
         .insertInto('case_record')
         .values({
@@ -159,6 +169,7 @@ export async function importBatch(
           submitter: JSON.stringify(c.submitter),
           details: JSON.stringify(c.details),
           import_batch_id: input.batchId,
+          related_case_id: related?.id ?? null,
         })
         .returning('id')
         .executeTakeFirstOrThrow();
@@ -203,7 +214,10 @@ export async function importBatch(
           case_id: record.id,
           actor_id: actorId,
           type: 'imported',
-          data: JSON.stringify({ batchId: input.batchId }),
+          data: JSON.stringify({
+            batchId: input.batchId,
+            ...(related && { related: related.ref }),
+          }),
         })
         .execute();
     }
@@ -214,7 +228,8 @@ export async function importBatch(
 /**
  * Undo one batch, in one transaction. Refused once any of its notices has left `pending` (from then on
  * the rows are the record of what was sent) or once it was ever exported for the fallback sender
- * (those rows may have been sent there, and a re-import would give them ids its sent.jsonl can't match).
+ * (those rows may have been sent there, and a re-import would give them ids its sent.jsonl can't match),
+ * or once a target has an event (a copy verdict and its label are a record of their own).
  *
  * The notices, parties and targets are deleted. The cases are kept, emptied of personal data and
  * detached from the batch, because their events are append-only: a `pii_read` happened whether or not
@@ -239,6 +254,16 @@ export async function undoImport(
       throw new ImportRefusedError(
         `batch ${batchId} was exported for the fallback sender; it can't be undone`
       );
+    const targetEvents = await tx
+      .selectFrom('case_event')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('case_id', 'in', cases)
+      .where('case_target_id', 'is not', null)
+      .executeTakeFirstOrThrow();
+    if (Number(targetEvents.n) > 0)
+      throw new ImportRefusedError(
+        `batch ${batchId} has verdicts recorded on its targets; it can't be undone`
+      );
     const locked = await tx
       .selectFrom('case_notice')
       .select('status')
@@ -255,6 +280,12 @@ export async function undoImport(
     await tx.deleteFrom('case_notice').where('case_id', 'in', cases).execute();
     await tx.deleteFrom('case_party').where('case_id', 'in', cases).execute();
     await tx.deleteFrom('case_target').where('case_id', 'in', cases).execute();
+    // The link was a match on the address and items just erased.
+    await tx
+      .updateTable('case_record')
+      .set({ related_case_id: null })
+      .where((eb) => eb.or([eb('related_case_id', 'in', cases), eb('id', 'in', cases)]))
+      .execute();
     const undone = await tx
       .updateTable('case_record')
       .set({

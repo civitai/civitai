@@ -377,13 +377,13 @@ describe('ImagesInfinite with an image dropped to search', () => {
     };
   });
 
-  test('answers from the upload search alone, with the feed filters, and shows its chip', async () => {
+  test('answers from the upload search alone, with the feed filters, and shows the image', async () => {
     useRouter().query = { baseModels: ['SDXL 1.0'] };
     dropped(ready);
     renderFeed();
 
     await expect.element(page.getByText('image 201')).toBeVisible();
-    await expect.element(page.getByText('fox.png')).toBeVisible();
+    await expect.element(page.getByRole('img', { name: 'Your image' })).toBeVisible();
     expect(uploadSearches().at(-1)?.input).toEqual({
       uploadId: UPLOAD_ID,
       uploadUrl: UPLOAD_URL,
@@ -416,7 +416,7 @@ describe('ImagesInfinite with an image dropped to search', () => {
 
     await expect.element(page.getByText('image 1', { exact: true })).toBeVisible();
     expect(uploadSearches()).toEqual([]);
-    expect(page.getByText('fox.png').query()).toBeNull();
+    expect(page.getByRole('img', { name: 'Your image' }).query()).toBeNull();
   });
 
   test('an upload dropped by someone else signed in on this tab is ignored and cleared', async () => {
@@ -461,7 +461,7 @@ describe('ImagesInfinite with an image dropped to search', () => {
     expect(lastSearchInput()).toMatchObject({ imageId: 42 });
   });
 
-  test('removing the chip clears the upload', async () => {
+  test('removing the image clears the upload', async () => {
     dropped(ready);
     renderFeed();
     await page.getByRole('button', { name: 'Remove image' }).click();

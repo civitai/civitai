@@ -139,7 +139,12 @@ const ShippedTreeCard = memo(function ShippedTreeCard({
           />
         </NextLink>
         {inView && (
-          <CardStickerOverlay imageId={id} revealStickers artworkWidth={ORNAMENT_ARTWORK_WIDTH} />
+          <CardStickerOverlay
+            imageId={id}
+            revealStickers
+            liftOnLayer
+            artworkWidth={ORNAMENT_ARTWORK_WIDTH}
+          />
         )}
       </div>
       {!!number && (

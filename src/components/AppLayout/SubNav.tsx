@@ -1,8 +1,10 @@
 import { useRouter } from 'next/router';
 import { NavCustomizeNotice } from '~/components/Alerts/NavCustomizeNotice';
 import { HomeTabs } from '~/components/HomeContentToggle/HomeContentToggle';
+import { useFeedControlsDocked } from '~/components/Landing/FeedControlsDock';
 import { SubNavSettingsButton } from '~/components/HomeContentToggle/SubNavSettingsButton';
 import type { SubNavPageOption } from '~/components/HomeContentToggle/SubNavSettingsButton';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import clsx from 'clsx';
 
@@ -26,8 +28,22 @@ const PHONE_FILTER_ROW = [
  * The site tabs and settings gear, plus the feed filters a page passes in through the `subNav` page
  * option. Filters stay out of this module so each bar ships only with its page.
  */
-export function SubNav2({ filters }: { filters?: React.ReactNode }) {
+export function SubNav2({
+  filters: pageFilters,
+  dockFilters = false,
+}: {
+  filters?: React.ReactNode;
+  /** The page also shows `filters` inline (`FeedControlsAnchor`): show them here only once those scroll past. */
+  dockFilters?: boolean;
+}) {
   const router = useRouter();
+  const docked = useFeedControlsDocked();
+  // Undocked, the docked copy still holds its row on phones, so the bar keeps its height as the
+  // controls come and go; on wider screens it shares the tabs' row and takes no space. Signed out
+  // there is no gear to fill that row, so it is not held: an empty strip is worse than the jump.
+  const undocked = dockFilters && !docked;
+  const holdsRow = !!useCurrentUser();
+  const filters = undocked && !holdsRow ? undefined : pageFilters;
   // Optional: the sub-nav also renders outside the app's providers (a page's `subNav` option).
   const features = useOptionalFeatureFlags();
   const pageOption: SubNavPageOption | undefined =
@@ -59,10 +75,18 @@ export function SubNav2({ filters }: { filters?: React.ReactNode }) {
       {filters ? (
         // Below `sm` the feed filters and the gear share ONE row under the tabs, so the tabs row
         // keeps all its width to scroll in. `contents` leaves desktop as it was.
-        <div className={PHONE_FILTER_ROW}>
+        <div
+          className={clsx(
+            PHONE_FILTER_ROW,
+            undocked && '[&>:first-child]:invisible @sm:[&>:first-child]:hidden'
+          )}
+        >
           {filters}
           {/* Pushes the gear right when the group is hidden on phones (the hub pages). */}
-          <SubNavSettingsButton pageOption={pageOption} className="@max-sm:ml-auto" />
+          <SubNavSettingsButton
+            pageOption={pageOption}
+            className={undocked ? 'ml-auto' : '@max-sm:ml-auto'}
+          />
         </div>
       ) : (
         <SubNavSettingsButton pageOption={pageOption} className="ml-auto" />

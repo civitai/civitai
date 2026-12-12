@@ -348,6 +348,18 @@ type V1Models struct {
 	// `tagname` replaces `tag`, an empty one filtering nothing) instead of handed back
 	// (`v1-models-tagname`). It reads only what `tag` reads.
 	ServeTagname bool
+	// ServePrice is FEED_GO_V1_MODELS_SERVE_PRICE and ServeDownloadable FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE
+	// (default off each): the list's `priceMin` / `priceMax` (the price range) and `downloadable` (the
+	// Download Available filter) computed as getModelsRaw computes them instead of handed back
+	// (`v1-models-priceMin`, `v1-models-priceMax`, `v1-models-downloadable`). They read nothing a list
+	// request does not already read.
+	ServePrice, ServeDownloadable bool
+	// ServeDescriptionOwner is FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER (default off): a signed-in
+	// list page holding one of the viewer's own models whose description may name media is answered
+	// with the owner view of that description instead of handed back (`v1-models-description-owner`).
+	// It reads the statement a reader's page already sends. Reached only for a signed-in viewer
+	// (FEED_GO_V1_MODELS_SERVE_SIGNED_IN).
+	ServeDescriptionOwner bool
 	// ServeIDsNumber is FEED_GO_V1_MODELS_SERVE_IDS_NUMBER and ServeQueryEncoding
 	// FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING (default off each): an `ids` part Number() reads as an
 	// int4 integer in another spelling, and a `%` not followed by two hex digits, read as the app reads
@@ -468,6 +480,10 @@ func LoadV1Models() V1Models {
 		ServeAvailability: boolEnv("FEED_GO_V1_MODELS_SERVE_AVAILABILITY", false),
 		ServeUser:         boolEnv("FEED_GO_V1_MODELS_SERVE_USER", false),
 		ServeTagname:      boolEnv("FEED_GO_V1_MODELS_SERVE_TAGNAME", false),
+		// The price range, the Download Available filter and the owner view of a description.
+		ServePrice:            boolEnv("FEED_GO_V1_MODELS_SERVE_PRICE", false),
+		ServeDownloadable:     boolEnv("FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE", false),
+		ServeDescriptionOwner: boolEnv("FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER", false),
 		// Number()-spelled ids and lenient percent-decoding on the list; the `[id]` segment's schema.
 		ServeIDsNumber:     boolEnv("FEED_GO_V1_MODELS_SERVE_IDS_NUMBER", false),
 		ServeQueryEncoding: boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", false),

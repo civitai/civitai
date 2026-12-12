@@ -61,7 +61,6 @@ const {
 } = await import('~/server/services/image-url-ownership');
 const {
   CONTENT_LINK_DEFERRAL_BACKSTOP_MS,
-  deferContentUrls,
   MAX_UPLOAD_PROBES,
   nextContentLinkHold,
   probeContentUploads,
@@ -1346,28 +1345,6 @@ describe('a url whose upload is not in the image store', () => {
     await link();
     expect(await rows()).toEqual([KEY]);
     expect(await hold()).toBeNull();
-  });
-});
-
-describe('deferring urls found absent by the bulk migration', () => {
-  const defer = (urls: string[], content = CONTENT) =>
-    deferContentUrls({ articleId: ARTICLE_ID, content, urls, editorId: AUTHOR, now: T0 });
-
-  it('holds the article off public until they settle', async () => {
-    expect(await defer([KEY])).toBe(true);
-    expect((await hold())?.deferred).toEqual([KEY]);
-    await recomputeArticleIngestion(ARTICLE_ID);
-    expect(await ingestion()).toBe('Pending');
-  });
-
-  it('keeps what the hold already refused and deferred', async () => {
-    const content = `<p>${img(KEY)}${img(KEY2)}</p>`;
-    await givenArticle({ content });
-    await recordUploadKeyOwner(KEY, OTHER);
-    await link({ content });
-    expect((await hold())?.refused).toEqual([KEY]);
-    await defer([KEY2], content);
-    expect(await hold()).toMatchObject({ refused: [KEY], deferred: [KEY2] });
   });
 });
 

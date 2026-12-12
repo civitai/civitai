@@ -90,8 +90,6 @@
     "src/server/routers/__tests__/apps.router.storage.test.ts",
     "src/server/routers/__tests__/track.router.blockRender.test.ts",
     "src/server/services/__tests__/model.service.vae-append-no-mutation.test.ts",
-    "src/server/services/__tests__/model3d-visible-id-for-post.test.ts",
-    "src/server/services/__tests__/model3d-visible-ids-batch.test.ts",
     "src/server/services/blocks/__tests__/agent-review.service.test.ts",
     "src/server/services/blocks/__tests__/app-access.accessible-listings.test.ts",
     "src/server/services/blocks/__tests__/app-access.authoring-context-connect-client.test.ts",

@@ -16,9 +16,11 @@
 //     entries), transcribed: an entry is unpacked with msgpackr and served with `cachedAt` removed; a
 //     missing one is looked up (the real lookupFn) and written as the builder writes it, packed with
 //     msgpackr as `{ ...record, cachedAt }`.
-// Every case is run twice: once on an empty cache (the fill: the statements and the entry written),
-// then once on the entry it wrote (the hit: Node's answer, which is the one feed-go must give). A case
-// with `entry` changes the written record before the hit is run.
+// Every case is run twice: once on an empty cache (the fill: the statements, the entry written as
+// `fill.packed` at CACHED_AT, and Node's answer to that miss), then once on the entry it wrote (the hit:
+// Node's answer, which is the one feed-go must give from the entry). A case with `entry` changes the
+// written record before the hit is run. feed-go's own fill (DESIGN.md §26.6) is held to the fill's
+// statements, answer and bytes; the file's `cache` is the real createUserCreatorCache's options.
 // The answer is then written as both wire formats with the repo's superjson and devalue.
 //
 // src/server/__tests__/feed-go-user-creator.test.ts runs both again in the app's tests, through the
@@ -58,6 +60,8 @@ const envValues = {
   LOGGING: [],
   NEXT_PUBLIC_CIVITAI_LINK: 'https://civitai.com',
   S3_UPLOAD_ENDPOINT: 'https://s3.example.test',
+  // A module the handler imports builds an orchestrator client at load; nothing calls it.
+  ORCHESTRATOR_ENDPOINT: 'https://orchestrator.example.test',
 };
 
 const USER_CREATOR_KEY = 'packed:caches:user-creator';
@@ -65,6 +69,7 @@ const CACHED_AT = new Date('2026-12-04T10:00:00.000Z');
 
 const load = Module._load;
 let realCacheHelpers = null;
+let cacheOptions = null;
 Module._load = function (request, ...rest) {
   if (/(^|\/)env\/server(\.ts)?$/.test(request))
     return {
@@ -87,6 +92,17 @@ Module._load = function (request, ...rest) {
               throw new Error(`unexpected cache ${opts.key}`);
             },
           };
+        // The options the REAL createUserCreatorCache passes (feed-go's write-back holds its EX to
+        // `ttl`, and its fill to this cache's no-SWR, no-negative, plain-SET shape).
+        cacheOptions = {
+          key: opts.key,
+          idKey: opts.idKey,
+          ttl: opts.ttl,
+          debounceTime: opts.debounceTime,
+          staleWhileRevalidate: opts.staleWhileRevalidate,
+          cacheNotFound: opts.cacheNotFound,
+          fillIfAbsent: opts.fillIfAbsent ?? false,
+        };
         return {
           ...realCacheHelpers.createCachedObject(opts),
           fetch: (ids) => cacheFetch(opts, ids),
@@ -415,6 +431,250 @@ const SPECS = [
     viewer: signedIn(7),
     rows: { user: FULL, stats: FULL_STATS },
   },
+
+  // ---- the fill's edge cases (feed-go fills a missing entry with these statements and this record,
+  // and writes it back as `fill.packed`; each is also served from the entry it wrote) ---------------
+
+  // The largest int4 ids, and stats past 2^53 (the INT8 parser's parseFloat already rounded them).
+  {
+    name: 'large-ids',
+    input: { id: 2147483647, authed: true },
+    viewer: signedIn(7),
+    rows: {
+      user: userRow({
+        ...FULL,
+        id: 2147483647,
+        username: 'big',
+        rankUserId: 2147483647,
+        leaderboardRank: 2147483647,
+        profilePictureId: 2147483646,
+        profilePictureUserId: 2147483647,
+        profilePictureWidth: 65536,
+        profilePictureHeight: 4294967296,
+        cosmetics: [{ ...FULL.cosmetics[0], cosmeticId: 2147483645 }],
+        modelCount: 2147483647,
+      }),
+      stats: {
+        downloadCountAllTime: 9007199254740992,
+        thumbsUpCountAllTime: 18446744073709552000,
+        followerCountAllTime: 4294967295,
+        reactionCountAllTime: 4294967296,
+        uploadCountAllTime: 127,
+        generationCountAllTime: 128,
+      },
+    },
+  },
+  // Non-ASCII text everywhere a string reaches the record (a legacy username, settings, a link, a
+  // cosmetic, the picture's name), integer-like keys in a JSON column (JS orders them first), an empty
+  // key, and escapes. (A string holding U+2028 is one feed-go hands back after writing the entry: its
+  // superjson writer escapes it, JSON.stringify does not; usercreator's own tests hold that.)
+  {
+    name: 'unicode',
+    input: { id: 404, authed: true },
+    viewer: signedIn(7),
+    rows: {
+      user: userRow({
+        ...FULL,
+        id: 404,
+        username: 'créateur_ü',
+        image: 'https://img.example.test/ünïcode-404.png',
+        publicSettings: { b: '日本語 🎨', 10: 'ten', 2: 'two', a: 'tab\tnew\nline "q" \u00a0', '': 'empty' },
+        settings: { creatorShop: { enabled: true } },
+        links: [{ url: 'https://social.example.test/créateur', type: 'Social' }],
+        cosmetics: [
+          {
+            ...FULL.cosmetics[0],
+            cosmeticName: 'Médaille 🏅',
+            cosmeticDescription: 'für Künstler',
+            data: { label: '✨' },
+          },
+        ],
+        profilePictureName: 'portrait-é.png',
+        profilePictureUserId: 404,
+        modelCount: 3,
+      }),
+      stats: FULL_STATS,
+    },
+  },
+  // A picture blocked at ingestion that `image` names (any case, `%2D` for a dash): neither is served.
+  {
+    name: 'blocked-picture',
+    input: { id: 505, authed: true },
+    viewer: signedIn(7),
+    rows: {
+      user: userRow({
+        ...FULL,
+        id: 505,
+        username: 'blocked505',
+        image: 'https://img.example.test/00000000%2D0000%2D4000%2D8000%2D00000000950A/x.png',
+        profilePictureUrl: '00000000-0000-4000-8000-00000000950a',
+        profilePictureUserId: 505,
+        profilePictureIngestion: 'Blocked',
+      }),
+      stats: FULL_STATS,
+    },
+  },
+  // A block reason on a Scanned picture that `image` does not name: the picture is withheld, `image`
+  // kept.
+  {
+    name: 'blocked-for-picture',
+    input: { id: 506, authed: true },
+    viewer: signedIn(7),
+    rows: {
+      user: userRow({
+        ...FULL,
+        id: 506,
+        username: 'blockedfor506',
+        profilePictureUserId: 506,
+        profilePictureBlockedFor: 'AiNotVerified',
+      }),
+    },
+  },
+  // A mature picture made with a restricted model, a Blocked rating, an unrated one, one still
+  // pending, one under appeal (not an owner-hidden hold, but under review): each withheld.
+  {
+    name: 'restricted-picture',
+    input: { id: 507, authed: true },
+    viewer: signedIn(7),
+    rows: {
+      user: userRow({
+        ...FULL,
+        id: 507,
+        username: 'restricted507',
+        profilePictureUserId: 507,
+        profilePictureNsfwLevel: 8,
+        profilePictureModelRestricted: true,
+      }),
+    },
+  },
+  {
+    name: 'blocked-level-picture',
+    input: { id: 508, authed: true },
+    viewer: signedIn(7),
+    rows: {
+      user: userRow({
+        ...FULL,
+        id: 508,
+        username: 'level508',
+        image: 'https://img.example.test/00000000-0000-4000-8000-000000009101/original=true',
+        profilePictureNsfwLevel: 32,
+      }),
+    },
+  },
+  {
+    name: 'unrated-picture',
+    input: { id: 509, authed: true },
+    viewer: signedIn(7),
+    rows: { user: userRow({ ...FULL, id: 509, username: 'unrated509', profilePictureNsfwLevel: 0 }) },
+  },
+  {
+    name: 'pending-picture',
+    input: { id: 510, authed: true },
+    viewer: signedIn(7),
+    rows: {
+      user: userRow({ ...FULL, id: 510, username: 'pending510', profilePictureIngestion: 'Pending' }),
+    },
+  },
+  {
+    name: 'appeal-picture',
+    input: { id: 511, authed: true },
+    viewer: signedIn(7),
+    rows: {
+      user: userRow({
+        ...FULL,
+        id: 511,
+        username: 'appeal511',
+        image: 'https://img.example.test/00000000-0000-4000-8000-000000009101/original=true',
+        profilePictureNeedsReview: 'appeal',
+      }),
+    },
+  },
+  // Optional values missing: a stats row of NULL sums, a rank row of NULLs, a picture with no name,
+  // hash or size and a non-object metadata, settings that are not an object, a rated mature picture
+  // made with an unrestricted model (served), an empty `image`, a NULL model count.
+  {
+    name: 'missing-optionals',
+    input: { id: 606, authed: true },
+    viewer: signedIn(7),
+    rows: {
+      user: userRow({
+        id: 606,
+        image: '',
+        username: null,
+        publicSettings: ['not', 'an', 'object'],
+        settings: 'not an object',
+        rankUserId: 606,
+        profilePictureId: 9606,
+        profilePictureName: null,
+        profilePictureUrl: '00000000-0000-4000-8000-000000009606',
+        profilePictureNsfwLevel: 4,
+        profilePictureHash: null,
+        profilePictureUserId: 606,
+        profilePictureIngestion: 'Scanned',
+        profilePictureModelRestricted: false,
+        profilePictureType: 'video',
+        profilePictureMetadata: [1, 'two'],
+        cosmetics: [
+          {
+            data: null,
+            cosmeticId: 1,
+            cosmeticName: 'n',
+            cosmeticDescription: null,
+            cosmeticType: 'NamePlate',
+            cosmeticSource: 'Claim',
+            cosmeticData: null,
+          },
+        ],
+        modelCount: null,
+      }),
+      stats: {
+        downloadCountAllTime: null,
+        thumbsUpCountAllTime: null,
+        followerCountAllTime: 0,
+        reactionCountAllTime: null,
+        uploadCountAllTime: null,
+        generationCountAllTime: null,
+      },
+    },
+  },
+  // `creatorShop.enabled` that is truthy but not `true`: not enabled; a picture's metadata of
+  // server-owned keys only: `{}`.
+  {
+    name: 'shop-not-true',
+    input: { id: 607, authed: true },
+    viewer: signedIn(7),
+    rows: {
+      user: userRow({
+        ...FULL,
+        id: 607,
+        username: 'shop607',
+        settings: { creatorShop: { enabled: 'true' } },
+        profilePictureMetadata: { ruleId: 'r', csamHold: true },
+      }),
+    },
+  },
+  // A deleted (or missing) creator: no row, NOT_FOUND, nothing written. feed-go hands it back.
+  { name: 'deleted', input: { id: 707, authed: true }, viewer: signedIn(7), rows: {} },
+  // The username lookups (uncached: no entry read or written): with an id too, the system user's name
+  // in any case (null, before anything is read), and a name no user has (NOT_FOUND).
+  {
+    name: 'username-and-id',
+    input: { username: 'creator101', id: 101, authed: true },
+    viewer: signedIn(7),
+    rows: { user: FULL, stats: FULL_STATS },
+  },
+  {
+    name: 'username-system',
+    input: { username: 'CivitAI', authed: true },
+    viewer: signedIn(7),
+    rows: {},
+  },
+  {
+    name: 'username-unknown',
+    input: { username: 'nobody_here', authed: true },
+    viewer: signedIn(7),
+    rows: {},
+  },
 ];
 
 // ---- run ------------------------------------------------------------------------------------------
@@ -446,13 +706,17 @@ for (const spec of SPECS) {
   const store = {};
   const fillQueries = [];
   const fill = await run(spec, store, fillQueries);
-  if (fill.error) throw new Error(`${spec.name}: the fill failed: ${fill.error}`);
+  if (fill.error && fill.error !== 'NOT_FOUND')
+    throw new Error(`${spec.name}: the fill failed: ${fill.error}`);
   const key = `${USER_CREATOR_KEY}:${spec.input.id}`;
   let entry = null;
   let written = null;
+  let packed = null;
   if (store[key]) {
     let record = unpack(store[key]);
     written = mark(record);
+    // The bytes the fill wrote, `cachedAt` = CACHED_AT: what feed-go's write-back must write.
+    packed = store[key].toString('base64');
     if (spec.entry) {
       record = spec.entry(record);
       store[key] = Buffer.from(pack(record));
@@ -465,10 +729,19 @@ for (const spec of SPECS) {
     name: spec.name,
     input: input(spec.input),
     viewer: spec.viewer,
-    fill: { queries: fillQueries, cacheReads: fill.cacheReads, written },
+    fill: { queries: fillQueries, cacheReads: fill.cacheReads, written, packed },
     entry,
     hit: { queries: hitQueries, cacheReads: hit.cacheReads },
   };
+  // The fill's own answer (the lookup's record, never read back from the cache): what feed-go answers
+  // on a miss it fills.
+  if (fill.error) record.fill.error = fill.error;
+  else {
+    record.fill.superjsonBody = JSON.stringify({
+      result: { data: superjson.serialize(fill.value) },
+    });
+    record.fill.devalueBody = devalueBody(fill.value);
+  }
   if (hit.error) record.error = hit.error;
   else {
     record.superjsonBody = JSON.stringify({ result: { data: superjson.serialize(hit.value) } });
@@ -479,7 +752,8 @@ for (const spec of SPECS) {
 
 mkdirSync(OUT, { recursive: true });
 const lines = [
-  '{"statements": [',
+  `{"cache": ${JSON.stringify(cacheOptions)}, "cachedAt": ${JSON.stringify(CACHED_AT.toISOString())},`,
+  '"statements": [',
   statements.map((sql) => ` ${JSON.stringify(sql)}`).join(',\n'),
   '], "cases": [',
   cases.map((c) => ` ${JSON.stringify(c)}`).join(',\n'),

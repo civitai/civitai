@@ -91,8 +91,7 @@
             "type": "image",
             "username": "owner620"
           }
-        ],
-        "nodeOnly": true
+        ]
       },
       {
         "name": "spaces",
@@ -132,8 +131,7 @@
             "freeSlots": 2,
             "settings": null
           }
-        ],
-        "nodeOnly": true
+        ]
       },
       {
         "name": "config",
@@ -182,8 +180,7 @@
               }
             }
           }
-        ],
-        "nodeOnly": true
+        ]
       },
       {
         "name": "score",
@@ -196,8 +193,7 @@
           {
             "score": 12345
           }
-        ],
-        "nodeOnly": true
+        ]
       },
       {
         "name": "subscriptions",
@@ -268,8 +264,7 @@
             "priceCurrency": "USD",
             "priceActive": true
           }
-        ],
-        "nodeOnly": true
+        ]
       },
       {
         "name": "hasEntries",
@@ -297,8 +292,7 @@
           {
             "exists": true
           }
-        ],
-        "nodeOnly": true
+        ]
       },
       {
         "name": "host",
@@ -324,8 +318,7 @@
             "minor": false,
             "showable": true
           }
-        ],
-        "nodeOnly": true
+        ]
       },
       {
         "name": "reserved",
@@ -404,12 +397,10 @@
           {
             "count": 3
           }
-        ],
-        "nodeOnly": true
+        ]
       }
     ],
     "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"open\":true,\"hasEntries\":true,\"render\":true,\"price\":330,\"ownerId\":620,\"ownerUsername\":\"owner620\",\"ownerShare\":0.9,\"freeSlots\":2,\"freeSlotsRemaining\":null,\"declineFee\":95,\"pendingCount\":3,\"viewerPending\":[],\"maxSubmissionLevel\":null,\"acceptedMaxLevel\":16}}}}",
-    "devalueBody": "{\"result\":{\"data\":\"[{\\\"open\\\":1,\\\"hasEntries\\\":1,\\\"render\\\":1,\\\"price\\\":2,\\\"ownerId\\\":3,\\\"ownerUsername\\\":4,\\\"ownerShare\\\":5,\\\"freeSlots\\\":6,\\\"freeSlotsRemaining\\\":7,\\\"declineFee\\\":8,\\\"pendingCount\\\":9,\\\"viewerPending\\\":10,\\\"maxSubmissionLevel\\\":7,\\\"acceptedMaxLevel\\\":11},true,330,620,\\\"owner620\\\",0.9,2,null,95,3,[],16]\"}}",
-    "goHandBack": "remix-visibility-owner"
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"open\\\":1,\\\"hasEntries\\\":1,\\\"render\\\":1,\\\"price\\\":2,\\\"ownerId\\\":3,\\\"ownerUsername\\\":4,\\\"ownerShare\\\":5,\\\"freeSlots\\\":6,\\\"freeSlotsRemaining\\\":7,\\\"declineFee\\\":8,\\\"pendingCount\\\":9,\\\"viewerPending\\\":10,\\\"maxSubmissionLevel\\\":7,\\\"acceptedMaxLevel\\\":11},true,330,620,\\\"owner620\\\",0.9,2,null,95,3,[],16]\"}}"
   }
 }

@@ -16,7 +16,6 @@ import {
   createFeedGoShadow,
   FEED_GO_TRAINING_DATA_SQL_HEADER,
   FEED_GO_SHADOW_MODEL_ASSOCIATED_PATH,
-  FEED_GO_SHADOW_MODEL_GET_ALL_PATH,
   FEED_GO_COMPARED_RESPONSE_HEADERS,
   FEED_GO_COMPARED_REST_RESPONSE_HEADERS,
   pickShadowHeaders,
@@ -34,7 +33,6 @@ import { FEED_GO_SHADOW_ENDPOINTS } from '~/server/prom/feed-go-shadow.metrics';
 // the default before, is not mirrored (its Node implementation is deleted).
 const URL_ = 'http://feed-go.test:9090/internal/shadow/model.getAssociatedResourcesCardData';
 const INF_URL = 'http://feed-go.test:9090/internal/shadow/image.getInfinite';
-const MODELS_URL = 'http://feed-go.test:9090/internal/shadow/model.getAll';
 const ASSOC_URL = 'http://feed-go.test:9090/internal/shadow/model.getAssociatedResourcesCardData';
 const V1_MODELS_URL = 'http://feed-go.test:9090/internal/shadow/api/v1/models';
 const INPUT = '{"json":{"modelId":7,"limit":50},"meta":{"values":{"cursor":["undefined"]}}}';
@@ -42,7 +40,6 @@ const INPUT = '{"json":{"modelId":7,"limit":50},"meta":{"values":{"cursor":["und
 function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig {
   return {
     infiniteUrl: INF_URL,
-    modelGetAllUrl: MODELS_URL,
     modelAssociatedUrl: URL_,
     v1ModelsUrl: V1_MODELS_URL,
     rate: 1,
@@ -50,7 +47,6 @@ function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig
     maxInFlight: 4,
     maxPerSecond: 1000,
     probeInfiniteUrl: undefined,
-    probeModelGetAllUrl: undefined,
     probeRate: 0,
     v1ModelsQuery: false,
     ...overrides,
@@ -76,8 +72,6 @@ function harness(
     config?: Partial<FeedGoShadowConfig>;
     /** The `feed-go-shadow-infinite` flag (default OFF here, as in production). */
     infinite?: boolean;
-    /** The `feed-go-shadow-model-getall` flag (default OFF here, as in production). */
-    models?: boolean;
     /**
      * The `feed-go-shadow-model-associated` flag: the default route here (`request()`), so default
      * ON.
@@ -101,7 +95,6 @@ function harness(
   const shadow = createFeedGoShadow({
     config: config(opts.config),
     enabledInfinite: () => opts.infinite ?? false,
-    enabledModelGetAll: () => opts.models ?? false,
     enabledModelAssociated: () => opts.associated ?? true,
     enabledV1Models: () => opts.v1Models ?? true,
     random: () => opts.random ?? 0,
@@ -150,7 +143,6 @@ describe('readFeedGoShadowConfig', () => {
   it('is disabled with no URL, and defaults to rate 0', () => {
     expect(readFeedGoShadowConfig({})).toEqual({
       infiniteUrl: undefined,
-      modelGetAllUrl: undefined,
       modelAssociatedUrl: undefined,
       v1ModelsUrl: undefined,
       rate: 0,
@@ -158,7 +150,6 @@ describe('readFeedGoShadowConfig', () => {
       maxInFlight: SHADOW_DEFAULT_MAX_IN_FLIGHT,
       maxPerSecond: SHADOW_DEFAULT_MAX_PER_SECOND,
       probeInfiniteUrl: undefined,
-      probeModelGetAllUrl: undefined,
       probeRate: 0,
       v1ModelsQuery: false,
       corpusOnlyRate: 0,
@@ -176,7 +167,6 @@ describe('readFeedGoShadowConfig', () => {
     });
     expect(c).toEqual({
       infiniteUrl: 'http://feed-go.internal.test:9090/internal/shadow/image.getInfinite',
-      modelGetAllUrl: 'http://feed-go.internal.test:9090/internal/shadow/model.getAll',
       modelAssociatedUrl:
         'http://feed-go.internal.test:9090/internal/shadow/model.getAssociatedResourcesCardData',
       v1ModelsUrl: 'http://feed-go.internal.test:9090/internal/shadow/api/v1/models',
@@ -185,7 +175,6 @@ describe('readFeedGoShadowConfig', () => {
       maxInFlight: 3,
       maxPerSecond: 2.5,
       probeInfiniteUrl: 'http://feed-go.internal.test:9090/internal/probe/image.getInfinite',
-      probeModelGetAllUrl: 'http://feed-go.internal.test:9090/internal/probe/model.getAll',
       probeRate: 0.5,
       v1ModelsQuery: false,
       corpusOnlyRate: 0,
@@ -232,7 +221,6 @@ describe('readFeedGoShadowConfig', () => {
       FEED_GO_SHADOW_MAX_PER_SECOND: '0',
     });
     expect(c.infiniteUrl).toBeUndefined();
-    expect(c.modelGetAllUrl).toBeUndefined();
     expect(c.modelAssociatedUrl).toBeUndefined();
     expect(c.v1ModelsUrl).toBeUndefined();
     expect(c.rate).toBe(1);
@@ -433,16 +421,16 @@ describe('createFeedGoShadow — sampling decision', () => {
     ['POST (methodOverride)', {}, request({ method: 'POST' })],
     // image.getInfinite with its own flag off (another route's flag does not sample it).
     ['another procedure', {}, request({ query: { trpc: 'image.getInfinite', input: INPUT } })],
-    // model.getAll with its own flag off (another route's flag does not sample it).
-    ['model.getAll, its flag off', {}, request({ query: { trpc: 'model.getAll', input: INPUT } })],
+    // model.getAll: its Node implementation is deleted (it forwards to the Go feed service), so it is
+    // never mirrored, whatever flag is on.
     [
-      'model.getAll with no URL',
-      { models: true, config: { modelGetAllUrl: undefined } },
+      'model.getAll, every flag on',
+      { infinite: true, associated: true },
       request({ query: { trpc: 'model.getAll', input: INPUT } }),
     ],
     [
       'model.getAssociatedResourcesCardData, its flag off',
-      { models: true, associated: false },
+      { infinite: true, associated: false },
       request({ query: { trpc: 'model.getAssociatedResourcesCardData', input: INPUT } }),
     ],
     [
@@ -496,14 +484,6 @@ describe('createFeedGoShadow — sampling decision', () => {
         query: { trpc: 'image.getInfinite', input: INPUT },
       }),
     ],
-    [
-      'a feed-go parity replay of model.getAll',
-      { models: true },
-      request({
-        headers: { host: 'civitai.com', 'x-feed-go-parity-replay': '1' },
-        query: { trpc: 'model.getAll', input: INPUT },
-      }),
-    ],
   ])('does not sample: %s', async (_name, opts, req) => {
     const h = harness(opts as Parameters<typeof harness>[0]);
     expect(serve(h, req)).toBeUndefined();
@@ -522,7 +502,7 @@ describe('createFeedGoShadow — sampling decision', () => {
       configurable: true,
     });
     try {
-      const h = harness({ infinite: true, models: true });
+      const h = harness({ infinite: true, associated: true });
       expect(serve(h, request({ query: { trpc: key, input: INPUT } }))).toBeUndefined();
       await h.flush();
       expect(h.fetchMock).not.toHaveBeenCalled();
@@ -558,14 +538,14 @@ describe('createFeedGoShadow — sampling decision', () => {
     expect(h.endpoints).toEqual(['model-associated']);
   });
 
-  it('the model.getAll flag does not sample model.getAssociatedResourcesCardData, nor its flag model.getAll', () => {
+  it('model.getAll is never sampled, while model.getAssociatedResourcesCardData is under its own flag', () => {
     const assoc = request({
       query: { trpc: 'model.getAssociatedResourcesCardData', input: INPUT },
     });
     const getAll = request({ query: { trpc: 'model.getAll', input: INPUT } });
-    expect(harness({ models: true, associated: false }).shadow.begin(assoc)).toBeUndefined();
-    expect(harness({ associated: true }).shadow.begin(getAll)).toBeUndefined();
-    expect(harness({ associated: true }).shadow.begin(assoc)?.endpoint).toBe('model-associated');
+    const every = harness({ infinite: true, associated: true });
+    expect(every.shadow.begin(getAll)).toBeUndefined();
+    expect(every.shadow.begin(assoc)?.endpoint).toBe('model-associated');
   });
 
   it('samples a fraction: random below the rate is sampled, at the rate is not', () => {
@@ -1474,97 +1454,23 @@ describe('createFeedGoShadow — image.getInfinite', () => {
   });
 });
 
+// model.getAll's Node implementation is deleted (the procedure forwards to the Go feed service): no
+// Node answer to compare, so it is never mirrored, and never probed.
 describe('createFeedGoShadow — model.getAll', () => {
-  const modelsRequest = (overrides: Record<string, unknown> = {}) =>
-    request({ query: { trpc: 'model.getAll', input: INPUT }, ...overrides });
-
-  it('POSTs the raw input, the forwarded headers and the written envelope to its own path', async () => {
-    const h = harness({ associated: false, models: true });
-    const data = {
-      items: [{ id: 5001, createdAt: new Date('2026-01-02T00:00:00.000Z') }],
-      nextCursor: '12|5001',
-    };
-    const written = superjson.serialize(data);
-    const sample = serve(
-      h,
-      modelsRequest({ headers: { host: 'civitai.com', cookie: 'a=b; __Secure-civ-token=t' } }),
-      { data, written }
-    );
-    expect(sample?.endpoint).toBe('model-getall');
-    await h.flush();
-    expect(h.fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = h.fetchMock.mock.calls[0];
-    expect(url).toBe(MODELS_URL);
-    expect(url.endsWith(FEED_GO_SHADOW_MODEL_GET_ALL_PATH)).toBe(true);
-    expect(JSON.parse(init.body as string)).toEqual({
-      input: INPUT,
-      headers: { host: 'civitai.com', cookie: '__Secure-civ-token=t' },
-      node: JSON.parse(JSON.stringify(written)),
-      sampleRate: 1,
+  it('is never sampled or probed, with every flag on and every rate at 1', async () => {
+    const h = harness({
+      infinite: true,
+      associated: true,
+      config: { probeRate: 1, probeInfiniteUrl: 'http://feed-go.test:9090/internal/probe/x' },
     });
-    expect(h.outcomes).toEqual(['sent']);
-    expect(h.endpoints).toEqual(['model-getall']);
-    expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  it('a devalue response is superjson-encoded at send time', async () => {
-    const h = harness({ associated: false, models: true });
-    const data = { items: [{ id: 5001, lastVersionAt: new Date('2026-01-03T00:00:00.000Z') }] };
-    serve(h, modelsRequest(), { data, written: 'devalue-string', devalue: true });
-    await h.flush();
-    const [, init] = h.fetchMock.mock.calls[0];
-    expect(JSON.parse(init.body as string).node).toEqual(
-      JSON.parse(JSON.stringify(superjson.serialize(data)))
-    );
-  });
-
-  it('has its own flag: the default-route flag does not sample it, nor its flag the default route', () => {
-    const gallery = harness({ associated: true, models: false });
-    expect(gallery.shadow.begin(modelsRequest())).toBeUndefined();
-    expect(gallery.shadow.begin(request())?.endpoint).toBe('model-associated');
-    const models = harness({ associated: false, models: true });
-    expect(models.shadow.begin(request())).toBeUndefined();
-    expect(models.shadow.begin(modelsRequest())?.endpoint).toBe('model-getall');
-  });
-
-  it('shares the in-flight cap with the default procedure', () => {
-    const h = harness({ models: true, config: { maxInFlight: 1 } });
-    expect(h.shadow.begin(request())).toBeDefined();
-    expect(h.shadow.begin(modelsRequest())).toBeUndefined();
-    expect(h.outcomes).toEqual(['dropped_overload']);
-    expect(h.endpoints).toEqual(['model-getall']);
-  });
-
-  it('has its own per-second bucket, so it cannot starve the default route', async () => {
-    const h = harness({ models: true, config: { maxPerSecond: 1 }, now: () => 0 });
-    serve(h, modelsRequest());
-    await h.flush();
-    serve(h, modelsRequest());
-    await h.flush();
-    expect(h.outcomes).toEqual(['sent', 'dropped_rate_limit']);
-    expect(h.endpoints).toEqual(['model-getall', 'model-getall']);
-    // The default procedure's bucket is untouched.
-    expect(h.shadow.begin(request())?.endpoint).toBe('model-associated');
-  });
-
-  it('a non-200 answer is skipped and frees the slot', async () => {
-    const h = harness({ models: true });
-    serve(h, modelsRequest(), { status: 400 });
+    expect(serve(h, request({ query: { trpc: 'model.getAll', input: INPUT } }))).toBeUndefined();
     await h.flush();
     expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.outcomes).toEqual(['skipped_status']);
-    expect(h.endpoints).toEqual(['model-getall']);
-    expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  it('ignores the REST capture (a tRPC sample is captured by the transformer)', async () => {
-    const h = harness({ models: true });
-    const sample = h.shadow.begin(modelsRequest())!;
-    h.shadow.captureRest(sample, { items: [] });
-    h.shadow.finish(sample, 200);
-    await h.flush();
-    expect(h.outcomes).toEqual(['skipped_no_capture']);
-    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(h.outcomes).toEqual([]);
+    // Control: the same sampler mirrors image.getInfinite.
+    expect(
+      serve(h, request({ query: { trpc: 'image.getInfinite', input: INPUT } }))?.endpoint
+    ).toBe('infinite');
   });
 });
 
@@ -1782,12 +1688,7 @@ describe('createFeedGoShadow — POST /api/search/* is never sampled', () => {
     expect(
       readFeedGoShadowConfig({ FEED_GO_SHADOW_URL: 'http://feed-go.test:9090' })
     ).not.toHaveProperty('siteSearchUrl');
-    expect([...FEED_GO_SHADOW_ENDPOINTS]).toEqual([
-      'infinite',
-      'model-getall',
-      'v1-models',
-      'model-associated',
-    ]);
+    expect([...FEED_GO_SHADOW_ENDPOINTS]).toEqual(['infinite', 'v1-models', 'model-associated']);
   });
 
   it('a search request reaching the REST entry is not sampled; a v1-models request is (control)', async () => {

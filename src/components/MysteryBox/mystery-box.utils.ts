@@ -1,5 +1,5 @@
 import type { BoxOdds } from '@civitai/shared/box-odds';
-import { computeBoxOdds } from '@civitai/shared/box-odds';
+import { computeBoxOdds, packGuaranteeTierIds } from '@civitai/shared/box-odds';
 import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import type { RouterOutput } from '~/types/router';
 
@@ -85,6 +85,38 @@ export function guaranteedTierSummaries<C extends OddsContent>(
   });
 }
 
+/**
+ * What a new pack's guaranteed box draws from for this viewer: its guaranteed tiers, or once they own
+ * all of those, the rarest tier they still have something left in (`fellBack`). `contested` when the
+ * first boxes of packs they hold unopened could take every guaranteed item left: whichever
+ * guaranteed box opens first gets one, and the rest fall back.
+ */
+export function packGuarantee<C extends OddsContent>(
+  view: OddsView<C> & { heldBoxItemIds: string[] },
+  pack: { guaranteedTierIds: number[]; owedGuaranteeBoxItemIds: string[] }
+) {
+  const { guaranteedTierIds } = pack;
+  const left = view.contents.filter((c) => c.left);
+  const tierIds = packGuaranteeTierIds(view.tiers, left, guaranteedTierIds);
+  const fellBack = tierIds.length > 0 && !tierIds.some((id) => guaranteedTierIds.includes(id));
+  const guaranteedLeft = left.filter((c) => guaranteedTierIds.includes(c.tierId)).length;
+  const owed = pack.owedGuaranteeBoxItemIds.filter((id) => view.heldBoxItemIds.includes(id)).length;
+  const tiers = guaranteedTierSummaries(view, fellBack ? tierIds : guaranteedTierIds);
+  const names = tiers.map((t) => t.tier.name).join(' or ');
+  const contested = !fellBack && guaranteedLeft > 0 && guaranteedLeft <= owed;
+  return {
+    tiers,
+    fellBack,
+    contested,
+    /** Follows "The first is guaranteed". */
+    promise: fellBack
+      ? `${names}, the rarest you have left`
+      : contested
+      ? `${names} if one is still left when you open it, else the rarest you have left`
+      : names,
+  };
+}
+
 export function collectedCount(view: Pick<MysteryBoxView, 'contents'>) {
   const left = view.contents.filter((c) => c.left).length;
   return { collected: view.contents.length - left, left, total: view.contents.length };
@@ -106,11 +138,8 @@ export function boxActions(
     complete: left === 0,
     canOpen: held > 0 && left > 0,
     canBuy: !!view.listing && left > held,
-    /** A pack needs its size left beyond the held boxes, and something left in its guaranteed tiers. */
-    canBuyPack:
-      !!pack &&
-      left >= held + pack.size &&
-      view.contents.some((c) => c.left && pack.guaranteedTierIds.includes(c.tierId)),
+    /** A pack needs its size left beyond the held boxes. */
+    canBuyPack: !!pack && left >= held + pack.size,
     /** Held boxes already cover everything left. */
     covered: !!view.listing && held > 0 && left > 0 && left <= held,
   };

@@ -84,7 +84,9 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
         aria-label={art ? `Hang ${art.name}` : 'Hang an ornament'}
         title={art?.name}
         disabled={spent}
-        onClick={async () => (await ensureOwned(cosmeticId)) && startHang(tree, cosmeticId)}
+        onClick={async () =>
+          (await ensureOwned(cosmeticId)) && startHang(tree, cosmeticId, art?.contentScale)
+        }
         className={clsx(
           styles.tile,
           'relative flex aspect-square w-full items-center justify-center rounded-xl',

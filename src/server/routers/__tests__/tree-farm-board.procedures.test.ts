@@ -199,6 +199,21 @@ describe('claimStarter', () => {
       'reached the claim'
     );
   });
+
+  // The event strip caches the count for 5 min: a new player's cached 0 must not outlive the claim.
+  it("rewrites the strip's ready count once the claim commits", async () => {
+    dbMock.dbWrite.$transaction.mockResolvedValueOnce(undefined as never);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([
+      { cosmeticId: 1, name: 'x', data: null, starter: true, hungToday: false },
+    ] as never);
+    await ctxFor(TESTER).caller.claimStarter({ cosmeticId: 1 });
+    expect(redisMock.redis.packed.set).toHaveBeenCalledWith(
+      expect.stringMatching(new RegExp(`^packed:caches:tree-farm-ready-count:${TESTER}:`)),
+      expect.objectContaining({ data: 1 }),
+      expect.anything(),
+      expect.anything()
+    );
+  });
 });
 
 /**

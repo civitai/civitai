@@ -64,6 +64,9 @@ const { mockDb, mockRepo, mockNotify, calls } = vi.hoisted(() => {
       deleteMany: vi.fn(async (..._a: unknown[]) => ({ count: 0 })),
       findFirst: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
     },
+    // The GitHub Actions repository link clear (raw SQL): the column check, then the update.
+    $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => [{ present: 1 }]),
+    $executeRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => 1),
     $transaction: vi.fn(),
   };
   db.$transaction.mockImplementation(async (cb: (tx: typeof db) => Promise<unknown>) => {
@@ -745,6 +748,32 @@ describe('acceptTransfer — 🔴 ATOMICITY of the two ownership columns (ONSITE
     expect(order.slice(1, -1)).toEqual(['write:oauthClient', 'write:appListing', 'write:event']);
   });
 
+  it("clears the app's GitHub Actions repository link inside the transaction", async () => {
+    const order: string[] = [];
+    mockDb.$transaction.mockImplementation(async (cb: (tx: typeof mockDb) => Promise<unknown>) => {
+      order.push('tx:begin');
+      const r = await cb(mockDb);
+      order.push('tx:end');
+      return r;
+    });
+    mockDb.$executeRaw.mockImplementation(async (...args: unknown[]) => {
+      order.push(`write:link:${String(args[1])}`);
+      return 1;
+    });
+    await acceptTransfer({ transferId: TRANSFER, userId: NEW_OWNER, now: NOW });
+    expect(order).toEqual(['tx:begin', `write:link:${APP}`, 'tx:end']);
+    const [strings] = mockDb.$executeRaw.mock.calls[0] as unknown as [string[]];
+    expect(strings.join('?')).toContain('"actions_repository_linked_by_user_id" = NULL');
+  });
+
+  it('link columns absent (migration not applied): the accept still succeeds, nothing written', async () => {
+    mockDb.$queryRaw.mockResolvedValueOnce([]);
+    await expect(
+      acceptTransfer({ transferId: TRANSFER, userId: NEW_OWNER, now: NOW })
+    ).resolves.toMatchObject({ toUserId: NEW_OWNER });
+    expect(mockDb.$executeRaw).not.toHaveBeenCalled();
+  });
+
   it('🔴 the client write is STATUS-GUARDED on the previous owner — a 0-count aborts', async () => {
     // Ownership changed since the offer (a second transfer landed first).
     mockDb.oauthClient.updateMany.mockResolvedValue({ count: 0 });
@@ -972,6 +1001,7 @@ describe('🔴 acceptTransfer re-reads bannedAt — the 7-day window', () => {
       oauthClient: { updateMany: vi.fn(async (..._a: unknown[]) => ({ count: 1 })) },
       appListing: { updateMany: vi.fn(async (..._a: unknown[]) => ({ count: 1 })) },
       appOwnershipEvent: { create: vi.fn(async (..._a: unknown[]): Promise<unknown> => ({})) },
+      $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => []),
     };
     mockDb.$transaction.mockImplementation(async (cb: (t: unknown) => Promise<unknown>) => cb(tx));
     // POSITIVE CONTROL: two objects, or every assertion below is vacuous.

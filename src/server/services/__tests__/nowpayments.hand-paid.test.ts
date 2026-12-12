@@ -35,6 +35,10 @@ vi.mock('~/server/http/nowpayments/nowpayments.caller', () => ({
     getPaymentStatus: async () => {
       throw new Error('NowPayments must not be called: the event carries the payin hash');
     },
+    // NowPayments' /estimate at $20,000 a BTC, the price the fixture's $20 deposit implies.
+    getPriceEstimate: async ({ amount }: { amount: number }) => ({
+      estimated_amount: amount * 20_000,
+    }),
   },
 }));
 vi.mock('~/server/services/buzz.service', async (importOriginal) => ({

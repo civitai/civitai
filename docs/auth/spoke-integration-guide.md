@@ -25,6 +25,12 @@ a re-derivation each time.
 - **Two trust tiers of client.** The hub treats *first-party* (trusted) spokes specially: they skip the consent
   screen and are the only clients allowed to exchange a code for a **session** (not just an API token). A host
   becomes first-party by being in the hub's `TrustedSpokeDomain` registry (see §6).
+- **Choosing an account.** A spoke's "Switch account" sends the browser through its `/api/auth/authorize`
+  with `prompt=select_account` (`spokeSwitchAccountUrl` / `spokeSwitchAccountPath` in `@civitai/auth`).
+  With flag `hub-account-chooser` on, the hub shows `/choose` and the code that comes back is for the picked
+  account; the pick does not change the hub's own signed-in account. "Use another account" on `/choose` does:
+  it signs in or switches the hub itself, which re-points civitai.com too. With the flag off, the hub sends
+  the browser to that same add-account sign-in, then back to the spoke.
 
 ```
 Browser ──(top-level nav)──▶ Spoke /api/auth/authorize ──302──▶ Hub /api/auth/oauth/authorize
@@ -104,7 +110,7 @@ spoke does not need these.
 
 ## 5. How a spoke validates & fetches session data
 
-The cookie is a **thin** ES256 JWT — identity only (`sub`, `jti`, `signedAt`, optional `impersonatedBy`). No
+The cookie is a **thin** ES256 JWT — identity only (`sub`, `jti`, `signedAt`, lineage `sid`/`iat0`, and on an impersonation `impersonatedBy`, `impExp`, `impId`). No
 embedded user. Everything else is resolved on demand.
 
 ### 5a. Validate (every request, no hub hop in steady state)
@@ -129,7 +135,7 @@ embedded user. Everything else is resolved on demand.
 ### 5c. Keep it alive (rolling refresh)
 The fixed-window token would expire even for an active user. When its age crosses `AUTH_SESSION_UPDATE_AGE`,
 `createSessionTokenClient().refresh(token)` calls `POST /api/auth/refresh` (Bearer) → the hub re-mints the
-**same** session (same `jti`, fresh window, `impersonatedBy` preserved) → the spoke re-sets the cookie.
+**same** session (same `jti`, fresh window, `impersonatedBy`/`impExp`/`impId` preserved) → the spoke re-sets the cookie.
 Best-effort + timed out, so a hub blip leaves the current valid token in place. (Main app does this in
 `getServerAuthSession` via `maybeRollHubCookie`.)
 
@@ -147,7 +153,7 @@ Server-to-server unless marked *(browser redirect)*. All resolved off `AUTH_JWT_
 
 | Hub endpoint | Auth | Used by | Purpose |
 |---|---|---|---|
-| `GET /api/auth/oauth/authorize` *(browser redirect)* | user session (hub cookie), **or** a single-use `civ-pending` record when the login withheld the hub cookie — record wins, and fails closed | `/api/auth/authorize` | OAuth authorize; first-party skips consent |
+| `GET /api/auth/oauth/authorize` *(browser redirect)* | user session (hub cookie), **or** a single-use `civ-pending` record when the login withheld the hub cookie, or a single-use `civ-pick` record when the user picked an account for this first-party app on `/choose` — a record wins, and fails closed | `/api/auth/authorize` | OAuth authorize; first-party skips consent. `prompt=select_account` from a first-party app goes to the hub's `/choose` page when flag `hub-account-chooser` is on, else to the add-account sign-in |
 | `POST /api/auth/oauth/session` | code + PKCE verifier + client_id | `/api/auth/callback` | First-party code → **civ-token session** |
 | `GET /api/auth/identity` | Bearer = session token | `getSessionUser` (miss) | Fetch rich `SessionUser` |
 | `POST /api/auth/identity` | Bearer = `AUTH_INTERNAL_TOKEN` | `invalidate`/`refresh` | Bust/re-produce cache for any user |

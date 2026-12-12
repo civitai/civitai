@@ -172,8 +172,8 @@
     {#each items as item (key(item))}
       {@const isSelected = selected?.has(key(item)) ?? false}
       <!-- A song is a player, so it is never inside the select button or the link: its controls
-           would select the card or open the site. The held-media grid keeps its own rendering. -->
-      {@const song = !heldMedia && isSong(item)}
+           would select the card or open the site. -->
+      {@const song = isSong(item)}
       <Card
         class="gap-0 overflow-hidden p-0 transition-opacity {itemClass?.(item) ?? ''} {isSelected
           ? 'ring-2 ring-primary ring-offset-1'
@@ -185,7 +185,7 @@
             <div class="p-4 text-center text-xs text-dark-2">{RETRACTED_REFUSED}</div>
           {:else if song}
             <!-- Clear of the badges above and the corner link below, so neither covers a lyric line. -->
-            <SongCard {item} cardKey={key(item)} class="pb-10 pt-9" />
+            <SongCard {item} cardKey={key(item)} held={heldMedia} class="pb-10 pt-9" />
             <a
               href={fullHref(item)}
               target="_blank"

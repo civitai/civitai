@@ -2,7 +2,7 @@ import { sql } from 'kysely';
 import type { CaseDetailInput } from '@civitai/moderation';
 import { processDefinitionSchema } from '@civitai/moderation/process-definition';
 import { canAccess, resolvePermissions } from '../access';
-import { moderatorById } from '../mod-actions/moderator';
+import { namedModerator } from '../mod-actions/moderator';
 import { decisionAtSql } from './case-decide';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
@@ -233,14 +233,9 @@ type CaseDetailAnswer =
  * Grants are resolved from the id, never taken from the caller.
  */
 export async function serveCaseDetail({ ref, userId }: CaseDetailInput): Promise<CaseDetailAnswer> {
-  let moderator: Awaited<ReturnType<typeof moderatorById>>;
-  try {
-    moderator = await moderatorById(userId);
-  } catch (e) {
-    const err = e as { status?: number; public?: boolean; message: string };
-    if (err.public && err.status === 403) return { ok: false, status: 403, message: err.message };
-    throw e;
-  }
+  const named = await namedModerator(userId);
+  if (!named.ok) return { ok: false, status: 403, message: named.message };
+  const { moderator } = named;
   if (!canAccess(moderator, '/cases'))
     return { ok: false, status: 403, message: 'Reading cases needs access to the /cases page.' };
   const pii = !!resolvePermissions(moderator)['cases.pii'];

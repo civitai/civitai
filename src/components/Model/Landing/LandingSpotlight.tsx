@@ -7,6 +7,7 @@ import {
 } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
+import { getSkipValue } from '~/components/EdgeMedia/EdgeMedia.util';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { SpotlightLayout } from '~/components/Landing/SpotlightLayout';
 import { NextLink } from '~/components/NextLink/NextLink';
@@ -158,6 +159,8 @@ function Cover({
       <EdgeMedia2
         src={cover.url}
         type={cover.type}
+        metadata={cover.metadata}
+        skip={getSkipValue(cover)}
         name={cover.id.toString()}
         alt={alt}
         imageId={cover.id}
@@ -165,7 +168,8 @@ function Cover({
         sourceWidth={cover.width}
         placeholder="empty"
         className="absolute inset-0 size-full object-cover"
-        wrapperProps={{ className: 'absolute inset-0' }}
+        // EdgeVideo adds `relative` to its wrapper, which beats a plain `absolute`.
+        wrapperProps={{ className: '!absolute inset-0' }}
       />
     </>
   );
