@@ -360,6 +360,27 @@ describe('shareQuant', () => {
     expect(await rows()).toHaveLength(1);
   });
 
+  it('revives an expired share in place with the re-created quant, keeping its first sharer', async () => {
+    const { id } = await seedShare({
+      userId: FIRST_SHARER,
+      status: 'expired',
+      workflowId: 'wf-old',
+      expiresAt: new Date(Date.now() - DAY_MS),
+    });
+    quantWorkflow('wf-7');
+
+    expect(await share('wf-7')).toEqual({ id });
+    expect(await rows()).toHaveLength(1);
+    const revived = await row(id);
+    expect(revived).toMatchObject({
+      status: 'available',
+      userId: FIRST_SHARER,
+      workflowId: 'wf-7',
+      blobKey: 'blob-wf-7',
+    });
+    expect(revived.expiresAt!.getTime()).toBeGreaterThan(Date.now());
+  });
+
   it('shares again once the sweep delisted the earlier share, beside other formats and sources', async () => {
     await seedShare({ userId: FIRST_SHARER, status: 'removed' });
     await seedShare({ userId: FIRST_SHARER, format: 'nf4', workflowId: 'wf-nf4' });

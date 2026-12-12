@@ -109,9 +109,26 @@ export async function shareQuant({
       format,
       OR: [{ status: { not: 'removed' } }, { removedBy: { not: null } }],
     },
-    select: { status: true, user: { select: { username: true } } },
+    select: { id: true, status: true, user: { select: { username: true } } },
   });
   if (taken?.status === 'removed') throw forbidden('This quant was removed from this model');
+  const completedAt = step.completedAt ? new Date(step.completedAt) : new Date();
+  const quant = {
+    workflowId,
+    blobKey: blob.id,
+    sizeKB: (blob.size ?? 0) / 1024,
+    expiresAt: new Date(completedAt.getTime() + BLOB_TTL_DAYS * DAY_MS),
+    checkedAt: new Date(),
+  };
+  // A re-created quant revives the expired listing in place, still credited to its first sharer.
+  if (taken?.status === 'expired') {
+    const { count } = await dbWrite.quantShare.updateMany({
+      where: { id: taken.id, status: 'expired' },
+      data: { ...quant, status: 'available' },
+    });
+    if (!count) throw throwConflictError('That quant was just shared');
+    return { id: taken.id };
+  }
   if (taken) throw throwConflictError(`Already shared by @${taken.user.username}`);
 
   const record = await claimRateLimitAttempt({
@@ -120,20 +137,9 @@ export async function shareQuant({
     user,
     req,
   });
-  const completedAt = step.completedAt ? new Date(step.completedAt) : new Date();
   try {
     const share = await dbWrite.quantShare.create({
-      data: {
-        modelVersionId,
-        sourceFileId: source.id,
-        format,
-        userId: user.id,
-        workflowId,
-        blobKey: blob.id,
-        sizeKB: (blob.size ?? 0) / 1024,
-        expiresAt: new Date(completedAt.getTime() + BLOB_TTL_DAYS * DAY_MS),
-        checkedAt: new Date(),
-      },
+      data: { modelVersionId, sourceFileId: source.id, format, userId: user.id, ...quant },
       select: { id: true },
     });
     await record();
