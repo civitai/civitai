@@ -55,6 +55,18 @@ export function BrowserSettingsProvider({ children }: { children: React.ReactNod
         void queryUtils.blockImagePicker.getPosted.reset();
         void queryUtils.creatorService.getForShop.reset();
         void queryUtils.model3d.getRelatedPosts.reset();
+        // Model names (a model's .com title below the mature levels) are served at the session
+        // level by any procedure reading `getRequestBrowsingLevel`/`modelFaceReader` with no level
+        // in its input. Invalidated, so an open page keeps its content while it refetches.
+        void queryUtils.model.getById.invalidate();
+        void queryUtils.modelVersion.getById.invalidate();
+        void queryUtils.modelVersion.getVersionsByIds.invalidate();
+        void queryUtils.image.getResources.invalidate();
+        void queryUtils.image.getGenerationData.invalidate();
+        void queryUtils.post.getResources.invalidate();
+        void queryUtils.generation.getGenerationData.invalidate();
+        void queryUtils.generation.getResourceDataByIds.invalidate();
+        void queryUtils.generation.resolveImageMeta.invalidate();
       }
 
       // Patch every confirmed field into the getSettings React Query cache so
