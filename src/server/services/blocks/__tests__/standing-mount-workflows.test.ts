@@ -140,6 +140,13 @@ describe('the workflows created under a token', () => {
     expect(ttl).toBeLessThan(840 + 3600);
   });
 
+  it("a page load's record outlives many re-mints of its token", async () => {
+    const { rememberMountWorkflow } = await import('../standing-mount-workflows');
+    await rememberMountWorkflow({ ...token('jti_a'), mountId: 'mount_page_1' }, 'wf_1', OWNER);
+    const [ttl] = [...ttls.values()];
+    expect(ttl).toBeGreaterThanOrEqual(6 * 60 * 60);
+  });
+
   it('fails closed: no ids, no token id, or an unreadable store all read as not submitted', async () => {
     const { rememberMountWorkflow, allSubmittedOnMount } = await import(
       '../standing-mount-workflows'

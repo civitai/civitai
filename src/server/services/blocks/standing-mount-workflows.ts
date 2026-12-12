@@ -79,7 +79,7 @@ export async function rememberMountWorkflow(
   }
 }
 
-/** Fails closed: `true` only when every workflow was submitted under this token. */
+/** Fails closed: `true` only when every workflow was submitted on this load (or this token). */
 export async function allSubmittedOnMount(
   token: { jti: string; mountId?: string },
   workflowIds: string[],

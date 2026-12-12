@@ -387,9 +387,7 @@ export class BlockTokenService {
         input.dev === true ||
         input.reviewRunForReal === true)
     ) {
-      throw new Error(
-        'block token: an impersonated token needs a user, time left and no other kind'
-      );
+      throw new Error('block token: an impersonated token needs a user, time left and no other kind');
     }
     // Built through the shared encoder rather than open-coded. This template used to be
     // written here AND in `block-revocation.service` (whose docblock claimed to be "THE
