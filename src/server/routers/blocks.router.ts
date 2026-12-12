@@ -72,6 +72,7 @@ import {
   REVOKE_SCOPES_MAX_PER_CALL,
 } from '~/shared/constants/block-scope.constants';
 import { REDIS_KEYS, REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
+import { mountTokenFor } from '~/server/services/blocks/standing-mount-workflows';
 import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import {
   buzzCapRedisKey,
@@ -7635,7 +7636,12 @@ export const blocksRouter = router({
       const { allSubmittedOnMount } = await import(
         '~/server/services/blocks/standing-mount-workflows'
       );
-      if (!(await allSubmittedOnMount(claims, [...new Set(requested)]))) {
+      if (
+        !(await allSubmittedOnMount(claims, [...new Set(requested)], {
+          userId,
+          appBlockId: claims.appBlockId,
+        }))
+      ) {
         refuse('only outputs this page made can publish without asking');
       }
       if (!(await rateLimit.claimBlockStandingPublishSlot(userId, claims.appBlockId))) {
@@ -10127,12 +10133,7 @@ export const blocksRouter = router({
             blockInstanceId: claims.blockInstanceId,
             userId,
             status: snapshot.status,
-            mountToken: {
-              jti: claims.jti,
-              iat: claims.iat,
-              exp: claims.exp,
-              workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-            },
+            mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
           });
         })().catch(() => {
           /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -13280,12 +13281,7 @@ async function submitCustomComfyWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
-          mountToken: {
-            jti: claims.jti,
-            iat: claims.iat,
-            exp: claims.exp,
-            workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-          },
+          mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -14893,12 +14889,7 @@ async function submitStepWorkflow(opts: {
         blockInstanceId: claims.blockInstanceId,
         userId,
         status: snapshot.status,
-        mountToken: {
-          jti: claims.jti,
-          iat: claims.iat,
-          exp: claims.exp,
-          workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-        },
+        mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
       });
     })().catch(() => {
       /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -15694,12 +15685,7 @@ async function submitPassThroughStepWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
-          mountToken: {
-            jti: claims.jti,
-            iat: claims.iat,
-            exp: claims.exp,
-            workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-          },
+          mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -16401,12 +16387,7 @@ async function submitMultiStepWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
-          mountToken: {
-            jti: claims.jti,
-            iat: claims.iat,
-            exp: claims.exp,
-            workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-          },
+          mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -17508,12 +17489,7 @@ async function submitConfirmedQuoteWorkflow(opts: {
         blockInstanceId: claims.blockInstanceId,
         userId,
         status: snapshot.status,
-        mountToken: {
-          jti: claims.jti,
-          iat: claims.iat,
-          exp: claims.exp,
-          workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-        },
+        mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
       });
     })().catch(() => {
       /* best-effort: a failed queue write never breaks (or slows) submit */

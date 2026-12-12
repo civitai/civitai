@@ -307,6 +307,25 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
       expect(mockTokenService.sign.mock.calls[0][0].runningVersionSha).toBe(runningVersionSha);
     }
 
+    // The load id rides the same way; a malformed one is a 400, not a token.
+    const mountId = '0b6f3c2e-8d1a-4f7b-9c3e-2a5d6e7f8091';
+    mockTokenService.sign.mockClear();
+    const withMount = makeRes();
+    await handler(
+      makeReq({ origin: 'https://civitai.com', body: { ...pageBody(), mountId } }),
+      withMount
+    );
+    expect(withMount._status).toBe(200);
+    expect(mockTokenService.sign.mock.calls[0][0].mountId).toBe(mountId);
+    mockTokenService.sign.mockClear();
+    const badMount = makeRes();
+    await handler(
+      makeReq({ origin: 'https://civitai.com', body: { ...pageBody(), mountId: 'mount_x' } }),
+      badMount
+    );
+    expect(badMount._status).toBe(400);
+    expect(mockTokenService.sign).not.toHaveBeenCalled();
+
     mockTokenService.sign.mockClear();
     mockBlockRegistry.resolveBlockInstance.mockResolvedValue(MODEL_INSTALL);
     mockDbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
@@ -317,12 +336,13 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
     await handler(
       makeReq({
         origin: 'https://civitai.com',
-        body: { ...modelBody(), runningVersionSha: 'abc123' },
+        body: { ...modelBody(), runningVersionSha: 'abc123', mountId },
       }),
       res
     );
     expect(res._status).toBe(200);
     expect(mockTokenService.sign.mock.calls[0][0].runningVersionSha).toBeUndefined();
+    expect(mockTokenService.sign.mock.calls[0][0].mountId).toBeUndefined();
   });
 
   it('PAGE-ONLY LAUNCH GATE: a NON-MOD can still mint a page token (launch belt must NOT hide page apps)', async () => {

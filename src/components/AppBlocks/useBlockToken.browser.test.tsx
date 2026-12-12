@@ -534,6 +534,7 @@ describe('the dev-tunnel marker on the mint request', () => {
       blockInstanceId: INSTANCE_ID,
       slotContext: context,
       devTunnel: true,
+      mountId: expect.any(String),
     });
     await advance(REFRESH_AT_MS);
     await waitForToken('tok_2');
@@ -543,7 +544,11 @@ describe('the dev-tunnel marker on the mint request', () => {
   test('every other caller sends NO devTunnel key at all (the /apps/run request is unchanged)', async () => {
     renderWithProviders(<TokenProbe />);
     await waitForToken('tok_1');
-    expect(bodyOf(0)).toEqual({ blockInstanceId: INSTANCE_ID, slotContext: context });
+    expect(bodyOf(0)).toEqual({
+      blockInstanceId: INSTANCE_ID,
+      slotContext: context,
+      mountId: expect.any(String),
+    });
   });
 
   test('devTunnel: false sends no key either', async () => {
@@ -559,10 +564,27 @@ describe('the dev-tunnel marker on the mint request', () => {
       blockInstanceId: INSTANCE_ID,
       slotContext: context,
       runningVersionSha: null,
+      mountId: expect.any(String),
     });
     await advance(REFRESH_AT_MS);
     await waitForToken('tok_2');
     expect(bodyOf(1).runningVersionSha).toBeNull();
+  });
+
+  // The server keys "outputs this page made" on it, so a refresh must not change it.
+  test('one load id on the first mint and every refresh; a new one for another app', async () => {
+    const { rerender } = await renderWithProviders(<TokenProbe instanceId="bki_app_A" />);
+    await waitForToken('tok_1');
+    await advance(REFRESH_AT_MS);
+    await waitForToken('tok_2');
+    const first = bodyOf(0).mountId;
+    expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(bodyOf(1).mountId).toBe(first);
+
+    await rerender(<TokenProbe instanceId="bki_app_B" />);
+    await waitForToken('tok_3');
+    expect(bodyOf(2).blockInstanceId).toBe('bki_app_B');
+    expect(bodyOf(2).mountId).not.toBe(first);
   });
 });
 
