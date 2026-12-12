@@ -895,6 +895,16 @@ type Config struct {
 	// api-key-auth-throttle, read only with FLIPT_URL and FEED_GO_BEARER_AUTH; never in eval mode.
 	APIKeyAuthIPThreshold, APIKeyAuthNetThreshold int
 	APIKeyAuthWindow, APIKeyAuthCooldown          time.Duration
+	// TRPCCallerLimit is FEED_GO_TRPC_CALLER_LIMIT (DESIGN.md §4.2.4): off (the default, unset or empty)
+	// counts nothing; log counts the public tRPC calls this service answers against the app's signed-in
+	// caller rate limit, on the same cache-cluster counters, and never refuses one, whatever the app's flag
+	// says; flag follows the app's trpc-caller-rate-limit flag (needs FLIPT_URL), refusing a call over a
+	// limit when it enforces. Any other value fails Load. Never in eval mode.
+	TRPCCallerLimit string
+	// TRPCCallerLimitEnforceDeadline is the app's TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS (500 ms; unset or
+	// empty is the default, otherwise an integer from 1 to 1000, or Load fails): how long an enforcing
+	// count may hold a call before it is admitted uncounted.
+	TRPCCallerLimitEnforceDeadline time.Duration
 	// APIKeyWriteDatabaseURL is FEED_GO_API_KEY_WRITE_DATABASE_URL, read only with BearerLastUsedWrite:
 	// the primary, through a login allowed exactly that write (UPDATE of "ApiKey"."lastUsedAt", and
 	// SELECT of "id" for its WHERE). Its own variable: the primary login DATABASE_URL names is read-only.
@@ -1331,6 +1341,16 @@ func Load() (*Config, error) {
 			return nil, err
 		}
 	}
+	clMode, err := callerLimitMode()
+	if err != nil {
+		return nil, err
+	}
+	c.TRPCCallerLimit = clMode
+	deadline, err := callerLimitDeadline()
+	if err != nil {
+		return nil, err
+	}
+	c.TRPCCallerLimitEnforceDeadline = deadline
 	for _, l := range []struct {
 		key string
 		def int
@@ -1815,6 +1835,42 @@ func signalThreshold(k string) (int, error) {
 		return 0, fmt.Errorf("%s must be an integer of at least 2, got %q", k, v)
 	}
 	return n, nil
+}
+
+// The FEED_GO_TRPC_CALLER_LIMIT values.
+const (
+	CallerLimitOff  = "off"
+	CallerLimitLog  = "log"
+	CallerLimitFlag = "flag"
+)
+
+// callerLimitMode is FEED_GO_TRPC_CALLER_LIMIT: unset or empty is CallerLimitOff; otherwise exactly one
+// of CallerLimitOff, CallerLimitLog, CallerLimitFlag, or an error naming it.
+func callerLimitMode() (string, error) {
+	const k = "FEED_GO_TRPC_CALLER_LIMIT"
+	switch v := os.Getenv(k); v {
+	case "":
+		return CallerLimitOff, nil
+	case CallerLimitOff, CallerLimitLog, CallerLimitFlag:
+		return v, nil
+	default:
+		return "", fmt.Errorf("%s must be off, log or flag, got %q", k, v)
+	}
+}
+
+// callerLimitDeadline is TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS as the app's schema bounds it
+// (`.int().positive().max(1000).default(500)`): unset or empty is 500 ms; otherwise an integer from 1 to
+// 1000, or an error naming it.
+func callerLimitDeadline() (time.Duration, error) {
+	const k = "TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS"
+	ms, err := appIntString(k, 500)
+	if err != nil {
+		return 0, err
+	}
+	if ms > 1000 {
+		return 0, fmt.Errorf("%s must be at most 1000, got %d", k, ms)
+	}
+	return time.Duration(ms) * time.Millisecond, nil
 }
 
 // appIntString is the app's `intString(1).default(def)` schema (src/env/server-schema.ts) for k: unset

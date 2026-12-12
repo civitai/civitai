@@ -226,6 +226,9 @@ type Server struct {
 	// Readiness answers the internal /readyz (the zero value is ready); Drain fails it at shutdown.
 	Readiness Readiness
 	Resolver  *auth.Resolver
+	// CallerLimit is the signed-in tRPC caller rate limit (FEED_GO_TRPC_CALLER_LIMIT, behind the app's
+	// trpc-caller-rate-limit flag; nil: none), on every public tRPC route (withCallerLimit).
+	CallerLimit *CallerLimit
 	// KeyThrottle is the failed-API-key-authentication throttle (behind the app's api-key-auth-throttle
 	// flag; nil: none), applied to every public request by PublicMux (withKeyThrottle).
 	KeyThrottle *auth.KeyThrottle
@@ -2326,13 +2329,18 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 	if reason == "" {
 		reason = HandbackReasonError
 	}
+	off := s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason)
+	// A call refused by the caller rate limit is answered here with the app's own refusal (caller_limit.go).
+	if s.writeCallerLimited(w, r, off) {
+		return
+	}
 	if s.EvalMode {
 		w.Header().Set(ServedByHeader, ServedByNode)
 		w.Header().Set(HandbackReasonHeader, reason)
 		w.WriteHeader(HandbackStatus)
 		return
 	}
-	if s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason) {
+	if off {
 		writeHandBackOff(w, r, endpoint, reason)
 		return
 	}
@@ -2342,6 +2350,8 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 	}
 	// The app answers it, and counts a failed API key itself (key_throttle.go).
 	auth.MarkHandedBack(r.Context())
+	// The app counts it against the caller rate limit itself: what this service counted is taken back.
+	callerRequestOf(r.Context()).handedBack(r.Context())
 	s.proxyVia(upstream, w, r, endpoint)
 }
 

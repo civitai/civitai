@@ -208,3 +208,118 @@ func TestVariantSwitchRunAndStart(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// VariantDetail reads the matched variant's key and attachment; no match reads neither, whatever the
+// body carries.
+func TestVariantDetail(t *testing.T) {
+	answers := map[string]string{
+		"attached":  `{"match":true,"variantKey":"enforce","variantAttachment":"{\"limits\":{}}"}`,
+		"unmatched": `{"match":false,"variantKey":"log","variantAttachment":"{\"x\":1}"}`,
+		"shapeless": `{"variantKey":"enforce"}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		a, ok := answers[body["flagKey"].(string)]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(a))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := New(Config{URL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if d, err := c.VariantDetail(ctx, "attached"); err != nil || d != (VariantDetail{Match: true, Key: "enforce", Attachment: `{"limits":{}}`}) {
+		t.Fatalf("attached: %+v %v", d, err)
+	}
+	if d, err := c.VariantDetail(ctx, "unmatched"); err != nil || d != (VariantDetail{}) {
+		t.Fatalf("unmatched: %+v %v, want the zero detail", d, err)
+	}
+	if _, err := c.VariantDetail(ctx, "shapeless"); err == nil {
+		t.Fatal("a body without match read as an answer")
+	}
+	if _, err := c.VariantDetail(ctx, "missing"); !errors.Is(err, ErrFlagNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+}
+
+// Detail is known only after a good read (or Flipt saying the flag does not exist, a known no-match)
+// and within MaxStale: never read and stale are unknown, which a caller can tell from a known no-match.
+func TestVariantDetailSwitchKnown(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var d VariantDetail
+	var err error
+	s := NewVariantDetailSwitch(func(context.Context) (VariantDetail, error) { return d, err })
+	s.Now = func() time.Time { return now }
+	s.MaxStale = time.Minute
+	ctx := context.Background()
+	if _, known := s.Detail(); known {
+		t.Fatal("never refreshed: known")
+	}
+	err = errors.New("down")
+	s.Refresh(ctx)
+	if _, known := s.Detail(); known {
+		t.Fatal("never read: known")
+	}
+	d, err = VariantDetail{Match: true, Key: "enforce", Attachment: "{}"}, nil
+	s.Refresh(ctx)
+	if got, known := s.Detail(); !known || got != d || s.Value() != "enforce" {
+		t.Fatalf("read: %+v %v", got, known)
+	}
+	err = errors.New("down")
+	now = now.Add(time.Minute)
+	s.Refresh(ctx)
+	if got, known := s.Detail(); !known || got != d {
+		t.Fatalf("within MaxStale: %+v %v, want the last good read", got, known)
+	}
+	now = now.Add(time.Second)
+	s.Refresh(ctx)
+	if got, known := s.Detail(); known || got != (VariantDetail{}) {
+		t.Fatalf("past MaxStale: %+v %v, want unknown", got, known)
+	}
+	err = ErrFlagNotFound
+	s.Refresh(ctx)
+	if got, known := s.Detail(); !known || got != (VariantDetail{}) {
+		t.Fatalf("unknown flag: %+v %v, want a known no-match", got, known)
+	}
+	d, err = VariantDetail{Match: false, Key: "ignored", Attachment: "x"}, nil
+	s.Refresh(ctx)
+	if got, known := s.Detail(); !known || got != (VariantDetail{}) {
+		t.Fatalf("no match: %+v %v, want the known zero detail", got, known)
+	}
+	var nilSwitch *VariantSwitch
+	if _, known := nilSwitch.Detail(); known {
+		t.Fatal("nil switch: known")
+	}
+}
+
+// KeepLastGood: a failed read never drops the last good value, however old, and never reports
+// staleness; before the first good read the detail is unknown.
+func TestVariantSwitchKeepLastGood(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var d VariantDetail
+	err := errors.New("down")
+	s := NewVariantDetailSwitch(func(context.Context) (VariantDetail, error) { return d, err })
+	s.KeepLastGood = true
+	s.MaxStale = time.Minute
+	s.Now = func() time.Time { return now }
+	stale := 0
+	s.OnStale = func(time.Duration) { stale++ }
+	ctx := context.Background()
+	s.Refresh(ctx)
+	if _, known := s.Detail(); known {
+		t.Fatal("never read: known")
+	}
+	d, err = VariantDetail{Match: true, Key: "enforce"}, nil
+	s.Refresh(ctx)
+	err = errors.New("down")
+	now = now.Add(24 * time.Hour)
+	s.Refresh(ctx)
+	if got, known := s.Detail(); !known || got.Key != "enforce" || stale != 0 {
+		t.Fatalf("a day of failed reads: %+v %v (stale %d), want the last good value kept", got, known, stale)
+	}
+}

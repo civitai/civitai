@@ -29,3 +29,51 @@ func TestAppIntString(t *testing.T) {
 		}
 	}
 }
+
+// FEED_GO_TRPC_CALLER_LIMIT is off (unset or empty), off, log or flag; anything else fails startup.
+func TestCallerLimitMode(t *testing.T) {
+	const k = "FEED_GO_TRPC_CALLER_LIMIT"
+	for _, tc := range []struct {
+		raw, want string
+		wantErr   bool
+	}{
+		{"", CallerLimitOff, false},
+		{"off", CallerLimitOff, false},
+		{"log", CallerLimitLog, false},
+		{"flag", CallerLimitFlag, false},
+		{"true", "", true},
+		{"1", "", true},
+		{"enforce", "", true},
+		{"Log", "", true},
+	} {
+		t.Setenv(k, tc.raw)
+		got, err := callerLimitMode()
+		if (err != nil) != tc.wantErr || got != tc.want {
+			t.Errorf("%q: %q, %v; want %q, error %v", tc.raw, got, err, tc.want, tc.wantErr)
+		}
+	}
+}
+
+// The caller limit's enforce deadline is the app's TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: 500 ms
+// unset, an integer from 1 to 1000 otherwise.
+func TestCallerLimitDeadline(t *testing.T) {
+	const k = "TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS"
+	for _, tc := range []struct {
+		raw     string
+		want    int64
+		wantErr bool
+	}{
+		{"", 500, false},
+		{"1", 1, false},
+		{"1000", 1000, false},
+		{"1001", 0, true},
+		{"0", 0, true},
+		{"x", 0, true},
+	} {
+		t.Setenv(k, tc.raw)
+		got, err := callerLimitDeadline()
+		if (err != nil) != tc.wantErr || got.Milliseconds() != tc.want {
+			t.Errorf("%q: %v, %v; want %d ms, error %v", tc.raw, got, err, tc.want, tc.wantErr)
+		}
+	}
+}

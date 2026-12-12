@@ -213,7 +213,10 @@ func TRPCEntryLabels(r *http.Request) (entry, session string) {
 }
 
 // countTRPCEntry counts r on Metrics.TRPCEntry, then runs h.
+//
+// Every public tRPC route is also under the caller rate limit (withCallerLimit), inside the count.
 func (s *Server) countTRPCEntry(endpoint string, h http.Handler) http.Handler {
+	h = s.withCallerLimit(endpoint, h)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.Metrics != nil && s.Metrics.TRPCEntry != nil {
 			entry, session := TRPCEntryLabels(r)

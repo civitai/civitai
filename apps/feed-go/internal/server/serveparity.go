@@ -297,6 +297,9 @@ type parityReplay struct {
 	headers []v1models.Header
 	// viewer is the served request's viewer, for the eval capture (viewerKnown false: none observed,
 	// or the capture is off; viewerErr then the resolve's error, if one was observed).
+	// callerLimit is the served request's caller-limit state (nil: not counted here), whose count the
+	// replay takes back (callerRequest.replayed): the app counts the replay itself.
+	callerLimit *callerRequest
 	viewer      evalcorpus.Viewer
 	viewerKnown bool
 	viewerErr   error
@@ -345,6 +348,8 @@ func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, vi
 		trivial:  c.trivial,
 		cached:   c.cached,
 		headers:  slices.Clone(c.headers),
+		// The served call's caller-limit count, taken back when the replay is sent.
+		callerLimit: callerRequestOf(r.Context()),
 	}
 	if r.URL.User != nil {
 		u := *r.URL.User
@@ -508,6 +513,9 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 		req.Header.Del("If-Modified-Since")
 	}
 	req.Header.Set(ParityReplayHeader, "1")
+	// The app counts the replay against the caller rate limit: this service's count of the served call
+	// is taken back first (one count per call, and no 429 to an admitted call's replay).
+	rep.callerLimit.replayed(ctx)
 	rec := &replayRecorder{header: http.Header{}}
 	status := s.serveReplay(rec, s.Parity.upstream(rep.endpoint), req)
 	switch {
