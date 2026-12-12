@@ -294,6 +294,58 @@ export const canServeModel3DById = async (
   return !!row && canViewPoiModel(row.poi, row.userId, { id: userId });
 };
 
+/** For writes keyed by a 3D model's id: a deleted or unservable model answers as a missing one. */
+export const getWritableModel3DById = async (
+  id: number,
+  { userId, isModerator }: { userId?: number; isModerator?: boolean | null }
+) => {
+  const model3d = await dbRead.model3D.findUnique({
+    where: { id },
+    select: { id: true, userId: true, deletedAt: true },
+  });
+  if (
+    !model3d ||
+    model3d.deletedAt ||
+    !(await canServeModel3DById(id, { userId, isModerator: !!isModerator }))
+  )
+    throw throwNotFoundError(`No 3D model with id ${id}`);
+  return model3d;
+};
+
+/** `getWritableModel3DById` for a review: a review of a model it refuses answers as a missing one. */
+export const getWritableModel3DReviewById = async (
+  id: number,
+  { userId, isModerator }: { userId?: number; isModerator?: boolean | null }
+) => {
+  const review = await dbRead.model3DReview.findUnique({
+    where: { id },
+    select: { id: true, model3dId: true, model3d: { select: { deletedAt: true } } },
+  });
+  if (
+    !review ||
+    review.model3d.deletedAt ||
+    !(await canServeModel3DById(review.model3dId, { userId, isModerator: !!isModerator }))
+  )
+    throw throwNotFoundError(`No review with id ${id}`);
+  return review;
+};
+
+/** Counts a download only of a 3D model the viewer may reach. */
+export const trackModel3DDownload = async ({
+  id,
+  userId,
+  isModerator,
+  track,
+}: {
+  id: number;
+  userId?: number;
+  isModerator?: boolean;
+  track: Pick<Context['track'], 'file'>;
+}) => {
+  await getWritableModel3DById(id, { userId, isModerator });
+  return track.file({ type: 'Download', entityType: 'Model3D', entityId: id });
+};
+
 export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DById>>>;
 export const getModel3DById = async ({
   id,

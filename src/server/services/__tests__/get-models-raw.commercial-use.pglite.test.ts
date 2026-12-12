@@ -33,7 +33,7 @@ const NON_COMMERCIAL = nonCommercialBaseModels[0];
 const COMMERCIAL = 1; // stores {Image}, on SDXL
 const NC_LATEST = 2; // stores {Image}; its latest version is on a non-commercial base
 const NC_OLDER = 3; // stores {Image}; only an older version is on a non-commercial base
-const NONE = 4; // stores {None}, on SDXL
+const NONE = 4; // stores {None}, on SDXL; merges off with "different permissions on merges" still on
 const NC_DRAFT = 5; // stores {Image}; the non-commercial version is an unpublished Draft
 const NC_PRIVATE = 6; // stores {Image}; its latest version, Private, is on a non-commercial base
 
@@ -49,7 +49,8 @@ beforeAll(async () => {
       id int PRIMARY KEY, "nsfwLevel" int DEFAULT 0, name text, "sfwName" text, "coverImageId" int, "sfwCoverImageId" int,
       type text, "sfwOnly" bool DEFAULT false, nsfw bool DEFAULT false,
       "createdAt" timestamp DEFAULT now(), "publishedAt" timestamp DEFAULT now(),
-      locked bool DEFAULT false, meta jsonb, "allowCommercialUse" "CommercialUse"[]
+      locked bool DEFAULT false, meta jsonb, "allowCommercialUse" "CommercialUse"[],
+      "allowDerivatives" bool DEFAULT true, "allowDifferentLicense" bool DEFAULT true
     );
     CREATE TABLE "ModelMetric" (
       "modelId" int PRIMARY KEY, "userId" int DEFAULT 1, "lastVersionAt" timestamp DEFAULT now(),
@@ -67,6 +68,7 @@ beforeAll(async () => {
     INSERT INTO "Model" (id, name, "allowCommercialUse") VALUES
       (${COMMERCIAL}, 'a', '{Image}'), (${NC_LATEST}, 'b', '{Image}'), (${NC_OLDER}, 'c', '{Image}'),
       (${NONE}, 'd', '{None}'), (${NC_DRAFT}, 'e', '{Image}'), (${NC_PRIVATE}, 'f', '{Image}');
+    UPDATE "Model" SET "allowDerivatives" = false WHERE id = ${NONE};
     INSERT INTO "ModelMetric" ("modelId") SELECT id FROM "Model";
     INSERT INTO "ModelVersion" (id, "modelId", status, index, "baseModel") VALUES
       (10, ${COMMERCIAL}, 'Published', 0, 'SDXL 1.0'),
@@ -142,5 +144,16 @@ describe('getModelsRaw with allowCommercialUse', () => {
     expect(await feedIds({ allowCommercialUse: ['Image'] })).toContain(NC_PRIVATE);
     capturedQueries.length = 0;
     expect(await feedIds({ allowCommercialUse: ['Image'], ids: [NC_PRIVATE] })).toEqual([]);
+  });
+});
+
+// The model page and search show that term off while merges are off, whatever is stored.
+describe('getModelsRaw with allowDifferentLicense', () => {
+  it('leaves out a model whose merges are off', async () => {
+    expect(await feedIds({ allowDifferentLicense: true })).not.toContain(NONE);
+  });
+
+  it('counts that model as requiring the same permissions on merges', async () => {
+    expect(await feedIds({ allowDifferentLicense: false })).toEqual([NONE]);
   });
 });

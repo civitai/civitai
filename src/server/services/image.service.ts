@@ -471,6 +471,7 @@ import {
 } from '~/server/services/knights/sources';
 import { readUserIdByUsernameViaKysely } from '~/server/services/hot-reads-6.reads';
 import { hotReads13On, int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
+import { restrictedPostWhere } from '~/server/services/post-detail-access';
 import { MetricService } from '../../../event-engine-common/services/metrics';
 import { cacheKeys } from '../../../event-engine-common/utils/cache-keys';
 import type { ImageMetrics } from '../../../event-engine-common/types/metric-types';
@@ -2992,6 +2993,19 @@ const feedHydrateDatapacketRescueCounter = registerCounterWithLabels({
 });
 const IDS_EMPTY_LOG_INTERVAL_MS = 10_000;
 let idsEmptyLoggedAt = 0;
+/** A feed scoped to a 3D model the viewer cannot reach by id (`canServeModel3DById`) is empty. */
+async function model3dGalleryRefused(
+  model3dId: number | undefined,
+  viewer: { id?: number; isModerator: boolean }
+) {
+  if (!model3dId) return false;
+  const { canServeModel3DById } = await model3dService();
+  return !(await canServeModel3DById(model3dId, {
+    userId: viewer.id,
+    isModerator: viewer.isModerator,
+  }));
+}
+
 function noteEmptyIdsPage(
   input: {
     ids?: number[];
@@ -3248,6 +3262,10 @@ const getAllImagesUncaptured = async (
     asModerator: input.asModerator,
     asOwner: input.asOwner,
   });
+  if (await model3dGalleryRefused(model3dId, { id: ownerId, isModerator })) {
+    noteEmptyIdsPage(input, 'model3d-not-served');
+    return { nextCursor: undefined, items: [] };
+  }
   // Moderators opting into the "pending review" collection filter get the same
   // unscanned-content visibility as the existing `pending` flag (nsfwLevel = 0 allowed).
   const effectivePending = pending || (isModerator && !!pendingReviewOnly);
@@ -4547,6 +4565,8 @@ export const getAllImagesIndex = async (
 
   const prepared = await prepareImageFeedRequest(input, viewer);
   if (prepared.blocked) return { nextCursor: undefined, items: [] };
+  if (await model3dGalleryRefused(input.model3dId, viewer))
+    return { nextCursor: undefined, items: [] };
   const { userId } = prepared;
   if (input.username && userId === undefined) throw throwNotFoundError('User not found');
 
@@ -9352,15 +9372,25 @@ export async function queueImageSearchIndexUpdate({
   }
 }
 
-export async function getPostDetailByImageId({ imageId }: { imageId: number }) {
+/**
+ * The title and detail of an image's post, or null. A Private or ToS-removed post answers null to
+ * anyone but its owner and moderators (`restrictedPostWhere`, the rule `getPostDetail` applies).
+ */
+export async function getPostDetailByImageId({
+  imageId,
+  viewer,
+}: {
+  imageId: number;
+  viewer: { id: number; isModerator?: boolean } | undefined;
+}) {
   const image = await dbRead.image.findUnique({
     where: { id: imageId },
     select: { postId: true },
   });
   if (!image || !image.postId) return null;
 
-  const post = await dbRead.post.findUnique({
-    where: { id: image.postId },
+  const post = await dbRead.post.findFirst({
+    where: { id: image.postId, ...restrictedPostWhere(viewer) },
     select: { title: true, detail: true },
   });
   if (!post) return null;

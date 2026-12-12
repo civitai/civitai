@@ -483,6 +483,7 @@ async function onPrivateOrRemovedPost(comment: { entityType: string; entityId: n
     where: { id: postId },
     select: { availability: true, tosViolation: true },
   });
+  // The restricted-post rule; its owner is post-detail-access.ts (`canViewRestrictedPost`).
   return !!post && (post.availability === Availability.Private || post.tosViolation);
 }
 

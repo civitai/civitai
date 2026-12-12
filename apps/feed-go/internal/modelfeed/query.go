@@ -617,7 +617,8 @@ func (q *PageQuery) Build() (SQL, error) {
 		and = append(and, `m."allowDerivatives" = `+b.arg(*q.AllowDerivatives))
 	}
 	if q.AllowDifferentLicense != nil {
-		and = append(and, `m."allowDifferentLicense" = `+b.arg(*q.AllowDifferentLicense))
+		// Keep in sync with getModelsRaw: the term means nothing while merges are off.
+		and = append(and, `(m."allowDifferentLicense" AND m."allowDerivatives") = `+b.arg(*q.AllowDifferentLicense))
 	}
 	if q.AllowNoCredit != nil {
 		and = append(and, `m."allowNoCredit" = `+b.arg(*q.AllowNoCredit))

@@ -299,6 +299,46 @@ func TestV1ModelsServeCredentialSwitch(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL and FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD default off, read
+// apart from each other and from the list's FEED_GO_V1_MODELS_SERVE_CREDENTIAL, and are refused at
+// startup without the route's switch (and the credential one without FEED_GO_BEARER_AUTH).
+func TestV1ModelVersionsSwitches(t *testing.T) {
+	t.Setenv("FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL", "")
+	t.Setenv("FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD", "")
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", "")
+	if c := LoadV1Models(); c.ModelVersionsServeCredential || c.ModelVersionsAnswerMethod {
+		t.Fatal("unset reads as on")
+	}
+	t.Setenv("FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL", "true")
+	if c := LoadV1Models(); !c.ModelVersionsServeCredential || c.ModelVersionsAnswerMethod || c.ServeCredential {
+		t.Fatalf("credential=true reads %+v", c)
+	}
+	t.Setenv("FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL", "")
+	t.Setenv("FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD", "true")
+	if c := LoadV1Models(); c.ModelVersionsServeCredential || !c.ModelVersionsAnswerMethod {
+		t.Fatalf("method=true reads %+v", c)
+	}
+	for _, c := range []struct {
+		cred, method, serve, keys bool
+		refusal                   string // "" = starts
+	}{
+		{false, false, false, false, ""},
+		{true, false, true, true, ""},
+		{false, true, true, false, ""},
+		{true, false, true, false, "FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL is on without FEED_GO_BEARER_AUTH"},
+		{true, false, false, true, "FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL is on without FEED_GO_SERVE_V1_MODEL_VERSIONS"},
+		{false, true, false, false, "FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD is on without FEED_GO_SERVE_V1_MODEL_VERSIONS"},
+	} {
+		err := V1Models{ModelVersionsServeCredential: c.cred, ModelVersionsAnswerMethod: c.method, ServeModelVersions: c.serve}.Validate(c.keys)
+		switch {
+		case c.refusal == "" && err != nil:
+			t.Errorf("%+v: %v, want it to start", c, err)
+		case c.refusal != "" && (err == nil || !strings.Contains(err.Error(), c.refusal)):
+			t.Errorf("%+v: %v, want the refusal %q", c, err, c.refusal)
+		}
+	}
+}
+
 // FEED_GO_V1_MODELS_SERVE_SESSION_ANON defaults off, reads as the other switches do and apart from
 // FEED_GO_V1_MODELS_SERVE_CREDENTIAL, and is refused at startup without FEED_GO_SERVE_V1_MODELS (the
 // public route computes nothing) with its own message; it needs no key resolver.

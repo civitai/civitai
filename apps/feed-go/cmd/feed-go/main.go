@@ -1118,6 +1118,7 @@ func run(log *slog.Logger) error {
 		DB:       pool,
 		Cache:    &feed.QueryCache{Redis: cache, Prefix: cfg.CacheKeyPrefix, Enabled: cfg.ImageQueryCache},
 		Hydrator: sources,
+		Model3Ds: sources,
 		Gallery:  &feed.GalleryStore{Cache: cache, Prefix: cfg.CacheKeyPrefix, DB: pool},
 		Addons:   addons,
 		Blocked:  blocked,
@@ -1506,6 +1507,10 @@ func run(log *slog.Logger) error {
 				ServePrice:            mc.ServePrice,
 				ServeDownloadable:     mc.ServeDownloadable,
 				ServeDescriptionOwner: mc.ServeDescriptionOwner,
+				// A lone empty baseModels, followed with no user, fromPlatform (off: the old fallback).
+				ServeBaseModelsEmpty:   mc.ServeBaseModelsEmpty,
+				ServeFollowedSignedOut: mc.ServeFollowedSignedOut,
+				ServeFromPlatform:      mc.ServeFromPlatform,
 				// Number()-spelled ids, lenient percent-decoding, the `[id]` segment's schema (off: the old fallback).
 				ServeIDsNumber:     mc.ServeIDsNumber,
 				ServeQueryEncoding: mc.ServeQueryEncoding,
@@ -1875,6 +1880,9 @@ func run(log *slog.Logger) error {
 		ServeV1Models:  mc.Serve,
 		// FEED_GO_SERVE_V1_MODEL_VERSIONS: `GET /api/v1/model-versions/{id}` (DESIGN.md §37).
 		ServeV1ModelVersions: mc.ServeModelVersions,
+		// FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL / _ANSWER_METHOD: its callers and methods (§37.5).
+		V1ModelVersionsServeCredential: mc.ModelVersionsServeCredential,
+		V1ModelVersionsAnswerMethod:    mc.ModelVersionsAnswerMethod,
 		// FEED_GO_V1_MODELS_SERVE_ORIGIN: `[id]`'s Origin, with the app's block-app allow-list.
 		V1ModelsServeOrigin: mc.ServeOrigin,
 		BlockOrigins:        blockOrigins,
@@ -1897,7 +1905,9 @@ func run(log *slog.Logger) error {
 		V1ModelsServeBearerWithCookie: mc.ServeBearerWithCookie,
 		// FEED_GO_V1_MODELS_SERVE_OWN_LIST: the list's own lists, with the app's REST_SCOPE_ENFORCE.
 		V1ModelsServeOwnList: mc.ServeOwnList,
-		RestScopeEnforce:     mc.RestScopeEnforce,
+		// FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION: an own list from a credential with no session.
+		V1ModelsAnswerKeyOwnListNoSession: mc.AnswerKeyOwnListNoSession,
+		RestScopeEnforce:                  mc.RestScopeEnforce,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,

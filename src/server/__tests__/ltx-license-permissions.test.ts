@@ -64,7 +64,7 @@ describe('LTX same-license base models', () => {
   // The whitelist, not a spot-check. Adding `requiresSameLicense` to any other licence —
   // e.g. apache 2.0, which dozens of base models share — would wrongly tell visitors that
   // licence binds merges. Enumerating a couple of unrelated names misses that.
-  it('locks exactly the base models whose licence requires it, and no others', () => {
+  it('marks exactly the base models whose licence requires it, and no others', () => {
     expect([...sameLicenseBaseModels].sort()).toEqual(
       [...AUG_TEXT, ...FLUX_KOMMUNITY, ...FLUX_NC, ...OTHER_SAME].sort()
     );
