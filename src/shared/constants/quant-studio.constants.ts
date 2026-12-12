@@ -1,6 +1,6 @@
 /** Client-safe: imported by the model page as well as the server. */
 
-/** Flipt flag keys, shared with apps/quant-studio. */
+/** Flipt flag keys for Quant Studio. */
 export const QUANT_STUDIO_FLIPT_FLAG = 'quantStudio';
 export const QUANT_STUDIO_SHARE_FLIPT_FLAG = 'quantStudioShare';
 

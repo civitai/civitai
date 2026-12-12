@@ -237,6 +237,7 @@ export async function sweepQuantShares() {
   const due = await dbRead.quantShare.findMany({
     where: { status: 'available', expiresAt: { lt: new Date(now) } },
     select: { id: true, workflowId: true },
+    orderBy: { expiresAt: 'asc' },
     take: 500,
   });
   let expired = 0;
