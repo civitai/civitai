@@ -1504,6 +1504,15 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		}
 		return &InfiniteAnswer{Value: v, Trivial: true}, nil
 	}
+	if served, err := model3dServed(ctx, d.Model3Ds, in.Model3DID, viewer); err != nil {
+		return nil, err
+	} else if !served {
+		v := superjson.Object{{Key: "nextCursor", Val: superjson.Undefined{}}, {Key: "items", Val: []any{}}}
+		if !useIndex {
+			v = append(v, superjson.Field{Key: "source", Val: "db"})
+		}
+		return &InfiniteAnswer{Value: v, Trivial: true}, nil
+	}
 	userID := in.UserID
 	if userID == 0 && in.Username != "" {
 		id, found, err := d.Sources.UserIDByUsername(ctx, in.Username)
