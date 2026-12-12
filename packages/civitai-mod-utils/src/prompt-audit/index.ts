@@ -313,7 +313,9 @@ export function includesInappropriate(
   }
 
   if (includesPoi(prompt)) return 'poi';
-  if (includesMinor(prompt, input.negativePrompt)) return 'minor';
+  if (includesMinorAge(input.prompt).found || includesMinor(prompt, input.negativePrompt)) {
+    return 'minor';
+  }
   return false;
 }
 // #endregion
