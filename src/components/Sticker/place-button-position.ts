@@ -320,3 +320,98 @@ export function placeButtonLift(box: Box, flipped: boolean, tray: Box | null, cl
   if (!limits.length) return 0;
   return Math.max(0, Math.ceil(box.bottom - Math.min(...limits)));
 }
+
+/** The overlap of `base` with every box in `boxes`: the part of the screen a sticker can be seen in. */
+export const intersectBoxes = (base: Box, boxes: Box[]): Box =>
+  boxes.reduce(
+    (box, next) => ({
+      top: Math.max(box.top, next.top),
+      bottom: Math.min(box.bottom, next.bottom),
+      left: Math.max(box.left, next.left),
+      right: Math.min(box.right, next.right),
+    }),
+    base
+  );
+
+/** Kept between the chrome and the edge of the screen or the tray. */
+const BESIDE_MARGIN = 8;
+
+/**
+ * Where the chrome goes when it sits BESIDE the sticker rather than under it (a
+ * Tree Farm ornament): in viewport px, for a `position: fixed` cluster portalled
+ * out of the card, so the card's `overflow: hidden` cannot cut it off.
+ *
+ * Right of the sticker, or left when the right runs off the screen; the side it
+ * is on now is kept while it still fits, so a drag across the middle does not
+ * swap it back and forth. When neither fits it takes the roomier one and is
+ * pushed back on screen, over the sticker: cut off is worse than overlapping.
+ * Vertically centred on the sticker and held inside `visible` and above the tray,
+ * so it never paints over the site header. `hidden` once the sticker's centre
+ * is out of view.
+ */
+export function besideChromePosition({
+  sticker,
+  cluster,
+  viewport,
+  visible,
+  tray,
+  rotation,
+  knobOffset,
+  outset,
+  gap,
+  side: current,
+}: {
+  /** The sticker's unrotated frame. */
+  sticker: Box;
+  /** The cluster's size. */
+  cluster: { width: number; height: number };
+  viewport: { width: number; height: number };
+  /** Where the sticker can be seen: every clipping ancestor and the viewport, intersected. */
+  visible: Box;
+  tray: Box | null;
+  rotation: number;
+  knobOffset: number;
+  outset: number;
+  gap: number;
+  side: 'left' | 'right';
+}): { left: number; top: number; side: 'left' | 'right'; hidden: boolean } {
+  const width = sticker.right - sticker.left;
+  const height = sticker.bottom - sticker.top;
+  const cx = sticker.left + width / 2;
+  const cy = sticker.top + height / 2;
+  const radians = (rotation * Math.PI) / 180;
+  // Half the rotated artwork's horizontal extent, handles and knob included.
+  const reach =
+    (width / 2 + outset) * Math.abs(Math.cos(radians)) +
+    (height / 2 + Math.max(knobOffset * height, outset)) * Math.abs(Math.sin(radians));
+
+  const min = BESIDE_MARGIN;
+  const max = viewport.width - BESIDE_MARGIN;
+  const at = {
+    right: cx + reach + gap,
+    left: cx - reach - gap - cluster.width,
+  };
+  const fits = {
+    right: at.right + cluster.width <= max,
+    left: at.left >= min,
+  };
+  const other = current === 'right' ? 'left' : 'right';
+  const side = fits[current]
+    ? current
+    : fits[other]
+    ? other
+    : max - (cx + reach) >= cx - reach - min
+    ? 'right'
+    : 'left';
+  const left = Math.min(Math.max(at[side], min), max - cluster.width);
+
+  const bottom = Math.min(
+    visible.bottom,
+    tray && left < tray.right && left + cluster.width > tray.left ? tray.top : Infinity
+  );
+  const top = Math.max(
+    visible.top + BESIDE_MARGIN,
+    Math.min(cy - cluster.height / 2, bottom - BESIDE_MARGIN - cluster.height)
+  );
+  return { left, top, side, hidden: cy < visible.top || cy > bottom };
+}
