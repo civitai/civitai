@@ -108,15 +108,20 @@ export const checkDepositOutcome = async (
   const paid = event.actually_paid;
   if (!paid || paid <= 0 || !event.pay_currency)
     return { ok: false, reason: 'paid_value_unknown', paidUsd: null };
-  // Priced from 1 unit: NP /estimate errors below its per-currency minimum, which dust is under.
-  const estimate = await nowpaymentsCaller.getPriceEstimate({
-    amount: 1,
-    currency_from: event.pay_currency,
-    currency_to: 'usd',
-  });
-  const unitUsd = Number(estimate?.estimated_amount);
-  if (!Number.isFinite(unitUsd) || unitUsd <= 0)
-    throw new Error(`No USD rate from NowPayments for ${event.pay_currency}`);
+  const currency = event.pay_currency;
+  const usdPerUnit = async (amount: number) => {
+    const estimate = await nowpaymentsCaller.getPriceEstimate({
+      amount,
+      currency_from: currency,
+      currency_to: 'usd',
+    });
+    const usd = Number(estimate?.estimated_amount);
+    return Number.isFinite(usd) && usd > 0 ? usd / amount : null;
+  };
+  // NP /estimate errors below a per-currency minimum amount: dust is under it, and so is 1 unit
+  // of a low-value coin. One of the two clears it.
+  const unitUsd = (await usdPerUnit(paid)) ?? (paid !== 1 ? await usdPerUnit(1) : null);
+  if (!unitUsd) throw new Error(`No USD rate from NowPayments for ${currency}`);
   const paidUsd = paid * unitUsd;
   if ((event.outcome_amount ?? 0) > paidUsd * OUTCOME_MAX_RATIO_TO_PAID + OUTCOME_SLACK_USD)
     return { ok: false, reason: 'outcome_exceeds_paid', paidUsd };

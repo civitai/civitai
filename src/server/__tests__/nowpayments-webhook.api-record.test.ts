@@ -93,7 +93,10 @@ const USD_PER_UNIT: Record<string, number> = {
   ethbase: 562,
   pyusd: 1,
   usdtbsc: 1,
+  shib: 0.00001,
 };
+/** Amounts /estimate refuses under: dust, and 1 unit of a low-value coin. */
+const MIN_ESTIMATE: Record<string, number> = { ethbase: 0.0001, shib: 100_000 };
 
 const PAYMENT_ID = 12345;
 const ROW = BigInt(PAYMENT_ID);
@@ -182,7 +185,9 @@ beforeEach(() => {
   caller.getPriceEstimate
     .mockReset()
     .mockImplementation(async ({ amount, currency_from, currency_to }) =>
-      USD_PER_UNIT[currency_from] && currency_to === 'usd'
+      USD_PER_UNIT[currency_from] &&
+      currency_to === 'usd' &&
+      amount >= (MIN_ESTIMATE[currency_from] ?? 0)
         ? {
             currency_from,
             currency_to,
@@ -754,6 +759,7 @@ const OVERPAID: [string, number, number][] = [
   ['btc', 0.00676017, 313.331233],
   ['pyusd', 254.98, 251.722253],
   ['usdtbsc', 80, 79.03],
+  ['shib', 2_000_000, 19.7],
 ];
 
 describe('nowpayments webhook: an outcome far above what was paid', () => {
@@ -845,6 +851,18 @@ describe('nowpayments webhook: an outcome far above what was paid', () => {
 
     expect(grantBuzzPurchase).toHaveBeenCalledWith(expect.objectContaining({ amount: 136_500 }));
     expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+  });
+
+  // The margin #12408 set: hold above 1.5x the USD value paid plus $5 ($35 on $20 paid).
+  it.each([
+    [34.9, 'finished'],
+    [35.1, 'held'],
+  ])('settles 20 USDT paid at a %s outcome as %s', async (outcome, status) => {
+    pays('usdtbsc', 20, outcome);
+
+    await deliver(ipn());
+
+    expect(deposits.get(ROW)).toMatchObject({ status });
   });
 
   it.each(OVERPAID)('credits a %s deposit of %s settled at %s', async (...row) => {
