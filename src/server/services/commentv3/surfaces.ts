@@ -356,7 +356,12 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
   },
   appListing: {},
   postText: {
-    assertVisible: async (textId, ctx) => void (await assertPostTextVisible(textId, ctx)),
+    // Where `post.get` serves the text, and the post's own thread is readable (a ToS-removed or
+    // Private post's text threads are its owner's and moderators' only).
+    assertVisible: async (textId, ctx) => {
+      const { postId } = await assertPostTextVisible(textId, ctx);
+      await assertPostCommentsVisible(postId, ctx);
+    },
     assertWritable: async (textId, ctx) => {
       const text = await dbRead.postText.findUnique({
         where: { id: textId },
