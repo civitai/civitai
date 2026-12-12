@@ -306,3 +306,46 @@ describe('ModelUpsertForm from a template', () => {
     expect(mutate.mock.calls[0][0].templateId).toBe(2237711);
   });
 });
+
+describe('ModelUpsertForm sfwOnly under minor and an actual person', () => {
+  async function savedSfwOnly() {
+    await page.getByRole('button', { name: 'Save' }).click();
+    await vi.waitFor(() => expect(mutate).toHaveBeenCalledTimes(1), { timeout: 5000 });
+    return mutate.mock.calls[0][0].sfwOnly as boolean;
+  }
+
+  test('unticking minor gives back the creator’s sfwOnly off', async () => {
+    renderForm({ sfwOnly: false });
+    await minorBox().click();
+    await expect.element(sfwOnlyBox()).toBeChecked();
+    await minorBox().click();
+
+    expect(await savedSfwOnly()).toBe(false);
+  });
+
+  test('answering No to an actual person keeps the creator’s sfwOnly on', async () => {
+    renderForm({ sfwOnly: true });
+    await poiRadio('Yes').click();
+    await poiRadio('No').click();
+
+    expect(await savedSfwOnly()).toBe(true);
+  });
+
+  test('unticking minor keeps sfwOnly while an actual person is still depicted', async () => {
+    renderForm({ sfwOnly: false });
+    await poiRadio('Yes').click();
+    await minorBox().click();
+    await minorBox().click();
+
+    expect(await savedSfwOnly()).toBe(true);
+  });
+
+  test('control: the creator’s own untick of sfwOnly is what minor gives back', async () => {
+    renderForm({ sfwOnly: true });
+    await sfwOnlyBox().click();
+    await minorBox().click();
+    await minorBox().click();
+
+    expect(await savedSfwOnly()).toBe(false);
+  });
+});

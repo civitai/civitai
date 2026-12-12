@@ -400,6 +400,8 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
   // from the moderator using the field itself. RHF's watch `type` cannot: once any field has had a
   // change event, `type: 'change'` stays in its form state and rides on every later setValue.
   const settingDerivedValue = useRef(false);
+  // The creator's own choice, which minor, an actual person and private override only while set.
+  const ownSfwOnly = useRef(defaultValues.sfwOnly ?? false);
   const setDerivedValue: typeof form.setValue = (...args) => {
     settingDerivedValue.current = true;
     try {
@@ -407,6 +409,12 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
     } finally {
       settingDerivedValue.current = false;
     }
+  };
+  const syncSfwOnly = (next: { minor?: boolean; poi?: string; availability?: Availability }) => {
+    const values = { ...form.getValues(), ...next };
+    if (values.minor || values.poi === 'true' || values.availability === Availability.Private)
+      setDerivedValue('sfwOnly', true);
+    else if (!isLocked('sfwOnly')) setDerivedValue('sfwOnly', ownSfwOnly.current);
   };
 
   useEffect(() => {
@@ -801,7 +809,7 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
                   )}
                   onChange={(value) => {
                     setDerivedValue('nsfw', value === 'true' ? false : undefined);
-                    setDerivedValue('sfwOnly', minor ? true : value === 'true');
+                    syncSfwOnly({ poi: value });
                   }}
                 >
                   <Group mt="xs">
@@ -837,17 +845,21 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
                   disabled={isLocked('minor') || nsfw}
                   description={isLockedDescription('minor')}
                   onChange={(event) => {
-                    if (event.target.checked) {
-                      setDerivedValue('nsfw', false);
-                      setDerivedValue('sfwOnly', true);
-                    }
+                    if (event.target.checked) setDerivedValue('nsfw', false);
+                    syncSfwOnly({ minor: event.target.checked });
                   }}
                 />
                 <InputCheckbox
                   name="sfwOnly"
                   label="Cannot be used for NSFW generation"
                   disabled={isLocked('sfwOnly') || nsfw || minor || poi === 'true' || isPrivate}
-                  description={isLockedDescription('sfwOnly')}
+                  description={isLockedDescription(
+                    'sfwOnly',
+                    "Also limits this model's public showcase and search preview to PG and PG-13 images."
+                  )}
+                  onChange={(event) => {
+                    ownSfwOnly.current = event.target.checked;
+                  }}
                 />
               </Stack>
             </Paper>
@@ -912,8 +924,7 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
 
                   const value = selected as Availability;
                   const isPrivate = value === Availability.Private;
-                  // Set sfwOnly if private
-                  setDerivedValue('sfwOnly', isPrivate);
+                  syncSfwOnly({ availability: value });
 
                   if (isPrivate) {
                     // Open automatic configurator modal:
