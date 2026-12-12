@@ -156,7 +156,7 @@ type AcceptedToken = { credential: AcceptedCredential; secret: Buffer };
  * secret would turn every wrapped endpoint into an open one, which is the opposite of the
  * fail-closed behaviour the 503 below exists to provide.
  */
-function acceptedTokens(request: RequestLine): AcceptedToken[] {
+function credentialValues(): (credential: AcceptedCredential) => string {
   // Read by literal property rather than `env[credential]`: `$env/dynamic/private` is the deployment
   // surface, and a literal keeps each variable greppable from the manifests that inject it. The
   // Record type is what forces this map to grow when ACCEPTED_CREDENTIALS does — adding a name there
@@ -170,7 +170,18 @@ function acceptedTokens(request: RequestLine): AcceptedToken[] {
     MOD_CASE_ACT_TOKEN: env.MOD_CASE_ACT_TOKEN,
     XGUARD_INBOUND_TOKEN: env.XGUARD_INBOUND_TOKEN,
   };
-  const valueOf = (credential: AcceptedCredential) => (values[credential] ?? '').trim();
+  return (credential) => (values[credential] ?? '').trim();
+}
+
+/** The accepted credentials configured with exactly this (trimmed, non-empty) value. Names only. */
+export function credentialsWithValue(value: string): AcceptedCredential[] {
+  const valueOf = credentialValues();
+  const wanted = value.trim();
+  return wanted ? ACCEPTED_CREDENTIALS.filter((c) => valueOf(c) === wanted) : [];
+}
+
+function acceptedTokens(request: RequestLine): AcceptedToken[] {
+  const valueOf = credentialValues();
   return inScope(request)
     .map((credential) => ({ credential, value: valueOf(credential) }))
     .filter(({ value }) => value.length > 0)

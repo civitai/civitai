@@ -569,8 +569,8 @@ export const serverSchema = z
     // fallback to WEBHOOK_TOKEN has to stay. (Named for the value, not for the direction of any one
     // caller: it is one secret, and the sibling jobs that call in already use this name.)
     MOD_INBOUND_TOKEN: z.string().optional(),
-    // Signs this app's moderator-app calls; the moderator app requires the signature on actions that
-    // name an acting moderator once it holds the same key.
+    // Signs this app's moderator-app calls; the moderator app refuses actions that name an acting
+    // moderator unless they carry it. Unset here, those calls fail.
     MOD_ACTOR_SIGNING_KEY: z.string().optional(),
     // The moderator app's scoped credential for the public takedown request actions only. Unset, the
     // /requests pages say the forms are unavailable.

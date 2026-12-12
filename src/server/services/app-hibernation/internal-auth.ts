@@ -7,22 +7,11 @@ import {
 } from '@civitai/shared/request-signing';
 
 /**
- * Request signing for `/api/internal/app-hibernation/*`, the routes the sandbox service calls, in the
- * scheme of `@civitai/shared/request-signing`.
+ * Request signing for `/api/internal/app-hibernation/*`, the routes the sandbox service calls: the
+ * `@civitai/shared/request-signing` scheme, carried in {@link HIBERNATION_HEADERS}.
  *
- * The caller sends two headers:
- *   x-hibernation-timestamp  unix seconds
- *   x-hibernation-signature  `v1=` + hex HMAC-SHA256(secret, canonical string)
- * and the canonical string is
- *   v1 \n METHOD \n PATH \n TIMESTAMP \n hex sha256(raw body)
- * PATH is the route's own path (no query), so a signature for one route is refused by another.
- *
- * Several secrets may be accepted at once (the current one and the previous one, during a
- * rotation); a signature made with any of them verifies.
- *
- * A request is accepted only when the signature matches and the timestamp is within
- * {@link SIGNATURE_WINDOW_SECONDS} of now. A request replayed inside the window repeats a call that is idempotent anyway: a retried `begin`
- * answers the same keys, and a retried `commit` the same receipt.
+ * A request replayed inside {@link SIGNATURE_WINDOW_SECONDS} repeats a call that is idempotent anyway:
+ * a retried `begin` answers the same keys, and a retried `commit` the same receipt.
  */
 
 export { canonicalRequest, SIGNATURE_WINDOW_SECONDS };
