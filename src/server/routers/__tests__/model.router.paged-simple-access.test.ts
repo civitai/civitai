@@ -19,7 +19,7 @@ const ctx = (user: object | null) =>
 
 const member = { id: 41, isModerator: false, muted: false, onboarding: OnboardingSteps.Buzz };
 
-describe('model.getAllPagedSimple access', () => {
+describe('model.getAllPagedSimple access (moderator-only, #12445)', () => {
   it('refuses a signed-out caller', async () => {
     await expect(
       modelRouter.createCaller(ctx(null)).getAllPagedSimple({ limit: 10 })
