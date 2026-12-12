@@ -1,7 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import type { Actions, PageServerLoad } from './$types';
-import { db } from '$lib/server/db/db';
 import { accountChooserTotal } from '$lib/server/metrics';
 import { getDeviceId } from '$lib/server/auth/device';
 import { listChooserAccounts, switchToLinkedAccount } from '$lib/server/auth/account-switch';
@@ -20,7 +19,6 @@ import {
 import { isAppBlockOauthClientId } from '$lib/server/oauth/block-guard';
 import { buildPostLoginOriginCheck } from '$lib/server/oauth/first-party';
 import { resolveClientLite } from '$lib/server/oauth/model';
-import { parsePrompt } from '$lib/server/oauth/prompt';
 import { redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 
 // "Choose an account": the accounts signed in on this browser, to pick one for an app (reached from
@@ -33,12 +31,18 @@ import { redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 
 type ChooserRequest =
   | { kind: 'switch'; returnUrl: string }
-  | { kind: 'app'; params: Record<string, string>; clientId: string; appName: string }
+  | {
+      kind: 'app';
+      params: Record<string, string>;
+      clientId: string;
+      redirectUri: string;
+      appName: string;
+    }
   | { kind: 'invalid' };
 
 /**
- * What the page was opened for. An app request must name a client whose redirect_uri is registered and
- * that won't show the consent screen (those apps pick on the consent page instead).
+ * What the page was opened for. An app request must name a first-party client whose redirect_uri is
+ * registered and that has no consent screen (registered apps pick on their consent page instead).
  */
 async function readChooserRequest(
   source: Iterable<[string, FormDataEntryValue]>
@@ -55,30 +59,16 @@ async function readChooserRequest(
   if (
     !client ||
     !redirectUriMatches(client.redirectUris, redirectUri) ||
-    !choosesOnHub(client, redirectUri, parsePrompt(authorize.prompt))
+    !choosesOnHub(client, redirectUri)
   )
     return { kind: 'invalid' };
   return {
     kind: 'app',
     params: withoutSelectAccount(authorize),
     clientId,
-    appName: await appName(client.isFirstParty, clientId, redirectUri),
+    redirectUri,
+    appName: new URL(redirectUri).host,
   };
-}
-
-async function appName(
-  isFirstParty: boolean,
-  clientId: string,
-  redirectUri: string
-): Promise<string> {
-  const host = new URL(redirectUri).host;
-  if (isFirstParty) return host;
-  const row = await db
-    .selectFrom('OauthClient')
-    .select(['name'])
-    .where('id', '=', clientId)
-    .executeTakeFirst();
-  return row?.name ?? host;
 }
 
 /** The add-account sign-in, used when the chooser is off. */
@@ -147,6 +137,7 @@ export const actions: Actions = {
         deviceId,
         targetUserId,
         clientId: chooser.clientId,
+        redirectUri: chooser.redirectUri,
       });
       if (!picked.ok && 'retryAfter' in picked)
         return fail(429, { pickError: 'retry' as const, retryAfter: picked.retryAfter });

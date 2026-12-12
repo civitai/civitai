@@ -5,7 +5,8 @@ import { resolveSwitchTarget } from '../auth/account-switch';
 import { clearChooserAuthz, issueChooserAuthz } from '../auth/pending-authz';
 import { consumeRateLimit } from '../auth/rate-limit';
 import { isUnconfirmedSession } from '../auth/unconfirmed-session';
-import { isSkipConsentRedirectUri } from './redirect-uri';
+import { resolveClientLite } from './model';
+import { isSkipConsentRedirectUri, redirectUriMatches } from './redirect-uri';
 import { parsePrompt } from './prompt';
 
 // Flag for the hub's "Choose an account" page (/choose), read for the signed-in principal. Off, /choose
@@ -25,16 +26,14 @@ export function skipsConsentScreen(
 }
 
 /**
- * Whether /authorize sends this client's prompt=select_account to the hub chooser: it shows no consent screen
- * after the pick. A registered app that also asks for prompt=consent picks on the consent page instead, since a
- * pick spent by /authorize on the way to the consent screen would be lost there.
+ * Whether /authorize sends this client's prompt=select_account to the hub chooser: a first-party app with no
+ * consent screen. A registered app picks on its consent page, which switches the hub session.
  */
 export function choosesOnHub(
   client: { isFirstParty: boolean; skipConsent: boolean; redirectUris: string[] },
-  redirectUri: string,
-  prompt: Set<string>
+  redirectUri: string
 ): boolean {
-  return skipsConsentScreen(client, redirectUri) && (client.isFirstParty || !prompt.has('consent'));
+  return client.isFirstParty && skipsConsentScreen(client, redirectUri);
 }
 
 /** The authorize request with `select_account` taken out of its prompt, so going back to /authorize can't loop. */
@@ -76,8 +75,9 @@ export type PickResult =
  * Pick `targetUserId` as the account client `clientId` signs in as, for this browser's hub session, without
  * touching that session. The session's own account needs no record (any earlier pick is dropped, so it isn't
  * spent instead); another account is recorded for /authorize. Refused, with nothing recorded, unless the
- * session is confirmed and not viewing as another user, within its pick allowance, and the target passes the switcher's membership rule and is
- * active, or when the record can't be written. `consentPage` also sends the pick to the consent page.
+ * session is confirmed and not viewing as another user, within its pick allowance, the client is a first-party
+ * app at this redirect_uri, and the target passes the switcher's membership rule and is active; or when the
+ * record can't be written.
  */
 export async function pickAccountForApp(opts: {
   cookies: Cookies;
@@ -85,9 +85,9 @@ export async function pickAccountForApp(opts: {
   deviceId: string | undefined;
   targetUserId: number;
   clientId: string;
-  consentPage?: boolean;
+  redirectUri: string;
 }): Promise<PickResult> {
-  const { cookies, locals, deviceId, targetUserId, clientId, consentPage } = opts;
+  const { cookies, locals, deviceId, targetUserId, clientId, redirectUri } = opts;
   const refuse = (status: number, outcome: string): PickResult => {
     accountChooserTotal.inc({ outcome });
     return { ok: false, status, outcome };
@@ -110,10 +110,13 @@ export async function pickAccountForApp(opts: {
     return { ok: true };
   }
   if (!deviceId) return refuse(403, 'pick_refused');
+  // Picks are for first-party apps only, read from the client registry here rather than from the caller.
+  const client = await resolveClientLite(clientId, redirectUri, 'authorize');
+  if (!client?.isFirstParty || !redirectUriMatches(client.redirectUris, redirectUri))
+    return refuse(403, 'not_first_party');
   const target = await resolveSwitchTarget(locals, deviceId, targetUserId);
   if (!target.ok) return refuse(target.status, 'pick_refused');
   const pick = { userId: targetUserId, clientId, principal, session };
-  if (!(await issueChooserAuthz(cookies, pick, { consentPage })))
-    return refuse(503, 'pick_refused');
+  if (!(await issueChooserAuthz(cookies, pick))) return refuse(503, 'pick_refused');
   return { ok: true };
 }

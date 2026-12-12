@@ -247,7 +247,9 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
       Object.entries(params).filter(([key]) => !APPROVAL_FIELDS.has(key))
     );
     if (isApproval) redirect(303, hubPath('/login/oauth/authorize', request));
-    if (await isChooserOn(locals)) redirect(303, hubPath('/choose', request));
+    // Only a first-party app picks on the chooser; a registered app chooses on its consent page.
+    if (await isChooserOn(locals))
+      redirect(303, hubPath(client.isFirstParty ? '/choose' : '/login/oauth/authorize', request));
     return failToClient('account_selection_required', 'Choose the account to sign in with again');
   }
 
@@ -355,7 +357,7 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   // (`lineage`). A pick, or a hand-off identity that isn't the session's, has already chosen.
   if (
     prompt.has('select_account') &&
-    choosesOnHub(client, redirectUri, prompt) &&
+    choosesOnHub(client, redirectUri) &&
     !lineage &&
     locals.user &&
     user.id === locals.user.id &&

@@ -47,9 +47,6 @@ const COOKIE_OPTS = {
   secure: isSecureCookie(),
   sameSite: 'lax' as const,
 };
-// The pick cookie is scoped to /authorize, which the consent page can't read; a consent-page pick is also set
-// at this path for peekChooserAuthz.
-const CONSENT_PAGE_PATH = '/login/oauth/authorize';
 
 const key = (id: string) => `${REDIS_SYS_KEYS.SESSION.PENDING_AUTHZ}:${id}` as const;
 
@@ -131,8 +128,7 @@ export interface ChooserAuthz {
  */
 export async function issueChooserAuthz(
   cookies: Cookies,
-  pick: { userId: number; clientId: string; principal: number; session: SessionClaims },
-  { consentPage = false }: { consentPage?: boolean } = {}
+  pick: { userId: number; clientId: string; principal: number; session: SessionClaims }
 ): Promise<boolean> {
   const { session } = pick;
   const family = familyId(session);
@@ -163,37 +159,12 @@ export async function issueChooserAuthz(
     return false;
   }
   cookies.set(PICK_COOKIE, id, { ...COOKIE_OPTS, maxAge: TTL_S });
-  if (consentPage)
-    cookies.set(PICK_COOKIE, id, { ...COOKIE_OPTS, path: CONSENT_PAGE_PATH, maxAge: TTL_S });
   accountChooserTotal.inc({ outcome: 'issued' });
   return true;
 }
 
-/**
- * The account picked for client `clientId` on the consent page, without spending the pick: its userId while
- * the pick is unspent and was made by the hub session presenting it, else null. Read on the consent page only.
- */
-export async function peekChooserAuthz(
-  cookies: Cookies,
-  chooser: ChooserContext
-): Promise<number | null> {
-  const id = cookies.get(PICK_COOKIE);
-  const sys = getSysRedis();
-  if (!id || !sys || !chooser.clientId) return null;
-  let record: Partial<ChooserAuthz> & { spent?: true };
-  try {
-    record = JSON.parse((await sys.get<string>(key(id))) ?? 'null') ?? {};
-  } catch {
-    return null;
-  }
-  if (record.spent || record.clientId !== chooser.clientId || !Number.isFinite(record.userId))
-    return null;
-  return (await pickerStillSignedIn(record as ChooserAuthz, chooser)) ? record.userId! : null;
-}
-
-/** Stop sending an account pick, on both paths it may be set on. */
+/** Stop sending an account pick. */
 export function clearChooserAuthz(cookies: Cookies): void {
-  cookies.delete(PICK_COOKIE, { path: CONSENT_PAGE_PATH, secure: COOKIE_OPTS.secure });
   cookies.delete(PICK_COOKIE, { path: COOKIE_OPTS.path, secure: COOKIE_OPTS.secure });
 }
 

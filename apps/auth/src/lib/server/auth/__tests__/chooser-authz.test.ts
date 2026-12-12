@@ -204,18 +204,16 @@ describe('spending a pick at /authorize', () => {
   it.each([
     ['expired', () => store.clear()],
     ['spent', () => undefined],
-  ])('stops sending both copies of a pick once it is %s', async (state, setup) => {
+  ])('stops sending a pick once it is %s', async (state, setup) => {
     const cookies = makeCookies();
-    await issueChooserAuthz(cookies, PICK, { consentPage: true });
+    await issueChooserAuthz(cookies, PICK);
     const [[name, id]] = [...cookies._store.entries()];
     if (state === 'spent') await consumePendingAuthz(cookies, CALLBACK, presenting());
     await setup();
     cookies._store.set(name, id);
     vi.mocked(cookies.delete).mockClear();
     await consumePendingAuthz(cookies, CALLBACK, presenting());
-    expect(deletedPaths(cookies)).toEqual(
-      expect.arrayContaining(['/api/auth/oauth/authorize', '/login/oauth/authorize'])
-    );
+    expect(deletedPaths(cookies)).toContain('/api/auth/oauth/authorize');
   });
 });
 

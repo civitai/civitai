@@ -63,6 +63,7 @@ import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { luaSysRedis as makeLuaSysRedis } from '../../../test/lua-sys-redis';
 import { markUnconfirmedSession } from '$lib/server/auth/unconfirmed-session';
 import { load, actions } from '../+page.server';
+import { pickAccountForApp } from '$lib/server/oauth/account-chooser';
 
 const DEVICE = 'device-1';
 const APP = {
@@ -181,8 +182,11 @@ describe('/choose page', () => {
     expect(page.fields.prompt).toBeUndefined();
   });
 
-  it('refuses an app that has a consent screen (it picks on the consent page)', async () => {
-    h.client = { isFirstParty: false, skipConsent: false };
+  it.each([
+    ['with a consent screen', { isFirstParty: false, skipConsent: false }],
+    ['that skips consent', { isFirstParty: false, skipConsent: true }],
+  ])('refuses a registered app %s (it picks on the consent page)', async (_, client) => {
+    h.client = client;
     expect(((await open(APP)).data as { invalid: boolean }).invalid).toBe(true);
   });
 
@@ -251,6 +255,28 @@ describe('/choose pick for an app', () => {
       expect(res.location).toBeUndefined();
       expect(pickCookieSet(res.cookies)).toBe(false);
     }
+  });
+
+  it('refuses a pick for a registered app, recording nothing', async () => {
+    h.client = { isFirstParty: false, skipConsent: true };
+    const res = await pick(200);
+    expect(res.status).toBe(400);
+    expect(pickCookieSet(res.cookies)).toBe(false);
+  });
+
+  it('writes a pick only for a first-party app, whatever the caller passes', async () => {
+    h.client = { isFirstParty: false, skipConsent: true };
+    const cookies = makeCookies();
+    const picked = await pickAccountForApp({
+      cookies: cookies as never,
+      locals: signedIn(100) as never,
+      deviceId: DEVICE,
+      targetUserId: 200,
+      clientId: APP.client_id,
+      redirectUri: APP.redirect_uri,
+    });
+    expect(picked).toMatchObject({ ok: false, status: 403 });
+    expect(pickCookieSet(cookies)).toBe(false);
   });
 
   it('refuses a banned account on this browser', async () => {

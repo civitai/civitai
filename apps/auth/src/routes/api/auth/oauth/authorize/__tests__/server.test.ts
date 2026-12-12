@@ -548,10 +548,12 @@ describe('authorize — prompt=select_account and the hub account chooser', () =
     expect(res.location).toBe('https://games.example.com/cb?code=the-code&state=s');
   });
 
-  it('sends a registered app that skips consent to the chooser', async () => {
+  it('keeps a registered app that skips consent on the consent page picker, not the chooser', async () => {
     h.chooserFlag = true;
     h.isFirstParty = false;
-    expect(chooser(await start({ prompt: 'select_account' }))).toBe(true);
+    const res = await start({ prompt: 'select_account' });
+    expect(chooser(res)).toBe(false);
+    expect(res.location).toContain('/login/oauth/authorize?');
   });
 
   it('keeps the consent page picker for a registered app that also asks for prompt=consent', async () => {
@@ -584,6 +586,14 @@ describe('authorize — prompt=select_account and the hub account chooser', () =
     h.isFirstParty = false; // a registered app gets its errors at its redirect_uri
     const res = await start({ account: '8', prompt: 'none' });
     expect(new URL(res.location!).searchParams.get('error')).toBe('login_required');
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('sends a registered app naming another account to its consent page, not the chooser', async () => {
+    h.chooserFlag = true;
+    h.isFirstParty = false;
+    const res = await start({ account: '8' });
+    expect(res.location).toMatch(/^\/login\/oauth\/authorize\?/);
     expect(h.authorize).not.toHaveBeenCalled();
   });
 
