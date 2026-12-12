@@ -41,6 +41,7 @@ import {
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
 import { enforceBlockedBrowsingTags } from '~/server/services/blocked-browsing-tags.service';
+import { getBlockedBrowsingTags } from '~/server/services/system-cache';
 import {
   model3dListedToOthersWhere,
   model3dReachableByIdWhere,
@@ -811,14 +812,23 @@ export const getModel3DsInfinite = async ({
 };
 
 /**
- * Tags actually used by Model3Ds, ranked by usage count. Drives the chip row
+ * Tags on published Model3Ds listed to others, minus blocked browsing tags, ranked by usage count. Drives the chip row
  * above the /3d-models feed. Mirrors `tag.getAll` shape (id + name) but scoped
  * to the Model3D corpus so empty/irrelevant tags don't pollute the row.
  */
 export const getModel3DTags = async ({ query, limit }: GetModel3DTagsInput) => {
   try {
+    const blockedTagIds = (await getBlockedBrowsingTags()).map((t) => t.id);
     const rows = await dbRead.tagsOnModel3D.groupBy({
       by: ['tagId'],
+      where: {
+        tagId: { notIn: blockedTagIds },
+        model3d: {
+          status: Model3DStatus.Published,
+          deletedAt: null,
+          ...model3dListedToOthersWhere,
+        },
+      },
       _count: { tagId: true },
       orderBy: { _count: { tagId: 'desc' } },
       take: Math.min(limit, 200),
