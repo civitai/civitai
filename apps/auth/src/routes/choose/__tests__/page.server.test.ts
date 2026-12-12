@@ -57,6 +57,7 @@ vi.mock('$lib/server/oauth/first-party', () => ({
   buildPostLoginOriginCheck: async () => (origin: string) => origin.endsWith('.civitai.com'),
 }));
 vi.mock('$lib/server/db/db', () => ({ db: {} }));
+vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: async () => undefined }));
 
 import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { luaSysRedis as makeLuaSysRedis } from '../../../test/lua-sys-redis';
@@ -135,6 +136,13 @@ async function pick(
   return { ...result, cookies };
 }
 
+// The view-as moderator (900) is the browser's linked principal, with 200 beside it.
+const linkModerator = () =>
+  h.sys.lua.setHash(`${REDIS_SYS_KEYS.DEVICE.ACCOUNTS}:${DEVICE}`, {
+    '900': String(Date.now()),
+    '200': String(Date.now()),
+  });
+
 const pickCookieSet = (jar: Jar) =>
   jar.set.mock.calls.some(([, , opts]) => opts?.path === '/api/auth/oauth/authorize');
 
@@ -178,6 +186,26 @@ describe('/choose page', () => {
     expect(((await open(APP)).data as { invalid: boolean }).invalid).toBe(true);
   });
 
+  it('during view-as, offers an app no accounts, only the switch that ends view-as', async () => {
+    const res = await open(APP, signedIn(100, 900));
+    const page = res.data as { accounts: unknown[]; endViewAsUrl: string | null };
+    expect(page.accounts).toEqual([]);
+    const to = new URL(page.endViewAsUrl!, 'https://auth.civitai.com');
+    expect(to.pathname).toBe('/choose');
+    const back = new URL(to.searchParams.get('returnUrl')!, 'https://auth.civitai.com');
+    expect(back.pathname).toBe('/api/auth/oauth/authorize');
+    expect(back.searchParams.get('client_id')).toBe('moderator');
+    expect(back.searchParams.get('prompt')).toBeNull();
+  });
+
+  it('during view-as, still lists accounts for a switch (switching ends view-as)', async () => {
+    linkModerator();
+    const res = await open({ returnUrl: 'https://civitai.com/' }, signedIn(100, 900));
+    const page = res.data as { accounts: unknown[]; endViewAsUrl: string | null };
+    expect(page.accounts.length).toBeGreaterThan(0);
+    expect(page.endViewAsUrl).toBeNull();
+  });
+
   it('with the flag off, sends an app request to the add-account sign-in, never a 404', async () => {
     h.flag = false;
     const res = await open(APP);
@@ -213,6 +241,16 @@ describe('/choose pick for an app', () => {
     const res = await pick(300);
     expect(res.status).toBe(403);
     expect(pickCookieSet(res.cookies)).toBe(false);
+  });
+
+  it('refuses every pick for an app during view-as, recording nothing', async () => {
+    linkModerator();
+    for (const target of [200, 100]) {
+      const res = await pick(target, APP, signedIn(100, 900));
+      expect(res.status).toBe(403);
+      expect(res.location).toBeUndefined();
+      expect(pickCookieSet(res.cookies)).toBe(false);
+    }
   });
 
   it('refuses a banned account on this browser', async () => {
@@ -267,6 +305,17 @@ describe('/choose switch (no app)', () => {
     expect(res.location).toBe('https://civitai.com/models');
     expect(h.setSessionCookie).toHaveBeenCalledTimes(1);
     expect(pickCookieSet(res.cookies)).toBe(false);
+  });
+
+  it("from view-as, switches and goes back to the app's /authorize on the hub", async () => {
+    linkModerator();
+    const back = '/api/auth/oauth/authorize?client_id=moderator&state=s';
+    const res = await pick(200, { returnUrl: back }, signedIn(100, 900));
+    expect(res.status).toBe(303);
+    expect(new URL(res.location!, 'https://auth.civitai.com').href).toBe(
+      `https://auth.civitai.com${back}`
+    );
+    expect(h.setSessionCookie).toHaveBeenCalledTimes(1);
   });
 
   it('refuses an account not on this browser and switches nothing', async () => {

@@ -86,7 +86,8 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
 
   // The account this page shows and approves as: the one picked on it (flag `hub-account-chooser`), else
   // the signed-in account. Approve names it, and /authorize spends the pick.
-  const picked = (await isChooserOn(locals))
+  const chooserOn = await isChooserOn(locals);
+  const picked = chooserOn
     ? await peekChooserAuthz(cookies, {
         clientId,
         session: locals.session,
@@ -160,7 +161,11 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
     includeActive: selectAccount,
     minAccounts: selectAccount ? 0 : 2,
   });
-  const accounts = listed.map((account) => ({ ...account, active: account.userId === viewer }));
+  // Picks are refused during view-as (pickAccountForApp), so no other account is offered.
+  const noPicks = chooserOn && locals.impersonatedBy != null;
+  const accounts = listed
+    .map((account) => ({ ...account, active: account.userId === viewer }))
+    .filter((account) => account.active || !noPicks);
 
   return {
     invalid: false as const,

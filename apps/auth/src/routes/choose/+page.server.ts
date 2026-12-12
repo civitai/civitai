@@ -105,12 +105,21 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
   if (chooser.kind === 'invalid') return { invalid: true as const };
 
   accountChooserTotal.inc({ outcome: 'viewed' });
-  const accounts = await listChooserAccounts(locals, getDeviceId(cookies), { includeActive: true });
+  const impersonating = locals.impersonatedBy != null;
+  // No app picks during view-as: the switch page ends view-as, then /authorize runs as the account switched to.
+  const endViewAsUrl =
+    impersonating && chooser.kind === 'app'
+      ? hubPath('/choose', { returnUrl: hubPath('/api/auth/oauth/authorize', chooser.params) })
+      : null;
+  const accounts = endViewAsUrl
+    ? []
+    : await listChooserAccounts(locals, getDeviceId(cookies), { includeActive: true });
   return {
     invalid: false as const,
     appName: chooser.kind === 'app' ? chooser.appName : null,
     accounts,
-    impersonating: locals.impersonatedBy != null,
+    impersonating,
+    endViewAsUrl,
     fields: chooser.kind === 'app' ? chooser.params : { returnUrl: chooser.returnUrl },
     // The add-account sign-in, which doesn't bounce a signed-in browser and returns here. Signing in there
     // makes the new account the hub's (civitai.com's) active account.

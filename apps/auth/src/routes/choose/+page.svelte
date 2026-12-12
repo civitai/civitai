@@ -81,6 +81,15 @@
         <p class="error" role="alert">Couldn't remove that account. Try again.</p>
       {/if}
 
+      {#if data.endViewAsUrl}
+        <p class="note">
+          You're viewing civitai.com as another user. End view-as first to choose an account for
+          {data.appName}.
+        </p>
+        <a class="account-option add-account end-view-as" href={data.endViewAsUrl}>
+          End view-as and switch account
+        </a>
+      {:else}
       <ul class="account-list">
         {#each data.accounts as acc (acc.userId)}
           <li>
@@ -136,6 +145,7 @@
           </a>
         </li>
       </ul>
+      {/if}
 
       <div class="footer">
         {#if canRemove}
@@ -157,7 +167,7 @@
         </form>
       </div>
 
-      {#if data.appName}
+      {#if data.appName && !data.endViewAsUrl}
         <p class="note">
           Choosing an account here signs you in to {data.appName} only; civitai.com stays on the account
           it's using. Signing in to another account also makes it the active account on civitai.com.
@@ -269,6 +279,11 @@
   .add-account {
     text-decoration: none;
     color: #c8ccd0;
+  }
+  .end-view-as {
+    margin-top: 0.75rem;
+    justify-content: center;
+    border: 1px solid #2a2d34;
   }
   .account-meta {
     display: flex;

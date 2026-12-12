@@ -92,14 +92,14 @@ async function switchTo(target: number, clientId = 'game-frame') {
   }
 }
 
-function loadPage() {
+function loadPage(locals: Record<string, unknown> = LOCALS) {
   const url = new URL(`https://auth.civitai.com${CONSENT}`);
   url.searchParams.set('client_id', 'game-frame');
   url.searchParams.set('redirect_uri', 'https://games.example.com/cb');
   url.searchParams.set('scope', 'UserRead');
   return load({
     url,
-    locals: LOCALS,
+    locals,
     cookies: cookiesAt(CONSENT),
     setHeaders: vi.fn(),
   } as never) as Promise<{
@@ -147,6 +147,14 @@ describe('consent page picker with the account chooser on', () => {
     expect(await switchTo(300)).toBeUndefined(); // a fail(), not a redirect
     expect(h.jar.size).toBe(0);
     expect((await loadPage()).account).toBe(100);
+  });
+
+  it('offers no other account during view-as', async () => {
+    const now = String(Date.now());
+    h.sys.lua.setHash(`${REDIS_SYS_KEYS.DEVICE.ACCOUNTS}:${DEVICE}`, { '900': now, '200': now });
+    const page = await loadPage({ ...LOCALS, impersonatedBy: 900 });
+    expect(page.account).toBe(100);
+    expect(page.accounts.filter((a) => !a.active)).toEqual([]);
   });
 
   it('Deny drops the pick, so the app’s next sign-in cannot spend it', async () => {

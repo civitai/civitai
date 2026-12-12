@@ -76,7 +76,7 @@ export type PickResult =
  * Pick `targetUserId` as the account client `clientId` signs in as, for this browser's hub session, without
  * touching that session. The session's own account needs no record (any earlier pick is dropped, so it isn't
  * spent instead); another account is recorded for /authorize. Refused, with nothing recorded, unless the
- * session is confirmed, within its pick allowance, and the target passes the switcher's membership rule and is
+ * session is confirmed and not viewing as another user, within its pick allowance, and the target passes the switcher's membership rule and is
  * active, or when the record can't be written. `consentPage` also sends the pick to the consent page.
  */
 export async function pickAccountForApp(opts: {
@@ -95,6 +95,8 @@ export async function pickAccountForApp(opts: {
   const session = locals.session;
   // A session the hub accepted without reading the session store can't vouch for the pick.
   if (!locals.user || !session || isUnconfirmedSession(session)) return refuse(503, 'unconfirmed');
+  // /authorize spends no pick during view-as; switching (switchToLinkedAccount) ends it first.
+  if (locals.impersonatedBy != null) return refuse(403, 'view_as');
   const principal = principalOf(locals);
   const limit = await consumePickRateLimit(principal);
   if (!limit.ok) {
