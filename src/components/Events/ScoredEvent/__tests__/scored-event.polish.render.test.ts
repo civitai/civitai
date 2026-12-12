@@ -7,6 +7,7 @@ import type { act as actType } from 'react-dom/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as CosmeticsUtil from '~/components/Cosmetics/cosmetics.util';
 import type * as EventsUtils from '~/components/Events/events.utils';
+import type { RouterOutput } from '~/types/router';
 import type * as Trpc from '~/utils/trpc';
 import { makeTrpcProxy } from '../../../../../test/trpcProxyStub';
 
@@ -140,7 +141,7 @@ describe('ScoredEventHero date badge', () => {
   });
 });
 
-type MyHat = React.ComponentProps<typeof PlaceHatModal>['hat'];
+type MyHat = RouterOutput['event']['getMyHats'][number];
 const hat = (over: Partial<MyHat> = {}) =>
   ({
     cosmeticId: 31,
