@@ -147,7 +147,7 @@ describe('runListingEditImpersonationCheck', () => {
     const ownBrand = vi.fn<ModelCall>(async () => ({
       judgement: {
         findings: [
-          { severity: 'high', title: 'Own name', brand: 'Lantern Sketch', quote: 'Lantern Sketch' },
+          { severity: 'medium', title: 'Own name', brand: 'Lantern Sketch', quote: 'Lantern Sketch' },
         ],
       },
       costUsd: 0.001,

@@ -361,7 +361,7 @@ describe('runImpersonationCheckForRequest', () => {
       judgement: {
         findings: [
           { severity: 'high', title: 'Says Civitai', brand: 'Civitai', quote: 'By Civitai' },
-          { severity: 'high', title: 'Own name', brand: 'Glow Cast', quote: 'Glow Cast' },
+          { severity: 'medium', title: 'Own name', brand: 'Glow Cast', quote: 'Glow Cast' },
         ],
       },
       costUsd: null,

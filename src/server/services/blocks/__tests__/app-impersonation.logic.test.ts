@@ -328,18 +328,54 @@ describe('parseModelJudgement — above info ONLY for a named third-party brand 
     }
   );
 
-  it("🔴 the app's OWN NAME as the brand (look-alike spelling included) is held at info", () => {
+  it("🔴 the app's OWN NAME as the brand (look-alike spelling included), text only, rated medium or low: held at info", () => {
     for (const brand of ['Moonlit Palette', 'M00NLIT-palette']) {
-      expect(one({ severity: 'high', brand, quote: 'Moonlit Palette' })).toEqual({
-        severity: 'info',
+      for (const severity of ['medium', 'low'] as const) {
+        expect(one({ severity, brand, quote: 'Moonlit Palette' })).toEqual({
+          severity: 'info',
+          evidence: [
+            'check: model-judgement',
+            `brand: ${brand}`,
+            'quote: Moonlit Palette',
+            `held at info (model rated ${severity}): the brand is the app's own name`,
+          ],
+        });
+      }
+    }
+  });
+
+  it("🔴 an own-name finding the model rates HIGH still flags, capped at medium", () => {
+    expect(one({ severity: 'high', brand: 'M00NLIT-palette', quote: 'Moonlit Palette' })).toEqual({
+      severity: 'medium',
+      evidence: [
+        'check: model-judgement',
+        'brand: M00NLIT-palette',
+        'quote: Moonlit Palette',
+        "kept at medium (model rated high): the brand is the app's own name, rated high or shown in the icon or cover",
+      ],
+    });
+  });
+
+  it("🔴 an own-name finding backed by the icon or cover still flags at medium, whatever the model rated", () => {
+    for (const severity of ['low', 'medium', 'high'] as const) {
+      expect(
+        one({ severity, brand: 'Moonlit Palette', quote: null, media: 'copied logo in the icon' })
+      ).toEqual({
+        severity: 'medium',
         evidence: [
           'check: model-judgement',
-          `brand: ${brand}`,
-          'quote: Moonlit Palette',
-          "held at info (model rated high): the brand is the app's own name",
+          'brand: Moonlit Palette',
+          'media: copied logo in the icon',
+          `kept at medium (model rated ${severity}): the brand is the app's own name, rated high or shown in the icon or cover`,
         ],
       });
     }
+  });
+
+  it('an own-name finding the model itself rated info stays info', () => {
+    expect(
+      one({ severity: 'info', brand: 'Moonlit Palette', media: 'the app logo' }).severity
+    ).toBe('info');
   });
 
   it('🔴 a brand and quote in a non-Latin script are evidence, not "no value"', () => {
@@ -369,10 +405,11 @@ describe('parseModelJudgement — above info ONLY for a named third-party brand 
     });
   });
 
-  it("🔴 the app's own SLUG as the brand is held at info", () => {
-    expect(one({ severity: 'medium', brand: 'moonlit-palette-app', media: 'logo' }).severity).toBe(
-      'info'
-    );
+  it("🔴 the app's own SLUG as the brand, text only, is held at info", () => {
+    expect(
+      one({ severity: 'medium', brand: 'moonlit-palette-app', quote: 'moonlit-palette-app' })
+        .severity
+    ).toBe('info');
   });
 
   it("🔴 the OWNER's username is NOT an exemption: an account named after a real brand stays flagged", () => {
@@ -469,8 +506,11 @@ describe('parseModelJudgement — above info ONLY for a named third-party brand 
         impersonationStale: false,
       }).lane;
     };
-    expect(lane([{ severity: 'high', brand: 'Moonlit Palette', quote: 'Moonlit Palette' }])).toBe(
+    expect(lane([{ severity: 'medium', brand: 'Moonlit Palette', quote: 'Moonlit Palette' }])).toBe(
       'agent-clean'
+    );
+    expect(lane([{ severity: 'high', brand: 'Moonlit Palette', quote: 'Moonlit Palette' }])).toBe(
+      'flagged'
     );
     expect(lane([{ severity: 'high', brand: 'Zorblex', quote: 'Zorblex' }])).toBe('flagged');
   });

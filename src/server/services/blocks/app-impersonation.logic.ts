@@ -343,13 +343,24 @@ function brandKey(value: string): string {
 
 const CIVITAI_SKELETON = impersonationSkeleton('Civitai');
 
+const OWN_NAME_REASON = "the brand is the app's own name";
+
+/**
+ * An own-name finding (the brand is the app's own name or slug) still flags, at `medium`, when the
+ * model rated it `high` or backed it with the icon or cover (`media`): an app whose whole name is a
+ * real brand is otherwise held at `info` like a generic own name.
+ */
+function ownNameStillFlags(rated: ImpersonationSeverity, media: string | null): boolean {
+  return rated === 'high' || media !== null;
+}
+
 /**
  * Why a model finding is held at `info`, or null when it may keep the model's severity.
  *
  * A finding is reported above `info` ONLY when it names a specific real third-party brand or
  * person (`brand`) AND backs it with the listing text that uses it (`quote`) or a description of
  * the icon/cover elements that evoke it (`media`). The brand is NOT third-party when, by
- * skeleton, it equals the app's own name or slug.
+ * skeleton, it equals the app's own name or slug — unless {@link ownNameStillFlags}.
  *
  * 🔴 The owner's USERNAME is deliberately not an exemption: it is picked at signup, so an account
  * named "disney" (or after a real artist) would otherwise get that real brand held at info.
@@ -371,7 +382,7 @@ export function modelFindingHeldAtInfo(
     return official ? "Civitai is the official owner's own brand" : null;
   }
   if (brand === brandKey(subject.name) || brand === brandKey(subject.slug))
-    return "the brand is the app's own name";
+    return OWN_NAME_REASON;
   return null;
 }
 
@@ -402,9 +413,12 @@ export function parseModelJudgement(
     const brand = modelField(o.brand, 120);
     const quote = modelField(o.quote, 300);
     const media = modelField(o.media, 300);
-    const held = rated === 'info' ? null : modelFindingHeldAtInfo({ brand, quote, media }, subject);
+    const reason =
+      rated === 'info' ? null : modelFindingHeldAtInfo({ brand, quote, media }, subject);
+    const ownNameKept = reason === OWN_NAME_REASON && ownNameStillFlags(rated, media);
+    const held = ownNameKept ? null : reason;
     findings.push({
-      severity: held ? 'info' : rated,
+      severity: ownNameKept ? 'medium' : held ? 'info' : rated,
       category: IMPERSONATION_CATEGORY,
       check: 'model-judgement',
       title,
@@ -415,6 +429,11 @@ export function parseModelJudgement(
         ...(quote ? [`quote: ${quote}`] : []),
         ...(media ? [`media: ${media}`] : []),
         ...(held ? [`held at info (model rated ${rated}): ${held}`] : []),
+        ...(ownNameKept
+          ? [
+              `kept at medium (model rated ${rated}): the brand is the app's own name, rated high or shown in the icon or cover`,
+            ]
+          : []),
       ],
     });
   }
