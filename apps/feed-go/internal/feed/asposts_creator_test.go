@@ -59,7 +59,7 @@ func TestServeGalleryCreatorFeedQuery(t *testing.T) {
 	serve := func(input string, names UsernameLookup) ([]string, error) {
 		t.Helper()
 		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
-		d := &Deps{Hydrator: model3dServed5, Feed: feed, Usernames: names, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+		d := &Deps{Model3Ds: model3dServed5, Feed: feed, Usernames: names, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
 		in, err := ParseGallery(parseObj(t, input), creatorOn)
 		if err != nil {
 			t.Fatalf("%s: parse: %v", input, err)
@@ -99,7 +99,7 @@ func TestServeGalleryCreatorPostgresPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := &recordingDB{}
-	d := &Deps{Hydrator: model3dServed5, DB: db, Config: Config{}, Now: func() time.Time { return time.Unix(0, 0) }}
+	d := &Deps{Model3Ds: model3dServed5, DB: db, Config: Config{}, Now: func() time.Time { return time.Unix(0, 0) }}
 	if _, err := Serve(context.Background(), d, Request{Input: in}); err == nil {
 		t.Fatal("want the recording DB's error")
 	}
@@ -115,7 +115,7 @@ func TestServeGalleryCreatorOwnScopeAddons(t *testing.T) {
 	serve := func(input, viewerUsername string) string {
 		t.Helper()
 		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
-		d := &Deps{Hydrator: model3dServed5, Feed: feed, Usernames: fakeUsernames{"alice": 2115901, "bob": 2115902}, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+		d := &Deps{Model3Ds: model3dServed5, Feed: feed, Usernames: fakeUsernames{"alice": 2115901, "bob": 2115902}, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
 		in, err := ParseGallery(parseObj(t, input), creatorOn)
 		if err != nil {
 			t.Fatalf("%s: %v", input, err)

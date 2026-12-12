@@ -5,7 +5,8 @@ import { ReportEntity } from '~/shared/utils/report-helpers';
 
 /**
  * The paths keyed by a 3D model's id (or a review of one) refuse a stranger a model they cannot reach
- * by id exactly as they refuse an id that does not exist. Ids are invented.
+ * by id exactly as they refuse an id that does not exist (civitai/civitai#12458, following #12448).
+ * Ids are invented.
  */
 
 const { createModel3DReviewReport } = await import('~/server/services/model3d-report.service');

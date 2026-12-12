@@ -15,7 +15,7 @@ import (
 func TestServeGalleryModel3DGate(t *testing.T) {
 	for _, c := range []struct {
 		name    string
-		served  Hydrator
+		served  Model3DVisibility
 		viewer  Viewer
 		queries int
 	}{
@@ -25,7 +25,7 @@ func TestServeGalleryModel3DGate(t *testing.T) {
 		{"a model only a moderator reaches, a stranger", moderatorOnly{}, Viewer{ID: 2118901}, 0},
 	} {
 		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
-		d := &Deps{Hydrator: c.served, Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+		d := &Deps{Model3Ds: c.served, Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
 		in, err := ParseGallery(parseObj(t, `{"model3dId":5,"limit":10}`), GalleryPorts{})
 		if err != nil {
 			t.Fatal(err)
@@ -79,7 +79,7 @@ func (failingGate) VisibleModel3DIDs(context.Context, []int, int, bool) (map[int
 
 func TestServeGalleryModel3DGateReadFails(t *testing.T) {
 	feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
-	d := &Deps{Hydrator: failingGate{}, Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+	d := &Deps{Model3Ds: failingGate{}, Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
 	in, err := ParseGallery(parseObj(t, `{"model3dId":5,"limit":10}`), GalleryPorts{})
 	if err != nil {
 		t.Fatal(err)

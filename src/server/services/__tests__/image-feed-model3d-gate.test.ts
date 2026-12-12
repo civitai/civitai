@@ -61,6 +61,7 @@ describe('getAllImages for a 3D model gallery', () => {
   it('queries images for a moderator without asking whether the model is served', async () => {
     expect(await gallery({ id: STRANGER, isModerator: true })).toBe('reached the query');
     expect(dbMock.dbRead.model3D.findFirst).not.toHaveBeenCalled();
+    expect(queryWithTimeoutMock).toHaveBeenCalled();
   });
 });
 
