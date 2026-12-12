@@ -24,6 +24,7 @@ import {
   entityImageVisibilityConditions,
 } from '~/server/services/image-visibility.service';
 import { getPostDetailVisibility } from '~/server/services/post-detail-visibility';
+import { restrictedPostWhere } from '~/server/services/post-detail-access';
 import {
   getReportListedHiddenImageIds,
   SIGNED_OUT_REPORT_LISTED,
@@ -483,12 +484,11 @@ async function fetchArticleData(id: number): Promise<EntityData | null> {
 
 async function fetchPostData(id: number): Promise<EntityData | null> {
   // The post page's anonymous rule: getPostDetail's row visibility, and its 404 on a Private or
-  // ToS-removed post (`postDetailAccess` for a signed-out viewer).
+  // ToS-removed post (`restrictedPostWhere`, `canViewRestrictedPost` for a signed-out viewer).
   const post = await dbRead.post.findFirst({
     where: {
       id,
-      availability: { not: Availability.Private },
-      tosViolation: false,
+      ...restrictedPostWhere(undefined),
       ...getPostDetailVisibility(undefined),
     },
     select: {

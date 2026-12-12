@@ -92,7 +92,7 @@ export type PostDetailViewer = { id: number; isModerator?: boolean } | undefined
 
 /**
  * The post row `getPostDetail` reads (`postSelect`, <civitai>/src/server/selectors/post.selector.ts)
- * minus its user, plus `tosViolation` (read by `postDetailAccess`, not returned by `getPostDetail`),
+ * minus its user, plus `tosViolation` (read by `canViewRestrictedPost`, not returned by `getPostDetail`),
  * with the same visibility as `getPostDetailVisibility`
  * (<civitai>/src/server/services/post-detail-visibility.ts):
  *   - a moderator sees every post;

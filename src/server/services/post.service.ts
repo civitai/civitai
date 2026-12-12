@@ -449,7 +449,8 @@ export const getPostsInfinite = async ({
   const isOwnerRequest = !!ownerId && targetUser === ownerId;
 
   if (!isOwnerRequest && !isModerator) {
-    // Private and ToS-removed posts show only to their owner and moderators (`canViewRestrictedPost`).
+    // Private and ToS-removed posts show only to their owner and moderators. The rule's owner is
+    // post-detail-access.ts (`canViewRestrictedPost`); this is its raw-SQL copy.
     AND.push(Prisma.sql`p."availability" != 'Private'`);
     AND.push(Prisma.sql`p."tosViolation" = false`);
   }
@@ -897,9 +898,7 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
   if (post === undefined) post = await readPostDetailViaPrisma(db, { id, viewer: user });
 
   if (!post) throw throwNotFoundError();
-  // A Private or ToS-removed post: its owner and moderators only. Every caller gets this rule:
-  // post.get and the reads that answer only where it does, the post page's SSR, the editor and the
-  // public API.
+  // Private or ToS-removed: owner and moderators only, for every caller.
   if (!canViewRestrictedPost({ ...post, userId: post.user.id }, user)) throw throwNotFoundError();
   // `tosViolation` is read for the rule above only; post.get's payload is unchanged.
   const { tosViolation, ...shown } = post;

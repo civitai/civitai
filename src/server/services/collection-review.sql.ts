@@ -87,7 +87,7 @@ const reviewImageExclusionsSql = ({
  *   and `acceptableMinor` images only when their uploader submitted them, with the same image and
  *   post filters as any read of the image.
  * - Post: `getPostsInfinite` without a `username` keeps published posts that are neither Private nor
- *   removed for a ToS violation.
+ *   removed for a ToS violation (the rule's owner: post-detail-access.ts).
  * - Article: `getArticles` requires Published with a publish date, and a finished scan.
  * - Model3D: no branch. The queue never selects `model3dId`, so it shows none of them.
  *
