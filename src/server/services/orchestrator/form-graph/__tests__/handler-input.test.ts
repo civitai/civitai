@@ -315,6 +315,89 @@ describe('flux3-video.handler', () => {
     });
     expect(firstInput(steps)).not.toHaveProperty('images');
   });
+
+  describe('v3.1', () => {
+    const V31 = flux3VideoVersionIds['v3.1'];
+
+    it('text to video sends Turbo as fast, the resolution and the ratio, and no audio or seed field', async () => {
+      const steps = await dispatch({
+        workflow: 'txt2vid',
+        ecosystem: 'Flux3Video',
+        model: { id: V31 },
+        prompt: 'a cat',
+        resolution: '2160p',
+        aspectRatio: '9:16',
+        duration: 10,
+        turbo: true,
+      });
+      expect(firstInput(steps)).toEqual({
+        engine: 'flux',
+        version: 'v3.1',
+        operation: 'textToVideo',
+        prompt: 'a cat',
+        resolution: '2160p',
+        aspectRatio: '9:16',
+        duration: 10,
+        fast: true,
+      });
+    });
+
+    it('image to video sends the first frame as image, with Turbo off by default', async () => {
+      const steps = await dispatch({
+        workflow: 'img2vid',
+        ecosystem: 'Flux3Video',
+        model: { id: V31 },
+        prompt: 'a cat',
+        images: [IMAGE],
+      });
+      expect(firstInput(steps)).toMatchObject({
+        version: 'v3.1',
+        operation: 'imageToVideo',
+        image: IMAGE.url,
+        aspectRatio: 'auto',
+        fast: false,
+      });
+    });
+
+    it('reference to video picked on v3.0 goes out on v3.1 with every reference image', async () => {
+      const steps = await dispatch({
+        workflow: 'img2vid:ref2vid',
+        ecosystem: 'Flux3Video',
+        model: { id: flux3VideoVersionIds['v3.0'] },
+        prompt: 'image 1 meets image 2',
+        images: [IMAGE, IMAGE2],
+        aspectRatio: '1:1',
+      });
+      expect(firstInput(steps)).toMatchObject({
+        version: 'v3.1',
+        operation: 'referenceToVideo',
+        images: [IMAGE.url, IMAGE2.url],
+        aspectRatio: '1:1',
+      });
+    });
+
+    it.each(['v3', 'max'])(
+      'refuses reference to video when the picker has swapped v3.1 for %s',
+      (version) => {
+        const data = {
+          workflow: 'img2vid:ref2vid',
+          ecosystem: 'Flux3Video',
+          flux3VideoVersion: version,
+          model: { id: flux3VideoVersionIds['v3.0'], model: { type: 'Checkpoint' } },
+          prompt: 'a cat',
+          images: [IMAGE],
+          duration: 5,
+          resolution: '720p',
+          generateAudio: false,
+          draft: false,
+        } as never;
+
+        expect(() => createFlux3VideoInput(data, ctx)).toThrow(
+          'Reference to video needs Flux 3 Video v3.1'
+        );
+      }
+    );
+  });
 });
 
 describe('krea3.handler', () => {

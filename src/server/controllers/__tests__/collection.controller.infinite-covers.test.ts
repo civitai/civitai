@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CollectionService from '~/server/services/collection.service';
 import { upsertCollection as upsertCollectionService } from '~/server/services/collection.service';
+import { getRequestCredential } from '~/server/auth/request-credential';
 
 /**
  * The collections feed shows a collection's own cover only when the viewer may see it; otherwise
@@ -210,13 +211,34 @@ describe('collection reads on a scoped key or app token', () => {
   });
 });
 
-// `generationDataRequiresLogin`: while it is on, a signed-out viewer gets the feed's covers (the
-// collection's own and the fallbacks taken from its items) without `meta`. Off, or signed in,
-// unchanged.
+// Feed covers' `meta`: a session caller never gets it (the site's card reads none of it, and a
+// ComfyUI workflow stored in it is most of the response). A bearer caller (API key, OAuth or app
+// token) gets it, unless `generationDataRequiresLogin` withholds it from a signed-out viewer.
 // Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
-describe('feed covers and generationDataRequiresLogin', () => {
+describe('feed covers and meta', () => {
   const META = { prompt: 'a lighthouse at dusk', seed: 42 };
-  const feedMeta = async (user: typeof VIEWER | undefined, flagOn: boolean) => {
+  const BEARER = {
+    apiKeyId: 9,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 9 },
+    tokenScope: 1n,
+  };
+  const APP_TOKEN = {
+    apiKeyId: 9,
+    apiKeyType: 'Access',
+    subject: { type: 'oauth', id: 'c' },
+    tokenScope: 33554431n,
+  };
+  /**
+   * `requestContext` is what auth recorded on `req.context` (nothing for a cookie session). The
+   * credential fields are derived from it by `getRequestCredential`, as createContext does, so a
+   * session ctx carries what a real one does (`tokenScope` = Full, no key fields).
+   */
+  const feedMeta = async (
+    user: typeof VIEWER | undefined,
+    flagOn: boolean,
+    requestContext?: object
+  ) => {
     mockGetAllCollections.mockResolvedValue([
       { ...row(1), image: { ...row(1).image, meta: { ...META } } },
       { ...row(2), image: null },
@@ -231,19 +253,34 @@ describe('feed covers and generationDataRequiresLogin', () => {
         user,
         features: flagOn ? { generationDataRequiresLogin: true } : {},
         req: { headers: {} },
+        ...getRequestCredential({ context: requestContext }),
       } as never,
     });
     return [items[0].image?.meta ?? null, ...items[1].images.map((i) => i.meta ?? null)];
   };
-
-  it('ON, signed out: no meta on either', async () => {
-    expect(await feedMeta(undefined, true)).toEqual([null, null]);
-  });
+  /** What the handler asked the database for: the cover select's `meta`, the fallbacks' `withMeta`. */
+  const reads = () => [
+    mockGetAllCollections.mock.calls.at(-1)?.[0].select.image.select.meta,
+    mockGetCollectionCoverImages.mock.calls.at(-1)?.[0].withMeta,
+  ];
 
   it.each([
-    ['OFF, signed out', undefined, false],
-    ['ON, signed in', VIEWER, true],
-  ] as const)('%s: unchanged', async (_l, user, flagOn) => {
-    expect(await feedMeta(user, flagOn)).toEqual([META, META]);
+    ['signed in', VIEWER, false],
+    ['signed out', undefined, false],
+    ['signed out, flag on', undefined, true],
+  ] as const)('a session caller (%s) reads no meta and gets none', async (_l, user, flagOn) => {
+    expect(await feedMeta(user, flagOn)).toEqual([null, null]);
+    expect(reads()).toEqual([false, false]);
+  });
+
+  // Invariant guards, not regression coverage: main already sent meta to every caller, so these
+  // never failed before the fix. They pin that a bearer caller KEEPS meta now that sessions don't.
+  it.each([
+    ['a scoped key, flag off', BEARER, false],
+    ['a scoped key, flag on', BEARER, true],
+    ['an app token', APP_TOKEN, false],
+  ] as const)('guard: a bearer caller (%s) keeps meta', async (_l, credential, flagOn) => {
+    expect(await feedMeta(VIEWER, flagOn, credential)).toEqual([META, META]);
+    expect(reads()).toEqual([true, true]);
   });
 });

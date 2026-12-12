@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -14,8 +15,8 @@ import (
 )
 
 // Redis is an in-memory redis.UniversalClient for the commands this service sends: GET, HGET,
-// HGETALL, SET, SET NX, SET with SetArgs (NX and an absolute expiry), SADD and (pipelined) DEL,
-// EXISTS, EXPIRE, HSETNX, HLEN and EVAL of a registered script, directly or in a pipeline (MULTI
+// HGETALL, SET, SET NX, INCR, SET with SetArgs (NX and an absolute expiry), SADD and (pipelined) DEL,
+// EXISTS, EXPIRE, HSETNX, HLEN, PFADD and EVAL of a registered script, directly or in a pipeline (MULTI
 // included: TxPipelined). Any other command panics (the embedded nil
 // interface), so a test never passes on a command the fake silently ignored.
 //
@@ -428,6 +429,29 @@ func (p *pipe) SAdd(ctx context.Context, key string, members ...any) *redis.IntC
 	return cmd
 }
 
+// PFAdd is PFADD, pipelined: the fake keeps the members as a set (Members reads them), where a real
+// HyperLogLog keeps only an estimate; 1 when a member was new, else 0, as PFADD answers whether its
+// estimate changed.
+func (p *pipe) PFAdd(ctx context.Context, key string, members ...any) *redis.IntCmd {
+	cmd := redis.NewIntCmd(ctx, "pfadd", key)
+	p.cmds = append(p.cmds, cmd)
+	p.ops = append(p.ops, func(failErr error) {
+		if failErr == nil {
+			failErr = p.r.keyErr(key)
+		}
+		if failErr != nil {
+			cmd.SetErr(failErr)
+			return
+		}
+		if p.r.sadd(key, members...) > 0 {
+			cmd.SetVal(1)
+			return
+		}
+		cmd.SetVal(0)
+	})
+	return cmd
+}
+
 // HSetNX is HSETNX, pipelined: true (and the field written) only when the hash did not hold field.
 func (p *pipe) HSetNX(ctx context.Context, key, field string, val any) *redis.BoolCmd {
 	v, ok := val.(string)
@@ -565,6 +589,49 @@ func (p *pipe) SetNX(ctx context.Context, key string, val any, ttl time.Duration
 			return
 		}
 		cmd.SetVal(p.r.setNX(key, val, ttl))
+	})
+	return cmd
+}
+
+// incr is INCR: the integer the key holds plus one (a missing key counts from 0 and keeps no expiry;
+// an existing key keeps its expiry); a value that is not a base-10 integer fails, as Redis refuses it.
+func (r *Redis) incr(key string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var n int64
+	if v, ok := r.strings[key]; ok {
+		parsed, err := strconv.ParseInt(string(v), 10, 64)
+		if err != nil {
+			return 0, errors.New("ERR value is not an integer or out of range")
+		}
+		n = parsed
+	} else {
+		delete(r.ttls, key)
+		delete(r.at, key)
+	}
+	n++
+	r.strings[key] = []byte(strconv.FormatInt(n, 10))
+	return n, nil
+}
+
+// Incr is INCR, pipelined (TxPipelined included).
+func (p *pipe) Incr(ctx context.Context, key string) *redis.IntCmd {
+	cmd := redis.NewIntCmd(ctx, "incr", key)
+	p.cmds = append(p.cmds, cmd)
+	p.ops = append(p.ops, func(failErr error) {
+		if failErr == nil {
+			failErr = p.r.keyErr(key)
+		}
+		if failErr != nil {
+			cmd.SetErr(failErr)
+			return
+		}
+		n, err := p.r.incr(key)
+		if err != nil {
+			cmd.SetErr(err)
+			return
+		}
+		cmd.SetVal(n)
 	})
 	return cmd
 }

@@ -1,6 +1,9 @@
-/** Flux 3 Video handler for the form-graph lane (v3.0 and v3.0 Max). */
+/** Flux 3 Video handler for the form-graph lane. */
 
 import type {
+  Flux31ImageToVideoInput,
+  Flux31ReferenceToVideoInput,
+  Flux31TextToVideoInput,
   Flux3MaxImageToVideoInput,
   Flux3MaxKeyframesToVideoInput,
   Flux3MaxTextToVideoInput,
@@ -18,11 +21,14 @@ import type { SurfaceData } from './types';
 type Flux3VideoData = SurfaceData<'Flux3Video'>;
 type Flux3V3Data = Extract<Flux3VideoData, { flux3VideoVersion: 'v3' }>;
 type Flux3MaxData = Extract<Flux3VideoData, { flux3VideoVersion: 'max' }>;
+type Flux31Data = Extract<Flux3VideoData, { flux3VideoVersion: 'v31' }>;
 
 type Flux3V3Input =
   | Flux3V3TextToVideoInput
   | Flux3V3ImageToVideoInput
   | Flux3V3FirstLastFrameToVideoInput;
+
+type Flux31Input = Flux31TextToVideoInput | Flux31ImageToVideoInput | Flux31ReferenceToVideoInput;
 
 type Flux3MaxInput =
   | Flux3MaxTextToVideoInput
@@ -32,10 +38,17 @@ type Flux3MaxInput =
 export const createFlux3VideoInput = defineHandler<Flux3VideoData, [VideoGenStepTemplate]>(
   (data) => {
     // A locked picker swaps a version the user may not see for the default, which would turn a
-    // keyframes request into a v3.0 text-to-video and bill for it.
+    // keyframes or reference request into a v3.0 text-to-video and bill for it.
     if (data.workflow === FLUX3_KEYFRAMES_WORKFLOW && data.flux3VideoVersion !== 'max')
       throw throwBadRequestError('Keyframes need Flux 3 Video v3.0 Max');
-    const input = data.flux3VideoVersion === 'max' ? createMaxInput(data) : createV3Input(data);
+    if (data.workflow === 'img2vid:ref2vid' && data.flux3VideoVersion !== 'v31')
+      throw throwBadRequestError('Reference to video needs Flux 3 Video v3.1');
+    const input =
+      data.flux3VideoVersion === 'v31'
+        ? createV31Input(data)
+        : data.flux3VideoVersion === 'max'
+        ? createMaxInput(data)
+        : createV3Input(data);
     return [{ $type: 'videoGen', input }];
   }
 );
@@ -122,4 +135,27 @@ function createMaxInput(data: Flux3MaxData): Flux3MaxInput {
     input = { ...shared, operation: 'textToVideo' } as Flux3MaxTextToVideoInput;
   }
   return removeEmpty(input) as Flux3MaxInput;
+}
+
+function createV31Input(data: Flux31Data): Flux31Input {
+  const images = data.images?.map((x) => x.url) ?? [];
+  const shared = {
+    engine: 'flux',
+    version: 'v3.1',
+    prompt: data.prompt,
+    duration: data.duration,
+    resolution: data.resolution,
+    fast: data.turbo,
+  } as const;
+  const aspectRatio = data.aspectRatio?.value as Flux31TextToVideoInput['aspectRatio'];
+
+  let input: Flux31Input;
+  if (data.workflow === 'img2vid:ref2vid') {
+    input = { ...shared, operation: 'referenceToVideo', images, aspectRatio };
+  } else if (images[0]) {
+    input = { ...shared, operation: 'imageToVideo', image: images[0], aspectRatio: 'auto' };
+  } else {
+    input = { ...shared, operation: 'textToVideo', aspectRatio };
+  }
+  return removeEmpty(input) as Flux31Input;
 }

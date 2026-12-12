@@ -341,9 +341,10 @@ went out on different precisions with nothing choosing: 3171380 served int8, 324
 520 versions site-wide were decided this way (measured 2026-09-29).
 
 An exact tie is now settled by an explicit serving order, **fp8 first**
-(`fpServingPreference` in `model-helpers.ts`): fp8 → fp8_scaled → fp8_mixed → bf16 → fp16 → fp32 →
-int8 → mxfp8 → nvfp4 → nf4 → int4. fp8 leads because it is roughly half the bytes of the 16-bit
-build, so the load is cheaper and quicker.
+(`fpServingPreference` in `model-helpers.ts`): fp8 → fp8_scaled → fp8_mixed → int8 → bf16 → fp16 →
+fp32 → mxfp8 → nvfp4 → nf4 → int4. fp8 and int8 lead because they are roughly half the bytes of the
+16-bit build, so the load is cheaper and quicker, and int8 is the build the orchestrator hosts for
+models offered in both (MOSS, Qwen 2.1).
 
 A file carrying no `fp` at all never reaches the tie-break: with the default `fp16` preference an
 untagged file takes no penalty while every tagged build that is not fp16 takes −1, so the untagged

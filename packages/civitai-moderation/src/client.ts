@@ -14,6 +14,8 @@ import {
   casePartyViewInput,
   caseDetailInput,
   type CaseDetailInput,
+  caseActInput,
+  type CaseActInput,
   caseTickInput,
   type CaseIntakeInput,
   type CasePartyActionInput,
@@ -170,6 +172,9 @@ export function createModeratorClient(config: ModeratorClientConfig = {}) {
     /** One case for the moderator `userId` names. Not a mod action: it has its own path and credential. */
     caseDetail: (input: CaseDetailInput): Promise<unknown> =>
       post('/api/cases/detail', 'case-detail', caseDetailInput.parse(input)),
+    /** Decide or reopen one case as the moderator `userId` names. Its own path and credential, like caseDetail. */
+    caseAct: (input: CaseActInput): Promise<unknown> =>
+      post('/api/cases/act', 'case-act', caseActInput.parse(input)),
     /** A party's public action on its case (a counter-notice, say), through its link token. */
     casePartyAction: (input: CasePartyActionInput): Promise<unknown> =>
       call(MOD_ACTION.casePartyAction, casePartyActionInput.parse(input), {

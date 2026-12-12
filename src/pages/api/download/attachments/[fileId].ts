@@ -10,8 +10,11 @@ import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.servic
 import { Tracker } from '~/server/clickhouse/client';
 import { handleLogError, isClientAbortError } from '~/server/utils/errorHandling';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
-import { getDownloadBlocklistValue } from '~/server/services/download-blocklist.service';
-import { getTrustedClientIp, parseIpBlocklist, parseUserBlocklist } from '~/server/utils/client-ip';
+import {
+  getDownloadBlocklistValue,
+  isUserDownloadBlocklisted,
+} from '~/server/services/download-blocklist.service';
+import { getTrustedClientIp, parseIpBlocklist } from '~/server/utils/client-ip';
 import {
   checkDownloadCredential,
   DOWNLOAD_SCOPE_REFUSED,
@@ -67,10 +70,7 @@ export default PublicEndpoint(
     });
     if (credential.refuse) return res.status(403).json(DOWNLOAD_SCOPE_REFUSED);
     const user = credential.effectiveUser;
-    if (!!user) {
-      const userBlacklist = parseUserBlocklist(await getDownloadBlocklistValue('user-blacklist'));
-      if (userBlacklist.includes(user.id.toString())) return forbidden(req, res);
-    }
+    if (!!user && (await isUserDownloadBlocklisted(user.id))) return forbidden(req, res);
 
     const queryResults = schema.safeParse(req.query);
     if (!queryResults.success)

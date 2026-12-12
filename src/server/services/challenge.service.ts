@@ -4107,6 +4107,7 @@ export async function playgroundReviewImage(
     categories,
     nsfw: input.nsfw,
     model: (input.aiModel || undefined) as AIModel | undefined,
+    provider: input.provider,
   });
 
   return result;

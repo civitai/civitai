@@ -19,7 +19,7 @@ const EXT: GenerationCtx = {
 const FIRST = { url: 'https://example.com/first.jpg', width: 1216, height: 832 };
 const LAST = { url: 'https://example.com/last.jpg', width: 1216, height: 832 };
 
-function flux3Store(workflow: string, modelId = flux3VideoVersionIds['v3.0']) {
+function flux3Store(workflow: string, modelId: number = flux3VideoVersionIds['v3.0']) {
   const store = generationHub.createStore({ ext: EXT });
   store.set({ workflow, baseModel: 'Flux 3 Video', prompt: 'x' });
   store.set({ model: { id: modelId } });
@@ -46,6 +46,12 @@ describe('Flux 3 Video mature source block', () => {
         { image: LAST, frameIndex: 48 },
       ],
     });
+    expect(sourcesOf(store)).toEqual([FIRST.url, LAST.url]);
+  });
+
+  it('reads reference images in reference to video', () => {
+    const store = flux3Store('img2vid:ref2vid', flux3VideoVersionIds['v3.1']);
+    store.set({ images: [FIRST, LAST] });
     expect(sourcesOf(store)).toEqual([FIRST.url, LAST.url]);
   });
 

@@ -3,7 +3,7 @@ import { withAxiom } from '@civitai/next-axiom';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
 import * as z from 'zod';
-import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { authenticateRequestBearer } from '~/server/auth/api-key-auth-throttle';
 import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
@@ -116,8 +116,8 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     res.status(401).json({ message: 'Missing or malformed Bearer token' });
     return;
   }
-  const session = await getSessionFromBearerToken(apiKey);
-  recordPersonalApiKeyAuthentication(req, session);
+  const session = await authenticateRequestBearer(req, apiKey);
+  recordPersonalApiKeyAuthentication(req, session, { token: apiKey, transport: 'header' });
   if (!session?.user) {
     res.status(401).json({ message: 'Invalid API key' });
     return;
@@ -184,7 +184,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   // an active window is never extended) — same footgun guard as submissions.
   if (count > 1) {
     const ttl = await sysRedis.ttl(rateKey).catch(() => -1);
-    if (ttl < 0) await sysRedis.expire(rateKey, RATE_LIMIT.windowSeconds).catch(() => {});
+    if (ttl < 0) await sysRedis.expire(rateKey, RATE_LIMIT.windowSeconds).catch(() => undefined);
   }
   if (count > rateMax) {
     const retryAfter = await sysRedis.ttl(rateKey);

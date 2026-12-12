@@ -18,8 +18,13 @@ import {
   getTreeFarmStarters,
 } from '~/server/events/tree-farm/starter.service';
 import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
+import { refreshMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
 import { getTreesPerHour } from '~/server/events/tree-farm/trees-per-hour';
-import { paceKnobsSchema, setTreeFarmTuning } from '~/server/events/tree-farm/tuning';
+import {
+  autoHangKnobsSchema,
+  paceKnobsSchema,
+  setTreeFarmTuning,
+} from '~/server/events/tree-farm/tuning';
 import {
   TREE_LINE_SLOTS_MAX,
   TREE_LOAD_IN_SECONDS_MAX,
@@ -142,7 +147,13 @@ export const treeFarmBoardProcedures = {
     .input(z.object({ cosmeticId: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
       await assertPlayable(ctx);
-      return claimTreeFarmStarter({ userId: ctx.user.id, cosmeticId: input.cosmeticId });
+      const claimed = await claimTreeFarmStarter({
+        userId: ctx.user.id,
+        cosmeticId: input.cosmeticId,
+      });
+      // The event strip's count, or a new player's first ornament stays hidden for the cache TTL.
+      await refreshMyReadyCount(ctx.user.id);
+      return claimed;
     }),
   setMilestoneTarget: moderatorProcedure
     .input(
@@ -162,6 +173,7 @@ export const treeFarmBoardProcedures = {
         lineSlots: z.number().int().min(1).max(TREE_LINE_SLOTS_MAX).optional(),
         loadInSeconds: z.number().int().min(1).max(TREE_LOAD_IN_SECONDS_MAX).optional(),
         pace: paceKnobsSchema.partial().optional(),
+        autoHang: autoHangKnobsSchema.partial().optional(),
       })
     )
     .mutation(({ ctx, input }) => setTreeFarmTuning({ ...input, moderatorId: ctx.user.id })),

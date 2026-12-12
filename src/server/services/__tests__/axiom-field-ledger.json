@@ -903,6 +903,8 @@
     "apps/moderator/src/lib/server/training-moderation.service.ts": 4,
     "apps/moderator/src/routes/api/auth/authorize/+server.ts": 1,
     "apps/moderator/src/routes/api/auth/callback/+server.ts": 1,
+    "apps/quant-studio/src/routes/api/auth/authorize/+server.ts": 1,
+    "apps/quant-studio/src/routes/api/auth/callback/+server.ts": 1,
     "apps/training-studio/src/lib/server/train.ts": 1,
     "apps/training-studio/src/routes/api/auth/authorize/+server.ts": 1,
     "apps/training-studio/src/routes/api/auth/callback/+server.ts": 1,

@@ -1,5 +1,6 @@
 import { error, isHttpError, json, type RequestHandler } from '@sveltejs/kit';
 import { RETRACTED_REFUSED } from '$lib/held-media';
+import { holdsCsamReview } from '$lib/server/held-media';
 import { withheldImageIds } from '$lib/server/retracted-media';
 import { getSongCard } from '$lib/server/song-card.service';
 
@@ -21,7 +22,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
       error(503, 'Could not check this song; retry.');
     });
     if (withheld.length) error(404, RETRACTED_REFUSED);
-    const card = await getSongCard(imageId);
+    const card = await getSongCard(imageId, { csamReview: holdsCsamReview(locals.user) });
     if (!card) error(404, 'Not a song.');
     return json(card, { headers: NO_STORE });
   } catch (e) {

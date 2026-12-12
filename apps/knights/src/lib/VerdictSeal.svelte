@@ -1,8 +1,8 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
 
-  type Status = 'pending' | 'correct' | 'wrong' | 'inconclusive' | 'forfeited';
-  // `stamp` presses the seal in (the design's M2); a list staggers its seals with `delay`. Pending and forfeited never stamp.
+  type Status = 'pending' | 'correct' | 'wrong' | 'inconclusive';
+  // `stamp` presses the seal in (the design's M2); a list staggers its seals with `delay`. Pending never stamps.
   let { status, label, stamp = false, delay = 0 }: { status: Status; label: string; stamp?: boolean; delay?: number } = $props();
 
   const ICONS = {
@@ -10,7 +10,6 @@
     wrong: 'x',
     pending: 'hourglass',
     inconclusive: 'minus',
-    forfeited: 'ban',
   } as const;
 </script>
 
@@ -20,7 +19,7 @@
     class:stamp={stamp && (status === 'correct' || status === 'wrong')}
     style:--seal-delay="{delay}ms"
     aria-hidden="true"
-  ><Icon name={ICONS[status]} size={status === 'forfeited' ? 22 : 18} /></span>
+  ><Icon name={ICONS[status]} size={18} /></span>
   <span class="label">{label}</span>
 </span>
 
@@ -70,18 +69,5 @@
   }
   .inconclusive {
     color: #b8ac92;
-  }
-  /* A forfeited judgment is not a verdict: no seal, just the label. */
-  .forfeited .seal {
-    width: auto;
-    height: auto;
-    background: none;
-    box-shadow: none;
-    color: var(--io-parchment-muted);
-  }
-  .forfeited {
-    gap: 0.6rem;
-    color: var(--io-parchment-muted);
-    font-weight: 400;
   }
 </style>

@@ -104,3 +104,28 @@ export const FLAG_REVIEW_RULING_CHOICES: readonly RulingChoice<ResolutionVerdict
       variant: 'destructive',
     },
   ];
+
+/** A copy verdict on one takedown target. None removes anything; removal is a separate approved run. */
+export const TAKEDOWN_RULING_CHOICES: readonly RulingChoice<ResolutionVerdict<'takedown'>>[] = [
+  {
+    verdict: 'near_copy',
+    label: 'Near-copy',
+    confirmLabel: 'Record near-copy',
+    pendingLabel: 'Recording…',
+    variant: 'destructive',
+  },
+  {
+    verdict: 'style_only',
+    label: 'Style only',
+    confirmLabel: 'Record style only',
+    pendingLabel: 'Recording…',
+    variant: 'default',
+  },
+  {
+    verdict: 'unsure',
+    label: 'Unsure',
+    confirmLabel: 'Send to Legal',
+    pendingLabel: 'Recording…',
+    variant: 'secondary',
+  },
+];

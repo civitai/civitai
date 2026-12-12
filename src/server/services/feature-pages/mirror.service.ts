@@ -24,6 +24,7 @@ import {
   readFpMirrorByUrns,
   readFpMirrorFacts,
   readFpTextScan,
+  readFpVisibility,
   readFpMirrorFactsPage,
   readFpMirrorVersion,
   readFpRunbookCounts,
@@ -58,6 +59,7 @@ import {
 import {
   type FpCommentState,
   fpRowState,
+  isFpRowShown,
   fpPostDigest,
   fpWantDigest,
 } from '~/server/services/feature-pages/comment-state';
@@ -842,11 +844,10 @@ export async function backfillFpScanClears({ batch = 500 }: { batch?: number } =
   }
 }
 
-/** What the frame shows: shown on civitai, and pushed to the platform as shown. */
+/** What the frame shows, by the live read's rule. */
 export async function isFpCommentShown(commentId: number) {
-  const [row] = await readFpMirrorFacts(kyselyWrite, [commentId]);
-  if (!row?.commentExists) return false;
-  return evaluate(row).state === 'visible' && !!row.urn && row.pushedState === 'visible';
+  const [row] = await readFpVisibility(kyselyWrite, [commentId]);
+  return !!row && isFpRowShown(row);
 }
 
 /**

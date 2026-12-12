@@ -643,11 +643,11 @@ export function resolvePublishGenerationOutputsRequest(
 
 export type PublishOutputKind = 'image' | 'video';
 
-/** Each workflow's output kinds by position, as one queryAppWorkflows result reports them. */
+/** Each workflow's output kinds by position, from a queryAppWorkflows result or a polled snapshot. */
 export type PublishOutputKinds = Map<string, (PublishOutputKind | undefined)[]>;
 
 /**
- * Remember the server-reported `kind` of every output position in a queryAppWorkflows result,
+ * Remember the server-reported `kind` of every output position in `result.workflows`,
  * so the publish confirm can say what it publishes. Only a succeeded workflow is remembered: a
  * running one can still gain outputs ahead of a position. Anything malformed is skipped.
  */
@@ -673,6 +673,40 @@ export function rememberOutputKinds(kinds: PublishOutputKinds, result: unknown):
       })
     );
   }
+}
+
+/**
+ * Poll once each selected workflow with an output of unknown kind, so the confirm can name it.
+ * Settles within `timeoutMs` whatever the polls do: a failed or late poll leaves the kind unknown.
+ */
+export async function learnPublishOutputKinds(
+  items: PublishGenerationOutputsItem[],
+  kinds: PublishOutputKinds,
+  poll: (workflowId: string) => Promise<unknown>,
+  timeoutMs = 1000
+): Promise<void> {
+  const unknown = new Set(
+    items
+      .filter((item) =>
+        (item.imageIndexes ?? []).some((index) => kinds.get(item.workflowId)?.[index] === undefined)
+      )
+      .map((item) => item.workflowId)
+  );
+  if (unknown.size === 0) return;
+  const polls = [...unknown].map((workflowId) =>
+    Promise.resolve()
+      .then(() => poll(workflowId))
+      .then((snapshot) => rememberOutputKinds(kinds, { workflows: [snapshot] }))
+      .catch(() => undefined)
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all(polls),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    }),
+  ]);
+  clearTimeout(timer);
 }
 
 /**

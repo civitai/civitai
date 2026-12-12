@@ -93,6 +93,8 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
     if (flag === 'app-blocks-storage-index-backfill') {
       return context === undefined && h.indexBackfillApps.has(entityId ?? '');
     }
+    // The impersonation brake, ON: a staff act-as write is admitted at use.
+    if (flag === 'app-blocks-impersonation') return true;
     // The removed publish routes' old flag, ON: they must be unknown routes whatever it says.
     if (flag === 'app-blocks-storage-publish') return true;
     if (flag === 'app-blocks-storage-viewer-keyed-open') {
@@ -199,7 +201,12 @@ import {
   reserveSharedWrite,
 } from '~/server/utils/shared-storage-rate-limit';
 import { allBrowsingLevelsFlag, isAboveSfwLevel } from '~/shared/constants/browsingLevel.constants';
-import { createDocStore, createDocStoreMaintenance } from '~/server/services/apps/doc-store';
+import {
+  createDocStore,
+  createDocStoreMaintenance,
+  createDocStoreModeration,
+  PUBLISHED_NS,
+} from '~/server/services/apps/doc-store';
 import { DEFAULT_DOC_STORE_LIMITS, DocStoreError } from '~/server/services/apps/doc-store.types';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
 import { envMock } from '~/__tests__/mocks/env.mock';
@@ -435,6 +442,7 @@ async function mint(opts: {
   viewerBrowsingLevel?: number;
   /** The host the token was minted on; red above the SFW ceiling (only a red host mints one), else green. */
   domain?: 'green' | 'red';
+  impersonation?: { impersonatedBy: number; impExp: number; impId: string; staffActAs?: true };
 }): Promise<string> {
   const { token } = await BlockTokenService.sign({
     userId: opts.uid,
@@ -451,6 +459,7 @@ async function mint(opts: {
     domain: opts.domain ?? (isAboveSfwLevel(opts.maxBrowsingLevel ?? 1) ? 'red' : 'green'),
     ...(opts.dev ? { dev: true } : {}),
     ...(opts.reviewRunForReal ? { reviewRunForReal: true } : {}),
+    ...(opts.impersonation ? { impersonation: opts.impersonation } : {}),
   });
   return token;
 }
@@ -808,6 +817,8 @@ describe('the contract file', () => {
       internal_error: 'an unexpected fault; its own test below',
       resource_not_owned:
         'needs model-version rows the request table cannot express; the ownedModelVersions block below',
+      moderator_removed:
+        'needs a moderator delete, which the request table cannot express; the closed-key block below',
       import_not_declared:
         'needs two apps with different manifests, which the request table cannot express; the cross-app imports block below',
       not_exportable:
@@ -2072,6 +2083,56 @@ describe('review findings: refusal detail, usage, budget refunds, review gates, 
     expect(vi.mocked(scanSharedData).mock.calls.at(-1)?.[1]).toEqual({ isModerator: false });
   });
 
+  describe('a moderator viewing as the writer', () => {
+    const IMP = { impersonatedBy: 5, impExp: Date.now() + 30 * 60_000, impId: 'imp-1' };
+
+    it.each([
+      [
+        'a staff act-as token',
+        { ...IMP, staffActAs: true as const },
+        ['apps:storage', 'apps:storage:write'],
+      ],
+      ['a read-only impersonated token', IMP, ['apps:storage']],
+    ])(
+      '%s cannot write a shared collection, even text the scan would flag',
+      async (_n, impersonation, scopes) => {
+        const { scanSharedData } = await import('~/server/services/apps/shared-data-moderation');
+        const { A } = freshApps();
+        // A staff account that is itself a moderator: no exemption reaches the session acting as it.
+        h.users.set(VIEWER_IDS.v3, { ...user('v3', true), isModerator: true });
+        const token = await mint({ app: A, uid: VIEWER_IDS.v3, scopes, impersonation });
+        vi.mocked(scanSharedData).mockClear();
+        const r = await call({
+          token,
+          method: 'PUT',
+          path: '/posts/imp',
+          body: { data: { text: 'FLAGGED_BY_SCAN' } },
+        });
+        expect(r.status).toBe(403);
+        expect(vi.mocked(scanSharedData)).not.toHaveBeenCalled();
+        const plain = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+        expect((await call({ token: plain, method: 'GET', path: '/posts/imp' })).status).toBe(404);
+      }
+    );
+
+    it('the staff act-as refusal is the document store’s own, after the token is accepted', async () => {
+      envMock.set({ STAFF_ACT_AS_MODERATORS: [5], STAFF_ACT_AS_ACCOUNTS: [VIEWER_IDS.v3] });
+      const { A } = freshApps();
+      const token = await mint({
+        app: A,
+        uid: VIEWER_IDS.v3,
+        scopes: ['apps:storage', 'apps:storage:write'],
+        impersonation: { ...IMP, staffActAs: true },
+      });
+      const r = await call({ token, method: 'PUT', path: '/posts/imp', body: { data: {} } });
+      expect(r.body).toMatchObject({ code: 'not_eligible', details: { reason: 'impersonated' } });
+      // Its own private data it may write.
+      expect(
+        (await call({ token, method: 'PUT', path: '/prefs/imp', body: { data: {} } })).status
+      ).toBe(200);
+    });
+  });
+
   it.each([
     ['a raw database error', () => new Error('connection refused')],
     ['storage_disabled', () => new DocStoreError('storage_disabled', 'disabled')],
@@ -2500,6 +2561,36 @@ describe('the App Store card follows the author deleting a shared document', () 
     expect(await del(t, '/posts/card-6')).toMatchObject({ status: 200, body: { deleted: true } });
     expect(cardSync.calls).toHaveLength(1);
     expect((await call({ token: t, method: 'GET', path: '/posts/card-6' })).status).toBe(404);
+  });
+});
+
+describe('a key a moderator deleted stays closed until a moderator releases it', () => {
+  const MODERATOR = 9_731;
+  const put = (token: string, path: string) =>
+    call({ token, method: 'PUT', path, body: { data: { title: path } } });
+
+  it('the author gets 409 moderator_removed and anyone else 404; release reopens it', async () => {
+    const { A, B } = freshApps();
+    const mod = createDocStoreModeration({ db: harness.db });
+    const author = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    const other = await mint({ app: A, uid: VIEWER_IDS.v2, scopes: contract.defaultScopes });
+    expect((await put(author, '/posts/closed-1')).status).toBe(200);
+    await mod.delete(A.id, PUBLISHED_NS, 'posts', 'closed-1', MODERATOR);
+
+    expect(await put(author, '/posts/closed-1')).toMatchObject({
+      status: 409,
+      body: { code: 'moderator_removed' },
+    });
+    expect(await put(other, '/posts/closed-1')).toMatchObject({
+      status: 404,
+      body: { code: 'not_found' },
+    });
+    // The same key in another app is its own key.
+    const inB = await mint({ app: B, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    expect((await put(inB, '/posts/closed-1')).status).toBe(200);
+
+    await mod.release(A.id, PUBLISHED_NS, 'posts', 'closed-1');
+    expect((await put(author, '/posts/closed-1')).status).toBe(200);
   });
 });
 

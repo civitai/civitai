@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+import { TRPCError } from '@trpc/server';
 import type { NextApiResponse } from 'next';
 import { AppDeveloperTermsNotAcceptedError } from '~/shared/constants/app-developer-terms.constants';
 import { ReplaceDuringApproveError } from '~/shared/utils/publish-request-replaced';
@@ -7,6 +9,7 @@ import {
   submitVersionSchema,
 } from '~/server/schema/blocks/publish-request.schema';
 import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
+import type { StaffActAsSubject } from '~/server/services/blocks/staff-act-as.service';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import { sendSubmitRateLimited, takeSubmitSlot } from '~/server/services/blocks/submit-rate-limit';
 import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
@@ -15,6 +18,8 @@ import { getRequestCredential } from '~/server/auth/request-credential';
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
+
+const SUBMIT_REFUSED = "App versions can't be submitted while impersonating";
 
 /**
  * Dedicated upload route for the App Blocks W1 publish-request flow, for a SIGNED-IN BROWSER
@@ -71,10 +76,20 @@ export default AuthedEndpoint(
     // the `civitai login` token. A personal API key of any scope, Full included, and any other app's
     // token (App Assistant's included) are refused 403.
     if (!respondUnlessAppBlocksAuthorCredential(res, getRequestCredential(req), req)) return;
-    if (
-      refuseWhileImpersonating(session, res, "App versions can't be submitted while impersonating")
-    )
-      return;
+    let staffSubject: StaffActAsSubject | undefined;
+    if (session?.impersonatedBy != null) {
+      const { admitStaffSubmitVersion } = await import(
+        '~/server/services/blocks/staff-act-as.service'
+      );
+      try {
+        staffSubject = await admitStaffSubmitVersion({ ...session, user }, SUBMIT_REFUSED);
+      } catch (e) {
+        const unavailable = e instanceof TRPCError && e.code === 'SERVICE_UNAVAILABLE';
+        if (unavailable) res.status(503).json({ message: e.message });
+        else refuseWhileImpersonating(session, res, SUBMIT_REFUSED);
+        return;
+      }
+    }
 
     // Author gate — identical to the CLI route: a banned account never, else the
     // `app-blocks-author` capability (static fallback mod-only). Before the flag and the body,
@@ -130,6 +145,19 @@ export default AuthedEndpoint(
       return;
     }
 
+    if (staffSubject) {
+      const { recordStaffSubmitVersion } = await import(
+        '~/server/services/blocks/staff-act-as.service'
+      );
+      try {
+        const bundleSha256 = createHash('sha256').update(bundleBuffer).digest('hex');
+        await recordStaffSubmitVersion(staffSubject, bundleSha256);
+      } catch (e) {
+        res.status(503).json({ message: e instanceof Error ? e.message : 'Audit unavailable' });
+        return;
+      }
+    }
+
     try {
       const { submitVersion } = await import('~/server/services/blocks/publish-request.service');
       const result = await submitVersion({
@@ -137,8 +165,13 @@ export default AuthedEndpoint(
         submittedByUserId: user.id,
         // Moderator overrides (another owner's app) only on a session: the `civitai login` token
         // carries no moderator rights here either (`withModeratorRightsFor`), as on the CLI route.
-        submitterIsModerator: !!withModeratorRightsFor(user, getRequestCredential(req))
-          ?.isModerator,
+        submitterIsModerator:
+          session?.impersonatedBy == null &&
+          !!withModeratorRightsFor(user, getRequestCredential(req))?.isModerator,
+        ownerOnly: session?.impersonatedBy != null,
+        submitAuth: (
+          await import('~/server/services/blocks/first-party-autoship.logic')
+        ).submitAuthFromCredential(getRequestCredential(req), session),
         // #4059 — pass the client's provenance CLAIM through untouched. Absent
         // stays absent; the service must not invent a value.
         sourceCommit: parsed.data.sourceCommit,

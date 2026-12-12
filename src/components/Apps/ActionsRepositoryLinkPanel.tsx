@@ -2,8 +2,7 @@ import { Alert, Anchor, Badge, Button, Card, Group, Stack, Text, Title } from '@
 import { IconAlertTriangle, IconBrandGithub } from '@tabler/icons-react';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
-
-const TAG_PREFIX = 'refs/tags/';
+import { tagFromRef } from '~/server/schema/blocks/actions-run-source.schema';
 
 /**
  * The app owner's GitHub Actions link: the GitHub repository whose workflows may submit this app
@@ -89,10 +88,7 @@ export function ActionsRepositoryLinkPanel({ appBlockId }: { appBlockId: string 
                   </Text>
                   <Text size="xs">
                     Workflow <code>{p.workflowRef.split('@')[0]}</code> · tag{' '}
-                    <code>
-                      {p.ref.startsWith(TAG_PREFIX) ? p.ref.slice(TAG_PREFIX.length) : p.ref}
-                    </code>{' '}
-                    ·{' '}
+                    <code>{tagFromRef(p.ref)}</code> ·{' '}
                     <Anchor
                       href={`https://github.com/${p.repository}/actions/runs/${p.runId}`}
                       target="_blank"

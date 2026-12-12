@@ -109,6 +109,11 @@ export type GenerationTextEditorProps = {
    * inline insertion shortcut, etc.). Pass-through is harmless when empty.
    */
   triggerWords?: string[];
+  /**
+   * The field's length cap. The form store cuts a longer value to it on every write (typing,
+   * paste, remix, enhance), so the editor shows a counter near the cap and a warning at it.
+   */
+  maxLength?: number;
 } & Omit<React.HTMLAttributes<HTMLDivElement>, 'onChange' | 'onBlur' | 'onPaste'>;
 
 // Approximate per-row height for sizing math. Matches `text-sm` + `leading-snug`
@@ -261,6 +266,7 @@ function EditorBody({
   _onPreview,
   _currentSeed,
   _onClearSeed,
+  maxLength,
   ...rest
 }: GenerationTextEditorProps & {
   _categories?: SnippetCategoryItem[];
@@ -612,6 +618,9 @@ function EditorBody({
       >
         <EditorContent editor={editor} />
       </div>
+      {maxLength != null ? (
+        <PromptLengthNotice length={value.trim().length} maxLength={maxLength} />
+      ) : null}
       {/* Snippets-aware footer: separator + seed pill + preview button.
           Rendered only when `SnippetsAwareEditor` supplies the callback —
           i.e. snippets enabled, at least one wildcard set loaded, and this
@@ -803,4 +812,30 @@ function charOffsetToPmPos(editor: Editor, charOffset: number): number {
   });
   if (result === -1) result = editor.state.doc.content.size;
   return result;
+}
+
+/** Shown from this share of the cap, so a short prompt carries no counter. */
+const COUNTER_FROM = 0.8;
+
+function PromptLengthNotice({ length, maxLength }: { length: number; maxLength: number }) {
+  if (length < maxLength * COUNTER_FROM) return null;
+  // At the cap rather than "was cut": a cut from remix or enhance never passes through an edit.
+  const atCap = length >= maxLength;
+  return (
+    <div
+      className={clsx(
+        'mt-1 flex justify-between gap-2 px-1 text-xs',
+        atCap ? 'text-red-6 dark:text-red-4' : 'text-gray-6 dark:text-dark-1'
+      )}
+    >
+      <span role={atCap ? 'alert' : undefined}>
+        {atCap
+          ? `At the ${maxLength.toLocaleString()}-character limit: anything longer is cut off. Check the end.`
+          : null}
+      </span>
+      <span className="shrink-0 tabular-nums">
+        {length.toLocaleString()} / {maxLength.toLocaleString()}
+      </span>
+    </div>
+  );
 }

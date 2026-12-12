@@ -25,12 +25,49 @@ export const apiKeyMultiAccountClientCounter = registerInstrumentationMetric(
     })
 );
 
+// Personal API key authentications (src/server/auth/personal-key-auth-metrics.ts), behind the
+// `personal-key-auth-metrics` Flipt flag. Every label is a fixed set (PERSONAL_KEY_AUTH_LABELS there).
+export const personalKeyAuthCounter = registerInstrumentationMetric(
+  'civitai_personal_key_auth_total',
+  () =>
+    new client.Counter({
+      name: 'civitai_personal_key_auth_total',
+      help: 'Requests a personal (User) API key authenticated, by transport (header | query | other), key_format (legacy32hex | prefixed | other), route_group (download | api_v1 | trpc | other) and ua_family (an allowlist of client families, everything else other). Counted while the personal-key-auth-metrics flag is on. UNSAMPLED.',
+      labelNames: ['transport', 'key_format', 'route_group', 'ua_family'] as const,
+      registers: [instrumentationRegistry],
+    })
+);
+
 export const apiKeyUsedByRejectedClientCounter = registerInstrumentationMetric(
   'civitai_api_key_used_by_rejected_client_total',
   () =>
     new client.Counter({
       name: 'civitai_api_key_used_by_rejected_client_total',
       help: 'Personal API keys that authenticated from a client address with repeated privileged-route refusals within a window (API_KEY_REJECTED_CLIENT_THRESHOLD), counted once per address and key per window. UNSAMPLED.',
+      registers: [instrumentationRegistry],
+    })
+);
+
+// The failed-API-key-authentication throttle (src/server/auth/api-key-auth-throttle.ts), behind the
+// `api-key-auth-throttle` Flipt flag. `bucket` is the source kind (ip | net), never the source itself.
+export const apiKeyAuthFailureCounter = registerInstrumentationMetric(
+  'civitai_app_api_key_auth_failures_total',
+  () =>
+    new client.Counter({
+      name: 'civitai_app_api_key_auth_failures_total',
+      help: 'Failed API-key authentications (a key presented that matched no live key) counted against a source, by bucket (ip | net). Counted while the api-key-auth-throttle flag is shadow or enforce, for requests with an edge-attested client address. UNSAMPLED.',
+      labelNames: ['bucket'] as const,
+      registers: [instrumentationRegistry],
+    })
+);
+
+export const apiKeyAuthThrottleDecisionCounter = registerInstrumentationMetric(
+  'civitai_app_api_key_auth_throttle_total',
+  () =>
+    new client.Counter({
+      name: 'civitai_app_api_key_auth_throttle_total',
+      help: 'API-key requests from a source in its failed-authentication cooldown, by mode (shadow: would have been refused; enforce: refused with 429) and bucket (ip | net, the more specific when both are throttled). UNSAMPLED.',
+      labelNames: ['mode', 'bucket'] as const,
       registers: [instrumentationRegistry],
     })
 );

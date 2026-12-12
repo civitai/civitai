@@ -136,6 +136,7 @@ export const STATE_NEUTRAL_MODERATION_ACTIONS = [
   'storage-doc-unhide',
   'storage-doc-delete',
   'storage-doc-dismiss',
+  'storage-doc-release',
   // Document-store data migration of a whole collection (a mark migration, a per-collection
   // purge): rows in the app's document store, nothing in `app_listings`.
   'storage-mark-migration',

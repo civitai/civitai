@@ -1,0 +1,122 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+// Read at import by db.ts and per call by the orchestrator client. A pinned dev token keeps the
+// route off the DB and Redis, so only the two HTTP services below are faked.
+vi.hoisted(() => {
+  Object.assign(process.env, {
+    DATABASE_URL: 'postgres://unused@127.0.0.1:1/unused',
+    ORCHESTRATOR_MODE: 'dev',
+    ORCHESTRATOR_ACCESS_TOKEN: 'pinned',
+    ORCHESTRATOR_ENDPOINT: 'https://orchestrator.test',
+    CIVITAI_URL: 'https://civitai.test',
+  });
+});
+
+const fetchMock = vi.fn<typeof fetch>();
+vi.stubGlobal('fetch', fetchMock);
+afterEach(() => fetchMock.mockReset());
+
+let POST: typeof import('./+server')['POST'];
+beforeAll(async () => {
+  ({ POST } = await import('./+server'));
+});
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const version = {
+  id: 20,
+  name: 'v2.0',
+  modelId: 10,
+  air: 'urn:air:sdxl:checkpoint:civitai:10@20',
+  baseModel: 'SDXL 1.0',
+  model: { name: 'Lanternfall XL', type: 'Checkpoint' },
+  files: [
+    { id: 2, sizeKB: 6_000_000, primary: true, metadata: { format: 'SafeTensor', fp: 'fp16' } },
+  ],
+};
+
+/**
+ * Fakes the orchestrator and the main app. `permission` answers the permission check per permission
+ * asked: a boolean, or an HTTP status. Returns whether a workflow was submitted.
+ */
+function serve(opts: {
+  version?: 404 | Record<string, unknown>;
+  permission: Partial<Record<'Quantize' | 'Download', boolean | number>>;
+}) {
+  const seen = { submitted: false };
+  fetchMock.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.host === 'orchestrator.test') {
+      seen.submitted = true;
+      return json({
+        id: 'wf1',
+        status: 'processing',
+        steps: [{ $type: 'modelQuantization', status: 'processing', input: { format: 'fp8' } }],
+      });
+    }
+    if (url.pathname.startsWith('/api/v1/model-versions/'))
+      return opts.version === 404
+        ? json({ error: 'Model not found' }, 404)
+        : json({ ...version, ...opts.version });
+    if (url.pathname === '/api/v1/permissions/check') {
+      const answer = opts.permission[url.searchParams.get('permission') as 'Quantize'];
+      if (typeof answer === 'number') return json({ error: 'no' }, answer);
+      if (answer === undefined) return json({ error: 'unexpected permission' }, 500);
+      return json({ 20: answer });
+    }
+    return json({ error: 'unexpected' }, 500);
+  });
+  return seen;
+}
+
+async function submit() {
+  const request = new Request('http://quant.test/api/quants', {
+    method: 'POST',
+    body: JSON.stringify({ modelVersionId: 20, format: 'fp8' }),
+  });
+  const event = { request, locals: { user: { id: 5 }, devPreview: false } };
+  try {
+    const res = await POST(event as unknown as Parameters<typeof POST>[0]);
+    return { status: res.status };
+  } catch (err) {
+    const e = err as { status?: number };
+    if (typeof e.status !== 'number') throw err;
+    return { status: e.status };
+  }
+}
+
+describe('POST /api/quants', () => {
+  it('submits a quant the main app allows', async () => {
+    const seen = serve({ permission: { Quantize: true } });
+    await expect(submit()).resolves.toEqual({ status: 200 });
+    expect(seen.submitted).toBe(true);
+  });
+
+  it('asks for Download when the main app does not know Quantize yet', async () => {
+    const seen = serve({ permission: { Quantize: 400, Download: true } });
+    await expect(submit()).resolves.toEqual({ status: 200 });
+    expect(seen.submitted).toBe(true);
+  });
+
+  it('refuses, and spends nothing, when the main app says no', async () => {
+    const seen = serve({ permission: { Quantize: false } });
+    await expect(submit()).resolves.toEqual({ status: 403 });
+    expect(seen.submitted).toBe(false);
+  });
+
+  it('refuses, and spends nothing, a version the user cannot see', async () => {
+    const seen = serve({ version: 404, permission: { Quantize: true } });
+    await expect(submit()).resolves.toEqual({ status: 404 });
+    expect(seen.submitted).toBe(false);
+  });
+
+  it('refuses, and spends nothing, a source that is not quantizable', async () => {
+    const fp8 = [
+      { id: 2, sizeKB: 1, primary: true, metadata: { format: 'SafeTensor', fp: 'fp8' } },
+    ];
+    const seen = serve({ version: { files: fp8 }, permission: { Quantize: true } });
+    await expect(submit()).resolves.toEqual({ status: 403 });
+    expect(seen.submitted).toBe(false);
+  });
+});

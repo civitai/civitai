@@ -409,8 +409,10 @@ func TestServeV1UnmappedSorts(t *testing.T) {
 	if want := []string{"Hot", "Most Collected", "Most Comments", "Most Reactions", "Newest", "Oldest", "Random", "Recently Added"}; !slices.Equal(all, want) {
 		t.Errorf("ImageSort %v, want %v", all, want)
 	}
-	// Hot is declared ahead of the app's enum and served by nothing here: it falls back with every
-	// switch on (Node answers it), never this build's copy of the schema's 400.
+	// Hot is declared ahead of the app's enum and its order served by nothing here: it falls back with
+	// every input switch on (Node answers it), never this build's copy of the schema's 400. Only
+	// V1Ports.HotAsReactions reads it, as Most Reactions for the caller to decide on the flag
+	// (TestParseV1HotAsReactions in internal/server).
 	if _, err := ParseV1With("sort=Hot", v1AllInputPorts("")); v1Outcome(err) != "fallback:v1-sort" {
 		t.Errorf("sort=Hot, every switch on: %v, want the v1-sort fallback", err)
 	}

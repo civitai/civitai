@@ -9,11 +9,41 @@
     TableHeader,
     TableRow,
   } from '@civitai/ui/components/ui/table/index.js';
+  import type { SubmitFunction } from '@sveltejs/kit';
+  import { enhance } from '$app/forms';
+  import { Button } from '@civitai/ui/components/ui/button/index.js';
+  import { RESOLUTION_REASONS } from '@civitai/shared/resolution-reasons';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
+  import RulingForm from '$lib/components/RulingForm.svelte';
+  import CdnOrRetractedMedia from '$lib/components/image-queue/CdnOrRetractedMedia.svelte';
   import { dateTime as when, LINK_CLASS } from '$lib/format';
-  import type { PageData } from './$types';
+  import { TAKEDOWN_RULING_CHOICES } from '$lib/ruling-choices';
+  import type { ActionData, PageData } from './$types';
 
-  let { data }: { data: PageData } = $props();
+  let { data, form }: { data: PageData; form: ActionData } = $props();
+  const view = $derived(data.verdictView);
+  let busy = $state<number | null>(null);
+  const submitFor =
+    (targetId: number): SubmitFunction =>
+    () => {
+      busy = targetId;
+      return async ({ update }) => {
+        await update();
+        busy = null;
+      };
+    };
+  const VERDICT_TEXT = {
+    near_copy: 'Near-copy. Removal is a separate approved run.',
+    style_only: 'Style only. Intake reads the notice and decides.',
+    unsure: 'Unsure. For Legal.',
+  } as const;
+  // A failure naming a target shows in its row; one that can't (an unreadable form) shows above the table.
+  const rowError = (targetId: number) =>
+    form && 'error' in form && 'targetId' in form && form.targetId === targetId
+      ? String(form.error)
+      : null;
+  const reasonLabel = (verdict: keyof typeof VERDICT_TEXT, reason: string) =>
+    RESOLUTION_REASONS.takedown[verdict].find((r) => r.value === reason)?.label ?? reason;
   const c = $derived(data.detail);
   const PANEL = 'rounded-xl border border-dark-4 bg-dark-6 p-5';
   // An imported target's url is unchecked text: only http(s) becomes a link.
@@ -93,6 +123,29 @@
       {/if}
     </section>
 
+    {#if view?.claimedWork}
+      <section class="{PANEL} space-y-1 text-sm">
+        <h2 class="font-semibold text-white">Claimed work</h2>
+        {#if view.claimedWork.links === null}
+          <p class="text-dark-2">
+            This case has no claimed-work answer. For an imported case, see the original notice.
+          </p>
+        {:else}
+          {#each view.claimedWork.links as url (url)}
+            <a class="{LINK_CLASS} block break-all" href={url} rel="noopener noreferrer" target="_blank"
+              >{url}</a
+            >
+          {:else}
+            <p class="text-dark-2">No web links in the claimed work.</p>
+          {/each}
+        {/if}
+      </section>
+    {/if}
+
+    {#if form && 'error' in form && !('targetId' in form) && (form.scope === 'verdict' || form.scope === 'retryLabel')}
+      <ErrorAlert message={String(form.error)} />
+    {/if}
+
     <section class="space-y-2">
       <h2 class="font-semibold text-white">Targets</h2>
       <Table>
@@ -102,13 +155,25 @@
             <TableHead>State</TableHead>
             <TableHead>Acted</TableHead>
             <TableHead>Kept until</TableHead>
+            {#if view}<TableHead>Copy verdict</TableHead>{/if}
           </TableRow>
         </TableHeader>
         <TableBody>
           {#each c.targets as t (t.id)}
             <TableRow>
+              {@const tv = view?.targets[t.id]}
               <TableCell class="break-all">
-                {#if t.url == null}
+                {#if tv?.media}
+                  <CdnOrRetractedMedia
+                    item={tv.media}
+                    width={240}
+                    alt="Target image {tv.media.id}"
+                    class="mb-1 max-h-60 rounded"
+                  />
+                {/if}
+                {#if tv?.withheld}
+                  Withheld
+                {:else if t.url == null}
                   {t.entityType ? `${t.entityType} ${t.entityId}` : 'Link hidden (needs cases.pii)'}
                 {:else if linkable(t.url)}
                   <a class={LINK_CLASS} href={t.url} rel="noreferrer" target="_blank">{t.url}</a>
@@ -119,9 +184,67 @@
               <TableCell>{t.state}</TableCell>
               <TableCell>{when(t.actedAt)}</TableCell>
               <TableCell>{when(t.keptUntil)}</TableCell>
+              {#if view}
+                <TableCell class="min-w-72 space-y-2 text-xs">
+                  {#if tv?.verdict}
+                    {@const v = tv.verdict}
+                    <p class="text-dark-0">
+                      {VERDICT_TEXT[v.verdict] ?? v.verdict}
+                      <span class="text-dark-2">
+                        {reasonLabel(v.verdict, v.reason)} · {when(v.at)}{v.actorId != null
+                          ? ` · by ${v.actorId}`
+                          : ''}
+                      </span>
+                    </p>
+                    {#if v.note}<p class="whitespace-pre-wrap text-dark-2">{v.note}</p>{/if}
+                    {#if v.legalMailFailed}
+                      <p class="text-red-400">The email to Legal failed. Tell Legal about this case.</p>
+                    {/if}
+                    {#if v.label === 'pending'}
+                      <form
+                        method="POST"
+                        action="?/retryLabel"
+                        use:enhance={submitFor(t.id)}
+                        class="flex items-center gap-2"
+                      >
+                        <input type="hidden" name="targetId" value={t.id} />
+                        <span class="text-amber-400">Label not saved.</span>
+                        <Button type="submit" size="xs" variant="outline" disabled={busy !== null}
+                          >{busy === t.id ? 'Retrying…' : 'Retry'}</Button
+                        >
+                      </form>
+                    {/if}
+                  {/if}
+                  {#if rowError(t.id)}
+                    <ErrorAlert message={rowError(t.id) ?? ''} />
+                  {/if}
+                  {#if tv?.open}
+                    <!-- Remounted when a verdict lands, so the form starts empty for the next one. -->
+                    {#key tv.verdict?.eventId}
+                      <RulingForm
+                        subject="takedown"
+                        choices={TAKEDOWN_RULING_CHOICES}
+                        action="?/verdict"
+                        enhancer={submitFor(t.id)}
+                        idPrefix="verdict-{t.id}"
+                        size="xs"
+                        busy={busy === t.id}
+                        disabled={busy !== null && busy !== t.id}
+                      >
+                        {#snippet hidden()}
+                          <input type="hidden" name="targetId" value={t.id} />
+                          <input type="hidden" name="seen" value={tv.verdict?.eventId ?? ''} />
+                        {/snippet}
+                      </RulingForm>
+                    {/key}
+                  {/if}
+                </TableCell>
+              {/if}
             </TableRow>
           {:else}
-            <TableRow><TableCell colspan={4} class="text-dark-2">No targets.</TableCell></TableRow>
+            <TableRow
+              ><TableCell colspan={view ? 5 : 4} class="text-dark-2">No targets.</TableCell></TableRow
+            >
           {/each}
         </TableBody>
       </Table>

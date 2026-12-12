@@ -149,9 +149,8 @@ export const publishedModelSql = Prisma.sql`(
 )`;
 
 /**
- * A published, non-private 3D model that is not deleted, as SQL over `"Model3D" m3`. As the add
- * gate, stricter than view (canViewModel3d, which ignores availability) for non-owners, for the
- * reason given on publishedModelSql. Owners may add their own.
+ * A published, non-private 3D model that is not deleted, as SQL over `"Model3D" m3`: the add gate
+ * for non-owners, for the reason given on publishedModelSql. Owners may add their own.
  */
 export const publishedModel3dSql = Prisma.sql`(
   m3.status = 'Published' AND m3."deletedAt" IS NULL AND m3.availability != 'Private'

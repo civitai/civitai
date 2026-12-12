@@ -17,7 +17,8 @@ export function flux3SourceImageUrls(state: Flux3SourceState): string[] {
   if (state.surface !== 'Flux3Video' || !state.workflow) return [];
   if (state.workflow === FLUX3_KEYFRAMES_WORKFLOW)
     return (state.keyframes ?? []).flatMap((k) => (k.image?.url ? [k.image.url] : []));
-  if (isWorkflowOrVariant(state.workflow, 'img2vid')) return (state.images ?? []).map((i) => i.url);
+  if (isWorkflowOrVariant(state.workflow, 'img2vid') || state.workflow === 'img2vid:ref2vid')
+    return (state.images ?? []).map((i) => i.url);
   return [];
 }
 

@@ -37,13 +37,18 @@ import {
   type ActionsRepositoryIds,
 } from '~/server/auth/actions-submit-grant';
 import {
+  ACTIONS_SUBMIT_APP_NOT_CREATED,
+  ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED,
   AppBlocksAuthorCredentialRefusal,
   appBlocksAuthorCredentialRefusal,
   type AppBlocksAuthorCredential,
 } from '~/server/auth/full-user-credential';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
-import type { ActionsRunSource } from '~/server/schema/blocks/actions-run-source.schema';
+import {
+  GITHUB_REPOSITORY_RE,
+  type ActionsRunSource,
+} from '~/server/schema/blocks/actions-run-source.schema';
 import { noteDegradedRead } from '~/server/services/blocks/degraded-read-log';
 import { GithubActionsOidcRefusal } from '~/server/services/blocks/github-actions-oidc-refusal';
 import { isMissingColumnError } from '~/server/services/blocks/missing-table-error';
@@ -54,7 +59,6 @@ export const ACTIONS_REPOSITORY_LINK_DEGRADED_EVENT = 'app-block-actions-reposit
 export const ACTIONS_REPOSITORY_PROPOSAL_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 const GITHUB_ID_RE = /^[1-9][0-9]{0,19}$/;
-const REPOSITORY_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 /** A linked or proposed repository: GitHub's ids plus the `owner/repo` name GitHub signed. */
 export type ActionsRepository = ActionsRepositoryIds & { repository: string };
@@ -103,13 +107,9 @@ function wellFormed<
     typeof r.repositoryOwnerId === 'string' &&
     GITHUB_ID_RE.test(r.repositoryOwnerId) &&
     typeof r.repository === 'string' &&
-    REPOSITORY_RE.test(r.repository)
+    GITHUB_REPOSITORY_RE.test(r.repository)
   );
 }
-
-// ---------------------------------------------------------------------------
-// The link (app_blocks.actions_repository_*, raw SQL only)
-// ---------------------------------------------------------------------------
 
 /**
  * The app's linked repository: the link, `null` when it has none, or `'unavailable'` when the
@@ -197,10 +197,6 @@ export async function clearActionsRepositoryLink(
     throw err;
   }
 }
-
-// ---------------------------------------------------------------------------
-// Proposals (Redis): what a refused, verified run offers the owner to link
-// ---------------------------------------------------------------------------
 
 const proposalKey = (appBlockId: string) =>
   `${REDIS_KEYS.BLOCKS.ACTIONS_REPOSITORY_PROPOSAL}:${appBlockId}` as const;
@@ -336,17 +332,14 @@ export async function clearActionsRepositoryLinkInTransaction(
     WHERE "id" = ${appBlockId}`;
 }
 
-// ---------------------------------------------------------------------------
-// The submit decision
-// ---------------------------------------------------------------------------
-
 /**
  * Decide a personal API key's submit from GitHub Actions, by `appBlocksAuthorCredentialRefusal`
  * (the one credential rule) with an `actionsSubmitGrant`: the VERIFIED run's repository against
  * the app's linked one. Returns when allowed; otherwise records the run's repository as a proposal
  * for the owner (only for an app that exists) and throws `AppBlocksAuthorCredentialRefusal` (403).
  *
- * `appBlockId` is null for a slug with no app yet: nothing can be linked to it, so it is refused.
+ * `appBlockId` is null for a slug with no app yet: nothing can be linked to it, so it is refused
+ * with `ACTIONS_SUBMIT_APP_NOT_CREATED` (or the key-scope refusal, which comes first).
  * Throws `GithubActionsOidcRefusal` 503 when the link cannot be read (never an allow).
  */
 export async function authorizeActionsRunSubmit(args: {
@@ -377,7 +370,13 @@ export async function authorizeActionsRunSubmit(args: {
   const actionsSubmitGrant = issueActionsSubmitGrant(run, link);
   const refusal = appBlocksAuthorCredentialRefusal({ ...credential, actionsSubmitGrant });
   if (refusal === null) return;
-  if (appBlockId) await recordActionsRepositoryProposal(appBlockId, run, submittedByUserId);
+  if (!appBlockId) {
+    // No app yet: "link it on the edit page" would point at a page that does not exist.
+    throw new AppBlocksAuthorCredentialRefusal(
+      refusal === ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED ? ACTIONS_SUBMIT_APP_NOT_CREATED : refusal
+    );
+  }
+  await recordActionsRepositoryProposal(appBlockId, run, submittedByUserId);
   throw new AppBlocksAuthorCredentialRefusal(refusal);
 }
 
@@ -392,10 +391,6 @@ function currentOwnersLink(
   if (!read || read === 'unavailable') return null;
   return appOwnerUserId !== null && read.linkedByUserId === appOwnerUserId ? read : null;
 }
-
-// ---------------------------------------------------------------------------
-// The owner's side (blocks router, browser session only)
-// ---------------------------------------------------------------------------
 
 /** A waiting proposal as the edit page shows it. */
 export type ActionsRepositoryProposalView = ActionsRepositoryProposal & {

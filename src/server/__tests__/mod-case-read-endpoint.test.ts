@@ -44,8 +44,11 @@ describe('/api/mod/cases/case', () => {
     expect(deps.read).not.toHaveBeenCalled();
   });
 
-  it('answers SERVICE_UNAVAILABLE when the credential is not configured', async () => {
-    setToken(undefined);
+  it.each([
+    ['unset', undefined],
+    ['whitespace only', ' \n'],
+  ])('answers SERVICE_UNAVAILABLE when the credential is %s', async (_case, value) => {
+    setToken(value);
     await expect(readCaseAs(MOD, REF, deps)).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
     expect(deps.read).not.toHaveBeenCalled();
   });

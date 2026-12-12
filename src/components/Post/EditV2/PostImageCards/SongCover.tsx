@@ -1,13 +1,23 @@
-import { Button, FileButton, Progress, UnstyledButton } from '@mantine/core';
-import { IconAlertTriangle, IconLoader2, IconMusic, IconPhotoEdit } from '@tabler/icons-react';
+import { Button, Progress, UnstyledButton } from '@mantine/core';
+import {
+  IconAlertTriangle,
+  IconLoader2,
+  IconMusic,
+  IconPhotoEdit,
+  IconPhotoPlus,
+  IconUpload,
+} from '@tabler/icons-react';
 import clsx from 'clsx';
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { Menu } from '~/components/MantineOverlays';
 import { usePostEditStore } from '~/components/Post/EditV2/PostEditProvider';
 import {
   SONG_COVER_ACCEPT,
   useSongCoverUpload,
 } from '~/components/Post/EditV2/PostImageCards/useSongCoverUpload';
+import type { SelectedImage } from '~/components/Training/Form/ImageSelectModal';
 import type {
   PostEditImageDetail,
   SongCover as SongCoverRow,
@@ -57,7 +67,7 @@ export function SongCover({ image }: { image: PostEditImageDetail }) {
   const liveCover = useImageStore(storedCover);
   const cover = image.cover ? (liveCover as SongCoverRow) : null;
 
-  const { state, busy, preview, pick, retry } = useSongCoverUpload({
+  const { state, busy, preview, pick, pickGenerated, retry } = useSongCoverUpload({
     songId: image.id,
     onSaved: (saved) =>
       updateImage(image.id, (song) => {
@@ -67,7 +77,7 @@ export function SongCover({ image }: { image: PostEditImageDetail }) {
 
   const saved = coverView(cover);
   const view: CoverView =
-    state.status === 'uploading' || state.status === 'saving'
+    state.status === 'preparing' || state.status === 'uploading' || state.status === 'saving'
       ? 'uploading'
       : state.status === 'error'
       ? 'error'
@@ -106,7 +116,8 @@ export function SongCover({ image }: { image: PostEditImageDetail }) {
           view === 'empty' || view === 'error' || view === 'blocked' || view === 'failed'
         }
         disabled={busy}
-        onPick={pick}
+        onPickFile={pick}
+        onPickGenerated={pickGenerated}
       />
     </div>
   );
@@ -128,13 +139,19 @@ function CoverStatus({
     const progress = state.status === 'uploading' ? state.progress : 100;
     return (
       <div className={panel} role="status">
-        <span>{state.status === 'saving' ? 'Saving cover' : `Uploading ${progress}%`}</span>
+        <span>
+          {state.status === 'saving'
+            ? 'Saving cover'
+            : state.status === 'preparing'
+            ? 'Loading image'
+            : `Uploading ${progress}%`}
+        </span>
         <Progress
           value={progress}
           size="sm"
           className="w-3/4"
           aria-label="Cover upload progress"
-          animated={state.status === 'saving'}
+          animated={state.status !== 'uploading'}
         />
       </div>
     );
@@ -181,44 +198,89 @@ function CoverPicker({
   label,
   alwaysShown,
   disabled,
-  onPick,
+  onPickFile,
+  onPickGenerated,
 }: {
   label: string;
   /** Otherwise it shows on hover or keyboard focus, and always on a device without hover. */
   alwaysShown: boolean;
   disabled: boolean;
-  onPick: (file: File | null) => void;
+  onPickFile: (file: File | null) => void;
+  onPickGenerated: (image: SelectedImage) => void;
 }) {
-  const resetRef = useRef<() => void>(null);
+  // Outside the menu: its dropdown unmounts on item click, before the chooser reports a file.
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [opened, setOpened] = useState(false);
+  // A press on the tile closes an open menu as a click outside it, before the tile's own click runs.
+  const openOnPress = useRef<boolean | null>(null);
+  const openGenerator = () =>
+    openDialog(() => import('~/components/Training/Form/ImageSelectModal'), {
+      title: 'Choose a cover from the generator',
+      selectSource: 'generation',
+      videoAllowed: false,
+      outputUse: 'post',
+      importedUrls: [],
+      single: true,
+      confirmLabel: 'Use as cover',
+      onSelect: ([image]) => {
+        if (image) onPickGenerated(image);
+      },
+    });
+
   return (
-    <FileButton
-      resetRef={resetRef}
-      accept={SONG_COVER_ACCEPT}
-      disabled={disabled}
-      onChange={(file) => {
-        onPick(file);
-        // Clears the input, so the same file can be chosen again after a failed upload.
-        resetRef.current?.();
-      }}
-    >
-      {(props) => (
+    <>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={SONG_COVER_ACCEPT}
+        hidden
+        onChange={(e) => {
+          onPickFile(e.currentTarget.files?.[0] ?? null);
+          // Clears the input, so the same file can be chosen again after a failed upload.
+          e.currentTarget.value = '';
+        }}
+      />
+      {/* The whole tile opens the menu; the chip anchors it, so it opens beside the chip either way it flips. */}
+      <Menu opened={opened} onChange={setOpened} position="bottom" withinPortal>
         <UnstyledButton
-          {...props}
           disabled={disabled}
+          aria-haspopup="menu"
+          aria-expanded={opened}
+          onPointerDown={() => (openOnPress.current = !opened)}
+          onClick={() => {
+            setOpened(openOnPress.current ?? !opened);
+            openOnPress.current = null;
+          }}
           className="group/cover absolute inset-0 z-10 flex items-end justify-center rounded-xl p-3 disabled:cursor-not-allowed"
         >
-          <span
-            className={clsx(
-              'flex items-center gap-1.5 rounded bg-dark-9/80 px-2.5 py-[5px] text-xs font-semibold text-white transition-opacity',
-              !alwaysShown &&
-                'opacity-0 group-hover/cover:opacity-100 group-focus-visible/cover:opacity-100 [@media(hover:none)]:opacity-100'
-            )}
-          >
-            <IconPhotoEdit size={13} aria-hidden />
-            {label}
-          </span>
+          <Menu.Target>
+            <span
+              aria-hidden
+              className={clsx(
+                'pointer-events-none flex items-center gap-1.5 rounded bg-dark-9/80 px-2.5 py-[5px] text-xs font-semibold text-white transition-opacity',
+                !alwaysShown &&
+                  !opened &&
+                  'opacity-0 group-hover/cover:opacity-100 group-focus-visible/cover:opacity-100 [@media(hover:none)]:opacity-100'
+              )}
+            >
+              <IconPhotoEdit size={13} aria-hidden />
+              {label}
+            </span>
+          </Menu.Target>
+          <span className="sr-only">{label}</span>
         </UnstyledButton>
-      )}
-    </FileButton>
+        <Menu.Dropdown>
+          <Menu.Item leftSection={<IconPhotoPlus size={14} />} onClick={openGenerator}>
+            From generator
+          </Menu.Item>
+          <Menu.Item
+            leftSection={<IconUpload size={14} />}
+            onClick={() => inputRef.current?.click()}
+          >
+            From device
+          </Menu.Item>
+        </Menu.Dropdown>
+      </Menu>
+    </>
   );
 }

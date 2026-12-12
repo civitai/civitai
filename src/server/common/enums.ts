@@ -224,6 +224,13 @@ export enum CollectionReviewSort {
   Oldest = 'Oldest',
 }
 
+/** The collection page's sorts that select mode can mirror; values match the page's sort names. */
+export enum CollectionItemSort {
+  RecentlyAdded = 'Recently Added',
+  Newest = 'Newest',
+  Oldest = 'Oldest',
+}
+
 export enum BlockedReason {
   TOS = 'tos',
   Moderated = 'moderated',

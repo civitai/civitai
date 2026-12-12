@@ -17,7 +17,7 @@ const YES_NO_OPTIONS = [
   { value: 'no', label: 'No' },
 ];
 
-export type JudgmentStatus = 'pending' | 'correct' | 'wrong' | 'inconclusive' | 'forfeited';
+export type JudgmentStatus = 'pending' | 'correct' | 'wrong' | 'inconclusive';
 
 export const JUDGMENT_FILTERS = [
   'all',
@@ -25,7 +25,6 @@ export const JUDGMENT_FILTERS = [
   'wrong',
   'pending',
   'inconclusive',
-  'forfeited',
   'smites',
 ] as const;
 export type JudgmentFilter = (typeof JUDGMENT_FILTERS)[number];
@@ -65,25 +64,13 @@ export const statusOf = (verdict: string): JudgmentStatus =>
     ? 'inconclusive'
     : 'pending';
 
-/**
- * A vote cast before the player's last career reset (`startAt`) never pays: the settlement in `payOutVotes` drops its
- * gold and bulk XP whatever the verdict. Wrong and set-aside votes keep their own status.
- */
-export const forfeitedByReset = (castAt: Date, startAt: Date | null, status: JudgmentStatus) =>
-  startAt !== null && castAt < startAt && (status === 'pending' || status === 'correct');
-
-/** The filter as SQL over the columns `statusOf`, `forfeitedByReset` and `smite` read; keep them in step. */
+/** The filter as SQL over the columns `statusOf` and `smite` read; keep them in step. */
 function filterClause(filter: Exclude<JudgmentFilter, 'all'>) {
-  const unsettled = sql<SqlBool>`(j."settledAt" IS NULL OR j."verdict" NOT IN ('correct', 'failed', 'inconclusive'))`;
-  const isCorrect = sql<SqlBool>`(j."settledAt" IS NOT NULL AND j."verdict" = 'correct')`;
-  const forfeited = sql<SqlBool>`(j."startAt" IS NOT NULL AND j."createdAt" < j."startAt" AND (${unsettled} OR ${isCorrect}))`;
   switch (filter) {
-    case 'forfeited':
-      return forfeited;
     case 'pending':
-      return sql<SqlBool>`(${unsettled} AND NOT ${forfeited})`;
+      return sql<SqlBool>`(j."settledAt" IS NULL OR j."verdict" NOT IN ('correct', 'failed', 'inconclusive'))`;
     case 'correct':
-      return sql<SqlBool>`(${isCorrect} AND NOT ${forfeited})`;
+      return sql<SqlBool>`(j."settledAt" IS NOT NULL AND j."verdict" = 'correct')`;
     case 'wrong':
       return sql<SqlBool>`(j."settledAt" IS NOT NULL AND j."verdict" = 'failed')`;
     case 'inconclusive':
@@ -113,6 +100,8 @@ async function listJudgmentsIn(
 ): Promise<{ judgments: Judgment[]; hasMore: boolean }> {
   // `checked` hides a mod-confirmed image that has since come under a safety exclusion; `hidden` (when those cannot be
   // read) hides every mod-confirmed image.
+  // A career reset starts the history over, as v1's did: earlier judgments stay in the ledger but are not listed.
+  const careerStart = sql<Date>`COALESCE((SELECT "startAt" FROM "NewOrderPlayer" WHERE "userId" = ${userId}), 'epoch')`;
   const read = (skillChecks: 'checked' | 'hidden') => {
     // A hidden check (negative item id) has no queue item: its settled answer is its reference image's.
     const votes = db
@@ -124,7 +113,6 @@ async function listJudgmentsIn(
       )
       .leftJoin('Image as img', 'img.id', 'v.imageId')
       .leftJoin('Post as p', 'p.id', 'img.postId')
-      .leftJoin('NewOrderPlayer as pl', 'pl.userId', 'v.playerId')
       .select((eb) => [
         sql<string>`'vote'`.as('kind'),
         'v.itemId',
@@ -138,7 +126,6 @@ async function listJudgmentsIn(
         sql<boolean>`v."consequence" IS NOT DISTINCT FROM 'close'`.as('close'),
         sql<boolean>`v."consequence" IS NOT DISTINCT FROM 'smite'`.as('smite'),
         sql<boolean>`v."consequence" IS NOT DISTINCT FROM 'shielded'`.as('shielded'),
-        'pl.startAt',
         'q.prompt',
         'it.prompt as itemPrompt',
         'q.options',
@@ -151,9 +138,10 @@ async function listJudgmentsIn(
         'img.url as imageKey',
         answeredImageServable(eb as never, skillChecks).as('servable'),
       ])
-      .where('v.playerId', '=', userId);
+      .where('v.playerId', '=', userId)
+      .where('v.createdAt', '>=', careerStart);
 
-    // Graded when given, so never pending or forfeited.
+    // Graded when given, so never pending.
     const practice = db
       .selectFrom('KnightsApprenticeAnswer as a')
       .leftJoin('KnightsReferenceImage as r', 'r.id', 'a.referenceId')
@@ -176,7 +164,6 @@ async function listJudgmentsIn(
         sql<boolean>`false`.as('close'),
         sql<boolean>`false`.as('smite'),
         sql<boolean>`false`.as('shielded'),
-        sql<Date | null>`NULL`.as('startAt'),
         'q.prompt',
         ownPairPrompt.as('itemPrompt'),
         sql<
@@ -188,7 +175,8 @@ async function listJudgmentsIn(
         'img.url as imageKey',
         answeredImageServable(eb as never, skillChecks).as('servable'),
       ])
-      .where('a.playerId', '=', userId);
+      .where('a.playerId', '=', userId)
+      .where('a.createdAt', '>=', careerStart);
 
     let query = db.selectFrom(votes.unionAll(practice).as('j')).selectAll();
     if (filter !== 'all') query = query.where(filterClause(filter));
@@ -210,7 +198,6 @@ async function listJudgmentsIn(
       const options = r.options as { value: string; label: string }[];
       const labelOf = (value: string) => options.find((o) => o.value === value)?.label ?? value;
       const status = r.settledAt ? statusOf(r.verdict) : 'pending';
-      const forfeited = forfeitedByReset(r.createdAt, r.startAt, status);
       return {
         itemId: r.itemId,
         kind: r.kind as Judgment['kind'],
@@ -223,9 +210,9 @@ async function listJudgmentsIn(
         close: r.close,
         smite: r.smite,
         shielded: r.shielded,
-        status: forfeited ? 'forfeited' : status,
+        status,
         xp: r.xp,
-        gold: forfeited ? 0 : r.gold,
+        gold: r.gold,
         at: r.createdAt,
       };
     }),

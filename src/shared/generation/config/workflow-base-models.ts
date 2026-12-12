@@ -272,6 +272,7 @@ export const workflowBaseModelIds: Record<string, readonly number[]> = {
     BM.MiniMaxH3,
     BM.Grok,
     BM.Seedance,
+    BM.Flux3Video,
   ],
   'img2vid:keyframes': [BM.Flux3Video],
   'vid2vid:edit': [BM.Grok, BM.WanVideo27, BM.HappyHorse, BM.HappyWan, BM.Kling],

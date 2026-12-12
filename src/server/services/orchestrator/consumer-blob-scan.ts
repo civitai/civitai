@@ -123,19 +123,22 @@ export function extractedEntryBytes(extraction: ArchiveExtractionOutput) {
 
 /**
  * Whether a scan inspected at least as many bytes as the zip's entries hold, by the zip's finished
- * extraction, within the summary's rounding and block counting. A missing extraction, or one that
- * rejected an entry as too large, fails it.
+ * extraction, within the summary's rounding and block counting. A missing extraction, one that
+ * rejected an entry as too large, or one that listed `maxEntries` entries fails it: an extraction
+ * that reached its cap may not have listed them all, so its bytes cannot prove coverage.
  */
 export function clamScannedEveryEntry(
   output: string | null | undefined,
-  extraction: ArchiveExtractionOutput | undefined
+  extraction: ArchiveExtractionOutput | undefined,
+  maxEntries: number
 ) {
   if (!extraction || !output) return false;
   if (extraction.rejected?.some((entry) => entry?.reason === 'tooLarge')) return false;
+  const entries = extraction.entries?.length ?? 0;
+  if (entries >= maxEntries) return false;
   const entryBytes = extractedEntryBytes(extraction);
   const scanned = clamSummaryBytes(output, 'Data scanned');
   if (entryBytes === undefined || scanned === undefined) return false;
-  const entries = extraction.entries?.length ?? 0;
   // Each entry, and the zip, is counted in whole blocks.
   const slack = CLAM_SUMMARY_ROUNDING_SLACK_BYTES + CLAM_BLOCK_BYTES * (entries + 1);
   return scanned >= entryBytes - slack;

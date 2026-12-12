@@ -446,6 +446,7 @@ describe('collection covers (getCollectionCoverImages)', () => {
     await getCollectionCoverImages({
       collectionIds: [1],
       imagesPerCollection: 10,
+      withMeta: true,
       browsingLevel: 31,
       showsImage: () => true,
       viewer: asUser(viewer),

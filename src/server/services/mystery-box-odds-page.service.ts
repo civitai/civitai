@@ -228,7 +228,7 @@ export async function getMysteryBoxOddsPage({
     teams,
     price: onSale?.unitAmount ?? null,
     seller: box.seller && { id: box.seller.id, username: box.seller.username },
-    /** The pack on sale now: its first box draws only from `guaranteedTierIds` while any is left. */
+    /** The pack on sale now: its first box draws from `guaranteedTierIds` while any is left, then the rarest tier left. */
     pack: packOnSale
       ? {
           price: packOnSale.unitAmount,

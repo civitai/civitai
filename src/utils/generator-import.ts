@@ -54,3 +54,10 @@ export async function downloadGeneratorImages(
     }),
   });
 }
+
+/** One generator image as a `File`; throws when it can't be fetched. */
+export async function downloadGeneratorImage(asset: SelectedImage): Promise<File> {
+  const { files } = await downloadGeneratorImages([asset]);
+  if (files.length === 0) throw new Error('Failed to download image from generator');
+  return files[0].file;
+}

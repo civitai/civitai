@@ -317,7 +317,9 @@ func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (conte
 		}
 		return ctx, apiKey, fallback.New("v1-models-unconfigured")
 	}
-	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredentialWith(ctx, r, auth.DetailOptions{InnerSpace: s.V1ModelsIDServeBearerSpace})); err != nil {
+	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredentialWith(ctx, r, auth.DetailOptions{
+		InnerSpace: s.V1ModelsIDServeBearerSpace, Latin1: s.V1ModelsIDServeBearerLatin1, OAuthKey: s.V1ModelsIDServeOAuthKey,
+	})); err != nil {
 		return ctx, apiKey, err
 	}
 	return context.WithValue(ctx, credentialDecidedKey{}, true), apiKey, nil

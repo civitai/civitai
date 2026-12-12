@@ -17,6 +17,7 @@ const makeStore = () => {
 };
 
 const DAY = 24 * 60 * 60 * 1000;
+const MINUTE = 60_000;
 
 let local: ReturnType<typeof makeStore>;
 let session: ReturnType<typeof makeStore>;
@@ -24,6 +25,19 @@ let clock = 1_000_000;
 const log = vi.fn();
 const boot = (hints?: { cores?: number; memoryGb?: number }) =>
   new PreviewBudget({ local, session, hints, now: () => clock, log });
+
+/** Moves the budget's clock and its timers together. */
+const pass = (ms: number) => {
+  clock += ms;
+  vi.advanceTimersByTime(ms);
+};
+/** Reports trouble `n` times, each past the cooldown. */
+const troubleTimes = (b: PreviewBudget, n: number) => {
+  for (let i = 0; i < n; i++) {
+    clock += 11_000;
+    b.reportTrouble();
+  }
+};
 
 /** Starts `n` previews; returns how many are currently granted a slot. */
 const startPreviews = (b: PreviewBudget, n: number) => {
@@ -208,6 +222,16 @@ describe('PreviewBudget', () => {
       expect(b.ceiling).toBe(DEFAULT_PREVIEW_CEILING - 8);
     });
 
+    test('is ignored while the page is hidden', () => {
+      const b = boot();
+      b.pageHidden();
+      troubleTimes(b, 5);
+      expect(b.ceiling).toBe(DEFAULT_PREVIEW_CEILING);
+      b.pageShown();
+      troubleTimes(b, 1);
+      expect(b.ceiling).toBe(DEFAULT_PREVIEW_CEILING - 4);
+    });
+
     test('never goes under the floor', () => {
       const b = boot();
       for (let i = 0; i < 20; i++) {
@@ -219,12 +243,71 @@ describe('PreviewBudget', () => {
   });
 
   describe('recovery', () => {
-    test('a lowered ceiling rises a step once a day has passed without trouble', () => {
+    test('a ceiling lowered by trouble is back to the default after a day', () => {
       boot().reportTrouble();
       clock += DAY - 1;
       expect(boot().ceiling).toBe(DEFAULT_PREVIEW_CEILING - 4);
       clock += 2;
       expect(boot().ceiling).toBe(DEFAULT_PREVIEW_CEILING);
+    });
+
+    test('trouble at the floor climbs back to the default within the session', () => {
+      const b = boot();
+      troubleTimes(b, 10);
+      expect(b.ceiling).toBe(MIN_PREVIEW_CEILING);
+      const s = startPreviews(b, DEFAULT_PREVIEW_CEILING);
+      expect(s.playing).toBe(MIN_PREVIEW_CEILING);
+
+      pass(MINUTE);
+      expect(b.ceiling).toBe(MIN_PREVIEW_CEILING + 4);
+      pass(4 * MINUTE);
+      expect(b.ceiling).toBe(DEFAULT_PREVIEW_CEILING);
+      expect(s.playing).toBe(DEFAULT_PREVIEW_CEILING);
+    });
+
+    test('a floor saved before the recovery cap existed climbs back within the session', () => {
+      local.setItem('edgevideo-preview-ceiling', JSON.stringify({ ceiling: 4, updatedAt: clock }));
+      const b = boot();
+      expect(b.ceiling).toBe(MIN_PREVIEW_CEILING);
+      pass(5 * MINUTE);
+      expect(b.ceiling).toBe(DEFAULT_PREVIEW_CEILING);
+    });
+
+    test('trouble during the stable minute starts it over', () => {
+      const b = boot();
+      troubleTimes(b, 1);
+      pass(5_000);
+      b.reportTrouble(); // inside the cooldown: no step, but still not stable
+      pass(MINUTE - 1_000);
+      expect(b.ceiling).toBe(DEFAULT_PREVIEW_CEILING - 4);
+      pass(1_000);
+      expect(b.ceiling).toBe(DEFAULT_PREVIEW_CEILING);
+    });
+
+    test('time in a hidden tab does not count as stable', () => {
+      const b = boot();
+      troubleTimes(b, 1);
+      b.pageHidden();
+      pass(10 * MINUTE);
+      expect(b.ceiling).toBe(DEFAULT_PREVIEW_CEILING - 4);
+      b.pageShown();
+      pass(MINUTE);
+      expect(b.ceiling).toBe(DEFAULT_PREVIEW_CEILING);
+    });
+
+    test('a crash caps recovery at the halved ceiling, lifting one step a day', () => {
+      startPreviews(boot(), PROBE_ARM_ABOVE + 1);
+      const b = boot();
+      expect(b.ceiling).toBe(12);
+      troubleTimes(b, 1);
+      pass(10 * MINUTE);
+      expect(b.ceiling).toBe(12);
+
+      clock += DAY;
+      const nextDay = boot();
+      expect(nextDay.ceiling).toBe(16);
+      pass(10 * MINUTE);
+      expect(nextDay.ceiling).toBe(16);
     });
 
     test('recovery never passes the hint ceiling', () => {

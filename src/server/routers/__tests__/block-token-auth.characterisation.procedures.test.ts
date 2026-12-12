@@ -277,6 +277,7 @@ const SESSION_BOUND = new Set([
   'blocks.persistGenerationSource',
   'blocks.persistUploadedGenerationSource',
   'blocks.publishGenerationOutputs',
+  'blocks.publishGenerationOutputsStanding',
   'blocks.recordMediaUploadBatchItem',
   'blocks.setReactionFromApp',
   'blocks.startMediaUploadBatch',
@@ -340,6 +341,7 @@ const INPUTS: Record<string, Record<string, unknown>> = {
   'blocks.previewTrainingQuote': { quoteId: QUOTE_ID },
   'blocks.unlockOutput': { workflowId: 'wf_1', position: 0, expectedTotal: 0 },
   'blocks.publishGenerationOutputs': { workflowId: 'wf_1' },
+  'blocks.publishGenerationOutputsStanding': { workflowId: 'wf_1' },
   'blocks.persistGenerationSource': { workflowId: 'wf_1', imageIndex: 0 },
   // Not a consumer blob, so a call past every auth step and bound stops at the url check,
   // before anything is fetched.
@@ -1815,6 +1817,50 @@ const EXPECTED: Record<string, Record<CellName, Expect>> = {
       'TOO_MANY_REQUESTS',
       'Rate limit exceeded, please retry shortly.',
       ['checkBlockPublishRateLimit("bki_char", 1)'],
+      ['bridge-auth:ok', 'hydrate:42', 'subject-gate:ok:42']
+    ),
+    "session user is not the token subject (session user's run flag off)": E(
+      'FORBIDDEN',
+      'this app session belongs to a different account; reload the page to continue',
+      [],
+      ['bridge-auth:ok']
+    ),
+    "session user is not the token subject (session user's run flag on)": E(
+      'FORBIDDEN',
+      'this app session belongs to a different account; reload the page to continue',
+      [],
+      ['bridge-auth:ok']
+    ),
+  },
+  // The standing twin: the same preamble, then refused at its own flag (absent here, so off)
+  // before any bucket is charged.
+  'blocks.publishGenerationOutputsStanding': {
+    'valid token': E(
+      'FORBIDDEN',
+      'publishing without asking is not enabled',
+      [],
+      ['bridge-auth:ok', 'hydrate:42', 'subject-gate:ok:42']
+    ),
+    'garbage token': E('UNAUTHORIZED', 'invalid block token', [], ['bridge-auth:threw']),
+    revoked: E('FORBIDDEN', 'block instance revoked', [], ['bridge-auth:threw']),
+    'not approved': E('FORBIDDEN', 'app block is not approved', [], ['bridge-auth:threw']),
+    'missing scope': E('FORBIDDEN', 'block lacks ai:write:budgeted scope', [], ['bridge-auth:ok']),
+    'anonymous subject': E(
+      'UNAUTHORIZED',
+      'publishing requires an authenticated viewer',
+      [],
+      ['bridge-auth:ok']
+    ),
+    'flag off': E(
+      'UNAUTHORIZED',
+      'Apps are not enabled',
+      [],
+      ['bridge-auth:ok', 'hydrate:42', 'subject-gate:threw:42']
+    ),
+    'rate limited': E(
+      'FORBIDDEN',
+      'publishing without asking is not enabled',
+      [],
       ['bridge-auth:ok', 'hydrate:42', 'subject-gate:ok:42']
     ),
     "session user is not the token subject (session user's run flag off)": E(

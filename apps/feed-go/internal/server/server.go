@@ -226,8 +226,11 @@ type Server struct {
 	// Readiness answers the internal /readyz (the zero value is ready); Drain fails it at shutdown.
 	Readiness Readiness
 	Resolver  *auth.Resolver
-	Deps      *feed.Deps
-	Hosts     browsing.HostColors
+	// KeyThrottle is the failed-API-key-authentication throttle (behind the app's api-key-auth-throttle
+	// flag; nil: none), applied to every public request by PublicMux (withKeyThrottle).
+	KeyThrottle *auth.KeyThrottle
+	Deps        *feed.Deps
+	Hosts       browsing.HostColors
 	// HostPrimaries is each color's SERVER_DOMAIN_<COLOR> (config.HostPrimaries): the board color of
 	// image.getInfinite's `newCreators` reads it.
 	HostPrimaries map[string]string
@@ -246,6 +249,11 @@ type Server struct {
 	// with V1ImagesServeMetaViewer on (v1MetaViewerDecision); nil (no FLIPT_URL): such a caller is
 	// decided as before the switch.
 	GenerationDataViewer UserFlagReader
+	// ImageHotSort reads ImageHotSortFlag (`imageHotSort`) as the images handler's getFeatureFlags
+	// evaluates it for the caller (v1hotsort.go), for a `sort=Hot` request read as Most Reactions
+	// (feed.V1Ports.HotAsReactions, FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS). nil (no FLIPT_URL, or the
+	// switch off): every such request is handed back (ReasonV1HotSortFlag).
+	ImageHotSort UserFlagReader
 	// V1ImagesServeMetaViewer is FEED_GO_V1_IMAGES_SERVE_META_VIEWER (default off): a signed-in or keyed
 	// `/api/v1/images?withMeta=true` is decided on the flag as evaluated for its user
 	// (GenerationDataViewer): off, served uncounted; on, counted on its user's `images-meta` window.
@@ -287,6 +295,14 @@ type Server struct {
 	// a bearer with a space or tab inside it is looked up as any bearer (auth.DetailOptions.InnerSpace)
 	// instead of handed back (`bearer-malformed`).
 	V1ModelsIDServeBearerSpace bool
+	// V1ModelsIDServeBearerLatin1 is FEED_GO_V1_MODELS_ID_SERVE_BEARER_LATIN1: on `/api/v1/models/{id}`,
+	// a bearer holding a byte above 0x7f is read as Node reads it and looked up as any bearer
+	// (auth.DetailOptions.Latin1) instead of handed back (`bearer-malformed`).
+	V1ModelsIDServeBearerLatin1 bool
+	// V1ModelsIDServeOAuthKey is FEED_GO_V1_MODELS_ID_SERVE_OAUTH_KEY: on `/api/v1/models/{id}`, a key
+	// the app never caches is read from its primary row and decided as withBlockScope decides it
+	// (auth.DetailOptions.OAuthKey) instead of handed back (`bearer-key-uncacheable`).
+	V1ModelsIDServeOAuthKey bool
 	// V1ModelsIDServeOtherMethods is FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS (default off; with
 	// V1ModelsIDServeMethods): `/api/v1/models/{id}` to a bodyless PUT, PATCH or DELETE is computed as a
 	// GET, as PublicEndpoint (no method gate) answers it (civitai.com 2026-12-01: each the GET's 200).
@@ -586,8 +602,7 @@ type Server struct {
 	// Node app) before anything is computed or a serve slot taken.
 	ServeCommentSection bool
 	// CommentProfanity is the masking filter of the comment section's `maskedContent`
-	// (profanity.Checker.Masking): the lists and the `profanity-managed-list` flag
-	// maskProfanityInHtml reads. nil = every comment-section request is the
+	// (profanity.Checker.Masking): the lists maskProfanityInHtml reads. nil = every comment-section request is the
 	// `comment-mask-unconfigured` fallback.
 	CommentProfanity *profanity.Checker
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
@@ -776,9 +791,23 @@ type Server struct {
 	// (FEED_GO_V1_IMAGES_FALLBACK_URL: the Node pool that answers that route). The route is mounted
 	// only when it is set; V1Fallback is never used for it.
 	V1ImagesFallback http.Handler
-	// Associated serves the `model.getAssociatedResourcesCardData` shadow (associated.go); nil = every
-	// such sample falls back.
+	// Associated serves the `model.getAssociatedResourcesCardData` shadow and, with ServeAssociated, its
+	// public route (associated.go); nil = every such sample or request falls back
+	// (`model-assoc-unconfigured`).
 	Associated *modelfeed.AssocDeps
+	// ServeAssociated is FEED_GO_SERVE_ASSOCIATED (default off): compute
+	// `model.getAssociatedResourcesCardData` on the public route. Off, every request there is the
+	// `model-associated-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken. The shadow runs either way.
+	ServeAssociated bool
+	// ServeAssociatedSignedIn is FEED_GO_SERVE_ASSOCIATED_SIGNED_IN (default off): with ServeAssociated,
+	// compute a public-route request that carries a session too. Off, such a request is the
+	// `model-associated-signed-in` hand-back and only signed-out requests are computed.
+	ServeAssociatedSignedIn bool
+	// WildcardsReader reads the `wildcards` Flipt flag per viewer (WildcardsFlag) for a Wildcards card's
+	// canGenerate on model.getAssociatedResourcesCardData; nil = such a card falls back
+	// (`model-assoc-wildcards`).
+	WildcardsReader UserFlagReader
 	// Search serves the public `POST /api/search/*` route (sitesearch.go): the search backend and the
 	// rate-limit store. The shadow needs neither (it reshapes the backend response Node recorded).
 	Search *SearchDeps
@@ -837,6 +866,25 @@ type Server struct {
 	// status the app decides otherwise is handed back (originKeyEnvelope). Off, a scoped key on the refused-Origin path is the
 	// `bearer-scoped-key` hand-back with the safe detail `origin`.
 	InfiniteServeCredentialPaths bool
+	// InfiniteAnswerUnknownKey is FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY (default off): on
+	// image.getInfinite, an API key the primary has no ApiKey row for (auth.UnknownKey) is no session, as
+	// createContext reads it (signedOutUnknownKey): the signed-out answer, and on a foreign Origin the
+	// app's origin refusal (bearerOrigin). Off, the `bearer-key-unknown` hand-back.
+	InfiniteAnswerUnknownKey bool
+	// InfiniteServeOAuthKey is FEED_GO_INFINITE_SERVE_OAUTH_KEY (default off; with
+	// InfiniteServeCredential): on image.getInfinite, a key the app never caches (an OAuth client's key,
+	// an `Access` token) is read from its primary row (auth.ResolveOptions.Uncacheable) and decided by
+	// keyScopeViewer (infinite_credential.go). Off, the `bearer-key-uncacheable` hand-back.
+	InfiniteServeOAuthKey bool
+	// OAuthAudit is FEED_GO_INFINITE_OAUTH_AUDIT_WRITE (nil: off): the pool the external-OAuth
+	// scope-usage audit row is inserted through (oauth_audit.go). With it, an OAuth client's key that
+	// enforceTokenScope admits on image.getInfinite is answered here, and its row written, instead of
+	// handed back (`infinite-oauth-audit`).
+	OAuthAudit auth.Execer
+	// oauthAuditInFlight counts the audit inserts running (MaxOAuthAuditInFlight); oauthAuditWrites
+	// waits for them.
+	oauthAuditInFlight atomic.Int32
+	oauthAuditWrites   sync.WaitGroup
 	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll only, an
 	// API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is decided as
 	// createContext and enforceTokenScope decide it (getAllViewer), on every path that reads the key: the
@@ -852,7 +900,7 @@ type Server struct {
 	GetAllServeUsernameMiss bool
 	// GetAllAnswerUnknownKey is FEED_GO_GETALL_ANSWER_UNKNOWN_KEY (default off): on model.getAll, an API
 	// key the primary has no ApiKey row for (auth.UnknownKey) is no session, as createContext reads it
-	// (getAllUnknownKey): the signed-out answer, and on a foreign Origin the app's origin refusal
+	// (signedOutUnknownKey): the signed-out answer, and on a foreign Origin the app's origin refusal
 	// (bearerOrigin). Off, the `bearer-key-unknown` hand-back.
 	GetAllAnswerUnknownKey bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
@@ -1510,6 +1558,15 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		// nextPage is gone (v1ModelsHost). A Node sample is rebuilt in origin form.
 		return nil, fallback.New("v1-host")
 	}
+	// imageHotSort: a `sort=Hot` read as Most Reactions is answered only while the flag is known off for
+	// this caller (withHotSortGate); otherwise handed back, before the meta window is read. The legacy
+	// path reads Hot as Most Reactions whatever the flag (runImageSearch's `useLegacyMethod ?
+	// withoutHotSort(data)`), so it reads no flag.
+	if in.HotAsReactions && !in.Legacy() {
+		if err := s.v1HotAsReactions(ctx, r, user, full); err != nil {
+			return nil, err
+		}
+	}
 	// generationDataRequiresLogin: `withMeta` stays, but while the flag is on for the caller a served
 	// request is counted against the `images-meta` limit (its window read here, before the page;
 	// counted by chargeV1Meta once the answer is written); anything this service cannot decide is
@@ -2073,6 +2130,16 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		r = r.WithContext(ctx)
 	}
+	if s.OAuthAudit != nil && off == nil {
+		// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE: a pending audit row the viewer step fills for an admitted
+		// OAuth client's key, written once the answer is (oauth_audit.go). Not on a batch of one above,
+		// whose call keeps the hand-back.
+		ctx, a := withOAuthAudit(r.Context())
+		sw := &statusWriter{ResponseWriter: w}
+		s.serve(sw, r.WithContext(ctx), EndpointInfinite, ProcedureInfinite, off, fn)
+		s.writeOAuthAudit(ctx, a, sw)
+		return
+	}
 	s.serve(w, r, EndpointInfinite, ProcedureInfinite, off, fn)
 }
 
@@ -2086,10 +2153,10 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 // (`origin`), and on every other endpoint it is handed back unchanged.
 func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
-		user, err := s.Resolver.Resolve(ctx, r)
-		if s.getAllUnknownKey(endpoint, err) {
-			// No session (FEED_GO_GETALL_ANSWER_UNKNOWN_KEY): not isBearerAuth, so the app refuses the
-			// Origin, as for a key that resolved to none below.
+		user, err := s.keyResolve(ctx, r, endpoint)
+		if s.signedOutUnknownKey(endpoint, err) {
+			// No session (FEED_GO_GETALL_ANSWER_UNKNOWN_KEY, FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY): not
+			// isBearerAuth, so the app refuses the Origin, as for a key that resolved to none below.
 			fb := fallback.Safef("origin", "%s", "bearer-unknown-key")
 			if originRefusedCertain(s.AllowedOrigins, r, false) {
 				return nil, originMalformed(fb)
@@ -2273,6 +2340,8 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 	if privateHandBackEndpoints[endpoint] {
 		w = &privateCacheWriter{ResponseWriter: w}
 	}
+	// The app answers it, and counts a failed API key itself (key_throttle.go).
+	auth.MarkHandedBack(r.Context())
 	s.proxyVia(upstream, w, r, endpoint)
 }
 

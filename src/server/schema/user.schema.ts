@@ -442,6 +442,9 @@ export const userSettingsSchema = z.object({
   // the Redis roster is rebuilt from; absent means hidden. Written only by event.setRosterOptIn and,
   // for the Tree Farm Cheer Board, treeFarm.setRosterOptIn.
   eventRosterOptIn: z.record(z.string(), z.boolean()).optional(),
+  // Opt-in, per event name: Civchan hangs my Tree Farm ornaments (tree-farm/auto-hang.service.ts).
+  // Read by the job through a partial index on this exact path. Written by treeFarm.setAutoHang; cleared by scripts/oneoffs/clear-tree-farm-auto-hang.ts.
+  treeFarmAutoHang: z.record(z.string(), z.boolean()).optional(),
   // Opt-in, per event name: take part in Hat Turf (events/turf). Placing needs it. Written only by
   // hatTurf.setOptIn.
   eventTurfOptIn: z.record(z.string(), z.boolean()).optional(),

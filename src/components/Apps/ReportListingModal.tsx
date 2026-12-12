@@ -14,6 +14,7 @@ import {
   type AppListingReportReason,
   OFFSITE_REPORT_DETAILS_MAX,
 } from '~/server/schema/blocks/offsite-moderation.schema';
+import type { AppFeedbackTarget } from '~/server/schema/app-feedback.schema';
 import { showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -65,6 +66,14 @@ export function useCanReportListing(): boolean {
 }
 
 /**
+ * WHAT a report is about, as the caller knows it: a listing id (the store's ⋮ menu) or the
+ * running app's target and route (the app chrome). The form adds the reason and details.
+ */
+export type ReportListingTarget =
+  | { appListingId: string }
+  | { target: AppFeedbackTarget; appRoute?: string };
+
+/**
  * The report form modal. Renders NO trigger — the caller owns `opened`.
  *
  * `onReported` fires once the mutation succeeds, so the caller can mark its own trigger
@@ -72,12 +81,12 @@ export function useCanReportListing(): boolean {
  * assembling it by hand — see its comment for why the prop bags exist.
  */
 export function ReportListingModal({
-  appListingId,
+  input,
   opened,
   onClose,
   onReported,
 }: {
-  appListingId: string;
+  input: ReportListingTarget;
   opened: boolean;
   onClose: () => void;
   onReported?: () => void;
@@ -129,7 +138,7 @@ export function ReportListingModal({
       return;
     }
     reportMutation.mutate({
-      appListingId,
+      ...input,
       reason,
       details: details.trim() ? details.trim() : undefined,
     });

@@ -34,6 +34,11 @@ type V1Input struct {
 	Username       string // "" = absent (falsy)
 	Period         string
 	Sort           string
+	// HotAsReactions is a `sort=Hot` read as Most Reactions (V1Ports.HotAsReactions; Sort is then
+	// SortMostReactions): what the app's handler searches while `imageHotSort` is off for the request
+	// (withHotSortGate). Only that evaluation makes the answer the app's, so the caller confirms the
+	// flag is off for the request's viewer before answering, or hands the request back.
+	HotAsReactions bool
 	// BrowsingLevel and Nsfw are the schema's two maturity inputs; nil = undefined.
 	BrowsingLevel *int
 	Nsfw          *int
@@ -94,6 +99,10 @@ type V1Ports struct {
 	// (ImageSort values the feed does not serve) instead of the `v1-sort` fallback, so the feed mapper
 	// refuses them as the app's does; the legacy path falls back `v1-sort-legacy`.
 	UnmappedSorts bool
+	// HotAsReactions is FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS: read `sort=Hot` as Most Reactions,
+	// marked on V1Input.HotAsReactions, instead of the `v1-sort` fallback. The parse cannot know the
+	// flag that decides it: the caller answers only once `imageHotSort` is known off for the viewer.
+	HotAsReactions bool
 	// AnswerRepeatedKey, AnswerInputBool, AnswerSort and AnswerBaseModels are
 	// FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT and _ANSWER_BASE_MODELS:
 	// mark the route's 400 (v1InvalidAnswer) for one kind of schema issue each, instead of its
@@ -572,6 +581,10 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 		switch fb := fallback.New("v1-sort"); {
 		case v1Sorts[v]:
 			in.Sort = v
+		case v == SortHot && ports.HotAsReactions:
+			// withHotSortGate's rewrite, conditional on the flag the caller reads (V1Input.HotAsReactions).
+			// nextPage still echoes `sort=Hot`: it is built from Query, as getNextPage reads req.query.
+			in.Sort, in.HotAsReactions = SortMostReactions, true
 		case v1UnmappedSorts[v] && v1IssueTexts.imageSorts[v]:
 			// An ImageSort the feed does not serve: the schema takes it, and the feed mapper refuses it
 			// (ServeV1; the legacy path falls back).

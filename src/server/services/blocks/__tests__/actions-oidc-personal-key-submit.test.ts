@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { issueActionsSubmitGrant } from '~/server/auth/actions-submit-grant';
 import {
+  ACTIONS_SUBMIT_APP_NOT_CREATED,
   ACTIONS_SUBMIT_KEY_SCOPE_REFUSED,
   ACTIONS_SUBMIT_REPOSITORY_MISMATCH,
   ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED,
@@ -386,9 +387,26 @@ describe('the exception unlocks the submit only', () => {
     const err = await rejection(
       authorizeActionsRunSubmit({ db, ...AUTH_ARGS, appBlockId: null, run })
     );
-    expect((err as Error).message).toBe(ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED);
+    expect(err).toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_APP_NOT_CREATED);
     expect(db.$queryRaw).not.toHaveBeenCalled();
     expect(redisMock.redis.hSet).not.toHaveBeenCalled();
+  });
+
+  it('no app yet with a key too narrow to submit apps: the key-scope refusal still wins', async () => {
+    const run = await verifyGithubActionsOidcToken(await sign(claims(LINKED)), {
+      manifestVersion: VERSION,
+    });
+    const err = await rejection(
+      authorizeActionsRunSubmit({
+        db: linkDb(LINKED),
+        ...AUTH_ARGS,
+        credential: { ...PERSONAL_KEY, tokenScope: TokenScope.UserRead },
+        appBlockId: null,
+        run,
+      })
+    );
+    expect((err as Error).message).toBe(ACTIONS_SUBMIT_KEY_SCOPE_REFUSED);
   });
 
   it('the link cannot be read: 503, never an allow', async () => {

@@ -533,10 +533,10 @@ export const fluxModeOptions = [
 
 /**
  * Resolution tiers used across generation ecosystems.
- * - 480p / 720p / 1080p: video tiers (short side ≈ named pixels)
+ * - 480p / 720p / 1080p / 1440p / 2160p: video tiers (short side ≈ named pixels)
  * - 2K / 4K: image tiers (long side ≈ 2560 / 4096)
  */
-export type GenerationResolution = '480p' | '720p' | '1080p' | '2K' | '4K';
+export type GenerationResolution = '480p' | '720p' | '1080p' | '1440p' | '2160p' | '2K' | '4K';
 
 export type GenerationAspectRatio =
   | '21:9'
@@ -599,6 +599,22 @@ export const aspectRatioDimensions: Record<
     '4:5': { width: 864, height: 1080 },
     '2:3': { width: 1080, height: 1620 },
     '9:16': { width: 1080, height: 1920 },
+  },
+  '1440p': {
+    '21:9': { width: 3360, height: 1440 },
+    '16:9': { width: 2560, height: 1440 },
+    '4:3': { width: 1920, height: 1440 },
+    '1:1': { width: 1440, height: 1440 },
+    '3:4': { width: 1440, height: 1920 },
+    '9:16': { width: 1440, height: 2560 },
+  },
+  '2160p': {
+    '21:9': { width: 5040, height: 2160 },
+    '16:9': { width: 3840, height: 2160 },
+    '4:3': { width: 2880, height: 2160 },
+    '1:1': { width: 2160, height: 2160 },
+    '3:4': { width: 2160, height: 2880 },
+    '9:16': { width: 2160, height: 3840 },
   },
   '2K': {
     '21:9': { width: 3360, height: 1440 },

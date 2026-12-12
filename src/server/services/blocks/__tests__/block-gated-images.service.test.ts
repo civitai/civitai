@@ -508,12 +508,23 @@ describe('published outputs and the app content rating', () => {
     expect(images[0]).toMatchObject({ status: 'visible', nsfwLevel: NsfwLevel.R });
   });
 
-  it('shows the author their own above-rating row; another viewer gets plain hidden', async () => {
+  it('shows the author their own above-rating row with the reason; another viewer gets plain hidden', async () => {
     const row = clean(1, { nsfwLevel: NsfwLevel.X, userId: VIEWER });
     const own = await readAsApp([row], { block: appBlock('g'), userId: VIEWER });
-    expect(own[0]).toMatchObject({ status: 'visible', nsfwLevel: NsfwLevel.X });
+    expect(own[0]).toMatchObject({
+      status: 'visible',
+      nsfwLevel: NsfwLevel.X,
+      reason: 'above_app_rating',
+    });
     const other = await readAsApp([row], { block: appBlock('g'), userId: AUTHOR + 1000 });
     expect(other).toEqual([{ imageId: 1, status: 'hidden' }]);
+  });
+
+  it("gives no reason on the author's own row within the app rating", async () => {
+    const row = clean(1, { nsfwLevel: NsfwLevel.R, userId: VIEWER });
+    const own = await readAsApp([row], { block: appBlock('r'), userId: VIEWER });
+    expect(own[0]).toMatchObject({ status: 'visible', nsfwLevel: NsfwLevel.R });
+    expect(own[0]).not.toHaveProperty('reason');
   });
 
   it('reads the listing rating over the block rating', async () => {
@@ -545,6 +556,13 @@ describe('published outputs and the app content rating', () => {
       status: 'visible',
       nsfwLevel: NsfwLevel.PG13,
     });
+  });
+
+  it('gives no reason on the author\'s own shared upload above a "g" app rating', async () => {
+    const upload = clean(1, { nsfwLevel: NsfwLevel.PG13, viaPublished: false, userId: VIEWER });
+    const own = await readAsApp([upload], { block: appBlock('g'), userId: VIEWER });
+    expect(own[0]).toMatchObject({ status: 'visible', nsfwLevel: NsfwLevel.PG13 });
+    expect(own[0]).not.toHaveProperty('reason');
   });
 
   it('hides a PG row on the next read once it is re-rated to X', async () => {

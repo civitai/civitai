@@ -15,7 +15,7 @@ import { ltree } from '@electric-sql/pglite/contrib/ltree';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import type * as FliptClient from '~/server/flipt/client';
+import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
 import {
   GOLDEN_CASES,
   GOLDEN_DIR,
@@ -26,17 +26,9 @@ import {
 
 vi.setConfig({ hookTimeout: 120_000, testTimeout: 60_000 });
 
-// Masking off, as the generator runs it: no `maskedContent` on any comment.
-vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const original = await importOriginal<typeof FliptClient>();
-  return {
-    ...original,
-    isFlipt: async (flag: string, ...rest: unknown[]) =>
-      flag === original.FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST
-        ? false
-        : // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (original.isFlipt as any)(flag, ...rest),
-  };
+// Masking over clean text, as the generator runs it: with the shipped lists every `maskedContent` is null.
+setProfanityListReaderForTests({
+  read: async () => ({ blocked: null, allowed: null, source: 'fallback' }),
 });
 
 const dir = join(process.cwd(), GOLDEN_DIR);

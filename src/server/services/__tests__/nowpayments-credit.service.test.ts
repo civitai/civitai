@@ -18,12 +18,19 @@ type LedgerRow = {
 };
 
 // The Buzz ledger, faked with its one property that matters here: a key is used once.
-const { ledger, lookupPayment, grantBuzzPurchase, trackModActivity, lock, scan } = vi.hoisted(
-  () => {
+const { ledger, lookupPayment, getPriceEstimate, grantBuzzPurchase, trackModActivity, lock, scan } =
+  vi.hoisted(() => {
     const ledger: LedgerRow[] = [];
     return {
       ledger,
       lookupPayment: vi.fn(),
+      // NowPayments' /estimate at the USD prices the fixtures imply ($20 paid in each).
+      getPriceEstimate: vi.fn(
+        async ({ amount, currency_from }: { amount: number; currency_from: string }) => {
+          const usd = ({ btc: 66_667, sol: 104.3 } as Record<string, number>)[currency_from];
+          return usd ? { estimated_amount: amount * usd } : null;
+        }
+      ),
       grantBuzzPurchase: vi.fn(
         async ({
           userId,
@@ -53,12 +60,12 @@ const { ledger, lookupPayment, grantBuzzPurchase, trackModActivity, lock, scan }
       // floodPages: pages of automated bank Refunds into the blue account, as heavy generators get.
       scan: { down: false, floodPages: 0, reads: 0 },
     };
-  }
-);
+  });
 
 vi.mock('~/server/http/nowpayments/nowpayments.caller', () => ({
   default: {
     lookupPayment,
+    getPriceEstimate,
     getPaymentStatus: async (id: number) => (await lookupPayment(id)).payment,
   },
 }));
@@ -255,6 +262,26 @@ describe('creditDeposit', () => {
       expect(grantBuzzPurchase).not.toHaveBeenCalled();
     }
   );
+
+  it('refuses a 100x NowPayments outcome and credits nothing', async () => {
+    livePayment({ pay_currency: 'sol', actually_paid: 0.19174147, outcome_amount: 2033.2393701 });
+
+    const result = await credit();
+
+    expect(result).toMatchObject({ credited: false, decision: 'refused' });
+    expect(result.reason).toMatch(/far above the 20\.00 USD paid/);
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('says the deposit was held when the rate moves between the check and the credit', async () => {
+    livePayment({ pay_currency: 'sol', actually_paid: 0.19174147, outcome_amount: 2033.2393701 });
+    getPriceEstimate.mockResolvedValueOnce({ estimated_amount: 20_000 });
+
+    const result = await credit();
+
+    expect(result).toMatchObject({ credited: false, reason: 'Held: outcome_exceeds_paid' });
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+  });
 
   it('refuses a second credit of the same payment', async () => {
     await credit();

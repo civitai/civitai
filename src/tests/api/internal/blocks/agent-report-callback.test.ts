@@ -58,8 +58,12 @@ const {
 }));
 
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (h: unknown) => h }));
+// The first-party auto-approve hook reads its brake first; off here, so a read is the hook running
+// and nothing past it does (its rules and order are tested in its own suites).
+const { mockAutoship } = vi.hoisted(() => ({ mockAutoship: vi.fn(async () => false) }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksPipelineEnabled: vi.fn(async () => mockFlag.enabled),
+  isFirstPartyAutoshipEnabled: mockAutoship,
 }));
 vi.mock('~/server/services/blocks/review-session', () => ({
   verifyAgentCallbackToken: mockVerify,
@@ -680,5 +684,43 @@ describe('CONNECT lane (an alpr_ listing request)', () => {
     );
     await handler(req, res);
     expect(res.statusCode).toBe(400);
+  });
+});
+
+describe('the first-party auto-approve hook (plan §2)', () => {
+  it('🔴 on-site: runs once, only after the impersonation check has written', async () => {
+    let release!: (v: string) => void;
+    mockImpersonation.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = resolve;
+      })
+    );
+    mockVerify.mockReturnValue({ ok: true, publishRequestId: PUBREQ });
+    const { req, res } = makeReqRes(goodBody());
+    const done = handler(req, res);
+    await vi.waitFor(() => expect(mockImpersonation).toHaveBeenCalledWith(PUBREQ));
+    expect(mockAutoship).not.toHaveBeenCalled();
+    release('checked');
+    await done;
+    expect(mockAutoship).toHaveBeenCalledTimes(1);
+  });
+
+  it('🔴 a connect listing request never reaches it', async () => {
+    const ALPR = 'alpr_0123456789ABCDEFGHJKMNPQRS';
+    mockVerify.mockReturnValue({ ok: true, publishRequestId: ALPR });
+    mockFindFirst.mockResolvedValue({ id: ALPR });
+    const { req, res } = makeReqRes(goodBody({ publishRequestId: ALPR }));
+    await handler(req, res);
+    expect(res.body).toMatchObject({ ok: true, applied: true });
+    expect(mockAutoship).not.toHaveBeenCalled();
+  });
+
+  it('🔴 a report that was not applied never reaches it', async () => {
+    mockVerify.mockReturnValue({ ok: true, publishRequestId: PUBREQ });
+    mockUpdateMany.mockResolvedValueOnce({ count: 0 });
+    const { req, res } = makeReqRes(goodBody());
+    await handler(req, res);
+    expect(res.body).toMatchObject({ applied: false });
+    expect(mockAutoship).not.toHaveBeenCalled();
   });
 });

@@ -981,6 +981,16 @@ export async function isAppBlocksReviewAutodeployEnabled(): Promise<boolean> {
 }
 
 /**
+ * The brake on approving CivitaiOfficial upgrades without a moderator
+ * (`maybeAutoApproveFirstParty`). A base boolean read with no user: no rollout or segment can
+ * keep it on once the base value is off. Missing or unreadable → off.
+ */
+export const APP_BLOCKS_FIRST_PARTY_AUTOSHIP_FLAG = 'app-blocks-first-party-autoship';
+export async function isFirstPartyAutoshipEnabled(): Promise<boolean> {
+  return isFlipt(APP_BLOCKS_FIRST_PARTY_AUTOSHIP_FLAG);
+}
+
+/**
  * GLOBAL flag: start the agent code review automatically once a review preview goes live, within
  * the platform-wide daily agent-review budget. Same base-value evaluation as
  * APP_BLOCKS_REVIEW_AUTODEPLOY_FLAG. Manual starts stay behind APP_BLOCKS_AGENTIC_REVIEW_FLAG.
@@ -1031,6 +1041,21 @@ export const APP_BLOCKS_REVIEW_DIRECT_PUBLISH_FLAG = 'app-blocks-review-direct-p
 
 export async function isAppBlocksReviewDirectPublishEnabled(): Promise<boolean> {
   return isFlipt(APP_BLOCKS_REVIEW_DIRECT_PUBLISH_FLAG);
+}
+
+/**
+ * GLOBAL flag: RECORD and SHOW the artifact digest of each build's output (record + shadow; see
+ * `~/shared/utils/app-artifact-digest`). ON: a passed review build's `artifactDigest` is stored on
+ * its publish request and shown to moderators; approve leaves it as the request's non-binding
+ * approved-digest shadow (the write-once `approved_artifact_digest` is NOT written in this phase);
+ * the live build's digest is stored and compared with that shadow (match / mismatch, measured only). OFF, absent
+ * or Flipt unreachable: nothing is read or written and every response is unchanged. Nothing is
+ * enforced either way: the live lane still rebuilds. Base-value evaluation (no user).
+ */
+export const APP_BLOCKS_ARTIFACT_DIGEST_FLAG = 'app-blocks-artifact-digest';
+
+export async function isAppBlocksArtifactDigestEnabled(): Promise<boolean> {
+  return isFlipt(APP_BLOCKS_ARTIFACT_DIGEST_FLAG).catch(() => false);
 }
 
 /**
@@ -1105,6 +1130,21 @@ export async function isAppListingsAgenticReviewEnabled(opts?: {
 }
 
 /**
+ * The fail-closed per-user Flipt check behind the fork, "work on this app" and chrome-report
+ * gates: no subject is `false` without evaluating (a no-user eval would return the flag's BASE
+ * value, see GLOBAL-EVAL SEMANTICS at the top of this file), and the eval is wrapped so even a
+ * throwing client reads as `false`. There is deliberately no moderator floor.
+ */
+async function isPerUserFlagOn(flag: string, user: SessionUser | null | undefined) {
+  if (!user) return false;
+  try {
+    return (await isFlipt(flag, String(user.id), buildFliptContext(user))) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * FORKABLE APPS rollout flag. Gates the fork surfaces a VIEWER reaches — the fork count and list
  * on a parent's store page, the author's "Let others fork this app's source" setting, and (with
  * `canAccessAppAssistant`) the Fork action. Fork ATTRIBUTION ("Forked from …") is provenance and
@@ -1131,13 +1171,7 @@ export const APP_BLOCKS_FORK_FLAG = 'app-blocks-fork';
 export async function isAppBlocksForkEnabled(opts: {
   user?: SessionUser | null;
 }): Promise<boolean> {
-  const user = opts.user;
-  if (!user) return false;
-  try {
-    return (await isFlipt(APP_BLOCKS_FORK_FLAG, String(user.id), buildFliptContext(user))) === true;
-  } catch {
-    return false;
-  }
+  return isPerUserFlagOn(APP_BLOCKS_FORK_FLAG, opts.user);
 }
 
 /**
@@ -1157,13 +1191,27 @@ export const APP_BLOCKS_WORK_FLAG = 'app-blocks-work-on-app';
 export async function isAppBlocksWorkEnabled(opts: {
   user?: SessionUser | null;
 }): Promise<boolean> {
-  const user = opts.user;
-  if (!user) return false;
-  try {
-    return (await isFlipt(APP_BLOCKS_WORK_FLAG, String(user.id), buildFliptContext(user))) === true;
-  } catch {
-    return false;
-  }
+  return isPerUserFlagOn(APP_BLOCKS_WORK_FLAG, opts.user);
+}
+
+/**
+ * The app chrome's REPORT item: a report filed from a running app, by target
+ * (`appListings.reportListing` with `{ target }`). The server half of the brake, so hiding the
+ * button is not the only one; the listing-id report from the store page is not behind it.
+ *
+ * Mirrors `appBlocksChromeReport` in `feature-flags.service.ts`, which carries it to the client.
+ */
+export const APP_BLOCKS_CHROME_REPORT_FLAG = 'app-blocks-chrome-report';
+
+/**
+ * Whether reporting from the app chrome is on for `user`. Same posture as
+ * {@link isAppBlocksForkEnabled}: fail-closed for everyone, moderators included (an absent flag or
+ * an unreachable Flipt is `false`), and no subject is `false` without evaluating.
+ */
+export async function isAppBlocksChromeReportEnabled(opts: {
+  user?: SessionUser | null;
+}): Promise<boolean> {
+  return isPerUserFlagOn(APP_BLOCKS_CHROME_REPORT_FLAG, opts.user);
 }
 
 /**
@@ -1745,6 +1793,33 @@ export async function isAppConfirmedStepWithinLimitEnabled(opts: {
     return (
       (await isFlipt(
         APP_CONFIRMED_STEP_WITHIN_LIMIT_FLAG,
+        String(user.id),
+        buildFliptContext(user)
+      )) === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+export const APP_PUBLISH_STANDING_CONSENT_FLAG = 'app-publish-standing-consent';
+
+/**
+ * A viewer may opt in, per app, to publishing that app's own outputs to its shared grid without
+ * the host's per-publish confirm, and each publish is recorded on their Activity feed. Checked on
+ * the server (the publish without asking and the opt-in write each check it again), so turning it
+ * off reaches tabs that loaded the client flags while it was on. No user, an absent flag or an
+ * unreachable Flipt: `false`. Mirrors `appPublishStandingConsent` in `feature-flags.service.ts`.
+ */
+export async function isAppPublishStandingConsentEnabled(opts: {
+  user?: SessionUser | null;
+}): Promise<boolean> {
+  const user = opts.user;
+  if (!user) return false;
+  try {
+    return (
+      (await isFlipt(
+        APP_PUBLISH_STANDING_CONSENT_FLAG,
         String(user.id),
         buildFliptContext(user)
       )) === true

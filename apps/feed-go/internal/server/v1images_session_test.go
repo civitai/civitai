@@ -190,7 +190,7 @@ func TestV1ImagesServeOnlySessionGate(t *testing.T) {
 // through the PUBLIC route with the session switch on, its cookie a real session token the resolver
 // verifies: a user's request is served Node's body, with the credentialed headers and an ETag that
 // answers a conditional request with a 304; the moderator's (signed-in-moderator) is handed back
-// (`v1-images-session-moderator`). TestServeV1ImagesGolden pins the same four handed back with the
+// (`v1-images-session-moderator`). TestServeV1ImagesGolden pins the same five handed back with the
 // switch off.
 func TestServeV1ImagesGoldenSessions(t *testing.T) {
 	served, moderator := 0, 0
@@ -259,8 +259,8 @@ func TestServeV1ImagesGoldenSessions(t *testing.T) {
 			served++
 		})
 	}
-	// Positive control: every signed-in fixture reached an arm (TestServeV1ImagesGolden counts four).
-	if served != 3 || moderator != 1 {
-		t.Fatalf("served %d, moderator handed back %d; want 3 and 1", served, moderator)
+	// Positive control: every signed-in fixture reached an arm (TestServeV1ImagesGolden counts five).
+	if served != 4 || moderator != 1 {
+		t.Fatalf("served %d, moderator handed back %d; want 4 and 1", served, moderator)
 	}
 }

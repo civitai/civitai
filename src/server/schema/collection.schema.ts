@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { constants } from '~/server/common/constants';
-import { CollectionReviewSort, CollectionSort } from '~/server/common/enums';
+import { CollectionItemSort, CollectionReviewSort, CollectionSort } from '~/server/common/enums';
 import {
   baseQuerySchema,
   infiniteQuerySchema,
@@ -321,6 +321,7 @@ export const getAllCollectionItemsSchema = baseQuerySchema.extend({
   // the job will not pick them up again.
   awaitingHumanReview: z.boolean().optional(),
   reviewSort: z.enum(CollectionReviewSort).optional(),
+  sort: z.enum(CollectionItemSort).optional(),
   collectionTagId: z.number().optional(),
 });
 

@@ -55,7 +55,13 @@ export type BlockActionCode =
   // Written only when the reaction actually changed — a no-op set writes nothing.
   | 'reaction.set'
   // The VIEWER changed their own daily Buzz limit for the app (source `viewer-consent`).
-  | 'limit.change';
+  | 'limit.change'
+  // The app published its own outputs to its shared grid (`blocks.publishGenerationOutputs` or
+  // `blocks.publishGenerationOutputsStanding`), one row per call with the items in `items`.
+  | 'publish.outputs'
+  // The VIEWER turned publishing without asking on or off for the app (source `viewer-consent`).
+  | 'publish-standing.on'
+  | 'publish-standing.off';
 
 export type BlockActionDetail = {
   /** Stable action code (see BlockActionCode). Free-form on the wire for fwd-compat. */
@@ -161,8 +167,13 @@ export type BlockActionDetail = {
   /** For a `limit.change`: the daily limit before and after; `null` means no limit. */
   previousLimit?: number | null;
   limit?: number | null;
-  /** For a confirmed-step submit: a per-job confirm (`click`) or the viewer's standing opt-in. */
+  /**
+   * For a confirmed-step submit or a `publish.outputs`: a per-call confirm (`click`) or the
+   * viewer's standing opt-in.
+   */
   consentKind?: 'click' | 'standing';
+  /** For a `publish.outputs`: what was published, one entry per output asked for. */
+  items?: Array<{ workflowId: string; outputIndex: number; imageId: number | null }>;
 };
 
 /**
@@ -337,6 +348,19 @@ export function describeBlockAction(
         detail.limit
       )}`;
     }
+    case 'publish.outputs': {
+      const n = Array.isArray(detail.items)
+        ? detail.items.filter((item) => item.imageId != null).length
+        : null;
+      const what = n == null ? 'images' : `${n} image${n === 1 ? '' : 's'}`;
+      const how = detail.consentKind === 'standing' ? ' without asking' : '';
+      const failed = detail.outcome === 'failed' ? ' — failed' : '';
+      return `Published ${what} to this app's shared grid${how}${failed}`;
+    }
+    case 'publish-standing.on':
+      return 'You let this app publish to its shared grid without asking';
+    case 'publish-standing.off':
+      return "You turned off publishing to this app's shared grid without asking";
     default:
       // Unknown / forward-compat action code — safe generic line.
       return 'Performed an app action';

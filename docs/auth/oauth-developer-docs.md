@@ -517,6 +517,8 @@ Hitting `/api/v1/me` with a Bearer token returns the user's identity plus token-
 
 `buzzLimit` is `null` (or omitted) when the user has not configured a limit on this token. Otherwise it's an array of budgets that cap how much buzz this token may spend in the orchestrator.
 
+For an OAuth access token whose app has no Buzz limit set, Civitai can apply a default daily limit: the user's plan limit for apps (one sliding one-day budget). Where it applies, `buzzLimit` returns that default rather than `null`. This is being rolled out gradually, so an app that needs a predictable limit should ask the user to set one. A user can set a lower limit for an app in Connected apps; a block's daily budget above the plan limit is stored as the plan limit.
+
 ## Buzz spend limits — `BuzzBudget[]`
 
 Each entry in `buzzLimit` is one of three discriminated variants:

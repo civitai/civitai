@@ -991,6 +991,20 @@ describe('Kohya engine selection and options', () => {
     expect(customOnlyOnKohya(cardByType('qwen')!)).toBe(false);
   });
 
+  it('gives Kohya Flux Dev the same network dim and alpha as AI Toolkit', () => {
+    const original = run('flux', 'flux_dev');
+    const kohya = { ...original, engine: 'kohya' };
+    const aiToolkit = defaultRunParams(original);
+    expect(defaultRunParams(kohya)).toMatchObject({
+      networkDim: aiToolkit.networkDim,
+      networkAlpha: aiToolkit.networkAlpha,
+    });
+    expect(runTrainingParams(kohya, defaultRunParams(kohya), 'tag')).toMatchObject({
+      networkDim: 32,
+      networkAlpha: 16,
+    });
+  });
+
   it('keeps Kohya resolution editable while AI Toolkit resolution is locked', () => {
     const original = run('sdxl');
     const kohya = { ...original, engine: 'kohya' };

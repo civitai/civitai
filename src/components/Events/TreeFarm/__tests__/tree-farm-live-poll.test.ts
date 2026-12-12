@@ -3,12 +3,14 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  SHIPPED_POLL_REREAD_AGAIN_MS,
   goalPollMs,
   linePollMs,
   milestonePollMs,
   useMarkLineLive,
   useMarkLiveSurface,
   useRefetchOnScreen,
+  useRereadShippedOnCountRise,
   useTreeFarmLineIsLive,
   useTreeFarmOnScreen,
 } from '~/components/Events/TreeFarm/tree-farm-live';
@@ -156,5 +158,82 @@ describe('pausing while every live surface is off screen', () => {
     show([false]);
     show([true]);
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Signals connect for signed-in viewers only: without this a signed-out shipped list never gains a tree.
+describe('re-reading the shipped list when the polled count rises', () => {
+  const reread = vi.fn();
+  function List({ count }: { count: number | null }) {
+    useRereadShippedOnCountRise(count, reread);
+    return null;
+  }
+  const show = (count: number | null, sub?: Sub) =>
+    act(() => {
+      root ??= createRoot(document.createElement('div'));
+      root.render([
+        createElement(List, { key: 'list', count }),
+        ...(sub ? [createElement(Live, { key: 'l', ...sub })] : []),
+      ]);
+    });
+
+  afterEach(() => {
+    reread.mockClear();
+    vi.useRealTimers();
+  });
+
+  it('re-reads when a poll raises the count and no push reaches the page', () => {
+    show(790);
+    show(790);
+    expect(reread).not.toHaveBeenCalled();
+    show(791);
+    expect(reread).toHaveBeenCalledTimes(1);
+  });
+
+  // The first read can come back from the signed-out cache, from before the ship.
+  it('re-reads again once the cached list has expired', () => {
+    vi.useFakeTimers();
+    show(790);
+    show(791);
+    vi.advanceTimersByTime(SHIPPED_POLL_REREAD_AGAIN_MS - 1);
+    expect(reread).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(reread).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps one pending re-read across close rises, and none after unmount', () => {
+    vi.useFakeTimers();
+    show(790);
+    show(791);
+    vi.advanceTimersByTime(50_000);
+    show(792);
+    vi.advanceTimersByTime(SHIPPED_POLL_REREAD_AGAIN_MS);
+    expect(reread).toHaveBeenCalledTimes(3);
+    show(793);
+    act(() => root?.unmount());
+    root = null;
+    vi.advanceTimersByTime(SHIPPED_POLL_REREAD_AGAIN_MS);
+    expect(reread).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not re-read when the line loads', () => {
+    show(null);
+    show(792);
+    expect(reread).not.toHaveBeenCalled();
+  });
+
+  it('re-reads the first ship', () => {
+    show(null);
+    show(0);
+    show(1);
+    expect(reread).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the re-read to the push once the line is live', () => {
+    vi.useFakeTimers();
+    show(790, { topic: TOPIC, connected: true });
+    show(791, { topic: TOPIC, connected: true });
+    vi.advanceTimersByTime(SHIPPED_POLL_REREAD_AGAIN_MS);
+    expect(reread).not.toHaveBeenCalled();
   });
 });

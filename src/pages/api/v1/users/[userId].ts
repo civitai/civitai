@@ -34,6 +34,7 @@ export default WebhookEndpoint(async function handler(req: NextApiRequest, res: 
         username: true,
         bannedAt: true,
         muted: true,
+        isModerator: true,
       },
     });
 
@@ -55,6 +56,7 @@ export default WebhookEndpoint(async function handler(req: NextApiRequest, res: 
       tier,
       status: targetUser.bannedAt ? 'banned' : targetUser.muted ? 'muted' : 'active',
       isMember: isMemberSessionTier(tier),
+      isModerator: targetUser.isModerator ?? false,
       subscriptions: subscriptions.map((sub) => sub.buzzType),
     });
   } catch (error) {

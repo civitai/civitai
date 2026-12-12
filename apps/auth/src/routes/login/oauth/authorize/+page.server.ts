@@ -9,19 +9,13 @@ import {
   scopeLabelEntries,
 } from '$lib/server/oauth/scope';
 import { getGrantedScope } from '$lib/server/oauth/granted-scope';
+import { isGlobalFlagOn } from '$lib/server/flipt';
+import { DEFAULT_CAP_FLAG } from '$lib/server/oauth/constants';
 import { parsePrompt } from '$lib/server/oauth/prompt';
 import { clientErrorUrl, redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 import { isAppBlockOauthClientId } from '$lib/server/oauth/block-guard';
-import {
-  canSwitch,
-  getDeviceId,
-  isLinkedAndFresh,
-  listAccounts,
-  rollDeviceCookie,
-  touchAccount,
-} from '$lib/server/auth/device';
-import { mintUserSession, setSessionCookie } from '$lib/server/auth/session';
-import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import { getDeviceId } from '$lib/server/auth/device';
+import { listChooserAccounts, switchToLinkedAccount } from '$lib/server/auth/account-switch';
 import { NO_FRAMING } from '$lib/server/auth/same-origin';
 import type { SimpleBuzzLimit } from '@civitai/auth/buzz-limit';
 import {
@@ -96,6 +90,13 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
     isNew: granted !== null && !hasScope(granted, bit),
   }));
 
+  // An app that can spend Buzz on AI generation and has no Buzz limit on its consent is held to a
+  // default daily limit (flag `oauth-default-cap`), so the page says so. Off, the page is unchanged.
+  const defaultBuzzLimitNotice =
+    hasScope(scope, TokenScope.AIServicesWrite) &&
+    (await isGlobalFlagOn(DEFAULT_CAP_FLAG)) &&
+    !(await consentHasBuzzLimit(locals.user.id, clientId));
+
   // Offline access (flag `oauth-offline-grant`; offline-grant.ts): the "Stay connected while you're
   // away" line, ticked only when this app already holds the grant (`granted`), with a Buzz cap
   // prefilled per offlineCapInitial (`custom`: a current cap the fields cannot show, kept unless the
@@ -140,30 +141,12 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
   // Account selector: the browser's linked accounts (device set), so the user can authorize as a
   // different account than the active session. Only materialized at ≥2 accounts (lazy device set), so a
   // single-account browser yields an empty list → no picker, current account auto-selected (unless
-  // select_account asked for it). Resolve username/image the same way GET /api/auth/accounts does.
+  // select_account asked for it, which always lists the signed-in account).
   // Display only — switching is authorized server-side against the device set (see the `switch` action).
-  const deviceId = getDeviceId(cookies);
-  const principal = locals.impersonatedBy ?? locals.user.id;
-  const linked =
-    deviceId && (await isLinkedAndFresh(deviceId, principal)) ? await listAccounts(deviceId) : [];
-  // select_account always lists the signed-in account, even if this browser's device set doesn't have it.
-  const currentUserId = locals.user.id;
-  const shown = linked.length >= 2 || selectAccount ? linked.map((a) => a.userId) : [];
-  if (selectAccount && !shown.includes(currentUserId)) shown.unshift(currentUserId);
-  const accounts =
-    shown.length > 0
-      ? await Promise.all(
-          shown.map(async (userId) => {
-            const account = await getOrProduceSessionUser(userId).catch(() => null);
-            return {
-              userId,
-              username: account?.username,
-              image: account?.image,
-              active: locals.user?.id === userId,
-            };
-          })
-        )
-      : [];
+  const accounts = await listChooserAccounts(locals, getDeviceId(cookies), {
+    includeActive: selectAccount,
+    minAccounts: selectAccount ? 0 : 2,
+  });
 
   return {
     invalid: false as const,
@@ -174,6 +157,7 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
       isVerified: client.isVerified,
     },
     scopes,
+    defaultBuzzLimitNotice,
     offline,
     params: formParams,
     accounts,
@@ -200,19 +184,8 @@ export const actions: Actions = {
     if (!deviceId || !Number.isFinite(targetUserId)) return fail(400, { switchError: true });
 
     if (targetUserId !== locals.user.id) {
-      const principal = locals.impersonatedBy ?? locals.user.id;
-      if (!(await canSwitch(deviceId, principal, targetUserId)))
-        return fail(403, { switchError: true });
-      const user = await getOrProduceSessionUser(targetUserId);
-      if (!user) return fail(404, { switchError: true });
-      if (user.bannedAt || user.deletedAt) return fail(403, { switchError: true });
-      const token = await mintUserSession(user, {
-        parent: locals.session,
-        clearImpersonation: true,
-      });
-      await touchAccount(deviceId, targetUserId); // slide the 30-day idle clock
-      setSessionCookie(cookies, token);
-      rollDeviceCookie(cookies, deviceId);
+      const result = await switchToLinkedAccount({ cookies, locals }, deviceId, targetUserId);
+      if (!result.ok) return fail(result.status, { switchError: true });
     }
 
     // Reload the consent screen with the original request intact (everything except our `userId` field).
@@ -253,3 +226,14 @@ export const actions: Actions = {
     );
   },
 };
+
+/** Whether the user's consent for this app sets a Buzz limit (a non-empty `buzzLimit`). */
+async function consentHasBuzzLimit(userId: number, clientId: string): Promise<boolean> {
+  const row = await db
+    .selectFrom('OauthConsent')
+    .select(['buzzLimit'])
+    .where('userId', '=', userId)
+    .where('clientId', '=', clientId)
+    .executeTakeFirst();
+  return Array.isArray(row?.buzzLimit) && row.buzzLimit.length > 0;
+}

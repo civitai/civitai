@@ -6,6 +6,7 @@ import {
   CHALLENGE_MIN_ENTRY_FEE,
 } from '~/shared/constants/challenge.constants';
 import {
+  playgroundReviewImageSchema,
   prizeSchema,
   upsertChallengeSchema,
   userChallengeUpsertSchema,
@@ -220,5 +221,14 @@ describe('userChallengeUpsertSchema duration limits', () => {
       expect(messages.some((m) => m.includes('must run for at least'))).toBe(false);
       expect(messages.some((m) => m.includes('cannot run longer than'))).toBe(false);
     }
+  });
+});
+
+describe('playgroundReviewImageSchema', () => {
+  // tRPC parses input with this schema, so a key it lacks is dropped and the call goes unpinned.
+  it('keeps the provider pin', () => {
+    const provider = { order: ['wafer/us'], allowFallbacks: false, dataCollection: 'deny' };
+    const parsed = playgroundReviewImageSchema.parse({ imageId: 1, theme: 't', provider });
+    expect(parsed.provider).toEqual(provider);
   });
 });

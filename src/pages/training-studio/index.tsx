@@ -16,7 +16,6 @@ import { getModelUrl } from '~/utils/string-helpers';
 import { studioPublishUrl } from '~/components/Training/studio-publish-url';
 import { checkStudioTriggerWord } from '~/components/Training/studio-trigger-word-check';
 import { SUPPORT_LINKS } from '~/components/Support/support.constants';
-import { SwitchToClassicTrainerAlert } from '~/components/Training/TrainingStudioSwitch';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
@@ -332,18 +331,12 @@ function TrainingStudioEmbed({
     ref.current?.classList.toggle('light', colorScheme === 'light');
   }, [elReady, colorScheme]);
 
-  const pastRunsUrl = currentUser?.username
-    ? `/user/${currentUser.username}/models?section=training`
-    : undefined;
-  const classicTrainerUrl = isNew || !pastRunsUrl ? '/models/train' : pastRunsUrl;
-
   return (
     // The Studio's mobile sticky bar clears this inset: the footer bar while it shows, plus the
     // footer's floating help/scroll-to-top cluster (a 36px button and its 8px margin), which
     // stays at the viewport bottom even after the bar slides out on scroll. The cluster's
     // `no-scroll` variant (`mb-3`) doesn't apply: this page uses the scrollable layout.
     <div className="mx-auto max-w-[1100px] p-4 [--training-studio-bottom-inset:calc(var(--app-footer-offset,0px)+2.75rem)] sm:p-6">
-      <SwitchToClassicTrainerAlert destination={classicTrainerUrl} pastRunsUrl={pastRunsUrl} />
       {scriptBlocked ? (
         <StudioScriptBlockedNotice studioUrl={studioUrl} />
       ) : error ? (

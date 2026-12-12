@@ -75,8 +75,8 @@ const FACET_METHODS: Record<string, { read: string[]; other: string[] }> = {
     ],
   },
   DocStoreModeration: {
-    read: ['get', 'listReported'],
-    other: ['delete', 'dismissReports', 'setHidden'],
+    read: ['get', 'listByApp', 'listClosed', 'listReported'],
+    other: ['delete', 'dismissReports', 'release', 'setHidden'],
   },
   DocStoreRater: {
     read: ['getForRating', 'listUnrated'],
@@ -182,10 +182,17 @@ const SITES: Record<string, { n: number; kind: Kind }> = {
   // Never a block viewer's read.
   [`src/server/services/apps/doc-store-moderation.service.ts listReportedDocs DocStoreModeration.listReported`]:
     { n: 1, kind: 'notViewer' },
+  // The per-app browse ("Moderate this app") and the bulk hide's listing of one author's docs.
+  [`src/server/services/apps/doc-store-moderation.service.ts listAppStorageDocs DocStoreModeration.listByApp`]:
+    { n: 1, kind: 'notViewer' },
+  [`src/server/services/apps/doc-store-moderation.service.ts bulkHideByAuthor DocStoreModeration.listByApp`]:
+    { n: 1, kind: 'notViewer' },
   [`src/server/services/apps/doc-store-moderation.service.ts readDoc DocStoreModeration.get`]: {
     n: 1,
     kind: 'notViewer',
   },
+  [`src/server/services/apps/doc-store-moderation.service.ts listClosedDocKeys DocStoreModeration.listClosed`]:
+    { n: 1, kind: 'notViewer' },
   [`src/server/services/apps/doc-rater-subject.ts loadAppDocSubjects DocStoreRater.getForRating`]: {
     n: 1,
     kind: 'notViewer',
