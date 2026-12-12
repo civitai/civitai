@@ -92,7 +92,8 @@ describe('the shaping the deleted handler leaves behind keeps exactly its caller
         !/\.test\.[cm]?[jt]sx?$/.test(f) &&
         /from '~\/pages\/api\/v1\/model-versions\/\[id\]'/.test(read(f))
     );
-    expect(importers.sort()).toEqual([BY_HASH_BATCH, BY_HASH_ONE]);
+    // Default sort: `[` (0x5b) before `i`.
+    expect(importers.sort()).toEqual([BY_HASH_ONE, BY_HASH_BATCH]);
   });
 
   it('the by-hash routes still call it', () => {
