@@ -10,9 +10,8 @@ import {
 const ATTRIBUTE = 'versions.baseModel';
 
 /**
- * Model search takes the preference as the Base model facet's own ticked boxes, set once per mount
- * when none are ticked (Show all stops it for the tab). A filter clause instead would narrow the facet to those boxes too, leaving
- * nothing else to pick.
+ * Ticks the preference in the Base model facet rather than adding a filter clause: a clause would
+ * narrow the facet to those boxes too, leaving nothing else to pick.
  */
 export function PreferredBaseModelsSearchDefault({ indexName }: { indexName: string }) {
   const preferred = usePreferredBaseModels();

@@ -17,9 +17,7 @@ export const resetShowAllBaseModels = () => useShowAll.setState({ showAll: false
 
 /**
  * The viewer's saved preferred base models as a feed's default Base model filter, or null when
- * there is none to apply. /models and /images apply it only while their own Base model filter is
- * empty and write it nowhere, so any pick there replaces it. Model search instead ticks it into the
- * facet once (`PreferredBaseModelsSearchDefault`), after which it counts as the viewer's own pick.
+ * there is none to apply. A default, never a pick: a feed must not write it into its own filter.
  */
 export function usePreferredBaseModels() {
   const features = useFeatureFlags();

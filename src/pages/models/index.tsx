@@ -37,8 +37,6 @@ function ModelsPage() {
 
   if (periodMode) queryFilters.periodMode = periodMode;
 
-  // A default, not a pick: only while the page's own Base model filter (saved or in the URL) is
-  // empty, and never on a list of specific models.
   const preferred = usePreferredBaseModels();
   const { favorites, archived, collectionId } = queryParams;
   const preferredApplies =

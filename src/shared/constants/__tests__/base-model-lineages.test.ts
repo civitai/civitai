@@ -3,7 +3,11 @@ import {
   baseModelLineages,
   resolvePreferredBaseModels,
 } from '~/shared/constants/base-model-lineages';
-import { baseModelRecords, ecosystemByKey } from '~/shared/constants/basemodel.constants';
+import {
+  baseModelRecords,
+  ecosystemByKey,
+  ecosystems,
+} from '~/shared/constants/basemodel.constants';
 
 const names = (key: string) => resolvePreferredBaseModels([key]).baseModels;
 
@@ -24,6 +28,13 @@ describe('base-model lineages', () => {
     expect(names('illustrious')).toEqual(['Illustrious']);
   });
 
+  it('a family lineage takes every ecosystem in that family, so a new one needs no edit', () => {
+    const flux = baseModelLineages.find((l) => l.key === 'flux');
+    const inFamily = ecosystems.filter((e) => e.familyId === 1).map((e) => e.key);
+    expect(inFamily.length).toBeGreaterThan(1);
+    expect(flux?.ecosystems.map((e) => e.key).sort()).toEqual(inFamily.sort());
+  });
+
   it('an ecosystem no lineage claims is offered on its own', () => {
     expect(names('eco:Chroma')).toEqual(['Chroma']);
   });
@@ -38,8 +49,6 @@ describe('base-model lineages', () => {
   });
 
   it('hidden base models stay in their lineage: models published on them before still count', () => {
-    // Do not filter hidden ones out of the models feed: SDXL 1.0 LCM and SD 2.1 768 hold
-    // hundreds of published models, and a viewer who picks SDXL or SD 2.x expects them.
     expect(names('sdxl')).toEqual(expect.arrayContaining(['SDXL 1.0 LCM', 'SDXL 0.9']));
     expect(names('sd3')).toContain('SD 3.5 Large');
   });

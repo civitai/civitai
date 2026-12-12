@@ -10,7 +10,6 @@ export function FeedFilterNotice({
 }: {
   children: ReactNode;
   onShowAll: () => void;
-  /** Shown before Show all. */
   action?: ReactNode;
 }) {
   return (

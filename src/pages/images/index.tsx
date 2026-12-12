@@ -19,7 +19,6 @@ export default Page(
     const { query } = useImageQueryParams();
     const { hidden } = query;
     const { baseModels } = useImageFilters('images');
-    // A default, not a pick: only while the feed's own Base model filter is empty, and never on a scoped feed.
     const preferred = usePreferredBaseModels();
     const scoped = [
       hidden,
