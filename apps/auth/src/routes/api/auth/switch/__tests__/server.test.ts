@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   invalidateImpersonationsBy: vi.fn(async (_moderatorId: number) => undefined),
   trackImpersonation: vi.fn(),
   logToAxiom: vi.fn(),
+  deleteCookie: vi.fn(),
 }));
 
 vi.mock('$lib/server/auth/registry', () => ({
@@ -57,7 +58,7 @@ function makeEvent(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ userId: TARGET }),
     }),
-    cookies: {},
+    cookies: { delete: h.deleteCookie },
     locals: { user, deviceId: DEVICE, session: ACTIVE_SESSION, impersonatedBy },
   } as never;
 }
@@ -95,6 +96,14 @@ describe('POST /api/auth/switch — device membership', () => {
       { id: TARGET },
       { parent: ACTIVE_SESSION, clearImpersonation: true }
     );
+  });
+
+  it('drops an unspent sign-in hand-off, so it cannot outlive the switch; an account pick stays', async () => {
+    linked(ACTIVE, TARGET);
+    await POST(makeEvent());
+    const deleted = h.deleteCookie.mock.calls.map(([name]) => String(name));
+    expect(deleted.some((name) => name.endsWith('civ-pending'))).toBe(true);
+    expect(deleted.some((name) => name.endsWith('civ-pick'))).toBe(false);
   });
 
   it('403s when the target is linked but the active account is not', async () => {

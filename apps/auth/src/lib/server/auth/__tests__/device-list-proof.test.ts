@@ -90,7 +90,7 @@ async function switchStatus(
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ userId: target }),
       }),
-      cookies: { set: () => undefined },
+      cookies: { set: () => undefined, delete: () => undefined },
       locals: { user: { id: userId }, deviceId, impersonatedBy },
     } as never);
     return res.status;
