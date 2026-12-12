@@ -80,15 +80,16 @@ export async function switchToLinkedAccount(
 }
 
 /**
- * The accounts this browser can switch to, newest first, with display fields. Empty when the principal is not
- * in the list. Accounts signed out everywhere since this browser last used them are left out, except the
- * principal, whose live session is newer. `includeActive` puts the active account first when the list
- * doesn't have it.
+ * The accounts this browser can switch to, newest first, with display fields. Accounts signed out everywhere
+ * since this browser last used them are left out, except the principal, whose live session is newer. When the
+ * principal is not in the list, the list is empty, or with `includeActive` holds only the active account, which
+ * `includeActive` otherwise puts first when the list doesn't have it. Fewer than `minAccounts` rows give an
+ * empty list without looking any of them up.
  */
 export async function listChooserAccounts(
   locals: SwitchLocals,
   deviceId: string | undefined,
-  { includeActive = false }: { includeActive?: boolean } = {}
+  { includeActive = false, minAccounts = 0 }: { includeActive?: boolean; minAccounts?: number } = {}
 ): Promise<ChooserAccount[]> {
   const activeUserId = locals.user?.id;
   if (activeUserId == null) return [];
@@ -110,6 +111,7 @@ export async function listChooserAccounts(
   const rows: { userId: number; lastSwitchedAt?: number }[] = kept;
   if (includeActive && !rows.some((a) => a.userId === activeUserId))
     rows.unshift({ userId: activeUserId });
+  if (rows.length < minAccounts) return [];
 
   return Promise.all(
     rows.map(async ({ userId, lastSwitchedAt }) => {
