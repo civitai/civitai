@@ -414,7 +414,7 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
     const values = { ...form.getValues(), ...next };
     if (values.minor || values.poi === 'true' || values.availability === Availability.Private)
       setDerivedValue('sfwOnly', true);
-    else if (!isLocked('sfwOnly')) setDerivedValue('sfwOnly', ownSfwOnly.current);
+    else if (!isLocked('sfwOnly')) setDerivedValue('sfwOnly', !values.nsfw && ownSfwOnly.current);
   };
 
   useEffect(() => {
