@@ -53,7 +53,8 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   blue), up to 3 badges (text and colour) and a panel `color` (a theme colour, default indigo). A link is a site path, resolved on the viewer's domain,
   or an `https://` URL, opened behind the leaving-the-site warning.
 - Read: `landingSpotlight.getCards({ surface })`. The first 7 enabled cards by position whose cover
-  is scanned, visible and rated PG; cached per surface (`CacheTTL.sm`), the same for every viewer,
+  is scanned, visible and rated PG, and, when the cover comes from a post, whose post is published;
+  cached per surface (`CacheTTL.sm`), the same for every viewer,
   busted on every write, edge-cached for signed-out callers. A failed read logs and caches an empty
   hero for the TTL.
 - Writes: `/api/mod/landing-spotlight-card/{list,create,update,delete,reorder,enable,disable}`.
@@ -74,8 +75,9 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   the thumbnail strip. It advances every 6 s, stops for good at the first interaction, and never
   advances under `prefers-reduced-motion`.
 - The first spotlight's `LandingSpotlight` table (rows featuring a model or song) is retired: no
-  code reads or writes it, and a hand-applied migration drops it once the cards are live in
-  production.
+  code reads or writes it. A hand-applied migration copied its rows into cards; a row goes live there
+  only if it passed v1's checks on its model, version, article or song at the time, as cards do not
+  re-check what they link to. Another drops the table once the cards are live in production.
 
 Code: `src/components/Model/Landing/`, `src/components/Landing/SpotlightCards.tsx`,
 `src/server/services/model-landing.service.ts`, `src/server/services/landing-spotlight-card.service.ts`.

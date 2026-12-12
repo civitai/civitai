@@ -114,7 +114,14 @@ const cardSelect = {
   enabled: true,
   createdById: true,
   updatedAt: true,
-  coverImage: { select: { ...publicCoverImageSelect, hash: true, metadata: true } },
+  coverImage: {
+    select: {
+      ...publicCoverImageSelect,
+      hash: true,
+      metadata: true,
+      post: { select: { publishedAt: true } },
+    },
+  },
 } as const;
 
 type StoredCard = Awaited<
@@ -142,6 +149,9 @@ function cardSkipReason(card: StoredCard): string | null {
   if (!cover) return 'cover removed';
   if (cover.ingestion !== ImageIngestionStatus.Scanned) return 'cover not scanned yet';
   if (!isPublicCover(cover)) return 'cover hidden or not rated PG';
+  // A cover uploaded for the card has no post; one taken from a post shows once the post is out.
+  if (cover.post && !(cover.post.publishedAt && cover.post.publishedAt <= new Date()))
+    return 'cover post not published';
   if (!storedContentSchema.safeParse(card).success) return 'stored links or badges are invalid';
   return null;
 }

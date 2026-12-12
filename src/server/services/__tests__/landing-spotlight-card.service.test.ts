@@ -236,6 +236,23 @@ describe('putting a card live', () => {
     });
   });
 
+  it('keeps a card off the hero while its cover sits in a post that is not published', async () => {
+    const live = await enable(await create());
+    const coverId = live.cover!.id;
+    const status = async () =>
+      (await listSpotlightCards({ surface: 'Models', csamReview: false }, db))[0];
+    await sql(`INSERT INTO "Post" (id, "userId", "publishedAt") VALUES (${coverId}, ${MOD}, NULL)`);
+    await sql(`UPDATE "Image" SET "postId" = ${coverId} WHERE id = ${coverId}`);
+    expect(await status()).toMatchObject({ live: false, skipReason: 'cover post not published' });
+
+    // Scheduled: still off until the post goes out.
+    await sql(`UPDATE "Post" SET "publishedAt" = NOW() + interval '1 day' WHERE id = ${coverId}`);
+    expect(await status()).toMatchObject({ live: false, skipReason: 'cover post not published' });
+
+    await sql(`UPDATE "Post" SET "publishedAt" = NOW() - interval '1 day' WHERE id = ${coverId}`);
+    expect(await status()).toMatchObject({ live: true, skipReason: null });
+  });
+
   it('skips a row whose stored link was written past the service', async () => {
     const live = await enable(await create());
     await sql(`UPDATE "LandingSpotlightCard" SET href = '//evil.example' WHERE id = ${live.id}`);

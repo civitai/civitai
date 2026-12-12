@@ -9,6 +9,11 @@
 --   the song page.
 -- A cover that is not public at PG keeps the card off the hero, as for any card; the moderator
 -- editor shows the reason.
+-- A row goes live only if it passes v1's read-time checks now (Models: the model, its version and
+-- article published and public, owned by the official account; Music: the song scanned, unrestricted,
+-- rated PG, in a published post). v2 cards do not re-check the entity they link to, so an enabled row
+-- v1 was holding back (a launch staged before its model went public) ports disabled; a moderator
+-- enables it once it is public.
 --
 -- MANUAL APPLY, after 20280121120000_landing_spotlight_card_color. Run it once: a row whose surface,
 -- title and link already exist as a card is skipped, so a second run copies nothing new.
@@ -33,7 +38,27 @@ SELECT
   CASE WHEN s."isLaunch"
     THEN jsonb_build_array(jsonb_build_object('label', 'New launch', 'color', 'blue'))
     ELSE '[]'::jsonb END,
-  s."enabled",
+  s."enabled" AND CASE WHEN s."surface" = 'Music' THEN EXISTS (
+    SELECT 1 FROM "Image" i JOIN "Post" p ON p."id" = i."postId"
+    WHERE i."id" = s."entityId" AND i."type" = 'audio' AND i."ingestion" = 'Scanned'
+      AND i."blockedFor" IS NULL AND i."needsReview" IS NULL AND NOT i."tosViolation"
+      AND NOT i."acceptableMinor" AND NOT i."minor" AND i."nsfwLevel" = 1
+      AND p."publishedAt" <= NOW()
+  ) ELSE EXISTS (
+    SELECT 1 FROM "Model" m
+    WHERE m."id" = s."entityId" AND m."status" = 'Published' AND m."deletedAt" IS NULL
+      AND m."userId" = 12042163 -- the official account
+      AND NOT m."poi" AND NOT m."minor" AND NOT m."tosViolation" AND NOT m."nsfw"
+      AND NOT m."unlisted" AND m."availability" <> 'Private'
+  ) AND (s."modelVersionId" IS NULL OR EXISTS (
+    SELECT 1 FROM "ModelVersion" v
+    WHERE v."id" = s."modelVersionId" AND v."status" = 'Published' AND v."availability" <> 'Private'
+  )) AND (s."articleId" IS NULL OR EXISTS (
+    SELECT 1 FROM "Article" a
+    WHERE a."id" = s."articleId" AND a."status" = 'Published' AND a."ingestion" = 'Scanned'
+      AND a."nsfwLevel" BETWEEN 1 AND 3 AND NOT a."tosViolation" AND NOT a."unlisted"
+      AND a."availability" <> 'Private'
+  )) END,
   s."createdById",
   NOW(),
   NOW()
