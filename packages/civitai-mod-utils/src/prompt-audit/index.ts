@@ -19,7 +19,7 @@ import poiWords from './lists/words-poi.json';
 import youngWords from './lists/words-young.json';
 import blockedNSFW from './lists/blocklist-nsfw.json';
 import { prepareWordRegex, prepareWordRegexBody } from './word-regex';
-import { ages, canonicalNumberWords, templateParts, templates } from './lists/ages';
+import { ages, compileAgeMatch, templateParts, templates } from './lists/ages';
 import { harmfulCombinations } from './lists/harmful-combinations';
 import { youngComposedNouns } from './lists/composed-nouns';
 
@@ -166,8 +166,7 @@ function checkable(
 const yearsPattern = templateParts.years.join('|');
 const oldPattern = templateParts.old.join('|');
 
-const buildAgePattern = (matches: string[]) =>
-  matches.map((m) => (canonicalNumberWords.has(m) ? `${m}\\b` : m)).join('|');
+const buildAgePattern = (matches: string[]) => matches.map(compileAgeMatch).join('|');
 
 const perAgeRegexes = ages.map((ageEntry) => {
   const agePattern = buildAgePattern(ageEntry.matches);

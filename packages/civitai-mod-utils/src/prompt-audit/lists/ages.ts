@@ -111,3 +111,21 @@ export const canonicalNumberWords = new Set([
   'sixteen',
   'seventeen',
 ]);
+
+const unitAges = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+const unitNumberWords = new Set(
+  ages.filter((a) => unitAges.has(a.age)).flatMap((a) => a.matches.filter((m) => !/\d/.test(m)))
+);
+
+// A units word after a tens word is the second half of a compound number: "thirty-five" is
+// 35, not 5. The `{age}` slot sits after a separator in most templates, so a word boundary
+// alone does not see the tens word. Only units words get this: "twenty ten year olds" is a
+// count followed by an age.
+const tensLookbehind =
+  '(?<!(?:twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety)[\\s_-]{0,2})';
+
+/** One `ages` match compiled for the `{age}` slot of a template. */
+export function compileAgeMatch(m: string) {
+  const body = canonicalNumberWords.has(m) ? `${m}\\b` : m;
+  return unitNumberWords.has(m) ? tensLookbehind + body : body;
+}

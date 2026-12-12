@@ -16,7 +16,7 @@ import {
 import { prepareWordRegex, prepareWordRegexBody } from '@civitai/mod-utils/prompt-audit/word-regex';
 import {
   ages,
-  canonicalNumberWords,
+  compileAgeMatch,
   templateParts,
   templates,
 } from '@civitai/mod-utils/prompt-audit/lists/ages';
@@ -583,10 +583,9 @@ export function __getAgesForTest() {
 const yearsPattern = templateParts.years.join('|');
 const oldPattern = templateParts.old.join('|');
 
-// The trailing `\b` goes on canonical spellings only; `canonicalNumberWords` in
-// `lists/ages.ts` carries why the typo variants must not get one.
-const buildAgePattern = (matches: string[]) =>
-  matches.map((m) => (canonicalNumberWords.has(m) ? `${m}\\b` : m)).join('|');
+// `compileAgeMatch` in `lists/ages.ts` carries why canonical spellings get a trailing `\b`
+// and units words a tens-word lookbehind.
+const buildAgePattern = (matches: string[]) => matches.map(compileAgeMatch).join('|');
 
 const perAgeRegexes = ages.map((ageEntry) => {
   const agePattern = buildAgePattern(ageEntry.matches);
