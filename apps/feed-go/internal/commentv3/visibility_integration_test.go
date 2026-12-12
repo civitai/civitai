@@ -29,7 +29,10 @@ func TestIntegrationSectionVisibility(t *testing.T) {
 		  (4102402, 4102002, NULL, 'Public'),
 		  (4102403, 4102002, '2021-02-01 00:00:00', 'Private');
 		INSERT INTO "Post" (id, "userId", "publishedAt", availability, "nsfwLevel", "tosViolation") VALUES
-		  (4102404, 4102002, '2021-02-01 00:00:00', 'Private', 4, true);
+		  (4102404, 4102002, '2021-02-01 00:00:00', 'Private', 4, true),
+		  (4102405, 4102002, '2021-02-01 00:00:00', 'Public', 4, false),
+		  (4102406, 4102002, '2021-02-01 00:00:00', 'Private', 4, false),
+		  (4102407, 4102002, '2021-02-01 00:00:00', 'Public', 4, true);
 		INSERT INTO "Image" (id, url, "userId", "nsfwLevel", "postId", ingestion, type, "needsReview") VALUES
 		  (4102101, 'integ-cv3-101', 4102002, 1, 4102401, 'Scanned', 'image', NULL),
 		  (4102102, 'integ-cv3-102', 4102002, 1, 4102402, 'Scanned', 'image', NULL),
@@ -83,7 +86,13 @@ func TestIntegrationSectionVisibility(t *testing.T) {
 		{"no such model", Entity{"model", 4102999}, viewer, true, 0, ReasonModelNotVisible},
 		// The post and article reads on the production column types (the post rule's every branch is
 		// TestIntegrationPostVisibleIsNodes, over the golden's own rows).
-		{"rated published post, Private and removed (neither read)", Entity{"post", 4102404}, viewer, true, owner, ""},
+		{"rated published post", Entity{"post", 4102405}, viewer, true, owner, ""},
+		{"rated published post, Private and removed", Entity{"post", 4102404}, viewer, true, 0, ReasonPostNotVisible},
+		{"rated published post, Private and removed, its owner", Entity{"post", 4102404}, owner, true, owner, ""},
+		{"rated published post, Private", Entity{"post", 4102406}, viewer, true, 0, ReasonPostNotVisible},
+		{"rated published post, Private, its owner", Entity{"post", 4102406}, owner, true, owner, ""},
+		{"rated published post, removed", Entity{"post", 4102407}, viewer, true, 0, ReasonPostNotVisible},
+		{"rated published post, removed, its owner", Entity{"post", 4102407}, owner, true, owner, ""},
 		{"unrated published post", Entity{"post", 4102401}, viewer, true, 0, ReasonPostNotVisible},
 		{"unrated published post, its owner", Entity{"post", 4102401}, owner, true, owner, ""},
 		{"unpublished post", Entity{"post", 4102402}, viewer, true, 0, ReasonPostNotVisible},

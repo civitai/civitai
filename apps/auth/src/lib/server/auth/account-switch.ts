@@ -1,4 +1,5 @@
 import type { Cookies } from '@sveltejs/kit';
+import type { SessionClaims, SessionUser } from '@civitai/auth';
 import {
   canSwitch,
   isLinkedAndFresh,
@@ -50,8 +51,20 @@ export async function switchToLinkedAccount(
 ): Promise<SwitchResult> {
   const target = await resolveSwitchTarget(locals, deviceId, targetUserId);
   if (!target.ok) return target;
-  const { user } = target;
+  return completeSwitch({ cookies, locals }, target.user, locals.session, deviceId);
+}
 
+/**
+ * Move the hub session to `user`, an account the caller has already been allowed to switch to: ends a view-as,
+ * mints in `parent`'s family with impersonation cleared, sets the hub cookie and, given a device id, slides the
+ * account's idle clock and rolls the device cookie.
+ */
+export async function completeSwitch(
+  { cookies, locals }: { cookies: Cookies; locals: SwitchLocals },
+  user: SessionUser,
+  parent: SessionClaims | null | undefined,
+  deviceId: string | undefined
+): Promise<SwitchResult> {
   // Cut what the view-as session minted first, and fail rather than leave those credentials live.
   const moderatorId = locals.impersonatedBy;
   if (moderatorId != null) {
@@ -68,14 +81,14 @@ export async function switchToLinkedAccount(
     }
   }
 
-  const token = await mintUserSession(user, { parent: locals.session, clearImpersonation: true });
+  const token = await mintUserSession(user, { parent, clearImpersonation: true });
   if (moderatorId != null) await trackImpersonation(moderatorId, locals.user!.id, 'off');
-  await touchAccount(deviceId, targetUserId);
+  if (deviceId) await touchAccount(deviceId, user.id);
   setSessionCookie(cookies, token);
   // As at sign-in: an unspent hand-off must not be spent for its own account after this switch.
   clearPendingAuthz(cookies);
-  rollDeviceCookie(cookies, deviceId);
-  return { ok: true, token, userId: targetUserId };
+  if (deviceId) rollDeviceCookie(cookies, deviceId);
+  return { ok: true, token, userId: user.id };
 }
 
 /**

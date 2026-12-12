@@ -93,6 +93,11 @@ var commentRouteHandBacks = map[string]string{
 	"post-collection-not-manager":       commentv3.ReasonPostNotVisible,
 	"post-collection-manager-poi-model": commentv3.ReasonPostNotVisible,
 	"post-deleted":                      commentv3.ReasonPostNotVisible,
+	"post-tos-private-unlisted":         commentv3.ReasonPostNotVisible,
+	"post-tos-not-owner":                commentv3.ReasonPostNotVisible,
+	"post-private-not-owner":            commentv3.ReasonPostNotVisible,
+	"post-private-collection-manager":   commentv3.ReasonPostNotVisible,
+	"post-tos-collection-manager":       commentv3.ReasonPostNotVisible,
 	"article-private-not-owner":         commentv3.ReasonArticleNotVisible,
 	"article-draft-not-owner":           commentv3.ReasonArticleNotVisible,
 	"article-unpublished-not-owner":     commentv3.ReasonArticleNotVisible,
@@ -104,14 +109,17 @@ var commentRouteHandBacks = map[string]string{
 // view on (commentv3.Deps.ServeOwnerView, as commentRouteServer builds the route), the comment-owner-view
 // hand-back with it off (TestCommentSectionGoldenOwnerViewOff).
 var commentRouteOwnerViews = map[string]bool{
-	"image-owner-newest-masking-on": true,
-	"model-owner-draft-cursor":      true,
-	"post-owner-view":               true,
-	"post-unpublished-owner":        true,
-	"post-unrated-owner":            true,
-	"post-own-on-poi-model":         true,
-	"article-private-owner":         true,
-	"article-draft-owner":           true,
+	"image-owner-newest-masking-on":   true,
+	"model-owner-draft-cursor":        true,
+	"post-owner-view":                 true,
+	"post-unpublished-owner":          true,
+	"post-unrated-owner":              true,
+	"post-own-on-poi-model":           true,
+	"post-tos-private-unlisted-owner": true,
+	"post-tos-owner":                  true,
+	"post-private-owner":              true,
+	"article-private-owner":           true,
+	"article-draft-owner":             true,
 }
 
 func loadCommentRouteGolden(t *testing.T) commentRouteGolden {

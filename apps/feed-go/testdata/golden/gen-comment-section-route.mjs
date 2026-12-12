@@ -3,7 +3,7 @@
 // image, model, post and article sections for signed-in sessions, and every statement it sends to get
 // there.
 //
-// A post's visibility is a Prisma `where` (getPostDetailVisibility), so it is not answered from the
+// A post's visibility is a Prisma `where` (getPostCommentsVisibility), so it is not answered from the
 // case: the real Prisma client runs it over PGlite (src/__tests__/pglite-prisma.ts) holding POST_SEED,
 // and the case records the call and what the database answered. `postSeed` in the output is that SQL,
 // so feed-go's integration test runs its own statement over the same rows.
@@ -191,11 +191,11 @@ async function prismaCall(model, op, args) {
   return result;
 }
 
-// ---- the post database: the tables getPostDetailVisibility reads, with their production types ----
+// ---- the post database: the tables getPostCommentsVisibility reads, with their production types ----
 
 const POST_OWNER = 7;
-/** Post rows: id, userId, modelVersionId, publishedAt, nsfwLevel, collectionId, and the columns the
- * rule does not read (tosViolation, availability, unlisted), set where a case shows they are not read. */
+/** Post rows: id, userId, modelVersionId, publishedAt, nsfwLevel, collectionId, tosViolation,
+ * availability, and unlisted (which the rule does not read, set where a case shows it is not read). */
 const POSTS = [
   // A public post: published, rated.
   { id: 40 },
@@ -203,7 +203,7 @@ const POSTS = [
   { id: 41, publishedAt: null },
   // Published but unrated (nsfwLevel 0: not yet scanned, or reset by a moderator).
   { id: 42, nsfwLevel: 0 },
-  // Removed for a ToS violation, Private and unlisted: none of the three is read.
+  // Removed for a ToS violation, Private and unlisted: its owner's only.
   { id: 43, tosViolation: true, availability: 'Private', unlisted: true },
   // A public post whose thread is locked (the comment seed's topic).
   { id: 44 },
@@ -229,6 +229,18 @@ const POSTS = [
   { id: 56, publishedAt: null, collectionId: 70, modelVersionId: 160 },
   // The viewer's own unpublished post on a poi model someone else owns.
   { id: 58, userId: 1, publishedAt: null, modelVersionId: 160 },
+  // Removed for a ToS violation (public otherwise): its owner's only.
+  { id: 59, tosViolation: true },
+  // Private (public otherwise): its owner's only.
+  { id: 60, availability: 'Private' },
+  // Private, in a collection the viewer manages: a manager is refused it.
+  { id: 61, availability: 'Private', collectionId: 70 },
+  // Removed for a ToS violation, in a collection the viewer manages: a manager is refused it.
+  { id: 62, tosViolation: true, collectionId: 70 },
+  // Each other availability, and unlisted: open.
+  { id: 63, availability: 'Unsearchable' },
+  { id: 64, availability: 'EarlyAccess' },
+  { id: 65, unlisted: true },
 ].map((p) => ({
   userId: POST_OWNER,
   modelVersionId: null,
@@ -585,7 +597,7 @@ const SPECS = [
   ...ARTICLE_SPECS(),
 ];
 
-/** Post sections: every branch of getPostDetailVisibility, read on the post database. */
+/** Post sections: every branch of getPostCommentsVisibility, read on the post database. */
 function POST_SPECS() {
   const post = (entityId, extra = {}) => ({ entityType: 'post', entityId, ...extra });
   const spec = (name, input, extra = {}) => ({
@@ -621,6 +633,16 @@ function POST_SPECS() {
     spec('post-unrated-not-owner', post(42)),
     spec('post-unrated-owner', post(42), { viewer: { id: POST_OWNER } }),
     spec('post-tos-private-unlisted', post(43)),
+    spec('post-tos-private-unlisted-owner', post(43), { viewer: { id: POST_OWNER } }),
+    spec('post-tos-not-owner', post(59)),
+    spec('post-tos-owner', post(59), { viewer: { id: POST_OWNER } }),
+    spec('post-private-not-owner', post(60)),
+    spec('post-private-owner', post(60), { viewer: { id: POST_OWNER } }),
+    spec('post-private-collection-manager', post(61)),
+    spec('post-tos-collection-manager', post(62)),
+    spec('post-unsearchable', post(63)),
+    spec('post-early-access', post(64)),
+    spec('post-unlisted', post(65)),
     spec('post-locked', post(44)),
     spec('post-scheduled-not-owner', post(45)),
     // Empty threads, one per browsing level past PG.

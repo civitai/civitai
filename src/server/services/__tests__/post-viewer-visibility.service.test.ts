@@ -21,6 +21,8 @@ vi.mock('~/server/services/blocks/post-app-chip.service', () => ({
 
 import { getPostHandler } from '~/server/controllers/post.controller';
 import { assertPostTextVisible } from '~/server/services/post-viewer-visibility.service';
+import { commentSurfaces } from '~/server/services/commentv3/surfaces';
+import { getPostCommentsVisibility } from '~/server/services/post-detail-visibility';
 
 const POST = 31;
 const AUTHOR = 5;
@@ -177,5 +179,33 @@ describe('assertPostTextVisible: the post gate', () => {
     ).toBe(false);
     givenText(null);
     expect(await threadReadable(ctx(moderator))).toBe(false);
+  });
+});
+
+describe("a storyline text's comment section", () => {
+  const sectionVisible = (c: never) => commentSurfaces.postText.assertVisible!(TEXT, c);
+
+  // post.get serves the text; the section then also needs the post's comment rule, which refuses
+  // a ToS-removed or Private post to all but its owner and moderators.
+  it("is not found when its post's comment rule finds no post", async () => {
+    vi.useFakeTimers({ now: new Date('2026-11-13T00:00:00Z'), toFake: ['Date'] });
+    try {
+      givenText(scanned);
+      dbMock.dbRead.post.findFirst.mockResolvedValue(null as never);
+      await expect(sectionVisible(ctx(member))).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(dbMock.dbRead.post.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: POST, ...getPostCommentsVisibility({ id: member.id, isModerator: false }) },
+        })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is readable when the post's comment rule finds the post (control)", async () => {
+    givenText(scanned);
+    dbMock.dbRead.post.findFirst.mockResolvedValue({ id: POST } as never);
+    await expect(sectionVisible(ctx(member))).resolves.toBeUndefined();
   });
 });

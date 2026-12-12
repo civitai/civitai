@@ -284,14 +284,17 @@ func TestServeGolden(t *testing.T) {
 
 // goldenOwnerViews are the cases whose viewer owns the section's entity (Node serves both).
 var goldenOwnerViews = map[string]bool{
-	"image-owner-newest-masking-on": true,
-	"model-owner-draft-cursor":      true,
-	"post-owner-view":               true,
-	"post-unpublished-owner":        true,
-	"post-unrated-owner":            true,
-	"post-own-on-poi-model":         true,
-	"article-private-owner":         true,
-	"article-draft-owner":           true,
+	"image-owner-newest-masking-on":   true,
+	"model-owner-draft-cursor":        true,
+	"post-owner-view":                 true,
+	"post-unpublished-owner":          true,
+	"post-unrated-owner":              true,
+	"post-own-on-poi-model":           true,
+	"post-tos-private-unlisted-owner": true,
+	"post-tos-owner":                  true,
+	"post-private-owner":              true,
+	"article-private-owner":           true,
+	"article-draft-owner":             true,
 }
 
 // goldenEntityHandBacks are the post and article cases Node answers NOT_FOUND, by the reason Serve hands
@@ -304,6 +307,11 @@ var goldenEntityHandBacks = map[string]string{
 	"post-collection-not-manager":       ReasonPostNotVisible,
 	"post-collection-manager-poi-model": ReasonPostNotVisible,
 	"post-deleted":                      ReasonPostNotVisible,
+	"post-tos-private-unlisted":         ReasonPostNotVisible,
+	"post-tos-not-owner":                ReasonPostNotVisible,
+	"post-private-not-owner":            ReasonPostNotVisible,
+	"post-private-collection-manager":   ReasonPostNotVisible,
+	"post-tos-collection-manager":       ReasonPostNotVisible,
 	"article-private-not-owner":         ReasonArticleNotVisible,
 	"article-draft-not-owner":           ReasonArticleNotVisible,
 	"article-unpublished-not-owner":     ReasonArticleNotVisible,
