@@ -48,9 +48,12 @@ const {
   isAuthenticatedParityReplay,
   verifyParityReplay,
 } = await import('~/server/auth/feed-go-parity-replay-auth');
-const { apiKeyAuthRefusal, authenticateRequestBearer, recordApiKeyAuthFailure } = await import(
-  '~/server/auth/api-key-auth-throttle'
-);
+const {
+  apiKeyAuthRefusal,
+  authenticateRequestBearer,
+  recordApiKeyAuthFailure,
+  requestApiKeyAuthRefusal,
+} = await import('~/server/auth/api-key-auth-throttle');
 const { recordPersonalApiKeyAuthentication } = await import('~/server/auth/api-key-client-signals');
 
 // 2026-01-05T12:00:00Z, and the vector computed for it outside this code base (Python hmac/hashlib):
@@ -240,6 +243,18 @@ describe('the failed-key throttle', () => {
     expect(await authenticateRequestBearer(keyRequest('forged'), KEY)).toBeNull();
     const session = await authenticateRequestBearer(keyRequest('signed'), KEY);
     expect(session?.user?.id).toBe(KEY_HOLDER.id);
+  });
+
+  // The wrappers' own gate (withApiMetrics -> refuseThrottledApiKeyRequest -> requestApiKeyAuthRefusal):
+  // it answers the 429 before any lookup, so it reads decide directly.
+  it("the wrappers' 429 gate refuses an ordinary or forged request, never a signed replay", async () => {
+    await fail(IP_THRESHOLD);
+    expect(await requestApiKeyAuthRefusal(keyRequest('none'))).toMatchObject({ bucket: 'ip' });
+    expect(await requestApiKeyAuthRefusal(keyRequest('forged'))).toMatchObject({ bucket: 'ip' });
+    expect(await requestApiKeyAuthRefusal(keyRequest('marker-only'))).toMatchObject({
+      bucket: 'ip',
+    });
+    expect(await requestApiKeyAuthRefusal(keyRequest('signed'))).toBeNull();
   });
 
   it('counts an ordinary key miss against the source, never a signed replay', async () => {
