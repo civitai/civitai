@@ -9,6 +9,7 @@ import {
   wasSignedOutSince,
 } from './device';
 import { mintUserSession, setSessionCookie } from './session';
+import { clearPendingAuthz } from './pending-authz';
 import { getOrProduceSessionUser } from './session-producer';
 import { sessions } from './registry';
 import { trackImpersonation } from './mod-activity';
@@ -71,6 +72,8 @@ export async function switchToLinkedAccount(
   if (moderatorId != null) await trackImpersonation(moderatorId, locals.user!.id, 'off');
   await touchAccount(deviceId, targetUserId);
   setSessionCookie(cookies, token);
+  // As at sign-in: an unspent hand-off must not be spent for its own account after this switch.
+  clearPendingAuthz(cookies);
   rollDeviceCookie(cookies, deviceId);
   return { ok: true, token, userId: targetUserId };
 }
