@@ -28,8 +28,9 @@ func init() {
 	testkit.Scripts[ReleaseScript] = testkit.StringLeaseReleaseScript
 }
 
-// userRow is a getUserCreatorRow row (creatorColumns order) for id, a Scanned rated picture, over.
-func userRow(id int, over map[string]any) []any {
+// userRow is a getUserCreatorRow row (creatorColumns order) for user 42, a Scanned rated picture, over.
+func userRow(over map[string]any) []any {
+	const id = 42
 	base := map[string]any{
 		"id": float64(id), "image": "https://img.example.test/a.png", "username": "u", "muted": false,
 		"bannedAt": nil, "deletedAt": nil, "createdAt": time.Date(2023, 4, 5, 6, 7, 8, 123e6, time.UTC),
@@ -126,7 +127,7 @@ func packedEntry(t *testing.T, row []any) []byte {
 func TestFillWritesBackThroughTheLease(t *testing.T) {
 	r := testkit.NewRedis()
 	var during []byte
-	rep := &fakeReplica{user: userRow(42, nil)}
+	rep := &fakeReplica{user: userRow(nil)}
 	rep.during = func() {
 		if during == nil {
 			during, _ = r.String(key42)
@@ -141,7 +142,7 @@ func TestFillWritesBackThroughTheLease(t *testing.T) {
 		t.Errorf("the key held %q during the read, want a lease", during)
 	}
 	got, _ := r.String(key42)
-	if want := packedEntry(t, userRow(42, nil)); string(got) != string(want) {
+	if want := packedEntry(t, userRow(nil)); string(got) != string(want) {
 		t.Errorf("entry %x, want %x", got, want)
 	}
 	if ttl := r.Expiry(key42); ttl != EntryTTL {
@@ -177,7 +178,7 @@ func TestFillNeverOverwritesAnotherWriter(t *testing.T) {
 		{"bust expired", func(r *testkit.Redis) { r.DelKey(key42) }, nil},
 	} {
 		r := testkit.NewRedis()
-		rep := &fakeReplica{user: userRow(42, nil)}
+		rep := &fakeReplica{user: userRow(nil)}
 		wrote := false
 		rep.during = func() {
 			if !wrote {
@@ -214,13 +215,13 @@ func TestFillLeaseHeldAndStale(t *testing.T) {
 		r := testkit.NewRedis()
 		other := sentinel(fillNow.Add(-k.age), "other")
 		r.SetStringTTL(key42, []byte(other), LeaseTTL)
-		d, seen := fillDeps(r, &fakeReplica{user: userRow(42, nil)})
+		d, seen := fillDeps(r, &fakeReplica{user: userRow(nil)})
 		if _, err := Serve(context.Background(), d, Request{ID: 42}); err != nil {
 			t.Fatalf("%s: %v", k.name, err)
 		}
 		got, _ := r.String(key42)
 		if k.written {
-			if want := packedEntry(t, userRow(42, nil)); string(got) != string(want) || seen["cache_miss/written_back"] != 1 {
+			if want := packedEntry(t, userRow(nil)); string(got) != string(want) || seen["cache_miss/written_back"] != 1 {
 				t.Errorf("%s: key %q, outcomes %v; want the entry written", k.name, got, seen)
 			}
 			continue
@@ -247,7 +248,7 @@ func (f *failingWriter) Pipelined(ctx context.Context, fn func(redis.Pipeliner) 
 // counted.
 func TestFillWriteBackFailureAnswers(t *testing.T) {
 	r := testkit.NewRedis()
-	d, seen := fillDeps(r, &fakeReplica{user: userRow(42, nil)})
+	d, seen := fillDeps(r, &fakeReplica{user: userRow(nil)})
 	w := &failingWriter{}
 	d.Writer = w
 	if _, err := Serve(context.Background(), d, Request{ID: 42}); err != nil {
@@ -261,7 +262,7 @@ func TestFillWriteBackFailureAnswers(t *testing.T) {
 // With the write-back off (eval mode) the fill answers and nothing is written or leased.
 func TestFillWithoutWriteBack(t *testing.T) {
 	r := testkit.NewRedis()
-	d, seen := fillDeps(r, &fakeReplica{user: userRow(42, nil)})
+	d, seen := fillDeps(r, &fakeReplica{user: userRow(nil)})
 	d.WriteBack = false
 	if _, err := Serve(context.Background(), d, Request{ID: 42}); err != nil {
 		t.Fatal(err)
@@ -278,7 +279,7 @@ func TestFillSwitchOff(t *testing.T) {
 		if lease {
 			r.SetString(key42, []byte(sentinel(fillNow, "x")))
 		}
-		rep := &fakeReplica{user: userRow(42, nil)}
+		rep := &fakeReplica{user: userRow(nil)}
 		d, _ := fillDeps(r, rep)
 		d.FillMisses = false
 		_, err := Serve(context.Background(), d, Request{ID: 42})
@@ -291,7 +292,7 @@ func TestFillSwitchOff(t *testing.T) {
 // The username switch decides too, at Serve (not only at the route's parse): off, a username lookup is
 // handed back with nothing read.
 func TestUsernameSwitchOff(t *testing.T) {
-	rep := &fakeReplica{user: userRow(42, nil)}
+	rep := &fakeReplica{user: userRow(nil)}
 	d, _ := fillDeps(testkit.NewRedis(), rep)
 	d.ServeUsername = false
 	_, err := Serve(context.Background(), d, Request{Username: "u", HasUsername: true})
@@ -304,7 +305,7 @@ func TestUsernameSwitchOff(t *testing.T) {
 // then handed back: the Node app answers it from that entry.
 func TestFillValueWrittenThenHandedBack(t *testing.T) {
 	r := testkit.NewRedis()
-	row := userRow(42, map[string]any{"publicSettings": []byte(`{"a":"x y"}`)})
+	row := userRow(map[string]any{"publicSettings": []byte(`{"a":"x y"}`)})
 	d, seen := fillDeps(r, &fakeReplica{user: row})
 	_, err := Serve(context.Background(), d, Request{ID: 42})
 	if fallback.Reason(err) != ReasonValue {
@@ -331,7 +332,7 @@ func TestFillNonASCIIImageMatchHandedBack(t *testing.T) {
 			over[kk] = v
 		}
 		r := testkit.NewRedis()
-		d, _ := fillDeps(r, &fakeReplica{user: userRow(42, over)})
+		d, _ := fillDeps(r, &fakeReplica{user: userRow(over)})
 		v, err := Serve(context.Background(), d, Request{ID: 42})
 		if fallback.Reason(err) != k.reason {
 			t.Errorf("%q: %v, want %q", k.image, err, k.reason)

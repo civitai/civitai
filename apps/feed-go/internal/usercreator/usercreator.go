@@ -211,8 +211,9 @@ func ParseLookup(raw map[string]any, username bool) (Request, error) {
 // usernameChars is usernameSchema's /^[A-Za-z0-9_]*$/.
 func usernameChars(s string) bool {
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+		switch c := s[i]; {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '_':
+		default:
 			return false
 		}
 	}

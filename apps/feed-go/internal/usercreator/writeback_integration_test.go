@@ -4,6 +4,7 @@ package usercreator
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -42,13 +43,16 @@ func checkLeaseScripts(ctx context.Context, t *testing.T, c redis.UniversalClien
 	t.Helper()
 	now := time.Now()
 	key := prefix + Key(42)
-	integtest.Del(t, c, key)
+	if err := c.Del(ctx, key).Err(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Del(context.WithoutCancel(ctx), key).Err() })
 	mine, other := sentinel(now, "mine"), sentinel(now, "other")
 	entry := string(jspack.Pack(jspack.O("id", float64(42), "username", "node", "cachedAt", now)))
 	marker := string(jspack.Pack(jspack.O("id", float64(42), "debounce", true)))
 	get := func() (string, bool) {
 		v, err := c.Get(ctx, key).Result()
-		if err == redis.Nil {
+		if errors.Is(err, redis.Nil) {
 			return "", false
 		}
 		if err != nil {
@@ -173,7 +177,7 @@ func TestIntegrationUserCreatorFillWritesBack(t *testing.T) {
 	marker := jspack.Pack(jspack.O("id", float64(42), "debounce", true))
 	for _, bust := range []bool{false, true} {
 		integtest.Del(t, c, key)
-		rep := &fakeReplica{user: userRow(42, nil)}
+		rep := &fakeReplica{user: userRow(nil)}
 		if bust {
 			rep.during = func() { _ = c.Set(ctx, key, marker, 2*time.Second).Err() }
 		}
@@ -190,7 +194,7 @@ func TestIntegrationUserCreatorFillWritesBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := packedEntry(t, userRow(42, nil))
+		want := packedEntry(t, userRow(nil))
 		if bust {
 			want = marker
 		}
