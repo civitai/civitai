@@ -105,7 +105,7 @@ export async function upsertBlockWorkflowOnSubmit(input: {
   const { rememberMountWorkflow } = await import(
     '~/server/services/blocks/standing-mount-workflows'
   );
-  await rememberMountWorkflow(input.mountToken, workflowId);
+  await rememberMountWorkflow(input.mountToken, workflowId, { userId, appBlockId });
   if (!isBlockWorkflowStatus(status)) return; // defensive — never write a bad status
   try {
     await dbWrite.$executeRaw`
