@@ -1179,6 +1179,41 @@ describe('a refused upload with no source', () => {
     expect(alertBodies()[0].embeds[0].description).toContain('Reason: minor');
     expect(await ownKept()).toEqual([{ userId: 5, reason: 'minor', workflowId: 'wf-1' }]);
   });
+  describe('whose alert row cannot be kept', () => {
+    const sweep = () => sweepNoSourceUploads(Date.now() + NO_SOURCE_SWEEP_GRACE_MS);
+    const queued = () => [...sweepSet.keys()].filter((m) => m.includes(uploadId));
+    const claimKey = () => `packed:caches:search-upload:${uploadId}:alerting`;
+    const refusedStamp = () => store.get(`packed:caches:search-upload:${uploadId}:refused`);
+
+    it('stays queued for the sweep until the row is kept, then is alerted once', async () => {
+      minor();
+      await pg.exec('ALTER TABLE "SearchUploadAlert" RENAME TO "SearchUploadAlertAway"');
+      try {
+        await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
+        expect(queued()).toHaveLength(1);
+        expect(refusedStamp()).toBeUndefined();
+        expect(store.has(claimKey())).toBe(false);
+      } finally {
+        await pg.exec('ALTER TABLE "SearchUploadAlertAway" RENAME TO "SearchUploadAlert"');
+      }
+      await expect(sweep()).resolves.toMatchObject({ decided: 1 });
+      expect(queued()).toEqual([]);
+      expect(refusedStamp()).toBe('minor');
+      await barrier();
+      expect(alertBodies()).toHaveLength(2);
+      expect(await ownKept()).toEqual([{ userId: 5, reason: 'minor', workflowId: 'wf-1' }]);
+    });
+
+    it('is left to the decide holding the claim: no alert, no kept refusal', async () => {
+      minor();
+      store.set(claimKey(), '1');
+      await expect(status()).resolves.toMatchObject({ status: 'refused' });
+      await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
+      expect(refusedStamp()).toBeUndefined();
+      expect(await ownKept()).toEqual([]);
+      expect(alertBodies()).toEqual([]);
+    });
+  });
 });
 
 describe('the kept no-source refusal alerts', () => {

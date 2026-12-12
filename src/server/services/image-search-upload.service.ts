@@ -383,7 +383,6 @@ export type NoSourceRefusalAlert = {
   at: string;
 };
 
-/** Whether the alert's row was kept. */
 async function keepNoSourceAlert(alert: NoSourceRefusalAlert) {
   try {
     await kyselyWrite
@@ -503,15 +502,19 @@ async function decide(uploadId: string, record: SearchUploadRecord, isModerator:
           workflowId: record.workflowId,
           at: new Date().toISOString(),
         };
-        if (await keepNoSourceAlert(alert)) {
-          await keep();
-          unsettled = false;
-          void notifyNoSourceAlert(alert);
+        try {
+          if (await keepNoSourceAlert(alert)) {
+            await keep();
+            unsettled = false;
+            void notifyNoSourceAlert(alert);
+          }
+        } finally {
+          await redis.del(alertClaimKey(uploadId));
         }
-        await redis.del(alertClaimKey(uploadId));
       }
-      // The face rule depends on the viewer's moderator view; every other refusal is the image's.
-    } else if (decision.reason !== 'faces') await keep();
+    }
+    // The face rule depends on the viewer's moderator view; every other refusal is the image's.
+    else if (decision.reason !== 'faces') await keep();
     await releaseBusy(uploadId, record.userId);
     countSearchUpload('refused');
     logToAxiom({
