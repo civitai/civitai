@@ -219,7 +219,8 @@ const OUTSIDE_WRAPPERS: Record<string, string> = {
   'v1/me': 'reports the flag',
   'v1/model-files/[id]/tensor-metadata':
     'moderator rights from a bearer credential follow the download credential gate',
-  'v1/model-versions/[id]': 'moderators also see unpublished versions',
+  'v1/model-versions/[id]':
+    'the kept by-hash shaping (resModelVersionDetails) hides poi/Private versions from all but owner and moderators; the [id] handler itself forwards',
   'v1/model-versions/[id]/gifts/[giftId]': 'owner-or-moderator gift revoke',
   'v1/model-versions/[id]/gifts/[giftId]/claims': 'owner-or-moderator gift claimer list',
   'v1/model-versions/[id]/gifts/[giftId]/claims/[userId]': 'owner-or-moderator gift claim removal',

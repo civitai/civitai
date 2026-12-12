@@ -3228,7 +3228,6 @@
   "src/tests/api/v1/model-versions/flagged-visibility.test.ts": 9,
   "src/tests/api/v1/model-versions/held-showcase.test.ts": 10,
   "src/tests/api/v1/model-versions/id-file-download-url.test.ts": 11,
-  "src/tests/api/v1/model-versions/id-sql-override-name.test.ts": 9,
   "src/tests/api/v1/model-versions/privacy.hot-reads-6.kysely.test.ts": 8,
   "src/tests/api/v1/model-versions/private-visibility.test.ts": 9,
   "src/tests/api/v1/model-versions/showcase-exclusions.test.ts": 10,

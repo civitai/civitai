@@ -58,7 +58,6 @@ vi.mock('~/server/utils/region-blocking', () => ({
   isRegionRestricted: () => false,
 }));
 
-import versionHandler from '~/pages/api/v1/model-versions/[id]';
 import byHashHandler from '~/pages/api/v1/model-versions/by-hash/[hash]';
 import byHashBatchHandler from '~/pages/api/v1/model-versions/by-hash/index';
 import byHashIdsHandler from '~/pages/api/v1/model-versions/by-hash/ids';
@@ -161,41 +160,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   session.user = undefined;
   dbMock.dbRead.model.findMany.mockResolvedValue([]);
-});
-
-describe('GET /api/v1/model-versions/[id]', () => {
-  const lookup = (row: unknown) => {
-    dbMock.dbRead.$queryRaw.mockResolvedValueOnce(row ? [structuredClone(row)] : []);
-    return invoke(versionHandler, { method: 'GET', query: { id: '100' } });
-  };
-
-  it.each(each(PRIVATE_CASES, HIDDEN_FROM))(
-    '%s: %s gets the response of an unknown version',
-    async (_, viewer, row) => {
-      session.user = VIEWERS[viewer] as never;
-      expect(await lookup(row)).toEqual(await lookup(null));
-      expect(await lookup(null)).toMatchObject({ status: 404, body: { error: 'Model not found' } });
-    }
-  );
-
-  it.each(each(PRIVATE_CASES, SHOWN_TO))('%s: %s is served, uncached', async (_, viewer, row) => {
-    session.user = VIEWERS[viewer] as never;
-    expect(await lookup(row)).toMatchObject({ status: 200, cacheControl: NO_STORE });
-  });
-
-  it('control: a Public version is served anonymously and left cacheable', async () => {
-    const result = await lookup(CONTROL);
-    expect(result).toMatchObject({ status: 200, cacheControl: undefined });
-    expectNoVisibilityFields(result.body);
-  });
-
-  it('reads both availabilities and the owner from the database', async () => {
-    await lookup(CONTROL);
-    const sql = (dbMock.dbRead.$queryRaw.mock.calls[0][0] as string[]).join('?');
-    expect(sql).toContain('mv."availability"');
-    expect(sql).toContain("'availability', m.availability");
-    expect(sql).toContain(`'userId', m."userId"`);
-  });
 });
 
 /** The select every by-hash lookup must make for the visibility decision. */

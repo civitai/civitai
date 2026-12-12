@@ -7035,6 +7035,36 @@ credentialed-Origin reasons above, which are handed back to the app. A Training 
 Data files instead of the 503 with `FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT` (§16.8, "A rules drift on a
 hand-back-off route").
 
+### 20.8 Deleted: `GET /api/v1/model-versions/[id]` (`v1-model-versions`)
+
+The Node app's handler for the public single-version route is deleted: its version statement, its
+moderator view (a moderator's key or session read unpublished versions: `restModeratorViewer`) and its
+owner-or-moderator viewer read for a version of a `poi` or Private model (`restOwnerOrModeratorViewer`).
+The route keeps its wrapper (`MixedAuthEndpoint` with `MODEL_VIEW_SCOPE`: the request metrics, the CORS
+preflight, the 405, the session read with its banned 403, the `etag` query's `X-Expires`) and the id's
+400s (its zod schema and `Missing modelVersionId`, which read no database), and answers everything else
+through the app's REST forwarder (`src/pages/api/v1/model-versions/[id].ts`, route `v1-model-versions`,
+the request budget plus 1 s), so the app's middleware (the region policy, the `/api/v1` cache headers)
+still runs first. The response shaping the handler called (`resModelVersionDetails`,
+`prepareModelVersionResponse`, `getVersionShowcaseImages`, `showcaseVariesByRegion`) stays in the same
+file: the by-hash routes (`/api/v1/model-versions/by-hash/[hash]`, `POST /api/v1/model-versions/by-hash`)
+answer through it, and it stays the writer of the caches this route reads on a miss
+(`v1-model-versions-id-node-deleted.ledger.test.ts`).
+
+The credential is forwarded as received (an Authorization header, a `?token=` left in the query, the
+session cookie): this route is not in `FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES`. This service's route
+reads no credential (§37.2): every such request is its `bearer-token` or
+`v1-model-versions-session-cookie` hand-back, which is this service's 503 once `v1-model-versions` is in
+`FEED_GO_HANDBACK_OFF`. So the deletion is safe to serve only once a credential port answers what the
+deleted handler answered for a credential: a moderator's unpublished view, an owner's or moderator's
+Private and `poi` versions, and every other key's or session's public answer.
+
+Still replayed (§37.3): `v1-model-versions` stays in `ParityEndpoints`. After the deletion its replay
+reaches the app's forwarder, which forwards it here, so it compares this service with itself. It is
+taken out of the list by its own change, after the deployment's `FEED_GO_SERVE_PARITY_ENDPOINT_RATES`
+stops naming it: the process refuses to start when that variable names an endpoint the sampler does not
+replay (`cmd/feed-go/main.go`).
+
 ## 21. `homeBlock.getHomeBlock` (tRPC; served only behind `FEED_GO_SERVE_HOME_BLOCK`, default off)
 
 One home-page block by id. Its Node CPU is payload handling, not a build: the large majority of calls
@@ -9146,7 +9176,9 @@ by `CompareJSON` / `ClassifyV1ModelID` (one object: a differing body is `fields`
 answer is compared like a 200 (`match_empty`). Its rate is its own:
 `FEED_GO_SERVE_PARITY_ENDPOINT_RATES=v1-model-versions=<rate>` (an endpoint named there is replayed at
 its own rate, every other one at `FEED_GO_SERVE_PARITY_SAMPLE_RATE`). A replay costs Node one compute of
-the request, about 15 ms on this route.
+the request, about 15 ms on this route. Once the app's handler is deleted (§20.8) the replay reaches
+its forwarder, which forwards it here: a comparison of this service with itself, until the route is
+taken out of `ParityEndpoints`.
 
 ### 37.4 Known divergences
 
