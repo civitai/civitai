@@ -42,6 +42,18 @@ export class OrchestratorSignInUnavailable extends Error {
   }
 }
 
+/** What a call made as the moderator failed on, when it was the sign-in: `signInRequired` sends them to
+ *  sign in; anything else (hub down, not configured) is a 503. Null for any other error. */
+export function orchestratorSignInFailure(
+  e: unknown
+): { status: 401 | 503; error: string; signInRequired: boolean } | null {
+  if (e instanceof OrchestratorSignInRequired)
+    return { status: 401, error: e.message, signInRequired: true };
+  if (e instanceof OrchestratorSignInUnavailable || e instanceof OrchestratorSignInNotConfigured)
+    return { status: 503, error: e.message, signInRequired: false };
+  return null;
+}
+
 /** Where a page sends a moderator to sign in to the orchestrator, coming back to `returnTo`. Client-safe,
  *  so it lives in `$lib/orchestrator-sign-in` and a panel can build the link itself. */
 export { signInPath } from '$lib/orchestrator-sign-in';

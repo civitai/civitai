@@ -1,4 +1,8 @@
-import { orchestratorNsfwSeverity } from '@civitai/shared/orchestrator-nsfw-level';
+import {
+  ORCHESTRATOR_NSFW_LEVELS,
+  orchestratorNsfwSeverity,
+  type OrchestratorNsfwLevel,
+} from '@civitai/shared/orchestrator-nsfw-level';
 
 /**
  * The write actions on a withheld output, in ONE place so turning them on is a small change.
@@ -8,19 +12,22 @@ import { orchestratorNsfwSeverity } from '@civitai/shared/orchestrator-nsfw-leve
  * validation errors (no manager spec is published): `PATCH /v1/manager/blobs/{id}` takes
  * `UpdateBlobRequest { nsfwCeiling: NSFWLevel | null }`, and `PUT …/review` takes
  * `SetReviewRequest { verdict: BlobReviewVerdict }` with verdicts unreviewed, csam, notCsam, flagged.
- * No note field exists. Each action is off until its own `ready` is set.
+ * No note field exists. `PUT …/nsfw-level` takes `{ nsfwLevel }` in lowercase, records the caller as
+ * the blob's `nsfw-level-rated-by`, and leaves the ceiling and any child-safety block alone. Each
+ * action is off until its own `ready` is set.
  */
-export const BLOB_ACTIONS: Record<'release' | 'review', { ready: boolean; note: string }> = {
+export const BLOB_ACTIONS: Record<
+  'release' | 'review' | 'rerate',
+  { ready: boolean; note: string }
+> = {
   release: { ready: false, note: 'Waiting on a first live test' },
+  rerate: { ready: false, note: 'Waiting on a first live test' },
   // `flagged` and `notCsam` are child-safety review verdicts: what each triggers downstream is the
   // orchestrator owner's to confirm before any of them is sent from here.
   review: { ready: false, note: 'Waiting on the orchestrator owner: what each verdict triggers' },
 };
 
 export type BlobAction = keyof typeof BLOB_ACTIONS;
-
-/** Changing an output's rating has no orchestrator route (`UpdateBlobRequest` has no level field). */
-export const RERATE_NOTE = 'Needs orchestrator support';
 
 /**
  * The review verdicts offered here. `csam` is deliberately not one: confirming CSAM goes through the
@@ -39,6 +46,12 @@ export const isReviewVerdict = (v: unknown): v is ReviewVerdict =>
 
 /** The body of `PUT /v1/manager/blobs/{id}/review`. */
 export const reviewBody = (verdict: ReviewVerdict) => ({ verdict });
+
+export const isRerateLevel = (v: unknown): v is OrchestratorNsfwLevel =>
+  (ORCHESTRATOR_NSFW_LEVELS as readonly unknown[]).includes(v);
+
+/** The body of `PUT /v1/manager/blobs/{id}/nsfw-level`. */
+export const rerateBody = (nsfwLevel: OrchestratorNsfwLevel) => ({ nsfwLevel });
 
 /** The body of `PATCH /v1/manager/blobs/{id}` that releases a ceiling block. */
 export const RELEASE_BODY = { nsfwCeiling: null } as const;

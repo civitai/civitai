@@ -11,7 +11,7 @@
     BLOB_ACTIONS,
     type BlobAction,
     blockedByCeiling,
-    RERATE_NOTE,
+    isRerateLevel,
     REVIEW_VERDICT_LABELS,
     REVIEW_VERDICTS,
   } from '$lib/blob-actions';
@@ -19,9 +19,9 @@
   import { denied } from '$lib/permissions';
   import type { BlobView } from '$lib/server/manager-blobs';
 
-  // What a moderator can do to one withheld output. Rating has no orchestrator route yet, so its
-  // picker is shown, disabled. Release and review go to the orchestrator as the moderator, each behind
-  // a confirm and `generation.output.moderate`, and each only once its own `BLOB_ACTIONS` entry is ready.
+  // What a moderator can do to one withheld output. Each write goes to the orchestrator as the
+  // moderator, behind a confirm and `generation.output.moderate`, and only once its own `BLOB_ACTIONS`
+  // entry is ready. Each reloads the page, so the tile shows the blob as the orchestrator now has it.
   let { blobId, view }: { blobId: string; view: BlobView } = $props();
 
   const canModerate = $derived(!!page.data.grants?.['generation.output.moderate']);
@@ -29,6 +29,12 @@
     !BLOB_ACTIONS[action].ready ? BLOB_ACTIONS[action].note : denied('generation.output.moderate');
   const enabled = (action: BlobAction) => BLOB_ACTIONS[action].ready && canModerate;
   const level = $derived(view.nsfwLevel?.toLowerCase() ?? '');
+  // What the picker shows: the pick while it is being confirmed and sent, the blob's rating otherwise.
+  let shown = $derived(level);
+  // A plain variable read in the submit hook, never a hidden input: Svelte writes the DOM in a
+  // microtask, and requestSubmit() would post the previous pick.
+  let picked = '';
+  let rerateForm = $state<HTMLFormElement | null>(null);
   const ceilingHolds = $derived(blockedByCeiling(view.nsfwLevel, view.nsfwCeiling));
 
   // Per form, so a refusal shows on the output that asked, in the tile or the lightbox alike.
@@ -48,6 +54,38 @@
         `Release this output? Its ${view.nsfwCeiling} ceiling is cleared, so its owner can see it.`
       )(input),
   });
+  const rerate = new FormState({
+    onSuccess: (data) => {
+      done = data?.unchanged ? 'It already had that rating.' : 'Rating changed.';
+      shown = level;
+    },
+    reload: true,
+    reset: false,
+    onSettled: (result) => {
+      if (result.type !== 'success') shown = level;
+    },
+    onSubmit: (input) => {
+      done = null;
+      input.formData.set('nsfwLevel', picked);
+      const label = isRerateLevel(picked) ? ORCHESTRATOR_NSFW_LEVEL_LABELS[picked] : picked;
+      if (!confirm(`Rate this output ${label}, as you? Who can see it follows its new rating.`)) {
+        shown = level;
+        input.cancel();
+      }
+    },
+  });
+  // Controlled through a function binding: a click never leaves the group holding a value of its own
+  // (re-clicking the current rating would otherwise blank it). `shown` is set before the submit,
+  // whose confirm runs synchronously inside requestSubmit() and may restore it.
+  const pick = (value: string) => {
+    if (!value || value === level) {
+      shown = level;
+      return;
+    }
+    picked = value;
+    shown = value;
+    rerateForm?.requestSubmit();
+  };
   const review = new FormState({
     onSuccess: () => (done = 'Verdict recorded.'),
     reload: true,
@@ -57,16 +95,22 @@
 </script>
 
 <div data-output-actions class="space-y-2 border-t border-dark-4 pt-2 text-xs">
-  <div>
+  <form
+    bind:this={rerateForm}
+    method="POST"
+    action="?/rerate"
+    use:enhance={rerate.enhance}
+  >
+    <input type="hidden" name="blobId" value={blobId} />
     <p class="mb-1 text-dark-2">Rating</p>
     <ToggleGroup
       type="single"
       variant="outline"
       size="sm"
-      disabled
-      value={level}
+      disabled={!enabled('rerate') || rerate.submitting}
+      bind:value={() => shown, pick}
       class="w-full"
-      title={RERATE_NOTE}
+      title={enabled('rerate') ? undefined : why('rerate')}
     >
       {#each ORCHESTRATOR_NSFW_LEVELS as lv (lv)}
         <ToggleGroupItem value={lv} class="flex-1 text-[11px]">
@@ -74,8 +118,14 @@
         </ToggleGroupItem>
       {/each}
     </ToggleGroup>
-    <p class="mt-1 text-[11px] text-dark-2">{RERATE_NOTE}</p>
-  </div>
+    {#if view.ratedBy}
+      <p class="mt-1 text-[11px] text-dark-2">
+        Rated by {view.ratedBy.username ?? `user ${view.ratedBy.id}`}
+      </p>
+    {/if}
+    {#if !enabled('rerate')}<p class="mt-1 text-[11px] text-dark-2">{why('rerate')}</p>{/if}
+    {#if rerate.error}<p class="mt-1 text-red-300">{rerate.error}</p>{/if}
+  </form>
 
   {#if ceilingHolds}
     <form method="POST" action="?/release" use:enhance={release.enhance}>

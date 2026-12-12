@@ -24,6 +24,8 @@ export type BlobView = {
   blockedReason: string | null;
   /** The recorded review verdict, as its metadata records it. */
   review: string | null;
+  /** Who last set the rating by hand (`nsfw-level-rated-by`); the request read names them. */
+  ratedBy: { id: string; username: string | null } | null;
 };
 
 type BlobRead = { url: string | null; meta: Omit<BlobView, 'status'> };
@@ -43,6 +45,7 @@ function readBlob(raw: unknown): BlobRead | null {
     unknown
   >;
   const blockedReason = str(m['blocked-reason']);
+  const rater = str(m['nsfw-level-rated-by']);
   return {
     // Checked again here, not only before asking: the workflow read can lack the reason the blob has.
     url: isProhibitedBlockedReason(blockedReason) ? null : str(b.url),
@@ -52,6 +55,7 @@ function readBlob(raw: unknown): BlobRead | null {
       nsfwCeiling: str(m['nsfw-ceiling']),
       blockedReason,
       review: str(m['review']),
+      ratedBy: rater ? { id: rater, username: null } : null,
     },
   };
 }
@@ -84,6 +88,7 @@ const NO_META = {
   nsfwCeiling: null,
   blockedReason: null,
   review: null,
+  ratedBy: null,
 };
 
 /** The withheld outputs whose original may be asked for: never a prohibited block, never one still

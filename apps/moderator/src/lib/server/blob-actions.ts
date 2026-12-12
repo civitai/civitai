@@ -1,4 +1,5 @@
-import { RELEASE_BODY, reviewBody, type ReviewVerdict } from '$lib/blob-actions';
+import type { OrchestratorNsfwLevel } from '@civitai/shared/orchestrator-nsfw-level';
+import { RELEASE_BODY, rerateBody, reviewBody, type ReviewVerdict } from '$lib/blob-actions';
 import type { ManagerFetch } from './user-workflows.service';
 
 export type BlobWriteResult = { ok: true } | { ok: false; status: number; error: string };
@@ -40,4 +41,17 @@ export const reviewBlob = (blobId: string, verdict: ReviewVerdict, fetchManager:
     `/v1/manager/blobs/${encodeURIComponent(blobId)}/review`,
     'PUT',
     reviewBody(verdict)
+  );
+
+/** Set this blob's rating, recorded as the moderator's. */
+export const rerateBlob = (
+  blobId: string,
+  nsfwLevel: OrchestratorNsfwLevel,
+  fetchManager: ManagerFetch
+) =>
+  write(
+    fetchManager,
+    `/v1/manager/blobs/${encodeURIComponent(blobId)}/nsfw-level`,
+    'PUT',
+    rerateBody(nsfwLevel)
   );

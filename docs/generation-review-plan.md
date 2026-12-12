@@ -113,7 +113,11 @@ The orchestrator owner adds items 1–3. Item 4 is a product decision they cost.
 2. **A manager write that re-rates one output (required for (c)).** It sets the output's `nsfwLevel` and
    clears a rating-driven `blockedReason`, and records the acting moderator. It leaves the workflow's
    other outputs, cap and `allowMatureContent` alone. It must be idempotent, so the same level sent
-   twice is a no-op.
+   twice is a no-op. **Shipped** as `PUT /v1/manager/blobs/{id}/nsfw-level` (`{ nsfwLevel }`,
+   lowercase): it records the moderator as `nsfw-level-rated-by`, keeps the hand rating across rescans,
+   and leaves child-safety blocks, the ceiling and other outputs alone. A link the orchestrator cached
+   for the old rating stays, so the caller re-reads the workflow afterwards. The request view's rating
+   picker calls it, behind its own switch.
 3. **`transactions` on the manager read.** The App Block refund already reads it with the system client.
    Confirm that the manager read returns it too.
 4. **Retention.** Workflows and blobs expire after about 30 days, but the dispute window is 6 months.
@@ -147,7 +151,7 @@ As built:
 - **Card link:** the per-account history card links each workflow id to this view, for moderators who
   can open it. It replaces the orchestration-dashboard link.
 
-**Not in (a):** re-rating, release, and the user's disputes. Those arrive with (c).
+**Not in (a):** the user's disputes and the queue. Re-rating, release and review verdicts are on the request view, each off behind its own switch.
 
 **Closes when** item 1 is live and a moderator sees the image of every output, blocked ones included.
 Until then (a) is open, even though its PR has merged.

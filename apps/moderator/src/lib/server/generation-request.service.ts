@@ -1,11 +1,7 @@
 import type { GenerationRequestResult, RequestOwner } from './generation-request';
-import {
-  OrchestratorSignInNotConfigured,
-  OrchestratorSignInRequired,
-  OrchestratorSignInUnavailable,
-} from './moderator-orchestrator';
+import { orchestratorSignInFailure } from './moderator-orchestrator';
 import { getUserWorkflowById, type ManagerFetch } from './user-workflows.service';
-import { getBlobViews, originalsToAsk } from './manager-blobs';
+import { getBlobViews, originalsToAsk, type BlobView } from './manager-blobs';
 import { usersByIds } from './users.service';
 import { parseWorkflowId } from './workflow-id';
 import { nameWorkflowResources } from './workflow-resources.service';
@@ -32,10 +28,10 @@ export async function getGenerationRequest(
   try {
     found = await getUserWorkflowById(ownerId, workflowId, fetchManager);
   } catch (e) {
-    if (e instanceof OrchestratorSignInRequired) return { kind: 'signInRequired', ownerId };
+    const signIn = orchestratorSignInFailure(e);
+    if (signIn?.signInRequired) return { kind: 'signInRequired', ownerId };
     // The orchestrator was never asked: say what failed instead.
-    if (e instanceof OrchestratorSignInUnavailable || e instanceof OrchestratorSignInNotConfigured)
-      return { kind: 'unavailable', ownerId, error: e.message };
+    if (signIn) return { kind: 'unavailable', ownerId, error: signIn.error };
     console.error('[generation-request] read failed', e);
     return {
       kind: 'unavailable',
@@ -52,9 +48,29 @@ export async function getGenerationRequest(
     nameWorkflowResources([found]),
     getOwner(ownerId),
     // With the app's credential: the manager blob route is the service's, not the moderator's.
-    getBlobViews(originalsToAsk(found.withheld)),
+    getBlobViews(originalsToAsk(found.withheld)).then(nameRaters),
   ]);
   return { kind: 'found', workflow, owner, ownerId, originals };
+}
+
+/** Puts a username to each `ratedBy` that is a Civitai user id; any other value is shown as it is. */
+async function nameRaters(views: Record<string, BlobView>): Promise<Record<string, BlobView>> {
+  const ids = Object.values(views)
+    .map((v) => (v.ratedBy && /^\d+$/.test(v.ratedBy.id) ? Number(v.ratedBy.id) : null))
+    .filter((id): id is number => id !== null);
+  if (!ids.length) return views;
+  const users = await usersByIds(ids);
+  return Object.fromEntries(
+    Object.entries(views).map(([blobId, v]) => [
+      blobId,
+      v.ratedBy
+        ? {
+            ...v,
+            ratedBy: { ...v.ratedBy, username: users.get(Number(v.ratedBy.id))?.username ?? null },
+          }
+        : v,
+    ])
+  );
 }
 
 async function getOwner(id: number): Promise<RequestOwner | null> {

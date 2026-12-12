@@ -1,6 +1,6 @@
 import type { Actions, PageServerLoad } from './$types';
 import { requiresGrant } from '$lib/server/access';
-import { releaseAction, reviewAction } from '$lib/server/blob-action-requests';
+import { releaseAction, rerateAction, reviewAction } from '$lib/server/blob-action-requests';
 import { requirePermission } from '$lib/server/api-guard';
 import { getGenerationRequest } from '$lib/server/generation-request.service';
 import { asModerator } from '$lib/server/moderator-orchestrator';
@@ -21,4 +21,5 @@ export const load: PageServerLoad = async ({ params, locals, url, setHeaders }) 
 export const actions: Actions = {
   release: requiresGrant('generation.output.moderate', releaseAction),
   review: requiresGrant('generation.output.moderate', reviewAction),
+  rerate: requiresGrant('generation.output.moderate', rerateAction),
 };

@@ -33,9 +33,11 @@ const { asService } = await import('../user-workflows.service');
 const { extractWorkflowId } = await import('../generation-request');
 const { load, actions } = await import('../../../routes/generation/[workflowId]/+page.server');
 const { BLOB_ACTIONS } = await import('$lib/blob-actions');
+const { signInPath } = await import('$lib/orchestrator-sign-in');
 const setReady = (ready: boolean) => {
   BLOB_ACTIONS.release.ready = ready;
   BLOB_ACTIONS.review.ready = ready;
+  BLOB_ACTIONS.rerate.ready = ready;
 };
 const { GET: originalGET } = await import(
   '../../../routes/api/generation-original/[workflowId]/[blobId]/+server'
@@ -261,6 +263,7 @@ describe("withheld outputs' originals", () => {
       nsfwCeiling: null,
       blockedReason: 'tos',
       review: 'upheld',
+      ratedBy: null,
     });
     expect(result.originals['withheld.png'].status).toBe('withheld');
     expect(result.originals['csam.png']).toBeUndefined();
@@ -472,20 +475,27 @@ describe('writes on an output', () => {
   });
 
   const act = (
-    name: 'release' | 'review',
+    name: 'release' | 'review' | 'rerate',
     fields: Record<string, string>,
     grants: Record<string, boolean> = {
       'user.generations.view': true,
       'generation.output.moderate': true,
-    }
+    },
+    actor = ACTOR
   ) => {
     const body = new FormData();
     for (const [k, v] of Object.entries(fields)) body.set(k, v);
     return actions[name]({
       params: { workflowId: ID },
-      locals: { user: { id: ACTOR }, grants },
+      locals: { user: { id: actor }, grants },
+      url: new URL(`https://mods.example/generation/${ID}?/${name}`),
       request: new Request('https://mods.example/x', { method: 'POST', body }),
-    } as never) as Promise<{ status?: number; data?: { error?: string }; done?: string }>;
+    } as never) as Promise<{
+      status?: number;
+      data?: { error?: string };
+      done?: string;
+      unchanged?: boolean;
+    }>;
   };
   const writes = () =>
     fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH' || init?.method === 'PUT');
@@ -494,6 +504,95 @@ describe('writes on an output', () => {
     BLOB_ACTIONS.release.ready = true;
     expect(await act('review', { blobId: 'withheld.png', verdict: 'notCsam' })).toMatchObject({
       status: 409,
+    });
+    BLOB_ACTIONS.review.ready = true;
+    expect(await act('rerate', { blobId: 'served-blocked.png', nsfwLevel: 'pg13' })).toMatchObject({
+      status: 409,
+    });
+    expect(writes()).toEqual([]);
+  });
+
+  it('turns on the rating alone, without release or review', async () => {
+    BLOB_ACTIONS.rerate.ready = true;
+    expect(await act('release', { blobId: 'served-blocked.png' })).toMatchObject({ status: 409 });
+    expect(await act('review', { blobId: 'withheld.png', verdict: 'notCsam' })).toMatchObject({
+      status: 409,
+    });
+    expect(writes()).toEqual([]);
+    expect(await act('rerate', { blobId: 'served-blocked.png', nsfwLevel: 'pg13' })).toMatchObject({
+      done: 'rerate:pg13',
+    });
+  });
+
+  it('rates an output as the moderator, in lowercase, through the rating route', async () => {
+    setReady(true);
+    expect(await act('rerate', { blobId: 'served-blocked.png', nsfwLevel: 'pg13' })).toMatchObject({
+      done: 'rerate:pg13',
+    });
+    const [[url, init]] = writes();
+    expect(new URL(String(url)).pathname).toBe('/v1/manager/blobs/served-blocked.png/nsfw-level');
+    expect(init?.method).toBe('PUT');
+    expect(JSON.parse(String(init?.body))).toEqual({ nsfwLevel: 'pg13' });
+    expect(new Headers(init?.headers).get('Authorization')).toBe(
+      `Bearer ${orchestratorJwt(ACTOR)}`
+    );
+  });
+
+  it('writes nothing when the output already has that rating, and says so', async () => {
+    setReady(true);
+    // The blob's metadata says `X`; the form sends `x`.
+    expect(await act('rerate', { blobId: 'served-blocked.png', nsfwLevel: 'x' })).toMatchObject({
+      done: 'rerate',
+      unchanged: true,
+    });
+    expect(writes()).toEqual([]);
+  });
+
+  it('refuses a rating the orchestrator does not have, and an unlowered one', async () => {
+    setReady(true);
+    for (const nsfwLevel of ['', 'PG13', 'na', 'nsfw'])
+      expect(await act('rerate', { blobId: 'served-blocked.png', nsfwLevel })).toMatchObject({
+        status: 400,
+      });
+    expect(writes()).toEqual([]);
+  });
+
+  it('refuses to rate what release and review refuse', async () => {
+    setReady(true);
+    expect(
+      await act(
+        'rerate',
+        { blobId: 'withheld.png', nsfwLevel: 'r' },
+        { 'user.generations.view': true }
+      )
+    ).toMatchObject({ status: 403 });
+    expect(await act('rerate', { blobId: 'shown.png', nsfwLevel: 'r' })).toMatchObject({
+      status: 404,
+    });
+    blobMeta['withheld.png'] = { 'nsfw-level': 'PG', review: 'csam' };
+    blobMeta['served-blocked.png'] = { 'blocked-reason': 'Child Sexual - Realistic' };
+    try {
+      for (const blobId of ['withheld.png', 'served-blocked.png'])
+        expect(await act('rerate', { blobId, nsfwLevel: 'r' })).toMatchObject({ status: 409 });
+    } finally {
+      blobMeta['withheld.png'] = { 'nsfw-level': 'PG' };
+      blobMeta['served-blocked.png'] = { 'nsfw-level': 'X', 'nsfw-ceiling': 'PG13' };
+    }
+    expect(writes()).toEqual([]);
+  });
+
+  it('sends a moderator with no orchestrator sign-in to sign in, back to this page', async () => {
+    setReady(true);
+    // A moderator never signed in here: an exchanged token is cached in-process once one is.
+    const thrown = await act(
+      'rerate',
+      { blobId: 'served-blocked.png', nsfwLevel: 'pg13' },
+      undefined,
+      990000072
+    ).catch((e: unknown) => e);
+    expect(thrown).toMatchObject({
+      status: 303,
+      location: signInPath(`/generation/${ID}`),
     });
     expect(writes()).toEqual([]);
   });
@@ -578,6 +677,35 @@ describe('writes on an output', () => {
     expect(new URL(String(url)).pathname).toBe('/v1/manager/blobs/withheld.png/review');
     expect(init?.method).toBe('PUT');
     expect(JSON.parse(String(init?.body))).toEqual({ verdict: 'notCsam' });
+  });
+});
+
+describe('who rated an output', () => {
+  it('names a moderator who rated it by hand, and shows any other rater as recorded', async () => {
+    await db.exec(`INSERT INTO "User" (id, username) VALUES (990000071, 'mod-rater')`);
+    const meta: Record<string, Record<string, string>> = {
+      'served-blocked.png': { 'nsfw-level': 'PG13', 'nsfw-level-rated-by': '990000071' },
+      'withheld.png': { 'nsfw-level': 'PG', 'nsfw-level-rated-by': 'svc:scanner' },
+    };
+    fetchMock.mockImplementation(async (url: string) => {
+      const path = new URL(String(url)).pathname;
+      if (path.startsWith('/v1/manager/blobs/')) {
+        const id = decodeURIComponent(path.slice('/v1/manager/blobs/'.length));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ url: null, metadata: meta[id] ?? {} }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ items: [request], next: null }) };
+    });
+
+    const res = await getGenerationRequest(ID, asService);
+
+    expect(res.kind === 'found' && res.originals).toMatchObject({
+      'served-blocked.png': { ratedBy: { id: '990000071', username: 'mod-rater' } },
+      'withheld.png': { ratedBy: { id: 'svc:scanner', username: null } },
+    });
   });
 });
 

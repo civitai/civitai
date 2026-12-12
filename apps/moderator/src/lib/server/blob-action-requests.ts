@@ -1,14 +1,16 @@
-import { fail, type RequestEvent } from '@sveltejs/kit';
+import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
+import { orchestratorNsfwSeverity } from '@civitai/shared/orchestrator-nsfw-level';
 import {
   BLOB_ACTIONS,
   blockedByCeiling,
+  isRerateLevel,
   isReviewVerdict,
   type BlobAction,
 } from '$lib/blob-actions';
 import { logToAxiom } from './axiom';
-import { releaseBlobCeiling, reviewBlob, type BlobWriteResult } from './blob-actions';
+import { releaseBlobCeiling, rerateBlob, reviewBlob, type BlobWriteResult } from './blob-actions';
 import { getBlobViews } from './manager-blobs';
-import { asModerator } from './moderator-orchestrator';
+import { asModerator, orchestratorSignInFailure, signInPath } from './moderator-orchestrator';
 import { resolveWithheldOutput } from './withheld-output';
 
 type Event = RequestEvent<{ workflowId: string }>;
@@ -31,6 +33,7 @@ async function target(event: Event, action: BlobAction) {
     blobId,
     event.locals.user.id
   );
+  if (!resolved.ok && resolved.signInRequired) toSignIn(event);
   if (!resolved.ok) return refuse(resolved.status, resolved.error);
   const fetchManager = asModerator(event.locals.user.id);
   // The blob's own record decides too: the workflow read can lack its block, and a CSAM review is kept
@@ -43,7 +46,32 @@ async function target(event: Event, action: BlobAction) {
 
 const isCsamReview = (review: string | null) => review?.toLowerCase() === 'csam';
 
-function settle(event: Event, action: string, blobId: string, result: BlobWriteResult) {
+// Back to the page itself: the action's `?/name` query means nothing to a GET.
+const toSignIn = (event: Event): never => redirect(303, signInPath(event.url.pathname));
+
+/** The write itself, made as the moderator: a sign-in lost since the checks sends them to sign in. */
+async function attempt(
+  event: Event,
+  run: () => Promise<BlobWriteResult>
+): Promise<BlobWriteResult> {
+  try {
+    return await run();
+  } catch (e) {
+    const signIn = orchestratorSignInFailure(e);
+    if (signIn?.signInRequired) toSignIn(event);
+    if (signIn) return { ok: false, status: signIn.status, error: signIn.error };
+    console.error('[blob-action] write failed', e);
+    return { ok: false, status: 502, error: 'Could not reach the orchestrator.' };
+  }
+}
+
+async function settle(
+  event: Event,
+  action: string,
+  blobId: string,
+  run: () => Promise<BlobWriteResult>
+) {
+  const result = await attempt(event, run);
   void logToAxiom({
     name: 'generation-output-action',
     type: result.ok ? 'info' : 'warning',
@@ -64,7 +92,7 @@ export async function releaseAction(event: Event) {
   if ('refused' in t) return t.refused;
   if (!blockedByCeiling(t.view.nsfwLevel, t.view.nsfwCeiling))
     return fail(409, { error: 'Its ceiling does not hold this output back.', blobId: t.blobId });
-  return settle(event, 'release', t.blobId, await releaseBlobCeiling(t.blobId, t.fetchManager));
+  return settle(event, 'release', t.blobId, () => releaseBlobCeiling(t.blobId, t.fetchManager));
 }
 
 /** Record a review verdict on an output. */
@@ -73,10 +101,22 @@ export async function reviewAction(event: Event) {
   if ('refused' in t) return t.refused;
   const verdict = t.form.get('verdict');
   if (!isReviewVerdict(verdict)) return fail(400, { error: 'Pick a verdict.', blobId: t.blobId });
-  return settle(
-    event,
-    `review:${verdict}`,
-    t.blobId,
-    await reviewBlob(t.blobId, verdict, t.fetchManager)
+  return settle(event, `review:${verdict}`, t.blobId, () =>
+    reviewBlob(t.blobId, verdict, t.fetchManager)
+  );
+}
+
+/** Set an output's rating. The page re-reads the workflow and the blob afterwards: a link the
+ *  orchestrator cached for the old rating is never trusted. */
+export async function rerateAction(event: Event) {
+  const t = await target(event, 'rerate');
+  if ('refused' in t) return t.refused;
+  const level = t.form.get('nsfwLevel');
+  if (!isRerateLevel(level)) return fail(400, { error: 'Pick a rating.', blobId: t.blobId });
+  // The orchestrator would accept it as a no-op; saying so is more use than "Rated".
+  if (orchestratorNsfwSeverity(t.view.nsfwLevel) === orchestratorNsfwSeverity(level))
+    return { done: 'rerate', unchanged: true, blobId: t.blobId };
+  return settle(event, `rerate:${level}`, t.blobId, () =>
+    rerateBlob(t.blobId, level, t.fetchManager)
   );
 }

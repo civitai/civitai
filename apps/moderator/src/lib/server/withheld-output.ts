@@ -1,15 +1,11 @@
 import { originalsToAsk } from './manager-blobs';
-import {
-  asModerator,
-  OrchestratorSignInRequired,
-  OrchestratorSignInUnavailable,
-} from './moderator-orchestrator';
+import { asModerator, orchestratorSignInFailure } from './moderator-orchestrator';
 import { getUserWorkflowById, type WithheldOutput } from './user-workflows.service';
 import { parseWorkflowId } from './workflow-id';
 
 export type WithheldOutputResult =
   | { ok: true; output: WithheldOutput & { id: string }; ownerId: number }
-  | { ok: false; status: number; error: string };
+  | { ok: false; status: number; error: string; signInRequired?: boolean };
 
 /**
  * The one rule for what a request's original route and its write actions may touch: the blob is one of
@@ -28,10 +24,8 @@ export async function resolveWithheldOutput(
   try {
     workflow = await getUserWorkflowById(ownerId, workflowId, asModerator(moderatorId));
   } catch (e) {
-    if (e instanceof OrchestratorSignInRequired)
-      return { ok: false, status: 401, error: e.message };
-    if (e instanceof OrchestratorSignInUnavailable)
-      return { ok: false, status: 503, error: e.message };
+    const signIn = orchestratorSignInFailure(e);
+    if (signIn) return { ok: false, ...signIn };
     console.error('[withheld-output] workflow read failed', e);
     return { ok: false, status: 502, error: 'Could not reach the orchestrator.' };
   }
