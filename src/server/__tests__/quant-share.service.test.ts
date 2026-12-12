@@ -114,7 +114,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const MIGRATION = path.resolve(
   __dirname,
-  '../../../packages/civitai-db-schema/prisma/migrations/20280123120000_quant_share/migration.sql'
+  '../../../packages/civitai-db-schema/prisma/migrations/20280124120000_quant_share/migration.sql'
 );
 const SCHEMA = `
   CREATE TABLE "User" (id int PRIMARY KEY, username text);
