@@ -281,6 +281,8 @@
             oninput={(value) => (draft.sources.restrictedReviewDrip = value)}
           />
         </SettingRow>
+        <Separator />
+        {@render rows(['restrictDownRating'])}
       </Card.Content>
     </Card.Root>
 

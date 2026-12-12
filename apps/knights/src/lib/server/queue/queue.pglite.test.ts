@@ -893,6 +893,41 @@ describe('resolution', () => {
     expect((await verdicts(id)).every((v) => v.verdict === 'pending')).toBe(true);
   });
 
+  it('applies a rating any number of levels below the current one when down-ratings are not restricted', async () => {
+    await fiveKnights();
+    await image(10, 16);
+    const id = await item(10);
+    const unrestricted = { ...deps(), restrictDownRating: () => false };
+    for (const u of [1, 2, 3, 4])
+      await castVote(db, { userId: u, itemId: id, answer: '1' }, unrestricted);
+
+    expect(await itemRow(id)).toMatchObject({
+      status: 'Resolved',
+      resolvedValue: '1',
+      escalationReason: null,
+    });
+    expect(applyConsensus).toHaveBeenCalledWith(
+      expect.objectContaining({ itemId: id, value: '1' })
+    );
+  });
+
+  it('still hands a Blocked consensus to the Inquisitors when down-ratings are not restricted', async () => {
+    await fiveKnights();
+    await image(10, 16);
+    const id = await item(10);
+    const unrestricted = { ...deps(), restrictDownRating: () => false };
+    for (const u of [1, 2, 3, 4]) {
+      await castVote(
+        db,
+        { userId: u, itemId: id, answer: '32', blockReason: 'Other' },
+        unrestricted
+      );
+    }
+
+    expect(await itemRow(id)).toMatchObject({ status: 'Inquisitor', escalationReason: 'blocked' });
+    expect(applyConsensus).not.toHaveBeenCalled();
+  });
+
   it('allows a one-level down-rating', async () => {
     await fiveKnights();
     await image(10, 8);

@@ -53,6 +53,8 @@ When a moderator locks an image's level after its item was queued, the tick clos
 
 ## Rating write-back to the main app
 
+A Blocked consensus is never written: it goes to the Inquisitors as `escalationReason = 'blocked'`. While the Config page's `restrictDownRating` switch is on (the default), neither is a consensus more than one level below the image's level, such as R to PG: it goes to the Inquisitors as `pushed-down`. Off, players can lower an image to any level.
+
 A settled rating is written by `main-app.ts` via the main app's `/api/mod/image/kono-set-nsfw-level` (activity
 `setNsfwLevelKono`; authenticated with `WEBHOOK_TOKEN` in the `x-webhook-token` header, env in `.env.example`) after the vote commits, with no lock held. That endpoint is the gate: it writes only onto an image
 that exists, has no block marker and is unlocked or Knights-locked, and answers 200 `applied` or `skipped`

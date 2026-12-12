@@ -101,6 +101,7 @@ built-in `default` while none is saved. Fields: `hiddenCheckRate` (0-1, default 
 switch for the whole [in-game inquisitor](knights-inquisitor.md) feature), `skillCheckServeJudged` (default off: a player may be
 served a mod-confirmed check on an image they already judged or answered as an Acolyte), `yesNoPlayerDefault` (default off:
 whether a player who never set the questions switch in Knights settings gets yes/no questions), `apprenticeSmites` (default on),
+`restrictDownRating` (default on: a consensus more than one level below the image's level goes to the Inquisitors as `pushed-down`),
 and the kill switches `shopDisabled`, `conversionDisabled` and `signalsDisabled` ([live updates](knights-live-updates.md)), each
 default off (the feature runs). The list, its ranges and the reader are `KNIGHTS_GAME_SETTINGS` (each entry carries its
 `default`, `label` and `range`) / `readKnightsSourcesConfig` in `@civitai/shared/new-order`; a stored field that is out of range
