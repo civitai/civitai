@@ -52,7 +52,13 @@ function logGateDenial(user: SessionUser, flag: boolean | null | 'threw') {
     contextKeys: Object.keys(buildFliptContext(user)).join(','),
   };
   console.warn('[quant-studio] gate denied', detail);
-  void logToAxiom({ name: 'quant-studio-gate-denied', type: 'warning', ...detail });
+  void logToAxiom({
+    name: 'quant-studio-gate-denied',
+    type: 'warning',
+    userId: detail.userId,
+    isModerator: detail.isModerator,
+    message: `flag=${detail.flag} hasClient=${detail.hasClient} contextKeys=${detail.contextKeys}`,
+  });
 }
 
 /** Whether Share shows. A missing flag means off for everyone, moderators included. */
