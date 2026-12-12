@@ -373,8 +373,9 @@ func imageDB(owner int) *testkit.DB {
 }
 
 // postDB answers the post visibility read with owner's row (none when owner is 0) after checking its
-// arguments are the post and the viewer, and the page's reads with nothing (an empty section).
-func postDB(t *testing.T, postID, viewerID, owner int) *testkit.DB {
+// arguments are post 40 (every case's) and the viewer, and the page's reads with nothing (an empty section).
+func postDB(t *testing.T, viewerID, owner int) *testkit.DB {
+	const postID = 40
 	return &testkit.DB{Routes: []testkit.Route{
 		{Match: `SELECT p."userId" FROM "Post" p`, Rows: func(args []any) (*testkit.Rows, error) {
 			if !reflect.DeepEqual(args, []any{postID, viewerID}) {
@@ -433,15 +434,15 @@ func TestServePostAndArticle(t *testing.T) {
 			Request{Input: post, ViewerID: 1, Now: now}, ReasonEntityOther},
 		{"article, switch off", Deps{Replica: failDB{}, Prefs: ok, ServePost: true},
 			Request{Input: article, ViewerID: 1, Now: now}, ReasonEntityOther},
-		{"post not visible", Deps{Replica: postDB(t, 40, 1, 0), Prefs: ok, Authors: fakeAuthors{}, ServePost: true},
+		{"post not visible", Deps{Replica: postDB(t, 1, 0), Prefs: ok, Authors: fakeAuthors{}, ServePost: true},
 			Request{Input: post, ViewerID: 1, Now: now}, ReasonPostNotVisible},
-		{"post visible", Deps{Replica: postDB(t, 40, 1, 7), Prefs: ok, Authors: fakeAuthors{}, ServePost: true},
+		{"post visible", Deps{Replica: postDB(t, 1, 7), Prefs: ok, Authors: fakeAuthors{}, ServePost: true},
 			Request{Input: post, ViewerID: 1, Now: now}, ""},
-		{"post whose owner blocked the viewer", Deps{Replica: postDB(t, 40, 1, 7), Prefs: &fakePrefs{ok: true, blockedBy: []int{7}}, Authors: fakeAuthors{}, ServePost: true},
+		{"post whose owner blocked the viewer", Deps{Replica: postDB(t, 1, 7), Prefs: &fakePrefs{ok: true, blockedBy: []int{7}}, Authors: fakeAuthors{}, ServePost: true},
 			Request{Input: post, ViewerID: 1, Now: now}, ""},
-		{"the viewer's own post, owner view off", Deps{Replica: postDB(t, 40, 7, 7), Prefs: ok, Authors: fakeAuthors{}, ServePost: true},
+		{"the viewer's own post, owner view off", Deps{Replica: postDB(t, 7, 7), Prefs: ok, Authors: fakeAuthors{}, ServePost: true},
 			Request{Input: post, ViewerID: 7, Now: now}, ReasonOwnerView},
-		{"the viewer's own post, owner view on", Deps{Replica: postDB(t, 40, 7, 7), Prefs: ok, Authors: fakeAuthors{}, ServePost: true, ServeOwnerView: true},
+		{"the viewer's own post, owner view on", Deps{Replica: postDB(t, 7, 7), Prefs: ok, Authors: fakeAuthors{}, ServePost: true, ServeOwnerView: true},
 			Request{Input: post, ViewerID: 7, Now: now}, ""},
 		{"article missing", Deps{Replica: articleDB("", "", 0), Prefs: ok, Authors: fakeAuthors{}, ServeArticle: true},
 			Request{Input: article, ViewerID: 1, Now: now}, ReasonArticleNotVisible},
