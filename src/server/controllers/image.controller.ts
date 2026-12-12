@@ -1113,7 +1113,10 @@ export const getImageContestCollectionDetailsHandler = async ({
     const imageId = collectionItems?.[0]?.imageId;
     if (!imageId) return { collectionItems, post: null };
 
-    const post = await getPostDetailByImageId({ imageId });
+    const post = await getPostDetailByImageId({
+      imageId,
+      viewer: userId !== undefined ? { id: userId, isModerator } : undefined,
+    });
     return { collectionItems, post };
   } catch (error) {
     if (error instanceof TRPCError) throw error;

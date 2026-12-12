@@ -50,7 +50,7 @@ import {
 } from '~/server/services/hot-reads-6.reads';
 import { canViewPoiModel, postModelVisibleSql } from '~/server/utils/poi-model-visibility';
 import { postDetailReader } from '~/server/services/post-detail-visibility';
-import { postDetailAccess } from '~/server/services/post-detail-access';
+import { canViewRestrictedPost } from '~/server/services/post-detail-access';
 import {
   getDbWithoutLag,
   getKyselyWithoutLag,
@@ -449,8 +449,9 @@ export const getPostsInfinite = async ({
   const isOwnerRequest = !!ownerId && targetUser === ownerId;
 
   if (!isOwnerRequest && !isModerator) {
-    // Makes it so private posts are not shown to the public
+    // Private and ToS-removed posts show only to their owner and moderators (`canViewRestrictedPost`).
     AND.push(Prisma.sql`p."availability" != 'Private'`);
+    AND.push(Prisma.sql`p."tosViolation" = false`);
   }
 
   // Filter only followed users
@@ -896,22 +897,10 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
   if (post === undefined) post = await readPostDetailViaPrisma(db, { id, viewer: user });
 
   if (!post) throw throwNotFoundError();
-  // A Private or ToS-removed post: its owner, moderators and (Private only) an EntityAccess grant.
-  // Every caller gets this rule: post.get and the reads that answer only where it does, the post
-  // page's SSR, the editor and the public API.
-  const access = postDetailAccess(post, user);
-  if (access === 'refused') throw throwNotFoundError();
-  if (access === 'grant' && user) {
-    // Loaded on demand: only a Private post read by someone other than its owner gets here.
-    const { hasEntityAccess } = await import('~/server/services/common.service');
-    const [grant] = await hasEntityAccess({
-      userId: user.id,
-      isModerator: false,
-      entityIds: [id],
-      entityType: 'Post',
-    });
-    if (!grant?.hasAccess) throw throwNotFoundError();
-  }
+  // A Private or ToS-removed post: its owner and moderators only. Every caller gets this rule:
+  // post.get and the reads that answer only where it does, the post page's SSR, the editor and the
+  // public API.
+  if (!canViewRestrictedPost({ ...post, userId: post.user.id }, user)) throw throwNotFoundError();
   // `tosViolation` is read for the rule above only; post.get's payload is unchanged.
   const { tosViolation, ...shown } = post;
 

@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as CommonService from '~/server/services/common.service';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
 
 /**
- * `post.get` on a Private or ToS-removed post: only its owner and moderators get it, and on a Private
- * (never a ToS-removed) post a holder of a Post EntityAccess grant, as the post page admits them.
- * Anyone else gets NOT_FOUND, as for a missing post. The handler runs the real `getPostDetail`; only
- * its two Kysely statements, the grant lookup and the post's decorations are stubbed. The row stub
+ * `post.get` on a Private or ToS-removed post: only its owner and moderators get it. Anyone else,
+ * a holder of a Post EntityAccess row included, gets NOT_FOUND, as for a missing post. The handler
+ * runs the real `getPostDetail` and its row mapping; only its two Kysely statements (or, for the
+ * Prisma fallback, a client that honours `select`) and the post's decorations are stubbed. The row
  * is a published, rated post, which the row rule (pinned in hot-reads-6.kysely-parity.test.ts) shows
  * to every viewer, so any refusal here is the Private / ToS rule's own.
  */
@@ -55,6 +56,15 @@ const PRIVATE: PostState = { availability: 'Private', tosViolation: false };
 const TOS: PostState = { availability: 'Public', tosViolation: true };
 const PRIVATE_TOS: PostState = { availability: 'Private', tosViolation: true };
 
+const AUTHOR_ROW = {
+  id: OWNER,
+  username: 'owner',
+  deletedAt: null,
+  image: null,
+  profilePictureId: null,
+  cosmetics: [],
+};
+
 function postIs(state: PostState) {
   m.getPostDetailRow.mockResolvedValue({
     id: POST,
@@ -92,23 +102,12 @@ async function postGet(user: Viewer, over?: Record<string, unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  m.getUserWithCosmetics.mockResolvedValue({
-    id: OWNER,
-    username: 'owner',
-    deletedAt: null,
-    image: null,
-    profilePictureId: null,
-    cosmetics: [],
-  });
-  m.hasEntityAccess.mockImplementation(async ({ entityIds }: { entityIds: number[] }) =>
-    entityIds.map((entityId) => ({ entityId, hasAccess: false }))
-  );
-});
-
-const grantHeld = () =>
+  m.getUserWithCosmetics.mockResolvedValue(AUTHOR_ROW);
+  // A holder of a Post EntityAccess row, were one ever written: it opens nothing here.
   m.hasEntityAccess.mockImplementation(async ({ entityIds }: { entityIds: number[] }) =>
     entityIds.map((entityId) => ({ entityId, hasAccess: true }))
   );
+});
 
 describe('post.get on a Private or ToS-removed post', () => {
   it.each([
@@ -143,32 +142,47 @@ describe('post.get on a Private or ToS-removed post', () => {
     expect([await postGet(STRANGER), await postGet(undefined)]).toEqual([POST, POST]);
   });
 
-  it('a Post EntityAccess grant opens a Private post to its holder, as the post page does', async () => {
-    postIs(PRIVATE);
-    grantHeld();
-    expect(await postGet(STRANGER)).toBe(POST);
-    expect(m.hasEntityAccess).toHaveBeenCalledWith({
-      userId: STRANGER.id,
-      isModerator: false,
-      entityIds: [POST],
-      entityType: 'Post',
-    });
-  });
-
-  it('a grant does not open a ToS-removed post, Private or not', async () => {
-    grantHeld();
-    postIs(TOS);
-    expect(await postGet(STRANGER)).toBe('NOT_FOUND');
-    postIs(PRIVATE_TOS);
-    expect(await postGet(STRANGER)).toBe('NOT_FOUND');
-  });
-
-  it('asks for a grant only for a signed-in viewer who is neither owner nor moderator', async () => {
-    postIs(PRIVATE);
-    await postGet(OWNER_USER);
-    await postGet(MODERATOR);
-    await postGet(undefined);
+  it('a Post EntityAccess grant opens neither a Private nor a ToS-removed post: no grant is read', async () => {
+    for (const state of [PRIVATE, TOS, PRIVATE_TOS]) {
+      postIs(state);
+      expect(await postGet(STRANGER)).toBe('NOT_FOUND');
+    }
     expect(m.hasEntityAccess).not.toHaveBeenCalled();
+  });
+
+  it('applies the rule on the Prisma fallback too, whose select must carry tosViolation', async () => {
+    // A post whose user row is gone reads `undefined` through Kysely, so the Prisma read runs.
+    m.getUserWithCosmetics.mockResolvedValue(undefined);
+    const full = {
+      id: POST,
+      nsfw: false,
+      nsfwLevel: 1,
+      title: 'T',
+      detail: '<p>d</p>',
+      modelVersionId: null,
+      modelVersion: null,
+      user: { ...AUTHOR_ROW, profilePicture: null },
+      publishedAt: new Date('2020-01-01'),
+      tags: [],
+      collectionId: null,
+    } as Record<string, unknown>;
+    let state = PUBLIC;
+    // Returns only the selected fields, as Prisma does.
+    dbMock.dbRead.post.findFirst.mockImplementation((async (args: {
+      select: Record<string, unknown>;
+    }) => {
+      const row = { ...full, ...state };
+      return Object.fromEntries(Object.keys(args.select).map((key) => [key, row[key]]));
+    }) as never);
+    for (const [s, expected] of [
+      [TOS, 'NOT_FOUND'],
+      [PRIVATE, 'NOT_FOUND'],
+      [PUBLIC, POST],
+    ] as const) {
+      state = s;
+      expect(await postGet(STRANGER)).toBe(expected);
+      expect(await postGet(OWNER_USER)).toBe(POST);
+    }
   });
 
   it("refuses the owner on a narrow-scope key, which reads as no one, and serves the owner's session", async () => {

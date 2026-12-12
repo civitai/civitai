@@ -1,24 +1,27 @@
 import { Availability } from '~/shared/utils/prisma/enums';
 
-/**
- * Whether `getPostDetail` may return a post its row rule (`getPostDetailVisibility`) already found:
- *   - a moderator and the post's owner: always (`open`);
- *   - anyone else, a post removed for a ToS violation: never (`refused`);
- *   - a Private post: never signed out (`refused`); signed in, only with a Post EntityAccess grant
- *     (`grant`: the caller asks `hasEntityAccess`, the post page's own Private check);
- *   - otherwise `open`.
- * A collection's manager is "anyone else": the row rule admits them to the collection's drafts, not
- * to a Private or ToS-removed post.
- */
-export type PostDetailAccess = 'open' | 'refused' | 'grant';
+type PostAccessViewer = { id: number; isModerator?: boolean | null } | undefined;
 
-export function postDetailAccess(
-  post: { availability: Availability | string; tosViolation: boolean; user: { id: number } },
-  viewer: { id: number; isModerator?: boolean | null } | undefined
-): PostDetailAccess {
-  if (viewer?.isModerator) return 'open';
-  if (viewer && viewer.id === post.user.id) return 'open';
-  if (post.tosViolation) return 'refused';
-  if (post.availability === Availability.Private) return viewer ? 'grant' : 'refused';
-  return 'open';
+/**
+ * Whether a viewer may read a post that is Private or removed for a ToS violation: only its owner
+ * and moderators. A post that is neither is open to anyone its row rule (`getPostDetailVisibility`)
+ * already admits. Everyone else, a collection's manager and a holder of a Post EntityAccess row
+ * included, is refused, as the comment section refuses them (no code writes a Post EntityAccess row).
+ */
+export function canViewRestrictedPost(
+  post: { availability: Availability | string; tosViolation: boolean; userId: number },
+  viewer: PostAccessViewer
+): boolean {
+  if (post.availability !== Availability.Private && !post.tosViolation) return true;
+  return !!viewer && (!!viewer.isModerator || viewer.id === post.userId);
+}
+
+/**
+ * The same rule as a Prisma `where` on Post, for reads that list or look up posts by something other
+ * than their detail row: a non-moderator sees a Private or ToS-removed post only when it is their own.
+ */
+export function restrictedPostWhere(viewer: PostAccessViewer) {
+  if (viewer?.isModerator) return {};
+  const open = { availability: { not: Availability.Private }, tosViolation: false };
+  return viewer ? { OR: [{ userId: viewer.id }, open] } : open;
 }
