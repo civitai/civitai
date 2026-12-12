@@ -153,7 +153,7 @@ Server-to-server unless marked *(browser redirect)*. All resolved off `AUTH_JWT_
 
 | Hub endpoint | Auth | Used by | Purpose |
 |---|---|---|---|
-| `GET /api/auth/oauth/authorize` *(browser redirect)* | user session (hub cookie), **or** a single-use `civ-pending` record when the login withheld the hub cookie, or a single-use `civ-pick` record when the user picked an account for this app on `/choose` or the consent page — a record wins, and fails closed | `/api/auth/authorize` | OAuth authorize; first-party skips consent. `prompt=select_account` from an app with no consent screen goes to the hub's `/choose` page when flag `hub-account-chooser` is on |
+| `GET /api/auth/oauth/authorize` *(browser redirect)* | user session (hub cookie), **or** a single-use `civ-pending` record when the login withheld the hub cookie, or a single-use `civ-pick` record when the user picked an account for this first-party app on `/choose` — a record wins, and fails closed | `/api/auth/authorize` | OAuth authorize; first-party skips consent. `prompt=select_account` from a first-party app goes to the hub's `/choose` page when flag `hub-account-chooser` is on |
 | `POST /api/auth/oauth/session` | code + PKCE verifier + client_id | `/api/auth/callback` | First-party code → **civ-token session** |
 | `GET /api/auth/identity` | Bearer = session token | `getSessionUser` (miss) | Fetch rich `SessionUser` |
 | `POST /api/auth/identity` | Bearer = `AUTH_INTERNAL_TOKEN` | `invalidate`/`refresh` | Bust/re-produce cache for any user |

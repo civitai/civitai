@@ -73,9 +73,9 @@ import { offlineAllowedForClient } from '$lib/server/oauth/listing-offline';
 //   consent        — show the consent screen even when a remembered consent covers the request, or the app
 //                    skips consent.
 //   select_account — show the consent screen's account picker, even when a remembered consent covers it.
-//                    With flag `hub-account-chooser` on for the signed-in account, a first-party client, or
-//                    a skipConsent client not asking for `consent`, gets the hub's /choose instead. With
-//                    the flag off, only a first-party client ignores select_account.
+//                    With flag `hub-account-chooser` on for the signed-in account, a first-party client goes
+//                    to the hub's /choose instead (a pick, not a session switch); flag off, it ignores
+//                    select_account. A registered app always uses the consent picker.
 // First-party clients have no consent screen, so `consent` doesn't apply to them.
 //
 // OFFLINE ACCESS (flag `oauth-offline-grant`; offline-grant.ts). Off, `offline_access` changes nothing.
@@ -353,7 +353,7 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
 
   const noConsentScreen = skipsConsentScreen(client, redirectUri);
 
-  // select_account from an app with no consent screen goes to /choose, which returns here with a pick
+  // select_account from a first-party app goes to /choose, which returns here with a pick
   // (`lineage`). A pick, or a hand-off identity that isn't the session's, has already chosen.
   if (
     prompt.has('select_account') &&
