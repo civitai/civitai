@@ -320,12 +320,10 @@ export async function findModelsWithLostComCover(
 }
 
 /**
- * Rescans the text of each model whose .com cover was among these images and is now deleted,
- * unrated, or rated above .com's level. Reads the replica: the trigger writes the job row in the
- * same transaction as the image change, so a job the replica shows comes with that change. A failed
- * replica read is retried on the primary: the caller deletes the job rows next, so nothing else
- * would re-derive the loss. Never throws, so a failing lookup cannot stall the image jobs; if both
- * reads fail, the log carries the image ids for a manual re-run.
+ * Text rescans for `findModelsWithLostComCover`. A failed replica read is retried on the primary:
+ * the caller deletes the job rows next, so nothing else would re-derive the loss. Never throws, so a
+ * failing lookup cannot stall the image jobs; if both reads fail, the log carries the image ids for
+ * a manual re-run.
  */
 export async function rescanTextAfterCoverLoss(imageIds: number[]) {
   let modelIds: number[];
