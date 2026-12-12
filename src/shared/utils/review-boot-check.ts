@@ -277,6 +277,14 @@ export function redactDeployDetailForAuthor(deployDetail: string | null): string
       changed = true;
     }
   }
+  // The review-build digest history and its non-determinism warning are moderator-side records
+  // (`~/shared/utils/app-artifact-digest`); an author is shown only their approved digest.
+  for (const key of ['buildDigests', 'nondeterministicBuild']) {
+    if (Object.prototype.hasOwnProperty.call(out, key)) {
+      delete out[key];
+      changed = true;
+    }
+  }
   if (typeof out.error === 'string') {
     const authorError = authorBootCheckErrorFor(out.error);
     if (authorError !== null) {

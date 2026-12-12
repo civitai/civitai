@@ -45,6 +45,8 @@ const NOW = new Date('2026-06-15T12:00:00.000Z');
 const CACHED_AT = new Date('2026-06-15T11:55:00.000Z');
 const POPULATED_AT = String(Math.floor(NOW.getTime() / 1000) - 120);
 const IMAGE_LOCATION = 'https://image.example.test/golden';
+/** The fixture's session; `showNsfw: true` on a spec is the viewer's saved mature-content setting. */
+const sessionOf = (spec) => (spec.showNsfw ? { ...SESSIONS[spec.viewer], showNsfw: true } : SESSIONS[spec.viewer]);
 const HOST = { green: 'green.example.test', blue: 'blue.example.test', red: 'red.example.test' };
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const day = (d, h = 10) => new Date(Date.UTC(2026, 5, d, h, 0, 0));
@@ -2088,9 +2090,30 @@ function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
   return { nextCursor: cursor, items: results };
 }
 
+/**
+ * resolveFeedSort (src/components/Filters/sort-availability.ts) as the server guard applies it
+ * (withViewerFeedSort, src/server/utils/image-feed-sort.ts). Hot keeps its own gates. A spec's session
+ * carries showNsfw only when the spec sets it (sessionOf). A collection and the session user's own media
+ * are exempt (feedSortExempt).
+ */
+function viewerFeedSort(input, { user, canViewNsfw }, type) {
+  const sort = input.sort;
+  if (!sort || sort === 'Hot' || user?.isModerator) return input;
+  if (input.collectionId || (user?.id && Number(input.userId) === user.id)) return input;
+  if (!canViewNsfw && (sort === 'Newest' || sort === 'Oldest')) return { ...input, sort: 'Most Reactions' };
+  if ((type === 'images' || type === 'videos') && !user?.showNsfw && sort === 'Newest')
+    return { ...input, sort: 'Most Reactions' };
+  return input;
+}
+
+/** Whether the sort served turns on the region alone (the edge cache does not key on it): no edge cache then. */
+const sortByRegion = (input, user, hostCanViewNsfw, type) =>
+  hostCanViewNsfw &&
+  viewerFeedSort(input, { user, canViewNsfw: true }, type).sort !== viewerFeedSort(input, { user, canViewNsfw: false }, type).sort;
+
 /** The tRPC request as the procedure sees it: applyDomainFeature on the raw input, then the schema. */
 function runAsPosts(spec) {
-  const session = spec.viewer ? SESSIONS[spec.viewer] : null;
+  const session = spec.viewer ? sessionOf(spec) : null;
   if (session) T.packed.set(`${K.session}:${session.id}`, session);
   const user = session && !session.bannedAt ? { ...session } : undefined;
   const color = Object.entries(HOST).find(([, h]) => h === spec.host)?.[0] ?? 'blue';
@@ -2112,7 +2135,7 @@ function runAsPosts(spec) {
     ...raw,
   };
   const features = { imageIndexFeed: spec.nodeFlags.imageIndexFeed, galleryLazyPostImages: spec.nodeFlags.lazy, creatorPromotions: spec.nodeFlags.creatorPromotions };
-  return { value: asPostsHandler({ input, ctx: { user, features, domain: boardColorOf(spec.host) } }), cacheable: !session && !isViewerScopedImageFeed(raw) };
+  return { value: asPostsHandler({ input: viewerFeedSort(input, { user, canViewNsfw }, 'modelImages'), ctx: { user, features, domain: boardColorOf(spec.host) } }), cacheable: !session && !isViewerScopedImageFeed(raw) && !sortByRegion(input, user, canViewNsfw, 'modelImages') };
 }
 
 // --- image.getInfinite's `hubId` --------------------------------------------------------------------
@@ -2494,7 +2517,7 @@ function infiniteHandler({ input, ctx }) {
 const parseVerifiedBotHeader = (raw) => (raw === 'googlebot' || raw === 'bingbot' ? raw : null);
 
 function runInfinite(spec) {
-  const session = spec.viewer ? SESSIONS[spec.viewer] : null;
+  const session = spec.viewer ? sessionOf(spec) : null;
   if (session) T.packed.set(`${K.session}:${session.id}`, session);
   const user = session && !session.bannedAt ? { ...session } : undefined;
   const color = Object.entries(HOST).find(([, h]) => h === spec.host)?.[0] ?? 'blue';
@@ -2525,8 +2548,19 @@ function runInfinite(spec) {
   // createContext's policy (cacheable without a session and without a verified crawler), lowered by
   // noEdgeCacheWhen when the answer depends on the viewer.
   return {
-    value: infiniteHandler({ input, ctx: { user, features, domain: boardColorOf(spec.host) } }),
-    cacheable: !session && !crawler && !isViewerScopedInfiniteFeed(raw),
+    value: infiniteHandler({
+      input: viewerFeedSort(
+        input,
+        { user, canViewNsfw },
+        input.types?.length && input.types.every((t) => t === 'audio') ? 'music' : 'images'
+      ),
+      ctx: { user, features, domain: boardColorOf(spec.host) },
+    }),
+    cacheable:
+      !session &&
+      !crawler &&
+      !isViewerScopedInfiniteFeed(raw) &&
+      !sortByRegion(input, user, canViewNsfw, input.types?.length && input.types.every((t) => t === 'audio') ? 'music' : 'images'),
   };
 }
 
@@ -2543,6 +2577,13 @@ function nextQuery(search) {
 const DEPRECATED = { None: 1, Soft: 3, Mature: 7, X: 31, Blocked: 32 };
 const REVERSE_DEPRECATED = { 1: 'None', 2: 'Soft', 4: 'Mature', 8: 'X', 16: 'X', 32: 'Blocked' };
 const booleanString = (v) => ['true', '1', 'yes', 'on', 'y', 'enabled'].includes(String(v).toLowerCase());
+// withHotSortGate / withoutHotSort (src/server/utils/image-hot-sort.ts): with `imageHotSort` off, a
+// `sort: 'Hot'` input is the same input with `sort: 'Most Reactions'`; anything else passes untouched.
+function withoutHotSort(input) {
+  if (!input || typeof input !== 'object' || input.sort !== 'Hot') return input;
+  return { ...input, sort: 'Most Reactions' };
+}
+const withHotSortGate = (input, features) => (features.imageHotSort ? input : withoutHotSort(input));
 
 function getEdgeUrl(src, { type, anim, transcode, original, optimized, skip } = {}) {
   if (!src || src.startsWith('http') || src.startsWith('blob')) return src;
@@ -2576,7 +2617,7 @@ function getPublicVideoThumbnail({ image, customThumbnail, browsingLevel }) {
 }
 
 function runV1(spec) {
-  const session = spec.viewer ? SESSIONS[spec.viewer] : null;
+  const session = spec.viewer ? sessionOf(spec) : null;
   if (session) T.packed.set(`${K.session}:${session.id}`, session);
   const user = session && !session.bannedAt ? { ...session } : undefined; // whenBanned: 'anonymous'
   const query = nextQuery(spec.query);
@@ -2616,8 +2657,11 @@ function runV1(spec) {
     requiringMeta: query.requiringMeta === undefined ? undefined : booleanString(query.requiringMeta),
     flatMeta: query.flatMeta === undefined ? undefined : booleanString(query.flatMeta),
   };
-  const { limit, page, cursor, nsfw, browsingLevel, type, withMeta, flatMeta, ...data } = p;
-  for (const k of Object.keys(data)) if (data[k] === undefined) delete data[k];
+  const { limit, page, cursor, nsfw, browsingLevel, type, withMeta, flatMeta, ...input } = p;
+  for (const k of Object.keys(input)) if (input[k] === undefined) delete input[k];
+  // The handler passes runImageSearch `withHotSortGate(data, getFeatureFlags({ user, req }))`: the
+  // fixture's `imageHotSort` is that evaluation. Nothing else reads the sort (nextPage reads req.query).
+  const data = withHotSortGate(input, { imageHotSort: spec.imageHotSort === 'on' });
   const usingPaging = page && !cursor;
   if (usingPaging && page * limit > 1000) throw new NodeError(429, 'paging');
   const skip = usingPaging ? (page - 1) * limit : undefined;
@@ -2637,8 +2681,11 @@ function runV1(spec) {
     (Array.isArray(data.ids) && data.ids.length > 0) || data.imageId ? true : !!data.modelId && !data.modelVersionId;
   if (!useLegacyMethod && cursor !== undefined && cursor !== '' && !parseFeedCursor(cursor) && !/^(-?\d+)(?:\|[^|]*)?$/.test(cursor))
     throw new NodeError(400, 'cursor');
+  // runImageSearch: the legacy (Postgres) path has no Hot order, so it reads Hot as Most Reactions
+  // whatever the flag (`...(useLegacyMethod ? withoutHotSort(data) : data)`, image-search.service.ts).
+  if (!useLegacyMethod && data.sort === 'Hot') throw new Error(`${spec.name}: the Hot order is not modelled`);
   const include = ['tagIds', 'profilePictures'];
-  const dbQuery = { ...data, types: type ? [type] : undefined, limit, skip, cursor, include, periodMode: 'published', browsingLevel: level, withMeta: false, user, disableMinor: true, disablePoi: true, includeBaseModel: true };
+  const dbQuery = { ...(useLegacyMethod ? withoutHotSort(data) : data), types: type ? [type] : undefined, limit, skip, cursor, include, periodMode: 'published', browsingLevel: level, withMeta: false, user, disableMinor: true, disablePoi: true, includeBaseModel: true };
   const searchQuery = { ...data, types: type ? [type] : undefined, limit, skip, cursor, include, periodMode: 'published', browsingLevel: level, withMeta: false, currentUserId: user?.id, isModerator: user?.isModerator, disableMinor: true, disablePoi: true };
   let result;
   if (useLegacyMethod) result = getAllImages(dbQuery);
@@ -2858,7 +2905,7 @@ const AS_POSTS = [
     name: 'page2-offset-entry-cursor-newest',
     description: 'Page 2 by a search-index `offset|entry` cursor under Newest: offset 200 and the entry minute as `before`.',
     viewer: null,
-    host: HOST.green,
+    host: HOST.blue,
     input: { modelId: 5001, modelVersionId: 6001, sort: 'Newest', browsingLevel: 1, limit: 2, cursor: '200|1718000012345' },
     replies: {
       'levels=1&excludedTags=9901&versionIds=6001&excludePoi=1&sort=newest&limit=4&offset=200&before=1717999980000': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
@@ -2868,7 +2915,7 @@ const AS_POSTS = [
     name: 'page2-numeric-cursor',
     description: 'A numeric cursor on the feed path is an offset (cursor 40 → offset=40).',
     viewer: null,
-    host: HOST.green,
+    host: HOST.blue,
     input: { modelId: 5001, modelVersionId: 6001, sort: 'Oldest', browsingLevel: 1, limit: 2, cursor: 40 },
     replies: {
       'levels=1&excludedTags=9901&versionIds=6001&excludePoi=1&sort=oldest&limit=4&offset=40': { body: { items: [8006, 8007], ...fc('1717500000000', '8007') } },
@@ -2878,7 +2925,7 @@ const AS_POSTS = [
     name: 'lazy-post-completion-newest',
     description: 'A post of eight images the page holds two of: completed by postIds in the requested sort, then sent as its first six (after the Newest index sort) with imageCount 8; the createdAt string-sort quirk across weekdays.',
     viewer: null,
-    host: HOST.green,
+    host: HOST.blue,
     input: { modelId: 5001, modelVersionId: 6002, sort: 'Newest', browsingLevel: 1, limit: 2 },
     replies: {
       'levels=1&excludedTags=9901&versionIds=6002&excludePoi=1&sort=newest&limit=4': { body: { items: [8011, 8013, 8020], ...fc('1717400000000', '8020') } },
@@ -2933,7 +2980,7 @@ const AS_POSTS = [
     name: 'db-path-version-newest',
     description: 'image-index-feed off: the Postgres page query on the version (irr.imageId DESC, overscan limit×2), its numeric cursor, and lazy completion through getAllImages.',
     viewer: null,
-    host: HOST.green,
+    host: HOST.blue,
     nodeFlags: { imageIndexFeed: false },
     goConfig: { imageIndexFeed: false },
     input: { modelId: 5001, modelVersionId: 6001, sort: 'Newest', browsingLevel: 1, limit: 2 },
@@ -2986,7 +3033,7 @@ const AS_POSTS = [
     name: 'db-path-tags-any-of',
     description: 'image-index-feed off: `tags: [520, 503]` keeps the images carrying either (8007 carries neither, 8002 is above the level); the lazy completion of post 7001 is filtered the same way, so 8002 is not appended. Never cached (getAllImages marks a tag filter personalized).',
     viewer: null,
-    host: HOST.green,
+    host: HOST.blue,
     nodeFlags: { imageIndexFeed: false },
     goConfig: { imageIndexFeed: false },
     input: { modelId: 5001, modelVersionId: 6001, sort: 'Newest', browsingLevel: 1, limit: 3, tags: [520, 503] },
@@ -3014,7 +3061,7 @@ const AS_POSTS = [
     name: 'db-path-techniques-any-of',
     description: 'image-index-feed off: `techniques: [3]` keeps 8007, 8003 and 8001 (any listed technique); the lazy completion of post 7001 is filtered the same way, so 8002 (no technique row) is not appended.',
     viewer: null,
-    host: HOST.green,
+    host: HOST.blue,
     nodeFlags: { imageIndexFeed: false },
     goConfig: { imageIndexFeed: false },
     input: { modelId: 5001, modelVersionId: 6001, sort: 'Newest', browsingLevel: 1, limit: 2, techniques: [3] },
@@ -3437,6 +3484,72 @@ const V1 = [
     query: 'ids=8041,8042,8043&requiringMeta=true',
     viewer: 1002,
   },
+  // `sort=Hot` while `imageHotSort` is off (withHotSortGate): served as Most Reactions with
+  // FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS on. `imageHotSort` is the flag as getFeatureFlags evaluates
+  // it for the request (the mirror's gate) and as feed-go reads it (its config): 'off', 'on', or
+  // 'error' (feed-go's read failed: Node's own evaluation is then taken as off, which only a legacy-path
+  // fixture serves, since that path reads no flag).
+  {
+    name: 'sort-hot-as-reactions',
+    description: '`sort=Hot` with `imageHotSort` off: the feed is asked for Most Reactions (sort=reactions), and nextPage echoes the request’s own `sort=Hot` (getNextPage reads req.query, not the gated input).',
+    query: 'sort=Hot&limit=3',
+    imageHotSort: 'off',
+    goConfig: { serveV1HotAsReactions: true },
+    replies: { 'levels=1&excludedTags=9901&excludeMinor=1&excludePoi=1&sort=reactions&limit=3': { body: { items: [8001, 8003, 8006], ...fc('1718000000000', '8006') } } },
+  },
+  {
+    name: 'sort-hot-as-reactions-page-signed-in',
+    description: '`sort=Hot` with `page=2`, signed in, `imageHotSort` off for the viewer: Most Reactions; currentPage and pageSize, nextPage with page=3 and `sort=Hot` kept.',
+    query: 'sort=Hot&page=2&limit=2',
+    viewer: 1003,
+    imageHotSort: 'off',
+    goConfig: { serveV1HotAsReactions: true },
+    replies: { 'levels=1&excludedTags=9901&excludeMinor=1&excludePoi=1&viewerId=1003&sort=reactions&limit=2': { body: { items: [8006, 8007], ...fc('1717900000000', '8007') } } },
+  },
+  {
+    name: 'sort-hot-as-reactions-ids',
+    description: '`ids` with `sort=Hot` and `imageHotSort` off: the legacy path (getAllImages) ordered as Most Reactions, a numeric nextCursor, nextPage keeping `sort=Hot`.',
+    query: 'ids=8001,8002,8003,8004,8006&browsingLevel=3&limit=2&sort=Hot',
+    imageHotSort: 'off',
+    goConfig: { serveV1HotAsReactions: true },
+  },
+  {
+    name: 'sort-hot-ids-flag-on',
+    description: '`ids` with `sort=Hot` and `imageHotSort` ON: runImageSearch reads Hot as Most Reactions on the legacy path whatever the flag, so feed-go answers it without reading the flag.',
+    query: 'ids=8001,8002,8003,8004,8006&browsingLevel=3&limit=2&sort=Hot',
+    imageHotSort: 'on',
+    goConfig: { serveV1HotAsReactions: true },
+  },
+  {
+    name: 'sort-hot-ids-flag-unknown',
+    description: '`ids` with `sort=Hot` and feed-go’s read of `imageHotSort` failed: the legacy path never reads the flag, so it is still answered as Most Reactions.',
+    query: 'ids=8001,8002,8003,8004,8006&browsingLevel=3&limit=2&sort=Hot',
+    imageHotSort: 'error',
+    goConfig: { serveV1HotAsReactions: true },
+  },
+  {
+    name: 'fallback-sort-hot-flag-on',
+    description: '`sort=Hot` with `imageHotSort` on: Node serves the Hot order, which feed-go does not; handed back as before (`v1-sort`).',
+    query: 'sort=Hot&limit=3',
+    imageHotSort: 'on',
+    goConfig: { serveV1HotAsReactions: true },
+    fallback: 'v1-sort',
+  },
+  {
+    name: 'fallback-sort-hot-flag-unknown',
+    description: '`sort=Hot` with feed-go’s read of `imageHotSort` failed: never served without knowing the flag is off (`v1-sort-hot-flag`).',
+    query: 'sort=Hot&limit=3',
+    imageHotSort: 'error',
+    goConfig: { serveV1HotAsReactions: true },
+    fallback: 'v1-sort-hot-flag',
+  },
+  {
+    name: 'fallback-sort-hot-switch-off',
+    description: '`sort=Hot` with `imageHotSort` off but FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS off: handed back as before the port (`v1-sort`).',
+    query: 'sort=Hot&limit=3',
+    imageHotSort: 'off',
+    fallback: 'v1-sort',
+  },
   // Fallbacks.
   { name: 'fallback-image-id', description: '`imageId` with FEED_GO_V1_IMAGES_SERVE_IMAGE_ID off: the shape falls back as before its port.', query: 'imageId=8001', fallback: 'v1-image-id' },
   {
@@ -3491,6 +3604,7 @@ const INFINITE = [
   },
   {
     name: 'hat-turf-scoped-signed-in',
+    showNsfw: true,
     description: 'Show filters on a model version’s feed, signed in: a scoped feed never reads the hat-turf flags, so the keys are stripped and the version’s feed is served.',
     goConfig: { serveHatTurfIgnored: true },
     viewer: 1003,
@@ -3504,6 +3618,7 @@ const INFINITE = [
   // before birthday2026's start), when Node strips the hat keys for every viewer.
   {
     name: 'hat-turf-signed-in-sort-no-event',
+    showNsfw: true,
     description: 'A Hat Turf sort with its teams on a signed-in viewer’s main feed while no turf event runs: getHatTurfFeedEvent finds none, so the handler strips the keys and serves the global feed; viewer-scoped.',
     goConfig: { serveHatTurfIgnored: true, serveHatTurf: true },
     viewer: 1003,
@@ -3515,6 +3630,7 @@ const INFINITE = [
   },
   {
     name: 'hat-turf-signed-in-show-filters-no-event',
+    showNsfw: true,
     description: 'Every Show filter and the own-hats chips on a signed-in viewer’s main feed while no turf event runs: no hat is read or hidden, the global feed is served as without them.',
     goConfig: { serveHatTurfIgnored: true, serveHatTurf: true },
     viewer: 1003,
@@ -3534,6 +3650,7 @@ const INFINITE = [
   },
   {
     name: 'global-signed-in-blue-newest',
+    showNsfw: true,
     description: 'Signed in on an NSFW host: level 31 uncapped, both addons (minor + POI exclusions, viewerId), Newest, the viewer’s own reactions, the last page (no cursor).',
     viewer: 1003,
     host: HOST.blue,
@@ -3575,11 +3692,12 @@ const INFINITE = [
   {
     name: 'page2-offset-entry-newest',
     description: 'A search-index `offset|entry` cursor under Newest: offset and the entry minute as `before`.',
-    viewer: null,
-    host: HOST.green,
+    viewer: 1003,
+    showNsfw: true,
+    host: HOST.blue,
     input: { sort: 'Newest', browsingLevel: 1, limit: 2, cursor: '100|1718000012345' },
     replies: {
-      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2&offset=100&before=1717999980000': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+      'levels=1&excludedTags=9901&excludePoi=1&viewerId=1003&sort=newest&limit=2&offset=100&before=1717999980000': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
     },
   },
   {
@@ -3601,7 +3719,38 @@ const INFINITE = [
     replies: {},
   },
   {
+    name: 'user-id-own-feed-mature-off',
+    description: '`userId` naming the signed-in viewer, mature content off: the owner’s own media keeps Newest (feedSortExempt), which the feed menu would withhold elsewhere.',
+    viewer: 1001,
+    host: HOST.blue,
+    input: { userId: 1001, sort: 'Newest', browsingLevel: 31, limit: 5 },
+    replies: {
+      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
+    },
+  },
+  {
+    name: 'user-id-newest-signed-out-blue',
+    description: 'A guest naming a creator’s `userId` with Newest on an NSFW host: the owner exemption is the session’s id, so the sort is served as Most Reactions.',
+    viewer: null,
+    host: HOST.blue,
+    input: { userId: 1001, sort: 'Newest', browsingLevel: 31, limit: 5 },
+    replies: {
+      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&sort=reactions&limit=5': { body: { items: [8007, 8004, 8001] } },
+    },
+  },
+  {
+    name: 'music-newest-signed-out-blue',
+    description: 'An audio-only feed is the music feed, whose menu offers a signed-out viewer Newest where mature content is viewable: served as asked.',
+    viewer: null,
+    host: HOST.blue,
+    input: { types: ['audio'], sort: 'Newest', browsingLevel: 31, limit: 4 },
+    replies: {
+      'levels=1&excludedTags=9901&types=audio&excludePoi=1&sort=newest&limit=4': { body: { items: [] } },
+    },
+  },
+  {
     name: 'user-id-own-feed',
+    showNsfw: true,
     description: '`userId` naming the signed-in viewer: their own feed keeps the addon tag exclusions off (POI and minor still on, viewerId), userIds on the feed, the creator filter on the hydrate.',
     viewer: 1001,
     host: HOST.blue,
@@ -3612,6 +3761,7 @@ const INFINITE = [
   },
   {
     name: 'user-id-other-creator-viewer-username',
+    showNsfw: true,
     description: '`userId` naming another creator beside the signed-in viewer’s own `username`: not the viewer’s own feed (every creator identifier must name the viewer), so the addon tag exclusions apply; userIds from the id.',
     viewer: 1003,
     host: HOST.blue,
@@ -3671,7 +3821,7 @@ const INFINITE = [
     host: HOST.green,
     input: { sort: 'Newest', browsingLevel: 1, limit: 3, techniques: [3] },
     replies: {
-      'levels=1&excludedTags=9901&excludePoi=1&techniques=3&sort=newest&limit=3': { body: { items: [8007, 8006, 8001] } },
+      'levels=1&excludedTags=9901&excludePoi=1&techniques=3&sort=reactions&limit=3': { body: { items: [8007, 8006, 8001] } },
     },
   },
   {
@@ -3699,7 +3849,7 @@ const INFINITE = [
     host: HOST.green,
     input: { sort: 'Newest', browsingLevel: 31, limit: 3, tools: [42, 42, 41] },
     replies: {
-      'levels=1&excludedTags=9901&excludePoi=1&tools=42%2C42%2C41&sort=newest&limit=3': { body: { items: [8007, 8006, 8001], ...fc('1717500000000', '8001') } },
+      'levels=1&excludedTags=9901&excludePoi=1&tools=42%2C42%2C41&sort=reactions&limit=3': { body: { items: [8007, 8006, 8001], ...fc('1717500000000', '8001') } },
     },
   },
   {
@@ -3735,7 +3885,7 @@ const INFINITE = [
     host: HOST.green,
     input: { sort: 'Newest', browsingLevel: 1, limit: 2, useIndex: true, search: 'golden fox' },
     replies: {
-      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+      'levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
     },
   },
   {
@@ -3760,6 +3910,7 @@ const INFINITE = [
   },
   {
     name: 'include-tags-signed-in-votes',
+    showNsfw: true,
     description: '`include: [cosmetics, tags]` signed in: the viewer’s TagsOnImageVote rows merged as `vote` (1 / -1) on the tags they voted; none for a vote on a tag the image does not carry, nor for another viewer’s vote.',
     viewer: 1003,
     host: HOST.blue,
@@ -3770,6 +3921,7 @@ const INFINITE = [
   },
   {
     name: 'followed-signed-in',
+    showNsfw: true,
     description: '`followed: true` signed in: the viewer’s follow list (userFollowsCache: 1002) as the feed’s userIds, and as the hydrate’s `i."userId" IN (…)`, which drops 8004 (1001’s), which the feed named.',
     viewer: 1003,
     host: HOST.blue,
@@ -3798,6 +3950,7 @@ const INFINITE = [
   },
   {
     name: 'followed-with-creator',
+    showNsfw: true,
     description: '`followed: true` with a `userId` signed in: the mapper refuses a follow list beside a creator (flag:followed:userId), an empty page; no feed call.',
     viewer: 1003,
     host: HOST.blue,
@@ -3806,6 +3959,7 @@ const INFINITE = [
   },
   {
     name: 'followed-model-only-db-path',
+    showNsfw: true,
     description: '`followed: true` signed in on the Postgres path (a model without a version): only the followed creator’s (1002) images of the model, irr.imageId DESC, the look-ahead row’s id as the cursor.',
     viewer: 1003,
     host: HOST.blue,
@@ -3849,6 +4003,7 @@ const INFINITE = [
   },
   {
     name: 'collection-private-owner',
+    showNsfw: true,
     description: 'A private collection (9102) read by its owner (1001): its items, 1001’s acceptableMinor 8501 included (an owner still sees it in a collection).',
     viewer: 1001,
     host: HOST.blue,
@@ -3856,6 +4011,7 @@ const INFINITE = [
   },
   {
     name: 'collection-contributor-served',
+    showNsfw: true,
     description: 'FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR on: a private collection (9102) read by 1002, whose contributor row holds VIEW: Node grants read, and the page is the one any signed-in reader gets, bound to 1002 (its own non-rejected items kept, its acceptableMinor exemption, not the owner’s).',
     goConfig: { serveCollectionContributor: true },
     viewer: 1002,
@@ -3883,6 +4039,7 @@ const INFINITE = [
   },
   {
     name: 'collection-private-other-viewer',
+    showNsfw: true,
     description: 'A private collection (9102) read by 1003, whose contributor row holds no VIEW: no read, Node’s empty page; no page query.',
     viewer: 1003,
     host: HOST.blue,
@@ -3912,7 +4069,7 @@ const INFINITE = [
     host: HOST.green,
     input: { userId: 1001, notPublished: true, sort: 'Newest', browsingLevel: 1, limit: 3 },
     replies: {
-      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&visibility=unpublished&sort=newest&limit=3': { body: { items: [8007, 8004, 8001] } },
+      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&visibility=unpublished&sort=reactions&limit=3': { body: { items: [8007, 8004, 8001] } },
     },
   },
   {
@@ -3923,18 +4080,19 @@ const INFINITE = [
     host: HOST.green,
     input: { userId: 1001, scheduled: true, sort: 'Newest', browsingLevel: 1, limit: 3 },
     replies: {
-      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&visibility=scheduled&sort=newest&limit=3': { body: { items: [8007, 8001] } },
+      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&visibility=scheduled&sort=reactions&limit=3': { body: { items: [8007, 8001] } },
     },
   },
   {
     name: 'jump-to-creator-newest',
     description: '`jumpTo` on a creator\u2019s Newest feed: the feed\u2019s keyset cursor at the end of the month (end - 1 | MAX_FEED_ID); the hydrate drops the jump.',
     goConfig: { serveJumpTo: true },
-    viewer: null,
-    host: HOST.green,
+    viewer: 1003,
+    showNsfw: true,
+    host: HOST.blue,
     input: { userId: 1001, jumpTo: '2026-05', sort: 'Newest', browsingLevel: 1, limit: 3 },
     replies: {
-      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&sort=newest&limit=3&cursor=1780271999999%7C2147483647': { body: { items: [8007, 8001], ...fc('1717000000000', '8001') } },
+      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&viewerId=1003&sort=newest&limit=3&cursor=1780271999999%7C2147483647': { body: { items: [8007, 8001], ...fc('1717000000000', '8001') } },
     },
   },
   {
@@ -3945,11 +4103,12 @@ const INFINITE = [
     host: HOST.green,
     input: { includeBaseModel: true, sort: 'Newest', browsingLevel: 1, limit: 2 },
     replies: {
-      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8001, 8007] } },
+      'levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=2': { body: { items: [8001, 8007] } },
     },
   },
   {
     name: 'hidden-signed-in',
+    showNsfw: true,
     description: '`hidden` signed in: always the Postgres path; only the images the viewer hid (their Hide engagements, not a Favorite, not another user\u2019s hide), Newest.',
     goConfig: { serveHidden: true },
     viewer: 1003,
@@ -3973,7 +4132,7 @@ const INFINITE = [
     input: { sort: 'Newest', browsingLevel: 1, limit: 2, deleted: false, nsfw: true },
     unknownKeys: ['deleted', 'nsfw'],
     replies: {
-      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+      'levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
     },
   },
   // `nextCursor` (FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR): a client echoing the previous page's field.
@@ -3986,7 +4145,7 @@ const INFINITE = [
     input: { sort: 'Newest', browsingLevel: 1, limit: 2, nextCursor: 'feed:1717000000000:8006' },
     unknownKeys: ['nextCursor'],
     replies: {
-      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+      'levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
     },
   },
   // `accept_types` / `deletedUser` (FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS): a client outside this repo.
@@ -3999,7 +4158,7 @@ const INFINITE = [
     input: { sort: 'Newest', browsingLevel: 1, limit: 2, accept_types: ['image', 'video'], deletedUser: true },
     unknownKeys: ['accept_types', 'deletedUser'],
     replies: {
-      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+      'levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
     },
   },
   // `withTags` (FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS): the schema's transform adds 'tags' to `include`.
@@ -4017,6 +4176,7 @@ const INFINITE = [
   // `publishedOnly` (FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY): the own-content submit pickers.
   {
     name: 'published-only-own-picker',
+    showNsfw: true,
     description: '`publishedOnly` beside the viewer’s own `userId` (the submit pickers): requiresImageDbPath, so the Postgres page of the creator’s images, Newest (i."id" DESC), the look-ahead row’s id as the cursor; no feed call.',
     goConfig: { servePublishedOnly: true },
     viewer: 1001,
@@ -4025,6 +4185,7 @@ const INFINITE = [
   },
   {
     name: 'published-only-own-picker-cursor',
+    showNsfw: true,
     description: 'The next page of the own picker: the numeric cursor is an image id, inclusive.',
     goConfig: { servePublishedOnly: true },
     viewer: 1001,
@@ -4033,6 +4194,7 @@ const INFINITE = [
   },
   {
     name: 'published-only-foreign-creator',
+    showNsfw: true,
     description: '`publishedOnly` beside another creator’s `userId`: the handler withdraws the flag, so the creator’s feed on the index (userIds=1001) as without it.',
     goConfig: { servePublishedOnly: true },
     viewer: 1003,
@@ -4050,11 +4212,12 @@ const INFINITE = [
     host: HOST.green,
     input: { userId: 1001, publishedOnly: true, sort: 'Newest', browsingLevel: 1, limit: 5 },
     replies: {
-      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
+      'levels=1&excludedTags=9901&userIds=1001&excludePoi=1&sort=reactions&limit=5': { body: { items: [8007, 8004, 8001] } },
     },
   },
   {
     name: 'published-only-without-creator',
+    showNsfw: true,
     description: '`publishedOnly` without a `userId`: no DB routing, and the mapper refuses the flag (flag:publishedOnly), an empty page; no feed call.',
     goConfig: { servePublishedOnly: true },
     viewer: 1003,
@@ -4063,6 +4226,7 @@ const INFINITE = [
   },
   {
     name: 'published-only-own-username',
+    showNsfw: true,
     description: '`publishedOnly` beside the viewer’s own `username` and no `userId`: only `userId` is compared, so the flag stays and does not route to Postgres; the name resolves, then the mapper’s empty page.',
     goConfig: { servePublishedOnly: true },
     viewer: 1001,
@@ -4071,6 +4235,7 @@ const INFINITE = [
   },
   {
     name: 'published-only-false',
+    showNsfw: true,
     description: '`publishedOnly: false` beside the viewer’s own `userId`: no routing, the creator’s own feed on the index.',
     goConfig: { servePublishedOnly: true },
     viewer: 1001,
@@ -4115,6 +4280,7 @@ const INFINITE = [
   },
   {
     name: 'post-ids-held-model',
+    showNsfw: true,
     description: '`postIds` naming a post on an SFW-only model (7301 on 5002, held at 3): the gallery gate folds every listed post’s model into the hold, so the page is served at 31 & 3 (8302 at 4 dropped).',
     goConfig: { servePostIds: true },
     viewer: 1003,
@@ -4124,6 +4290,7 @@ const INFINITE = [
   },
   {
     name: 'post-ids-taken-down-stranger',
+    showNsfw: true,
     description: '`postIds` naming a post on a taken-down model (7401 on 5003) beside two live ones (7101, 7201), read by someone else: the withheld post is dropped from the list, the live posts’ images served.',
     goConfig: { servePostIds: true },
     viewer: 1003,
@@ -4133,6 +4300,7 @@ const INFINITE = [
   },
   {
     name: 'post-ids-all-taken-down-stranger',
+    showNsfw: true,
     description: '`postIds` naming only a post on a taken-down model, read by someone else: every listed post is withheld, the handler’s empty page.',
     goConfig: { servePostIds: true },
     viewer: 1003,
@@ -4144,6 +4312,7 @@ const INFINITE = [
   },
   {
     name: 'post-ids-taken-down-owner',
+    showNsfw: true,
     description: 'The same posts read by the taken-down model’s owner (1001): not withheld, the posts’ images.',
     goConfig: { servePostIds: true },
     viewer: 1001,
@@ -4224,6 +4393,7 @@ const INFINITE = [
   },
   {
     name: 'cold-gallery-settings-ids-held-stranger',
+    showNsfw: true,
     description: 'ids-held-stranger with model 5002’s gallery-settings key absent: getHeldLevelsByPost’s hold is rebuilt from the row (SFW-only: PG|PG-13), so 8302 (R) is still left out.',
     viewer: 1003,
     host: HOST.blue,
@@ -4251,7 +4421,7 @@ const INFINITE = [
     host: HOST.green,
     input: { hubId: 9301, sort: 'Newest', browsingLevel: 31, limit: 4 },
     replies: {
-      'levels=1&excludedTags=9901&excludedUserIds=1009&anyUserIds=1002&anyVersionIds=6301&anyTagGroups=501%2C502%3B520&excludedVersionIds=6401&excludedTagGroups=531%2C532&excludePoi=1&sort=newest&limit=4': {
+      'levels=1&excludedTags=9901&excludedUserIds=1009&anyUserIds=1002&anyVersionIds=6301&anyTagGroups=501%2C502%3B520&excludedVersionIds=6401&excludedTagGroups=531%2C532&excludePoi=1&sort=reactions&limit=4': {
         body: { items: [8104, 8101, 8003, 8005], route: 'union-walk', ...fc('1717400000000', '8005') },
       },
     },
@@ -4264,13 +4434,14 @@ const INFINITE = [
     host: HOST.green,
     input: { hubId: 9301, sort: 'Newest', browsingLevel: 31, limit: 4, cursor: 'feed:1717400000000:8005' },
     replies: {
-      'levels=1&excludedTags=9901&excludedUserIds=1009&anyUserIds=1002&anyVersionIds=6301&anyTagGroups=501%2C502%3B520&excludedVersionIds=6401&excludedTagGroups=531%2C532&excludePoi=1&sort=newest&limit=4&cursor=1717400000000%7C8005': {
+      'levels=1&excludedTags=9901&excludedUserIds=1009&anyUserIds=1002&anyVersionIds=6301&anyTagGroups=501%2C502%3B520&excludedVersionIds=6401&excludedTagGroups=531%2C532&excludePoi=1&sort=reactions&limit=4&cursor=1717400000000%7C8005': {
         body: { items: [8006], route: 'union-gather' },
       },
     },
   },
   {
     name: 'hub-session-exclusions',
+    showNsfw: true,
     description: 'Hub 9301 signed in (1003) with two sources switched off for the session: creator 1002 leaves the hub, and tag 501 takes its whole AND-group (502 too); the keep-outs are untouched (a session toggle narrows only the positive sources).',
     ...HUB_ON,
     viewer: 1003,
@@ -4318,6 +4489,7 @@ const INFINITE = [
   },
   {
     name: 'hub-private-stranger',
+    showNsfw: true,
     description: 'Private hub 9302 read by someone else (1002): not theirs and not Public, the empty page.',
     ...HUB_ON,
     viewer: 1002,
@@ -4326,6 +4498,7 @@ const INFINITE = [
   },
   {
     name: 'hub-held-and-capped',
+    showNsfw: true,
     description: 'Hub 9303 (its own cap PG|PG-13|R) over a version of SFW-only model 5002 (held at PG|PG-13), signed in at every level: the feed is asked at 31 & 7 & 3 = PG|PG-13, while the hydrate keeps the request’s level 31 (feedHydrateQuery hydrates the uncapped input); the addons resolve at 31.',
     ...HUB_ON,
     viewer: 1003,
@@ -4360,6 +4533,7 @@ const INFINITE = [
   },
   {
     name: 'hub-taken-down-stranger',
+    showNsfw: true,
     description: 'Hub 9304 over a version of taken-down model 5003 read by someone else (1003): the version leaves the hub (getWithheldVersionIds), no source is left, the empty page.',
     ...HUB_ON,
     viewer: 1003,
@@ -4368,6 +4542,7 @@ const INFINITE = [
   },
   {
     name: 'hub-taken-down-owner',
+    showNsfw: true,
     description: 'Hub 9304 read by the taken-down model’s owner (1001): the version stays.',
     ...HUB_ON,
     viewer: 1001,
@@ -4389,6 +4564,7 @@ const INFINITE = [
   },
   {
     name: 'hub-not-found',
+    showNsfw: true,
     description: 'A hub id no row has (and a negative one): the empty page, never the open feed.',
     ...HUB_ON,
     viewer: 1003,
@@ -4403,7 +4579,7 @@ const INFINITE = [
     host: HOST.green,
     input: { hubId: 9301, sort: 'Newest', browsingLevel: 31, limit: 4 },
     replies: {
-      'levels=1&excludedTags=9901&excludedUserIds=1009&anyUserIds=1002&anyVersionIds=6301&anyTagGroups=501%2C502%3B520&excludedVersionIds=6401&excludedTagGroups=531%2C532&excludePoi=1&sort=newest&limit=4': {
+      'levels=1&excludedTags=9901&excludedUserIds=1009&anyUserIds=1002&anyVersionIds=6301&anyTagGroups=501%2C502%3B520&excludedVersionIds=6401&excludedTagGroups=531%2C532&excludePoi=1&sort=reactions&limit=4': {
         body: { items: [8001, 8003], route: 'walk' },
       },
     },
@@ -4457,6 +4633,7 @@ const INFINITE = [
   // Postgres page applies it; on the red domain getAllImages leaves the level and reviewed gates out.
   {
     name: 'requiring-meta-own-creator',
+    showNsfw: true,
     description: '`requiringMeta` beside the viewer’s own `userId` on an NSFW host: requiresImageDbPath, so the Postgres page, no feed call; only 8042 (blocked AiNotVerified): not 8043 (no block), nor 8041 (CSAM, refused to its owner), nor 8044 (its level Blocked, outside 31).',
     viewer: 1002,
     host: HOST.blue,
@@ -4464,6 +4641,7 @@ const INFINITE = [
   },
   {
     name: 'requiring-meta-own-creator-red',
+    showNsfw: true,
     description: 'The same on the red domain: the level and reviewed gates are left out for `requiringMeta`, so 8044 is listed too (Newest: 8044, then 8042).',
     viewer: 1002,
     host: HOST.red,
@@ -4781,6 +4959,7 @@ const INFINITE = [
   // (withoutHeldFromViewer): 8302 is an R image on 7301, whose model 5002 is held at PG|PG-13.
   {
     name: 'ids-held-stranger',
+    showNsfw: true,
     description: '`ids` signed in on an NSFW host: only those images, newest first, and 8302 (R, on held model 5002) left out for a viewer who does not own the model.',
     viewer: 1003,
     host: HOST.blue,
@@ -4788,6 +4967,7 @@ const INFINITE = [
   },
   {
     name: 'ids-held-owner',
+    showNsfw: true,
     description: '`ids` for the held model’s owner (1002 owns 5002): 8302 is kept.',
     viewer: 1002,
     host: HOST.blue,
@@ -4838,8 +5018,9 @@ const INFINITE = [
   {
     name: 'ids-max-length',
     description: '200 ids (the schema’s max), most of them no image, Oldest with a limit of 3: the first three of the ones that exist, and the next cursor.',
-    viewer: null,
-    host: HOST.green,
+    viewer: 1003,
+    showNsfw: true,
+    host: HOST.blue,
     input: { ids: Array.from({ length: 200 }, (_, i) => 8001 + i), sort: 'Oldest', browsingLevel: 1, limit: 3 },
   },
   {
@@ -4899,6 +5080,7 @@ const INFINITE = [
   // `reactions` (requiresImageDbPath): the viewer's own reactions of those kinds; signed out, no clause.
   {
     name: 'reactions-signed-in',
+    showNsfw: true,
     description: '`reactions: [Like, Laugh]` for 1003: the images 1003 reacted to with either (8001 Like, 8007 Laugh), newest first, never cached.',
     viewer: 1003,
     host: HOST.blue,
@@ -4906,6 +5088,7 @@ const INFINITE = [
   },
   {
     name: 'reactions-with-tags',
+    showNsfw: true,
     description: '`reactions` combined with a tag scope: 8007 alone carries tag 526.',
     viewer: 1003,
     host: HOST.blue,
@@ -4943,11 +5126,12 @@ const INFINITE = [
     addons: ADDONS_NEW_CREATORS,
     input: { newCreators: true, sort: 'Newest', browsingLevel: 31, limit: 4 },
     replies: {
-      'levels=1&excludedTags=9901%2C9921&userIds=1002&excludePoi=1&sort=newest&limit=4': { body: { items: [8006, 8003, 8001] } },
+      'levels=1&excludedTags=9901%2C9921&userIds=1002&excludePoi=1&sort=reactions&limit=4': { body: { items: [8006, 8003, 8001] } },
     },
   },
   {
     name: 'new-creators-feed-red-board',
+    showNsfw: true,
     description: '`newCreators` signed in on the red host: the red board (two creators), in board order.',
     viewer: 1003,
     host: HOST.red,
@@ -5070,7 +5254,7 @@ const INFINITE = [
     headers: { 'x-civitai-verified-bot': 'googlebot' },
     input: { sort: 'Newest', browsingLevel: 31, limit: 4 },
     replies: {
-      'levels=1%2C2%2C4%2C8%2C16&excludedTags=9911%2C9901&excludeMinor=1&excludePoi=1&sort=newest&limit=4': { body: { items: [8204, 8007, 8006, 8004] } },
+      'levels=1%2C2%2C4%2C8%2C16&excludedTags=9911%2C9901&excludeMinor=1&excludePoi=1&sort=reactions&limit=4': { body: { items: [8204, 8007, 8006, 8004] } },
     },
   },
   {
@@ -5108,6 +5292,7 @@ const INFINITE = [
       ...(who === 'stranger' ? { alsoCached: [8701] } : {}),
       description: `The global feed at level 31 on an NSFW host, the addons without the minor exclusion: the feed names 8701, 8702 and 8703, and the hydrate decides, for ${what}.`,
       viewer,
+      showNsfw: true,
       host: HOST.blue,
       addons: ADDONS_NO_MINOR,
       input: { sort: 'Newest', browsingLevel: 31, limit: 10 },
@@ -5305,7 +5490,7 @@ function emitAsPosts() {
     const inputEnvelope = JSON.stringify(superjson.serialize(spec.input));
     let expect;
     if (spec.fallback) {
-      if (spec.viewer) T.packed.set(`${K.session}:${spec.viewer}`, SESSIONS[spec.viewer]);
+      if (spec.viewer) T.packed.set(`${K.session}:${spec.viewer}`, sessionOf(spec));
       traceWorldFor([8001, 8003, 8006, 8007, 8201, 8202, 8203, 8204], [1001, 1002], [spec.input.modelId]);
       // Whatever the page would read before the fallback point is held too.
       for (const [q, r] of Object.entries(spec.replies ?? {})) T.feed.push({ query: q, status: 200, body: r.body });
@@ -5360,7 +5545,7 @@ function emitV1() {
       name: spec.name,
       description: spec.description,
       now: NOW.toISOString(),
-      config: { imageLocation: IMAGE_LOCATION, ...(spec.goConfig ?? {}) },
+      config: { imageLocation: IMAGE_LOCATION, ...(spec.goConfig ?? {}), ...(spec.imageHotSort ? { imageHotSort: spec.imageHotSort } : {}) },
       request: {
         query: spec.query,
         path: '/api/v1/images',
@@ -5400,7 +5585,7 @@ function emitInfinite() {
     // alone decides on are in the tables too.
     T.imageIdCandidates = true;
     if (spec.fallback) {
-      if (spec.viewer) T.packed.set(`${K.session}:${spec.viewer}`, SESSIONS[spec.viewer]);
+      if (spec.viewer) T.packed.set(`${K.session}:${spec.viewer}`, sessionOf(spec));
       // The board entries a fallback fixture's reason is decided on (an expired one).
       for (const [id, v] of Object.entries(spec.newCreatorBoards ?? {})) T.packed.set(`${K.newCreators}:${id}`, v);
       // The gallery gates run before a scoped request's own fallback: its model's settings are held.

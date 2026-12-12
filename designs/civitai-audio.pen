@@ -4771,30 +4771,97 @@
                     },
                     {
                       "type": "frame",
-                      "id": "SuzsO",
-                      "name": "Plays",
-                      "gap": 4,
+                      "id": "GkDfn",
+                      "name": "Stats",
+                      "gap": 14,
                       "alignItems": "center",
                       "children": [
                         {
-                          "type": "icon",
-                          "id": "Kj04M",
-                          "name": "Icon",
-                          "width": 14,
-                          "height": 14,
-                          "icon": "headphones",
-                          "library": "lucide",
-                          "fill": "$text-dimmed"
+                          "type": "frame",
+                          "id": "SuzsO",
+                          "name": "Plays",
+                          "gap": 4,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "Kj04M",
+                              "name": "Icon",
+                              "width": 14,
+                              "height": 14,
+                              "icon": "headphones",
+                              "library": "lucide",
+                              "fill": "$text-dimmed"
+                            },
+                            {
+                              "type": "text",
+                              "id": "hBMfi",
+                              "name": "Value",
+                              "fill": "$text-dimmed",
+                              "content": "12.4k",
+                              "fontFamily": "$font-body",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
                         },
                         {
-                          "type": "text",
-                          "id": "hBMfi",
-                          "name": "Value",
-                          "fill": "$text-dimmed",
-                          "content": "12.4k",
-                          "fontFamily": "$font-body",
-                          "fontSize": 12,
-                          "fontWeight": "normal"
+                          "type": "frame",
+                          "id": "RoTy6",
+                          "name": "Reactions",
+                          "gap": 4,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "wzzZp",
+                              "name": "Icon",
+                              "width": 14,
+                              "height": 14,
+                              "icon": "thumbs-up",
+                              "library": "lucide",
+                              "fill": "$text-dimmed"
+                            },
+                            {
+                              "type": "text",
+                              "id": "G7Nof",
+                              "name": "Value",
+                              "fill": "$text-dimmed",
+                              "content": "128",
+                              "fontFamily": "$font-body",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "oF7r1",
+                          "name": "Comments",
+                          "gap": 4,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "NCd4P",
+                              "name": "Icon",
+                              "width": 14,
+                              "height": 14,
+                              "icon": "message-square",
+                              "library": "lucide",
+                              "fill": "$text-dimmed"
+                            },
+                            {
+                              "type": "text",
+                              "id": "g8Nk6",
+                              "name": "Value",
+                              "fill": "$text-dimmed",
+                              "content": "14",
+                              "fontFamily": "$font-body",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
                         }
                       ]
                     },
@@ -4817,6 +4884,334 @@
                       "icon": "ellipsis-vertical",
                       "library": "lucide",
                       "fill": "$text-dimmed"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "HGCfv",
+                  "name": "Song Row · Phone",
+                  "reusable": true,
+                  "width": 358,
+                  "cornerRadius": 8,
+                  "gap": 10,
+                  "padding": [
+                    8,
+                    4
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "b7UVV7",
+                      "name": "Cover",
+                      "width": 48,
+                      "height": 48,
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "rotation": 135,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "#5F3DC4",
+                            "position": 0
+                          },
+                          {
+                            "color": "#D6336C",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "cornerRadius": 4,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "diS9U",
+                          "name": "Glyph",
+                          "width": 26,
+                          "height": 26,
+                          "fill": {
+                            "type": "image",
+                            "enabled": true,
+                            "url": "images/emoji/emoji_u1f579.png",
+                            "mode": "contain"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "OfYBd",
+                      "name": "Meta",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 3,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "GfZER",
+                          "name": "Title",
+                          "fill": "$text-bright",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Crate Digger's Crisis Level",
+                          "fontFamily": "$font-body",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "jlzdg",
+                          "name": "Subtitle",
+                          "gap": 8,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "cAJAG",
+                              "name": "Creator",
+                              "fill": "$text-dimmed",
+                              "content": "CivitaiRadio",
+                              "fontFamily": "$font-body",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "fplyt",
+                              "name": "Dot",
+                              "fill": "$text-dimmed",
+                              "content": "·",
+                              "fontFamily": "$font-body",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "frame",
+                              "id": "fDpji",
+                              "name": "Plays",
+                              "gap": 3,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "vb7E8",
+                                  "name": "Icon",
+                                  "width": 12,
+                                  "height": 12,
+                                  "icon": "headphones",
+                                  "library": "lucide",
+                                  "fill": "$text-dimmed"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "esrnT",
+                                  "name": "Value",
+                                  "fill": "$text-dimmed",
+                                  "content": "12.4k",
+                                  "fontFamily": "$font-body",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "Xw0V1",
+                              "name": "Reactions",
+                              "gap": 3,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "BLRq0",
+                                  "name": "Icon",
+                                  "width": 12,
+                                  "height": 12,
+                                  "icon": "thumbs-up",
+                                  "library": "lucide",
+                                  "fill": "$text-dimmed"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "JzquJ",
+                                  "name": "Value",
+                                  "fill": "$text-dimmed",
+                                  "content": "3",
+                                  "fontFamily": "$font-body",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "k6ZfDx",
+                              "name": "Comments",
+                              "gap": 3,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "PEA9e",
+                                  "name": "Icon",
+                                  "width": 12,
+                                  "height": 12,
+                                  "icon": "message-square",
+                                  "library": "lucide",
+                                  "fill": "$text-dimmed"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "gtccn",
+                                  "name": "Value",
+                                  "fill": "$text-dimmed",
+                                  "content": "1",
+                                  "fontFamily": "$font-body",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "I4Weg",
+                      "name": "Duration",
+                      "fill": "$text-dimmed",
+                      "content": "3:05",
+                      "fontFamily": "$font-body",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "icon",
+                      "id": "BndiJ",
+                      "name": "Menu",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "ellipsis-vertical",
+                      "library": "lucide",
+                      "fill": "$text-dimmed"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "YVqEe",
+                  "name": "Phone list · 390",
+                  "theme": {
+                    "mode": "dark"
+                  },
+                  "width": 390,
+                  "fill": "$bg-body",
+                  "cornerRadius": 12,
+                  "layout": "vertical",
+                  "padding": 16,
+                  "children": [
+                    {
+                      "id": "ukRdp",
+                      "type": "ref",
+                      "ref": "HGCfv",
+                      "name": "Row 1",
+                      "descendants": {
+                        "GfZER": {
+                          "content": "Crate Digger's Crisis Level"
+                        },
+                        "cAJAG": {
+                          "content": "CivitaiRadio"
+                        },
+                        "esrnT": {
+                          "content": "12.4k"
+                        },
+                        "JzquJ": {
+                          "content": "3"
+                        },
+                        "gtccn": {
+                          "content": "1"
+                        },
+                        "I4Weg": {
+                          "content": "3:05"
+                        }
+                      }
+                    },
+                    {
+                      "id": "o6gkp",
+                      "type": "ref",
+                      "ref": "HGCfv",
+                      "name": "Row 2",
+                      "descendants": {
+                        "GfZER": {
+                          "content": "Chrome Horizon"
+                        },
+                        "cAJAG": {
+                          "content": "neonwave"
+                        },
+                        "esrnT": {
+                          "content": "980"
+                        },
+                        "JzquJ": {
+                          "content": "12"
+                        },
+                        "gtccn": {
+                          "content": "4"
+                        },
+                        "I4Weg": {
+                          "content": "2:44"
+                        }
+                      }
+                    },
+                    {
+                      "id": "Adui5",
+                      "type": "ref",
+                      "ref": "HGCfv",
+                      "name": "Row 3",
+                      "descendants": {
+                        "GfZER": {
+                          "content": "Needle Drop Blues"
+                        },
+                        "cAJAG": {
+                          "content": "lofi_lou"
+                        },
+                        "esrnT": {
+                          "content": "0"
+                        },
+                        "JzquJ": {
+                          "content": "0"
+                        },
+                        "gtccn": {
+                          "content": "0"
+                        },
+                        "I4Weg": {
+                          "content": "3:10"
+                        }
+                      }
+                    },
+                    {
+                      "id": "BJ7JS",
+                      "type": "ref",
+                      "ref": "HGCfv",
+                      "name": "Row 4 · long username",
+                      "descendants": {
+                        "GfZER": {
+                          "content": "Neon Rain Over Shibuya Cro…"
+                        },
+                        "cAJAG": {
+                          "content": "xX_SynthwaveN…"
+                        },
+                        "I4Weg": {
+                          "content": "4:58"
+                        }
+                      }
                     }
                   ]
                 }

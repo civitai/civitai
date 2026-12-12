@@ -10,7 +10,16 @@ const POST = defineCaseDetailEndpoint({ summary: 'test', handler });
 
 const event = (tokenClient: string | undefined, method = 'POST') =>
   ({
-    locals: { tokenClient, user: tokenClient ? undefined : { id: 7 } },
+    locals: {
+      tokenClient,
+      tokenCredential:
+        tokenClient === 'case-detail'
+          ? 'MOD_CASE_DETAIL_TOKEN'
+          : tokenClient
+          ? 'MOD_INBOUND_TOKEN'
+          : undefined,
+      user: tokenClient ? undefined : { id: 7 },
+    },
     request: new Request('https://mod.test/api/cases/detail', {
       method,
       headers: { 'content-type': 'application/json' },

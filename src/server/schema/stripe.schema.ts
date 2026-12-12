@@ -20,7 +20,14 @@ export const createSubscribeSessionSchema = z.object({
   // buyer is dropped (purchase proceeds un-attributed). Never trusted to
   // mint earnings.
   blockAttribution: blockAttributionSchema.optional(),
+  // What the member was shown as due today for an in-place plan change (`previewSubscriptionChange`),
+  // in Stripe minor units. Ignored for a new Checkout.
+  confirmedAmountDue: z.number().int().nonnegative().optional(),
+  confirmedCurrency: z.string().optional(),
 });
+
+export type PreviewSubscriptionChangeInput = z.infer<typeof previewSubscriptionChangeSchema>;
+export const previewSubscriptionChangeSchema = z.object({ priceId: z.string() });
 
 export type CreateDonateSessionInput = z.infer<typeof createDonateSessionSchema>;
 export const createDonateSessionSchema = z.object({ returnUrl: z.string() });

@@ -1779,6 +1779,7 @@ model ModActivity {
   @@index([entityType, entityId, createdAt])
   @@index([userId, createdAt])
   @@index([createdAt])
+  @@index([activity, createdAt])
 }
 
 /// Which moderator is answering a Civitai Moderation thread, so two never reply at once. Expires
@@ -3225,6 +3226,21 @@ model AppBlock {
   currentVersionDeployedAt  DateTime? @map("current_version_deployed_at") @db.Timestamptz(6)
   repoUrl                   String?   @map("repo_url")
 
+  // The GitHub repository the app's OWNER linked: a personal API key can submit the app from that
+  // repository's GitHub Actions workflows (a verified OIDC token) and from nowhere else. GitHub's
+  // numeric ids (owner id too: a transfer keeps the repository id). Manual-apply and no-type (raw
+  // SQL only, in actions-repository-link.service.ts); migration
+  // `20280115120000_app_block_actions_repository_link`.
+  actionsRepositoryId              String?   @map("actions_repository_id") // @no-type
+  actionsRepositoryOwnerId         String?   @map("actions_repository_owner_id") // @no-type
+  actionsRepository                String?   @map("actions_repository") // @no-type
+  actionsRepositoryLinkedByUserId  Int?      @map("actions_repository_linked_by_user_id") // @no-type
+  actionsRepositoryLinkedAt        DateTime? @map("actions_repository_linked_at") @db.Timestamptz(6) // @no-type
+  // The artifact digest the app serves after its last successful live deploy (see
+  // `AppBlockPublishRequest.shippedArtifactDigest`). Manual-apply and no-type (raw SQL only, in
+  // artifact-digest.service.ts); migration `20280120120000_app_block_artifact_digest`.
+  currentArtifactDigest            String?   @map("current_artifact_digest") // @no-type
+
   // F-E E3 marketplace browse metadata — platform-controlled, mod-assigned at
   // review (NOT manifest/publisher fields, to avoid SEO gaming + the SDK/npm
   // cross-repo dep). ADDITIVE + manually applied (migration
@@ -3571,6 +3587,15 @@ model AppBlockPublishRequest {
   actionsRunWorkflowRef          String? @map("actions_run_workflow_ref") // @no-type
   actionsRunRepositoryVisibility String? @map("actions_run_repository_visibility") // @no-type
   actionsRunId                   String? @map("actions_run_id") // @no-type
+  // ARTIFACT DIGEST of the built output (`~/shared/utils/app-artifact-digest`): the latest passed
+  // review build's, the review commit it was built from, the one frozen at approve (write-once in
+  // the database) and the live build's. Recorded and compared, not enforced. Manual-apply and
+  // no-type (raw SQL only, in artifact-digest.service.ts); migration
+  // `20280120120000_app_block_artifact_digest`.
+  reviewedArtifactDigest         String? @map("reviewed_artifact_digest") // @no-type
+  reviewedArtifactSourceSha      String? @map("reviewed_artifact_source_sha") // @no-type
+  approvedArtifactDigest         String? @map("approved_artifact_digest") // @no-type
+  shippedArtifactDigest          String? @map("shipped_artifact_digest") // @no-type
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   assistantTrace        AppPublishRequestTrace?
@@ -5309,6 +5334,12 @@ model AppUserScopeGrant {
   /// 20271116180000). Read only through `readConfirmWithinLimit`, never in a shared grant
   /// select, so a database without it breaks no other grant read.
   confirmWithinLimitMaxJob Int? @map("confirm_within_limit_max_job")
+  /// The app version key (`publishStandingVersionKey`) the viewer opted in on to publish this
+  /// app's outputs to its shared grid without a per-publish confirm; NULL = not opted in. A new
+  /// approved version no longer matches, so the opt-in lapses. MANUALLY APPLIED (migration
+  /// 20280116190000). Read only by the publish-standing functions in scope-grant.service, never in
+  /// a shared grant select.
+  publishStandingVersion String? @map("publish_standing_version")
 
   @@unique([userId, appBlockId], map: "app_user_scope_grants_user_app_uniq")
   @@map("app_user_scope_grants")
@@ -6612,8 +6643,16 @@ model EventTurfFlagSticker {
 model EventTree {
   id         Int       @id @default(autoincrement())
   event      String
-  /// generating | ready | line | full | shipped | failed
+  /// generating | ready | line | full | private_open | private_full | shipped | failed
   status     String
+  /// line | private. A private tree is planted by `sponsorId` and filled by its members.
+  kind       String    @default("line")
+  sponsorId  Int?
+  inviteCode String?   @unique
+  /// The plant's charge key, so a retried plant finds the tree it already paid for.
+  plantKey   String?   @unique
+  plantedAt  DateTime?
+  refundedAt DateTime?
   /// The recipe that made it, as key@version.
   recipe     String
   /// The North Pole time band (dawn | day | dusk | night) its sky was generated for.
@@ -6621,7 +6660,7 @@ model EventTree {
   workflowId String?
   postId     Int?
   imageId    Int?      @unique
-  /// 0..2 while the tree is on the line (line or full); null otherwise.
+  /// 0..11 while the tree is on the line (line or full); null otherwise.
   slot       Int?
   failReason String?
   createdAt  DateTime  @default(now())
@@ -6631,8 +6670,21 @@ model EventTree {
   shippedAt  DateTime?
   /// Every ship side effect finished; the job repairs shipped trees without it.
   shipDoneAt DateTime?
+  members    EventTreeMember[]
 
   @@index([event, status])
+}
+
+/// A player invited to a private `EventTree`. The sponsor has a row too.
+model EventTreeMember {
+  treeId    Int
+  tree      EventTree @relation(fields: [treeId], references: [id], onDelete: Cascade)
+  userId    Int
+  joinedAt  DateTime  @default(now())
+  removedAt DateTime?
+
+  @@id([treeId, userId])
+  @@index([userId])
 }
 
 /// `track` is TEXT behind a CHECK constraint, not an enum, so adding a track needs no deploy-first enum migration.
@@ -7532,8 +7584,8 @@ model Bounty {
   user                    User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
   name                    String // Locked after created
   description             String
-  startsAt                DateTime        @db.Date
-  expiresAt               DateTime        @db.Date // Locked after created
+  startsAt                DateTime
+  expiresAt               DateTime // Locked after created
   createdAt               DateTime        @default(now())
   updatedAt               DateTime        @updatedAt
   details                 Json?
@@ -8447,6 +8499,20 @@ model ImageCdnHardDelete {
   @@index([url])
 }
 
+/// A CDN edge purge that failed after a retraction, kept so the cdn-access-sync job can send exactly
+/// those urls again. Written by `purgeRetractedEdge`, drained by `retryRetractedEdgePurges`.
+model RetractedEdgePurgeRetry {
+  id            Int      @id @default(autoincrement())
+  imageKey      String
+  urls          String[]
+  by            String
+  attempts      Int      @default(0)
+  nextAttemptAt DateTime @default(now())
+  createdAt     DateTime @default(now())
+
+  @@index([nextAttemptAt])
+}
+
 /// The user an upload key's issue record named, kept when the key is saved as shop artwork so the
 /// proof outlives the record. Written only by `assertShopArtworkKeysIssued`.
 model ShopArtworkKeyOwner {
@@ -8966,6 +9032,9 @@ model Track {
   /// The waveform the player draws: `SONG_WAVEFORM_PEAKS` levels (0-255) from the orchestrator's
   /// audioPeaks step. Empty until a viewer's request has measured them.
   peaks        Int[]   @default([]) @db.SmallInt
+  /// The orchestrator's musicTagging output (Discogs genres and styles with scores), kept raw so the
+  /// genre suggestions and tag thresholds can change without tagging again. Null until tagged.
+  musicTags    Json?
 }
 
 model ScanLabelVote {

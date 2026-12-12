@@ -32,10 +32,8 @@ const key = (apiKeyType: string | undefined, tokenScope = TokenScope.Full) => ({
   tokenScope,
 });
 
-const allowed: [string, Record<string, unknown>][] = [
-  ['a browser session', {}],
-  ['a full-scope personal API key', key('User')],
-];
+// Managing connected apps needs a browser session.
+const allowed: [string, Record<string, unknown>][] = [['a browser session', {}]];
 
 const refused: [string, Record<string, unknown>][] = [
   ['a full-scope System key', key('System')],
@@ -85,6 +83,31 @@ describe.each(procedures)('oauthConsent.$name credential requirements', (procedu
         message: 'This action requires a signed-in session or a full-access personal API key.',
       })
     );
+    expect(dbMock.dbWrite.oauthConsent.findUnique).not.toHaveBeenCalled();
+  });
+
+  // A personal API key, Full included, may not raise a connected app's limit or revoke it.
+  it('refuses a full-scope personal API key, pointing at the website', async () => {
+    await expect(procedure.call(createCaller(ctx(key('User'))))).rejects.toThrow(
+      expect.objectContaining({
+        code: 'FORBIDDEN',
+        message:
+          "Personal API keys can't change or revoke connected apps. Sign in on the website to manage them.",
+      })
+    );
+    expect(dbMock.dbWrite.oauthConsent.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('refuses the `civitai login` token', async () => {
+    const cliToken = {
+      apiKeyId: 4,
+      apiKeyType: 'Access',
+      subject: { type: 'oauth', id: 'civitai-cli' },
+      tokenScope: TokenScope.Full | TokenScope.AppBlocksSubmit,
+    };
+    await expect(procedure.call(createCaller(ctx(cliToken)))).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
     expect(dbMock.dbWrite.oauthConsent.findUnique).not.toHaveBeenCalled();
   });
 });

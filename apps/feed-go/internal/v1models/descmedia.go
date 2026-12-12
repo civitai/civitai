@@ -25,7 +25,8 @@ import (
 // served as stored. Unread, unknown or stale it reads off, and the filter applies.
 const DescriptionMediaRawFlag = "model-description-media-raw"
 
-// A signed-in owner's page goes back to Node for the owner view; a moderator never reaches this
+// A signed-in owner's page goes back to Node for the owner view, unless Config.ServeDescriptionOwner
+// answers it (ownerDescription) and the owner view is decided here; a moderator never reaches this
 // filter (ListViewer).
 var errDescriptionOwner = fallback.New("v1-models-description-owner")
 
@@ -160,7 +161,9 @@ func servedDescription(r *rawItem, browsingLevel int) (*string, string, int) {
 }
 
 // filterDescriptions applies the reader filter to each item's served description, in place, unless
-// the raw flag is on. One statement for the page, only when a description may hold media.
+// the raw flag is on; with Config.ServeDescriptionOwner the viewer's own items get the owner view
+// (ownerDescription) instead of the page's hand-back. One statement for the page, only when a
+// description may hold media.
 func (d *Deps) filterDescriptions(ctx context.Context, items []*rawItem, viewerID, browsingLevel int) error {
 	if d.DescriptionMediaRaw != nil && d.DescriptionMediaRaw() {
 		return nil
@@ -168,7 +171,7 @@ func (d *Deps) filterDescriptions(ctx context.Context, items []*rawItem, viewerI
 	var ids []int
 	for _, r := range items {
 		if text, _, _ := servedDescription(r, browsingLevel); text != nil && mayHoldDescriptionMedia(*text) {
-			if viewerID != 0 && r.row.UserID == viewerID {
+			if isOwnItem(r, viewerID) && !d.Config.ServeDescriptionOwner {
 				return errDescriptionOwner
 			}
 			ids = append(ids, r.row.ID)
@@ -208,10 +211,22 @@ func (d *Deps) filterDescriptions(ctx context.Context, items []*rawItem, viewerI
 				linked = append(linked, img)
 			}
 		}
+		if isOwnItem(r, viewerID) {
+			owned, decided := ownerDescription(*text, linked)
+			if !decided {
+				return errDescriptionOwner
+			}
+			*text = owned
+			continue
+		}
 		*text = readerDescription(*text, linked, r.row.UserID, cap, d.imageHost())
 	}
 	return nil
 }
+
+// isOwnItem is servedModelDescriptions' `isOwner`: `viewer.userId !== undefined && viewer.userId ===
+// item.ownerId` (a signed-out page has no viewer: viewerID 0).
+func isOwnItem(r *rawItem, viewerID int) bool { return viewerID != 0 && r.row.UserID == viewerID }
 
 // imageHost is the configured image location's host, lower-cased ("" when unset or unparsed).
 func (d *Deps) imageHost() string {
@@ -265,14 +280,14 @@ func readerDescription(text string, linked []descriptionImage, ownerID, browsing
 		}
 		return true
 	}
-	mediumKept := func(src string) bool {
+	mediumKept := func(_, src string, _ []byte) bool {
 		uuids := uuidsInForms(src)
 		if len(uuids) == 0 || !allKept(uuids) || namesWithheldURL(src) {
 			return false
 		}
 		return uuidPattern.FindString(src) == src || isDescriptionImageURL(src, imageHost)
 	}
-	stripHref := func(href string) bool {
+	stripHref := func(href string, _ []byte) bool {
 		if namesWithheldURL(href) {
 			return true
 		}
@@ -294,9 +309,11 @@ func readerDescription(text string, linked []descriptionImage, ownerID, browsing
 	return filter(text, 0)
 }
 
-// filterMarkup drops each img and edge-media mediumKept refuses, and each href stripHref names. The
-// text of a rawTextElements element goes through rawText.
-func filterMarkup(text string, mediumKept, stripHref func(string) bool, rawText func(string) string) string {
+// filterMarkup drops each img and edge-media mediumKept refuses (given the tag name, its `src` or
+// `url`, and the tag as written), and each href stripHref names. The text of a rawTextElements element
+// goes through rawText.
+func filterMarkup(text string, mediumKept func(tag, src string, raw []byte) bool, stripHref func(href string, raw []byte) bool,
+	rawText func(string) string) string {
 	var out bytes.Buffer
 	z := xhtml.NewTokenizer(strings.NewReader(text))
 	skipDepth := 0 // inside an edge-media being removed
@@ -341,18 +358,18 @@ func filterMarkup(text string, mediumKept, stripHref func(string) bool, rawText 
 		}
 		switch tok.Data {
 		case "img":
-			if !mediumKept(attr(tok, "src")) {
+			if !mediumKept("img", attr(tok, "src"), raw) {
 				continue
 			}
 		case "edge-media":
-			if !mediumKept(attr(tok, "url")) {
+			if !mediumKept("edge-media", attr(tok, "url"), raw) {
 				if tt == xhtml.StartTagToken {
 					skipDepth = 1
 				}
 				continue
 			}
 		case "a":
-			if href, ok := attrOK(tok, "href"); ok && stripHref(href) {
+			if href, ok := attrOK(tok, "href"); ok && stripHref(href, raw) {
 				out.WriteString(tagWithout(tok, "href"))
 				continue
 			}

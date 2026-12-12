@@ -219,9 +219,10 @@
         "username": "artist_two",
         "isModerator": false,
         "bannedAt": null,
-        "tier": null
+        "tier": null,
+        "showNsfw": true
       },
-      "packed": "3gAFomlkzQPqqHVzZXJuYW1lqmFydGlzdF90d2+raXNNb2RlcmF0b3LCqGJhbm5lZEF0wKR0aWVywA=="
+      "packed": "3gAGomlkzQPqqHVzZXJuYW1lqmFydGlzdF90d2+raXNNb2RlcmF0b3LCqGJhbm5lZEF0wKR0aWVywKhzaG93TnNmd8M="
     },
     "model:gallery-settings:5001": {
       "raw": "{\"hiddenTags\":[],\"hiddenUsers\":[{\"id\":1009,\"username\":\"hidden_nine\"}],\"hiddenImages\":{\"6001\":[8099]},\"level\":31,\"pinnedPosts\":{},\"creatorHiddenUserIds\":[],\"sfwHeld\":false}"

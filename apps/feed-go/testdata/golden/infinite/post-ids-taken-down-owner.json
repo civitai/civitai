@@ -224,9 +224,10 @@
         "username": "artist_one",
         "isModerator": false,
         "bannedAt": null,
-        "tier": null
+        "tier": null,
+        "showNsfw": true
       },
-      "packed": "3gAFomlkzQPpqHVzZXJuYW1lqmFydGlzdF9vbmWraXNNb2RlcmF0b3LCqGJhbm5lZEF0wKR0aWVywA=="
+      "packed": "3gAGomlkzQPpqHVzZXJuYW1lqmFydGlzdF9vbmWraXNNb2RlcmF0b3LCqGJhbm5lZEF0wKR0aWVywKhzaG93TnNmd8M="
     },
     "model:gallery-settings:5003": {
       "raw": "{\"none\":true,\"hiddenTags\":[],\"hiddenUsers\":[],\"hiddenImages\":{},\"pinnedPosts\":{}}"

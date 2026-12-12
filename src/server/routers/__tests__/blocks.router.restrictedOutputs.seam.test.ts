@@ -92,13 +92,20 @@ vi.mock('~/server/services/blocks/user-app-surface.service', () => ({
 }));
 vi.mock('~/server/services/user.service', () => ({ getUserById: mockGetUserById }));
 /** The media-serve flag, off unless a test turns it on. */
-const servingFlag = vi.hoisted(() => ({ on: false }));
-vi.mock('~/server/flipt/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof FliptClient>()),
-  ensureFliptInitialized: async () => undefined,
-  isFliptSync: (flag: string) =>
-    flag === 'app-blocks-workflow-media-serve' ? servingFlag.on : false,
-}));
+const servingFlag = vi.hoisted(() => ({ on: false, brake: true }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const orig = await importOriginal<typeof FliptClient>();
+  return {
+    ...orig,
+    ensureFliptInitialized: async () => undefined,
+    readFliptBoolean: ((flag, ...rest) =>
+      flag === orig.FLIPT_FEATURE_FLAGS.APP_BLOCKS_IMPERSONATION
+        ? Promise.resolve(servingFlag.brake)
+        : orig.readFliptBoolean(flag, ...rest)) as typeof orig.readFliptBoolean,
+    isFliptSync: (flag: string) =>
+      flag === 'app-blocks-workflow-media-serve' ? servingFlag.on : false,
+  };
+});
 vi.mock('~/server/auth/session-client', () => ({
   sessionClient: { getSessionUserById: (...args: unknown[]) => mockGetSessionUser(...args) },
 }));
@@ -126,7 +133,7 @@ import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constant
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
-/** queryAppWorkflows / cancelAppWorkflow also name an available output's kind (all images here). */
+/** Every read names an available output's kind (all images here). */
 const withImageKind = (outputs: readonly object[]) =>
   outputs.map((output) => ('url' in output ? { ...output, kind: 'image' } : output));
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
@@ -305,7 +312,7 @@ describe.each(CASES)('restricted outputs never reach %s', (_label, maxBrowsingLe
   it('pollWorkflow and cancelWorkflow: outputs keeps the position; imageUrls drops it', async () => {
     for (const procedure of ['pollWorkflow', 'cancelWorkflow'] as const) {
       const { snapshot } = await READS[procedure]();
-      expect(snapshot.outputs).toStrictEqual(EXPECTED_OUTPUTS);
+      expect(snapshot.outputs).toStrictEqual(withImageKind(EXPECTED_OUTPUTS));
       expect(snapshot.imageUrls).toStrictEqual([OK_A, OK_B]);
     }
   });
@@ -422,9 +429,9 @@ describe('🔴 F1 — an output still being rated is held, and naming it is refu
   it('pollWorkflow holds it: no url, ratingPending set', async () => {
     const { snapshot } = await READS.pollWorkflow();
     expect(snapshot.outputs).toStrictEqual([
-      { url: OK_A, nsfwLevel: 'pg' },
+      { url: OK_A, nsfwLevel: 'pg', kind: 'image' },
       { pending: true },
-      { url: OK_B, nsfwLevel: 'pg13' },
+      { url: OK_B, nsfwLevel: 'pg13', kind: 'image' },
     ]);
     expect(snapshot.ratingPending).toBe(true);
     // The orchestrator says succeeded; an app is told processing, so an old SDK keeps polling.
@@ -501,9 +508,9 @@ describe('CONTROL: the same workflow, mature content allowed', () => {
     const { snapshot } = await READS.pollWorkflow();
     expect(snapshot.imageUrls).toStrictEqual([OK_A, SECRET, OK_B]);
     expect(snapshot.outputs).toStrictEqual([
-      { url: OK_A, nsfwLevel: 'pg' },
-      { url: SECRET, nsfwLevel: 'r' },
-      { url: OK_B, nsfwLevel: 'pg13' },
+      { url: OK_A, nsfwLevel: 'pg', kind: 'image' },
+      { url: SECRET, nsfwLevel: 'r', kind: 'image' },
+      { url: OK_B, nsfwLevel: 'pg13', kind: 'image' },
     ]);
   });
 });
@@ -563,7 +570,7 @@ describe("🔴 every read and publish judges outputs at the viewer's own level",
     it('pollWorkflow and cancelWorkflow', async () => {
       for (const procedure of ['pollWorkflow', 'cancelWorkflow'] as const) {
         const { snapshot } = await READS[procedure]();
-        expect(snapshot.outputs).toStrictEqual(expected);
+        expect(snapshot.outputs).toStrictEqual(withImageKind(expected));
         expect(snapshot.imageUrls).toStrictEqual(urls);
       }
     });
@@ -936,5 +943,35 @@ describe('publishGenerationOutputs with items: several workflows under one conse
   ])('refuses %s', async (_label, input) => {
     await expect(publish(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockGetWorkflow).not.toHaveBeenCalled();
+  });
+});
+
+describe('publishGenerationOutputs — a staff act-as token, re-checked at use', () => {
+  const MOD = 5;
+  beforeEach(() => {
+    servingFlag.brake = true;
+    setEnv({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [VIEWER] });
+    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue({ app: { userId: VIEWER } } as never);
+    mockVerifyBlockToken.mockResolvedValue(
+      validClaims({
+        maxBrowsingLevel: sfwBrowsingLevelsFlag,
+        impersonatedBy: MOD,
+        staffActAs: true,
+        impExp: Date.now() + 600_000,
+        impId: 'i',
+      })
+    );
+  });
+  const publish = () =>
+    caller({ id: VIEWER }).publishGenerationOutputs({ blockToken: 'tok', workflowId: OWN_ID });
+
+  it('publishes with the brake on, and is refused once it is turned off', async () => {
+    await expect(publish()).resolves.toEqual({ imageIds: [701, 702] });
+    servingFlag.brake = false;
+    await expect(publish()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('staff_act_as_cap'),
+    });
+    expect(mockPersistBlockWorkflowOutputImage).toHaveBeenCalledTimes(2);
   });
 });

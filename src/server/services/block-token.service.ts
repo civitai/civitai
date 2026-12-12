@@ -145,6 +145,8 @@ export function getBlockTokenVerificationKeysByKid(): Map<string, KeyObject> {
 
 export interface SignBlockTokenInput {
   userId: number | null; // null → anonymous viewer
+  /** A moderator's impersonation of `userId`; the token ends no later than it does. */
+  impersonation?: { impersonatedBy: number; impExp: number; impId: string; staffActAs?: true };
   blockId: string;
   appId: string;
   /**
@@ -295,6 +297,8 @@ export interface SignBlockTokenInput {
    * never with `runner`, `dev`, `reviewRunForReal` or `privateRun` (the verifier refuses those too).
    */
   delegate?: { clientId: string };
+  /** The app version the page's frame loaded; see `BlockTokenClaims.runningVersionSha`. */
+  runningVersionSha?: string | null;
 }
 
 export interface SignBlockTokenResult {
@@ -369,7 +373,20 @@ export class BlockTokenService {
       : input.scopes.some(isSettingsScope)
       ? BLOCK_TOKEN_LIFETIMES_SECONDS.settings
       : BLOCK_TOKEN_LIFETIMES_SECONDS.default;
-    const exp = iat + lifetime;
+    const exp = input.impersonation
+      ? Math.min(iat + lifetime, Math.floor(input.impersonation.impExp / 1000))
+      : iat + lifetime;
+    if (
+      input.impersonation &&
+      (input.userId == null ||
+        exp <= iat ||
+        input.runner !== undefined ||
+        input.delegate !== undefined ||
+        input.dev === true ||
+        input.reviewRunForReal === true)
+    ) {
+      throw new Error('block token: an impersonated token needs a user, time left and no other kind');
+    }
     // Built through the shared encoder rather than open-coded. This template used to be
     // written here AND in `block-revocation.service` (whose docblock claimed to be "THE
     // ONE PLACE this format is written on the WRITE side" while this line existed), and
@@ -411,6 +428,9 @@ export class BlockTokenService {
     if (input.domain != null) {
       claims.domain = input.domain;
     }
+    if (input.runningVersionSha !== undefined) {
+      claims.runningVersionSha = input.runningVersionSha;
+    }
     // DEV marker — stamped ONLY for dev:live tokens. The verifier reads this
     // (after signature + iss/aud/exp validation) to pick the per-token-type
     // max-age cap (4h for dev, 15min otherwise). Stamped only when explicitly
@@ -434,6 +454,12 @@ export class BlockTokenService {
     // Stamped only when explicitly true so a normal token never carries it.
     if (input.reviewRunForReal === true) {
       claims.reviewRunForReal = true;
+    }
+    if (input.impersonation) {
+      claims.impersonatedBy = input.impersonation.impersonatedBy;
+      claims.impExp = input.impersonation.impExp;
+      claims.impId = input.impersonation.impId;
+      if (input.impersonation.staffActAs === true) claims.staffActAs = true;
     }
     // 🔴 THE `privateRun` + `dev` COMBINATION IS REFUSED AT THE SIGNER, NOT WARNED
     // ABOUT IN A COMMENT. The input docblock declares this a MUST-NEVER because

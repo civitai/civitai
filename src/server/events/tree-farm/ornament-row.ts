@@ -19,6 +19,9 @@ export const ornamentCosmeticSql = (c: Prisma.Sql = Prisma.raw('c')) =>
 export const stickerOrnamentSql = () =>
   Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}`;
 
+/** `Placement.data[AUTO_HUNG_KEY] = true` marks a hang Civchan made for its placer. */
+export const AUTO_HUNG_KEY = 'autoHung';
+
 /**
  * The `Placement.data` an ornament is written with. `waiver: 'event'` is what keeps it out of the
  * free sticker allowance and the team remix waiver (placement-count-predicates.ts).
@@ -28,6 +31,7 @@ export const ornamentPlacementData = (o: {
   pose: Omit<StickerPlacementInput, 'cosmeticId'>;
   comment?: string;
   treeId: number;
+  autoHung?: boolean;
 }) => ({
   cosmeticId: o.cosmeticId,
   ...normalizeStickerPlacement(o.pose),
@@ -35,6 +39,7 @@ export const ornamentPlacementData = (o: {
   waiver: EVENT_WAIVER,
   event: TREE_FARM_2026_EVENT,
   treeId: o.treeId,
+  ...(o.autoHung ? { [AUTO_HUNG_KEY]: true } : {}),
 });
 
 /** A Placement `p` that is an ornament on the tree image: what fills a tree. */

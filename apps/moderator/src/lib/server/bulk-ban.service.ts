@@ -1,7 +1,10 @@
-import { sql } from '@civitai/db/kysely';
+import type { Kysely } from 'kysely';
+import { sql, type RawBuilder } from '@civitai/db/kysely';
+import type { DB } from '@civitai/db-schema/kysely';
 import { dbRead } from './db';
 import { getClickhouse } from './clickhouse';
 import { clickhouseDate } from './clickhouse-date';
+import { escapeLike } from './like';
 import { accountStatus, usersByIds, type AccountStatus } from './users.service';
 
 // Retool's Bulk Ban. Two halves: a preflight + ban loop, and the ban-evasion queries that build the
@@ -85,50 +88,199 @@ export async function getEmailDomains(userIds: number[]): Promise<DomainCluster[
     .map((r) => ({ domain: r.domain, accounts: Number(r.accounts) }));
 }
 
-export type DomainAccount = { id: number; username: string | null; email: string | null };
+/** A Bulk Ban domain row. The same five fields `getBanCandidates` shows this grant for a pasted id. */
+export type DomainAccount = BanCandidate;
 
-/** As on `IpAccounts`: the count the panel shows must be the domains' own, not the page size. */
-export type DomainAccounts = { accounts: DomainAccount[]; total: number };
+export type DomainSearch = {
+  domains: string[];
+  /** false hides banned and deleted accounts: the ones a list could not act on. */
+  includeBanned: boolean;
+  localPart?: string;
+  usernamePrefix?: string;
+  /** The last id of the previous page. */
+  before?: number | null;
+};
+
+export type DomainAccounts = {
+  accounts: DomainAccount[];
+  nextCursor: number | null;
+  /** Counted on the first page only (`null` after it), and only up to `DOMAIN_COUNT_CAP`. */
+  total: number | null;
+  totalCapped: boolean;
+};
+
+export type DomainSearchRefusal = { refused: string };
+
+export const DOMAIN_PAGE_SIZE = 100;
+export const DOMAIN_MAX_DOMAINS = 5;
+export const DOMAIN_MIN_TERM = 3;
+/** "Select all matching" adds at most what `banAll` accepts in one run. */
+export const DOMAIN_SELECT_ALL_CAP = 1000;
+const DOMAIN_COUNT_CAP = 10_000;
+/** Every lookup query runs under it. A domain with millions of accounts and a loose filter is the case. */
+export const DOMAIN_SEARCH_TIMEOUT_MS = 5_000;
+
+export const DOMAIN_TIMEOUT_MESSAGE =
+  'The search took too long. Narrow it: add a longer local part, or search a smaller domain.';
 
 /**
- * Retool's `query15` — the domain twin of `getAccountsOnIps`, and the reason `getEmailDomains` is not
- * enough on its own: that one is scoped to the ids already pasted, so it can only ever COUNT a ring,
- * never grow one. This takes a domain and returns accounts not yet on the list.
+ * 🔴 These two expressions are matched character-for-character by the indexes in
+ * `20280115120000_user_email_domain_lookup_indexes`: an expression index is used only when the
+ * predicate's text is the indexed text. Reword either one and the lookup seq-scans `User`.
+ */
+const DOMAIN_SQL = sql<string>`lower(substring(email from '@(.+)$'))`;
+const LOCAL_PART_SQL = sql<string>`regexp_replace(lower(split_part(split_part(email, '@', 1), '+', 1)), '[._-]', '', 'g')`;
+
+export const normalizeDomain = (d: string) => d.trim().replace(/^@/, '').toLowerCase();
+
+/** The input side of `LOCAL_PART_SQL`: lower, cut at the first `+`, then drop `.`, `-` and `_`. */
+export const normalizeLocalPart = (s: string) =>
+  s.trim().split('@')[0].split('+')[0].toLowerCase().replace(/[._-]/g, '');
+
+const prefixLike = (term: string) => `${escapeLike(term)}%`;
+
+// 57014 is also a manual cancel or a client abort; only the timeout's message means "too broad".
+const isStatementTimeout = (e: unknown) =>
+  (e as { code?: string }).code === '57014' &&
+  ((e as { message?: string }).message ?? '').includes('statement timeout');
+
+/** Checks the input before any query runs. A string is the refusal to show. */
+export function validateDomainSearch(input: DomainSearch): DomainSearch | DomainSearchRefusal {
+  const domains = [...new Set(input.domains.map(normalizeDomain).filter(Boolean))];
+  if (!domains.length) return { refused: 'Enter an email domain.' };
+  if (domains.length > DOMAIN_MAX_DOMAINS)
+    return { refused: `Search at most ${DOMAIN_MAX_DOMAINS} domains at once.` };
+  if (domains.some((d) => !/^[a-z0-9.-]+\.[a-z0-9-]+$/.test(d)))
+    return { refused: 'That is not an email domain.' };
+
+  const localPart = input.localPart ? normalizeLocalPart(input.localPart) : '';
+  const usernamePrefix = input.usernamePrefix?.trim().toLowerCase() ?? '';
+  if (input.localPart?.trim() && localPart.length < DOMAIN_MIN_TERM)
+    return {
+      refused: `The local part needs at least ${DOMAIN_MIN_TERM} characters once dots, dashes, underscores and anything after + are removed.`,
+    };
+  if (usernamePrefix && usernamePrefix.length < DOMAIN_MIN_TERM)
+    return { refused: `The username prefix needs at least ${DOMAIN_MIN_TERM} characters.` };
+
+  return {
+    domains,
+    includeBanned: input.includeBanned,
+    localPart: localPart || undefined,
+    usernamePrefix: usernamePrefix || undefined,
+    before: input.before ?? null,
+  };
+}
+
+/**
+ * The predicates a domain branch carries, shared by the page and the count so the count can never
+ * describe a different set from the list.
  *
- * Already-banned accounts are excluded, matching Retool — the output is a candidate list, not a census.
- * That is the deliberate difference from `getAccountsOnIps`, which marks them instead: this one grows a
- * list to act on, that one is also read to see whether a ring has been actioned before.
+ * Username prefix has no index of its own: `User_username_key` is a btree on citext under the
+ * database collation, which Postgres cannot use for a `LIKE` prefix. It rides on the domain (or
+ * local-part) index as a filter, and the statement timeout turns a too-broad one into a message.
+ */
+function branchFilters(s: DomainSearch, domain: RawBuilder<unknown>) {
+  const where = [sql`${DOMAIN_SQL} = ${domain}`];
+  if (!s.includeBanned) where.push(sql`"bannedAt" IS NULL AND "deletedAt" IS NULL`);
+  if (s.localPart) where.push(sql`${LOCAL_PART_SQL} LIKE ${prefixLike(s.localPart)}`);
+  if (s.usernamePrefix) where.push(sql`lower(username::text) LIKE ${prefixLike(s.usernamePrefix)}`);
+  return where;
+}
+
+async function runDomainPage(
+  db: Kysely<DB>,
+  s: DomainSearch,
+  limit: number
+): Promise<DomainAccount[]> {
+  const where = branchFilters(s, sql`d.domain`);
+  if (s.before) where.push(sql`id < ${s.before}`);
+  // One branch per domain so each walks its own (domain, id DESC) range in index order and stops at
+  // `limit` rows; keyset on `id`, never OFFSET, so a page is the same rows however deep it is.
+  const { rows } = await sql<DomainAccount>`
+    SELECT u.id, u.username, u.email, u."bannedAt", u."deletedAt"
+    FROM unnest(${s.domains}::text[]) AS d(domain)
+    CROSS JOIN LATERAL (
+      SELECT id, username, email, "bannedAt", "deletedAt"
+      FROM "User"
+      WHERE ${sql.join(where, sql` AND `)}
+      ORDER BY id DESC
+      LIMIT ${limit}
+    ) u
+    ORDER BY u.id DESC
+    LIMIT ${limit}
+  `.execute(db);
+  return rows;
+}
+
+async function countDomain(db: Kysely<DB>, s: DomainSearch): Promise<number> {
+  const { rows } = await sql<{ total: string }>`
+    SELECT count(*) AS total FROM (
+      SELECT 1 FROM unnest(${s.domains}::text[]) AS d(domain)
+      CROSS JOIN LATERAL (
+        SELECT 1 FROM "User" WHERE ${sql.join(branchFilters(s, sql`d.domain`), sql` AND `)}
+        LIMIT ${DOMAIN_COUNT_CAP + 1}
+      ) x
+      LIMIT ${DOMAIN_COUNT_CAP + 1}
+    ) t
+  `.execute(db);
+  return Number(rows[0]?.total ?? 0);
+}
+
+const inLookupTransaction = <T>(fn: (trx: Kysely<DB>) => Promise<T>) =>
+  dbRead
+    .transaction()
+    .setAccessMode('read only')
+    .execute(async (trx) => {
+      await sql.raw(`SET LOCAL statement_timeout = ${DOMAIN_SEARCH_TIMEOUT_MS}`).execute(trx);
+      return fn(trx);
+    });
+
+/**
+ * Retool's `query15`, grown into a census: every account on a domain, newest first, banned and
+ * deleted ones included and marked unless `includeBanned` is off. It pages by keyset because marking
+ * means the list never drains as it is worked (see `getAccountsOnIps`), so without a cursor the rest
+ * of a large domain is unreachable.
  *
- * The domain expression and both null checks are matched character-for-character by
- * `User_email_domain_idx`; reword any of the three and this seq-scans `User` again.
+ * Takes a search `validateDomainSearch` returned. A statement timeout comes back as a refusal, never
+ * as rows from a partial scan; any other failure throws.
  */
 export async function getAccountsOnDomains(
-  domains: string[],
-  limit = 500
-): Promise<DomainAccounts> {
-  const cleaned = domains.map((d) => d.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
-  if (!cleaned.length) return { accounts: [], total: 0 };
+  s: DomainSearch
+): Promise<DomainAccounts | DomainSearchRefusal> {
+  try {
+    return await inLookupTransaction(async (trx) => {
+      const rows = await runDomainPage(trx, s, DOMAIN_PAGE_SIZE + 1);
+      const accounts = rows.slice(0, DOMAIN_PAGE_SIZE);
+      const total = s.before ? null : await countDomain(trx, s);
+      return {
+        accounts,
+        nextCursor: rows.length > DOMAIN_PAGE_SIZE ? accounts[accounts.length - 1].id : null,
+        total: total === null ? null : Math.min(total, DOMAIN_COUNT_CAP),
+        totalCapped: total !== null && total > DOMAIN_COUNT_CAP,
+      };
+    });
+  } catch (e) {
+    if (isStatementTimeout(e)) return { refused: DOMAIN_TIMEOUT_MESSAGE };
+    throw e;
+  }
+}
 
-  // Both queries must carry the same three predicates verbatim, or the count describes a different
-  // set from the list — and the index stops covering whichever one drifted.
-  const scoped = dbRead
-    .selectFrom('User')
-    .where(sql<string>`lower(substring(email from '@(.+)$'))`, 'in', cleaned)
-    .where('bannedAt', 'is', null)
-    .where('deletedAt', 'is', null);
-
-  const [accounts, totals] = await Promise.all([
-    scoped
-      .select(['id', 'username', 'email'])
-      // Newest first, for the reason spelled out on `getAccountsOnIps`: ids ascend with age, so
-      // `orderBy('id')` spent the cap on the oldest accounts a disposable domain ever registered.
-      .orderBy('id', 'desc')
-      .limit(limit)
-      .execute(),
-    scoped.select(({ fn }) => fn.countAll<string>().as('total')).executeTakeFirst(),
-  ]);
-
-  return { accounts, total: Number(totals?.total ?? 0) };
+/** "Select all matching": the bannable ids on the search, newest first, up to one `banAll` run. */
+export async function getBannableIdsOnDomains(
+  s: DomainSearch
+): Promise<{ ids: number[]; more: boolean } | DomainSearchRefusal> {
+  try {
+    const rows = await inLookupTransaction((trx) =>
+      runDomainPage(trx, { ...s, includeBanned: false, before: null }, DOMAIN_SELECT_ALL_CAP + 1)
+    );
+    return {
+      ids: rows.slice(0, DOMAIN_SELECT_ALL_CAP).map((r) => r.id),
+      more: rows.length > DOMAIN_SELECT_ALL_CAP,
+    };
+  } catch (e) {
+    if (isStatementTimeout(e)) return { refused: DOMAIN_TIMEOUT_MESSAGE };
+    throw e;
+  }
 }
 
 export type Tipper = { userId: number; tips: number; total: number };

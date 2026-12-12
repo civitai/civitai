@@ -134,8 +134,13 @@ vi.mock('~/server/services/blocks/apps-pipeline.service', () => ({
 vi.mock('~/server/services/blocks/agent-review.service', () => ({
   deleteAgentReviewResources: mockDeleteAgentReviewResources,
 }));
+const { bundleS3 } = vi.hoisted(() => ({
+  bundleS3: { send: vi.fn(async (): Promise<unknown> => ({})) },
+}));
 vi.mock('~/utils/bundle-s3', () => ({
   deleteStagedBundle: mockDeleteStagedBundle,
+  getBundleBucket: () => 'bundles',
+  getBundleS3Client: () => bundleS3,
 }));
 vi.mock('~/server/services/apps/storage-provision.service', () => ({
   AppStorageProvisioner: {
@@ -154,6 +159,7 @@ import {
   withdrawRequest,
   parseReviewDetail,
   releaseSettledBuildSlot,
+  reviewRepoHoldsRequestBundle,
 } from '~/server/services/blocks/publish-request.service';
 import { MAX_CONCURRENT_REVIEW_BUILDS } from '~/server/services/blocks/review-autodeploy.service';
 import { matches, type Where } from './prisma-where.fixture';
@@ -1740,5 +1746,53 @@ describe('previewRequest — rebuild unpublishes the replaced shared-server prev
     expect(result.sha).toBe(SHA);
     expect(mockTriggerReviewBuild).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+  });
+});
+
+// First-party auto-approve: the approve ships the stored bundle, so an unattended
+// approve needs the in-review HEAD, which the preview and agent review read, to hold exactly it.
+describe('reviewRepoHoldsRequestBundle', () => {
+  const zipOf = async (files: Record<string, string>) => {
+    const JSZip = (await import('jszip')).default;
+    const zip = new JSZip();
+    for (const [path, body] of Object.entries(files)) zip.file(path, body);
+    return zip.generateAsync({ type: 'uint8array' });
+  };
+  const serveBundle = (bytes: Uint8Array) =>
+    bundleS3.send.mockResolvedValue({ Body: { transformToByteArray: async () => bytes } });
+  const BUNDLE = { 'block.manifest.json': '{"id":"my-app"}', 'index.html': '<html></html>' };
+  const req = { slug: 'my-app', bundleKey: 'bundles/my-app/1.3.0.zip' };
+
+  beforeEach(() => mockListRepoTree.mockReset());
+
+  it('HEAD holds exactly the bundle: true', async () => {
+    serveBundle(await zipOf(BUNDLE));
+    mockListRepoTree.mockResolvedValue(matchingReviewTree());
+    await expect(reviewRepoHoldsRequestBundle(req)).resolves.toBe(true);
+    expect(mockListRepoTree).toHaveBeenCalledWith('my-app', 'main', 'civitai-apps-review');
+  });
+
+  it('🔴 HEAD moved after the review (one file differs): false', async () => {
+    serveBundle(await zipOf(BUNDLE));
+    const tree = matchingReviewTree();
+    tree.set('index.html', '0'.repeat(40));
+    mockListRepoTree.mockResolvedValue(tree);
+    await expect(reviewRepoHoldsRequestBundle(req)).resolves.toBe(false);
+  });
+
+  it('🔴 HEAD has a file the bundle lacks: false', async () => {
+    serveBundle(await zipOf(BUNDLE));
+    mockListRepoTree.mockResolvedValue(matchingReviewTree().set('extra.js', '1'.repeat(40)));
+    await expect(reviewRepoHoldsRequestBundle(req)).resolves.toBe(false);
+  });
+
+  it('🔴 the comparison cannot be computed (tree or bundle unreadable, no bundle): false', async () => {
+    serveBundle(await zipOf(BUNDLE));
+    mockListRepoTree.mockRejectedValue(new Error('forgejo 502'));
+    await expect(reviewRepoHoldsRequestBundle(req)).resolves.toBe(false);
+    mockListRepoTree.mockResolvedValue(matchingReviewTree());
+    bundleS3.send.mockRejectedValue(new Error('NoSuchKey'));
+    await expect(reviewRepoHoldsRequestBundle(req)).resolves.toBe(false);
+    await expect(reviewRepoHoldsRequestBundle({ ...req, bundleKey: '' })).resolves.toBe(false);
   });
 });

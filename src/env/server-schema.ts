@@ -160,6 +160,25 @@ export const serverSchema = z
     // nothing and makes no Redis call.
     API_KEY_CLIENT_ACCOUNTS_THRESHOLD: optionalSignalThreshold(),
     API_KEY_REJECTED_CLIENT_THRESHOLD: optionalSignalThreshold(),
+    // The multi-account signal's window, in seconds: a whole number of minutes from one minute to one
+    // hour. Unset or empty keeps the shared one-hour window (client-address-window.ts).
+    API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS: z.preprocess(
+      (value) => (value === '' || value === null ? undefined : value),
+      z.coerce
+        .number()
+        .int()
+        .min(60)
+        .max(3600)
+        .refine((seconds) => seconds % 60 === 0, 'a whole number of minutes')
+        .optional()
+    ),
+    // The failed-API-key-authentication throttle (src/server/auth/api-key-auth-throttle.ts), read only
+    // while the `api-key-auth-throttle` flag is `shadow` or `enforce`. A source crossing its threshold
+    // of failed authentications within the window is throttled for the cooldown.
+    API_KEY_AUTH_FAILURE_IP_THRESHOLD: intString(1).default(30),
+    API_KEY_AUTH_FAILURE_NET_THRESHOLD: intString(1).default(100),
+    API_KEY_AUTH_FAILURE_WINDOW_SECONDS: intString(1).default(600),
+    API_KEY_AUTH_FAILURE_COOLDOWN_SECONDS: intString(1).default(1800),
     // On: an upload route answers 503 instead of handing out a key whose issue record could not
     // be written. Off: the key is handed out and the save-time ownership check decides.
     UPLOAD_KEY_REFUSE_UNRECORDED: zc.booleanString.default(false),
@@ -540,17 +559,23 @@ export const serverSchema = z
     // fails the WHOLE schema parse and the process refuses to boot. Turning a typo into an outage
     // is the opposite of what the fallback is for. '' is falsy, so it takes the fallback branch.
     MODERATOR_APP_INTERNAL_URL: z.union([z.url(), z.literal('')]).optional(),
-    // The narrow, inbound-only credential the moderator app accepts, and the one this app should
-    // present when calling it. OPTIONAL on purpose — see moderator-app.service.ts for why the
+    // The credential the moderator app accepts on the moderation actions this app calls (/api/mod/*),
+    // and the one this app presents when calling them. OPTIONAL on purpose — see moderator-app.service.ts for why the
     // fallback to WEBHOOK_TOKEN has to stay. (Named for the value, not for the direction of any one
     // caller: it is one secret, and the sibling jobs that call in already use this name.)
     MOD_INBOUND_TOKEN: z.string().optional(),
+    // Signs this app's moderator-app calls; the moderator app requires the signature on actions that
+    // name an acting moderator once it holds the same key.
+    MOD_ACTOR_SIGNING_KEY: z.string().optional(),
     // The moderator app's scoped credential for the public takedown request actions only. Unset, the
     // /requests pages say the forms are unavailable.
     MOD_CASES_TOKEN: z.string().optional(),
     // The moderator app's credential for reading one case for a named moderator
     // (`/api/mod/cases/case`). Unset, that endpoint answers 503.
     MOD_CASE_DETAIL_TOKEN: z.string().optional(),
+    // The moderator app's credential for deciding or reopening a case for a named moderator
+    // (`/api/mod/cases/decide`, `/reopen`). Unset, those endpoints answer 503.
+    MOD_CASE_ACT_TOKEN: z.string().optional(),
     // Civitai Games (Game Frame) → /api/internal/game-frame/*. Both unset (or '') means the endpoint
     // answers 503 and Game Frame keeps reports in its outbox. '' is accepted for the same ConfigMap
     // reason as MODERATOR_APP_INTERNAL_URL above.
@@ -568,6 +593,13 @@ export const serverSchema = z
       .catch([])
       .transform((ids) => ids.filter((id) => id !== 0)),
     PERMISSIONS_CHECK_GATE: zc.booleanString.default(false),
+    // Staff accounts and the moderators who may act as them in apps. A malformed list reads as unset.
+    STAFF_ACT_AS_ACCOUNTS: commaDelimitedNumberArray(z.number().int().positive().array())
+      .default([])
+      .catch([]),
+    STAFF_ACT_AS_MODERATORS: commaDelimitedNumberArray(z.number().int().positive().array())
+      .default([])
+      .catch([]),
     // How API routes apply the token scope they declare (`getServerAuthSession`'s `scope`): `off`
     // ignores it, `report` logs each request it would refuse, `enforce` applies it.
     // Any other value reads as `off`, with a warning when the env is parsed; '' reads as unset.
@@ -1671,6 +1703,10 @@ export const serverSchema = z
     // Forgejo push webhook. Unset or '' keeps NEXTAUTH_URL; a PR preview ignores it. '' is accepted
     // for the reason given at MODERATOR_APP_INTERNAL_URL.
     APP_BLOCKS_BUILD_CALLBACK_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
+    // App Blocks: user ids whose own session, acting as the platform's official account, may ship an
+    // official app upgrade without a moderator (first-party-autoship.logic.ts). Comma-separated
+    // positive ints, read strictly there: unset, '' or any bad entry means nobody.
+    FIRST_PARTY_AUTOSHIP_ACTORS: z.string().optional(),
     // Base URL of the screenshot-runner service (warm Playwright Chromium)
     // used to autogenerate a marketplace screenshot for an approved App Block that
     // shipped no publisher screenshots. In-cluster service, e.g.

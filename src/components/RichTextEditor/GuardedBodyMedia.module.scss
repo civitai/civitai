@@ -14,6 +14,13 @@
     height: auto;
   }
 
+  // A hidden image with no known width has nothing to size the box: its placeholder's `100%` would
+  // resolve against this fit-content box and collapse it to 0x0, leaving the guard overlay floating
+  // over the text. The box takes the column instead (a data-width max-width still caps it).
+  &:has(> .placeholderUnsized) {
+    width: 100%;
+  }
+
   @include layout.image-layout;
 }
 

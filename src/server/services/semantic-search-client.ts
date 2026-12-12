@@ -214,7 +214,14 @@ export type CandidateSource = (args: {
   viewer: SearchViewer;
   // newest: the service orders its best matches by date and pages within them. Text queries only.
   sort?: 'relevance' | 'newest';
-}) => Promise<{ ids: number[]; correctedQuery?: string; guard?: GuardRead; cacheHit?: boolean }>;
+}) => Promise<{
+  ids: number[];
+  // Similarity per id, in `ids` order: text searches only.
+  scores?: number[];
+  correctedQuery?: string;
+  guard?: GuardRead;
+  cacheHit?: boolean;
+}>;
 
 export function searchServiceUrl(path: string) {
   if (!env.SEARCH_SERVICE_URL)
@@ -341,7 +348,7 @@ export function searchServiceSource(
     const { corrected, changes, hits, guard } = await searchServiceRequest<{
       corrected: string;
       changes: unknown[];
-      hits: { id: number | string }[];
+      hits: { id: number | string; score: number }[];
       guard?: unknown;
     }>(
       '/v1/search',
@@ -363,8 +370,31 @@ export function searchServiceSource(
     );
     return {
       ids: hits.map((h) => Number(h.id)),
+      scores: hits.map((h) => h.score),
       correctedQuery: changes.length ? corrected : undefined,
       guard: readGuard(guard),
+    };
+  };
+}
+
+/**
+ * Drops text hits scoring under `ratio` of the query's best hit. Scores are not comparable across
+ * queries (a good "car" match scores below a poor "zombie" one), so no fixed cutoff fits both.
+ */
+export function withRelativeScoreCutoff(source: CandidateSource, ratio: number): CandidateSource {
+  return async (args) => {
+    const result = await source(args);
+    if (!result.scores || args.sort === 'newest') return result;
+    const top =
+      args.offset === 0
+        ? result.scores[0]
+        : (await source({ ...args, offset: 0, limit: 1 })).scores?.[0];
+    if (top === undefined || top <= 0) return result;
+    const keep = result.scores.map((score) => score >= top * ratio);
+    return {
+      ...result,
+      ids: result.ids.filter((_, i) => keep[i]),
+      scores: result.scores.filter((_, i) => keep[i]),
     };
   };
 }

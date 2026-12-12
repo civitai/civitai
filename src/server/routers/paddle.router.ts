@@ -1,9 +1,6 @@
 import {
-  createBuzzPurchaseTransactionHandler,
   cancelSubscriptionHandler,
-  processCompleteBuzzTransactionHandler,
   updateSubscriptionPlanHandler,
-  purchaseBuzzWithSubscriptionHandler,
   getManagementUrlsHandler,
   getOrCreateCustomerHandler,
   refreshSubscriptionHandler,
@@ -11,26 +8,11 @@ import {
   cancelEmailHandler,
 } from '~/server/controllers/paddle.controller';
 import { router, protectedProcedure, refuseImpersonatedMoney } from '~/server/trpc';
-import {
-  transactionCreateSchema,
-  transactionWithSubscriptionCreateSchema,
-  updateSubscriptionInputSchema,
-} from '~/server/schema/paddle.schema';
-import { getByIdStringSchema } from '~/server/schema/base.schema';
+import { updateSubscriptionInputSchema } from '~/server/schema/paddle.schema';
 import { refreshSubscription } from '../services/paddle.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const paddleRouter = router({
-  createBuzzPurchaseTransaction: protectedProcedure
-    .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.Full })
-    .input(transactionCreateSchema)
-    .mutation(createBuzzPurchaseTransactionHandler),
-  processCompleteBuzzTransaction: protectedProcedure
-    .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.Full })
-    .input(getByIdStringSchema)
-    .mutation(processCompleteBuzzTransactionHandler),
   updateSubscription: protectedProcedure
     .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
@@ -41,11 +23,6 @@ export const paddleRouter = router({
     .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .mutation(cancelEmailHandler),
-  purchaseBuzzWithSubscription: protectedProcedure
-    .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.Full })
-    .input(transactionWithSubscriptionCreateSchema)
-    .mutation(purchaseBuzzWithSubscriptionHandler),
   getManagementUrls: protectedProcedure
     .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })

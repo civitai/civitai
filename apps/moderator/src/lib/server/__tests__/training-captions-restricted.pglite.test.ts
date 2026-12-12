@@ -36,8 +36,10 @@ vi.mock('../user-actions.service', () => ({ callModEndpoint }));
 vi.mock('../axiom', () => ({ logToAxiom: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
 
-const { isCaptionsRestricted, readTrainingCaptions, CAPTIONS_ACTIVITY } = await import(
-  '../training-captions.service'
+const { isCaptionsRestricted, readTrainingCaptions, CAPTIONS_ACTIVITY, DOWNLOAD_ACTIVITY } =
+  await import('../training-captions.service');
+const { GET: downloadTrainingData } = await import(
+  '../../../routes/api/training-data/[versionId]/+server'
 );
 const { getTrainingTags } = await import('../training-tags.service');
 const { HELD_MEDIA_PAGE } = await import('../held-media');
@@ -59,6 +61,7 @@ beforeAll(async () => {
   expect(HELD_MEDIA_PAGE).toBe('/images/csam');
   applyGrants({
     '/retool/model-lookup': ['test-lookup'],
+    '/audit/training-data': ['test-lookup'],
     '/images/re-removals': ['test-queue'],
     [HELD_MEDIA_PAGE]: ['test-review'],
   });
@@ -124,12 +127,12 @@ beforeEach(async () => {
 
 let server: ReturnType<typeof rangeServer>;
 
-/** The captions audit rows written, as `userId:entityId`. */
-const audits = async () =>
+/** The captions (or other `activity`) audit rows written, as `userId:entityId`. */
+const audits = async (activity = CAPTIONS_ACTIVITY) =>
   (
     await pg.query<{ row: string }>(
       `SELECT "userId" || ':' || "entityId" AS row FROM "ModActivity"
-       WHERE activity = '${CAPTIONS_ACTIVITY}' AND "entityType" = 'modelVersion' ORDER BY id`
+       WHERE activity = '${activity}' AND "entityType" = 'modelVersion' ORDER BY id`
     )
   ).rows.map((r) => r.row);
 
@@ -442,5 +445,74 @@ describe('the captions audit row', () => {
       });
     }
     expect(server.served).toEqual([]);
+  });
+});
+
+describe('the training data download route', () => {
+  const restrict = () =>
+    pg.exec(`INSERT INTO "CsamReport" ("userId", type, details)
+      VALUES (500, 'TrainingData', '{"modelVersionIds":[${V}]}')`);
+  // The audit rows as storage is first asked for bytes.
+  let auditedBeforeFetch: string[] = [];
+  const storage = vi.fn(async () => {
+    auditedBeforeFetch = await audits(DOWNLOAD_ACTIVITY);
+    return new Response('zip bytes');
+  });
+  /** The route's answer: its status, or the status of the error it threw. */
+  const download = async (user: typeof MOD) => {
+    storage.mockClear();
+    try {
+      const res = await downloadTrainingData({
+        params: { versionId: String(V) },
+        locals: { user },
+        fetch: storage,
+      } as never);
+      return res.status;
+    } catch (e) {
+      return (e as { status?: number }).status ?? e;
+    }
+  };
+
+  it('serves an unrestricted version to any moderator, audited first', async () => {
+    expect(await download(MOD)).toBe(200);
+    expect(storage).toHaveBeenCalledTimes(1);
+    expect(auditedBeforeFetch).toEqual([`${MOD.id}:${V}`]);
+    expect(await audits(DOWNLOAD_ACTIVITY)).toEqual([`${MOD.id}:${V}`]);
+  });
+
+  it('refuses a restricted version to a moderator without the grant, before any resolve or fetch', async () => {
+    await restrict();
+    expect(await download(MOD)).toBe(403);
+    expect(callModEndpoint).not.toHaveBeenCalled();
+    expect(storage).not.toHaveBeenCalled();
+    expect(await audits(DOWNLOAD_ACTIVITY)).toEqual([`${MOD.id}:${V}`]);
+  });
+
+  it('serves a restricted version to the CSAM review grant holder, audited', async () => {
+    await restrict();
+    expect(await download(GRANTED)).toBe(200);
+    expect(auditedBeforeFetch).toEqual([`${GRANTED.id}:${V}`]);
+    expect(await audits(DOWNLOAD_ACTIVITY)).toEqual([`${GRANTED.id}:${V}`]);
+  });
+
+  it('refuses when the audit row cannot be written, before any resolve or fetch', async () => {
+    await pg.exec(`ALTER TABLE "ModActivity" RENAME TO "ModActivityGone"`);
+    try {
+      expect(await download(GRANTED)).toBe(403);
+      expect(callModEndpoint).not.toHaveBeenCalled();
+      expect(storage).not.toHaveBeenCalled();
+    } finally {
+      await pg.exec(`ALTER TABLE "ModActivityGone" RENAME TO "ModActivity"`);
+    }
+  });
+
+  it('refuses when the check itself fails', async () => {
+    await pg.exec(`ALTER TABLE "CsamReport" RENAME TO "CsamReportGone"`);
+    try {
+      expect(await download(MOD)).toBe(403);
+      expect(storage).not.toHaveBeenCalled();
+    } finally {
+      await pg.exec(`ALTER TABLE "CsamReportGone" RENAME TO "CsamReport"`);
+    }
   });
 });

@@ -4,6 +4,11 @@ import { generateSecretHash } from '~/server/utils/key-generator';
 import { dbRead, dbWrite } from '~/server/db/client';
 import type { Subject } from '~/server/http/orchestrator/api-key-spend';
 import type { BuzzLimit } from '~/server/schema/api-key.schema';
+import {
+  oauthBuzzLimitReads,
+  servedOauthBuzzLimit,
+  type OauthBuzzLimitSource,
+} from '~/server/auth/oauth-buzz-limit';
 import { allowsModeratorWriteKeys, isSystemAccountMeta } from '@civitai/auth';
 import { refuseModerationAccountSession } from '~/server/auth/moderation-account';
 import { holdsModeratorAccess } from '~/server/auth/moderator-access';
@@ -33,6 +38,13 @@ export type BearerTokenOptions = {
   allowRunnerMint?: boolean;
   /** Accept a delegate agent token. Only the delegate mint passes this (guard `no-delegate-mint-bearer-outside-mint`). */
   allowDelegateMint?: boolean;
+  /**
+   * Called when the key was looked up and matched no live key (unknown, expired, revoked, or not a
+   * bearer type). Not for a token refused before the lookup, nor for a key that matched and was
+   * refused afterwards (its scope, its user). The failed-key throttle passes this
+   * (`authenticateRequestBearer`, api-key-auth-throttle.ts).
+   */
+  onKeyMiss?: () => void;
 };
 
 /**
@@ -88,6 +100,10 @@ export function bearerTokenFromHeader(header: unknown): string | null {
 /**
  * The session a bearer credential stands for, or null. A client-credentials token is
  * single-purpose: it resolves to no session unless the caller opts in.
+ *
+ * A caller holding the request calls `authenticateRequestBearer` (api-key-auth-throttle.ts) instead,
+ * which throttles repeated failed keys per client; api-key-auth-throttle.ledger.test.ts pins the
+ * callers of this one.
  */
 export async function getSessionFromBearerToken(key: string, options: BearerTokenOptions = {}) {
   // A per-provider download token (`<provider>:<secret>`) is accepted by the download route alone
@@ -133,7 +149,10 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
     };
     if (apiKey && cached.fill) await cacheApiKey(token, apiKey, lookup);
   }
-  if (!apiKey) return null;
+  if (!apiKey) {
+    options.onKeyMiss?.();
+    return null;
+  }
   const tokenScope = readApiKeyScope(apiKey);
   if (!options.allowClientCredentialsOnly && (tokenScope & CLIENT_CREDENTIALS_ONLY_SCOPES) !== 0n) {
     return null;
@@ -158,13 +177,20 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
   // the ApiKey row's own id and buzzLimit.
   let subject: Subject;
   let buzzLimit: BuzzLimit | null;
+  let buzzLimitSource: OauthBuzzLimitSource | null = null;
   if (apiKey.clientId) {
     subject = { type: 'oauth', id: apiKey.clientId };
     const consent = await dbRead.oauthConsent.findUnique({
       where: { userId_clientId: { userId: apiKey.userId, clientId: apiKey.clientId } },
       select: { buzzLimit: true },
     });
-    buzzLimit = (consent?.buzzLimit as BuzzLimit | null) ?? null;
+    // A consent with no limit gets the default daily cap, behind flag `oauth-default-cap`.
+    const served = await servedOauthBuzzLimit(
+      (consent?.buzzLimit as BuzzLimit | null) ?? null,
+      oauthBuzzLimitReads(apiKey.userId, user)
+    );
+    buzzLimit = served.limit;
+    buzzLimitSource = served.source;
   } else {
     subject = { type: 'apiKey', id: apiKey.id };
     buzzLimit = (apiKey.buzzLimit as BuzzLimit | null) ?? null;
@@ -177,6 +203,7 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
     subject,
     tokenScope,
     buzzLimit,
+    buzzLimitSource,
     // A cached row went through JSON, so its date may be a string.
     expiresAt: apiKey.expiresAt ? new Date(apiKey.expiresAt) : null,
   } as Session & {
@@ -185,6 +212,8 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
     subject: Subject;
     tokenScope: bigint;
     buzzLimit: BuzzLimit | null;
+    /** For an OAuth token, where `buzzLimit` came from; null for other keys or no limit. */
+    buzzLimitSource: OauthBuzzLimitSource | null;
     /** When the credential stops being accepted; null for one that never expires. */
     expiresAt: Date | null;
   };

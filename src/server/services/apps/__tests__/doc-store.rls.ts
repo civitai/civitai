@@ -170,7 +170,7 @@ export function defineRlsSuite(makeHarness: () => Promise<Harness>) {
           [app, ns]
         );
         await h.raw(`INSERT INTO appdata.usage_app (app_id, ns) VALUES ($1, $2)`, [app, ns]);
-        // One row in each of the other six tables too, so every table's policy is probed.
+        // One row in each of the other tables too, so every table's policy is probed.
         await h.raw(
           `INSERT INTO appdata.doc_index (app_id, ns, coll, scope_uid, key, name, v_type, v_text)
            VALUES ($1, $2, 'c', 0, 'k', 'i', 'string', 'v')`,
@@ -202,6 +202,10 @@ export function defineRlsSuite(makeHarness: () => Promise<Harness>) {
            VALUES ($1, $2, 'c', 'mark_migration', 'vote', 'frozen')`,
           [app, ns]
         );
+        await h.raw(
+          `INSERT INTO appdata.doc_closed (app_id, ns, coll, key, closed_by) VALUES ($1, $2, 'c', 'shut', 7)`,
+          [app, ns]
+        );
       }
     });
 
@@ -212,6 +216,7 @@ export function defineRlsSuite(makeHarness: () => Promise<Harness>) {
       'doc_tomb',
       'mark_head',
       'maint_run',
+      'doc_closed',
       'usage_user',
     ];
 

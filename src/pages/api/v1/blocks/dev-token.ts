@@ -4,7 +4,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { isSystemAccountMeta } from '@civitai/auth';
 import type { SessionUser } from '~/types/session';
 import * as z from 'zod';
-import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { authenticateRequestBearer } from '~/server/auth/api-key-auth-throttle';
 import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
 import {
   checkAppBlocksCliCredential,
@@ -388,8 +388,8 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     res.status(401).json({ message: 'Missing or malformed Bearer token' });
     return;
   }
-  const session = await getSessionFromBearerToken(apiKey);
-  recordPersonalApiKeyAuthentication(req, session);
+  const session = await authenticateRequestBearer(req, apiKey);
+  recordPersonalApiKeyAuthentication(req, session, { token: apiKey, transport: 'header' });
   if (!session?.user) {
     res.status(401).json({ message: 'Invalid API key' });
     return;
@@ -526,7 +526,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     // closes — on a client that half-opens AFTER exec() resolved, the awaited
     // expire on the dead socket parks the mint ~11min. `void` lets the response
     // proceed; the .catch keeps the orphaned promise from surfacing as unhandled.
-    if (ttl < 0) void sysRedis.expire(rateKey, RATE_LIMIT.windowSeconds).catch(() => {});
+    if (ttl < 0) void sysRedis.expire(rateKey, RATE_LIMIT.windowSeconds).catch(() => undefined);
   }
   if (count > rateMax) {
     // Bound the 429-path TTL read (#28) so a hung sysRedis.ttl can't park the

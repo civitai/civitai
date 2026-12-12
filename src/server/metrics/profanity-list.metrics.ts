@@ -10,7 +10,7 @@ export function ensureRegisterProfanityListMetrics(reg: Registry = client.regist
     (reg.getSingleMetric(READS) as Counter<string> | undefined) ??
     new client.Counter({
       name: READS,
-      help: 'Server reads of the profanity block list, by the list they enforced: managed (the moderator row), stale (this pod last good copy), fallback (the shipped list because the row was missing, below the floor or unreadable), shipped (flag off)',
+      help: 'Server reads of the profanity block list, by the list they enforced: managed (the moderator row), stale (this pod last good copy), fallback (the shipped list because the row was missing, below the floor or unreadable)',
       labelNames: ['source'],
       registers: [reg],
     });

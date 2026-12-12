@@ -73,9 +73,11 @@ const { getGrantedScope } = vi.hoisted(() => ({
   getGrantedScope: vi.fn(async (): Promise<bigint | null> => null),
 }));
 vi.mock('$lib/server/oauth/granted-scope', () => ({ getGrantedScope }));
-const flags = vi.hoisted(() => ({ offlineGrant: false }));
+const flags = vi.hoisted(() => ({ offlineGrant: false, defaultCap: false }));
 vi.mock('$lib/server/flipt', () => ({
-  isGlobalFlagOn: async (flag: string) => flag === 'oauth-offline-grant' && flags.offlineGrant,
+  isGlobalFlagOn: async (flag: string) =>
+    (flag === 'oauth-offline-grant' && flags.offlineGrant) ||
+    (flag === 'oauth-default-cap' && flags.defaultCap),
 }));
 
 import { load } from '../+page.server';
@@ -337,5 +339,38 @@ describe('consent screen load — the offline line', () => {
     };
     const page = await loadWith(`offline_access ${TokenScope.UserRead}`, ask);
     expect(page.offline).toEqual({ cap: null, custom: true, granted: false });
+  });
+});
+
+describe('consent screen — default Buzz limit notice', () => {
+  const AI_WRITE = TokenScope.UserRead | TokenScope.AIServicesWrite;
+  beforeEach(() => {
+    flags.defaultCap = true;
+    consentRow.current = undefined;
+  });
+
+  it('shows for an app that can spend on AI generation with no limit on its consent', async () => {
+    const page = await loadWith(AI_WRITE);
+    expect(page).toMatchObject({ invalid: false, defaultBuzzLimitNotice: true });
+  });
+
+  it('does not show with flag oauth-default-cap off', async () => {
+    flags.defaultCap = false;
+    const page = await loadWith(AI_WRITE);
+    expect(page).toMatchObject({ defaultBuzzLimitNotice: false });
+  });
+
+  it('does not show when the consent already sets a limit', async () => {
+    consentRow.current = {
+      scope: AI_WRITE,
+      buzzLimit: [{ type: 'sliding', limit: 500, window: 'day', unit: 1 }],
+    };
+    const page = await loadWith(AI_WRITE);
+    expect(page).toMatchObject({ defaultBuzzLimitNotice: false });
+  });
+
+  it('does not show for an app that cannot spend', async () => {
+    const page = await loadWith(TokenScope.UserRead | TokenScope.ModelsRead);
+    expect(page).toMatchObject({ defaultBuzzLimitNotice: false });
   });
 });

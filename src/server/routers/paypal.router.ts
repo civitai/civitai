@@ -14,7 +14,7 @@ export const paypalRouter = router({
     .mutation(createBuzzOrderHandler),
   processBuzzOrder: protectedProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.Full })
+    .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
     .input(paypalOrderSchema)
     .mutation(processBuzzOrderHandler),
 });

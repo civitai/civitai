@@ -18,7 +18,7 @@
   },
   "feed": [
     {
-      "query": "levels=1&excludedTags=9901%2C9921&userIds=1002&excludePoi=1&sort=newest&limit=4",
+      "query": "levels=1&excludedTags=9901%2C9921&userIds=1002&excludePoi=1&sort=reactions&limit=4",
       "status": 200,
       "body": {
         "items": [

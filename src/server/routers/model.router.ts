@@ -20,7 +20,6 @@ import {
   getModelHandler,
   getModelOwnerHandler,
   getModelReportDetailsHandler,
-  getModelsInfiniteHandler,
   getModelsLandingHandler,
   getForYouShelfHandler,
   getRecentShelfHandler,
@@ -46,6 +45,8 @@ import {
   updateGallerySettingsHandler,
   upsertModelHandler,
 } from '~/server/controllers/model.controller';
+import type { ModelsInfiniteOutput } from '~/server/controllers/model.controller';
+import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
 import { dbRead } from '~/server/db/client';
 import {
   cacheIt,
@@ -220,11 +221,12 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
  * `model.router.edge-cache-chain.test.ts` pins both properties; removing the spread
  * or reordering the two `.use()` calls fails it.
  *
- * The response really is caller-dependent:
- * `getModelsWithImagesAndModelVersions` branches on `user.isModerator` when
- * filtering by status and on `model.user.id === user?.id` for owner-only fields,
- * and the controller reads the per-user feature flags `getAllModelImagesSlim` and
- * `modelMetricPrivacyReadtime`. None of that is expressible in an edge cache key.
+ * The response really is caller-dependent: the Go feed service computes it (Node's
+ * implementation is deleted; the procedure forwards there) as Node's
+ * `getModelsWithImagesAndModelVersions` did, branching on the moderator role when
+ * filtering by status and on the owner for owner-only fields, and leading a flagged
+ * viewer's Hot feed with their personal lead. None of that is expressible in an edge
+ * cache key.
  *
  * Anonymous callers are unaffected — they have no `ctx.user`, their response is the
  * same for all of them, and they are the bulk of this procedure's cache hits.
@@ -345,7 +347,22 @@ export const modelRouter = router({
     .input(getAllModelsInputSchema)
     .use(skipEdgeCache)
     .use(edgeCacheIt({ ttl: 60 }))
-    .query(getModelsInfiniteHandler),
+    // The Go feed service computes the models feed; Node's implementation is deleted. A caller that
+    // still reaches this app (a batched call, a page's in-process SSR call, an API host) is forwarded to
+    // the Go service's public route with the no-hand-back header (feed-go-forwarder.ts): its answer, its
+    // own error, or SERVICE_UNAVAILABLE, never NOT_FOUND. The input is validated here as before, but
+    // forwarded as the caller sent it: the Go service parses it with this schema's rules itself. The
+    // call may run under the Go service's Node-timeout parity budget (91 s, FEED_GO_FORWARD_TRPC_ROUTES).
+    .use(async ({ next, getRawInput }) => next({ ctx: { forwardInput: await getRawInput() } }))
+    .query(
+      ({ ctx }) =>
+        callFeedGoForwardTrpc({
+          procedure: 'model.getAll',
+          input: ctx.forwardInput,
+          // A page's SSR request carries no parsed query: forward it with none.
+          req: { headers: ctx.req.headers, query: ctx.req.query ?? {} },
+        }) as Promise<ModelsInfiniteOutput>
+    ),
   getLanding: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(modelsLandingShelfSchema)

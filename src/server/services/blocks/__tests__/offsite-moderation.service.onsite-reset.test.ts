@@ -419,10 +419,11 @@ describe('resetOnsiteListingToPending', () => {
       added: ['index.html'],
       sdkFloor: [{ package: '@civitai/app-sdk', installed: '2.4.0', minimum: '2.0.0' }],
       stagedFromOnBehalf: { platformUpdateId: 'apu_01JABCDEFGHJKMNPQRSTVWXYZ0' },
+      resetClone: true,
     });
   });
 
-  it('CONTROL: an ordinary approved request is cloned with its fileSummary unchanged (no marker)', async () => {
+  it('CONTROL: an ordinary approved request is cloned with its fileSummary unchanged, plus the reset marker', async () => {
     const ordinary = { files: [{ path: 'index.html', sha: 'bb' }], added: [], removed: [] };
     mockRead.appBlockPublishRequest.findFirst
       .mockReset()
@@ -433,7 +434,7 @@ describe('resetOnsiteListingToPending', () => {
       reviewerUserId: MOD,
     });
     const reqArg = mockWrite.appBlockPublishRequest.create.mock.calls[0][0].data;
-    expect(reqArg.fileSummary).toEqual(ordinary);
+    expect(reqArg.fileSummary).toEqual({ ...ordinary, resetClone: true });
   });
 
   it('NOT_FOUND for a missing listing', async () => {

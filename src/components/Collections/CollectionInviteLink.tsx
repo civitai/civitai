@@ -79,7 +79,16 @@ export const INVITE_LINK_TESTID = 'collection-invite-link-copy';
  * scrolls rather than wrapping, and a scrolling `pre` paints across its own right padding.
  * Same caveat, same mechanism, as `COPY_BODY_PADDING_RIGHT`'s.
  */
-export function CollectionInviteLink({ joinUrl }: { joinUrl: string }) {
+export function CollectionInviteLink({
+  joinUrl,
+  ariaLabel = INVITE_LINK_COPY_LABEL,
+  testId = INVITE_LINK_TESTID,
+}: {
+  joinUrl: string;
+  /** The copy control's accessible name, for a link that is not a collection's. */
+  ariaLabel?: string;
+  testId?: string;
+}) {
   return (
     <CopyButton value={joinUrl}>
       {({ copied, copy }) => {
@@ -95,7 +104,7 @@ export function CollectionInviteLink({ joinUrl }: { joinUrl: string }) {
             pos="relative"
             onClick={canCopy ? copy : undefined}
             style={canCopy ? { cursor: 'pointer' } : undefined}
-            data-testid={INVITE_LINK_TESTID}
+            data-testid={testId}
           >
             <LegacyActionIcon
               pos="absolute"
@@ -115,7 +124,7 @@ export function CollectionInviteLink({ joinUrl }: { joinUrl: string }) {
               // review, because every assertion in that block was horizontal.
               style={{ transform: 'translateY(-50%)' }}
               disabled={!canCopy}
-              aria-label={INVITE_LINK_COPY_LABEL}
+              aria-label={ariaLabel}
             >
               <IconClipboard />
             </LegacyActionIcon>

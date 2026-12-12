@@ -49,6 +49,12 @@ type Deps struct {
 	// collection read from the replica. Off, every user's own Collection block is the
 	// `home-block-collection-audience` hand-back, as before.
 	ServeUserCollections bool
+	// ServeCosmeticShop is FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP (default off): a CosmeticShop block is
+	// answered from its section's shared entry (keyed by metadata.cosmeticShopSection.id), unless the
+	// entry holds a section and the block's metadata asks for `random` (getHomeBlockById's per-request
+	// rotation, not ported: `home-block-cosmetic-shop-rotation`). Off, every CosmeticShop block is the
+	// `home-block-cosmetic-shop` hand-back, as before.
+	ServeCosmeticShop bool
 }
 
 // Request is one parsed call.
@@ -193,9 +199,9 @@ func readRow(ctx context.Context, db Querier, id int) (homeBlockRow, bool, error
 //   - `home-block-gated`: a `featureFlag` member (any value: isHomeBlockGated tests `!== undefined`):
 //     canViewHomeBlock decides it per viewer through Flipt and the controller keeps the answer off the
 //     edge, so it is handed back for every viewer, signed in or not;
-//   - `home-block-announcement` (the controller keeps it off the edge), `home-block-cosmetic-shop` (its
-//     entry is a section, read with a rotation and never measured a hit), `home-block-type` (Social has
-//     no identifier, and any other type is unknown here);
+//   - `home-block-announcement` (the controller keeps it off the edge), `home-block-cosmetic-shop` (with
+//     ServeCosmeticShop off), `home-block-type` (Social has no identifier, and any other type is unknown
+//     here);
 //   - a user's own Collection block (getCollectionBlockAudience, blockUserId the row's owner; a system
 //     block or a clone of one, blockUserId -1, is `shared` without a read): with ServeUserCollections
 //     on, the collection's `read` and owner are read from the replica, and `shared` (Public, or
@@ -208,12 +214,15 @@ func readRow(ctx context.Context, db Querier, id int) (homeBlockRow, bool, error
 //   - `home-block-cache-failed` (Node reads a failed read as a miss and builds the block),
 //     `home-block-cache-miss` (Node builds and writes the entry: never done here),
 //     `home-block-cache-decode` (not msgpack, or not an object: Node evicts it, or spreads a scalar);
+//   - `home-block-cosmetic-shop-rotation`: a CosmeticShop entry holding a section (truthy
+//     `cosmeticShopSection`) for a block whose metadata section has a truthy `random`: getHomeBlockById
+//     rotates the section's items per request (rotateShopSectionItems), which is not ported. An entry
+//     with no section (an empty one) is answered as it is, `random` or not, as Node returns it unrotated;
 //   - `home-block-value`: a value in the answer superjson would write otherwise than this service
 //     (see wireValue).
 //
-// The shop-section rotation (a CosmeticShop block with `random`) needs no check: CosmeticShop is handed
-// back before the entry is read, and the entry's key carries the type, so no other type's entry holds
-// a section.
+// Only a CosmeticShop entry is checked for the rotation: the entry's key carries the type, so no other
+// type's entry holds a section.
 func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
 	r, found, err := readRow(ctx, d.Replica, req.ID)
 	if err != nil {
@@ -245,7 +254,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
 		}
 		shared = true
 	}
-	identifier, err := blockIdentifier(r, metadata, shared)
+	identifier, err := blockIdentifier(r, metadata, shared, d.ServeCosmeticShop)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +273,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (any, error) {
 	cached, isObj := decoded.(jspack.Obj)
 	if !isObj {
 		return nil, fallback.Newf("home-block-cache-decode", "a %T entry", decoded)
+	}
+	if r.typ == "CosmeticShop" && rotates(cached, metadata) {
+		return nil, fallback.New("home-block-cosmetic-shop-rotation")
 	}
 	var sourceID any
 	if r.sourceID != nil {
@@ -324,9 +336,19 @@ func (d *Deps) collectionShared(ctx context.Context, r homeBlockRow, metadata js
 // collectionID is metadata.collection?.id when it is a positive integer within float64's exact range
 // (the audience's and the identifier's `!id`, spelled as String() spells it), else the
 // `home-block-identifier` hand-back.
-func collectionID(metadata jspack.Obj) (int64, error) {
-	collection, _ := metadata.Get("collection")
-	o, _ := collection.(jspack.Obj)
+func collectionID(metadata jspack.Obj) (int64, error) { return memberID(metadata, "collection") }
+
+// shopSectionID is metadata.cosmeticShopSection?.id under collectionID's rule: getHomeBlockIdentifier's
+// CosmeticShop identifier.
+func shopSectionID(metadata jspack.Obj) (int64, error) {
+	return memberID(metadata, "cosmeticShopSection")
+}
+
+// memberID is metadata[member]?.id when it is a positive integer within float64's exact range, else the
+// `home-block-identifier` hand-back.
+func memberID(metadata jspack.Obj, member string) (int64, error) {
+	parent, _ := metadata.Get(member)
+	o, _ := parent.(jspack.Obj)
 	id, _ := o.Get("id")
 	n, isNum := id.(float64)
 	if !isNum || n != math.Trunc(n) || n < 1 || n > 1<<53 {
@@ -416,15 +438,23 @@ func rowMetadata(text *string) (jspack.Obj, error) {
 	return o, nil
 }
 
-// blockIdentifier is getHomeBlockIdentifier for the types this service answers (`sourceId ?? id`, or
-// the resolved collection id); shared is whether a Collection's audience is known `shared` (a system
-// block, a clone of one, or collectionShared).
-func blockIdentifier(r homeBlockRow, metadata jspack.Obj, shared bool) (string, error) {
+// blockIdentifier is getHomeBlockIdentifier for the types this service answers (`sourceId ?? id`, the
+// resolved collection id, or the resolved shop section id); shared is whether a Collection's audience
+// is known `shared` (a system block, a clone of one, or collectionShared); serveShop is
+// Deps.ServeCosmeticShop.
+func blockIdentifier(r homeBlockRow, metadata jspack.Obj, shared, serveShop bool) (string, error) {
 	switch r.typ {
 	case "Announcement":
 		return "", fallback.New("home-block-announcement")
 	case "CosmeticShop":
-		return "", fallback.New("home-block-cosmetic-shop")
+		if !serveShop {
+			return "", fallback.New("home-block-cosmetic-shop")
+		}
+		n, err := shopSectionID(metadata)
+		if err != nil {
+			return "", err
+		}
+		return strconv.FormatInt(n, 10), nil
 	case "Leaderboard", "FeaturedCollections", "Feed":
 		if r.sourceID != nil {
 			return strconv.Itoa(*r.sourceID), nil
@@ -443,6 +473,21 @@ func blockIdentifier(r homeBlockRow, metadata jspack.Obj, shared bool) (string, 
 		return strconv.FormatInt(n, 10), nil
 	}
 	return "", fallback.Newf("home-block-type", "%s", fallback.Token(r.typ))
+}
+
+// rotates is getHomeBlockById's rotation test, `block?.cosmeticShopSection && rotation?.random` with
+// rotation the resolved metadata's cosmeticShopSection: the answer's section is the entry's (the row
+// laid over it carries none), so a CosmeticShop answer is rotated per request exactly when the entry
+// holds a truthy section and the metadata's section a truthy `random`.
+func rotates(cached, metadata jspack.Obj) bool {
+	section, _ := cached.Get("cosmeticShopSection")
+	if !jspack.Truthy(section) {
+		return false
+	}
+	rotation, _ := metadata.Get("cosmeticShopSection")
+	o, _ := rotation.(jspack.Obj)
+	random, _ := o.Get("random")
+	return jspack.Truthy(random)
 }
 
 // spread is `{ ...base, ...over }`: base's members in its order, each of over's assigned in place when

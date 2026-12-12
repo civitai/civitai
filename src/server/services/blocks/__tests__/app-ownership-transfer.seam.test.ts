@@ -188,6 +188,8 @@ const { mockDb, state } = vi.hoisted(() => {
         return data;
       }),
     },
+    // The GitHub Actions repository link clear: no link columns in this fake, so it skips.
+    $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown> => []),
     $transaction: vi.fn(),
   };
   db.$transaction.mockImplementation(async (cb: (tx: typeof db) => Promise<unknown>) => cb(db));

@@ -270,6 +270,23 @@ func TestLoadHomeBlockUserCollectionsDefaultOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP is off unless set to a true value (DESIGN.md §21.6).
+func TestLoadHomeBlockCosmeticShopDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HomeBlockServeCosmeticShop != want {
+			t.Errorf("%q -> %v, want %v", in, c.HomeBlockServeCosmeticShop, want)
+		}
+	}
+}
+
 // FEED_GO_SERVE_HOME_BLOCK is off unless set to a true value (homeBlock.getHomeBlock, DESIGN.md §21).
 func TestLoadServeHomeBlockDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -300,6 +317,40 @@ func TestLoadRemixGalleryServeCardsDefaultsOff(t *testing.T) {
 		}
 		if c.RemixGalleryServeCards != want {
 			t.Errorf("FEED_GO_REMIX_GALLERY_SERVE_CARDS=%q -> %v, want %v", in, c.RemixGalleryServeCards, want)
+		}
+	}
+}
+
+// FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER is off unless set to a true value (DESIGN.md §25).
+func TestLoadRemixGalleryVisibilityReadTierDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryVisibilityReadTier != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER=%q -> %v, want %v", in, c.RemixGalleryVisibilityReadTier, want)
+		}
+	}
+}
+
+// FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER is off unless set to a true value (DESIGN.md §25).
+func TestLoadRemixGalleryVisibilityServeOwnerDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.RemixGalleryVisibilityServeOwner != want {
+			t.Errorf("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER=%q -> %v, want %v", in, c.RemixGalleryVisibilityServeOwner, want)
 		}
 	}
 }
@@ -416,6 +467,28 @@ func TestLoadServeCommentSectionDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW is off unless set to a true value (DESIGN.md §24.2), and
+// independent of the route's own switch.
+func TestLoadCommentSectionServeOwnerViewDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_COMMENT_SECTION", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.CommentSectionServeOwnerView != want {
+			t.Errorf("FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW=%q -> %v, want %v", in, c.CommentSectionServeOwnerView, want)
+		}
+		if !c.ServeCommentSection {
+			t.Errorf("FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW=%q turned the route's switch off", in)
+		}
+	}
+}
+
 // FEED_GO_SERVE_USER_CREATOR is off unless set to a true value (DESIGN.md §26).
 func TestLoadServeUserCreatorDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -449,6 +522,44 @@ func TestLoadUserCreatorServeSSRDefaultsOff(t *testing.T) {
 		if c.UserCreatorServeSSR != want {
 			t.Errorf("FEED_GO_USER_CREATOR_SERVE_SSR=%q -> %v, want %v", in, c.UserCreatorServeSSR, want)
 		}
+	}
+}
+
+// FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS is off unless set to a true value (DESIGN.md §27.5), and needs
+// nothing else to load: without the primary pool a block-list miss still hands back.
+func TestLoadHiddenPrefsServeFieldMissDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HiddenPrefsServeFieldMiss != want {
+			t.Errorf("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS=%q -> %v, want %v", in, c.HiddenPrefsServeFieldMiss, want)
+		}
+	}
+}
+
+// FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK is off by default and refused without the fill it writes
+// back (FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS).
+func TestLoadHiddenPrefsFieldMissWriteBack(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	c, err := Load()
+	if err != nil || c.HiddenPrefsFieldMissWriteBack {
+		t.Fatalf("default: %v, err %v; want off", c != nil && c.HiddenPrefsFieldMissWriteBack, err)
+	}
+	t.Setenv("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", "true")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "without FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS") {
+		t.Fatalf("write-back without the fill: err %v, want the refusal", err)
+	}
+	t.Setenv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", "true")
+	if c, err := Load(); err != nil || !c.HiddenPrefsFieldMissWriteBack {
+		t.Fatalf("both on: err %v", err)
 	}
 }
 
@@ -552,6 +663,40 @@ func TestLoadServeGenerationDataDefaultsOff(t *testing.T) {
 		}
 		if c.ServeGenerationData != want {
 			t.Errorf("FEED_GO_SERVE_GENERATION_DATA=%q -> %v, want %v", in, c.ServeGenerationData, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_ASSOCIATED is off unless set to a true value (DESIGN.md §17).
+func TestLoadServeAssociatedDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_ASSOCIATED", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeAssociated != want {
+			t.Errorf("FEED_GO_SERVE_ASSOCIATED=%q -> %v, want %v", in, c.ServeAssociated, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_ASSOCIATED_SIGNED_IN is off unless set to a true value (DESIGN.md §17.5).
+func TestLoadServeAssociatedSignedInDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeAssociatedSignedIn != want {
+			t.Errorf("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN=%q -> %v, want %v", in, c.ServeAssociatedSignedIn, want)
 		}
 	}
 }
@@ -1148,12 +1293,14 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL",
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS",
 		"FEED_GO_GETALL_SERVE_CREDENTIAL",
+		"FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY",
+		"FEED_GO_INFINITE_SERVE_OAUTH_KEY",
 	}
 	read := func(c *Config) []bool {
 		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys,
 			c.InfiniteAnswerFeedRefused, c.InfiniteServeUsernameMiss, c.InfiniteAnswerInputSort,
 			c.InfiniteServeIncludeMetaSelect, c.InfiniteServeCredential, c.InfiniteServeCredentialPaths,
-			c.GetAllServeCredential}
+			c.GetAllServeCredential, c.InfiniteAnswerUnknownKey, c.InfiniteServeOAuthKey}
 	}
 	for _, n := range names {
 		t.Setenv(n, "")
@@ -1524,7 +1671,8 @@ func TestLoadV1ImagesFilterShapesDefaultOff(t *testing.T) {
 }
 
 // The /api/v1/images input ports (FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS, _SERVE_UNMAPPED_SORTS,
-// _ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT, _ANSWER_BASE_MODELS) are off unless set,
+// _SERVE_HOT_AS_REACTIONS, _ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT, _ANSWER_BASE_MODELS)
+// are off unless set,
 // each its own switch: setting one turns on exactly that one.
 func TestLoadV1ImagesInputPortsDefaultOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -1532,13 +1680,14 @@ func TestLoadV1ImagesInputPortsDefaultOff(t *testing.T) {
 	}
 	keys := []string{
 		"FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS", "FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS",
+		"FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS",
 		"FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", "FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL",
 		"FEED_GO_V1_IMAGES_ANSWER_SORT", "FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS",
 	}
-	read := func(c *Config) [6]bool {
-		return [6]bool{
-			c.V1ImagesServeRepeatedFilters, c.V1ImagesServeUnmappedSorts, c.V1ImagesAnswerRepeatedKey,
-			c.V1ImagesAnswerInputBool, c.V1ImagesAnswerSort, c.V1ImagesAnswerBaseModels,
+	read := func(c *Config) [7]bool {
+		return [7]bool{
+			c.V1ImagesServeRepeatedFilters, c.V1ImagesServeUnmappedSorts, c.V1ImagesServeHotAsReactions,
+			c.V1ImagesAnswerRepeatedKey, c.V1ImagesAnswerInputBool, c.V1ImagesAnswerSort, c.V1ImagesAnswerBaseModels,
 		}
 	}
 	for i, key := range keys {
@@ -1551,7 +1700,7 @@ func TestLoadV1ImagesInputPortsDefaultOff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var wantAll [6]bool
+			var wantAll [7]bool
 			wantAll[i] = want
 			if got := read(c); got != wantAll {
 				t.Errorf("%s=%q -> %v, want %v", key, in, got, wantAll)
@@ -2251,6 +2400,92 @@ func TestLoadBearerLastUsedWrite(t *testing.T) {
 	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "without FEED_GO_API_KEY_WRITE_DATABASE_URL") {
 		t.Fatalf("without the writer's URL: %v, want the refusal", err)
+	}
+}
+
+// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE is off by default; on, Load refuses it without
+// FEED_GO_BEARER_LAST_USED_WRITE (the write database it inserts into), and accepts it with that on.
+func TestLoadInfiniteOAuthAuditWrite(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "x://writer")
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "")
+	t.Setenv("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", "")
+	if c, err := Load(); err != nil || c.InfiniteOAuthAuditWrite {
+		t.Fatalf("default: %v, %v; want off", c, err)
+	}
+	t.Setenv("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", "true")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_INFINITE_OAUTH_AUDIT_WRITE is on without FEED_GO_BEARER_LAST_USED_WRITE") {
+		t.Fatalf("without the write pool: %v, want the refusal", err)
+	}
+	t.Setenv("FEED_GO_BEARER_LAST_USED_WRITE", "true")
+	if c, err := Load(); err != nil || !c.InfiniteOAuthAuditWrite {
+		t.Fatalf("with the write pool: %v, %v; want on", c, err)
+	}
+}
+
+// FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL is off by default, and the app's two thresholds are then never
+// read; on, each is read as the app's server schema reads it (blank: unset, 0; an integer of at least 2;
+// anything else refuses startup), and Load refuses it without FEED_GO_BEARER_AUTH.
+func TestLoadRecordAPIKeyClientSignal(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_THRESHOLD", "4")
+	t.Setenv("API_KEY_REJECTED_CLIENT_THRESHOLD", " 7 ")
+	t.Setenv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", "")
+	if c, err := Load(); err != nil || c.RecordAPIKeyClientSignal || c.APIKeyClientAccountsThreshold != 0 || c.APIKeyRejectedClientThreshold != 0 {
+		t.Fatalf("default: %+v, %v; want off, the thresholds unread", c, err)
+	}
+	t.Setenv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", "true")
+	if c, err := Load(); err != nil || !c.RecordAPIKeyClientSignal || c.APIKeyClientAccountsThreshold != 4 || c.APIKeyRejectedClientThreshold != 7 {
+		t.Fatalf("on: %+v, %v; want on with thresholds 4 and 7", c, err)
+	}
+	t.Setenv("API_KEY_REJECTED_CLIENT_THRESHOLD", "")
+	if c, err := Load(); err != nil || c.APIKeyClientAccountsThreshold != 4 || c.APIKeyRejectedClientThreshold != 0 {
+		t.Fatalf("one blank: %+v, %v; want 4 and unset", c, err)
+	}
+	for _, bad := range []string{"1", "0", "-3", "two", "2.5"} {
+		t.Setenv("API_KEY_CLIENT_ACCOUNTS_THRESHOLD", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "API_KEY_CLIENT_ACCOUNTS_THRESHOLD must be an integer of at least 2") {
+			t.Fatalf("threshold %q: %v, want the refusal", bad, err)
+		}
+	}
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_THRESHOLD", "2")
+	// API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS, as the app's schema reads it: unset or empty is the hour
+	// (0 here); otherwise whole minutes from 60 to 3600.
+	if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != 0 {
+		t.Fatalf("window unset: %v, %v; want 0", c.APIKeyClientAccountsWindow, err)
+	}
+	for _, w := range []struct {
+		v    string
+		want time.Duration
+	}{{"60", time.Minute}, {"600", 10 * time.Minute}, {" 3600 ", time.Hour}} {
+		t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", w.v)
+		if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != w.want {
+			t.Fatalf("window %q: %v, %v; want %v", w.v, c.APIKeyClientAccountsWindow, err, w.want)
+		}
+	}
+	for _, bad := range []string{"0", "59", "90", "3660", "-60", "ten", " "} {
+		t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS must be a whole number of minutes from 60 to 3600") {
+			t.Fatalf("window %q: %v, want the refusal", bad, err)
+		}
+	}
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", "")
+	t.Setenv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", "")
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", "59")
+	if c, err := Load(); err != nil || c.APIKeyClientAccountsWindow != 0 {
+		t.Fatalf("switch off: %v, %v; want the window unread", c, err)
+	}
+	t.Setenv("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS", "")
+	t.Setenv("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL", "true")
+	t.Setenv("FEED_GO_BEARER_AUTH", "false")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL is on without FEED_GO_BEARER_AUTH") {
+		t.Fatalf("without bearer auth: %v, want the refusal", err)
 	}
 }
 

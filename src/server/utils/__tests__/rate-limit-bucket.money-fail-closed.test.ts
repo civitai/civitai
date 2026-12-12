@@ -79,6 +79,8 @@ const MONEY_SCOPES = [
   // merch.claimByKey grants Buzz for an order.
   'merch',
   'isThisAi',
+  // createSubscriptionSession takes payment for memberships.
+  'stripe',
 ];
 
 describe('claimRateLimitAttempt, money scopes, store unavailable', () => {

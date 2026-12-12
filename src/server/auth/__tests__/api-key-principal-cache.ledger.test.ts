@@ -140,6 +140,14 @@ const LEDGER: Record<string, { count: number; why: string }> = {
   'apps/auth/src/lib/server/oauth/runner-grant.ts': { count: 1, why: NOT_CACHED },
   'apps/auth/src/lib/server/oauth/worker-grant.ts': { count: 2, why: WORKER_ONLY },
   'apps/auth/src/lib/server/oauth/worker-admin.ts': { count: 1, why: WORKER_ONLY },
+  // A copy of training-studio's mint below.
+  'apps/quant-studio/src/lib/server/orchestrator-token.ts': {
+    count: 3,
+    why:
+      'insert, and a delete of its own system keys within 30 s of expiry; a cached entry never ' +
+      'outlives expiresAt. The update expires a key it just inserted and never returned, so no ' +
+      'bearer request can have cached it.',
+  },
   'apps/training-studio/src/lib/server/orchestrator-token.ts': {
     count: 3,
     why:

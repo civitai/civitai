@@ -1,3 +1,5 @@
+import { isOrnamentData } from '~/shared/utils/ornament';
+
 /**
  * Where a sticker is pinned, as an offset from the centre of its artwork in fractions of the
  * artwork's own width and height: `{ x: 0, y: -0.4 }` is a hanger 40% of the height above centre.
@@ -16,4 +18,20 @@ export function parseStickerAnchor(data: unknown): StickerAnchor | undefined {
   const { x, y } = anchor as Record<string, unknown>;
   const parsed = { x: clampHalf(x), y: clampHalf(y) };
   return parsed.x || parsed.y ? parsed : undefined;
+}
+
+/** Clamp so a bad measurement cannot blow a sticker up or shrink it to nothing. */
+export const STICKER_CONTENT_SCALE_MIN = 0.5;
+export const STICKER_CONTENT_SCALE_MAX = 2;
+
+/**
+ * An ornament's art's longest side as a multiple of its image's width. Ornaments only: the
+ * image-sticker server check (`createStickerPlacement`) does not divide by it, so any other
+ * sticker reads 1.
+ */
+export function parseStickerContentScale(data: unknown): number {
+  if (!isOrnamentData(data)) return 1;
+  const value = (data as { contentScale?: unknown }).contentScale;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
+  return Math.min(STICKER_CONTENT_SCALE_MAX, Math.max(STICKER_CONTENT_SCALE_MIN, value));
 }

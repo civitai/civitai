@@ -1,22 +1,19 @@
 import type { OutputUse } from '~/shared/generation/config/types';
 import { dialogStore } from '~/components/Dialog/dialogStore';
-import { downloadGeneratorImages } from '~/utils/generator-import';
+import { downloadGeneratorImage } from '~/utils/generator-import';
 import { showErrorNotification } from '~/utils/notifications';
 
 /**
  * Download a generator image using the standard flow and upload it via the provided upload function.
- * Uses `downloadGeneratorImages` (same as posts/challenges) for the download step.
+ * Uses `downloadGeneratorImage`, a one-image wrapper over the download posts and challenges use.
  */
 export async function fetchAndUploadGeneratorImage(
   imageUrl: string,
   fileNameBase: string,
   uploadFn: (file: File) => Promise<{ id: string }>
 ): Promise<string> {
-  const { files } = await downloadGeneratorImages([
-    { url: imageUrl, label: fileNameBase, type: 'image' as const },
-  ]);
-  if (files.length === 0) throw new Error('Failed to download image from generator');
-  const result = await uploadFn(files[0].file);
+  const file = await downloadGeneratorImage({ url: imageUrl, label: fileNameBase, type: 'image' });
+  const result = await uploadFn(file);
   return result.id;
 }
 

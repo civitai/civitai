@@ -6,7 +6,7 @@ import {
   stickerUsesFromCosmeticData,
 } from '~/shared/utils/sticker-token';
 import { isOrnamentData } from '~/shared/utils/ornament';
-import { parseStickerAnchor } from '~/shared/utils/sticker-anchor';
+import { parseStickerAnchor, parseStickerContentScale } from '~/shared/utils/sticker-anchor';
 import type { StickerAnchor } from '~/shared/utils/sticker-anchor';
 import { STICKER_OFFER_LIMIT } from '~/server/schema/cosmetic.schema';
 import { chunkIds } from '~/utils/array-helpers';
@@ -50,6 +50,8 @@ export type ResolvedSticker = {
   animated?: boolean;
   /** The point it hangs from; absent = its centre. */
   anchor?: StickerAnchor;
+  /** Art's longest side as a multiple of the image width (see parseStickerContentScale). */
+  contentScale?: number;
   /** What one more use costs. Absent = this sticker doesn't sell top-ups. */
   pricePerUse?: number;
   /**
@@ -87,6 +89,7 @@ export function resolveOwnedStickers(owned: OwnedStickerRow[], includeOrnaments:
       animated: stickerData?.animated,
       ornament: isOrnamentData(stickerData),
       anchor: parseStickerAnchor(stickerData),
+      contentScale: parseStickerContentScale(stickerData),
       pricePerUse: stickerData?.pricePerUse,
       createdById,
       flags,

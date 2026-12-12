@@ -88,7 +88,7 @@ describe('a succeeded workflow with an output held for its rating', () => {
     expect(snap.ratingPending).toBe(true);
     expect(snap.outputs).toStrictEqual([
       { pending: true },
-      { url: 'https://cdn/ok-21c9.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/ok-21c9.png', nsfwLevel: 'pg', kind: 'image' },
     ]);
     expect(snap.imageUrls).toStrictEqual(['https://cdn/ok-21c9.png']);
     expect(JSON.stringify(snap)).not.toContain(HELD_URL);
@@ -111,7 +111,7 @@ describe('a succeeded workflow with an output held for its rating', () => {
     const snap = snapshotFromWorkflow(wf('succeeded', [rated()]), SFW, { now: DONE + 9_000 });
     expect(snap.status).toBe('succeeded');
     expect(snap.imageUrls).toStrictEqual([HELD_URL]);
-    expect(snap.outputs).toStrictEqual([{ url: HELD_URL, nsfwLevel: 'pg' }]);
+    expect(snap.outputs).toStrictEqual([{ url: HELD_URL, nsfwLevel: 'pg', kind: 'image' }]);
     expect(snap).not.toHaveProperty('ratingPending');
   });
 
@@ -124,7 +124,7 @@ describe('a succeeded workflow with an output held for its rating', () => {
     // come, and a late rating still can.
     expect(snap.outputs).toStrictEqual([
       { pending: true },
-      { url: 'https://cdn/ok-21c9.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/ok-21c9.png', nsfwLevel: 'pg', kind: 'image' },
     ]);
     expect(snap.imageUrls).toStrictEqual(['https://cdn/ok-21c9.png']);
     expect(snap.ratingPending).toBe(true);

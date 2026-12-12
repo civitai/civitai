@@ -55,7 +55,7 @@ export const nowPaymentsRouter = router({
     .query(getBuzzConversionRateHandler),
   reconcileMyDeposits: protectedProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.Full })
+    .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
     .use(rateLimit(usageLimits('account.crypto-deposit-checks')))
     .mutation(reconcileUserDepositsHandler),
   reconcileUserDeposits: moderatorProcedure

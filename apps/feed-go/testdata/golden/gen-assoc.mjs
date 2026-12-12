@@ -18,7 +18,9 @@
 //     getModelsRaw, holdShowcaseImages and getShowcaseHeldLevels (src/server/services/model.service.ts),
 //     getImagesForModelVersion (src/server/services/image.service.ts, its WHERE clauses evaluated over
 //     the world's image rows), resolveCanGenerateForVersions and getResourceCanGenerate
-//     (src/server/services/generation/generation.service.ts), getSponsoredModel
+//     (src/server/services/generation/generation.service.ts) with its Wildcards branch
+//     (getVisibleSystemWildcardSetIdsByVersionId, version-generation-state.service.ts: its findMany
+//     filter evaluated over the world's WildcardSet rows), getSponsoredModel
 //     (promotion.service.ts) and the hidden-user caches (user-preferences.service.ts).
 // The page query and the image query are external systems here: the fixture records the rows each
 // returned and the values Node bound for them (`binds`), which the Go harness requires feed-go to
@@ -29,6 +31,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { importDep } from './pack.mjs';
+import { resetDevalueDir, writeDevalueBody } from './devalue-body.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = process.cwd();
@@ -192,6 +195,7 @@ const MODELS = [
   }),
   model(5007, 1002, { mode: 'TakenDown', versions: [ver(6007, 'SDXL 1.0')] }),
   model(5008, 1001, { type: 'Wildcards', versions: [ver(6008, 'SDXL 1.0')] }),
+  model(5015, 1002, { type: 'Wildcards', versions: [ver(6015, 'Other')] }),
   model(5009, 1001, {
     nsfw: true,
     nsfwLevel: 28,
@@ -256,6 +260,7 @@ const IMAGES = [
   img(8061, 1002, 6006, 1, { postId: 2, minor: true }),
   img(8007, 1002, 6007, 1),
   img(8008, 1001, 6008, 1),
+  img(8150, 1002, 6015, 1),
   img(8009, 1001, 6009, 8, { remixOfId: 31 }),
   img(8100, 1001, 6010, 4, { postId: 1 }),
   img(8101, 1001, 6010, 1, { postId: 2 }),
@@ -264,6 +269,30 @@ const IMAGES = [
   img(8200, 1003, 6001, 1, { postId: 0 }), // another user's post: never a showcase image
 ];
 const GALLERY = { 5010: { sfwHeld: false }, 5006: { sfwHeld: false } };
+// WildcardSet rows (the columns getVisibleSystemWildcardSetIdsByVersionId's filter reads).
+const wset = (id, modelVersionId, extra = {}) => ({
+  id,
+  kind: 'System',
+  modelVersionId,
+  isInvalidated: false,
+  usable: true,
+  nsfw: false,
+  ...extra,
+});
+const WILDCARD_SETS = [wset(91, 6008), wset(92, 6015, { nsfw: true })];
+
+/** getVisibleSystemWildcardSetIdsByVersionId: its findMany filter over the world's rows. */
+function visibleSystemWildcardSets(world, modelVersionIds, { sfwOnly }) {
+  if (modelVersionIds.length === 0) return new Map();
+  const result = new Map();
+  for (const s of world.wildcardSets) {
+    if (s.kind !== 'System' || !modelVersionIds.includes(s.modelVersionId)) continue;
+    if (s.isInvalidated !== false || s.usable !== true) continue;
+    if (sfwOnly && s.nsfw !== false) continue;
+    if (s.modelVersionId != null) result.set(s.modelVersionId, s.id);
+  }
+  return result;
+}
 
 // ---------------------------------------------------------------------------------------------
 // The mirror
@@ -539,7 +568,19 @@ function handler(world, spec) {
     )
       membership.set(ownerId, world.memberships.includes(ownerId));
   }
-  // resolveCanGenerateForVersions
+  // resolveCanGenerateForVersions: ctx.features.wildcards (the viewer's flag: `unknown` is a fixture
+  // whose reader feed-go has none of), ctx.features.isGreen (sfwOnly).
+  const wildcardsEnabled = world.wildcards === true;
+  const wildcardVersionIds = wildcardsEnabled
+    ? models.flatMap((m) => (m.modelVersions[0] && m.type === 'Wildcards' ? [m.modelVersions[0].id] : []))
+    : [];
+  const visibleWildcardSets = visibleSystemWildcardSets(world, wildcardVersionIds, {
+    sfwOnly: world.green,
+  });
+  if (wildcardVersionIds.length) {
+    binds.wildcardVersionIds = wildcardVersionIds;
+    binds.wildcardSfwOnly = world.green;
+  }
   const rules = world.gateRules.migrated
     ? world.gateRules.entries
         .map((e) => gates.gateRuleSchema.safeParse(fromJson(e)))
@@ -548,7 +589,11 @@ function handler(world, spec) {
     : null;
   const canGenerateOf = (m) => {
     const v = m.modelVersions[0];
-    if (m.type === 'Wildcards') return 'wildcards';
+    if (m.type === 'Wildcards') {
+      // Wildcards baseModels aren't generation-supported: a visible System set is the only gate.
+      if (world.wildcards === 'unknown') return 'wildcards';
+      return visibleWildcardSets.get(v.id) != null;
+    }
     const covered = (world.coverageNext ? v.coveredNext : v.covered) ?? false;
     const coveredLive = v.covered ?? false;
     const isOwned = !!viewer?.id && viewer.id === m.user.id;
@@ -685,6 +730,9 @@ const baseWorld = () => ({
   memberships: [1001],
   hiddenPrefs: [],
   coverageNext: true,
+  wildcards: 'unknown',
+  green: false,
+  wildcardSets: WILDCARD_SETS,
   gateRules: {
     migrated: true,
     entries: [
@@ -857,6 +905,70 @@ const specs = [
     cap: 0,
     input: input({ browsingLevel: 31 }),
     world: { source: { poi: true, userId: 1001 }, associations: [[5001, null]] },
+  },
+  // Wildcards cards: the viewer's `wildcards` flag and the version's visible System set decide.
+  {
+    name: 'wildcards-flag-off',
+    viewer: 'anon',
+    cap: 1,
+    input: input({ browsingLevel: 1 }),
+    world: {
+      associations: [
+        [5008, null],
+        [5001, null],
+        [5015, null],
+      ],
+      wildcards: false,
+    },
+  },
+  {
+    name: 'wildcards-flag-on-visible-sets',
+    viewer: 'viewer',
+    cap: 0,
+    input: input({ browsingLevel: 31 }),
+    world: {
+      associations: [
+        [5015, null],
+        [5001, null],
+        [5008, null],
+      ],
+      wildcards: true,
+    },
+  },
+  {
+    name: 'wildcards-green-hides-nsfw-set',
+    viewer: 'mod',
+    cap: 0,
+    input: input({ browsingLevel: 31 }),
+    world: {
+      associations: [
+        [5008, null],
+        [5015, null],
+        [5002, null],
+      ],
+      wildcards: true,
+      green: true,
+    },
+  },
+  {
+    // Only Wildcards cards (no gate rule read): a set that is not usable, one invalidated, and a
+    // User-kind set on the version are none of them visible.
+    name: 'wildcards-sets-not-visible',
+    viewer: 'owner1001',
+    cap: 0,
+    input: input({ browsingLevel: 31 }),
+    world: {
+      associations: [
+        [5008, null],
+        [5015, null],
+      ],
+      wildcards: true,
+      wildcardSets: [
+        wset(91, 6008, { usable: false }),
+        wset(92, 6015, { isInvalidated: true }),
+        wset(93, 6015, { kind: 'User' }),
+      ],
+    },
   },
   // Fallbacks.
   {
@@ -1040,6 +1152,7 @@ const specs = [
 const OUT = join(HERE, 'model-assoc');
 if (existsSync(OUT)) for (const f of readdirSync(OUT)) rmSync(join(OUT, f));
 mkdirSync(OUT, { recursive: true });
+resetDevalueDir('model-assoc');
 const rowOf = (m) => {
   const { tagIds, hashes, versions, ...row } = m;
   return {
@@ -1060,8 +1173,13 @@ for (const spec of specs) {
       input: JSON.stringify(superjson.serialize(spec.input)),
       viewer: VIEWERS[spec.viewer],
       cap: spec.cap,
+      green: world.green,
     },
-    config: { coverageNext: world.coverageNext, promotions: spec.promotions ?? 'off' },
+    config: {
+      coverageNext: world.coverageNext,
+      promotions: spec.promotions ?? 'off',
+      wildcards: world.wildcards,
+    },
     world: {
       source: world.source,
       associations: world.associations,
@@ -1072,6 +1190,7 @@ for (const spec of specs) {
       memberships: world.memberships,
       hiddenPrefs: world.hiddenPrefs,
       gateRules: world.gateRules,
+      wildcardSets: world.wildcardSets,
       users: USERS,
       modelRows: out.binds ? out.binds.rows.map((id) => rowOf(byId.get(id))) : [],
       modelData: Object.fromEntries(
@@ -1098,6 +1217,8 @@ for (const spec of specs) {
           pageIds: out.binds.pageIds,
           pageLevel: out.binds.pageLevel,
           imageVersionIds: out.binds.imageVersionIds,
+          wildcardVersionIds: out.binds.wildcardVersionIds ?? null,
+          wildcardSfwOnly: out.binds.wildcardSfwOnly ?? null,
         }
       : null,
     expect: out.fallback
@@ -1105,5 +1226,7 @@ for (const spec of specs) {
       : { envelope: superjson.serialize(out.result) },
   };
   writeFileSync(join(OUT, `${spec.name}.json`), JSON.stringify(fixture, null, 2) + '\n');
+  // The body Node writes for the answer to a web client that reads devalue (TRPC_WRITE_DEVALUE).
+  if (!out.fallback) writeDevalueBody('model-assoc', spec.name, out.result);
 }
 console.log(`wrote ${specs.length} fixtures to ${OUT}`);

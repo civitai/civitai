@@ -27,10 +27,7 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
 import { jobsArrayEntries } from './run-jobs-array';
 import { modelFeedCacheWritersJob } from '~/server/jobs/model-feed-cache-writers';
 import { modelFeedCacheWriteCounter } from '~/server/prom/model-feed-cache-writers.metrics';
-import {
-  getPersonalLeadModelIds,
-  refreshPersonalLeadCandidates,
-} from '~/server/services/model.service';
+import { refreshPersonalLeadCandidates } from '~/server/services/model.service';
 import {
   getNewCreatorBoardId,
   getNewCreatorUserIds,
@@ -44,7 +41,9 @@ import { DomainColor } from '~/shared/utils/prisma/enums';
  * The `model-feed-cache-writers` job runs beside Node's on-demand writers of the same keys, and must
  * write exactly what they write. Each case drives the EXISTING writer (a Node read that misses) and
  * the job's writer against the same data, and pins both writes, and the refresh lock each took, to
- * the same literal expectations. The literals are the Go feed service's reader's contract.
+ * the same literal expectations. The literals are the Go feed service's reader's contract. (The
+ * candidate list's on-demand writer went with model.getAll's Node implementation: its case pins the
+ * job's write alone, to the literals that writer wrote.)
  */
 
 const packedSet = redisMock.redis.packed.set;
@@ -99,37 +98,25 @@ beforeEach(() => {
   dbMock.dbRead.$queryRaw.mockReset().mockResolvedValue([{ userId: 7 }, { userId: 3 }] as never);
 });
 
-describe('the personal hot-lead candidate list: the job writes what the on-demand refresh writes', () => {
-  it('same key, entry, TTL and lock', async () => {
-    // The existing writer: a viewer's page-1 lead read that finds no list starts its background
-    // refresh (and gives no lead).
-    expect(await getPersonalLeadModelIds({ userId: 5, browsingLevel: 1, firstPage: true })).toEqual(
-      []
-    );
-    await vi.waitFor(() => expect(setsFor(CANDIDATES_KEY)).toHaveLength(1));
-    const [onDemand] = setsFor(CANDIDATES_KEY);
-    const onDemandLock = lock.mock.calls.at(-1);
-
-    packedSet.mockClear();
-    lock.mockClear();
+describe('the personal hot-lead candidate list: the job is its one writer (model.getAll Node code deleted)', () => {
+  it('the key, entry, TTL and lock the Go feed service reads', async () => {
+    // The on-demand writer (a stale Node page-1 read's background refresh) was deleted with
+    // model.getAll's Node implementation; these are the literals it wrote (pinned on #11065 against
+    // it), which the job must keep writing.
     expect(await refreshPersonalLeadCandidates()).toBe('wrote');
-    const [job] = setsFor(CANDIDATES_KEY);
+    const [write] = setsFor(CANDIDATES_KEY);
 
-    for (const write of [onDemand, job]) {
-      expect(write[0]).toBe(CANDIDATES_KEY);
-      expect(write[2]).toEqual({ EX: 3600 });
-      expect(Object.keys(write[1]).sort()).toEqual(['cachedAt', 'data']);
-      expect(
-        (write[1].data as { modelId: number; userId: number; versionNsfwLevel: number }[]).map(
-          (c) => [c.modelId, c.userId, c.versionNsfwLevel]
-        )
-      ).toEqual([
-        [32, 71, 1],
-        [31, 70, 4],
-      ]);
-    }
-    expect(job[1].data).toEqual(onDemand[1].data);
-    expect(onDemandLock).toEqual([`cache-lock:${CANDIDATES_KEY}`, '1', 60]);
+    expect(write[0]).toBe(CANDIDATES_KEY);
+    expect(write[2]).toEqual({ EX: 3600 });
+    expect(Object.keys(write[1]).sort()).toEqual(['cachedAt', 'data']);
+    expect(
+      (write[1].data as { modelId: number; userId: number; versionNsfwLevel: number }[]).map(
+        (c) => [c.modelId, c.userId, c.versionNsfwLevel]
+      )
+    ).toEqual([
+      [32, 71, 1],
+      [31, 70, 4],
+    ]);
     expect(lock.mock.calls).toEqual([[`cache-lock:${CANDIDATES_KEY}`, '1', 60]]);
   });
 

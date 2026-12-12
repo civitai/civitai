@@ -1,3 +1,4 @@
+import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
   assertNotImpersonating,
@@ -32,6 +33,7 @@ import type { CoverageAudience } from '~/server/services/generation/coverage-sou
 import { FEATURED_MODEL_COLLECTION_ID } from '~/server/common/constants';
 import {
   ArticleSort,
+  CollectionItemSort,
   CollectionReviewSort,
   CollectionSort,
   ImageSort,
@@ -2747,6 +2749,76 @@ function createCollectionCursor(seed: number, sortKey: number, id: number): stri
   return `${seed}:${sortKey}:${id}`;
 }
 
+function collectionItemSortKey(type: CollectionType | null, sort: CollectionItemSort) {
+  const direction: 'ASC' | 'DESC' = sort === CollectionItemSort.Oldest ? 'ASC' : 'DESC';
+  const byItem = { join: Prisma.empty, key: 'ci.id', tie: 'ci.id', direction };
+  if (sort === CollectionItemSort.RecentlyAdded) return byItem;
+  // Keys and null placement follow each type's feed (getModelsRaw, getPostSortClauses,
+  // getArticles, getAllImages); COALESCE puts the nulls where that feed's ORDER BY does, so a
+  // row comparison can page through them.
+  switch (type) {
+    case CollectionType.Model:
+      return {
+        join: Prisma.sql`LEFT JOIN "ModelMetric" mm ON mm."modelId" = ci."modelId"`,
+        key: `COALESCE(mm."lastVersionAt", '${
+          direction === 'DESC' ? '-infinity' : 'infinity'
+        }'::timestamp)`,
+        tie: 'ci."modelId"',
+        direction,
+      };
+    case CollectionType.Post:
+      return {
+        join: Prisma.sql`LEFT JOIN "Post" p ON p.id = ci."postId"`,
+        key: `COALESCE(p."publishedAt", 'infinity'::timestamp)`,
+        tie: 'ci."postId"',
+        direction,
+      };
+    case CollectionType.Article:
+      return {
+        join: Prisma.sql`LEFT JOIN "Article" a ON a.id = ci."articleId"`,
+        key: `COALESCE(a."publishedAt", 'infinity'::timestamp)`,
+        tie: 'ci."articleId"',
+        direction,
+      };
+    case CollectionType.Image:
+    case CollectionType.Music:
+      return { join: Prisma.empty, key: 'ci."imageId"', tie: 'ci.id', direction };
+    default:
+      return byItem;
+  }
+}
+
+/**
+ * ORDER BY and keyset cursor for a collection item read in the collection page's own sort.
+ * The cursor item's position is read only within `cursorScope`, so an id outside it pages to
+ * nothing.
+ */
+export function collectionItemSortSql({
+  type,
+  sort,
+  cursorId,
+  cursorScope,
+}: {
+  type: CollectionType | null;
+  sort: CollectionItemSort;
+  cursorId?: number;
+  cursorScope: Prisma.Sql;
+}) {
+  const { join, key, tie, direction } = collectionItemSortKey(type, sort);
+  const dir = Prisma.raw(direction);
+  const position = Prisma.raw(`${key}, ${tie}`);
+  const cursorCondition = cursorId
+    ? Prisma.sql`AND (${position}) ${Prisma.raw(direction === 'DESC' ? '<' : '>')} (
+        SELECT ${position} FROM "CollectionItem" ci ${join} WHERE ci.id = ${cursorId} ${cursorScope}
+      )`
+    : Prisma.empty;
+  return {
+    join,
+    orderBy: Prisma.sql`${Prisma.raw(key)} ${dir}, ${Prisma.raw(tie)} ${dir}`,
+    cursorCondition,
+  };
+}
+
 export type CollectionItemsResult = {
   items: CollectionItemExpanded[];
   nextCursor?: string;
@@ -2793,6 +2865,7 @@ export const getCollectionItemsByCollectionId = async ({
     forReview,
     awaitingHumanReview,
     reviewSort,
+    sort,
     collectionTagId,
   } = input;
 
@@ -2841,7 +2914,7 @@ export const getCollectionItemsByCollectionId = async ({
     return dbWrite.collection.findUniqueOrThrow(collectionFindArgs);
   });
 
-  const useRandomSort = !forReview && collection.mode === CollectionMode.Contest;
+  const useRandomSort = !forReview && !sort && collection.mode === CollectionMode.Contest;
 
   // The system user stamps every item it touches, accept and reject included, so the stamp alone
   // means "the AI saw this". Only a stamped item still sitting in REVIEW is waiting on a person.
@@ -2969,12 +3042,23 @@ export const getCollectionItemsByCollectionId = async ({
         )}`
       : Prisma.sql``;
 
+    const itemSort = sort
+      ? collectionItemSortSql({
+          type: collection.type,
+          sort,
+          cursorId: parsedCursor.id,
+          cursorScope: Prisma.sql`AND ci."collectionId" = ${collectionId} ${ownItemsCondition}`,
+        })
+      : undefined;
+
     // Cursor condition for compound ordering (createdAt, id)
     // The cursor item is looked up only among the items this viewer may list.
     const cursorItemScope = Prisma.sql`AND "collectionId" = ${collectionId} ${
       requireRead && !readsAll ? Prisma.sql`AND "addedById" = ${user?.id}` : Prisma.sql``
     }`;
-    const cursorCondition = parsedCursor.id
+    const cursorCondition = itemSort
+      ? itemSort.cursorCondition
+      : parsedCursor.id
       ? sortDirection === 'DESC'
         ? Prisma.sql`AND (
             ci."createdAt" < (SELECT "createdAt" FROM "CollectionItem" WHERE id = ${parsedCursor.id} ${cursorItemScope})
@@ -3014,7 +3098,11 @@ export const getCollectionItemsByCollectionId = async ({
         ci."postId",
         ci."imageId",
         ci."articleId",
-        ${forReview ? Prisma.sql`ci."status"::text as status,` : Prisma.sql``}
+        ${
+          forReview || statuses.some((status) => status !== CollectionItemStatus.ACCEPTED)
+            ? Prisma.sql`ci."status"::text as status,`
+            : Prisma.sql``
+        }
         ${
           forReview
             ? Prisma.sql`ci."rejectionReason"::text as "rejectionReason", ci."rejectionDetail",`
@@ -3027,6 +3115,7 @@ export const getCollectionItemsByCollectionId = async ({
           ? Prisma.sql`LEFT JOIN "Image" i ON ci."imageId" = i.id`
           : Prisma.sql``
       }
+      ${itemSort?.join ?? Prisma.sql``}
       WHERE ci."collectionId" = ${collectionId}
         AND ci."status" IN (${Prisma.raw(statusArray)})
         ${tagCondition}
@@ -3035,7 +3124,9 @@ export const getCollectionItemsByCollectionId = async ({
         ${reviewVisibleCondition}
         ${ownItemsCondition}
         ${cursorCondition}
-      ORDER BY ci."createdAt" ${Prisma.raw(sortDirection)}, ci.id DESC
+      ORDER BY ${
+        itemSort?.orderBy ?? Prisma.sql`ci."createdAt" ${Prisma.raw(sortDirection)}, ci.id DESC`
+      }
       LIMIT ${limit + 1}
     `;
 
@@ -3730,13 +3821,14 @@ export const updateCollectionItemsStatus = async ({
     status === CollectionItemStatus.ACCEPTED || status === CollectionItemStatus.REJECTED;
 
   // Capture prior state before the status write so we only notify on real transitions.
-  const priorItems =
+  let priorItems =
     isReviewOutcome && collectionItemIds.length > 0
       ? await dbWrite.collectionItem.findMany({
           where: { id: { in: collectionItemIds }, collectionId },
           select: {
             id: true,
             addedById: true,
+            note: true,
             status: true,
             rejectionReason: true,
             rejectionDetail: true,
@@ -3747,6 +3839,28 @@ export const updateCollectionItemsStatus = async ({
           },
         })
       : [];
+
+  // Rejecting an entry you added yourself removes it. A REJECTED row records a decision about
+  // someone else's submission (it blocks a resubmit and carries the reason they are sent); on
+  // your own entry it only hides it, and leaves it counted as saved. An auto-featured row stays
+  // a tombstone, as in `removeCollectionItem`. Contests keep the row: the daily-challenge job
+  // refunds paid review fees from REJECTED entries.
+  if (isRejection && !isSystem && collection.mode !== CollectionMode.Contest) {
+    const ownItems = priorItems.filter((item) => item.addedById === userId);
+    const autoFeatureUserId = ownItems.length ? await getAutoFeatureUserId() : null;
+    const removable = ownItems.filter((item) => !isAutoFeaturedRow(item, autoFeatureUserId));
+    if (removable.length) {
+      const removableIds = removable.map((item) => item.id);
+      await dbWrite.collectionItem.deleteMany({
+        where: { id: { in: removableIds }, collectionId, addedById: userId },
+      });
+      const imageIds = removable.flatMap((item) => (item.imageId ? [item.imageId] : []));
+      if (imageIds.length) await bustContestCollectionItemsCache(imageIds);
+      const removed = new Set(removableIds);
+      collectionItemIds = collectionItemIds.filter((id) => !removed.has(id));
+      priorItems = priorItems.filter((item) => !removed.has(item.id));
+    }
+  }
 
   let written = priorItems;
   let withheldItemIds: number[] = [];
@@ -3934,6 +4048,33 @@ const findFeeChallenge = (collectionId: number) =>
     select: { id: true, entryFee: true, buzzType: true },
   });
 
+/**
+ * Refuses, with the entry save's own message, a member whose balance cannot cover the entry fee
+ * for `imageIds`, plus `spentFirst` when that is charged to the same account before the save.
+ * Writes and charges nothing; the save still charges, and decides a balance that drops in between.
+ */
+export const assertCanPayContestEntryFee = async ({
+  collectionId,
+  userId,
+  imageIds,
+  spentFirst,
+}: {
+  collectionId: number;
+  userId: number;
+  imageIds: number[];
+  spentFirst?: { amount: number; spendType: BuzzSpendType };
+}) => {
+  if (imageIds.length === 0) return;
+  const feeChallenge = await findFeeChallenge(collectionId);
+  if (!feeChallenge || feeChallenge.entryFee <= 0) return;
+  const accountType = feeChallenge.buzzType === 'green' ? 'green' : 'yellow';
+  const { getUserBuzzAccount } = await import('~/server/services/buzz.service');
+  const [account] = await getUserBuzzAccount({ accountId: userId, accountType });
+  const alsoSpent = spentFirst?.spendType === accountType ? spentFirst.amount : 0;
+  if ((account?.balance ?? 0) < feeChallenge.entryFee * imageIds.length + alsoSpent)
+    throw throwInsufficientFundsError('You do not have enough Buzz to pay the entry fee.');
+};
+
 // Charge the active user-challenge entry fee for `imageIds` on this collection, if any.
 // Idempotent per (challenge, image) — see chargeEntryFees. No-op for empty input or collections
 // without an Active fee challenge. Returns the paid/unpaid partition when a charge ran; entry
@@ -4063,12 +4204,16 @@ export const validateContestCollectionEntry = async ({
     if (blocked) throw throwBadRequestError('This challenge is not available.');
   }
 
-  // No moderator exception: no one but the uploader would see the entry in the contest.
   if (imageIds.length > 0) {
     const entryImages = await dbRead.image.findMany({
       where: { id: { in: imageIds } },
-      select: { nsfwLevel: true, modelRestricted: true },
+      select: { userId: true, nsfwLevel: true, modelRestricted: true },
     });
+    // Runs before this function charges the entry fee; a refusal after the charge keeps the fee.
+    if (!isModerator && entryImages.some((image) => image.userId !== userId)) {
+      throw throwBadRequestError('You can only submit your own images to a contest.');
+    }
+    // No moderator exception: no one but the uploader would see the entry in the contest.
     if (entryImages.some(isRestrictedImage)) {
       throw throwBadRequestError(
         `This image can't be entered: ${RESTRICTED_IMAGE_REASON}. Please enter a different image.`
@@ -4856,12 +5001,15 @@ type CollectionImageRaw = {
 export const getCollectionCoverImages = async ({
   collectionIds,
   imagesPerCollection,
+  withMeta,
   browsingLevel,
   showsImage,
   viewer,
 }: {
   collectionIds: number[];
   imagesPerCollection: number;
+  /** Read each image's generation data (`meta`); without it `meta` is null and never read. */
+  withMeta: boolean;
   browsingLevel: number;
   /** Who the covers are for: songs only for `canSeeSongs`, or their owner. */
   viewer: SessionUser | undefined;
@@ -4888,7 +5036,7 @@ export const getCollectionCoverImages = async ({
         'mimeType', i."mimeType",
         'scannedAt', i."scannedAt",
         'type', i."type",
-        'meta', i."meta",
+        'meta', ${withMeta ? Prisma.sql`i."meta"` : Prisma.sql`NULL`},
         'userId', i."userId",
         'poi', i."poi",
         'minor', i."minor",

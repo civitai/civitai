@@ -183,11 +183,8 @@ const MONEY_ROUTERS: Spec[] = [
     file: 'paddle.router.ts',
     router: paddleRouter,
     refused: [
-      'createBuzzPurchaseTransaction',
-      'processCompleteBuzzTransaction',
       'updateSubscription',
       'cancelSubscription',
-      'purchaseBuzzWithSubscription',
       'getOrCreateCustomer',
       'getManagementUrls',
     ],

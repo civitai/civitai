@@ -7,6 +7,7 @@ import { ECOSYSTEM_UNAVAILABLE, gateRefusalText } from '~/shared/generation/gate
 import type { GenerationCtx } from '~/shared/generation/context';
 import {
   MAX_NEGATIVE_PROMPT_LENGTH,
+  MAX_PROMPT_LENGTH,
   SNIPPETS,
   snippetsSchema,
   resourcesDef,
@@ -158,6 +159,7 @@ export function makeTextBlock(
             : undefined,
           meta: {
             required,
+            maxLength: MAX_PROMPT_LENGTH,
             targetKey: 'prompt',
             snippets: snippets ? snippets.targets?.['prompt'] ?? [] : undefined,
             triggerWords,
@@ -173,6 +175,7 @@ export function makeTextBlock(
           ...base,
           meta: {
             required: false,
+            maxLength: negativePromptMaxLength,
             targetKey: 'negativePrompt',
             snippets:
               negativePromptIsEditor && snippets

@@ -21,7 +21,6 @@ import {
   IconUsers,
   IconLayoutCollage,
   IconMoneybag,
-  IconTools,
 } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import { removeEmpty } from '~/utils/object-helpers';
@@ -35,7 +34,6 @@ import {
   COLLECTIONS_SEARCH_INDEX,
   IMAGES_SEARCH_INDEX,
   MODELS_SEARCH_INDEX,
-  TOOLS_SEARCH_INDEX,
   USERS_SEARCH_INDEX,
 } from '~/server/common/constants';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -185,24 +183,6 @@ export const SearchHeader = () => {
       ),
       value: USERS_SEARCH_INDEX,
     },
-    features.toolSearch
-      ? {
-          label: (
-            <Group align="center" gap={8} wrap="nowrap">
-              <ThemeIcon
-                size={30}
-                color={index === TOOLS_SEARCH_INDEX ? theme.colors.dark[7] : 'transparent'}
-                p={6}
-                radius="xl"
-              >
-                <IconTools />
-              </ThemeIcon>
-              Tools
-            </Group>
-          ),
-          value: TOOLS_SEARCH_INDEX,
-        }
-      : undefined,
   ].filter(isDefined);
 
   const loading = status === 'loading' || status === 'stalled';

@@ -125,8 +125,12 @@ const (
 	ScopeRunnerOnly int64 = 1 << 33
 	// ScopeDelegateOnly is DELEGATE_ONLY_SCOPES: BlockDelegate.
 	ScopeDelegateOnly int64 = 1 << 35
-	// scopeMintOnly: the bits whose token Node resolves only at a mint that opts in; here, nowhere.
-	scopeMintOnly = ScopeClientCredentialsOnly | ScopeRunnerOnly | ScopeDelegateOnly
+	// ScopeSessionExchangeOnly is SESSION_EXCHANGE_ONLY_SCOPES: ModerationImageRating. Node's
+	// getSessionFromBearerToken refuses it unconditionally (no mint opts in).
+	ScopeSessionExchangeOnly int64 = 1 << 34
+	// scopeMintOnly: the bits whose token Node resolves only at a mint that opts in, or never as a
+	// bearer session (SESSION_EXCHANGE_ONLY_SCOPES); here, nowhere.
+	scopeMintOnly = ScopeClientCredentialsOnly | ScopeRunnerOnly | ScopeDelegateOnly | ScopeSessionExchangeOnly
 )
 
 // ApiKeyType values (packages/civitai-db-schema/src/enums.ts) this service tells apart.
@@ -234,6 +238,19 @@ func WithResolved(ctx context.Context, u *SessionUser, err error) context.Contex
 
 type observerKey struct{}
 
+type gateKey struct{}
+
+// ResolveGate sees every Resolve's answer on a context carrying it (WithResolveGate), before the
+// observer and the caller, and may replace it: the tRPC caller rate limit counts the viewer it names
+// there and, over a limit, turns it into a fallback. Called from the resolving goroutine, so
+// concurrently when a computation resolves on several: it must be safe for that.
+type ResolveGate func(ctx context.Context, u *SessionUser, err error) (*SessionUser, error)
+
+// WithResolveGate has every Resolve with a context derived from ctx pass its answer through g.
+func WithResolveGate(ctx context.Context, g ResolveGate) context.Context {
+	return context.WithValue(ctx, gateKey{}, g)
+}
+
 // WithResolveObserver has every Resolve with a context derived from ctx call f with its answer (the
 // user, or nil, and the error), after resolving and before returning; the eval capture reads the
 // viewer a computation resolved through it, at no extra store read. f is called from the resolving
@@ -327,7 +344,7 @@ func bearerToken(req *http.Request) (token string, present bool, err error) {
 // firstQueryValue is URLSearchParams.get(name): pairs split on `&` only, `+` read as a space, and a
 // percent-escape decoded only where it is valid (an invalid one is kept as written, where Go's own
 // query parser would drop the whole pair).
-func firstQueryValue(raw, name string) (string, bool) {
+func firstQueryValue(raw, name string) (string, bool) { //nolint:unparam // URLSearchParams.get(name); every caller reads `token` today
 	for _, pair := range strings.Split(raw, "&") {
 		if pair == "" {
 			continue
@@ -406,6 +423,8 @@ func plainToken(s string) bool {
 
 // cachedAPIKey is the principal cache entry's `apiKey` (CachedApiKey), as far as this service reads it.
 type cachedAPIKey struct {
+	// id is the row's `id` (0 when the entry holds none that reads as a positive integer).
+	id     int
 	userID int
 	scope  int64
 	typ    string
@@ -414,6 +433,16 @@ type cachedAPIKey struct {
 	// Such a key is never isFullScopeUserKey: its subject is `oauth` when it has a clientId, and an
 	// `Access` token is no `User` key.
 	uncacheable bool
+	// clientID is an uncacheable row's `clientId` when it is a non-empty string (getSessionFromBearerToken's
+	// `if (apiKey.clientId)`: the key's subject is then `oauth`, keyed on that client); "" for every other
+	// key. Read only from a row the app never caches (readPrincipalWith's allowUncacheable).
+	clientID string
+}
+
+// oauthClient reports whether the key's subject is `oauth` (getSessionFromBearerToken: a truthy
+// clientId), which only an uncacheable row can be.
+func (k *cachedAPIKey) oauthClient() bool {
+	return k != nil && k.clientID != ""
 }
 
 // resolveBearer is getSessionFromBearerToken for an API key, followed by the parts of createContext and
@@ -441,11 +470,13 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bo
 	if err != nil {
 		return nil, err
 	}
-	// Unlike the Node app, nothing here opts in to a client-credentials, runner or delegate token.
+	// Unlike the Node app, nothing here opts in to a client-credentials, runner or delegate token; a
+	// session-exchange token is refused by both.
 	if apiKey.scope&scopeMintOnly != 0 {
 		return nil, nil
 	}
 	u, err := r.keyUser(ctx, apiKey)
+	r.noteKey(ctx, apiKey, true, u, err)
 	if err != nil || u == nil {
 		return nil, withKeyHash(err, hash)
 	}
@@ -454,7 +485,7 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bo
 	// and owner views (withModeratorRightsFor, credentialViews) and is held to each procedure's scope:
 	// handed back, carrying the key for a procedure that decides it (ScopedKeyOf).
 	if !apiKey.fullUserKey() {
-		return nil, withKeyHash(scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable}}, hash)
+		return nil, withKeyHash(scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable, OAuthClient: apiKey.oauthClient(), ClientID: apiKey.clientID}}, hash)
 	}
 	return u, nil
 }
@@ -501,6 +532,7 @@ func (r *Resolver) keyUser(ctx context.Context, apiKey *cachedAPIKey) (*SessionU
 	}
 	out := *u
 	out.APIKey = true
+	out.APIKeyID = apiKey.id
 	return &out, nil
 }
 
@@ -529,7 +561,14 @@ func (k *APIKeys) readPrincipalWith(ctx context.Context, hash string, now time.T
 }
 
 // readPrincipalUnmarked is readPrincipalWith without the hash mark.
+//
+// Every API-key lookup goes through here, so the failed-key throttle's lookup half is here too
+// (keythrottle.go): a request whose source is throttled (enforce) is refused before its key is read
+// (lookupGate), and a miss read from the primary that finds no row is noted as a failure (noteKeyMiss).
 func (k *APIKeys) readPrincipalUnmarked(ctx context.Context, hash string, now time.Time, allowUncacheable bool) (*cachedAPIKey, error) {
+	if err := lookupGate(ctx); err != nil {
+		return nil, err
+	}
 	if k.Cache == nil || k.Cache.Redis == nil {
 		return nil, fallback.New("bearer-unconfigured")
 	}
@@ -550,6 +589,9 @@ func (k *APIKeys) readPrincipalUnmarked(ctx context.Context, hash string, now ti
 		}
 		f, err := k.fillPrincipal(ctx, hash, now, started)
 		if err != nil {
+			if UnknownKey(err) {
+				noteKeyMiss(ctx)
+			}
 			return nil, err
 		}
 		if f.uncacheable {
@@ -633,6 +675,17 @@ func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time, 
 		return nil, fallback.New("bearer-key-cache-shape")
 	}
 	out := &cachedAPIKey{userID: userID, scope: scope, typ: typ, uncacheable: uncacheableRow}
+	if uncacheableRow && clientID != nil {
+		// sqlAPIKeyByHash reads `clientId` as text: anything else is not a row this service read.
+		c, ok := clientID.(string)
+		if !ok {
+			return nil, fallback.New("bearer-key-cache-shape")
+		}
+		out.clientID = c
+	}
+	if id, ok := hydrate.Int(row["id"]); ok && id > 0 {
+		out.id = id
+	}
 	if scope&scopeMintOnly != 0 {
 		return out, nil // refused before the lastUsedAt write
 	}

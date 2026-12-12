@@ -2,7 +2,6 @@ import fs from 'fs';
 import path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type * as PaddleService from '~/server/services/paddle.service';
 import type * as StripeService from '~/server/services/stripe.service';
 
 /**
@@ -39,16 +38,10 @@ vi.mock('~/server/recaptcha/client', () => ({
 }));
 
 // Stop at the service boundary — the handler's work after the captcha check is
-// irrelevant here. Spread the real modules so a newly-added export can't silently
+// irrelevant here. Spread the real module so a newly-added export can't silently
 // turn into `undefined` and break collection.
-const { mockCreateBuzzPurchaseTransaction, mockGetPaymentIntent } = vi.hoisted(() => ({
-  mockCreateBuzzPurchaseTransaction: vi.fn().mockResolvedValue({ id: 'txn_test' }),
+const { mockGetPaymentIntent } = vi.hoisted(() => ({
   mockGetPaymentIntent: vi.fn().mockResolvedValue({ clientSecret: 'pi_test' }),
-}));
-
-vi.mock('~/server/services/paddle.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof PaddleService>()),
-  createBuzzPurchaseTransaction: mockCreateBuzzPurchaseTransaction,
 }));
 
 vi.mock('~/server/services/stripe.service', async (importOriginal) => ({
@@ -59,7 +52,6 @@ vi.mock('~/server/services/stripe.service', async (importOriginal) => ({
 // Module scope, NOT a test body: this graph costs several seconds to transform and
 // a body-level `await import()` charges all of it to one test's timeout budget.
 // At module scope it lands in Vitest's collection phase, which no timeout bounds.
-import { createBuzzPurchaseTransactionHandler } from '~/server/controllers/paddle.controller';
 import { getPaymentIntentHandler } from '~/server/controllers/stripe.controller';
 
 const USER_ID = 90210;
@@ -97,25 +89,6 @@ function soleCaptchaMeta(): Record<string, unknown> {
   return args.meta as Record<string, unknown>;
 }
 
-describe('paddle buzz-purchase call site', () => {
-  it('passes a meta identifying the paddle purchase flow and the user', async () => {
-    const ctx = { user: { id: USER_ID, email: 'buyer@example.com' }, ip: IP };
-    const input = { recaptchaToken: 'tok_paddle_1234567890', unitAmount: 500 };
-
-    await createBuzzPurchaseTransactionHandler({
-      ctx,
-      input,
-    } as unknown as Parameters<typeof createBuzzPurchaseTransactionHandler>[0]);
-
-    const meta = soleCaptchaMeta();
-    expect(meta.source).toBe('paddle-buzz-purchase');
-    expect(meta.userId).toBe(USER_ID);
-    // The source must be distinguishable, not just present — an empty string or a
-    // value shared with another flow would satisfy a bare presence check.
-    expect(String(meta.source)).not.toHaveLength(0);
-  });
-});
-
 describe('stripe payment-intent call site', () => {
   it('passes a meta identifying the stripe payment-intent flow and the user', async () => {
     const ctx = {
@@ -136,30 +109,6 @@ describe('stripe payment-intent call site', () => {
   });
 });
 
-describe('the two payment flows are distinguishable from each other', () => {
-  it('uses a different meta.source per flow', async () => {
-    const base = { id: USER_ID, email: 'buyer@example.com', customerId: 'cus_test' };
-
-    await createBuzzPurchaseTransactionHandler({
-      ctx: { user: base, ip: IP },
-      input: { recaptchaToken: 'tok_paddle_1234567890', unitAmount: 500 },
-    } as unknown as Parameters<typeof createBuzzPurchaseTransactionHandler>[0]);
-    const paddleMeta = soleCaptchaMeta();
-
-    vi.clearAllMocks();
-    mockVerifyCaptchaToken.mockResolvedValue(true);
-
-    await getPaymentIntentHandler({
-      ctx: { user: base, ip: IP },
-      input: { recaptchaToken: 'tok_stripe_1234567890', unitAmount: 500 },
-    } as unknown as Parameters<typeof getPaymentIntentHandler>[0]);
-    const stripeMeta = soleCaptchaMeta();
-
-    // The whole point of adding meta: an operator can tell the two apart.
-    expect(paddleMeta.source).not.toBe(stripeMeta.source);
-  });
-});
-
 describe('call-site ledger — every verifyCaptchaToken caller supplies meta', () => {
   const SRC = path.resolve(__dirname, '../../..');
 
@@ -169,7 +118,6 @@ describe('call-site ledger — every verifyCaptchaToken caller supplies meta', (
    * grows or shrinks, so a new caller cannot quietly ship without telemetry.
    */
   const EXPECTED_CALL_SITES = [
-    'server/controllers/paddle.controller.ts',
     'server/controllers/stripe.controller.ts',
     'server/controllers/user.controller.ts',
   ].sort();

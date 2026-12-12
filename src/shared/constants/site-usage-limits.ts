@@ -115,6 +115,15 @@ export const siteUsageLimitDefs = [
     ...listed('buzz:getUserTransactions'),
   },
   {
+    id: 'account.plan-change-previews',
+    area: 'account',
+    kind: 'abuse',
+    label: 'Membership plan change previews per 10 minutes',
+    window: rolling(10 * 60),
+    base: 20,
+    ...listed('stripe:previewSubscriptionChange'),
+  },
+  {
     id: 'account.crypto-deposit-addresses',
     area: 'buzz',
     kind: 'abuse',
@@ -185,6 +194,15 @@ export const siteUsageLimitDefs = [
     area: 'articles',
     kind: 'abuse',
     label: 'Article image reframes per minute',
+    window: rolling(60),
+    base: 30,
+  },
+  {
+    // Each call reads the upload stores for the article's body images.
+    id: 'articles.unshown-images',
+    area: 'articles',
+    kind: 'abuse',
+    label: 'Article unshown-image checks per minute',
     window: rolling(60),
     base: 30,
   },

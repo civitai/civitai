@@ -12,9 +12,10 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
 /**
  * The thin forwarder to the Go feed service (apps/feed-go DESIGN.md §20): what a route's handler
  * becomes once its Node implementation is deleted. Wired: `image.getImagesAsPostsInfinite`
- * (image.router.ts, tRPC), site search (`src/pages/api/search/[...path].ts`, REST) and
- * `GET /api/v1/models/[id]` (`src/pages/api/v1/models/[id].ts`, REST). Each other route's deletion PR
- * wires its own handler to it.
+ * (image.router.ts, tRPC), `model.getAll` (`callFeedGoForwardTrpc`, model.router.ts, tRPC), site
+ * search (`src/pages/api/search/[...path].ts`, REST) and `GET /api/v1/models/[id]`
+ * (`src/pages/api/v1/models/[id].ts`, REST). Each other route's deletion PR wires its own handler to
+ * it.
  *
  * Once a route's Node code is gone, the Go service answers that route's public requests itself and,
  * for that route, never hands one back (`FEED_GO_HANDBACK_OFF`): what it cannot answer is its own 503.

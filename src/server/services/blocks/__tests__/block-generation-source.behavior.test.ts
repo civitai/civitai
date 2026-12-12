@@ -1,3 +1,4 @@
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import sharp from 'sharp';
@@ -525,6 +526,7 @@ describe('the written row is private', () => {
         browsingLevel: 1,
         appId: APP,
         userId,
+        appRatingCeiling: allBrowsingLevelsFlag,
       });
       expect(images.map((i) => i.imageId)).toEqual(expected);
     }
@@ -538,6 +540,7 @@ describe('the written row is private', () => {
         userId: VIEWER,
         appId: APP,
         browsingLevel: 1,
+        appBlockId: 'apb_test',
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'an image is not available to post' });
   });

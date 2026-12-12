@@ -13,7 +13,12 @@ import type { SessionUser } from '~/types/session';
 const { mockIsFlipt } = vi.hoisted(() => ({ mockIsFlipt: vi.fn() }));
 vi.mock('~/server/flipt/client', () => ({ isFlipt: mockIsFlipt }));
 
-import { APP_BLOCKS_FORK_FLAG, isAppBlocksForkEnabled } from '../app-blocks-flag';
+import {
+  APP_BLOCKS_FORK_FLAG,
+  isAppBlocksChromeReportEnabled,
+  isAppBlocksForkEnabled,
+  isAppBlocksWorkEnabled,
+} from '../app-blocks-flag';
 
 // Faithful stand-in for the rollout's first stage: base OFF with a `moderators` segment keyed on
 // context.isModerator === 'true'. `flagExists=false` is the as-merged (absent) state.
@@ -68,6 +73,25 @@ describe('isAppBlocksForkEnabled', () => {
   it('no user is OFF without evaluating the flag at all', async () => {
     await expect(isAppBlocksForkEnabled({ user: undefined })).resolves.toBe(false);
     await expect(isAppBlocksForkEnabled({ user: null })).resolves.toBe(false);
+    expect(mockIsFlipt).not.toHaveBeenCalled();
+  });
+});
+
+// The fork, "work on this app" and chrome-report gates share one fail-closed check; the cases
+// above drive it through the fork gate. This pins that each gate asks Flipt for its OWN key (the
+// literal keys are the wire contract with the flag definitions outside this repo) and is refused
+// for an anonymous caller without an eval.
+describe('the per-user fail-closed gates each evaluate their own key', () => {
+  it.each([
+    ['app-blocks-fork', isAppBlocksForkEnabled],
+    ['app-blocks-work-on-app', isAppBlocksWorkEnabled],
+    ['app-blocks-chrome-report', isAppBlocksChromeReportEnabled],
+  ] as const)('%s', async (key, gate) => {
+    mockIsFlipt.mockImplementation(async (flag: string) => flag === key);
+    await expect(gate({ user: makeUser() })).resolves.toBe(true);
+    expect(mockIsFlipt).toHaveBeenCalledWith(key, '5150', expect.any(Object));
+    mockIsFlipt.mockClear();
+    await expect(gate({ user: null })).resolves.toBe(false);
     expect(mockIsFlipt).not.toHaveBeenCalled();
   });
 });

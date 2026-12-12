@@ -20,7 +20,7 @@
   },
   "feed": [
     {
-      "query": "levels=1&excludedTags=9901&excludedUserIds=1009&anyUserIds=1002&anyVersionIds=6301&anyTagGroups=501%2C502%3B520&excludedVersionIds=6401&excludedTagGroups=531%2C532&excludePoi=1&sort=newest&limit=4&cursor=1717400000000%7C8005",
+      "query": "levels=1&excludedTags=9901&excludedUserIds=1009&anyUserIds=1002&anyVersionIds=6301&anyTagGroups=501%2C502%3B520&excludedVersionIds=6401&excludedTagGroups=531%2C532&excludePoi=1&sort=reactions&limit=4&cursor=1717400000000%7C8005",
       "status": 200,
       "body": {
         "items": [

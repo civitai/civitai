@@ -1,0 +1,231 @@
+{
+  "_comment": "Hand-written expectations for the personal API key auth metrics (src/server/auth/personal-key-auth-metrics.ts and apps/feed-go/internal/auth/keytransport.go). Never generate these from either side: both sides' tests read this file, so a change on one side that moves a classification fails there.",
+  "flag": "personal-key-auth-metrics",
+  "hll": {
+    "keysPrefix": "caches:personal-key-query-keys",
+    "usersPrefix": "caches:personal-key-query-users",
+    "ttlSeconds": 259200,
+    "days": [
+      { "nowMs": 1765411199999, "day": "2025-12-10" },
+      { "nowMs": 1765411200000, "day": "2025-12-11" },
+      { "nowMs": 0, "day": "1970-01-01" }
+    ]
+  },
+  "webhookToken": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+  "transports": ["header", "query", "other"],
+  "keyFormats": ["legacy32hex", "prefixed", "other"],
+  "routeGroups": ["download", "api_v1", "trpc", "other"],
+  "uaFamilies": [
+    "stability_matrix",
+    "swarmui",
+    "comfyui",
+    "invokeai",
+    "civitai_tool",
+    "aria2",
+    "curl",
+    "wget",
+    "python_requests",
+    "python_aiohttp",
+    "python_httpx",
+    "python_urllib",
+    "node",
+    "go_http",
+    "browser",
+    "none",
+    "other"
+  ],
+  "credentialCases": [
+    {
+      "name": "header only",
+      "authorization": "Bearer abc",
+      "url": "/api/v1/models",
+      "transport": "header",
+      "token": "abc"
+    },
+    {
+      "name": "query only",
+      "url": "/api/download/models/1?token=abc",
+      "transport": "query",
+      "token": "abc"
+    },
+    {
+      "name": "both: the header wins",
+      "authorization": "Bearer abc",
+      "url": "/api/download/models/1?token=qqq",
+      "transport": "header",
+      "token": "abc"
+    },
+    {
+      "name": "header without a token part: header, no token, the query is not read",
+      "authorization": "Bearer",
+      "url": "/api/v1/models?token=qqq",
+      "transport": "header",
+      "token": null
+    },
+    {
+      "name": "header with an empty token part",
+      "authorization": "Bearer ",
+      "url": "/api/v1/models?token=qqq",
+      "transport": "header",
+      "token": ""
+    },
+    {
+      "name": "header with no scheme",
+      "authorization": "abc",
+      "url": "/api/v1/models",
+      "transport": "header",
+      "token": null
+    },
+    {
+      "name": "any scheme: the second part is the token",
+      "authorization": "Basic xyz",
+      "url": "/api/v1/models",
+      "transport": "header",
+      "token": "xyz"
+    },
+    {
+      "name": "header with three parts: the second",
+      "authorization": "Bearer a b",
+      "url": "/api/v1/models",
+      "transport": "header",
+      "token": "a"
+    },
+    {
+      "name": "double space: an empty second part",
+      "authorization": "Bearer  abc",
+      "url": "/api/v1/models",
+      "transport": "header",
+      "token": ""
+    },
+    {
+      "name": "empty header: the query is read",
+      "authorization": "",
+      "url": "/api/v1/models?token=qqq",
+      "transport": "query",
+      "token": "qqq"
+    },
+    { "name": "no credential", "url": "/api/v1/models", "transport": null, "token": null },
+    {
+      "name": "empty query token",
+      "url": "/api/v1/models?token=",
+      "transport": null,
+      "token": null
+    },
+    {
+      "name": "first query token empty, a later one set: none",
+      "url": "/api/v1/models?token=&token=abc",
+      "transport": null,
+      "token": null
+    },
+    {
+      "name": "two query tokens: the first",
+      "url": "/api/v1/models?token=aaa&token=bbb",
+      "transport": "query",
+      "token": "aaa"
+    },
+    {
+      "name": "plus is a space",
+      "url": "/api/v1/models?token=a+b",
+      "transport": "query",
+      "token": "a b"
+    },
+    {
+      "name": "escaped plus",
+      "url": "/api/v1/models?token=a%2Bb",
+      "transport": "query",
+      "token": "a+b"
+    },
+    {
+      "name": "invalid escape kept as written",
+      "url": "/api/v1/models?token=a%ZZb",
+      "transport": "query",
+      "token": "a%ZZb"
+    },
+    {
+      "name": "a semicolon does not split pairs",
+      "url": "/api/v1/models?x=1;token=abc",
+      "transport": null,
+      "token": null
+    },
+    {
+      "name": "the key name is case-sensitive",
+      "url": "/api/v1/models?Token=abc",
+      "transport": null,
+      "token": null
+    },
+    {
+      "name": "escaped key name",
+      "url": "/api/v1/models?t%6Fken=abc",
+      "transport": "query",
+      "token": "abc"
+    },
+    {
+      "name": "the webhook token is not a bearer",
+      "url": "/api/v1/models?token=wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+      "transport": null,
+      "token": null
+    },
+    {
+      "name": "other query keys around it",
+      "url": "/api/download/models/1?type=Model&token=abc&format=SafeTensor",
+      "transport": "query",
+      "token": "abc"
+    }
+  ],
+  "keyFormatCases": [
+    { "token": "0123456789abcdef0123456789abcdef", "format": "legacy32hex" },
+    { "token": "0123456789ABCDEF0123456789ABCDEF", "format": "other" },
+    { "token": "0123456789abcdef0123456789abcde", "format": "other" },
+    { "token": "0123456789abcdef0123456789abcdef0", "format": "other" },
+    { "token": "0123456789abcdeg0123456789abcdef", "format": "other" },
+    { "token": "civ_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdef", "format": "prefixed" },
+    { "token": "civ_x", "format": "prefixed" },
+    { "token": "civ_", "format": "other" },
+    { "token": "civ_abc-def", "format": "other" },
+    { "token": "CIV_abcdef", "format": "other" },
+    { "token": "civitai_abcdef0123456789", "format": "other" },
+    { "token": "", "format": "other" },
+    { "token": null, "format": "other" },
+    { "token": "provider:secret", "format": "other" }
+  ],
+  "uaCases": [
+    { "ua": "StabilityMatrix/2.12.0", "family": "stability_matrix" },
+    { "ua": "Mozilla/5.0 StabilityMatrix/2.12", "family": "stability_matrix" },
+    { "ua": "SwarmUI/0.9.5", "family": "swarmui" },
+    { "ua": "comfy-cli/1.2.3 python-requests/2.31.0", "family": "comfyui" },
+    { "ua": "ComfyUI-Manager", "family": "comfyui" },
+    { "ua": "InvokeAI/5.0", "family": "invokeai" },
+    { "ua": "civitai-cli/0.4.1", "family": "civitai_tool" },
+    { "ua": "Civitai-Helper python-requests/2.28", "family": "civitai_tool" },
+    { "ua": "aria2/1.37.0", "family": "aria2" },
+    { "ua": "curl/8.5.0", "family": "curl" },
+    { "ua": "Wget/1.21.4", "family": "wget" },
+    { "ua": "python-requests/2.31.0", "family": "python_requests" },
+    { "ua": "Python/3.11 aiohttp/3.9.1", "family": "python_aiohttp" },
+    { "ua": "python-httpx/0.27.0", "family": "python_httpx" },
+    { "ua": "Python-urllib/3.10", "family": "python_urllib" },
+    { "ua": "node-fetch/1.0 (+https://github.com/bitinn/node-fetch)", "family": "node" },
+    { "ua": "undici", "family": "node" },
+    { "ua": "axios/1.6.0", "family": "node" },
+    { "ua": "Go-http-client/1.1", "family": "go_http" },
+    { "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "family": "browser" },
+    { "ua": "", "family": "none" },
+    { "ua": null, "family": "none" },
+    { "ua": "my-own-script/1.0", "family": "other" },
+    { "ua": "CURL/8.5.0", "family": "curl" },
+    { "ua": "curl", "family": "other" }
+  ],
+  "routeCases": [
+    { "url": "/api/download/models/123?token=abc", "group": "download" },
+    { "url": "/api/download/l/abc", "group": "download" },
+    { "url": "/api/downloads/models/123", "group": "other" },
+    { "url": "/api/v1/models?limit=1", "group": "api_v1" },
+    { "url": "/api/v1/images", "group": "api_v1" },
+    { "url": "/api/v1", "group": "other" },
+    { "url": "/api/trpc/image.getInfinite?input=%7B%7D", "group": "trpc" },
+    { "url": "/API/v1/models", "group": "other" },
+    { "url": "/api/%761/models", "group": "other" },
+    { "url": "/", "group": "other" },
+    { "url": "/api/auth/session", "group": "other" }
+  ]
+}

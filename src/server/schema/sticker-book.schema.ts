@@ -6,7 +6,8 @@ export const getStickerBookSectionSchema = z.object({
   username: z.string(),
   /** `placer` is "images they stickered"; `owner` is "their images that got stickered". */
   side: z.enum(['placer', 'owner']),
-  page: z.number().min(1).max(200).optional(),
+  /** The previous page's `nextCursor`, an offset into the section's groups. */
+  cursor: z.number().int().min(0).max(12_000).optional(),
   browsingLevel: z.number().min(0).default(allBrowsingLevelsFlag),
 });
 

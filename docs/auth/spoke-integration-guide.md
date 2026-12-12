@@ -104,7 +104,7 @@ spoke does not need these.
 
 ## 5. How a spoke validates & fetches session data
 
-The cookie is a **thin** ES256 JWT — identity only (`sub`, `jti`, `signedAt`, optional `impersonatedBy`). No
+The cookie is a **thin** ES256 JWT — identity only (`sub`, `jti`, `signedAt`, lineage `sid`/`iat0`, and on an impersonation `impersonatedBy`, `impExp`, `impId`). No
 embedded user. Everything else is resolved on demand.
 
 ### 5a. Validate (every request, no hub hop in steady state)
@@ -129,7 +129,7 @@ embedded user. Everything else is resolved on demand.
 ### 5c. Keep it alive (rolling refresh)
 The fixed-window token would expire even for an active user. When its age crosses `AUTH_SESSION_UPDATE_AGE`,
 `createSessionTokenClient().refresh(token)` calls `POST /api/auth/refresh` (Bearer) → the hub re-mints the
-**same** session (same `jti`, fresh window, `impersonatedBy` preserved) → the spoke re-sets the cookie.
+**same** session (same `jti`, fresh window, `impersonatedBy`/`impExp`/`impId` preserved) → the spoke re-sets the cookie.
 Best-effort + timed out, so a hub blip leaves the current valid token in place. (Main app does this in
 `getServerAuthSession` via `maybeRollHubCookie`.)
 

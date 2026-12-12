@@ -7,6 +7,7 @@ import { dbWrite } from '~/server/db/client';
 import { bustAppListingCatalogCache } from '~/server/services/blocks/app-listing.service';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import {
+  isAppBlocksArtifactDigestEnabled,
   isAppBlocksPerAppObjectsEnabled,
   isAppBlocksPipelineEnabled,
 } from '~/server/services/app-blocks-flag';
@@ -23,6 +24,16 @@ import { checkCallbackTimestamp } from '~/server/services/blocks/callback-timest
 import { deriveFailureClass, parseBuildSignals } from '~/server/services/blocks/build-signals';
 import { markRequestDeployState } from '~/server/services/blocks/publish-request.service';
 import { recordAppBlockBuildOutcome } from '~/server/prom/app-block-build.metrics';
+import { recordArtifactDigestComparison } from '~/server/prom/app-block-artifact-digest.metrics';
+import {
+  recordCurrentArtifactDigest,
+  recordShippedArtifactDigest,
+} from '~/server/services/blocks/artifact-digest.service';
+import {
+  compareArtifactDigests,
+  parseArtifactDigest,
+  type ArtifactDigestComparison,
+} from '~/shared/utils/app-artifact-digest';
 import { DEPLOY_FAILURE_DETAIL } from '~/shared/constants/app-block-deploy.constants';
 
 /**
@@ -90,6 +101,10 @@ type CallbackBody = {
   // OPTIONAL structured signals (`failedStep`, `pipelineStatus`, `failedReason`, `runId`).
   // Not typed here: `parseBuildSignals` reads them off the parsed body, validates each
   // one on its own, and drops (and logs) an invalid one without rejecting the callback.
+  // OPTIONAL `sha256:<64 hex>` digest of the live build's output
+  // (`~/shared/utils/app-artifact-digest`), sent only on a successful build that computed one.
+  // Absent or malformed reads as "no digest"; it never fails the callback.
+  artifactDigest?: unknown;
 };
 
 function safeEqualHex(a: string, b: string): boolean {
@@ -386,6 +401,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     description: 'Applying to civitai-apps',
   });
   await markRequestDeployState(body.slug, body.sha, 'deploying');
+  const liveDigest = await recordLiveBuildDigest(body);
   await recordBuildAttempt({
     mode: 'build',
     status: 'succeeded',
@@ -457,8 +473,57 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     slug: body.slug,
     sha: body.sha,
     jobName: applyJob.name,
+    ...(liveDigest !== undefined ? { artifactDigest: liveDigest } : {}),
   });
 });
+
+/**
+ * ARTIFACT DIGEST, SHADOW (flag `app-blocks-artifact-digest`): the live build's output digest is
+ * stored on the approved request it deploys and compared with that request's approved-digest
+ * shadow (the reviewed digest approve saw; non-binding). The result is counted
+ * (`app-block-artifact-digest.metrics`) and logged, and is derivable at any time from the two stored
+ * digests. MEASURED ONLY: the deploy goes ahead whatever the comparison says.
+ *
+ * Returns what the deploy watcher records as the app's current digest once the deploy succeeds:
+ * the digest, or `null` when the flag is on and this build reported none (so the previous
+ * version's digest is cleared, never left standing for the new one). `undefined` when the flag is
+ * off or anything failed: the watcher then writes nothing. Never throws.
+ */
+export async function recordLiveBuildDigest(body: {
+  slug?: string;
+  sha?: string;
+  artifactDigest?: unknown;
+}): Promise<string | null | undefined> {
+  if (!body.slug || !body.sha) return undefined;
+  const digest = parseArtifactDigest(body.artifactDigest);
+  try {
+    if (!(await isAppBlocksArtifactDigestEnabled())) return undefined;
+    if (!digest) return null;
+    const stored = await recordShippedArtifactDigest(dbWrite, {
+      slug: body.slug,
+      sha: body.sha,
+      digest,
+    });
+    if (stored !== 'not-recorded') {
+      const result: ArtifactDigestComparison = compareArtifactDigests(
+        stored.approvedShadow,
+        digest
+      );
+      recordArtifactDigestComparison(result);
+      // eslint-disable-next-line no-console
+      console.info(
+        `[build-callback] artifact digest (shadow) slug=${body.slug} sha=${body.sha.slice(
+          0,
+          12
+        )} result=${result}`
+      );
+    }
+  } catch {
+    // never let the shadow measurement touch the deploy
+    return undefined;
+  }
+  return digest;
+}
 
 /**
  * Fire-and-forget watcher: poll the apply Job until terminal, then
@@ -471,6 +536,9 @@ async function watchApplyJobAndRecord(args: {
   slug: string;
   sha: string;
   jobName: string;
+  /** The live build's output digest (flag on and reported), recorded once the deploy succeeds. */
+  /** What to record as the app's current digest (see `recordLiveBuildDigest`); absent: nothing. */
+  artifactDigest?: string | null;
 }): Promise<void> {
   try {
     const outcome = await waitForApplyJob(args.jobName, { timeoutMs: APPLY_WATCH_TIMEOUT_MS });
@@ -487,6 +555,9 @@ async function watchApplyJobAndRecord(args: {
       await bustAppListingCatalogCache().catch(() => undefined);
 
       await markRequestDeployState(args.slug, args.sha, 'live');
+      if (args.artifactDigest !== undefined) {
+        await recordCurrentArtifactDigest(dbWrite, args.appBlockId, args.artifactDigest);
+      }
       // This publish wrote the app's live pointer, so it is no longer taken down; a delist that
       // landed while it ran is taken down again (flag-gated inside; never throws).
       void import('~/server/services/blocks/live-unpublish.service')

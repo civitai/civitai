@@ -33,8 +33,14 @@ const typeLabel = { model: 'model', image: 'image' } as const;
 type EntityProps = { item: CivitaiEmbedItem; data: EmbedModel | EmbedImage };
 
 function EntityCard({ item, data }: EntityProps) {
+  const versionedModels = useCivitaiEmbedContext()?.versionedModels;
+  const versioned = item.versionId ? versionedModels?.get(item.versionId) : undefined;
   return item.type === 'model' ? (
-    <ModelCard data={data as EmbedModel} linkVersionId={item.versionId} />
+    <ModelCard
+      // Only that card's own model: a version id shared by two links must not swap models.
+      data={versioned?.id === item.id ? versioned : (data as EmbedModel)}
+      linkVersionId={item.versionId}
+    />
   ) : (
     <ImageCard data={data as EmbedImage} playInPlace />
   );

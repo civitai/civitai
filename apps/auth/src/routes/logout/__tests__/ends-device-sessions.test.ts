@@ -75,6 +75,41 @@ describe('POST /logout', () => {
     expect(h.sys.sets.has(familiesKey)).toBe(false);
   });
 
+  it.each([
+    ['an impersonation', 100, true],
+    ['an own', undefined, false],
+  ])('ends what was minted under %s session', async (_, impersonatedBy, cut) => {
+    const mintedAtMs = Date.now() - 1000;
+    await logout({
+      user: { id: 200 },
+      tokenId: 'hub-jti',
+      session: { sub: '200', jti: 'hub-jti', sid: 'family-a', impersonatedBy },
+      impersonatedBy,
+      deviceId: DEVICE,
+    });
+
+    expect(
+      await sessions.isImpersonationCut({ moderatorId: 100, userId: 300, signedAtMs: mintedAtMs })
+    ).toBe(cut);
+  });
+
+  it('still signs out when the impersonation cut cannot be written', async () => {
+    await h.sys.sAdd(familiesKey, ['family-a']);
+    vi.spyOn(sessions, 'invalidateImpersonationsBy').mockRejectedValueOnce(new Error('down'));
+    const del = vi.spyOn(cookies, 'delete');
+
+    await logout({
+      user: { id: 200 },
+      tokenId: 'hub-jti',
+      session: { sub: '200', jti: 'hub-jti', sid: 'family-a', impersonatedBy: 100 },
+      impersonatedBy: 100,
+      deviceId: DEVICE,
+    });
+
+    expect(await revoked({ jti: 'x', sid: 'family-a' })).toBe(true);
+    expect(del).toHaveBeenCalled();
+  });
+
   it("leaves a device's sessions alone when the caller's family never signed in on it", async () => {
     await h.sys.sAdd(familiesKey, ['family-b']);
     await h.sys.hSet(accountsKey, '200', '1');

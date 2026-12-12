@@ -157,6 +157,8 @@ export async function resolveWorkflowMediaRefs(args: {
   viewerBrowsingLevel: number;
   /** Users the viewer hid, blocked or is blocked by: their refs do not replay to this viewer. */
   hiddenOwnerIds: ReadonlySet<number>;
+  /** `appPublishedRatingCeiling` of the app the refs belong to. */
+  appRatingCeiling: number;
 }): Promise<WorkflowMediaItem[]> {
   const decision = await decideBlockMediaServing(args.viewerId);
   // A viewer whose session did not resolve replays as signed out, at the anonymous level.
@@ -191,6 +193,8 @@ function judgeRef(
     hiddenOwnerIds: ReadonlySet<number>;
     /** False for a viewer judged as signed out: never the owner of any ref. */
     ownerView: boolean;
+    /** `appPublishedRatingCeiling` of the app: another viewer's ticket is sealed within it. */
+    appRatingCeiling: number;
   },
   serving: boolean
 ): WorkflowMediaItem | { status: 'hidden'; reason: 'owner_hidden' } {
@@ -208,7 +212,10 @@ function judgeRef(
   const ticket = sealBlockMediaTicket({
     ...claims,
     viewerId: viewer.viewerId,
-    viewerBrowsingLevel: viewer.viewerBrowsingLevel,
+    // The owner sees their own output at their own level; anyone else within the app's rating.
+    viewerBrowsingLevel: isOwner
+      ? viewer.viewerBrowsingLevel
+      : Flags.intersection(viewer.viewerBrowsingLevel, viewer.appRatingCeiling),
     ...(viewer.ownerView ? {} : { anonymous: true as const }),
   });
   if (!ticket) return { status: 'hidden', reason: 'invalid' };
@@ -224,7 +231,10 @@ export { WORKFLOW_MEDIA_MAX_REFS } from '~/shared/constants/block-workflow-media
  * `resolveGatedImagesForBlockClaims` refuses one.
  */
 export async function resolveWorkflowMediaForBlockClaims(input: {
-  claims: Pick<BlockTokenClaims, 'sub' | 'appBlockId' | 'maxBrowsingLevel' | 'viewerBrowsingLevel'>;
+  claims: Pick<
+    BlockTokenClaims,
+    'sub' | 'appId' | 'appBlockId' | 'maxBrowsingLevel' | 'viewerBrowsingLevel'
+  >;
   refs: string[];
 }): Promise<{ media: WorkflowMediaItem[] }> {
   const userId = parseSubjectUserId(input.claims.sub);
@@ -243,8 +253,14 @@ export async function resolveWorkflowMediaForBlockClaims(input: {
     return { media: input.refs.map(() => ({ status: 'hidden', reason: 'invalid' } as const)) };
   }
 
-  const { getAllHiddenForUser } = await import('~/server/services/user-preferences.service');
-  const hidden = await getAllHiddenForUser({ userId });
+  const [{ getAllHiddenForUser }, { appPublishedRatingCeiling }] = await Promise.all([
+    import('~/server/services/user-preferences.service'),
+    import('~/server/services/blocks/app-published-rating-ceiling'),
+  ]);
+  const [hidden, appRatingCeiling] = await Promise.all([
+    getAllHiddenForUser({ userId }),
+    appPublishedRatingCeiling(input.claims),
+  ]);
   const media = await resolveWorkflowMediaRefs({
     refs: input.refs,
     appBlockId: input.claims.appBlockId,
@@ -253,6 +269,7 @@ export async function resolveWorkflowMediaForBlockClaims(input: {
     hiddenOwnerIds: new Set(
       [...hidden.hiddenUsers, ...hidden.blockedUsers, ...hidden.blockedByUsers].map((u) => u.id)
     ),
+    appRatingCeiling,
   });
   return { media };
 }

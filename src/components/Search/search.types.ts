@@ -50,6 +50,6 @@ export const searchIndexProps: Record<SearchIndexKey, { label: string }> = {
   bounties: { label: 'Bounties' },
   tools: { label: 'Tools' },
   comics: { label: 'Comics' },
-  songs: { label: 'Songs' },
+  songs: { label: 'Music' },
   model3d: { label: '3D Models' },
 } as const;

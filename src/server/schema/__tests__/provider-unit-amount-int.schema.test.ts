@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import { createBuzzChargeSchema as coinbaseSchema } from '~/server/schema/coinbase.schema';
 import { createBuzzChargeSchema as emerchantpaySchema } from '~/server/schema/emerchantpay.schema';
-import { transactionCreateSchema as paddleSchema } from '~/server/schema/paddle.schema';
 import { paymentIntentCreationSchema } from '~/server/schema/stripe.schema';
 
 /**
@@ -17,8 +16,8 @@ import { paymentIntentCreationSchema } from '~/server/schema/stripe.schema';
  * forwarded the fraction to `createCharge` as `local_price.amount = "10.004"`, a sub-cent USD
  * price.
  *
- * The bound is asserted per provider rather than centrally on purpose: these are four separate
- * trust boundaries with four separate schemas, and a caller can reach any of them directly
+ * The bound is asserted per provider rather than centrally on purpose: these are separate
+ * trust boundaries with separate schemas, and a caller can reach any of them directly
  * without going through the purchase form at all.
  */
 
@@ -58,24 +57,6 @@ describe('every provider refuses a fractional minor unit', () => {
     const bad = emerchantpaySchema.safeParse({ unitAmount: FRACTIONAL, buzzAmount: 10_004 });
     expect(bad.success).toBe(false);
     expect(bad.error?.issues.map((i) => i.path.join('.'))).toContain('unitAmount');
-  });
-
-  it('paddle', () => {
-    // `recaptchaToken` is required; without it the positive control fails and the rejection
-    // below would pass for the wrong reason — the schema refusing everything.
-    const base = { recaptchaToken: 'token' };
-    expect(paddleSchema.safeParse({ ...base, unitAmount: WHOLE }).success).toBe(true);
-
-    const bad = paddleSchema.safeParse({ ...base, unitAmount: FRACTIONAL });
-    expect(bad.success).toBe(false);
-    expect(bad.error?.issues.map((i) => i.path.join('.'))).toContain('unitAmount');
-  });
-
-  it('the integer rule did not replace paddle existing bounds', () => {
-    // Guards against a fix that swaps one constraint for another: both bounds must still bite.
-    const base = { recaptchaToken: 'token' };
-    expect(paddleSchema.safeParse({ ...base, unitAmount: 1 }).success).toBe(false);
-    expect(paddleSchema.safeParse({ ...base, unitAmount: 100_000_000 }).success).toBe(false);
   });
 
   it('emerchantpay still rejects a non-positive whole amount', () => {

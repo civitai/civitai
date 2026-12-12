@@ -1,3 +1,4 @@
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { NsfwLevel } from '~/server/common/enums';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
@@ -664,6 +665,7 @@ describe('the gated read over an Image row a pass-through publish would produce'
       browsingLevel: SFW,
       appId: APP,
       userId: VIEWER,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images).toEqual([
       {
@@ -694,6 +696,7 @@ describe('the gated read over an Image row a pass-through publish would produce'
       browsingLevel: SFW,
       appId: APP,
       userId: VIEWER,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images).toEqual([{ imageId: PUBLISHED_ID, status: 'hidden' }]);
     expect(JSON.stringify(images)).not.toContain(row.url);

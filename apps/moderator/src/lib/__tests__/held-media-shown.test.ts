@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { shown } from '../held-media-shown';
 
 /**
- * The full view's "on screen" signal: an image whose pixels loaded, or a video 95% played. The
- * element is a stand-in carrying the properties the browser's would.
+ * The full view's "on screen" signal: an image whose pixels loaded, or a video or song 95% played.
+ * The element is a stand-in carrying the properties the browser's would.
  */
 
 const element = (props: Record<string, unknown>) => Object.assign(new EventTarget(), props);

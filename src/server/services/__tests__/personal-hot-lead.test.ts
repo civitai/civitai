@@ -24,11 +24,19 @@ vi.mock('~/server/redis/cluster-cache-guard', () => ({
   },
 }));
 
+// The replica the candidate refresh reads: a PGlite the refresh tests create.
+const replica = vi.hoisted(() => ({ pg: undefined as PGlite | undefined }));
+vi.mock('~/server/db/kyselyDb.lazy', async () => {
+  const { pgliteKysely: kysely } = await import('~/__tests__/pglite-kysely');
+  return { loadKyselyDb: async () => ({ kyselyRead: kysely(() => replica.pg!) }) };
+});
+
 import {
   computePersonalLead,
   getPersonalLeadModelIds,
   leadDecay,
   pickPersonalLead,
+  refreshPersonalLeadCandidates,
   type PersonalLeadCandidate,
   type PersonalLeadFollow,
   type PersonalLeadStake,
@@ -381,6 +389,82 @@ describe('computePersonalLead', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+const CANDIDATE_TABLES = `
+  CREATE TABLE "ModelMetric" (
+    "modelId" int PRIMARY KEY, "userId" int NOT NULL, status text NOT NULL,
+    "lastVersionAt" timestamp(3), "hotScore" int
+  );
+  CREATE TABLE "ModelVersion" (
+    id int PRIMARY KEY, "modelId" int NOT NULL, status text NOT NULL, availability text NOT NULL,
+    "publishedAt" timestamp(3), "initialPublishedAt" timestamp(3), "nsfwLevel" int NOT NULL
+  );
+`;
+
+/**
+ * The global candidate list's writer. The Go feed service reads the list and never writes it; its
+ * writers are the `model-feed-cache-writers` job's call of this, and the background refresh a stale
+ * Node read starts (getPersonalLeadCandidates, reached from the models landing For-You shelf since
+ * model.getAll's Node implementation was deleted).
+ * The key, the entry's shape and the TTL are the Go service's reader's contract
+ * (apps/feed-go internal/modelfeed parsePersonalLeadCandidates): pinned as literals.
+ */
+describe('refreshPersonalLeadCandidates', () => {
+  vi.setConfig({ hookTimeout: 60_000 });
+  const packedSet = redisMock.redis.packed.set;
+  const lock = redisMock.redis.setNxKeepTtlWithEx;
+  beforeAll(async () => {
+    replica.pg = new PGlite();
+    await replica.pg.exec(CANDIDATE_TABLES);
+    const t = (days: number) => ago(days).toISOString();
+    await replica.pg.exec(`
+      INSERT INTO "ModelMetric" VALUES
+        (31, 70, 'Published', '${t(1)}', 900),
+        (32, 71, 'Published', '${t(2)}', 950),
+        (33, 72, 'Published', '${t(30)}', 990);
+      INSERT INTO "ModelVersion" VALUES
+        (3101, 31, 'Published', 'Public', '${t(1)}', '${t(1)}', 4),
+        (3201, 32, 'Published', 'Public', '${t(2)}', '${t(2)}', 1),
+        (3301, 33, 'Published', 'Public', '${t(30)}', '${t(30)}', 1);
+    `);
+  });
+  afterAll(() => replica.pg?.close());
+  beforeEach(() => {
+    packedSet.mockReset().mockResolvedValue('OK');
+    lock.mockReset();
+  });
+
+  it('writes every model with a new version, hottest first, as { data, cachedAt } for an hour', async () => {
+    lock.mockResolvedValue(true as never);
+    const before = Date.now();
+    expect(await refreshPersonalLeadCandidates()).toBe('wrote');
+    expect(lock).toHaveBeenCalledWith(
+      'cache-lock:packed:caches:personal-hot-lead-candidates',
+      '1',
+      60
+    );
+    expect(packedSet).toHaveBeenCalledTimes(1);
+    const [key, entry, options] = packedSet.mock.calls[0] as unknown as [
+      string,
+      { data: { modelId: number; userId: number; versionNsfwLevel: number }[]; cachedAt: number },
+      { EX: number }
+    ];
+    expect(key).toBe('packed:caches:personal-hot-lead-candidates');
+    expect(options).toEqual({ EX: 3600 });
+    expect(entry.data.map((c) => [c.modelId, c.userId, c.versionNsfwLevel])).toEqual([
+      [32, 71, 1],
+      [31, 70, 4],
+    ]);
+    expect(entry.cachedAt).toBeGreaterThanOrEqual(before);
+    expect(entry.cachedAt).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('writes nothing when another process holds the refresh lock', async () => {
+    lock.mockResolvedValue(false as never);
+    expect(await refreshPersonalLeadCandidates()).toBe('lock_held');
+    expect(packedSet).not.toHaveBeenCalled();
   });
 });
 

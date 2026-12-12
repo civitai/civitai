@@ -73,7 +73,7 @@ export const buzzRouter = router({
     .mutation(createBuzzTipTransactionHandler),
   completeStripeBuzzPurchase: buzzProcedure
     .use(refuseImpersonatedMoney)
-    .meta({ requiredScope: TokenScope.Full })
+    .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
     .input(completeStripeBuzzPurchaseTransactionInput)
     .mutation(completeStripeBuzzPurchaseHandler),
   getAccountTransactions: buzzProcedure

@@ -59,7 +59,12 @@ import {
   updateEntityImages,
   enqueueImageIngestion,
 } from '~/server/services/image.service';
-import { decreaseDate, startOfDay } from '~/utils/date-helpers';
+import {
+  BOUNTY_RUNS_TOO_SHORT,
+  bountyDeadlineError,
+  bountyRunsLongEnough,
+} from '~/shared/utils/bounty-window';
+import { decreaseDate } from '~/utils/date-helpers';
 import type { NsfwLevel } from '../common/enums';
 import { BountySort, BountyStatus } from '../common/enums';
 import { staleRatingRaise } from '~/server/services/bounty-rated-level';
@@ -324,9 +329,8 @@ export const createBounty = async ({
     throw new Error('When using Green Buzz, you are not allowed to create NSFW content');
   }
 
-  // The columns are @db.Date: store the UTC day the caller picked.
-  const startsAt = startOfDay(incomingStartsAt, { utc: true });
-  const expiresAt = startOfDay(incomingExpiresAt, { utc: true });
+  const startsAt = new Date(incomingStartsAt);
+  const expiresAt = new Date(incomingExpiresAt);
 
   // Green buzz can never be spent on NSFW, so the flag is locked for the bounty's lifetime.
   const lockedProperties = uniq([
@@ -654,9 +658,8 @@ export const updateBountyById = async ({
    */
   blurbUses?: BlurbUse[];
 }) => {
-  // Convert dates to UTC for storing
-  const startsAt = startOfDay(incomingStartsAt, { utc: true });
-  const expiresAt = startOfDay(incomingExpiresAt, { utc: true });
+  const startsAt = new Date(incomingStartsAt);
+  const expiresAt = new Date(incomingExpiresAt);
 
   let imagesToIngest: IngestImageInput[] = [];
   const keysCheckedFor = await checkEntityImageKeys({ images, userId });
@@ -854,8 +857,8 @@ async function parseBountyInput<T extends z.ZodType>(schema: T, input: unknown) 
 }
 
 function assertBountyWindow({ startsAt, expiresAt }: { startsAt: Date; expiresAt: Date }) {
-  if (expiresAt <= startsAt)
-    throw throwBadRequestError('Expiration date must come after the start date');
+  if (!bountyRunsLongEnough({ startsAt, expiresAt }))
+    throw throwBadRequestError(BOUNTY_RUNS_TOO_SHORT);
 }
 
 export const upsertBounty = async ({
@@ -873,7 +876,7 @@ export const upsertBounty = async ({
   const stored = id
     ? await dbRead.bounty.findUnique({
         where: { id },
-        select: { lockedProperties: true, userId: true },
+        select: { lockedProperties: true, userId: true, expiresAt: true },
       })
     : null;
   const storedLockedProperties = stored?.lockedProperties ?? [];
@@ -930,8 +933,16 @@ export const upsertBounty = async ({
   }
 
   if (id) {
+    // The deadline floor exempts an unchanged deadline, so an ended bounty is refused here.
+    if (!isModerator && stored?.expiresAt && stored.expiresAt <= new Date())
+      throw throwBadRequestError('This bounty has ended and can no longer be edited');
     const updateInput = await parseBountyInput(updateBountyInputSchema, { id, ...data });
     assertBountyWindow(updateInput);
+    const deadlineError = bountyDeadlineError({
+      expiresAt: updateInput.expiresAt,
+      current: stored?.expiresAt,
+    });
+    if (deadlineError) throw throwBadRequestError(deadlineError);
     const updated = await updateBountyById({
       ...updateInput,
       userId,

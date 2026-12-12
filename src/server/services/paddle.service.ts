@@ -14,21 +14,16 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   cancelPaddleSubscription,
-  createBuzzTransaction as createPaddleBuzzTransaction,
   createOneTimeProductPurchaseTransaction,
-  getCustomerLatestTransaction,
   getOrCreateCustomer,
   getPaddleCustomerSubscriptions,
   getPaddleSubscription,
-  subscriptionBuzzOneTimeCharge,
   updatePaddleSubscription,
   createAnnualSubscriptionDiscount,
 } from '~/server/paddle/client';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import type {
-  TransactionCreateInput,
   TransactionMetadataSchema,
-  TransactionWithSubscriptionCreateInput,
   UpdateSubscriptionInputSchema,
 } from '~/server/schema/paddle.schema';
 import type {
@@ -55,7 +50,7 @@ import {
 } from '~/server/utils/errorHandling';
 import { refreshSession } from '~/server/auth/session-invalidation';
 import { getBaseUrl } from '~/server/utils/url-helpers';
-import { Currency, PaymentProvider } from '~/shared/utils/prisma/enums';
+import { PaymentProvider } from '~/shared/utils/prisma/enums';
 import { createLogger } from '~/utils/logging';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { invalidateSubscriptionCaches } from '~/server/utils/subscription.utils';
@@ -79,86 +74,6 @@ export const createCustomer = async ({ id, email }: { id: number; email: string 
   } else {
     return user.paddleCustomerId;
   }
-};
-
-const getBuzzTransactionMetadata = ({
-  unitAmount,
-  userId,
-}: {
-  unitAmount: number;
-  userId: number;
-}): TransactionMetadataSchema => {
-  return {
-    type: 'buzzPurchase',
-    unitAmount: unitAmount,
-    buzzAmount: unitAmount * 10, // 10x
-    userId,
-  };
-};
-
-export const createBuzzPurchaseTransaction = async ({
-  unitAmount,
-  currency = Currency.USD,
-  customerId,
-  user,
-}: TransactionCreateInput & {
-  user: { id: number; email: string };
-  customerId?: string;
-}) => {
-  if (!user?.email && !customerId) {
-    throw throwBadRequestError('Email is required to create a transaction');
-  }
-
-  if (!customerId) {
-    customerId = await createCustomer(user);
-  }
-
-  if (!customerId) {
-    throw throwBadRequestError('We were unable to get or create a paddle customer');
-  }
-
-  const subscription = await dbWrite.customerSubscription.findUnique({
-    where: {
-      userId_buzzType: {
-        buzzType: 'yellow',
-        userId: user.id,
-      },
-      status: {
-        in: ['active', 'trialing'],
-      },
-    },
-    select: { id: true },
-  });
-  const products = await dbWrite.product.findMany({
-    where: {
-      provider: PaymentProvider.Paddle,
-    },
-    include: {
-      prices: {
-        where: {
-          active: true,
-        },
-      },
-    },
-  });
-
-  const productsToIncludeWithTransactions = products.filter((p) => {
-    const parsedMeta = subscriptionProductMetadataSchema.safeParse(p.metadata);
-    return parsedMeta.success && parsedMeta.data.includeWithTransaction && p.prices.length > 0;
-  });
-
-  const transaction = await createPaddleBuzzTransaction({
-    customerId,
-    unitAmount,
-    buzzAmount: unitAmount * 10, // 10x
-    currency,
-    metadata: getBuzzTransactionMetadata({ unitAmount, userId: user.id }),
-    // Avoid adding the free tier. Paddle seems to have a new way to handle these.
-  });
-
-  return {
-    transactionId: transaction.id,
-  };
 };
 
 export const getBuzzPurchaseItem = (transaction: TransactionNotification) => {
@@ -290,51 +205,6 @@ export const processCompleteBuzzTransaction = async (
       );
     }
   }
-};
-
-export const purchaseBuzzWithSubscription = async ({
-  unitAmount,
-  currency = Currency.USD,
-  userId,
-}: TransactionWithSubscriptionCreateInput & {
-  userId: number;
-}) => {
-  const subscription = await dbWrite.customerSubscription.findUnique({
-    where: {
-      userId_buzzType: {
-        buzzType: 'yellow',
-        userId,
-      },
-      status: {
-        in: ['active', 'trialing'],
-      },
-    },
-    select: { id: true },
-  });
-
-  if (!subscription) {
-    throw throwBadRequestError('No active subscription found');
-  }
-
-  const paddleSubscription = await getPaddleSubscription({ subscriptionId: subscription.id });
-
-  if (!paddleSubscription) {
-    throw throwBadRequestError('No active subscription found on Paddle');
-  }
-
-  await subscriptionBuzzOneTimeCharge({
-    subscriptionId: subscription.id,
-    unitAmount,
-    buzzAmount: unitAmount * 10, // 10x
-    currency,
-    metadata: getBuzzTransactionMetadata({ unitAmount, userId }),
-  });
-
-  const transaction = await getCustomerLatestTransaction({
-    customerId: paddleSubscription.customerId,
-  });
-
-  return transaction?.id;
 };
 
 export const upsertProductRecord = async (product: ProductNotification) => {

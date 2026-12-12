@@ -14,7 +14,7 @@ import { getModelsPagedSimpleHandler } from '~/server/controllers/model.controll
 /**
  * `getModels` reports a caller-dependent row set through `isPrivate` — the shape
  * no cache key can carry, since it turns on the caller's identity rather than a
- * role. getModelsInfiniteHandler has always acted on it; this handler shares the
+ * role. getModelsFeed has always acted on it; this handler shares the
  * result and must too.
  */
 async function canCacheAfter(isPrivate: boolean) {

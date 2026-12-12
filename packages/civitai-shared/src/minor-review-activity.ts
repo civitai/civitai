@@ -59,7 +59,8 @@ export const minorKeptSql = (alias: string) => `(
 )`;
 
 /** SQL: the image aliased `imageAlias` is flagged minor, and a ModActivity row `held` on it matching
- *  `heldBy` has no release (`minorReleasedSql`) at or after it. */
+ *  `heldBy` has no release (`minorReleasedSql`) after it; a tie keeps the hold, failing closed as
+ *  `standingMinorClearSql` does. */
 const minorHeldSql = (imageAlias: string, heldBy: string) => `(
   ${imageAlias}.minor AND EXISTS (
     SELECT 1 FROM "ModActivity" held
@@ -69,7 +70,7 @@ const minorHeldSql = (imageAlias: string, heldBy: string) => `(
         SELECT 1 FROM "ModActivity" ruled
         WHERE ruled."entityType" = 'image' AND ruled."entityId" = held."entityId"
           AND ${minorReleasedSql('ruled')}
-          AND ruled."createdAt" >= held."createdAt"
+          AND ruled."createdAt" > held."createdAt"
       )
   )
 )`;

@@ -90,7 +90,12 @@ const rowSelect = {
     },
   },
   coverImage: {
-    select: { ...publicCoverImageSelect, hash: true, post: { select: { publishedAt: true } } },
+    select: {
+      ...publicCoverImageSelect,
+      hash: true,
+      metadata: true,
+      post: { select: { publishedAt: true } },
+    },
   },
 } as const;
 
@@ -271,6 +276,7 @@ function toItem(row: SpotlightRow): LandingSpotlightItem {
       width: cover.width,
       height: cover.height,
       hash: cover.hash,
+      metadata: cover.metadata as MixedObject | null,
     },
   };
 }

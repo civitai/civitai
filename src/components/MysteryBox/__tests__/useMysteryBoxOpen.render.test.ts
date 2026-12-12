@@ -87,6 +87,7 @@ const view = (overrides: Partial<MysteryBoxView> = {}): MysteryBoxView => ({
     availableTo: null,
     size: 3,
     guaranteedTierIds: [1],
+    owedGuaranteeBoxItemIds: [],
   },
   tiers: [{ id: 7, key: 'common', name: 'Common', color: null, weight: 1, sortOrder: 0 }],
   contents: [
@@ -260,6 +261,24 @@ describe('useMysteryBoxOpen', () => {
         reason: expect.stringMatching(/^Opened 1\. /),
       })
     );
+  });
+
+  it("records a bought pack's unopened first box as owing a guaranteed draw", async () => {
+    spies.purchase.mockResolvedValue({
+      kind: 'box',
+      boxItemId: '502',
+      boxItemIds: ['501', '502', '503'],
+      boxDefinitionId: 9,
+    });
+    spies.open.mockRejectedValue(new Error('This box could not be opened. Please try again.'));
+
+    await act(async () => {
+      await hook.buyAndOpen(view(), { pack: true });
+    });
+
+    const after = viewAfterUpdates(view());
+    expect(after.heldBoxItemIds).toEqual(['501', '502', '503']);
+    expect(after.packListing?.owedGuaranteeBoxItemIds).toEqual(['502']);
   });
 
   it('stops an open-all when the modal closes mid-run; the rest stay held', async () => {

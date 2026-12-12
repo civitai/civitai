@@ -242,10 +242,10 @@ describe('POST /api/training-studio/dataset-rating', () => {
     expect(res.statusCode).toBe(400);
     expect(service.rate).not.toHaveBeenCalled();
   });
-  it('caps each user at 60 images a minute and 1,000 a day', () => {
+  it('caps each user at 180 images a minute and 5,000 a day', () => {
     const minute = usageLimitDefsById.get('dataset-rating.submit')!;
     const day = usageLimitDefsById.get('dataset-rating.daily')!;
-    expect([minute.base, minute.window]).toEqual([60, { type: 'rolling', seconds: 60 }]);
+    expect([minute.base, minute.window]).toEqual([180, { type: 'rolling', seconds: 60 }]);
     expect([day.base, day.window]).toEqual([5000, { type: 'rolling', seconds: 86_400 }]);
   });
 

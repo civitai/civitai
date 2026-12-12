@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
 import type * as BlockScopeMiddleware from '~/server/middleware/block-scope.middleware';
 
 /**
@@ -47,7 +49,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
     isFlipt: async (...a: unknown[]) => h.isFlipt(...a),
     isFliptSync: (...a: unknown[]) => h.isFlipt(...a),
     readFliptBoolean: async (flag: string, ...rest: unknown[]) =>
-      flag.startsWith('app-block-')
+      flag.startsWith('app-block-') || flag === 'app-blocks-impersonation'
         ? h.isFlipt(flag, ...rest)
         : actual.readFliptBoolean(flag, ...rest),
     ensureFliptInitialized: async () => undefined,
@@ -369,5 +371,33 @@ describe('blocks.persistUploadedGenerationSource — bounds of its own', () => {
     expect(h.persistUploaded).toHaveBeenCalledTimes(2);
     release();
     await Promise.all(uploads);
+  });
+});
+
+describe('blocks.persistUploadedGenerationSource — a staff act-as token, re-checked at use', () => {
+  const MOD = 5;
+  let brakeOn = true;
+  beforeEach(() => {
+    brakeOn = true;
+    envMock.set({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [VIEWER_ID] });
+    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue({ app: { userId: VIEWER_ID } } as never);
+    h.isFlipt.mockImplementation(
+      (flag: string) =>
+        flag === 'app-block-source-scanned-rows' || (flag === 'app-blocks-impersonation' && brakeOn)
+    );
+    h.authorize.mockResolvedValue(
+      claims({ impersonatedBy: MOD, staffActAs: true, impExp: Date.now() + 600_000, impId: 'i' })
+    );
+  });
+  afterEach(() => envMock.reset());
+
+  it('saves with the brake on, and is refused once it is turned off', async () => {
+    await expect(call()).resolves.toEqual(RESULT);
+    brakeOn = false;
+    await expect(call()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('staff_act_as_cap'),
+    });
+    expect(h.persistUploaded).toHaveBeenCalledTimes(1);
   });
 });

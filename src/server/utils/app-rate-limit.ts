@@ -64,6 +64,7 @@ export const APP_RATE_LIMITS = {
   'apps.in-flight': { kind: 'abuse' },
   'apps.standing-consent': { kind: 'abuse' },
   'apps.standing-submit': { kind: 'abuse' },
+  'apps.standing-publish': { kind: 'abuse' },
   'apps.tip-rate': { kind: 'abuse' },
   'apps.goods-rate': { kind: 'abuse' },
   'apps.goods-read': { kind: 'abuse' },

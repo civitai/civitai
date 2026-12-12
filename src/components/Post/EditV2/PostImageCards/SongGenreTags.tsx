@@ -12,12 +12,13 @@ import {
 } from '@mantine/core';
 import { useDebouncedValue, useDisclosure } from '@mantine/hooks';
 import { IconPlus, IconX } from '@tabler/icons-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BrowsingLevelBadge } from '~/components/BrowsingLevel/BrowsingLevelBadge';
 import { usePostEditStore } from '~/components/Post/EditV2/PostEditProvider';
 import type { PostEditImageDetail } from '~/server/services/post.service';
 import {
   SONG_GENRE_REQUIRED_MESSAGE,
+  SONG_GENRE_SUGGESTIONS,
   SONG_GENRES,
   SONG_TAG_LIMIT,
   SONG_TAG_LIMIT_MESSAGE,
@@ -40,11 +41,51 @@ function useSetSongStored(id: number) {
     });
 }
 
-/** A song's genre, required to publish. */
+// How often, and for how long after the editor opens, it asks again while the tagger runs.
+const TAGGING_POLL_MS = 3000;
+const TAGGING_WAIT_MS = 2 * 60 * 1000;
+
+/**
+ * A song's genre, required to publish. The tagger fills it in from the audio; its owner may only
+ * move it to another of the tagger's suggestions (a moderator, to any genre).
+ */
 export function SongGenreSelect({ image }: { image: PostEditImageDetail }) {
   const { id } = image;
   const genre = image.genre ?? undefined;
   const setStored = useSetSongStored(id);
+  const [askedAt] = useState(Date.now);
+  // Polling and the select read the same answer time, so the select never waits on a poll that stopped.
+  const waiting = (updatedAt: number) => updatedAt - askedAt < TAGGING_WAIT_MS;
+  const {
+    data: tagging,
+    isError,
+    dataUpdatedAt,
+  } = trpc.post.getSongGenreOptions.useQuery(
+    { id },
+    {
+      // Read fresh on each mount: the genre and tags it carries change as the owner edits them.
+      staleTime: 0,
+      refetchInterval: (query) =>
+        query.state.data?.pending && waiting(query.state.dataUpdatedAt) ? TAGGING_POLL_MS : false,
+    }
+  );
+  // The tagger may fill in the genre and tags after the editor loaded the song.
+  useEffect(() => {
+    if (!tagging || tagging.pending) return;
+    setStored({ genre: tagging.genre ?? undefined, tags: tagging.tags });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tagging]);
+  // A failed ask, or a tagger still running when polling stops, leaves the genre to the owner: an
+  // untagged song takes any genre.
+  const detecting = !isError && (!tagging || (tagging.pending && waiting(dataUpdatedAt)));
+  const options =
+    tagging && !tagging.pending
+      ? tagging.options
+      : detecting
+      ? genre
+        ? [genre]
+        : []
+      : [...SONG_GENRES];
   // As `assertSongsHaveGenres`: the genre is required to publish, so a live post asks for none.
   const live = usePostEditStore(
     (state) => !!state.post?.publishedAt && new Date(state.post.publishedAt) <= new Date()
@@ -62,15 +103,19 @@ export function SongGenreSelect({ image }: { image: PostEditImageDetail }) {
   return (
     <Select
       label="Genre"
-      placeholder="Pick a genre"
-      data={[...SONG_GENRES]}
+      placeholder={detecting && !genre ? 'Detecting the genre…' : 'Pick a genre'}
+      description={
+        options.length < SONG_GENRES.length && !detecting ? 'Suggested from the audio' : undefined
+      }
+      data={options}
+      disabled={detecting && !genre}
       value={genre ?? null}
       onChange={(value) => {
         if (value && value !== genre) setGenre.mutate({ id, genre: value as SongGenre });
       }}
       allowDeselect={false}
-      searchable
-      error={!genre && !live ? SONG_GENRE_REQUIRED_MESSAGE : undefined}
+      searchable={options.length > SONG_GENRE_SUGGESTIONS}
+      error={!genre && !live && !detecting ? SONG_GENRE_REQUIRED_MESSAGE : undefined}
       // Inside the card, which clips: the theme renders Popover dropdowns in place.
       comboboxProps={{ withinPortal: true }}
       radius={4}

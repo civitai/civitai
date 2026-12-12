@@ -165,14 +165,13 @@ beforeEach(() => {
 });
 
 describe('a shell render', () => {
-  it('is edge-cacheable, private to browsers, tagged, labelled and sets no cookie', async () => {
+  it('at the page URL: never stored at the edge, private to browsers, tagged, labelled and sets no cookie', async () => {
     // A cookie written on the way (here: before the page ran) must not reach a cached response.
     const { headers, result } = await request({ preset: { 'Set-Cookie': ['ref=1; Path=/'] } });
 
     expect(headers['cache-control']).toBe('private, no-store');
-    expect(headers['cloudflare-cdn-cache-control']).toBe(
-      'public, max-age=60, stale-while-revalidate=30'
-    );
+    // The page URL cannot name the colour scheme, so only the canonical path (below) is stored.
+    expect(headers['cloudflare-cdn-cache-control']).toBe('no-store');
     expect(headers['cache-tag']).toMatch(/^shell,shell-images,build-[\w-]+$/);
     expect(headers['x-civ-render']).toBe('shell');
     expect(headers).not.toHaveProperty('set-cookie');
@@ -263,7 +262,8 @@ describe('the edge headers go only with a shell the page itself rendered', () =>
  * rendered for a viewer.
  */
 describe('the canonical shell path', () => {
-  const CANONICAL = '/images/shell';
+  // No scheme cookie renders dark, so `cs=dark` is this viewer's key.
+  const CANONICAL = '/images/shell?cs=dark';
   const ORIG = { 'x-civ-shell-orig': '/images/123?postId=5' };
   const BOUNCE = '/images/123?postId=5&civ-shell=0';
 
@@ -387,10 +387,140 @@ describe('the canonical shell path', () => {
     );
   });
 
+  /**
+   * The colour scheme is the cache variant: `cs` must be the scheme this request renders
+   * (`shellColorScheme` of the `mantine-color-scheme` cookie, else dark), or the request is
+   * bounced and never stored, whatever the edge rule computed.
+   */
+  it.each<[string, string, string]>([
+    ['light', 'light', 'light'],
+    ['auto', 'auto', 'auto'],
+    ['dark', 'dark', 'dark'],
+    ['an invalid cookie', 'purple', 'dark'],
+    // The jar decodes once: `%256Cight` is `%6Cight`, not a scheme, so dark.
+    ['a cookie that is light only after a second decode', '%256Cight', 'dark'],
+  ])('%s scheme at its own key: the stored shell', async (_, cookie, cs) => {
+    const { headers, result } = await request({
+      url: `/images/shell?cs=${cs}`,
+      headers: { ...ORIG, cookie: `${SHELL_COOKIES}; mantine-color-scheme=${cookie}` },
+    });
+    expect(result).toEqual({ props: { adsGated: true } });
+    expect(headers['x-civ-render']).toBe('shell');
+    expect(headers['cloudflare-cdn-cache-control']).toBe(
+      'public, max-age=60, stale-while-revalidate=30'
+    );
+  });
+
+  it.each<[string, string, string | undefined]>([
+    ['no cs', '/images/shell', undefined],
+    ['an empty cs', '/images/shell?cs=', undefined],
+    ['a light key, no scheme cookie', '/images/shell?cs=light', undefined],
+    ['a dark key, a light viewer', CANONICAL, 'light'],
+    ['an auto key, a light viewer', '/images/shell?cs=auto', 'light'],
+    ['a light key, an auto viewer', '/images/shell?cs=light', 'auto'],
+    [
+      'a light key, a cookie that is light only after a second decode',
+      '/images/shell?cs=light',
+      '%256Cight',
+    ],
+    ['a key naming the invalid cookie', '/images/shell?cs=purple', 'purple'],
+  ])('declined for %s: 307 to the original URL, never stored', async (_, url, scheme) => {
+    const cookie =
+      scheme === undefined ? SHELL_COOKIES : `${SHELL_COOKIES}; mantine-color-scheme=${scheme}`;
+    expectBounce(
+      await request({
+        url,
+        headers: { ...ORIG, cookie },
+        preset: { 'Set-Cookie': ['ref=1; Path=/'] },
+      }),
+      BOUNCE
+    );
+  });
+
   it('CONTROL: the same declined request on a real image URL is a full render', async () => {
     h.flags.shellMaster = false;
     const { headers, result } = await request({ headers: ORIG });
     expect(result).toMatchObject({ props: { session: SESSION } });
     expectFullRender(headers);
+  });
+});
+
+/**
+ * `shell-images` is a per-user rollout: a viewer it is off for holds no route cookie, and every
+ * image-page response for them must be what the same page WITHOUT the `shell` option answers — the
+ * same `getServerSideProps` result and the same headers — whatever the canonical path's colour-
+ * scheme check (`colorSchemeParam`) does. Invariant guards. The CONTROL shows the comparison
+ * can differ once the viewer has the cookie.
+ */
+describe('shell-images off for the viewer: every image-page response is the page without a shell', () => {
+  const NO_ROUTE_COOKIE = '__Secure-civ-token=a.b.c';
+  async function both(input: Omit<Parameters<typeof request>[0], 'page'>) {
+    return {
+      shell: await request({ ...input, page: gssp }),
+      base: await request({ ...input, page: fullOnlyGssp }),
+    };
+  }
+  const signedOut = () => {
+    h.bootstrap.mockImplementation(async () => ({ session: null }));
+    h.authSession.mockImplementation(async () => null);
+  };
+
+  beforeEach(() => {
+    h.flags = { shellMaster: true, shellImages: false };
+  });
+
+  it.each<[string, Omit<Parameters<typeof request>[0], 'page'>, () => void]>([
+    ['kill switch on', {}, () => undefined],
+    ['kill switch off', {}, () => (h.flags.shellMaster = false)],
+    [
+      'a light scheme cookie',
+      { headers: { cookie: `${NO_ROUTE_COOKIE}; mantine-color-scheme=light` } },
+      () => undefined,
+    ],
+    [
+      'a cookie that is light only after a second decode',
+      { headers: { cookie: `${NO_ROUTE_COOKIE}; mantine-color-scheme=%256Cight` } },
+      () => undefined,
+    ],
+    ['signed out', { headers: { cookie: '' } }, signedOut],
+    ['a query', { url: '/images/123?postId=5' }, () => undefined],
+    ['a cs query on the page URL', { url: '/images/123?cs=light' }, () => undefined],
+    ['the bypass param', { url: '/images/123?civ-shell=0' }, () => undefined],
+  ])('%s: same result, same headers', async (_, input, arrange) => {
+    arrange();
+    const { shell, base } = await both({
+      ...input,
+      headers: { cookie: NO_ROUTE_COOKIE, ...input.headers },
+    });
+    expect(shell.result).toEqual(base.result);
+    expect(shell.headers).toEqual(base.headers);
+    expect(shell.result).toMatchObject({ props: {} });
+    expectFullRender(shell.headers);
+    expect(shell.headers).not.toHaveProperty('set-cookie');
+  });
+
+  it.each<[string, string]>([
+    ['with cs=dark', '/images/shell?cs=dark'],
+    ['with cs=light', '/images/shell?cs=light'],
+    ['without cs', '/images/shell'],
+  ])('/images/shell %s: bounced to the original, private, never stored', async (_, url) => {
+    const { shell } = await both({
+      url,
+      headers: { cookie: NO_ROUTE_COOKIE, 'x-civ-shell-orig': '/images/123?postId=5' },
+    });
+    expect(shell.result).toEqual({
+      redirect: { destination: '/images/123?postId=5&civ-shell=0', permanent: false },
+    });
+    expect(shell.headers['cache-control']).toBe('private, no-store');
+    expect(shell.headers['cloudflare-cdn-cache-control']).toBe('no-store');
+    expect(shell.headers).not.toHaveProperty('set-cookie');
+    expect(shell.headers).not.toHaveProperty('x-civ-render');
+  });
+
+  it('CONTROL: the same viewer with the route cookie gets the shell, which the base never does', async () => {
+    const { shell, base } = await both({});
+    expect(shell.result).toEqual({ props: { adsGated: true } });
+    expect(shell.headers['x-civ-render']).toBe('shell');
+    expectFullRender(base.headers);
   });
 });

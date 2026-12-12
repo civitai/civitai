@@ -1,4 +1,5 @@
 import type { SessionUser } from '~/types/session';
+import { BLOCK_CONSENT_BUDGET_MAX_PER_DAY } from '~/shared/constants/block-scope.constants';
 import type { AppUsageLimitId } from '~/shared/constants/app-usage-limits';
 import type { UsageLimitConfig } from '~/shared/constants/usage-limits';
 import {
@@ -136,6 +137,50 @@ async function resolvePlan(
   const { config, user } = await resolveSubject(userId, d);
   if (!user) return { plan: strictestPlanCaps(config), user: null };
   return { plan: planCapsForTier(config, user.tier), user };
+}
+
+/**
+ * The daily Buzz cap an OAuth app is held to when the user's consent sets none: the `apps.buzz-daily`
+ * plan cap of the user's tier, with no opt-in. Pass `user` when the caller already holds it; else it
+ * is read. Never throws: a failed config read serves the code defaults, and a failed or empty user
+ * read serves the strictest tier's cap.
+ */
+export async function oauthDefaultBuzzPerDay(
+  userId: number,
+  deps: UserAppCapsDeps & { user?: { tier?: string | null } | null } = {}
+): Promise<number> {
+  const d = { ...defaults, ...deps };
+  if (deps.user) {
+    const { config } = await resolveSubject(userId, { ...d, getSessionUser: async () => null });
+    return positiveOr(planCapsForTier(config, deps.user.tier).planBuzzPerDay, deps.user.tier);
+  }
+  const { plan, user } = await resolvePlan(userId, d);
+  return positiveOr(plan.planBuzzPerDay, user?.tier);
+}
+
+/**
+ * `oauthDefaultBuzzPerDay` for a value that is STORED (the consent mirror). A failed or empty user
+ * read gives `BLOCK_CONSENT_BUDGET_MAX_PER_DAY` instead of the strictest tier's cap, so a
+ * transient error never stores a lower tier's cap; that ceiling is at or below every tier's code
+ * default.
+ */
+export async function oauthStoredBuzzPerDay(
+  userId: number,
+  deps: UserAppCapsDeps = {}
+): Promise<number> {
+  const d = { ...defaults, ...deps };
+  const { plan, user } = await resolvePlan(userId, d);
+  if (!user) return BLOCK_CONSENT_BUDGET_MAX_PER_DAY;
+  return positiveOr(plan.planBuzzPerDay, user.tier);
+}
+
+/**
+ * A cap of 0 (or less) reads as "no cap" downstream (spend checks skip a rule with no limit), so a
+ * tier configured that way gets the code default for that tier instead.
+ */
+function positiveOr(planBuzzPerDay: number, tier: string | null | undefined): number {
+  if (planBuzzPerDay > 0) return planBuzzPerDay;
+  return planCapsForTier(defaultUsageLimitConfig, tier).planBuzzPerDay;
 }
 
 /** How many sleeping (hibernated) apps, and how many archive bytes, one user may keep. */

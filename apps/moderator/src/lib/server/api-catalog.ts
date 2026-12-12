@@ -43,7 +43,12 @@ function visibleTo(user: SessionUser, auth: EndpointAuth | null): boolean {
   // moderator may read that these endpoints exist, and none of them can call one from a browser
   // anyway. Named generically on purpose — this branch keys on `auth.kind`, not on which variable is
   // accepted, so it stays correct if the accepted set changes again.
-  if (auth.kind === 'webhook' || auth.kind === 'cases-read' || auth.kind === 'case-detail')
+  if (
+    auth.kind === 'webhook' ||
+    auth.kind === 'cases-read' ||
+    auth.kind === 'case-detail' ||
+    auth.kind === 'case-act'
+  )
     return true;
   return canAccess(user, auth.page);
 }

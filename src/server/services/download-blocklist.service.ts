@@ -3,6 +3,7 @@ import { dbRead } from '~/server/db/client';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
+import { parseUserBlocklist } from '~/server/utils/client-ip';
 
 /** The two operator-maintained KeyValue rows every download route checks. */
 export type DownloadBlocklistKey = 'ip-blacklist' | 'user-blacklist';
@@ -79,4 +80,11 @@ export async function getDownloadBlocklistValue(key: DownloadBlocklistKey): Prom
     if (originFailed) throw error;
   }
   return readBlocklistRow(key);
+}
+
+/** Whether the operator's `user-blacklist` row refuses this user every model download. */
+export async function isUserDownloadBlocklisted(userId: number): Promise<boolean> {
+  return parseUserBlocklist(await getDownloadBlocklistValue('user-blacklist')).includes(
+    userId.toString()
+  );
 }

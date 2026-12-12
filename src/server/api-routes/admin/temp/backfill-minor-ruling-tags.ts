@@ -4,7 +4,7 @@ import * as z from 'zod';
 import {
   liveMinorTagOnClearedImageSql,
   minorClearedSql,
-  minorKeptSql,
+  standingMinorClearSql,
 } from '@civitai/shared/minor-review-activity';
 import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
 import { dataProcessor } from '~/server/db/db-helpers';
@@ -56,7 +56,7 @@ export default WebhookEndpoint(async (req, res) => {
     processor: async ({ start, end }) => {
       // dataProcessor has no early stop: once the limit is met, skip the rest of the range.
       if (params.limit !== undefined && targets.length >= params.limit) return;
-      // The newest ruling with no moderator's kept ruling after it, on an image unflagged now.
+      // The newest not-a-minor ruling, on an image whose clear still stands and is unflagged now.
       const rows = await dbWrite.$queryRaw<Target[]>`
         SELECT DISTINCT ON (i.id) i.id, ma."userId" AS "moderatorId", ma.activity AS ruling,
           ARRAY(
@@ -73,11 +73,7 @@ export default WebhookEndpoint(async (req, res) => {
             SELECT 1 FROM "TagsOnImageDetails" t
             WHERE t."imageId" = i.id AND ${Prisma.raw(liveMinorTagOnClearedImageSql('t', 'i'))}
           )
-          AND NOT EXISTS (
-            SELECT 1 FROM "ModActivity" k
-            WHERE k."entityType" = 'image' AND k."entityId" = i.id
-              AND k."createdAt" > ma."createdAt" AND ${Prisma.raw(minorKeptSql('k'))}
-          )
+          AND ${Prisma.raw(standingMinorClearSql('i.id'))}
         ORDER BY i.id, ma."createdAt" DESC
       `;
       const room = params.limit === undefined ? rows.length : params.limit - targets.length;

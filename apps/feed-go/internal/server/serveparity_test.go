@@ -210,8 +210,8 @@ func TestServeParityPerEndpointClassification(t *testing.T) {
 	}{
 		{EndpointInfinite, func(s *Server) func(http.ResponseWriter, *http.Request) { return s.ServeInfiniteHTTP }, ProcedureInfinite,
 			`{"json":{"items":[{"id":1},{"id":2}]}}`, `{"json":{"items":[{"id":2},{"id":1}]}}`, "order", "items.*.id"},
-		{EndpointModelGetAll, func(s *Server) func(http.ResponseWriter, *http.Request) { return s.ServeModelGetAllHTTP }, ProcedureModelGetAll,
-			`{"json":{"items":[{"id":1,"name":"a"}]}}`, `{"json":{"items":[{"id":1,"name":"b"}]}}`, "fields", "items.*.name"},
+		// Not model.getAll: its Node implementation is deleted, so it is not replayed
+		// (modelgetall_node_deleted_test.go).
 	}
 	for _, tc := range cases {
 		t.Run(tc.endpoint, func(t *testing.T) {

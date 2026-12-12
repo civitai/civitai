@@ -2122,7 +2122,7 @@ describe("kind:'workflow' POLL / CANCEL", () => {
         $type: 'imageGen',
         status: 'succeeded',
         imageUrls: ['https://img/gen.png'],
-        outputs: [{ url: 'https://img/gen.png', nsfwLevel: 'pg' }],
+        outputs: [{ url: 'https://img/gen.png', nsfwLevel: 'pg', kind: 'image' }],
       },
       { name: '$1', $type: 'imageUpscaler', status: 'succeeded', output: { scale: 2 } },
       {

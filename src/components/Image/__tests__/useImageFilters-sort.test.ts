@@ -21,7 +21,11 @@ const state = vi.hoisted(() => ({
 
 vi.mock('~/providers/FiltersProvider', () => ({
   useFiltersContext: (selector: (s: Record<string, unknown>) => unknown) =>
-    selector({ modelImages: state.storeFilters, images: state.storeFilters }),
+    selector({
+      modelImages: state.storeFilters,
+      images: state.storeFilters,
+      videos: state.storeFilters,
+    }),
 }));
 
 vi.mock('~/components/Filters/useSortAvailability', () => ({
@@ -81,6 +85,19 @@ describe('useImageFilters — the sort the query actually runs on', () => {
     state.queryParams = { sort: ImageSort.Newest };
 
     expect(renderHook(() => useImageFilters('images')).sort).toBe(ImageSort.MostReactions);
+  });
+
+  // hq:newest_sort_withheld_vg9h: a guest on .red asks /videos for Newest the way /images refuses it.
+  it('serves /videos the sort /images gets for a viewer with mature content off', () => {
+    state.availability = { isModerator: false, canViewNsfw: true, showNsfw: false };
+    state.queryParams = { sort: ImageSort.Newest };
+
+    for (const type of ['images', 'videos'] as const)
+      expect(renderHook(() => useImageFilters(type)).sort, type).toBe(ImageSort.MostReactions);
+
+    state.availability = { ...state.availability, showNsfw: true };
+    for (const type of ['images', 'videos'] as const)
+      expect(renderHook(() => useImageFilters(type)).sort, type).toBe(ImageSort.Newest);
   });
 
   it('leaves the viewer their own choice when the menu offers it', () => {

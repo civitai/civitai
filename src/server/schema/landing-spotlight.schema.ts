@@ -221,5 +221,6 @@ export type LandingSpotlightItem = {
     width: number | null;
     height: number | null;
     hash: string | null;
+    metadata: MixedObject | null;
   };
 };

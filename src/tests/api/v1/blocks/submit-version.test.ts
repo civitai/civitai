@@ -2,8 +2,9 @@ import {
   AppDeveloperTermsNotAcceptedError,
   appDeveloperTermsRefusalMessage,
 } from '~/shared/constants/app-developer-terms.constants';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { afterAll, beforeAll, describe, it, expect, vi, beforeEach } from 'vitest';
+import '~/__tests__/mocks/logging.mock';
 
 // Minimal NextApiRequest/Response stand-in (avoids node-mocks-http), mirroring
 // the moderator-endpoint test harness.
@@ -170,51 +171,47 @@ vi.mock('~/server/services/feature-flags.service', () => ({
 
 import handler from '~/pages/api/v1/blocks/submit-version';
 import { GithubActionsOidcRefusal } from '~/server/services/blocks/github-actions-oidc-refusal';
+import {
+  ACTIONS_SUBMIT_KEY_SCOPE_REFUSED,
+  AppBlocksAuthorCredentialRefusal,
+  APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
+} from '~/server/auth/full-user-credential';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-// Personal-access (user-type) key: `getSessionFromBearerToken` sets
-// subject = { type: 'apiKey' } when the ApiKey row has clientId == null.
-// tokenScope = Full is what real personal keys persist; the value is irrelevant
-// to the type gate for personal keys (they pass regardless of scope).
-const MOD_SESSION = {
+// The `civitai login` token, as `getSessionFromBearerToken` resolves it: an `Access` key issued
+// to the first-party `civitai-cli` OAuth client (subject = { type: 'oauth', id: clientId }),
+// carrying AppBlocksSubmit. The only bearer credential this route accepts.
+const CLI_TOKEN = {
+  apiKeyType: 'Access',
+  subject: { type: 'oauth', id: 'civitai-cli' },
+  tokenScope: TokenScope.UserRead | TokenScope.AppBlocksSubmit,
+};
+const MOD_SESSION = { user: { id: 7, isModerator: true }, apiKeyId: 42, ...CLI_TOKEN };
+const NONMOD_SESSION = { user: { id: 8, isModerator: false }, apiKeyId: 43, ...CLI_TOKEN };
+// A personal-access (user-type) key: `getSessionFromBearerToken` sets
+// subject = { type: 'apiKey' } when the ApiKey row has clientId == null. Refused here at any scope.
+const MOD_PERSONAL_KEY_SESSION = {
   user: { id: 7, isModerator: true },
-  apiKeyId: 42,
+  apiKeyId: 52,
   apiKeyType: 'User',
-  subject: { type: 'apiKey', id: 42 },
+  subject: { type: 'apiKey', id: 52 },
   tokenScope: TokenScope.Full,
 };
-const NONMOD_SESSION = {
-  user: { id: 8, isModerator: false },
-  apiKeyId: 43,
-  apiKeyType: 'User',
-  subject: { type: 'apiKey', id: 43 },
-  tokenScope: TokenScope.Full,
-};
-// OAuth-client-issued key WITHOUT the AppBlocksSubmit scope: subject =
-// { type: 'oauth', id: clientId }. Even though the user is a moderator, the
-// missing scope must reject this at the token-type gate.
+const PERSONAL_KEY_REFUSAL = APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED;
+const OTHER_CREDENTIAL_REFUSAL =
+  'App Blocks author actions need a signed-in session or a `civitai login` token. Run `civitai login` (or use the website) and try again.';
+// Another OAuth client's token WITHOUT the AppBlocksSubmit scope.
 const OAUTH_MOD_NO_SCOPE_SESSION = {
   user: { id: 7, isModerator: true },
   apiKeyId: 99,
+  apiKeyType: 'Access',
   subject: { type: 'oauth', id: 'client_abc' },
   tokenScope: TokenScope.UserRead | TokenScope.ModelsRead, // no AppBlocksSubmit
 };
-// OAuth-client-issued key WITH the AppBlocksSubmit scope + a moderator user:
-// this is the new accepted path (the civitai-cli case).
-const OAUTH_MOD_SCOPED_SESSION = {
-  user: { id: 7, isModerator: true },
-  apiKeyId: 99,
-  subject: { type: 'oauth', id: 'civitai-cli' },
-  tokenScope: TokenScope.UserRead | TokenScope.AppBlocksSubmit,
-};
-// OAuth-client-issued key WITH the scope but a NON-moderator user: the mod gate
-// must still reject (scope alone does not bypass the mod requirement).
-const OAUTH_NONMOD_SCOPED_SESSION = {
-  user: { id: 8, isModerator: false },
-  apiKeyId: 100,
-  subject: { type: 'oauth', id: 'civitai-cli' },
-  tokenScope: TokenScope.UserRead | TokenScope.AppBlocksSubmit,
-};
+// The civitai-cli token + a moderator user (the accepted path).
+const OAUTH_MOD_SCOPED_SESSION = { ...MOD_SESSION, apiKeyId: 99 };
+// The civitai-cli token but a NON-moderator user: the author gate must still reject.
+const OAUTH_NONMOD_SCOPED_SESSION = { ...NONMOD_SESSION, apiKeyId: 100 };
 const goodBody = { bundleBase64: Buffer.from('zipbytes').toString('base64') };
 
 beforeEach(() => {
@@ -243,7 +240,7 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
   // (src/server/auth/api-key-client-signals.ts) after that lookup.
   it('runs the API-key client signals for the personal key it resolved', async () => {
     mockCacheRedis.get.mockClear();
-    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
     const { req, res } = createMocks({
       headers: {
         authorization: 'Bearer good-key',
@@ -318,6 +315,7 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     mockGetSession.mockResolvedValueOnce({
       user: { id: 9, isModerator: true, bannedAt: new Date() },
       apiKeyId: 44,
+      ...CLI_TOKEN,
     });
     const { req, res } = createMocks({
       headers: { authorization: 'Bearer key' },
@@ -328,7 +326,7 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     expect(mockSubmitVersion).not.toHaveBeenCalled();
   });
 
-  it('403 when the key is OAuth-client-issued WITHOUT the AppBlocksSubmit scope, even if the user is a mod', async () => {
+  it("403 when the token is another OAuth client's WITHOUT the AppBlocksSubmit scope, even if the user is a mod", async () => {
     mockGetSession.mockResolvedValueOnce(OAUTH_MOD_NO_SCOPE_SESSION);
     const { req, res } = createMocks({
       headers: { authorization: 'Bearer oauth-client-key' },
@@ -336,7 +334,7 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     });
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(403);
-    expect((res._getJSONData() as { message: string }).message).toContain('Apps submit scope');
+    expect((res._getJSONData() as { message: string }).message).toBe(OTHER_CREDENTIAL_REFUSAL);
     // Must reject BEFORE the heavy publish path runs.
     expect(mockSubmitVersion).not.toHaveBeenCalled();
     // Must reject BEFORE the flag check / rate-limit round-trip (no leak).
@@ -359,29 +357,57 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     expect(mockSubmitVersion.mock.calls[0][0].submitterIsModerator).toBe(false);
   });
 
-  it("a moderator's narrow personal key holding AppBlocksSubmit submits as no moderator", async () => {
-    mockGetSession.mockResolvedValueOnce({
-      ...MOD_SESSION,
-      tokenScope: TokenScope.UserRead | TokenScope.AppBlocksSubmit,
-    });
+  // Personal API keys can't submit apps: any scope, Full included, is refused 403 with a message
+  // pointing at `civitai login`, before the author gate, the flag, the rate limiter or the service.
+  it.each([
+    ['Full', TokenScope.Full],
+    ['Full plus AppBlocksSubmit', TokenScope.Full | TokenScope.AppBlocksSubmit],
+    ['UserRead plus AppBlocksSubmit', TokenScope.UserRead | TokenScope.AppBlocksSubmit],
+    ['AIServicesWrite', TokenScope.AIServicesWrite],
+  ])("403s a moderator's personal API key holding %s", async (_, tokenScope) => {
+    mockGetSession.mockResolvedValueOnce({ ...MOD_PERSONAL_KEY_SESSION, tokenScope });
     const { req, res } = createMocks({
       headers: { authorization: 'Bearer personal-key' },
       body: goodBody,
     });
     await handler(req as never, res as never);
-    expect(res._getStatusCode()).toBe(200);
-    expect(mockSubmitVersion.mock.calls[0][0].submitterIsModerator).toBe(false);
+    expect(res._getStatusCode()).toBe(403);
+    expect((res._getJSONData() as { message: string }).message).toBe(PERSONAL_KEY_REFUSAL);
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+    expect(mockIsAppBlocksAuthorEnabled).not.toHaveBeenCalled();
+    expect(mockIsAppBlocksEnabled).not.toHaveBeenCalled();
+    expect(mockRedis.multi).not.toHaveBeenCalled();
   });
 
-  it("a moderator's full-scope personal key submits as a moderator", async () => {
-    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+  it('403s an author-cohort non-moderator on a Full personal key', async () => {
+    mockGetSession.mockResolvedValueOnce({
+      ...MOD_PERSONAL_KEY_SESSION,
+      user: { id: 8, isModerator: false },
+    });
+    mockIsAppBlocksAuthorEnabled.mockResolvedValue(true);
     const { req, res } = createMocks({
       headers: { authorization: 'Bearer personal-key' },
       body: goodBody,
     });
     await handler(req as never, res as never);
-    expect(res._getStatusCode()).toBe(200);
-    expect(mockSubmitVersion.mock.calls[0][0].submitterIsModerator).toBe(true);
+    expect(res._getStatusCode()).toBe(403);
+    expect((res._getJSONData() as { message: string }).message).toBe(PERSONAL_KEY_REFUSAL);
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  it("403s another OAuth client's token even when it carries AppBlocksSubmit", async () => {
+    mockGetSession.mockResolvedValueOnce({
+      ...OAUTH_MOD_SCOPED_SESSION,
+      subject: { type: 'oauth', id: 'some-other-app' },
+    });
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer oauth-token' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect((res._getJSONData() as { message: string }).message).toBe(OTHER_CREDENTIAL_REFUSAL);
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
   });
 
   it('403 for an OAuth key WITH the AppBlocksSubmit scope but a NON-moderator user (mod gate still holds)', async () => {
@@ -395,17 +421,6 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     // Rejected by the mod gate (not the scope gate) — scope alone is insufficient.
     expect((res._getJSONData() as { message: string }).message).toContain('Civitai team');
     expect(mockSubmitVersion).not.toHaveBeenCalled();
-  });
-
-  it('passes the personal-key gate when subject.type is "apiKey" (user-type key) + mod', async () => {
-    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
-    const { req, res } = createMocks({
-      headers: { authorization: 'Bearer personal-key' },
-      body: goodBody,
-    });
-    await handler(req as never, res as never);
-    expect(res._getStatusCode()).toBe(200);
-    expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
   });
 
   it('503 when the App Blocks flag is OFF for the user', async () => {
@@ -562,7 +577,8 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
     const callArg = mockSubmitVersion.mock.calls[0][0];
     expect(callArg.submittedByUserId).toBe(7);
-    expect(callArg.submitterIsModerator).toBe(true);
+    // The CLI token carries no moderator authority (`withModeratorRightsFor`).
+    expect(callArg.submitterIsModerator).toBe(false);
     expect(Buffer.isBuffer(callArg.bundleBuffer)).toBe(true);
     // Stable CLI response contract.
     expect(res._getJSONData()).toEqual({
@@ -1015,100 +1031,218 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     });
     expect(JSON.stringify(res._getJSONData())).not.toContain(OIDC_TOKEN);
   });
-});
 
-describe('/api/v1/blocks/submit-version under bearer-scope-tighten', () => {
-  beforeEach(() => {
-    mockFliptVariant.mockReset();
+  // A personal API key with a GitHub Actions OIDC token: the credential rule's one exception,
+  // decided by the service once the bundle names its app (`actionsSubmitCredential`).
+  // The route checks a personal key's token's signature before the submit quota (only `fetch` of
+  // GitHub's key set is replaced): these tokens are signed by a key served there.
+  const JWKS_URL = 'https://token.actions.githubusercontent.com/.well-known/jwks';
+  let actionsToken: string;
+  let strangerToken: string;
+  beforeAll(async () => {
+    const pair = await generateKeyPair('RS256', { extractable: true });
+    const jwk = {
+      ...(await exportJWK(pair.publicKey)),
+      kid: 'route-key-3',
+      alg: 'RS256',
+      use: 'sig',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const url = input instanceof URL ? input.href : String(input);
+        if (url !== JWKS_URL) throw new Error(`unexpected fetch: ${url}`);
+        return new Response(JSON.stringify({ keys: [jwk] }), { status: 200 });
+      })
+    );
+    const sign = (key: CryptoKey) => {
+      const now = Math.floor(Date.now() / 1000);
+      return new SignJWT({ repository: 'route-co/route-app', jti: 'route-jti-1' })
+        .setProtectedHeader({ alg: 'RS256', kid: 'route-key-3' })
+        .setIssuer('https://token.actions.githubusercontent.com')
+        .setAudience('civitai.com')
+        .setIssuedAt(now - 10)
+        .setExpirationTime(now + 290)
+        .sign(key);
+    };
+    actionsToken = await sign(pair.privateKey);
+    strangerToken = await sign((await generateKeyPair('RS256')).privateKey);
+  });
+  afterAll(() => {
+    vi.unstubAllGlobals();
   });
 
-  // A personal key narrower than Full.
-  const NARROW_KEY_SESSION = {
-    ...MOD_SESSION,
-    apiKeyType: 'User',
-    tokenScope: TokenScope.UserRead | TokenScope.ModelsRead,
-  };
-  const FULL_KEY_SESSION = { ...MOD_SESSION, apiKeyType: 'User' };
+  it('personal key + token, flag ON: passed to the service as actionsSubmitCredential, without moderator rights', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: { ...goodBody, githubOidcToken: actionsToken },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
+    const params = mockSubmitVersion.mock.calls[0][0];
+    expect(params.actionsSubmitCredential).toBe(MOD_PERSONAL_KEY_SESSION);
+    expect(params.githubOidcToken).toBe(actionsToken);
+    // A moderator's key from GitHub Actions ships only the app its linked repository names.
+    expect(params.submitterIsModerator).toBe(false);
+    // The verified-submit flag is read once for the request.
+    expect(
+      mockIsFlipt.mock.calls.filter(([flag]) => flag === 'app-blocks-oidc-verified-submit')
+    ).toHaveLength(1);
+  });
 
-  it('enforce: 403s a narrow personal key before any other work', async () => {
-    mockFliptVariant.mockResolvedValue('enforce');
-    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
+  it('the civitai login token + a token: the flag is read once too', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer cli-token' },
+      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].githubOidcToken).toBe(OIDC_TOKEN);
+    expect(
+      mockIsFlipt.mock.calls.filter(([flag]) => flag === 'app-blocks-oidc-verified-submit')
+    ).toHaveLength(1);
+  });
+
+  it('a personal key too narrow to submit apps: refused 403 before the quota, even with a valid token', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockGetSession.mockResolvedValueOnce({
+      ...MOD_PERSONAL_KEY_SESSION,
+      tokenScope: TokenScope.UserRead,
+    });
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: { ...goodBody, githubOidcToken: actionsToken },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect(res._getJSONData()).toEqual({ message: ACTIONS_SUBMIT_KEY_SCOPE_REFUSED });
+    expect(mockRedis.multi).not.toHaveBeenCalled();
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  it('a personal key with AppBlocksSubmit (not Full) and a valid token reaches the service', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    const narrowSubmitKey = {
+      ...MOD_PERSONAL_KEY_SESSION,
+      tokenScope: TokenScope.UserRead | TokenScope.AppBlocksSubmit,
+    };
+    mockGetSession.mockResolvedValueOnce(narrowSubmitKey);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: { ...goodBody, githubOidcToken: actionsToken },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].actionsSubmitCredential).toBe(narrowSubmitKey);
+  });
+
+  it.each([
+    ['malformed', () => 'not-a-jwt', 'malformed'],
+    ['signed by a key GitHub does not publish', () => strangerToken, 'signature'],
+  ])(
+    'a personal key whose token is %s: refused before the submit quota is spent',
+    async (_, token, reason) => {
+      mockIsFlipt.mockResolvedValue(true);
+      mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
+      const { req, res } = createMocks({
+        headers: { authorization: 'Bearer personal-key' },
+        body: { ...goodBody, githubOidcToken: token() },
+      });
+      await handler(req as never, res as never);
+      expect(res._getStatusCode()).toBe(400);
+      expect(res._getJSONData()).toMatchObject({ code: 'github_oidc_token_rejected', reason });
+      expect(mockRedis.multi).not.toHaveBeenCalled();
+      expect(mockSubmitVersion).not.toHaveBeenCalled();
+    }
+  );
+
+  it('personal key + token, flag OFF: refused 403 at the gate, the service never runs', async () => {
+    mockIsFlipt.mockResolvedValue(false);
+    mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer personal-key' },
+      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect((res._getJSONData() as { message: string }).message).toBe(PERSONAL_KEY_REFUSAL);
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  it('personal key, NO token: refused 403 at the gate without reading the flag', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
     const { req, res } = createMocks({
       headers: { authorization: 'Bearer personal-key' },
       body: goodBody,
     });
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(403);
-    expect((res._getJSONData() as { message: string }).message).toContain('Full Access');
-    expect(mockIsAppBlocksEnabled).not.toHaveBeenCalled();
-    expect(mockFliptVariant).toHaveBeenCalledWith('bearer-scope-tighten');
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+    expect(mockIsFlipt).not.toHaveBeenCalled();
   });
 
-  it('log: lets a narrow personal key through and logs it', async () => {
-    mockFliptVariant.mockResolvedValue('log');
-    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
+  it('the civitai login token + a token: never sent down the personal-key path', async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
     const { req, res } = createMocks({
-      headers: { authorization: 'Bearer personal-key' },
-      body: goodBody,
+      headers: { authorization: 'Bearer cli-token' },
+      body: { ...goodBody, githubOidcToken: OIDC_TOKEN },
     });
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(200);
-    expect(mockSubmitVersion).toHaveBeenCalled();
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'bearer-scope-refused',
-        payload: expect.objectContaining({
-          mode: 'log',
-          route: '/api/v1/blocks/submit-version',
-          credentialKind: 'apiKey',
-          apiKeyId: NARROW_KEY_SESSION.apiKeyId,
-        }),
-      })
+    expect(mockSubmitVersion.mock.calls[0][0]).not.toHaveProperty('actionsSubmitCredential');
+  });
+
+  it("the service's credential refusal (unlinked or another repository) answers 403 with its message", async () => {
+    mockIsFlipt.mockResolvedValue(true);
+    mockSubmitVersion.mockRejectedValueOnce(
+      new AppBlocksAuthorCredentialRefusal('linked repository mismatch (route test)')
     );
-  });
-
-  it('off (any unknown variant): lets a narrow personal key through without logging', async () => {
-    mockFliptVariant.mockResolvedValue('bogus');
-    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
+    mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
     const { req, res } = createMocks({
       headers: { authorization: 'Bearer personal-key' },
-      body: goodBody,
+      body: { ...goodBody, githubOidcToken: actionsToken },
     });
     await handler(req as never, res as never);
-    expect(res._getStatusCode()).toBe(200);
-    expect(loggingMock.logToAxiom).not.toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'bearer-scope-refused' })
-    );
+    expect(res._getStatusCode()).toBe(403);
+    expect(res._getJSONData()).toEqual({ message: 'linked repository mismatch (route test)' });
+  });
+});
+
+// The personal-key refusal is not the `bearer-scope-tighten` flag's: it holds in every variant, and
+// the route no longer reads the flag at all.
+describe('/api/v1/blocks/submit-version and bearer-scope-tighten', () => {
+  beforeEach(() => {
+    mockFliptVariant.mockReset();
   });
 
-  it('off when the flag read fails', async () => {
-    mockFliptVariant.mockRejectedValue(new Error('flipt down'));
-    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
-    const { req, res } = createMocks({
-      headers: { authorization: 'Bearer personal-key' },
-      body: goodBody,
-    });
-    await handler(req as never, res as never);
-    expect(res._getStatusCode()).toBe(200);
-  });
+  it.each(['off', 'log', 'enforce'])(
+    '%s: a Full personal key is refused without reading the flag',
+    async (variant) => {
+      mockFliptVariant.mockResolvedValue(variant);
+      mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
+      const { req, res } = createMocks({
+        headers: { authorization: 'Bearer personal-key' },
+        body: goodBody,
+      });
+      await handler(req as never, res as never);
+      expect(res._getStatusCode()).toBe(403);
+      expect(mockSubmitVersion).not.toHaveBeenCalled();
+      expect(mockFliptVariant).not.toHaveBeenCalledWith('bearer-scope-tighten');
+    }
+  );
 
-  it('enforce: a Full Access personal key passes without reading the flag', async () => {
-    mockFliptVariant.mockResolvedValue('enforce');
-    mockGetSession.mockResolvedValueOnce(FULL_KEY_SESSION);
-    const { req, res } = createMocks({
-      headers: { authorization: 'Bearer personal-key' },
-      body: goodBody,
-    });
-    await handler(req as never, res as never);
-    expect(res._getStatusCode()).toBe(200);
-    expect(mockFliptVariant).not.toHaveBeenCalled();
-  });
-
-  it('enforce: an OAuth token carrying AppBlocksSubmit passes', async () => {
+  it('enforce: the civitai-cli token passes', async () => {
     mockFliptVariant.mockResolvedValue('enforce');
     mockGetSession.mockResolvedValueOnce(OAUTH_MOD_SCOPED_SESSION);
     const { req, res } = createMocks({
-      headers: { authorization: 'Bearer personal-key' },
+      headers: { authorization: 'Bearer cli-token' },
       body: goodBody,
     });
     await handler(req as never, res as never);

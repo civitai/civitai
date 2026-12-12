@@ -24,7 +24,7 @@ function event(
   } as unknown as RequestEvent & { locals: App.Locals };
 }
 
-const READ = { tokenClient: 'cases-read' } as const;
+const READ = { tokenClient: 'cases-read', tokenCredential: 'MOD_CASES_READ_TOKEN' } as const;
 
 async function statusOf(e: RequestEvent) {
   try {
@@ -41,8 +41,14 @@ describe('GET /api/cases/feed guard', () => {
 
   it.each([
     ['a moderator session', { user: { id: 7 } as App.Locals['user'] }],
-    ['a webhook token', { tokenClient: 'webhook' as const }],
-    ['a case-actions token', { tokenClient: 'cases' as const }],
+    [
+      'a webhook token',
+      { tokenClient: 'webhook' as const, tokenCredential: 'MOD_INBOUND_TOKEN' as const },
+    ],
+    [
+      'a case-actions token',
+      { tokenClient: 'cases' as const, tokenCredential: 'MOD_CASES_TOKEN' as const },
+    ],
   ])('refuses %s', async (_, locals) => {
     expect(await statusOf(event('?limit=0', locals))).toBe(401);
   });

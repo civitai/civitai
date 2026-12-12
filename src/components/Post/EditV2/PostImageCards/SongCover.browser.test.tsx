@@ -76,6 +76,8 @@ vi.mock('~/hooks/useCurrentUser', async (orig) => ({
 }));
 
 // eslint-disable-next-line import/first
+import { useDialogStore } from '~/components/Dialog/dialogStore';
+// eslint-disable-next-line import/first
 import { SongCover } from '~/components/Post/EditV2/PostImageCards/SongCover';
 
 const scanned: SongCoverRow = {
@@ -122,7 +124,30 @@ beforeEach(() => {
   mocks.updateImage.mockReset();
   mocks.uploadToCF.mockReset();
   mocks.uploadToCF.mockReturnValue(new Promise(() => undefined));
+  useDialogStore.getState().closeAll();
+  vi.restoreAllMocks();
 });
+
+const generated = {
+  url: 'https://orchestration.civitai.com/v2/consumer/blobs/cover.png',
+  label: 'a cover',
+  type: 'image' as const,
+};
+
+async function pickFromGenerator() {
+  await userEvent.click(page.getByRole('button', { name: 'Add cover' }));
+  await userEvent.click(page.getByRole('menuitem', { name: 'From generator' }));
+  // No dialog host is rendered here, so the picker stays a store entry; the test plays the user's pick.
+  const { dialogs } = useDialogStore.getState();
+  expect(dialogs).toHaveLength(1);
+  const props = dialogs[0].props;
+  expect(props).toMatchObject({
+    selectSource: 'generation',
+    videoAllowed: false,
+    single: true,
+  });
+  props.onSelect([generated]);
+}
 
 describe("a song's cover in the post editor", () => {
   test('without a cover, shows the music placeholder and invites an upload', async () => {
@@ -269,5 +294,60 @@ describe("a song's cover in the post editor", () => {
 
     await expect.element(page.getByText('Images should not exceed 50 MB')).toBeVisible();
     expect(mocks.uploadToCF).not.toHaveBeenCalled();
+  });
+
+  test('uploads a picked generator image as the cover, linked like a local upload', async () => {
+    const fetchSpy = vi
+      .spyOn(window, 'fetch')
+      .mockResolvedValue(new Response(new Blob([new Uint8Array(64)], { type: 'image/png' })));
+    mocks.setCover.mockResolvedValue({ ...scanned, ingestion: 'Pending' });
+    await renderCover();
+
+    await pickFromGenerator();
+
+    await vi.waitFor(() => expect(mocks.uploadToCF).toHaveBeenCalledTimes(1));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const file = mocks.uploadToCF.mock.calls[0][0] as File;
+    expect(file.type).toBe('image/png');
+    expect(file.size).toBe(64);
+    mocks.setFiles((files) => [{ ...files[0], progress: 100, status: 'success' }]);
+    await vi.waitFor(() => expect(mocks.updateImage).toHaveBeenCalledTimes(1));
+    expect(mocks.setCover).toHaveBeenCalledWith({
+      id: 7,
+      cover: { url: KEY, width: 600, height: 600, hash: 'h', mimeType: 'image/png', type: 'image' },
+    });
+  });
+
+  test("a generator image that won't load says so, uploads nothing, and Retry fetches it again", async () => {
+    const fetchSpy = vi
+      .spyOn(window, 'fetch')
+      .mockResolvedValueOnce(new Response('denied', { status: 403 }))
+      .mockResolvedValueOnce(new Response(new Blob([new Uint8Array(64)], { type: 'image/png' })));
+    await renderCover();
+
+    await pickFromGenerator();
+
+    await expect
+      .element(page.getByText("The image from the generator didn't load. Try again."))
+      .toBeVisible();
+    expect(mocks.uploadToCF).not.toHaveBeenCalled();
+    await userEvent.click(page.getByRole('button', { name: 'Retry' }));
+
+    await vi.waitFor(() => expect(mocks.uploadToCF).toHaveBeenCalledTimes(1));
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test('From device opens the file chooser and uploads the chosen image', async () => {
+    const { screen, choose } = await renderCover();
+    const input = screen.container.querySelector('input[type="file"]') as HTMLInputElement;
+    const opened = vi.fn((e: Event) => e.preventDefault());
+    input.addEventListener('click', opened);
+
+    await userEvent.click(page.getByRole('button', { name: 'Add cover' }));
+    await userEvent.click(page.getByRole('menuitem', { name: 'From device' }));
+    expect(opened).toHaveBeenCalledTimes(1);
+
+    choose(png());
+    expect(mocks.uploadToCF).toHaveBeenCalledTimes(1);
   });
 });

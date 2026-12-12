@@ -23,6 +23,7 @@
     type BanReasonCode,
   } from '$lib/enforcement';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
+  import DomainAccountsPanel from './DomainAccountsPanel.svelte';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
 
@@ -32,7 +33,6 @@
   let ids = $state(untrack(() => data.ids));
   let names = $state(untrack(() => data.names));
   let ips = $state(untrack(() => data.ips));
-  let domainTerms = $state(untrack(() => data.domainTerms));
   let tippedTo = $state(untrack(() => data.tippedTo));
   let minTip = $state(untrack(() => data.minTip));
   let minAccountId = $state(untrack(() => data.minAccountId));
@@ -46,7 +46,6 @@
       ids = data.ids;
       names = data.names;
       ips = data.ips;
-      domainTerms = data.domainTerms;
       tippedTo = data.tippedTo;
       minTip = data.minTip;
       minAccountId = data.minAccountId;
@@ -83,7 +82,7 @@
   const load = () =>
     goto(
       `?ids=${encodeURIComponent(ids)}&names=${encodeURIComponent(names)}&ips=${encodeURIComponent(ips)}` +
-        `&domains=${encodeURIComponent(domainTerms)}&tippedTo=${encodeURIComponent(tippedTo)}` +
+        `&tippedTo=${encodeURIComponent(tippedTo)}` +
         `&minTip=${minTip}&minAccountId=${minAccountId}&tipDays=${tipDays}`,
       { keepFocus: true }
     );
@@ -108,13 +107,6 @@
   // annotating a ring and wrong when you are annotating who is left to deal with.
   let noteUnbannedOnly = $state(false);
   const noteTargets = $derived(noteUnbannedOnly ? bannable : kept);
-
-  // The count beside a capped list has to be the search’s own, never the page size: an IP carrying
-  // 908 registrations rendered "(500)", which reads as the answer rather than as the cap.
-  const shownOf = (r: { accounts: unknown[]; total: number }) =>
-    r.total > r.accounts.length
-      ? `${num(r.accounts.length)} of ${num(r.total)}`
-      : num(r.total);
 
   // `IpAccount['status']` is the app's only string spelling of this; every other consumer of
   // `usersByIds` carries the timestamps. Both lists on THIS page now render through one derivation.
@@ -145,7 +137,6 @@
     data.ipAccounts.accounts.filter((a) => a.status === 'active').map((a) => a.userId)
   );
 
-  const idList = (rows: { id: number }[]) => rows.map((r) => r.id).join('\n');
   const addToList = (newIds: number[]) => {
     const existing = new Set(
       ids
@@ -186,10 +177,6 @@
     <label class="flex flex-col gap-1 text-xs text-dark-2">
       IPs — find accounts registered on these
       <Textarea bind:value={ips} rows={4} class="max-h-40 overflow-y-auto" placeholder="One per line" />
-    </label>
-    <label class="flex flex-col gap-1 text-xs text-dark-2">
-      Email domains — find accounts using these
-      <Textarea bind:value={domainTerms} rows={4} class="max-h-40 overflow-y-auto" placeholder="mail.example one per line" />
     </label>
   </div>
   <Button class="mt-3" onclick={load}>Check list</Button>
@@ -256,6 +243,8 @@
   {/if}
 </section>
 
+<DomainAccountsPanel initialDomains={data.domainTerms} onadd={addToList} />
+
 <!-- Absence must not read as "this account is clean": an empty IP panel because ClickHouse is down
      looks exactly like an account that shares nothing with anyone. -->
 {#if data.sourcesDown.length}
@@ -293,8 +282,8 @@
   {#if status === 'gone'}<Badge variant="secondary">no account</Badge>{/if}
 {/snippet}
 
-<!-- IP and domain expansion START a list, so they must render with no pasted ids at all. -->
-{#if data.candidates.length || data.unmatched.length || data.ipAccounts.accounts.length || data.domainAccounts.accounts.length}
+<!-- IP expansion STARTS a list, so it must render with no pasted ids at all. -->
+{#if data.candidates.length || data.unmatched.length || data.ipAccounts.accounts.length}
   <div class="flex flex-col gap-4 xl:flex-row xl:items-start">
     <section class="min-w-0 flex-1 rounded-xl border border-dark-4 bg-dark-6 p-5">
       <h2 class="mb-1 text-sm font-semibold text-white">
@@ -570,46 +559,6 @@
             rows={4}
             class="mt-2 max-h-40 overflow-y-auto font-mono text-xs"
             value={bannableIps.join('\n')}
-          />
-        </details>
-      {/if}
-
-      {#if data.domainAccounts.accounts.length}
-        <h3 class="mt-3 text-xs tracking-wide text-dark-2 uppercase">
-          Accounts on those domains ({shownOf(data.domainAccounts)})
-        </h3>
-        <p class="mb-1 text-xs text-dark-2">
-          Not already banned or deleted, newest first. A mainstream provider will list unrelated
-          accounts — this is for disposable domains.
-          {#if data.domainAccounts.total > data.domainAccounts.accounts.length}
-            Showing the {num(data.domainAccounts.accounts.length)} most recent of
-            {num(data.domainAccounts.total)}.
-          {/if}
-        </p>
-        <ul class="max-h-72 space-y-0.5 overflow-y-auto text-sm">
-          {#each data.domainAccounts.accounts as a (a.id)}
-            <li class="flex flex-wrap items-baseline justify-between gap-x-2">
-              <a href={userLookupUrl(a.id)} class={LINK_CLASS}>{a.username ?? `#${a.id}`}</a>
-              <span class="text-xs text-dark-2">{a.email ?? '—'}</span>
-            </li>
-          {/each}
-        </ul>
-        <div class="mt-2 flex flex-wrap items-center gap-2">
-          <Button
-            size="xs"
-            variant="outline"
-            onclick={() => addToList(data.domainAccounts.accounts.map((a) => a.id))}
-          >
-            Add {num(data.domainAccounts.accounts.length)} to the list
-          </Button>
-        </div>
-        <details class="mt-2">
-          <summary class="cursor-pointer text-xs text-dark-2">Copy these IDs</summary>
-          <Textarea
-            readonly
-            rows={4}
-            class="mt-2 max-h-40 overflow-y-auto font-mono text-xs"
-            value={idList(data.domainAccounts.accounts)}
           />
         </details>
       {/if}

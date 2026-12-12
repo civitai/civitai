@@ -9,7 +9,7 @@
 // src/server/__tests__/feed-go-comment-section.test.ts runs again in the app's tests.
 //
 // Outside vitest the app's env check and Flipt client cannot load, so the profanity mask module is
-// replaced by masking off (what the test mocks it to): every `maskedContent` is absent.
+// replaced by masking over clean text (what the test mocks it to): every `maskedContent` is null.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -20,7 +20,7 @@ const Module = require('node:module');
 const load = Module._load;
 Module._load = function (request, ...rest) {
   if (/profanity-mask\.service(\.ts)?$/.test(request))
-    return { maskProfanityInHtml: async (htmls) => htmls.map(() => undefined) };
+    return { maskProfanityInHtml: async (htmls) => htmls.map(() => null) };
   return load.call(this, request, ...rest);
 };
 

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // The stale-row prune must run BEFORE the scan-submission fan-out. Gating it behind
@@ -102,5 +103,33 @@ describe('ingest-images stale prune ordering', () => {
     expect(firstDelete).toBeGreaterThanOrEqual(0);
     expect(firstIngest).toBeGreaterThanOrEqual(0);
     expect(firstDelete).toBeLessThan(firstIngest);
+  });
+});
+
+describe('ingest-images parked rows', () => {
+  // A row a withheld image's refused scan parked carries `data`; the pull takes only rows without
+  // it, so parked rows never fill the per-run cap and are not re-sent while the image is withheld.
+  it('pulls only rows that are not parked', async () => {
+    await runJob(ingestImages);
+
+    expect(mockDbRead.jobQueue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ data: { equals: Prisma.DbNull } }),
+      })
+    );
+  });
+
+  it('re-checks parked rows on a run whose pull is empty', async () => {
+    // Parked rows are left out of the pull, so a queue holding only parked rows pulls nothing.
+    mockDbRead.jobQueue.findMany.mockResolvedValueOnce([] as never);
+    mockDbWrite.$queryRaw.mockResolvedValueOnce([{ checked: 1, unparked: 1 }] as never);
+
+    await runJob(ingestImages);
+
+    expect(
+      (mockDbWrite.$queryRaw.mock.calls as unknown[][]).some(([strings]) =>
+        (strings as unknown as string[]).join('').includes('withheldRefusedAt')
+      )
+    ).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isPlayedMedia,
   heldImageSql,
   heldMediaContentType,
   isNotHeldAnswer,
@@ -108,5 +109,13 @@ describe('heldMediaContentType', () => {
     expect(heldMediaContentType('image', ['audio/mpeg'])).toBe('application/octet-stream');
     expect(heldMediaContentType('video', ['video/mp4'])).toBe('video/mp4');
     expect(heldMediaContentType('video', ['audio/mpeg'])).toBeNull();
+  });
+});
+
+describe('isPlayedMedia', () => {
+  it('counts a video or a song by play progress, and an image by its load', () => {
+    expect(isPlayedMedia('video')).toBe(true);
+    expect(isPlayedMedia('audio')).toBe(true);
+    expect(isPlayedMedia('image')).toBe(false);
   });
 });

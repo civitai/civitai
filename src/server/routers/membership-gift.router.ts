@@ -44,6 +44,7 @@ export const membershipGiftRouter = router({
     .query(({ input, ctx }) => getGiftOffer({ giftId: input.giftId, userId: ctx.user.id })),
   accept: giftProcedure
     .use(refuseImpersonatedMoney)
+    .meta({ blockApiKeys: true })
     .input(membershipGiftIdSchema)
     .mutation(({ input, ctx }) =>
       acceptMembershipGift({ giftId: input.giftId, userId: ctx.user.id })

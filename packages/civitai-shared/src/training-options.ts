@@ -1,5 +1,11 @@
 import * as z from 'zod';
 
+/** A training run's workflow id, as the Studio and the main app accept one from a client. */
+export const TRAINING_RUN_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** The `code` of the main app's 403 for a withheld run, telling it apart from an access-gate 403. */
+export const TRAINING_RUN_WITHHELD_CODE = 'TRAINING_RUN_WITHHELD';
+
 export const aiToolkitOptionSchema = z.object({
   lrWarmupSteps: z.number().int().min(0).max(10000).optional(),
   captionDropoutRate: z.number().min(0).max(1).optional(),

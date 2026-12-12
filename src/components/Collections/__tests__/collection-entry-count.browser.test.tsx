@@ -45,7 +45,11 @@ function CollectionActions() {
         <IntersectionObserverProvider>
           <ContainerProvider containerName="collection-test">
             <MasonryProvider>
-              <CollectionSelectMode collection={collection} onDone={() => undefined} />
+              <CollectionSelectMode
+                collection={collection}
+                isContest={false}
+                onDone={() => undefined}
+              />
             </MasonryProvider>
           </ContainerProvider>
         </IntersectionObserverProvider>

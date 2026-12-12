@@ -23,13 +23,20 @@ export const CLIENT_SIGNAL_GUARD_FN = 'apiKeyClientSignals';
 
 export type ClientWindow = { ip: string; window: number };
 
-/** The request's edge-attested client address and current window, or null when it has none. */
-export function clientWindow(req: unknown, now = Date.now()): ClientWindow | null {
+/**
+ * The request's edge-attested client address and current window, or null when it has none.
+ * `windowSeconds` sets the window's length (one hour unless a signal configures its own).
+ */
+export function clientWindow(
+  req: unknown,
+  now = Date.now(),
+  windowSeconds = CLIENT_WINDOW_SECONDS
+): ClientWindow | null {
   // A caller with no request (a server-side tRPC caller, say) has no client address.
   if (!req || typeof req !== 'object') return null;
   const ip = getEdgeAttestedClientIp(req as Parameters<typeof getEdgeAttestedClientIp>[0]);
   if (!ip) return null;
-  return { ip, window: Math.floor(now / (CLIENT_WINDOW_SECONDS * 1000)) };
+  return { ip, window: Math.floor(now / (windowSeconds * 1000)) };
 }
 
 /** `<prefix>:<window>:<address>[:<suffix>…]` on the cache cluster. */

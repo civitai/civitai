@@ -13,6 +13,8 @@ func TestLoadFixedAnswerSwitches(t *testing.T) {
 			"FEED_GO_V1_MODELS_ANSWER_METHOD":            c.V1ModelsAnswerMethod,
 			"FEED_GO_V1_MODELS_ID_SERVE_METHODS":         c.V1ModelsIDServeMethods,
 			"FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE":    c.V1ModelsIDServeBearerSpace,
+			"FEED_GO_V1_MODELS_ID_SERVE_BEARER_LATIN1":   c.V1ModelsIDServeBearerLatin1,
+			"FEED_GO_V1_MODELS_ID_SERVE_OAUTH_KEY":       c.V1ModelsIDServeOAuthKey,
 			"FEED_GO_V1_IMAGES_SERVE_METHODS":            c.V1ImagesServeMethods,
 			"FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY":       c.V1ModelsAnswerAuthOnly,
 			"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT":        c.V1ModelsAnswerPageLimit,
@@ -33,8 +35,8 @@ func TestLoadFixedAnswerSwitches(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := read(c)
-	if len(names) != 16 {
-		t.Fatalf("%d switches, want 16", len(names))
+	if len(names) != 18 {
+		t.Fatalf("%d switches, want 18", len(names))
 	}
 	for name, on := range names {
 		if on {

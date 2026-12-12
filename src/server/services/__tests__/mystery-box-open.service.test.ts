@@ -59,6 +59,7 @@ const SOURCE_KEY = 'item-purchase-v1-1-42-key';
 // Common weighs 3, Rare 1. Ids run against sortOrder so the walk order is visible.
 const COMMON = 7;
 const RARE = 6;
+const UNCOMMON = 8;
 
 type Content = {
   id: number;
@@ -662,11 +663,22 @@ describe("a pack's boxes", () => {
     expect(mocks.randomInt.mock.calls[0]).toEqual([4]);
   });
 
-  it('a first box draws from the whole box when the guaranteed tiers have nothing left for its holder', async () => {
+  it('a first box draws from the rarest tier left once its holder owns every guaranteed hat', async () => {
+    world.tiers = [
+      { id: COMMON, boxDefinitionId: BOX_ID, weight: 3, sortOrder: 0 },
+      { id: UNCOMMON, boxDefinitionId: BOX_ID, weight: 2, sortOrder: 1 },
+      { id: RARE, boxDefinitionId: BOX_ID, weight: 1, sortOrder: 2 },
+    ];
+    world.contents.push(hat(4, UNCOMMON));
     world.owned.push({ userId: HOLDER, cosmeticId: 1003, claimKey: 'claimed' });
+    // A roll of 0 lands in Common over the whole box; over Uncommon alone it is its only hat.
     const result = await open();
-    expect(result).toMatchObject({ tierId: COMMON, guaranteed: false });
-    expect(world.openings.get(BOX_ITEM)).toMatchObject({ eligibleWeight: 3, guaranteed: false });
+    expect(result).toMatchObject({ tierId: UNCOMMON, contentId: 4, guaranteed: true });
+    expect(world.openings.get(BOX_ITEM)).toMatchObject({
+      tierId: UNCOMMON,
+      eligibleWeight: 2,
+      guaranteed: true,
+    });
   });
 
   it.each([

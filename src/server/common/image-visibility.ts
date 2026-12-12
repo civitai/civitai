@@ -154,17 +154,13 @@ export const ownerMediaSql = (ownerId?: number | null, alias = 'i') =>
     : Prisma.sql`TRUE`;
 
 /**
- * `ownerMediaAllowed` as a Prisma `Image` filter. It also refuses a Blocked level: a rescan request
- * can clear `ingestion` and `blockedFor` and leave that level behind.
+ * `ownerMediaAllowed` (flag off) as a Prisma `Image` filter: a non-exempt `blockedFor` or a Blocked
+ * `ingestion` withholds media from its owner, a Blocked `nsfwLevel` alone does not.
  */
 export const ownerMediaAllowedWhere = (): Prisma.ImageWhereInput => ({
   OR: [
     { blockedFor: { in: [...OWNER_MEDIA_EXEMPT_BLOCKS] } },
-    {
-      blockedFor: null,
-      ingestion: { not: ImageIngestionStatus.Blocked },
-      nsfwLevel: { not: NsfwLevel.Blocked },
-    },
+    { blockedFor: null, ingestion: { not: ImageIngestionStatus.Blocked } },
   ],
 });
 

@@ -1,30 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useActiveSubscription } from '~/components/Stripe/memberships.util';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import type { GetByIdStringInput } from '~/server/schema/base.schema';
-import type {
-  TransactionWithSubscriptionCreateInput,
-  UpdateSubscriptionInputSchema,
-} from '~/server/schema/paddle.schema';
+import type { UpdateSubscriptionInputSchema } from '~/server/schema/paddle.schema';
 import { trpc } from '~/utils/trpc';
 
 export const useMutatePaddle = () => {
   const queryUtils = trpc.useUtils();
-  const processCompleteBuzzTransactionMutation =
-    trpc.paddle.processCompleteBuzzTransaction.useMutation();
   const updateSubscriptionMutation = trpc.paddle.updateSubscription.useMutation();
   const cancelSubscriptionMutation = trpc.paddle.cancelSubscription.useMutation();
-  const purchaseBuzzWithSubscription = trpc.paddle.purchaseBuzzWithSubscription.useMutation();
   const getOrCreateCustomerIdMutation = trpc.paddle.getOrCreateCustomer.useMutation();
   const refreshSubscriptionMutation = trpc.paddle.refreshSubscription.useMutation({
     onSuccess: async () => {
       await queryUtils.subscriptions.getUserSubscription.invalidate();
     },
   });
-
-  const handleProcessCompleteBuzzTransaction = (data: GetByIdStringInput) => {
-    return processCompleteBuzzTransactionMutation.mutateAsync(data);
-  };
 
   const handleUpdateSubscription = (
     data: UpdateSubscriptionInputSchema,
@@ -39,10 +28,6 @@ export const useMutatePaddle = () => {
     return cancelSubscriptionMutation.mutateAsync(undefined, opts);
   };
 
-  const handlePurchaseBuzzWithSubscription = (data: TransactionWithSubscriptionCreateInput) => {
-    return purchaseBuzzWithSubscription.mutateAsync(data);
-  };
-
   const handleGetOrCreateCustomer = () => {
     return getOrCreateCustomerIdMutation.mutateAsync();
   };
@@ -52,14 +37,10 @@ export const useMutatePaddle = () => {
   };
 
   return {
-    processCompleteBuzzTransaction: handleProcessCompleteBuzzTransaction,
-    processingCompleteBuzzTransaction: processCompleteBuzzTransactionMutation.isPending,
     updateSubscription: handleUpdateSubscription,
     updatingSubscription: updateSubscriptionMutation.isPending,
     cancelSubscription: handleCancelSubscriptionMutation,
     cancelingSubscription: cancelSubscriptionMutation.isPending,
-    purchaseBuzzWithSubscription: handlePurchaseBuzzWithSubscription,
-    purchasingBuzzWithSubscription: purchaseBuzzWithSubscription.isPending,
     getOrCreateCustomer: handleGetOrCreateCustomer,
     gettingOrCreateCustomer: getOrCreateCustomerIdMutation.isPending,
     refreshSubscription: handleRefreshSubscription,

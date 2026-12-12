@@ -72,7 +72,7 @@ export function planOnBehalfFiles(args: {
 }
 
 /** The highest valid version of `approvedVersions`, or `undefined` when none is valid. */
-function highestApproved(approvedVersions: readonly string[]): string | undefined {
+export function highestApproved(approvedVersions: readonly string[]): string | undefined {
   return approvedVersions.filter((v) => semver.valid(v)).sort(semver.rcompare)[0];
 }
 

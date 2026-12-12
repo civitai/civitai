@@ -4,6 +4,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { RESTRICTED_ACCOUNT_MESSAGE } from '~/server/common/content-restriction';
 import { env } from '~/env/server';
 import { credentialLogFields, getRequestCredential } from '~/server/auth/request-credential';
+import { presentsBearerCredential } from '~/server/auth/full-user-credential';
 import { dbWrite } from '~/server/db/client';
 import { observeTokenIdentityMismatch } from '~/server/orchestrator/orchestrator-identity-metrics';
 import { getOrMintCachedToken } from '~/server/orchestrator/orchestrator-token-cache';
@@ -231,9 +232,11 @@ type RequestSessionUser = { id?: number; meta?: unknown };
 async function assertCredentialMayUseOrchestrator(userId: number, ctx?: Context) {
   if (!ctx?.req) return;
   const credential = getRequestCredential(ctx.req);
-  const { tokenScope, apiKeyId, apiKeyType, subject } = credential;
-  const presentedBearer = apiKeyId != null || apiKeyType != null || subject != null;
-  if (!presentedBearer || hasScope(tokenScope, TokenScope.AIServicesWrite)) return;
+  if (
+    !presentsBearerCredential(credential) ||
+    hasScope(credential.tokenScope, TokenScope.AIServicesWrite)
+  )
+    return;
 
   const sessionUser = (ctx.req as { context?: { session?: { user?: RequestSessionUser } | null } })
     .context?.session?.user;

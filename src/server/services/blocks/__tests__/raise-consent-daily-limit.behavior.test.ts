@@ -1,21 +1,20 @@
 import { PGlite } from '@electric-sql/pglite';
-import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { dbMock } from '~/__tests__/mocks/db.mock';
-import { raiseConsentDailyLimit } from '~/server/services/blocks/scope-grant.service';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 
-// The in-app raise is one hand-written UPDATE that must never re-grant or un-revoke anything.
+// The in-app raise is one hand-built UPDATE that must never re-grant or un-revoke anything.
 // This runs the statement the service builds against real Postgres, because only real SQL can
 // show which rows it refuses and what it returns.
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
-dbMock.dbWrite.$queryRaw.mockImplementation((async (query: Prisma.Sql) => {
-  const { rows } = await holder.db.query(query.text, query.values as unknown[]);
-  return rows;
-}) as never);
+const { raiseConsentDailyLimit } = await import('~/server/services/blocks/scope-grant.service');
 
 const SPEND = 'ai:write:budgeted';
 const USER = 42;
