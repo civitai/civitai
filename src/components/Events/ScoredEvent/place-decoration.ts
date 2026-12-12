@@ -26,10 +26,14 @@ const toPlaceable = (h: HeldDecoration): Placeable => ({
       : null,
 });
 
-/** The copy of a cosmetic to offer for placing: one not on anything yet, else the first. */
+/**
+ * The copy of a cosmetic to offer for placing: a free one not on anything yet, else a free one, else
+ * any. Never none while one is held, so the button always opens the picker and a refusal shows.
+ */
 export function heldCopy<T extends HeldDecoration>(held: T[] | undefined, cosmeticId: number) {
-  const copies = (held ?? []).filter((h) => h.id === cosmeticId && !h.forId && !h.withheld);
-  return copies.find((h) => !h.equippedToId) ?? copies[0];
+  const copies = (held ?? []).filter((h) => h.id === cosmeticId);
+  const free = copies.filter((h) => !h.forId && !h.withheld);
+  return free.find((h) => !h.equippedToId) ?? free[0] ?? copies[0];
 }
 
 /** Open the picker for one held hat or frame, from wherever the viewer holds it. */
