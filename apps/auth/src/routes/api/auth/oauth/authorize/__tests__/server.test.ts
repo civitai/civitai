@@ -534,9 +534,23 @@ describe('authorize — prompt=select_account and the hub account chooser', () =
     expect(h.flagReadFor).toEqual([3]);
   });
 
-  it('issues the code as before for a first-party app, with the flag off', async () => {
+  it('sends a first-party app to the add-account sign-in with the flag off, and that comes back here', async () => {
     const res = await start({ prompt: 'select_account' });
-    expect(res.location).toBe('https://games.example.com/cb?code=the-code&state=s');
+    expect(res.status).toBe(303);
+    const login = new URL(res.location!, 'https://auth.civitai.com');
+    expect(login.pathname).toBe('/login');
+    expect(login.searchParams.get('reason')).toBe('switch-accounts');
+    expect(h.authorize).not.toHaveBeenCalled();
+
+    const back = new URL(login.searchParams.get('returnUrl')!, 'https://auth.civitai.com');
+    expect(back.pathname).toBe('/api/auth/oauth/authorize');
+    expect(back.searchParams.get('client_id')).toBe('game-frame');
+    expect(back.searchParams.get('code_challenge')).toBe('c');
+    expect(back.searchParams.has('prompt')).toBe(false);
+
+    // Signed in again (as whichever account), the return issues a code instead of looping.
+    const again = await start(Object.fromEntries(back.searchParams));
+    expect(again.location).toBe('https://games.example.com/cb?code=the-code&state=s');
   });
 
   it('issues the code for a request that comes back carrying a pick, even of the hub account', async () => {
