@@ -52,8 +52,8 @@ type ListInput struct {
 	// Favorites, Hidden and Followed are the caller's own lists (booleanString each), read only with
 	// ListPorts.OwnList; otherwise `favorites` / `hidden` are the 401 and `followed` its fallback.
 	Favorites, Hidden, Followed bool
-	// followedSignedOut: `followed` was read for a caller with no user (ListPorts.FollowedSignedOut), so
-	// readOwnLists reads no list for it.
+	// followedSignedOut: `followed` was read under ListPorts.FollowedSignedOut (OwnList off). readOwnLists
+	// reads no list for it with no viewer, and hands it back (`v1-models-followed`) for a signed-in viewer.
 	followedSignedOut bool
 	// FromPlatform is `fromPlatform` (booleanString), read only with ListPorts.FromPlatform.
 	FromPlatform bool
@@ -134,7 +134,9 @@ type ListPorts struct {
 	// FollowedSignedOut is Config.ServeFollowedSignedOut: `followed` from a caller with no user (not an
 	// own-list caller, OwnList false) is read as the handler reads it: not an authedOnlyOption, so the
 	// signed-out search, where getModelsRaw adds no follow clause (`followed && sessionUser?.id`) but
-	// turns hidePrivateModels off. Off, it falls back (`v1-models-followed`).
+	// turns hidePrivateModels off. Off, it falls back (`v1-models-followed`). The parse cannot see the
+	// viewer, so readOwnLists hands a signed-in viewer's lifted `followed` back (`v1-models-followed`):
+	// only OwnList reads a viewer's follow list.
 	FollowedSignedOut bool
 	// FromPlatform is Config.ServeFromPlatform: `fromPlatform` (booleanString) is read, and true adds
 	// getModelsRaw's trainingStatus EXISTS. Off, it falls back (`v1-models-fromPlatform`).
