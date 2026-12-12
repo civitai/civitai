@@ -1008,7 +1008,11 @@ function nativeStepOutputMedia(step: { $type: string; output?: unknown }): StepO
     | Partial<Record<'images' | 'blobs', OrchestratorBlobLike[] | null>>
     | null
     | undefined;
-  return mediaSlotsFromBlobs(output?.[key]);
+  const slots = mediaSlotsFromBlobs(output?.[key]);
+  if (key !== 'images') return slots;
+  // `output.images` is `ImageBlob[]`, but a workflow stored before the orchestrator sent
+  // `type` has untyped blobs there, which would leave the output's `kind` unknown.
+  return slots.map((slot) => (slot.type === null ? { ...slot, type: 'image' } : slot));
 }
 
 /** `step_type` label for a pass-through step: its `$type` is app-supplied, an open set. */

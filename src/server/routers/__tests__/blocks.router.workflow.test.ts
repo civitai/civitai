@@ -1641,7 +1641,7 @@ describe('blocks.submitWorkflow — a restricted output on the reply', () => {
     expect(result.snapshot.workflowId).toBe('wf_real');
     expect(result.snapshot.outputs).toStrictEqual([
       { restricted: true, reason },
-      { url: OK, nsfwLevel: 'pg' },
+      { url: OK, nsfwLevel: 'pg', kind: 'image' },
     ]);
     expect(result.snapshot.imageUrls).toStrictEqual([OK]);
     expect(JSON.stringify(result)).not.toContain(SECRET);
