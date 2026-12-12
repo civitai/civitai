@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { NsfwLevel } from '~/server/common/enums';
 import { findModelsWithLostComCover } from '~/server/services/model-com-face-recheck.service';
+import { isComSafeLevel } from '~/shared/utils/model-sfw-face';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -73,5 +74,13 @@ describe('which models a .com cover delete or re-rate sends to a text rescan', (
       'model Deleted': false,
     });
     expect(ids).not.toContain(UNTOUCHED.id);
+  });
+
+  it('agrees with isComSafeLevel on every rated cover of a live, titled model', async () => {
+    const ids = await findModelsWithLostComCover(h.prisma, jobImageIds);
+    for (const m of Object.values(MODELS)) {
+      if (m.cover == null || m.sfwName === null || m.deleted) continue;
+      expect(ids.includes(m.id), `cover level ${m.cover}`).toBe(!isComSafeLevel(m.cover));
+    }
   });
 });

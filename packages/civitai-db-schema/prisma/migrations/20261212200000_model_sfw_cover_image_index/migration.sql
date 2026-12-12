@@ -1,7 +1,5 @@
--- "Model"."sfwCoverImageId" had no index, so `findModelsWithLostComCover`'s
--- `"sfwCoverImageId" = ANY($1)` was a sequential scan of the whole Model table. Few models carry a
--- .com cover, so the index is partial and small. The code is correct without it, only slower;
--- apply in either order.
+-- Serves `findModelsWithLostComCover`'s `"sfwCoverImageId" = ANY($1)`. Code is correct without
+-- it, only slower; apply in either order.
 --
 -- Partial, so it lives only here: Prisma's schema cannot express it (as with the Comment v3
 -- indexes), and the drift check does not cover indexes.
