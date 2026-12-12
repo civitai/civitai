@@ -3,17 +3,35 @@ import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { ImageFeedTagBar } from '~/components/Image/Filters/ImageFeedTagBar';
-import { useImageQueryParams } from '~/components/Image/image.utils';
+import { useImageFilters, useImageQueryParams } from '~/components/Image/image.utils';
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { Meta } from '~/components/Meta/Meta';
 import { ImageFeedFilters } from '~/components/Filters/FeedFilters/ImageFeedFilters';
 import { SubNav2 } from '~/components/AppLayout/SubNav';
+import {
+  PreferredBaseModelsNotice,
+  usePreferredBaseModels,
+} from '~/components/PreferredBaseModels/PreferredBaseModels';
 
 export default Page(
   function () {
     const { query } = useImageQueryParams();
     const { hidden } = query;
+    const { baseModels } = useImageFilters('images');
+    const preferred = usePreferredBaseModels();
+    const scoped = [
+      hidden,
+      query.modelId,
+      query.modelVersionId,
+      query.postId,
+      query.userId,
+      query.username,
+      query.collectionId,
+      query.hubId,
+      query.remixOfId,
+    ].some(Boolean);
+    const preferredApplies = !!preferred && !scoped && !baseModels?.length;
 
     return (
       <>
@@ -28,7 +46,16 @@ export default Page(
           {hidden && <Title>Your Hidden Images</Title>}
           <div className="flex flex-col gap-2.5">
             <ImageFeedTagBar feed="images" />
-            <ImagesInfinite showEof showAds landscapeSpan searchable />
+            {preferredApplies && (
+              <PreferredBaseModelsNotice labels={preferred.labels} noun="images" />
+            )}
+            <ImagesInfinite
+              showEof
+              showAds
+              landscapeSpan
+              searchable
+              filters={preferredApplies ? { baseModels: preferred.baseModels } : undefined}
+            />
           </div>
         </MasonryContainer>
       </>

@@ -18,6 +18,7 @@ import { SearchHeader } from '~/components/Search/SearchHeader';
 import { TimeoutLoader } from '~/components/Search/TimeoutLoader';
 import { IconCloudOff } from '@tabler/icons-react';
 import { SearchLayout } from '~/components/Search/SearchLayout';
+import { PreferredBaseModelsSearchDefault } from '~/components/PreferredBaseModels/PreferredBaseModelsSearchDefault';
 import { MODELS_SEARCH_INDEX } from '~/server/common/constants';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { modelFeedUrlFromLegacySearch } from '~/components/Model/Infinite/model-feed-search';
@@ -58,6 +59,7 @@ export default function ModelsSearch() {
     <SearchLayout.Root>
       <SearchLayout.Content>
         <SearchHeader />
+        <PreferredBaseModelsSearchDefault indexName={MODELS_SEARCH_INDEX} />
         <ModelsHitList />
       </SearchLayout.Content>
     </SearchLayout.Root>

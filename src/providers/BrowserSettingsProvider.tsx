@@ -75,6 +75,8 @@ export function BrowserSettingsProvider({ children }: { children: React.ReactNod
         changedSettings.showEventCosmetics = variables.showEventCosmetics;
       if (variables.eventPointPops !== undefined)
         changedSettings.eventPointPops = variables.eventPointPops;
+      if (variables.preferredBaseModels !== undefined)
+        changedSettings.preferredBaseModels = variables.preferredBaseModels;
 
       if (Object.keys(changedSettings).length === 0) return;
 
@@ -198,6 +200,7 @@ type StoreState = {
   autoplayGifs: boolean;
   showEventCosmetics: boolean;
   eventPointPops: EventPointPops;
+  preferredBaseModels: string[];
   domain: ColorDomain;
 };
 

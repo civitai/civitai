@@ -680,6 +680,10 @@ const featureFlags = createFeatureFlags({
   // Search v3 for models: the header bar filters the models feed (?query=) through the search
   // service. Dark: Flipt is its only switch, and off is today's in-feed Meilisearch search.
   modelFeedSearch: { availability: [], fliptKey: 'search-v3-models' },
+  // A saved "Preferred base models" setting used as the default Base model filter on /models and
+  // /images, and pre-ticked in model search. Keep Flipt's rule to mods until a multi-base-model
+  // feed is fast enough for everyone.
+  preferredBaseModels: { availability: ['mod'], fliptKey: 'preferred-base-models' },
   // The /models landing shelves above the feed. Dark: Flipt decides who gets them, and off is
   // today's page. A user Flipt grants can switch them off in account settings.
   modelsLanding: {

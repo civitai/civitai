@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { baseModelLineageByKey } from '~/shared/constants/base-model-lineages';
 import { stillMediaTypeSchema } from '~/server/utils/image-columns';
 import { EVENT_POINT_POPS } from '~/shared/constants/event-point-pops.constants';
 import { banReasonDetails } from '~/server/common/constants';
@@ -386,11 +387,16 @@ export const hiddenAppsSettingSchema = z
     message: `At most ${HIDDEN_APPS_MAX} hidden apps`,
   });
 
+// Bounded: the settings blob is serialised into every signed-in page.
+const preferredBaseModelsSchema = z.array(z.string().max(64)).max(50);
+
 export const userSettingsSchema = z.object({
   /** Off hides every event cosmetic (worn hats) and all of Hat Turf, for this viewer only. */
   showEventCosmetics: z.boolean().optional(),
   /** Which event-point pops this viewer sees: from their own actions only, or all their points. */
   eventPointPops: z.enum(EVENT_POINT_POPS).optional(),
+  /** Lineage keys from `base-model-lineages.ts`. */
+  preferredBaseModels: preferredBaseModelsSchema.optional(),
   newsletterDialogLastSeenAt: z.coerce.date().nullish(),
   navigation: navigationSettingsSchema.optional(),
   userMenu: userMenuSettingsSchema.optional(),
@@ -694,6 +700,11 @@ export const updateContentSettingsSchema = z.object({
   autoplayGifs: z.boolean().optional(),
   showEventCosmetics: z.boolean().optional(),
   eventPointPops: z.enum(EVENT_POINT_POPS).optional(),
+  // Unknown keys are dropped, not refused: a client resending a list with a since-retired lineage
+  // would otherwise fail every other setting batched into the same save.
+  preferredBaseModels: preferredBaseModelsSchema
+    .transform((keys) => keys.filter((key) => baseModelLineageByKey.has(key)))
+    .optional(),
 });
 
 /** A reason a moderator can ban for. A system-only reason is set by its own flow, never by hand. */

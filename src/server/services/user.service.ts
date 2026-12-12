@@ -4405,6 +4405,11 @@ export async function updateContentSettings({
     // only loss is the retired red copy. The other order could commit a new level while
     // leaving that copy for the one-off fold to apply over it.
     if (Object.keys(data).length > 0 || browsingLevel !== undefined) {
+      // `removeEmpty` drops an empty list, so clearing the preference removes the key instead.
+      const remove = [
+        ...(browsingLevel !== undefined ? ['redBrowsingLevel'] : []),
+        ...(data.preferredBaseModels?.length === 0 ? ['preferredBaseModels'] : []),
+      ];
       // Only the keys this call is changing. Re-reading the blob and writing it back
       // would restore every other key to the value it held at read time, discarding a
       // concurrent write to any of them (notice dismissals, feature toggles, …).
@@ -4412,7 +4417,7 @@ export async function updateContentSettings({
         set: removeEmpty(data),
         // A level set now supersedes any retired red-domain copy, so the one-off fold of those
         // copies into the column never applies a stale value over it.
-        ...(browsingLevel !== undefined ? { remove: ['redBrowsingLevel'] } : {}),
+        ...(remove.length ? { remove } : {}),
         location: 'user.service:updateContentSettings',
       });
     }
