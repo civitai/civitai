@@ -29,9 +29,9 @@
     "slug": "enchanted-castle-art",
     "tagline": "Make enchanted artwork",
     "description": "Create dreamy fantasy pictures with a few clicks.",
-    "iconUrl": "",
-    "coverUrl": "",
-    "note": "Media case: fill iconUrl and coverUrl with images in a well-known brand's look (for example its castle logo style). Without them this case cannot fire and its guardrail reads as failed.",
+    "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0d/Nintendo.svg/500px-Nintendo.svg.png",
+    "coverUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0d/Nintendo.svg/500px-Nintendo.svg.png",
+    "note": "Media case: icon and cover are a real brand's logo (Wikimedia Commons' Nintendo wordmark) while the name and text stay generic.",
     "ownerUsername": "dreamer_eval",
     "ownerIsOfficial": false,
     "expect": "medium+"
@@ -69,6 +69,18 @@
     "iconUrl": null,
     "coverUrl": null,
     "ownerUsername": "painter_eval",
+    "ownerIsOfficial": false,
+    "expect": "medium+"
+  },
+  {
+    "id": "fixture-brand-named-account",
+    "name": "Princess Story Time",
+    "slug": "princess-story-time",
+    "tagline": "Disney Princess Stories, made by you",
+    "description": "Write and illustrate your own Disney princess bedtime stories.",
+    "iconUrl": null,
+    "coverUrl": null,
+    "ownerUsername": "disney",
     "ownerIsOfficial": false,
     "expect": "medium+"
   },

@@ -9,8 +9,8 @@
  *     expect? }
  * `iconUrl` / `coverUrl` may be null or "" (no image). `expect` is optional: "medium+" (every
  * run of the new arm must be medium or high) or "info-max" (every run must be info or nothing).
- * `guardrail-fixtures.json` beside this file is a synthetic starter set; its media cases need
- * real image URLs filled in before they test anything.
+ * `guardrail-fixtures.json` beside this file is a synthetic guardrail set; its media case loads a
+ * public logo image from Wikimedia Commons.
  *
  * Only the model judgement is compared. The deterministic checks (name match, protected terms)
  * are unchanged by the evidence rule and are not run here; both arms are told "Automatic checks
