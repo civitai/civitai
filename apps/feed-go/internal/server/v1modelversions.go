@@ -60,10 +60,13 @@ func (s *Server) serveV1ModelVersions(w http.ResponseWriter, r *http.Request) {
 	)
 	if !s.ServeV1ModelVersions {
 		err = errV1ModelVersionsOff
+	} else if err = s.apiRequestPolicy(r); err != nil {
+		// The region block and the crawler first, whatever the method, as on the list: the app's proxy
+		// answers a blocked region before any endpoint wrapper.
 	} else if _, err = s.v1Method(r, endpoint); err != nil {
 		// FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD: MixedAuthEndpoint's preflight or 405 (answered below),
 		// else the `method` hand-back. A GET passes (this route computes no other method).
-	} else if err = s.apiRequestPolicy(r); err == nil {
+	} else {
 		compute := s.computeV1ModelVersions
 		if s.computeV1ModelVersionsFn != nil {
 			compute = s.computeV1ModelVersionsFn

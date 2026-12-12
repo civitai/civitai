@@ -11,7 +11,7 @@
 // The `expect` written here is a transcription of src/pages/api/v1/model-versions/[id].ts (status
 // from restModeratorViewer, getHiddenModelVersionIds over restOwnerOrModeratorViewer, the no-store
 // rule of resModelVersionDetails). It is NOT trusted as is: the REAL Node handler is run over every
-// case by src/server/__tests__/feed-go-v1-model-versions.golden.test.ts, which requires the handler's
+// case by src/tests/api/v1/model-versions/private-visibility.test.ts, which requires the handler's
 // answer to equal `expect` (and prints the handler's answer on a mismatch). feed-go is held to the same
 // file by apps/feed-go/internal/v1models/modelversion_golden_test.go. Nothing here is derived from
 // feed-go.

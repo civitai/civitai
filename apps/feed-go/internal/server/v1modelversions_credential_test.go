@@ -256,3 +256,53 @@ func TestComputeV1ModelVersionsHandsTheCallerToThePort(t *testing.T) {
 		})
 	}
 }
+
+// The API request policy runs before the method, as on the list (serveV1ModelsLabelled: apiRequestPolicy,
+// then v1Method inside the compute): Node's proxy answers a blocked region's 451 before any endpoint
+// wrapper, so with FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD on an OPTIONS or POST from a blocked region, or
+// from a crawler's user agent, gets exactly what a GET gets: the region's hand-back (or the 451 with
+// FEED_GO_ANSWER_REGION_BLOCKED), the crawler's hand-back. Never the preflight 200 or the 405. Audit
+// round 1 on #12440: red with the method check first.
+func TestServeV1ModelVersionsPolicyBeforeMethod(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		headers map[string]string
+		answer  bool // AnswerRegionBlocked
+		code    int  // 418: the app (handed back)
+		reason  string
+	}{
+		{"a blocked region", map[string]string{"cf-ipcountry": "GB"}, false, http.StatusTeapot, "region-blocked"},
+		{"a blocked region, the 451 answered here", map[string]string{"cf-ipcountry": "GB"}, true, http.StatusUnavailableForLegalReasons, ""},
+		{"a crawler's user agent", map[string]string{"User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"}, false, http.StatusTeapot, "crawler-user-agent"},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodOptions, http.MethodPost} {
+			t.Run(c.name+" "+method, func(t *testing.T) {
+				reg := prometheus.NewRegistry()
+				s, up := versionServer(t, reg, true, &v1models.VersionAnswer{Body: versionBody})
+				s.V1ModelVersionsAnswerMethod = true
+				s.RegionBlockRules = blockRules(t)
+				s.AnswerRegionBlocked = c.answer
+				req := httptest.NewRequestWithContext(context.Background(), method, "/api/v1/model-versions/42", nil)
+				req.Host = "site.example.test"
+				for k, v := range c.headers {
+					req.Header.Set(k, v)
+				}
+				w := httptest.NewRecorder()
+				s.ServeV1ModelVersionsHTTP(w, req)
+				if w.Code != c.code {
+					t.Fatalf("code %d, want %d", w.Code, c.code)
+				}
+				if c.reason != "" {
+					if up.count() != 1 || v1Count(t, reg, EndpointV1ModelVersions, "feed_go_fallback_total", map[string]string{"reason": c.reason}) != 1 {
+						t.Fatalf("handed back %d, want 1 under %s", up.count(), c.reason)
+					}
+				} else if up.count() != 0 {
+					t.Fatalf("handed back %d, want the 451 here", up.count())
+				}
+				if v := v1Count(t, reg, EndpointV1ModelVersions, "feed_go_requests_total", map[string]string{"outcome": OutcomeFixedAnswer}); v != 0 {
+					t.Errorf("fixed_answer = %v, want 0 (no preflight or 405)", v)
+				}
+			})
+		}
+	}
+}

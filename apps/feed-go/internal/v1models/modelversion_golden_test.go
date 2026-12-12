@@ -11,8 +11,8 @@ import (
 
 // GET /api/v1/model-versions/[id] for every caller x version visibility state (DESIGN.md §37.5),
 // held to testdata/golden/v1-model-versions/visibility.json. Each case's `expect` is the REAL Node
-// handler's answer: src/server/__tests__/feed-go-v1-model-versions.golden.test.ts runs
-// src/pages/api/v1/model-versions/[id].ts over the same file and requires it. Never derived from this
+// handler's answer: src/tests/api/v1/model-versions/private-visibility.test.ts ("the feed-go visibility
+// golden") runs src/pages/api/v1/model-versions/[id].ts over the same file and requires it. Never derived from this
 // port: when a case fails here, the port is wrong.
 
 type visibilityFixture struct {
