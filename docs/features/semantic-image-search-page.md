@@ -158,24 +158,26 @@ more than one. Only `/images` reads it; the other feeds built on `ImagesInfinite
 while it is active the semantic search procedures get no input. A typed query, "more like this",
 removing its chip, or a different signed-in user clears it. Errors under the chip are told by tRPC
 code: busy (`TOO_MANY_REQUESTS`), expired (`NOT_FOUND`, `BAD_REQUEST`, `PRECONDITION_FAILED`),
-refused (a refused check or `FORBIDDEN`) and unavailable (anything else).
+refused (a refused check or `FORBIDDEN`), check-failed (a scan that failed) and unavailable
+(anything else).
 
 1. The browser uploads the file as a consumer blob. `imageSearchUpload.prepare` (source
    `{ kind: 'none' }` from the bar) submits an
    orchestrator workflow with one `imageScanning` step on the blob and keeps the upload as a cache
    record for an hour: owner, blob id and workflow id, never the blob's URL. Nothing is written to
    the database; the orchestrator expires the blob, as it does for generator uploads.
-2. `imageSearchUpload.status` (polled) reports `pending`, `ready` or `refused`. The scan gate
-   (`search-upload-gate.ts`) reads the workflow and the blob's own verdict. It refuses a scan that
-   failed, or has not answered within ten minutes, and any block or age flag, for moderators too.
-   For non-moderators it applies a further check whose setting is private config. A refusal says
-   only "This image can't be used for search." and is logged with ids only.
+2. `imageSearchUpload.status` (polled) reports `pending`, `ready`, `refused` or `failed`. The scan
+   gate (`search-upload-gate.ts`) reads the workflow and the blob's own verdict. It refuses a scan
+   that has not answered within ten minutes, and any block or age flag, for moderators too. A
+   refusal says only "This image can't be used for search." and is logged with ids only. A scan
+   that failed reports `failed` with "We couldn't check this image. Please try again."; it is
+   logged but raises no moderator alert, and dropping the same image again scans it afresh.
 3. `imageSearchUpload.search` takes the upload id and the blob URL, re-checks the gate on every
    page, refuses an upload above the viewer's levels, caps results at the upload's level like "More
    like this", and asks the search service's `POST /v1/similar` with the blob URL. Hydration is
    the normal fetch path.
 
-Limits: per user 10 uploads per 10 minutes and 50 per day (the router's limits, which moderators skip), plus 100 uploads and 1,000 search pages per day that count moderators too and refuse when their counter cannot be read; one unscanned upload at a time; and a site-wide daily upload cap that also refuses when its counter cannot be read.
+Limits: per user 10 uploads per 10 minutes and 50 per day (the router's limits, which moderators skip), plus 100 uploads and 1,000 search pages per day that count moderators too and refuse when their counter cannot be read; one unscanned upload at a time; and site-wide daily caps on uploads and search pages (`search.image-uploads-site-daily`, `search.image-searches-site-daily`, tunable from the `usage-limits` KeyValue row) that also refuse when their counter cannot be read. Results follow the viewer's own browsing level, capped at the upload's.
 
 ## Feedback and logging
 
