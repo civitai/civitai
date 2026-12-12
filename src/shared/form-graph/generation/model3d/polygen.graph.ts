@@ -11,7 +11,7 @@ import {
   sliderDef,
   textDef,
 } from '../defs';
-import { familyScope, type FamilyExt } from '../shared';
+import { familyScope, nonBlank, type FamilyExt } from '../shared';
 
 /**
  * PolyGen (Meshy via Fal). Every Meshy version
@@ -162,8 +162,7 @@ export const polygen = defineGraph<FamilyExt>({ scope: familyScope })
     if (!_ext.workflow.startsWith('txt')) return null;
     return {
       ...textDef('prompt', POLYGEN_MAX_PROMPT_LENGTH),
-      refine: (output: z.ZodString) =>
-        output.refine((v) => v.trim().length > 0, { message: 'Prompt is required' }),
+      refine: nonBlank('Prompt is required'),
       meta: {
         required: true,
         targetKey: 'prompt',

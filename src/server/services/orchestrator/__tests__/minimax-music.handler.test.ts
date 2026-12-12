@@ -24,10 +24,10 @@ const base = {
 const steps = (data: Record<string, unknown>) =>
   createFormGraphStepInput({ ...base, ...data } as any, ctx);
 
-const simple = { minimaxMusicMode: 'simple', prompt: 'a lullaby about the sea' };
+const simple = { musicMode: 'simple', prompt: 'a lullaby about the sea' };
 const custom = {
-  minimaxMusicMode: 'custom',
-  musicDescription: 'Global Metadata: dream pop, 96 BPM, A minor.',
+  musicMode: 'custom',
+  prompt: 'Global Metadata: dream pop, 96 BPM, A minor.',
   lyrics: '[Verse]\nsalt on the window',
 };
 
@@ -48,6 +48,15 @@ describe('minimax music simple mode', () => {
     expect(input.lyrics).toEqual({ $ref: '$0', path: 'output.parsed.lyrics' });
   });
 
+  // A snippet variant's steps follow earlier ones in the same workflow.
+  it('points at the drafting step by its place in the whole workflow', async () => {
+    const [, music] = await createFormGraphStepInput({ ...base, ...simple } as any, {
+      ...ctx,
+      baseStepIndex: 3,
+    });
+    expect((music.input as any).lyrics).toEqual({ $ref: '$3', path: 'output.parsed.lyrics' });
+  });
+
   it('asks the drafting model for exactly those two keys', async () => {
     const [chat] = await steps(simple);
     const schema = (chat.input as any).responseFormat.jsonSchema.schema;
@@ -61,7 +70,7 @@ describe('minimax music custom mode', () => {
     const result = await steps(custom);
     expect(result.map((s) => s.$type)).toEqual(['miniMaxMusic3']);
     const input = result[0].input as any;
-    expect(input.prompt).toBe(custom.musicDescription);
+    expect(input.prompt).toBe(custom.prompt);
     expect(input.lyrics).toBe(custom.lyrics);
   });
 });

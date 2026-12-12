@@ -12,8 +12,8 @@ const ctx = {
 
 const custom = (extra: Record<string, unknown>) => ({
   ecosystem: 'Ace',
-  aceAudioMode: 'custom',
-  musicDescription: 'synthwave, dreamy',
+  musicMode: 'custom',
+  prompt: 'synthwave, dreamy',
   lyrics: '[Verse]\nneon rain',
   duration: 30,
   seed: 7,
@@ -80,4 +80,42 @@ describe('an ACE song with a cover, without the music flag', () => {
     expect(song.input).not.toHaveProperty('cover');
     expect(song.metadata).toBeUndefined();
   });
+});
+
+// Each $ref path must name a field the drafting step is made to return, or ACE gets `undefined`.
+describe('an ACE song in simple mode', () => {
+  it('reads every drafted field from the drafting step, which is made to return them', async () => {
+    const all = await steps({
+      ecosystem: 'Ace',
+      musicMode: 'simple',
+      prompt: 'rain',
+      duration: 30,
+    });
+    expect(all.map((s) => s.$type)).toEqual(['chatCompletion', 'aceStepAudio']);
+    const format = all[0].input.responseFormat as {
+      jsonSchema: { schema: { required: string[] } };
+    };
+    const refs = Object.values(all[1].input).filter(
+      (v): v is { $ref: string; path: string } => typeof v === 'object' && v !== null && '$ref' in v
+    );
+    expect(refs.map((r) => r.path).sort()).toEqual(
+      ['caption', 'key', 'lyrics', 'bpm'].map((f) => `output.parsed.${f}`).sort()
+    );
+    for (const { $ref, path } of refs) {
+      expect($ref).toBe('$0');
+      expect(format.jsonSchema.schema.required).toContain(path.replace('output.parsed.', ''));
+    }
+  });
+});
+
+// A snippet variant's steps follow earlier ones in the same workflow, and a cover step comes first.
+it.each([
+  [false, '$3'],
+  [true, '$4'],
+] as const)('with a cover step: %s, ACE reads the draft at %s', async (generateCover, draft) => {
+  const all = (await createAceAudioInput(
+    { ecosystem: 'Ace', musicMode: 'simple', prompt: 'rain', duration: 30, generateCover } as never,
+    { ...ctx, baseStepIndex: 3 }
+  )) as unknown as { $type: string; input: Record<string, unknown> }[];
+  expect(all.at(-1)!.input.lyrics).toEqual({ $ref: draft, path: 'output.parsed.lyrics' });
 });

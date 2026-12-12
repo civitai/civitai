@@ -1,31 +1,21 @@
 import { z } from 'zod';
 import { branch, defineGraph, type FieldDef } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
-import {
-  truncateCoerce,
-  clampCoerce,
-  SEED,
-  boolDef,
-  enumDef,
-  imagesDef,
-  sliderDef,
-  textDef,
-} from '../defs';
+import { truncateCoerce, clampCoerce, SEED, boolDef, imagesDef, sliderDef } from '../defs';
 import { familyScope, modelIdOf, type FamilyExt } from '../shared';
+import {
+  audioLyricsDef,
+  audioPromptDef,
+  customMusicPromptMeta,
+  musicModeDef,
+} from './audio-fields';
 
 /**
  * ACE Audio. Simple mode is a single prompt
- * (the handler drafts lyrics/description via chatCompletion); custom mode is
+ * (the handler drafts caption, lyrics, bpm and key in a drafting step); custom mode is
  * the full control surface. cfg/steps ranges and defaults follow the model
  * variant (turbo vs base). No snippets key at all.
  */
-
-export type AceAudioMode = 'simple' | 'custom';
-
-const aceAudioModeOptions = [
-  { label: 'Simple', value: 'simple' as const },
-  { label: 'Custom', value: 'custom' as const },
-];
 
 export const aceAudioVersionIds = {
   xlTurbo: 2864949,
@@ -68,22 +58,10 @@ const MAX_DESCRIPTION_LENGTH = 1000;
 
 type AceExt = FamilyExt & { model?: unknown; triggerWords?: string[] };
 
-const editorMeta = (name: string, required: boolean, triggerWords: string[] | undefined) => ({
-  required,
-  targetKey: name,
-  snippets: undefined,
-  triggerWords: triggerWords ?? [],
-});
-
-const requiredText = (name: string, message: string, maxLength?: number) => ({
-  ...textDef(name, maxLength),
-  refine: (output: z.ZodString) => output.refine((v) => v.trim().length > 0, { message }),
-});
-
-const simple = defineGraph<AceExt>().field('prompt', ({ _ext }) => ({
-  ...requiredText('prompt', 'Prompt is required'),
-  meta: editorMeta('prompt', true, _ext.triggerWords),
-}));
+const simple = defineGraph<AceExt>().field(
+  'prompt',
+  audioPromptDef((ext: AceExt) => ({ triggerWords: ext.triggerWords }))
+);
 
 /** 0-1 weight — unbounded coerce input, bounded output. */
 const WEIGHT: FieldDef<number, { min: number; max: number; step: number }> = {
@@ -122,14 +100,18 @@ const custom = defineGraph<AceExt>()
     default: '',
     coerce: truncateCoerce(100),
   })
-  .field('musicDescription', ({ _ext }) => ({
-    ...requiredText('musicDescription', 'Music description is required', MAX_DESCRIPTION_LENGTH),
-    meta: editorMeta('musicDescription', true, _ext.triggerWords),
-  }))
-  .field('lyrics', ({ _ext }) => ({
-    ...textDef('lyrics'),
-    meta: editorMeta('lyrics', false, _ext.triggerWords),
-  }))
+  .field(
+    'prompt',
+    audioPromptDef((ext: AceExt) => ({
+      maxLength: MAX_DESCRIPTION_LENGTH,
+      triggerWords: ext.triggerWords,
+      meta: customMusicPromptMeta,
+    }))
+  )
+  .field(
+    'lyrics',
+    audioLyricsDef((ext: AceExt) => ({ triggerWords: ext.triggerWords }))
+  )
   // ACE accepts only whole BPM.
   .field(
     'bpm',
@@ -143,8 +125,8 @@ const custom = defineGraph<AceExt>()
   .field('instrumentalWeight', WEIGHT)
   .field('vocalWeight', WEIGHT);
 
-/** Keyed on the `aceAudioMode` field, declared before the dispatch. */
-const modes = branch('aceAudioMode', [
+/** Keyed on the `musicMode` field, declared before the dispatch. */
+const modes = branch('musicMode', [
   [['simple'], simple],
   [['custom'], custom],
 ] as const);
@@ -176,7 +158,7 @@ export const ace = defineGraph<FamilyExt>({ scope: familyScope })
     }),
     meta: { min: ACE_AUDIO_MIN_DURATION, max: ACE_AUDIO_MAX_DURATION },
   })
-  .field('aceAudioMode', enumDef({ options: aceAudioModeOptions, default: 'simple' }))
+  .field('musicMode', musicModeDef)
   .use(modes)
   // Switching models resets cfg/steps to the variant's defaults, so a base-range
   // value can't survive onto a turbo model's smaller range
@@ -196,7 +178,6 @@ export {
   ACE_AUDIO_MIN_BPM,
   ACE_AUDIO_MAX_BPM,
   ACE_AUDIO_DEFAULT_BPM,
-  aceAudioModeOptions,
   aceAudioVersionOptions,
   resolveVariant,
 };

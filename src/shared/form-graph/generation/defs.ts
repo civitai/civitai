@@ -140,10 +140,7 @@ export function transparentDef({ _ext }: { _ext: { outputFormat?: string } }) {
   return _ext.outputFormat === 'png' ? boolDef(false) : null;
 }
 
-/**
- * images/video are stored per WORKFLOW, not per
- * family — wrap the def fn so the resolved def carries that scope.
- */
+/** Stored per WORKFLOW, not per family: wrap the def fn so the resolved def carries that scope. */
 export function workflowScoped<B extends { _ext: { workflow: string } }, D extends object | null>(
   fn: (bag: B) => D
 ): (bag: B) => D {

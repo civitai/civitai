@@ -287,8 +287,10 @@ field `scope` — including `[]`, the bare-key opt-out — wins; mounted childre
 keep their own fn). The layout, mirroring v1's groups: every family graph and
 branch member carries `defineGraph({ scope: familyScope })` (ecosystem group id, else key —
 wan versions and klein variants share buckets); `SEED`, `controlNetsDef` and
-`controlVideoDef` opt out to bare keys (v1 stores them globally); images/video wrap their def fns
-in `workflowScoped` (per-workflow buckets); the hubs scope `ecosystem` per
+`controlVideoDef` opt out to bare keys (v1 stores them globally); the shared image/video text block is
+one record under `rootScope('text')` (`prompt@text`), not the bare key, because a scoped key with nothing
+stored falls back to the bare key and a write deletes it; images/video wrap their def fns
+in `workflowScoped` (per-workflow buckets), as do the shared audio fields in `audio/audio-fields.ts` (prompt, lyrics, `speechText`, `musicMode`); the hubs scope `ecosystem` per
 output type, `enhancedCompatibility`
 per family bucket; and the turbo-variant families (zimage/boogu/krea2/anima/ernie/lens/mage-flow — all seven ported
 entries of v1's TURBO_VARIANT_ECOSYSTEMS) refine
@@ -473,8 +475,8 @@ per-ecosystem handlers into `src/server/services/orchestrator/form-graph/`.
 | video: veo3 (fast/standard) | workflowVersions inert (same list both workflows); ref2vid pins duration to 8s at the boundary; version enum defaults '3.1' (3.0 endpoints retired) |
 | video: vidu (Q1/Q3) | image-driven workflows emit NO aspectRatio (v1 hides the node; handler derives from source — probed); Q3 ref2vid rewrites to img2vid in `reconcile.ts`; Q3 resolution-scaled AR dims |
 | video: kling (legacy/v3/v4) | ref2vid FORCES a legacy model→v3 (`correct` on model — probed, workflow wins), v4 kept; vid2vid:edit is v4-only via `excludeModelVersionIds`; legacy full text block (negative IS a snippet target), v3/v4 promptAlwaysRequired + no negative; legacy duration is a STRING enum; multiShot/elements not built for v3 or v4. Video hub COMPLETE |
-| audio: ace (5 versions, simple/custom modes) | untagged mode branch on the `aceAudioMode` FIELD (user-selected, not computed); v1's model effect stomps cfg/steps to variant defaults AT PARSE — ported as `correct` policies, the interactive reset as a `.effect` rule. No snippets (v1 merges triggerWordsGraph only) |
-| audio: minimax-music (MiniMaxMusic3) | simple/custom on `minimaxMusicMode`; custom requires BOTH musicDescription and lyrics; duration clamps (sliderDef) so a carried-over video duration can't fail invisibly |
+| audio: ace (5 versions, simple/custom modes) | untagged mode branch on the shared `musicMode` FIELD (user-selected, not computed); v1's model effect stomps cfg/steps to variant defaults AT PARSE — ported as `correct` policies, the interactive reset as a `.effect` rule. No snippets (v1 merges triggerWordsGraph only) |
+| audio: minimax-music (MiniMaxMusic3) | simple/custom on the shared `musicMode`; custom requires BOTH `prompt` (the description, from `audioPromptDef`) and lyrics; duration clamps (sliderDef) so a carried-over video duration can't fail invisibly |
 | audio: yue2 | in the audio-parity matrix and the handler differential |
 | audio: sonilo (music / soundEffect) | ported with the change that introduced it; `soniloOperation` enum picks the duration range per operation (music 5-360s, sound effect 0.5-180s), locked model; step `$type` is `soniloAudioGen`; in the audio-parity matrix and the handler differential |
 | audio hub | ecosystem scoped 'audio', default Ace; no quantity/priority/outputFormat (image/video concerns) |
