@@ -28,3 +28,18 @@ export function orchestratorBlockedReasonLabel(code: string): string {
     ? ORCHESTRATOR_BLOCKED_REASON_LABELS[code]
     : code;
 }
+
+/**
+ * Codes that block an output for content no one may view, whatever its rating: Mods Studio never asks
+ * the orchestrator for such an output's original, and those go through the child-safety review path
+ * instead.
+ */
+const PROHIBITED_BLOCKED_REASONS: ReadonlySet<string> = new Set([
+  'ChildReference',
+  'Bestiality',
+  'Child Sexual - Anime',
+  'Child Sexual - Realistic',
+]);
+
+export const isProhibitedBlockedReason = (code: string | null | undefined): boolean =>
+  !!code && PROHIBITED_BLOCKED_REASONS.has(code);

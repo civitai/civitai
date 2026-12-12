@@ -4,10 +4,22 @@
     ORCHESTRATOR_NSFW_LEVEL_LABELS,
     type OrchestratorNsfwLevel,
   } from '@civitai/shared/orchestrator-nsfw-level';
+  import type { BlobOriginal } from '$lib/server/manager-blobs';
   import type { GeneratedMedia, WithheldOutput } from '$lib/server/user-workflows.service';
   import { unservedCopy } from '$lib/unserved-output';
 
-  let { media, withheld }: { media: GeneratedMedia[]; withheld: WithheldOutput[] } = $props();
+  let {
+    media,
+    withheld,
+    originals,
+  }: {
+    media: GeneratedMedia[];
+    withheld: WithheldOutput[];
+    /** Withheld outputs' originals by blob id; a missing or url-less one keeps its placeholder. */
+    originals: Record<string, BlobOriginal>;
+  } = $props();
+
+  const originalOf = (o: WithheldOutput) => (o.id ? (originals[o.id] ?? null) : null);
 
   // A level this list does not know is shown as written: reading it as "Unrated" would be false.
   const levelLabel = (level: string | null) =>
@@ -15,7 +27,8 @@
       ? 'Unrated'
       : (ORCHESTRATOR_NSFW_LEVEL_LABELS[level.toLowerCase() as OrchestratorNsfwLevel] ?? level);
 
-  const anyBlocked = $derived(withheld.some((o) => o.reason));
+  // Blocked outputs the orchestrator gives moderators no original for (moderation-blocked, CSAM-reviewed).
+  const withoutOriginal = $derived(withheld.filter((o) => o.reason && !originalOf(o)?.url).length);
 </script>
 
 <section aria-label="Outputs" class="space-y-2">
@@ -23,15 +36,18 @@
   {#if !media.length && !withheld.length}
     <p class="text-sm text-dark-2">This request has no outputs.</p>
   {:else}
-    {#if anyBlocked}
+    {#if withoutOriginal}
       <p data-blocked-note class="text-xs text-dark-2">
-        Blocked outputs show as placeholders: their images aren't available to moderators yet.
+        {withoutOriginal === 1 ? 'One blocked output has' : `${withoutOriginal} blocked outputs have`}
+        no original moderators can view, so {withoutOriginal === 1 ? 'it shows' : 'they show'} as a
+        placeholder.
       </p>
     {/if}
     <ul
       class="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-3 p-0"
     >
       {#each withheld as output, i ((output.id ?? '') + '@b' + i)}
+        {@const original = originalOf(output)}
         <li
           data-blocked={output.reason ? '' : undefined}
           data-unserved={output.reason ? undefined : (output.unserved ?? 'unknown')}
@@ -40,30 +56,61 @@
             output.reason || output.unserved !== 'generating' ? 'border-red-500/40' : 'border-dark-4',
           ]}
         >
-          <div
-            class="flex aspect-square flex-col items-center justify-center gap-1 bg-dark-7 p-3 text-center"
-          >
-            {#if output.reason}
-              <span
-                class="rounded bg-red-500/20 px-1.5 py-px text-[11px] font-semibold text-red-200"
-              >
-                Blocked for the user
-              </span>
-            {:else}
-              {@const copy = unservedCopy(output.unserved)}
-              <span
-                class={[
-                  'rounded px-1.5 py-px text-[11px] font-semibold',
-                  output.unserved === 'generating'
-                    ? 'bg-blue-500/20 text-blue-200'
-                    : 'bg-red-500/20 text-red-200',
-                ]}
-              >
-                {copy.badge}
-              </span>
-              <span class="text-xs text-dark-2">{copy.detail}</span>
-            {/if}
-          </div>
+          {#if original?.url}
+            <!-- The unblurred original, on a link that expires in minutes. Never cached: the page is
+                 no-store, and the link is not kept anywhere else. -->
+            <div class="relative">
+              {#if original.contentType?.startsWith('video/')}
+                <video
+                  src={original.url}
+                  controls
+                  muted
+                  preload="metadata"
+                  class="aspect-square w-full bg-dark-7 object-contain"
+                ></video>
+              {:else}
+                <img
+                  src={original.url}
+                  alt=""
+                  loading="lazy"
+                  referrerpolicy="no-referrer"
+                  class="aspect-square w-full bg-dark-7 object-contain"
+                />
+              {/if}
+              {#if output.reason}
+                <span
+                  class="absolute top-2 left-2 rounded bg-red-600/90 px-1.5 py-px text-[11px] font-semibold text-white"
+                >
+                  Blocked for the user
+                </span>
+              {/if}
+            </div>
+          {:else}
+            <div
+              class="flex aspect-square flex-col items-center justify-center gap-1 bg-dark-7 p-3 text-center"
+            >
+              {#if output.reason}
+                <span
+                  class="rounded bg-red-500/20 px-1.5 py-px text-[11px] font-semibold text-red-200"
+                >
+                  Blocked for the user
+                </span>
+              {:else}
+                {@const copy = unservedCopy(output.unserved)}
+                <span
+                  class={[
+                    'rounded px-1.5 py-px text-[11px] font-semibold',
+                    output.unserved === 'generating'
+                      ? 'bg-blue-500/20 text-blue-200'
+                      : 'bg-red-500/20 text-red-200',
+                  ]}
+                >
+                  {copy.badge}
+                </span>
+                <span class="text-xs text-dark-2">{copy.detail}</span>
+              {/if}
+            </div>
+          {/if}
           <div class="space-y-0.5 p-3 text-xs">
             {#if output.reason}
               <p data-reason class="break-all text-red-300">
@@ -74,6 +121,18 @@
             <p class="text-dark-2">
               Scanner rating <span class="text-white">{levelLabel(output.nsfwLevel)}</span>
             </p>
+            {#if original?.blockedReason}
+              <p data-blob-blocked class="break-all text-dark-2">
+                Blob blocked: <span class="text-red-300"
+                  >{orchestratorBlockedReasonLabel(original.blockedReason)}</span
+                >
+              </p>
+            {/if}
+            {#if original?.review}
+              <p data-blob-review class="break-all text-dark-2">
+                Review: <span class="text-white">{original.review}</span>
+              </p>
+            {/if}
             {#if output.id}<p class="font-mono break-all text-dark-2">{output.id}</p>{/if}
           </div>
         </li>

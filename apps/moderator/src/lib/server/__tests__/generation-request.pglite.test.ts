@@ -168,7 +168,123 @@ const loadAs = (grants = { 'user.generations.view': true }) =>
     params: { workflowId: ID },
     locals: { user: { id: MODERATOR }, grants },
     url: new URL(`https://mods.example/generation/${ID}`),
+    setHeaders: () => {},
   } as never) as Promise<{ request: { kind: string }; returnTo: string }>;
+
+describe("withheld outputs' originals", () => {
+  const ORIGINAL = 'https://originals.example/served-blocked.png?X-Amz-Signature=sig';
+  const routed = (blobs: Record<string, { status: number; body?: unknown }>) =>
+    fetchMock.mockImplementation(async (url: string) => {
+      const blob = /\/v1\/manager\/blobs\/([^/?]+)$/.exec(new URL(url).pathname)?.[1];
+      if (blob) {
+        const answer = blobs[decodeURIComponent(blob)] ?? { status: 404 };
+        return {
+          ok: answer.status < 300,
+          status: answer.status,
+          json: async () => answer.body,
+          body: null,
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ items: [prohibitedToo], next: null }) };
+    });
+  const prohibitedToo = {
+    ...request,
+    steps: [
+      {
+        ...request.steps[0],
+        output: {
+          images: [
+            ...request.steps[0].output.images,
+            {
+              id: 'csam.png',
+              available: false,
+              nsfwLevel: 'x',
+              blockedReason: 'Child Sexual - Realistic',
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const blobCalls = () =>
+    fetchMock.mock.calls
+      .map(([url]) => new URL(String(url)).pathname)
+      .filter((p) => p.startsWith('/v1/manager/blobs/'));
+
+  it('asks the manager blob route for each withheld output, never a prohibited one', async () => {
+    routed({
+      'served-blocked.png': {
+        status: 200,
+        body: {
+          blobId: 'served-blocked.png',
+          url: ORIGINAL,
+          urlExpiresAt: '2026-12-12T01:42:21Z',
+          metadata: {
+            'Content-Type': 'image/png',
+            'nsfw-level': 'R',
+            'blocked-reason': 'tos',
+            review: 'upheld',
+          },
+        },
+      },
+      // The orchestrator gives no original for a moderation-blocked or CSAM-reviewed blob.
+      'withheld.png': { status: 200, body: { blobId: 'withheld.png', url: null, metadata: {} } },
+    });
+
+    const result = await getGenerationRequest(ID, asService);
+
+    if (result.kind !== 'found') throw new Error(result.kind);
+    expect(blobCalls().sort()).toEqual([
+      '/v1/manager/blobs/served-blocked.png',
+      '/v1/manager/blobs/withheld.png',
+    ]);
+    expect(result.originals['served-blocked.png']).toEqual({
+      url: ORIGINAL,
+      urlExpiresAt: '2026-12-12T01:42:21Z',
+      contentType: 'image/png',
+      nsfwLevel: 'R',
+      blockedReason: 'tos',
+      review: 'upheld',
+    });
+    expect(result.originals['withheld.png'].url).toBeNull();
+    expect(result.originals['csam.png']).toBeUndefined();
+    // The withheld outputs themselves still carry no url of their own.
+    expect(JSON.stringify(result.workflow)).not.toContain('https://blobs/served-blocked.png');
+  });
+
+  it('keeps the placeholder for a blob the route cannot answer', async () => {
+    routed({});
+    const result = await getGenerationRequest(ID, asService);
+    if (result.kind !== 'found') throw new Error(result.kind);
+    expect(result.originals).toEqual({});
+  });
+
+  it('reads the originals with the app credential, and keeps the page out of every cache', async () => {
+    // Its own moderator: an exchanged token stays cached in-process for the rest of the file.
+    const moderator = 990000050;
+    signIn(moderator);
+    routed({ 'served-blocked.png': { status: 200, body: { url: ORIGINAL, metadata: {} } } });
+    const headers: Record<string, string> = {};
+    const prior = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(
+      async (url: string, init?: RequestInit) =>
+        hubAnswer(String(url), moderator) ?? prior(url, init)
+    );
+
+    await load({
+      params: { workflowId: ID },
+      locals: { user: { id: moderator }, grants: { 'user.generations.view': true } },
+      url: new URL(`https://mods.example/generation/${ID}`),
+      setHeaders: (h: Record<string, string>) => Object.assign(headers, h),
+    } as never);
+
+    expect(headers['cache-control']).toBe('no-store');
+    const blobCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).includes('/v1/manager/blobs/')
+    );
+    expect(new Headers(blobCall?.[1]?.headers).get('Authorization')).toBe('Bearer test-token');
+  });
+});
 
 describe('the request page', () => {
   it('asks a moderator with no orchestrator sign-in to sign in, and reads nothing', async () => {
@@ -217,6 +333,7 @@ describe('the request page when the auth hub fails', () => {
       params: { workflowId: ID },
       locals: { user: { id }, grants: { 'user.generations.view': true } },
       url: new URL(`https://mods.example/generation/${ID}`),
+      setHeaders: () => {},
     } as never) as Promise<{ request: { kind: string; error?: string } }>;
   const stored = async (id: number) => {
     const { REDIS_KEYS } = await import('@civitai/redis');

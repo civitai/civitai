@@ -50,7 +50,11 @@
     <div class="grid gap-5 xl:grid-cols-[1fr_320px]">
       <div class="min-w-0 space-y-5">
         <RequestSummary {workflow} />
-        <RequestOutputs media={workflow.media} withheld={workflow.withheld} />
+        <RequestOutputs
+          media={workflow.media}
+          withheld={workflow.withheld}
+          originals={data.request.originals}
+        />
       </div>
       <RequestSidebar {owner} {ownerId} charges={workflow.charges} />
     </div>

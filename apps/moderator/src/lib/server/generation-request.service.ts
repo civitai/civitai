@@ -5,6 +5,7 @@ import {
   OrchestratorSignInUnavailable,
 } from './moderator-orchestrator';
 import { getUserWorkflowById, type ManagerFetch } from './user-workflows.service';
+import { getBlobOriginals, originalsToAsk } from './manager-blobs';
 import { usersByIds } from './users.service';
 import { parseWorkflowId } from './workflow-id';
 import { nameWorkflowResources } from './workflow-resources.service';
@@ -14,9 +15,10 @@ import { nameWorkflowResources } from './workflow-resources.service';
  *
  * The owner comes from the id, and the workflow through that owner's own listing
  * (`getUserWorkflowById`) — never the by-id GET, which would answer for any id alone — made through
- * `fetchManager`, which the page binds to the signed-in moderator. The reader
- * keeps every output that does not serve itself as withheld, without its url, so nothing on the page can
- * load a blocked output's bytes.
+ * `fetchManager`, which the page binds to the signed-in moderator. The reader keeps every output that
+ * does not serve itself as withheld, without its url. A withheld output's original comes separately,
+ * from the manager blob route, which never answers one for a moderation-blocked or CSAM-reviewed blob —
+ * and is never asked for a prohibited block (`originalsToAsk`).
  */
 export async function getGenerationRequest(
   workflowId: string,
@@ -46,11 +48,13 @@ export async function getGenerationRequest(
   }
   if (!found) return { kind: 'notFound', ownerId };
 
-  const [[workflow], owner] = await Promise.all([
+  const [[workflow], owner, originals] = await Promise.all([
     nameWorkflowResources([found]),
     getOwner(ownerId),
+    // With the app's credential: the manager blob route is the service's, not the moderator's.
+    getBlobOriginals(originalsToAsk(found.withheld)),
   ]);
-  return { kind: 'found', workflow, owner, ownerId };
+  return { kind: 'found', workflow, owner, ownerId, originals };
 }
 
 async function getOwner(id: number): Promise<RequestOwner | null> {
