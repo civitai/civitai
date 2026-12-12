@@ -43,7 +43,14 @@ export async function isQuantStudioAllowed(user: SessionUser): Promise<boolean> 
   return allowed;
 }
 
+const lastDenialLog = new Map<number, number>();
+const DENIAL_LOG_EVERY_MS = 10 * 60_000;
+
 function logGateDenial(user: SessionUser, flag: boolean | null | 'threw') {
+  const now = Date.now();
+  if (now - (lastDenialLog.get(user.id) ?? 0) < DENIAL_LOG_EVERY_MS) return;
+  if (lastDenialLog.size > 10_000) lastDenialLog.clear();
+  lastDenialLog.set(user.id, now);
   const detail = {
     userId: user.id,
     isModerator: user.isModerator === undefined ? 'undefined' : JSON.stringify(user.isModerator),
