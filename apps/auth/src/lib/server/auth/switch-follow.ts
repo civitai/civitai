@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from 'crypto';
 import { decodeJwt } from 'jose';
 import { familyId, safeReturnPath, type SessionClaims } from '@civitai/auth';
-import { REDIS_SYS_KEYS } from '@civitai/redis';
-import { evalSys, getSysRedis } from '../redis';
+import { REDIS_KEYS } from '@civitai/redis';
+import { getRedis } from '../redis';
+import type { EvalCapableClient } from '../oauth/redis-atomic';
 import { logToAxiom } from '../axiom';
 import { cookieDomain } from './cookie';
 import { registrableDomain } from './domain';
@@ -12,6 +13,9 @@ import { registrableDomain } from './domain';
 // session civitai.com was just given, and the browser it was given to.
 
 const TTL_S = 60;
+
+// The cache Redis: a ticket lives a minute, and an evicted one only means the hub does not follow.
+const store = () => getRedis() as unknown as EvalCapableClient | null;
 
 export interface FollowTicket {
   deviceId: string;
@@ -24,9 +28,7 @@ export interface FollowTicket {
 }
 
 const ticketKey = (ticket: string) =>
-  `${REDIS_SYS_KEYS.SESSION.SWITCH_FOLLOW}:${createHash('sha256')
-    .update(ticket)
-    .digest('base64url')}`;
+  `${REDIS_KEYS.SESSION.SWITCH_FOLLOW}:${createHash('sha256').update(ticket).digest('base64url')}`;
 
 /** The site the hub's cookies are scoped to (`civitai.com` in prod), or undefined when they are host-only. */
 function hubCookieSite(): string | undefined {
@@ -79,13 +81,13 @@ export async function issueFollowTicket(
       familyId: family,
       issuedAt: claims.signedAt ?? Date.now(),
     };
-    if (!getSysRedis()) return undefined;
+    const redis = store();
+    if (!redis) return undefined;
     const ticket = randomBytes(32).toString('base64url');
-    await evalSys(
-      `redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1`,
-      [ticketKey(ticket)],
-      [JSON.stringify(record), String(TTL_S)]
-    );
+    await redis.eval(`redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1`, {
+      keys: [ticketKey(ticket)],
+      arguments: [JSON.stringify(record), String(TTL_S)],
+    });
     return ticket;
   } catch (err) {
     void logToAxiom({ type: 'error', name: 'switch-follow-issue-failed', message: String(err) });
@@ -101,8 +103,9 @@ const CONSUME_SCRIPT = `
 
 /** Read and delete a ticket in one step. Null when it is absent or spent; throws when the store can't say. */
 export async function consumeFollowTicket(ticket: string): Promise<FollowTicket | null> {
-  if (!getSysRedis()) throw new Error('no ticket store');
-  const raw = await evalSys(CONSUME_SCRIPT, [ticketKey(ticket)], []);
+  const redis = store();
+  if (!redis) throw new Error('no ticket store');
+  const raw = await redis.eval(CONSUME_SCRIPT, { keys: [ticketKey(ticket)], arguments: [] });
   if (typeof raw !== 'string') return null;
   return JSON.parse(raw) as FollowTicket;
 }

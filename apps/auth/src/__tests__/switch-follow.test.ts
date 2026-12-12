@@ -12,6 +12,8 @@ const h = vi.hoisted(() => {
   process.env.AUTH_INTERNAL_TOKEN = 'internal-secret';
   return {
     sys: undefined as unknown as SysRedisFake,
+    cache: undefined as unknown as SysRedisFake,
+    cacheOn: true,
     tokens: new Map<string, Record<string, unknown>>(),
     users: new Map<number, Record<string, unknown>>(),
     logs: [] as Record<string, unknown>[],
@@ -31,7 +33,7 @@ vi.mock('@civitai/auth', async (importOriginal) => ({
 }));
 vi.mock('$lib/server/redis', () => ({
   getSysRedis: () => h.sys,
-  getRedis: () => null,
+  getRedis: () => (h.cacheOn ? h.cache : null),
   evalSys: (script: string, keys: string[], args: string[]) =>
     h.sys.eval(script, { keys, arguments: args }),
 }));
@@ -63,15 +65,13 @@ vi.mock('$lib/server/auth/session-producer', () => ({
 import type * as CivitaiAuth from '@civitai/auth';
 import type { RequestHandler } from '@sveltejs/kit';
 import { deviceCookieNameForSlot, sessionCookieNameForSlot } from '@civitai/auth';
-import { REDIS_SYS_KEYS } from '@civitai/redis';
+import { REDIS_KEYS, REDIS_SYS_KEYS } from '@civitai/redis';
 import { handle } from '../hooks.server';
 import { POST as switchPost } from '../routes/api/auth/switch/+server';
 import { sessions } from '$lib/server/auth/registry';
 
 // Loaded lazily so a build without the route fails each case on its own rather than the whole file.
-const followRoute = import.meta.glob<{ GET: RequestHandler }>(
-  '../routes/switch/follow/+server.ts'
-);
+const followRoute = import.meta.glob<{ GET: RequestHandler }>('../routes/switch/follow/+server.ts');
 async function followGet(event: never): Promise<Response> {
   const load = Object.values(followRoute)[0];
   if (!load) return new Response(null, { status: 404 });
@@ -92,7 +92,7 @@ const HOST = () => sessionCookieNameForSlot('host');
 const SHARED = () => sessionCookieNameForSlot('shared');
 const HOST_DEVICE = () => deviceCookieNameForSlot('host');
 const SHARED_DEVICE = () => deviceCookieNameForSlot('shared');
-const FOLLOW_KEY = 'session:switch-follow';
+const FOLLOW_KEY = REDIS_KEYS.SESSION.SWITCH_FOLLOW;
 const RETURN = 'https://civitai.com/models/1?tab=gallery';
 
 const ACTIVE = 100;
@@ -181,7 +181,10 @@ async function siteSwitch({
     },
     switchPost as never
   );
-  return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, string> };
+  return {
+    status: res.status,
+    body: (await res.json().catch(() => ({}))) as Record<string, string>,
+  };
 }
 
 async function mintTicket(opts?: Parameters<typeof siteSwitch>[0]): Promise<string> {
@@ -215,6 +218,9 @@ const outcomes = () => h.logs.filter((e) => e.name === 'switch-follow').map((e) 
 beforeEach(async () => {
   h.sys ??= makeSysRedis();
   h.sys.reset();
+  h.cache ??= makeSysRedis();
+  h.cache.reset();
+  h.cacheOn = true;
   h.tokens.clear();
   h.users.clear();
   h.logs.length = 0;
@@ -230,7 +236,7 @@ afterEach(() => {
 });
 
 describe('the switch civitai.com makes server-to-server', () => {
-  it('returns a one-time ticket for a civitai.com host, stored by its hash for 60 s', async () => {
+  it('returns a one-time ticket for a civitai.com host, stored by its hash in the cache Redis for 60 s', async () => {
     const { status, body } = await siteSwitch();
 
     expect(status).toBe(200);
@@ -239,10 +245,11 @@ describe('the switch civitai.com makes server-to-server', () => {
     const key = `${FOLLOW_KEY}:${createHash('sha256')
       .update(body.followTicket)
       .digest('base64url')}`;
-    expect(h.sys.strings.has(key)).toBe(true);
-    expect(h.sys.ttls.get(key)).toBe(60);
-    expect([...h.sys.strings.keys()].some((k) => k.includes(body.followTicket))).toBe(false);
-    expect(JSON.parse(h.sys.strings.get(key)!)).toMatchObject({
+    expect(h.cache.strings.has(key)).toBe(true);
+    expect(h.cache.ttls.get(key)).toBe(60);
+    expect([...h.sys.strings.keys()].some((k) => k.includes('switch-follow'))).toBe(false);
+    expect([...h.cache.strings.keys()].some((k) => k.includes(body.followTicket))).toBe(false);
+    expect(JSON.parse(h.cache.strings.get(key)!)).toMatchObject({
       deviceId: DEVICE,
       userId: TARGET,
       familyId: FAMILY,
@@ -251,6 +258,13 @@ describe('the switch civitai.com makes server-to-server', () => {
 
   it('gives no ticket for a civitai.red host', async () => {
     const { status, body } = await siteSwitch({ host: 'civitai.red' });
+    expect(status).toBe(200);
+    expect(body.followTicket).toBeUndefined();
+  });
+
+  it('gives no ticket, and still switches, without a ticket store', async () => {
+    h.cacheOn = false;
+    const { status, body } = await siteSwitch();
     expect(status).toBe(200);
     expect(body.followTicket).toBeUndefined();
   });
@@ -277,8 +291,8 @@ describe('the switch civitai.com makes server-to-server', () => {
   });
 
   it('still switches, without a ticket, when the ticket cannot be stored', async () => {
-    const real = h.sys.eval.bind(h.sys);
-    vi.spyOn(h.sys, 'eval').mockImplementation(async (script, opts) => {
+    const real = h.cache.eval.bind(h.cache);
+    vi.spyOn(h.cache, 'eval').mockImplementation(async (script, opts) => {
       if (opts.keys[0]?.startsWith(FOLLOW_KEY)) throw new Error('store down');
       return real(script, opts);
     });
@@ -349,8 +363,8 @@ describe('GET /switch/follow', () => {
 
   it('refuses when the ticket store cannot be read', async () => {
     const ticket = await mintTicket();
-    const real = h.sys.eval.bind(h.sys);
-    vi.spyOn(h.sys, 'eval').mockImplementation(async (script, opts) => {
+    const real = h.cache.eval.bind(h.cache);
+    vi.spyOn(h.cache, 'eval').mockImplementation(async (script, opts) => {
       if (opts.keys[0]?.startsWith(FOLLOW_KEY)) throw new Error('store down');
       return real(script, opts);
     });
@@ -360,6 +374,31 @@ describe('GET /switch/follow', () => {
 
     expect(res.status).toBe(303);
     expect(res.headers.get('location')).toBe(RETURN);
+    expect(hubSessionUser(cookies)).toBe(String(ACTIVE));
+    expect(outcomes()).toEqual(['store-error']);
+  });
+
+  it('refuses, and still sends the browser back, when the ticket was evicted', async () => {
+    const ticket = await mintTicket();
+    h.cache.reset();
+    const cookies = hubBrowser();
+
+    const res = await follow(cookies, ticket);
+
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toBe(RETURN);
+    expect(hubSessionUser(cookies)).toBe(String(ACTIVE));
+    expect(outcomes()).toEqual(['no-ticket']);
+  });
+
+  it('refuses when there is no ticket store', async () => {
+    const ticket = await mintTicket();
+    h.cacheOn = false;
+    const cookies = hubBrowser();
+
+    const res = await follow(cookies, ticket);
+
+    expect(res.status).toBe(303);
     expect(hubSessionUser(cookies)).toBe(String(ACTIVE));
     expect(outcomes()).toEqual(['store-error']);
   });

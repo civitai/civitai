@@ -2797,9 +2797,6 @@ export const REDIS_SYS_KEYS = {
     HUB_UPGRADE: 'session:hub-upgrade',
     // `session:hub-upgrade-lock:${sha256(jti)}` → held (SET NX, short TTL) by the one request minting that session.
     HUB_UPGRADE_LOCK: 'session:hub-upgrade-lock',
-    // `session:switch-follow:${sha256(ticket)}` → the account civitai.com just switched to, for the hub to follow
-    // when the browser visits /switch/follow with that ticket. Short TTL, deleted on first read.
-    SWITCH_FOLLOW: 'session:switch-follow',
     // Single-use identity for an in-flight authorization whose spoke is OUTSIDE the hub's cookie scope
     // (e.g. civitai.red) — `session:pending-authz:${id}` → { userId, domain }, short TTL, deleted once
     // spent. Carries the just-authenticated user from the login callback to /api/auth/oauth/authorize
@@ -3312,6 +3309,10 @@ const REDIS_KEYS_UNPREFIXED = {
   EMAIL_VERIFICATION: 'email:verification',
   SESSION: {
     USER_TOKENS: 'session:user-tokens2',
+    // `${SWITCH_FOLLOW}:${sha256(ticket)}` → the account civitai.com just switched to, for the hub to follow when
+    // the browser visits /switch/follow with that ticket. Short TTL, deleted on first read; a lost ticket only
+    // means the hub does not follow.
+    SWITCH_FOLLOW: 'session:switch-follow',
   },
   BUZZ_EVENTS: 'buzz-events',
   GENERATION: {
