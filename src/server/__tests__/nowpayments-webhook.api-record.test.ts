@@ -830,6 +830,23 @@ describe('nowpayments webhook: an outcome far above what was paid', () => {
     expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed', retryCount: 1 });
   });
 
+  it('ignores an inflated outcome NowPayments quotes while confirming, and credits the settled one', async () => {
+    caller.getPaymentStatus.mockResolvedValue(
+      apiPayment({ payment_status: 'confirming', actually_paid: 0.0029, outcome_amount: 40019 })
+    );
+    await deliver(ipn({ payment_status: 'confirming', outcome_amount: 40019 }));
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(caller.getPriceEstimate).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'confirming' });
+
+    pays('btc', 0.0029, 136.5);
+    await deliver(ipn({ outcome_amount: 136.5 }));
+
+    expect(grantBuzzPurchase).toHaveBeenCalledWith(expect.objectContaining({ amount: 136_500 }));
+    expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+  });
+
   it.each(OVERPAID)('credits a %s deposit of %s settled at %s', async (...row) => {
     pays(...row);
 
