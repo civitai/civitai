@@ -23,6 +23,7 @@ import {
   loadPlantAttemptId,
   plantErrorSettled,
   savePlantAttemptId,
+  showFarmFull,
 } from './tree-farm.plant-attempt';
 import { privateTreePath } from './tree-farm.utils';
 
@@ -80,8 +81,7 @@ export default function TreeFarmPlantDialog() {
     setAttempt((current) => ({ ...current, accountType, expectedPrice }));
     plant.mutate({ attemptId: attempt.attemptId, accountType, expectedPrice });
   };
-  // A resumed plant may hold a charge: keep its retry, which settles (refunds) it on a full day.
-  const farmFull = price?.farmFull && !attempt.resumed;
+  const farmFull = showFarmFull(price?.farmFull, attempt.resumed);
   const planted = plant.data;
   const path = planted ? privateTreePath(planted.inviteCode) : null;
 
@@ -190,7 +190,6 @@ export default function TreeFarmPlantDialog() {
 
 type PayWith = 'auto' | BuzzSpendType;
 
-/** The private-plant count resets at the UTC day start. */
 function nextUtcDayStart() {
   const date = new Date();
   date.setUTCHours(24, 0, 0, 0);

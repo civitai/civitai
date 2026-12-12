@@ -96,7 +96,7 @@ export async function isPrivateFarmFullToday(
   return (row?.today ?? 0) >= (await getPrivatePlantsPerDay());
 }
 
-// The same answer for every viewer, so one replica count per pod per 30 s.
+// The same answer for every viewer, so one replica count per pod per TTL.
 const farmFullMemo = createTtlMemo(() => isPrivateFarmFullToday(dbRead), 30_000);
 /** The plant dialog's read. A failed count shows the farm open; the plant is still checked. */
 export const getPrivateFarmFull = () => farmFullMemo().catch(() => false);

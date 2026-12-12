@@ -82,3 +82,10 @@ export function clearPlantAttemptId(
  * retry finds the charge instead of making a second one.
  */
 export const plantErrorSettled = (code: string | undefined) => code === 'BAD_REQUEST';
+
+/**
+ * Whether the plant dialog shows the farm full instead of a plant button. Never for a resumed
+ * plant: it may hold a charge, and its retry is what refunds it on a full day.
+ */
+export const showFarmFull = (farmFull: boolean | undefined, resumed: boolean) =>
+  !!farmFull && !resumed;

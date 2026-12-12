@@ -179,8 +179,8 @@ export const treeFarmRouter = router({
     .use(rateLimit(usageLimits('events.tree-farm-reads')))
     .query(async ({ ctx }) => {
       if (!ctx.features.treeFarm2026Private) throw throwAuthorizationError('Not available yet');
-      // The replica: a lagging read only shows a stale price, which plantPrivate refuses
-      // (expectedPrice), or a full farm up to 30 s stale, which plantPrivate re-checks.
+      // Replica and memo: plantPrivate refuses a stale price (expectedPrice) and re-checks a farm
+      // shown open; a farm shown full after a raised cap opens on the dialog's next poll.
       const [price, farmFull] = await Promise.all([
         getPrivateTreePrice(ctx.user.id, dbRead),
         getPrivateFarmFull(),
