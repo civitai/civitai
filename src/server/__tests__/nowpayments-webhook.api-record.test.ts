@@ -811,13 +811,23 @@ describe('nowpayments webhook: an outcome far above what was paid', () => {
     expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
   });
 
-  it('holds a deposit whose payment it cannot value', async () => {
-    pays('xyz', 1, 20);
+  it('holds a deposit with no paid amount to value', async () => {
+    pays('sol', 0, 2033.2393701);
 
     await deliver(ipn());
 
     expect(grantBuzzPurchase).not.toHaveBeenCalled();
     expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+  });
+
+  it('leaves a deposit NowPayments gives no rate for to the retry sweep, crediting nothing', async () => {
+    pays('xyz', 1, 20);
+
+    await deliver(ipn());
+    await retryFailedDeposits();
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed', retryCount: 1 });
   });
 
   it.each(OVERPAID)('credits a %s deposit of %s settled at %s', async (...row) => {

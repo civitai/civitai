@@ -133,7 +133,12 @@ export async function assessDepositCredit(
   if (payinHash && (await getTransactionByExternalId(manualPayinCreditExternalId(payinHash))))
     return refuse('Already credited by hand against its payin hash');
 
-  const outcomeCheck = await checkDepositOutcome(event);
+  let outcomeCheck: Awaited<ReturnType<typeof checkDepositOutcome>>;
+  try {
+    outcomeCheck = await checkDepositOutcome(event);
+  } catch (e) {
+    return refuse(`Could not value what was paid in USD: ${(e as Error).message}`);
+  }
   if (!outcomeCheck.ok)
     return refuse(
       outcomeCheck.paidUsd == null

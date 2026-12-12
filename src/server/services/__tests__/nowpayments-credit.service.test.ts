@@ -273,6 +273,16 @@ describe('creditDeposit', () => {
     expect(grantBuzzPurchase).not.toHaveBeenCalled();
   });
 
+  it('says the deposit was held when the rate moves between the check and the credit', async () => {
+    livePayment({ pay_currency: 'sol', actually_paid: 0.19174147, outcome_amount: 2033.2393701 });
+    getPriceEstimate.mockResolvedValueOnce({ estimated_amount: 20_000 });
+
+    const result = await credit();
+
+    expect(result).toMatchObject({ credited: false, reason: 'Held: outcome_exceeds_paid' });
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
   it('refuses a second credit of the same payment', async () => {
     await credit();
     const second = await credit();

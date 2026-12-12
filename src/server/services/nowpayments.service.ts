@@ -95,8 +95,9 @@ const OUTCOME_SLACK_USD = 5;
 const DEPOSIT_OUTCOME_HELD_MESSAGE = 'Deposit held: outcome out of line with the amount paid';
 
 /**
- * Values what was paid in USD at NowPayments' rate and holds an outcome far above it, or one it
- * cannot value. Outcomes settle in USDC, which outcomeAmountToBuzz already counts as USD.
+ * Values what was paid in USD at NowPayments' rate and holds an outcome far above it, or a payment
+ * with nothing to value. Outcomes settle in USDC, which outcomeAmountToBuzz already counts as USD.
+ * Throws when NowPayments cannot give a rate, so the credit fails and the retry sweep tries again.
  */
 export const checkDepositOutcome = async (
   event: NOWPayments.WebhookEvent
@@ -105,17 +106,18 @@ export const checkDepositOutcome = async (
   | { ok: false; reason: 'outcome_exceeds_paid' | 'paid_value_unknown'; paidUsd: number | null }
 > => {
   const paid = event.actually_paid;
-  const estimate =
-    paid && paid > 0 && event.pay_currency
-      ? await nowpaymentsCaller.getPriceEstimate({
-          amount: paid,
-          currency_from: event.pay_currency,
-          currency_to: 'usd',
-        })
-      : null;
-  const paidUsd = estimate ? Number(estimate.estimated_amount) : NaN;
-  if (!Number.isFinite(paidUsd) || paidUsd <= 0)
+  if (!paid || paid <= 0 || !event.pay_currency)
     return { ok: false, reason: 'paid_value_unknown', paidUsd: null };
+  // Priced from 1 unit: NP /estimate errors below its per-currency minimum, which dust is under.
+  const estimate = await nowpaymentsCaller.getPriceEstimate({
+    amount: 1,
+    currency_from: event.pay_currency,
+    currency_to: 'usd',
+  });
+  const unitUsd = Number(estimate?.estimated_amount);
+  if (!Number.isFinite(unitUsd) || unitUsd <= 0)
+    throw new Error(`No USD rate from NowPayments for ${event.pay_currency}`);
+  const paidUsd = paid * unitUsd;
   if ((event.outcome_amount ?? 0) > paidUsd * OUTCOME_MAX_RATIO_TO_PAID + OUTCOME_SLACK_USD)
     return { ok: false, reason: 'outcome_exceeds_paid', paidUsd };
   return { ok: true, paidUsd };
