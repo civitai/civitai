@@ -17,8 +17,6 @@ vi.mock('~/server/clickhouse/client', () => ({ clickhouse: {} }));
 
 import { getAllImages, getAllImagesIndex } from '../image.service';
 
-/** A 3D model's gallery answers a viewer only when the model itself does (`canServeModel3DById`). */
-
 const MODEL3D = 3;
 const STRANGER = 99;
 

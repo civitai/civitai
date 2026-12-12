@@ -235,7 +235,7 @@ type Viewer struct {
 type Hydrator interface {
 	// Page is every cache-backed lookup of a page, its cache reads in one pipeline per dependency stage.
 	Page(ctx context.Context, req hydrate.PageRequest) (*hydrate.Page, error)
-	VisibleModel3DIDs(ctx context.Context, ids []int, viewerID int, isModerator bool) (map[int]bool, error)
+	Model3DVisibility
 }
 
 // Hydrated is everything the per-image transform joins in.
