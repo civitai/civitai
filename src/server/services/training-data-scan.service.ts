@@ -19,7 +19,8 @@ import {
   uploadConsumerBlob,
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
-import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
+import { claimOnce } from '~/server/redis/claim-once';
+import { boundedClusterCall, takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { isDefiniteNotFound, resolveDownloadUrl } from '~/utils/delivery-worker';
 import { ModelStatus, ScanResultCode } from '~/shared/utils/prisma/enums';
 
@@ -632,9 +633,8 @@ type FailedBy = Record<'unreadable' | 'skipped' | 'error', number[]>;
 /** Two waves at the copy concurrency. */
 export const HEAL_PAGE = 6;
 /**
- * Accepted resubmits after the first submit before the self-heal gives the zip up. Every resubmit
- * counts, whichever path sent it: the self-heal, the Pending requeue, the givenUp requeue or the
- * reverify (`SUBMIT_COUNTED_OPS`).
+ * Accepted resubmits after the first submit before the self-heal gives the zip up, from any of
+ * `SUBMIT_COUNTED_OPS`.
  */
 const HEAL_MAX_RESUBMITS = 3;
 const HEAL_ATTEMPTS_TTL_SECONDS = 14 * 24 * 60 * 60;
@@ -660,7 +660,9 @@ async function countFor(key: ReturnType<typeof zipKey>) {
     const count = await takeClusterWindowCount('countHealResubmit', key, HEAL_ATTEMPTS_TTL_SECONDS);
     // takeClusterWindowCount sets the TTL only on a new key; without renewal, counts the heal
     // adds about every 11 days would lapse before reaching the cap.
-    await redis.expire(key, HEAL_ATTEMPTS_TTL_SECONDS);
+    await boundedClusterCall('countHealResubmit', () =>
+      redis.expire(key, HEAL_ATTEMPTS_TTL_SECONDS)
+    );
     return count;
   } catch {
     // An uncounted resubmit only allows one more.
@@ -704,14 +706,13 @@ export async function extractionFailedTooOften({
   const key = extractionFailuresKey({ id: fileId, url, modelVersionId: 0 });
   const once = `${REDIS_KEYS.TRAINING_DATA_SCAN.EXTRACTION_FAILURE_COUNTED}:${workflowId}` as const;
   try {
-    let count: number;
-    if ((await redis.incrBy(once, 1)) === 1) {
-      await redis.expire(once, HEAL_ATTEMPTS_TTL_SECONDS);
-      const taken = await countFor(key);
-      if (taken === undefined) return false;
-      count = taken;
-    } else count = Number((await redis.get(key)) ?? 0);
-    return count >= EXTRACTION_MAX_FAILURES;
+    const first = await boundedClusterCall('countExtractionFailure', () =>
+      claimOnce(once, HEAL_ATTEMPTS_TTL_SECONDS)
+    );
+    const count = first
+      ? await countFor(key)
+      : Number((await boundedClusterCall('countExtractionFailure', () => redis.get(key))) ?? 0);
+    return count !== undefined && count >= EXTRACTION_MAX_FAILURES;
   } catch {
     return false;
   }

@@ -2235,7 +2235,7 @@ describe('model-file-scan.service', () => {
         });
       });
 
-      // Mod Lead ruling 2026-12-12: a clean scan whose archive could not be listed is not clean.
+      // A clean scan whose archive could not be listed is not clean (#12426).
       describe('a clean scan whose archive listing failed', () => {
         const listingFailed = (extracted: Record<string, unknown>) =>
           mockGetWorkflow.mockResolvedValue({

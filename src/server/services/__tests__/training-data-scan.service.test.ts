@@ -813,7 +813,7 @@ describe('healStalledTrainingDataScans', () => {
       expect(gaveUp()).toBe(true);
     });
 
-    // Mod Lead ruling 2026-12-12: every submit counts toward the one per-zip cap.
+    // Every submit counts toward the one per-zip cap (#12426).
     it('counts the Pending requeue toward the cap: after three requeues the heal gives up', async () => {
       for (let run = 0; run < 3; run++)
         await requeuePendingTrainingDataScans({ limit: 6, dryRun: false });
@@ -826,6 +826,12 @@ describe('healStalledTrainingDataScans', () => {
 
     it.each([
       ['takes back a requeue whose clean verdict was not confirmed', 'requeue', true],
+      [
+        'takes back a givenUp requeue whose clean verdict was not confirmed',
+        'requeue-given-up',
+        true,
+      ],
+      ['takes back a reverify whose clean verdict was not confirmed', 'reverify', true],
       ['takes back nothing for an upload, which was never counted', 'createFileHandler', false],
     ])('%s', async (_, op, takenBack) => {
       await requeuePendingTrainingDataScans({ limit: 6, dryRun: false });
@@ -957,6 +963,12 @@ describe('extractionFailedTooOften', () => {
       counts.set(key, (counts.get(key) ?? 0) + by);
       return counts.get(key);
     });
+    const claimed = new Set<string>();
+    redisMock.redis.set
+      .mockReset()
+      .mockImplementation(async (key: string) =>
+        claimed.has(key) ? null : (claimed.add(key), 'OK')
+      );
     redisMock.redis.multi.mockReset().mockImplementation(() => {
       const queued: Array<() => unknown> = [];
       const chain = {
@@ -968,7 +980,7 @@ describe('extractionFailedTooOften', () => {
     });
   });
 
-  // Mod Lead ruling 2026-12-12: the second failed listing gives the zip up.
+  // The second failed listing gives the zip up (#12426).
   it('gives up on the second failed listing, counting a callback delivered twice once', async () => {
     expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-1' })).toBe(false);
     expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-1' })).toBe(false);
@@ -989,6 +1001,7 @@ describe('extractionFailedTooOften', () => {
   });
 
   it('leaves the zip Pending when the count cannot be kept', async () => {
+    redisMock.redis.set.mockRejectedValue(new Error('redis down'));
     redisMock.redis.incrBy.mockRejectedValue(new Error('redis down'));
     await extractionFailedTooOften({ ...zip, workflowId: 'wf-1' });
     expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-2' })).toBe(false);
