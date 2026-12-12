@@ -162,6 +162,13 @@ type Config struct {
 	// ServeCommentSection on, also answer a viewer's own image or model section (DESIGN.md §24.2). Off,
 	// it is the `comment-owner-view` fallback.
 	CommentSectionServeOwnerView bool
+	// CommentSectionServePost is FEED_GO_COMMENT_SECTION_SERVE_POST (default off): with ServeCommentSection
+	// on, also answer a post's section (DESIGN.md §24.3). Off, it is the `comment-entity-other` fallback.
+	CommentSectionServePost bool
+	// CommentSectionServeArticle is FEED_GO_COMMENT_SECTION_SERVE_ARTICLE (default off): with
+	// ServeCommentSection on, also answer an article's section (DESIGN.md §24.3). Off, it is the
+	// `comment-entity-other` fallback.
+	CommentSectionServeArticle bool
 	// ServeUserCreator is FEED_GO_SERVE_USER_CREATOR (default off): compute `user.getCreator` on the
 	// public route (DESIGN.md §26). Off, every request there is the `user-creator-off` fallback, proxied
 	// to the Node app unchanged.
@@ -232,6 +239,18 @@ type Config struct {
 	// `user.getCreator` prefetch on the internal SSR serve endpoint (DESIGN.md §26.5). Off, every
 	// request there is the `user-creator-ssr-off` hand-back and the page runs Node's resolver.
 	UserCreatorServeSSR bool
+	// UserCreatorServeCacheMiss is FEED_GO_USER_CREATOR_SERVE_CACHE_MISS (default off): a missing
+	// creator-card entry is read from the replica with Node's two statements and answered instead of the
+	// user-creator-cache-miss hand-back, and written back into the entry as Node's fill writes it
+	// (msgpack SET, EX 60) through a lease, so a card read before a bust is never written after it
+	// (internal/usercreator/writeback.go). One switch for both on purpose: a fill that wrote nothing back
+	// would read the database on every request for that creator, where Node's fill reads it once a TTL.
+	// The write-back is never wired in eval mode or with a frozen clock (the fill still runs).
+	UserCreatorServeCacheMiss bool
+	// UserCreatorServeUsername is FEED_GO_USER_CREATOR_SERVE_USERNAME (default off): a username lookup
+	// is read from the replica with Node's statements (uncached, as Node reads it) and answered instead
+	// of the user-creator-username hand-back. It writes nothing.
+	UserCreatorServeUsername bool
 	// HiddenPrefsServeSSR is FEED_GO_HIDDEN_PREFS_SERVE_SSR (default off): answer a page's in-process
 	// `hiddenPreferences.getHidden` prefetch on the internal SSR serve endpoint (DESIGN.md §27). Off,
 	// every request there is the `hidden-prefs-ssr-off` hand-back and the page runs Node's resolver.
@@ -1151,6 +1170,8 @@ func Load() (*Config, error) {
 		ResourceSelectServeOfficialPin:   boolEnv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", false),
 		ServeCommentSection:              boolEnv("FEED_GO_SERVE_COMMENT_SECTION", false),
 		CommentSectionServeOwnerView:     boolEnv("FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", false),
+		CommentSectionServePost:          boolEnv("FEED_GO_COMMENT_SECTION_SERVE_POST", false),
+		CommentSectionServeArticle:       boolEnv("FEED_GO_COMMENT_SECTION_SERVE_ARTICLE", false),
 		ServeUserCreator:                 boolEnv("FEED_GO_SERVE_USER_CREATOR", false),
 		ServeActiveSales:                 boolEnv("FEED_GO_SERVE_ACTIVE_SALES", false),
 		ServeStorylinePosts:              boolEnv("FEED_GO_SERVE_STORYLINE_POSTS", false),
@@ -1168,6 +1189,8 @@ func Load() (*Config, error) {
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),
+		UserCreatorServeCacheMiss:        boolEnv("FEED_GO_USER_CREATOR_SERVE_CACHE_MISS", false),
+		UserCreatorServeUsername:         boolEnv("FEED_GO_USER_CREATOR_SERVE_USERNAME", false),
 		HiddenPrefsServeSSR:              boolEnv("FEED_GO_HIDDEN_PREFS_SERVE_SSR", false),
 		HiddenPrefsServeFieldMiss:        boolEnv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", false),
 		HiddenPrefsFieldMissWriteBack:    boolEnv("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", false),

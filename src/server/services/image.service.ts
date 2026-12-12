@@ -471,6 +471,7 @@ import {
 } from '~/server/services/knights/sources';
 import { readUserIdByUsernameViaKysely } from '~/server/services/hot-reads-6.reads';
 import { hotReads13On, int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
+import { restrictedPostWhere } from '~/server/services/post-detail-access';
 import { MetricService } from '../../../event-engine-common/services/metrics';
 import { cacheKeys } from '../../../event-engine-common/utils/cache-keys';
 import type { ImageMetrics } from '../../../event-engine-common/types/metric-types';
@@ -9352,15 +9353,25 @@ export async function queueImageSearchIndexUpdate({
   }
 }
 
-export async function getPostDetailByImageId({ imageId }: { imageId: number }) {
+/**
+ * The title and detail of an image's post, or null. A Private or ToS-removed post answers null to
+ * anyone but its owner and moderators (`restrictedPostWhere`, the rule `getPostDetail` applies).
+ */
+export async function getPostDetailByImageId({
+  imageId,
+  viewer,
+}: {
+  imageId: number;
+  viewer: { id: number; isModerator?: boolean } | undefined;
+}) {
   const image = await dbRead.image.findUnique({
     where: { id: imageId },
     select: { postId: true },
   });
   if (!image || !image.postId) return null;
 
-  const post = await dbRead.post.findUnique({
-    where: { id: image.postId },
+  const post = await dbRead.post.findFirst({
+    where: { id: image.postId, ...restrictedPostWhere(viewer) },
     select: { title: true, detail: true },
   });
   if (!post) return null;

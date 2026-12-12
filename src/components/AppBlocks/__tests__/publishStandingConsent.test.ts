@@ -3,7 +3,6 @@ import {
   isPublishBodyRefusal,
   mayTryPublishStanding,
   publishedImageIds,
-  rememberSubmittedWorkflow,
 } from '~/components/AppBlocks/publishStandingConsent';
 
 const WF = 'wf-1';
@@ -12,7 +11,6 @@ const allowed = {
   reviewMode: false,
   activation: { userActivation: true, frameHasFocus: true },
   workflowIds: [WF],
-  submitted: new Set([WF]),
   inFlight: false,
 };
 
@@ -38,27 +36,10 @@ describe('mayTryPublishStanding', () => {
         activation: { userActivation: true, frameHasFocus: false },
       },
     ],
-    [
-      'a workflow the app only queried, never submitted on this page',
-      {
-        workflowIds: [WF, 'wf-older'],
-      },
-    ],
     ['no workflows named', { workflowIds: [] }],
     ['another publish without asking still in flight', { inFlight: true }],
   ])('asks instead: %s', (_label, over) => {
     expect(mayTryPublishStanding({ ...allowed, ...over })).toBe(false);
-  });
-});
-
-describe('rememberSubmittedWorkflow', () => {
-  it('records the workflow a submit reply names, and nothing else', () => {
-    const set = new Set<string>();
-    rememberSubmittedWorkflow(set, { workflowId: 'wf-9', status: 'pending' });
-    rememberSubmittedWorkflow(set, { status: 'failed' });
-    rememberSubmittedWorkflow(set, { workflowId: '' });
-    rememberSubmittedWorkflow(set, undefined);
-    expect([...set]).toEqual(['wf-9']);
   });
 });
 

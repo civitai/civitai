@@ -32,8 +32,8 @@ export function readFrameActivation(iframe: HTMLIFrameElement | null): FrameActi
  * - not `reviewMode`: a review mount always asks.
  * - `activation`: a real gesture in this frame (bound: a remembered consent never publishes from
  *   a timer, on load, or from a background call).
- * - at least one workflow is named, and every one was SUBMITTED from this page since it loaded
- *   (`submitted`), never one the app only queried.
+ * - at least one workflow is named. Whether each was submitted on this page load is the server's
+ *   check (`allSubmittedOnMount`), which sees REST submits from the frame as well.
  * - `inFlight`: one standing publish at a time.
  */
 export function mayTryPublishStanding(opts: {
@@ -41,7 +41,6 @@ export function mayTryPublishStanding(opts: {
   reviewMode: boolean;
   activation: FrameActivation;
   workflowIds: readonly string[];
-  submitted: ReadonlySet<string>;
   inFlight: boolean;
 }): boolean {
   return (
@@ -50,18 +49,8 @@ export function mayTryPublishStanding(opts: {
     opts.activation.userActivation === true &&
     opts.activation.frameHasFocus &&
     opts.workflowIds.length > 0 &&
-    opts.workflowIds.every((id) => opts.submitted.has(id)) &&
     !opts.inFlight
   );
-}
-
-/**
- * Records the workflow a submit reply names, for `mayTryPublishStanding`. Only the host's own
- * submit bridges call this, with the server's reply: never a query result, never block input.
- */
-export function rememberSubmittedWorkflow(submitted: Set<string>, snapshot: unknown): void {
-  const id = (snapshot as { workflowId?: unknown } | null | undefined)?.workflowId;
-  if (typeof id === 'string' && id.length > 0) submitted.add(id);
 }
 
 /**

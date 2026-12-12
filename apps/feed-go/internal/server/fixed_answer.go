@@ -56,7 +56,9 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 	case nodeanswer.V1ModelsAuthedOnly:
 		return s.V1ModelsAnswerAuthOnly
 	case nodeanswer.V1ModelsOwnListUnauthorized:
-		return s.V1ModelsServeOwnList
+		// A scoped key's (V1ModelsServeOwnList) and a credential's that stands for no session
+		// (V1ModelsAnswerKeyOwnListNoSession): the same 401.
+		return s.V1ModelsServeOwnList || s.V1ModelsAnswerKeyOwnListNoSession
 	case nodeanswer.V1ModelsPageLimit:
 		return s.V1ModelsAnswerPageLimit
 	case nodeanswer.V1ModelsInputInvalid:

@@ -482,11 +482,13 @@ async function fetchArticleData(id: number): Promise<EntityData | null> {
 }
 
 async function fetchPostData(id: number): Promise<EntityData | null> {
-  // The post page's anonymous rule: getPostDetail's visibility, and its SSR 404 on Private.
+  // The post page's anonymous rule: getPostDetail's row visibility, and its 404 on a Private or
+  // ToS-removed post (`postDetailAccess` for a signed-out viewer).
   const post = await dbRead.post.findFirst({
     where: {
       id,
       availability: { not: Availability.Private },
+      tosViolation: false,
       ...getPostDetailVisibility(undefined),
     },
     select: {

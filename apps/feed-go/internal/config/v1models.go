@@ -123,6 +123,14 @@ type V1Models struct {
 	// (`v1-models-own-list-favorites-recently-added`). Needs FEED_GO_V1_MODELS_SERVE_OWN_LIST and
 	// FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED, which reads that sort at all (ValidateOwnList).
 	ServeOwnListRecent bool
+	// AnswerKeyOwnListNoSession is FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION (default off): on the
+	// PUBLIC `GET /api/v1/models` route, a query naming an own list from an API credential that stands for
+	// no session (a key with no ApiKey row decided as signed out with FEED_GO_V1_ANSWER_UNKNOWN_KEY, a
+	// banned user's full key, a token answered without a lookup) is decided as the handler decides it with
+	// no user: `favorites` or `hidden` named is its 401, `followed` alone the signed-out search (read with
+	// FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT); instead of handed back (`v1-models-key-own-list`).
+	// The credential is read only with FEED_GO_V1_MODELS_SERVE_CREDENTIAL; without it this is inert.
+	AnswerKeyOwnListNoSession bool
 	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE as its env schema reads it (`off`, `report` or
 	// `enforce`; unset, empty or any other value is `off`); RestScopeEnforceSet reports whether the
 	// variable is set at all, which ServeOwnList requires.
@@ -370,6 +378,13 @@ type V1Models struct {
 	// It reads the statement a reader's page already sends. Reached only for a signed-in viewer
 	// (FEED_GO_V1_MODELS_SERVE_SIGNED_IN).
 	ServeDescriptionOwner bool
+	// ServeBaseModelsEmpty is FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY, ServeFollowedSignedOut
+	// FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT and ServeFromPlatform FEED_GO_V1_MODELS_SERVE_FROM_PLATFORM
+	// (default off each): a lone empty `baseModels` read as no base model filter (else `v1-models-query`
+	// with a text query, `v1-models-base-models-empty` without), `followed` from a caller with no user answered as the signed-out search (else
+	// `v1-models-followed`), and `fromPlatform` computed with getModelsRaw's trainingStatus clause (else
+	// `v1-models-fromPlatform`). They read nothing a list request does not already read.
+	ServeBaseModelsEmpty, ServeFollowedSignedOut, ServeFromPlatform bool
 	// ServeIDsNumber is FEED_GO_V1_MODELS_SERVE_IDS_NUMBER and ServeQueryEncoding
 	// FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING (default off each): an `ids` part Number() reads as an
 	// int4 integer in another spelling, and a `%` not followed by two hex digits, read as the app reads
@@ -434,8 +449,10 @@ func LoadV1Models() V1Models {
 		ServeOwnList: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST", false),
 		// The favorites list sorted Recently Added (the CollectionItem join), with ServeOwnList.
 		ServeOwnListRecent: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT", false),
-		ImagesBearerAuth:   boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
-		ImagesServeBearer:  boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
+		// An own list from a credential that stands for no session: the handler's answer with no user.
+		AnswerKeyOwnListNoSession: boolEnv("FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION", false),
+		ImagesBearerAuth:          boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
+		ImagesServeBearer:         boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
 		// The images route's session cookies.
 		ImagesServeSession: boolEnv("FEED_GO_V1_IMAGES_SERVE_SESSION", false),
 		// The images route's `?token=` API keys (no Authorization header).
@@ -496,6 +513,10 @@ func LoadV1Models() V1Models {
 		ServePrice:            boolEnv("FEED_GO_V1_MODELS_SERVE_PRICE", false),
 		ServeDownloadable:     boolEnv("FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE", false),
 		ServeDescriptionOwner: boolEnv("FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER", false),
+		// A lone empty baseModels, followed with no user, fromPlatform.
+		ServeBaseModelsEmpty:   boolEnv("FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY", false),
+		ServeFollowedSignedOut: boolEnv("FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT", false),
+		ServeFromPlatform:      boolEnv("FEED_GO_V1_MODELS_SERVE_FROM_PLATFORM", false),
 		// Number()-spelled ids and lenient percent-decoding on the list; the `[id]` segment's schema.
 		ServeIDsNumber:     boolEnv("FEED_GO_V1_MODELS_SERVE_IDS_NUMBER", false),
 		ServeQueryEncoding: boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", false),

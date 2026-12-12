@@ -85,9 +85,10 @@ var Endpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, En
 
 // ShadowEndpoints are the endpoints a shadow sample is compared for (their shadow-mode series are
 // seeded): every one but site search, whose Node implementation is deleted (DESIGN.md §20.3), so
-// nothing samples it and its shadow endpoint and handler are gone. as-posts (§20.1) and v1-models-id
-// (§20.7) are not sampled either and their shadow endpoints are not mounted, but they stay listed
-// (their series seeded at 0) because their shadow handlers remain for the golden tests.
+// nothing samples it and its shadow endpoint and handler are gone. as-posts (§20.1), v1-models-id
+// (§20.7) and v1-images (§20.5) are not sampled either and their shadow endpoints are not mounted, but
+// they stay listed (their series seeded at 0) because their shadow handlers remain for the golden and
+// port tests.
 var ShadowEndpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointAssociated}
 
 // V1ImagesPath is the REST route the v1-images shadow describes.
@@ -733,6 +734,15 @@ type Server struct {
 	// user, and a scoped key's user, whose 401 follows RestScopeEnforce. Off, the route behaves exactly
 	// as before it existed.
 	V1ModelsServeOwnList bool
+	// V1ModelsAnswerKeyOwnListNoSession is FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION (default
+	// off): on the PUBLIC `GET /api/v1/models` route, a query naming an own list from an API credential
+	// that stands for no session (a key with no ApiKey row decided as signed out, a banned user's full
+	// key, a token getSessionFromBearerToken answers with no session) is decided as the handler decides
+	// it with no user (noSessionOwnList): `favorites` or `hidden` named is its 401, `followed` alone the
+	// signed-out search; instead of handed back (`v1-models-key-own-list`). A credential that stands
+	// for a user (a scoped key, an OAuth client's key) is still handed back. Off, the route behaves
+	// exactly as before it existed.
+	V1ModelsAnswerKeyOwnListNoSession bool
 	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE (`off`, `report` or `enforce`), read only by
 	// V1ModelsServeOwnList's scoped-key decision and ServeV1ImagesKeyScope's.
 	RestScopeEnforce string
