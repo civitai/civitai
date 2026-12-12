@@ -975,6 +975,7 @@ export function includesInappropriate(
   nsfw?: boolean
 ) {
   if (!input.prompt) return false;
+  const unstripped = input.prompt;
   input.prompt = input.prompt.replace(/'|\.|\-/g, '');
 
   const harmfulCombo = includesHarmfulCombinations(input.prompt);
@@ -991,7 +992,9 @@ export function includesInappropriate(
   }
 
   if (includesPoi(input.prompt)) return 'poi';
-  if (includesMinor(input.prompt, input.negativePrompt)) return 'minor';
+  if (includesMinorAge(unstripped).found || includesMinor(input.prompt, input.negativePrompt)) {
+    return 'minor';
+  }
   return false;
 }
 
@@ -1035,6 +1038,7 @@ function findInappropriateEnriched(
 ): InappropriateMatch[] {
   const hits: InappropriateMatch[] = [];
   if (!input.prompt) return hits;
+  const unstripped = input.prompt;
   input.prompt = input.prompt.replace(/'|\.|\-/g, '');
   const done = () => !collectAll;
 
@@ -1090,7 +1094,9 @@ function findInappropriateEnriched(
   }
 
   // Minor — check each sub-check individually to capture the matched word
-  const ageCheck = findMinorAge(input.prompt);
+  // Stripping hyphens joins "five-year-old" into one word the age patterns cannot read.
+  const unstrippedAge = findMinorAge(unstripped);
+  const ageCheck = unstrippedAge.found ? unstrippedAge : findMinorAge(input.prompt);
   if (ageCheck.found && ageCheck.age != null) {
     hits.push({
       type: 'minor',
