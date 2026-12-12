@@ -305,6 +305,41 @@ describe('shareQuant', () => {
     });
   });
 
+  it('takes the source from the live public files, never a deleted, replaced or private one', async () => {
+    const file = (id: number, over: Record<string, unknown> = {}) => ({
+      id,
+      type: 'Model',
+      metadata: { format: 'SafeTensor', fp: 'fp16' },
+      deletedAt: null,
+      replacedAt: null,
+      visibility: 'Public',
+      ...over,
+    });
+    const files = [
+      file(901, { deletedAt: new Date() }),
+      file(902, { replacedAt: new Date() }),
+      file(903, { visibility: 'Private' }),
+      file(SOURCE_FILE),
+    ];
+    dbMock.dbRead.modelFile.findMany.mockImplementation((async ({
+      where,
+    }: {
+      where: Record<string, unknown>;
+    }) =>
+      files.filter((f) =>
+        Object.entries(where).every(
+          ([k, v]) => k === 'modelVersionId' || (f as Record<string, unknown>)[k] === v
+        )
+      )) as never);
+    await h.prisma.$executeRawUnsafe(
+      `INSERT INTO "ModelFile" (id, "modelVersionId") VALUES (901, ${DOWNLOADABLE}), (902, ${DOWNLOADABLE}), (903, ${DOWNLOADABLE}) ON CONFLICT DO NOTHING`
+    );
+    quantWorkflow('wf-src');
+
+    const { id } = await share('wf-src');
+    expect(await row(id)).toMatchObject({ sourceFileId: SOURCE_FILE });
+  });
+
   it("refuses another user's workflow", async () => {
     quantWorkflow('wf-theirs', { ownerId: STRANGER });
 

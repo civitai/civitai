@@ -25,6 +25,7 @@ import {
 } from '~/shared/constants/quant-studio.constants';
 import { usageLimits } from '~/shared/constants/usage-limits';
 import { versionIdFromAir } from '~/shared/utils/air';
+import { ModelFileVisibility } from '~/shared/utils/prisma/enums';
 import type { SessionUser } from '~/types/session';
 
 /** The orchestrator keeps a quant for this long after it was last made or touched. */
@@ -92,8 +93,14 @@ export async function shareQuant({
   if (!(await mayDownloadModelVersion(modelVersionId, user)))
     throw forbidden('You cannot share quants of this model');
 
+  // The source is the file other users download: live and public.
   const files = await dbRead.modelFile.findMany({
-    where: { modelVersionId },
+    where: {
+      modelVersionId,
+      deletedAt: null,
+      replacedAt: null,
+      visibility: ModelFileVisibility.Public,
+    },
     select: { id: true, type: true, metadata: true },
   });
   const source = getPrimaryFile(
