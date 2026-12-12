@@ -220,13 +220,21 @@ describe('the failed-key throttle', () => {
     for (let i = 0; i < times; i++)
       await recordApiKeyAuthFailure({
         url: URL,
-        headers: { 'cf-connecting-ip': CLIENT },
+        headers: { 'cf-connecting-ip': CLIENT, 'cf-ray': 'test-ray' },
         socket: {},
       });
   };
 
   it('refuses an ordinary request from a throttled source, never a signed replay', async () => {
     await fail(IP_THRESHOLD);
+    // Positive control: the source IS throttled (the edge-attested address, cf-ray present).
+    expect(
+      await apiKeyAuthRefusal({
+        url: URL,
+        headers: { 'cf-connecting-ip': CLIENT, 'cf-ray': 'test-ray' },
+        socket: {},
+      })
+    ).toMatchObject({ bucket: 'ip' });
     dbMock.dbWrite.apiKey.findFirst.mockResolvedValue(liveRow(new Date(NOW)));
     expect(await authenticateRequestBearer(keyRequest('none'), KEY)).toBeNull();
     expect(await authenticateRequestBearer(keyRequest('forged'), KEY)).toBeNull();
@@ -240,13 +248,21 @@ describe('the failed-key throttle', () => {
       expect(await authenticateRequestBearer(keyRequest('signed'), KEY)).toBeNull();
     await new Promise((r) => setImmediate(r));
     expect(
-      await apiKeyAuthRefusal({ url: URL, headers: { 'cf-connecting-ip': CLIENT }, socket: {} })
+      await apiKeyAuthRefusal({
+        url: URL,
+        headers: { 'cf-connecting-ip': CLIENT, 'cf-ray': 'test-ray' },
+        socket: {},
+      })
     ).toBeNull();
     // Control: the same misses unsigned reach the threshold.
     for (let i = 0; i < IP_THRESHOLD; i++) await authenticateRequestBearer(keyRequest('none'), KEY);
     await vi.waitFor(async () =>
       expect(
-        await apiKeyAuthRefusal({ url: URL, headers: { 'cf-connecting-ip': CLIENT }, socket: {} })
+        await apiKeyAuthRefusal({
+          url: URL,
+          headers: { 'cf-connecting-ip': CLIENT, 'cf-ray': 'test-ray' },
+          socket: {},
+        })
       ).toMatchObject({ bucket: 'ip' })
     );
   });
