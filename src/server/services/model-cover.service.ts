@@ -402,11 +402,16 @@ async function afterCoverChange({
   systemReason?: string;
   tracker?: Tracker;
 }) {
-  const [{ queueComFaceRecheck }, { updateModelNsfwLevels }] = await Promise.all([
-    import('~/server/services/model-com-face-recheck.service'),
-    import('~/server/services/nsfwLevels.service'),
-  ]);
+  const [{ queueComFaceRecheck, rescanTextAfterFaceLoss }, { updateModelNsfwLevels }] =
+    await Promise.all([
+      import('~/server/services/model-com-face-recheck.service'),
+      import('~/server/services/nsfwLevels.service'),
+    ]);
   if (!isModerator && !systemReason && keepsFace) await queueComFaceRecheck(modelId);
+  // A system clear of the .com cover (the showcase sweep) takes away the face the text scan
+  // counted; nulling the column also hides it from the image jobs' cover-loss lookup.
+  if (systemReason && before.sfwCoverImageId != null && after.sfwCoverImageId == null)
+    await rescanTextAfterFaceLoss(modelId);
   // The .com cover feeds a mature model's level, which decides whether .com lists it.
   await updateModelNsfwLevels([modelId]);
   await modelsSearchIndex.queueUpdate([
