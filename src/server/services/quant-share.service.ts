@@ -9,6 +9,7 @@ import {
   internalOrchestratorClient,
 } from '~/server/services/orchestrator/client';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
+import { isQuantStudioOn } from '~/server/services/quant-studio.service';
 import { TRPCError } from '@trpc/server';
 import {
   isPrismaUniqueViolation,
@@ -158,8 +159,13 @@ export async function shareQuant({
   }
 }
 
-/** The quants listed on a version's page: ready ones first, newest first. */
-export async function getQuantShares(modelVersionId: number) {
+/**
+ * The quants listed on a version's page, ready ones first, newest first: none unless Quant Studio
+ * is on for the caller and they may download the version.
+ */
+export async function getQuantShares(modelVersionId: number, user: SessionUser | undefined) {
+  if (!user || !(await isQuantStudioOn(user))) return [];
+  if (!(await mayDownloadModelVersion(modelVersionId, user))) return [];
   const rows = await dbRead.quantShare.findMany({
     where: { modelVersionId, status: { in: ['available', 'expired'] } },
     orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],

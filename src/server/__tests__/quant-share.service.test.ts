@@ -88,6 +88,7 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
 
 import { getWorkflow } from '@civitai/orchestration-client';
 import {
+  getQuantShares,
   pickQuantDownload,
   removeQuantShare,
   setQuantShareStatus,
@@ -476,6 +477,41 @@ describe('shareQuant', () => {
       });
       expect(await rows()).toHaveLength(5);
     });
+  });
+});
+
+describe('getQuantShares', () => {
+  it('lists ready shares first, then expired, newest first, never a removed one', async () => {
+    const day = (n: number) => new Date(Date.now() - n * DAY_MS);
+    const older = await seedShare({ format: 'int8', workflowId: 'wf-a' });
+    const expired = await seedShare({ format: 'nf4', workflowId: 'wf-b', status: 'expired' });
+    const newer = await seedShare({ format: 'fp8', workflowId: 'wf-c' });
+    await seedShare({ format: 'int4', workflowId: 'wf-d', status: 'removed' });
+    await h.prisma.quantShare.update({ where: { id: older.id }, data: { createdAt: day(2) } });
+    await h.prisma.quantShare.update({ where: { id: newer.id }, data: { createdAt: day(1) } });
+
+    const listed = await getQuantShares(DOWNLOADABLE, sessionUser(SHARER));
+    expect(listed.map((q) => q.id)).toEqual([newer.id, older.id, expired.id]);
+  });
+
+  it('lists nothing to a caller Quant Studio is off for, or to nobody', async () => {
+    await seedShare();
+
+    expect(await getQuantShares(DOWNLOADABLE, sessionUser(UNFLAGGED))).toEqual([]);
+    expect(await getQuantShares(DOWNLOADABLE, undefined)).toEqual([]);
+    expect(await getQuantShares(DOWNLOADABLE, sessionUser(SHARER))).toHaveLength(1);
+  });
+
+  it('lists nothing on a version the caller may not download', async () => {
+    await h.prisma.$executeRawUnsafe(
+      `INSERT INTO "ModelVersion" (id, "modelId") VALUES (${GENERATION_ONLY}, 10) ON CONFLICT DO NOTHING`
+    );
+    await h.prisma.$executeRawUnsafe(
+      `INSERT INTO "ModelFile" (id, "modelVersionId") VALUES (502, ${GENERATION_ONLY}) ON CONFLICT DO NOTHING`
+    );
+    await seedShare({ modelVersionId: GENERATION_ONLY, sourceFileId: 502, workflowId: 'wf-gen' });
+
+    expect(await getQuantShares(GENERATION_ONLY, sessionUser(SHARER))).toEqual([]);
   });
 });
 
