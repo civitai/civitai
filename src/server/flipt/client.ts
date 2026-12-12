@@ -308,6 +308,8 @@ export enum FLIPT_FEATURE_FLAGS {
   // Within it, the retraction of hard-deleted urls' derived public copies. Ships dark; off, the
   // deletes are still recorded and retracted once it is on.
   CDN_ACCESS_RETRACT_HARD_DELETES = 'cdn-access-retract-hard-deletes',
+  // A deleted image's ingestion scan workflow is deleted with it. Ships dark.
+  IMAGE_DELETE_SCAN_WORKFLOW = 'image-delete-scan-workflow',
   // `update-nsfw-levels` re-rates the articles of an image deleted or blocked outside the editor
   // (JobQueueType.UpdateArticleImages). Off, or Flipt unreadable: those rows wait.
   ARTICLE_RERATE_ON_IMAGE_CHANGE = 'article-rerate-on-image-change',

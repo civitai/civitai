@@ -489,6 +489,9 @@ import {
 import { limitCreateTimeProbes, probeImageDimensions } from '~/server/services/image-dimensions';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import { getGenerationDisplayKeys } from '~/server/services/orchestrator/legacy-metadata-mapper';
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { deleteWorkflow } from '~/server/services/orchestrator/workflows';
+import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import {
   sanitizeProvenance,
   storedSourceImageIds,
@@ -1267,20 +1270,24 @@ async function deleteListedImages(
   // This call's own rows run no wider than the shared limit, so they never wait out their slot
   // behind each other; only other senders in the process can hold them back.
   const ownLimit = pLimit(MAX_IN_FLIGHT_RETRACTIONS);
+  const deletesScanWorkflows = await isFlipt(FLIPT_FEATURE_FLAGS.IMAGE_DELETE_SCAN_WORKFLOW);
   const keptForCase: number[] = [];
   const deleted = await Limiter({ batchSize: 100 }).process(uniq(ids), async (ids) => {
     // Read before the DELETE, which cascades `CollectionItem` and the report links and nulls
     // `User.profilePictureId`. Neither read throws.
     // The song's delete cascades its `Track` row, the only link to its cover.
-    const [covers, collections, profilePictureUserIds, reported] = await Promise.all([
-      readSongCovers(kyselyOver(dbWrite), ids),
-      getCollectionIdsForImages({ imageIds: ids, source: 'image-delete' }),
-      getProfilePictureUserIds(ids).catch(() => [] as number[]),
-      // Only an owner delete can keep an object. A failed read counts as reported, so it purges.
-      deletedById === undefined
-        ? new Set<number>()
-        : imagesWithOpenReports(ids).catch(() => new Set(ids)),
-    ]);
+    const [covers, collections, profilePictureUserIds, reported, scanWorkflows] = await Promise.all(
+      [
+        readSongCovers(kyselyOver(dbWrite), ids),
+        getCollectionIdsForImages({ imageIds: ids, source: 'image-delete' }),
+        getProfilePictureUserIds(ids).catch(() => [] as number[]),
+        // Only an owner delete can keep an object. A failed read counts as reported, so it purges.
+        deletedById === undefined
+          ? new Set<number>()
+          : imagesWithOpenReports(ids).catch(() => new Set(ids)),
+        deletesScanWorkflows ? readScanWorkflowIds(ids) : new Map<number, string>(),
+      ]
+    );
 
     const asked =
       !onlyWhere || 'toOperationNode' in onlyWhere ? onlyWhere : fromPrismaSql<boolean>(onlyWhere);
@@ -1338,11 +1345,87 @@ async function deleteListedImages(
       collections,
       profilePictureUserIds,
     });
+    // Not awaited, so the retraction below and the return never wait on the orchestrator.
+    void deleteScanWorkflows(rows, scanWorkflows);
 
     if (!retractPublicBlobs) return rows;
     return await retractFromStorage(rows, { retractPublicBlobs, retractionGate, ownLimit });
   });
   return { deleted, kept: keptForCase };
+}
+
+const SCAN_WORKFLOW_DELETE_TIMEOUT_MS = 10_000;
+// Module scope, not per batch: `Limiter` runs several batches at once.
+const scanWorkflowDeleteLimit = pLimit(5);
+
+/** Each image's ingestion scan workflow, read before the DELETE takes the row. */
+async function readScanWorkflowIds(ids: number[]): Promise<Map<number, string>> {
+  try {
+    // primary: read just before the same rows are deleted on the primary.
+    const rows = await kyselyOver(dbWrite)
+      .selectFrom('Image')
+      .select(['id', sql<string | null>`"scanJobs"->>'workflowId'`.as('workflowId')])
+      .where('id', 'in', ids)
+      .execute();
+    return new Map(rows.flatMap((row) => (row.workflowId ? [[row.id, row.workflowId]] : [])));
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'image-scan-workflow-delete',
+      message: 'could not read scan workflow ids',
+      imageIds: ids,
+      error: safeError(error),
+    });
+    return new Map();
+  }
+}
+
+/**
+ * Deletes the scan workflows of the rows the DELETE took, with the site's credential that created
+ * them. The rows are already committed as gone, so a failure is logged and never thrown.
+ */
+async function deleteScanWorkflows(rows: DeletedImageRow[], workflowIds: Map<number, string>) {
+  await Promise.all(
+    rows.flatMap(({ id }) => {
+      const workflowId = workflowIds.get(id);
+      if (!workflowId) return [];
+      // Before any await, so it is logged as soon as the delete has committed. A scheduled line
+      // with no outcome line is a delete that was lost (e.g. to a restart).
+      logToAxiom({
+        type: 'info',
+        name: 'image-scan-workflow-delete',
+        imageId: id,
+        workflowId,
+        outcome: 'scheduled',
+      });
+      return scanWorkflowDeleteLimit(async () => {
+        try {
+          await deleteWorkflow({
+            workflowId,
+            client: internalOrchestratorClient,
+            throwOnError: true,
+            signal: fetchTimeoutSignal(SCAN_WORKFLOW_DELETE_TIMEOUT_MS),
+          });
+          logToAxiom({
+            type: 'info',
+            name: 'image-scan-workflow-delete',
+            imageId: id,
+            workflowId,
+            outcome: 'deleted',
+          });
+        } catch (error) {
+          logToAxiom({
+            type: 'error',
+            name: 'image-scan-workflow-delete',
+            imageId: id,
+            workflowId,
+            outcome: 'failed',
+            error: safeError(error),
+          });
+        }
+      });
+    })
+  );
 }
 
 /**
