@@ -7,7 +7,9 @@ vi.mock('../env', () => ({ loadAuthEnv: h.loadAuthEnv }));
 import {
   isNavigationRequest,
   spokeAuthorize,
+  spokeAuthorizeUrl,
   spokeCallback,
+  spokeSwitchAccountUrl,
   spokeReauthResponse,
   spokeSessionCookies,
   withSetCookies,
@@ -177,6 +179,18 @@ describe('spokeAuthorize / spokeCallback', () => {
     expect(events).toEqual([]);
   });
 
+  it('forwards prompt=select_account to the hub, and nothing else', () => {
+    const promptOf = (q: string) =>
+      new URL(
+        spokeAuthorize(browser().get(`/api/auth/authorize?returnUrl=%2Freports${q}`)).headers.get(
+          'location'
+        )!
+      ).searchParams.get('prompt');
+    expect(promptOf('&prompt=select_account')).toBe('select_account');
+    expect(promptOf('')).toBeNull();
+    expect(promptOf('&prompt=none')).toBeNull();
+  });
+
   it('500s without a hub', () => {
     h.loadAuthEnv.mockReturnValue({});
     expect(spokeAuthorize(new Request(`${SELF}/api/auth/authorize`)).status).toBe(500);
@@ -320,5 +334,16 @@ describe('parallel sign-in tabs', () => {
     b.apply(done);
     expect(done.headers.get('location')).toBe('/b');
     expect(b.jar.get(HOST)).toBe(TOKEN);
+  });
+});
+
+describe('spokeAuthorizeUrl / spokeSwitchAccountUrl', () => {
+  it("starts this host's sign-in, with the chooser only for the switch link", () => {
+    expect(spokeAuthorizeUrl(`${SELF}/reports?x=1`)).toBe(
+      `${SELF}/api/auth/authorize?returnUrl=%2Freports%3Fx%3D1`
+    );
+    expect(spokeSwitchAccountUrl(`${SELF}/reports?x=1`)).toBe(
+      `${SELF}/api/auth/authorize?returnUrl=%2Freports%3Fx%3D1&prompt=select_account`
+    );
   });
 });

@@ -2,7 +2,7 @@
 // return-path rule) so client components never pull the main entry's server-only graph (session-registry →
 // @civitai/redis → node:net) into the browser bundle. It makes no hub calls: browsers reach account and switch
 // endpoints through their own app's same-origin /api/auth/* routes.
-export { hubLoginUrl, hubLogoutUrl, type HubLoginUrlOptions } from './providers';
+export { hubLoginUrl, hubLogoutUrl, switchAccountUrl, type HubLoginUrlOptions } from './providers';
 export * from './constants';
 export { safeReturnPath } from './return-path';
 export {
