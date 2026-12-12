@@ -3,6 +3,7 @@ import { IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useEffect, useState } from 'react';
 import { ModelCard } from '~/components/Cards/ModelCard';
+import { useIsMobile } from '~/hooks/useIsMobile';
 
 type LandingHeadingProps = {
   icon: React.ReactNode;
@@ -26,8 +27,9 @@ export function LandingHeading({ icon, title, subtitle, action }: LandingHeading
   );
 }
 
-// The narrowest width the compact ModelCard's chips, stats and title fit in.
-const cardWidth = 'w-[220px] shrink-0';
+// Phones: the narrowest width the compact ModelCard's chips, stats and title fit in. Desktop: one
+// feed column, so a shelf card is the size of the feed's cards below it.
+const cardWidth = 'w-[220px] shrink-0 md:w-[320px]';
 
 /** A row of model cards that scrolls sideways, with next/previous buttons on desktop. */
 function ShelfRow({ children }: { children: React.ReactNode }) {
@@ -56,9 +58,12 @@ function ShelfRow({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="relative">
+      {/* A sideways scroller clips vertically too. The row takes the gap above it and a gutter's
+          width to its left as padding, and declares that room, so a card's hat moves in to fit and
+          does not grow out of it on hover. */}
       <div
         ref={setNode}
-        className="flex gap-4 overflow-x-auto scrollbar-none max-sm:gap-3"
+        className="-ml-4 -mt-4 flex gap-4 overflow-x-auto pl-4 pt-4 scrollbar-none [--event-decoration-allowance-top:16px] [--event-decoration-allowance:16px] [--event-decoration-grow:1] max-sm:-mt-3 max-sm:gap-3 max-sm:pt-3 max-sm:[--event-decoration-allowance-top:12px]"
         role="list"
       >
         {children}
@@ -114,13 +119,14 @@ type LandingShelfProps = LandingHeadingProps & {
 };
 
 export function LandingShelf({ models, ...heading }: LandingShelfProps) {
+  const isCompact = useIsMobile({ type: 'media', breakpoint: 'md' });
   return (
     <section className="flex flex-col gap-4 max-sm:gap-3">
       <LandingHeading {...heading} />
       <ShelfRow>
         {models.map((model) => (
           <div key={model.id} className={cardWidth} role="listitem">
-            <ModelCard data={model} forceInView compact />
+            <ModelCard data={model} forceInView compact={isCompact} />
           </div>
         ))}
       </ShelfRow>

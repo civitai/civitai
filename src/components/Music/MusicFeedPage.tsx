@@ -19,7 +19,7 @@ import {
 } from '~/components/Music/MusicLandingSections';
 import { SongListProviders } from '~/components/Music/FeedSongList';
 import { MusicFeedFilters } from '~/components/Music/MusicFeedFilters';
-import { MusicSpotlight } from '~/components/Music/MusicSpotlight';
+import { SpotlightCardsSection } from '~/components/Landing/SpotlightCards';
 import { openMusicGenerator } from '~/components/Music/open-music-generator';
 import { SongCard } from '~/components/Music/SongCard';
 import { NoContent } from '~/components/NoContent/NoContent';
@@ -109,7 +109,7 @@ export function MusicFeedPage() {
                 {/* Client only: Recently played lives in this browser's storage, and the Featured
                     hero's layout depends on the viewport. */}
                 <IsClient>
-                  {isShown('featured') && <MusicSpotlight />}
+                  {isShown('featured') && <SpotlightCardsSection surface="Music" />}
                   {isShown('recent') && <RecentlyPlayedSection />}
                   {isShown('rising') && <RisingSection />}
                 </IsClient>

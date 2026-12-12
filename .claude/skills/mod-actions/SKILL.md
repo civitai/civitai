@@ -43,7 +43,7 @@ cp .claude/skills/mod-actions/.env.example .claude/skills/mod-actions/.env
 | `csam.mjs` | NCMEC/CSAM reporting | reports, stats, image-resources, create-report |
 | `shop.mjs` | Creator Shop | refund |
 | `blocklists.mjs` | Moderator blocklists | list, add, remove |
-| `spotlight.mjs` | /models and /music landing heroes | list, resolve, create, update, disable, delete |
+| `spotlight.mjs` | /models and /music landing heroes | `card` list, cover, create, update, enable, disable, delete |
 
 ---
 
@@ -358,45 +358,42 @@ prints it: profanity entries can carry `|` word-boundary marks.
 
 ## spotlight.mjs — /models and /music Landing Heroes
 
+Plain hero cards with no featured entity: a title, a hook, your own cover (image or video), an
+optional link for the whole card, up to 2 buttons, up to 3 colour badges and a panel colour. Each hero shows the first
+7 enabled cards of its surface that pass their checks; with none live the page shows no hero.
+
 ```bash
-node .claude/skills/mod-actions/spotlight.mjs list --surface Models|Music
-node .claude/skills/mod-actions/spotlight.mjs resolve --surface Models|Music --url <link> [--article]
-node .claude/skills/mod-actions/spotlight.mjs create --surface Models --title <text> --model <id> --cover <imageId> [--version <id>] [--article <id>] [--hook <text>] [--launch] [--writable]
-node .claude/skills/mod-actions/spotlight.mjs create --surface Music --title <text> --song <id> [--hook <text>] [--writable]
-node .claude/skills/mod-actions/spotlight.mjs update <id> [--title ...] [--cover <imageId>] ... [--writable]
-node .claude/skills/mod-actions/spotlight.mjs disable <id> [--writable]
-node .claude/skills/mod-actions/spotlight.mjs delete <id> [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card list --surface Models|Music [--json]
+node .claude/skills/mod-actions/spotlight.mjs card cover <file> --writable
+node .claude/skills/mod-actions/spotlight.mjs card create --surface Models --title <text> --cover <file|key> [--hook <text>] [--href <link>] [--buttons <json>] [--badges <json>] [--color <name>] [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card update <id> [--title ...] [--cover <file|key>] [--href <link>|null] ... [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card enable <id> [--updated-at <iso>] [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card disable <id> [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card delete <id> [--writable]
 ```
 
-| Command | R/W | Description |
-|---------|-----|-------------|
-| `list` | READ | Every row of a surface in order, live or not, with why a live row is skipped right now and its place on the hero (`heroPosition`) (`/api/mod/landing-spotlight/list`) |
-| `resolve` | READ | What a civitai link features and whether `create` would take it, with the reasons it would not (the write's and the hero's own checks); on Models the image ids `create` accepts as `--cover` (`landing-spotlight/resolve`) |
-| `create` | WRITE | Add a row first in order, disabled (`landing-spotlight/create`) |
-| `update <id>` | WRITE | Change a row; any change disables it (`landing-spotlight/update`) |
-| `disable <id>` | WRITE | Take a row out of the hero (`landing-spotlight/disable`) |
-| `delete <id>` | WRITE | Delete a disabled row (`landing-spotlight/delete`) |
-
-Run `resolve` before `create`: a link on any domain or its path (`/models/<id>[?modelVersionId=<id>]`,
-`/images/<id>` for a song, `/articles/<id>` with `--article`), and pick `--cover` from its list.
-Dry run unless `--writable`. `--surface` is required on `list`, `resolve` and `create`; a row keeps its surface.
-Each hero shows the first 7 enabled rows of its surface that pass its checks. Title ≤ 80 and hook ≤ 160
-characters, plain text.
-
-- **Models** (/models): the model must be published, public (not private, unlisted or marked mature)
-  and owned by the Civitai official account; the cover must be that account's published PG image on
-  the model, or one featured in its civitai.com showcase. An article must be published, scanned and SFW.
-- **Music** (/music): `--song` is the song's image id. Any creator's song, published, open to a
-  signed-out viewer, rated PG and not removed or blocked. The tile shows the song's own cover, so a
-  Music row takes no `--cover`, `--version`, `--article` or `--launch` (refused, on update too). The
-  hero is behind the `music` flag.
-
-An agent prepares rows; a person puts them live. Enabling, reordering and deleting a live row need a
-moderator's signed-in session, on the main app's `/moderator/spotlight` page: those routes refuse
-every API key and token. To take something down fast, `disable` it; signed-out pages can keep showing
-it for a few minutes (edge copy 180 s plus 30 s stale, then up to 60 s in a browser; the /music hero
-is not edge-cached, so only its 180 s server cache applies). The `models-landing` Flipt flag hides the
-/models hero, the `music` flag the /music one.
+- Dry run unless `--writable`. `--surface` is required on `card list` and `card create`; a card keeps
+  its surface. Title ≤ 80 and hook ≤ 160 characters, plain text.
+- `--cover <file>` uploads it with your key (image, or mp4/webm/mov) and uses it; `card cover` uploads
+  alone and prints the key. `--cover-id <id> --cover-url <url>` reuses an image a moderator or the
+  official account uploaded (any card's cover from `card list --json`).
+- Links (`--href`, each button's `href`): a site path such as `/models/123` (it resolves on the
+  viewer's domain) or an `https://` URL. Card link only, buttons only, both or neither all work.
+- `--buttons '[{"label":"Try it","href":"/generate","variant":"white","color":"dark"}]'` (≤ 2;
+  `variant` filled/light/outline/white, default first filled and second light; `color` a badge colour, default blue);
+  `--badges '[{"label":"New launch","color":"green"}]'` (≤ 3; colours: dark gray red pink grape
+  violet indigo blue cyan teal green lime yellow orange). Labels ≤ 24 characters. Each replaces the whole list.
+- `--color <name>`: the hero panel's colour while this card is on stage (one of the badge colours,
+  default indigo); the panel fades between cards' colours.
+- Every write prints the card with `live` and `skipReason` (`--json` for all of it). A new cover reads
+  `cover not scanned yet` until the scanner rates it; it can go live once it is rated PG.
+- Your key may create, edit and enable cards (`card enable` sends the version you reviewed; a card
+  changed since is refused). Any edit takes a card offline. Ordering, and deleting a live card, need
+  a moderator's signed-in session on the main app's `/moderator/spotlight` page. A 503 after `create`
+  names the saved card's id: `card update` it, do not create it again.
+- To take a card down fast, `card disable` it; signed-out pages can keep showing it for a few minutes
+  (edge copy 180 s plus 30 s stale, then up to 60 s in a browser). The `models-landing` Flipt flag
+  hides the /models hero, the `music` flag the /music one.
 
 ---
 

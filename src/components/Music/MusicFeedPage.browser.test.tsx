@@ -5,13 +5,12 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
-import type { SongSpotlightItem } from '~/server/schema/landing-spotlight.schema';
 import type * as Trpc from '~/utils/trpc';
+import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 
 const genreTags = vi.hoisted(() => ({ Pop: 11, Synthwave: 29 }));
 const landing = vi.hoisted(() => ({
   rising: [] as number[],
-  spotlight: [] as SongSpotlightItem[],
   imageReads: [] as { ids?: number[]; tags?: number[] }[],
   searchInputs: [] as { query: string; sort: string; tagIds?: number[] }[],
   searchIds: [] as number[],
@@ -24,6 +23,8 @@ const landing = vi.hoisted(() => ({
   settingsPending: false,
   risingQueried: false,
   spotlightQueried: false,
+  /** The cards `landingSpotlight.getCards` answers. */
+  cards: [] as SpotlightCardItem[],
 }));
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
@@ -41,12 +42,6 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       useQuery: () => {
         landing.risingQueried = true;
         return { data: landing.rising };
-      },
-    },
-    getSpotlightSongs: {
-      useQuery: () => {
-        landing.spotlightQueried = true;
-        return { data: landing.spotlight };
       },
     },
     searchSongs: {
@@ -73,9 +68,23 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
           : { data: { musicLanding: { hidden: landing.hidden } }, isSuccess: true },
     },
   };
+  const landingSpotlight = {
+    getCards: {
+      useQuery: () => {
+        landing.spotlightQueried = true;
+        return { data: landing.cards };
+      },
+    },
+  };
   const trpc = new Proxy(stubbed, {
     get: (target, key) =>
-      key === 'image' ? image : key === 'user' ? user : Reflect.get(target, key),
+      key === 'image'
+        ? image
+        : key === 'user'
+        ? user
+        : key === 'landingSpotlight'
+        ? landingSpotlight
+        : Reflect.get(target, key),
   });
   return { ...actual, trpc };
 });
@@ -155,6 +164,7 @@ import { FiltersProvider, getInitialLocalStorageValues } from '~/providers/Filte
 import { useGenerationGraphStore } from '~/store/generation-graph.store';
 import { useGenerationPanelStore } from '~/store/generation-panel.store';
 import { useMusicPlayerStore } from '~/store/music-player.store';
+import { Context, createContentSettingsStore } from '~/providers/BrowserSettingsProvider';
 import { SEARCH_POLICY_MESSAGE } from '~/shared/constants/search-refusal.constants';
 
 const render = () =>
@@ -169,7 +179,6 @@ const lastReplace = () => vi.mocked(Router.replace).mock.calls.at(-1)?.[0] as { 
 
 beforeEach(() => {
   landing.rising = [];
-  landing.spotlight = [];
   landing.imageReads = [];
   landing.searchInputs = [];
   landing.searchIds = [];
@@ -181,6 +190,7 @@ beforeEach(() => {
   landing.settingsPending = false;
   landing.risingQueried = false;
   landing.spotlightQueried = false;
+  landing.cards = [];
   useMusicPlayerStore.setState({ recentlyPlayed: [], recordsRecentlyPlayed: true });
   localStorage.clear();
   Router.query = {};
@@ -262,6 +272,56 @@ describe('the landing sections', () => {
     await expect.element(page.getByRole('heading', { name: 'Rising this week' })).toBeVisible();
     expect(landing.imageReads.find((read) => read.ids?.includes(7))?.tags).toBeUndefined();
     await expect.element(page.getByTestId('feed')).toHaveAttribute('data-tags', '29');
+  });
+});
+
+describe('the Featured hero', () => {
+  const card: SpotlightCardItem = {
+    id: 3,
+    title: 'Music is live',
+    hook: 'Make a song in the generator',
+    href: '/music',
+    buttons: [{ label: 'Make a song', href: '/generate' }],
+    badges: [{ label: 'Beta', color: 'orange' }],
+    cover: {
+      id: 9,
+      url: 'cover',
+      type: 'image',
+      width: 512,
+      height: 512,
+      hash: null,
+      metadata: null,
+    },
+  };
+
+  // The card covers read the viewer's content settings, which the app provides above the page.
+  const settings = createContentSettingsStore({ autoplayGifs: false } as Parameters<
+    typeof createContentSettingsStore
+  >[0]);
+  const renderWithSettings = () =>
+    renderWithProviders(
+      <Context.Provider value={settings}>
+        <FiltersProvider>
+          <MusicFeedPage />
+        </FiltersProvider>
+      </Context.Provider>
+    );
+
+  test('with a live card, shows the card', async () => {
+    landing.cards = [card];
+    await renderWithSettings();
+    await expect.element(page.getByRole('heading', { name: 'Music is live' })).toBeVisible();
+    await expect.element(page.getByText('Beta')).toBeVisible();
+    await expect
+      .element(page.getByRole('link', { name: 'Make a song' }))
+      .toHaveAttribute('href', '/generate');
+  });
+
+  test('with no live card, shows no hero', async () => {
+    await render();
+    await expect.element(page.getByRole('heading', { name: 'All music' })).toBeVisible();
+    expect(landing.spotlightQueried).toBe(true);
+    expect(document.querySelector('[data-testid="spotlight-hero"]')).toBeNull();
   });
 });
 

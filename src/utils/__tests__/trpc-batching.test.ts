@@ -435,8 +435,8 @@ describe('CACHEABLE_PROCEDURES stays in sync with the routers (batch-skip guard)
   };
 
   /**
-   * Middlewares defined as top-level consts in the same router file, so a bare
-   * `.use(someMiddleware)` can be resolved to its body.
+   * Middlewares defined as top-level consts in the same router file (or exported from
+   * `middleware.trpc.ts`), so a bare `.use(someMiddleware)` can be resolved to its body.
    *
    * A router may express the authed opt-out in a bespoke middleware rather than via
    * `noEdgeCache` — `model.router.ts`'s `skipEdgeCache` sets `ctx.cache.skip` from
@@ -448,7 +448,7 @@ describe('CACHEABLE_PROCEDURES stays in sync with the routers (batch-skip guard)
     const lines = content.split('\n');
     const out: Record<string, string> = {};
     lines.forEach((line, i) => {
-      const m = /^const (\w+) = middleware\(/.exec(line);
+      const m = /^(?:export )?const (\w+) = middleware\(/.exec(line);
       if (!m) return;
       let end = i;
       while (end < lines.length && !/^\}\);/.test(lines[end])) end++;
@@ -505,6 +505,11 @@ describe('CACHEABLE_PROCEDURES stays in sync with the routers (batch-skip guard)
 
   it('matches the statically-derived cacheable-for-authed set exactly', () => {
     const fileToKey = buildFileToKey();
+    // Shared middlewares a router imports (`edgeCacheSignedOutOnly`); a local one of the same
+    // name wins below, as it would in the router's own scope.
+    const shared = localMiddlewares(
+      stripTsComments(readFileSync(join(process.cwd(), 'src/server/middleware.trpc.ts'), 'utf8'))
+    );
     const derived = new Set<string>();
     const missingKey: string[] = [];
 
@@ -519,7 +524,7 @@ describe('CACHEABLE_PROCEDURES stays in sync with the routers (batch-skip guard)
         missingKey.push(file);
         continue;
       }
-      const locals = localMiddlewares(content);
+      const locals = { ...shared, ...localMiddlewares(content) };
       for (const { name, block } of procedureBlocks(content)) {
         if (!block.includes('edgeCacheIt(')) continue;
         // opts out of edge cache for authed (or everyone) => not cacheable-for-authed.

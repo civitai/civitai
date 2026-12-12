@@ -533,6 +533,7 @@ export interface CryptoTransaction {
 export interface User {
   id: number;
   landingSpotlights?: LandingSpotlight[];
+  landingSpotlightCards?: LandingSpotlightCard[];
   name: string | null;
   username: string | null;
   email: string | null;
@@ -1739,6 +1740,7 @@ export interface PostMetric {
 export interface Image {
   id: number;
   landingSpotlights?: LandingSpotlight[];
+  landingSpotlightCards?: LandingSpotlightCard[];
   pHash: bigint | null;
   name: string | null;
   url: string;
@@ -8025,6 +8027,25 @@ export interface LandingSpotlight {
   articleId: number | null;
   article?: Article | null;
   isLaunch: boolean;
+  enabled: boolean;
+  createdById: number | null;
+  createdBy?: User | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface LandingSpotlightCard {
+  id: number;
+  surface: LandingSpotlightSurface;
+  position: number;
+  title: string;
+  hook: string | null;
+  coverImageId: number | null;
+  coverImage?: Image | null;
+  href: string | null;
+  buttons: JsonValue;
+  badges: JsonValue;
+  color: string;
   enabled: boolean;
   createdById: number | null;
   createdBy?: User | null;

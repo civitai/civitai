@@ -4406,6 +4406,34 @@ export type LandingSpotlight = {
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
 };
+export type LandingSpotlightCard = {
+  id: Generated<number>;
+  surface: LandingSpotlightSurface;
+  position: number;
+  title: string;
+  hook: string | null;
+  coverImageId: number | null;
+  /**
+   * A site path or an https URL; null when only the buttons link.
+   */
+  href: string | null;
+  /**
+   * [{ label, href }], at most 2: the first renders primary.
+   */
+  buttons: Generated<unknown>;
+  /**
+   * [{ label, color }], at most 3; color is a Mantine theme colour name.
+   */
+  badges: Generated<unknown>;
+  /**
+   * The Stage panel's colour, a Mantine theme colour name (SPOTLIGHT_COLORS), checked in code.
+   */
+  color: Generated<string>;
+  enabled: Generated<boolean>;
+  createdById: number | null;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Timestamp;
+};
 export type Leaderboard = {
   id: string;
   index: number;
@@ -7773,6 +7801,7 @@ export type DB = {
   KnightsVote: KnightsVote;
   KnightsYesNoReference: KnightsYesNoReference;
   LandingSpotlight: LandingSpotlight;
+  LandingSpotlightCard: LandingSpotlightCard;
   Leaderboard: Leaderboard;
   LeaderboardResult: LeaderboardResult;
   License: License;
