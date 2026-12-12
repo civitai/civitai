@@ -71,6 +71,9 @@ type Deps struct {
 	DB       Querier
 	Cache    *QueryCache
 	Hydrator Hydrator
+	// Model3Ds answers which 3D models a viewer may reach by id, for a feed scoped to one
+	// (model3dServed). Not Hydrator: a go-first probe replaces that, and must still resolve this.
+	Model3Ds Model3DVisibility
 	Gallery  *GalleryStore
 	Addons   *AddonSource
 	// Feed is the feed service; nil = not configured (index-path requests fall back).
@@ -357,6 +360,11 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		if viewer.ID == 0 || !found || owner != viewer.ID {
 			return empty, nil
 		}
+	}
+	if served, err := model3dServed(ctx, d.Model3Ds, in.Model3DID, viewer); err != nil {
+		return nil, err
+	} else if !served {
+		return empty, nil
 	}
 
 	// Model-gallery gates: settings, the held level of minor / SFW-only models, taken-down and owner-only models.

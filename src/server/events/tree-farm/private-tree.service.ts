@@ -2,7 +2,7 @@ import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   CHARGE_LOCKED_READ,
@@ -26,6 +26,7 @@ import {
   isPlacementSuspended,
 } from '~/server/services/placement-moderation.service';
 import { generateCleanCode } from '~/server/utils/clean-code';
+import { createTtlMemo } from '~/server/utils/ttl-memoize';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import {
@@ -39,13 +40,12 @@ import {
 import { skyBandAt } from '~/shared/utils/north-pole-time';
 import { utcDayStartSql } from './ornament-row';
 import { assertCanPlayTreeFarm } from './tree-farm.service';
+import { getPrivatePlantsPerDay } from './tuning';
 
 const EVENT = TREE_FARM_2026_EVENT;
 
 /** The sponsor plus 19 invited, one ornament each fills the tree. */
 export const PRIVATE_TREE_MEMBER_CAP = TREE_CAPACITY;
-/** Tuning value: plants a day across all players, so private trees never starve the public line. */
-export const PRIVATE_PLANTS_PER_DAY = 50;
 /** Ready trees of the current band kept for the line: a plant is refused at or under this. */
 export const PRIVATE_PLANT_RESERVE = BUFFER_LOW_AT + 3;
 /** 16 characters of a 32-character alphabet: 80 bits, so a link can't be guessed. */
@@ -81,6 +81,26 @@ const readyInBandSql = (band: string) => Prisma.sql`
   WHERE event = ${EVENT} AND status = 'ready' AND band = ${band}
 `;
 
+const privatePlantedTodaySql = Prisma.sql`
+  SELECT COUNT(*)::int FROM "EventTree"
+  WHERE event = ${EVENT} AND kind = 'private' AND "plantedAt" >= ${utcDayStartSql}
+`;
+
+/** Whether today's private plants have reached the cap. Display only: assertCanPlant is the gate. */
+export async function isPrivateFarmFullToday(
+  db: Pick<typeof dbWrite, '$queryRaw'> = dbWrite
+): Promise<boolean> {
+  const [row] = await db.$queryRaw<
+    { today: number }[]
+  >`SELECT (${privatePlantedTodaySql}) AS today`;
+  return (row?.today ?? 0) >= (await getPrivatePlantsPerDay());
+}
+
+// The same answer for every viewer, so one replica count per pod per TTL.
+const farmFullMemo = createTtlMemo(() => isPrivateFarmFullToday(dbRead), 30_000);
+/** The plant dialog's read. A failed count shows the farm open; the plant is still checked. */
+export const getPrivateFarmFull = () => farmFullMemo().catch(() => false);
+
 /**
  * Every refusal a plant can meet, checked before the charge and again inside the claim. Two claims
  * in flight at once can both pass the daily count (a tuning cap, so that overshoot is accepted);
@@ -95,12 +115,11 @@ async function assertCanPlant(
     SELECT
       EXISTS (SELECT 1 FROM "EventTree" WHERE "sponsorId" = ${userId}
               AND status IN ('private_open', 'private_full')) AS active,
-      (SELECT COUNT(*)::int FROM "EventTree"
-       WHERE event = ${EVENT} AND kind = 'private' AND "plantedAt" >= ${utcDayStartSql}) AS today,
+      (${privatePlantedTodaySql}) AS today,
       (${readyInBandSql(band)}) AS ready
   `;
   if (state?.active) throw throwBadRequestError('You already have a tree growing');
-  if ((state?.today ?? 0) >= PRIVATE_PLANTS_PER_DAY)
+  if ((state?.today ?? 0) >= (await getPrivatePlantsPerDay()))
     throw throwBadRequestError('The farm has planted all it can today. Try again tomorrow');
   if ((state?.ready ?? 0) <= PRIVATE_PLANT_RESERVE)
     throw throwBadRequestError('No saplings are ready right now. Try again in a few minutes');

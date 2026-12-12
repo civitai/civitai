@@ -144,7 +144,12 @@ export const serverSchema = z
     // store before the call is admitted uncounted. The store answers in well under a millisecond;
     // this covers stalls on the calling side. Capped at the log-only deadline (1000 ms): log-only
     // counts run off the request path, and a larger value would only hold signed-in calls longer.
-    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce.number().int().positive().max(1000).default(500),
+    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(1000)
+      .default(500),
     // Process-wide breakers for the hot request-path reads (redis/sys-read-breaker.ts): one shared by the
     // reads that opt in with withSysReadBreaker, and one for the session revocation read alone
     // (withRevocationReadBreaker); these three settings apply to both. After THRESHOLD consecutive failed
@@ -564,8 +569,8 @@ export const serverSchema = z
     // fallback to WEBHOOK_TOKEN has to stay. (Named for the value, not for the direction of any one
     // caller: it is one secret, and the sibling jobs that call in already use this name.)
     MOD_INBOUND_TOKEN: z.string().optional(),
-    // Signs this app's moderator-app calls; the moderator app requires the signature on actions that
-    // name an acting moderator once it holds the same key.
+    // Signs this app's moderator-app calls; the moderator app refuses actions that name an acting
+    // moderator unless they carry it. Unset here, those calls fail.
     MOD_ACTOR_SIGNING_KEY: z.string().optional(),
     // The moderator app's scoped credential for the public takedown request actions only. Unset, the
     // /requests pages say the forms are unavailable.
@@ -757,8 +762,6 @@ export const serverSchema = z
     // The search service in front of Qdrant, behind semantic image search. Unset = the search page errors.
     SEARCH_SERVICE_URL: z.url().optional(),
     SEARCH_SERVICE_TOKEN: z.string().optional(),
-    // Set privately; see search-upload-gate.ts.
-    SEARCH_UPLOAD_FACE_ANIME_MIN: z.string().optional(),
     // Entities whose search updates are forwarded to "Outbox" for the semantic search sync, e.g.
     // "Article,Comic". Unset = none. Comic needs its OutboxEntity value applied first.
     SEARCH_OUTBOX_FORWARD: commaDelimitedStringArray().default([]),

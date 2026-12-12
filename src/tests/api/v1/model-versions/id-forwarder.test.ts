@@ -158,8 +158,8 @@ describe('GET /api/v1/model-versions/[id] through the forwarder', () => {
     expect(got.header('vary')).toBe('Authorization');
   });
 
-  // The Go route reads no credential today (v1modelversions.go: any Authorization header or non-empty
-  // `token` is its bearer-token hand-back); the forwarder still sends it as received, never drops it.
+  // The Go route decides the credential itself (FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL,
+  // v1ModelVersionsCaller): the forwarder sends it as received, never drops it.
   it('forwards an Authorization header as sent', async () => {
     go.answer = goServed();
     const got = await call({ headers: { authorization: 'Bearer k-models-read' } });

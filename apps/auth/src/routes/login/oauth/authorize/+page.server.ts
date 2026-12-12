@@ -160,6 +160,8 @@ export const load: PageServerLoad = async ({ url, locals, cookies, setHeaders })
     defaultBuzzLimitNotice,
     offline,
     params: formParams,
+    // Approve names the account shown, so a hub session switched in another tab meanwhile is caught.
+    account: locals.user.id,
     accounts,
     selectAccount,
     // For select_account: the login page's add-account mode, returning here once the new account is

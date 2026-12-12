@@ -131,6 +131,7 @@ func TestServeInfiniteHatTurfIgnored(t *testing.T) {
 	serve := func(m map[string]any, req InfiniteRequest) ([]string, string) {
 		t.Helper()
 		f := newInfFixture(t)
+		f.hydrator.model3d = model3dGate{4: true}
 		in, err := ParseInfiniteWith(m, InfinitePorts{HatTurfIgnored: true})
 		if err != nil {
 			t.Fatalf("parse %v: %v", m, err)

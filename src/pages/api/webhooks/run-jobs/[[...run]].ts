@@ -242,6 +242,7 @@ import { crucibleEntryAcceptedJob } from '~/server/jobs/crucible-entry-accepted'
 import { crucibleThemeReviewJob } from '~/server/jobs/crucible-theme-review';
 import { crucibleStartingImageReviewJob } from '~/server/jobs/crucible-starting-image-review';
 import { prizeAutoPayJob } from '~/server/jobs/prize-autopay';
+import { quantShareSweepJob } from '~/server/jobs/quant-share-sweep';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { createLogger } from '~/utils/logging';
 import { booleanString } from '~/utils/zod-helpers';
@@ -472,6 +473,7 @@ export const jobs: Job[] = [
   crucibleThemeReviewJob,
   crucibleStartingImageReviewJob,
   prizeAutoPayJob,
+  quantShareSweepJob,
   pushSubscriptionCleanupJob,
 ];
 

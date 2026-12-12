@@ -674,6 +674,7 @@ model User {
   gameFrameGames          GameFrameGame[]
   giftLinksCreated        ModelVersionGiftLink[]
   giftRedemptions         ModelVersionGiftRedemption[]
+  quantShares               QuantShare[]
 
   @@index([deletedAt])
   /// Partial in the database (WHERE "bannedAt" IS NOT NULL), as it exists in prod; Prisma cannot
@@ -1395,6 +1396,7 @@ model ModelVersion {
   monetization            ModelVersionMonetization?
   metrics                 ModelVersionMetric[]
   files                   ModelFile[]
+  quantShares             QuantShare[]
   runStrategies           RunStrategy[]
   engagements             ModelVersionEngagement[]
   downloads               DownloadHistory[]
@@ -1559,6 +1561,7 @@ model ModelFile {
   scanRequestedAt   DateTime?
   rawScanResult     Json?
   hashes            ModelFileHash[]
+  quantShares       QuantShare[]
   metadata          Json?
   headerData        Json?
   // + a partial index on its retry markers, added via raw SQL migration
@@ -1570,6 +1573,35 @@ model ModelFile {
   deletedAt         DateTime?
 
   @@index([modelVersionId], type: Hash)
+}
+
+/// A quantized copy of a model file that a user shared on the source version's page. A pointer to
+/// the orchestrator's file, never a copy. One live row per (sourceFileId, format): a partial unique
+/// index in the migration.
+model QuantShare {
+  id             Int          @id @default(autoincrement())
+  modelVersionId Int
+  modelVersion   ModelVersion @relation(fields: [modelVersionId], references: [id], onDelete: Cascade)
+  sourceFileId   Int
+  sourceFile     ModelFile    @relation(fields: [sourceFileId], references: [id], onDelete: Cascade)
+  format         String
+  /// Who shared it.
+  userId         Int
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workflowId     String
+  /// The orchestrator blob key (`model-quantization-v{N}-{sha256}-{format}`).
+  blobKey        String
+  sizeKB         Float
+  /// available | expired | removed
+  status         String       @default("available")
+  /// When the file is next due a re-check: the quant's completion, or the last check that found it, plus BLOB_TTL_DAYS.
+  expiresAt      DateTime?
+  checkedAt      DateTime?
+  createdAt      DateTime     @default(now())
+  removedAt      DateTime?
+  removedBy      Int?
+
+  @@index([modelVersionId, status])
 }
 
 model File {

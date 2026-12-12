@@ -377,7 +377,7 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(recentModelsShelfSchema)
     .query(getRecentShelfHandler),
-  getAllPagedSimple: publicProcedure
+  getAllPagedSimple: moderatorProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getAllModelsSchema.extend({ cursor: z.never().optional() }))
     .use(
@@ -549,7 +549,7 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(setModelsCategorySchema)
     .mutation(({ input, ctx }) => setModelsCategory({ ...input, userId: ctx.user?.id })),
-  findResourcesToAssociate: protectedProcedure
+  findResourcesToAssociate: moderatorProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(findResourcesToAssociateSchema)
     .query(findResourcesToAssociateHandler),

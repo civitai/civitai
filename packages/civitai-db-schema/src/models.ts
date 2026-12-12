@@ -786,6 +786,7 @@ export interface User {
   gameFrameGames?: GameFrameGame[];
   giftLinksCreated?: ModelVersionGiftLink[];
   giftRedemptions?: ModelVersionGiftRedemption[];
+  quantShares?: QuantShare[];
 }
 
 export interface CustomerSubscription {
@@ -1206,6 +1207,7 @@ export interface ModelVersion {
   monetization?: ModelVersionMonetization | null;
   metrics?: ModelVersionMetric[];
   files?: ModelFile[];
+  quantShares?: QuantShare[];
   runStrategies?: RunStrategy[];
   engagements?: ModelVersionEngagement[];
   downloads?: DownloadHistory[];
@@ -1295,6 +1297,7 @@ export interface ModelFile {
   scanRequestedAt: Date | null;
   rawScanResult: JsonValue | null;
   hashes?: ModelFileHash[];
+  quantShares?: QuantShare[];
   metadata: JsonValue | null;
   headerData: JsonValue | null;
   tensorSummary: JsonValue | null;
@@ -1302,6 +1305,26 @@ export interface ModelFile {
   dataPurged: boolean;
   replacedAt: Date | null;
   deletedAt: Date | null;
+}
+
+export interface QuantShare {
+  id: number;
+  modelVersionId: number;
+  modelVersion?: ModelVersion;
+  sourceFileId: number;
+  sourceFile?: ModelFile;
+  format: string;
+  userId: number;
+  user?: User;
+  workflowId: string;
+  blobKey: string;
+  sizeKB: number;
+  status: string;
+  expiresAt: Date | null;
+  checkedAt: Date | null;
+  createdAt: Date;
+  removedAt: Date | null;
+  removedBy: number | null;
 }
 
 export interface File {

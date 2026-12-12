@@ -14,9 +14,9 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
  * becomes once its Node implementation is deleted. Wired: `image.getImagesAsPostsInfinite`
  * (image.router.ts, tRPC), `model.getAll` (`callFeedGoForwardTrpc`, model.router.ts, tRPC), site
  * search (`src/pages/api/search/[...path].ts`, REST), `GET /api/v1/models/[id]`
- * (`src/pages/api/v1/models/[id].ts`, REST) and `GET /api/v1/model-versions/[id]`
- * (`src/pages/api/v1/model-versions/[id].ts`, REST). Each other route's deletion PR wires its own
- * handler to it.
+ * (`src/pages/api/v1/models/[id].ts`, REST), `GET /api/v1/images` (`src/pages/api/v1/images/index.ts`,
+ * REST) and `GET /api/v1/model-versions/[id]` (`src/pages/api/v1/model-versions/[id].ts`, REST). Each
+ * other route's deletion PR wires its own handler to it.
  *
  * Once a route's Node code is gone, the Go service answers that route's public requests itself and,
  * for that route, never hands one back (`FEED_GO_HANDBACK_OFF`): what it cannot answer is its own 503.
@@ -107,7 +107,10 @@ export type FeedGoForwardRestRoute = keyof typeof FEED_GO_FORWARD_REST_ROUTES;
  * (apps/feed-go/internal/auth/bearer.go): `v1-models-id`'s Node handler reads only the header, and its
  * Go `DetailCredential` reads no query, so converting there would turn a token Node ignores into a Go
  * fallback (its deleted Node handler, too, read none: the Go route answers a `?token=` request as any
- * caller's while FEED_GO_V1_BEARER_AUTH is on, which must stay on).
+ * caller's while FEED_GO_V1_BEARER_AUTH is on, which must stay on). `v1-images` is not listed either:
+ * its Go route reads `?token=` itself (FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN, which must stay on) and
+ * keeps it in `metadata.nextPage`, as Node's handler did, so converting it would drop the token from
+ * the next page's URL.
  *
  * - `site-search`: its route is `MixedAuthEndpoint`, whose session read (getApiAuthSession →
  *   getServerAuthSession → readRequestBearerToken) takes `?token=` when there is no Authorization
@@ -116,10 +119,10 @@ export type FeedGoForwardRestRoute = keyof typeof FEED_GO_FORWARD_REST_ROUTES;
  *   and hands a `?token=` alone back (`bearer-query-token`).
  *
  * Not `v1-model-versions`: its Node handler was `MixedAuthEndpoint` and read `?token=` as the
- * credential, but its Go route (v1modelversions.go) reads no credential at all: an Authorization
- * header of any value and a non-empty `token` are both its `bearer-token` hand-back. Converting would
- * only move the token from the query to the header, the same hand-back, so the query is forwarded as
- * received until a credential port names how the Go route reads it.
+ * credential, and its Go route reads it the same way itself (FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL,
+ * v1ModelVersionsCaller: readRequestBearerToken's order, the Authorization header else the first
+ * non-empty `?token=`, through the list's key reading). So the query is forwarded as received; a
+ * conversion would only move the token where the Go route already finds it.
  */
 export const FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES: ReadonlySet<FeedGoForwardRestRoute> = new Set(
   ['site-search']

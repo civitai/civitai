@@ -3,7 +3,7 @@
 One JSON file per request shape: `as-posts/` for `image.getImagesAsPostsInfinite`, `infinite/` for
 `image.getInfinite`, `v1-images/` for `GET /api/v1/images`, `model-getall/` for `model.getAll`,
 `v1-models/` for `GET /api/v1/models` and `/api/v1/models/[id]` (that directory has its own format and
-harness: see "v1-models" below), and `metrics/populate.json` for the image metric-hash miss path
+harness: see "v1-models" below), `v1-model-versions/visibility.json` for `GET /api/v1/model-versions/[id]`'s caller x version visibility (written by `gen-v1-model-versions.mjs`, its `expect` required of the real handler by the app's `private-visibility.test.ts` until that handler's deletion, a frozen record since, and of feed-go by `internal/v1models/modelversion_golden_test.go`), and `metrics/populate.json` for the image metric-hash miss path
 (see "metrics" below).
 `internal/server/golden_test.go` loads every file, builds a real `*Server`
 over in-memory fakes (`internal/testkit`) holding exactly what the fixture records, computes the
@@ -608,6 +608,10 @@ read's connection and the cache cluster (the builder's fetch for this cache is t
 script's header). `src/server/__tests__/feed-go-user-creator.test.ts` runs both again through the real
 cache builder over the shared redis mock. `internal/server/usercreator_golden_test.go` holds feed-go to
 the hit's bytes from the same entry, and to the named hand-back for the moderator and username cases.
+The fill is recorded too (`fill.packed`: the entry's bytes at the file's `cachedAt`; `fill.superjsonBody`
+and `fill.devalueBody`: Node's answer to the miss; `cache`: the real `createUserCreatorCache` options),
+and `internal/server/usercreator_fill_test.go` holds feed-go's own fill (DESIGN.md §26.6) to the
+statements, bodies and entry bytes, and its username lookup to the username cases.
 The `signed-out` case (no session, the model page's `{ id }` input) is the page prefetch the SSR serve
 endpoint serves (DESIGN.md §26.5) and the public route hands back; its answer is the same as a signed-in
 viewer's, which the generator records rather than assumes.

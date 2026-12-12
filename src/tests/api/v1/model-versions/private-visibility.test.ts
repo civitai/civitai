@@ -158,6 +158,10 @@ function expectNoVisibilityFields(body: any) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks keeps a mockImplementation: reset the statement mock so no case's fake outlives it,
+  // back to db.mock's own default (an empty result).
+  dbMock.dbRead.$queryRaw.mockReset();
+  dbMock.dbRead.$queryRaw.mockImplementation((async () => []) as never);
   session.user = undefined;
   dbMock.dbRead.model.findMany.mockResolvedValue([]);
 });

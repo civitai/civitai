@@ -2,6 +2,8 @@ import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { switchToLinkedAccount } from '$lib/server/auth/account-switch';
 import { readUserId } from '$lib/server/auth/request';
+import { isInternalRequest } from '$lib/server/auth/internal';
+import { issueFollowTicket, onHubCookieSite } from '$lib/server/auth/switch-follow';
 
 // POST /api/auth/switch — DEVICE-LEVEL account switch. Authorized by BOTH (a) an ACTIVE session
 // (locals.user — you can only switch while signed in) AND (b) the membership rule in switchToLinkedAccount.
@@ -15,12 +17,27 @@ export const POST: RequestHandler = async (event) => {
   const deviceId = locals.deviceId;
   if (!deviceId) error(401, 'no device');
 
+  const follow = isInternalRequest(request) ? await readFollow(request) : false;
   const userId = await readUserId(request);
 
   const result = await switchToLinkedAccount(event, deviceId, userId);
   if (!result.ok) error(result.status, SWITCH_ERRORS[result.reason]);
-  return json({ token: result.token, userId: result.userId });
+  // civitai.com asks for a ticket so the browser can bring the hub's own session along (/switch/follow).
+  const followTicket = follow ? await issueFollowTicket(result.token, deviceId) : undefined;
+  return json({
+    token: result.token,
+    userId: result.userId,
+    ...(followTicket && { followTicket }),
+  });
 };
+
+async function readFollow(request: Request): Promise<boolean> {
+  const body = (await request
+    .clone()
+    .json()
+    .catch(() => ({}))) as { follow?: unknown; host?: unknown };
+  return body.follow === true && onHubCookieSite(body.host);
+}
 
 const SWITCH_ERRORS = {
   'not-linked': 'account not linked or expired',

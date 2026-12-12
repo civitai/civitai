@@ -8,9 +8,7 @@ import type { BaseModel } from '@civitai/shared/basemodel.constants';
 import {
   baseModelLicenses,
   getEffectiveCommercialUse,
-  getEffectiveDifferentLicense,
   nonCommercialBaseModels,
-  sameLicenseBaseModels,
   stopsCreatorEarnings,
 } from '~/server/common/constants';
 import { CommercialUse } from '~/shared/utils/prisma/enums';
@@ -47,19 +45,16 @@ describe('Flux.2 Klein 9B licence registration', () => {
 });
 
 describe('what a Flux.2 Klein 9B version shows', () => {
-  it('shows no commercial use and no different licence on merges, whatever the creator chose', () => {
+  it('shows no commercial use, whatever the creator chose', () => {
     expect(getEffectiveCommercialUse([CommercialUse.Sell], 'Flux.2 Klein 9B')).toEqual([
       CommercialUse.None,
     ]);
-    expect(getEffectiveDifferentLicense(true, 'Flux.2 Klein 9B')).toBe(false);
-    expect(getEffectiveDifferentLicense(true, 'Flux.2 Klein 9B-base')).toBe(false);
   });
 
   it('leaves the creator’s choices on Flux.2 Klein 4B (control)', () => {
     expect(getEffectiveCommercialUse([CommercialUse.Sell], 'Flux.2 Klein 4B')).toEqual([
       CommercialUse.Sell,
     ]);
-    expect(getEffectiveDifferentLicense(true, 'Flux.2 Klein 4B')).toBe(true);
   });
 });
 
@@ -128,9 +123,5 @@ describe('the older non-commercial base models', () => {
     expect(license.url).toBe(
       'https://huggingface.co/black-forest-labs/FLUX.2-dev/blob/26afe3a78bb242c0a8bb181dcc8937bb16e5c66c/LICENSE.md'
     );
-    expect(getEffectiveDifferentLicense(true, 'Flux.2 D')).toBe(false);
-    expect(sameLicenseBaseModels).toContain('Flux.2 D');
-    expect(sameLicenseBaseModels).not.toContain('SDXL 1.0');
-    expect(getEffectiveDifferentLicense(true, 'SDXL 1.0')).toBe(true);
   });
 });

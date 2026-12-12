@@ -24,6 +24,10 @@ const (
 	// V1ModelsIDMethod: the CORS preflight's 200 to OPTIONS on `/api/v1/models/{id}` (PublicEndpoint).
 	// FEED_GO_V1_MODELS_ID_SERVE_METHODS, which also computes HEAD and an empty POST as a GET.
 	V1ModelsIDMethod Kind = "v1-models-id-method"
+	// V1ModelVersionsMethod: `/api/v1/model-versions/{id}` to a method other than GET (MixedAuthEndpoint
+	// with ['GET'], as the list: the CORS preflight's 200 to OPTIONS, a 405 to anything else).
+	// FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD.
+	V1ModelVersionsMethod Kind = "v1-model-versions-method"
 	// V1ModelsIDInvalid: the 400 `/api/v1/models/{id}` answers a path segment its schema refuses
 	// (`{ error: z.prettifyError(err) }`, before the handler sets its Cache-Control).
 	// FEED_GO_V1_MODELS_ID_ANSWER_ID.

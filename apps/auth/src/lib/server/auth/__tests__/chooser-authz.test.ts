@@ -24,7 +24,12 @@ vi.mock('../../redis', () => ({
 const isRevoked = vi.fn(async (_claims: unknown) => false);
 vi.mock('../registry', () => ({ sessions: { isRevoked: (c: unknown) => isRevoked(c) } }));
 
-import { consumePendingAuthz, issueChooserAuthz } from '../pending-authz';
+import {
+  clearChooserAuthz,
+  consumePendingAuthz,
+  issueChooserAuthz,
+  issuePendingAuthz,
+} from '../pending-authz';
 import { markUnconfirmedSession } from '../unconfirmed-session';
 
 const HUB_SESSION = {
@@ -190,6 +195,95 @@ describe('spending a pick at /authorize', () => {
     isRevoked.mockRejectedValue(new Error('store down'));
     expect(await consumePendingAuthz(cookies, CALLBACK, presenting())).toEqual({
       status: 'refused',
+    });
+  });
+
+  const deletedPaths = (cookies: Cookies) =>
+    vi.mocked(cookies.delete).mock.calls.map(([, opts]) => opts?.path);
+
+  it.each([
+    ['expired', () => store.clear()],
+    ['spent', () => undefined],
+  ])('stops sending a pick once it is %s', async (state, setup) => {
+    const cookies = makeCookies();
+    await issueChooserAuthz(cookies, PICK);
+    const [[name, id]] = [...cookies._store.entries()];
+    if (state === 'spent') await consumePendingAuthz(cookies, CALLBACK, presenting());
+    await setup();
+    cookies._store.set(name, id);
+    vi.mocked(cookies.delete).mockClear();
+    await consumePendingAuthz(cookies, CALLBACK, presenting());
+    expect(deletedPaths(cookies)).toContain('/api/auth/oauth/authorize');
+  });
+});
+
+describe('a pick beside a sign-in hand-off in another tab', () => {
+  const RED_CALLBACK = 'https://civitai.red/api/auth/callback';
+  const CALLBACK = 'https://moderator.civitai.com/api/auth/callback';
+  const presenting = { clientId: 'moderator', principal: 100, session: { ...HUB_SESSION } };
+
+  it('a new pick leaves the hand-off to be spent by its own flow', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 300, 'civitai.red');
+    await issueChooserAuthz(cookies, PICK);
+    expect(await consumePendingAuthz(cookies, RED_CALLBACK)).toEqual({
+      status: 'matched',
+      userId: 300,
+    });
+  });
+
+  it('clearing a pick leaves the hand-off', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 300, 'civitai.red');
+    await issueChooserAuthz(cookies, PICK);
+    clearChooserAuthz(cookies);
+    expect((await consumePendingAuthz(cookies, RED_CALLBACK)).status).toBe('matched');
+  });
+
+  it('a pick for this client wins over a hand-off for the same domain', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 300, 'civitai.red');
+    await issueChooserAuthz(cookies, PICK);
+    expect(await consumePendingAuthz(cookies, RED_CALLBACK, presenting)).toMatchObject({
+      status: 'matched',
+      userId: 200,
+    });
+  });
+
+  // Each cookie only carries its own kind of record.
+  async function swapped() {
+    const handoff = makeCookies();
+    await issuePendingAuthz(handoff, 300, 'civitai.red');
+    const pick = makeCookies();
+    await issueChooserAuthz(pick, PICK);
+    const [[handoffName, handoffId]] = [...handoff._store.entries()];
+    const [[pickName, pickId]] = [...pick._store.entries()];
+    return { handoffName, handoffId, pickName, pickId };
+  }
+
+  it('a pick cookie holding a hand-off yields no account', async () => {
+    const { pickName, handoffId } = await swapped();
+    const cookies = makeCookies();
+    cookies._store.set(pickName, handoffId);
+    expect(await consumePendingAuthz(cookies, RED_CALLBACK, presenting)).toEqual({
+      status: 'none',
+    });
+  });
+
+  it('a hand-off cookie holding a pick yields no account', async () => {
+    const { handoffName, pickId } = await swapped();
+    const cookies = makeCookies();
+    cookies._store.set(handoffName, pickId);
+    expect(await consumePendingAuthz(cookies, CALLBACK, presenting)).toEqual({ status: 'none' });
+  });
+
+  it('the pick still answers for its own client', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 300, 'civitai.red');
+    await issueChooserAuthz(cookies, PICK);
+    expect(await consumePendingAuthz(cookies, CALLBACK, presenting)).toMatchObject({
+      status: 'matched',
+      userId: 200,
     });
   });
 });

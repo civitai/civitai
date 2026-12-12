@@ -23,6 +23,7 @@ import { getTreesPerHour } from '~/server/events/tree-farm/trees-per-hour';
 import {
   autoHangKnobsSchema,
   paceKnobsSchema,
+  PRIVATE_PLANTS_PER_DAY_MAX,
   setTreeFarmTuning,
 } from '~/server/events/tree-farm/tuning';
 import {
@@ -172,6 +173,7 @@ export const treeFarmBoardProcedures = {
       z.object({
         lineSlots: z.number().int().min(1).max(TREE_LINE_SLOTS_MAX).optional(),
         loadInSeconds: z.number().int().min(1).max(TREE_LOAD_IN_SECONDS_MAX).optional(),
+        privatePlantsPerDay: z.number().int().min(1).max(PRIVATE_PLANTS_PER_DAY_MAX).optional(),
         pace: paceKnobsSchema.partial().optional(),
         autoHang: autoHangKnobsSchema.partial().optional(),
       })

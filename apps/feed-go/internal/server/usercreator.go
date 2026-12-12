@@ -59,11 +59,13 @@ func (s *Server) computeUserCreator(ctx context.Context, r *http.Request) (*comp
 // branch but the moderator's), and the in-process call has no edge cache to keep it.
 //
 // Served: an id lookup by a signed-in session that is not a moderator, an API key's user or banned,
-// from the creator-card cache entry (usercreator.Serve). Handed back by name: `verified-bot`,
-// `user-creator-signed-out`, `user-creator-banned`, `user-creator-api-key`, `user-creator-moderator`,
-// and usercreator.ParseInput's and usercreator.Serve's (a username, a missing or unported id, the
-// showcase window, every state of the entry but a hit). The X-Feed-Go-No-Handback header changes none
-// of these.
+// from the creator-card cache entry (usercreator.Serve), its miss read from the replica and written
+// back with FEED_GO_USER_CREATOR_SERVE_CACHE_MISS, and a username lookup read from the replica with
+// FEED_GO_USER_CREATOR_SERVE_USERNAME. Handed back by name: `verified-bot`, `user-creator-signed-out`,
+// `user-creator-banned`, `user-creator-api-key`, `user-creator-moderator`, and
+// usercreator.ParseLookup's and usercreator.Serve's (a username with its switch off, a missing or
+// unported id, the showcase window, every state of the entry but a hit or a filled miss, a creator
+// not found). The X-Feed-Go-No-Handback header changes none of these.
 //
 // The answer carries the private Cache-Control, not edgeCacheIt's public TTL: edgeCacheIt files a
 // cacheable answer's URL under its `user-creator-<id>` tags in Redis (recordTaggedUrl) so a profile
@@ -81,7 +83,7 @@ func (s *Server) computeUserCreatorFor(ctx context.Context, r *http.Request, ssr
 	if err != nil {
 		return nil, fallback.Wrap("input-envelope", err)
 	}
-	id, err := usercreator.ParseInput(raw)
+	req, err := usercreator.ParseLookup(raw, s.UserCreator.ServeUsername)
 	if err != nil {
 		return nil, err
 	}
@@ -104,10 +106,8 @@ func (s *Server) computeUserCreatorFor(ctx context.Context, r *http.Request, ssr
 	case user.IsModerator:
 		return nil, fallback.New(ReasonUserCreatorModerator)
 	}
-	v, err := usercreator.Serve(ctx, s.UserCreator, usercreator.Request{
-		ID:                id,
-		ShowcaseMayBeLive: commentv3.ShowcaseMayBeLive(clock.Now()),
-	})
+	req.ShowcaseMayBeLive = commentv3.ShowcaseMayBeLive(clock.Now())
+	v, err := usercreator.Serve(ctx, s.UserCreator, req)
 	if err != nil {
 		return nil, err
 	}

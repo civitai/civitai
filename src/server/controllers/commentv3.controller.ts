@@ -456,8 +456,35 @@ async function deletableComment(ctx: ProtectedContext, id: number) {
     });
     if (article?.availability === Availability.Private) return comment;
   }
+  if (comment.userId === ctx.user.id && (await onPrivateOrRemovedPost(comment))) return comment;
   await assertSectionVisible(comment, ctx);
   return comment;
+}
+
+/**
+ * Whether a comment sits on a post, or on a post's text, that is Private or removed for a ToS
+ * violation: its section is then its owner's and moderators' only, but the comment's author may still
+ * delete it (as on a Private article). Read on the primary: it guards the delete.
+ */
+async function onPrivateOrRemovedPost(comment: { entityType: string; entityId: number }) {
+  let postId: number | undefined;
+  if (comment.entityType === 'post') postId = comment.entityId;
+  else if (comment.entityType === 'postText') {
+    // primary: guards the delete below
+    const text = await dbWrite.postText.findUnique({
+      where: { id: comment.entityId },
+      select: { postId: true },
+    });
+    postId = text?.postId;
+  }
+  if (postId === undefined) return false;
+  // primary: guards the delete below
+  const post = await dbWrite.post.findUnique({
+    where: { id: postId },
+    select: { availability: true, tosViolation: true },
+  });
+  // The restricted-post rule; its owner is post-detail-access.ts (`canViewRestrictedPost`).
+  return !!post && (post.availability === Availability.Private || post.tosViolation);
 }
 
 /** Deletes a comment; one with replies stays as a placeholder for them (D6). */

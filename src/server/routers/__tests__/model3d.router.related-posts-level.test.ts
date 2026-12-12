@@ -218,3 +218,27 @@ describe("model3d's per-model reads take the viewer from the credential", () => 
     }
   });
 });
+
+describe('model3dFeed flag off', () => {
+  const flagOff = () =>
+    model3dRouter.createCaller({
+      user: undefined,
+      acceptableOrigin: true,
+      ...SESSION,
+      req: { headers: { host: 'example.test' } },
+      res: { setHeader: () => undefined },
+      cache: { edgeTTL: 0 },
+      features: { trpcFlagGuardPerRequest: true, model3dFeed: false },
+      track: {},
+    } as never);
+
+  it('refuses the review summary as it refuses the review list', async () => {
+    await expect(flagOff().reviews.getInfinite({ model3dId: 1 } as never)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(flagOff().reviews.getSummary({ model3dId: 1 } as never)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(summary).not.toHaveBeenCalled();
+  });
+});
