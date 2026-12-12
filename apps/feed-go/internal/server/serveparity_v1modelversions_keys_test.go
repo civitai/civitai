@@ -24,8 +24,8 @@ import (
 // same vector the Node side's feed-go-parity-replay-auth.test.ts accepts.
 
 const (
-	replaySecret = "parity-replay-test-secret"
-	replayNowS   = 1767614400 // 2026-01-05T12:00:00Z
+	replaySecret = "parity-replay-test-secret" //nolint:gosec // G101: a synthetic test secret, no service holds it. gitleaks:allow
+	replayNowS   = 1767614400                  // 2026-01-05T12:00:00Z
 	replayMAC    = "c3f6966f4e5346761c47d585e90406efd9cd3c3cd50d1414a95d5d92c1b556fb"
 )
 
