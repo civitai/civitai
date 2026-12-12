@@ -62,8 +62,13 @@ func (d *Deps) readOwnLists(ctx context.Context, in *ListInput, v *ListViewer) (
 		return ownLists{}, nil
 	}
 	if v == nil || v.ID == 0 {
-		// `hidden && sessionUser?.id` and the rest: a list with no viewer (followed alone, Node's
-		// signed-out search with hidePrivateModels off) is not ported.
+		if in.followedSignedOut && !in.Favorites && !in.Hidden {
+			// `followed` read for a caller with no user (ListPorts.FollowedSignedOut): `followed &&
+			// sessionUser?.id` adds no clause; hidePrivateModels reads in.Followed.
+			return ownLists{}, nil
+		}
+		// `hidden && sessionUser?.id` and the rest: an own-list caller's list with no viewer (followed
+		// alone, Node's signed-out search with hidePrivateModels off) is not ported.
 		return ownLists{}, fallback.New("v1-models-own-list-signed-out")
 	}
 	if d.DB == nil {

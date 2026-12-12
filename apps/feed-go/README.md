@@ -275,6 +275,11 @@ back. `FEED_GO_V1_MODELS_SERVE_PRICE` and `_SERVE_DOWNLOADABLE` (default off) co
 (`priceMin` / `priceMax`) and `downloadable` filters as the app computes them, and
 `FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER` (default off) answers a signed-in viewer's page holding their own
 model with the owner view of its description, instead of handing each back (DESIGN.md §16.3, §16.14).
+`FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY`, `_SERVE_FOLLOWED_SIGNED_OUT` and `_SERVE_FROM_PLATFORM` (default
+off) read a lone empty `baseModels` as no filter, answer `followed` from a caller with no user as the
+signed-out search, and compute `fromPlatform`, as the app does (DESIGN.md §16.3).
+`FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION` (default off) answers an own list named by a credential
+that stands for no session as the app's handler does with no user (DESIGN.md §16.16).
 `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
 `FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (default off) read an `ids` part spelled as Number() spells an
 int4 integer, and a `%` not followed by two hex digits, as the app reads them, and

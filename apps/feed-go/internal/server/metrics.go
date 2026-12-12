@@ -1137,6 +1137,8 @@ func RequestFallbackReasons() map[string][]string {
 		"v1-models-sort-recently-added-query",
 		// What the numbers and encoding ports leave handed back (each only with its switch on).
 		"v1-models-ids-db-error", "v1-models-query-utf8",
+		// A lone empty baseModels with no text query (FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY off).
+		"v1-models-base-models-empty",
 	}, prefixed("v1-models-", v1models.UnportedFallbackKeys()))
 	v1ModelsID := sortedUnion(policy, v1, []string{"v1-models-origin", "v1-models-path", "v1-models-id", "v1-models-id-unread"})
 	// The REST images route: preflight's credential check, its serve-only checks, and feed.ParseV1 /

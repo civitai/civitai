@@ -1503,6 +1503,10 @@ func run(log *slog.Logger) error {
 				ServePrice:            mc.ServePrice,
 				ServeDownloadable:     mc.ServeDownloadable,
 				ServeDescriptionOwner: mc.ServeDescriptionOwner,
+				// A lone empty baseModels, followed with no user, fromPlatform (off: the old fallback).
+				ServeBaseModelsEmpty:   mc.ServeBaseModelsEmpty,
+				ServeFollowedSignedOut: mc.ServeFollowedSignedOut,
+				ServeFromPlatform:      mc.ServeFromPlatform,
 				// Number()-spelled ids, lenient percent-decoding, the `[id]` segment's schema (off: the old fallback).
 				ServeIDsNumber:     mc.ServeIDsNumber,
 				ServeQueryEncoding: mc.ServeQueryEncoding,
@@ -1894,7 +1898,9 @@ func run(log *slog.Logger) error {
 		V1ModelsServeBearerWithCookie: mc.ServeBearerWithCookie,
 		// FEED_GO_V1_MODELS_SERVE_OWN_LIST: the list's own lists, with the app's REST_SCOPE_ENFORCE.
 		V1ModelsServeOwnList: mc.ServeOwnList,
-		RestScopeEnforce:     mc.RestScopeEnforce,
+		// FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION: an own list from a credential with no session.
+		V1ModelsAnswerKeyOwnListNoSession: mc.AnswerKeyOwnListNoSession,
+		RestScopeEnforce:                  mc.RestScopeEnforce,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,
