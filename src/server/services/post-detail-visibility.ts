@@ -68,7 +68,8 @@ export function getPostCommentsVisibility(
     tosViolation: false,
     availability: { not: Availability.Private },
   };
-  return { ...detail, AND: [user ? { OR: [{ userId: user.id }, open] } : open] };
+  // Nested, not spread: a top-level key the detail rule adds (an AND of its own) is kept.
+  return { AND: [detail, user ? { OR: [{ userId: user.id }, open] } : open] };
 }
 
 /**
