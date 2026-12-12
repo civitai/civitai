@@ -5,10 +5,6 @@ import type { PlacedSticker } from '~/components/Sticker/placement.util';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 
-// The tree feed draws the Lift shadow once on the sticker layer rather than once per sticker:
-// ~20 per-image drop-shadow passes per card were what made that feed scroll slowly. Every other
-// surface keeps the per-sticker shadow.
-
 const PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAEBgIApD5fRAAAAABJRU5ErkJggg==';
 

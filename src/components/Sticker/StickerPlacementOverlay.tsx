@@ -168,10 +168,9 @@ export function StickerPlacementOverlay({
    */
   surface?: StickerSurface;
   /**
-   * Draw the Lift shadow once on the whole layer instead of on each sticker. A
-   * drop-shadow is a filter pass per element, and a tree card carries ~20
-   * stickers, which made scrolling the tree feed slow. It differs only where
-   * stickers overlap. Off by default: only the tree feed opted in.
+   * Draw the Lift shadow once on the whole layer instead of on each sticker:
+   * a drop-shadow is a filter pass per element, which a sticker-heavy card pays
+   * on every scroll frame. It differs only where stickers overlap.
    */
   liftOnLayer?: boolean;
   /**
