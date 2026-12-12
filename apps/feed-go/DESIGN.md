@@ -7490,16 +7490,31 @@ source, name } }`. `showcaseHat` is null: outside SHOWCASE_EVENT's window (the l
 Node answers none for anyone; inside it (with five minutes of skew) the request is handed back.
 A session's answer is never cacheable, so it carries no TTL.
 
+Post and article sections are served each behind its own switch (`FEED_GO_COMMENT_SECTION_SERVE_POST`,
+`FEED_GO_COMMENT_SECTION_SERVE_ARTICLE`); off, they stay `comment-entity-other`. Only the visibility read
+and the surface's options differ from an image's: the page, the lock, the excluded authors and the
+answer are the same read core. A post: budget 15, no reply levels, hidden comments folded in;
+`assertPostCommentsVisible` is a Prisma `findFirst` over `getPostDetailVisibility`, ported as
+`PostVisibleSQL` after its Kysely twin `getPostDetailRow`: the viewer's own post, or (unless it is on a
+version of a `poi` model someone else owns) one published before now with `nsfwLevel` not 0, or one in a
+collection the viewer MANAGEs. Node reads nothing else: not the post's `tosViolation`, `availability`
+or `unlisted`, not the viewer's browsing level, and no owner block check (a post whose owner blocked the
+viewer is answered, the owner's comments left out as a blocker's). An article: budget 40, nine reply
+levels, hidden comments folded in; `assertArticleCommentsVisible` reads `{ userId, status, availability }`
+(`ArticleVisibleSQL`): published and not Private, or the viewer's own. A draft someone else owns is
+handed back rather than refused, since its share-link cookie can open it in Node.
+
 | Reason                                                                            | Why                                                                                                                 |
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `comment-section-off`, `comment-section-unconfigured`                             | the switch is off (nothing read); no stores wired                                                                   |
 | `method`, `input-envelope`, `input-invalid`, `input-unknown-key`                  | as every tRPC route; also a cursor past ASCII                                                                       |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`               | the shared gates                                                                                                    |
 | `comment-signed-out`, `comment-api-key`, `comment-banned`, `comment-moderator`    | viewers not answered here (signed out is edge-cached in Node; a moderator's visibility branch is not ported)        |
-| `comment-entity-other`, `comment-entity-id-range`                                 | an entity type other than image and model; an id past int4                                                          |
+| `comment-entity-other`, `comment-entity-id-range`                                 | an entity type not served (post and article only with their switch on); an id past int4                            |
 | `comment-music-flag-unknown`                                                      | the viewer's `music` flag unread (no Flipt, or a failed read): the image rule depends on it                         |
 | `comment-mask-*`                                                                  | the masking filter's lists unread, or a text it does not prove (§18's reasons, prefixed)                            |
 | `comment-image-not-visible`, `comment-owner-blocked`, `comment-model-not-visible` | every visibility failure (Node answers NOT_FOUND)                                                                   |
+| `comment-post-not-visible`, `comment-article-not-visible`                         | the same for a post or an article (an article's also covers a draft a share link may open)                           |
 | `comment-owner-view`                                                              | the viewer owns the image or model and `FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW` is off (the default)              |
 | `comment-prefs-miss`, `comment-prefs-unread`                                      | the hidden-preferences hash lacks a list (Node fills it from the database) or failed                                |
 | `user-cosmetics-miss`                                                             | an author's user-cosmetics entry is not cached (its lookup reads the primary)                                       |
@@ -7516,7 +7531,8 @@ the sizing input for porting the other surfaces, each with its own visibility ru
 ### 24.3 Flags and settings
 
 `FEED_GO_SERVE_COMMENT_SECTION` (default off); `FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW` (default off:
-the owner's view is the `comment-owner-view` hand-back). Every env name of this route starts
+the owner's view is the `comment-owner-view` hand-back); `FEED_GO_COMMENT_SECTION_SERVE_POST` and
+`FEED_GO_COMMENT_SECTION_SERVE_ARTICLE` (each default off: that entity type is `comment-entity-other`). Every env name of this route starts
 `FEED_GO_COMMENT_SECTION_` or is that switch. The `music` flag is read per viewer from Flipt (the reader
 the image feeds use); the masking filter is the site-search check's (the same lists
 maskProfanityInHtml reads).
@@ -7532,7 +7548,12 @@ Prisma reads, the cache entries (packed, as feed-go reads them) and the answer a
 view on: devalue byte for byte (object identity included), superjson by value;
 `TestCommentSectionGoldenOwnerViewOff` holds the owner cases to the hand-back with it off; `TestServeGolden` and `TestImageVisibleStmtIsNodes`
 (internal/commentv3) hold the package and the statement; `TestIntegrationSectionVisibility` runs both
-visibility reads on Postgres.
+visibility reads on Postgres. The post cases' visibility is not answered from the case: the generator
+runs Node's real Prisma `findFirst` over PGlite holding `postSeed` (every branch: unpublished, unrated,
+scheduled, each browsing level, a poi model either owner's, a collection managed or not, deleted), and
+`TestIntegrationPostVisibleIsNodes` runs `PostVisibleSQL` on Postgres over the same `postSeed`, holding
+each case's verdict and owner to Node's. `TestCommentSectionGoldenEntitySwitchesOff` holds every post and
+article case to `comment-entity-other` with its switch off.
 
 Known divergences: superjson's `meta.referentialEqualities` are not written (§9); the per-caller headers
 every Go-served tRPC route lacks (§9). The route has no shadow: the fallback ledger by reason is what

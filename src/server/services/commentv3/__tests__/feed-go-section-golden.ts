@@ -152,6 +152,31 @@ INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", cont
 INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt", hidden) VALUES
   (1310, 'model', 3, 1300, 4, '<p>a hidden reply still shows</p>', ${at(210)}, true),
   (1311, 'model', 3, 1301, 2, '<p>under the hidden one</p>', ${at(211)}, false);
+-- Post 40 (owned by user 7): a pinned, a hidden (folded in on a post) and a removed comment, one by
+-- each excluded kind of user, the owner's own, a reply (no reply levels open on a post), and enough
+-- more for a second page. Post 41 holds one comment, post 44's thread is locked.
+INSERT INTO "Post" VALUES (40), (41), (44);
+INSERT INTO "CommentTopic"("entityType", "entityId", locked) VALUES ('post', 40, false), ('post', 41, false), ('post', 44, true);
+INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt", "pinnedAt", hidden, "tosViolation") VALUES
+  (1400, 'post', 40, NULL, 2, '<p>first on the post</p>', ${at(400)}, NULL, false, false),
+  (1401, 'post', 40, NULL, 3, '<p>pinned on the post</p>', ${at(401)}, ${at(410)}, false, false),
+  (1402, 'post', 40, NULL, 4, '<p>hidden on the post</p>', ${at(402)}, NULL, true, false),
+  (1403, 'post', 40, NULL, 6, '<p>by the hidden user</p>', ${at(403)}, NULL, false, false),
+  (1404, 'post', 40, NULL, 8, '<p>by the blocked user</p>', ${at(404)}, NULL, false, false),
+  (1405, 'post', 40, NULL, 9, '<p>removed on the post</p>', ${at(405)}, NULL, false, true),
+  (1406, 'post', 40, NULL, 7, '<p>by the post owner</p>', ${at(406)}, NULL, false, false);
+INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt")
+  SELECT 1406 + g, 'post', 40, NULL, 1 + g % 5, '<p>post comment ' || (1406 + g) || '</p>', ${at(
+    420
+  )} + g * interval '1 minute' FROM generate_series(1, 12) g;
+INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt") VALUES
+  (1430, 'post', 40, 1400, 9, '<p>a reply on the post</p>', ${at(440)}),
+  (1450, 'post', 41, NULL, 2, '<p>on an unpublished post</p>', ${at(450)}),
+  (1460, 'post', 44, NULL, 3, '<p>on a locked post thread</p>', ${at(460)});
+INSERT INTO "CommentV3Reaction"("commentId", "userId", reaction) VALUES
+  (1400, 1, 'Heart'), (1400, 3, 'Like'), (1406, 2, 'Laugh');
+UPDATE "CommentV3" SET "reactionCount" = 2 WHERE id = 1400;
+UPDATE "CommentV3" SET "reactionCount" = 1 WHERE id = 1406;
 -- Pinned replies: they lead their parent's replies, and a parent's next-page cursor skips them.
 UPDATE "CommentV3" SET "pinnedAt" = ${at(300)} WHERE id IN (105, 1223);
 -- Fixed, so the recorded rows do not move from run to run (the column defaults to now()).

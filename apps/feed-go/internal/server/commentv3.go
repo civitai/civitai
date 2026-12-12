@@ -51,7 +51,8 @@ func (s *Server) ServeCommentSectionHTTP(w http.ResponseWriter, r *http.Request)
 // computeCommentSection answers a `commentv3.getSection` request (getCommentSectionHandler), or
 // returns a fallback.
 //
-// Served: an image or a model section, for a signed-in session that is not a moderator, an API key's
+// Served: an image or a model section, and a post or an article section with its switch on
+// (commentv3.Deps.ServePost, ServeArticle), for a signed-in session that is not a moderator, an API key's
 // user or banned. Handed back by name: `verified-bot`, `comment-signed-out`, `comment-banned`,
 // `comment-api-key`, `comment-moderator`, `comment-music-flag-unknown`, the masking filter's reasons,
 // and commentv3.ParseInput's and commentv3.Serve's (another entity type, every visibility failure,
@@ -75,7 +76,7 @@ func (s *Server) computeCommentSection(ctx context.Context, r *http.Request) (*c
 	if err != nil {
 		return nil, fallback.Wrap("input-envelope", err)
 	}
-	in, err := commentv3.ParseInput(raw)
+	in, err := commentv3.ParseInput(raw, s.CommentSection.Serves)
 	if err != nil {
 		if fallback.Reason(err) == commentv3.ReasonEntityOther && s.Metrics != nil {
 			// Which entity types the hand-back carries (feed_go_comment_section_entity_other_total), to

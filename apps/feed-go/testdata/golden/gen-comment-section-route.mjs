@@ -1,6 +1,12 @@
 // Writes testdata/golden/comment-section-route/cases.json: what the REAL `commentv3.getSection`
 // handler (src/server/controllers/commentv3.controller.ts, getCommentSectionHandler) answers on the
-// image and model sections for signed-in sessions, and every statement it sends to get there.
+// image, model, post and article sections for signed-in sessions, and every statement it sends to get
+// there.
+//
+// A post's visibility is a Prisma `where` (getPostDetailVisibility), so it is not answered from the
+// case: the real Prisma client runs it over PGlite (src/__tests__/pglite-prisma.ts) holding POST_SEED,
+// and the case records the call and what the database answered. `postSeed` in the output is that SQL,
+// so feed-go's integration test runs its own statement over the same rows.
 //
 //   TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-comment-section-route.mjs
 //
@@ -14,7 +20,8 @@
 //   - the CommentV3 reads (kyselyV3Read): a Kysely over PGlite holding the comment-section seed,
 //     recording each statement, its parameters and its rows;
 //   - the image visibility read (loadKyselyDb's kyselyRead): recorded, answered with the case's row;
-//   - Prisma (dbRead): the model and image reads, answered from the case and recorded;
+//   - Prisma (dbRead): the model, image and article reads, answered from the case and recorded; the
+//     post reads run on the post database (above) and are recorded;
 //   - the hidden, blocked and blocked-by caches (user-preferences.service's getCached): the case's lists;
 //   - every createCachedObject cache's fetch: the case's records for that cache's key;
 //   - the profanity mask: off (every `maskedContent` undefined), or on over text it leaves clean (null).
@@ -55,6 +62,8 @@ const envValues = {
   LOGGING: [],
   NEXT_PUBLIC_CIVITAI_LINK: 'https://civitai.com',
   S3_UPLOAD_ENDPOINT: 'https://s3.example.test',
+  // The orchestrator caller module builds its default client at import; nothing calls it.
+  ORCHESTRATOR_ENDPOINT: 'https://orchestrator.example.test',
 };
 
 const load = Module._load;
@@ -92,8 +101,7 @@ Module._load = function (request, ...rest) {
     return { loadKyselyDb: async () => ({ kyselyRead: current.visibilityDb }) };
   if (/profanity-mask\.service(\.ts)?$/.test(request))
     return {
-      maskProfanityInHtml: async (htmls) =>
-        htmls.map(() => null),
+      maskProfanityInHtml: async (htmls) => htmls.map(() => null),
       maskProfanityInChat: async (texts) => texts.map(() => undefined),
     };
   if (/server\/utils\/cache-helpers(\.ts)?$/.test(request)) {
@@ -134,6 +142,7 @@ const { ltree } = await import(
   join(REPO, 'node_modules/@electric-sql/pglite/dist/contrib/ltree.js')
 );
 const superjson = (await import(join(REPO, 'node_modules/superjson/dist/index.js'))).default;
+const { startPglitePrisma } = await import(join(REPO, 'src/__tests__/pglite-prisma.ts'));
 
 const list = (ids) => ids.map((id) => ({ id, username: `user${id}` }));
 for (const [cache, field] of [
@@ -146,7 +155,31 @@ for (const [cache, field] of [
     return list(current.spec.prefs[field]);
   };
 
-function prismaCall(model, op, args) {
+/**
+ * A Prisma call's arguments as the case records them: a Date within a minute of the clock (the
+ * `new Date()` getPostDetailVisibility builds) is `"<now>"`, so the recorded call does not move from
+ * run to run and a fixed date would not pass for it.
+ */
+function recordedArgs(v) {
+  if (v instanceof Date) {
+    if (Math.abs(v.getTime() - Date.now()) > 60_000)
+      throw new Error(`a fixed date in a call: ${v}`);
+    return '<now>';
+  }
+  if (Array.isArray(v)) return v.map(recordedArgs);
+  if (v && typeof v === 'object')
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, recordedArgs(x)]));
+  return v;
+}
+
+async function prismaCall(model, op, args) {
+  if (model === 'post') {
+    if (op !== 'findFirst' && op !== 'findUnique')
+      throw new Error(`${current.spec.name}: unexpected prisma post.${op}`);
+    const result = await postDb.prisma.post[op](args);
+    current.prisma.push({ call: `post.${op}`, args: recordedArgs(args), result });
+    return result;
+  }
   // The image's own row answers its owner read (getThreadEntityOwnerId).
   const image = current.spec.image?.visible ? { userId: current.spec.image.ownerId } : null;
   const answer = { 'image.findUnique': image, ...current.spec.prisma }[`${model}.${op}`];
@@ -154,9 +187,92 @@ function prismaCall(model, op, args) {
     throw new Error(`${current.spec.name}: unexpected prisma ${model}.${op}`);
   const select = Object.keys(args.select ?? {});
   const result = answer === null ? null : Object.fromEntries(select.map((k) => [k, answer[k]]));
-  current.prisma.push({ call: `${model}.${op}`, args, result });
+  current.prisma.push({ call: `${model}.${op}`, args: recordedArgs(args), result });
   return result;
 }
+
+// ---- the post database: the tables getPostDetailVisibility reads, with their production types ----
+
+const POST_OWNER = 7;
+/** Post rows: id, userId, modelVersionId, publishedAt, nsfwLevel, collectionId, and the columns the
+ * rule does not read (tosViolation, availability, unlisted), set where a case shows they are not read. */
+const POSTS = [
+  // A public post: published, rated.
+  { id: 40 },
+  // Unpublished.
+  { id: 41, publishedAt: null },
+  // Published but unrated (nsfwLevel 0: not yet scanned, or reset by a moderator).
+  { id: 42, nsfwLevel: 0 },
+  // Removed for a ToS violation, Private and unlisted: none of the three is read.
+  { id: 43, tosViolation: true, availability: 'Private', unlisted: true },
+  // A public post whose thread is locked (the comment seed's topic).
+  { id: 44 },
+  // Scheduled: published in the future.
+  { id: 45, publishedAt: '2099-01-01 00:00:00' },
+  // Each browsing level past PG: none is read.
+  { id: 46, nsfwLevel: 2 },
+  { id: 47, nsfwLevel: 4 },
+  { id: 48, nsfwLevel: 8 },
+  { id: 49, nsfwLevel: 16 },
+  { id: 50, nsfwLevel: 32 },
+  // On a version of an NSFW model (not poi): the model's rating is not read.
+  { id: 51, nsfwLevel: 16, modelVersionId: 162 },
+  // On a poi model someone else owns.
+  { id: 52, modelVersionId: 160 },
+  // On a poi model the viewer owns.
+  { id: 53, modelVersionId: 161 },
+  // Unpublished, in a collection the viewer manages.
+  { id: 54, publishedAt: null, collectionId: 70 },
+  // Unpublished, in a collection the viewer contributes to without MANAGE (another user manages it).
+  { id: 55, publishedAt: null, collectionId: 71 },
+  // Unpublished, in a collection the viewer manages, on a poi model someone else owns.
+  { id: 56, publishedAt: null, collectionId: 70, modelVersionId: 160 },
+  // The viewer's own unpublished post on a poi model someone else owns.
+  { id: 58, userId: 1, publishedAt: null, modelVersionId: 160 },
+].map((p) => ({
+  userId: POST_OWNER,
+  modelVersionId: null,
+  publishedAt: '2021-02-01 00:00:00',
+  nsfwLevel: 1,
+  collectionId: null,
+  tosViolation: false,
+  availability: 'Public',
+  unlisted: false,
+  ...p,
+}));
+const sqlValue = (v) =>
+  v === null ? 'NULL' : typeof v === 'string' ? `'${v.replaceAll("'", "''")}'` : String(v);
+const POST_SEED = [
+  `CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');`,
+  `CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');`,
+  `CREATE TABLE "Model" (id integer PRIMARY KEY, "userId" integer NOT NULL, poi boolean NOT NULL DEFAULT false, nsfw boolean NOT NULL DEFAULT false);`,
+  `CREATE TABLE "ModelVersion" (id integer PRIMARY KEY, "modelId" integer NOT NULL REFERENCES "Model"(id));`,
+  `CREATE TABLE "Collection" (id integer PRIMARY KEY, "userId" integer NOT NULL);`,
+  `CREATE TABLE "CollectionContributor" ("userId" integer NOT NULL, "collectionId" integer NOT NULL REFERENCES "Collection"(id), permissions "CollectionContributorPermission"[] NOT NULL, PRIMARY KEY ("userId", "collectionId"));`,
+  `CREATE TABLE "Post" (id integer PRIMARY KEY, "userId" integer NOT NULL, "modelVersionId" integer REFERENCES "ModelVersion"(id), "publishedAt" timestamp(3), "nsfwLevel" integer NOT NULL DEFAULT 0, "collectionId" integer REFERENCES "Collection"(id), "tosViolation" boolean NOT NULL DEFAULT false, availability "Availability" NOT NULL DEFAULT 'Public', unlisted boolean NOT NULL DEFAULT false);`,
+  `INSERT INTO "Model" (id, "userId", poi, nsfw) VALUES (60, 50, true, false), (61, 1, true, false), (62, 50, false, true);`,
+  `INSERT INTO "ModelVersion" (id, "modelId") VALUES (160, 60), (161, 61), (162, 62);`,
+  `INSERT INTO "Collection" (id, "userId") VALUES (70, 50), (71, 50);`,
+  `INSERT INTO "CollectionContributor" ("userId", "collectionId", permissions) VALUES (1, 70, '{ADD,MANAGE}'), (1, 71, '{VIEW,ADD}'), (2, 71, '{MANAGE}');`,
+  `INSERT INTO "Post" (id, "userId", "modelVersionId", "publishedAt", "nsfwLevel", "collectionId", "tosViolation", availability, unlisted) VALUES`,
+  POSTS.map(
+    (p) =>
+      `  (${[
+        p.id,
+        p.userId,
+        p.modelVersionId,
+        p.publishedAt,
+        p.nsfwLevel,
+        p.collectionId,
+        p.tosViolation,
+        p.availability,
+        p.unlisted,
+      ]
+        .map(sqlValue)
+        .join(', ')})`
+  ).join(',\n') + ';',
+].join('\n');
+const postOwner = (id) => POSTS.find((p) => p.id === id)?.userId ?? null;
 
 const CACHE_KEYS = {
   'packed:caches:profile-pictures:v5': 'profilePictures',
@@ -465,7 +581,102 @@ const SPECS = [
     prefs: noPrefs,
     prisma: { 'model.findUnique': null },
   },
+  ...POST_SPECS(),
+  ...ARTICLE_SPECS(),
 ];
+
+/** Post sections: every branch of getPostDetailVisibility, read on the post database. */
+function POST_SPECS() {
+  const post = (entityId, extra = {}) => ({ entityType: 'post', entityId, ...extra });
+  const spec = (name, input, extra = {}) => ({
+    name,
+    input,
+    viewer: { id: 1 },
+    music: true,
+    prefs: noPrefs,
+    ...extra,
+  });
+  return [
+    // A hidden and a blocked author left out; hidden comments folded in (as on an image).
+    spec('post-public', post(40), { prefs: { hidden: [6], blockedBy: [], blocked: [8] } }),
+    spec('post-public-page-2', post(40, { sort: 'Oldest', direction: 'forward' }), {
+      cursorFrom: 'post-public',
+      music: false,
+      prefs: { hidden: [6], blockedBy: [], blocked: [8] },
+    }),
+    spec('post-public-newest', post(40, { sort: 'Newest' })),
+    // `hidden` means nothing on a post section; no counts.
+    spec('post-hidden-input-ignored', post(40, { sort: 'Most Reactions', hidden: true })),
+    // The post's owner blocked the viewer: no owner block check on a post, their comments left out.
+    spec('post-owner-blocked-viewer', post(40), {
+      prefs: { hidden: [], blockedBy: [7], blocked: [] },
+    }),
+    // The owner's view: users who blocked them are not excluded on their own post (the owner read runs).
+    spec('post-owner-view', post(40), {
+      viewer: { id: POST_OWNER },
+      prefs: { hidden: [], blockedBy: [4], blocked: [] },
+    }),
+    spec('post-unpublished-not-owner', post(41)),
+    spec('post-unpublished-owner', post(41), { viewer: { id: POST_OWNER } }),
+    spec('post-unrated-not-owner', post(42)),
+    spec('post-unrated-owner', post(42), { viewer: { id: POST_OWNER } }),
+    spec('post-tos-private-unlisted', post(43)),
+    spec('post-locked', post(44)),
+    spec('post-scheduled-not-owner', post(45)),
+    // Empty threads, one per browsing level past PG.
+    spec('post-level-2-empty', post(46)),
+    spec('post-level-4-empty', post(47)),
+    spec('post-level-8-empty', post(48)),
+    spec('post-level-16-empty', post(49)),
+    spec('post-level-32-empty', post(50)),
+    spec('post-nsfw-model', post(51)),
+    spec('post-poi-model-not-owner', post(52)),
+    spec('post-poi-model-viewer-owns-model', post(53)),
+    spec('post-collection-manager', post(54)),
+    spec('post-collection-not-manager', post(55)),
+    spec('post-collection-manager-poi-model', post(56)),
+    spec('post-own-on-poi-model', post(58)),
+    // Deleted (Post rows are hard-deleted): no row.
+    spec('post-deleted', post(99)),
+  ].map((s) => ({ ...s, entityOwner: postOwner(s.input.entityId) }));
+}
+
+/** Article sections: assertArticleCommentsVisible over the case's row (Prisma, answered from it). */
+function ARTICLE_SPECS() {
+  const article = (status, availability, userId) => ({
+    'article.findUnique': { status, availability, userId },
+  });
+  const spec = (name, entityId, prisma, { input, ...extra } = {}) => ({
+    name,
+    input: { entityType: 'article', entityId, ...input },
+    viewer: { id: 1 },
+    music: true,
+    prefs: noPrefs,
+    prisma,
+    ...extra,
+  });
+  return [
+    // Deep replies (a wide surface), a hidden author left out.
+    spec('article-published', 10, article('Published', 'Public', 50), {
+      prefs: { hidden: [6], blockedBy: [], blocked: [] },
+    }),
+    spec('article-published-unsearchable-newest', 10, article('Published', 'Unsearchable', 50), {
+      input: { sort: 'Newest' },
+    }),
+    spec('article-private-not-owner', 10, article('Published', 'Private', 50)),
+    spec('article-private-owner', 10, article('Published', 'Private', 1)),
+    // A draft: Node then looks for a share-link cookie (none here).
+    spec('article-draft-not-owner', 10, article('Draft', 'Public', 50)),
+    // The owner's draft, with a user who blocked them (not excluded on their own article).
+    spec('article-draft-owner', 11, article('Draft', 'Public', 1), {
+      prefs: { hidden: [], blockedBy: [4], blocked: [] },
+    }),
+    spec('article-unpublished-not-owner', 10, article('Unpublished', 'Public', 50)),
+    spec('article-violation-not-owner', 10, article('UnpublishedViolation', 'Public', 50)),
+    spec('article-missing', 12, { 'article.findUnique': null }),
+    spec('article-empty', 3, article('Published', 'Public', 50)),
+  ];
+}
 
 // ---- run ------------------------------------------------------------------------------------------
 
@@ -507,6 +718,7 @@ function redisFor(spec, authorIds) {
 
 const pg = new PGlite({ extensions: { ltree } });
 await pg.exec(golden.goldenSeed());
+const postDb = await startPglitePrisma(POST_SEED);
 const cases = [];
 const nextCursorOf = new Map();
 for (const spec of SPECS) {
@@ -542,6 +754,7 @@ for (const spec of SPECS) {
     viewer: spec.viewer,
     music: spec.music,
     prefs: spec.prefs,
+    ...(spec.entityOwner !== undefined && { entityOwner: spec.entityOwner }),
   };
   let value;
   try {
@@ -550,7 +763,9 @@ for (const spec of SPECS) {
     record.error = e.code ?? e.message;
   }
   record.queries = queries;
-  record.prisma = current.prisma;
+  // By call (a stable sort): the visibility read and the owner read run concurrently, and either may
+  // finish first.
+  record.prisma = [...current.prisma].sort((x, y) => (x.call < y.call ? -1 : x.call > y.call ? 1 : 0));
   record.cacheReads = current.cacheReads;
   const authorIds = value
     ? [...new Set(value.comments.flatMap((c) => (c.user ? [c.user.id] : [])))]
@@ -564,6 +779,7 @@ for (const spec of SPECS) {
   cases.push(record);
 }
 await pg.close();
+await postDb.stop();
 
 mkdirSync(OUT, { recursive: true });
 const lines = [
@@ -571,7 +787,7 @@ const lines = [
   statements.map((sql) => ` ${JSON.stringify(sql)}`).join(',\n'),
   '], "cases": [',
   cases.map((c) => ` ${JSON.stringify(c)}`).join(',\n'),
-  ']}',
+  '], "postSeed": ' + JSON.stringify(POST_SEED) + '}',
 ];
 writeFileSync(join(OUT, 'cases.json'), lines.join('\n') + '\n');
 console.log(`wrote ${cases.length} cases to ${OUT}`);
