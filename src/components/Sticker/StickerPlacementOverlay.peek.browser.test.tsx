@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type * as StickerUtil from '~/components/Sticker/sticker.util';
@@ -807,5 +808,51 @@ describe('liftOnLayer', () => {
     const { img, layer } = await renderLift(false);
     expect(img).toContain('drop-shadow');
     expect(layer).toBe('');
+  });
+});
+
+// The layer's own box is read only for pending placements: every mark, control and bar laid out
+// against it belongs to one. A settled card must not read it, since that read forces a layout on
+// every card a feed mounts.
+describe('the media box measurement', () => {
+  test('is observed only while something is pending, and let go once nothing is', async () => {
+    const observed: { observer: ResizeObserver; target: Element }[] = [];
+    const disconnected = new Set<ResizeObserver>();
+    const observe = vi
+      .spyOn(ResizeObserver.prototype, 'observe')
+      .mockImplementation(function (this: ResizeObserver, target: Element) {
+        observed.push({ observer: this, target });
+      });
+    const disconnect = vi
+      .spyOn(ResizeObserver.prototype, 'disconnect')
+      .mockImplementation(function (this: ResizeObserver) {
+        disconnected.add(this);
+      });
+    onTestFinished(() => {
+      observe.mockRestore();
+      disconnect.mockRestore();
+    });
+
+    function Toggle() {
+      const [pending, setPending] = useState(false);
+      return (
+        <>
+          <button onClick={() => setPending((value) => !value)}>toggle</button>
+          {stage([pending ? placed() : placed({ isPending: false, status: 'Accepted' })])}
+        </>
+      );
+    }
+    renderWithProviders(<Toggle />, { user: { id: 7 } });
+    await expect.element(page.getByAltText(':test:')).toBeInTheDocument();
+    const layer = (page.getByAltText(':test:').element() as HTMLElement).closest('.isolate')!;
+    const boxObservers = () => observed.filter(({ target }) => target === layer);
+
+    expect(boxObservers()).toHaveLength(0);
+
+    await userEvent.click(page.getByRole('button', { name: 'toggle' }));
+    await vi.waitFor(() => expect(boxObservers()).toHaveLength(1));
+
+    await userEvent.click(page.getByRole('button', { name: 'toggle' }));
+    await vi.waitFor(() => expect(disconnected.has(boxObservers()[0].observer)).toBe(true));
   });
 });
