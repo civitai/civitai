@@ -21,6 +21,10 @@ import {
 import type { ImageReferenceInput } from '~/server/schema/image.schema';
 import { resolveCoverImageId } from '~/server/services/cover-image.service';
 import { withheldImageIds } from '~/server/services/moderator-withheld.service';
+import {
+  getReportListedHiddenImageIds,
+  SIGNED_OUT_REPORT_LISTED,
+} from '~/server/services/report-listed-visibility';
 import { bustFetchThroughCache, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import type { SessionCaller } from '~/server/utils/moderator-endpoint';
@@ -143,12 +147,28 @@ const storedContentSchema = z.object({
   color: z.enum(SPOTLIGHT_COLORS).catch(SPOTLIGHT_DEFAULT_COLOR),
 });
 
+/** A stored card with whether a signed-out viewer may see its cover under the report-listed rule. */
+type CheckedCard = StoredCard & { coverListed: boolean };
+
+async function withCoverListing(cards: StoredCard[], db: Db): Promise<CheckedCard[]> {
+  const listed = await getReportListedHiddenImageIds(
+    cards.flatMap((card) => (card.coverImage ? [card.coverImage.id] : [])),
+    SIGNED_OUT_REPORT_LISTED,
+    db
+  );
+  return cards.map((card) => ({
+    ...card,
+    coverListed: !!card.coverImage && listed.has(card.coverImage.id),
+  }));
+}
+
 /** Why an enabled card would not show right now, or null when it would. */
-function cardSkipReason(card: StoredCard): string | null {
+function cardSkipReason(card: CheckedCard): string | null {
   const cover = card.coverImage;
   if (!cover) return 'cover removed';
   if (cover.ingestion !== ImageIngestionStatus.Scanned) return 'cover not scanned yet';
-  if (!isPublicCover(cover)) return 'cover hidden or not rated PG';
+  // A listed cover gives the same reason as any hidden one: the editor withholds it without the grant.
+  if (!isPublicCover(cover) || card.coverListed) return 'cover hidden or not rated PG';
   // A cover uploaded for the card has no post; one taken from a post shows while the post is out
   // and public.
   if (cover.post && !(cover.post.publishedAt && cover.post.publishedAt <= new Date()))
@@ -158,8 +178,8 @@ function cardSkipReason(card: StoredCard): string | null {
   return null;
 }
 
-type LiveCard = StoredCard & { coverImage: NonNullable<StoredCard['coverImage']> };
-const isLive = (card: StoredCard): card is LiveCard =>
+type LiveCard = CheckedCard & { coverImage: NonNullable<StoredCard['coverImage']> };
+const isLive = (card: CheckedCard): card is LiveCard =>
   card.enabled && cardSkipReason(card) === null;
 
 function toItem(card: LiveCard): SpotlightCardItem {
@@ -182,7 +202,7 @@ function toItem(card: LiveCard): SpotlightCardItem {
   };
 }
 
-const heroCards = (cards: StoredCard[]) => cards.filter(isLive).slice(0, SPOTLIGHT_LIMIT);
+const heroCards = (cards: CheckedCard[]) => cards.filter(isLive).slice(0, SPOTLIGHT_LIMIT);
 
 const byPosition = [{ position: 'asc' }, { id: 'asc' }] as const satisfies object[];
 
@@ -203,7 +223,7 @@ export async function getSpotlightCards(
       take: LIVE_SCAN_LIMIT,
       select: cardSelect,
     });
-    return heroCards(cards).map(toItem);
+    return heroCards(await withCoverListing(cards, db)).map(toItem);
   });
 }
 
@@ -229,11 +249,14 @@ export async function listSpotlightCards(
   { surface, csamReview }: { surface: Surface; csamReview: boolean },
   db: Db = dbRead
 ) {
-  const cards = await db.landingSpotlightCard.findMany({
-    where: { surface },
-    orderBy: [...byPosition],
-    select: cardSelect,
-  });
+  const cards = await withCoverListing(
+    await db.landingSpotlightCard.findMany({
+      where: { surface },
+      orderBy: [...byPosition],
+      select: cardSelect,
+    }),
+    db
+  );
   const withheld = await withheldImageIds(
     cards.flatMap((card) => (card.coverImage ? [card.coverImage.id] : [])),
     { csamReview }
@@ -404,8 +427,9 @@ export async function enableSpotlightCard(
   { csamReview }: Pick<WriteContext, 'csamReview'>,
   { db = dbWrite }: WriteDeps = {}
 ) {
-  const stored = await db.landingSpotlightCard.findUnique({ where: { id }, select: cardSelect });
-  if (!stored) throw throwNotFoundError(`Spotlight card ${id} not found.`);
+  const found = await db.landingSpotlightCard.findUnique({ where: { id }, select: cardSelect });
+  if (!found) throw throwNotFoundError(`Spotlight card ${id} not found.`);
+  const [stored] = await withCoverListing([found], db);
   const reason = cardSkipReason(stored);
   if (reason) throw throwBadRequestError(`Spotlight card ${id} cannot go live: ${reason}.`);
   const { count } = await db.landingSpotlightCard.updateMany({

@@ -260,6 +260,24 @@ describe('putting a card live', () => {
     expect(await status()).toMatchObject({ live: false, skipReason: 'cover post is private' });
   });
 
+  it('keeps a card off the hero, and refuses to put it live, while a report lists its cover', async () => {
+    const live = await enable(await create());
+    const listed = await create({ title: 'Listed' });
+    await sql(
+      `INSERT INTO "CsamReport" ("userId", images) VALUES (${MOD}, '[${live.cover!.id}, ${
+        listed.cover!.id
+      }]')`
+    );
+
+    await expect(enable(listed)).rejects.toThrow(/cover hidden or not rated PG/);
+    const views = await listSpotlightCards({ surface: 'Models', csamReview: true }, db);
+    expect(views.find((card) => card.id === live.id)).toMatchObject({
+      live: false,
+      skipReason: 'cover hidden or not rated PG',
+    });
+    expect(await getSpotlightCards({ surface: 'Models', music: true }, db)).toEqual([]);
+  });
+
   it('skips a row whose stored link was written past the service', async () => {
     const live = await enable(await create());
     await sql(`UPDATE "LandingSpotlightCard" SET href = '//evil.example' WHERE id = ${live.id}`);
