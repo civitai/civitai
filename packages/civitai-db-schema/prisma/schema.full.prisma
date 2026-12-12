@@ -1594,7 +1594,7 @@ model QuantShare {
   sizeKB         Float
   /// available | expired | removed
   status         String       @default("available")
-  /// The last expiry the orchestrator reported for the file.
+  /// When the file is next due a re-check: the quant's completion, or the last check that found it, plus BLOB_TTL_DAYS.
   expiresAt      DateTime?
   checkedAt      DateTime?
   createdAt      DateTime     @default(now())

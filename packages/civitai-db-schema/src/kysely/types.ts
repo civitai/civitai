@@ -5689,7 +5689,7 @@ export type QuantShare = {
    */
   status: Generated<string>;
   /**
-   * The last expiry the orchestrator reported for the file.
+   * When the file is next due a re-check: the quant's completion, or the last check that found it, plus BLOB_TTL_DAYS.
    */
   expiresAt: Timestamp | null;
   checkedAt: Timestamp | null;
