@@ -107,7 +107,7 @@ export function readPostDetailViaPrisma(
 ) {
   return db.post.findFirst({
     where: { id, ...getPostDetailVisibility(viewer) },
-    // `tosViolation` for `postDetailAccess`; `getPostDetail` does not return it.
+    // `tosViolation` for `canViewRestrictedPost`; `getPostDetail` does not return it.
     select: { ...postSelect, tosViolation: true },
   });
 }
