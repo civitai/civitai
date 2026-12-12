@@ -7,9 +7,11 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
@@ -36,30 +38,48 @@ func setServerSwitch(s *Server, name string, on bool) {
 
 func TestServeV1ModelsKeyOwnListNoSession(t *testing.T) {
 	const list = "/api/v1/models?limit=1"
+	// An OAuth client's Access token: its ApiKey row exists, so it stands for a user (class uncacheable
+	// with FEED_GO_V1_MODELS_SERVE_OAUTH_KEY).
+	access := []any{81, 62, auth.ScopeReadOnly, nil, time.Now().Add(-10 * time.Minute), nil, "client-1", "Access", time.Now().Add(time.Hour)}
+	type keyRow = []any
 	for _, c := range []struct {
 		name, target, auth string
 		on, ownList        bool
 		status             int    // 401 answered here, 200 computed signed out, 418 handed back
 		reason             string // the fallback counted (401 and 418)
+		// row is the primary's ApiKey row for a key the principal cache does not hold (nil: none);
+		// oauth and provider are FEED_GO_V1_MODELS_SERVE_OAUTH_KEY and _SERVE_KEY_PROVIDER.
+		row             keyRow
+		oauth, provider bool
 	}{
-		{"unknown key in the header, favorites", list + "&favorites=true", "k-unknown", true, false, 401, "v1-models-own-list-key-no-session"},
-		{"unknown ?token=, favorites (the live shape)", list + "&favorites=true&token=k-unknown", "", true, false, 401, "v1-models-own-list-key-no-session"},
-		{"unknown key, hidden=false: the key is named", list + "&hidden=false", "k-unknown", true, false, 401, "v1-models-own-list-key-no-session"},
-		{"unknown key, followed alone: signed out", list + "&followed=true", "k-unknown", true, false, 200, ""},
-		{"a banned user's full key, hidden", list + "&hidden=true", "k-banned", true, false, 401, "v1-models-own-list-key-no-session"},
-		{"own lists on beside it: the same 401", list + "&favorites=1", "k-unknown", true, true, 401, "v1-models-own-list-key-no-session"},
+		{"unknown key in the header, favorites", list + "&favorites=true", "k-unknown", true, false, 401, "v1-models-own-list-key-no-session", nil, false, false},
+		{"unknown ?token=, favorites (the live shape)", list + "&favorites=true&token=k-unknown", "", true, false, 401, "v1-models-own-list-key-no-session", nil, false, false},
+		{"unknown key, hidden=false: the key is named", list + "&hidden=false", "k-unknown", true, false, 401, "v1-models-own-list-key-no-session", nil, false, false},
+		{"unknown key, followed alone: signed out", list + "&followed=true", "k-unknown", true, false, 200, "", nil, false, false},
+		{"a banned user's full key, hidden", list + "&hidden=true", "k-banned", true, false, 401, "v1-models-own-list-key-no-session", nil, false, false},
+		{"own lists on beside it: the same 401", list + "&favorites=1", "k-unknown", true, true, 401, "v1-models-own-list-key-no-session", nil, false, false},
 		// Controls: a key that stands for a user is not decided here; off, nothing changes.
-		{"a scoped key (a user), own lists off: still handed back", list + "&hidden=true", "k-read", true, false, 418, "v1-models-key-own-list"},
-		{"off: unknown key, favorites", list + "&favorites=true", "k-unknown", false, false, 418, "v1-models-key-own-list"},
-		{"off: unknown key, followed", list + "&followed=true", "k-unknown", false, false, 418, "v1-models-key-own-list"},
-		{"off: a banned user's full key", list + "&hidden=true", "k-banned", false, false, 418, "v1-models-key-own-list"},
+		{"a scoped key (a user), own lists off: still handed back", list + "&hidden=true", "k-read", true, false, 418, "v1-models-key-own-list", nil, false, false},
+		{"off: unknown key, favorites", list + "&favorites=true", "k-unknown", false, false, 418, "v1-models-key-own-list", nil, false, false},
+		{"off: unknown key, followed", list + "&followed=true", "k-unknown", false, false, 418, "v1-models-key-own-list", nil, false, false},
+		{"off: a banned user's full key", list + "&hidden=true", "k-banned", false, false, 418, "v1-models-key-own-list", nil, false, false},
+		// A per-provider download token (`:`): no session without a lookup (class other).
+		{"a provider token as ?token=, favorites", list + "&token=prov:secret&favorites=true", "", true, false, 401, "v1-models-own-list-key-no-session", nil, false, true},
+		{"off: a provider token, favorites", list + "&token=prov:secret&favorites=true", "", false, false, 418, "v1-models-key-own-list", nil, false, true},
+		// Control: an OAuth client's key stands for a user, whose scope decides Node's 401.
+		{"an OAuth Access token, favorites: still handed back", list + "&favorites=true", "k-oauth", true, false, 418, "v1-models-key-own-list", access, true, false},
+		{"an OAuth Access token, hidden=false: still handed back", list + "&hidden=false", "k-oauth", true, false, 418, "v1-models-key-own-list", access, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			reg := prometheus.NewRegistry()
 			s, up, computes := serveV1Server(t, reg, true)
 			resolver, _ := v1BearerResolver(t)
 			resolver.APIKeys.Primary = noKeyRows(&atomic.Int32{})
+			if c.row != nil {
+				resolver = oauthKeyResolver(t, c.row)
+			}
 			s.Resolver, s.V1ModelsServeCredential, s.V1AnswerUnknownKey, s.V1ListSignedIn = resolver, true, true, true
+			s.V1ModelsServeOAuthKey, s.V1ModelsServeKeyProvider = c.oauth, c.provider
 			s.V1ModelsServeOwnList, s.RestScopeEnforce = c.ownList, "enforce"
 			setServerSwitch(s, "V1ModelsAnswerKeyOwnListNoSession", c.on)
 			// The route's own parse of the query (after the stubbed compute) reads `followed` alone from a
