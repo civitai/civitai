@@ -17,6 +17,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
+	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 	"github.com/civitai/civitai/apps/feed-go/internal/votabletags"
 )
@@ -146,6 +147,13 @@ type Metrics struct {
 	// feed_endpoint hidden-prefs, outcome filled | failed), seeded.
 	HiddenPrefsFill         *prometheus.CounterVec
 	HiddenPrefsFillDuration *prometheus.HistogramVec
+	// UserCreatorFill counts user.getCreator's database lookups (feed_go_user_creator_fill_total:
+	// feed_endpoint user-creator, lookup cache_miss | username, outcome; usercreator.FillOutcomes for a
+	// filled miss, usercreator.FillLatencyOutcomes for a username), seeded. UserCreatorFillDuration
+	// times each lookup's two statements (feed_go_user_creator_fill_seconds: feed_endpoint user-creator,
+	// lookup, outcome filled | not_found | failed), seeded.
+	UserCreatorFill         *prometheus.CounterVec
+	UserCreatorFillDuration *prometheus.HistogramVec
 	// CacheWrites counts the cache writes of write-back (feed_go_cache_writes_total: cache, result:
 	// written | nx_lost | error), per key. Seeded only for the written-back caches (SeedCacheWrites).
 	CacheWrites *prometheus.CounterVec
@@ -345,6 +353,16 @@ func (m *Metrics) ObserveHiddenPrefsFill(field, outcome string) {
 // ObserveHiddenPrefsFillLatency is hiddenprefs.Deps.ObserveFillLatency.
 func (m *Metrics) ObserveHiddenPrefsFillLatency(outcome string, took time.Duration) {
 	m.HiddenPrefsFillDuration.WithLabelValues(EndpointHiddenPrefs, outcome).Observe(took.Seconds())
+}
+
+// ObserveUserCreatorFill is usercreator.Deps.Observe.
+func (m *Metrics) ObserveUserCreatorFill(lookup, outcome string) {
+	m.UserCreatorFill.WithLabelValues(EndpointUserCreator, lookup, outcome).Inc()
+}
+
+// ObserveUserCreatorFillLatency is usercreator.Deps.ObserveFillLatency.
+func (m *Metrics) ObserveUserCreatorFillLatency(lookup, outcome string, took time.Duration) {
+	m.UserCreatorFillDuration.WithLabelValues(EndpointUserCreator, lookup, outcome).Observe(took.Seconds())
 }
 
 // ObservePersonalLeadMiss is modelfeed.PersonalLeadStore's Observe.
@@ -619,6 +637,15 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Help:    "hiddenPreferences.getHidden database fill wall time per request (every missing field, the implicit images last), by outcome: filled or failed.",
 			Buckets: []float64{.002, .005, .01, .025, .05, .1, .25, .5, 1},
 		}, []string{EndpointLabel, "outcome"}),
+		UserCreatorFill: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_user_creator_fill_total",
+			Help: "user.getCreator database lookups, by lookup (cache_miss: a missing creator-card entry, FEED_GO_USER_CREATOR_SERVE_CACHE_MISS; username: a username lookup, FEED_GO_USER_CREATOR_SERVE_USERNAME) and outcome: filled, not_found (no creator: handed back), failed (the read failed: handed back), then for a filled miss with the write-back on written_back, writeback_skipped (the lease was held by another fill, or gone: a bust, another writer or a reader touched the entry; nothing written) or writeback_failed.",
+		}, []string{EndpointLabel, "lookup", "outcome"}),
+		UserCreatorFillDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "feed_go_user_creator_fill_seconds",
+			Help:    "user.getCreator database lookup wall time (the user statement, then its stats on the same connection), by lookup (cache_miss, username) and outcome: filled, not_found or failed.",
+			Buckets: []float64{.002, .005, .01, .025, .05, .1, .25, .5, 1},
+		}, []string{EndpointLabel, "lookup", "outcome"}),
 		CacheWrites: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_cache_writes_total",
 			Help: "Cache writes of write-back (FEED_GO_CACHE_WRITEBACK), per key, by cache and result: written, nx_lost (a SET NX found the key filled by another writer since the read; nothing written) or error (the write failed). Series exist only for the written-back caches.",
@@ -880,6 +907,15 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	for _, o := range []string{hiddenprefs.FillFilled, hiddenprefs.FillFailed} {
 		m.HiddenPrefsFillDuration.WithLabelValues(EndpointHiddenPrefs, o)
 	}
+	for _, o := range usercreator.FillOutcomes {
+		m.UserCreatorFill.WithLabelValues(EndpointUserCreator, usercreator.LookupCacheMiss, o)
+	}
+	for _, o := range usercreator.FillLatencyOutcomes {
+		m.UserCreatorFill.WithLabelValues(EndpointUserCreator, usercreator.LookupUsername, o)
+		for _, l := range []string{usercreator.LookupCacheMiss, usercreator.LookupUsername} {
+			m.UserCreatorFillDuration.WithLabelValues(EndpointUserCreator, l, o)
+		}
+	}
 	for _, v := range modelfeed.ViewerClasses {
 		m.ShadowViewer.WithLabelValues(EndpointAssociated, v, "match")
 	}
@@ -901,7 +937,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {

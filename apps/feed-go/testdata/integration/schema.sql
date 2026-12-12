@@ -45,7 +45,13 @@ CREATE TABLE "User" (
   -- source: placement.getRemixGalleryVisibility's and placement.getSpace's owner score (internal/placement/reads.go).
   meta               jsonb DEFAULT '{}',
   -- source: modelVersion.donationGoal's creator opt-out (internal/donationgoal: SettingsSQL).
-  settings           jsonb DEFAULT '{}'
+  settings           jsonb DEFAULT '{}',
+  -- source: user.getCreator's fill (internal/usercreator/fill.go: getUserCreatorRow).
+  muted                     boolean NOT NULL DEFAULT false,
+  "createdAt"               timestamp(3) NOT NULL DEFAULT now(),
+  "publicSettings"          jsonb DEFAULT '{}',
+  "excludeFromLeaderboards" boolean NOT NULL DEFAULT false,
+  flags                     integer NOT NULL DEFAULT 0
 );
 
 CREATE TABLE "Post" (
@@ -165,6 +171,8 @@ CREATE TABLE "ImageReaction" (
 CREATE TABLE "Cosmetic" (
   id            integer PRIMARY KEY,
   name          text NOT NULL,
+  -- source: user.getCreator's fill (internal/usercreator/fill.go).
+  description   text,
   type          "CosmeticType" NOT NULL,
   source        "CosmeticSource" NOT NULL,
   data          jsonb NOT NULL,
@@ -720,4 +728,34 @@ CREATE TABLE "WildcardSet" (
   nsfw             boolean NOT NULL DEFAULT false,
   usable           boolean NOT NULL DEFAULT false,
   "isInvalidated"  boolean NOT NULL DEFAULT false
+);
+
+-- user.getCreator's fill (internal/usercreator/fill.go: getUserCreatorRow and getUserStatRow). In the
+-- app "UserStat" is a VIEW of per-user sums (bigint, and numeric where it sums bigints); this table
+-- keeps one column of each so the port's parseFloat reads are exercised on both types.
+CREATE TYPE "LinkType" AS ENUM ('Sponsorship', 'Social', 'Other');
+
+CREATE TABLE "UserLink" (
+  id       serial PRIMARY KEY,
+  "userId" integer NOT NULL,
+  url      text NOT NULL,
+  type     "LinkType" NOT NULL
+);
+
+CREATE TABLE "UserRank" (
+  "userId"              integer PRIMARY KEY,
+  "leaderboardRank"     integer,
+  "leaderboardId"       text,
+  "leaderboardTitle"    text,
+  "leaderboardCosmetic" text
+);
+
+CREATE TABLE "UserStat" (
+  "userId"                 integer PRIMARY KEY,
+  "downloadCountAllTime"   numeric,
+  "thumbsUpCountAllTime"   bigint,
+  "followerCountAllTime"   bigint,
+  "reactionCountAllTime"   bigint,
+  "uploadCountAllTime"     bigint,
+  "generationCountAllTime" bigint
 );

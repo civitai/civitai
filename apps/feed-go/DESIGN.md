@@ -7669,8 +7669,9 @@ Known divergences, each accepted:
 The creator card: the header's own card for every signed-in page, CreatorCard and the hover card. Its
 Node CPU is payload handling, not a build: the id lookup is answered from a per-user Redis entry, and
 the cost is unpacking it and serializing the answer (on 2026-12-03 about 2% of the tRPC pool's CPU, ~51
-calls/s, ~1.1 ms CPU per call). So this port answers exactly that entry's hit, for signed-in sessions,
-and hands everything else back. It writes nothing. No shadow: parity is pinned by goldens the real
+calls/s, ~1.1 ms CPU per call). So this port answers that entry's hit, for signed-in sessions, and, behind
+their own switches, a missing entry (filled from the replica and written back through a lease) and a
+username lookup (§26.6); everything else is handed back. No shadow: parity is pinned by goldens the real
 handler writes from the entry its own lookup wrote (§26.4).
 
 ### 26.1 What the Node path does
@@ -7713,14 +7714,16 @@ signed-in web client that reads it, else superjson, with the private Cache-Contr
 | `user-creator-off`                                                  | the switch is off (nothing is read)                                                                                                                                          |
 | `user-creator-unconfigured`                                         | no cache cluster wired                                                                                                                                                       |
 | `method`, `input-envelope`, `input-invalid`, `input-unknown-key`    | not a GET, a batch or an envelope the app reads differently; the schema's 400; a key zod strips other than `authed`                                                          |
-| `user-creator-username`                                             | a `username` key: Node reads the database for it, uncached                                                                                                                   |
+| `user-creator-username`                                             | a `username` key while `FEED_GO_USER_CREATOR_SERVE_USERNAME` is off (Node reads the database for it, uncached), or an empty one                                              |
 | `user-creator-no-id`, `user-creator-id`                             | no id (the handler's BAD_REQUEST); an id that is neither -1 nor a positive int4 (0 is BAD_REQUEST; a fraction or a larger id is a key this port does not spell as Node does) |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares                                                                                                                                     |
 | `user-creator-signed-out`                                           | Node's answer is edge-cached for everyone signed out, and the client sends signed-out browsers to `/api/trpc`                                                                |
 | `user-creator-moderator`                                            | a moderator sees both masked fields as they are                                                                                                                              |
 | `user-creator-banned`, `user-creator-api-key`                       | viewers this port does not answer yet                                                                                                                                        |
 | `user-creator-showcase-window`                                      | the showcase hat may be live; its read is not ported                                                                                                                         |
-| `user-creator-cache-miss`, `user-creator-cache-failed`              | Node looks the card up (and writes it); a failed read fails open to the lookup                                                                                               |
+| `user-creator-cache-miss`, `user-creator-cache-failed`              | no entry while `FEED_GO_USER_CREATOR_SERVE_CACHE_MISS` is off (Node looks the card up and writes it); a failed read fails open to the lookup                                 |
+| `user-creator-fill-not-found`                                       | the fill or username lookup found no creator: Node's NOT_FOUND (§26.6)                                                                                                       |
+| `user-creator-fill-failed`, `user-creator-fill-value`               | its read failed; a row it does not map as Node does (§26.6)                                                                                                                  |
 | `user-creator-cache-debounce`, `user-creator-cache-not-found`       | a bust's marker (Node looks it up and writes nothing); a negative marker (never written by this cache; Node answers NOT_FOUND)                                               |
 | `user-creator-cache-decode`, `user-creator-cache-id`                | not a msgpack object; a record whose `id` is not the one it is filed under (Node reads it as a miss)                                                                         |
 | `user-creator-value`                                                | a value superjson writes otherwise than the writer here (`jspack.Wire`)                                                                                                      |
@@ -7735,6 +7738,10 @@ anything else. It shares the serve slots, `FEED_GO_FALLBACK_URL` and the request
 public routes, and `user-creator` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web
 client's Go transport (Flipt `feed-go-transport-user-creator`) and an exact-path edge route send
 `/api/trpc-go/user.getCreator` here; nothing in this change does.
+
+`FEED_GO_USER_CREATOR_SERVE_CACHE_MISS` and `FEED_GO_USER_CREATOR_SERVE_USERNAME` (both default off) open
+the fill of a missing entry (with its write-back) and the username lookup, on the public route and the
+SSR serve endpoint alike (§26.6).
 
 ### 26.4 Parity evidence and known divergences
 
@@ -7802,6 +7809,66 @@ read by the page as no answer and runs Node's resolver.
 
 Known divergences: none in the body. An entry Node would read as a miss is handed back, so a served
 answer is never older than Node's own read of the same entry (60 s, no stale-while-revalidate).
+
+### 26.6 A missing entry and a username lookup (`FEED_GO_USER_CREATOR_SERVE_CACHE_MISS`, `FEED_GO_USER_CREATOR_SERVE_USERNAME`, both default off)
+
+At 50% of the Go transport the cache-miss hand-back was about half of the route's calls (483k/day), and
+each one is Node's most expensive path: the lookup, the record build and the write. With
+`FEED_GO_USER_CREATOR_SERVE_CACHE_MISS` a missing entry is filled here (`internal/usercreator/fill.go`):
+
+- **The read.** `readUserCreatorViaKysely`'s two statements, as Kysely compiles them, on ONE replica
+  connection (Node's `kyselyRead`, `db.connection().execute`): `getUserCreatorRow` (`$1` 'Published',
+  `$2` -1, `$3` 'civitai', `$4` the id, `$5` 1), then `getUserStatRow` (the id, 1). Columns are read as
+  node-postgres hands them to Kysely with `@civitai/db`'s parsers: int8 and numeric through parseFloat,
+  `timestamp` as UTC, json and jsonb as JSON.parse reads their text (integer-like keys first).
+- **The record.** `readUserCreatorViaKysely`'s mapping then `fetchUserCreator`'s: the `image` fallback
+  (`fallbackUserImage`), both flag bits, the rank and cosmetics shapes, the picture rules
+  (`withoutHeldPicture`, `servableProfilePicture`, `imageForViewer`'s metadata strip),
+  `creatorShopEnabled`, `_count.models` (`?? 0`), `settings` dropped. The answer is that record read back
+  through msgpack, so it is the one the entry answers.
+- **The write-back** (`writeback.go`). Node's fill is a plain `SET ... EX 60` of `{ ...record, cachedAt }`
+  (no stale-while-revalidate, no negatives, no `fillIfAbsent`), which can write a card read before a
+  bust over the bust's `{ id, debounce: true }` marker. This port must not: the key is leased (a 0xc1
+  sentinel `SET` where the key is absent) before the read and the entry written only where it still holds
+  that sentinel (compare-and-set). A bust, Node's own fill, or a Node reader (the sentinel does not
+  unpack, so it unlinks the key and looks the card up) each remove the lease, and the write is skipped.
+  A lease older than 30 s is taken over; a lease has its own 60 s EX. Each round trip is bounded at
+  250 ms on its own client and never fails the request. Never in eval mode or with a frozen clock.
+- **Hand-backs.** No creator (`user-creator-fill-not-found`: deleted, or none; Node's NOT_FOUND, never a
+  negative entry), a failed read (`user-creator-fill-failed`), a row this port does not map as Node does
+  (`user-creator-fill-value`: the image fallback's case-insensitive match on non-ASCII text). Each releases
+  the lease. A record holding a value superjson writes otherwise (U+2028) is written back, then handed
+  back as `user-creator-value`: Node answers it from that entry.
+
+One switch for the fill and its write-back: a fill that wrote nothing back would read the database on
+every request for that creator, where Node's reads once per TTL.
+
+With `FEED_GO_USER_CREATOR_SERVE_USERNAME` a username lookup (41k/day) is read the same way with the
+username (lowercased; the schema allows ASCII only) and, given, the id (`$4` id, `$5` username), and
+answered; it reads and writes no cache entry, as Node's does not. The system user's name is `null` before
+anything is read; an empty username is handed back.
+
+Readers of the entry: Node's `getCachedUserCreator` (the handler and `/user-link/[userId]`), and this
+route. The entry written here is Node's byte for byte (only `cachedAt`, the time of the write, differs
+between any two fills), so no reader can tell which service wrote it.
+
+Parity: the golden (§26.4) also records, per case, Node's statements and parameters on the miss, the
+entry its fill wrote (msgpackr bytes at the file's `cachedAt`), its answer to that miss, and the real
+`createUserCreatorCache` options. `TestUserCreatorFillGolden` requires, for every case Node filled, the
+same statements on one connection, the same bodies and the same entry bytes with EX 60;
+`TestUserCreatorFillStatementsPinned` that every statement Node sent is one of this port's and back;
+`TestUserCreatorUsernameGolden` the username cases; `TestUserCreatorFillCacheOptions` the TTL and the
+cache's shape. Cases: a full card, banned and memorialized, every picture rule (held, blocked at
+ingestion with `image` naming it through `%2D`, a block reason, a restricted model, a Blocked rating,
+unrated, pending, under appeal), the largest int4 ids and stats past 2^53, non-ASCII text and
+integer-like keys, missing optional values, a non-`true` shop flag, a deleted creator, and the username
+lookups. The write-back's races are `internal/usercreator`'s unit tests (Go stand-ins of the Lua); the
+Lua itself, the fill over the real cluster, and the statements on the real schema are its integration
+tests.
+
+Metrics: `feed_go_user_creator_fill_total{lookup="cache_miss"|"username",outcome}` (filled, not_found,
+failed, then written_back, writeback_skipped, writeback_failed) and
+`feed_go_user_creator_fill_seconds{lookup,outcome}`. Rollback: either switch off.
 
 ## 27. `hiddenPreferences.getHidden` (tRPC; the SSR serve endpoint only, behind `FEED_GO_HIDDEN_PREFS_SERVE_SSR`, default off)
 
