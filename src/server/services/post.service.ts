@@ -148,6 +148,7 @@ import {
   getVisibleSongIds,
 } from '~/server/services/image-visibility.service';
 import { getModelIdsVisibleToViewer } from '~/server/services/model-visibility.service';
+import { getWritableModel3DById } from '~/server/services/model3d.service';
 import { invalidateHiddenImageMetadata } from '~/server/services/hidden-meta-invalidation.service';
 import { findOrCreateTagsByName, getVotableImageTags } from '~/server/services/tag.service';
 import { getTechniqueForWorkflow } from '~/server/services/technique.service';
@@ -178,7 +179,6 @@ import {
   EntityType,
   JobQueueType,
   MediaType,
-  Model3DStatus,
   ModelModifier,
   TagTarget,
   TagType,
@@ -1387,22 +1387,8 @@ export const createPost = async ({
   }
   const tagData = tagsToAdd.map((t) => ({ tagId: t }));
 
-  // Anyone can post to any published 3D model (mirrors Models). Non-owners are
-  // still blocked from attaching to a draft/unpublished/deleted 3D model so a
-  // queue-card draft can't be hijacked before its owner ships it.
-  if (data.model3dId) {
-    const model3d = await dbWrite.model3D.findUnique({
-      where: { id: data.model3dId },
-      select: { id: true, userId: true, status: true, deletedAt: true },
-    });
-    if (!model3d || model3d.deletedAt) {
-      throw throwNotFoundError(`No 3D model with id ${data.model3dId}`);
-    }
-    const isOwner = model3d.userId === userId;
-    if (!isOwner && model3d.status !== Model3DStatus.Published) {
-      throw throwAuthorizationError('This 3D model is not available for posting.');
-    }
-  }
+  // Anyone can post to a 3D model they can reach (mirrors Models); its owner also to their draft.
+  if (data.model3dId) await getWritableModel3DById(data.model3dId, { userId, isModerator });
 
   const { storylineId, parentChapterId, ...postData } = data;
   const insertPost = (db: Prisma.TransactionClient | typeof dbWrite) =>

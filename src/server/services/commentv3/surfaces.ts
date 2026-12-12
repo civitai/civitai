@@ -12,6 +12,7 @@ import { assertCrucibleVisible, getAllBlockedCreatorIds } from '~/server/service
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { getModelVisibleToViewer } from '~/server/services/model-visibility.service';
+import { canServeModel3DById } from '~/server/services/model3d.service';
 import { credentialViews, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
   getPostCommentsVisibility,
@@ -347,7 +348,13 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
     // by this event.
     trackAs: (comment) => ({ type: 'Model', entityId: comment.entityId }),
   },
-  model3d: {},
+  model3d: {
+    assertVisible: async (id, ctx) => {
+      const viewer = { userId: ownerOrModeratorViewer(ctx)?.id, isModerator: actsAsModerator(ctx) };
+      if (!(await canServeModel3DById(id, viewer)))
+        throw throwNotFoundError(`No 3D model with id ${id}`);
+    },
+  },
   // Nothing renders these comments, and the surface never wrote CommentV3.
   model3dReview: {
     assertWritable: async () => {

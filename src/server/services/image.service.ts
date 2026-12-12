@@ -3249,6 +3249,15 @@ const getAllImagesUncaptured = async (
     asModerator: input.asModerator,
     asOwner: input.asOwner,
   });
+  if (
+    model3dId &&
+    !(await (
+      await model3dService()
+    ).canServeModel3DById(model3dId, { userId: ownerId, isModerator }))
+  ) {
+    noteEmptyIdsPage(input, 'model3d-not-served');
+    return { nextCursor: undefined, items: [] };
+  }
   // Moderators opting into the "pending review" collection filter get the same
   // unscanned-content visibility as the existing `pending` flag (nsfwLevel = 0 allowed).
   const effectivePending = pending || (isModerator && !!pendingReviewOnly);
