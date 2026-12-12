@@ -36,11 +36,14 @@ import { booleanString } from '~/utils/zod-helpers';
  * `dryRun` (default) counts and writes nothing; `rollback` removes the
  * range's connections, restores the levels the backfill raised and gives re-owned rows back.
  *
- * `reown`, run over a range only after the plain run has linked every slice: a reference refused
- * because its row, or its issue record, is a previous owner's (`ModelOwnership`) is given to the
- * model's owner and linked, as a transfer now moves it, when the row is used by nothing but this
- * model's descriptions (`movesWithModelsSql`). A transfer before `ModelOwnership` began left no
- * record of the previous owner, so those references stay refused (`refusedOnPreHistoryModels`).
+ * `reown`: a reference refused because its row, or its issue record, is a previous owner's
+ * (`ModelOwnership`) is given to the model's owner and linked, as a transfer now moves it, when the
+ * row is used by nothing but this model's descriptions (`movesWithModelsSql`). A transfer before
+ * `ModelOwnership` began left no record of the previous owner, so those references stay refused
+ * (`refusedOnPreHistoryModels`).
+ * 🔴 Run `reown` only after the plain apply has covered the WHOLE id range with `failedRanges`
+ * empty. The rule sees only linked uses: a previous owner's own model naming the same url in a slice
+ * not yet linked leaves the row looking unused, and reown would take it from them.
  */
 
 const log = createLogger('migrate-model-description-images', 'blue');
