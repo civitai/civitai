@@ -192,6 +192,7 @@ const {
   PRIVATE_PLANTS_PER_DAY_KEY,
   PRIVATE_PLANTS_PER_DAY_MAX,
   __clearTuningMemosForTests,
+  setTreeFarmTuning,
 } = await import('~/server/events/tree-farm/tuning');
 const { constants } = await import('~/server/common/constants');
 const { skyBandAt } = await import('~/shared/utils/north-pole-time');
@@ -648,6 +649,18 @@ describe('planting (checks 2 and 3)', () => {
       await storeCap(PRIVATE_PLANTS_PER_DAY + 10);
       await plantedToday(PRIVATE_PLANTS_PER_DAY);
       await expect(plant()).resolves.toMatchObject({ inviteCode: expect.any(String) });
+    });
+
+    it('applies a cap set through setTuning to the next plant on this pod', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      await plantedToday(3);
+      await expect(
+        plantPrivateTree({ userId: SPONSOR + 1, attemptId: 'attempt-2' })
+      ).resolves.toMatchObject({ inviteCode: expect.any(String) }); // memo now holds the default
+      expect(await setTreeFarmTuning({ privatePlantsPerDay: 4, moderatorId: 9 })).toMatchObject({
+        privatePlantsPerDay: 4,
+      });
+      await expect(plant()).rejects.toThrow('The farm has planted all it can today');
     });
 
     // Below the default: honoured, these would refuse at 3 planted.
