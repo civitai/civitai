@@ -27,7 +27,7 @@ An anchor is the element `id`. A section's id is the slug of its title unless th
 | profile | `account-info`, `creator-profile`, `account-standing`, `hat-turf`, `refresh-session`, `delete-account` |
 | preferences | `media-playback`, `generation`, `file-preferences`, `civbot-assistant`, `privacy`, `hide-reaction-lists`, `features` |
 | notifications | `delivery` |
-| content | `ads`, `mature-content`, `topics`, `hidden-tags`, `hidden-users` |
+| content | `ads`, `mature-content`, `topics`, `preferred-base-models`, `hidden-tags`, `hidden-users`, `hidden-models` |
 | creator | `metric-visibility`, `stickers`, `hat-turf-owner` |
 | billing | `manage-subscription`, `payment-methods`, `payments`, `membership-gifts`, `redeem-code` |
 | security | `accounts`, `api-keys`, `oauth-applications`, `connected-apps`, `store-items` |

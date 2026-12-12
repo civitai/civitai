@@ -29,6 +29,7 @@ export const settingPanes: Record<string, string> = {
   ads: 'content',
   'mature-content': 'content',
   topics: 'content',
+  'preferred-base-models': 'content',
   'hidden-tags': 'content',
   'hidden-users': 'content',
   'hidden-models': 'content',
