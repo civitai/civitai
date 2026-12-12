@@ -320,20 +320,20 @@ export async function gatherImpersonationInputs(
   };
 }
 
-/** The user ids of the official Civitai account and the system actor: Civitai's own accounts. */
+/** The official Civitai account's user id: the only account whose Civitai branding is its own. */
 export function isOfficialCivitaiUserId(userId: number): boolean {
-  return userId === constants.system.officialUserId || userId === constants.system.user.id;
+  return userId === constants.system.officialUserId;
 }
 
 /**
  * The listing owner as the model judgement sees it: the account's username and whether it is
- * Civitai's own account. From the PRIMARY (the owner may have just been written alongside the
- * listing). An unreadable account is still official-or-not by id, with no username, so nothing
- * is exempted as the owner's brand by a name we could not read.
+ * Civitai's own account. From the replica: the account long predates any listing it owns, and
+ * "official" is decided by the id, not the row. A missing user row is still official-or-not by id,
+ * with no username.
  */
 export async function loadImpersonationOwner(userId: number): Promise<ImpersonationOwner> {
-  const { dbWrite } = await import('~/server/db/client');
-  const user = await dbWrite.user.findUnique({ where: { id: userId }, select: { username: true } });
+  const { dbRead } = await import('~/server/db/client');
+  const user = await dbRead.user.findUnique({ where: { id: userId }, select: { username: true } });
   return { username: user?.username ?? null, isOfficialCivitai: isOfficialCivitaiUserId(userId) };
 }
 

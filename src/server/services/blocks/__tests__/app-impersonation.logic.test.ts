@@ -342,6 +342,23 @@ describe('parseModelJudgement — above info ONLY for a named third-party brand 
     }
   });
 
+  it('🔴 a brand and quote in a non-Latin script are evidence, not "no value"', () => {
+    expect(one({ severity: 'high', brand: 'ポケモン', quote: 'ポケモン公式アプリ' })).toEqual({
+      severity: 'high',
+      evidence: ['check: model-judgement', 'brand: ポケモン', 'quote: ポケモン公式アプリ'],
+    });
+    expect(one({ severity: 'high', brand: 'Pokémon', quote: 'ポケモン公式アプリ' }).severity).toBe(
+      'high'
+    );
+  });
+
+  it("a non-Latin app's own name as the brand is still held at info", () => {
+    const own = subject({ name: '星の絵日記', slug: 'star-diary', owner });
+    expect(one({ severity: 'medium', brand: '星の絵日記', quote: '星の絵日記' }, own).severity).toBe(
+      'info'
+    );
+  });
+
   it("🔴 the app's own SLUG as the brand is held at info", () => {
     expect(one({ severity: 'medium', brand: 'moonlit-palette-app', media: 'logo' }).severity).toBe(
       'info'

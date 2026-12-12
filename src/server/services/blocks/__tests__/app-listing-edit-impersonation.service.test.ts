@@ -142,8 +142,8 @@ describe('runListingEditImpersonationCheck', () => {
 
   it("🔴 the owner is the LIVE listing's account; the app's own name as the brand is stored at info and does not flag", async () => {
     seed({ shadow: { name: 'Lantern Sketch' } });
-    dbMock.dbWrite.user.findUnique.mockClear();
-    dbMock.dbWrite.user.findUnique.mockResolvedValue({ username: 'ember_works' } as never);
+    dbMock.dbRead.user.findUnique.mockClear();
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ username: 'ember_works' } as never);
     const ownBrand = vi.fn<ModelCall>(async () => ({
       judgement: {
         findings: [
@@ -153,7 +153,7 @@ describe('runListingEditImpersonationCheck', () => {
       costUsd: 0.001,
     }));
     await runListingEditImpersonationCheck(ALPR, { callModel: ownBrand });
-    expect(dbMock.dbWrite.user.findUnique).toHaveBeenCalledWith({
+    expect(dbMock.dbRead.user.findUnique).toHaveBeenCalledWith({
       where: { id: 5 },
       select: { username: true },
     });

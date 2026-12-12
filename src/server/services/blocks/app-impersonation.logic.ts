@@ -325,15 +325,20 @@ export type ParsedModelJudgement =
   | { ok: false; error: string };
 
 /**
- * A model "no value" written as a string ("null", "none", "n/a") is no value. Compared as
- * skeletons, so the set is built THROUGH `impersonationSkeleton`: it folds `l` to `i`, so a
- * literal `'null'` here would never match the skeleton of "null" (`nuii`).
+ * A model "no value" written as a string ("null", "none", "n/a") is no value. Compared on the
+ * trimmed, lower-cased text, NOT the skeleton: the skeleton keeps only Latin letters and digits,
+ * so a brand or quote in Japanese, Chinese, Arabic and so on would skeleton to "" and be lost.
  */
-const EMPTY_SKELETONS = new Set(['', 'null', 'none', 'n/a', 'nil'].map(impersonationSkeleton));
+const EMPTY_VALUES = new Set(['null', 'none', 'n/a', 'nil']);
 
 function modelField(value: unknown, max: number): string | null {
   const t = boundedText(value, max);
-  return t && !EMPTY_SKELETONS.has(impersonationSkeleton(t)) ? t : null;
+  return t && !EMPTY_VALUES.has(t.toLowerCase()) ? t : null;
+}
+
+/** Brand comparison key: the skeleton, or the lower-cased text when it has no Latin letters. */
+function brandKey(value: string): string {
+  return impersonationSkeleton(value) || value.trim().toLowerCase();
 }
 
 const CIVITAI_SKELETON = impersonationSkeleton('Civitai');
@@ -364,16 +369,12 @@ export function modelFindingHeldAtInfo(
 ): string | null {
   if (!finding.brand) return 'no specific real brand or person named';
   if (!finding.quote && !finding.media) return 'no listing text quoted and no media described';
-  const brand = impersonationSkeleton(finding.brand);
-  if (!brand) return 'no specific real brand or person named';
+  const brand = brandKey(finding.brand);
   const official = subject.owner?.isOfficialCivitai === true;
   if (brand.includes(CIVITAI_SKELETON)) {
     return official ? "Civitai is the official owner's own brand" : null;
   }
-  if (
-    brand === impersonationSkeleton(subject.name) ||
-    brand === impersonationSkeleton(subject.slug)
-  )
+  if (brand === brandKey(subject.name) || brand === brandKey(subject.slug))
     return "the brand is the app's own name";
   return null;
 }

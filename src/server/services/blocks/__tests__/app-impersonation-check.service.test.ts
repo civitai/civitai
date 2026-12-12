@@ -326,11 +326,11 @@ describe('runImpersonationCheckForRequest', () => {
 
   it("🔴 the OWNER is read from the listing owner's ACCOUNT, never from the listing text", async () => {
     seed({ id: 'arar_1', status: 'complete', costUsd: null, securityAudit: {} });
-    dbMock.dbWrite.user.findUnique.mockClear();
-    dbMock.dbWrite.user.findUnique.mockResolvedValue({ username: 'quill_maker' } as never);
+    dbMock.dbRead.user.findUnique.mockClear();
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ username: 'quill_maker' } as never);
     clearModel.mockClear();
     await runImpersonationCheckForRequest(PUBREQ, { callModel: clearModel });
-    expect(dbMock.dbWrite.user.findUnique).toHaveBeenCalledWith({
+    expect(dbMock.dbRead.user.findUnique).toHaveBeenCalledWith({
       where: { id: 99 },
       select: { username: true },
     });
@@ -342,10 +342,10 @@ describe('runImpersonationCheckForRequest', () => {
 
   it('with no store listing, the owner is the SUBMITTER', async () => {
     seed({ id: 'arar_1', status: 'complete', costUsd: null, securityAudit: {} }, { listing: null });
-    dbMock.dbWrite.user.findUnique.mockClear();
-    dbMock.dbWrite.user.findUnique.mockResolvedValue({ username: 'late_submitter' } as never);
+    dbMock.dbRead.user.findUnique.mockClear();
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ username: 'late_submitter' } as never);
     await runImpersonationCheckForRequest(PUBREQ, { callModel: clearModel });
-    expect(dbMock.dbWrite.user.findUnique).toHaveBeenCalledWith({
+    expect(dbMock.dbRead.user.findUnique).toHaveBeenCalledWith({
       where: { id: 5 },
       select: { username: true },
     });
@@ -356,7 +356,7 @@ describe('runImpersonationCheckForRequest', () => {
       { id: 'arar_1', status: 'complete', costUsd: null, securityAudit: {} },
       { listing: { ...listing, name: 'Glow Cast', userId: constants.system.officialUserId } }
     );
-    dbMock.dbWrite.user.findUnique.mockResolvedValue({ username: 'OfficialAccount' } as never);
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ username: 'OfficialAccount' } as never);
     const model = vi.fn<ModelCall>(async () => ({
       judgement: {
         findings: [
@@ -383,7 +383,7 @@ describe('runImpersonationCheckForRequest', () => {
 
   it('🔴 the same Civitai finding from a NON-official owner stays high', async () => {
     seed({ id: 'arar_1', status: 'complete', costUsd: null, securityAudit: {} });
-    dbMock.dbWrite.user.findUnique.mockResolvedValue({ username: 'quill_maker' } as never);
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ username: 'quill_maker' } as never);
     const model = vi.fn<ModelCall>(async () => ({
       judgement: {
         findings: [
