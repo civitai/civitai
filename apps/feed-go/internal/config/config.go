@@ -162,6 +162,13 @@ type Config struct {
 	// ServeCommentSection on, also answer a viewer's own image or model section (DESIGN.md §24.2). Off,
 	// it is the `comment-owner-view` fallback.
 	CommentSectionServeOwnerView bool
+	// CommentSectionServePost is FEED_GO_COMMENT_SECTION_SERVE_POST (default off): with ServeCommentSection
+	// on, also answer a post's section (DESIGN.md §24.3). Off, it is the `comment-entity-other` fallback.
+	CommentSectionServePost bool
+	// CommentSectionServeArticle is FEED_GO_COMMENT_SECTION_SERVE_ARTICLE (default off): with
+	// ServeCommentSection on, also answer an article's section (DESIGN.md §24.3). Off, it is the
+	// `comment-entity-other` fallback.
+	CommentSectionServeArticle bool
 	// ServeUserCreator is FEED_GO_SERVE_USER_CREATOR (default off): compute `user.getCreator` on the
 	// public route (DESIGN.md §26). Off, every request there is the `user-creator-off` fallback, proxied
 	// to the Node app unchanged.
@@ -1151,6 +1158,8 @@ func Load() (*Config, error) {
 		ResourceSelectServeOfficialPin:   boolEnv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", false),
 		ServeCommentSection:              boolEnv("FEED_GO_SERVE_COMMENT_SECTION", false),
 		CommentSectionServeOwnerView:     boolEnv("FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", false),
+		CommentSectionServePost:          boolEnv("FEED_GO_COMMENT_SECTION_SERVE_POST", false),
+		CommentSectionServeArticle:       boolEnv("FEED_GO_COMMENT_SECTION_SERVE_ARTICLE", false),
 		ServeUserCreator:                 boolEnv("FEED_GO_SERVE_USER_CREATOR", false),
 		ServeActiveSales:                 boolEnv("FEED_GO_SERVE_ACTIVE_SALES", false),
 		ServeStorylinePosts:              boolEnv("FEED_GO_SERVE_STORYLINE_POSTS", false),

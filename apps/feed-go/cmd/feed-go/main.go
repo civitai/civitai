@@ -1653,12 +1653,15 @@ func run(log *slog.Logger) error {
 		ServeResourceSelect: cfg.ResourceSelectServe,
 		// commentv3.getSection reads the replica, the viewer's hidden-preferences hash and the user
 		// caches, never writes any (a user-cosmetics miss is handed back, not computed). The viewer's
-		// own section is answered only with FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW.
+		// own section is answered only with FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW; a post's or an
+		// article's only with FEED_GO_COMMENT_SECTION_SERVE_POST or _ARTICLE.
 		CommentSection: &commentv3.Deps{
 			Replica:        pool,
 			Prefs:          &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			Authors:        commentv3.HydrateAuthors{Sources: sources},
 			ServeOwnerView: cfg.CommentSectionServeOwnerView,
+			ServePost:      cfg.CommentSectionServePost,
+			ServeArticle:   cfg.CommentSectionServeArticle,
 		},
 		ServeCommentSection: cfg.ServeCommentSection,
 		// The comment masking filter: the site-search check's lists, the ones maskProfanityInHtml reads.
@@ -2096,7 +2099,9 @@ func run(log *slog.Logger) error {
 	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards,
 		"FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", cfg.RemixGalleryHostsWriteBack)
 	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil,
-		"FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", cfg.CommentSectionServeOwnerView)
+		"FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", cfg.CommentSectionServeOwnerView,
+		"FEED_GO_COMMENT_SECTION_SERVE_POST", cfg.CommentSectionServePost,
+		"FEED_GO_COMMENT_SECTION_SERVE_ARTICLE", cfg.CommentSectionServeArticle)
 	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator,
 		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR)
 	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR,

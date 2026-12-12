@@ -28,6 +28,8 @@ func TestIntegrationSectionVisibility(t *testing.T) {
 		  (4102401, 4102002, '2021-02-01 00:00:00', 'Public'),
 		  (4102402, 4102002, NULL, 'Public'),
 		  (4102403, 4102002, '2021-02-01 00:00:00', 'Private');
+		INSERT INTO "Post" (id, "userId", "publishedAt", availability, "nsfwLevel", "tosViolation") VALUES
+		  (4102404, 4102002, '2021-02-01 00:00:00', 'Private', 4, true);
 		INSERT INTO "Image" (id, url, "userId", "nsfwLevel", "postId", ingestion, type, "needsReview") VALUES
 		  (4102101, 'integ-cv3-101', 4102002, 1, 4102401, 'Scanned', 'image', NULL),
 		  (4102102, 'integ-cv3-102', 4102002, 1, 4102402, 'Scanned', 'image', NULL),
@@ -41,6 +43,9 @@ func TestIntegrationSectionVisibility(t *testing.T) {
 		INSERT INTO "CsamReport" (id, images) VALUES (4102901, '[{"id": 4102105}]');
 		INSERT INTO "Article" (id, "coverId", "publishedAt", ingestion, "userId", status) VALUES
 		  (4102801, 4102106, '2021-02-01 00:00:00', 'Scanned', 4102002, 'Published');
+		INSERT INTO "Article" (id, "userId", status, availability) VALUES
+		  (4102802, 4102002, 'Draft', 'Public'),
+		  (4102803, 4102002, 'Published', 'Private');
 		INSERT INTO "Model" (id, "userId", status, poi) VALUES
 		  (4102201, 4102002, 'Published', false),
 		  (4102202, 4102002, 'Draft', false),
@@ -76,6 +81,19 @@ func TestIntegrationSectionVisibility(t *testing.T) {
 		{"poi model", Entity{"model", 4102203}, viewer, true, 0, ReasonModelNotVisible},
 		{"poi model, its owner", Entity{"model", 4102203}, owner, true, owner, ""},
 		{"no such model", Entity{"model", 4102999}, viewer, true, 0, ReasonModelNotVisible},
+		// The post and article reads on the production column types (the post rule's every branch is
+		// TestIntegrationPostVisibleIsNodes, over the golden's own rows).
+		{"rated published post, Private and removed (neither read)", Entity{"post", 4102404}, viewer, true, owner, ""},
+		{"unrated published post", Entity{"post", 4102401}, viewer, true, 0, ReasonPostNotVisible},
+		{"unrated published post, its owner", Entity{"post", 4102401}, owner, true, owner, ""},
+		{"unpublished post", Entity{"post", 4102402}, viewer, true, 0, ReasonPostNotVisible},
+		{"no such post", Entity{"post", 4102999}, viewer, true, 0, ReasonPostNotVisible},
+		{"published article", Entity{"article", 4102801}, viewer, true, owner, ""},
+		{"draft article", Entity{"article", 4102802}, viewer, true, 0, ReasonArticleNotVisible},
+		{"draft article, its owner", Entity{"article", 4102802}, owner, true, owner, ""},
+		{"Private article", Entity{"article", 4102803}, viewer, true, 0, ReasonArticleNotVisible},
+		{"Private article, its owner", Entity{"article", 4102803}, owner, true, owner, ""},
+		{"no such article", Entity{"article", 4102999}, viewer, true, 0, ReasonArticleNotVisible},
 	} {
 		got, err := assertReadable(ctx, pool, Request{Input: Input{Entity: c.entity}, ViewerID: c.viewer, Music: c.music})
 		if c.reason != "" {
