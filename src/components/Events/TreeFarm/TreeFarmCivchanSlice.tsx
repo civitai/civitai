@@ -16,6 +16,14 @@ export function civchanState(a: TreeFarmAutoHang | null | undefined): CivchanSta
   return a.member ? 'offMember' : 'offMany';
 }
 
+/**
+ * The "of your N" in "I hung X of your N today". An ornament opted out after she hung it today still
+ * counts toward X, so N never drops below X.
+ */
+export function civchanHangTotal(a: TreeFarmAutoHang) {
+  return Math.max(a.hungByCivchanToday, a.ornaments - a.optedOut.length);
+}
+
 const LINES: Record<CivchanState, string> = {
   offMany: "Hey, you've got a lot of ornaments. Would you like me to help you hang them?",
   offMember: 'Want me to hang your ornaments for you each day?',
@@ -35,7 +43,6 @@ export function TreeFarmCivchanSlice({
 }) {
   const state = civchanState(autoHang);
   if (!state) return null;
-  const hers = Math.max(0, autoHang.ornaments - autoHang.optedOut.length);
   return (
     <div
       data-testid="civchan-slice"
@@ -56,7 +63,7 @@ export function TreeFarmCivchanSlice({
           </Text>
           {state === 'on' && (
             <Text size="xs" className="text-white/70" data-testid="civchan-hung-today">
-              I hung {autoHang.hungByCivchanToday} of your {hers} today.
+              I hung {autoHang.hungByCivchanToday} of your {civchanHangTotal(autoHang)} today.
             </Text>
           )}
         </div>
