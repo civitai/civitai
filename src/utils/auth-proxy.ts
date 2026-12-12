@@ -18,13 +18,16 @@ export const authProxy = {
     const { accounts = [] } = (await res.json()) as { accounts?: DeviceAccountSummary[] };
     return accounts;
   },
-  async switchAccount(userId: number): Promise<boolean> {
+  /** Null when the switch was declined. `next`: where to send the browser so the hub switches too. */
+  async switchAccount(userId: number, returnPath?: string): Promise<{ next?: string } | null> {
     const res = await fetch('/api/auth/switch', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ userId }),
+      body: JSON.stringify({ userId, returnPath }),
     });
-    return res.ok;
+    if (!res.ok) return null;
+    const { next } = (await res.json().catch(() => ({}))) as { next?: string };
+    return next ? { next } : {};
   },
   async removeAccount(userId: number): Promise<boolean> {
     const res = await fetch(`/api/auth/accounts?userId=${userId}`, { method: 'DELETE' });
