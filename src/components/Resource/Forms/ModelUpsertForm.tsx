@@ -976,8 +976,9 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
                         // Nothing is stored until the dialog completes, so a dismissed one puts
                         // the chip back on what the model actually is.
                         onCancel: () => {
-                          form.setValue('availability', model?.availability ?? Availability.Public);
-                          setDerivedValue('sfwOnly', model?.sfwOnly ?? false);
+                          const availability = model?.availability ?? Availability.Public;
+                          form.setValue('availability', availability);
+                          syncSfwOnly({ availability });
                         },
                       },
                     });
