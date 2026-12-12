@@ -92,6 +92,10 @@ const recordKey = (uploadId: string) =>
 // Set apart from the record, and only once, so no save of an older copy of the record undoes it.
 const refusedKey = (uploadId: string) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:refused` as RedisKeyTemplateCache;
+// Held while one decide() keeps a no-source alert; it expires, so a process lost mid-alert is retried.
+const alertClaimKey = (uploadId: string) =>
+  `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:alerting` as RedisKeyTemplateCache;
+const ALERT_CLAIM_SECONDS = 60;
 // One key per re-signed url, apart from the record so a concurrent save of the record cannot drop it.
 const urlKey = (uploadId: string, urlHash: string) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:url:${urlHash}` as RedisKeyTemplateCache;
@@ -276,12 +280,26 @@ export async function prepareSearchUpload({
     urlHash: hashUrl(url),
     urlShape: urlShape(url),
   };
-  if (kept.kind === 'none') await enqueueNoSourceSweep({ uploadId, ...record });
   const ttl = secondsLeft(record.createdAt);
-  await Promise.all([
+  // Settled together, so neither store failing drops the other: the sweep alerts an upload whose
+  // record is gone, and the uploader's poll decides one the sweep never got.
+  const written = await Promise.allSettled([
+    kept.kind === 'none' ? enqueueNoSourceSweep({ uploadId, ...record }) : undefined,
     redis.packed.set(recordKey(uploadId), record, { EX: ttl }),
     redis.packed.set(refKey(userId, blobId, kept), uploadId, { EX: ttl }),
   ]);
+  const failed = written.find((result) => result.status === 'rejected');
+  if (failed) {
+    logToAxiom({
+      type: 'error',
+      name: 'search-upload-prepare-write-failed',
+      message: failed.reason instanceof Error ? failed.reason.message : String(failed.reason),
+      userId,
+      workflowId,
+      payload: { written: written.map((result) => result.status) },
+    });
+    throw failed.reason;
+  }
   countSearchUpload('prepared');
   return { uploadId };
 }
@@ -336,7 +354,10 @@ const finishedLate = (scan: SearchUploadScan, createdAt: number) =>
   scan.state === 'done' &&
   !(scan.completedAt && Date.parse(scan.completedAt) - createdAt <= SEARCH_UPLOAD_SCAN_TIMEOUT_MS);
 
-/** `scan-failed`: the scan ended failed, expired or canceled, so no content verdict ever came. */
+/**
+ * `scan-failed`: the scan ended failed, expired or canceled, or succeeded without a usable result,
+ * so no content verdict ever came.
+ */
 const NO_SOURCE_ALERT_REASONS: ReadonlySet<SearchUploadRefusal> = new Set([
   'minor',
   'blocked',
@@ -362,8 +383,7 @@ export type NoSourceRefusalAlert = {
   at: string;
 };
 
-/** Discord is an outside store, so the alert omits the workflow; it stays in the table. */
-async function alertNoSourceRefusal(alert: NoSourceRefusalAlert) {
+async function keepNoSourceAlert(alert: NoSourceRefusalAlert) {
   try {
     await kyselyWrite
       .insertInto('SearchUploadAlert')
@@ -374,14 +394,23 @@ async function alertNoSourceRefusal(alert: NoSourceRefusalAlert) {
         createdAt: new Date(alert.at),
       })
       .execute();
+    return true;
   } catch (error) {
     logToAxiom({
       type: 'error',
       name: 'search-upload-no-source-alert-failed',
       message: error instanceof Error ? error.message : String(error),
-      ...alert,
+      reason: alert.reason,
+      userId: alert.userId,
+      workflowId: alert.workflowId,
+      at: alert.at,
     });
+    return false;
   }
+}
+
+/** Discord is an outside store, so the alert omits the workflow; it stays in the table. */
+async function notifyNoSourceAlert(alert: NoSourceRefusalAlert) {
   const outcome = await notifyModAlert(
     NO_SOURCE_ALERT_TITLE,
     `Reason: ${alert.reason}\nUser: ${alert.userId}\nAt: ${alert.at}\nSee imageSearchUpload.noSourceRefusalAlerts`
@@ -391,8 +420,17 @@ async function alertNoSourceRefusal(alert: NoSourceRefusalAlert) {
       type: 'error',
       name: 'search-upload-no-source-alert-undelivered',
       outcome,
-      ...alert,
+      reason: alert.reason,
+      userId: alert.userId,
+      workflowId: alert.workflowId,
+      at: alert.at,
     });
+}
+
+/** For the sweep's last word on an upload: moderators are told even when the row cannot be kept. */
+async function alertNoSourceRefusal(alert: NoSourceRefusalAlert) {
+  await keepNoSourceAlert(alert);
+  await notifyNoSourceAlert(alert);
 }
 
 export async function getNoSourceRefusalAlerts(): Promise<NoSourceRefusalAlert[]> {
@@ -424,7 +462,12 @@ export async function purgeNoSourceRefusalAlerts() {
 
 async function decide(uploadId: string, record: SearchUploadRecord, isModerator: boolean) {
   const kept = await redis.packed.get<SearchUploadRefusal>(refusedKey(uploadId));
-  if (kept) return { scan: record.scan, decision: { verdict: 'refused' as const, reason: kept } };
+  if (kept)
+    return {
+      scan: record.scan,
+      decision: { verdict: 'refused' as const, reason: kept },
+      unsettled: false,
+    };
   const scan = await scanFor(uploadId, record);
   const blob =
     scan.state === 'done' ? await blobFor(uploadId, record) : { verdict: 'pending' as const };
@@ -436,22 +479,42 @@ async function decide(uploadId: string, record: SearchUploadRecord, isModerator:
           faceAnimeMin: searchUploadFaceAnimeMin(),
           timedOut: Date.now() - record.createdAt > SEARCH_UPLOAD_SCAN_TIMEOUT_MS,
         });
+  // A no-source refusal still to be alerted: the sweep keeps the upload until it is.
+  let unsettled = false;
   if (decision.verdict === 'refused') {
-    // The face rule depends on the viewer's moderator view; every other refusal is the image's.
-    const first =
-      decision.reason !== 'faces' &&
-      (await redis.packed.set(refusedKey(uploadId), decision.reason, {
+    const keep = () =>
+      redis.packed.set(refusedKey(uploadId), decision.reason, {
         EX: secondsLeft(record.createdAt),
         NX: true,
-      })) !== null;
-    const alertReason = noSourceAlertReason(decision);
-    if (first && record.source.kind === 'none' && alertReason)
-      void alertNoSourceRefusal({
-        reason: alertReason,
-        userId: record.userId,
-        workflowId: record.workflowId,
-        at: new Date().toISOString(),
       });
+    const alertReason = record.source.kind === 'none' ? noSourceAlertReason(decision) : null;
+    if (alertReason) {
+      // Kept only once its alert row is, so an alert lost on the way is sent by the next decide.
+      unsettled = true;
+      const claimed = await redis.set(alertClaimKey(uploadId), '1', {
+        NX: true,
+        EX: ALERT_CLAIM_SECONDS,
+      });
+      if (claimed !== null) {
+        const alert = {
+          reason: alertReason,
+          userId: record.userId,
+          workflowId: record.workflowId,
+          at: new Date().toISOString(),
+        };
+        try {
+          if (await keepNoSourceAlert(alert)) {
+            await keep();
+            unsettled = false;
+            void notifyNoSourceAlert(alert);
+          }
+        } finally {
+          await redis.del(alertClaimKey(uploadId));
+        }
+      }
+    }
+    // The face rule depends on the viewer's moderator view; every other refusal is the image's.
+    else if (decision.reason !== 'faces') await keep();
     await releaseBusy(uploadId, record.userId);
     countSearchUpload('refused');
     logToAxiom({
@@ -463,7 +526,7 @@ async function decide(uploadId: string, record: SearchUploadRecord, isModerator:
       payload: { sourceKind: record.source.kind, sourceId: String(record.source.id) },
     });
   }
-  return { scan, decision };
+  return { scan, decision, unsettled };
 }
 
 /**
@@ -562,12 +625,12 @@ export async function sweepNoSourceUploads(now = Date.now()) {
       if (!record) vanished = true;
       else {
         // The moderator view only skips the face rule, which never alerts.
-        const { decision } = await decide(entry.uploadId, record, true);
+        const { decision, unsettled } = await decide(entry.uploadId, record, true);
         if (decision.verdict === 'refused' && decision.reason === 'timed-out') {
           const late = await lateContent(entry.uploadId, record);
           decided = late !== undefined;
           lateReason = late ?? null;
-        } else decided = decision.verdict !== 'pending';
+        } else decided = decision.verdict !== 'pending' && !unsettled;
       }
     } catch (error) {
       logToAxiom({

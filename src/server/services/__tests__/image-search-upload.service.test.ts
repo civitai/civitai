@@ -321,6 +321,22 @@ describe('preparing a search upload', () => {
     expect(record).toMatchObject({ source: { kind: 'case', id: 'TD-26-ABC123' } });
   });
 
+  it('keeps the record of a no-source upload whose sweep entry cannot be queued', async () => {
+    redisMock.sysRedis.zAdd.mockRejectedValueOnce(new Error('sys redis down'));
+    await expect(
+      prepareSearchUpload({ userId: 5, url: BLOB_URL, source: { kind: 'none' }, req: {} as never })
+    ).rejects.toThrow('sys redis down');
+    const records = [...store.entries()].filter(([key]) =>
+      /^packed:caches:search-upload:[^:]+$/.test(key)
+    );
+    expect(records).toEqual([
+      [
+        expect.any(String),
+        expect.objectContaining({ workflowId: 'wf-1', source: { kind: 'none', id: 5 } }),
+      ],
+    ]);
+  });
+
   it('refuses a url that is not an uploaded blob before taking a slot', async () => {
     await expect(prepare('https://evil.test/v2/consumer/blobs/x')).rejects.toMatchObject({
       code: 'BAD_REQUEST',
@@ -767,23 +783,32 @@ describe('a refused upload with no source', () => {
     wf.getWorkflow.mockResolvedValue(
       scanned({ jointAgeClassification: { ran: true, minorDetected: true, detections: [] } })
     );
-  const TRIGGERS: [string, () => void][] = [
-    ['minor', minor],
-    ['blocked', () => wf.getWorkflow.mockResolvedValue(scanned({ blockedReason: 'refused' }))],
-    [
-      'blob-blocked',
-      () =>
+  type Trigger = { label: string; reason: string; set: () => void };
+  const TRIGGERS: Trigger[] = [
+    { label: 'minor', reason: 'minor', set: minor },
+    {
+      label: 'blocked',
+      reason: 'blocked',
+      set: () => wf.getWorkflow.mockResolvedValue(scanned({ blockedReason: 'refused' })),
+    },
+    {
+      label: 'blob-blocked',
+      reason: 'blob-blocked',
+      set: () =>
         blob.readBlobState.mockResolvedValue({
           verdict: 'rated',
           nsfwLevel: 'pg',
           blockedReason: 'refused',
           location: null,
         }),
-    ],
-    ...['failed', 'expired', 'canceled'].map((status): [string, () => void] => [
-      'scan-failed',
-      () => wf.getWorkflow.mockResolvedValue({ status, steps: [] }),
-    ]),
+    },
+    ...['failed', 'expired', 'canceled'].map(
+      (status): Trigger => ({
+        label: `scan-failed (${status})`,
+        reason: 'scan-failed',
+        set: () => wf.getWorkflow.mockResolvedValue({ status, steps: [] }),
+      })
+    ),
   ];
 
   beforeEach(async () => {
@@ -820,8 +845,8 @@ describe('a refused upload with no source', () => {
   });
 
   it.each(TRIGGERS)(
-    'keeps a %s refusal once and alerts moderators without the workflow',
-    async (reason, set) => {
+    'keeps a $label refusal once and alerts moderators without the workflow',
+    async ({ reason, set }) => {
       set();
       await expect(status()).resolves.toMatchObject({ status: 'refused' });
       await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
@@ -962,7 +987,7 @@ describe('a refused upload with no source', () => {
       pastTimeout();
       await refusedTimedOut();
       await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
-      TRIGGERS[2][1]();
+      TRIGGERS[2].set();
       await expect(sweep()).resolves.toMatchObject({ decided: 1 });
       vi.useRealTimers();
       await barrier();
@@ -1034,16 +1059,19 @@ describe('a refused upload with no source', () => {
     const sweep = (at = Date.now() + NO_SOURCE_SWEEP_GRACE_MS) => sweepNoSourceUploads(at);
     const queued = () => [...sweepSet.keys()].filter((m) => m.includes(uploadId));
 
-    it.each(TRIGGERS)('is decided by the sweep, kept and alerted for %s', async (reason, set) => {
-      set();
-      await expect(sweep()).resolves.toMatchObject({ decided: 1, incomplete: 0, left: 0 });
-      await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
-      await barrier();
-      expect(alertBodies()).toHaveLength(2);
-      expect(alertBodies()[0].embeds[0].description).toContain(`Reason: ${reason}`);
-      expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
-      expect(queued()).toEqual([]);
-    });
+    it.each(TRIGGERS)(
+      'is decided by the sweep, kept and alerted for $label',
+      async ({ reason, set }) => {
+        set();
+        await expect(sweep()).resolves.toMatchObject({ decided: 1, incomplete: 0, left: 0 });
+        await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
+        await barrier();
+        expect(alertBodies()).toHaveLength(2);
+        expect(alertBodies()[0].embeds[0].description).toContain(`Reason: ${reason}`);
+        expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
+        expect(queued()).toEqual([]);
+      }
+    );
 
     it('is left to the uploader for the grace period', async () => {
       minor();
@@ -1126,26 +1154,65 @@ describe('a refused upload with no source', () => {
     });
   });
 
-  it('logs the refusal with its ids, and still alerts, when it cannot be kept', async () => {
+  it('is alerted by the next sweep when its alert row could not be kept on the poll', async () => {
     const { logToAxiom } = await import('~/server/logging/client');
     minor();
     await pg.exec('ALTER TABLE "SearchUploadAlert" RENAME TO "SearchUploadAlertAway"');
     try {
-      await status();
-      await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
-      await vi.waitFor(() =>
-        expect(logToAxiom).toHaveBeenCalledWith(
-          expect.objectContaining({
-            name: 'search-upload-no-source-alert-failed',
-            reason: 'minor',
-            userId: 5,
-            workflowId: 'wf-1',
-          })
-        )
+      await expect(status()).resolves.toMatchObject({ status: 'refused' });
+      expect(logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'search-upload-no-source-alert-failed',
+          reason: 'minor',
+          userId: 5,
+          workflowId: 'wf-1',
+        })
       );
     } finally {
       await pg.exec('ALTER TABLE "SearchUploadAlertAway" RENAME TO "SearchUploadAlert"');
     }
+    await expect(
+      sweepNoSourceUploads(Date.now() + NO_SOURCE_SWEEP_GRACE_MS)
+    ).resolves.toMatchObject({ decided: 1, incomplete: 0 });
+    await barrier();
+    expect(alertBodies()).toHaveLength(2);
+    expect(alertBodies()[0].embeds[0].description).toContain('Reason: minor');
+    expect(await ownKept()).toEqual([{ userId: 5, reason: 'minor', workflowId: 'wf-1' }]);
+  });
+  describe('whose alert row cannot be kept', () => {
+    const sweep = () => sweepNoSourceUploads(Date.now() + NO_SOURCE_SWEEP_GRACE_MS);
+    const queued = () => [...sweepSet.keys()].filter((m) => m.includes(uploadId));
+    const claimKey = () => `packed:caches:search-upload:${uploadId}:alerting`;
+    const refusedStamp = () => store.get(`packed:caches:search-upload:${uploadId}:refused`);
+
+    it('stays queued for the sweep until the row is kept, then is alerted once', async () => {
+      minor();
+      await pg.exec('ALTER TABLE "SearchUploadAlert" RENAME TO "SearchUploadAlertAway"');
+      try {
+        await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
+        expect(queued()).toHaveLength(1);
+        expect(refusedStamp()).toBeUndefined();
+        expect(store.has(claimKey())).toBe(false);
+      } finally {
+        await pg.exec('ALTER TABLE "SearchUploadAlertAway" RENAME TO "SearchUploadAlert"');
+      }
+      await expect(sweep()).resolves.toMatchObject({ decided: 1 });
+      expect(queued()).toEqual([]);
+      expect(refusedStamp()).toBe('minor');
+      await barrier();
+      expect(alertBodies()).toHaveLength(2);
+      expect(await ownKept()).toEqual([{ userId: 5, reason: 'minor', workflowId: 'wf-1' }]);
+    });
+
+    it('is left to the decide holding the claim: no alert, no kept refusal', async () => {
+      minor();
+      store.set(claimKey(), '1');
+      await expect(status()).resolves.toMatchObject({ status: 'refused' });
+      await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
+      expect(refusedStamp()).toBeUndefined();
+      expect(await ownKept()).toEqual([]);
+      expect(alertBodies()).toEqual([]);
+    });
   });
 });
 
