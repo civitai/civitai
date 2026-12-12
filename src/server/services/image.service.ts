@@ -1389,6 +1389,15 @@ async function deleteScanWorkflows(rows: DeletedImageRow[], workflowIds: Map<num
     rows.flatMap(({ id }) => {
       const workflowId = workflowIds.get(id);
       if (!workflowId) return [];
+      // Before any await, so it is logged as soon as the delete has committed. A scheduled line
+      // with no outcome line is a delete that was lost (e.g. to a restart).
+      logToAxiom({
+        type: 'info',
+        name: 'image-scan-workflow-delete',
+        imageId: id,
+        workflowId,
+        outcome: 'scheduled',
+      });
       return scanWorkflowDeleteLimit(async () => {
         try {
           await deleteWorkflow({

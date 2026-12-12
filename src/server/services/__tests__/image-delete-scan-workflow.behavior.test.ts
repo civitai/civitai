@@ -193,6 +193,30 @@ describe('deleting an image with the flag on', () => {
   });
 });
 
+it('queues a burst over the concurrency cap instead of dropping it', async () => {
+  const burst = Array.from({ length: 12 }, (_, i) => 100 + i);
+  await pg.exec(`
+    INSERT INTO "Image" (id, "userId", url, "scanJobs")
+    SELECT id, ${OWNER}, 'u' || id, jsonb_build_object('workflowId', 'wf-' || id)
+    FROM unnest(ARRAY[${burst.join(',')}]) AS id;
+  `);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  mocks.deleteWorkflow.mockImplementation(async () => {
+    maxInFlight = Math.max(maxInFlight, ++inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    inFlight--;
+    return { data: undefined };
+  });
+
+  await deleteImages(burst, { actor: owner });
+
+  await vi.waitFor(() =>
+    expect(deletedWorkflowIds().sort()).toEqual(burst.map((id) => `wf-${id}`).sort())
+  );
+  expect(maxInFlight).toBeLessThanOrEqual(5);
+});
+
 it('deletes no workflow with the flag off', async () => {
   mocks.flagOn.value = false;
   await deleteImages([SCANNED], { actor: owner });
