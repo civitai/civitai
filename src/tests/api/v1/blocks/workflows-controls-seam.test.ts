@@ -772,15 +772,12 @@ describe('the budget and cap ladder reaches the wire as a PRICED 200, not an err
   // Apps that submit with their own fetch (Custom Generators) never pass a submit reply through
   // the host, so a publish without asking rests on this record: written by the procedure the
   // REST route reaches, under the page load's `mountId`, and read by `allSubmittedOnMount`.
+  // Everything from the route to the Redis call is real here, including the queue write.
   it('a REST submit records its workflow under the page load, found from that load only', async () => {
     const now = Math.floor(Date.now() / 1000);
-    const claims = validClaims({
-      buzzBudget: 5000,
-      iat: now - 60,
-      exp: now + 840,
-      mountId: 'mount_page_1',
-    });
-    mockVerifyBlockToken.mockResolvedValue(claims);
+    mockVerifyBlockToken.mockResolvedValue(
+      validClaims({ buzzBudget: 5000, iat: now - 60, exp: now + 840, mountId: 'mount_page_1' })
+    );
     mockOrchSubmitWorkflow
       .mockResolvedValueOnce({
         id: 'whatif',
@@ -800,21 +797,14 @@ describe('the budget and cap ladder reaches the wire as a PRICED 200, not an err
     const { upsertBlockWorkflowOnSubmit } = await import(
       '~/server/services/blocks/block-workflows.service'
     );
-    vi.mocked(upsertBlockWorkflowOnSubmit).mockClear();
-
-    const out = await call(
-      submitHandler,
-      { body: TXT2IMG_BODY, idempotencyKey: IDEMPOTENCY_KEY },
-      '/api/v1/blocks/workflows/submit'
+    const actual = await vi.importActual<
+      typeof import('~/server/services/blocks/block-workflows.service')
+    >('~/server/services/blocks/block-workflows.service');
+    vi.mocked(upsertBlockWorkflowOnSubmit).mockImplementationOnce(
+      actual.upsertBlockWorkflowOnSubmit
     );
-    expect(out.status).toBe(200);
-    // The procedure writes the record off the response path.
-    await vi.waitFor(() => expect(upsertBlockWorkflowOnSubmit).toHaveBeenCalledTimes(1));
-    const recorded = vi.mocked(upsertBlockWorkflowOnSubmit).mock.calls[0][0];
-    expect(recorded.workflowId).toBe(OWN_ID);
-    expect(recorded.mountToken.mountId).toBe('mount_page_1');
 
-    // The real store behind that call, over a fake Redis set per key.
+    // A fake Redis set per key, behind the real store.
     const sets = new Map<string, Set<string>>();
     const prevMulti = redisMock.redis.multi.getMockImplementation();
     const prevIsMember = redisMock.redis.smIsMember.getMockImplementation();
@@ -833,15 +823,28 @@ describe('the budget and cap ladder reaches the wire as a PRICED 200, not an err
     redisMock.redis.smIsMember.mockImplementation((async (k: string, ids: string[]) =>
       ids.map((id) => sets.get(k)?.has(id) ?? false)) as never);
     try {
-      const { rememberMountWorkflow, allSubmittedOnMount } = await import(
+      const out = await call(
+        submitHandler,
+        { body: TXT2IMG_BODY, idempotencyKey: IDEMPOTENCY_KEY },
+        '/api/v1/blocks/workflows/submit'
+      );
+      expect(out.status).toBe(200);
+
+      const { allSubmittedOnMount } = await import(
         '~/server/services/blocks/standing-mount-workflows'
       );
-      const owner = { userId: recorded.userId, appBlockId: recorded.appBlockId };
-      await rememberMountWorkflow(recorded.mountToken, recorded.workflowId, owner);
-      // A re-minted token of the same load (new jti) finds it; another load does not.
-      expect(
-        await allSubmittedOnMount({ jti: 'jti_reminted', mountId: 'mount_page_1' }, [OWN_ID], owner)
-      ).toBe(true);
+      const owner = { userId: VIEWER, appBlockId: validClaims().appBlockId as string };
+      // Written off the response path, so wait for it. A re-minted token of the same load (new
+      // jti) finds it; another load does not.
+      await vi.waitFor(async () =>
+        expect(
+          await allSubmittedOnMount(
+            { jti: 'jti_reminted', mountId: 'mount_page_1' },
+            [OWN_ID],
+            owner
+          )
+        ).toBe(true)
+      );
       expect(
         await allSubmittedOnMount({ jti: 'jti_other', mountId: 'mount_page_2' }, [OWN_ID], owner)
       ).toBe(false);
