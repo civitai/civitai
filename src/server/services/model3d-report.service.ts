@@ -10,6 +10,7 @@
  */
 import { TRPCError } from '@trpc/server';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { canServeModel3DById } from '~/server/services/model3d.service';
 import {
   throwAuthorizationError,
   throwDbError,
@@ -65,7 +66,11 @@ export const createModel3DReport = async ({
     where: { id: input.id },
     select: { id: true, deletedAt: true },
   });
-  if (!target || target.deletedAt) {
+  if (
+    !target ||
+    target.deletedAt ||
+    !(await canServeModel3DById(input.id, { userId: user.id, isModerator: user.isModerator }))
+  ) {
     throw throwNotFoundError(`No 3D model with id ${input.id}`);
   }
 

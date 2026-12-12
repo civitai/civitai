@@ -87,6 +87,7 @@ const reviewsRouter = router({
       })
     ),
   getSummary: publicProcedure
+    .use(isFlagProtected('model3dFeed'))
     .input(getModel3DReviewSummarySchema)
     .query(({ input, ctx }) =>
       getModel3DReviewSummary({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
