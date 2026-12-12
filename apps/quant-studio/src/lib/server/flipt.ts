@@ -38,7 +38,7 @@ export async function isQuantStudioAllowed(user: SessionUser): Promise<boolean> 
     console.warn('[quant-studio] flag eval failed', error);
   }
   const allowed = typeof flag === 'boolean' ? flag : user.isModerator === true;
-  // Temporary: a moderator was refused at launch although Flipt answers true for that context.
+  // Delete logGateDenial once a moderator gets past this gate on quant.civitai.com.
   if (!allowed) logGateDenial(user, flag);
   return allowed;
 }
