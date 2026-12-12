@@ -18,6 +18,8 @@ export type BlobView = {
   status: 'original' | 'withheld' | 'gone' | 'unreadable';
   contentType: string | null;
   nsfwLevel: string | null;
+  /** The inherited rating ceiling (`nsfw-ceiling`): above it, the owner is not shown the output. */
+  nsfwCeiling: string | null;
   /** The blob's own block, as its metadata records it. */
   blockedReason: string | null;
   /** The recorded review verdict, as its metadata records it. */
@@ -47,6 +49,7 @@ function readBlob(raw: unknown): BlobRead | null {
     meta: {
       contentType: str(m['Content-Type']),
       nsfwLevel: str(m['nsfw-level']),
+      nsfwCeiling: str(m['nsfw-ceiling']),
       blockedReason,
       review: str(m['review']),
     },
@@ -75,7 +78,13 @@ async function fetchBlob(blobId: string, fetchManager: ManagerFetch): Promise<Fe
   return blob ? { kind: 'read', blob } : { kind: 'refused', status: res.status };
 }
 
-const NO_META = { contentType: null, nsfwLevel: null, blockedReason: null, review: null };
+const NO_META = {
+  contentType: null,
+  nsfwLevel: null,
+  nsfwCeiling: null,
+  blockedReason: null,
+  review: null,
+};
 
 /** The withheld outputs whose original may be asked for: never a prohibited block, never one still
  *  generating or failed, never one without an id. */

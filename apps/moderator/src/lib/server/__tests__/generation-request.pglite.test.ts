@@ -31,7 +31,8 @@ process.env.ORCHESTRATOR_ACCESS_TOKEN = 'test-token';
 const { getGenerationRequest } = await import('../generation-request.service');
 const { asService } = await import('../user-workflows.service');
 const { extractWorkflowId } = await import('../generation-request');
-const { load } = await import('../../../routes/generation/[workflowId]/+page.server');
+const { load, actions } = await import('../../../routes/generation/[workflowId]/+page.server');
+const { BLOB_ACTIONS } = await import('$lib/blob-actions');
 const { GET: originalGET } = await import(
   '../../../routes/api/generation-original/[workflowId]/[blobId]/+server'
 );
@@ -253,6 +254,7 @@ describe("withheld outputs' originals", () => {
       status: 'original',
       contentType: 'image/png',
       nsfwLevel: 'R',
+      nsfwCeiling: null,
       blockedReason: 'tos',
       review: 'upheld',
     });
@@ -433,6 +435,113 @@ describe('the request page', () => {
       load({ params: { workflowId: ID }, locals: { user: { id: 1 }, grants: {} } } as never)
     ).rejects.toMatchObject({ status: 403 });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('writes on an output', () => {
+  const ACTOR = 990000070;
+  const ORCH_BLOBS = '/v1/manager/blobs/';
+  const blobMeta: Record<string, Record<string, string>> = {
+    'served-blocked.png': { 'nsfw-level': 'X', 'nsfw-ceiling': 'PG13' },
+    'withheld.png': { 'nsfw-level': 'PG' },
+  };
+  beforeEach(() => {
+    signIn(ACTOR);
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const hub = hubAnswer(String(url), ACTOR);
+      if (hub) return hub;
+      const path = new URL(String(url)).pathname;
+      if (path.startsWith(ORCH_BLOBS) && (!init?.method || init.method === 'GET')) {
+        const id = decodeURIComponent(path.slice(ORCH_BLOBS.length));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ url: null, metadata: blobMeta[id] ?? {} }),
+        };
+      }
+      if (path.startsWith(ORCH_BLOBS)) return { ok: true, status: 204, body: null };
+      return { ok: true, status: 200, json: async () => ({ items: [request], next: null }) };
+    });
+  });
+  afterEach(() => {
+    (BLOB_ACTIONS as { ready: boolean }).ready = false;
+  });
+
+  const act = (
+    name: 'release' | 'review',
+    fields: Record<string, string>,
+    grants: Record<string, boolean> = {
+      'user.generations.view': true,
+      'generation.output.moderate': true,
+    }
+  ) => {
+    const body = new FormData();
+    for (const [k, v] of Object.entries(fields)) body.set(k, v);
+    return actions[name]({
+      params: { workflowId: ID },
+      locals: { user: { id: ACTOR }, grants },
+      request: new Request('https://mods.example/x', { method: 'POST', body }),
+    } as never) as Promise<{ status?: number; data?: { error?: string }; done?: string }>;
+  };
+  const writes = () =>
+    fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH' || init?.method === 'PUT');
+
+  it('refuses every write while the actions are off, and calls nothing', async () => {
+    expect(await act('release', { blobId: 'served-blocked.png' })).toMatchObject({ status: 409 });
+    expect(writes()).toEqual([]);
+  });
+
+  it('refuses a moderator without the moderate permission', async () => {
+    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    const res = await act(
+      'release',
+      { blobId: 'served-blocked.png' },
+      { 'user.generations.view': true }
+    );
+    expect(res).toMatchObject({ status: 403 });
+    expect(writes()).toEqual([]);
+  });
+
+  it('releases a ceiling-held output as the moderator, clearing only the ceiling', async () => {
+    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    expect(await act('release', { blobId: 'served-blocked.png' })).toMatchObject({
+      done: 'release',
+    });
+    const [[url, init]] = writes();
+    expect(new URL(String(url)).pathname).toBe('/v1/manager/blobs/served-blocked.png');
+    expect(init?.method).toBe('PATCH');
+    expect(JSON.parse(String(init?.body))).toEqual({ nsfwCeiling: null });
+    expect(new Headers(init?.headers).get('Authorization')).toBe(
+      `Bearer ${orchestratorJwt(ACTOR)}`
+    );
+  });
+
+  it('refuses to release an output its ceiling does not hold back', async () => {
+    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    expect(await act('release', { blobId: 'withheld.png' })).toMatchObject({ status: 409 });
+    expect(writes()).toEqual([]);
+  });
+
+  it("refuses a blob that is not one of this request's withheld outputs", async () => {
+    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    for (const blobId of ['shown.png', 'someone-elses.png'])
+      expect(await act('review', { blobId, verdict: 'notCsam' })).toMatchObject({ status: 404 });
+    expect(writes()).toEqual([]);
+  });
+
+  it('records a review verdict as the moderator, and never a CSAM verdict', async () => {
+    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    expect(await act('review', { blobId: 'withheld.png', verdict: 'csam' })).toMatchObject({
+      status: 400,
+    });
+    expect(writes()).toEqual([]);
+    expect(await act('review', { blobId: 'withheld.png', verdict: 'notCsam' })).toMatchObject({
+      done: 'review:notCsam',
+    });
+    const [[url, init]] = writes();
+    expect(new URL(String(url)).pathname).toBe('/v1/manager/blobs/withheld.png/review');
+    expect(init?.method).toBe('PUT');
+    expect(JSON.parse(String(init?.body))).toEqual({ verdict: 'notCsam' });
   });
 });
 

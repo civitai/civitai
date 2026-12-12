@@ -5,10 +5,14 @@
     type OrchestratorNsfwLevel,
   } from '@civitai/shared/orchestrator-nsfw-level';
   import { SvelteSet } from 'svelte/reactivity';
+  import Lightbox from '$lib/components/Lightbox.svelte';
+  import ZoomPan from '$lib/components/ZoomPan.svelte';
   import { generationOriginalUrl } from '$lib/generation-original';
+  import type { LightboxItem } from '$lib/lightbox';
   import type { BlobView } from '$lib/server/manager-blobs';
   import type { GeneratedMedia, WithheldOutput } from '$lib/server/user-workflows.service';
   import { unservedCopy } from '$lib/unserved-output';
+  import OutputActions from './OutputActions.svelte';
 
   let {
     workflowId,
@@ -41,7 +45,82 @@
   );
   // Originals the proxy refused when the browser asked (the output changed, or the orchestrator failed).
   const failed = new SvelteSet<string>();
+
+  /** One output the lightbox can show: a withheld one with an original, or a shown one. */
+  type Viewable =
+    | { kind: 'withheld'; output: WithheldOutput & { id: string }; view: BlobView; src: string }
+    | { kind: 'shown'; output: GeneratedMedia; src: string };
+
+  const viewables = $derived<Viewable[]>([
+    ...withheld.flatMap((output): Viewable[] => {
+      const view = originalOf(output);
+      return output.id && view?.status === 'original' && !failed.has(output.id)
+        ? [
+            {
+              kind: 'withheld',
+              output: output as WithheldOutput & { id: string },
+              view,
+              src: generationOriginalUrl(workflowId, output.id),
+            },
+          ]
+        : [];
+    }),
+    ...media.map((output): Viewable => ({ kind: 'shown', output, src: output.url })),
+  ]);
+  const isVideo = (v: Viewable) =>
+    v.kind === 'shown' ? v.output.type === 'video' : !!v.view.contentType?.startsWith('video/');
+  // The lightbox draws its own frame, so `id` here is only identity, never rendered as a media key.
+  const items = $derived<LightboxItem[]>(
+    viewables.map((v) => ({
+      id: v.output.id ?? '',
+      caption: v.output.id ?? '',
+      type: isVideo(v) ? 'video' : 'image',
+    }))
+  );
+  let openIndex = $state<number | null>(null);
+  const openOutput = (id: string | null) => {
+    const at = viewables.findIndex((v) => v.output.id === id);
+    if (at >= 0) openIndex = at;
+  };
 </script>
+
+{#snippet frame(index: number)}
+  {@const v = viewables[index]}
+  {#if v && isVideo(v)}
+    <!-- svelte-ignore a11y_media_has_caption -->
+    <video src={v.src} controls autoplay class="mx-auto max-h-[70vh] w-auto max-w-full rounded-lg"
+    ></video>
+  {:else if v}
+    <ZoomPan>
+      <img src={v.src} alt="" draggable="false" class="max-h-full max-w-full object-contain" />
+    </ZoomPan>
+  {/if}
+{/snippet}
+
+{#snippet aside(index: number)}
+  {@const v = viewables[index]}
+  {#if v}
+    <div class="space-y-2 text-xs">
+      {#if v.kind === 'withheld' && v.output.reason}
+        <span class="rounded bg-red-600/90 px-1.5 py-px text-[11px] font-semibold text-white">
+          Blocked for the user
+        </span>
+        <p class="break-all text-red-300">
+          {orchestratorBlockedReasonLabel(v.output.reason)}
+          <code class="ml-1 font-mono text-[10px] text-dark-2">{v.output.reason}</code>
+        </p>
+      {/if}
+      <p class="text-dark-2">
+        Scanner rating <span class="text-white">{levelLabel(v.output.nsfwLevel)}</span>
+      </p>
+      {#if v.kind === 'withheld' && v.view.review}
+        <p class="text-dark-2">Review: <span class="text-white">{v.view.review}</span></p>
+      {/if}
+      <p class="font-mono break-all text-dark-2">{v.output.id}</p>
+      {#if v.kind === 'withheld'}<OutputActions blobId={v.output.id} view={v.view} />{/if}
+    </div>
+  {/if}
+{/snippet}
 
 <section aria-label="Outputs" class="space-y-2">
   <h2 class="text-[11px] font-semibold tracking-[0.5px] text-dark-2">OUTPUTS</h2>
@@ -80,15 +159,19 @@
           {#if original?.status === 'original' && output.id && !failed.has(output.id)}
             <!-- Streamed from this app per view (resolved fresh, never cached, every view recorded):
                  the orchestrator's link never reaches the browser. -->
-            <div class="relative">
+            <button
+              type="button"
+              class="relative block w-full cursor-zoom-in"
+              aria-label="Open this output large"
+              onclick={() => openOutput(output.id)}
+            >
               {#if original.contentType?.startsWith('video/')}
                 <video
                   src={generationOriginalUrl(workflowId, output.id)}
                   onerror={() => output.id && failed.add(output.id)}
-                  controls
                   muted
                   preload="metadata"
-                  class="aspect-square w-full bg-dark-7 object-contain"
+                  class="pointer-events-none aspect-square w-full bg-dark-7 object-contain"
                 ></video>
               {:else}
                 <img
@@ -106,7 +189,7 @@
                   Blocked for the user
                 </span>
               {/if}
-            </div>
+            </button>
           {:else}
             <div
               class="flex aspect-square flex-col items-center justify-center gap-1 bg-dark-7 p-3 text-center"
@@ -117,7 +200,6 @@
                 >
                   Blocked for the user
                 </span>
-
               {:else}
                 {@const copy = unservedCopy(output.unserved)}
                 <span
@@ -160,27 +242,36 @@
               </p>
             {/if}
             {#if output.id}<p class="font-mono break-all text-dark-2">{output.id}</p>{/if}
+            <!-- Only for an output whose blob was read: never a prohibited block or one still running. -->
+            {#if output.id && original}<OutputActions blobId={output.id} view={original} />{/if}
           </div>
         </li>
       {/each}
       {#each media as output, i (output.id + '@s' + i)}
         <li data-shown class="overflow-hidden rounded-xl border border-dark-4 bg-dark-6">
           <!-- Signed URLs expire; a stale page shows broken tiles by design (nothing is proxied). -->
-          {#if output.type === 'video'}
-            <video
-              src={output.url}
-              controls
-              muted
-              class="aspect-square w-full bg-dark-7 object-contain"
-            ></video>
-          {:else}
-            <img
-              src={output.url}
-              alt=""
-              loading="lazy"
-              class="aspect-square w-full bg-dark-7 object-contain"
-            />
-          {/if}
+          <button
+            type="button"
+            class="block w-full cursor-zoom-in"
+            aria-label="Open this output large"
+            onclick={() => openOutput(output.id)}
+          >
+            {#if output.type === 'video'}
+              <video
+                src={output.url}
+                muted
+                preload="metadata"
+                class="pointer-events-none aspect-square w-full bg-dark-7 object-contain"
+              ></video>
+            {:else}
+              <img
+                src={output.url}
+                alt=""
+                loading="lazy"
+                class="aspect-square w-full bg-dark-7 object-contain"
+              />
+            {/if}
+          </button>
           <div class="space-y-0.5 p-3 text-xs">
             <p class="text-dark-2">
               Scanner rating <span class="text-white">{levelLabel(output.nsfwLevel)}</span>
@@ -192,3 +283,13 @@
     </ul>
   {/if}
 </section>
+
+<Lightbox
+  {items}
+  index={openIndex}
+  onIndex={(next) => (openIndex = next)}
+  onClose={() => (openIndex = null)}
+  label="Output"
+  {frame}
+  {aside}
+/>
