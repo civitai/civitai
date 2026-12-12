@@ -52,6 +52,11 @@ type ListInput struct {
 	// Favorites, Hidden and Followed are the caller's own lists (booleanString each), read only with
 	// ListPorts.OwnList; otherwise `favorites` / `hidden` are the 401 and `followed` its fallback.
 	Favorites, Hidden, Followed bool
+	// followedSignedOut: `followed` was read for a caller with no user (ListPorts.FollowedSignedOut), so
+	// readOwnLists reads no list for it.
+	followedSignedOut bool
+	// FromPlatform is `fromPlatform` (booleanString), read only with ListPorts.FromPlatform.
+	FromPlatform bool
 	// HidePaid, OnSale, CheckpointType ("" = none), FileFormats and ModelVersionIDs (nil = none) are
 	// getModelsRaw's filters of those names, read only with ListPorts.Filters (filters.go); `rating`
 	// is read there too and changes nothing (getModelsRaw reads no rating).
@@ -121,6 +126,19 @@ type ListPorts struct {
 	// `v1-models-<key>` fallback. Downloadable is Config.ServeDownloadable: `downloadable` is read
 	// (booleanString) instead of `v1-models-downloadable`.
 	Price, Downloadable bool
+	// BaseModelsEmpty is Config.ServeBaseModelsEmpty: a lone empty `baseModels` value is read as
+	// modelsEndpointSchema's transform reads it (`if (!rel) return undefined`): no base model filter,
+	// on the statement and the text search alike. Off, the value is kept (the statement binds IN ('')),
+	// and with a text query it falls back (`v1-models-query`).
+	BaseModelsEmpty bool
+	// FollowedSignedOut is Config.ServeFollowedSignedOut: `followed` from a caller with no user (not an
+	// own-list caller, OwnList false) is read as the handler reads it: not an authedOnlyOption, so the
+	// signed-out search, where getModelsRaw adds no follow clause (`followed && sessionUser?.id`) but
+	// turns hidePrivateModels off. Off, it falls back (`v1-models-followed`).
+	FollowedSignedOut bool
+	// FromPlatform is Config.ServeFromPlatform: `fromPlatform` (booleanString) is read, and true adds
+	// getModelsRaw's trainingStatus EXISTS. Off, it falls back (`v1-models-fromPlatform`).
+	FromPlatform bool
 	// OwnList: the request's caller was decided as one Node lets read its own lists
 	// (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a public request only: the server's signedInViewer and scopedOwnList), so
 	// `favorites`, `hidden` and `followed` are read (ListInput.Favorites and the rest) instead of the
@@ -131,8 +149,12 @@ type ListPorts struct {
 // lifts reports whether the unported key key is read under p.
 func (p ListPorts) lifts(key string) bool {
 	switch key {
-	case "favorites", "hidden", "followed":
+	case "favorites", "hidden":
 		return p.OwnList
+	case "followed":
+		return p.OwnList || p.FollowedSignedOut
+	case "fromPlatform":
+		return p.FromPlatform
 	case "allowCommercialUse":
 		return p.AllowCommercialUse
 	case "paidAccess":
@@ -317,6 +339,7 @@ func (d *Deps) ParseListOwn(raw string, serving, ownList bool) (*ListInput, erro
 		p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = true, true, true
 		p.Filters, p.Availability, p.User, p.Tagname = true, true, true, true
 		p.Price, p.Downloadable = true, true
+		p.BaseModelsEmpty, p.FollowedSignedOut, p.FromPlatform = true, true, true
 		return ParseListWith(raw, p)
 	}
 	if d == nil {
@@ -526,6 +549,11 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 			return err
 		}
 	case "baseModels":
+		if ports.BaseModelsEmpty && len(v) == 1 && v[0] == "" {
+			// The transform's `!rel`: a lone empty value is undefined, no filter.
+			in.BaseModels = nil
+			return nil
+		}
 		in.BaseModels = append([]string{}, v...)
 	case "username":
 		s, err := scalar(v)
@@ -647,6 +675,11 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 			in.Hidden = b
 		default:
 			in.Followed = b
+			in.followedSignedOut = !ports.OwnList
+		}
+	case "fromPlatform":
+		if in.FromPlatform, err = c.boolParam(p.Key, v); err != nil {
+			return err
 		}
 	}
 	return nil
