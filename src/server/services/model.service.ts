@@ -1169,8 +1169,11 @@ export const getModelsRaw = async ({
 
   if (allowDerivatives !== undefined)
     AND.push(Prisma.sql`m."allowDerivatives" = ${allowDerivatives}`);
+  // Same rule as allowsDifferentLicenseOnMerges: the term means nothing while merges are off.
   if (allowDifferentLicense !== undefined)
-    AND.push(Prisma.sql`m."allowDifferentLicense" = ${allowDifferentLicense}`);
+    AND.push(
+      Prisma.sql`(m."allowDifferentLicense" AND m."allowDerivatives") = ${allowDifferentLicense}`
+    );
   if (allowNoCredit !== undefined) AND.push(Prisma.sql`m."allowNoCredit" = ${allowNoCredit}`);
 
   if (!!ids?.length) AND.push(Prisma.sql`mm."modelId" IN (${Prisma.join(ids, ',')})`);
@@ -1899,7 +1902,10 @@ export const getModels = async <TSelect extends Prisma.ModelSelect>({
     AND.push({ allowCommercialUse: { hasSome: allowCommercialUse } });
   }
   if (allowDerivatives !== undefined) AND.push({ allowDerivatives });
-  if (allowDifferentLicense !== undefined) AND.push({ allowDifferentLicense });
+  if (allowDifferentLicense !== undefined) {
+    const differentOnMerges = { allowDifferentLicense: true, allowDerivatives: true };
+    AND.push(allowDifferentLicense ? differentOnMerges : { NOT: differentOnMerges });
+  }
   if (allowNoCredit !== undefined) AND.push({ allowNoCredit });
 
   if (query) {
