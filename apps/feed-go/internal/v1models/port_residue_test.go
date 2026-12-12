@@ -176,6 +176,26 @@ func TestFollowedSignedOut(t *testing.T) {
 			t.Errorf("%s: reason %q (%v), want %q", raw, reason(err), err, want)
 		}
 	}
+	// A signed-in viewer's `followed` with OwnList off (FollowedSignedOut on) is not lifted: it is the
+	// viewer's follow list, which only FEED_GO_V1_MODELS_SERVE_OWN_LIST reads. Handed back, never read.
+	for _, raw := range []string{"followed=true", "followed=false"} {
+		in, err := d.ParseList(raw, true)
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		own, err := d.readOwnLists(context.Background(), in, &ListViewer{ID: 7})
+		if reason(err) != "v1-models-followed" || !reflect.DeepEqual(own, ownLists{}) {
+			t.Errorf("%s, a signed-in viewer with OwnList off: own lists %+v, reason %q (%v), want v1-models-followed",
+				raw, own, reason(err), err)
+		}
+	}
+	// Control: with OwnList on, a viewer's `followed` is read for them (here it reaches the replica read, which
+	// these Deps do not configure), never the FollowedSignedOut hand-back.
+	if in, err := d.ParseListOwn("followed=true", true, true); err != nil {
+		t.Fatal(err)
+	} else if _, err := d.readOwnLists(context.Background(), in, &ListViewer{ID: 7}); reason(err) != "v1-models-own-list-unconfigured" {
+		t.Errorf("an own-list viewer's followed: reason %q, want v1-models-own-list-unconfigured (read for them)", reason(err))
+	}
 	// A viewer's own `followed` is unchanged: read for that viewer, the follow clause and all.
 	in, err := d.ParseListOwn("followed=true", true, true)
 	if err != nil {

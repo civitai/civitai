@@ -58,6 +58,13 @@ func (o ownLists) apply(raw *RawInput) {
 // readOwnLists reads the lists in names for viewer v on the replica, as the handler and getModelsRaw
 // read them. Nothing is read for a query naming no own list as truthy.
 func (d *Deps) readOwnLists(ctx context.Context, in *ListInput, v *ListViewer) (ownLists, error) {
+	if in.followedSignedOut && v != nil && v.ID != 0 {
+		// `followed` was read under ListPorts.FollowedSignedOut (OwnList off), which covers a caller with
+		// no user only. A viewer's own `followed` is their follow list, read only with
+		// FEED_GO_V1_MODELS_SERVE_OWN_LIST (OwnList): handed back as it was before that lift, whatever the
+		// value, never read here.
+		return ownLists{}, fallback.New("v1-models-followed")
+	}
 	if !in.ownList() {
 		return ownLists{}, nil
 	}
@@ -67,8 +74,10 @@ func (d *Deps) readOwnLists(ctx context.Context, in *ListInput, v *ListViewer) (
 			// sessionUser?.id` adds no clause; hidePrivateModels reads in.Followed.
 			return ownLists{}, nil
 		}
-		// `hidden && sessionUser?.id` and the rest: an own-list caller's list with no viewer (followed
-		// alone, Node's signed-out search with hidePrivateModels off) is not ported.
+		// An own-list caller (OwnList) naming a list as truthy with no viewer: `hidden && sessionUser?.id`
+		// and the rest. Not ported for that caller, whatever the lists; a caller with no user and OwnList off
+		// naming `followed` alone is the branch above (FollowedSignedOut), and `favorites` / `hidden`
+		// without OwnList are the authedOnly 401 at parse.
 		return ownLists{}, fallback.New("v1-models-own-list-signed-out")
 	}
 	if d.DB == nil {
