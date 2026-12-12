@@ -359,6 +359,16 @@ describe('parseModelJudgement — above info ONLY for a named third-party brand 
     );
   });
 
+  it('🔴 a DIFFERENT non-Latin brand on a non-Latin-named app keeps its rating', () => {
+    // Both skeleton to "": without the lower-cased-text fallback they would compare equal and
+    // the real brand would be held at info as the app's own name.
+    const own = subject({ name: '星の絵日記', slug: 'hoshi-diary', owner });
+    expect(one({ severity: 'medium', brand: 'ポケモン', quote: 'ポケモンの日記' }, own)).toEqual({
+      severity: 'medium',
+      evidence: ['check: model-judgement', 'brand: ポケモン', 'quote: ポケモンの日記'],
+    });
+  });
+
   it("🔴 the app's own SLUG as the brand is held at info", () => {
     expect(one({ severity: 'medium', brand: 'moonlit-palette-app', media: 'logo' }).severity).toBe(
       'info'

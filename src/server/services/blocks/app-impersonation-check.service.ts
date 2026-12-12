@@ -326,9 +326,7 @@ export function isOfficialCivitaiUserId(userId: number): boolean {
 
 /**
  * The listing owner as the model judgement sees it: the account's username and whether it is
- * Civitai's own account. From the replica: the account long predates any listing it owns, and
- * "official" is decided by the id, not the row. A missing user row is still official-or-not by id,
- * with no username.
+ * Civitai's own account. From the replica: the account long predates any listing it owns.
  */
 export async function loadImpersonationOwner(userId: number): Promise<ImpersonationOwner> {
   const { dbRead } = await import('~/server/db/client');

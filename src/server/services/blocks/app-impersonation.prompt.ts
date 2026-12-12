@@ -59,8 +59,6 @@ export function impersonationListingBlock(
     isOfficialCivitaiAccount: subject.owner?.isOfficialCivitai === true,
   };
   const hits = deterministic.map((f) => f.title);
-  // Author text must not be able to close the tags it is wrapped in: `<` and `>` are written as
-  // JSON unicode escapes, which the model reads as the same characters inside the data.
   return [
     `<listing>${escapeTags(JSON.stringify(listing))}</listing>`,
     `Owner (from the account, not written by the author): ${escapeTags(JSON.stringify(owner))}`,
