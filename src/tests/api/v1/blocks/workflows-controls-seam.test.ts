@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as BuzzPackage from '@civitai/buzz';
+import type * as BlockWorkflowsService from '~/server/services/blocks/block-workflows.service';
 
 /**
  * 🔴 THE SEAM TEST. The four `/api/v1/blocks/workflows/*` routes and the four
@@ -797,9 +798,9 @@ describe('the budget and cap ladder reaches the wire as a PRICED 200, not an err
     const { upsertBlockWorkflowOnSubmit } = await import(
       '~/server/services/blocks/block-workflows.service'
     );
-    const actual = await vi.importActual<
-      typeof import('~/server/services/blocks/block-workflows.service')
-    >('~/server/services/blocks/block-workflows.service');
+    const actual = await vi.importActual<typeof BlockWorkflowsService>(
+      '~/server/services/blocks/block-workflows.service'
+    );
     vi.mocked(upsertBlockWorkflowOnSubmit).mockImplementationOnce(
       actual.upsertBlockWorkflowOnSubmit
     );
