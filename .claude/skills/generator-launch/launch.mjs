@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Read-only: whether a generator model version is ready, and the post-deploy instructions for
  * launching it. See SKILL.md.
@@ -6,10 +5,15 @@
 
 import { API_URL, createCli, trpcCall, whoami } from '../mod-actions/lib.mjs';
 import { readCoverageRow } from '../generation-coverage/coverage.mjs';
-import { describeRule, gatingRulesFor, isOwnedRule, readRules } from '../generation-gate-rules/gate.mjs';
+import {
+  describeRule,
+  gatingRulesFor,
+  isOwnedRule,
+  readRules,
+} from '../generation-gate-rules/gate.mjs';
 
-const LAUNCH = 'node .claude/skills/generator-launch/launch.mjs';
-const GATE = 'node .claude/skills/generation-gate-rules/gate.mjs';
+const LAUNCH = 'pnpm exec tsx .claude/skills/generator-launch/launch.mjs';
+const GATE = 'pnpm exec tsx .claude/skills/generation-gate-rules/gate.mjs';
 const COVERAGE = 'node .claude/skills/generation-coverage/coverage.mjs';
 
 const { flags, requiredInt, fail, dispatch } = createCli(['json']);
@@ -23,7 +27,8 @@ async function readState(id) {
   return { resource, rules, gating: resource ? gatingRulesFor(rules, resource) : [] };
 }
 
-const blocksModerators = ({ rule }) => rule.presentation === 'hidden' && rule.availableTo === 'nobody';
+const blocksModerators = ({ rule }) =>
+  rule.presentation === 'hidden' && rule.availableTo === 'nobody';
 
 async function check() {
   const id = requiredInt('version');
@@ -51,17 +56,27 @@ async function check() {
   }
   console.log(
     `  EcosystemCheckpoints: ${
-      typeof coverageRow === 'string' ? coverageRow : coverageRow ? `yes ("${coverageRow.name}")` : 'no'
+      typeof coverageRow === 'string'
+        ? coverageRow
+        : coverageRow
+        ? `yes ("${coverageRow.name}")`
+        : 'no'
     }`
   );
 
-  console.log(gating.length ? '\nGate rules hiding it:' : '\nNo gate rule hides this version or its ecosystem.');
+  console.log(
+    gating.length
+      ? '\nGate rules hiding it:'
+      : '\nNo gate rule hides this version or its base model.'
+  );
   for (const { rule } of gating) console.log(describeRule(rule));
 
   const killSwitches = gating.filter(blocksModerators);
   if (resource && !resource.canGenerate && resource.covered && killSwitches.length)
     console.log(
-      `\ncanGenerate is false because ${killSwitches.map(({ rule }) => rule.id).join(', ')} is available to` +
+      `\ncanGenerate is false because ${killSwitches
+        .map(({ rule }) => rule.id)
+        .join(', ')} is available to` +
         ' "nobody", which hides it from moderators too. Use "moderators" to let mods test.'
     );
 }
@@ -83,10 +98,14 @@ publishing exposes nothing early. The other order shows everyone a Draft model t
 generate with.`);
 
   console.log(`
-1. ${box(resource.canGenerate)} Test as a moderator — generate with it in the generator on ${API_URL}.
+1. ${box(
+    resource.canGenerate
+  )} Test as a moderator — generate with it in the generator on ${API_URL}.
        ${LAUNCH} check --version ${id}        (expect canGenerate: true)`);
   if (!resource.canGenerate)
-    console.log('       Currently false for you. Do not publish until this passes — `check` says why.');
+    console.log(
+      '       Currently false for you. Do not publish until this passes — `check` says why.'
+    );
 
   console.log(`
 2. ${box(published)} Publish.
@@ -101,7 +120,7 @@ generate with.`);
        ${LAUNCH} check --version ${id}        (expect status: Published)`);
 
   console.log(`\n3. ${box(!gating.length)} Remove the gate.`);
-  if (!gating.length) console.log('       No gate rule hides this version or its ecosystem.');
+  if (!gating.length) console.log('       No gate rule hides this version or its base model.');
   for (const { rule, targets } of gating) {
     const owned = isOwnedRule(rule);
     const fromRule = owned ? '' : ` --from-rule ${rule.id}`;
@@ -110,10 +129,11 @@ generate with.`);
         owned ? 'added by generation-gate-rules' : `set by hand ("${rule.name}")`
       }:`
     );
-    for (const target of targets) console.log(`       ${GATE} remove ${target}${fromRule} --writable`);
+    for (const target of targets)
+      console.log(`       ${GATE} remove ${target}${fromRule} --writable`);
   }
-  if (gating.some(({ targets }) => targets.some((t) => t.startsWith('--ecosystem'))))
-    console.log('       Removing an ecosystem target un-hides every version in that ecosystem.');
+  if (gating.some(({ targets }) => targets.some((t) => !t.startsWith('--version'))))
+    console.log('       Removing a base model or ecosystem target un-hides every version on it.');
   console.log(`       ${GATE} list                    (confirm nothing still names it)`);
 
   console.log(`

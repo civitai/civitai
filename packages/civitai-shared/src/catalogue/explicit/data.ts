@@ -2714,12 +2714,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA', 'VAE'],
-      settings: {
-        defaultVersionId: 2945208,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2945208, modelLocked: false },
     },
     {
       baseModelId: BM.Anima,
@@ -2740,12 +2735,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA', 'VAE'],
-      settings: {
-        defaultVersionId: 3108589,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3108589, modelLocked: false },
     },
     {
       baseModelId: BM.AnimaTurbo,
@@ -2768,12 +2758,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE'],
-      settings: {
-        defaultVersionId: 2164239,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2164239, modelLocked: false },
     },
     {
       baseModelId: BM.Chroma,
@@ -2803,12 +2788,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2863858,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2863858 },
     },
     {
       baseModelId: BM.Ernie,
@@ -2822,12 +2802,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2863892,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2863892 },
     },
     // ---- Flux.1 ----
     {
@@ -2835,7 +2810,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false },
     },
     {
       baseModelId: BM.Flux1S,
@@ -2849,12 +2824,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 691639,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 691639, modelLocked: false },
     },
     {
       baseModelId: BM.Flux1D,
@@ -2876,12 +2846,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2068000,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2068000, modelLocked: false },
     },
     {
       baseModelId: BM.Flux1Krea,
@@ -2896,12 +2861,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 1892509,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 1892509, apiOnly: true },
     },
     // ---- Flux.2 ----
     {
@@ -2909,12 +2869,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2439067,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2439067, apiOnly: true },
     },
     {
       baseModelId: BM.Flux2D,
@@ -2929,12 +2884,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2612554,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2612554 },
     },
     // ---- Flux.2 Klein 9B Base ----
     {
@@ -2942,13 +2892,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2612548,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-        label: 'Flux.2 Klein 9B Base',
-      },
+      settings: { defaultVersionId: 2612548, label: 'Flux.2 Klein 9B Base' },
     },
     {
       baseModelId: BM.Flux2Klein_9B_base,
@@ -2963,12 +2907,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2612557,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2612557 },
     },
     // ---- Flux.2 Klein 4B Base ----
     {
@@ -2976,13 +2915,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2612552,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-        label: 'Flux.2 Klein 4B Base',
-      },
+      settings: { defaultVersionId: 2612552, label: 'Flux.2 Klein 4B Base' },
     },
     {
       baseModelId: BM.Flux2Klein_4B_base,
@@ -2997,12 +2930,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3376170,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3376170, apiOnly: true },
     },
     // ---- Flux.3 Klein ----
     {
@@ -3010,12 +2938,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 3407486,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3407486 },
     },
     // ---- Flux.3 Klein Base ----
     {
@@ -3023,13 +2946,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 3407485,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-        label: 'Flux.3 Klein Base',
-      },
+      settings: { defaultVersionId: 3407485, label: 'Flux.3 Klein Base' },
     },
     {
       baseModelId: BM.Flux3Klein_base,
@@ -3044,12 +2961,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'LoCon'],
-      settings: {
-        defaultVersionId: 3409867,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3409867, modelLocked: false },
     },
     {
       baseModelId: BM.MossImage,
@@ -3070,7 +2982,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'LoCon'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false },
     },
     {
       baseModelId: BM.MossImageTurbo,
@@ -3085,12 +2997,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 3469179,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3469179, modelLocked: false },
     },
     {
       baseModelId: BM.Fibo2,
@@ -3104,7 +3011,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: 3469181, modelLocked: false },
     },
     {
       baseModelId: BM.Fibo2Turbo,
@@ -3126,12 +3033,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3204701,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3204701, apiOnly: true },
     },
     // ---- Grok ----
     {
@@ -3139,12 +3041,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2738377,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2738377, apiOnly: true },
     },
     // ---- HappyHorse ----
     {
@@ -3152,12 +3049,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3063263,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3063263, apiOnly: true },
     },
     // ---- HappyWan ----
     {
@@ -3165,12 +3057,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3507254,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3507254, apiOnly: true },
     },
     // ---- HiDream ----
     {
@@ -3178,12 +3065,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 1771369,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 1771369 },
     },
     // ---- HiDream-O1 ----
     {
@@ -3191,12 +3073,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2939964,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2939964 },
     },
     {
       baseModelId: BM.HiDreamO1,
@@ -3219,12 +3096,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['LORA'],
-      settings: {
-        defaultVersionId: 1313562,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 1313562 },
     },
     {
       baseModelId: BM.HunyuanVideo,
@@ -3239,31 +3111,21 @@ export const data: Tables = {
       support: 'generation',
       enabled: false,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: true, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false, apiOnly: true },
     },
     {
       baseModelId: BM.Ideogram45,
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3375798,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3375798, apiOnly: true },
     },
     {
       baseModelId: BM.Ideogram46,
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3480351,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3480351, apiOnly: true },
     },
     {
       baseModelId: BM.Ideogram,
@@ -3278,12 +3140,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 3049541,
-        modelLocked: false,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3049541, modelLocked: false },
     },
     {
       baseModelId: BM.Boogu,
@@ -3304,12 +3161,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 3050010,
-        modelLocked: false,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3050010, modelLocked: false },
     },
     {
       baseModelId: BM.BooguTurbo,
@@ -3324,12 +3176,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: {
-        defaultVersionId: 889818,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 889818, modelLocked: false },
     },
     {
       baseModelId: BM.Illustrious,
@@ -3367,12 +3214,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA', 'VAE'],
-      settings: {
-        defaultVersionId: 3072329,
-        modelLocked: false,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3072329, modelLocked: false },
     },
     {
       baseModelId: BM.Krea2,
@@ -3386,12 +3228,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA', 'VAE'],
-      settings: {
-        defaultVersionId: 3072332,
-        modelLocked: false,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3072332, modelLocked: false },
     },
     {
       baseModelId: BM.Krea2Turbo,
@@ -3413,12 +3250,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3405360,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3405360, apiOnly: true },
     },
     // ---- LTX Video ----
 
@@ -3428,13 +3260,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2578325,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-        label: 'LTX Video 2',
-      },
+      settings: { defaultVersionId: 2578325, label: 'LTX Video 2' },
     },
     {
       baseModelId: BM.LTXV2,
@@ -3449,13 +3275,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2749908,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-        label: 'LTX Video 2.3',
-      },
+      settings: { defaultVersionId: 2749908, label: 'LTX Video 2.3' },
     },
     {
       baseModelId: BM.LTXV23,
@@ -3470,13 +3290,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 3220143,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-        label: 'LTX Video 2.5',
-      },
+      settings: { defaultVersionId: 3220143, label: 'LTX Video 2.5' },
     },
     {
       baseModelId: BM.LTXV25,
@@ -3491,24 +3305,14 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2982236,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2982236 },
     },
     {
       baseModelId: BM.LensTurbo,
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2982241,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2982241 },
     },
     // ---- Lumina ----
     {
@@ -3524,12 +3328,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3172038,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3172038 },
     },
     {
       baseModelId: BM.MageFlow,
@@ -3543,12 +3342,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3172039,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3172039 },
     },
     // ---- MAI ----
     {
@@ -3556,12 +3350,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3002140,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3002140, apiOnly: true },
     },
     // ---- Mochi ----
     {
@@ -3577,12 +3366,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2436219,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2436219, apiOnly: true },
     },
     // ---- NoobAI ----
     {
@@ -3590,12 +3374,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: {
-        defaultVersionId: 1190596,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 1190596, modelLocked: false },
     },
     {
       baseModelId: BM.NoobAI,
@@ -3625,12 +3404,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3311434,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3311434, apiOnly: true },
     },
     // ---- Upscaler ----
     {
@@ -3638,7 +3412,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Upscaler'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: true, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false, apiOnly: true },
     },
     {
       baseModelId: BM.Upscaler,
@@ -3679,12 +3453,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: {
-        defaultVersionId: 290640,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 290640, modelLocked: false },
     },
     {
       baseModelId: BM.Pony,
@@ -3706,12 +3475,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2152373,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2152373 },
     },
     // ---- Qwen ----
     {
@@ -3719,12 +3483,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2552908,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2552908 },
     },
     {
       baseModelId: BM.Qwen,
@@ -3739,12 +3498,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2744101,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2744101, apiOnly: true },
     },
     // ---- Qwen 2.1 ----
     {
@@ -3752,12 +3506,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 3352534,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3352534, apiOnly: true },
     },
     {
       baseModelId: BM.Qwen21,
@@ -3772,12 +3521,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3207633,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3207633, apiOnly: true },
     },
     // ---- Stable Cascade ----
     {
@@ -3793,7 +3537,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false },
     },
     {
       baseModelId: BM.SD14,
@@ -3807,12 +3551,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: {
-        defaultVersionId: 128713,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 128713, modelLocked: false },
     },
     {
       baseModelId: BM.SD15,
@@ -3826,7 +3565,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false },
     },
     {
       baseModelId: BM.SD15LCM,
@@ -3840,7 +3579,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false },
     },
     {
       baseModelId: BM.SD15Hyper,
@@ -3902,7 +3641,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false },
     },
     {
       baseModelId: BM.SDXL09,
@@ -3916,12 +3655,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: {
-        defaultVersionId: 128078,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 128078, modelLocked: false },
     },
     {
       baseModelId: BM.SDXL10,
@@ -3935,7 +3669,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false },
     },
     {
       baseModelId: BM.SDXL10LCM,
@@ -3949,7 +3683,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false },
     },
     {
       baseModelId: BM.SDXLLightning,
@@ -3963,7 +3697,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion'],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false },
     },
     {
       baseModelId: BM.SDXLHyper,
@@ -4001,12 +3735,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3291238,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3291238, apiOnly: true },
     },
     // ---- Seedream ----
     {
@@ -4014,12 +3743,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3110984,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3110984, apiOnly: true },
     },
     // ---- Stable Video Diffusion ----
 
@@ -4037,12 +3761,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2827945,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2827945, apiOnly: true },
     },
     // ---- Gemini Omni ----
     {
@@ -4050,12 +3769,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3465115,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3465115, apiOnly: true },
     },
     // ---- Wan Video ----
 
@@ -4067,13 +3781,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 1707796,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-        label: 'Wan Video 14B T2V',
-      },
+      settings: { defaultVersionId: 1707796, apiOnly: true, label: 'Wan Video 14B T2V' },
     },
     {
       baseModelId: BM.WanVideo14BT2V,
@@ -4088,13 +3796,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 1501125,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-        label: 'Wan Video 14B I2V 480p',
-      },
+      settings: { defaultVersionId: 1501125, apiOnly: true, label: 'Wan Video 14B I2V 480p' },
     },
     // ---- Wan Video 14B I2V 720p ----
     {
@@ -4102,13 +3804,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 1501344,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-        label: 'Wan Video 14B I2V 720p',
-      },
+      settings: { defaultVersionId: 1501344, apiOnly: true, label: 'Wan Video 14B I2V 720p' },
     },
     {
       baseModelId: BM.WanVideo14BI2V720p,
@@ -4123,13 +3819,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2114110,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-        label: 'Wan Video 2.2 TI2V 5B',
-      },
+      settings: { defaultVersionId: 2114110, apiOnly: true, label: 'Wan Video 2.2 TI2V 5B' },
     },
     // ---- Wan Video 2.2 I2V A14B ----
     {
@@ -4137,13 +3827,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2114157,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-        label: 'Wan Video 2.2 I2V A14B',
-      },
+      settings: { defaultVersionId: 2114157, apiOnly: true, label: 'Wan Video 2.2 I2V A14B' },
     },
     // ---- Wan Video 2.2 T2V A14B ----
     {
@@ -4151,13 +3835,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2114154,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-        label: 'Wan Video 2.2 T2V A14B',
-      },
+      settings: { defaultVersionId: 2114154, apiOnly: true, label: 'Wan Video 2.2 T2V A14B' },
     },
     {
       baseModelId: BM.WanVideo22T2VA14B,
@@ -4172,12 +3850,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2254989,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2254989, apiOnly: true },
     },
     // ---- Wan Video 2.5 I2V ----
     {
@@ -4185,12 +3858,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2254963,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2254963, apiOnly: true },
     },
     // ---- Wan Image 2.7 ----
     {
@@ -4198,12 +3866,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2828170,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2828170, apiOnly: true },
     },
     // ---- Wan Video 2.7 ----
     {
@@ -4211,12 +3874,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2828005,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2828005, apiOnly: true },
     },
     // ---- Wan Video 3.0 ----
     {
@@ -4224,12 +3882,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3267095,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3267095, apiOnly: true },
     },
     // ---- ZImageTurbo ----
     {
@@ -4237,13 +3890,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2442439,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-        defaultFor: ['image'],
-      },
+      settings: { defaultVersionId: 2442439, modelLocked: false, defaultFor: ['image'] },
     },
     {
       baseModelId: BM.ZImageTurbo,
@@ -4265,12 +3912,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 2635223,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2635223, modelLocked: false },
     },
     {
       baseModelId: BM.ZImageBase,
@@ -4292,12 +3934,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 3355635,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3355635 },
     },
     {
       baseModelId: BM.Ming,
@@ -4320,12 +3957,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2623839,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2623839, apiOnly: true },
     },
     // ---- MiniMax H3 ----
     {
@@ -4337,7 +3969,6 @@ export const data: Tables = {
         defaultVersionId: 3216500,
         modelLocked: false,
         apiOnly: true,
-        experimental: false,
         defaultFor: ['video'],
       },
     },
@@ -4361,12 +3992,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint', 'LORA'],
-      settings: {
-        defaultVersionId: 3463368,
-        modelLocked: false,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3463368, modelLocked: false },
     },
     {
       baseModelId: BM.MiniMaxH3Image,
@@ -4388,12 +4014,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2698632,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2698632, apiOnly: true },
     },
     // ---- Seedance ----
     {
@@ -4401,12 +4022,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2864671,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 2864671, apiOnly: true },
     },
     // ---- ACE Audio ----
     {
@@ -4414,13 +4030,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 2864949,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-        defaultFor: ['audio'],
-      },
+      settings: { defaultVersionId: 2864949, defaultFor: ['audio'] },
     },
     {
       baseModelId: BM.AceAudio,
@@ -4435,12 +4045,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3225593,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3225593 },
     },
     // ---- YuE2 ----
     {
@@ -4448,12 +4053,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3337846,
-        modelLocked: true,
-        apiOnly: false,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3337846 },
     },
     {
       baseModelId: BM.YuE2,
@@ -4468,12 +4068,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: ['Checkpoint'],
-      settings: {
-        defaultVersionId: 3370181,
-        modelLocked: true,
-        apiOnly: true,
-        experimental: false,
-      },
+      settings: { defaultVersionId: 3370181, apiOnly: true },
     },
     // ---- Seed Audio ----
     {
@@ -4481,7 +4076,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: [],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: true, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false, apiOnly: true },
     },
     {
       baseModelId: BM.SeedAudio,
@@ -4500,7 +4095,6 @@ export const data: Tables = {
         defaultVersionId: null,
         modelLocked: false,
         apiOnly: true,
-        experimental: false,
         defaultFor: ['model3d'],
       },
     },
@@ -4517,7 +4111,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: [],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: true, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false, apiOnly: true },
     },
     {
       baseModelId: BM.Tripo,
@@ -4534,7 +4128,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: [],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false },
     },
     {
       baseModelId: BM.Pixal3D,
@@ -4549,7 +4143,7 @@ export const data: Tables = {
       support: 'generation',
       enabled: true,
       modelTypes: [],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: false, experimental: false },
+      settings: { defaultVersionId: null, modelLocked: false },
     },
     {
       baseModelId: BM.Trellis2,

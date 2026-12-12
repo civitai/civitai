@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { baseModelRecords } from '~/shared/constants/basemodel.constants';
 import { samplingFromGraph } from './graph-sampling';
-import { catalogue } from '../../../../packages/civitai-shared/src/basemodel2';
+import {
+  allDefaultVersionIds,
+  catalogue,
+} from '../../../../packages/civitai-shared/src/basemodel2';
 import { data } from '../../../../packages/civitai-shared/src/catalogue/explicit/data';
-import { FEW_STEP_BUILDS } from '../../../../packages/civitai-shared/src/catalogue/explicit/from-constants';
+import { FEW_STEP_BUILDS } from '~/shared/form-graph/generation/few-step-builds';
 
 describe('sampling follows the generator', () => {
   it('every generating base model carries the sliders its form shows', () => {
@@ -18,6 +21,20 @@ describe('sampling follows the generator', () => {
         );
     }
     expect(mismatches).toEqual([]);
+  });
+
+  it('lists each few-step build beside its source, opening on its first version', () => {
+    expect(FEW_STEP_BUILDS.length).toBeGreaterThan(0);
+    for (const build of FEW_STEP_BUILDS) {
+      const row = data.baseModel.find((b) => b.key === build.name)!;
+      const source = data.baseModel.find((b) => b.key === build.source)!;
+      // A build the constants hold keeps its own visibility.
+      if (!baseModelRecords.some((b) => b.name === build.name)) expect(row.hidden).toBe(false);
+      expect(catalogue.generationSettings(row.id)?.defaultVersionId).toBe(build.versionIds[0]);
+      expect(allDefaultVersionIds).toContain(build.versionIds[0]);
+      expect(row.surfaceId).not.toBeNull();
+      expect(row.surfaceId).toBe(source.surfaceId);
+    }
   });
 
   it("each few-step build carries the sliders its versions get today, not its source's", () => {

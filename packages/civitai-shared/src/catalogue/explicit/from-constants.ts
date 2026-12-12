@@ -18,7 +18,7 @@ import {
   supportOverrides,
 } from '../../basemodel.constants';
 import type { MediaType, ModelType } from '@civitai/db-schema/enums';
-import { fitUnreadable, type OutputType } from './model';
+import { fitUnreadable, withoutGenerationDefaults, type OutputType } from './model';
 import type {
   Sampling,
   BaseModelSettings,
@@ -108,14 +108,14 @@ function generationRowsToday(
   const defaults = ecosystemSettings.find((e) => e.ecosystemId === ecosystemId)?.defaults;
   const defaultVersionId = defaultVersionToday(baseModelId, key, ecosystemId, declared);
   const label = generatorLabelToday(baseModelId, ecosystemId);
-  const settings = {
+  const settings = withoutGenerationDefaults({
     defaultVersionId,
     modelLocked: !!defaultVersionId && !!defaults?.modelLocked,
     apiOnly: !isSelfHostedEcosystem(ecosystems.find((e) => e.id === ecosystemId)?.key),
     experimental: !!baseModelRecords.find((b) => b.id === baseModelId)?.experimental,
     ...(declared.get(key)?.defaultFor && { defaultFor: declared.get(key)!.defaultFor }),
     ...(label && { label }),
-  };
+  });
   return [{ baseModelId, support: 'generation', enabled, modelTypes, settings }];
 }
 
@@ -171,23 +171,14 @@ export type DeclaredDefaults = ReadonlyMap<
   { defaultVersionId: number | null; defaultFor?: OutputType[] }
 >;
 
-/**
- * Few-step builds filed under their full base model, whose versions the graphs give their own
- * sliders by version id. Each becomes its own base model. Anima's turbo sampling mode samples with
- * Anima Turbo's band.
- */
-export const FEW_STEP_BUILDS: { name: string; source: string; versionIds: number[] }[] = [
-  { name: 'Anima Turbo', source: 'Anima', versionIds: [3108589] },
-  { name: 'Ernie Turbo', source: 'Ernie', versionIds: [2863892] },
-  { name: 'Boogu Turbo', source: 'Boogu', versionIds: [3050010, 3113427] },
-  { name: 'Lens Turbo', source: 'Lens', versionIds: [2982241] },
-  { name: 'MageFlow Turbo', source: 'MageFlow', versionIds: [3172039, 3172044] },
-];
+/** A few-step build filed under its full base model (`FEW_STEP_BUILDS`, beside the graphs). */
+export type FewStepBuild = { name: string; source: string; versionIds: readonly number[] };
 
 export function tablesFromConstants(
   trainerOffers: TrainerOffer[],
   samplingToday: SamplingToday,
-  declaredDefaults: DeclaredDefaults
+  declaredDefaults: DeclaredDefaults,
+  fewStepBuilds: readonly FewStepBuild[]
 ): Tables {
   const baseModel: BaseModelRow[] = baseModelRecords.map((b) => ({
     id: b.id,
@@ -338,9 +329,9 @@ export function tablesFromConstants(
     );
   }
 
-  // Every few-step build is listed: a hidden build a turbo mode made is reused and shown, and the
-  // rest are created.
-  for (const build of FEW_STEP_BUILDS) {
+  // Every few-step build is listed: a hidden build a turbo mode made is reused and shown, one the
+  // constants hold keeps its visibility, and the rest are created.
+  for (const build of fewStepBuilds) {
     const source = baseModelRecords.find((b) => b.name === build.source);
     if (!source) throw new Error(`unknown source base model ${build.source}`);
     let row = baseModel.find((b) => b.key === build.name);
@@ -378,10 +369,13 @@ export function tablesFromConstants(
           'few-step build: base add-ons work with some loss; train on the base'
         );
     }
-    row.hidden = false;
+    if (!baseModelRecords.some((b) => b.id === row.id)) row.hidden = false;
     if (!builds.some((b) => b.id === row.id)) builds.push({ id: row.id, sourceId: source.id });
     const sampling = samplingToday[build.name] ?? row.settings.sampling;
     row.settings = { ...row.settings, ...(sampling && { sampling }) };
+    for (const r of baseModelSupport)
+      if (r.baseModelId === row.id && r.support === 'generation')
+        r.settings = { ...r.settings, defaultVersionId: build.versionIds[0] ?? null };
   }
 
   // Each entry opens on the base model in its default ecosystem holding the constants' default checkpoint,

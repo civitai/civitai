@@ -16,19 +16,22 @@ import {
   baseModelRecords,
   ecosystems,
 } from '../../packages/civitai-shared/src/basemodel.constants';
-import {
-  FEW_STEP_BUILDS,
-  tablesFromConstants,
-} from '../../packages/civitai-shared/src/catalogue/explicit/from-constants';
+import { tablesFromConstants } from '../../packages/civitai-shared/src/catalogue/explicit/from-constants';
 import { data as written } from '../../packages/civitai-shared/src/catalogue/explicit/data';
 import { workflowGroups, workflowOptions } from '../../src/shared/generation/config/workflows';
 import { samplingFromGraph } from '../../src/shared/utils/__tests__/graph-sampling';
+import { FEW_STEP_BUILDS } from '../../src/shared/form-graph/generation/few-step-builds';
 import { trainingModelInfo } from '../../src/utils/training';
 
 const out = path.resolve(__dirname, '../../packages/civitai-shared/src/catalogue/explicit/data.ts');
 
 // Declared defaults are carried by key: a base model the constants lack changes id when main adds one.
 const writtenKey = new Map(written.baseModel.map((b) => [b.id, b.key]));
+const declared = new Map(
+  written.baseModelSupport.flatMap((r) =>
+    r.support === 'generation' ? [[writtenKey.get(r.baseModelId)!, r.settings] as const] : []
+  )
+);
 const t = tablesFromConstants(
   [
     ...Object.values(trainingModelInfo).map((v) => ({
@@ -45,14 +48,14 @@ const t = tablesFromConstants(
     ),
   ],
   Object.fromEntries([
-    ...baseModelRecords.map((b) => [b.name, samplingFromGraph(b.name)]),
+    ...baseModelRecords.map((b) => [
+      b.name,
+      samplingFromGraph(b.name, declared.get(b.name)?.defaultVersionId ?? undefined),
+    ]),
     ...FEW_STEP_BUILDS.map((f) => [f.name, samplingFromGraph(f.source, f.versionIds[0])]),
   ]),
-  new Map(
-    written.baseModelSupport.flatMap((r) =>
-      r.support === 'generation' ? [[writtenKey.get(r.baseModelId)!, r.settings] as const] : []
-    )
-  )
+  declared,
+  FEW_STEP_BUILDS
 );
 
 // Base models keep today's BM constant names; a build made for a turbo sampling mode is named after

@@ -18,8 +18,8 @@ import {
   getSurface,
   getSurfaceKeyFor,
   getSurfaces,
-  resolveBaseModel,
 } from '@civitai/shared/basemodel2';
+import { baseModelForSurface } from '~/store/surface-base-model.store';
 import { ResourceItemContent } from '~/components/generation_v2/inputs/ResourceItemContent';
 import { ResidencyBatchProvider } from '~/components/ResourceLoad/ResourceResidency';
 import { getLastUsedCheckpointIdFor } from '~/components/Generation/form-helpers';
@@ -49,11 +49,15 @@ export interface CompatibilityConfirmModalProps {
 
 type SurfaceOption = { key: string; label: string; baseModel: string };
 
-function getSurfaceOptions(surfaces: string[], defaultBaseModel: string): SurfaceOption[] {
+function getSurfaceOptions(
+  surfaces: string[],
+  defaultBaseModel: string,
+  workflow: string
+): SurfaceOption[] {
   const preferred = getSurfaceKeyFor(defaultBaseModel);
   const options = surfaces.flatMap((key) => {
     const surface = getSurface(key);
-    const baseModel = key === preferred ? defaultBaseModel : resolveBaseModel(key);
+    const baseModel = key === preferred ? defaultBaseModel : baseModelForSurface(key, workflow);
     return surface && baseModel ? [{ key, label: surface.name, baseModel }] : [];
   });
   return [
@@ -73,7 +77,12 @@ function CompatibilityConfirmModalContent({
   const dialog = useDialogContext();
 
   const options = useMemo(
-    () => getSurfaceOptions(pendingChange.compatibleSurfaces, pendingChange.defaultBaseModel),
+    () =>
+      getSurfaceOptions(
+        pendingChange.compatibleSurfaces,
+        pendingChange.defaultBaseModel,
+        pendingChange.value
+      ),
     [pendingChange]
   );
 
@@ -228,6 +237,9 @@ export function buildWorkflowPendingChange({
     optionId: optionId ?? workflowId,
     currentBaseModel,
     compatibleSurfaces,
-    defaultBaseModel: defaultBaseModel ?? resolveBaseModel(compatibleSurfaces[0]) ?? '',
+    defaultBaseModel:
+      defaultBaseModel ??
+      (compatibleSurfaces[0] && baseModelForSurface(compatibleSurfaces[0], workflowId)) ??
+      '',
   };
 }

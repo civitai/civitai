@@ -128,7 +128,6 @@ const toForm = (rule?: GateRule): RuleForm => ({
   presentation: rule?.presentation ?? 'disabled',
   message: rule?.message ?? '',
   baseModels: rule ? targetBaseModels(rule) : [],
-  ecosystems: [],
   workflows: rule?.workflows ?? [],
   modelVersionIds: rule?.modelVersionIds.map(String) ?? [],
 });
@@ -227,11 +226,11 @@ function GateRuleModal({ rule }: { rule?: GateRule }) {
           comboboxProps={comboboxProps}
           versionIdsDescription="Hidden and members-only versions leave the pickers; a disabled one stays selectable and refuses generation."
         />
-        {form.presentation !== 'experimental' && normalizeKeys(form.ecosystems).length > 0 && (
+        {form.presentation !== 'experimental' && normalizeKeys(form.baseModels).length > 0 && (
           <Alert icon={<IconInfoCircle size={16} />} color="yellow" variant="light">
-            Gating an ecosystem sends every resource in it, LoRAs included, through a per-user
+            Gating a base model sends every resource on it, LoRAs included, through a per-user
             access check, and turns off their early-access free trials. Check that this is intended
-            before gating a large ecosystem.
+            before gating a widely used base model.
           </Alert>
         )}
         <Group justify="flex-end" gap="xs" mt="xs">
@@ -289,11 +288,9 @@ function GateRuleCard({ rule, onDelete }: { rule: GateRule; onDelete: () => void
             Message: “{rule.message}”
           </Text>
         )}
-        {/* What the rule gates: its ecosystems are a rollback copy once it names base models. */}
         <TargetDetails
           {...rule}
           baseModels={targetBaseModels(rule)}
-          ecosystems={[]}
           emptyText="No targets — this rule does nothing"
         />
       </Stack>

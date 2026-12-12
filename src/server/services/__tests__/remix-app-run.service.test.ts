@@ -79,7 +79,7 @@ vi.mock('~/server/orchestrator/orchestrator-identity-metrics', () => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   resolveTestingAccess: vi.fn(async () => false),
   getGateRules: vi.fn(async () => []),
-  getSelfHostedDisabledEcosystems: vi.fn(() => [] as string[]),
+  getSelfHostedDisabledBaseModels: vi.fn(() => [] as string[]),
   getResourceData: vi.fn(async (refs: { id: number }[]) =>
     refs.map(({ id }) => ({
       id,
@@ -100,7 +100,7 @@ vi.mock('~/server/services/orchestrator/orchestration-new.service', async (impor
       limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
       user: { isMember: false, tier: 'free' },
       flags: {},
-      selfHostedDisabledEcosystems: [],
+      selfHostedDisabledBaseModels: [],
       selfHostedMode: 'enabled',
       gateRules: [],
     },

@@ -8,6 +8,7 @@
 export type {
   BaseModelRow,
   GenerationSupportSettings,
+  ResolvedGenerationSettings,
   LicenceRow,
   OutputType,
   Sampling,

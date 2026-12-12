@@ -15,7 +15,7 @@ function ctx(): GenerationCtx {
     limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
     user: { isMember: false, tier: 'free' },
     flags: {},
-    selfHostedDisabledEcosystems: [],
+    selfHostedDisabledBaseModels: [],
     selfHostedMode: 'enabled',
     gateRules: [],
   } as GenerationCtx;

@@ -391,8 +391,6 @@ export const recommendedSettingsSchema = z.object({
   strength: z.coerce.number().nullish(),
   /** The sampling mode this LoRA switches its checkpoint to; refused where the base model has none. */
   samplingMode: z.enum(samplingModes).nullish(),
-  /** The earlier name of `samplingMode`, kept so stored settings parse, and a save moves it to `samplingMode`. */
-  accelerator: z.enum(samplingModes).nullish(),
   sampling: loraSamplingSchema.nullish(),
   turbo: turboSettingsSchema.nullish(),
   /**

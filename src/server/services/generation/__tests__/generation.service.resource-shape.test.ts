@@ -141,11 +141,9 @@ describe('getResourceData: the resource data shape', () => {
     expect(lightning).not.toHaveProperty('turbo');
   });
 
-  // Backfilled versions store `accelerator`; versions saved before either key hold a turbo block.
-  it.each([
-    ['an accelerator key', { accelerator: 'turbo' }],
-    ['a turbo block alone', { turbo: { steps: { min: 4, max: 8, default: 6 } } }],
-  ])('reads a turbo LoRA from %s', async (_, settings) => {
+  // Versions saved before `samplingMode` hold only a turbo block.
+  it('reads a turbo LoRA from a turbo block alone', async () => {
+    const settings = { turbo: { steps: { min: 4, max: 8, default: 6 } } };
     const resource = await fetchOne(dbRow({ settings }));
     expect(resource.samplingMode).toBe('turbo');
     expect(resource.turbo).toBe(true);

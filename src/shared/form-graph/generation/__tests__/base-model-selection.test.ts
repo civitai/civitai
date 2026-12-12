@@ -121,6 +121,20 @@ describe('gate rules through the base model field', () => {
   });
 });
 
+// The server builds the same context in buildGenerationContext, so this is the submit-time refusal.
+// docs/features/self-hosted-generation-toggle.md
+describe('the self-hosted toggle through the base model field', () => {
+  const parse = (ext: Partial<GenerationCtx>, baseModel: string) =>
+    generationHub.parse({ workflow: 'txt2img', prompt: 'a cat', baseModel }, { ...EXT, ...ext });
+
+  it('refuses a self-hosted base model it switches off, and only that one', () => {
+    const off = { selfHostedMode: 'disabled' as const, selfHostedDisabledBaseModels: ['SDXL 1.0'] };
+    expect(parse(off, 'SDXL 1.0').success).toBe(false);
+    expect(parse(off, 'Flux.1 D').success).toBe(true);
+    expect(parse({}, 'SDXL 1.0').success).toBe(true);
+  });
+});
+
 describe('the derived surface', () => {
   // The store writes and adopts values without their input schema. A derived field without its
   // `correct` kept the image family it adopted, and the video hub then had no arm for it.

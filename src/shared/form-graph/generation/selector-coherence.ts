@@ -1,14 +1,11 @@
 import type { RuleMap } from 'form-graph';
 import { getBaseModelMediaType, resolveBaseModel } from '@civitai/shared/basemodel2';
 import {
-  getDefaultBaseModelForWorkflow,
+  isStandaloneWorkflow,
   isWorkflowAvailableFor,
 } from '~/shared/generation/config/workflow-availability';
 import { getOutputTypeForWorkflow, workflowOptions } from '~/shared/generation/config/workflows';
 import { resolveCompatibleBaseModel } from './surface-gates';
-
-/** A workflow with a base model list, not a standalone one (upscale, background removal, …). */
-const isListed = (workflow: string) => getDefaultBaseModelForWorkflow(workflow) !== undefined;
 
 /**
  * The pure half of target-workflow selection: the workflow a base model lands on when the current
@@ -20,7 +17,7 @@ export function targetWorkflowFor(
   currentOutputType: string | undefined
 ): string {
   const offered = workflowOptions.filter(
-    (w) => isListed(w.id) && isWorkflowAvailableFor(w.id, baseModel)
+    (w) => !isStandaloneWorkflow(w.id) && isWorkflowAvailableFor(w.id, baseModel)
   );
   if (currentOutputType) {
     const sameOutputType = offered.find(
@@ -71,7 +68,7 @@ export const selectorCoherence: RuleMap<SelectorState> = {
     if (getOutputTypeForWorkflow(value) !== (state as { output?: string }).output) return;
     // Standalone workflows have no base model field — a write would land at
     // the bare key and leak into every output type's fallback.
-    if (!isListed(value)) return;
+    if (isStandaloneWorkflow(value)) return;
     // Stickiness is the STORE's job now (adopted defaults — the displayed
     // value is already intent); this rule only redirects when the new
     // workflow genuinely can't serve the current base model.

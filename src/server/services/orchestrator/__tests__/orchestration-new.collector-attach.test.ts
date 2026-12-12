@@ -76,7 +76,7 @@ vi.mock('~/server/services/generation/generation.service', async () => ({
   })),
   getGateRuleState: vi.fn(async () => ({ known: true, value: [], source: 'live', ageMs: 0 })),
   generationConfigUnavailableError: vi.fn(() => new Error('generation config unavailable')),
-  getSelfHostedDisabledEcosystems: vi.fn(() => [] as string[]),
+  getSelfHostedDisabledBaseModels: vi.fn(() => [] as string[]),
   getResourceData: vi.fn(async () => []),
 }));
 vi.mock('~/server/services/image.service', () => ({

@@ -55,7 +55,7 @@ vi.mock('@civitai/db', () => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   resolveTestingAccess: vi.fn(async () => false),
   getGateRules: vi.fn(async () => []),
-  getSelfHostedDisabledEcosystems: vi.fn(() => [] as string[]),
+  getSelfHostedDisabledBaseModels: vi.fn(() => [] as string[]),
   getResourceData: vi.fn(async () => []),
 }));
 vi.mock('~/server/services/image.service', () => ({
@@ -528,7 +528,7 @@ describe('orchestratorToken threading at the service boundary', () => {
     limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
     user: { isMember: true, tier: 'bronze' },
     flags: {},
-    selfHostedDisabledEcosystems: [],
+    selfHostedDisabledBaseModels: [],
     selfHostedMode: 'enabled',
     gateRules: [],
   });

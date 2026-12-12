@@ -305,14 +305,4 @@ describe('upsertModelVersion — sampling mode settings', () => {
 
     expect(writtenSettings()).toEqual({ samplingMode: null });
   });
-
-  it('writes samplingMode for settings sent under the earlier accelerator key', async () => {
-    seedExisting({ baseModel: 'Anima', status: ModelStatus.Draft, publishedAt: null });
-
-    await edit({ baseModel: 'Anima', settings: { accelerator: 'turbo' } });
-
-    const written = writtenSettings();
-    expect(written).toMatchObject({ samplingMode: 'turbo' });
-    expect(written).not.toHaveProperty('accelerator');
-  });
 });

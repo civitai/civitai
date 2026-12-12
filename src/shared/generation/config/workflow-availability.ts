@@ -3,7 +3,12 @@
  * these replace the ecosystem-keyed availability functions in workflows.ts as the generator
  * moves onto base models (docs/catalogue-integration-plan.md, step 7).
  */
-import { catalogue, getBaseModel } from '@civitai/shared/basemodel2';
+import {
+  catalogue,
+  getBaseModel,
+  getSurfaceBaseModels,
+  resolveBaseModel,
+} from '@civitai/shared/basemodel2';
 import { workflowBaseModelIds } from './workflow-base-models';
 import {
   workflowConfigByKey,
@@ -20,6 +25,16 @@ function listFor(workflowId: string): number[] | undefined {
   return lists.length ? lists : undefined;
 }
 
+/** A workflow every base model offers: neither it nor an alias of it lists base models. */
+export function isStandaloneWorkflow(workflowId: string): boolean {
+  return listFor(workflowId) === undefined;
+}
+
+/** The base models one workflow option lists, in its order; undefined for a standalone option. */
+export function getOptionBaseModels(optionId: string): string[] | undefined {
+  return workflowBaseModelIds[optionId]?.map((id) => catalogue.baseModel(id).key);
+}
+
 /** The base models a workflow lists, in its order (its default first); none for a standalone one. */
 export function getBaseModelsForWorkflow(workflowId: string): string[] {
   return (listFor(workflowId) ?? []).map((id) => catalogue.baseModel(id).key);
@@ -31,6 +46,26 @@ export function isWorkflowAvailableFor(workflowId: string, baseModelKey: string)
   const list = listFor(workflowId);
   const b = getBaseModel(baseModelKey);
   return !list || (!!b && list.includes(b.id));
+}
+
+/**
+ * The base model picking a surface selects: the user's last used there, else the surface's
+ * default, else its first base model; each only where it offers the workflow. Falls back to the
+ * default when none does.
+ */
+export function pickSurfaceBaseModel(
+  surface: string,
+  workflow?: string,
+  lastUsed?: string
+): string | undefined {
+  const members = getSurfaceBaseModels(surface);
+  const fallback = resolveBaseModel(surface);
+  const listed = !!workflow && !isStandaloneWorkflow(workflow);
+  return (
+    [lastUsed, fallback, ...members].find(
+      (b) => !!b && members.includes(b) && (!listed || isWorkflowAvailableFor(workflow!, b))
+    ) ?? fallback
+  );
 }
 
 /** The workflow options a base model offers. Replaces `getWorkflowsForEcosystem`. */

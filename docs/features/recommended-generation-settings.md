@@ -7,7 +7,7 @@
 > 1–3), on `feat/weights-lineage-mockup`, unreleased. What changes:
 >
 > - A LoRA names the sampling mode it switches its checkpoint to (`settings.samplingMode`: turbo,
->   lightning, hyper, lcm; `settings.accelerator` is its earlier name, still read) with an
+>   lightning, hyper, lcm) with an
 >   optional own band (`settings.sampling`). The modes offered are the catalogue sampling mode
 >   rows of the version's base model, not ecosystem opt-ins. A turbo block is still written
 >   beside it until the release settles.
@@ -118,8 +118,8 @@
   (`turboOnly`) hides the chip as well. Saving the version queues the model for
   reindex like any version edit.
 - **`versions.samplingMode`** (filterable) holds the sampling mode a LoRA version
-  switches its checkpoint to: the first of `samplingMode` or `accelerator` (its
-  earlier name) that is set, even to null, otherwise `turbo` for a turbo block
+  switches its checkpoint to: `samplingMode` where the key is set, even to null,
+  otherwise `turbo` for a turbo block
   (`getLoraSamplingMode`). It replaces `versions.accelerator`. The picker's
   `filterSamplingMode` filters on it for every mode but turbo; turbo, like
   `filterTurbo`, filters on `versions.turbo`, which every document carries, and the picker's

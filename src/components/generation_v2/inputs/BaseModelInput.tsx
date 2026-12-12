@@ -21,11 +21,12 @@ import clsx from 'clsx';
 import React, { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { PopoverOrSheet } from '~/components/generation_v2/PopoverOrSheet';
-import { getSurface, getSurfaces, type Surface } from '@civitai/shared/basemodel2';
 import {
-  getDefaultBaseModelForWorkflow,
-  getWorkflowsFor,
-} from '~/shared/generation/config/workflow-availability';
+  getSurface,
+  getSurfaceGeneratingBaseModels,
+  getSurfaces,
+  type Surface,
+} from '@civitai/shared/basemodel2';
 import type { GateItemState } from '~/shared/generation/gates';
 import { ExperimentalFlask } from '~/components/generation_v2/Experimental';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
@@ -484,12 +485,6 @@ function groupItemsByFamily(items: Surface[]): FamilyGroup[] {
  * Everything `BaseModelListContent` needs to render: the surfaces, their family grouping,
  * recents and tab state.
  */
-/** A surface the generator offers: one of its base models has a workflow of its own. */
-const isOffered = (surface: Surface) =>
-  surface.baseModels.some((b) =>
-    getWorkflowsFor(b).some((w) => getDefaultBaseModelForWorkflow(w.id))
-  );
-
 function useBaseModelPickerState({
   value,
   onChange,
@@ -524,7 +519,7 @@ function useBaseModelPickerState({
   const allItems = useMemo(() => {
     const excluded = new Set(excludeSurfaces);
     return getSurfaces({ isCompatible: isCompatible && ((s) => isCompatible(s.key)) }).filter(
-      (s) => !excluded.has(s.key) && isOffered(s)
+      (s) => !excluded.has(s.key) && getSurfaceGeneratingBaseModels(s.key).length > 0
     );
   }, [excludeSurfaces, isCompatible]);
 

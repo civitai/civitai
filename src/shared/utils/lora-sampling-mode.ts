@@ -16,16 +16,14 @@ export type LoraSamplingMode = { mode: SamplingMode; sampling?: Partial<Sampling
 
 type StoredSettings = {
   samplingMode?: SamplingMode | null;
-  /** The earlier name of `samplingMode`; backfilled versions still store it. */
-  accelerator?: SamplingMode | null;
   sampling?: Partial<Sampling> | null;
   turbo?: Partial<Sampling> | null;
 };
 
 /**
  * The sampling mode a LoRA version switches its checkpoint to, with its own band over the mode's.
- * The first key present decides, even when null: `samplingMode`, then `accelerator`. Settings saved
- * before either have only a turbo block, which reads as mode turbo with the block as its band.
+ * `samplingMode` decides, even when null. Settings saved before it have only a turbo block, which
+ * reads as mode turbo with the block as its band.
  */
 export function getLoraSamplingMode(settings: unknown): LoraSamplingMode | null {
   const s = readSamplingModeSettings(settings as StoredSettings | null | undefined);
@@ -36,19 +34,14 @@ export function getLoraSamplingMode(settings: unknown): LoraSamplingMode | null 
 
 /**
  * Stored settings as the editor holds them: the sampling mode and its band, under `samplingMode`
- * only, with no `accelerator` key and no turbo block.
+ * only, with no turbo block.
  */
 export function readSamplingModeSettings<T extends StoredSettings | null | undefined>(
   settings: T
 ): T {
-  if (
-    !settings ||
-    !('samplingMode' in settings || 'accelerator' in settings || 'turbo' in settings)
-  )
-    return settings;
-  const { accelerator, turbo, ...rest } = settings;
+  if (!settings || !('samplingMode' in settings || 'turbo' in settings)) return settings;
+  const { turbo, ...rest } = settings;
   if ('samplingMode' in rest) return rest as T;
-  if ('accelerator' in settings) return { ...rest, samplingMode: accelerator ?? null } as T;
   if (!turbo) return rest as T;
   return { ...rest, samplingMode: 'turbo', sampling: turbo } as T;
 }

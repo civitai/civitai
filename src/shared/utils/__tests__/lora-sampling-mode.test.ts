@@ -29,16 +29,12 @@ describe('getLoraSamplingMode', () => {
     expect(getLoraSamplingMode({ samplingMode: 'lcm' })).toEqual({ mode: 'lcm' });
   });
 
-  it('reads the earlier accelerator key, under a samplingMode key that replaces it', () => {
-    expect(getLoraSamplingMode({ accelerator: 'lightning' })).toEqual({ mode: 'lightning' });
-    expect(getLoraSamplingMode({ samplingMode: 'lcm', accelerator: 'turbo', turbo: band })).toEqual(
-      { mode: 'lcm' }
-    );
+  it('reads samplingMode over the turbo block kept beside it', () => {
+    expect(getLoraSamplingMode({ samplingMode: 'lcm', turbo: band })).toEqual({ mode: 'lcm' });
   });
 
-  it('reads a mode switched off as none, whatever is beside it', () => {
-    expect(getLoraSamplingMode({ samplingMode: null, accelerator: 'turbo' })).toBeNull();
-    expect(getLoraSamplingMode({ accelerator: null, turbo: band })).toBeNull();
+  it('reads a mode switched off as none, even beside a turbo block', () => {
+    expect(getLoraSamplingMode({ samplingMode: null, turbo: band })).toBeNull();
   });
 
   it.each([null, undefined, {}, { strength: 1 }])('reads %s as no sampling mode', (settings) => {
@@ -55,22 +51,12 @@ describe('readSamplingModeSettings', () => {
     });
   });
 
-  it('moves the earlier accelerator key to samplingMode', () => {
-    expect(readSamplingModeSettings({ accelerator: 'turbo', sampling: band, turbo: band })).toEqual(
-      { samplingMode: 'turbo', sampling: band }
-    );
-    expect(readSamplingModeSettings({ accelerator: null, turbo: band })).toEqual({
-      samplingMode: null,
-    });
-  });
-
   // The block beside a mode is the copy kept for the previous release; unticking the mode in the
   // editor must not leave it behind to read as turbo again.
-  it('drops the turbo block and accelerator key kept beside a mode', () => {
+  it('drops the turbo block kept beside a mode', () => {
     expect(
       readSamplingModeSettings({
         samplingMode: 'turbo',
-        accelerator: 'turbo',
         sampling: { steps: band.steps },
         turbo: band,
       })
@@ -127,14 +113,6 @@ describe('writeSamplingModeSettings', () => {
   it('writes no turbo block once the mode is switched off', () => {
     expect(writeSamplingModeSettings({ samplingMode: null, turbo: band }, preset)).toEqual({
       samplingMode: null,
-    });
-  });
-
-  it('writes samplingMode for a LoRA saved under the earlier accelerator key', () => {
-    expect(writeSamplingModeSettings({ accelerator: 'turbo', sampling: band }, preset)).toEqual({
-      samplingMode: 'turbo',
-      sampling: band,
-      turbo: band,
     });
   });
 

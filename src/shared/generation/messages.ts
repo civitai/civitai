@@ -8,7 +8,7 @@
  */
 
 import { z } from 'zod';
-import { baseModelsOfEcosystem } from '@civitai/shared/basemodel2';
+import { targetBaseModels } from '~/shared/generation/gates';
 
 import { safeInternalPath } from '~/utils/url-helpers';
 
@@ -85,7 +85,9 @@ export const generatorMessageSchema = z.object({
   link: messageLinkSchema.optional(),
   /** Empty = every user. */
   audiences: z.array(messageAudienceSchema).default([]),
-  // Empty across all three = every generation, not "no generations".
+  // Empty across all four targets = every generation, not "no generations".
+  baseModels: z.array(z.string()).default([]),
+  /** The older target, read only when `baseModels` is empty (`targetBaseModels`). */
   ecosystems: z.array(z.string()).default([]),
   workflows: z.array(z.string()).default([]),
   modelVersionIds: z.array(z.number().int().positive()).default([]),
@@ -133,12 +135,16 @@ export function messageMatchesSelection(
   message: GeneratorMessage,
   selection: MessageSelection
 ): boolean {
-  const { ecosystems, workflows, modelVersionIds } = message;
-  if (!ecosystems.length && !workflows.length && !modelVersionIds.length) return true;
-  // Messages target ecosystem keys; each names the base models of that ecosystem.
-  const { baseModel } = selection;
-  if (baseModel && ecosystems.some((key) => baseModelsOfEcosystem(key).includes(baseModel)))
+  const { workflows, modelVersionIds } = message;
+  if (
+    !message.baseModels.length &&
+    !message.ecosystems.length &&
+    !workflows.length &&
+    !modelVersionIds.length
+  )
     return true;
+  const baseModels = targetBaseModels(message);
+  if (selection.baseModel && baseModels.includes(selection.baseModel)) return true;
   if (selection.workflow && workflows.includes(selection.workflow)) return true;
   return (selection.versionIds ?? []).some((id) => modelVersionIds.includes(id));
 }

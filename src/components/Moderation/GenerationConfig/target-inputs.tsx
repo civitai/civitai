@@ -13,7 +13,6 @@ import {
 import { useMemo } from 'react';
 import { getBaseModelName, getBaseModelSelectData } from '@civitai/shared/basemodel2';
 import { NextLink } from '~/components/NextLink/NextLink';
-import { ecosystemByKey, ecosystems } from '~/shared/constants/basemodel.constants';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
 import { chunkIds } from '~/utils/array-helpers';
 import { trpc } from '~/utils/trpc';
@@ -40,8 +39,7 @@ export function normalizeKeys(values: string[] | undefined): string[] {
 }
 
 type Targets = {
-  baseModels?: string[];
-  ecosystems: string[];
+  baseModels: string[];
   workflows: string[];
   modelVersionIds: (string | number)[];
 };
@@ -132,8 +130,7 @@ const targetBadges = (values: string[]) =>
 
 /** Every target, grouped by kind and named, for a read-only card. */
 export function TargetDetails({
-  baseModels = [],
-  ecosystems,
+  baseModels,
   workflows,
   modelVersionIds,
   emptyText,
@@ -143,11 +140,6 @@ export function TargetDetails({
       label: 'Base models',
       count: baseModels.length,
       content: targetBadges(baseModels.map(getBaseModelName)),
-    },
-    {
-      label: 'Ecosystems',
-      count: ecosystems.length,
-      content: targetBadges(ecosystems.map((key) => ecosystemByKey.get(key)?.displayName ?? key)),
     },
     {
       label: 'Workflows',
@@ -182,25 +174,6 @@ export function TargetDetails({
   );
 }
 
-const ECOSYSTEM_SUGGESTIONS = [...ecosystems]
-  .sort((a, b) => a.sortOrder - b.sortOrder)
-  .map((e) => e.key);
-
-const renderEcosystemOption = ({ option }: { option: { value: string } }) => {
-  const eco = ecosystemByKey.get(option.value);
-  if (!eco) return option.value;
-  return (
-    <span>
-      <Text span fw={500}>
-        {eco.displayName}
-      </Text>{' '}
-      <Text span c="dimmed" size="xs">
-        ({option.value})
-      </Text>
-    </span>
-  );
-};
-
 /**
  * Workflow options by name (stored by key). A key already saved but no longer in
  * the config stays listed, so it remains visible and removable.
@@ -219,9 +192,7 @@ function useWorkflowOptions(attachedKeys: string[]) {
 }
 
 export type TargetValues = {
-  /** Set to pick base models in place of ecosystems. */
-  baseModels?: string[];
-  ecosystems: string[];
+  baseModels: string[];
   workflows: string[];
   modelVersionIds: string[];
 };
@@ -255,36 +226,21 @@ export function TargetInputs({
   comboboxProps?: ComboboxProps;
 }) {
   const workflowOptions = useWorkflowOptions(value.workflows);
-  const baseModelOptions = useBaseModelOptions(value.baseModels ?? []);
+  const baseModelOptions = useBaseModelOptions(value.baseModels);
   const versionIds = parseIds(value.modelVersionIds).ids;
 
   return (
     <>
-      {value.baseModels ? (
-        <MultiSelect
-          label="Base models"
-          placeholder="Pick a base model…"
-          data={baseModelOptions}
-          value={value.baseModels}
-          onChange={(v) => onChange({ baseModels: v })}
-          searchable
-          clearable
-          comboboxProps={comboboxProps}
-        />
-      ) : (
-        <TagsInput
-          label="Ecosystems"
-          placeholder="Pick or type an ecosystem key…"
-          data={ECOSYSTEM_SUGGESTIONS}
-          renderOption={renderEcosystemOption}
-          value={value.ecosystems}
-          onChange={(v) => onChange({ ecosystems: v })}
-          splitChars={[',', ' ']}
-          acceptValueOnBlur
-          clearable
-          comboboxProps={comboboxProps}
-        />
-      )}
+      <MultiSelect
+        label="Base models"
+        placeholder="Pick a base model…"
+        data={baseModelOptions}
+        value={value.baseModels}
+        onChange={(v) => onChange({ baseModels: v })}
+        searchable
+        clearable
+        comboboxProps={comboboxProps}
+      />
       <MultiSelect
         label="Workflows"
         placeholder="Pick a workflow…"

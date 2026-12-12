@@ -66,8 +66,10 @@ edits.
      unsupported; a row with no add-on types means supported with nothing to add, which is how
      the 3D models generate. Support changes on its own schedule, often by someone other than
      whoever added the base model, and is queried by support type, so each change is one row.
-   - **A generation row's settings hold `{ defaultVersionId, modelLocked, apiOnly,
-experimental, defaultFor?, label? }`**: the checkpoint the form starts on (null where there is none
+   - **A generation row's settings hold `{ defaultVersionId, modelLocked?, apiOnly?,
+experimental?, defaultFor?, label? }`** (the three flags default to locked, self-hosted and not
+     experimental, so a row that omits the lock or `apiOnly` fails closed; decided 2026-12-11):
+     the checkpoint the form starts on (null where there is none
      to pick, which is every sibling of the base model the default is filed under), whether
      only it may generate, whether it runs only through an external provider's API (replacing
      today's per-ecosystem self-hosted list, decided 2026-10-23), whether the generator warns
@@ -126,7 +128,7 @@ experimental, defaultFor?, label? }`**: the checkpoint the form starts on (null 
    samples as: (Anima, turbo, Anima Turbo) says "Anima's turbo samples as Anima Turbo", and the
    build's own `settings.sampling` is the band (decided 2026-12-10). The primary key is (base model, mode), and a fit row
    must offer the base model's add-ons on the build. A LoRA version names only the mode,
-   `settings.samplingMode = 'lightning'` (`settings.accelerator` is the earlier key, still read),
+   `settings.samplingMode = 'lightning'`,
    wherever it is filed, so a Lightning LoRA filed under SDXL 1.0 would sample as SDXL Lightning on
    a Pony checkpoint through a Pony Lightning build (a later data edit: today only turbo
    rows exist, for Anima, Fibo 2.0 and MOSS Image). (Found 2026-10-23: a LoRA pointing at a

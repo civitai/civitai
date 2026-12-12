@@ -85,12 +85,4 @@ describe('recommendedSettingsSchema: a sampling mode LoRA', () => {
   it('refuses a value that is not a sampling mode', () => {
     expect(recommendedSettingsSchema.safeParse({ samplingMode: 'fast' }).success).toBe(false);
   });
-
-  // Backfilled versions store the earlier key; a caller sending stored settings back would lose the
-  // mode if the schema stripped it.
-  it('keeps the earlier accelerator key for the save to move', () => {
-    expect(recommendedSettingsSchema.parse({ accelerator: 'turbo' })).toMatchObject({
-      accelerator: 'turbo',
-    });
-  });
 });

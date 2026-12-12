@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { ModelType } from '@civitai/db-schema/enums';
 import * as old from '../basemodel.constants';
 import * as next from '../basemodel2';
-import { FEW_STEP_BUILDS } from '../catalogue/explicit/from-constants';
 
 // Each function in basemodel2/ against the export it replaces, for every base model
 // today's constants know. Base models the catalogue adds (the few-step builds) have no old
@@ -319,14 +318,11 @@ describe('add-on options and defaults', () => {
     expect(mismatches).toEqual([]);
   });
 
-  // Plus each few-step build's first version; base models may also declare defaults of their own.
+  // Base models may also declare defaults of their own.
   it('every default checkpoint of a generating base model is prefetched', () => {
     const generating = records.filter((b) => old.hasGenerationSupport(b.name));
     const today = generating.map((b) => old.getEcosystemDefaults(b.ecosystemId)?.model?.id);
-    const builds = FEW_STEP_BUILDS.map((b) => b.versionIds[0]);
-    expect(
-      [...today, ...builds].filter((id) => id && !next.allDefaultVersionIds.includes(id))
-    ).toEqual([]);
+    expect(today.filter((id) => id && !next.allDefaultVersionIds.includes(id))).toEqual([]);
   });
 
   // The 3D models generate model3d, not image.

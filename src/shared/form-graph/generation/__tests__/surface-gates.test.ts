@@ -15,10 +15,9 @@ const hide = (baseModels: string[]): GateRule => ({
 });
 
 describe('the self-hosted toggle', () => {
-  // The toggle stores old ecosystem keys; a split family's key must reach only its own base model.
-  it('disables the base model of a split-family key and leaves the surface open', () => {
+  it('disables a base model and leaves its surface open', () => {
     const states = getSurfaceStates('txt2img', {
-      selfHostedDisabledEcosystems: ['Flux2Klein_9B'],
+      selfHostedDisabledBaseModels: ['Flux.2 Klein 9B'],
       gateRules: [],
     });
     expect(states.disabledBaseModels.map((b) => b.key)).toEqual(['Flux.2 Klein 9B']);
@@ -27,7 +26,7 @@ describe('the self-hosted toggle', () => {
 
   it('gives way to a rule that hides the same base model', () => {
     const states = getSurfaceStates('txt2img', {
-      selfHostedDisabledEcosystems: ['Flux2Klein_9B'],
+      selfHostedDisabledBaseModels: ['Flux.2 Klein 9B'],
       gateRules: [hide(['Flux.2 Klein 9B'])],
       flags: { seedAudioGenerator: true },
     });
@@ -37,11 +36,11 @@ describe('the self-hosted toggle', () => {
 
   it('marks a fully gated surface member-only in member-only mode', () => {
     const all = getSurfaceStates('txt2img', {
-      selfHostedDisabledEcosystems: [
-        'Flux2Klein_9B',
-        'Flux2Klein_9B_base',
-        'Flux2Klein_4B',
-        'Flux2Klein_4B_base',
+      selfHostedDisabledBaseModels: [
+        'Flux.2 Klein 9B',
+        'Flux.2 Klein 9B-base',
+        'Flux.2 Klein 4B',
+        'Flux.2 Klein 4B-base',
       ],
       selfHostedMode: 'memberOnly',
       gateRules: [],

@@ -30,8 +30,13 @@ import { REDIS_SYS_KEYS } from '~/server/redis/client';
 import {
   getGateRuleState,
   getGenerationConfig,
+  getSelfHostedDisabledBaseModels,
   saveGateRule,
 } from '~/server/services/generation/generation.service';
+import { selfHostedBaseModels } from '@civitai/shared/basemodel2';
+import { data } from '../../../../../packages/civitai-shared/src/catalogue/explicit/data';
+import { SELF_HOSTED_ECOSYSTEM_KEYS } from '~/shared/constants/basemodel.constants';
+import { legacyEcosystemsOf, selfHostedDisabledBaseModelsOf } from '~/shared/generation/gates';
 import {
   experimentalTargets,
   gateMessage,
@@ -249,5 +254,78 @@ describe('gate rule reads', () => {
     sysRedis.set.mockResolvedValue('OK');
 
     expect(ruleIds(await getGateRuleState())).toEqual(['rule-everyone']);
+  });
+});
+
+// docs/features/self-hosted-generation-toggle.md
+describe('the self-hosted toggle', () => {
+  it('switches off the self-hosted base models by mode and membership', () => {
+    const off = (selfHostedMode: 'enabled' | 'memberOnly' | 'disabled', isMember: boolean) =>
+      getSelfHostedDisabledBaseModels({ selfHostedMode, isMember });
+    expect(off('memberOnly', false)).toContain('SDXL 1.0');
+    expect(off('memberOnly', false)).not.toContain('Grok');
+    expect(off('memberOnly', true)).toEqual([]);
+    expect(off('disabled', false)).toContain('SDXL 1.0');
+    expect(off('disabled', true)).toContain('SDXL 1.0');
+    expect(off('enabled', false)).toEqual([]);
+    expect(
+      getSelfHostedDisabledBaseModels({
+        selfHostedMode: 'disabled',
+        isMember: true,
+        isModerator: true,
+      })
+    ).toEqual([]);
+  });
+
+  // What each generator handler sends: a Comfy (or other in-house) job, or a provider's. Krea 2's
+  // FAL tiers share its base model, so the toggle switches them off too.
+  it("covers the base models with an in-house job, and no API-only provider's", () => {
+    for (const b of ['SDXL 1.0', 'Boogu', 'MageFlow', 'Krea 2', 'Hunyuan Video'])
+      expect(selfHostedBaseModels).toContain(b);
+    for (const b of ['Ideogram 4.5', 'Grok', 'Wan Video 2.5 T2V', 'Flux.2 D'])
+      expect(selfHostedBaseModels).not.toContain(b);
+  });
+
+  // A client of the release before base models reads the ecosystem copy, which may cover more.
+  // A rule or message saved with base models carries their ecosystem keys for a rollback; one
+  // that maps to none would reach the previous release with no target at all.
+  it('gives every base model an ecosystem key for a rollback', () => {
+    expect(
+      data.baseModel.filter((b) => !legacyEcosystemsOf([b.key]).length).map((b) => b.key)
+    ).toEqual([]);
+  });
+
+  it('names every ecosystem the constants list as self-hosted', () => {
+    expect(legacyEcosystemsOf([...selfHostedBaseModels])).toEqual(
+      expect.arrayContaining([...SELF_HOSTED_ECOSYSTEM_KEYS])
+    );
+  });
+
+  it('sends both lists in the config', async () => {
+    await redisMock.sysRedis.hSet(
+      REDIS_SYS_KEYS.SYSTEM.FEATURES,
+      REDIS_SYS_KEYS.GENERATION.STATUS,
+      JSON.stringify({ available: true, selfHostedMode: 'memberOnly' })
+    );
+    const config = await getGenerationConfig({});
+    expect(config.selfHostedDisabledBaseModels).toContain('SDXL 1.0');
+    expect(config.selfHostedDisabledEcosystems).toContain('SDXL');
+  });
+
+  // A server of the release before base models sends only the ecosystem keys.
+  it('reads the ecosystem list from an older server', () => {
+    // A split family's key reaches only its own base model.
+    expect(
+      selfHostedDisabledBaseModelsOf({ selfHostedDisabledEcosystems: ['Flux2Klein_9B'] })
+    ).toEqual(['Flux.2 Klein 9B']);
+    expect(selfHostedDisabledBaseModelsOf({ selfHostedDisabledEcosystems: ['SDXL'] })).toContain(
+      'SDXL 1.0'
+    );
+    expect(
+      selfHostedDisabledBaseModelsOf({
+        selfHostedDisabledBaseModels: [],
+        selfHostedDisabledEcosystems: ['SDXL'],
+      })
+    ).toEqual([]);
   });
 });

@@ -58,7 +58,7 @@ import {
   getGenerationStatusState,
   resolveTestingAccess,
   getResourceData,
-  getSelfHostedDisabledEcosystems,
+  getSelfHostedDisabledBaseModels,
 } from '~/server/services/generation/generation.service';
 import {
   applicableRulesFor,
@@ -425,7 +425,7 @@ export async function buildGenerationContext(
       // rejects these on submit, so a free user in `memberOnly` (or anyone in
       // `disabled`) can't generate a self-hosted ecosystem even if they bypass
       // the client. Mods get an empty list.
-      selfHostedDisabledEcosystems: getSelfHostedDisabledEcosystems({
+      selfHostedDisabledBaseModels: getSelfHostedDisabledBaseModels({
         selfHostedMode: status.selfHostedMode,
         isMember: userTier !== 'free',
         isModerator: user?.isModerator,

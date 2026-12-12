@@ -21,6 +21,7 @@ import { useState } from 'react';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { legacyEcosystemsOf, targetBaseModels } from '~/shared/generation/gates';
 import type { GeneratorMessage, MessageAudience, MessageKind } from '~/shared/generation/messages';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -90,7 +91,7 @@ const toForm = (message?: GeneratorMessage): MessageForm => ({
   linkUrl: message?.link?.url ?? '',
   linkLabel: message?.link?.label ?? '',
   audiences: message?.audiences ?? [],
-  ecosystems: message?.ecosystems ?? [],
+  baseModels: message ? targetBaseModels(message) : [],
   workflows: message?.workflows ?? [],
   modelVersionIds: message?.modelVersionIds.map(String) ?? [],
   createdAt: message?.createdAt,
@@ -153,7 +154,8 @@ function GeneratorMessageModal({ message }: { message?: GeneratorMessage }) {
       dismissible: form.dismissible,
       link: linkUrl ? { url: linkUrl, label: form.linkLabel.trim() || undefined } : undefined,
       audiences: form.audiences,
-      ecosystems: normalizeKeys(form.ecosystems),
+      baseModels: normalizeKeys(form.baseModels),
+      ecosystems: legacyEcosystemsOf(normalizeKeys(form.baseModels)),
       workflows: normalizeKeys(form.workflows),
       modelVersionIds: ids,
       createdAt: form.createdAt,
@@ -287,7 +289,11 @@ function GeneratorMessageCard({
         <Text size="xs" c="dimmed">
           Audience: {audienceText(message.audiences)}
         </Text>
-        <TargetDetails {...message} emptyText="Every generation" />
+        <TargetDetails
+          {...message}
+          baseModels={targetBaseModels(message)}
+          emptyText="Every generation"
+        />
       </Stack>
     </Card>
   );

@@ -11,10 +11,6 @@ import {
 } from '~/shared/constants/basemodel.constants';
 import type { Sampling } from '../../../../packages/civitai-shared/src/catalogue/explicit/model';
 import { getGenerationSettings } from '../../../../packages/civitai-shared/src/basemodel2';
-import {
-  FIBO2_TURBO_BASE_MODEL,
-  fibo2VersionIds,
-} from '~/shared/form-graph/generation/image/fibo2.graph';
 
 const EXT = {
   limits: { maxQuantity: 8, maxResources: 9, vidQuantity: 4 },
@@ -22,9 +18,6 @@ const EXT = {
   flags: {},
   gateRules: [],
 } as unknown as GenerationCtx;
-
-/** Base models with no default checkpoint of their own, which their graph runs by version id. */
-const graphVersionOf: Record<string, number> = { [FIBO2_TURBO_BASE_MODEL]: fibo2VersionIds.turbo };
 
 /**
  * The steps and CFG sliders the generator shows today for a checkpoint of this base model, or
@@ -44,7 +37,6 @@ export function samplingFromGraph(
   const modelId =
     versionId ??
     getGenerationSettings(b.name)?.defaultVersionId ??
-    graphVersionOf[b.name] ??
     ecosystemSettings.find((s) => s.ecosystemId === b.ecosystemId)?.defaults?.model?.id ??
     1;
   const storeFor = (graphKey: string) => {

@@ -9,9 +9,13 @@ import {
   getEcosystemSupport,
   isSelfHostedEcosystem,
 } from '../../../basemodel.constants';
-import { CatalogueReader, type BaseModelRow } from '../model';
+import {
+  CatalogueReader,
+  generationSupportSettingsSchema,
+  withoutGenerationDefaults,
+  type BaseModelRow,
+} from '../model';
 import { addLike, familyDrift, familyOf, supportLike } from '../authoring';
-import { FEW_STEP_BUILDS } from '../from-constants';
 import { data } from '../data';
 import { catalogue } from '../../../basemodel2';
 
@@ -50,16 +54,6 @@ describe('few-step builds', () => {
     ]) {
       expect(catalogue.addonLevel(byName(source).id, byName(target).id, 'LORA')).toBe('partial');
       expect(catalogue.addonLevel(byName(target).id, byName(source).id, 'LORA')).toBeNull();
-    }
-  });
-
-  it('are listed beside their source and start on their own version', () => {
-    for (const build of FEW_STEP_BUILDS) {
-      const b = byName(build.name);
-      expect(b.hidden).toBe(false);
-      expect(catalogue.generationSettings(b.id)?.defaultVersionId).toBe(build.versionIds[0]);
-      expect(b.surfaceId).not.toBeNull();
-      expect(b.surfaceId).toBe(byName(build.source).surfaceId);
     }
   });
 });
@@ -170,6 +164,23 @@ describe('generation settings', () => {
     expect(mismatches).toEqual([]);
     expect(catalogue.generationSettings(byName('Grok').id)?.apiOnly).toBe(true);
     expect(catalogue.generationSettings(byName('SDXL 1.0').id)?.apiOnly).toBe(false);
+  });
+
+  // Fail-closed defaults: docs/basemodel-catalogue-design.md (generation row settings).
+  it('writes only the flags that differ from their defaults, and reads them back the same', () => {
+    const full = generationSupportSettingsSchema.parse({
+      defaultVersionId: null,
+      modelLocked: false,
+    });
+    const written = withoutGenerationDefaults(full);
+    expect(written).toEqual({ defaultVersionId: null, modelLocked: false });
+    expect(generationSupportSettingsSchema.parse(written)).toEqual(full);
+    const flipped = { ...full, modelLocked: true, apiOnly: true, experimental: true };
+    expect(withoutGenerationDefaults(flipped)).toEqual({
+      defaultVersionId: null,
+      apiOnly: true,
+      experimental: true,
+    });
   });
 });
 

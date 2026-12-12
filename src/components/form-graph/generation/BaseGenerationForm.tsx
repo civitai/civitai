@@ -11,7 +11,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { VID_QUANTITY_BY_TIER } from '~/shared/constants/generation.constants';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
-import { getSurfaceKeyFor, resolveBaseModel } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { getWorkflowModesFor } from '~/shared/generation/config/workflow-availability';
 import {
@@ -19,6 +19,7 @@ import {
   shouldReturnAfterSubmit,
 } from '~/shared/generation/config/workflows';
 import { useWorkflowHistoryStore } from '~/store/workflow-history.store';
+import { baseModelForSurface, trackSurfaceBaseModel } from '~/store/surface-base-model.store';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 
 import { GenerationLayout, GenerationFooter } from '~/components/generation_v2/GenerationLayout';
@@ -74,7 +75,7 @@ export function BaseGenerationForm() {
   const status = useGenerationStatus();
   const currentUser = useCurrentUser();
   const featureFlags = useFeatureFlags();
-  const { selfHostedDisabledEcosystems, selfHostedMode, gateRules } = useGenerationConfig();
+  const { selfHostedDisabledBaseModels, selfHostedMode, gateRules } = useGenerationConfig();
 
   const isModerator = !!currentUser?.isModerator;
 
@@ -90,7 +91,7 @@ export function BaseGenerationForm() {
         tier: status.tier,
       },
       flags: featureFlags,
-      selfHostedDisabledEcosystems,
+      selfHostedDisabledBaseModels,
       selfHostedMode,
       gateRules,
     }),
@@ -100,7 +101,7 @@ export function BaseGenerationForm() {
       status.tier,
       isModerator,
       featureFlags,
-      selfHostedDisabledEcosystems,
+      selfHostedDisabledBaseModels,
       selfHostedMode,
       gateRules,
     ]
@@ -207,6 +208,7 @@ function GenerationFormBody({ store, isMember }: { store: GenerationStore; isMem
   // skipping the entries created by Back itself.
   const workflowHistory = useWorkflowHistoryStore();
   const isNavigatingRef = useRef(false);
+  useEffect(() => trackSurfaceBaseModel(baseModel), [baseModel]);
   useEffect(() => {
     if (!workflow || isNavigatingRef.current) return;
     useWorkflowHistoryStore.getState().push({ workflow, baseModel: baseModel ?? '' });
@@ -254,7 +256,7 @@ function GenerationFormBody({ store, isMember }: { store: GenerationStore; isMem
                 render={({ value: baseModel, meta, onChange: onBaseModelChange }) => (
                   <BaseModelInput
                     value={getSurfaceKeyFor(baseModel)}
-                    onChange={(key) => onBaseModelChange(resolveBaseModel(key) ?? key)}
+                    onChange={(key) => onBaseModelChange(baseModelForSurface(key, value) ?? key)}
                     excludeSurfaces={meta?.hiddenSurfaces}
                     surfaceStates={meta?.surfaceStates}
                     isCompatible={compatibility.isSurfaceCompatible}

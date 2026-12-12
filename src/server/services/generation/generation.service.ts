@@ -94,6 +94,7 @@ import {
   gateRuleSchema,
   gatingTargets,
   isTargetedBy,
+  legacyEcosystemsOf,
   type CanGenerateBlockedTargets,
   type GateRule,
   type GateRuleView,
@@ -121,10 +122,8 @@ import { pickPreviewImage } from '~/shared/utils/resource-preview';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isDefined } from '~/utils/type-guards';
 import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
-import {
-  isBaseModelGenerationDisabled,
-  SELF_HOSTED_ECOSYSTEM_KEYS,
-} from '~/shared/constants/basemodel.constants';
+import { isBaseModelGenerationDisabled } from '~/shared/constants/basemodel.constants';
+import { selfHostedBaseModels } from '@civitai/shared/basemodel2';
 import { getVisibleSystemWildcardSetIdsByVersionId } from '~/server/services/generation/version-generation-state.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { isFliptOnForTesters } from '~/server/flipt/tester-segment';
@@ -1044,10 +1043,11 @@ export const deleteGeneratorMessage = (id: string) => generatorMessageStore.remo
 export type GenerationConfig = {
   unstableResources: number[];
   /**
-   * Self-hosted ecosystem keys disabled FOR THIS USER, resolved against the
-   * `selfHostedMode` toggle + the user's membership/mod status. Shown-but-disabled
-   * in the picker. Empty when self-hosted generation is enabled for the user.
+   * Self-hosted base models disabled FOR THIS USER (`selfHostedMode` + membership/mod status).
+   * Empty when the toggle is on for them.
    */
+  selfHostedDisabledBaseModels: string[];
+  /** The same entries as ecosystem keys, for clients that predate base models. */
   selfHostedDisabledEcosystems: string[];
   /**
    * The raw self-hosted toggle state, surfaced so the client can pick the
@@ -1065,7 +1065,7 @@ export type GenerationConfig = {
 };
 
 /**
- * Pure resolver for the self-hosted toggle. Returns the ecosystem keys the
+ * Pure resolver for the self-hosted toggle. Returns the base models the
  * given user can't use right now. Shared by `getGenerationConfig` (client UI)
  * and `buildGenerationContext` (server-side graph validation) so both agree.
  *
@@ -1074,7 +1074,7 @@ export type GenerationConfig = {
  *  - `memberOnly` → the full set for non-members, `[]` for members
  *  - `enabled` → `[]`
  */
-export function getSelfHostedDisabledEcosystems({
+export function getSelfHostedDisabledBaseModels({
   selfHostedMode,
   isMember,
   isModerator,
@@ -1085,7 +1085,7 @@ export function getSelfHostedDisabledEcosystems({
 }): string[] {
   if (isModerator) return [];
   const blocked = selfHostedMode === 'disabled' || (selfHostedMode === 'memberOnly' && !isMember);
-  return blocked ? [...SELF_HOSTED_ECOSYSTEM_KEYS] : [];
+  return blocked ? [...selfHostedBaseModels] : [];
 }
 
 /**
@@ -1110,14 +1110,16 @@ export async function getGenerationConfig(
   const gateRules = gateRuleState.known ? gateRuleState.value : [];
   const selfHostedMode = status.selfHostedMode;
   const isMember = (user.tier ?? 'free') !== 'free';
+  const selfHostedDisabledBaseModels = getSelfHostedDisabledBaseModels({
+    selfHostedMode,
+    isMember,
+    isModerator: user.isModerator,
+  });
   return {
     unstableResources,
     selfHostedMode,
-    selfHostedDisabledEcosystems: getSelfHostedDisabledEcosystems({
-      selfHostedMode,
-      isMember,
-      isModerator: user.isModerator,
-    }),
+    selfHostedDisabledBaseModels,
+    selfHostedDisabledEcosystems: legacyEcosystemsOf(selfHostedDisabledBaseModels),
     gateRules: toGateRuleViews(
       applicableRulesFor(gateRules, {
         isModerator: !!user.isModerator,

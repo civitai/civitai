@@ -55,9 +55,10 @@ export function getSurfaceGeneratingBaseModels(surfaceKey: string): string[] {
 }
 
 /**
- * The base models an old ecosystem key names, for stored values that still carry one (gate
- * rules, the self-hosted toggle): a split family's own base model, else the base models of the
- * surface with that key that have no key of their own.
+ * The base models an old ecosystem key names, for stored or received values that still carry one
+ * (gate rules and generator messages with no `baseModels`, the self-hosted list from an older
+ * server): a split family's own base model, else the base models of the surface with that key that
+ * have no key of their own.
  */
 export function baseModelsOfEcosystem(key: string): string[] {
   const own = baseModelByLegacyKey.get(key);

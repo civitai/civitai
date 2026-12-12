@@ -1,7 +1,7 @@
 import type { ModelType } from '@civitai/db-schema/enums';
 import type {
   SamplingMode,
-  GenerationSupportSettings,
+  ResolvedGenerationSettings,
   OutputType,
   Sampling,
 } from '../catalogue/explicit/model';
@@ -14,10 +14,20 @@ export type AddonLevel = 'full' | 'partial';
  * API-only, experimental, and the output types it is the default base model for (`defaultFor`). Null where it does not generate. Replaces `getEcosystemDefaults`'
  * model and lock, `isEcosystemExperimental` and the self-hosted list.
  */
-export function getGenerationSettings(key: string): GenerationSupportSettings | null {
+export function getGenerationSettings(key: string): ResolvedGenerationSettings | null {
   const b = getBaseModel(key);
   return b ? catalogue.generationSettings(b.id) : null;
 }
+
+/**
+ * The base models generating on Civitai's own workers rather than an external provider's API: what
+ * the self-hosted toggle switches off.
+ */
+export const selfHostedBaseModels: readonly string[] = data.baseModelSupport.flatMap((r) =>
+  r.support === 'generation' && !catalogue.generationSettings(r.baseModelId)?.apiOnly
+    ? [catalogue.baseModel(r.baseModelId).key]
+    : []
+);
 
 /**
  * What the generator calls a base model: its own label where a grouped picker entry lists it

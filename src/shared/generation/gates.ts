@@ -265,6 +265,20 @@ export function legacyEcosystemsOf(baseModels: string[]): string[] {
 }
 
 /**
+ * The self-hosted base models a config disables. A server of the release before base models sends
+ * only their ecosystem keys.
+ */
+export function selfHostedDisabledBaseModelsOf(config: {
+  selfHostedDisabledBaseModels?: string[];
+  selfHostedDisabledEcosystems?: string[];
+}): string[] {
+  return (
+    config.selfHostedDisabledBaseModels ??
+    (config.selfHostedDisabledEcosystems ?? []).flatMap(baseModelsOfEcosystem)
+  );
+}
+
+/**
  * Base model values per surface: a surface is gated when every base model it offers is, with the
  * weakest of their values (`pick`), so gating one base model leaves its surface open.
  */

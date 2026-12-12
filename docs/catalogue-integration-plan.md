@@ -44,12 +44,12 @@ Several PRs, not one release:
         records each preset's base model while its `ecosystem` key can still be resolved, since a
         surface spans several.
       - Apply the settings backfill (`20261227120000_lora_sampling_mode_settings`) just before
-        the deploy (decided 2026-11-10). Nothing in the release needs it, since an `accelerator`
-        key or a block alone still reads as its mode until the cleanup PR; item 4's run is the
-        one that must come before that PR. Its earlier version, which wrote `accelerator`, was
-        applied to prod on 2026-11-06 (block kept; 108 versions still carried the key on 2026-12-09,
-        a previous-release save drops it); the backfill copies that key
-        to `samplingMode`.
+        the deploy (decided 2026-11-10). Nothing in the release needs it while every stored
+        `accelerator` key is `'turbo'` beside a block (checked on 2026-12-11; check again before applying), since the block alone
+        still reads as the turbo mode until the cleanup PR; item 4's run is the one that must
+        come before that PR. Its earlier version, which wrote `accelerator`, was applied to prod
+        on 2026-11-06; this one moves that key into `samplingMode` and drops it, since the release
+        no longer reads it.
       - The search index needs only #12180's after-deploy steps, before this release:
         `apply-models-index-filterable-attributes`, then `queue-sampling-mode-models-reindex`.
         Its indexer reads `samplingMode`, then `accelerator`, then a turbo block, so a reindexed
@@ -70,9 +70,8 @@ Several PRs, not one release:
       ```
 
    4. **After the cutover:** the cleanup PR. It stops writing the turbo block, and
-      deletes `readSamplingModeSettings`, `writeSamplingModeSettings`, the `accelerator` and
-      old-block branches of `getLoraSamplingMode`, the schema's `accelerator` key, and
-      `turboSettingsSchema`. The generator step's compatibility goes with it: the resource
+      deletes `readSamplingModeSettings`, `writeSamplingModeSettings`, the old-block branch of
+      `getLoraSamplingMode`, and `turboSettingsSchema`. The generator step's compatibility goes with it: the resource
       search's `filterTurbo` and `versions.turbo` in the index, in Node and in feed-go's port. Before
       `versions.turbo` goes, the turbo branch of `filterSamplingMode` moves to
       `versions.samplingMode = 'turbo'` and the picker's version check drops its `turbo`
@@ -117,8 +116,6 @@ settings.samplingMode?: SamplingMode // 'turbo' | 'lightning' | 'hyper' | 'lcm':
 settings.sampling?: Partial<Sampling> // optional; the LoRA's own band over the mode's
 ```
 
-`settings.accelerator` is the earlier name of `samplingMode`; it is still read.
-
 - The editor offers the modes the version's own base model offers (a build names it):
   nothing where there is none, a checkbox labelled "<mode> LoRA" where there is one, a select
   where there are several. The uploader picks a mode by the name they already use, never a
@@ -135,10 +132,10 @@ kept), and 173 more carry `turbo: null`.
 generator read only the turbo block, mid-deploy and after a rollback (its search indexer also
 reads `samplingMode` and `accelerator`). So:
 
-- `getLoraSamplingMode` (`src/shared/utils/lora-sampling-mode.ts`) reads the first of
-  `samplingMode` or `accelerator` that exists, and otherwise reads a turbo block as the turbo mode.
-- A save of settings that hold a mode, an `accelerator` key or a turbo block writes the mode as
-  `samplingMode` (even null), moving an `accelerator` key to it. A save of a turbo LoRA,
+- `getLoraSamplingMode` (`src/shared/utils/lora-sampling-mode.ts`) reads `samplingMode` where
+  the key exists, and otherwise reads a turbo block as the turbo mode.
+- A save of settings that hold a mode or a turbo block writes the mode as `samplingMode` (even
+  null). A save of a turbo LoRA,
   from the editor and on the server (`writeSamplingModeSettings`), also writes a full turbo block:
   the LoRA's own band over the mode's catalogue band. For MOSS Image that equals the ecosystem preset the previous release filled in; for
   Anima and Fibo 2.0 it does not (Anima Turbo's band, steps 1–15 and CFG 1–2, differs from it; Fibo 2.0 Turbo's runs steps 1–12
@@ -146,9 +143,10 @@ reads `samplingMode` and `accelerator`). So:
   turbo LoRA saved with blank bands. A previous-release server strips the new keys and keeps
   that block; a previous-release client's block is read as the turbo mode.
 - **Backfill** (`20261227120000_lora_sampling_mode_settings`, applied by hand, safe at any time):
-  each version with no `samplingMode` gains one, from its `accelerator` key where it has one
-  (even null), else `'turbo'` for a turbo block, and `sampling` from the block where it has none;
-  it **keeps the block and the `accelerator` key**. Until the release, the live site's saves
+  each version with no `samplingMode` and either an `accelerator` key or a turbo block gains one:
+  its `accelerator` value where it has that key (even null), else `'turbo'`, and `sampling` from the
+  block where it has none; it **keeps the block** and drops the `accelerator` key from every
+  version, since this release no longer reads it. Until the release, the live site's saves
   replace a version's settings with only the keys it knows. So an edit there drops
   `samplingMode`/`sampling` (the version then reads from its block), and a new turbo LoRA arrives
   with only a block. When to apply it and when the cleanup follows: the generator release's
@@ -409,8 +407,9 @@ be fixed in today's constants first:
   (the preset, unless its uploader changed it) as its own, and keeps it. The
   catalogue reads Fibo 2.0 Turbo's band from its graph at its Edit Turbo version, where it had
   copied Fibo 2.0 Dev's.
-- **Each few-step build the graphs give their own version ids** (`FEW_STEP_BUILDS`) **names its
-  first version as its default checkpoint**, so it is prefetched with the others.
+- **Each few-step build the graphs give their own version ids** (`FEW_STEP_BUILDS`, built from the
+  graphs' version constants) **names its first version as its default checkpoint**, so it is
+  prefetched with the others.
 - Nothing takes an ecosystem key. Old functions that accept "base model name or ecosystem key"
   are replaced for base model keys only; ecosystem-key callers move with routing.
 
@@ -458,9 +457,10 @@ be fixed in today's constants first:
   base model needs from one like it. Without them each base model is hand-authored, and a wrong
   family assignment writes a wrong row per pair (`familyOf` requires full both ways for every
   shared type, in the mock-up).
-- **`FEW_STEP_BUILDS` leaves the package.** Its version ids are inputs to the step 4 relabel, and a
-  stale id matches nothing silently. They move into the relabel SQL, and the package keeps only
-  the base models.
+- **`FEW_STEP_BUILDS` has left the package**: it sits beside the graphs
+  (`src/shared/form-graph/generation/few-step-builds.ts`), built from their version constants.
+  Its version ids are also inputs to the step 4 relabel, where a stale id matches nothing
+  silently.
 - **Ecosystem-keyed readers main added since the 2026-11-04 sweep** move with the App Blocks
   callers: the sampler catalog for blocks (`src/shared/generation/sampler-options.ts`, keyed by
   ecosystem key and probing the hub with it as the base model pin) and the popular-checkpoint
@@ -539,8 +539,9 @@ server).
   picker's aliases and labels, and the compatibility modal follow it.
 - Old ecosystem keys are read only where stored data comes in: `normalizeSelection` for raw
   payloads (`reconcileSelectors` before every parse, and the server's `normalizeInput`),
-  `resolveBaseModel` for a key written into `baseModel`, `baseModelsOfEcosystem` for stored gate
-  rules, generator messages and the self-hosted toggle, and `presetSurfaceOf` for every preset row
+  `resolveBaseModel` for a key written into `baseModel`, `baseModelsOfEcosystem` for gate
+  rules and generator messages with no `baseModels` (saved before them, or a skill rule on an ecosystem) and for the self-hosted list a server of the previous release
+  sends (`selfHostedDisabledBaseModelsOf`), and `presetSurfaceOf` for every preset row
   (its `ecosystem` first), and the preset service's `rootOf` (`getRootEcosystem`) for settings-only
   preset visibility.
 - Gate rules target base models (`GateRule.baseModels`; decided 2026-11-10, base models rather
@@ -549,7 +550,10 @@ server).
   editor opens them as base models and saves them that way, with their ecosystem keys alongside
   for a rollback (below). A surface is gated when every base
   model it offers is; the field, `refuseGatedSelection` and `canGenerate` read the base model's
-  own state. `rulesToStates` is cached on the rules list.
+  own state. `rulesToStates` is cached on the rules list. Generator messages target base models
+  the same way, with the same rollback copy. The self-hosted toggle switches off the base models
+  whose generation row is not `apiOnly` (`selfHostedBaseModels`), and the config sends their
+  ecosystems beside them for a client of the previous release.
 - Removed: the workflow preference store (no writer since the data-graph lane was retired, so it
   only returned stale values) and the group preference store (a surface pick sets its default).
 - Not built: the single selection resolver proposed for the gate phase. The four mechanisms
@@ -591,9 +595,12 @@ them to today's functions for every base model that generates (a base model swit
 Ideogram 4.0, offers no workflow, where today its ecosystem's list still offers it), and checks that every base model that generates offers a workflow and
 every listed id generates.
 
-**Gate rules** target `baseModels` (built, above). **Generator messages** keep their
-`ecosystems` target, matched through `baseModelsOfEcosystem` against the selected base model.
-The `generation-gate-rules` skill still writes ecosystem keys, read as their base models.
+**Gate rules** target `baseModels` (built, above). **Generator messages** target
+`baseModels` the same way (`targetBaseModels`); their `ecosystems` are read only when
+`baseModels` is empty, and the editor saves them beside the base models for a rollback.
+The `generation-gate-rules` skill writes base models for `--base-model` and the ecosystem key
+for `--ecosystem` (read as its base models, so a later one is gated too), and runs under `tsx`
+to check both against the catalogue.
 The moderator editor saves base models plus each one's ecosystem key: a rule's base models win
 over its ecosystems, which are there for a rollback (a release without `baseModels` gates each
 ecosystem whole, so the rule fails closed; a Turbo build only the catalogue knows takes its

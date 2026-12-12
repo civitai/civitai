@@ -25,10 +25,10 @@ import { Currency } from '~/shared/utils/prisma/enums';
 import { useGenerationFormStore } from '~/store/generation-form.store';
 import { numberWithCommas } from '~/utils/number-helpers';
 import {
-  getDefaultBaseModelForWorkflow,
+  isStandaloneWorkflow,
   isWorkflowAvailableFor,
 } from '~/shared/generation/config/workflow-availability';
-import { baseModelsOfEcosystem, getBaseModelName } from '@civitai/shared/basemodel2';
+import { getBaseModelName } from '@civitai/shared/basemodel2';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import {
   openCompatibilityConfirmModal,
@@ -259,7 +259,7 @@ export function MetadataExtractionFooter() {
     if (!serverParams) return;
 
     // A standalone workflow takes no base model.
-    if (getDefaultBaseModelForWorkflow(workflowKey) === undefined) {
+    if (isStandaloneWorkflow(workflowKey)) {
       applyToForm(workflowKey, undefined, opts);
       return;
     }
@@ -363,14 +363,14 @@ export function MetadataExtractionFooter() {
  * as `MembershipUpsell` and hides the form controls while blocked.
  */
 export function useSelfHostedBlock() {
-  const { selfHostedMode, selfHostedDisabledEcosystems, gateRules } = useGenerationConfig();
+  const { selfHostedMode, selfHostedDisabledBaseModels, gateRules } = useGenerationConfig();
   // Subscribe to only `baseModel` — not the whole form — so prompt/seed/etc.
   // edits don't needlessly re-render this.
   const selected = useGenerationFormValue<string>('baseModel');
   if (!selected) return { blockedBaseModel: undefined, state: undefined, message: undefined };
 
   let resolution: GateResolution | undefined;
-  if (selfHostedDisabledEcosystems.some((key) => baseModelsOfEcosystem(key).includes(selected)))
+  if (selfHostedDisabledBaseModels.includes(selected))
     resolution = pickStrongerGate(resolution, {
       state: selfHostedMode === 'memberOnly' ? 'memberOnly' : 'disabled',
     });

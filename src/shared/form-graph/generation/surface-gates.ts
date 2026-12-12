@@ -1,5 +1,4 @@
 import {
-  baseModelsOfEcosystem,
   getSurfaceBaseModels,
   getSurfaceKeyFor,
   resolveBaseModel,
@@ -27,7 +26,7 @@ import type { FeatureAccess } from '~/server/services/feature-flags.service';
 
 type GateExt = Pick<
   GenerationCtx,
-  'selfHostedDisabledEcosystems' | 'selfHostedMode' | 'gateRules' | 'flags'
+  'selfHostedDisabledBaseModels' | 'selfHostedMode' | 'gateRules' | 'flags'
 >;
 
 /** Surfaces that stay hidden unless their feature flag is on for the user. */
@@ -57,9 +56,8 @@ export function getSurfaceStates(workflow: string, ext: GateExt) {
   const selfHosted: GateResolution = {
     state: ext.selfHostedMode === 'memberOnly' ? 'memberOnly' : 'disabled',
   };
-  for (const key of ext.selfHostedDisabledEcosystems ?? [])
-    for (const b of baseModelsOfEcosystem(key))
-      baseModelStates.set(b, pickStrongerGate(baseModelStates.get(b), selfHosted));
+  for (const b of ext.selfHostedDisabledBaseModels ?? [])
+    baseModelStates.set(b, pickStrongerGate(baseModelStates.get(b), selfHosted));
   for (const [key, flag] of Object.entries(SURFACE_FEATURE_FLAGS))
     if (ext.flags?.[flag] !== true)
       for (const b of getSurfaceBaseModels(key)) baseModelStates.set(b, { state: 'hidden' });

@@ -120,6 +120,9 @@ cd packages/civitai-shared && pnpm exec vitest run src/__tests__/basemodel2.test
 
 If it fails, fix the error and re-run. Don't continue until clean.
 
+A model with a turbo checkpoint, or LoRAs that switch to one, also needs a few-step base model and a
+sampling mode row: see "Sampling modes and few-step builds" in `add-generation-support`.
+
 ### 7. Offer generation support
 
 After the ecosystem is added and typecheck passes, ask:

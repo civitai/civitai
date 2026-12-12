@@ -7,12 +7,8 @@
  */
 
 import { useMemo } from 'react';
-import {
-  catalogue,
-  getSurfaceBaseModels,
-  getSurfaces,
-  resolveBaseModel,
-} from '@civitai/shared/basemodel2';
+import { getSurfaceBaseModels, getSurfaces } from '@civitai/shared/basemodel2';
+import { baseModelForSurface } from '~/store/surface-base-model.store';
 import {
   getOutputTypeForWorkflow,
   getInputTypeForWorkflow,
@@ -25,9 +21,10 @@ import {
 } from '~/shared/generation/config/workflows';
 import {
   getDefaultBaseModelForWorkflow,
+  getOptionBaseModels,
+  isStandaloneWorkflow,
   isWorkflowAvailableFor,
 } from '~/shared/generation/config/workflow-availability';
-import { workflowBaseModelIds } from '~/shared/generation/config/workflow-base-models';
 import { getWorkflowsForMediaType, workflowHasField } from '~/shared/generation/workflow-media';
 import {
   openCompatibilityConfirmModal,
@@ -120,7 +117,7 @@ export function useGeneratedItemWorkflows({
     const isCompatible = (workflowId: string): boolean => {
       // Standalone workflows (no base model requirement), and an output with no base model, are
       // compatible; so is a cross-media workflow (img2vid), where the switch is inherent.
-      if (!isListed(workflowId) || !baseModel) return true;
+      if (isStandaloneWorkflow(workflowId) || !baseModel) return true;
       if (outputType !== getOutputTypeForWorkflow(workflowId)) return true;
       return isWorkflowAvailableFor(workflowId, baseModel);
     };
@@ -156,13 +153,10 @@ function isCrossMediaWorkflow(image: BlobData, workflowId: string): boolean {
   return image.mediaType !== getOutputTypeForWorkflow(workflowId);
 }
 
-/** A workflow with a base model list, not a standalone one. */
-const isListed = (workflowId: string) => getDefaultBaseModelForWorkflow(workflowId) !== undefined;
-
 /**
  * The base model a workflow applies with.
  * - Cross-media with an alias (First/Last Frame → Vidu only): the alias's first base model
- * - Cross-media with one surface offering it (ref2vid → Vidu): that surface's default
+ * - Cross-media with one surface offering it (ref2vid → Vidu): that surface's pick (`baseModelForSurface`)
  * - Cross-media otherwise: none, so the form keeps its selection
  * - Same-media: the output's base model
  */
@@ -173,12 +167,12 @@ function getTargetBaseModel(
   aliasOptionId?: string
 ): string | undefined {
   if (!isCrossMedia) return baseModel;
-  const aliasFirst = aliasOptionId ? workflowBaseModelIds[aliasOptionId]?.[0] : undefined;
-  if (aliasFirst !== undefined) return catalogue.baseModel(aliasFirst).key;
+  const aliasFirst = aliasOptionId ? getOptionBaseModels(aliasOptionId)?.[0] : undefined;
+  if (aliasFirst !== undefined) return aliasFirst;
   const surfaces = getSurfaces().filter((surface) =>
     getSurfaceBaseModels(surface.key).some((b) => isWorkflowAvailableFor(workflowId, b))
   );
-  return surfaces.length === 1 ? resolveBaseModel(surfaces[0].key) : undefined;
+  return surfaces.length === 1 ? baseModelForSurface(surfaces[0].key, workflowId) : undefined;
 }
 
 function loadImageDimensions(image: BlobData) {
@@ -311,7 +305,7 @@ export async function applyWorkflowWithCheck({
 
   const isCrossMedia = isCrossMediaWorkflow(image, workflowId);
   const config = workflowConfigByKey.get(workflowId);
-  const isStandalone = !isListed(workflowId);
+  const isStandalone = isStandaloneWorkflow(workflowId);
   const isEnhancement = config?.enhancement === true;
   const isModel3d = config?.category === 'model3d';
 

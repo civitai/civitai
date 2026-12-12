@@ -67,13 +67,31 @@ export type BaseModelSettings = z.infer<typeof baseModelSettingsSchema>;
  */
 export const generationSupportSettingsSchema = z.object({
   defaultVersionId: z.number().int().positive().nullable(),
-  modelLocked: z.boolean(),
-  apiOnly: z.boolean(),
-  experimental: z.boolean(),
+  // Defaults fail closed: a row omitting a flag is locked to its default and reached by the
+  // self-hosted toggle.
+  modelLocked: z.boolean().default(true),
+  apiOnly: z.boolean().default(false),
+  experimental: z.boolean().default(false),
   defaultFor: z.array(z.enum(outputTypes)).min(1).optional(),
   label: z.string().min(1).optional(),
 });
-export type GenerationSupportSettings = z.infer<typeof generationSupportSettingsSchema>;
+/** A generation row's settings as data.ts stores them: the flags may be omitted. */
+export type GenerationSupportSettings = z.input<typeof generationSupportSettingsSchema>;
+/** A generation row's settings as read, with the schema's defaults filled in. */
+export type ResolvedGenerationSettings = z.output<typeof generationSupportSettingsSchema>;
+
+const generationDefaults: Record<string, unknown> = generationSupportSettingsSchema.parse({
+  defaultVersionId: null,
+});
+
+/** Settings as data.ts writes them: without the values the schema fills in by default. */
+export function withoutGenerationDefaults(
+  s: ResolvedGenerationSettings
+): GenerationSupportSettings {
+  return Object.fromEntries(
+    Object.entries(s).filter(([k, v]) => k === 'defaultVersionId' || v !== generationDefaults[k])
+  ) as GenerationSupportSettings;
+}
 
 /**
  * A training row's settings: the ecosystem names the trainers send the orchestrator, which its
@@ -206,6 +224,7 @@ export class CatalogueReader {
   private readonly baseModelById = new Map<number, BaseModelRow>();
   private readonly baseModelIdByKey = new Map<string, number>();
   private readonly versionById = new Map<number, VersionRow>();
+  private readonly generationById = new Map<number, ResolvedGenerationSettings>();
 
   constructor(private readonly t: Tables) {
     for (const b of t.baseModel) this.baseModelById.set(b.id, b);
@@ -306,9 +325,14 @@ export class CatalogueReader {
   }
 
   /** This base model's generation settings, or null where it does not generate. */
-  generationSettings(baseModelId: number): GenerationSupportSettings | null {
+  generationSettings(baseModelId: number): ResolvedGenerationSettings | null {
+    const cached = this.generationById.get(baseModelId);
+    if (cached) return cached;
     const row = this.supportRow(baseModelId, 'generation');
-    return row?.support === 'generation' ? row.settings : null;
+    if (row?.support !== 'generation') return null;
+    const settings = generationSupportSettingsSchema.parse(row.settings);
+    this.generationById.set(baseModelId, settings);
+    return settings;
   }
 
   /** The AIR segments this base model's trained LoRAs carry: its own, unless the row says otherwise. */
@@ -409,11 +433,12 @@ export function supportProblems(t: Tables): string[] {
     if (seen.has(key)) problems.push(`${name(r.baseModelId)} has two ${r.support} rows`);
     seen.add(key);
     if (r.support === 'generation') {
-      if (!generationSupportSettingsSchema.safeParse(r.settings).success) {
+      const parsed = generationSupportSettingsSchema.safeParse(r.settings);
+      if (!parsed.success) {
         problems.push(`${name(r.baseModelId)} has malformed generation settings`);
         continue;
       }
-      if (r.settings.modelLocked && !r.settings.defaultVersionId)
+      if (parsed.data.modelLocked && !parsed.data.defaultVersionId)
         problems.push(`${name(r.baseModelId)} is locked but names no default`);
     } else if (r.support === 'training' && r.settings !== null) {
       if (!trainingSupportSettingsSchema.safeParse(r.settings).success)

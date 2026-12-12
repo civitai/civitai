@@ -74,7 +74,6 @@ describe('models search document versions carry the sampling mode from every set
   const band = { steps: { min: 4, max: 8, default: 6 }, cfgScale: { min: 1, max: 2, default: 1 } };
   it.each([
     ['samplingMode', { samplingMode: 'lightning' }, 'lightning', false],
-    ['the earlier accelerator key', { accelerator: 'turbo', turbo: band }, 'turbo', true],
     ['a turbo block alone', { turbo: band }, 'turbo', true],
     ['a mode switched off beside a stale block', { samplingMode: null, turbo: band }, null, false],
     ['no settings', null, null, false],

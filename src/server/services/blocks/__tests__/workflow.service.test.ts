@@ -1499,7 +1499,7 @@ describe('block input yields populated workflow metadata params (real graph path
     limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
     user: { isMember: false, tier: 'free' },
     flags: {},
-    selfHostedDisabledEcosystems: [],
+    selfHostedDisabledBaseModels: [],
     selfHostedMode: 'enabled',
     gateRules: [],
   };
@@ -2176,7 +2176,7 @@ describe('edit-only checkpoint version + no sourceImage', () => {
     limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
     user: { isMember: false, tier: 'free' },
     flags: {},
-    selfHostedDisabledEcosystems: [],
+    selfHostedDisabledBaseModels: [],
     selfHostedMode: 'enabled',
     gateRules: [],
   };
@@ -3179,7 +3179,7 @@ describe('sourceImages[] — normalization + per-ecosystem cap', () => {
       limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
       user: { isMember: false, tier: 'free' },
       flags: {},
-      selfHostedDisabledEcosystems: [],
+      selfHostedDisabledBaseModels: [],
       selfHostedMode: 'enabled',
       gateRules: [],
     };

@@ -101,7 +101,7 @@ vi.mock('@civitai/db', () => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   resolveTestingAccess: vi.fn(async () => false),
   getGateRules: vi.fn(async () => []),
-  getSelfHostedDisabledEcosystems: vi.fn(() => [] as string[]),
+  getSelfHostedDisabledBaseModels: vi.fn(() => [] as string[]),
   getResourceData: vi.fn(async () => []),
 }));
 vi.mock('~/server/services/image.service', () => ({
@@ -146,7 +146,7 @@ function ctx(overrides: Record<string, unknown> = {}) {
     limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
     user: { isMember: false, tier: 'free' },
     flags: {},
-    selfHostedDisabledEcosystems: [],
+    selfHostedDisabledBaseModels: [],
     selfHostedMode: 'enabled',
     gateRules: [],
     modelSubstitutions: createModelSubstitutionCollector(classifyModelSubstitutionReason, 'api'),

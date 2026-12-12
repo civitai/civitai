@@ -23,6 +23,7 @@ import {
   isWorkflowAvailableFor,
 } from '~/shared/generation/config/workflow-availability';
 import { seedRawAirResource } from '~/components/form-graph/generation/raw-air-seed';
+import { baseModelForSurface } from '~/store/surface-base-model.store';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
   workflowConfigByKey,
@@ -448,7 +449,10 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
         currentBaseModel: incomingBaseModel ?? '',
       });
       const compatibleSurfaces = pending.compatibleSurfaces.filter((surface) =>
-        areResourcesCompatible(resolveBaseModel(surface) ?? surface, data.resources)
+        areResourcesCompatible(
+          baseModelForSurface(surface, resolvedWorkflow) ?? surface,
+          data.resources
+        )
       );
 
       if (compatibleSurfaces.length > 1) {
@@ -456,7 +460,7 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
           pendingChange: {
             ...pending,
             compatibleSurfaces,
-            defaultBaseModel: resolveBaseModel(compatibleSurfaces[0]) ?? '',
+            defaultBaseModel: baseModelForSurface(compatibleSurfaces[0], resolvedWorkflow) ?? '',
           },
           onConfirm: (selected) => {
             if (!selected) return;
