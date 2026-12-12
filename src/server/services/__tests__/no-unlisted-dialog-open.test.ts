@@ -143,7 +143,6 @@ const BASELINE: Counts = {
   'src/pages/moderator/rewards-bonus-events.tsx': 1,
   'src/pages/services/[id]/[[...slug]].tsx': 1,
   'src/pages/user/vault.tsx': 3,
-  'src/utils/comic-image-picker.ts': 1,
   'src/components/Account/UserPaymentConfigurationCard.tsx': 1,
 };
 

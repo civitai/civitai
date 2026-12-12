@@ -26,7 +26,6 @@ import {
   IconZoomIn,
 } from '@tabler/icons-react';
 import type { WorkflowStepEvent } from '@civitai/orchestration-client';
-import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { getEdgeUrl } from '~/client-utils/cf-images-utils';
@@ -63,10 +62,6 @@ import type {
 } from './iterative-editor.types';
 import styles from './IterativeImageEditor.module.scss';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
-
-const ImageSelectModal = dynamic(() => import('~/components/Training/Form/ImageSelectModal'), {
-  ssr: false,
-});
 
 /** Pick the model aspect-ratio whose w:h is closest to the source image's. */
 function pickClosestAspectRatio(
@@ -908,7 +903,6 @@ export function IterativeImageEditor({
       title: 'Import Reference Images',
       fileNameBase: 'iterate-ref',
       uploadFn: uploadToCF,
-      ImageSelectModal,
       maxSelections: 20,
       outputUse: 'derive',
       onLoadingChange: (loading) =>
