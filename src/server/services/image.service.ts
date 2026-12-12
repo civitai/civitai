@@ -1355,7 +1355,7 @@ async function deleteListedImages(
 }
 
 const SCAN_WORKFLOW_DELETE_TIMEOUT_MS = 10_000;
-// Process-wide, so concurrent batches and deletes share one cap.
+// Module scope, not per batch: `Limiter` runs several batches at once.
 const scanWorkflowDeleteLimit = pLimit(5);
 
 /** Each image's ingestion scan workflow, read before the DELETE takes the row. */
