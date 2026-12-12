@@ -140,6 +140,38 @@ describe('runListingEditImpersonationCheck', () => {
     });
   });
 
+  it("🔴 the owner is the LIVE listing's account; the owner's own brand is stored at info and does not flag", async () => {
+    seed({ shadow: { name: 'Lantern Sketch' } });
+    dbMock.dbWrite.user.findUnique.mockClear();
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({ username: 'ember_works' } as never);
+    const ownBrand = vi.fn<ModelCall>(async () => ({
+      judgement: {
+        findings: [
+          { severity: 'high', title: 'Owner brand', brand: 'Ember Works', quote: 'by Ember Works' },
+        ],
+      },
+      costUsd: 0.001,
+    }));
+    await runListingEditImpersonationCheck(ALPR, { callModel: ownBrand });
+    expect(dbMock.dbWrite.user.findUnique).toHaveBeenCalledWith({
+      where: { id: 5 },
+      select: { username: true },
+    });
+    expect(ownBrand.mock.calls[0][0].subject.owner).toEqual({
+      username: 'ember_works',
+      isOfficialCivitai: false,
+    });
+    const stored = (
+      dbMock.dbWrite.keyValue.upsert.mock.calls.at(-1)?.[0] as { create: { value: unknown } }
+    ).create.value as { findings: Array<{ severity: string }> };
+    expect(stored.findings.map((f) => f.severity)).toEqual(['info']);
+    expect(summariseListingEditCheck(stored)).toEqual({
+      status: 'complete',
+      flagging: 0,
+      titles: [],
+    });
+  });
+
   it('🔴 stores the fingerprint of the revision it judged (its text, icon and cover, under the PUBLIC slug)', async () => {
     seed({ shadow: { name: 'Zorblex Sketch', tagline: 'Draw', description: 'Draws' } });
     await runListingEditImpersonationCheck(ALPR, { callModel: model });
@@ -294,6 +326,14 @@ describe('summariseListingEditCheck / listingEditQueueChecks', () => {
       status: 'complete',
       flagging: 3,
       titles: ['finding 0', 'finding 2', 'finding 3'],
+    });
+  });
+
+  it('info findings never flag (they are notes, like low)', () => {
+    expect(summariseListingEditCheck(stored('complete', ['info', 'INFO', 'low']))).toEqual({
+      status: 'complete',
+      flagging: 0,
+      titles: [],
     });
   });
 

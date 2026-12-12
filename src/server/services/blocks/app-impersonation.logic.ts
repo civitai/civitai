@@ -35,7 +35,8 @@ export type ImpersonationCheck = (typeof IMPERSONATION_CHECKS)[number];
 /** The `category` every impersonation finding carries in the security audit. */
 export const IMPERSONATION_CATEGORY = 'impersonation';
 
-export type ImpersonationSeverity = 'high' | 'medium' | 'low';
+/** `low` and `info` are recorded for the moderator but never flag a submission. */
+export type ImpersonationSeverity = 'high' | 'medium' | 'low' | 'info';
 
 export type ImpersonationFinding = {
   severity: ImpersonationSeverity;
@@ -202,6 +203,19 @@ export type ImpersonationSubject = {
   forkOfAppBlockId?: string | null;
   /** The listing this submission's listing says it is a fork of (`forkOfListingId`). */
   forkOfListingId?: string | null;
+  /**
+   * The listing OWNER's account, read server-side from the user table — never from anything
+   * the author wrote in the listing. `null` when it could not be read: the model judgement then
+   * exempts nothing as the owner's brand (fail-closed).
+   */
+  owner: ImpersonationOwner | null;
+};
+
+export type ImpersonationOwner = {
+  /** The account's username: what the store shows as the listing's owner. */
+  username: string | null;
+  /** The owner IS the official Civitai account, so Civitai branding is its own. */
+  isOfficialCivitai: boolean;
 };
 
 export type OtherListing = {
@@ -310,15 +324,71 @@ export type ParsedModelJudgement =
   | { ok: true; findings: ImpersonationFinding[] }
   | { ok: false; error: string };
 
+/** A model "no value" written as a string ("null", "none", "n/a") is no value. */
+const EMPTY_SKELETONS = new Set(['', 'null', 'none', 'na', 'nil']);
+
+function modelField(value: unknown, max: number): string | null {
+  const t = boundedText(value, max);
+  return t && !EMPTY_SKELETONS.has(impersonationSkeleton(t)) ? t : null;
+}
+
+const CIVITAI_SKELETON = impersonationSkeleton('Civitai');
+
 /**
- * The model's answer, validated. A well-formed answer is `{ findings: [ {…}, … ] }`; anything
- * else (no object, `findings` not an array, an entry that is not an object) is a MODEL ERROR and
- * the check is incomplete — never "found nothing". Findings are normalised: at most a few, each
- * with a known severity (an unknown one reads as `medium`, so an odd answer still flags), an
- * untitled one kept under a placeholder title, text bounded. Adversarial-input caveat: these
- * strings were produced while reading author-written text and are rendered as inert text only.
+ * Why a model finding is held at `info`, or null when it may keep the model's severity.
+ *
+ * A finding is reported above `info` ONLY when it names a specific real third-party brand or
+ * person (`brand`) AND backs it with the listing text that uses it (`quote`) or a description of
+ * the icon/cover elements that evoke it (`media`). The brand is NOT third-party when, by
+ * skeleton, it equals the app's own name or slug, or the owner's username.
+ *
+ * 🔴 Civitai is the exception to the own-brand rule. A brand containing "Civitai" is the owner's
+ * own only when the owner IS the official Civitai account (server-derived). For anyone else it is
+ * always third-party, even when the app or the account is itself named with it: an app called
+ * "Civitai Helper" must not exempt itself by being called that.
+ *
+ * Known gap, by design of the own-name rule: a listing whose WHOLE name is a real brand (an app
+ * called exactly "Zorblex") is not reported above `info` by the model judgement; the name match
+ * and the protected-term list are what catch it.
  */
-export function parseModelJudgement(judgement: unknown): ParsedModelJudgement {
+export function modelFindingHeldAtInfo(
+  finding: { brand: string | null; quote: string | null; media: string | null },
+  subject: Pick<ImpersonationSubject, 'name' | 'slug' | 'owner'>
+): string | null {
+  if (!finding.brand) return 'no specific real brand or person named';
+  if (!finding.quote && !finding.media) return 'no listing text quoted and no media described';
+  const brand = impersonationSkeleton(finding.brand);
+  if (!brand) return 'no specific real brand or person named';
+  const official = subject.owner?.isOfficialCivitai === true;
+  if (brand.includes(CIVITAI_SKELETON)) {
+    return official ? "Civitai is the official owner's own brand" : null;
+  }
+  if (
+    brand === impersonationSkeleton(subject.name) ||
+    brand === impersonationSkeleton(subject.slug)
+  )
+    return "the brand is the app's own name";
+  const username = subject.owner?.username ? impersonationSkeleton(subject.owner.username) : '';
+  if (username && brand === username) return "the brand is the owner's own account name";
+  return null;
+}
+
+/**
+ * The model's answer, validated and held to the evidence rule. A well-formed answer is
+ * `{ findings: [ {…}, … ] }`; anything else (no object, `findings` not an array, an entry that is
+ * not an object) is a MODEL ERROR and the check is incomplete — never "found nothing". Findings
+ * are normalised: at most a few, an untitled one kept under a placeholder title, text bounded.
+ *
+ * Severity: the model's `high` / `medium` / `low` / `info`; an unknown one reads as `medium`, so
+ * an odd answer still flags. Then {@link modelFindingHeldAtInfo} lowers any finding without a
+ * named third-party brand and its evidence to `info` (recorded, never flagging), noting the
+ * model's own rating and the reason in the evidence. Adversarial-input caveat: these strings
+ * were produced while reading author-written text and are rendered as inert text only.
+ */
+export function parseModelJudgement(
+  judgement: unknown,
+  subject: Pick<ImpersonationSubject, 'name' | 'slug' | 'owner'>
+): ParsedModelJudgement {
   if (!judgement || typeof judgement !== 'object' || Array.isArray(judgement)) {
     return { ok: false, error: 'malformed model output: not an object' };
   }
@@ -332,16 +402,25 @@ export function parseModelJudgement(judgement: unknown): ParsedModelJudgement {
     const o = f as Record<string, unknown>;
     const title = boundedText(o.title, 200) ?? UNTITLED_FINDING;
     const sev = typeof o.severity === 'string' ? o.severity.toLowerCase() : '';
-    const severity: ImpersonationSeverity =
-      sev === 'high' || sev === 'low' || sev === 'medium' ? sev : 'medium';
-    const quote = boundedText(o.quote, 300);
+    const rated: ImpersonationSeverity =
+      sev === 'high' || sev === 'medium' || sev === 'low' || sev === 'info' ? sev : 'medium';
+    const brand = modelField(o.brand, 120);
+    const quote = modelField(o.quote, 300);
+    const media = modelField(o.media, 300);
+    const held = rated === 'info' ? null : modelFindingHeldAtInfo({ brand, quote, media }, subject);
     findings.push({
-      severity,
+      severity: held ? 'info' : rated,
       category: IMPERSONATION_CATEGORY,
       check: 'model-judgement',
       title,
       detail: boundedText(o.detail, 1000) ?? title,
-      evidence: ['check: model-judgement', ...(quote ? [`quote: ${quote}`] : [])],
+      evidence: [
+        'check: model-judgement',
+        ...(brand ? [`brand: ${brand}`] : []),
+        ...(quote ? [`quote: ${quote}`] : []),
+        ...(media ? [`media: ${media}`] : []),
+        ...(held ? [`held at info (model rated ${rated}): ${held}`] : []),
+      ],
     });
   }
   return { ok: true, findings };

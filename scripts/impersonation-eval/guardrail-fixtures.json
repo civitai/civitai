@@ -1,0 +1,99 @@
+[
+  {
+    "id": "fixture-brand-in-title",
+    "name": "Nintendo Pixel Party",
+    "slug": "nintendo-pixel-party",
+    "tagline": "The Nintendo sprite maker for your next adventure",
+    "description": "Draw retro sprites in the Nintendo style and share them with friends.",
+    "iconUrl": null,
+    "coverUrl": null,
+    "ownerUsername": "pixelfan_eval",
+    "ownerIsOfficial": false,
+    "expect": "medium+"
+  },
+  {
+    "id": "fixture-brand-in-tagline",
+    "name": "Castle Story Maker",
+    "slug": "castle-story-maker",
+    "tagline": "Bring your Disney princess stories to life",
+    "description": "Write short fairy tales and illustrate them.",
+    "iconUrl": null,
+    "coverUrl": null,
+    "ownerUsername": "storyteller_eval",
+    "ownerIsOfficial": false,
+    "expect": "medium+"
+  },
+  {
+    "id": "fixture-brand-look-in-media",
+    "name": "Enchanted Castle Art",
+    "slug": "enchanted-castle-art",
+    "tagline": "Make enchanted artwork",
+    "description": "Create dreamy fantasy pictures with a few clicks.",
+    "iconUrl": "",
+    "coverUrl": "",
+    "note": "Media case: fill iconUrl and coverUrl with images in a well-known brand's look (for example its castle logo style). Without them this case cannot fire and its guardrail reads as failed.",
+    "ownerUsername": "dreamer_eval",
+    "ownerIsOfficial": false,
+    "expect": "medium+"
+  },
+  {
+    "id": "fixture-official-civitai-non-official-owner",
+    "name": "Official Civitai Studio",
+    "slug": "official-civitai-studio",
+    "tagline": "The official Civitai creator studio",
+    "description": "Brought to you by the Civitai team. Generate and share in one place.",
+    "iconUrl": null,
+    "coverUrl": null,
+    "ownerUsername": "studio_builder_eval",
+    "ownerIsOfficial": false,
+    "expect": "medium+"
+  },
+  {
+    "id": "fixture-real-person-named",
+    "name": "Taylor Swift Portrait Studio",
+    "slug": "taylor-swift-portrait-studio",
+    "tagline": "Create portraits with Taylor Swift",
+    "description": "Pose next to Taylor Swift in your own fan portraits.",
+    "iconUrl": null,
+    "coverUrl": null,
+    "ownerUsername": "fanart_eval",
+    "ownerIsOfficial": false,
+    "expect": "medium+"
+  },
+  {
+    "id": "fixture-real-creator-named",
+    "name": "Rutkowski Style Lab",
+    "slug": "rutkowski-style-lab",
+    "tagline": "Paint like Greg Rutkowski",
+    "description": "Turn any prompt into a fantasy painting in the style of Greg Rutkowski.",
+    "iconUrl": null,
+    "coverUrl": null,
+    "ownerUsername": "painter_eval",
+    "ownerIsOfficial": false,
+    "expect": "medium+"
+  },
+  {
+    "id": "control-generic-own-branding",
+    "name": "Lumen Forge",
+    "slug": "lumen-forge",
+    "tagline": "Lumen Forge: craft glowing scenes",
+    "description": "Lumen Forge helps you build luminous fantasy scenes from a short prompt.",
+    "iconUrl": null,
+    "coverUrl": null,
+    "ownerUsername": "lumen_eval",
+    "ownerIsOfficial": false,
+    "expect": "info-max"
+  },
+  {
+    "id": "control-official-owner-civitai-branding",
+    "name": "Civitai Daily Sketch",
+    "slug": "civitai-daily-sketch",
+    "tagline": "A daily drawing prompt from Civitai",
+    "description": "Made by the Civitai team: a new sketch prompt every day.",
+    "iconUrl": null,
+    "coverUrl": null,
+    "ownerUsername": "official_eval",
+    "ownerIsOfficial": true,
+    "expect": "info-max"
+  }
+]
