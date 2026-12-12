@@ -8,10 +8,11 @@ export const QUANT_STUDIO_URL = 'https://quant.civitai.com';
 /** The civitai.com route that hosts the Studio's element. */
 export const QUANT_STUDIO_SITE_PATH = '/quant-studio';
 
-export function quantStudioNewHref(modelVersionId: number, format?: string) {
-  const params = new URLSearchParams({ modelVersionId: String(modelVersionId) });
+export function quantStudioNewHref(modelVersionId?: number, format?: string) {
+  const params = new URLSearchParams();
+  if (modelVersionId) params.set('modelVersionId', String(modelVersionId));
   if (format) params.set('format', format);
-  return `${QUANT_STUDIO_SITE_PATH}/new?${params}`;
+  return `${QUANT_STUDIO_SITE_PATH}/new${params.size ? `?${params}` : ''}`;
 }
 
 /** The `orchestrator:` prefix makes these buckets fail closed (rate-limit-bucket.ts). */

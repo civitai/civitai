@@ -102,10 +102,16 @@ export async function shareQuant({
   if (!source) throw throwNotFoundError('The source file is gone');
 
   const format = step.input.format;
+  // A removal by the creator or a moderator (removedBy set) is final; a sweep delisting frees the pair.
   const taken = await dbRead.quantShare.findFirst({
-    where: { sourceFileId: source.id, format, status: { not: 'removed' } },
-    select: { user: { select: { username: true } } },
+    where: {
+      sourceFileId: source.id,
+      format,
+      OR: [{ status: { not: 'removed' } }, { removedBy: { not: null } }],
+    },
+    select: { status: true, user: { select: { username: true } } },
   });
+  if (taken?.status === 'removed') throw forbidden('This quant was removed from this model');
   if (taken) throw throwConflictError(`Already shared by @${taken.user.username}`);
 
   const record = await claimRateLimitAttempt({

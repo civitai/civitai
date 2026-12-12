@@ -348,7 +348,19 @@ describe('shareQuant', () => {
     expect(await rows()).toHaveLength(1);
   });
 
-  it('shares again once the earlier share was removed, beside other formats and sources', async () => {
+  it('refuses a quant the creator or a moderator removed, writing nothing', async () => {
+    const { id } = await seedShare({ userId: FIRST_SHARER });
+    await removeQuantShare({ id, user: sessionUser(MODERATOR, { isModerator: true }) });
+    quantWorkflow('wf-6');
+
+    await expect(share('wf-6')).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This quant was removed from this model',
+    });
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it('shares again once the sweep delisted the earlier share, beside other formats and sources', async () => {
     await seedShare({ userId: FIRST_SHARER, status: 'removed' });
     await seedShare({ userId: FIRST_SHARER, format: 'nf4', workflowId: 'wf-nf4' });
     await seedShare({

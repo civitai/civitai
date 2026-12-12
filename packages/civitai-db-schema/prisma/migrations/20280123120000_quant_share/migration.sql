@@ -2,7 +2,8 @@
 -- a model version's page. A pointer to the orchestrator's file; nothing is copied to site storage.
 --
 -- NOT AUTO-APPLIED: a human runs this file by hand (see CLAUDE.md -> Database), dev first, then
--- production. Nothing reads the table until the quantStudio flag is on for someone.
+-- production. Apply it before the code deploys: the daily quant-share-sweep job and the download
+-- route's quantId branch read the table whether or not the quantStudio flag is on.
 --
 -- Creates one new, empty table and its indexes; alters no existing table and rewrites nothing.
 -- Idempotent: IF NOT EXISTS throughout.

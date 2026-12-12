@@ -5,7 +5,10 @@ import type { FC, Ref } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import { QUANT_STUDIO_SITE_PATH } from '~/shared/constants/quant-studio.constants';
+import {
+  QUANT_STUDIO_SITE_PATH,
+  quantStudioNewHref,
+} from '~/shared/constants/quant-studio.constants';
 import { quantStudioUrl } from '~/utils/quant-studio-url';
 
 type QuantLocation = { view: 'home' } | { view: 'new'; modelVersionId?: number; format?: string };
@@ -16,10 +19,7 @@ type StudioElement = HTMLElement & { host?: unknown; location?: QuantLocation };
 
 function hrefFor(location: QuantLocation) {
   if (location.view === 'home') return QUANT_STUDIO_SITE_PATH;
-  const params = new URLSearchParams();
-  if (location.modelVersionId) params.set('modelVersionId', String(location.modelVersionId));
-  if (location.format) params.set('format', location.format);
-  return `${QUANT_STUDIO_SITE_PATH}/new${params.size ? `?${params}` : ''}`;
+  return quantStudioNewHref(location.modelVersionId, location.format);
 }
 
 /**
