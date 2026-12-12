@@ -13,7 +13,7 @@ import { renderWithProviders } from '../../test/component-setup';
 // (CU 868kgxjv7) — the virtualizer kept windowing against the pre-expansion offset and
 // unmounted rows that were on screen.
 //
-// The hook re-measures on every commit, so the tests that assert it STOPS (no scroll
+// The hook checks for its element on every commit, so the tests that assert it STOPS (no scroll
 // container, element never attached) matter as much as the ones that assert it measures.
 //
 // Browser mode because every assertion is real layout: `offsetTop` chains, `offsetParent`
@@ -125,6 +125,45 @@ describe('useScrollMargin', () => {
     setSpacerHeight(300);
 
     await vi.waitFor(() => expect(margin()).toBe(300));
+  });
+
+  test('re-measures when a child is inserted above it without a re-render', async () => {
+    renderWithProviders(<Harness spacerHeight={300} />);
+    await vi.waitFor(() => expect(margin()).toBe(300));
+
+    const banner = document.createElement('div');
+    banner.style.height = '500px';
+    const root = document.querySelector('[data-testid="scroll-area"]') as HTMLElement;
+    root.insertBefore(banner, root.firstChild);
+
+    await vi.waitFor(() => expect(margin()).toBe(800));
+  });
+
+  // Decision, not an accident: a virtualizer commits on every scroll frame, and reading the
+  // offset there forced a layout per frame on the tree feed. Content above the list moving is
+  // the observers' job once the margin has settled. Do not restore the per-commit read.
+  test('reads no layout on the commits of a settled list', async () => {
+    let bump: () => void = () => undefined;
+    function Rerendering() {
+      const [, setTick] = useState(0);
+      bump = () => setTick((tick) => tick + 1);
+      return <Harness spacerHeight={300} />;
+    }
+
+    renderWithProviders(<Rerendering />);
+    await vi.waitFor(() => expect(margin()).toBe(300));
+    await settle();
+
+    const reads = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get');
+    try {
+      for (let i = 0; i < 10; i++) {
+        bump();
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+      expect(reads).toHaveBeenCalledTimes(0);
+    } finally {
+      reads.mockRestore();
+    }
   });
 
   test('measures an element that mounts after the hook', async () => {

@@ -3,7 +3,12 @@ import { useEffect, useRef, useState } from 'react';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
 
-type Observed = { element: HTMLElement; root: HTMLElement; observer: ResizeObserver };
+type Observed = {
+  element: HTMLElement;
+  root: HTMLElement;
+  observer: ResizeObserver;
+  children: MutationObserver;
+};
 
 /** A scroll container that mounts in the same commit attaches its ref after this hook's
  * effect. More frames than that means there is no ScrollArea above us — stop looking. */
@@ -47,10 +52,13 @@ export function useScrollMargin(ref: RefObject<HTMLElement | null>) {
   /** Margins published since the element last measured at one of them: `count` is what the
    * budget spends, `offsets` is how a resize we caused is told from one we didn't. */
   const chaseRef = useRef({ count: 0, offsets: new Set<number>() });
+  /** Whether the next commit has to read layout: after attaching, and after each publish until
+   * the element measures at it. A settled list does not read on its own commits — a virtualizer
+   * commits on every scroll frame, and the `offsetTop` walk forced a layout on each one. */
+  const commitReadRef = useRef(true);
 
   // No dependency array: the measured element commonly mounts later than the hook (lists
-  // rendered behind a loading state), and a commit is the cheapest place to catch layout
-  // changes the observer below can't see.
+  // rendered behind a loading state), so every commit checks whether it has attached.
   useIsomorphicLayoutEffect(() => {
     const element = ref.current;
     if (!element) {
@@ -74,6 +82,7 @@ export function useScrollMargin(ref: RefObject<HTMLElement | null>) {
     if (reattached) {
       chaseRef.current.count = 0;
       chaseRef.current.offsets.clear();
+      commitReadRef.current = true;
     }
 
     /** `resized` distinguishes the observer — content above really moved — from the
@@ -97,6 +106,7 @@ export function useScrollMargin(ref: RefObject<HTMLElement | null>) {
       if (offset === publishedRef.current) {
         chase.count = 0;
         chase.offsets.clear();
+        commitReadRef.current = false;
         return;
       }
 
@@ -116,16 +126,18 @@ export function useScrollMargin(ref: RefObject<HTMLElement | null>) {
             `useScrollMargin: the measured element moves every time the margin changes (${publishedRef.current} → ${offset}) — something the virtualizer sizes is rendering above it. Keeping ${publishedRef.current}.`
           );
         }
+        commitReadRef.current = false;
         return;
       }
 
       chase.count++;
       chase.offsets.add(offset);
       publishedRef.current = offset;
+      commitReadRef.current = true;
       setScrollMargin(offset);
     };
 
-    update(false);
+    if (commitReadRef.current) update(false);
 
     if (!reattached) return;
     disconnect(observedRef);
@@ -136,8 +148,16 @@ export function useScrollMargin(ref: RefObject<HTMLElement | null>) {
     const observer = new ResizeObserver(() => update(true));
     observer.observe(root);
     for (const child of Array.from(root.children)) observer.observe(child);
+    // A child inserted or removed above the list moves it without resizing anything observed.
+    const children = new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of Array.from(record.addedNodes))
+          if (node instanceof Element) observer.observe(node);
+      update(true);
+    });
+    children.observe(root, { childList: true });
 
-    observedRef.current = { element, root, observer };
+    observedRef.current = { element, root, observer, children };
   });
 
   useEffect(() => () => disconnect(observedRef), []);
@@ -147,6 +167,7 @@ export function useScrollMargin(ref: RefObject<HTMLElement | null>) {
 
 function disconnect(ref: MutableRefObject<Observed | null>) {
   ref.current?.observer.disconnect();
+  ref.current?.children.disconnect();
   ref.current = null;
 }
 
