@@ -3273,7 +3273,7 @@
   "src/tests/pages/models/model-page-skip-prefetch.test.ts": 4,
   "src/tests/pages/moderator/app-access-requests-redirect.test.ts": 1,
   "src/tests/pages/payment/success.browser.test.tsx": 4,
-  "src/tests/pages/posts/post-page-skip-prefetch.test.ts": 5,
+  "src/tests/pages/posts/post-page-skip-prefetch.test.ts": 4,
   "src/tests/pages/ssr-client-only-sections-pages.test.ts": 8,
   "src/tests/pages/user/user-page-skip-prefetch.test.ts": 1,
   "src/utils/__tests__/consumer-blob-upload.test.ts": 1,

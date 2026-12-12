@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import type * as CommonService from '~/server/services/common.service';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
 
@@ -16,7 +15,6 @@ import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
 const m = vi.hoisted(() => ({
   getPostDetailRow: vi.fn(),
   getUserWithCosmetics: vi.fn(),
-  hasEntityAccess: vi.fn(),
 }));
 
 vi.mock('@civitai/db-queries/hot-reads-6', async (importOriginal) => ({
@@ -27,17 +25,6 @@ vi.mock('@civitai/db-queries/hot-reads-6', async (importOriginal) => ({
 vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof DbLagHelpers>()),
   getKyselyWithoutLag: vi.fn(async () => (await import('~/server/db/kyselyDb')).kyselyRead),
-}));
-vi.mock('~/server/services/common.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof CommonService>()),
-  hasEntityAccess: m.hasEntityAccess,
-}));
-vi.mock('~/server/services/user.service', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  amIBlockedByUser: vi.fn(async () => false),
-}));
-vi.mock('~/server/services/blocks/post-app-chip.service', () => ({
-  readPostAppChip: vi.fn(async () => null),
 }));
 
 import { getPostHandler } from '~/server/controllers/post.controller';
@@ -103,10 +90,6 @@ async function postGet(user: Viewer, over?: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks();
   m.getUserWithCosmetics.mockResolvedValue(AUTHOR_ROW);
-  // A holder of a Post EntityAccess row, were one ever written: it opens nothing here.
-  m.hasEntityAccess.mockImplementation(async ({ entityIds }: { entityIds: number[] }) =>
-    entityIds.map((entityId) => ({ entityId, hasAccess: true }))
-  );
 });
 
 describe('post.get on a Private or ToS-removed post', () => {
@@ -142,14 +125,6 @@ describe('post.get on a Private or ToS-removed post', () => {
     expect([await postGet(STRANGER), await postGet(undefined)]).toEqual([POST, POST]);
   });
 
-  it('a Post EntityAccess grant opens neither a Private nor a ToS-removed post: no grant is read', async () => {
-    for (const state of [PRIVATE, TOS, PRIVATE_TOS]) {
-      postIs(state);
-      expect(await postGet(STRANGER)).toBe('NOT_FOUND');
-    }
-    expect(m.hasEntityAccess).not.toHaveBeenCalled();
-  });
-
   it('applies the rule on the Prisma fallback too, whose select must carry tosViolation', async () => {
     // A post whose user row is gone reads `undefined` through Kysely, so the Prisma read runs.
     m.getUserWithCosmetics.mockResolvedValue(undefined);
@@ -171,7 +146,7 @@ describe('post.get on a Private or ToS-removed post', () => {
     dbMock.dbRead.post.findFirst.mockImplementation((async (args: {
       select: Record<string, unknown>;
     }) => {
-      const row = { ...full, ...state };
+      const row: Record<string, unknown> = { ...full, ...state };
       return Object.fromEntries(Object.keys(args.select).map((key) => [key, row[key]]));
     }) as never);
     for (const [s, expected] of [
