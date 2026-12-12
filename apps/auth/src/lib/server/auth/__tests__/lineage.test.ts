@@ -53,7 +53,10 @@ vi.mock('../cookie', () => ({
   clearOtherCookieNames: () => undefined,
 }));
 // A hand-off stores a pending authorization and checks the spoke registry (a database table).
-vi.mock('../pending-authz', () => ({ issuePendingAuthz: async () => true }));
+vi.mock('../pending-authz', () => ({
+  issuePendingAuthz: async () => true,
+  clearPendingAuthz: () => undefined,
+}));
 vi.mock('../../oauth/first-party', () => ({ isFirstPartyOrigin: async () => true }));
 
 import type * as CivitaiAuth from '@civitai/auth';

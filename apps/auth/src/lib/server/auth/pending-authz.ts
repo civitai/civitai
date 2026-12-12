@@ -420,6 +420,7 @@ export type AuthorizingUser<User> =
   | { status: 'signed_out' }
   | { status: 'refused' };
 
-function clearPendingAuthz(cookies: Cookies): void {
+/** Stop sending a sign-in hand-off. */
+export function clearPendingAuthz(cookies: Cookies): void {
   cookies.delete(COOKIE, { path: COOKIE_OPTS.path, secure: COOKIE_OPTS.secure });
 }

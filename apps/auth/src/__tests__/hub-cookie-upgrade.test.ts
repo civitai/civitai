@@ -65,6 +65,7 @@ vi.mock('$lib/server/auth/pending-authz', () => ({
   resolveAuthorizingUser: async ({ sessionUser }: { sessionUser: unknown }) =>
     sessionUser ? { status: 'user', user: sessionUser } : { status: 'signed_out' },
   issuePendingAuthz: async () => false,
+  clearPendingAuthz: () => undefined,
 }));
 vi.mock('$lib/server/oauth/rate-limit', async (importOriginal) => ({
   ...(await importOriginal<typeof OAuthRateLimit>()),
