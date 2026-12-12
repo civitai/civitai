@@ -1170,7 +1170,7 @@ func RequestFallbackReasons() map[string][]string {
 	resourceSelect := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	// commentv3.getSection (commentv3.go): the same set (commentv3.ParseInput).
 	commentSection := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
-	// user.getCreator (usercreator.go): the same set (usercreator.ParseInput).
+	// user.getCreator (usercreator.go): the same set (usercreator.ParseLookup).
 	userCreator := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	// model.getActiveSales (activesales.go): the same set (activesales.ParseInput).
 	activeSales := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})

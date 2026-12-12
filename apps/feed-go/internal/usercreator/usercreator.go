@@ -142,12 +142,6 @@ var (
 
 var errInvalid = fallback.New("input-invalid")
 
-// ParseInput is ParseLookup with username lookups handed back, returning the id.
-func ParseInput(raw map[string]any) (int, error) {
-	req, err := ParseLookup(raw, false)
-	return req.ID, err
-}
-
 // ParseLookup reads the input (raw is trpc.ParseInput's, numbers as json.Number). Every shape not
 // answered exactly is handed back:
 //
