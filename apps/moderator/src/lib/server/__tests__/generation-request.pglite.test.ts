@@ -456,7 +456,7 @@ describe('writes on an output', () => {
         return {
           ok: true,
           status: 200,
-          json: async () => ({ url: null, metadata: blobMeta[id] ?? {} }),
+          json: async () => ({ url: 'https://originals.example/o', metadata: blobMeta[id] ?? {} }),
         };
       }
       if (path.startsWith(ORCH_BLOBS)) return { ok: true, status: 204, body: null };
@@ -527,6 +527,30 @@ describe('writes on an output', () => {
     for (const blobId of ['shown.png', 'someone-elses.png'])
       expect(await act('review', { blobId, verdict: 'notCsam' })).toMatchObject({ status: 404 });
     expect(writes()).toEqual([]);
+  });
+
+  it('refuses a blob whose own record says CSAM-reviewed or prohibited, whatever the workflow said', async () => {
+    (BLOB_ACTIONS as { ready: boolean }).ready = true;
+    blobMeta['withheld.png'] = { 'nsfw-level': 'PG', review: 'csam' };
+    blobMeta['served-blocked.png'] = { 'blocked-reason': 'Child Sexual - Realistic' };
+    try {
+      for (const blobId of ['withheld.png', 'served-blocked.png'])
+        expect(await act('review', { blobId, verdict: 'notCsam' })).toMatchObject({
+          status: 409,
+          data: { blobId },
+        });
+      expect(writes()).toEqual([]);
+    } finally {
+      blobMeta['withheld.png'] = { 'nsfw-level': 'PG' };
+      blobMeta['served-blocked.png'] = { 'nsfw-level': 'X', 'nsfw-ceiling': 'PG13' };
+    }
+  });
+
+  it('names the blob on every refusal, so its tile shows it', async () => {
+    expect(await act('review', { blobId: 'withheld.png', verdict: 'flagged' })).toMatchObject({
+      status: 409,
+      data: { blobId: 'withheld.png' },
+    });
   });
 
   it('records a review verdict as the moderator, and never a CSAM verdict', async () => {

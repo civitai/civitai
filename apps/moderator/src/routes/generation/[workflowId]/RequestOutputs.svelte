@@ -77,11 +77,14 @@
       type: isVideo(v) ? 'video' : 'image',
     }))
   );
-  let openIndex = $state<number | null>(null);
-  const openOutput = (id: string | null) => {
-    const at = viewables.findIndex((v) => v.output.id === id);
-    if (at >= 0) openIndex = at;
-  };
+  // The open output by id, not position: `viewables` changes under an open lightbox (an original that
+  // fails to load, a reload after a write), and a position would then point at another output.
+  let openId = $state<string | null>(null);
+  const openIndex = $derived.by(() => {
+    const at = openId === null ? -1 : viewables.findIndex((v) => v.output.id === openId);
+    return at >= 0 ? at : null;
+  });
+  const openOutput = (id: string | null) => (openId = id);
 </script>
 
 {#snippet frame(index: number)}
@@ -242,8 +245,11 @@
               </p>
             {/if}
             {#if output.id}<p class="font-mono break-all text-dark-2">{output.id}</p>{/if}
-            <!-- Only for an output whose blob was read: never a prohibited block or one still running. -->
-            {#if output.id && original}<OutputActions blobId={output.id} view={original} />{/if}
+            <!-- Only where moderators may see the original: never a prohibited, CSAM-reviewed, gone or
+                 unread blob. The server checks the same again. -->
+            {#if output.id && original?.status === 'original'}
+              <OutputActions blobId={output.id} view={original} />
+            {/if}
           </div>
         </li>
       {/each}
@@ -287,8 +293,8 @@
 <Lightbox
   {items}
   index={openIndex}
-  onIndex={(next) => (openIndex = next)}
-  onClose={() => (openIndex = null)}
+  onIndex={(next) => (openId = viewables[next]?.output.id ?? null)}
+  onClose={() => (openId = null)}
   label="Output"
   {frame}
   {aside}

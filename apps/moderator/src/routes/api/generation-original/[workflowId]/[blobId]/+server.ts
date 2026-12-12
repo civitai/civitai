@@ -4,15 +4,9 @@ import { requireAccess } from '$lib/server/access';
 import { requirePermission } from '$lib/server/api-guard';
 import { logToAxiom } from '$lib/server/axiom';
 import { GENERATION_REQUEST_PATH } from '$lib/server/generation-request';
-import { originalsToAsk, resolveBlobOriginal } from '$lib/server/manager-blobs';
+import { resolveBlobOriginal } from '$lib/server/manager-blobs';
 import { mediaResponse } from '$lib/server/media-response';
-import {
-  asModerator,
-  OrchestratorSignInRequired,
-  OrchestratorSignInUnavailable,
-} from '$lib/server/moderator-orchestrator';
-import { getUserWorkflowById } from '$lib/server/user-workflows.service';
-import { parseWorkflowId } from '$lib/server/workflow-id';
+import { resolveWithheldOutput } from '$lib/server/withheld-output';
 
 const CONNECT_TIMEOUT_MS = 15_000;
 
@@ -30,21 +24,9 @@ export const GET: RequestHandler = async ({ params, locals, request }) => {
   requireAccess(locals.user, GENERATION_REQUEST_PATH);
   requirePermission(locals, 'user.generations.view');
 
-  const owner = parseWorkflowId(params.workflowId)?.ownerId;
-  if (!owner) error(400, 'Not a workflow id.');
-
-  let workflow;
-  try {
-    workflow = await getUserWorkflowById(owner, params.workflowId, asModerator(locals.user.id));
-  } catch (e) {
-    if (e instanceof OrchestratorSignInRequired) error(401, e.message);
-    if (e instanceof OrchestratorSignInUnavailable) error(503, e.message);
-    console.error('[generation-original] workflow read failed', e);
-    error(502, 'Could not reach the orchestrator.');
-  }
-  if (!workflow) error(404, 'No such request.');
-  const output = workflow.withheld.find((o) => o.id === params.blobId);
-  if (!output || !originalsToAsk([output]).length) error(404, 'No original to show.');
+  const resolved = await resolveWithheldOutput(params.workflowId, params.blobId, locals.user.id);
+  if (!resolved.ok) error(resolved.status, resolved.error);
+  const owner = resolved.ownerId;
 
   const original = await resolveBlobOriginal(params.blobId).catch((e) => {
     console.error('[generation-original] blob read failed', e);

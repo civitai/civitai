@@ -2,14 +2,9 @@ import { fail, type RequestEvent } from '@sveltejs/kit';
 import { BLOB_ACTIONS, blockedByCeiling, isReviewVerdict } from '$lib/blob-actions';
 import { logToAxiom } from './axiom';
 import { releaseBlobCeiling, reviewBlob, type BlobWriteResult } from './blob-actions';
-import { getBlobViews, originalsToAsk } from './manager-blobs';
-import {
-  asModerator,
-  OrchestratorSignInRequired,
-  OrchestratorSignInUnavailable,
-} from './moderator-orchestrator';
-import { getUserWorkflowById } from './user-workflows.service';
-import { parseWorkflowId } from './workflow-id';
+import { getBlobViews } from './manager-blobs';
+import { asModerator } from './moderator-orchestrator';
+import { resolveWithheldOutput } from './withheld-output';
 
 type Event = RequestEvent<{ workflowId: string }>;
 
@@ -20,25 +15,28 @@ type Event = RequestEvent<{ workflowId: string }>;
  * workflow it must belong to is the route's.
  */
 async function target(event: Event) {
-  if (!BLOB_ACTIONS.ready) return { refused: fail(409, { error: BLOB_ACTIONS.waitingNote }) };
   const form = await event.request.formData();
-  const blobId = form.get('blobId');
-  const owner = parseWorkflowId(event.params.workflowId)?.ownerId;
-  if (typeof blobId !== 'string' || !owner)
-    return { refused: fail(400, { error: 'Bad request.' }) };
+  const raw = form.get('blobId');
+  const blobId = typeof raw === 'string' ? raw : '';
+  // Every refusal carries the blob id, so the tile that asked shows it.
+  const refuse = (status: number, error: string) => ({ refused: fail(status, { error, blobId }) });
+  if (!BLOB_ACTIONS.ready) return refuse(409, BLOB_ACTIONS.waitingNote);
+  const resolved = await resolveWithheldOutput(
+    event.params.workflowId,
+    blobId,
+    event.locals.user.id
+  );
+  if (!resolved.ok) return refuse(resolved.status, resolved.error);
   const fetchManager = asModerator(event.locals.user.id);
-  try {
-    const workflow = await getUserWorkflowById(owner, event.params.workflowId, fetchManager);
-    const output = workflow?.withheld.find((o) => o.id === blobId);
-    if (!output || !originalsToAsk([output]).length)
-      return { refused: fail(404, { error: 'That output is not one this page can change.' }) };
-  } catch (e) {
-    if (e instanceof OrchestratorSignInRequired || e instanceof OrchestratorSignInUnavailable)
-      return { refused: fail(401, { error: e.message }) };
-    return { refused: fail(502, { error: 'Could not reach the orchestrator.' }) };
-  }
-  return { blobId, form, fetchManager };
+  // The blob's own record decides too: the workflow read can lack its block, and a CSAM review is kept
+  // only on the blob. Only an output whose original moderators may see can be changed here.
+  const [view] = Object.values(await getBlobViews([blobId]));
+  if (!view || view.status !== 'original' || isCsamReview(view.review))
+    return refuse(409, 'That output can only be handled through the child-safety review.');
+  return { blobId, form, fetchManager, view };
 }
+
+const isCsamReview = (review: string | null) => review?.toLowerCase() === 'csam';
 
 function settle(event: Event, action: string, blobId: string, result: BlobWriteResult) {
   void logToAxiom({
@@ -59,8 +57,7 @@ function settle(event: Event, action: string, blobId: string, result: BlobWriteR
 export async function releaseAction(event: Event) {
   const t = await target(event);
   if ('refused' in t) return t.refused;
-  const [view] = Object.values(await getBlobViews([t.blobId]));
-  if (!view || !blockedByCeiling(view.nsfwLevel, view.nsfwCeiling))
+  if (!blockedByCeiling(t.view.nsfwLevel, t.view.nsfwCeiling))
     return fail(409, { error: 'Its ceiling does not hold this output back.', blobId: t.blobId });
   return settle(event, 'release', t.blobId, await releaseBlobCeiling(t.blobId, t.fetchManager));
 }

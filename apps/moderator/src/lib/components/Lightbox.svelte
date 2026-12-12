@@ -4,6 +4,7 @@
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import EdgeMedia from './EdgeMedia.svelte';
   import { stepLightboxIndex, type LightboxItem } from '$lib/lightbox';
+  import { isTypingTarget } from '$lib/triage/keys';
 
   /**
    * A large view of one image out of a set, with arrow-key paging.
@@ -54,9 +55,8 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
-    // Arrow keys in a field of the aside move its caret, not the frame.
-    if ((event.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable]'))
-      return;
+    // Arrow keys in a field or control of the aside are theirs, not the frame's.
+    if (isTypingTarget(event.target as Element | null)) return;
     if (event.key === 'ArrowRight') {
       event.preventDefault();
       page(1);

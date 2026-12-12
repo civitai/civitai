@@ -47,7 +47,8 @@
 
 <div
   bind:this={frame}
-  role="presentation"
+  role="img"
+  aria-label="Click or scroll to zoom, drag to pan"
   class="relative flex h-[70vh] touch-none items-center justify-center overflow-hidden rounded-lg bg-dark-8 select-none"
   class:cursor-zoom-in={view.scale === 1}
   class:cursor-grab={view.scale > 1}
