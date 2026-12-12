@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { baseModelRecords, licenses as sharedLicenses } from '@civitai/shared/basemodel.constants';
 import {
   baseModelLicenses,
-  getEffectiveDifferentLicense,
   requiresSameLicenseBaseModel,
   sameLicenseBaseModels,
 } from '~/server/common/constants';
@@ -53,46 +52,28 @@ const LTX_RECORD_NAMES = baseModelRecords
   .map((r) => r.name)
   .filter((name) => /^LTX/i.test(name)) as BaseModel[];
 
-describe('LTX same-license enforcement', () => {
-  it.each(AUG_TEXT)('forces allowDifferentLicense off for %s', (baseModel) => {
-    expect(getEffectiveDifferentLicense(true, baseModel)).toBe(false);
+describe('LTX same-license base models', () => {
+  it.each(AUG_TEXT)('marks %s as requiring the same licence on merges', (baseModel) => {
     expect(requiresSameLicenseBaseModel(baseModel)).toBe(true);
   });
 
-  it.each([...JAN_TEXT, ...OWN_TEXT])('leaves the creator permission alone for %s', (baseModel) => {
-    expect(getEffectiveDifferentLicense(true, baseModel)).toBe(true);
+  it.each([...JAN_TEXT, ...OWN_TEXT])('does not mark %s', (baseModel) => {
     expect(requiresSameLicenseBaseModel(baseModel)).toBe(false);
   });
 
   // The whitelist, not a spot-check. Adding `requiresSameLicense` to any other licence —
-  // e.g. apache 2.0, which dozens of base models share — would silently lock merges on
-  // models whose licence does not require it. Enumerating a couple of unrelated names misses that.
+  // e.g. apache 2.0, which dozens of base models share — would wrongly tell visitors that
+  // licence binds merges. Enumerating a couple of unrelated names misses that.
   it('locks exactly the base models whose licence requires it, and no others', () => {
     expect([...sameLicenseBaseModels].sort()).toEqual(
       [...AUG_TEXT, ...FLUX_KOMMUNITY, ...FLUX_NC, ...OTHER_SAME].sort()
     );
   });
 
-  it('does not constrain a base model absent from the licence map', () => {
-    expect(getEffectiveDifferentLicense(true, undefined)).toBe(true);
-    expect(getEffectiveDifferentLicense(true, null)).toBe(true);
-    expect(getEffectiveDifferentLicense(true, 'Not A Real Base Model')).toBe(true);
-  });
-
-  // `requiresSameLicense ? false : allowDifferentLicense` returns false either way when the
-  // stored value is already false, so asserting that case alone proves nothing. This pins
-  // that a locked model ignores the stored value and an unlocked one reads through to it.
-  it('ignores the stored permission only where the licence requires it', () => {
-    for (const baseModel of AUG_TEXT) {
-      expect(getEffectiveDifferentLicense(true, baseModel)).toBe(
-        getEffectiveDifferentLicense(false, baseModel)
-      );
-    }
-    for (const baseModel of [...JAN_TEXT, ...OWN_TEXT]) {
-      expect(getEffectiveDifferentLicense(true, baseModel)).not.toBe(
-        getEffectiveDifferentLicense(false, baseModel)
-      );
-    }
+  it('does not mark a base model absent from the licence map', () => {
+    expect(requiresSameLicenseBaseModel(undefined)).toBe(false);
+    expect(requiresSameLicenseBaseModel(null)).toBe(false);
+    expect(requiresSameLicenseBaseModel('Not A Real Base Model')).toBe(false);
   });
 });
 

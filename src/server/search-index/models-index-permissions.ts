@@ -1,7 +1,6 @@
 import {
   allowsDifferentLicenseOnMerges,
   getEffectiveCommercialUse,
-  getEffectiveDifferentLicense,
 } from '~/server/common/constants';
 import type { CommercialUse } from '~/shared/utils/prisma/enums';
 
@@ -21,9 +20,6 @@ export function indexedPermissions(
     allowNoCredit: stored.allowNoCredit,
     allowCommercialUse: getEffectiveCommercialUse(stored.allowCommercialUse, baseModel),
     allowDerivatives: stored.allowDerivatives,
-    allowDifferentLicense: getEffectiveDifferentLicense(
-      allowsDifferentLicenseOnMerges(stored),
-      baseModel
-    ),
+    allowDifferentLicense: allowsDifferentLicenseOnMerges(stored),
   };
 }
