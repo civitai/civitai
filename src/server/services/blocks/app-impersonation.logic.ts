@@ -324,8 +324,12 @@ export type ParsedModelJudgement =
   | { ok: true; findings: ImpersonationFinding[] }
   | { ok: false; error: string };
 
-/** A model "no value" written as a string ("null", "none", "n/a") is no value. */
-const EMPTY_SKELETONS = new Set(['', 'null', 'none', 'na', 'nil']);
+/**
+ * A model "no value" written as a string ("null", "none", "n/a") is no value. Compared as
+ * skeletons, so the set is built THROUGH `impersonationSkeleton`: it folds `l` to `i`, so a
+ * literal `'null'` here would never match the skeleton of "null" (`nuii`).
+ */
+const EMPTY_SKELETONS = new Set(['', 'null', 'none', 'n/a', 'nil'].map(impersonationSkeleton));
 
 function modelField(value: unknown, max: number): string | null {
   const t = boundedText(value, max);

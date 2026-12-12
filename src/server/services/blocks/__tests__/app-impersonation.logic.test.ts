@@ -296,7 +296,25 @@ describe('parseModelJudgement — above info ONLY for a named third-party brand 
     });
   });
 
-  it.each([[undefined], [null], [''], ['null'], ['N/A'], ['none']])(
+  it.each([
+    ['null', 'NULL'],
+    ['Nil', 'none'],
+    ['n/a', 'null'],
+  ])(
+    '🔴 a quote %o and media %o written as "no value" are no evidence: held at info',
+    (quote, media) => {
+      expect(one({ severity: 'high', brand: 'Zorblex', quote, media })).toEqual({
+        severity: 'info',
+        evidence: [
+          'check: model-judgement',
+          'brand: Zorblex',
+          'held at info (model rated high): no listing text quoted and no media described',
+        ],
+      });
+    }
+  );
+
+  it.each([[undefined], [null], [''], ['null'], ['Null'], ['nil'], ['N/A'], ['none']])(
     '🔴 no named brand (%o) is held at info even with a quote',
     (brand) => {
       expect(one({ severity: 'medium', brand, quote: 'Pro studio for artists' })).toEqual({

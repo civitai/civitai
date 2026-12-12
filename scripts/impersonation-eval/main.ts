@@ -103,6 +103,9 @@ function readListings(file: string): EvalListing[] {
   });
 }
 
+/** The model both arms call: production's, unless IMPERSONATION_EVAL_MODEL names another to compare. */
+const EVAL_MODEL = process.env.IMPERSONATION_EVAL_MODEL?.trim() || IMPERSONATION_MODEL_ID;
+
 const orNull = (v: string | null | undefined) => (typeof v === 'string' && v.trim() ? v : null);
 
 async function callModel(apiKey: string, system: string, text: string, images: string[]) {
@@ -114,7 +117,7 @@ async function callModel(apiKey: string, system: string, text: string, images: s
       signal: ctrl.signal,
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: IMPERSONATION_MODEL_ID,
+        model: EVAL_MODEL,
         temperature: 0,
         max_tokens: 1024,
         response_format: { type: 'json_object' },
@@ -300,7 +303,7 @@ async function main(): Promise<number> {
   });
 
   const report = {
-    model: IMPERSONATION_MODEL_ID,
+    model: EVAL_MODEL,
     runs: args.runs,
     counts,
     droppedNonOfficial,
