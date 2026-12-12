@@ -109,20 +109,23 @@ func imageVisibleStmt(imageID, viewerID int, music bool) (string, []any) {
 const ModelVisibleSQL = `SELECT status::text AS status, "userId", poi FROM "Model" WHERE id = $1`
 
 // PostVisibleSQL is assertPostCommentsVisible's read (src/server/services/commentv3/surfaces.ts):
-// `dbRead.post.findFirst({ where: { id, ...getPostDetailVisibility(viewer) } })`
+// `dbRead.post.findFirst({ where: { id, ...getPostCommentsVisibility(viewer) } })`
 // (src/server/services/post-detail-visibility.ts) for a signed-in viewer who is not a moderator, the
 // session's user (postDetailReader with a session's credentialViews). A Prisma read, so its text is this
 // port's own, written after getPostDetailRow's Kysely twin (packages/civitai-db-queries/src/
-// hot-reads-6.db.ts): the viewer's own post; else, unless the post is on a version of a `poi` model
-// someone else owns, a post published before now and rated (nsfwLevel not 0), or one in a collection
-// the viewer MANAGEs. Nothing else is read: not the post's tosViolation, availability or unlisted, not
-// the viewer's browsing level, not whether its owner blocked the viewer. It also returns the post's
-// userId, the owner isViewerContentOwner reads from the same row. $1 the post, $2 the viewer.
+// hot-reads-6.db.ts) for getPostDetailVisibility's part: the viewer's own post; else a post not removed
+// for a ToS violation and not Private (getPostCommentsVisibility's part) that, unless it is on a version
+// of a `poi` model someone else owns, is published before now and rated (nsfwLevel not 0), or is in a
+// collection the viewer MANAGEs. Nothing else is read: not the post's unlisted, not the viewer's
+// browsing level, not whether its owner blocked the viewer. It also returns the post's userId, the
+// owner isViewerContentOwner reads from the same row. $1 the post, $2 the viewer.
 const PostVisibleSQL = `SELECT p."userId" FROM "Post" p
 WHERE p.id = $1 AND (
   p."userId" = $2
   OR (
-    NOT EXISTS (
+    p."tosViolation" = FALSE
+    AND p.availability <> 'Private'
+    AND NOT EXISTS (
       SELECT 1 FROM "ModelVersion" pmv
       JOIN "Model" pm ON pm.id = pmv."modelId"
       WHERE pmv.id = p."modelVersionId" AND pm.poi = TRUE AND pm."userId" <> $2

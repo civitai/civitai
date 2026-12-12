@@ -16,7 +16,7 @@ import (
 )
 
 // The seam between Node's post rule and this port's statement. The route golden's post cases were
-// answered by Node's REAL Prisma findFirst (getPostDetailVisibility) over PGlite holding `postSeed`;
+// answered by Node's REAL Prisma findFirst (getPostCommentsVisibility) over PGlite holding `postSeed`;
 // here PostVisibleSQL runs on real Postgres over the same `postSeed` (its own schema, first on the
 // search_path, so the integration schema's tables are not read), and every case's verdict and owner
 // must be Node's: a post Node found is visible here with the seed's owner, a post Node did not find is
@@ -95,7 +95,7 @@ func TestIntegrationPostVisibleIsNodes(t *testing.T) {
 		})
 	}
 	// Positive control: both verdicts were compared, across the rule's branches.
-	if visible < 15 || refused < 6 {
-		t.Fatalf("%d visible and %d refused post cases compared, want at least 15 and 6", visible, refused)
+	if visible < 24 || refused < 12 {
+		t.Fatalf("%d visible and %d refused post cases compared, want at least 24 and 12", visible, refused)
 	}
 }

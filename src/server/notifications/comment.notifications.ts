@@ -61,15 +61,19 @@ export const notOnHiddenModel = (alias: string, ownerMay?: string) => `NOT EXIST
 
 /**
  * A storyline text's thread is readable only where `post.get` serves the text
- * (`assertPostTextVisible`): never once refused or held, and otherwise only on a published, rated
- * post with a scanned text. `ownerMay` hears the unscanned and unpublished cases only.
+ * (`assertPostTextVisible`) and the post's own thread is readable (`getPostCommentsVisibility`): never
+ * once refused or held, and otherwise only on a published, rated post that is not removed for a ToS
+ * violation or Private, with a scanned text. `ownerMay` hears the unscanned, unpublished, ToS-removed
+ * and Private cases only.
  */
 export const notOnHiddenPostText = (alias: string, ownerMay?: string) => `NOT EXISTS (
             SELECT 1 FROM "PostText" ht JOIN "Post" hp ON hp.id = ht."postId"
             WHERE ${alias}."entityType" = 'postText' AND ht.id = ${alias}."entityId"
               AND (ht.refused OR ht."csamHeld" OR ${postTextPendingCsamHoldText('ht')} OR (
                 (ht."nsfwLevel" = 0 OR hp."publishedAt" IS NULL OR hp."publishedAt" >= now()
-                  OR hp."nsfwLevel" = 0)${ownerMay ? ` AND hp."userId" <> ${ownerMay}` : ''}
+                  OR hp."nsfwLevel" = 0 OR hp."tosViolation" OR hp.availability = 'Private')${
+                    ownerMay ? ` AND hp."userId" <> ${ownerMay}` : ''
+                  }
               ))
           )`;
 

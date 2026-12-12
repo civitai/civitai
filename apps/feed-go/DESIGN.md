@@ -7534,11 +7534,13 @@ Post and article sections are served each behind its own switch (`FEED_GO_COMMEN
 `FEED_GO_COMMENT_SECTION_SERVE_ARTICLE`); off, they stay `comment-entity-other`. Only the visibility read
 and the surface's options differ from an image's: the page, the lock, the excluded authors and the
 answer are the same read core. A post: budget 15, no reply levels, hidden comments folded in;
-`assertPostCommentsVisible` is a Prisma `findFirst` over `getPostDetailVisibility`, ported as
-`PostVisibleSQL` after its Kysely twin `getPostDetailRow`: the viewer's own post, or (unless it is on a
-version of a `poi` model someone else owns) one published before now with `nsfwLevel` not 0, or one in a
-collection the viewer MANAGEs. Node reads nothing else: not the post's `tosViolation`, `availability`
-or `unlisted`, not the viewer's browsing level, and no owner block check (a post whose owner blocked the
+`assertPostCommentsVisible` is a Prisma `findFirst` over `getPostCommentsVisibility` (`getPostDetailVisibility`
+less a post removed for a ToS violation or set to Private, which only its owner and moderators keep),
+ported as `PostVisibleSQL` after `getPostDetailRow`, the Kysely twin of its detail part: the viewer's own
+post, or one with `tosViolation` false and `availability` not Private that (unless it is on a version of a
+`poi` model someone else owns) is published before now with `nsfwLevel` not 0, or is in a collection the
+viewer MANAGEs. Node reads nothing else: not the post's `unlisted`, not the viewer's browsing level, and
+no owner block check (a post whose owner blocked the
 viewer is answered, the owner's comments left out as a blocker's). An article: budget 40, nine reply
 levels, hidden comments folded in; `assertArticleCommentsVisible` reads `{ userId, status, availability }`
 (`ArticleVisibleSQL`): published and not Private, or the viewer's own. A draft someone else owns is
@@ -7590,7 +7592,8 @@ view on: devalue byte for byte (object identity included), superjson by value;
 (internal/commentv3) hold the package and the statement; `TestIntegrationSectionVisibility` runs both
 visibility reads on Postgres. The post cases' visibility is not answered from the case: the generator
 runs Node's real Prisma `findFirst` over PGlite holding `postSeed` (every branch: unpublished, unrated,
-scheduled, each browsing level, a poi model either owner's, a collection managed or not, deleted), and
+scheduled, each browsing level, a poi model either owner's, a collection managed or not, deleted, ToS
+removed or Private for the owner, a stranger and a collection manager, each other availability, unlisted), and
 `TestIntegrationPostVisibleIsNodes` runs `PostVisibleSQL` on Postgres over the same `postSeed`, holding
 each case's verdict and owner to Node's. `TestCommentSectionGoldenEntitySwitchesOff` holds every post and
 article case to `comment-entity-other` with its switch off.
