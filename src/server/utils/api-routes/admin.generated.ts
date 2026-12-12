@@ -111,6 +111,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/queue-held-showcase-models-reindex'),
   'temp/queue-legacy-cover-collections-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-legacy-cover-collections-reindex'),
+  'temp/queue-license-restricted-models-reindex': () =>
+    import('~/server/api-routes/admin/temp/queue-license-restricted-models-reindex'),
   'temp/queue-paid-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-paid-models-reindex'),
   'temp/queue-sampling-mode-models-reindex': () =>
