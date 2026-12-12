@@ -106,11 +106,14 @@ export function ClaimCosmetic({ id }: { id: number }) {
     (!cosmetic.availableEnd || cosmetic.availableEnd > new Date());
 
   // A content decoration is placed on one piece of content, never worn, so there is nothing to equip.
-  const held = heldCopy(heldDecorations, cosmetic.id);
+  // On content means a copy with a target, not `cosmeticStatus.equipped`: the old flow stamped
+  // equippedAt with no target.
+  const placed = heldDecorations?.find((h) => h.id === cosmetic.id && !!h.equippedToId);
+  const held = placed ?? heldCopy(heldDecorations, cosmetic.id);
   const placeOnContent = (
     <Stack gap="sm" align="center">
       <Text size="lg" ta="center">
-        {status === 'equipped'
+        {placed
           ? 'It is on your content. Move it any time.'
           : 'Claimed! Pick which of your images, models or articles wears it.'}
       </Text>
@@ -121,7 +124,7 @@ export function ClaimCosmetic({ id }: { id: number }) {
         size="lg"
         w={300}
       >
-        {status === 'equipped' ? 'Move it' : 'Choose where it goes'}
+        {placed ? 'Move it' : 'Choose where it goes'}
       </Button>
     </Stack>
   );

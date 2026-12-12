@@ -1,6 +1,8 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { ClaimCosmetic } from '~/components/Claim/ClaimCosmetic';
+import { DialogProvider } from '~/components/Dialog/DialogProvider';
+import { dialogStore } from '~/components/Dialog/dialogStore';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 import { ScriptedTrpcNetwork, scriptedError } from '../../../test/scriptedTrpcNetwork';
@@ -73,23 +75,58 @@ describe('Equip says equipped only once the server has equipped it', () => {
   });
 });
 
-// A content decoration a player equipped through the old flow still has no visible target.
-describe.each([
-  ['claimed', claimed],
-  ['already equipped', { ...claimed, equipped: true }],
-])('a %s content decoration', (_, status) => {
-  test('offers no Equip and points to the image menu', async () => {
-    renderClaim('ContentDecoration', () => ({ count: 1 }), status);
-    const equip = page.getByRole('button', { name: 'Equip' });
-    const directions = page.getByText(/choose Add Content Decoration/);
-    // Wait for whichever state renders, so the checks below cannot run before any.
-    await expect
-      .poll(() => !!(equip.query() ?? equippedText().query() ?? directions.query()))
-      .toBe(true);
-    expect(equip.query()).toBeNull();
-    expect(equippedText().query()).toBeNull();
-    await expect
-      .element(page.getByRole('link', { name: 'Go to my images' }))
-      .toHaveAttribute('href', '/user/ellie/images');
+// A content decoration is placed on one piece of content from the picker, never equipped. "On your
+// content" reads the copy's target, not cosmeticStatus.equipped: the old flow stamped that with no
+// target, and such a player must be offered a place, not told it is already on something.
+const copy = (equippedToId: number | null) => ({
+  id: ID,
+  name: 'Test Cosmetic',
+  type: 'ContentDecoration',
+  claimKey: 'claimed',
+  data: {},
+  equippedToType: equippedToId ? 'Image' : null,
+  equippedToId,
+});
+
+function renderDecoration(status: typeof claimed, held: ReturnType<typeof copy>[]) {
+  const answer = (path: string) => {
+    if (path === 'cosmetic.getById') return cosmetic('ContentDecoration');
+    if (path === 'user.cosmeticStatus') return status;
+    if (path === 'user.getCosmetics') return { contentDecorations: held };
+    if (path === 'event.getPlaceableContentPage') return { items: [], nextCursor: null };
+    return undefined;
+  };
+  renderWithProviders(
+    <ScriptedTrpcNetwork answer={answer}>
+      <ClaimCosmetic id={ID} />
+      <DialogProvider />
+    </ScriptedTrpcNetwork>,
+    { user: { id: 1, username: 'ellie' } }
+  );
+}
+
+// The store is global and each test renders its own DialogProvider: empty it between tests.
+afterEach(() => dialogStore.closeAll());
+
+describe('a claimed content decoration', () => {
+  test('offers the picker, not Equip, and opens it', async () => {
+    renderDecoration(claimed, [copy(null)]);
+    const choose = page.getByRole('button', { name: 'Choose where it goes' });
+    await expect.element(choose).toBeEnabled();
+    expect(page.getByRole('button', { name: 'Equip' }).query()).toBeNull();
+    await userEvent.click(choose);
+    await expect.element(page.getByText('Where should Test Cosmetic go?')).toBeInTheDocument();
+  });
+
+  test('equipped by the old flow with no target is still offered a place', async () => {
+    renderDecoration({ ...claimed, equipped: true }, [copy(null)]);
+    await expect.element(page.getByRole('button', { name: 'Choose where it goes' })).toBeEnabled();
+    expect(page.getByRole('button', { name: 'Move it' }).query()).toBeNull();
+  });
+
+  test('on a piece of content, offers to move it', async () => {
+    renderDecoration({ ...claimed, equipped: true }, [copy(55)]);
+    await expect.element(page.getByRole('button', { name: 'Move it' })).toBeEnabled();
+    expect(page.getByText('It is on your content. Move it any time.').query()).not.toBeNull();
   });
 });

@@ -10,6 +10,9 @@ type HeldDecoration = {
   data: unknown;
   equippedToType?: string | null;
   equippedToId?: number | null;
+  /** Bound to one entity, or held back for review: the equip refuses it anywhere else. */
+  forId?: number | null;
+  withheld?: boolean;
 };
 
 const toPlaceable = (h: HeldDecoration): Placeable => ({
@@ -25,7 +28,7 @@ const toPlaceable = (h: HeldDecoration): Placeable => ({
 
 /** The copy of a cosmetic to offer for placing: one not on anything yet, else the first. */
 export function heldCopy<T extends HeldDecoration>(held: T[] | undefined, cosmeticId: number) {
-  const copies = (held ?? []).filter((h) => h.id === cosmeticId);
+  const copies = (held ?? []).filter((h) => h.id === cosmeticId && !h.forId && !h.withheld);
   return copies.find((h) => !h.equippedToId) ?? copies[0];
 }
 
