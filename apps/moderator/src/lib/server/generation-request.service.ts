@@ -5,7 +5,7 @@ import {
   OrchestratorSignInUnavailable,
 } from './moderator-orchestrator';
 import { getUserWorkflowById, type ManagerFetch } from './user-workflows.service';
-import { getBlobOriginals, originalsToAsk } from './manager-blobs';
+import { getBlobViews, originalsToAsk } from './manager-blobs';
 import { usersByIds } from './users.service';
 import { parseWorkflowId } from './workflow-id';
 import { nameWorkflowResources } from './workflow-resources.service';
@@ -52,7 +52,7 @@ export async function getGenerationRequest(
     nameWorkflowResources([found]),
     getOwner(ownerId),
     // With the app's credential: the manager blob route is the service's, not the moderator's.
-    getBlobOriginals(originalsToAsk(found.withheld)),
+    getBlobViews(originalsToAsk(found.withheld)),
   ]);
   return { kind: 'found', workflow, owner, ownerId, originals };
 }

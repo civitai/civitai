@@ -51,6 +51,7 @@
       <div class="min-w-0 space-y-5">
         <RequestSummary {workflow} />
         <RequestOutputs
+          workflowId={workflow.id}
           media={workflow.media}
           withheld={workflow.withheld}
           originals={data.request.originals}

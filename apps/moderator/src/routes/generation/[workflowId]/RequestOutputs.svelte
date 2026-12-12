@@ -4,19 +4,22 @@
     ORCHESTRATOR_NSFW_LEVEL_LABELS,
     type OrchestratorNsfwLevel,
   } from '@civitai/shared/orchestrator-nsfw-level';
-  import type { BlobOriginal } from '$lib/server/manager-blobs';
+  import { generationOriginalUrl } from '$lib/generation-original';
+  import type { BlobView } from '$lib/server/manager-blobs';
   import type { GeneratedMedia, WithheldOutput } from '$lib/server/user-workflows.service';
   import { unservedCopy } from '$lib/unserved-output';
 
   let {
+    workflowId,
     media,
     withheld,
     originals,
   }: {
+    workflowId: string;
     media: GeneratedMedia[];
     withheld: WithheldOutput[];
-    /** Withheld outputs' originals by blob id; a missing or url-less one keeps its placeholder. */
-    originals: Record<string, BlobOriginal>;
+    /** What each withheld output's blob offers a moderator, by blob id. */
+    originals: Record<string, BlobView>;
   } = $props();
 
   const originalOf = (o: WithheldOutput) => (o.id ? (originals[o.id] ?? null) : null);
@@ -27,8 +30,12 @@
       ? 'Unrated'
       : (ORCHESTRATOR_NSFW_LEVEL_LABELS[level.toLowerCase() as OrchestratorNsfwLevel] ?? level);
 
-  // Blocked outputs the orchestrator gives moderators no original for (moderation-blocked, CSAM-reviewed).
-  const withoutOriginal = $derived(withheld.filter((o) => o.reason && !originalOf(o)?.url).length);
+  const blockedWith = (status: BlobView['status']) =>
+    withheld.filter((o) => o.reason && originalOf(o)?.status === status).length;
+  // No original for moderators: the route withholds it (moderation-blocked, CSAM-reviewed).
+  const withheldOriginals = $derived(blockedWith('withheld'));
+  // The route could not be asked: whether an original exists is unknown, and a reload may show it.
+  const unreadable = $derived(blockedWith('unreadable'));
 </script>
 
 <section aria-label="Outputs" class="space-y-2">
@@ -36,11 +43,20 @@
   {#if !media.length && !withheld.length}
     <p class="text-sm text-dark-2">This request has no outputs.</p>
   {:else}
-    {#if withoutOriginal}
+    {#if withheldOriginals}
       <p data-blocked-note class="text-xs text-dark-2">
-        {withoutOriginal === 1 ? 'One blocked output has' : `${withoutOriginal} blocked outputs have`}
-        no original moderators can view, so {withoutOriginal === 1 ? 'it shows' : 'they show'} as a
+        {withheldOriginals === 1
+          ? 'One blocked output has'
+          : `${withheldOriginals} blocked outputs have`}
+        no original moderators can view, so {withheldOriginals === 1 ? 'it shows' : 'they show'} as a
         placeholder.
+      </p>
+    {/if}
+    {#if unreadable}
+      <p data-unreadable-note class="text-xs text-red-300">
+        The orchestrator could not be asked for {unreadable === 1
+          ? "one blocked output's original"
+          : `${unreadable} blocked outputs' originals`}; reload to try again.
       </p>
     {/if}
     <ul
@@ -56,13 +72,13 @@
             output.reason || output.unserved !== 'generating' ? 'border-red-500/40' : 'border-dark-4',
           ]}
         >
-          {#if original?.url}
-            <!-- The unblurred original, on a link that expires in minutes. Never cached: the page is
-                 no-store, and the link is not kept anywhere else. -->
+          {#if original?.status === 'original'}
+            <!-- Streamed from this app per view (resolved fresh, never cached, every view recorded):
+                 the orchestrator's link never reaches the browser. -->
             <div class="relative">
               {#if original.contentType?.startsWith('video/')}
                 <video
-                  src={original.url}
+                  src={generationOriginalUrl(workflowId, i)}
                   controls
                   muted
                   preload="metadata"
@@ -70,10 +86,9 @@
                 ></video>
               {:else}
                 <img
-                  src={original.url}
+                  src={generationOriginalUrl(workflowId, i)}
                   alt=""
                   loading="lazy"
-                  referrerpolicy="no-referrer"
                   class="aspect-square w-full bg-dark-7 object-contain"
                 />
               {/if}

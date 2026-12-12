@@ -18,7 +18,8 @@ vi.mock('$lib/server/db', () => ({
   },
   dbWrite: {},
 }));
-vi.mock('../axiom', () => ({ logToAxiom: vi.fn(async () => undefined) }));
+const { logToAxiom } = vi.hoisted(() => ({ logToAxiom: vi.fn(async () => undefined) }));
+vi.mock('../axiom', () => ({ logToAxiom }));
 vi.mock('../redis', async () => (await import('../../../test/orchestrator-sign-in')).redisModule);
 const { hubAnswer, ORCHESTRATOR, orchestratorJwt, signIn, signInEnv, signOutAll } = await import(
   '../../../test/orchestrator-sign-in'
@@ -31,6 +32,9 @@ const { getGenerationRequest } = await import('../generation-request.service');
 const { asService } = await import('../user-workflows.service');
 const { extractWorkflowId } = await import('../generation-request');
 const { load } = await import('../../../routes/generation/[workflowId]/+page.server');
+const { GET: originalGET } = await import(
+  '../../../routes/api/generation-original/[workflowId]/[index]/+server'
+);
 
 const ID = '990004821-20261206183012345-k2xq';
 
@@ -175,6 +179,13 @@ describe("withheld outputs' originals", () => {
   const ORIGINAL = 'https://originals.example/served-blocked.png?X-Amz-Signature=sig';
   const routed = (blobs: Record<string, { status: number; body?: unknown }>) =>
     fetchMock.mockImplementation(async (url: string) => {
+      if (String(url) === ORIGINAL)
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+          body: new Blob(['png']).stream(),
+        };
       const blob = /\/v1\/manager\/blobs\/([^/?]+)$/.exec(new URL(url).pathname)?.[1];
       if (blob) {
         const answer = blobs[decodeURIComponent(blob)] ?? { status: 404 };
@@ -239,24 +250,86 @@ describe("withheld outputs' originals", () => {
       '/v1/manager/blobs/withheld.png',
     ]);
     expect(result.originals['served-blocked.png']).toEqual({
-      url: ORIGINAL,
-      urlExpiresAt: '2026-12-12T01:42:21Z',
+      status: 'original',
       contentType: 'image/png',
       nsfwLevel: 'R',
       blockedReason: 'tos',
       review: 'upheld',
     });
-    expect(result.originals['withheld.png'].url).toBeNull();
+    expect(result.originals['withheld.png'].status).toBe('withheld');
     expect(result.originals['csam.png']).toBeUndefined();
-    // The withheld outputs themselves still carry no url of their own.
-    expect(JSON.stringify(result.workflow)).not.toContain('https://blobs/served-blocked.png');
+    // Neither the orchestrator's link nor the output's own url reaches the page's data.
+    const page = JSON.stringify(result);
+    expect(page).not.toContain('originals.example');
+    expect(page).not.toContain('https://blobs/served-blocked.png');
   });
 
-  it('keeps the placeholder for a blob the route cannot answer', async () => {
-    routed({});
+  it('withholds an original the blob itself says is prohibited, whatever the workflow said', async () => {
+    routed({
+      'served-blocked.png': {
+        status: 200,
+        body: { url: ORIGINAL, metadata: { 'blocked-reason': 'Child Sexual - Anime' } },
+      },
+    });
     const result = await getGenerationRequest(ID, asService);
     if (result.kind !== 'found') throw new Error(result.kind);
-    expect(result.originals).toEqual({});
+    expect(result.originals['served-blocked.png'].status).toBe('withheld');
+  });
+
+  it('tells a gone blob apart from one the route could not answer', async () => {
+    routed({ 'withheld.png': { status: 503 } });
+    const result = await getGenerationRequest(ID, asService);
+    if (result.kind !== 'found') throw new Error(result.kind);
+    expect(result.originals['served-blocked.png'].status).toBe('gone');
+    expect(result.originals['withheld.png'].status).toBe('unreadable');
+  });
+
+  describe('the original, streamed per view', () => {
+    const view = (
+      index: string,
+      grants: Record<string, boolean> = { 'user.generations.view': true }
+    ) =>
+      originalGET({
+        params: { workflowId: ID, index },
+        // The super role reaches every page, so only the permission is under test here.
+        locals: { user: { id: 990000001, roles: ['moderator:admin'] }, grants },
+      } as never) as Promise<Response>;
+
+    it('streams the original from this origin, uncached, and records the view', async () => {
+      routed({
+        'served-blocked.png': {
+          status: 200,
+          body: { url: ORIGINAL, metadata: { 'Content-Type': 'image/png' } },
+        },
+      });
+      // served-blocked.png is the first withheld output of the request.
+      const res = await view('0');
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      expect(res.headers.get('content-type')).toBe('image/png');
+      expect(await res.text()).toBe('png');
+      expect(logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'generation-original-viewed',
+          moderatorId: 990000001,
+          blobId: 'served-blocked.png',
+        })
+      );
+    });
+
+    it('never fetches a prohibited output, whatever position is asked', async () => {
+      routed({ 'csam.png': { status: 200, body: { url: ORIGINAL, metadata: {} } } });
+      // csam.png is the third withheld output.
+      await expect(view('2')).rejects.toMatchObject({ status: 404 });
+      expect(blobCalls()).toEqual([]);
+      expect(fetchMock.mock.calls.some(([url]) => String(url) === ORIGINAL)).toBe(false);
+    });
+
+    it('refuses a moderator without the generated-media permission', async () => {
+      routed({});
+      await expect(view('0', {})).rejects.toMatchObject({ status: 403 });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
   it('reads the originals with the app credential, and keeps the page out of every cache', async () => {

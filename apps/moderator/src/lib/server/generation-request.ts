@@ -1,4 +1,4 @@
-import type { BlobOriginal } from './manager-blobs';
+import type { BlobView } from './manager-blobs';
 import type { GeneratedWorkflow } from './user-workflows.service';
 import type { UserSummary } from './users.service';
 import { parseWorkflowId } from './workflow-id';
@@ -34,8 +34,8 @@ export type GenerationRequestResult =
   | {
       kind: 'found';
       workflow: GeneratedWorkflow;
-      /** Withheld outputs' originals, by blob id. Short-lived links: never cached or stored. */
-      originals: Record<string, BlobOriginal>;
+      /** What each withheld output's blob offers a moderator, by blob id. Carries no link. */
+      originals: Record<string, BlobView>;
       owner: RequestOwner | null;
       ownerId: number;
     };
