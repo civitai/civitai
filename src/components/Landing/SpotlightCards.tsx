@@ -60,7 +60,7 @@ const buttonVariant = (button: SpotlightCardButton, index: number) =>
 
 /** The active card's cover; it links to the card's `href` when it has one. */
 function StageCover({ card, preload }: { card: SpotlightCardItem; preload?: boolean }) {
-  const cover = <SpotlightCover cover={card.cover} alt={card.title} width={preload ? 400 : 450} />;
+  const cover = <SpotlightCover cover={card.cover} alt={card.title} width={450} />;
   if (preload || !card.href) return cover;
   return (
     <CardLink
@@ -115,7 +115,7 @@ function StageWords({ card }: { card: SpotlightCardItem }) {
               href={button.href}
               variant={buttonVariant(button, index)}
               color={button.color ?? 'blue'}
-              className="max-md:shrink-0 max-md:grow max-md:basis-0 min-[2200px]:h-[42px]"
+              className="max-md:grow min-[2200px]:h-[42px]"
             >
               {button.label}
             </Button>

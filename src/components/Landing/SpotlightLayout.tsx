@@ -20,7 +20,7 @@ const panelBorder = (color: SpotlightColor) =>
 /**
  * A landing page's Featured hero, the Stage: a tinted panel with the active card's cover, its words
  * and buttons, and a thumbnail strip. Next and previous step through the cards, wrapping, and a
- * thumbnail jumps to its card. Below `md` the stage stacks and advances every 6s until touched,
+ * thumbnail jumps to its card. Below `md` the stage stacks and auto-advances until touched,
  * hovered or focused; at `md` and up it moves only on a click. The panel's colour fades between cards.
  *
  * Render props return elements (not hook calls): `cover` fills a square (or, on phones, 16:9) frame,
@@ -68,7 +68,7 @@ export function SpotlightLayout({
       onPointerEnter={pause}
       onTouchStart={pause}
       onFocusCapture={pause}
-      className="relative isolate flex gap-8 overflow-hidden rounded-2xl border border-solid p-4 transition-colors duration-700 max-md:flex-col max-md:gap-3 max-md:rounded-[14px] max-md:p-3 min-[2200px]:gap-9 min-[2200px]:p-[18px]"
+      className="relative isolate flex gap-8 overflow-hidden rounded-2xl border border-solid p-4 transition-colors duration-700 max-md:flex-col max-md:gap-3 max-md:rounded-[14px] max-md:p-3 min-[2200px]:gap-9 min-[2200px]:rounded-[18px] min-[2200px]:p-[18px]"
       style={{ borderColor: panelBorder(card.color) }}
     >
       {/* One layer per colour, crossfading: a gradient itself cannot transition. */}
@@ -103,7 +103,7 @@ export function SpotlightLayout({
         <div className="grow max-md:hidden" />
         {count > 1 && (
           <div className="flex items-center gap-3 max-md:gap-2 max-md:pt-1">
-            <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto scrollbar-none max-md:gap-1.5">
+            <div className="flex min-w-0 gap-2 overflow-x-auto scrollbar-none max-md:flex-1 max-md:gap-1.5">
               {items.map((item, index) => (
                 <button
                   key={item.id}
