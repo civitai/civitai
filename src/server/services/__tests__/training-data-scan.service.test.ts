@@ -20,6 +20,7 @@ vi.mock('~/utils/delivery-worker', () => ({
 }));
 
 import {
+  extractionFailedTooOften,
   TRAINING_DATA_SCAN_GAVE_UP,
   TrainingDataSourceUnreadable,
   uncountUnconfirmedResubmit,
@@ -715,6 +716,7 @@ describe('healStalledTrainingDataScans', () => {
         await uncountUnconfirmedResubmit({
           fileId: stalled.id,
           url: stalled.url,
+          op: 'self-heal',
           workflowId: `wf-${run}`,
         });
       }
@@ -727,6 +729,7 @@ describe('healStalledTrainingDataScans', () => {
       await uncountUnconfirmedResubmit({
         fileId: stalled.id,
         url: stalled.url,
+        op: 'self-heal',
         workflowId: 'wf-x',
       });
       for (let run = 0; run < 3; run++) await healStalledTrainingDataScans();
@@ -741,6 +744,7 @@ describe('healStalledTrainingDataScans', () => {
       await uncountUnconfirmedResubmit({
         fileId: stalled.id,
         url: stalled.url,
+        op: 'self-heal',
         workflowId: 'wf-uncounted',
       });
 
@@ -759,6 +763,7 @@ describe('healStalledTrainingDataScans', () => {
       await uncountUnconfirmedResubmit({
         fileId: stalled.id,
         url: stalled.url,
+        op: 'self-heal',
         workflowId: 'wf-cluster',
       });
 
@@ -773,6 +778,7 @@ describe('healStalledTrainingDataScans', () => {
         await uncountUnconfirmedResubmit({
           fileId: stalled.id,
           url: stalled.url,
+          op: 'self-heal',
           workflowId: 'wf-0',
         });
       for (let run = 0; run < 2; run++) await healStalledTrainingDataScans();
@@ -789,6 +795,7 @@ describe('healStalledTrainingDataScans', () => {
         await uncountUnconfirmedResubmit({
           fileId: stalled.id,
           url: stalled.url,
+          op: 'self-heal',
           workflowId: `wf-${run}`,
         });
       }
@@ -804,6 +811,36 @@ describe('healStalledTrainingDataScans', () => {
       for (let run = 0; run < 25; run++) await healStalledTrainingDataScans();
 
       expect(gaveUp()).toBe(true);
+    });
+
+    // Mod Lead ruling 2026-12-12: every submit counts toward the one per-zip cap.
+    it('counts the Pending requeue toward the cap: after three requeues the heal gives up', async () => {
+      for (let run = 0; run < 3; run++)
+        await requeuePendingTrainingDataScans({ limit: 6, dryRun: false });
+      expect(h.submitWorkflow).toHaveBeenCalledTimes(3);
+      await healStalledTrainingDataScans();
+
+      expect(h.submitWorkflow).toHaveBeenCalledTimes(3);
+      expect(gaveUp()).toBe(true);
+    });
+
+    it.each([
+      ['takes back a requeue whose clean verdict was not confirmed', 'requeue', true],
+      ['takes back nothing for an upload, which was never counted', 'createFileHandler', false],
+    ])('%s', async (_, op, takenBack) => {
+      await requeuePendingTrainingDataScans({ limit: 6, dryRun: false });
+      await uncountUnconfirmedResubmit({
+        fileId: stalled.id,
+        url: stalled.url,
+        workflowId: 'wf-requeue',
+        op,
+      });
+      for (let run = 0; run < 2; run++) await healStalledTrainingDataScans();
+      await healStalledTrainingDataScans();
+
+      // 1 requeue (taken back or not) and 2 heal resubmits: the third heal turn reaches the cap
+      // only if the requeue still counts.
+      expect(gaveUp()).toBe(!takenBack);
     });
   });
 
@@ -903,6 +940,58 @@ describe('healStalledTrainingDataScans', () => {
     expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ virusScanResult: 'Error' }) })
     );
+  });
+});
+
+describe('extractionFailedTooOften', () => {
+  const zip = { fileId: 9, url: 'https://bucket/9.zip' };
+  const counts = new Map<string, number>();
+  beforeEach(() => {
+    counts.clear();
+    redisMock.redis.get
+      .mockReset()
+      .mockImplementation(async (key: string) =>
+        counts.has(key) ? String(counts.get(key)) : null
+      );
+    redisMock.redis.incrBy.mockReset().mockImplementation(async (key: string, by: number) => {
+      counts.set(key, (counts.get(key) ?? 0) + by);
+      return counts.get(key);
+    });
+    redisMock.redis.multi.mockReset().mockImplementation(() => {
+      const queued: Array<() => unknown> = [];
+      const chain = {
+        set: vi.fn(() => (queued.push(() => 'OK'), chain)),
+        incr: vi.fn((key: string) => (queued.push(() => redisMock.redis.incrBy(key, 1)), chain)),
+        exec: vi.fn(async () => Promise.all(queued.map((op) => op()))),
+      };
+      return chain;
+    });
+  });
+
+  // Mod Lead ruling 2026-12-12: the second failed listing gives the zip up.
+  it('gives up on the second failed listing, counting a callback delivered twice once', async () => {
+    expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-1' })).toBe(false);
+    expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-1' })).toBe(false);
+    expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-2' })).toBe(true);
+    // A redelivery of the give-up still gives up.
+    expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-2' })).toBe(true);
+  });
+
+  it('counts per zip: another zip on the same file starts again', async () => {
+    await extractionFailedTooOften({ ...zip, workflowId: 'wf-1' });
+    expect(
+      await extractionFailedTooOften({
+        ...zip,
+        url: 'https://bucket/9-new.zip',
+        workflowId: 'wf-2',
+      })
+    ).toBe(false);
+  });
+
+  it('leaves the zip Pending when the count cannot be kept', async () => {
+    redisMock.redis.incrBy.mockRejectedValue(new Error('redis down'));
+    await extractionFailedTooOften({ ...zip, workflowId: 'wf-1' });
+    expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-2' })).toBe(false);
   });
 });
 
@@ -1037,7 +1126,11 @@ describe('Training Data scan requeues', () => {
       expect(await row(1)).toEqual({ virusScanResult: 'Pending', virusScanMessage: null });
       expect(submittedIds()).toEqual([1]);
       expect(result).toMatchObject({ page: 1, submitted: 1, failed: [] });
-      expect(redisMock.redis.del).toHaveBeenCalledTimes(2);
+      const cleared = redisMock.redis.del.mock.calls.map(([key]) => String(key));
+      for (const count of ['heal-attempts', 'heal-unreadable', 'extraction-failures'])
+        expect(cleared).toContainEqual(
+          expect.stringMatching(new RegExp(`^system:training-data-scan:${count}:1:`))
+        );
     });
 
     it('leaves a Danger, another Error and a swapped zip alone, though the page read them', async () => {

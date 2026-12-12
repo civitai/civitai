@@ -125,19 +125,24 @@ vi.mock('~/server/utils/concurrency-helpers', () => ({
   limitConcurrency: mockLimitConcurrency,
 }));
 
-const { mockSubmitTrainingDataScanSafe, mockTrainingDataObjectUnchanged, mockUncount } = vi.hoisted(
-  () => ({
-    mockSubmitTrainingDataScanSafe: vi.fn(),
-    mockTrainingDataObjectUnchanged: vi.fn(),
-    mockUncount: vi.fn(),
-  })
-);
+const {
+  mockSubmitTrainingDataScanSafe,
+  mockTrainingDataObjectUnchanged,
+  mockUncount,
+  mockExtractionFailedTooOften,
+} = vi.hoisted(() => ({
+  mockSubmitTrainingDataScanSafe: vi.fn(),
+  mockTrainingDataObjectUnchanged: vi.fn(),
+  mockUncount: vi.fn(),
+  mockExtractionFailedTooOften: vi.fn(),
+}));
 vi.mock('~/server/services/training-data-scan.service', () => ({
   TRAINING_DATA_BLOB_SCAN: 'training-data-blob',
+  TRAINING_DATA_EXTRACTION_GAVE_UP: 'The archive could not be listed after 2 scans.',
   submitTrainingDataScanSafe: mockSubmitTrainingDataScanSafe,
   trainingDataObjectUnchanged: mockTrainingDataObjectUnchanged,
   uncountUnconfirmedResubmit: mockUncount,
-  HEAL_OP: 'self-heal',
+  extractionFailedTooOften: mockExtractionFailedTooOften,
 }));
 
 // model.service.ts has a heavy import surface (clickhouse, redis, search-index,
@@ -2071,22 +2076,22 @@ describe('model-file-scan.service', () => {
         expect(mockDbWrite.modelFile.update).not.toHaveBeenCalled();
       });
 
-      it.each([
-        ['a self-heal resubmit, which is taken back', { op: 'self-heal' }, 1],
-        ['any other submit, which was never counted', {}, 0],
-      ])('when the object is not confirmed after %s', async (_, op, calls) => {
+      it('offers the submit back to the attempt count, naming its op, when the object is not confirmed', async () => {
         mockUncount.mockReset();
         mockTrainingDataObjectUnchanged.mockResolvedValue(false);
         scanned(
           { scannedFileCount: 12 },
-          { scan: 'training-data-blob', url: ZIP, etag: '"e1"', size: 2048, ...op }
+          { scan: 'training-data-blob', url: ZIP, etag: '"e1"', size: 2048, op: 'requeue' }
         );
 
         await deliver();
 
-        expect(mockUncount).toHaveBeenCalledTimes(calls);
-        if (calls)
-          expect(mockUncount).toHaveBeenCalledWith({ fileId: 1, url: ZIP, workflowId: 'wf-1' });
+        expect(mockUncount).toHaveBeenCalledWith({
+          fileId: 1,
+          url: ZIP,
+          workflowId: 'wf-1',
+          op: 'requeue',
+        });
       });
 
       it('takes nothing back when the reset wrote nothing (a Danger or a given-up Error stands)', async () => {
@@ -2227,6 +2232,91 @@ describe('model-file-scan.service', () => {
         ])('is a Success for %s', async (_, output, size, extracted) => {
           scanned({ scannedFileCount: 1, output }, { ...BIG, size }, extracted);
           expect(await verdict()).toEqual({ result: ScanResultCode.Success, message: null });
+        });
+      });
+
+      // Mod Lead ruling 2026-12-12: a clean scan whose archive could not be listed is not clean.
+      describe('a clean scan whose archive listing failed', () => {
+        const listingFailed = (extracted: Record<string, unknown>) =>
+          mockGetWorkflow.mockResolvedValue({
+            data: {
+              metadata: {
+                fileId: 1,
+                scan: 'training-data-blob',
+                url: ZIP,
+                etag: '"e1"',
+                size: 2048,
+              },
+              steps: [
+                {
+                  $type: 'modelClamScan',
+                  status: 'succeeded',
+                  output: { status: 'clean', scannedFileCount: 1, output: WHOLE_ZIP },
+                },
+                extracted,
+              ],
+            },
+          });
+        const FAILED = { $type: 'archiveExtraction', status: 'failed' };
+        const written = async (status: string) => {
+          await deliver(status);
+          const { data } = mockDbWrite.modelFile.update.mock.calls[0][0];
+          return { result: data.virusScanResult, message: data.virusScanMessage };
+        };
+        beforeEach(() => mockExtractionFailedTooOften.mockReset().mockResolvedValue(false));
+
+        it('stays Pending the first time, and counts the failure for the zip', async () => {
+          listingFailed(FAILED);
+          expect((await written('failed')).result).toBe(ScanResultCode.Pending);
+          expect(mockExtractionFailedTooOften).toHaveBeenCalledWith({
+            fileId: 1,
+            url: ZIP,
+            workflowId: 'wf-1',
+          });
+        });
+
+        it('gives up as Error, with its own message, once the zip has failed too often', async () => {
+          mockExtractionFailedTooOften.mockResolvedValue(true);
+          listingFailed(FAILED);
+          expect(await written('failed')).toEqual({
+            result: ScanResultCode.Error,
+            message: 'The archive could not be listed after 2 scans.',
+          });
+          // Error is final: no check of the object, and nothing for the self-heal to resubmit.
+          expect(mockTrainingDataObjectUnchanged).not.toHaveBeenCalled();
+        });
+
+        it('is a Success when a later listing succeeds, and counts nothing', async () => {
+          listingFailed(extraction([1024]));
+          expect(await written('succeeded')).toEqual({
+            result: ScanResultCode.Success,
+            message: null,
+          });
+          expect(mockExtractionFailedTooOften).not.toHaveBeenCalled();
+        });
+
+        it('still records malware the scan found', async () => {
+          mockExtractionFailedTooOften.mockResolvedValue(true);
+          mockGetWorkflow.mockResolvedValue({
+            data: {
+              metadata: {
+                fileId: 1,
+                scan: 'training-data-blob',
+                url: ZIP,
+                etag: '"e1"',
+                size: 2048,
+              },
+              steps: [
+                {
+                  $type: 'modelClamScan',
+                  status: 'succeeded',
+                  output: { status: 'infected', infected: true, output: 'blob.bin: Eicar FOUND' },
+                },
+                FAILED,
+              ],
+            },
+          });
+          expect((await written('failed')).result).toBe(ScanResultCode.Danger);
         });
       });
 
