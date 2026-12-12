@@ -144,17 +144,9 @@ type RequestLine = { method: string; path: string };
 type AcceptedToken = { credential: AcceptedCredential; secret: Buffer };
 
 /**
- * The credentials this deployment accepts inbound, as comparable buffers LABELLED with the class they
- * came from. The label is what makes the migration checkable at runtime — see the header.
- *
- * Trimmed to match what a caller sends: a secret injected with a trailing newline would otherwise
- * differ in length from the byte-identical token a caller presents, and every request would 401
- * blaming the caller.
- *
- * 🔴 EMPTY IS NOT CONFIGURED. A variable that is set but blank is dropped rather than accepted, so a
- * caller presenting an empty Bearer token cannot match it — without this filter, blanking the
- * secret would turn every wrapped endpoint into an open one, which is the opposite of the
- * fail-closed behaviour the 503 below exists to provide.
+ * Each accepted credential's configured value, '' when unset. Trimmed to match what a caller sends: a
+ * secret injected with a trailing newline would otherwise differ in length from the byte-identical
+ * token a caller presents, and every request would 401 blaming the caller.
  */
 function credentialValues(): (credential: AcceptedCredential) => string {
   // Read by literal property rather than `env[credential]`: `$env/dynamic/private` is the deployment
@@ -180,6 +172,15 @@ export function credentialsWithValue(value: string): AcceptedCredential[] {
   return wanted ? ACCEPTED_CREDENTIALS.filter((c) => valueOf(c) === wanted) : [];
 }
 
+/**
+ * The credentials this deployment accepts inbound, as comparable buffers LABELLED with the class they
+ * came from. The label is what makes the migration checkable at runtime — see the header.
+ *
+ * 🔴 EMPTY IS NOT CONFIGURED. A variable that is set but blank is dropped rather than accepted, so a
+ * caller presenting an empty Bearer token cannot match it — without this filter, blanking the
+ * secret would turn every wrapped endpoint into an open one, which is the opposite of the
+ * fail-closed behaviour the 503 below exists to provide.
+ */
 function acceptedTokens(request: RequestLine): AcceptedToken[] {
   const valueOf = credentialValues();
   return inScope(request)

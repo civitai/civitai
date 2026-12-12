@@ -9,14 +9,14 @@ export type ActorSignatureCheck = { ok: true } | { ok: false; status: 401 | 503;
 const NOT_CONFIGURED = {
   ok: false,
   status: 503,
-  message: 'MOD_ACTOR_SIGNING_KEY is not configured on this deployment.',
+  message: 'MOD_ACTOR_SIGNING_KEY is not usable on this deployment.',
 } as const;
 
 /**
  * An ACTOR_ACTION names its acting moderator in the body, so it is accepted only as the main app signed
- * it with MOD_ACTOR_SIGNING_KEY: over this method, path, timestamp and these exact body bytes. Fails
- * closed: with the key unset, or set to a value an inbound bearer credential also holds (whose every
- * holder could then sign as any moderator), these actions answer 503.
+ * it with MOD_ACTOR_SIGNING_KEY (over this method, path, timestamp and these exact body bytes). Fails
+ * closed (503) when the key is unset or equals an inbound credential, whose holders could otherwise
+ * sign as any moderator.
  */
 export function checkActorSignature(args: {
   action: string;

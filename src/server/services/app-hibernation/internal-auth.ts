@@ -7,8 +7,8 @@ import {
 } from '@civitai/shared/request-signing';
 
 /**
- * Request signing for `/api/internal/app-hibernation/*`, the routes the sandbox service calls: the
- * `@civitai/shared/request-signing` scheme, carried in {@link HIBERNATION_HEADERS}.
+ * Request signing for `/api/internal/app-hibernation/*`, the routes the sandbox service calls, in the
+ * scheme of `@civitai/shared/request-signing`.
  *
  * A request replayed inside {@link SIGNATURE_WINDOW_SECONDS} repeats a call that is idempotent anyway:
  * a retried `begin` answers the same keys, and a retried `commit` the same receipt.

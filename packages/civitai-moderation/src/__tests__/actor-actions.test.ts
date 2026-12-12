@@ -3,8 +3,8 @@ import { z } from 'zod';
 import * as schema from '../schema';
 import { ACTOR_ACTIONS, MOD_ACTION } from '../schema';
 
-// An action whose input carries a `userId` names someone the spoke acts for. Unless that someone is not a
-// moderator, the action must be an ACTOR_ACTION, or the spoke takes the moderator from an unsigned body.
+// An action whose input has a `userId` names someone the spoke acts for, so it must be an ACTOR_ACTION or
+// the spoke takes the moderator from an unsigned body. Listed here: those whose `userId` is not a moderator.
 const USER_ID_IS_NOT_A_MODERATOR: ReadonlySet<string> = new Set([
   MOD_ACTION.imageTagModerate, // the player whose vote completed the consensus
 ]);
