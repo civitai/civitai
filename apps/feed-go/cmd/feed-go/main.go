@@ -844,6 +844,29 @@ func hiddenPrefsWritesBack(cfg *config.Config) bool {
 	return cfg.HiddenPrefsFieldMissWriteBack && !cfg.Eval.Mode && cfg.Eval.Now.IsZero()
 }
 
+// userCreatorWritesBack is whether user.getCreator's filled misses are written back
+// (FEED_GO_USER_CREATOR_SERVE_CACHE_MISS): never in eval mode or with a frozen clock, where the fill
+// still answers but the shared cache is not written.
+func userCreatorWritesBack(cfg *config.Config) bool {
+	return cfg.UserCreatorServeCacheMiss && !cfg.Eval.Mode && cfg.Eval.Now.IsZero()
+}
+
+// userCreatorDeps is user.getCreator's dependencies: the cache it reads, and with
+// FEED_GO_USER_CREATOR_SERVE_CACHE_MISS / FEED_GO_USER_CREATOR_SERVE_USERNAME the replica, and the
+// write-back's writer (nil: not written back).
+func userCreatorDeps(cfg *config.Config, cache usercreator.Getter, replica usercreator.Conns, writer usercreator.Writer, m *server.Metrics) *usercreator.Deps {
+	return &usercreator.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix,
+		FillMisses: cfg.UserCreatorServeCacheMiss, ServeUsername: cfg.UserCreatorServeUsername,
+		Replica: replica, WriteBack: writer != nil, Writer: writer,
+		Observe: m.ObserveUserCreatorFill, ObserveFillLatency: m.ObserveUserCreatorFillLatency}
+}
+
+// userCreatorWriteBackClient is user.getCreator's write-back's own client to the cache
+// (usercreator.Writer): boundedCacheClient at usercreator.DefaultWriteTimeout.
+func userCreatorWriteBackClient(rawURL string, cluster bool) (redis.UniversalClient, error) {
+	return boundedCacheClient(rawURL, cluster, usercreator.DefaultWriteTimeout)
+}
+
 // primaryPoolConfig bounds the primary pool at FEED_GO_PRIMARY_MAX_CONNS (default 4): the
 // written-back miss lookups that read it (hydrate.PrimaryCaches; DESIGN.md §3.1) and, with
 // FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY on, placement.getRemixGalleryVisibility's three sequential
@@ -925,6 +948,19 @@ func run(log *slog.Logger) error {
 			wb.AddHook(tracing.RedisHook{Tracer: tp.Tracer, Client: "cache"})
 		}
 		hiddenPrefsWriter = wb
+	}
+	// user.getCreator's write-back's own bounded client, only when it is on.
+	var userCreatorWriter usercreator.Writer
+	if userCreatorWritesBack(cfg) {
+		wb, err := userCreatorWriteBackClient(cfg.RedisURL, cfg.RedisCluster)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = wb.Close() }()
+		if tp != nil {
+			wb.AddHook(tracing.RedisHook{Tracer: tp.Tracer, Client: "cache"})
+		}
+		userCreatorWriter = wb
 	}
 	// The system redis is a primary/replica set, never a cluster: through its Sentinels when
 	// REDIS_SYS_SENTINELS is set, else the single REDIS_SYS_URL connection (internal/sysredis).
@@ -1663,8 +1699,11 @@ func run(log *slog.Logger) error {
 		ServeCommentSection: cfg.ServeCommentSection,
 		// The comment masking filter: the site-search check's lists, the ones maskProfanityInHtml reads.
 		CommentProfanity: searchProfanity,
-		// user.getCreator reads the creator-card cache entry only, never writes it (a miss is handed back).
-		UserCreator:      &usercreator.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		// user.getCreator reads the creator-card cache entry. With FEED_GO_USER_CREATOR_SERVE_CACHE_MISS a
+		// miss is read from the replica with Node's statements (one connection per lookup) and written
+		// back through a lease on its own bounded client (never in eval mode or with a frozen clock); with
+		// FEED_GO_USER_CREATOR_SERVE_USERNAME a username lookup is read there too, uncached.
+		UserCreator:      userCreatorDeps(cfg, cache, usercreator.PoolConns{Pool: pool}, userCreatorWriter, metrics),
 		ServeUserCreator: cfg.ServeUserCreator,
 		// model.getActiveSales reads the sale-window cache and looks its misses up on the replica with
 		// Node's statement; it writes nothing.
@@ -2098,7 +2137,9 @@ func run(log *slog.Logger) error {
 	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil,
 		"FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", cfg.CommentSectionServeOwnerView)
 	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator,
-		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR)
+		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR,
+		"FEED_GO_USER_CREATOR_SERVE_CACHE_MISS", cfg.UserCreatorServeCacheMiss, "writeback_active", userCreatorWritesBack(cfg),
+		"FEED_GO_USER_CREATOR_SERVE_USERNAME", cfg.UserCreatorServeUsername)
 	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR,
 		"FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", cfg.HiddenPrefsServeFieldMiss, "block_list_fill_primary", primary != nil,
 		"FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", cfg.HiddenPrefsFieldMissWriteBack, "writeback_active", hiddenPrefsWritesBack(cfg))

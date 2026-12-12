@@ -8,9 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
+	"github.com/civitai/civitai/apps/feed-go/internal/server"
+	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
 )
 
 // stalledCache is a TCP server that accepts every connection and reads whatever is sent, but never
@@ -142,5 +146,66 @@ func TestWriteBackClientOptions(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	if s.(*redis.Client).Options().ContextTimeoutEnabled {
 		t.Error("the shared cache client applies context deadlines: only the write-back's should")
+	}
+}
+
+// user.getCreator's write-back is wired with FEED_GO_USER_CREATOR_SERVE_CACHE_MISS only, never in eval
+// mode or with a frozen clock; its client has the write-back's bound (the options pinned above).
+func TestUserCreatorWriteBackWiring(t *testing.T) {
+	for _, k := range []struct {
+		name string
+		set  func(*config.Config)
+		want bool
+	}{
+		{"off", func(*config.Config) {}, false},
+		{"on", func(c *config.Config) { c.UserCreatorServeCacheMiss = true }, true},
+		{"on, eval mode", func(c *config.Config) { c.UserCreatorServeCacheMiss = true; c.Eval.Mode = true }, false},
+		{"on, frozen clock", func(c *config.Config) {
+			c.UserCreatorServeCacheMiss = true
+			c.Eval.Now = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		}, false},
+		{"username only", func(c *config.Config) { c.UserCreatorServeUsername = true }, false},
+	} {
+		cfg := &config.Config{}
+		k.set(cfg)
+		if got := userCreatorWritesBack(cfg); got != k.want {
+			t.Errorf("%s: writes back %v, want %v", k.name, got, k.want)
+		}
+	}
+	if usercreator.DefaultWriteTimeout != 250*time.Millisecond {
+		t.Errorf("usercreator.DefaultWriteTimeout %v, want 250ms", usercreator.DefaultWriteTimeout)
+	}
+	c, err := userCreatorWriteBackClient("redis://127.0.0.1:6379?read_timeout=3s", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	o := c.(*redis.Client).Options()
+	if !o.ContextTimeoutEnabled || o.MaxRetries > 0 || o.ReadTimeout != usercreator.DefaultWriteTimeout ||
+		o.WriteTimeout != usercreator.DefaultWriteTimeout || o.DialTimeout != usercreator.DefaultWriteTimeout {
+		t.Errorf("options: ctx %v retries %d read %v write %v dial %v", o.ContextTimeoutEnabled, o.MaxRetries,
+			o.ReadTimeout, o.WriteTimeout, o.DialTimeout)
+	}
+}
+
+// The route's dependencies follow the switches: each fills only when its own is on, and the write-back
+// is on exactly when a writer is wired.
+func TestUserCreatorDepsFollowTheSwitches(t *testing.T) {
+	m := server.NewMetrics(prometheus.NewRegistry())
+	for _, k := range []struct {
+		miss, username bool
+		writer         usercreator.Writer
+	}{
+		{false, false, nil},
+		{true, false, nil},
+		{false, true, nil},
+		{true, true, &redis.Client{}},
+	} {
+		cfg := &config.Config{UserCreatorServeCacheMiss: k.miss, UserCreatorServeUsername: k.username, CacheKeyPrefix: "ns:"}
+		d := userCreatorDeps(cfg, nil, nil, k.writer, m)
+		if d.FillMisses != k.miss || d.ServeUsername != k.username || d.WriteBack != (k.writer != nil) || d.Prefix != "ns:" ||
+			d.Observe == nil || d.ObserveFillLatency == nil {
+			t.Errorf("%+v: fill %v username %v write-back %v prefix %q", k, d.FillMisses, d.ServeUsername, d.WriteBack, d.Prefix)
+		}
 	}
 }

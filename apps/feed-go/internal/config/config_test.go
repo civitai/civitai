@@ -525,6 +525,37 @@ func TestLoadUserCreatorServeSSRDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_USER_CREATOR_SERVE_CACHE_MISS and FEED_GO_USER_CREATOR_SERVE_USERNAME are each off unless set
+// to a true value, and apart from each other and from the route's own switches.
+func TestLoadUserCreatorFillSwitchesDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_USER_CREATOR", "true")
+	t.Setenv("FEED_GO_USER_CREATOR_SERVE_SSR", "true")
+	for _, sw := range []struct {
+		env, other string
+		get        func(*Config) bool
+	}{
+		{"FEED_GO_USER_CREATOR_SERVE_CACHE_MISS", "FEED_GO_USER_CREATOR_SERVE_USERNAME", func(c *Config) bool { return c.UserCreatorServeCacheMiss }},
+		{"FEED_GO_USER_CREATOR_SERVE_USERNAME", "FEED_GO_USER_CREATOR_SERVE_CACHE_MISS", func(c *Config) bool { return c.UserCreatorServeUsername }},
+	} {
+		t.Setenv(sw.other, "true")
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			t.Setenv(sw.env, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := sw.get(c); got != want {
+				t.Errorf("%s=%q -> %v, want %v", sw.env, in, got, want)
+			}
+		}
+		t.Setenv(sw.env, "")
+		t.Setenv(sw.other, "")
+	}
+}
+
 // FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS is off unless set to a true value (DESIGN.md §27.5), and needs
 // nothing else to load: without the primary pool a block-list miss still hands back.
 func TestLoadHiddenPrefsServeFieldMissDefaultsOff(t *testing.T) {

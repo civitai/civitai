@@ -24,7 +24,27 @@ import (
 // getUserCreatorHandler over the entry its own lookup wrote; re-run in the app's tests by
 // src/server/__tests__/feed-go-user-creator.test.ts), as this test reads it.
 type userCreatorGolden struct {
-	Cases []userCreatorCase `json:"cases"`
+	// Cache is the options the real createUserCreatorCache passes; CachedAt the `cachedAt` every fill
+	// wrote; Statements the statements every case sent (a query names one by index).
+	Cache struct {
+		Key                  string `json:"key"`
+		IDKey                string `json:"idKey"`
+		TTL                  int    `json:"ttl"`
+		StaleWhileRevalidate bool   `json:"staleWhileRevalidate"`
+		CacheNotFound        bool   `json:"cacheNotFound"`
+		FillIfAbsent         bool   `json:"fillIfAbsent"`
+	} `json:"cache"`
+	CachedAt   string            `json:"cachedAt"`
+	Statements []string          `json:"statements"`
+	Cases      []userCreatorCase `json:"cases"`
+}
+
+// userCreatorQuery is one statement a run sent: its index in Statements, its parameters and the rows
+// the case answered it with (JSON with `{ $date }` markers, columns in the row's order).
+type userCreatorQuery struct {
+	Statement  int               `json:"statement"`
+	Parameters json.RawMessage   `json:"parameters"`
+	Rows       []json.RawMessage `json:"rows"`
 }
 
 type userCreatorCase struct {
@@ -39,23 +59,47 @@ type userCreatorCase struct {
 		Key    string `json:"key"`
 		Packed string `json:"packed"`
 	} `json:"entry"`
+	// Fill is the run on an empty cache: the statements sent, the entry written (Packed, base64; empty
+	// when none) and the answer (or Error).
+	Fill struct {
+		Queries       []userCreatorQuery `json:"queries"`
+		Packed        string             `json:"packed"`
+		Error         string             `json:"error"`
+		SuperjsonBody string             `json:"superjsonBody"`
+		DevalueBody   string             `json:"devalueBody"`
+	} `json:"fill"`
+	// Hit is the run on the entry the fill wrote (a username lookup reads the database again).
+	Hit struct {
+		Queries []userCreatorQuery `json:"queries"`
+	} `json:"hit"`
 	Error         string `json:"error"`
 	SuperjsonBody string `json:"superjsonBody"`
 	DevalueBody   string `json:"devalueBody"`
 }
 
-// userCreatorHandBacks are the golden cases Node answers and the public route hands back, by reason.
-var userCreatorHandBacks = map[string]string{
-	"moderator":  ReasonUserCreatorModerator,
-	"username":   usercreator.ReasonUsername,
-	"signed-out": ReasonUserCreatorSignedOut,
-}
+// isUsername reports whether c's input names a username (getUserCreator's uncached lookup).
+func (c userCreatorCase) isUsername() bool { return strings.Contains(c.Input, `"username"`) }
 
-// userCreatorSSRHandBacks are the golden cases the SSR serve endpoint hands back, by reason: the
-// public route's but the signed-out page prefetch, which it serves.
-var userCreatorSSRHandBacks = map[string]string{
-	"moderator": ReasonUserCreatorModerator,
-	"username":  usercreator.ReasonUsername,
+// userCreatorHandBack is the reason the public route hands c back with the fill switches as given, or
+// "" when it serves c: a moderator, a signed-out request, a username lookup with its switch off, an id
+// lookup with no entry while the fill is off (the `deleted` case's), a creator not found.
+func userCreatorHandBack(c userCreatorCase, fill, username, ssr bool) string {
+	switch {
+	case c.Viewer != nil && c.Viewer.IsModerator:
+		return ReasonUserCreatorModerator
+	case c.Viewer == nil && !ssr:
+		return ReasonUserCreatorSignedOut
+	case c.isUsername() && !username:
+		return usercreator.ReasonUsername
+	case c.isUsername() && c.Error != "":
+		return usercreator.ReasonFillNotFound
+	case !c.isUsername() && c.Entry == nil && c.SuperjsonBody != `{"result":{"data":{"json":null}}}`:
+		if !fill {
+			return usercreator.ReasonCacheMiss
+		}
+		return usercreator.ReasonFillNotFound
+	}
+	return ""
 }
 
 // sessionOf is c's viewer as a resolved session, or nil signed out.
@@ -76,34 +120,53 @@ func loadUserCreatorGolden(t *testing.T) []userCreatorCase {
 	if err := json.Unmarshal(b, &g); err != nil {
 		t.Fatal(err)
 	}
-	// Positive control: the file holds the served cases (entries among them), the system user's null,
-	// the hand-backs and a signed-out case.
-	served, withEntry, null, signedOut := 0, 0, 0, 0
+	// Positive control: the file holds the cases each test needs: entries the route serves, misses the
+	// fill writes (packed), the system user's null by id and by name, a signed-out page prefetch, a
+	// moderator, username lookups (one with an id, one not found) and a deleted creator.
+	var entries, packed, nulls, signedOut, moderators, usernames, notFound int
 	for _, c := range g.Cases {
+		if c.Entry != nil && userCreatorHandBack(c, false, false, false) == "" {
+			entries++
+		}
+		if c.Fill.Packed != "" {
+			packed++
+		}
+		if c.SuperjsonBody == `{"result":{"data":{"json":null}}}` {
+			nulls++
+		}
 		if c.Viewer == nil {
 			signedOut++
 		}
-	}
-	if signedOut != 1 {
-		t.Fatalf("%d signed-out cases, want 1", signedOut)
-	}
-	for _, c := range g.Cases {
-		if _, back := userCreatorHandBacks[c.Name]; back || c.Error != "" {
-			continue
+		if c.Viewer != nil && c.Viewer.IsModerator {
+			moderators++
 		}
-		served++
-		if c.Entry != nil {
-			withEntry++
+		if c.isUsername() {
+			usernames++
 		}
-		if c.SuperjsonBody == `{"result":{"data":{"json":null}}}` {
-			null++
+		if c.Error == "NOT_FOUND" && c.Fill.Error == "NOT_FOUND" {
+			notFound++
 		}
 	}
-	if served < 6 || withEntry < 5 || null != 1 || len(g.Cases) != served+len(userCreatorHandBacks) {
-		t.Fatalf("%d cases, %d served (%d from an entry, %d null); want at least 6 served, 5 from an entry, 1 null, and the %d hand-backs",
-			len(g.Cases), served, withEntry, null, len(userCreatorHandBacks))
+	if entries < 15 || packed < 17 || nulls != 2 || signedOut != 1 || moderators != 1 || usernames != 4 || notFound != 2 {
+		t.Fatalf("%d cases: %d served from an entry, %d packed fills, %d nulls, %d signed out, %d moderators, %d usernames, %d not found;"+
+			" want >= 15, >= 17, 2, 1, 1, 4, 2", len(g.Cases), entries, packed, nulls, signedOut, moderators, usernames, notFound)
 	}
 	return g.Cases
+}
+
+// loadUserCreatorGoldenFile is the whole golden file (statements, cache options).
+func loadUserCreatorGoldenFile(t *testing.T) userCreatorGolden {
+	t.Helper()
+	b, err := os.ReadFile("../../testdata/golden/user-creator/cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g userCreatorGolden
+	if err := json.Unmarshal(b, &g); err != nil {
+		t.Fatal(err)
+	}
+	loadUserCreatorGolden(t) // its positive control
+	return g
 }
 
 // userCreatorServer is a server with the route on over c's entry.
@@ -150,7 +213,7 @@ func userCreatorRequest(input string, user *auth.SessionUser, headers map[string
 // never edge-cacheable here (no tagged-URL record is written), and the entry is never written.
 func TestUserCreatorGolden(t *testing.T) {
 	for _, c := range loadUserCreatorGolden(t) {
-		if _, back := userCreatorHandBacks[c.Name]; back {
+		if userCreatorHandBack(c, false, false, false) != "" {
 			continue
 		}
 		t.Run(c.Name, func(t *testing.T) {
@@ -202,8 +265,8 @@ func TestUserCreatorGolden(t *testing.T) {
 func TestUserCreatorGoldenHandBacks(t *testing.T) {
 	seen := 0
 	for _, c := range loadUserCreatorGolden(t) {
-		reason, back := userCreatorHandBacks[c.Name]
-		if !back {
+		reason := userCreatorHandBack(c, false, false, false)
+		if reason == "" {
 			continue
 		}
 		seen++
@@ -219,8 +282,9 @@ func TestUserCreatorGoldenHandBacks(t *testing.T) {
 			t.Errorf("%s: fallback%v = %v (reasons %v), want 1", c.Name, l, v, fallbackReasonsOf(t, reg, EndpointUserCreator))
 		}
 	}
-	if seen != len(userCreatorHandBacks) {
-		t.Fatalf("%d hand-back cases in the golden, want %d", seen, len(userCreatorHandBacks))
+	// moderator, signed-out, the four username lookups, deleted.
+	if seen != 7 {
+		t.Fatalf("%d hand-back cases in the golden, want 7", seen)
 	}
 }
 
@@ -264,8 +328,9 @@ func ssrEnvelope(t *testing.T, trpcBody string) string {
 // and counts under mode ssr.
 func TestUserCreatorSSRGolden(t *testing.T) {
 	seen := 0
-	for _, c := range loadUserCreatorGolden(t) {
-		if _, back := userCreatorSSRHandBacks[c.Name]; back {
+	cases := loadUserCreatorGolden(t)
+	for _, c := range cases {
+		if userCreatorHandBack(c, false, false, true) != "" {
 			continue
 		}
 		seen++
@@ -300,9 +365,10 @@ func TestUserCreatorSSRGolden(t *testing.T) {
 			}
 		})
 	}
-	// Positive control: the signed-out case is among those served (the reason this endpoint exists).
-	if seen != 8 {
-		t.Fatalf("%d cases served on the SSR endpoint, want 8 (the 7 signed-in non-moderator cases and the signed-out one)", seen)
+	// Positive control: the signed-out case is among those served (the reason this endpoint exists):
+	// every case but the moderator, the four username lookups and the deleted creator.
+	if seen != len(cases)-6 {
+		t.Fatalf("%d cases served on the SSR endpoint, want %d", seen, len(cases)-6)
 	}
 }
 
@@ -311,7 +377,8 @@ func TestUserCreatorSSRGolden(t *testing.T) {
 func TestUserCreatorSSRGoldenHandBacks(t *testing.T) {
 	back := 0
 	for _, c := range loadUserCreatorGolden(t) {
-		reason, isBack := userCreatorSSRHandBacks[c.Name]
+		reason := userCreatorHandBack(c, false, false, true)
+		isBack := reason != ""
 		for _, on := range []bool{false, true} {
 			if on && !isBack {
 				continue
@@ -341,7 +408,7 @@ func TestUserCreatorSSRGoldenHandBacks(t *testing.T) {
 			}
 		}
 	}
-	if back != len(userCreatorSSRHandBacks) {
-		t.Fatalf("%d hand-back cases on, want %d", back, len(userCreatorSSRHandBacks))
+	if back != 6 {
+		t.Fatalf("%d hand-back cases on, want 6", back)
 	}
 }
