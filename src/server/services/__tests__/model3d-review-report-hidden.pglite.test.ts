@@ -133,3 +133,12 @@ describe('report create on a 3D model the caller can reach', () => {
     expect(dbMock.dbWrite.report.create).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('generic report create on a 3D model a stranger can reach', () => {
+  // Past the 3D check the generic path writes through mocks this file does not set up, so this
+  // asserts only that the published model is not refused as missing.
+  it('does not answer a published model as missing', async () => {
+    const missing = await refusal(genericReport(MISSING), MISSING);
+    expect(await refusal(genericReport(PUBLISHED), PUBLISHED)).not.toEqual(missing);
+  });
+});
