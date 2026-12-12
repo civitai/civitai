@@ -33,6 +33,8 @@ import { isUnconfirmedSession } from './unconfirmed-session';
 // Hub-local by design: no spoke may read this, so unlike `civ-token`/`civ-device` the name is NOT a shared
 // contract in @civitai/auth. Only the `__Secure-` prefix rule is shared, so dev and prod agree.
 const COOKIE = `${cookiePrefix(isSecureCookie())}civ-pending`;
+// An account pick has its own name, so a pick (or clearing one) never touches a sign-in hand-off in flight.
+const PICK_COOKIE = `${cookiePrefix(isSecureCookie())}civ-pick`;
 // The whole lifetime is one redirect hop (login callback -> /authorize). Short enough that an abandoned login
 // leaves nothing usable, long enough to absorb a slow redirect.
 const TTL_S = 120;
@@ -156,9 +158,14 @@ export async function issueChooserAuthz(
     accountChooserTotal.inc({ outcome: 'write_failed' });
     return false;
   }
-  cookies.set(COOKIE, id, { ...COOKIE_OPTS, maxAge: TTL_S });
+  cookies.set(PICK_COOKIE, id, { ...COOKIE_OPTS, maxAge: TTL_S });
   accountChooserTotal.inc({ outcome: 'issued' });
   return true;
+}
+
+/** Stop sending an account pick. */
+export function clearChooserAuthz(cookies: Cookies): void {
+  cookies.delete(PICK_COOKIE, { path: COOKIE_OPTS.path, secure: COOKIE_OPTS.secure });
 }
 
 /**
@@ -228,24 +235,41 @@ export async function consumePendingAuthz(
   redirectUri: string | undefined,
   chooser?: ChooserContext
 ): Promise<PendingAuthzResult> {
-  const id = cookies.get(COOKIE);
+  // A pick for this client answers first; one for another client leaves the sign-in hand-off to decide.
+  if (chooser?.clientId) {
+    const picked = await consumeRecord(cookies, true, redirectUri, chooser);
+    if (picked.status !== 'none') return picked;
+  }
+  return consumeRecord(cookies, false, redirectUri, chooser);
+}
+
+async function consumeRecord(
+  cookies: Cookies,
+  pick: boolean,
+  redirectUri: string | undefined,
+  chooser: ChooserContext | undefined
+): Promise<PendingAuthzResult> {
+  const id = cookies.get(pick ? PICK_COOKIE : COOKIE);
   if (!id) return { status: 'none' };
+  const clear = () => (pick ? clearChooserAuthz(cookies) : clearPendingAuthz(cookies));
+  const count = (outcome: string) =>
+    (pick ? accountChooserTotal : crossDomainHandoffConsumeTotal).inc({ outcome });
 
   const sys = getSysRedis();
   if (!sys) {
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'store_error' });
+    count('store_error');
     return { status: 'refused' };
   }
   let raw: string | null;
   try {
     raw = await sys.get<string>(key(id));
   } catch {
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'store_error' });
+    count('store_error');
     return { status: 'refused' };
   }
   if (!raw) {
-    clearPendingAuthz(cookies); // expired or deleted (a spent record reads as its marker, below) — stop sending it
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
+    clear(); // expired or deleted (a spent record reads as its marker, below) — stop sending it
+    count('absent');
     return { status: 'none' };
   }
 
@@ -256,18 +280,19 @@ export async function consumePendingAuthz(
     parsed = null;
   }
   if (!parsed || typeof parsed !== 'object') {
-    clearPendingAuthz(cookies);
+    clear();
     await sys.del(key(id)).catch(() => undefined);
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
+    count('absent');
     return { status: 'none' };
   }
   const record = parsed as PendingAuthz | ChooserAuthz | SpentMarker;
   // An account pick is bound to the client it was made for; a sign-in hand-off to the spoke's domain.
-  const pick = 'clientId' in record && typeof record.clientId === 'string';
-  const count = (outcome: string) =>
-    (pick ? accountChooserTotal : crossDomainHandoffConsumeTotal).inc({ outcome });
+  if (pick !== ('clientId' in record && typeof record.clientId === 'string')) {
+    count('absent');
+    return { status: 'none' };
+  }
 
-  if (pick) {
+  if ('clientId' in record) {
     if (!chooser?.clientId || chooser.clientId !== record.clientId) {
       count('client_mismatch');
       return { status: 'none' };
@@ -282,7 +307,7 @@ export async function consumePendingAuthz(
   }
 
   if ('spent' in record) {
-    clearPendingAuthz(cookies);
+    clear();
     count('spent');
     return { status: 'refused' };
   }
@@ -299,7 +324,7 @@ export async function consumePendingAuthz(
     count('store_error');
     return { status: 'refused' };
   }
-  clearPendingAuthz(cookies);
+  clear();
   if (!claimed) {
     // Spent by a concurrent request between our read and our claim.
     count('spent');

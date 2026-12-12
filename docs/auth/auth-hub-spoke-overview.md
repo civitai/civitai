@@ -39,7 +39,8 @@ only the target architecture.
   first-party spoke's `/api/auth/authorize` on a **different registrable domain**, the hub does **not** set
   its own cookie — that cookie is civitai.com's session too, and re-pointing it is the cross-domain switch
   bug. The identity travels instead as a single-use, path-scoped `civ-pending` record consumed once at
-  `/api/auth/oauth/authorize`. See §7.
+  `/api/auth/oauth/authorize`. See §7. An account picked for a first-party app on the hub's `/choose` page
+  travels the same way, as a single-use `civ-pick` record (§5).
 - **Logout** — the spoke clears its cookies and asks the hub to **revoke** the token (best-effort; a hub blip
   must never block logout).
 - **Rolling refresh** — the thin token is a fixed window from issue. When it ages past the update age (~24h of
@@ -55,6 +56,17 @@ only the target architecture.
   - The browser keeps a **durable, credential-free roster** (localStorage: `{id, username, avatar}`) purely so
     the user always sees which accounts they've used here. Switchability is the device set; an account that
     ages out of the 30-day window stays listed but requires a fresh login when clicked.
+- **Account chooser (`/choose`).** With flag `hub-account-chooser` on, `/api/auth/oauth/authorize` sends
+  `prompt=select_account` from a first-party app with no consent screen to `/choose`. A registered app picks
+  on its consent page, whose picker switches the hub session as the account switcher does. A pick on `/choose`
+  offers the accounts the switcher offers, is single-use, applies to one first-party client, and leaves the hub
+  session as it was; picking the session's own account records nothing. While viewing as another user,
+  `/choose` offers an app no accounts, only a link to the switch page, which ends view-as and returns to
+  `/authorize`; picks are refused during view-as. An `account` value on authorize is only compared with the
+  account the code would be for. On a mismatch, `prompt=none` gets `login_required`, an approval goes back to
+  the consent page, and otherwise a first-party app's user goes to `/choose` and a registered app's user to its
+  consent page; with the flag off, the app gets `account_selection_required`. "Use another account" on
+  `/choose` re-points the hub's active account, by design.
 - **Moderator impersonation.** The **only** authorization is that the requester's own session is a **moderator**
   (no internal token, no extra credential). The hub mints a `civ-token` for the target carrying an
   `impersonatedBy: <moderatorId>` claim; "exit" reads that claim and re-mints the moderator's session.
@@ -91,7 +103,8 @@ issuer's. *(Same mechanism for `.red` and localhost.)*
 `Domain=civitai.com` (`src/server/auth/civ-cookie.ts`) — RFC 6265 treats those as one slot. So a login
 performed *in order to reach `civitai.red`* used to silently re-point civitai.com to the new account, while
 switching back on `.red` used the device switch, which never touches the hub cookie — leaving `.com` on the
-wrong account. The `civ-pending` hand-off exists solely to break that coupling.
+wrong account. The `civ-pending` hand-off exists to break that coupling. An account pick for one app is carried
+the same way in its own `civ-pick` record, so picking never re-points the hub cookie.
 
 ## 8. Security invariants (must always hold)
 

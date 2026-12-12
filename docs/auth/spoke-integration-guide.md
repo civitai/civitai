@@ -25,6 +25,12 @@ a re-derivation each time.
 - **Two trust tiers of client.** The hub treats *first-party* (trusted) spokes specially: they skip the consent
   screen and are the only clients allowed to exchange a code for a **session** (not just an API token). A host
   becomes first-party by being in the hub's `TrustedSpokeDomain` registry (see §6).
+- **Choosing an account** *(planned: spokes do not forward `prompt=select_account` yet)*. A spoke that lets
+  the user pick an account will send the browser through its `/api/auth/authorize` with
+  `prompt=select_account`. With flag `hub-account-chooser` on, the hub shows
+  `/choose` and the code that comes back is for the picked account; the pick does not change the hub's own
+  signed-in account. "Use another account" on `/choose` does: it signs in or switches the hub itself, which
+  re-points civitai.com too.
 
 ```
 Browser ──(top-level nav)──▶ Spoke /api/auth/authorize ──302──▶ Hub /api/auth/oauth/authorize
@@ -147,7 +153,7 @@ Server-to-server unless marked *(browser redirect)*. All resolved off `AUTH_JWT_
 
 | Hub endpoint | Auth | Used by | Purpose |
 |---|---|---|---|
-| `GET /api/auth/oauth/authorize` *(browser redirect)* | user session (hub cookie), **or** a single-use `civ-pending` record when the login withheld the hub cookie — record wins, and fails closed | `/api/auth/authorize` | OAuth authorize; first-party skips consent |
+| `GET /api/auth/oauth/authorize` *(browser redirect)* | user session (hub cookie), **or** a single-use `civ-pending` record when the login withheld the hub cookie, or a single-use `civ-pick` record when the user picked an account for this first-party app on `/choose` — a record wins, and fails closed | `/api/auth/authorize` | OAuth authorize; first-party skips consent. `prompt=select_account` from a first-party app goes to the hub's `/choose` page when flag `hub-account-chooser` is on |
 | `POST /api/auth/oauth/session` | code + PKCE verifier + client_id | `/api/auth/callback` | First-party code → **civ-token session** |
 | `GET /api/auth/identity` | Bearer = session token | `getSessionUser` (miss) | Fetch rich `SessionUser` |
 | `POST /api/auth/identity` | Bearer = `AUTH_INTERNAL_TOKEN` | `invalidate`/`refresh` | Bust/re-produce cache for any user |

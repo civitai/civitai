@@ -17,11 +17,14 @@ import { preUpgradeHubSession } from '$lib/server/auth/legacy-upgrade';
 import { isUnconfirmedSession } from '$lib/server/auth/unconfirmed-session';
 import { resolveAuthorizingUser } from '$lib/server/auth/pending-authz';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import { clientErrorUrl, redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 import {
-  clientErrorUrl,
-  isSkipConsentRedirectUri,
-  redirectUriMatches,
-} from '$lib/server/oauth/redirect-uri';
+  choosesOnHub,
+  hubPath,
+  isChooserOn,
+  skipsConsentScreen,
+} from '$lib/server/oauth/account-chooser';
+import { accountChooserTotal } from '$lib/server/metrics';
 import {
   carriesNonUserScope,
   hasScope,
@@ -70,13 +73,26 @@ import { offlineAllowedForClient } from '$lib/server/oauth/listing-offline';
 //   consent        — show the consent screen even when a remembered consent covers the request, or the app
 //                    skips consent.
 //   select_account — show the consent screen's account picker, even when a remembered consent covers it.
-// First-party clients have no consent screen, so `consent` and `select_account` don't apply to them.
+//                    With flag `hub-account-chooser` on for the signed-in account, a first-party client goes
+//                    to the hub's /choose instead (a pick, not a session switch); flag off, it ignores
+//                    select_account. A registered app always uses the consent picker.
+// First-party clients have no consent screen, so `consent` doesn't apply to them.
 //
 // OFFLINE ACCESS (flag `oauth-offline-grant`; offline-grant.ts). Off, `offline_access` changes nothing.
 // On, a request with `offline_access` needs the consent's offline grant: a remembered consent without
 // one goes back to the consent screen, whose "Stay connected while you're away" line (with the app's
 // proposed Buzz cap, `offline_buzz_limit` / `offline_buzz_period`) records it. The code carries
 // `offlineRequested` only when the grant is there, and /token issues a refresh token only then.
+
+// Fields the pick and Approve steps add to the authorize request; dropped when sending the user back to choose.
+const APPROVAL_FIELDS = new Set([
+  'approved',
+  'account',
+  'remember',
+  'offline',
+  'offline_cap_limit',
+  'offline_cap_period',
+]);
 
 const oauthError = (status: number, error: string, description?: string) =>
   json({ error, ...(description ? { error_description: description } : {}) }, { status });
@@ -220,6 +236,23 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
     );
   }
 
+  // The consent page's Approve and the chooser's pick name the account chosen. A request that would issue for
+  // another (its pick expired or was lost, or the hub session was switched in another tab) goes back to where
+  // the choice was made. The field is only compared, never used as the account.
+  if (params.account !== undefined && params.account !== String(user.id)) {
+    accountChooserTotal.inc({ outcome: 'account_mismatch' });
+    if (prompt.has('none'))
+      return failToClient('login_required', 'The chosen account is not signed in');
+    const request = Object.fromEntries(
+      Object.entries(params).filter(([key]) => !APPROVAL_FIELDS.has(key))
+    );
+    if (isApproval) redirect(303, hubPath('/login/oauth/authorize', request));
+    // Only a first-party app picks on the chooser; a registered app chooses on its consent page.
+    if (await isChooserOn(locals))
+      redirect(303, hubPath(client.isFirstParty ? '/choose' : '/login/oauth/authorize', request));
+    return failToClient('account_selection_required', 'Choose the account to sign in with again');
+  }
+
   // Login gating (admin-managed per client). "disabled" → nobody; "testers" → only users holding the
   // "tester" role. First-party (spoke) clients resolve to accessMode "open", so the main-site login is never
   // gated here — only third-party clients like the Comfy app. Managed at /admin/access.
@@ -318,13 +351,24 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
     return failToClient('temporarily_unavailable', 'Try again in a minute', 503);
   }
 
-  const skipsConsent = isFirstParty
-    ? client.skipConsent
-    : client.skipConsent &&
-      client.redirectUris.includes(redirectUri) &&
-      isSkipConsentRedirectUri(redirectUri) &&
-      !prompt.has('consent') &&
-      !prompt.has('select_account');
+  const noConsentScreen = skipsConsentScreen(client, redirectUri);
+
+  // select_account from a first-party app goes to /choose, which returns here with a pick
+  // (`lineage`). A pick, or a hand-off identity that isn't the session's, has already chosen.
+  if (
+    prompt.has('select_account') &&
+    choosesOnHub(client, redirectUri) &&
+    !lineage &&
+    locals.user &&
+    user.id === locals.user.id &&
+    (await isChooserOn(locals))
+  ) {
+    accountChooserTotal.inc({ outcome: 'sent_to_chooser' });
+    redirect(303, hubPath('/choose', params));
+  }
+
+  const skipsConsent =
+    noConsentScreen && (isFirstParty || (!prompt.has('consent') && !prompt.has('select_account')));
   const existingConsent = skipsConsent
     ? undefined
     : offlineAsked
