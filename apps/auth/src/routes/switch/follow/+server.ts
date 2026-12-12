@@ -19,8 +19,7 @@ import {
 import { logToAxiom } from '$lib/server/axiom';
 
 // GET /switch/follow?t=<ticket>&returnUrl=<url> — the browser's one visit after an account switch on civitai.com.
-// Moves the hub's own session to the account the ticket names, then sends the browser back. Whatever happens, the
-// browser goes back to civitai.com: when the hub does not follow, the browser is where it would have been anyway.
+// Moves the hub's own session to the account the ticket names. Every outcome, followed or not, redirects back.
 export const GET: RequestHandler = async (event) => {
   const { url } = event;
   const back = followReturnUrl(url.searchParams.get('returnUrl'));
