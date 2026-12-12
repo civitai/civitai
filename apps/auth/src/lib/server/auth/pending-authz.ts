@@ -338,8 +338,8 @@ async function pickerStillSignedIn(
   const { session, principal } = chooser;
   if (!session || isUnconfirmedSession(session)) return false;
   if (principal !== record.principal || familyId(session) !== record.family) return false;
-  // During view-as, the viewed account is reached only through the view-as session itself, never a pick.
-  if (session.impersonatedBy != null && record.userId === Number(session.sub)) return false;
+  // Picks are not used during view-as: no unmarked app session is minted from a view-as session.
+  if (session.impersonatedBy != null) return false;
   try {
     return !(await sessions.isRevoked(record.issuer));
   } catch {
