@@ -296,3 +296,30 @@ func TestVariantDetailSwitchKnown(t *testing.T) {
 		t.Fatal("nil switch: known")
 	}
 }
+
+// KeepLastGood: a failed read never drops the last good value, however old, and never reports
+// staleness; before the first good read the detail is unknown.
+func TestVariantSwitchKeepLastGood(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var d VariantDetail
+	err := errors.New("down")
+	s := NewVariantDetailSwitch(func(context.Context) (VariantDetail, error) { return d, err })
+	s.KeepLastGood = true
+	s.MaxStale = time.Minute
+	s.Now = func() time.Time { return now }
+	stale := 0
+	s.OnStale = func(time.Duration) { stale++ }
+	ctx := context.Background()
+	s.Refresh(ctx)
+	if _, known := s.Detail(); known {
+		t.Fatal("never read: known")
+	}
+	d, err = VariantDetail{Match: true, Key: "enforce"}, nil
+	s.Refresh(ctx)
+	err = errors.New("down")
+	now = now.Add(24 * time.Hour)
+	s.Refresh(ctx)
+	if got, known := s.Detail(); !known || got.Key != "enforce" || stale != 0 {
+		t.Fatalf("a day of failed reads: %+v %v (stale %d), want the last good value kept", got, known, stale)
+	}
+}

@@ -64,6 +64,10 @@ type VariantSwitch struct {
 	OnStale func(age time.Duration)
 	// MaxStale is how long the last good value outlives failed reads (0: DefaultMaxStale).
 	MaxStale time.Duration
+	// KeepLastGood keeps the last good value through failed reads however old it is (MaxStale and
+	// OnStale unused), as Node's client keeps its last snapshot: Detail is unknown only before the first
+	// good read.
+	KeepLastGood bool
 	// Now is the clock (nil: time.Now).
 	Now func() time.Time
 
@@ -138,6 +142,9 @@ func (s *VariantSwitch) Refresh(ctx context.Context) {
 	}
 	if s.lastOK.IsZero() {
 		s.state.Store(variantState{})
+		return
+	}
+	if s.KeepLastGood {
 		return
 	}
 	maxStale := s.MaxStale

@@ -90,16 +90,14 @@ func redisClient(rawURL string, cluster bool) (redis.UniversalClient, error) {
 	return redis.NewClient(opts), nil
 }
 
-// writeBackClient builds the hidden-preferences write-back's own client to the cache (hiddenprefs.Writer),
-// from the cache's URL: the shared client (redisClient) is built without ContextTimeoutEnabled, so go-redis
-// sets its socket deadlines from its read and write timeouts, never the context, and a write-back round
-// trip against a stalled cache took the client's read timeout instead of its bound. This one applies
-// the context deadline to socket I/O (ContextTimeoutEnabled), caps every timeout (dial, read, write,
-// pool wait) at the write-back's bound (hiddenprefs.DefaultWriteTimeout), and never retries, so each
-// lease, write or release returns within it. Only this path uses it; every other cache read keeps the
-// shared client's behaviour.
-func writeBackClient(rawURL string, cluster bool) (redis.UniversalClient, error) {
-	timeout := hiddenprefs.DefaultWriteTimeout
+// boundedCacheClient builds a client of the cache (from its URL) whose every round trip returns within
+// timeout: the shared client (redisClient) is built without ContextTimeoutEnabled, so go-redis sets its
+// socket deadlines from its read and write timeouts, never the context, and a round trip against a
+// stalled cache took the client's read timeout instead of the caller's bound. This one applies the
+// context deadline to socket I/O (ContextTimeoutEnabled), caps every timeout (dial, read, write, pool
+// wait) at timeout, and never retries. Each path that needs a hard bound gets its own; every other cache
+// read keeps the shared client's behaviour.
+func boundedCacheClient(rawURL string, cluster bool, timeout time.Duration) (redis.UniversalClient, error) {
 	if cluster {
 		opts, err := redis.ParseClusterURL(rawURL)
 		if err != nil {
@@ -118,6 +116,21 @@ func writeBackClient(rawURL string, cluster bool) (redis.UniversalClient, error)
 	opts.DialTimeout, opts.ReadTimeout, opts.WriteTimeout, opts.PoolTimeout = timeout, timeout, timeout, timeout
 	opts.MaxRetries = -1
 	return redis.NewClient(opts), nil
+}
+
+// writeBackClient is the hidden-preferences write-back's own client to the cache (hiddenprefs.Writer):
+// boundedCacheClient at the write-back's bound (hiddenprefs.DefaultWriteTimeout), so each lease, write
+// or release returns within it.
+func writeBackClient(rawURL string, cluster bool) (redis.UniversalClient, error) {
+	return boundedCacheClient(rawURL, cluster, hiddenprefs.DefaultWriteTimeout)
+}
+
+// callerLimitClient is the tRPC caller rate limit's own client to the cache (callerlimit.Limiter):
+// boundedCacheClient at TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS, so an enforcing count against a stalled
+// node returns (and admits the call uncounted) within the app's deadline, not the shared client's read
+// timeout.
+func callerLimitClient(cfg *config.Config) (redis.UniversalClient, error) {
+	return boundedCacheClient(cfg.RedisURL, cfg.RedisCluster, cfg.TRPCCallerLimitEnforceDeadline)
 }
 
 // missCompute is how hydration answers the misses of the caches Node fills on read
@@ -719,37 +732,57 @@ func wireKeyThrottle(ctx context.Context, cfg *config.Config, r *auth.Resolver, 
 	}, nil
 }
 
+// callerLimitFlagSwitch is the caller limit's flag switch over read: the last good value kept through
+// failed reads however old (KeepLastGood), as the app's client keeps its last snapshot.
+func callerLimitFlagSwitch(read func(context.Context) (flipt.VariantDetail, error)) *flipt.VariantSwitch {
+	sw := flipt.NewVariantDetailSwitch(read)
+	sw.KeepLastGood = true
+	return sw
+}
+
 // wireCallerLimit is the signed-in tRPC caller rate limit (server.CallerLimit) on the cache cluster
-// (cache, under prefix), read behind callerlimit.Flag in the background and counted in metrics (seeded at
-// 0): nil unless FEED_GO_TRPC_CALLER_LIMIT is on and FLIPT_URL is set, and never in eval mode nor with a
-// frozen clock (its requests are replays, and the windows must be the wall clock's). Flag read failures
-// are logged at most once a minute; a failed read keeps the last good value for flipt.DefaultMaxStale,
-// then the flag is unread (a counted caller's call is handed back).
+// (cache: its own bounded client, callerLimitClient; under prefix), counted in metrics (seeded at 0), in
+// FEED_GO_TRPC_CALLER_LIMIT's mode: off (nil), log (log-only, the flag never read), flag (callerlimit.Flag
+// read in the background; FLIPT_URL required, else an error). Never in eval mode nor with a frozen clock
+// (its requests are replays, and the windows must be the wall clock's). Flag read failures are logged at
+// most once a minute and keep the last good value however old (flipt.VariantSwitch.KeepLastGood), as the
+// app keeps its last snapshot.
 func wireCallerLimit(ctx context.Context, cfg *config.Config, cache redis.UniversalClient, prefix string, metrics *server.Metrics, log *slog.Logger) (*server.CallerLimit, error) {
-	if !cfg.TRPCCallerLimit || cache == nil || cfg.FliptURL == "" || cfg.Eval.Mode || !cfg.Eval.Now.IsZero() {
+	if cfg.TRPCCallerLimit == config.CallerLimitOff || cfg.TRPCCallerLimit == "" || cache == nil || cfg.Eval.Mode || !cfg.Eval.Now.IsZero() {
 		return nil, nil
 	}
-	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
-	if err != nil {
-		return nil, err
-	}
-	sw := flipt.NewVariantDetailSwitch(func(ctx context.Context) (flipt.VariantDetail, error) {
-		return fc.VariantDetail(ctx, callerlimit.Flag)
-	})
-	var lastLog time.Time
-	sw.OnError = func(err error) {
-		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
-			lastLog = now
-			log.Warn("flag read failed; the last good value holds", "flag", callerlimit.Flag, "err", err)
-		}
-	}
-	sw.Start(ctx)
-	metrics.SeedTRPCCallerLimit()
-	return &server.CallerLimit{
+	cl := &server.CallerLimit{
 		Limiter: &callerlimit.Limiter{Redis: cache, Prefix: prefix, EnforceDeadline: cfg.TRPCCallerLimitEnforceDeadline, Log: log},
-		Flag:    sw.Detail,
 		Count:   metrics.CountTRPCCallerLimit,
-	}, nil
+	}
+	switch cfg.TRPCCallerLimit {
+	case config.CallerLimitLog:
+		cl.LogOnly = true
+	case config.CallerLimitFlag:
+		if cfg.FliptURL == "" {
+			return nil, errors.New("FEED_GO_TRPC_CALLER_LIMIT=flag needs FLIPT_URL")
+		}
+		fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+		if err != nil {
+			return nil, err
+		}
+		sw := callerLimitFlagSwitch(func(ctx context.Context) (flipt.VariantDetail, error) {
+			return fc.VariantDetail(ctx, callerlimit.Flag)
+		})
+		var lastLog time.Time
+		sw.OnError = func(err error) {
+			if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+				lastLog = now
+				log.Warn("flag read failed; the last good value holds", "flag", callerlimit.Flag, "err", err)
+			}
+		}
+		sw.Start(ctx)
+		cl.Flag = sw.Detail
+	default:
+		return nil, fmt.Errorf("FEED_GO_TRPC_CALLER_LIMIT %q: want off, log or flag", cfg.TRPCCallerLimit)
+	}
+	metrics.SeedTRPCCallerLimit()
+	return cl, nil
 }
 
 // keyMissFillOn is whether apiKeys wires the principal-cache miss fill: FEED_GO_BEARER_KEY_MISS_FILL
@@ -2024,7 +2057,20 @@ func run(log *slog.Logger) error {
 	}
 	// The signed-in tRPC caller rate limit, behind FEED_GO_TRPC_CALLER_LIMIT and the app's Flipt flag
 	// (before PublicMux, which puts it on every public tRPC route).
-	cl, err := wireCallerLimit(ctx, cfg, cache, cfg.CacheKeyPrefix, metrics, log)
+	// Its own bounded client (callerLimitClient), only when the switch is on.
+	var clCache redis.UniversalClient
+	if cfg.TRPCCallerLimit != config.CallerLimitOff && !cfg.Eval.Mode && cfg.Eval.Now.IsZero() {
+		clc, err := callerLimitClient(cfg)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = clc.Close() }()
+		if tp != nil {
+			clc.AddHook(tracing.RedisHook{Tracer: tp.Tracer, Client: "cache"})
+		}
+		clCache = clc
+	}
+	cl, err := wireCallerLimit(ctx, cfg, clCache, cfg.CacheKeyPrefix, metrics, log)
 	if err != nil {
 		return err
 	}

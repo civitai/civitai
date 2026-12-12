@@ -809,11 +809,11 @@ anything else, no match or an unreadable flag is off, and off makes no Redis cal
 - **Fail open**: a cache error is `feed_go_api_key_auth_throttle_errors_total{kind="redis"}` and the
   request is not throttled; past `auth.MaxKeyThrottleInFlight` recordings a failure is dropped (`busy`).
 
-### 4.2.4 Signed-in tRPC caller rate limit (`FEED_GO_TRPC_CALLER_LIMIT`, default off; Flipt variant `trpc-caller-rate-limit`)
+### 4.2.4 Signed-in tRPC caller rate limit (`FEED_GO_TRPC_CALLER_LIMIT=off|log|flag`, default off; Flipt variant `trpc-caller-rate-limit`)
 
 The app counts every signed-in tRPC call per API key, per OAuth client, per session and per account
 (`src/server/trpc/caller-rate-limit.ts`, `callerRateLimit` last in `publicProcedure`). A call this
-service answers never reaches that chain, so with the switch on it is counted here
+service answers never reaches that chain, so with the switch `log` or `flag` it is counted here
 (`internal/callerlimit`, `internal/server/caller_limit.go`) into the same counters, with the same script,
 so one caller's calls answered by either side fill one budget.
 
@@ -830,17 +830,22 @@ so one caller's calls answered by either side fill one budget.
   a moderator is exempt, a banned viewer is counted (the app's `bannedUser`), a signed-out call is not.
   A scoped key or an OAuth client's key is counted where the route admits it, after the token-scope check
   (`keyScopeViewer`: image.getInfinite, model.getAll), as the app counts it after `enforceTokenScope`.
-- **Mode** is the variant's key, read for the global entity (`flipt.VariantDetail`; the app evaluates per
+- **Switch.** `off` (unset or empty) counts nothing; `log` counts at the default limits and never
+  refuses, whatever the flag says (the flag is not read); `flag` follows the flag below (needs
+  `FLIPT_URL`). Any other value fails startup.
+- **Mode** (`flag`) is the variant's key, read for the global entity (`flipt.VariantDetail`; the app evaluates per
   user and site, so only a rule answering all users alike is answered here as there): `off`/`off-…`
   counts nothing; `enforce`/`enforce-…` waits on the count (`TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS`,
-  500 ms) and refuses a call over a limit with the app's 429 (TOO_MANY_REQUESTS,
+  500 ms, on the limiter's own cache client: `ContextTimeoutEnabled`, every timeout the deadline, no
+  retries, as the hidden-preferences write-back's; the shared client would hold a stalled call for its
+  read timeout) and refuses a call over a limit with the app's 429 (TOO_MANY_REQUESTS,
   `CALLER_RATE_LIMIT_MESSAGE`, `data.rateLimit`, Retry-After; a batched call is handed back
   `caller-rate-limited` and the app refuses it); anything else, or no match, counts off the request
   path and never refuses.
-- **Flag unreadable** (never read, or stale past `flipt.DefaultMaxStale`): a counted caller's call is
-  handed back uncounted (`caller-limit-flag-unread`) for the app, which keeps its last snapshot and
-  enforces, to decide; where it cannot be handed back (hand-back off), it is counted log-only, the app's
-  reading of no answer. A key whose row id was not read is handed back (`caller-limit-unkeyed`).
+- **Flag unreadable**: the last good reading is kept however old (`flipt.VariantSwitch.KeepLastGood`), as
+  the app's client keeps its last snapshot; before a fresh pod's first read a call is counted log-only at
+  the default limits, the app's reading of no answer. The flag never makes a call hand back. A key whose
+  row id was not read is handed back (`caller-limit-unkeyed`).
 - **One count per call.** A call counted here and then handed back to the app, which counts it again, is
   refunded in the background (decrement of exactly the counters it added, never re-creating an expired
   one). A refused call is not refunded. A call the app's thin forwarder sends here

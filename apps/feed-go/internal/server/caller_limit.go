@@ -15,9 +15,10 @@ package server
 //     ReasonCallerRateLimited fallback, which handBack answers with the app's own refusal
 //     (writeCallerLimited: TOO_MANY_REQUESTS, data.rateLimit, Retry-After), or, for a batched call whose
 //     envelope this service does not write, hands back for the app to refuse from the same counters.
-//   - The flag unreadable (never read, or stale past flipt.DefaultMaxStale): a counted caller's call is
-//     handed back (ReasonCallerLimitFlagUnread) so the app, which enforces, decides it; where the call
-//     cannot be handed back (hand-back off), it is counted log-only, the app's own reading of no answer.
+//   - The mode: FEED_GO_TRPC_CALLER_LIMIT=log is log-only whatever the flag says; =flag follows the
+//     app's flag, keeping its last good reading through failed reads however old (as the app keeps its
+//     last snapshot), and counting log-only before the first read (the app's reading of no answer). The
+//     flag never makes a call hand back.
 //   - A call counted here and then handed back to the app (any other fallback) is refunded
 //     (callerlimit.RefundScript) in the background, since the app counts it again: one count per call.
 //     A refused call is never refunded.
@@ -37,17 +38,13 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
 )
 
-// The caller limit's fallback reasons: a call over a limit under enforce (answered with the app's 429,
-// or handed back when batched), and a counted caller's call while the flag cannot be read (handed back:
-// the app decides it).
-const (
-	ReasonCallerRateLimited     = "caller-rate-limited"
-	ReasonCallerLimitFlagUnread = "caller-limit-flag-unread"
-)
+// ReasonCallerRateLimited is the fallback of a call over a limit under enforce: answered with the app's
+// 429, or handed back when batched.
+const ReasonCallerRateLimited = "caller-rate-limited"
 
 // The outcomes of feed_go_trpc_caller_limit_total: counted (under every limit), over (log-only, over a
-// limit: the app's would-be refusal, admitted), limited (enforce: refused), handed_back (the flag
-// unreadable: handed to the app uncounted), refunded (counted, then handed back, and taken back), error
+// limit: the app's would-be refusal, admitted), limited (enforce: refused), handed_back (a caller this
+// service cannot key: handed to the app uncounted), refunded (counted, then handed back, and taken back), error
 // (the store failed or passed its deadline: admitted uncounted; or a background count or refund was
 // dropped or failed).
 const (
@@ -62,11 +59,12 @@ const (
 // CallerLimitOutcomes lists every outcome, for seeding.
 var CallerLimitOutcomes = []string{CallerLimitCounted, CallerLimitOver, CallerLimitLimited, CallerLimitHandedBack, CallerLimitRefunded, CallerLimitError}
 
-// CallerLimitModeUnread is the `mode` label of a call decided while the flag could not be read.
-const CallerLimitModeUnread = "unread"
+// CallerLimitModeNone is the `mode` label of a call decided before a mode was read: a caller this
+// service cannot key, handed back.
+const CallerLimitModeNone = "none"
 
 // CallerLimitModes lists every `mode` label value.
-var CallerLimitModes = []string{callerlimit.ModeLog, callerlimit.ModeEnforce, CallerLimitModeUnread}
+var CallerLimitModes = []string{callerlimit.ModeLog, callerlimit.ModeEnforce, CallerLimitModeNone}
 
 // MaxCallerLimitInFlight bounds the background counts and refunds one process runs at once; past it one
 // is dropped (outcome error).
@@ -79,7 +77,11 @@ const SystemUserID = -1
 // CallerLimit is the caller rate limit's wiring.
 type CallerLimit struct {
 	Limiter *callerlimit.Limiter
-	// Flag is the app's flag's current evaluation and whether it is known (flipt.VariantSwitch.Detail).
+	// LogOnly is FEED_GO_TRPC_CALLER_LIMIT=log: every call is counted log-only at the default limits and
+	// never refused, whatever the app's flag says (Flag is not read).
+	LogOnly bool
+	// Flag is the app's flag's current evaluation and whether it is known (flipt.VariantSwitch.Detail,
+	// keeping its last good value): FEED_GO_TRPC_CALLER_LIMIT=flag.
 	Flag func() (flipt.VariantDetail, bool)
 	// Count counts one decision (feed_go_trpc_caller_limit_total: endpoint, mode, outcome); nil: not
 	// counted.
@@ -245,30 +247,27 @@ func (cr *callerRequest) admitScopedKey(ctx context.Context, k auth.ScopedKey) e
 }
 
 // decide decides the call (cr.mu held): nothing for an uncounted caller; a hand-back for one this
-// service cannot key, or while the flag is unread (where a hand-back is possible; otherwise the app's
-// reading of no answer, log-only); otherwise the count in the flag's mode, and the refusal of a call an
+// service cannot key (where a hand-back is possible); otherwise the count in the flag's mode, and the refusal of a call an
 // enforced limit takes over. Its answer is the fallback the call ends with, or nil.
 func (cr *callerRequest) decide(ctx context.Context, subject callerlimit.Subject, counted, keyed bool) error {
 	cr.decided = true
 	if !keyed {
 		if cr.canHandBack {
 			cr.replaced = fallback.New(ReasonCallerLimitUnkeyed)
-			cr.c.count(cr.endpoint, CallerLimitModeUnread, CallerLimitHandedBack)
+			cr.c.count(cr.endpoint, CallerLimitModeNone, CallerLimitHandedBack)
 		}
 		return cr.replaced
 	}
 	if !counted {
 		return nil
 	}
-	detail, known := cr.c.Flag()
-	settings := cr.c.Limiter.SettingsOf(detail.Match, detail.Key, detail.Attachment)
-	if !known {
-		if cr.canHandBack {
-			cr.replaced = fallback.New(ReasonCallerLimitFlagUnread)
-			cr.c.count(cr.endpoint, CallerLimitModeUnread, CallerLimitHandedBack)
-			return cr.replaced
+	// Log-only at the default limits with FEED_GO_TRPC_CALLER_LIMIT=log, and before the flag's first
+	// read (the app's reading of no answer); otherwise the flag's last good reading.
+	settings := callerlimit.DefaultSettings
+	if !cr.c.LogOnly && cr.c.Flag != nil {
+		if detail, known := cr.c.Flag(); known {
+			settings = cr.c.Limiter.SettingsOf(detail.Match, detail.Key, detail.Attachment)
 		}
-		settings = callerlimit.DefaultSettings
 	}
 	cr.mode = settings.Mode
 	switch settings.Mode {

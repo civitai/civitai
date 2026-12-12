@@ -228,9 +228,8 @@ func TestCallerLimitRefusalIsTheApps(t *testing.T) {
 	}
 }
 
-// The modes: off counts nothing; log counts and never refuses (over a limit: `over`, served); the flag
-// unread hands a counted caller's call back uncounted, or, where it cannot be handed back, counts it
-// log-only and serves it.
+// The modes: off counts nothing; log counts and never refuses (over a limit: `over`, served); before
+// the flag's first read a call is counted log-only; the log-only switch overrides an enforcing flag.
 func TestCallerLimitModes(t *testing.T) {
 	c := handBackCases["/api/trpc/"+ProcedureUserCreator]
 	t.Run("off", func(t *testing.T) {
@@ -258,34 +257,43 @@ func TestCallerLimitModes(t *testing.T) {
 			}
 		})
 	}
-	t.Run("unread", func(t *testing.T) {
+	// Before the flag's first read: counted log-only and served, never handed back (with hand-back off
+	// too, where the route could not hand it back anyway).
+	for _, off := range []bool{false, true} {
+		t.Run("unread, hand-back off "+strconv.FormatBool(off), func(t *testing.T) {
+			rd := testkit.NewRedis()
+			s, fb, reg := callerLimitServer(t, rd, clFlag{"enforce", false})
+			if off {
+				s.HandBackOff = map[string]bool{c.endpoint: true}
+			}
+			rd.SetStringTTL(clSessionMinute, []byte("6000"), time.Minute)
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, clRequest(c, clViewer, nil))
+			s.CallerLimit.Wait()
+			if w.Code != http.StatusOK || fb.calls != 0 || clCount(rd, clSessionMinute) != 6001 {
+				t.Fatalf("%d proxied %d counter %d; want served, counted log-only", w.Code, fb.calls, clCount(rd, clSessionMinute))
+			}
+			if clMetric(t, reg, c.endpoint, "log", CallerLimitOver) != 1 {
+				t.Fatal("over not counted in log mode")
+			}
+		})
+	}
+	// FEED_GO_TRPC_CALLER_LIMIT=log: log-only whatever the flag says (it enforces here), never read.
+	t.Run("log-only switch", func(t *testing.T) {
 		rd := testkit.NewRedis()
-		s, fb, reg := callerLimitServer(t, rd, clFlag{"enforce", false})
-		w := httptest.NewRecorder()
-		PublicMux(s).ServeHTTP(w, clRequest(c, clViewer, nil))
-		if fb.calls != 1 || w.Code != http.StatusTeapot || len(rd.AllKeys()) != 0 {
-			t.Fatalf("%d proxied %d keys %v; want handed back uncounted", w.Code, fb.calls, rd.AllKeys())
-		}
-		if clMetric(t, reg, c.endpoint, CallerLimitModeUnread, CallerLimitHandedBack) != 1 {
-			t.Fatal("hand-back not counted")
-		}
-		// The signed-out call is not the limit's: never handed back for it.
-		w = httptest.NewRecorder()
-		PublicMux(s).ServeHTTP(w, clRequest(c, nil, nil))
-		if w.Code != http.StatusOK || fb.calls != 1 {
-			t.Fatalf("signed out: %d, proxied %d; want served", w.Code, fb.calls)
-		}
-	})
-	t.Run("unread, hand-back off", func(t *testing.T) {
-		rd := testkit.NewRedis()
-		s, fb, _ := callerLimitServer(t, rd, clFlag{"enforce", false})
-		s.HandBackOff = map[string]bool{c.endpoint: true}
+		s, fb, reg := callerLimitServer(t, rd, clFlag{"enforce", true})
+		s.CallerLimit.LogOnly = true
+		reads := 0
+		s.CallerLimit.Flag = func() (flipt.VariantDetail, bool) { reads++; return clFlag{"enforce", true}.read() }
 		rd.SetStringTTL(clSessionMinute, []byte("6000"), time.Minute)
 		w := httptest.NewRecorder()
 		PublicMux(s).ServeHTTP(w, clRequest(c, clViewer, nil))
 		s.CallerLimit.Wait()
-		if w.Code != http.StatusOK || fb.calls != 0 || clCount(rd, clSessionMinute) != 6001 {
-			t.Fatalf("%d proxied %d counter %d; want served, counted log-only", w.Code, fb.calls, clCount(rd, clSessionMinute))
+		if w.Code != http.StatusOK || fb.calls != 0 || clCount(rd, clSessionMinute) != 6001 || reads != 0 {
+			t.Fatalf("%d proxied %d counter %d flag reads %d; want served, counted, the flag unread", w.Code, fb.calls, clCount(rd, clSessionMinute), reads)
+		}
+		if clMetric(t, reg, c.endpoint, "log", CallerLimitOver) != 1 || clMetric(t, reg, c.endpoint, "enforce", CallerLimitLimited) != 0 {
+			t.Fatal("want over (log), never limited")
 		}
 	})
 }
