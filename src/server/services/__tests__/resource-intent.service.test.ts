@@ -269,6 +269,41 @@ describe('cache behavior', () => {
     // suggestions for the full hour TTL (and the reverse under-serve). Red before
     // the fix: `cap` was absent from the key and this call was identical to `a`.
     expect(resourceIntentCacheKey({ ...base, cap: 1 })).not.toBe(a);
+    // The names in an entry are the host's: a .com face never answers a .red request.
+    const com = resourceIntentCacheKey({ ...base, site: 'com' });
+    expect(com).not.toBe(a);
+    expect(resourceIntentCacheKey({ ...base, site: 'red' })).not.toBe(com);
+  });
+
+  it("names each suggestion for the host it is asked on, and never from the other host's entry", async () => {
+    const store = new Map<string, unknown>();
+    redisMock.redis.packed.get.mockImplementation(
+      (async (key: string) => store.get(key) ?? null) as never
+    );
+    redisMock.redis.packed.set.mockImplementation((async (key: string, value: unknown) => {
+      store.set(key, value);
+      return 'OK';
+    }) as never);
+    // Stands in for getResourceData's face read: model 111 has a .com face.
+    mockGetResourceData.mockImplementation(async (ids: number[], opts?: { site?: string }) =>
+      ids.map((id) =>
+        genResource(id, {
+          model: {
+            ...genResource(id).model,
+            name: opts?.site === 'com' ? 'Face Title' : 'Stored Title',
+          },
+        })
+      )
+    );
+    const ask = async (site: 'com' | 'red') => {
+      mockStage1();
+      mockFindCandidates.mockResolvedValue(matched(SHORTLIST));
+      mockStage3({ 11: 0.7, 22: 0.2 }, 0.1);
+      const result = await getResourceIntent(INPUT, { ...CTX, site });
+      return result.suggestions.map((s) => s.modelName);
+    };
+    expect(await ask('com')).toEqual(['Face Title', 'Face Title']);
+    expect(await ask('red')).toEqual(['Stored Title', 'Stored Title']);
   });
 
   it('🔴 the spec term in the key is the spec HASH, not the hand-maintained version', async () => {
@@ -917,12 +952,10 @@ describe('stage flow', () => {
     mockGetResourceData.mockImplementation(async (ids: number[]) =>
       ids.map((id) => genResource(id))
     );
-    await getResourceIntent(INPUT, CTX);
+    await getResourceIntent(INPUT, { ...CTX, site: 'com' });
     // Asserted on the WHOLE options argument, not one key: `withPreview: false`
-    // would satisfy a `not.toHaveProperty` check while re-adding the option, and
-    // `browsingLevel` is inert here (getResourceData reads it only inside its
-    // `if (withPreview)` branch), so passing either is the thing to catch.
-    expect(mockGetResourceData.mock.calls[0][1]).toBeUndefined();
+    // would satisfy a `not.toHaveProperty` check while re-adding the option.
+    expect(mockGetResourceData.mock.calls[0][1]).toStrictEqual({ browsingLevel: 3, site: 'com' });
   });
 });
 
