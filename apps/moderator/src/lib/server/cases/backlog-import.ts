@@ -228,7 +228,8 @@ export async function importBatch(
 /**
  * Undo one batch, in one transaction. Refused once any of its notices has left `pending` (from then on
  * the rows are the record of what was sent) or once it was ever exported for the fallback sender
- * (those rows may have been sent there, and a re-import would give them ids its sent.jsonl can't match).
+ * (those rows may have been sent there, and a re-import would give them ids its sent.jsonl can't match),
+ * or once a target has an event (a copy verdict and its label are a record of their own).
  *
  * The notices, parties and targets are deleted. The cases are kept, emptied of personal data and
  * detached from the batch, because their events are append-only: a `pii_read` happened whether or not
@@ -252,6 +253,16 @@ export async function undoImport(
     if ((await exportState(batchId, { db: tx as unknown as CasesDb })) !== 'never')
       throw new ImportRefusedError(
         `batch ${batchId} was exported for the fallback sender; it can't be undone`
+      );
+    const targetEvents = await tx
+      .selectFrom('case_event')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('case_id', 'in', cases)
+      .where('case_target_id', 'is not', null)
+      .executeTakeFirstOrThrow();
+    if (Number(targetEvents.n) > 0)
+      throw new ImportRefusedError(
+        `batch ${batchId} has verdicts recorded on its targets; it can't be undone`
       );
     const locked = await tx
       .selectFrom('case_notice')
