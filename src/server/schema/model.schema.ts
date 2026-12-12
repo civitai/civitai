@@ -635,7 +635,7 @@ export const setModelsCategorySchema = z.object({
 export type FindResourcesToAssociateSchema = z.infer<typeof findResourcesToAssociateSchema>;
 export const findResourcesToAssociateSchema = z.object({
   query: z.string(),
-  limit: z.number().default(5),
+  limit: z.number().max(100).default(5),
 });
 
 export type GetAssociatedResourcesInput = z.infer<typeof getAssociatedResourcesSchema>;
