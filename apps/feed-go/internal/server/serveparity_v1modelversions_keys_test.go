@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -147,5 +148,44 @@ func TestKeyReplayIsModelVersionsOnly(t *testing.T) {
 	}
 	if !p.keyReplay(EndpointV1ModelVersions, r) || (*ServeParity)(nil).keyReplay(EndpointV1ModelVersions, r) {
 		t.Fatal("control: model versions signs, a nil sampler does not")
+	}
+}
+
+// The seam with the credential port (#12440, FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL): the REAL
+// compute decides a full-scope key's caller (v1ModelVersionsCaller over the real resolver), the port
+// (stubbed) answers it, the answer is served, and with this switch on that served answer is replayed
+// signed, with the key. Off, the served key answer is skipped_credential. Neither side alone shows it.
+func TestServedKeyAnswerIsReplayedSigned(t *testing.T) {
+	r, _ := v1BearerResolver(t)
+	for _, keys := range []bool{true, false} {
+		reg := prometheus.NewRegistry()
+		node := restAnswer(http.StatusOK, v1DetailBody, v1PublicCC, v1DetailETag)
+		s, _ := versionServer(t, reg, true, nil)
+		s.Resolver, s.V1ModelVersionsServeCredential = r, true
+		s.V1Models = &V1ModelsDeps{Deps: &v1models.Deps{}}
+		var viewers []*v1models.VersionViewer
+		s.serveModelVersionFn = func(_ context.Context, _ *v1models.Deps, req v1models.VersionRequest) (*v1models.VersionAnswer, error) {
+			viewers = append(viewers, req.Viewer)
+			return &v1models.VersionAnswer{Body: versionBody}, nil
+		}
+		s.Parity = &ServeParity{V1Upstream: node, Queue: make(chan struct{}, 4), Timeout: 2 * time.Second,
+			Rates: map[string]float64{EndpointV1ModelVersions: 1}, Random: func() float64 { return 0 },
+			V1ModelVersionsKeys: keys, KeyReplaySecret: replaySecret, Now: func() time.Time { return time.Unix(replayNowS, 0) }}
+		w := httptest.NewRecorder()
+		s.ServeV1ModelVersionsHTTP(w, v1Request("/api/v1/model-versions/42", map[string]string{"Authorization": "Bearer k-full"}))
+		s.shadows.Wait()
+		if w.Code != http.StatusOK || len(viewers) != 1 || viewers[0] == nil || viewers[0].ID != 61 {
+			t.Fatalf("keys=%v: code %d, viewers %+v; want the key's user served", keys, w.Code, viewers)
+		}
+		if !keys {
+			if node.callCount() != 0 || v1ParityOutcome(t, reg, EndpointV1ModelVersions, ParitySkippedCredential) != 1 {
+				t.Fatalf("switch off: %d replays, want skipped_credential", node.callCount())
+			}
+			continue
+		}
+		if node.callCount() != 1 || !verifyProof(t, node.headers[0], "/api/v1/model-versions/42") ||
+			node.headers[0].Get("Authorization") != "Bearer k-full" || v1ParityOutcome(t, reg, EndpointV1ModelVersions, ParityCompared) != 1 {
+			t.Fatalf("switch on: %d replays, headers %v; want one signed replay with the key, compared", node.callCount(), node.headers)
+		}
 	}
 }
