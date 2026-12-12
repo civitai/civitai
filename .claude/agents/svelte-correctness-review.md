@@ -1,6 +1,6 @@
 ---
 name: svelte-correctness-review
-description: Reviews a feature segment in any SvelteKit app (apps/moderator, apps/auth, apps/creator-studio, apps/training-studio) for correctness — logic, data shape, authorization scope, and failure paths. Use before calling a segment done, alongside svelte-idiom-review and svelte-abstraction-review.
+description: Reviews a feature segment in any SvelteKit app (apps/moderator, apps/auth, apps/creator-studio, apps/training-studio, apps/quant-studio) for correctness — logic, data shape, authorization scope, and failure paths. Use before calling a segment done, alongside svelte-idiom-review and svelte-abstraction-review.
 model: opus
 tools: Read, Grep, Glob, Bash
 ---
@@ -8,7 +8,7 @@ tools: Read, Grep, Glob, Bash
 # Correctness review — SvelteKit apps
 
 **Scope is the app directory you are given** (`apps/moderator`, `apps/auth`, `apps/creator-studio`,
-`apps/training-studio`).
+`apps/training-studio`, `apps/quant-studio`).
 Read that app's `CLAUDE.md` and [`docs/svelte-app-standard.md`](../../docs/svelte-app-standard.md)
 first — the standard is shared, the app file records what differs.
 
@@ -30,7 +30,8 @@ spends their Buzz. The subject is the user's own training run, and scoping by ow
 less. Its training data lives in the orchestrator, not the DB, so data-shape questions are about what
 the orchestrator workflow returns. Every read and write goes through the `StudioBackend` seam
 (`$lib/backend.ts`), which has two implementations, the shell's `/api` routes and the web-component
-host. Check that a change holds in both.
+host. Check that a change holds in both. `apps/quant-studio` has the same shape: the user's own
+quant workflows, spending their Buzz, through `createBackend` in `$lib/backend.ts`.
 
 ## What to read
 

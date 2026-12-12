@@ -148,8 +148,8 @@ describe('serving off: the read is what it was before serving existed', () => {
     const snap = snapshotFromWorkflow(workflow, OFF);
     expect(snap.imageUrls).toStrictEqual([blobUrl('p1'), blobUrl('r1'), blobUrl('g1')]);
     expect(snap.outputs).toStrictEqual([
-      { url: blobUrl('p1'), nsfwLevel: 'pg' },
-      { url: blobUrl('r1'), nsfwLevel: 'r' },
+      { url: blobUrl('p1'), nsfwLevel: 'pg', kind: 'image' },
+      { url: blobUrl('r1'), nsfwLevel: 'r', kind: 'image' },
       { url: blobUrl('g1'), nsfwLevel: 'pg' },
     ]);
     expect(snap.model3dOutputs?.map((m) => m.url)).toStrictEqual([blobUrl('g1')]);

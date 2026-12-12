@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
   skipConsent: false,
   isFirstParty: false,
   handoffUser: undefined as { id: number } | undefined,
+  lineage: undefined as { family: string; iat0?: number } | undefined,
+  chooserSeen: undefined as unknown,
 }));
 
 vi.mock('$lib/server/db/db', () => ({
@@ -52,8 +54,14 @@ vi.mock('$lib/server/auth/device', () => ({
   touchAccount: vi.fn(async () => undefined),
 }));
 vi.mock('$lib/server/auth/pending-authz', () => ({
-  resolveAuthorizingUser: async (o: { sessionUser?: unknown }) =>
-    h.handoffUser ?? o.sessionUser ?? { id: 7 },
+  resolveAuthorizingUser: async (o: { sessionUser?: unknown; chooser?: unknown }) => {
+    h.chooserSeen = o.chooser;
+    return {
+      status: 'user',
+      user: h.handoffUser ?? o.sessionUser ?? { id: 7 },
+      ...(h.lineage && { lineage: h.lineage }),
+    };
+  },
 }));
 vi.mock('$lib/server/auth/session-producer', () => ({ getOrProduceSessionUser: vi.fn() }));
 vi.mock('$lib/server/oauth/access', () => ({ checkClientAccess: async () => ({ allowed: true }) }));
@@ -106,6 +114,7 @@ beforeEach(() => {
   h.skipConsent = false;
   h.isFirstParty = false;
   h.handoffUser = undefined;
+  h.lineage = undefined;
 });
 
 /** A sign-in starting at /authorize (no approval yet). Returns the response, or the redirect it throws. */
@@ -373,6 +382,26 @@ describe('authorize — family', () => {
       'the-code',
       expect.objectContaining({ family: undefined, iat0: undefined, proofFamily: 'family-b' })
     );
+  });
+
+  it("hands an account picked on the chooser the picking session's family and sign-in time", async () => {
+    h.handoffUser = { id: 9 };
+    h.lineage = { family: 'family-a', iat0: 5 };
+    const session = {
+      sub: '7',
+      jti: 'j',
+      sid: 'family-a',
+      iat0: 5,
+      impersonatedBy: 100,
+      impExp: 999,
+    };
+    await start({}, { user: { id: 7 }, session, impersonatedBy: 100 });
+    expect(storeOidcContext).toHaveBeenCalledWith(
+      'the-code',
+      expect.objectContaining({ family: 'family-a', iat0: 5, impersonatedBy: undefined })
+    );
+    // The pick is checked against this request's client and session, acting as the moderator.
+    expect(h.chooserSeen).toEqual({ clientId: expect.any(String), session, principal: 100 });
   });
 
   it("hands an impersonation hub session's impersonation to the site's session", async () => {

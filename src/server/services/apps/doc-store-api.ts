@@ -55,6 +55,7 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { dbRead } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import type { SessionUser } from '~/types/session';
+import { IMPERSONATION_DOC_READ_OPS } from '~/shared/constants/block-scope.constants';
 import type {
   BlockScopedNextApiRequest,
   BlockScopeRefusal,
@@ -253,6 +254,14 @@ export function storageEndpointLabel(req: NextApiRequest): DocStoreEndpoint {
   if (op === 'list' || op === 'get' || op === 'getMany' || op === 'getMine') return 'storage_read';
   // create, put, delete, putMine, deleteMine.
   return 'storage_write';
+}
+
+/** A `from` naming the token's own app is an own call, as in `otherAppSource`; any other is an import. */
+export function storageDocOp(req: NextApiRequest, claims: { blockId: string }): string | undefined {
+  const from = req.query[FROM_PARAM];
+  if (from !== undefined && from !== claims.blockId) return 'import';
+  const m = matchStorageRoute(req.method ?? 'GET', pathSegments(req));
+  return m && 'route' in m ? m.route.op : undefined;
 }
 
 function pathSegments(req: NextApiRequest): string[] {
@@ -1312,6 +1321,19 @@ async function run(
   const decl = coll.config;
   const shared = decl.visibility === 'shared';
   const { route, keyed } = await viewerKeyedRoute(requested, access, coll);
+  // A moderator acting as a staff account writes only that account's own data: a shared write
+  // would be shown to everyone under the account's name, with nothing naming the moderator.
+  if (
+    shared &&
+    !IMPERSONATION_DOC_READ_OPS.has(route.op) &&
+    (req as BlockScopedNextApiRequest).blockClaims?.impersonatedBy !== undefined
+  ) {
+    throw new DocStoreError(
+      'not_eligible',
+      'Shared collections are read-only while viewing as another user',
+      { reason: 'impersonated' }
+    );
+  }
   // THE READ HOOK (`doc-store-read-hook.ts`), on the three viewer reads below only, between the
   // store read and the presentation; a collection without a `readHook` never reaches it.
   const viewerRead = (docs: readonly (DocRecord | null)[]) =>

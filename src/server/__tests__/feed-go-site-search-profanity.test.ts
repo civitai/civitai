@@ -7,7 +7,7 @@
  *    parsed by obscenity's own parser), and the matcher's two transformer chains probed on every ASCII
  *    character through the real SimpleProfanityFilter's matcher.
  * 2. Every literal case of the shared fixture (apps/feed-go/testdata/profanity/parity.json) answers
- *    its `node` verdict through the real `profaneSearchCheck`, with only the flag and the two blocklist
+ *    its `node` verdict through the real `profaneSearchCheck`, with only the two blocklist
  *    rows answered from the fixture. feed-go's parity_test.go holds Go to the same file: never clean
  *    where `node` is profane.
  * 3. The generated corpus (src/__tests__/feed-go-profanity-corpus.ts, built the same way in Go) gets
@@ -25,7 +25,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { englishDataset, parseRawPattern } from 'obscenity';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { blockedWords, whitelistWords } from '@civitai/mod-utils/profanity/lists';
 import {
   cleanWord,
@@ -37,13 +37,6 @@ import {
 } from '@civitai/mod-utils/profanity/word-rules';
 import { corpusDigest, corpusInputs, synthetic } from '~/__tests__/feed-go-profanity-corpus';
 import { createProfanityFilter, LIBRARY_OVERMATCH_TOKENS } from '~/libs/profanity-simple';
-import type * as FliptClient from '~/server/flipt/client';
-
-const h = vi.hoisted(() => ({ flagOn: false }));
-vi.mock('~/server/flipt/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof FliptClient>()),
-  isFlipt: async () => h.flagOn,
-}));
 
 import {
   createProfanityListReader,
@@ -74,7 +67,6 @@ type Data = {
 type Row = { raw?: string; id?: number; data?: string[]; synthetic?: number };
 type Case = {
   name: string;
-  flag: 'on' | 'off' | 'unknown';
   rows: Record<string, Row>;
   queries: string[];
   node: 'clean' | 'profane' | null;
@@ -204,7 +196,6 @@ describe('feed-go site-search profanity parity: the literal cases', () => {
 
   const run = fixture.cases.filter((c) => c.node !== null);
   it.each(run.map((c) => [c.name, c] as const))('%s', async (_name, c) => {
-    h.flagOn = c.flag === 'on';
     rows = c.rows;
     const got = await profaneSearchCheck(c.queries);
     expect(got, `GOLDEN-ACTUAL ${JSON.stringify({ name: c.name, node: got })}`).toBe(c.node);
@@ -391,7 +382,6 @@ describe('feed-go site-search profanity parity past ASCII: the golden', () => {
     });
 
     it.each(unicodeCases.checks.map((c) => [c.name, c] as const))('%s', async (_name, c) => {
-      h.flagOn = c.flag === 'on';
       rows = c.rows;
       const got = await profaneSearchCheck(c.queries);
       expect(got, `GOLDEN-ACTUAL ${JSON.stringify({ name: c.name, node: got })}`).toBe(c.node);

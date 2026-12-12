@@ -155,6 +155,7 @@ export function DraftStickerLayer({ compactChrome = false }: { compactChrome?: b
             // image — so the offer goes to that one rather than to all of them.
             freeOffer={entitlements.get(draft.id)?.free ? freeOffer : null}
             compactChrome={compactChrome}
+            chromeBeside={onTree}
           />
         );
       })}

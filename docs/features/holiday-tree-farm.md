@@ -6,16 +6,17 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 
 ## Pieces
 
-| Piece                                      | Where                                                                                                                     |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| Event registration (window, flag, preview) | `src/server/events/treefarm2026.event.ts`, constants in `src/shared/constants/treefarm2026.constants.ts`                  |
-| Hanging an ornament                        | `placeOrnament` in `src/server/events/tree-farm/tree-farm.service.ts`, reached from the normal sticker placement mutation |
-| The line: generate, stage, ship            | `src/server/events/tree-farm/line.service.ts`, job `tree-farm-line` (every minute)                                        |
-| Tree prompt                                | `src/server/events/tree-farm/recipes.ts`                                                                                  |
-| North Pole time (sky bands, crossfade)     | `src/shared/utils/north-pole-time.ts`                                                                                     |
-| Who may play                               | `treeFarmPlayerSql` in `src/server/events/tree-farm/player.ts`                                                            |
-| Reads                                      | `treeFarm.getLine`, `treeFarm.getMine` (`src/server/routers/tree-farm.router.ts`)                                         |
-| Table                                      | `EventTree` (migration `20271231181500_event_tree`)                                                                       |
+| Piece                                      | Where                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Event registration (window, flag, preview) | `src/server/events/treefarm2026.event.ts`, constants in `src/shared/constants/treefarm2026.constants.ts`                                                                                                                                                                                                                                |
+| Hanging an ornament                        | `placeOrnament` in `src/server/events/tree-farm/tree-farm.service.ts`, reached from the normal sticker placement mutation                                                                                                                                                                                                               |
+| The line: generate, stage, ship            | `src/server/events/tree-farm/line.service.ts`, job `tree-farm-line` (every minute)                                                                                                                                                                                                                                                      |
+| Tree prompt                                | `src/server/events/tree-farm/recipes.ts`                                                                                                                                                                                                                                                                                                |
+| North Pole time (sky bands, crossfade)     | `src/shared/utils/north-pole-time.ts`                                                                                                                                                                                                                                                                                                   |
+| Who may play                               | `treeFarmPlayerSql` in `src/server/events/tree-farm/player.ts`                                                                                                                                                                                                                                                                          |
+| Reads                                      | `treeFarm.getLine`, `treeFarm.getMine` (`src/server/routers/tree-farm.router.ts`)                                                                                                                                                                                                                                                       |
+| Table                                      | `EventTree` (migration `20271231181500_event_tree`)                                                                                                                                                                                                                                                                                     |
+| Civchan (auto-hang)                        | `src/server/events/tree-farm/auto-hang.service.ts`, job `tree-farm-auto-hang` (every minute). Opt-in in `User.settings.treeFarmAutoHang`, per-ornament opt-out in `UserCosmetic.data.autoHang`. `scripts/oneoffs/clear-tree-farm-auto-hang.ts` forgets every choice (dry run by default): run it after a rollback, before any re-enable |
 
 ## Rules
 
@@ -64,11 +65,13 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 
 ## Switches
 
-| Flag                | Default    | What it does                                                                                                                               |
-| ------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `treeFarm2026`      | moderators | Who can play (with the event window and preview, via event access).                                                                        |
-| `treeFarm2026Line`  | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`. |
-| `treeFarm2026Notes` | on         | Ornament notes.                                                                                                                            |
+| Flag                      | Default    | What it does                                                                                                                                          |
+| ------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `treeFarm2026`            | moderators | Who can play (with the event window and preview, via event access).                                                                                   |
+| `treeFarm2026Line`        | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`.            |
+| `treeFarm2026Notes`       | on         | Ornament notes.                                                                                                                                       |
+| `treeFarm2026AutoHang`    | moderators | Civchan's slice under "Your ornaments", the per-ornament toggle, and turning her on. A player who has her on keeps the off switch whatever this says. |
+| `treeFarm2026AutoHangRun` | off (dark) | The `tree-farm-auto-hang` job (it also needs `treeFarm2026Line`) and turning her on. Off stops all auto-hanging; turning her off is never gated.      |
 
 ## Cheer Board
 

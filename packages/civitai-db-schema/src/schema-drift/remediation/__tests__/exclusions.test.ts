@@ -31,7 +31,6 @@ describe('the exclusion list', () => {
   it('names the relations that must never receive a foreign key', () => {
     expect(EXCLUSIONS.map((e) => e.key).sort()).toEqual([
       'AnswerRank.answerId',
-      'Article.coverId',
       'ArticleRank.articleId',
       'BountyEntryRank.bountyEntryId',
       'BountyRank.bountyId',
@@ -127,9 +126,6 @@ describe('the exclusion list', () => {
   it('records WHY each one is excluded, not merely that it is', () => {
     // Pinned to the specific mechanism, so a reason rewritten into a vague one fails here.
     expect(findExclusion('TagsOnImageNew.imageId')?.reason).toContain('after_image_delete_trigger');
-    expect(findExclusion('Article.coverId')?.reason).toContain(
-      '20250614053144_remove_article_cover_id_fkey'
-    );
     for (const key of EXCLUSIONS.map((e) => e.key).filter((k) =>
       isCtasRebuiltModel(k.split('.')[0])
     )) {

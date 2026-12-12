@@ -94,7 +94,6 @@ func TestCommentSectionHandBacks(t *testing.T) {
 		{name: "no music reader", user: session, mutate: func(s *Server) { s.Music = nil }, reason: ReasonCommentMusicUnknown},
 		{name: "music unreadable", user: session, mutate: func(s *Server) { s.Music = &stubUserFlag{err: errors.New("flipt down")} }, reason: ReasonCommentMusicUnknown},
 		{name: "no masking filter", user: session, mutate: func(s *Server) { s.CommentProfanity = nil }, reason: "comment-mask-unconfigured"},
-		{name: "masking flag unknown", user: session, mutate: func(s *Server) { s.CommentProfanity.Flag = searchFlag{} }, reason: "comment-mask-flag"},
 		{name: "inside the showcase window", user: session, now: &inside, reason: commentv3.ReasonShowcaseWindow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

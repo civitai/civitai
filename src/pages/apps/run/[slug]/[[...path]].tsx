@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { useEffect, useMemo } from 'react';
 import { blockPreconnectHint } from '~/components/AppBlocks/blockPreconnect';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { ImpersonationRunNotice } from '~/components/Apps/ImpersonationRunNotice';
 import { recordRecentlyOpenedApp } from '~/components/Apps/recentlyOpenedAppsStore';
 import type { RecentApp } from '~/components/Apps/recentlyOpenedAppsStore';
 import { Meta } from '~/components/Meta/Meta';
@@ -796,7 +797,7 @@ function AppPage(props: AppRunProps) {
     // still under way — so the mid-session escalation keys on this instead.
     terminal,
     refresh,
-  } = useBlockToken(install, context);
+  } = useBlockToken(install, context, { runningVersionSha: versionSha });
 
   const viewer = currentUser
     ? { id: currentUser.id, username: currentUser.username ?? null }
@@ -835,6 +836,7 @@ function AppPage(props: AppRunProps) {
           unreviewed author copy, so it is rendered as a text node and never as markdown.
           A dropdown-only notice (`useChromeListingDetail`) would have been cheaper, but it
           only mounts once a user opens a menu — this has to be visible on arrival. */}
+      <ImpersonationRunNotice />
       {/* PRIVATE RUN NOTICE — the chrome that tells the viewer this app is NOT publicly
           runnable and why they can see it. Rendered FIRST, above the beta notice: a
           delisted app's status is the more urgent fact, and in practice the two are

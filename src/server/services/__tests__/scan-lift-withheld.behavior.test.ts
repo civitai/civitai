@@ -25,6 +25,7 @@ import {
   type ScanLog,
 } from '../image-scan-pipeline';
 import { IMAGE_SCANNING_LOG } from '../image-scanning-result.service';
+import { settleImageScanJobQueue, unparkReleasedImageScans } from '../job-queue.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -70,6 +71,15 @@ beforeAll(async () => {
       "scanJobs" jsonb
     );
     CREATE TYPE "EntityType" AS ENUM ('Image');
+    CREATE TYPE "JobQueueType" AS ENUM ('ImageScan');
+    CREATE TABLE "JobQueue" (
+      type "JobQueueType" NOT NULL,
+      "entityType" "EntityType" NOT NULL,
+      "entityId" int NOT NULL,
+      "createdAt" timestamp(3) NOT NULL DEFAULT now(),
+      data jsonb,
+      PRIMARY KEY ("entityType", "entityId", type)
+    );
     CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
     CREATE TABLE "Appeal" ("entityType" "EntityType", "entityId" int, status "AppealStatus");
   `);
@@ -118,14 +128,15 @@ beforeEach(async () => {
       text.includes('SELECT ingestion, "blockedFor", "nsfwLevel" FROM "Image"') ||
       text.includes('SELECT "blockedFor" FROM "Image"') ||
       text.includes('AS "judgeFloor" FROM "Image"') ||
-      text.includes('RETURNING ingestion')
+      text.includes('RETURNING ingestion') ||
+      text.includes('"JobQueue"')
     )
       return (await runOnPglite(strings, values)).rows;
     return [{ poi: holder.poi, minor: holder.minor, hasResource: false }];
   }) as never);
   await holder.db.exec(`
     ${csamCaseCleanupSql({ id: IMAGE, url: URL })}
-    TRUNCATE "Image", "CsamReport", "CsamReportListedImage", "ImageCdnModeratorDelete", "BlockedImage";
+    TRUNCATE "Image", "CsamReport", "CsamReportListedImage", "ImageCdnModeratorDelete", "BlockedImage", "JobQueue";
   `);
 });
 
@@ -659,4 +670,111 @@ describe('the side effects of a refused scan verdict', () => {
       expect(queried('m."userId" = p."userId"')).toBe(onPost);
     }
   );
+});
+
+describe('the scan queue row of a refused verdict', () => {
+  // Nothing re-queues a refused image when its withhold is released, so its row is parked rather
+  // than dropped, and the ingest cron's re-check un-parks it once nothing withholds the image.
+  const REPORTED = shared('its listing on a CSAM report');
+  const OTHER = IMAGE + 1;
+  const queue = async () =>
+    (
+      await holder.db.query<{ entityId: number; data: Record<string, string> | null }>(
+        `SELECT "entityId", data FROM "JobQueue" ORDER BY "entityId"`
+      )
+    ).rows;
+  const insertPending = (id = IMAGE, url = URL) =>
+    holder.db.query(
+      `INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel") VALUES ($1, $2, $3, 'Pending', 0)`,
+      [id, url, OWNER]
+    );
+  const enqueue = (id = IMAGE) =>
+    holder.db.query(
+      `INSERT INTO "JobQueue" (type, "entityType", "entityId") VALUES ('ImageScan', 'Image', $1)`,
+      [id]
+    );
+  const scanAndSettle = async () => {
+    const outcome = await scan(LEGACY_SCAN_LOG, {
+      ingestion: 'Pending',
+      nsfwLevel: 0,
+      needsReview: null,
+    });
+    await settleImageScanJobQueue(IMAGE, outcome);
+    return outcome;
+  };
+  const release = () => holder.db.exec(`TRUNCATE "CsamReport", "CsamReportListedImage";`);
+
+  it('is parked, not dropped, when the withheld fence refuses the lift', async () => {
+    await insertPending();
+    await enqueue();
+    await holder.db.exec(REPORTED);
+
+    expect(await scanAndSettle()).toMatchObject({ refused: 'CsamReport' });
+    expect(await queue()).toEqual([
+      { entityId: IMAGE, data: { withheldRefusedAt: expect.any(String) } },
+    ]);
+  });
+
+  it('is dropped when the verdict lands (control)', async () => {
+    await insertPending();
+    await enqueue();
+
+    expect((await scanAndSettle()).refused).toBeUndefined();
+    expect(await queue()).toEqual([]);
+  });
+
+  it('is un-parked once nothing withholds the image', async () => {
+    await insertPending();
+    await holder.db.exec(REPORTED);
+    await scanAndSettle();
+    await release();
+
+    expect(await unparkReleasedImageScans()).toEqual({ checked: 1, unparked: 1 });
+    expect(await queue()).toEqual([{ entityId: IMAGE, data: null }]);
+  });
+
+  it('stays parked while the image is withheld, stamped as checked', async () => {
+    await insertPending();
+    await holder.db.exec(REPORTED);
+    await scanAndSettle();
+
+    expect(await unparkReleasedImageScans()).toEqual({ checked: 1, unparked: 0 });
+    expect(await queue()).toEqual([
+      {
+        entityId: IMAGE,
+        data: { withheldRefusedAt: expect.any(String), withheldCheckedAt: expect.any(String) },
+      },
+    ]);
+  });
+
+  it('is parked again, and the image not lifted, when it is withheld again before the rescan lands', async () => {
+    await insertPending();
+    await holder.db.exec(REPORTED);
+    await scanAndSettle();
+    await release();
+    await unparkReleasedImageScans();
+    await holder.db.exec(REPORTED);
+
+    expect(await scanAndSettle()).toMatchObject({ ingestion: 'Pending', refused: 'CsamReport' });
+    expect(await stored()).toMatchObject({ ingestion: 'Pending', nsfwLevel: 0 });
+    expect(await queue()).toEqual([
+      { entityId: IMAGE, data: { withheldRefusedAt: expect.any(String) } },
+    ]);
+  });
+
+  it('re-checks the least recently checked rows first, so a row still withheld does not hold the others back', async () => {
+    await insertPending();
+    await insertPending(OTHER, 'another-url');
+    await holder.db.exec(REPORTED);
+    await holder.db.query(
+      `INSERT INTO "JobQueue" (type, "entityType", "entityId", data) VALUES
+        ('ImageScan', 'Image', $1, '{"withheldRefusedAt": "2026-01-01T00:00:00"}'),
+        ('ImageScan', 'Image', $2, '{"withheldRefusedAt": "2026-01-02T00:00:00"}')`,
+      [IMAGE, OTHER]
+    );
+
+    expect(await unparkReleasedImageScans(1)).toEqual({ checked: 1, unparked: 0 });
+    expect(await unparkReleasedImageScans(1)).toEqual({ checked: 1, unparked: 1 });
+    expect((await queue()).map((r) => r.data === null)).toEqual([false, true]);
+  });
 });

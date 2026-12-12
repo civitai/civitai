@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { createCommentV3Schema } from '~/server/schema/commentv3.schema';
 import type * as Surfaces from '~/server/services/commentv3/surfaces';
-import type * as FliptClient from '~/server/flipt/client';
 import type * as WriteService from '~/server/services/commentv3/write.service';
 import type { StoredCommentV3 } from '~/server/services/commentv3/write.service';
 import { SONGS_UNAVAILABLE_MESSAGE } from '~/shared/form-graph/generation/audio/song-metadata';
@@ -43,20 +42,6 @@ const m = vi.hoisted(() => ({
     ) => Promise<{ durationSec: number | null } | null>
   >(async () => null),
 }));
-
-// `profanity-managed-list` per test; every other flag as the real client answers it.
-const profanityFlag = vi.hoisted(() => ({ on: true }));
-vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const original = await importOriginal<typeof FliptClient>();
-  return {
-    ...original,
-    isFlipt: async (flag: string, ...rest: unknown[]) =>
-      flag === original.FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST
-        ? profanityFlag.on
-        : // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (original.isFlipt as any)(flag, ...rest),
-  };
-});
 
 vi.mock('~/server/services/commentv3/write.service', async (importOriginal) => {
   const actual = await importOriginal<typeof WriteService>();

@@ -1,6 +1,5 @@
 import { Anchor, Button, Group, Text } from '@mantine/core';
 import { IconBarbell, IconSparkles } from '@tabler/icons-react';
-import { NextLink } from '~/components/NextLink/NextLink';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
@@ -148,64 +147,5 @@ export function StudioOnlyModelsNotice() {
         to try {models.length > 1 ? 'them' : 'it'}. You can switch back at any time.
       </Text>
     </DismissibleAlert>
-  );
-}
-
-export function SwitchToClassicTrainerAlert({
-  destination,
-  pastRunsUrl,
-}: {
-  destination: string;
-  /** The user's classic-trainer runs, where their drafts can still be published. */
-  pastRunsUrl?: string;
-}) {
-  const { switchTo, switching } = useTrainingStudioSwitch();
-  const { classicTrainerOff } = useFeatureFlags();
-  if (classicTrainerOff)
-    return pastRunsUrl ? (
-      <DismissibleAlert
-        id="classic-trainer-retired"
-        icon={<IconBarbell size={16} />}
-        color="blue"
-        size="sm"
-        mb="md"
-      >
-        <Text size="sm">
-          The classic trainer was retired. Models you trained there are still in{' '}
-          <Anchor component={NextLink} href={pastRunsUrl} size="sm">
-            your classic trainings
-          </Anchor>
-          , where you can review and publish them.
-        </Text>
-      </DismissibleAlert>
-    ) : null;
-
-  return (
-    <AlertWithIcon icon={<IconBarbell size={16} />} iconColor="blue" color="blue" size="sm" mb="md">
-      <Group gap="sm">
-        <Text size="sm">
-          You&rsquo;re using the new <b>Training Studio</b>.{' '}
-          {isClassicTrainerRetired() ? (
-            <>
-              The classic trainer was retired on {classicTrainerRetirementDate}; it still shows your
-              past runs but can&rsquo;t start new ones.
-            </>
-          ) : (
-            <>
-              The classic trainer is still here for your drafts, but it will stop starting new runs
-              on <b>{classicTrainerRetirementDate}</b>.
-            </>
-          )}
-        </Text>
-        <Button
-          size="compact-sm"
-          variant="default"
-          loading={switching}
-          onClick={() => switchTo(false, destination)}
-        >
-          Use the classic trainer
-        </Button>
-      </Group>
-    </AlertWithIcon>
   );
 }

@@ -78,7 +78,7 @@ export function kohyaDefaults(version: ModelVersionInfo): RunParamDefaults {
     unetLr: pony ? 1 : anima ? 3e-4 : 5e-4,
     textEncoderLr: flow ? 0 : pony ? 1 : anime ? 1e-4 : 5e-5,
     networkDim: anime || anima ? 16 : 32,
-    networkAlpha: anime ? 8 : version.key === 'flux_dev' ? 2 : 16,
+    networkAlpha: anime ? 8 : 16,
     resolution: sd1 ? 512 : 1024,
     batchSize: flow ? 1 : version.key === 'realistic' ? 2 : sd1 ? 6 : pony ? 5 : 4,
     noiseOffset: flow ? 0 : pony ? 0.03 : 0.1,

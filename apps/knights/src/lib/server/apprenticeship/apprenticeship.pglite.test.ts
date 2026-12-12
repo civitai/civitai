@@ -659,9 +659,8 @@ describe('accuracy', () => {
     });
   });
 
-  it('ignores answers from before a career reset, but still never repeats their items', async () => {
+  it('ignores answers from before a career reset', async () => {
     await player(1, { startAt: '2026-12-25 00:00:00' });
-    const only = await rating(1);
     await history(1, rows(30, 0));
     const view = await getApprentice(db, 1);
     expect('progress' in view && view.progress).toMatchObject({
@@ -669,7 +668,19 @@ describe('accuracy', () => {
       answered: 0,
       accuracy: null,
     });
-    expect(question(view).item.referenceId).toBe(only);
+  });
+
+  it('deals the items answered before a career reset again, each once in the new career', async () => {
+    await player(1, { startAt: '2026-12-25 00:00:00' });
+    await history(1, rows(3, 3));
+    const before = (
+      await pg.query<{ id: number }>(`SELECT "id" FROM "KnightsReferenceImage" ORDER BY "id"`)
+    ).rows.map((r) => r.id);
+
+    const served = (await play(1, 3)).map((s) => s.referenceId);
+
+    expect([...served].sort((a, b) => a - b)).toEqual(before);
+    expect((await getApprentice(db, 1)).kind).toBe('exhausted');
   });
 });
 

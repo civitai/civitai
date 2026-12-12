@@ -238,6 +238,19 @@ func WithResolved(ctx context.Context, u *SessionUser, err error) context.Contex
 
 type observerKey struct{}
 
+type gateKey struct{}
+
+// ResolveGate sees every Resolve's answer on a context carrying it (WithResolveGate), before the
+// observer and the caller, and may replace it: the tRPC caller rate limit counts the viewer it names
+// there and, over a limit, turns it into a fallback. Called from the resolving goroutine, so
+// concurrently when a computation resolves on several: it must be safe for that.
+type ResolveGate func(ctx context.Context, u *SessionUser, err error) (*SessionUser, error)
+
+// WithResolveGate has every Resolve with a context derived from ctx pass its answer through g.
+func WithResolveGate(ctx context.Context, g ResolveGate) context.Context {
+	return context.WithValue(ctx, gateKey{}, g)
+}
+
 // WithResolveObserver has every Resolve with a context derived from ctx call f with its answer (the
 // user, or nil, and the error), after resolving and before returning; the eval capture reads the
 // viewer a computation resolved through it, at no extra store read. f is called from the resolving
@@ -472,7 +485,7 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bo
 	// and owner views (withModeratorRightsFor, credentialViews) and is held to each procedure's scope:
 	// handed back, carrying the key for a procedure that decides it (ScopedKeyOf).
 	if !apiKey.fullUserKey() {
-		return nil, withKeyHash(scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable, OAuthClient: apiKey.oauthClient()}}, hash)
+		return nil, withKeyHash(scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable, OAuthClient: apiKey.oauthClient(), ClientID: apiKey.clientID}}, hash)
 	}
 	return u, nil
 }
@@ -519,6 +532,7 @@ func (r *Resolver) keyUser(ctx context.Context, apiKey *cachedAPIKey) (*SessionU
 	}
 	out := *u
 	out.APIKey = true
+	out.APIKeyID = apiKey.id
 	return &out, nil
 }
 
@@ -547,7 +561,14 @@ func (k *APIKeys) readPrincipalWith(ctx context.Context, hash string, now time.T
 }
 
 // readPrincipalUnmarked is readPrincipalWith without the hash mark.
+//
+// Every API-key lookup goes through here, so the failed-key throttle's lookup half is here too
+// (keythrottle.go): a request whose source is throttled (enforce) is refused before its key is read
+// (lookupGate), and a miss read from the primary that finds no row is noted as a failure (noteKeyMiss).
 func (k *APIKeys) readPrincipalUnmarked(ctx context.Context, hash string, now time.Time, allowUncacheable bool) (*cachedAPIKey, error) {
+	if err := lookupGate(ctx); err != nil {
+		return nil, err
+	}
 	if k.Cache == nil || k.Cache.Redis == nil {
 		return nil, fallback.New("bearer-unconfigured")
 	}
@@ -568,6 +589,9 @@ func (k *APIKeys) readPrincipalUnmarked(ctx context.Context, hash string, now ti
 		}
 		f, err := k.fillPrincipal(ctx, hash, now, started)
 		if err != nil {
+			if UnknownKey(err) {
+				noteKeyMiss(ctx)
+			}
 			return nil, err
 		}
 		if f.uncacheable {

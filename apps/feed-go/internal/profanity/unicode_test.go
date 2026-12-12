@@ -185,24 +185,14 @@ func TestUnicodeEngineOnASCII(t *testing.T) {
 	}
 }
 
-// checkerFor is a Checker over a case's flag and cached rows.
+// checkerFor is a Checker over a case's cached rows.
 func checkerFor(t *testing.T, d *Data, c fixtureCase, unicode bool) *Checker {
 	t.Helper()
 	cache := fakeCache{}
 	for typ, r := range c.Rows {
 		cache["ns:"+KeyPrefix+typ] = rowValue(t, typ, r)
 	}
-	var flag fakeFlag
-	switch c.Flag {
-	case "on":
-		flag.on = true
-	case "off":
-		flag.off = true
-	case "unknown":
-	default:
-		t.Fatalf("flag %q", c.Flag)
-	}
-	return &Checker{Data: d, Redis: cache, Prefix: "ns:", Flag: flag, Unicode: unicode}
+	return &Checker{Data: d, Redis: cache, Prefix: "ns:", Unicode: unicode}
 }
 
 func verdictName(r Result) string {
@@ -253,8 +243,8 @@ func TestUnicodeCheckReasons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows := map[string]fixtureRow{TypeBenign: {Data: []string{}}}
-	nonASCIIAllow := map[string]fixtureRow{TypeBenign: {ID: new(int), Data: []string{"café"}}}
+	rows := map[string]fixtureRow{TypeBenign: {Data: []string{}}, TypeBlocked: {Data: []string{}}}
+	nonASCIIAllow := map[string]fixtureRow{TypeBenign: {ID: new(int), Data: []string{"café"}}, TypeBlocked: {Data: []string{}}}
 	for _, c := range []struct {
 		name    string
 		rows    map[string]fixtureRow
@@ -273,7 +263,7 @@ func TestUnicodeCheckReasons(t *testing.T) {
 		{"on: Unicode spaces only, nothing read", map[string]fixtureRow{}, []string{"\u3000\u00a0", "\ufeff"}, true, Result{Verdict: Clean}},
 		{"on: clean", rows, []string{"日本 cat"}, true, Result{Verdict: Clean}},
 	} {
-		got := checkerFor(t, d, fixtureCase{Flag: "off", Rows: c.rows}, c.unicode).Check(context.Background(), c.queries)
+		got := checkerFor(t, d, fixtureCase{Rows: c.rows}, c.unicode).Check(context.Background(), c.queries)
 		if got != c.want {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}

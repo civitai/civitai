@@ -122,14 +122,18 @@ and be joined in every keyset branch). `spec.addons` replaces the system-redis a
 middleware, the addons, the .com face, the viewer image filter, the minor content rule, metric
 privacy, `isGenerationEligible`, the gate rule schema and its helpers, `superjson`) and transcribes
 the orchestration that reads the database and the caches. Its own format: `request` (the raw input,
-the viewer, the domain cap), `config` (the coverage and promotions mirrors), `world` (the source
-model, the association rows, the approved promotion count, the page-query rows and the image-query
-rows Node's queries returned, the model-data cache entries, the users, the gallery settings, the
-privacy defaults and memberships, the hidden-preferences ids, the stored gate rules, the addons),
-`binds` (the model ids and level Node bound on the page query, the version ids of the image read) and
-`expect` (`envelope` or `fallback`). `internal/modelfeed/assoc_golden_test.go` runs each through
-`ParseAssociated` and `ServeAssociated` over fakes holding that world (the real hidden-preferences
-and gate-rule readers over in-memory Redis), requires the binds, and compares with `shadow.Compare`.
+the viewer, the domain cap, whether the host is green), `config` (the coverage and promotions mirrors,
+the viewer's `wildcards` flag: true, false or `unknown`), `world` (the source model, the association
+rows, the approved promotion count, the page-query rows and the image-query rows Node's queries
+returned, the model-data cache entries, the users, the gallery settings, the privacy defaults and
+memberships, the hidden-preferences ids, the stored gate rules, the WildcardSet rows, the addons),
+`binds` (the model ids and level Node bound on the page query, the version ids of the image read, the
+Wildcards versions and sfwOnly of the wildcard-set read) and `expect` (`envelope` or `fallback`).
+`internal/modelfeed/assoc_golden_test.go` runs each through `ParseAssociated` and `ServeAssociated` over
+fakes holding that world (the real hidden-preferences and gate-rule readers over in-memory Redis, the
+real wildcard-set reader over the world's rows), requires the binds, and compares with
+`shadow.Compare`. It also writes each served fixture's devalue body to `devalue/model-assoc/`
+(devalue-body.mjs), which `TestAssocGoldenDevalue` requires byte for byte.
 
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-assoc.mjs   # model-assoc/

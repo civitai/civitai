@@ -3,6 +3,9 @@ import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
 
 export enum FLIPT_FEATURE_FLAGS {
+  // Brake for apps under moderator impersonation, evaluated for the moderator. Off, missing or
+  // unreadable: refused.
+  APP_BLOCKS_IMPERSONATION = 'app-blocks-impersonation',
   // Brake for the membership plan-change confirmation. On: an in-place plan change goes ahead
   // when the confirmed amount due is missing or does not match the preview. Off, missing or
   // unreadable: the change is refused.
@@ -373,6 +376,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // read at most once per 5s per process; DEFAULT-OFF: a missing key or an unreachable Flipt reads
   // false.
   PERSONAL_KEY_AUTH_METRICS = 'personal-key-auth-metrics',
+  // Variant: `shadow` | `enforce`; any other answer, a missing flag or an error included, is off (no
+  // Redis work). Throttles repeated failed API-key authentication per client address and network:
+  // `shadow` counts and records what it would throttle, `enforce` answers 429 to a throttled source's
+  // API-key requests. Read by src/server/auth/api-key-auth-throttle.ts; limits in the
+  // API_KEY_AUTH_FAILURE_* env settings.
+  API_KEY_AUTH_THROTTLE = 'api-key-auth-throttle',
   // Writes superjson tRPC responses with `fastSuperjsonSerialize` (same output, cheaper walk)
   // instead of `superjson.serialize`. DEFAULT-OFF: `isFliptSync` returns null for an unknown flag
   // or an uninitialized client, which keeps `superjson.serialize`. Global boolean, evaluated with
@@ -808,11 +817,6 @@ export enum FLIPT_FEATURE_FLAGS {
   // OFF is the shipped default and means the pattern list is recorded but not enforced on these
   // surfaces. The link-domain half throws either way — this flag has never governed it.
   USER_CONTENT_PATTERN_ENFORCE = 'user-content-pattern-enforce',
-
-  // BOOLEAN ONLY: read with no context into an edge-cached response shared by every visitor, so a
-  // segment or percentage rollout would cache one evaluation for everyone. OFF serves the
-  // profanity list shipped in the bundle; ON serves the moderator-managed ProfanityWord list.
-  PROFANITY_MANAGED_LIST = 'profanity-managed-list',
 
   // Kill switch for the event points engine (src/server/events/points). DEFAULT-OFF: an unknown
   // flag, or a client that never initialised, stops every award, removal, hat sync, signals tick

@@ -226,8 +226,14 @@ type Server struct {
 	// Readiness answers the internal /readyz (the zero value is ready); Drain fails it at shutdown.
 	Readiness Readiness
 	Resolver  *auth.Resolver
-	Deps      *feed.Deps
-	Hosts     browsing.HostColors
+	// CallerLimit is the signed-in tRPC caller rate limit (FEED_GO_TRPC_CALLER_LIMIT, behind the app's
+	// trpc-caller-rate-limit flag; nil: none), on every public tRPC route (withCallerLimit).
+	CallerLimit *CallerLimit
+	// KeyThrottle is the failed-API-key-authentication throttle (behind the app's api-key-auth-throttle
+	// flag; nil: none), applied to every public request by PublicMux (withKeyThrottle).
+	KeyThrottle *auth.KeyThrottle
+	Deps        *feed.Deps
+	Hosts       browsing.HostColors
 	// HostPrimaries is each color's SERVER_DOMAIN_<COLOR> (config.HostPrimaries): the board color of
 	// image.getInfinite's `newCreators` reads it.
 	HostPrimaries map[string]string
@@ -599,8 +605,7 @@ type Server struct {
 	// Node app) before anything is computed or a serve slot taken.
 	ServeCommentSection bool
 	// CommentProfanity is the masking filter of the comment section's `maskedContent`
-	// (profanity.Checker.Masking): the lists and the `profanity-managed-list` flag
-	// maskProfanityInHtml reads. nil = every comment-section request is the
+	// (profanity.Checker.Masking): the lists maskProfanityInHtml reads. nil = every comment-section request is the
 	// `comment-mask-unconfigured` fallback.
 	CommentProfanity *profanity.Checker
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
@@ -789,9 +794,23 @@ type Server struct {
 	// (FEED_GO_V1_IMAGES_FALLBACK_URL: the Node pool that answers that route). The route is mounted
 	// only when it is set; V1Fallback is never used for it.
 	V1ImagesFallback http.Handler
-	// Associated serves the `model.getAssociatedResourcesCardData` shadow (associated.go); nil = every
-	// such sample falls back.
+	// Associated serves the `model.getAssociatedResourcesCardData` shadow and, with ServeAssociated, its
+	// public route (associated.go); nil = every such sample or request falls back
+	// (`model-assoc-unconfigured`).
 	Associated *modelfeed.AssocDeps
+	// ServeAssociated is FEED_GO_SERVE_ASSOCIATED (default off): compute
+	// `model.getAssociatedResourcesCardData` on the public route. Off, every request there is the
+	// `model-associated-off` fallback (proxied to the Node app) before anything is computed or a serve
+	// slot taken. The shadow runs either way.
+	ServeAssociated bool
+	// ServeAssociatedSignedIn is FEED_GO_SERVE_ASSOCIATED_SIGNED_IN (default off): with ServeAssociated,
+	// compute a public-route request that carries a session too. Off, such a request is the
+	// `model-associated-signed-in` hand-back and only signed-out requests are computed.
+	ServeAssociatedSignedIn bool
+	// WildcardsReader reads the `wildcards` Flipt flag per viewer (WildcardsFlag) for a Wildcards card's
+	// canGenerate on model.getAssociatedResourcesCardData; nil = such a card falls back
+	// (`model-assoc-wildcards`).
+	WildcardsReader UserFlagReader
 	// Search serves the public `POST /api/search/*` route (sitesearch.go): the search backend and the
 	// rate-limit store. The shadow needs neither (it reshapes the backend response Node recorded).
 	Search *SearchDeps
@@ -860,6 +879,15 @@ type Server struct {
 	// an `Access` token) is read from its primary row (auth.ResolveOptions.Uncacheable) and decided by
 	// keyScopeViewer (infinite_credential.go). Off, the `bearer-key-uncacheable` hand-back.
 	InfiniteServeOAuthKey bool
+	// OAuthAudit is FEED_GO_INFINITE_OAUTH_AUDIT_WRITE (nil: off): the pool the external-OAuth
+	// scope-usage audit row is inserted through (oauth_audit.go). With it, an OAuth client's key that
+	// enforceTokenScope admits on image.getInfinite is answered here, and its row written, instead of
+	// handed back (`infinite-oauth-audit`).
+	OAuthAudit auth.Execer
+	// oauthAuditInFlight counts the audit inserts running (MaxOAuthAuditInFlight); oauthAuditWrites
+	// waits for them.
+	oauthAuditInFlight atomic.Int32
+	oauthAuditWrites   sync.WaitGroup
 	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll only, an
 	// API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is decided as
 	// createContext and enforceTokenScope decide it (getAllViewer), on every path that reads the key: the
@@ -2105,6 +2133,16 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		r = r.WithContext(ctx)
 	}
+	if s.OAuthAudit != nil && off == nil {
+		// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE: a pending audit row the viewer step fills for an admitted
+		// OAuth client's key, written once the answer is (oauth_audit.go). Not on a batch of one above,
+		// whose call keeps the hand-back.
+		ctx, a := withOAuthAudit(r.Context())
+		sw := &statusWriter{ResponseWriter: w}
+		s.serve(sw, r.WithContext(ctx), EndpointInfinite, ProcedureInfinite, off, fn)
+		s.writeOAuthAudit(ctx, a, sw)
+		return
+	}
 	s.serve(w, r, EndpointInfinite, ProcedureInfinite, off, fn)
 }
 
@@ -2291,13 +2329,18 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 	if reason == "" {
 		reason = HandbackReasonError
 	}
+	off := s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason)
+	// A call refused by the caller rate limit is answered here with the app's own refusal (caller_limit.go).
+	if s.writeCallerLimited(w, r, off) {
+		return
+	}
 	if s.EvalMode {
 		w.Header().Set(ServedByHeader, ServedByNode)
 		w.Header().Set(HandbackReasonHeader, reason)
 		w.WriteHeader(HandbackStatus)
 		return
 	}
-	if s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason) {
+	if off {
 		writeHandBackOff(w, r, endpoint, reason)
 		return
 	}
@@ -2305,6 +2348,10 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 	if privateHandBackEndpoints[endpoint] {
 		w = &privateCacheWriter{ResponseWriter: w}
 	}
+	// The app answers it, and counts a failed API key itself (key_throttle.go).
+	auth.MarkHandedBack(r.Context())
+	// The app counts it against the caller rate limit itself: what this service counted is taken back.
+	callerRequestOf(r.Context()).handedBack(r.Context())
 	s.proxyVia(upstream, w, r, endpoint)
 }
 

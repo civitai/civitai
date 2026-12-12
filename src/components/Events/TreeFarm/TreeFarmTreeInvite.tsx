@@ -3,7 +3,6 @@ import { IconChristmasTree, IconUsers } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
-import { Meta } from '~/components/Meta/Meta';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -21,7 +20,6 @@ export function TreeFarmTreeInvite({ code }: { code: string }) {
   const currentUser = useCurrentUser();
   return (
     <>
-      <Meta title="A private tree invite | Holiday Tree Farm | Civitai" deIndex />
       <Container size={480} py="xl">
         {currentUser ? (
           <Invite code={code} />

@@ -140,6 +140,13 @@ export interface BlockExchangeBinding {
    * (`resolveViewerBrowsingLevel` in `src/server/services/blocks/block-viewer-ceiling.ts`).
    */
   viewerBrowsingLevel: number;
+  /**
+   * The moderator's id when the block token was minted for a moderator viewing the app as `sub`; written as
+   * `civitai_impersonated_by`. Absent otherwise.
+   */
+  impersonatedBy?: number;
+  /** With `impersonatedBy`: the moderator acts as an allowlisted staff account; written as `civitai_staff_act_as`. */
+  staffActAs?: true;
 }
 
 /** The `civitai_token_kind` of a token the hub's block exchange minted. */
@@ -243,6 +250,12 @@ export function createSessionSigner(config: SessionSignerConfig = {}): SessionSi
             civitai_block_instance_id: claims.block.blockInstanceId,
             civitai_max_browsing_level: claims.block.maxBrowsingLevel,
             civitai_viewer_browsing_level: claims.block.viewerBrowsingLevel,
+            ...(claims.block.impersonatedBy !== undefined
+              ? { civitai_impersonated_by: claims.block.impersonatedBy }
+              : {}),
+            ...(claims.block.impersonatedBy !== undefined && claims.block.staffActAs
+              ? { civitai_staff_act_as: true }
+              : {}),
           }
         : {}),
       ...(claims.image_id !== undefined ? { image_id: claims.image_id } : {}),

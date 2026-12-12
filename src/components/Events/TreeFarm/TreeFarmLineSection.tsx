@@ -13,7 +13,7 @@ import { IconTreeFarmPine } from './TreeFarmPineIcon';
 import { TreeFarmTreeImage } from './TreeFarmTreeImage';
 import { TreeFarmTreesPerHour } from './TreeFarmTreesPerHour';
 import { useNow, useTreeFarmLine } from './tree-farm.data';
-import { useTreeFarmLiveSurface } from './tree-farm-live';
+import { useTreeFarmLiveSurface, useTreeLeaving } from './tree-farm-live';
 import { treeElementId, useRefreshAfterHang } from './tree-farm.hang';
 import { useTreeFarmImagesStore } from './tree-farm.store';
 import type { TreeFarmTree } from './tree-farm.types';
@@ -80,10 +80,15 @@ export const TreeCard = memo(function TreeCard({
   footer?: React.ReactNode;
 }) {
   const full = tree.status === 'full';
+  const leaving = useTreeLeaving(tree.treeId);
   return (
     <SpotlightSurface
       id={treeElementId(tree)}
-      className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-3')}
+      className={clsx(
+        styles.surface,
+        leaving && styles.leaving,
+        'flex flex-col gap-3 rounded-2xl p-3'
+      )}
     >
       <div className={styles.treeImage}>
         <TreeFarmTreeImage

@@ -237,6 +237,7 @@ describe("the 'pool' restriction: pay and unlock in place", () => {
     expect(result.snapshot.outputs?.[1]).toStrictEqual({
       url: 'https://cdn/r1.png',
       nsfwLevel: 'r',
+      kind: 'image',
     });
     expect(result.charged).toStrictEqual({ unlockBuzz: UNLOCK_PRICE });
     expect(f.liftRestriction).toHaveBeenCalledTimes(1);
@@ -297,6 +298,7 @@ describe('idempotency', () => {
     expect(result.snapshot.outputs?.[1]).toStrictEqual({
       url: 'https://cdn/r1.png',
       nsfwLevel: 'r',
+      kind: 'image',
     });
     expect(result.charged).toStrictEqual({ unlockBuzz: 0 });
     expectNothingSpent(f);

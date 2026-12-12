@@ -18,7 +18,12 @@ const {
   createNotification,
   handGrants,
 } = vi.hoisted(() => ({
-  caller: { validateWebhookEvent: vi.fn(), getPaymentStatus: vi.fn(), lookupPayment: vi.fn() },
+  caller: {
+    validateWebhookEvent: vi.fn(),
+    getPaymentStatus: vi.fn(),
+    lookupPayment: vi.fn(),
+    getPriceEstimate: vi.fn(),
+  },
   grantBuzzPurchase: vi.fn(),
   getTransactionByExternalId: vi.fn(),
   signalSend: vi.fn(),
@@ -74,10 +79,24 @@ vi.mock('~/server/services/notification.service', () => ({ createNotification })
 vi.mock('~/utils/signal-client', () => ({ signalClient: { send: signalSend } }));
 
 const handler = (await import('~/pages/api/webhooks/nowpayments')).default;
-const { retryFailedDeposits, getDepositHistory } = await import(
+const { retryFailedDeposits, getDepositHistory, reconcileDeposits } = await import(
   '~/server/services/nowpayments.service'
 );
 const { notifyStuckCryptoDepositsJob } = await import('~/server/jobs/notify-stuck-crypto-deposits');
+
+/** NowPayments' /estimate, at USD prices implied by real $20 deposits; it 404s on anything else. */
+const USD_PER_UNIT: Record<string, number> = {
+  btc: 47_000,
+  sol: 104.3,
+  bnbbsc: 696,
+  eth: 562,
+  ethbase: 562,
+  pyusd: 1,
+  usdtbsc: 1,
+  shib: 0.00001,
+};
+/** Amounts /estimate refuses under: dust, and 1 unit of a low-value coin. */
+const MIN_ESTIMATE: Record<string, number> = { ethbase: 0.0001, shib: 100_000 };
 
 const PAYMENT_ID = 12345;
 const ROW = BigInt(PAYMENT_ID);
@@ -163,6 +182,20 @@ beforeEach(() => {
   deposits.clear();
   grantedIds.clear();
   caller.validateWebhookEvent.mockReset().mockReturnValue({ isValid: true });
+  caller.getPriceEstimate
+    .mockReset()
+    .mockImplementation(async ({ amount, currency_from, currency_to }) =>
+      USD_PER_UNIT[currency_from] &&
+      currency_to === 'usd' &&
+      amount >= (MIN_ESTIMATE[currency_from] ?? 0)
+        ? {
+            currency_from,
+            currency_to,
+            amount_from: amount,
+            estimated_amount: amount * USD_PER_UNIT[currency_from],
+          }
+        : null
+    );
   caller.getPaymentStatus.mockReset().mockResolvedValue(apiPayment());
   // The webhook's lookup answers what getPaymentStatus would, plus the HTTP status of a miss.
   caller.lookupPayment.mockReset().mockImplementation(async (id: number) => {
@@ -685,12 +718,161 @@ describe('nowpayments webhook: a payment support already paid by hand', () => {
     expect(caller.lookupPayment).not.toHaveBeenCalled();
   });
 
+  it('holds an inflated deposit on the hand grant, before valuing what was paid', async () => {
+    caller.getPaymentStatus.mockResolvedValue(
+      apiPayment({
+        pay_currency: 'ethbase',
+        actually_paid: 0.03558052,
+        outcome_amount: 41662.2080023,
+      })
+    );
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+    expect(caller.getPriceEstimate).not.toHaveBeenCalled();
+  });
+
   it('credits as usual when the citing grant came from another user', async () => {
     handGrants[0].fromAccountId = 77;
 
     await deliver(ipn());
 
     expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+    expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+  });
+});
+
+// Real NowPayments outcomes 100x to millions of times what was paid, on $20 deposit invoices.
+const INFLATED: [string, number, number][] = [
+  ['bnbbsc', 0.02873562, 12117.3728971],
+  ['sol', 0.19174147, 2033.2393701],
+  ['ethbase', 0.03558052, 41662.2080023],
+  ['eth', 0.02068044, 42808.8094391],
+  ['ethbase', 0.0000038, 48882.8559174],
+  ['ethbase', 0.0000038, 44050.9897558],
+  ['ethbase', 0.00237014, 46353.8293314],
+];
+// Real deposits that paid far more than the $20 invoice, credited as NowPayments settled them.
+const OVERPAID: [string, number, number][] = [
+  ['btc', 0.00676017, 313.331233],
+  ['pyusd', 254.98, 251.722253],
+  ['usdtbsc', 80, 79.03],
+  ['shib', 2_000_000, 19.7],
+];
+
+describe('nowpayments webhook: an outcome far above what was paid', () => {
+  const pays = (pay_currency: string, actually_paid: number, outcome_amount: number) =>
+    caller.getPaymentStatus.mockResolvedValue(
+      apiPayment({ pay_currency, actually_paid, outcome_amount, price_amount: 20 })
+    );
+
+  it.each(INFLATED)('holds a %s deposit of %s that NowPayments settled at %s', async (...row) => {
+    pays(...row);
+
+    const res = await deliver(ipn({ outcome_amount: row[2] }));
+
+    expect(res._status()).toBe(200);
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held', buzzCredited: null });
+    expect(createNotification).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'warning',
+        message: 'Deposit held: outcome out of line with the amount paid',
+        reason: 'outcome_exceeds_paid',
+      })
+    );
+  });
+
+  it('keeps it held through redelivery, the retry sweep and the reconcile sweep', async () => {
+    pays('sol', 0.19174147, 2033.2393701);
+
+    await deliver(ipn());
+    await deliver(ipn());
+    await retryFailedDeposits();
+    await reconcileDeposits({ paymentIds: [PAYMENT_ID] });
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+  });
+
+  it('holds an owed deposit the retry sweep finds inflated', async () => {
+    seed({ paymentId: ROW, userId: 42, status: 'buzz_failed', payCurrency: 'sol' });
+    pays('sol', 0.19174147, 2033.2393701);
+
+    await retryFailedDeposits();
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+  });
+
+  it('holds an inflated deposit the reconcile sweep finds with no IPN', async () => {
+    pays('ethbase', 0.03558052, 41662.2080023);
+
+    await reconcileDeposits({ paymentIds: [PAYMENT_ID] });
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+  });
+
+  it('holds a deposit with no paid amount to value', async () => {
+    pays('sol', 0, 2033.2393701);
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+  });
+
+  it('leaves a deposit NowPayments gives no rate for to the retry sweep, crediting nothing', async () => {
+    pays('xyz', 1, 20);
+
+    await deliver(ipn());
+    await retryFailedDeposits();
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed', retryCount: 1 });
+  });
+
+  it('ignores an inflated outcome NowPayments quotes while confirming, and credits the settled one', async () => {
+    caller.getPaymentStatus.mockResolvedValue(
+      apiPayment({ payment_status: 'confirming', actually_paid: 0.0029, outcome_amount: 40019 })
+    );
+    await deliver(ipn({ payment_status: 'confirming', outcome_amount: 40019 }));
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(caller.getPriceEstimate).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'confirming' });
+
+    pays('btc', 0.0029, 136.5);
+    await deliver(ipn({ outcome_amount: 136.5 }));
+
+    expect(grantBuzzPurchase).toHaveBeenCalledWith(expect.objectContaining({ amount: 136_500 }));
+    expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+  });
+
+  // The margin #12408 set: hold above 1.5x the USD value paid plus $5 ($35 on $20 paid).
+  it.each([
+    [34.9, 'finished'],
+    [35.1, 'held'],
+  ])('settles 20 USDT paid at a %s outcome as %s', async (outcome, status) => {
+    pays('usdtbsc', 20, outcome);
+
+    await deliver(ipn());
+
+    expect(deposits.get(ROW)).toMatchObject({ status });
+  });
+
+  it.each(OVERPAID)('credits a %s deposit of %s settled at %s', async (...row) => {
+    pays(...row);
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 42, amount: Math.floor(row[2] * 1000) })
+    );
     expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
   });
 });

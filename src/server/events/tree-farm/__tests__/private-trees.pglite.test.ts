@@ -31,6 +31,10 @@ const { ledger } = vi.hoisted(() => {
     txs,
     /** Runs inside a charge, after the legs are written: the moment a claim can lose its tree. */
     afterCharge: null as null | (() => Promise<unknown>),
+    /** Runs on a held-legs lookup: before a free plant claims its tree. */
+    onList: null as null | (() => Promise<unknown>),
+    /** The next held-legs lookup sees nothing: the read lagging a committed charge. */
+    lagOnce: false,
     charges: 0,
     refunds: 0,
     /** The colours the last new charge was allowed to spend. */
@@ -39,6 +43,8 @@ const { ledger } = vi.hoisted(() => {
       txs.clear();
       ledger.chargedFrom = null;
       ledger.afterCharge = null;
+      ledger.onList = null;
+      ledger.lagOnce = false;
       ledger.charges = 0;
       ledger.refunds = 0;
     },
@@ -96,6 +102,8 @@ vi.mock('@civitai/buzz', async (importOriginal) => {
       }: {
         externalTransactionIdPrefix: string;
       }) {
+        await ledger.onList?.();
+        if (ledger.lagOnce) return (ledger.lagOnce = false), [];
         return legs(externalTransactionIdPrefix).map((t) => ({
           ...leg(t),
           externalTransactionId: t.externalTransactionId,
@@ -171,6 +179,8 @@ const {
   PRIVATE_PLANT_RESERVE,
   PRIVATE_PLANTS_PER_DAY,
   PRIVATE_TREE_MEMBER_CAP,
+  freePlantKey,
+  getPrivateTreePrice,
   joinPrivateTree,
   plantPrivateTree,
   refundPrivatePlants,
@@ -212,7 +222,7 @@ const PREREQUISITES = `
     type "CosmeticType" NOT NULL, name TEXT
   );
   CREATE TABLE "UserCosmetic" (
-    "userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT
+    "userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT, data JSONB
   );
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (
@@ -358,6 +368,28 @@ describe('hanging on a private tree (check 1)', () => {
     ]);
   });
 
+  // hq:tree_farm_notes_55j4: cutting this note by UTF-16 unit kept half the emoji, and the
+  // jsonb write refused it, so the hang failed.
+  it('saves a note that reaches the 300 limit on an emoji', async () => {
+    const { id, imageId } = await privateTree('private_open');
+    await h.pg.exec(`INSERT INTO "EventTreeMember" ("treeId", "userId") VALUES (${id}, ${FRIEND})`);
+    const note = 'a'.repeat(299) + '\u{1F384}';
+
+    await expect(
+      placeOrnament({
+        placerId: FRIEND,
+        imageId,
+        data: { ...pose, cosmeticId: ORNAMENT, comment: note + 'b' },
+        hasTrack: false,
+      })
+    ).resolves.toMatchObject({ status: 'approved' });
+    expect(
+      await rows(
+        `SELECT data->>'comment' AS comment FROM "Placement" WHERE "targetId" = ${imageId}`
+      )
+    ).toEqual([{ comment: note }]);
+  });
+
   it('refuses a removed member', async () => {
     const { id, imageId } = await privateTree('private_open');
     await h.pg.exec(
@@ -446,14 +478,24 @@ describe('joining by invite', () => {
   });
 });
 
+/** A private tree the player planted earlier, so their next plant is a paid one. */
+const plantedBefore = (...userIds: number[]) =>
+  h.pg.exec(
+    `INSERT INTO "EventTree" (event, status, recipe, kind, "sponsorId")
+     VALUES ${userIds.map((id) => `('${EVENT}', 'failed', 'test', 'private', ${id})`).join(', ')}`
+  );
+
 describe('planting (checks 2 and 3)', () => {
   const plant = (attemptId = 'attempt-1') => plantPrivateTree({ userId: SPONSOR, attemptId });
+  beforeEach(() => plantedBefore(SPONSOR, FRIEND));
 
   it('refuses with no charge at the reserve, and plants at one over it', async () => {
     await readyTrees(PRIVATE_PLANT_RESERVE);
     await expect(plant('a')).rejects.toThrow('No saplings are ready right now');
     expect(ledger.charges).toBe(0);
-    expect(await rows(`SELECT id FROM "EventTree" WHERE kind = 'private'`)).toEqual([]);
+    expect(
+      await rows(`SELECT id FROM "EventTree" WHERE kind = 'private' AND "plantKey" IS NOT NULL`)
+    ).toEqual([]);
 
     await readyTrees(1);
     const planted = await plant('b');
@@ -509,9 +551,11 @@ describe('planting (checks 2 and 3)', () => {
     const retry = await plant();
     expect(retry).toEqual(first);
     expect(ledger.charges).toBe(1);
-    expect(await rows(`SELECT count(*)::int AS n FROM "EventTree" WHERE kind = 'private'`)).toEqual(
-      [{ n: 1 }]
-    );
+    expect(
+      await rows(
+        `SELECT count(*)::int AS n FROM "EventTree" WHERE kind = 'private' AND "plantKey" IS NOT NULL`
+      )
+    ).toEqual([{ n: 1 }]);
   });
 
   it('refunds once when the claim fails after the charge, and a retry neither charges nor refunds again', async () => {
@@ -534,7 +578,9 @@ describe('planting (checks 2 and 3)', () => {
       charges: 1,
       refunds: 2,
     });
-    expect(await rows(`SELECT id FROM "EventTree" WHERE kind = 'private'`)).toEqual([]);
+    expect(
+      await rows(`SELECT id FROM "EventTree" WHERE kind = 'private' AND "plantKey" IS NOT NULL`)
+    ).toEqual([]);
   });
 
   // A second plant on another attempt key lands between this one's pre-charge check and its claim.
@@ -553,9 +599,11 @@ describe('planting (checks 2 and 3)', () => {
       charges: 1,
       refunds: 2,
     });
-    expect(await rows(`SELECT "plantKey" FROM "EventTree" WHERE kind = 'private'`)).toEqual([
-      { plantKey: 'other-key' },
-    ]);
+    expect(
+      await rows(
+        `SELECT "plantKey" FROM "EventTree" WHERE kind = 'private' AND "plantKey" IS NOT NULL`
+      )
+    ).toEqual([{ plantKey: 'other-key' }]);
   });
 
   it('refunds and refuses when the day filled up since the check', async () => {
@@ -653,7 +701,9 @@ describe('planting (checks 2 and 3)', () => {
 
       await expect(plant('k')).rejects.toThrow("can't hang ornaments");
       expect(owed()).toEqual([]);
-      expect(await rows(`SELECT id FROM "EventTree" WHERE kind = 'private'`)).toEqual([]);
+      expect(
+        await rows(`SELECT id FROM "EventTree" WHERE kind = 'private' AND "plantKey" IS NOT NULL`)
+      ).toEqual([]);
     });
 
     it('refunds a held charge when the event has closed (an UNAUTHORIZED refusal)', async () => {
@@ -664,6 +714,137 @@ describe('planting (checks 2 and 3)', () => {
       await expect(plant('k')).rejects.toThrow('The Tree Farm is closed');
       expect(owed()).toEqual([]);
     });
+  });
+});
+
+describe('the first private tree is free', () => {
+  const plant = (attemptId: string) => plantPrivateTree({ userId: SPONSOR, attemptId });
+  // "User" is not truncated between tests, and an eligibility case above mutes the sponsor.
+  beforeEach(() => h.pg.exec(`UPDATE "User" SET muted = false WHERE id = ${SPONSOR}`));
+  const charged = () =>
+    [...ledger.txs.values()]
+      .filter((t) => t.externalTransactionId.startsWith('treeFarmPlant:'))
+      .reduce((sum, t) => sum + t.amount, 0);
+
+  it('plants the first tree with no charge, and charges 100 for the next', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 2);
+    expect(await getPrivateTreePrice(SPONSOR)).toBe(0);
+    const first = await plant('a');
+    expect({ charges: ledger.charges, charged: charged() }).toEqual({ charges: 0, charged: 0 });
+    expect(await rows(`SELECT "plantKey" FROM "EventTree" WHERE id = ${first.id}`)).toEqual([
+      { plantKey: freePlantKey(SPONSOR, 'a') },
+    ]);
+    // A retry on the same key answers the same tree, still free.
+    expect(await plant('a')).toEqual(first);
+    expect(ledger.charges).toBe(0);
+
+    // The free tree did not ship: it gives back neither Buzz nor the free slot.
+    await h.pg.exec(`UPDATE "EventTree" SET status = 'failed' WHERE id = ${first.id}`);
+    await expect(refundPrivatePlants()).resolves.toEqual({ refunded: 0 });
+    expect(ledger.refunds).toBe(0);
+    expect(await getPrivateTreePrice(SPONSOR)).toBe(PRIVATE_TREE_PRICE);
+
+    const second = await plant('b');
+    expect({ charges: ledger.charges, charged: charged() }).toEqual({
+      charges: 1,
+      charged: PRIVATE_TREE_PRICE,
+    });
+
+    // The paid tree did not ship: its 100 comes back.
+    await h.pg.exec(`UPDATE "EventTree" SET status = 'failed' WHERE id = ${second.id}`);
+    await expect(refundPrivatePlants()).resolves.toEqual({ refunded: 1 });
+    const owed = [...ledger.txs.values()].filter(
+      (t) =>
+        t.externalTransactionId.startsWith('treeFarmPlant:') &&
+        !ledger.txs.has(`refund-${t.transactionId}`)
+    );
+    expect(owed).toEqual([]);
+  });
+
+  it('refunds a charge held at the old price, then plants the first tree free on a new key', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 2);
+    // Charged at 1000 before the price changed and never planted, so the client kept its key.
+    const held = `treeFarmPlant:${SPONSOR}:old:yellow`;
+    ledger.txs.set(held, {
+      transactionId: 'tx-old',
+      externalTransactionId: held,
+      from: SPONSOR,
+      amount: 1000,
+    });
+    // A 400, so the client drops the key and the next plant starts fresh.
+    await expect(plant('old')).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(ledger.txs.has('refund-tx-old')).toBe(true);
+
+    await plant('new');
+    expect(ledger.charges).toBe(0);
+  });
+
+  it('refunds a held charge a lagging read missed, once the free tree is planted', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 2);
+    const held = `treeFarmPlant:${SPONSOR}:lagged:yellow`;
+    ledger.txs.set(held, {
+      transactionId: 'tx-lagged',
+      externalTransactionId: held,
+      from: SPONSOR,
+      amount: 1000,
+    });
+    ledger.lagOnce = true;
+    await plant('lagged');
+    expect(ledger.txs.has('refund-tx-lagged')).toBe(true);
+    expect(ledger.charges).toBe(0);
+  });
+
+  it('refuses a muted player their free tree, with nothing planted or charged', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 2);
+    await h.pg.exec(`UPDATE "User" SET muted = true WHERE id = ${SPONSOR}`);
+    await expect(plant('muted')).rejects.toThrow("can't hang ornaments");
+    expect(ledger.charges).toBe(0);
+    expect(await rows(`SELECT id FROM "EventTree" WHERE kind = 'private'`)).toEqual([]);
+  });
+
+  // The one case the one-active-tree rule can't catch: another request's free tree is planted and
+  // already failed between this plant's price read and its claim.
+  it('refuses a second free tree when the first was planted and failed mid-flight', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 2);
+    ledger.onList = async () => {
+      ledger.onList = null;
+      await h.pg.exec(
+        `INSERT INTO "EventTree" (event, status, recipe, kind, "sponsorId", "plantKey")
+         VALUES ('${EVENT}', 'failed', 'test', 'private', ${SPONSOR}, '${freePlantKey(
+          SPONSOR,
+          'z'
+        )}')`
+      );
+    };
+    await expect(plant('x')).rejects.toThrow('Your free tree is already planted');
+    expect(ledger.charges).toBe(0);
+  });
+
+  it('refuses a plant at a price the player was not shown, before anything moves', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 2);
+    await plantedBefore(SPONSOR);
+    await expect(
+      plantPrivateTree({ userId: SPONSOR, attemptId: 'stale-tab', expectedPrice: 0 })
+    ).rejects.toThrow('The price of a tree has changed');
+    expect(ledger.charges).toBe(0);
+    await plantPrivateTree({ userId: SPONSOR, attemptId: 'fresh', expectedPrice: 100 });
+    expect(ledger.charges).toBe(1);
+  });
+
+  // Both pass the price read before either claims; the re-check under the player's lock refuses
+  // the second, before the one-active-tree rule would.
+  it('gives exactly one free tree to two plants at once', async () => {
+    await readyTrees(PRIVATE_PLANT_RESERVE + 3);
+    const results = await Promise.allSettled([plant('x'), plant('y')]);
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect((refused.reason as Error).message).toBe(
+      'Your free tree is already planted. Try again to plant another'
+    );
+    expect(ledger.charges).toBe(0);
+    expect(await rows(`SELECT count(*)::int AS n FROM "EventTree" WHERE kind = 'private'`)).toEqual(
+      [{ n: 1 }]
+    );
   });
 });
 

@@ -31,9 +31,8 @@ type routeCase struct {
 	Viewer struct {
 		ID int `json:"id"`
 	} `json:"viewer"`
-	Music   bool   `json:"music"`
-	Masking string `json:"masking"`
-	Prefs   struct {
+	Music bool `json:"music"`
+	Prefs struct {
 		Hidden    []int `json:"hidden"`
 		BlockedBy []int `json:"blockedBy"`
 		Blocked   []int `json:"blocked"`
@@ -144,8 +143,7 @@ func superjsonValue(t *testing.T, b []byte) any {
 }
 
 // Serve's answer is the real handler's, by value, for every served case; every NOT_FOUND is a named
-// hand-back. Masking on is the shipped lists' filter in internal/server's test; here, Serve is handed
-// no filter for those cases, so only the masking-off cases are compared by value.
+// hand-back, with the shipped lists' filter masking (every seeded comment is clean).
 func TestServeGolden(t *testing.T) {
 	statements, cases := loadRouteCases(t)
 	handBacks := map[string]string{
@@ -178,9 +176,6 @@ func TestServeGolden(t *testing.T) {
 			}
 			if goldenOwnerViews[c.Name] {
 				owners++
-			}
-			if c.Masking != "off" {
-				return
 			}
 			got, err := superjson.Serialize(v)
 			if err != nil {
@@ -249,7 +244,7 @@ func goldenRequest(t *testing.T, c routeCase) Request {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Request{Input: in, ViewerID: c.Viewer.ID, Music: c.Music, Now: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
+	return Request{Input: in, ViewerID: c.Viewer.ID, Music: c.Music, Mask: shippedMask(t), Now: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
 }
 
 // With the owner's view off (the default), each owner case is the ReasonOwnerView hand-back, after the

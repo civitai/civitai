@@ -27,6 +27,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/authhub"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/callerlimit"
 	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
 	"github.com/civitai/civitai/apps/feed-go/internal/chread"
 	"github.com/civitai/civitai/apps/feed-go/internal/chwrite"
@@ -87,6 +88,49 @@ func redisClient(rawURL string, cluster bool) (redis.UniversalClient, error) {
 		return nil, err
 	}
 	return redis.NewClient(opts), nil
+}
+
+// boundedCacheClient builds a client of the cache (from its URL) whose every round trip returns within
+// timeout: the shared client (redisClient) is built without ContextTimeoutEnabled, so go-redis sets its
+// socket deadlines from its read and write timeouts, never the context, and a round trip against a
+// stalled cache took the client's read timeout instead of the caller's bound. This one applies the
+// context deadline to socket I/O (ContextTimeoutEnabled), caps every timeout (dial, read, write, pool
+// wait) at timeout, and never retries. Each path that needs a hard bound gets its own; every other cache
+// read keeps the shared client's behaviour.
+func boundedCacheClient(rawURL string, cluster bool, timeout time.Duration) (redis.UniversalClient, error) {
+	if cluster {
+		opts, err := redis.ParseClusterURL(rawURL)
+		if err != nil {
+			return nil, err
+		}
+		opts.ContextTimeoutEnabled = true
+		opts.DialTimeout, opts.ReadTimeout, opts.WriteTimeout, opts.PoolTimeout = timeout, timeout, timeout, timeout
+		opts.MaxRetries = -1
+		return redis.NewClusterClient(opts), nil
+	}
+	opts, err := redis.ParseURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	opts.ContextTimeoutEnabled = true
+	opts.DialTimeout, opts.ReadTimeout, opts.WriteTimeout, opts.PoolTimeout = timeout, timeout, timeout, timeout
+	opts.MaxRetries = -1
+	return redis.NewClient(opts), nil
+}
+
+// writeBackClient is the hidden-preferences write-back's own client to the cache (hiddenprefs.Writer):
+// boundedCacheClient at the write-back's bound (hiddenprefs.DefaultWriteTimeout), so each lease, write
+// or release returns within it.
+func writeBackClient(rawURL string, cluster bool) (redis.UniversalClient, error) {
+	return boundedCacheClient(rawURL, cluster, hiddenprefs.DefaultWriteTimeout)
+}
+
+// callerLimitClient is the tRPC caller rate limit's own client to the cache (callerlimit.Limiter):
+// boundedCacheClient at TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS, so an enforcing count against a stalled
+// node returns (and admits the call uncounted) within the app's deadline, not the shared client's read
+// timeout.
+func callerLimitClient(cfg *config.Config) (redis.UniversalClient, error) {
+	return boundedCacheClient(cfg.RedisURL, cfg.RedisCluster, cfg.TRPCCallerLimitEnforceDeadline)
 }
 
 // missCompute is how hydration answers the misses of the caches Node fills on read
@@ -203,51 +247,16 @@ func dedicatedMetricsReader(cfg *config.Config, tracer chread.Tracer) (hydrate.C
 	return c, nil
 }
 
-// searchProfanityFlag is the Flipt flag profaneSearchCheck reads (FLIPT_FEATURE_FLAGS
-// .PROFANITY_MANAGED_LIST): on, the moderators' managed block list; off, the shipped one.
-const searchProfanityFlag = "profanity-managed-list"
-
-// searchProfanityFlagMaxStale bounds how long the flag's last good read stands through failed reads.
-const searchProfanityFlagMaxStale = 3 * flipt.RefreshInterval
-
 // searchProfanityChecker is the site-search profanity check (internal/profanity): the lists Node
-// reads, from the same cache-cluster keys, and the flag read in the background like the other
-// switches. Without FLIPT_URL there is no flag to read, and every SFW-site query with text is handed
-// back (`unproven`/`unconfigured`), as before the check was ported.
-func searchProfanityChecker(ctx context.Context, cfg *config.Config, sc config.SiteSearch, cache redis.UniversalClient, reg prometheus.Registerer, log *slog.Logger) (*profanity.Checker, error) {
+// reads, from the same cache-cluster keys.
+func searchProfanityChecker(cfg *config.Config, sc config.SiteSearch, cache redis.UniversalClient, reg prometheus.Registerer) (*profanity.Checker, error) {
 	data, err := profanity.Shipped()
 	if err != nil {
 		return nil, err
 	}
 	// FEED_GO_SEARCH_PROFANITY_UNICODE: decide text past ASCII too, rather than hand it back.
-	c := &profanity.Checker{Data: data, Redis: cache, Prefix: cfg.CacheKeyPrefix, Verdicts: profanity.NewMetrics(reg),
-		Unicode: sc.ProfanityUnicode}
-	if cfg.FliptURL == "" {
-		log.Info("site-search profanity check: no FLIPT_URL, every SFW-site query with text is handed back")
-		return c, nil
-	}
-	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
-	if err != nil {
-		return nil, err
-	}
-	sw := flipt.NewSwitch(func(ctx context.Context) (bool, error) { return fc.Boolean(ctx, searchProfanityFlag) })
-	var lastLog time.Time
-	sw.OnError = func(err error) {
-		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
-			lastLog = now
-			log.Warn("flag read failed; the last good value holds", "flag", searchProfanityFlag, "err", err)
-		}
-	}
-	sw.OnStale = func(age time.Duration) {
-		log.Error("flag unread past its staleness bound; SFW-site search text is handed back", "flag", searchProfanityFlag,
-			"since_last_good", age.Round(time.Second).String())
-	}
-	// Past three missed refreshes the last good value is no longer taken as Node's: the flag picks the
-	// lists, so an unconfirmed state hands back (unproven) rather than enforce lists Node may have left.
-	sw.MaxStale = searchProfanityFlagMaxStale
-	sw.Start(ctx)
-	c.Flag = sw
-	return c, nil
+	return &profanity.Checker{Data: data, Redis: cache, Prefix: cfg.CacheKeyPrefix, Verdicts: profanity.NewMetrics(reg),
+		Unicode: sc.ProfanityUnicode}, nil
 }
 
 // searchPassthroughFlag is the Flipt flag the Node app's `/api/search/*` passed a response through
@@ -535,6 +544,16 @@ func remixHostsWriter(cfg *config.Config, cache redis.UniversalClient) redis.Uni
 	return cache
 }
 
+// remixVisibilityTierKey is the key the remix-gallery visibility reads the owner's cap tier under:
+// TIER_METADATA_KEY as config reads it with FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER on, else ""
+// (no tier read: an answer the tier would change is handed back).
+func remixVisibilityTierKey(cfg *config.Config) string {
+	if !cfg.RemixGalleryVisibilityReadTier {
+		return ""
+	}
+	return cfg.TierMetadataKey
+}
+
 // flagReader reads one per-viewer Flipt flag from FLIPT_URL (nil without it). Answers are cached per
 // viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
 func flagReader(cfg *config.Config, key string) (server.UserFlagReader, error) {
@@ -567,6 +586,42 @@ func musicReader(cfg *config.Config) (server.UserFlagReader, error) {
 // lastUsedMaxConns bounds the pool the lastUsedAt writes use (auth.MaxLastUsedInFlight bounds the
 // writes themselves; a write waits for a connection inside its own timeout).
 const lastUsedMaxConns = 2
+
+// oauthAuditMaxConns bounds the pool the external-OAuth scope-usage audit rows use
+// (server.MaxOAuthAuditInFlight bounds the inserts themselves; an insert waits for a connection inside
+// its own timeout). Its own pool, never the lastUsedAt write's: a burst of OAuth calls holding the
+// lastUsedAt pool's connections would stall those writes until auth.MaxLastUsedInFlight is reached, and
+// then every API-key request on every route due a write would fall back (`bearer-last-used-busy`).
+const oauthAuditMaxConns = 2
+
+// openWritePool opens a pool of at most maxConns connections on the API-key write database url,
+// traced with tp when set. Connections open lazily, on the first write.
+func openWritePool(ctx context.Context, url string, maxConns int, tp *tracing.Provider) (*pgxpool.Pool, error) {
+	pc, err := dbpool.Config(url, dbpool.Settings{MaxConns: maxConns})
+	if err != nil {
+		return nil, err
+	}
+	if tp != nil {
+		pc.ConnConfig.Tracer = tracing.PgxTracer{Tracer: tp.Tracer}
+	}
+	return pgxpool.NewWithConfig(ctx, pc)
+}
+
+// wireOAuthAudit gives srv the external-OAuth scope-usage audit row's writer (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE)
+// when the switch is on and the lastUsedAt write is wired (lastUsed non-nil: never in eval mode nor with a
+// frozen clock): a pool of its own on FEED_GO_API_KEY_WRITE_DATABASE_URL (oauthAuditMaxConns), opened only
+// then. It returns that pool for the caller to close (nil: none opened).
+func wireOAuthAudit(ctx context.Context, cfg *config.Config, srv *server.Server, lastUsed auth.Execer, tp *tracing.Provider) (*pgxpool.Pool, error) {
+	if !cfg.InfiniteOAuthAuditWrite || lastUsed == nil {
+		return nil, nil
+	}
+	p, err := openWritePool(ctx, cfg.APIKeyWriteDatabaseURL, oauthAuditMaxConns, tp)
+	if err != nil {
+		return nil, err
+	}
+	srv.OAuthAudit = p
+	return p, nil
+}
 
 // lastUsedOn is whether run() opens the lastUsedAt write pool: FEED_GO_BEARER_LAST_USED_WRITE on, and
 // never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and a
@@ -643,6 +698,91 @@ func wirePersonalKeyAuth(ctx context.Context, cfg *config.Config, r *auth.Resolv
 	return true, nil
 }
 
+// wireKeyThrottle is the failed-API-key-authentication throttle (auth.KeyThrottle) on the cache cluster
+// (cache, under prefix), with the app's limits (cfg.APIKeyAuth*), counted in metrics (seeded at 0) and
+// read behind auth.APIKeyAuthThrottleFlag in the background: nil unless r resolves API keys and
+// FLIPT_URL is set, and never in eval mode nor with a frozen clock (its requests are replays, and the
+// window must be the wall clock's). The flag is the only switch, as in the app: off (its default), the
+// throttle makes no Redis call. Flag read failures are logged at most once a minute; a failed read
+// keeps the last good value for flipt.DefaultMaxStale, then reads off.
+func wireKeyThrottle(ctx context.Context, cfg *config.Config, r *auth.Resolver, cache redis.UniversalClient, prefix string, metrics *server.Metrics, log *slog.Logger) (*auth.KeyThrottle, error) {
+	if r == nil || r.APIKeys == nil || cache == nil || cfg.FliptURL == "" || cfg.Eval.Mode || !cfg.Eval.Now.IsZero() {
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return nil, err
+	}
+	sw := flipt.NewVariantSwitch(func(ctx context.Context) (string, error) { return fc.Variant(ctx, auth.APIKeyAuthThrottleFlag) })
+	var lastLog time.Time
+	sw.OnError = func(err error) {
+		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+			lastLog = now
+			log.Warn("flag read failed; the last good value holds", "flag", auth.APIKeyAuthThrottleFlag, "err", err)
+		}
+	}
+	sw.Start(ctx)
+	metrics.SeedAPIKeyAuthThrottle()
+	return &auth.KeyThrottle{
+		Redis: cache, Prefix: prefix, Mode: sw.Value,
+		IPThreshold: cfg.APIKeyAuthIPThreshold, NetThreshold: cfg.APIKeyAuthNetThreshold,
+		Window: cfg.APIKeyAuthWindow, Cooldown: cfg.APIKeyAuthCooldown,
+		Failure: metrics.CountAPIKeyAuthFailure, Throttled: metrics.CountAPIKeyAuthThrottled,
+		Error: metrics.CountAPIKeyAuthThrottleError, Log: log,
+	}, nil
+}
+
+// callerLimitFlagSwitch is the caller limit's flag switch over read, with KeepLastGood.
+func callerLimitFlagSwitch(read func(context.Context) (flipt.VariantDetail, error)) *flipt.VariantSwitch {
+	sw := flipt.NewVariantDetailSwitch(read)
+	sw.KeepLastGood = true
+	return sw
+}
+
+// wireCallerLimit is the signed-in tRPC caller rate limit (server.CallerLimit) on the cache cluster
+// (cache: its own bounded client, callerLimitClient; under prefix), counted in metrics (seeded at 0), in
+// FEED_GO_TRPC_CALLER_LIMIT's mode: off (nil), log (log-only, the flag never read), flag (callerlimit.Flag
+// read in the background; FLIPT_URL required, else an error). Never in eval mode nor with a frozen clock
+// (its requests are replays, and the windows must be the wall clock's). Flag read failures are logged at
+// most once a minute.
+func wireCallerLimit(ctx context.Context, cfg *config.Config, cache redis.UniversalClient, prefix string, metrics *server.Metrics, log *slog.Logger) (*server.CallerLimit, error) {
+	if cfg.TRPCCallerLimit == config.CallerLimitOff || cfg.TRPCCallerLimit == "" || cache == nil || cfg.Eval.Mode || !cfg.Eval.Now.IsZero() {
+		return nil, nil
+	}
+	cl := &server.CallerLimit{
+		Limiter: &callerlimit.Limiter{Redis: cache, Prefix: prefix, EnforceDeadline: cfg.TRPCCallerLimitEnforceDeadline, Log: log},
+		Count:   metrics.CountTRPCCallerLimit,
+	}
+	switch cfg.TRPCCallerLimit {
+	case config.CallerLimitLog:
+		cl.LogOnly = true
+	case config.CallerLimitFlag:
+		if cfg.FliptURL == "" {
+			return nil, errors.New("FEED_GO_TRPC_CALLER_LIMIT=flag needs FLIPT_URL")
+		}
+		fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+		if err != nil {
+			return nil, err
+		}
+		sw := callerLimitFlagSwitch(func(ctx context.Context) (flipt.VariantDetail, error) {
+			return fc.VariantDetail(ctx, callerlimit.Flag)
+		})
+		var lastLog time.Time
+		sw.OnError = func(err error) {
+			if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+				lastLog = now
+				log.Warn("flag read failed; the last good value holds", "flag", callerlimit.Flag, "err", err)
+			}
+		}
+		sw.Start(ctx)
+		cl.Flag = sw.Detail
+	default:
+		return nil, fmt.Errorf("FEED_GO_TRPC_CALLER_LIMIT %q: want off, log or flag", cfg.TRPCCallerLimit)
+	}
+	metrics.SeedTRPCCallerLimit()
+	return cl, nil
+}
+
 // keyMissFillOn is whether apiKeys wires the principal-cache miss fill: FEED_GO_BEARER_KEY_MISS_FILL
 // on, and never in eval mode nor with a frozen clock (FEED_GO_EVAL_NOW): its requests are replays, and
 // a fill would read the primary and write the app's live cache at a frozen now.
@@ -696,6 +836,12 @@ func apiKeyHubByID(cfg *config.Config) *authhub.ByID {
 // allowlist (e.g. metrics,tag-ids) never opens it.
 func opensPrimary(cfg *config.Config) bool {
 	return cfg.OpensPrimary()
+}
+
+// hiddenPrefsWritesBack is whether the hidden-preferences fill writes back: the switch, never in eval
+// mode or with a frozen clock (as the other cache writers).
+func hiddenPrefsWritesBack(cfg *config.Config) bool {
+	return cfg.HiddenPrefsFieldMissWriteBack && !cfg.Eval.Mode && cfg.Eval.Now.IsZero()
 }
 
 // primaryPoolConfig bounds the primary pool at FEED_GO_PRIMARY_MAX_CONNS (default 4): the
@@ -766,6 +912,19 @@ func run(log *slog.Logger) error {
 	defer func() { _ = cache.Close() }()
 	if tp != nil {
 		cache.AddHook(tracing.RedisHook{Tracer: tp.Tracer, Client: "cache"})
+	}
+	// The hidden-preferences write-back's own bounded client (writeBackClient), only when it is on.
+	var hiddenPrefsWriter hiddenprefs.Writer
+	if hiddenPrefsWritesBack(cfg) {
+		wb, err := writeBackClient(cfg.RedisURL, cfg.RedisCluster)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = wb.Close() }()
+		if tp != nil {
+			wb.AddHook(tracing.RedisHook{Tracer: tp.Tracer, Client: "cache"})
+		}
+		hiddenPrefsWriter = wb
 	}
 	// The system redis is a primary/replica set, never a cluster: through its Sentinels when
 	// REDIS_SYS_SENTINELS is set, else the single REDIS_SYS_URL connection (internal/sysredis).
@@ -953,14 +1112,7 @@ func run(log *slog.Logger) error {
 	// The hourly API-key lastUsedAt write (FEED_GO_BEARER_LAST_USED_WRITE), through its own pool.
 	var lastUsed auth.Execer
 	if lastUsedOn(cfg) && resolver.APIKeys != nil {
-		lastUsedCfg, err := dbpool.Config(cfg.APIKeyWriteDatabaseURL, dbpool.Settings{MaxConns: lastUsedMaxConns})
-		if err != nil {
-			return err
-		}
-		if tp != nil {
-			lastUsedCfg.ConnConfig.Tracer = tracing.PgxTracer{Tracer: tp.Tracer}
-		}
-		lastUsedPool, err := pgxpool.NewWithConfig(ctx, lastUsedCfg)
+		lastUsedPool, err := openWritePool(ctx, cfg.APIKeyWriteDatabaseURL, lastUsedMaxConns, tp)
 		if err != nil {
 			return err
 		}
@@ -1164,6 +1316,9 @@ func run(log *slog.Logger) error {
 		Prefs:      &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 		Gates:      &modelfeed.SysGateRules{Sys: sys},
 		Promotions: feed.ParsePromotionAudience(cfg.CreatorPromotion),
+		// A Wildcards card's visible System wildcard set, on the replica (read only with the viewer's
+		// `wildcards` flag on: Server.WildcardsReader).
+		WildcardSets: &modelfeed.ReplicaWildcardSets{DB: models.DB},
 	}
 	// The REST /api/v1/models shadows read the replica and the caches (read-only) the same way.
 	mc := config.LoadV1Models()
@@ -1348,7 +1503,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	searchDeps := &server.SearchDeps{Rate: cache, KeyPrefix: cfg.CacheKeyPrefix}
-	searchProfanity, err := searchProfanityChecker(ctx, cfg, sc, cache, reg, log)
+	searchProfanity, err := searchProfanityChecker(cfg, sc, cache, reg)
 	if err != nil {
 		return err
 	}
@@ -1413,6 +1568,10 @@ func run(log *slog.Logger) error {
 		log.Warn("hand-back off: these public routes answer a request they do not compute with a 503, never the Node app",
 			"FEED_GO_HANDBACK_OFF", cfg.HandBackOff)
 	}
+	wildcards, err := flagReader(cfg, server.WildcardsFlag)
+	if err != nil {
+		return err
+	}
 	storylinesFlag, err := flagReader(cfg, server.StorylinesFlag)
 	if err != nil {
 		return err
@@ -1465,6 +1624,9 @@ func run(log *slog.Logger) error {
 			BlockedBy: &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK: a looked-up miss written back as Node writes it.
 			HostsWriter: remixHostsWriter(cfg, cache),
+			// FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER: the space owner's cap tier read under
+			// TIER_METADATA_KEY (from the same config the Node app reads); off, no tier is read.
+			TierKey: remixVisibilityTierKey(cfg),
 			// FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER: the host's owner answered (one more replica
 			// read, their listable pending count); off, handed back.
 			ServeOwnerView: cfg.RemixGalleryVisibilityServeOwner,
@@ -1499,8 +1661,7 @@ func run(log *slog.Logger) error {
 			ServeOwnerView: cfg.CommentSectionServeOwnerView,
 		},
 		ServeCommentSection: cfg.ServeCommentSection,
-		// The comment masking filter: the site-search check's lists and its `profanity-managed-list`
-		// switch, the ones maskProfanityInHtml reads.
+		// The comment masking filter: the site-search check's lists, the ones maskProfanityInHtml reads.
 		CommentProfanity: searchProfanity,
 		// user.getCreator reads the creator-card cache entry only, never writes it (a miss is handed back).
 		UserCreator:      &usercreator.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
@@ -1571,8 +1732,15 @@ func run(log *slog.Logger) error {
 		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
 		UserCreatorServeSSR: cfg.UserCreatorServeSSR,
 		// FEED_GO_HIDDEN_PREFS_SERVE_SSR: a page's hiddenPreferences.getHidden prefetch, read from the
-		// viewer's hidden-preferences hash and the moderated-tags entry, never written.
-		HiddenPrefs:         &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		// viewer's hidden-preferences hash and the moderated-tags entry. With
+		// FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS a missing field is read as Node fills it: the replica,
+		// and the primary for the block lists (nil when it is not opened: such a miss still hands back);
+		// nothing is written. FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK writes those fields back into the
+		// hash, through a lease, on its own bounded client (never in eval mode or with a frozen clock).
+		HiddenPrefs: &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix,
+			FillMisses: cfg.HiddenPrefsServeFieldMiss, Replica: pool, Primary: primary,
+			WriteBack: hiddenPrefsWriter != nil, Writer: hiddenPrefsWriter,
+			Observe: metrics.ObserveHiddenPrefsFill, ObserveFillLatency: metrics.ObserveHiddenPrefsFillLatency},
 		HiddenPrefsServeSSR: cfg.HiddenPrefsServeSSR,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
@@ -1699,9 +1867,15 @@ func run(log *slog.Logger) error {
 		// FEED_GO_V1_ANSWER_UNKNOWN_KEY: an API key with no ApiKey row, signed out on the three v1 routes.
 		V1AnswerUnknownKey: mc.AnswerUnknownKey,
 		Associated:         associated,
-		Search:             searchDeps,
-		SearchProfanity:    searchProfanity,
-		ServeSearch:        sc.Serve,
+		// FEED_GO_SERVE_ASSOCIATED: model.getAssociatedResourcesCardData's public route; the `wildcards`
+		// flag per viewer for a Wildcards card (nil without FLIPT_URL: such a card is handed back).
+		ServeAssociated: cfg.ServeAssociated,
+		// FEED_GO_SERVE_ASSOCIATED_SIGNED_IN: off, a request with a session is handed back (signed-out first).
+		ServeAssociatedSignedIn: cfg.ServeAssociatedSignedIn,
+		WildcardsReader:         wildcards,
+		Search:                  searchDeps,
+		SearchProfanity:         searchProfanity,
+		ServeSearch:             sc.Serve,
 		// FEED_GO_SEARCH_SERVE_PROFANITY: the SFW site's profanity refusal (422) written here.
 		SearchServeProfanity: sc.ServeProfanity,
 		// FEED_GO_SEARCH_ANSWER_METHOD: the route's 405 and CORS preflight written here.
@@ -1838,6 +2012,19 @@ func run(log *slog.Logger) error {
 				endpoint, strings.Join(server.ParityEndpoints, ", "))
 		}
 	}
+	// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE: the external-OAuth scope-usage audit row, through a write pool of
+	// its own (wireOAuthAudit), opened only with the lastUsedAt write (not in eval mode, nor with a frozen clock).
+	oauthAuditPool, err := wireOAuthAudit(ctx, cfg, srv, lastUsed, tp)
+	if err != nil {
+		return err
+	}
+	if oauthAuditPool != nil {
+		defer oauthAuditPool.Close()
+		// Deferred after the pool's close, so it runs first: the rows in flight finish before it closes.
+		defer srv.WaitOAuthAudit()
+	}
+	log.Info("oauth scope-usage audit write", "FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", cfg.InfiniteOAuthAuditWrite,
+		"active", srv.OAuthAudit != nil)
 	srv.Parity = newServeParity(cfg.ServeParityRate, cfg.ServeParityRates, parityTarget, parityV1Target, prop)
 	log.Info("serve-side parity", "FEED_GO_SERVE_PARITY_SAMPLE_RATE", cfg.ServeParityRate,
 		"FEED_GO_SERVE_PARITY_ENDPOINT_RATES", cfg.ServeParityRates, "on", srv.Parity != nil,
@@ -1850,6 +2037,48 @@ func run(log *slog.Logger) error {
 	log.Info("serve-side parity, /api/v1/images", "FEED_GO_SERVE_PARITY_V1_IMAGES", mc.ParityImages,
 		"on", srv.Parity != nil && srv.Parity.V1ImagesUpstream != nil)
 
+	// The failed-API-key-authentication throttle, behind the app's Flipt flag (before PublicMux, which
+	// puts it in front of every public route).
+	kt, err := wireKeyThrottle(ctx, cfg, resolver, cache, cfg.CacheKeyPrefix, metrics, log)
+	if err != nil {
+		return err
+	}
+	srv.KeyThrottle = kt
+	log.Info("api key auth throttle", "flag", auth.APIKeyAuthThrottleFlag, "active", kt != nil, "eval_mode", cfg.Eval.Mode,
+		"API_KEY_AUTH_FAILURE_IP_THRESHOLD", cfg.APIKeyAuthIPThreshold,
+		"API_KEY_AUTH_FAILURE_NET_THRESHOLD", cfg.APIKeyAuthNetThreshold,
+		"API_KEY_AUTH_FAILURE_WINDOW_SECONDS", int(cfg.APIKeyAuthWindow.Seconds()),
+		"API_KEY_AUTH_FAILURE_COOLDOWN_SECONDS", int(cfg.APIKeyAuthCooldown.Seconds()))
+	if kt != nil {
+		// Deferred: the recordings in flight finish (each call is bounded) before the cache client closes.
+		defer kt.Wait()
+	}
+	// The signed-in tRPC caller rate limit, behind FEED_GO_TRPC_CALLER_LIMIT and the app's Flipt flag
+	// (before PublicMux, which puts it on every public tRPC route).
+	// Its own bounded client (callerLimitClient), only when the switch is on.
+	var clCache redis.UniversalClient
+	if cfg.TRPCCallerLimit != config.CallerLimitOff && !cfg.Eval.Mode && cfg.Eval.Now.IsZero() {
+		clc, err := callerLimitClient(cfg)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = clc.Close() }()
+		if tp != nil {
+			clc.AddHook(tracing.RedisHook{Tracer: tp.Tracer, Client: "cache"})
+		}
+		clCache = clc
+	}
+	cl, err := wireCallerLimit(ctx, cfg, clCache, cfg.CacheKeyPrefix, metrics, log)
+	if err != nil {
+		return err
+	}
+	srv.CallerLimit = cl
+	log.Info("trpc caller limit", "FEED_GO_TRPC_CALLER_LIMIT", cfg.TRPCCallerLimit, "flag", callerlimit.Flag, "active", cl != nil,
+		"eval_mode", cfg.Eval.Mode, "TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS", cfg.TRPCCallerLimitEnforceDeadline.Milliseconds())
+	if cl != nil {
+		// Deferred: the counts and refunds in flight finish (each call is bounded) before the cache client closes.
+		defer cl.Wait()
+	}
 	public := server.PublicMux(srv)
 	log.Info("public image.getImagesAsPostsInfinite ports",
 		"FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", cfg.GalleryServeInputScheduled,
@@ -1870,7 +2099,9 @@ func run(log *slog.Logger) error {
 		"FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", cfg.CommentSectionServeOwnerView)
 	log.Info("public user.getCreator", "FEED_GO_SERVE_USER_CREATOR", cfg.ServeUserCreator,
 		"FEED_GO_USER_CREATOR_SERVE_SSR", cfg.UserCreatorServeSSR)
-	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR)
+	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR,
+		"FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", cfg.HiddenPrefsServeFieldMiss, "block_list_fill_primary", primary != nil,
+		"FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", cfg.HiddenPrefsFieldMissWriteBack, "writeback_active", hiddenPrefsWritesBack(cfg))
 	log.Info("public model.getActiveSales", "FEED_GO_SERVE_ACTIVE_SALES", cfg.ServeActiveSales)
 	log.Info("public storyline.getForPosts", "FEED_GO_SERVE_STORYLINE_POSTS", cfg.ServeStorylinePosts,
 		"storylines_flag_read", storylinesFlag != nil)
@@ -1878,6 +2109,8 @@ func run(log *slog.Logger) error {
 	log.Info("public tag.getVotableTags", "FEED_GO_SERVE_VOTABLE_TAGS", cfg.ServeVotableTags, "flag_read", music != nil)
 	log.Info("public user.getEngagedModelsByIds", "FEED_GO_SERVE_ENGAGED_MODELS", cfg.ServeEngagedModels)
 	log.Info("public modelVersion.donationGoal", "FEED_GO_SERVE_DONATION_GOAL", cfg.ServeDonationGoal)
+	log.Info("public model.getAssociatedResourcesCardData", "FEED_GO_SERVE_ASSOCIATED", cfg.ServeAssociated,
+		"FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", cfg.ServeAssociatedSignedIn, "wildcards_flag_read", wildcards != nil)
 	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil,
 		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy)
 	log.Info("public placement.getSpace", "FEED_GO_SERVE_PLACEMENT_SPACE", cfg.ServePlacementSpace,
@@ -1952,6 +2185,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", cfg.InfiniteServeCredentialPaths,
 		"FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY", cfg.InfiniteAnswerUnknownKey,
 		"FEED_GO_INFINITE_SERVE_OAUTH_KEY", cfg.InfiniteServeOAuthKey,
+		"FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", cfg.InfiniteOAuthAuditWrite,
 		"FEED_GO_GETALL_SERVE_CREDENTIAL", cfg.GetAllServeCredential,
 		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", cfg.InfiniteServeIncludeMetaSelect,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)

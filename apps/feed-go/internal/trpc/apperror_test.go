@@ -112,3 +112,16 @@ func TestWriteAppErrorServerFaultClientSafe(t *testing.T) {
 		t.Errorf("refs %v, want two distinct", refs)
 	}
 }
+
+// A batch of one call refused with TOO_MANY_REQUESTS and rate-limit meta: tRPC v11's JSON batch answer
+// (an array of the one call's error element, the call's own status) with WriteAppError's headers.
+func TestWriteBatchAppError(t *testing.T) {
+	w := httptest.NewRecorder()
+	WriteBatchAppError(w, "image.getInfinite", &Error{Code: "TOO_MANY_REQUESTS", HTTPStatus: http.StatusTooManyRequests,
+		Message: "slow down", RateLimit: &RateLimitMeta{RetryAfterSeconds: 7, RetryAt: "2027-01-15T08:01:00.000Z"}})
+	const want = `[{"error":{"json":{"message":"slow down","code":-32029,"data":{"code":"TOO_MANY_REQUESTS","httpStatus":429,"path":"image.getInfinite","rateLimit":{"retryAfterSeconds":7,"retryAt":"2027-01-15T08:01:00.000Z"}}}}}]`
+	if w.Code != http.StatusTooManyRequests || w.Body.String() != want || w.Header().Get("Content-Type") != "application/json" ||
+		w.Header().Get("Vary") != Vary || w.Header().Get("Cache-Control") == "" {
+		t.Fatalf("%d %s %v\nwant 429 %s", w.Code, w.Body.String(), w.Header(), want)
+	}
+}

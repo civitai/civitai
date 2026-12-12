@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as StorageImportGrantService from '~/server/services/apps/storage-import-grant.service';
 
 /**
@@ -11,9 +11,14 @@ import type * as StorageImportGrantService from '~/server/services/apps/storage-
  * `storage-import-grant.sql.behavior.test.ts`); `resolveDeclaredImports` stays real.
  */
 
-const { mockIsAppBlocksEnabled, recordImports } = vi.hoisted(() => ({
+const { mockIsAppBlocksEnabled, recordImports, brake } = vi.hoisted(() => ({
   mockIsAppBlocksEnabled: vi.fn(async () => true),
   recordImports: vi.fn(async () => undefined),
+  brake: vi.fn(async () => true),
+}));
+vi.mock('~/server/flipt/client', async (orig) => ({
+  ...(await orig<object>()),
+  readFliptBoolean: brake,
 }));
 
 vi.mock('~/server/services/block-registry.service', () => ({
@@ -69,6 +74,7 @@ import { blocksRouter } from '../blocks.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
 redisMock.redis.set.mockImplementation(async () => undefined);
 
 const IMPORT = 'apps:storage:import';
@@ -199,5 +205,56 @@ describe('blocks.grantScopes records the imports the viewer was shown', () => {
     });
     expect(recordImports).not.toHaveBeenCalled();
     expect(grantRow.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('blocks.grantScopes while viewing as another user', () => {
+  const MOD = 5;
+  const STAFF = 900;
+  const as = (userId: number, impersonatedBy = MOD) =>
+    blocksRouter.createCaller({
+      ...consentCtx(userId),
+      impersonatedBy,
+      impExp: Date.now() + 30 * 60_000,
+      impId: 'imp-1',
+    } as never);
+  const ask = { appBlockId: 'apb_staff', scopes: ['apps:storage'], buzzBudgetPerDay: 500 };
+
+  beforeEach(() => {
+    envMock.set({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [STAFF] });
+    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue({ app: { userId: STAFF } } as never);
+    dbMock.dbWrite.$executeRaw.mockResolvedValue(1 as never);
+    redisMock.redis.set.mockClear();
+  });
+  afterEach(() => envMock.reset());
+
+  it('an account off the staff list is refused, and nothing is written', async () => {
+    await expect(as(7421).grantScopes(ask)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: "App permissions can't be changed while impersonating",
+    });
+    expect(redisMock.redis.set).not.toHaveBeenCalled();
+    expect(grantRow.create).not.toHaveBeenCalled();
+  });
+
+  it('a staff pair is granted for this session only: no consent or grant row is written', async () => {
+    await expect(as(STAFF).grantScopes(ask)).resolves.toEqual({
+      ok: true,
+      granted: ['apps:storage'],
+      buzzBudgetPerDay: 500,
+    });
+    expect(redisMock.redis.set).toHaveBeenCalledTimes(1);
+    expect(grantRow.create).not.toHaveBeenCalled();
+    expect(grantRow.update).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.appUserScopeGrant.upsert).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.oauthConsent.upsert).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.oauthConsent.create).not.toHaveBeenCalled();
+  });
+
+  it('…and a scope outside the approved manifest is still dropped first', async () => {
+    await expect(
+      as(STAFF).grantScopes({ ...ask, scopes: ['ai:write:budgeted'] })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(redisMock.redis.set).not.toHaveBeenCalled();
   });
 });

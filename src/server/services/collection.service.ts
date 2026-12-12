@@ -1,3 +1,4 @@
+import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
   assertNotImpersonating,
@@ -4047,6 +4048,33 @@ const findFeeChallenge = (collectionId: number) =>
     select: { id: true, entryFee: true, buzzType: true },
   });
 
+/**
+ * Refuses, with the entry save's own message, a member whose balance cannot cover the entry fee
+ * for `imageIds`, plus `spentFirst` when that is charged to the same account before the save.
+ * Writes and charges nothing; the save still charges, and decides a balance that drops in between.
+ */
+export const assertCanPayContestEntryFee = async ({
+  collectionId,
+  userId,
+  imageIds,
+  spentFirst,
+}: {
+  collectionId: number;
+  userId: number;
+  imageIds: number[];
+  spentFirst?: { amount: number; spendType: BuzzSpendType };
+}) => {
+  if (imageIds.length === 0) return;
+  const feeChallenge = await findFeeChallenge(collectionId);
+  if (!feeChallenge || feeChallenge.entryFee <= 0) return;
+  const accountType = feeChallenge.buzzType === 'green' ? 'green' : 'yellow';
+  const { getUserBuzzAccount } = await import('~/server/services/buzz.service');
+  const [account] = await getUserBuzzAccount({ accountId: userId, accountType });
+  const alsoSpent = spentFirst?.spendType === accountType ? spentFirst.amount : 0;
+  if ((account?.balance ?? 0) < feeChallenge.entryFee * imageIds.length + alsoSpent)
+    throw throwInsufficientFundsError('You do not have enough Buzz to pay the entry fee.');
+};
+
 // Charge the active user-challenge entry fee for `imageIds` on this collection, if any.
 // Idempotent per (challenge, image) — see chargeEntryFees. No-op for empty input or collections
 // without an Active fee challenge. Returns the paid/unpaid partition when a charge ran; entry
@@ -4176,12 +4204,16 @@ export const validateContestCollectionEntry = async ({
     if (blocked) throw throwBadRequestError('This challenge is not available.');
   }
 
-  // No moderator exception: no one but the uploader would see the entry in the contest.
   if (imageIds.length > 0) {
     const entryImages = await dbRead.image.findMany({
       where: { id: { in: imageIds } },
-      select: { nsfwLevel: true, modelRestricted: true },
+      select: { userId: true, nsfwLevel: true, modelRestricted: true },
     });
+    // Runs before this function charges the entry fee; a refusal after the charge keeps the fee.
+    if (!isModerator && entryImages.some((image) => image.userId !== userId)) {
+      throw throwBadRequestError('You can only submit your own images to a contest.');
+    }
+    // No moderator exception: no one but the uploader would see the entry in the contest.
     if (entryImages.some(isRestrictedImage)) {
       throw throwBadRequestError(
         `This image can't be entered: ${RESTRICTED_IMAGE_REASON}. Please enter a different image.`

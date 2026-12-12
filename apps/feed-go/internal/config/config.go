@@ -133,6 +133,10 @@ type Config struct {
 	// is the `remix-gallery-visibility-off` fallback, proxied to the Node app unchanged; on, the primary
 	// pool (DATABASE_URL) is opened for the reads Node sends to the primary.
 	RemixGalleryServeVisibility bool
+	// RemixGalleryVisibilityReadTier is FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER (default off): read the
+	// space owner's cap tier under TierMetadataKey, as Node's getCapTierViaKysely does, instead of handing
+	// back an answer the tier would change (`remix-visibility-tier`; DESIGN.md §25).
+	RemixGalleryVisibilityReadTier bool
 	// RemixGalleryVisibilityServeOwner is FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER (default off): answer
 	// the host's owner on the visibility (their listable pending count, the ceiling their gallery accepts;
 	// DESIGN.md §25). Off, the owner is the `remix-visibility-owner` fallback.
@@ -190,6 +194,15 @@ type Config struct {
 	// `image.getGenerationData` on the public route (DESIGN.md §36). Off, every request there is the
 	// `generation-data-off` fallback, proxied to the Node app unchanged.
 	ServeGenerationData bool
+	// ServeAssociated is FEED_GO_SERVE_ASSOCIATED (default off): compute
+	// `model.getAssociatedResourcesCardData` on the public route (DESIGN.md §17). Off, every request
+	// there is the `model-associated-off` fallback, proxied to the Node app unchanged; the shadow runs
+	// either way.
+	ServeAssociated bool
+	// ServeAssociatedSignedIn is FEED_GO_SERVE_ASSOCIATED_SIGNED_IN (default off): with ServeAssociated,
+	// compute requests with a session too (DESIGN.md §17.5). Off, those are the
+	// `model-associated-signed-in` hand-back.
+	ServeAssociatedSignedIn bool
 	// GenerationDataResourcesLookup is FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP (default off): with
 	// ServeGenerationData, look an image-resources miss up on the replica as imageResourcesCache's
 	// lookupFn does (hydrate.ImageResourceLookup: only while image-resource-use-write reads off, for a
@@ -223,6 +236,20 @@ type Config struct {
 	// `hiddenPreferences.getHidden` prefetch on the internal SSR serve endpoint (DESIGN.md §27). Off,
 	// every request there is the `hidden-prefs-ssr-off` hand-back and the page runs Node's resolver.
 	HiddenPrefsServeSSR bool
+	// HiddenPrefsServeFieldMiss is FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS (default off): with
+	// HiddenPrefsServeSSR, a field the viewer's hidden-preferences hash does not hold is read from its
+	// createUserCache callback's query (the replica; the primary for the two block lists, so a block-list
+	// miss still hands back when the primary pool is not opened) instead of the hidden-prefs-field-miss
+	// hand-back (DESIGN.md §27.5). Written back only with HiddenPrefsFieldMissWriteBack; enable the two
+	// together (without the write-back nothing refills the hash, so a viewer's every request fills again).
+	HiddenPrefsServeFieldMiss bool
+	// HiddenPrefsFieldMissWriteBack is FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK (default off): with
+	// HiddenPrefsServeFieldMiss, write each filled field back into the viewer's hash as Node's fill does
+	// (msgpack HSET, EXPIRE NX), through a per-field lease so a value read before a write path's delete
+	// is never written after it (internal/hiddenprefs/writeback.go). Its own switch: a write to the shared
+	// cache is read by every Node reader for hours, so it can be rolled back without stopping the fill.
+	// On without HiddenPrefsServeFieldMiss, Load fails. Never wired in eval mode or with a frozen clock.
+	HiddenPrefsFieldMissWriteBack bool
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -681,6 +708,12 @@ type Config struct {
 	// decided as enforceTokenScope decides it (server.Server.InfiniteServeOAuthKey). Off, the
 	// `bearer-key-uncacheable` fallback.
 	InfiniteServeOAuthKey bool
+	// InfiniteOAuthAuditWrite is FEED_GO_INFINITE_OAUTH_AUDIT_WRITE (default off; needs
+	// FEED_GO_BEARER_LAST_USED_WRITE, whose write database it inserts into through a pool of its own, and acts only with
+	// FEED_GO_INFINITE_SERVE_OAUTH_KEY): on image.getInfinite, an OAuth client's key enforceTokenScope
+	// admits is answered here and its external-OAuth scope-usage audit row inserted, as the app inserts
+	// it (server.Server.OAuthAudit), instead of the `infinite-oauth-audit` fallback.
+	InfiniteOAuthAuditWrite bool
 	// GetAllServeCredential is FEED_GO_GETALL_SERVE_CREDENTIAL (default off): on model.getAll, an API
 	// key that is not a full-scope personal key is decided as createContext and enforceTokenScope decide
 	// it (server.Server.GetAllServeCredential) instead of the `bearer-scoped-key` hand-back, on every path
@@ -854,6 +887,24 @@ type Config struct {
 	// one-hour window; otherwise a whole number of minutes from 60 to 3600, or Load fails), read only
 	// with RecordAPIKeyClientSignal.
 	APIKeyClientAccountsWindow time.Duration
+	// APIKeyAuthIPThreshold, APIKeyAuthNetThreshold, APIKeyAuthWindow and APIKeyAuthCooldown are the
+	// failed-API-key-authentication throttle's limits (auth.KeyThrottle), the app's variables
+	// API_KEY_AUTH_FAILURE_IP_THRESHOLD (30), _NET_THRESHOLD (100), _WINDOW_SECONDS (600) and
+	// _COOLDOWN_SECONDS (1800), read as its server schema reads them (unset or empty: the default;
+	// otherwise an integer of at least 1, or Load fails). The throttle itself is the app's Flipt flag
+	// api-key-auth-throttle, read only with FLIPT_URL and FEED_GO_BEARER_AUTH; never in eval mode.
+	APIKeyAuthIPThreshold, APIKeyAuthNetThreshold int
+	APIKeyAuthWindow, APIKeyAuthCooldown          time.Duration
+	// TRPCCallerLimit is FEED_GO_TRPC_CALLER_LIMIT (DESIGN.md §4.2.4): off (the default, unset or empty)
+	// counts nothing; log counts the public tRPC calls this service answers against the app's signed-in
+	// caller rate limit, on the same cache-cluster counters, and never refuses one, whatever the app's flag
+	// says; flag follows the app's trpc-caller-rate-limit flag (needs FLIPT_URL), refusing a call over a
+	// limit when it enforces. Any other value fails Load. Never in eval mode.
+	TRPCCallerLimit string
+	// TRPCCallerLimitEnforceDeadline is the app's TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS (500 ms; unset or
+	// empty is the default, otherwise an integer from 1 to 1000, or Load fails): how long an enforcing
+	// count may hold a call before it is admitted uncounted.
+	TRPCCallerLimitEnforceDeadline time.Duration
 	// APIKeyWriteDatabaseURL is FEED_GO_API_KEY_WRITE_DATABASE_URL, read only with BearerLastUsedWrite:
 	// the primary, through a login allowed exactly that write (UPDATE of "ApiKey"."lastUsedAt", and
 	// SELECT of "id" for its WHERE). Its own variable: the primary login DATABASE_URL names is read-only.
@@ -1093,6 +1144,7 @@ func Load() (*Config, error) {
 		HomeBlockServeCosmeticShop:       boolEnv("FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP", false),
 		RemixGalleryServeCards:           boolEnv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", false),
 		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
+		RemixGalleryVisibilityReadTier:   boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER", false),
 		RemixGalleryVisibilityServeOwner: boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER", false),
 		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
 		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
@@ -1107,6 +1159,8 @@ func Load() (*Config, error) {
 		ServeEngagedModels:               boolEnv("FEED_GO_SERVE_ENGAGED_MODELS", false),
 		ServeDonationGoal:                boolEnv("FEED_GO_SERVE_DONATION_GOAL", false),
 		ServeGenerationData:              boolEnv("FEED_GO_SERVE_GENERATION_DATA", false),
+		ServeAssociated:                  boolEnv("FEED_GO_SERVE_ASSOCIATED", false),
+		ServeAssociatedSignedIn:          boolEnv("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", false),
 		GenerationDataResourcesLookup:    boolEnv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", false),
 		GenerationDataComfy:              boolEnv("FEED_GO_GENERATION_DATA_COMFY", false),
 		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
@@ -1115,6 +1169,8 @@ func Load() (*Config, error) {
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),
 		HiddenPrefsServeSSR:              boolEnv("FEED_GO_HIDDEN_PREFS_SERVE_SSR", false),
+		HiddenPrefsServeFieldMiss:        boolEnv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", false),
+		HiddenPrefsFieldMissWriteBack:    boolEnv("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
@@ -1180,6 +1236,7 @@ func Load() (*Config, error) {
 		InfiniteServeCredentialPaths:        boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS", false),
 		InfiniteAnswerUnknownKey:            boolEnv("FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY", false),
 		InfiniteServeOAuthKey:               boolEnv("FEED_GO_INFINITE_SERVE_OAUTH_KEY", false),
+		InfiniteOAuthAuditWrite:             boolEnv("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE", false),
 		GetAllServeCredential:               boolEnv("FEED_GO_GETALL_SERVE_CREDENTIAL", false),
 		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
@@ -1283,6 +1340,44 @@ func Load() (*Config, error) {
 		if c.APIKeyClientAccountsWindow, err = signalWindow("API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS"); err != nil {
 			return nil, err
 		}
+	}
+	clMode, err := callerLimitMode()
+	if err != nil {
+		return nil, err
+	}
+	c.TRPCCallerLimit = clMode
+	deadline, err := callerLimitDeadline()
+	if err != nil {
+		return nil, err
+	}
+	c.TRPCCallerLimitEnforceDeadline = deadline
+	for _, l := range []struct {
+		key string
+		def int
+		n   *int
+	}{
+		{"API_KEY_AUTH_FAILURE_IP_THRESHOLD", 30, &c.APIKeyAuthIPThreshold},
+		{"API_KEY_AUTH_FAILURE_NET_THRESHOLD", 100, &c.APIKeyAuthNetThreshold},
+	} {
+		n, err := appIntString(l.key, l.def)
+		if err != nil {
+			return nil, err
+		}
+		*l.n = n
+	}
+	for _, l := range []struct {
+		key string
+		def int
+		d   *time.Duration
+	}{
+		{"API_KEY_AUTH_FAILURE_WINDOW_SECONDS", 600, &c.APIKeyAuthWindow},
+		{"API_KEY_AUTH_FAILURE_COOLDOWN_SECONDS", 1800, &c.APIKeyAuthCooldown},
+	} {
+		n, err := appIntString(l.key, l.def)
+		if err != nil {
+			return nil, err
+		}
+		*l.d = time.Duration(n) * time.Second
 	}
 	if c.BearerAuth = boolEnv("FEED_GO_BEARER_AUTH", false); c.BearerAuth {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
@@ -1422,11 +1517,17 @@ func Load() (*Config, error) {
 	if c.RecordAPIKeyClientSignal && !c.BearerAuth {
 		return nil, errors.New("FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL is on without FEED_GO_BEARER_AUTH")
 	}
+	if c.HiddenPrefsFieldMissWriteBack && !c.HiddenPrefsServeFieldMiss {
+		return nil, errors.New("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK is on without FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS")
+	}
 	if c.BearerLastUsedWrite && !c.BearerAuth {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH")
 	}
 	if c.BearerLastUsedWrite && c.APIKeyWriteDatabaseURL == "" {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_API_KEY_WRITE_DATABASE_URL")
+	}
+	if c.InfiniteOAuthAuditWrite && !c.BearerLastUsedWrite {
+		return nil, errors.New("FEED_GO_INFINITE_OAUTH_AUDIT_WRITE is on without FEED_GO_BEARER_LAST_USED_WRITE (the write database it inserts into)")
 	}
 	return c, nil
 }
@@ -1732,6 +1833,57 @@ func signalThreshold(k string) (int, error) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 2 {
 		return 0, fmt.Errorf("%s must be an integer of at least 2, got %q", k, v)
+	}
+	return n, nil
+}
+
+// The FEED_GO_TRPC_CALLER_LIMIT values.
+const (
+	CallerLimitOff  = "off"
+	CallerLimitLog  = "log"
+	CallerLimitFlag = "flag"
+)
+
+// callerLimitMode is FEED_GO_TRPC_CALLER_LIMIT: unset or empty is CallerLimitOff; otherwise exactly one
+// of CallerLimitOff, CallerLimitLog, CallerLimitFlag, or an error naming it.
+func callerLimitMode() (string, error) {
+	const k = "FEED_GO_TRPC_CALLER_LIMIT"
+	switch v := os.Getenv(k); v {
+	case "":
+		return CallerLimitOff, nil
+	case CallerLimitOff, CallerLimitLog, CallerLimitFlag:
+		return v, nil
+	default:
+		return "", fmt.Errorf("%s must be off, log or flag, got %q", k, v)
+	}
+}
+
+// callerLimitDeadline is TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS as the app's schema bounds it
+// (`.int().positive().max(1000).default(500)`): unset or empty is 500 ms; otherwise an integer from 1 to
+// 1000, or an error naming it.
+func callerLimitDeadline() (time.Duration, error) {
+	const k = "TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS"
+	ms, err := appIntString(k, 500)
+	if err != nil {
+		return 0, err
+	}
+	if ms > 1000 {
+		return 0, fmt.Errorf("%s must be at most 1000, got %d", k, ms)
+	}
+	return time.Duration(ms) * time.Millisecond, nil
+}
+
+// appIntString is the app's `intString(1).default(def)` schema (src/env/server-schema.ts) for k: unset
+// or empty is def; otherwise ASCII digits only (`/^\d+$/`) for an integer of at least 1, or an error
+// naming k.
+func appIntString(k string, def int) (int, error) {
+	raw := os.Getenv(k)
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || strings.Trim(raw, "0123456789") != "" {
+		return 0, fmt.Errorf("%s must be an integer of at least 1, got %q", k, raw)
 	}
 	return n, nil
 }

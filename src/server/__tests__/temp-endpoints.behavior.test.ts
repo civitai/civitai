@@ -8,7 +8,7 @@ import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as ModelNsfw from '~/server/services/text-scan/actions/model-nsfw';
 
 /**
- * Two one-off admin endpoints delete posts and images. The SQL runs on a Postgres stand-in with the
+ * A one-off admin endpoint deletes posts and images. The SQL runs on a Postgres stand-in with the
  * real foreign keys.
  */
 
@@ -18,7 +18,6 @@ vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof EndpointHelpers>()),
   WebhookEndpoint: (handler: unknown) => handler,
 }));
-vi.mock('~/server/services/article.service', () => ({ recomputeArticleIngestion: vi.fn() }));
 // The delete itself is the real shared statement, with the caller's condition; what follows it
 // (caches, search) has its own suites.
 vi.mock('~/server/services/image.service', async () => {
@@ -48,7 +47,6 @@ vi.mock('~/server/services/text-scan/actions/model-nsfw', async (importOriginal)
 }));
 
 import resetTrainingModel from '~/server/api-routes/admin/temp/reset-training-model';
-import migrateArticleImages from '~/server/api-routes/admin/temp/migrate-article-images';
 import '~/__tests__/mocks/logging.mock';
 
 const OWNER = 1;
@@ -153,27 +151,5 @@ describe('reset-training-model', () => {
     expect(dbMock.dbWrite.model.update).not.toHaveBeenCalled();
     expect(mockLeavingPrivate).toHaveBeenCalledTimes(1);
     expect(mockLeavingPrivate.mock.calls[0]).toEqual([tx, 5]);
-  });
-});
-
-describe('migrate-article-images rollback', () => {
-  const seed = (owner: number) =>
-    db.exec(`
-      INSERT INTO "Image" (id, "userId") VALUES (30, ${owner});
-      INSERT INTO "ImageConnection" VALUES (30, 7, 'Article');
-      INSERT INTO "TagsOnImageNew" VALUES (30);
-    `);
-  const call = () =>
-    migrateArticleImages(
-      { query: { rollback: 'true', dryRun: 'false' } } as never,
-      fakeRes() as never
-    );
-  const tags = async () => (await db.query(`SELECT 1 FROM "TagsOnImageNew"`)).rows.length;
-
-  it('deletes an article-only image, and its tags', async () => {
-    await seed(OWNER);
-    await call();
-    expect(await left('Image')).toEqual([]);
-    expect(await tags()).toBe(0);
   });
 });

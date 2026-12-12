@@ -21,6 +21,9 @@ type ScopedKey struct {
 	// for every call it admits (src/server/services/oauth/enforce-token-scope.ts), which this service
 	// does not write. False for every other key.
 	OAuthClient bool
+	// ClientID is the OAuth client's id when OAuthClient is set (the `oauth` subject's id, the audit
+	// row's `oauth_client_id`); "" otherwise.
+	ClientID string
 }
 
 // scopedKeyError is the `bearer-scoped-key` hand-back carrying the key it decided. Unwrap is the

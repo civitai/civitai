@@ -172,6 +172,13 @@ export const serverSchema = z
         .refine((seconds) => seconds % 60 === 0, 'a whole number of minutes')
         .optional()
     ),
+    // The failed-API-key-authentication throttle (src/server/auth/api-key-auth-throttle.ts), read only
+    // while the `api-key-auth-throttle` flag is `shadow` or `enforce`. A source crossing its threshold
+    // of failed authentications within the window is throttled for the cooldown.
+    API_KEY_AUTH_FAILURE_IP_THRESHOLD: intString(1).default(30),
+    API_KEY_AUTH_FAILURE_NET_THRESHOLD: intString(1).default(100),
+    API_KEY_AUTH_FAILURE_WINDOW_SECONDS: intString(1).default(600),
+    API_KEY_AUTH_FAILURE_COOLDOWN_SECONDS: intString(1).default(1800),
     // On: an upload route answers 503 instead of handing out a key whose issue record could not
     // be written. Off: the key is handed out and the save-time ownership check decides.
     UPLOAD_KEY_REFUSE_UNRECORDED: zc.booleanString.default(false),
@@ -586,6 +593,13 @@ export const serverSchema = z
       .catch([])
       .transform((ids) => ids.filter((id) => id !== 0)),
     PERMISSIONS_CHECK_GATE: zc.booleanString.default(false),
+    // Staff accounts and the moderators who may act as them in apps. A malformed list reads as unset.
+    STAFF_ACT_AS_ACCOUNTS: commaDelimitedNumberArray(z.number().int().positive().array())
+      .default([])
+      .catch([]),
+    STAFF_ACT_AS_MODERATORS: commaDelimitedNumberArray(z.number().int().positive().array())
+      .default([])
+      .catch([]),
     // How API routes apply the token scope they declare (`getServerAuthSession`'s `scope`): `off`
     // ignores it, `report` logs each request it would refuse, `enforce` applies it.
     // Any other value reads as `off`, with a warning when the env is parsed; '' reads as unset.

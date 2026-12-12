@@ -318,12 +318,12 @@ describe('finaliseOnsiteApprove', () => {
         (c as unknown[]).includes('publishRequestFirstPartyAutoApprove')
       );
 
-    it('is written in the approve transaction, naming who submitted it', async () => {
+    // Its contents are read back from SQL in first-party-autoship.audit.pglite.test.ts.
+    it('is written in the approve transaction', async () => {
       resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
       const tx = fakeTx();
       await finaliseOnsiteApprove(tx as never, auto);
       expect(auditWrites(tx)).toHaveLength(1);
-      expect(JSON.stringify(auditWrites(tx)[0])).toContain('\\"impersonatedBy\\":\\"1\\"');
     });
 
     it('🔴 a moderator approve writes no audit row', async () => {

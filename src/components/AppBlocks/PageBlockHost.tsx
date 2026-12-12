@@ -55,6 +55,7 @@ import {
   resolvePersistGenerationSourceRequest,
   resolvePublishGenerationOutputsRequest,
   describePublishConfirm,
+  learnPublishOutputKinds,
   rememberOutputKinds,
   type PublishOutputKinds,
   resolveResourcePickerMultiple,
@@ -3146,7 +3147,12 @@ export function PageBlockHost({
                 workflowId: req.workflowId,
                 ...(req.imageIndexes ? { imageIndexes: req.imageIndexes } : {}),
               };
-        const openPublishConfirm = () => {
+        const openPublishConfirm = async () => {
+          await learnPublishOutputKinds(items, publishOutputKindsRef.current, (workflowId) =>
+            pollWorkflowMutation
+              .mutateAsync({ blockToken: token, workflowId, waitSeconds: 0 })
+              .then(({ snapshot }) => snapshot)
+          );
           let remember = false;
           const text = describePublishConfirm(items, publishOutputKindsRef.current, appName);
           openConfirm({
@@ -3201,11 +3207,12 @@ export function PageBlockHost({
             inFlight: standingPublishInFlightRef.current,
           })
         ) {
-          openPublishConfirm();
+          void openPublishConfirm();
           return;
         }
-        // The viewer opted in for this app: publish on the click they just made in it. Any
-        // refusal of the standing step asks instead, for this same request.
+        // The viewer opted in for this app: publish on the click they just made in it. A
+        // BAD_REQUEST (`isPublishBodyRefusal`) goes back to the block as-is; any other refusal
+        // asks instead, for this same request.
         standingPublishInFlightRef.current = true;
         void (async () => {
           let result: unknown;
@@ -3222,7 +3229,7 @@ export function PageBlockHost({
                 ...rateLimitReplyFields(err),
               });
             } else {
-              openPublishConfirm();
+              void openPublishConfirm();
             }
             return;
           }
@@ -3239,6 +3246,7 @@ export function PageBlockHost({
     token,
     appName,
     publishGenerationOutputsMutation,
+    pollWorkflowMutation,
     reportNoToken,
     publishStandingFlagOn,
     publishStandingSpendGranted,

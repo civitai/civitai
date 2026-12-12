@@ -322,7 +322,8 @@ const REQUEUE_IN_FLIGHT_MS = 60 * 60_000;
 
 /**
  * Submits one page of the Pending Training Data zips, oldest first, to the scan, skipping any
- * submitted within the last hour. With `dryRun` it submits nothing. `total` counts every Pending zip.
+ * submitted within the last hour, and gives up at once on one whose source is unreadable. With
+ * `dryRun` it submits nothing. `total` counts every Pending zip.
  */
 export async function requeuePendingTrainingDataScans({
   limit,
@@ -357,15 +358,32 @@ export async function requeuePendingTrainingDataScans({
   const nextAfterId = files.length === limit ? files[files.length - 1].id : null;
   if (dryRun) return { dryRun, total, page: files.length, nextAfterId };
 
-  const { claimed, submitted, failed } = await claimAndSubmit(files, 'requeue', {
+  const { claimed, submitted, failed, failedBy } = await claimAndSubmit(files, 'requeue', {
     neverSubmitted: true,
+    // Left Pending, an unreadable zip would wait for the self-heal's HEAL_MAX_UNREADABLE answers.
+    onSubmitted: async (file, outcome) => {
+      if (outcome !== 'unreadable') return;
+      // A failed write leaves the zip Pending for the self-heal; the page's result still returns.
+      await markTrainingDataScanError(file.id, file.url, TRAINING_DATA_SCAN_GAVE_UP).catch(
+        (error) =>
+          logToAxiom({
+            type: 'warning',
+            ...safeError(error),
+            name: 'training-data-scan-requeue-give-up-failed',
+            fileId: file.id,
+          })
+      );
+    },
   });
-  return { dryRun, total, page: claimed.length, submitted, failed, nextAfterId };
+  return { dryRun, total, page: claimed.length, submitted, failed, failedBy, nextAfterId };
 }
 
 type PendingZip = { id: number; url: string; modelVersionId: number };
 
-/** What the self-heal writes on a zip it gave up on: the one Error the givenUp requeue takes back. */
+/**
+ * What the self-heal and the Pending requeue write on a zip they gave up on: the one Error the
+ * givenUp requeue takes back.
+ */
 export const TRAINING_DATA_SCAN_GAVE_UP = 'The virus scan could not be completed.';
 
 /** Rows the reverify requeue reads per call; it submits up to `limit` of the ones that qualify. */
@@ -443,11 +461,11 @@ export async function requeueGivenUpTrainingDataScans({
     virusScanResult: ScanResultCode.Error,
     virusScanMessage: TRAINING_DATA_SCAN_GAVE_UP,
   };
-  const { claimed, submitted, failed } = await resetAndSubmit(
+  const { claimed, submitted, failed, failedBy } = await resetAndSubmit(
     files.map((file) => ({ ...file, guard })),
     'requeue-given-up'
   );
-  return { dryRun, total, page: claimed.length, submitted, failed, nextAfterId };
+  return { dryRun, total, page: claimed.length, submitted, failed, failedBy, nextAfterId };
 }
 
 type StoredScan = { source?: string; size?: unknown; steps?: unknown } | null;
@@ -518,7 +536,7 @@ export async function reverifyTrainingDataScans({
   ).length;
   if (dryRun) return { dryRun, read: rows.length, due: due.length, dueOverCopyLimit, nextAfterId };
 
-  const { claimed, submitted, failed } = await resetAndSubmit(
+  const { claimed, submitted, failed, failedBy } = await resetAndSubmit(
     due.map(({ id, url, modelVersionId, rawScanResult }) => ({
       id,
       url,
@@ -538,6 +556,7 @@ export async function reverifyTrainingDataScans({
     page: claimed.length,
     submitted,
     failed,
+    failedBy,
     nextAfterId,
   };
 }
@@ -577,6 +596,7 @@ async function claimAndSubmit(
 
   let submitted = 0;
   const failed: number[] = [];
+  const failedBy: FailedBy = { unreadable: [], skipped: [], error: [] };
   await limitConcurrency(
     claimed.map((file) => async () => {
       if (!(await onClaimed(file))) return;
@@ -586,13 +606,23 @@ async function claimAndSubmit(
         { quietUnreadable }
       );
       if (outcome === 'submitted') submitted++;
-      else failed.push(file.id);
+      else {
+        failed.push(file.id);
+        failedBy[outcome === 'failed' ? 'error' : outcome].push(file.id);
+      }
       await onSubmitted(file, outcome);
     }),
     REQUEUE_CONCURRENCY
   );
-  return { claimed, submitted, failed };
+  return { claimed, submitted, failed, failedBy };
 }
+
+/**
+ * The `failed` ids by why: `unreadable` is a definite answer that the zip can't be read (the
+ * `TrainingDataSourceUnreadable` cases), `skipped` is nothing submitted (a zip too large to copy, or
+ * no orchestrator outside production), `error` is anything else, which may be an outage.
+ */
+type FailedBy = Record<'unreadable' | 'skipped' | 'error', number[]>;
 
 /** Two waves at the copy concurrency. */
 export const HEAL_PAGE = 6;
