@@ -195,7 +195,6 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
     redirect(303, `/login?returnUrl=${encodeURIComponent(selfUrl)}${showForm}`);
   }
   const { user } = authorizing;
-  // An account picked on the hub chooser: the code is for that account, in the picking session's family.
   const lineage = authorizing.lineage;
 
   // Rate limit by user id.
@@ -463,7 +462,8 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   // /session re-touches the same id; that's idempotent.
   const deviceId = isFirstParty ? getOrCreateDeviceId(cookies) : undefined;
   if (deviceId) await touchAccount(deviceId, user.id);
-  // The child session joins the hub session's family only when it is minted for the hub session's own user.
+  // The child session joins a family only when minted for the hub session's own user (that session's family) or
+  // for an account picked on the chooser (the picking session's family).
   const hubSession =
     !lineage && isFirstParty && locals.session && Number(locals.session.sub) === user.id
       ? locals.session

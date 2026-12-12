@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   isFirstParty: false,
   handoffUser: undefined as { id: number } | undefined,
   lineage: undefined as { family: string; iat0?: number } | undefined,
+  chooserSeen: undefined as unknown,
 }));
 
 vi.mock('$lib/server/db/db', () => ({
@@ -53,11 +54,14 @@ vi.mock('$lib/server/auth/device', () => ({
   touchAccount: vi.fn(async () => undefined),
 }));
 vi.mock('$lib/server/auth/pending-authz', () => ({
-  resolveAuthorizingUser: async (o: { sessionUser?: unknown }) => ({
-    status: 'user',
-    user: h.handoffUser ?? o.sessionUser ?? { id: 7 },
-    ...(h.lineage && { lineage: h.lineage }),
-  }),
+  resolveAuthorizingUser: async (o: { sessionUser?: unknown; chooser?: unknown }) => {
+    h.chooserSeen = o.chooser;
+    return {
+      status: 'user',
+      user: h.handoffUser ?? o.sessionUser ?? { id: 7 },
+      ...(h.lineage && { lineage: h.lineage }),
+    };
+  },
 }));
 vi.mock('$lib/server/auth/session-producer', () => ({ getOrProduceSessionUser: vi.fn() }));
 vi.mock('$lib/server/oauth/access', () => ({ checkClientAccess: async () => ({ allowed: true }) }));
@@ -396,6 +400,8 @@ describe('authorize — family', () => {
       'the-code',
       expect.objectContaining({ family: 'family-a', iat0: 5, impersonatedBy: undefined })
     );
+    // The pick is checked against this request's client and session, acting as the moderator.
+    expect(h.chooserSeen).toEqual({ clientId: expect.any(String), session, principal: 100 });
   });
 
   it("hands an impersonation hub session's impersonation to the site's session", async () => {

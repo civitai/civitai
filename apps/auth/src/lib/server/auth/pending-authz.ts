@@ -188,9 +188,9 @@ export type ChooserContext = {
   principal: number | undefined;
 };
 
-// What a claimed record becomes for the rest of its TTL. It keeps the domain so a repeat of the same flow is
-// recognised as spent (refused) while another spoke's authorization still sees "not ours" (none). It has no
-// userId, so it can never be read back as an identity.
+// What a claimed record becomes for the rest of its TTL. It keeps the hand-off's domain (a pick's clientId) so a
+// repeat of the same flow is recognised as spent (refused) while another flow still sees "not ours" (none). It
+// has no userId, so it can never be read back as an identity.
 type SpentMarker = { spent: true; domain: string } | { spent: true; clientId: string };
 
 // Compare-and-swap: replace the record with the spent marker only if it still holds the value this request
@@ -338,6 +338,8 @@ async function pickerStillSignedIn(
   const { session, principal } = chooser;
   if (!session || isUnconfirmedSession(session)) return false;
   if (principal !== record.principal || familyId(session) !== record.family) return false;
+  // During view-as, the viewed account is reached only through the view-as session itself, never a pick.
+  if (session.impersonatedBy != null && record.userId === Number(session.sub)) return false;
   try {
     return !(await sessions.isRevoked(record.issuer));
   } catch {

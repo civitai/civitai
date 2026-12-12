@@ -165,6 +165,17 @@ describe('spending a pick at /authorize', () => {
     });
   });
 
+  it('is refused during view-as for the viewed account, and kept for the moderator’s own', async () => {
+    const viewing = { ...HUB_SESSION, sub: '555', impersonatedBy: 100 };
+    const pickFor = async (userId: number) => {
+      const cookies = makeCookies();
+      await issueChooserAuthz(cookies, { ...PICK, userId, session: viewing as never });
+      return consumePendingAuthz(cookies, CALLBACK, presenting({ session: viewing }) as never);
+    };
+    expect(await pickFor(555)).toEqual({ status: 'refused' });
+    expect(await pickFor(200)).toMatchObject({ status: 'matched', userId: 200 });
+  });
+
   it('is refused when the picking session has since been signed out', async () => {
     const cookies = await picked();
     isRevoked.mockResolvedValue(true);
