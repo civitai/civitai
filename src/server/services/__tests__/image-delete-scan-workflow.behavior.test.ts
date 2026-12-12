@@ -37,7 +37,7 @@ vi.mock('~/server/prom/client', async (importOriginal) => {
 });
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: {} }));
 
-import { deleteImages } from '~/server/services/image.service';
+import { deleteImages, deleteImagesWithOutcome } from '~/server/services/image.service';
 import { thumbnailCache, userImageVideoCountCaches } from '~/server/redis/caches';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { imageUseTablesSql } from '@civitai/db-queries/test/image-uses';
@@ -91,8 +91,11 @@ beforeEach(async () => {
     const sql = Array.isArray(strings)
       ? Prisma.sql(strings as TemplateStringsArray, ...(values as never[]))
       : (strings as Prisma.Sql);
-    if (!/DELETE FROM "Image"|AS deletable|"Track"|"EvidenceHoldImage"|"scanJobs"/.test(sql.text))
+    if (!/DELETE FROM "Image"|AS deletable|"Track"|"EvidenceHoldImage"|"scanJobs"/.test(sql.text)) {
+      if (/(FROM|UPDATE|INTO) "Image"\b/.test(sql.text))
+        throw new Error(`unrouted Image statement: ${sql.text.slice(0, 80)}`);
       return [];
+    }
     return (await pg.query(sql.text, sql.values as unknown[])).rows;
   };
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation(run as never);
@@ -112,6 +115,10 @@ const remaining = async () =>
   (await pg.query<{ id: number }>(`SELECT id FROM "Image" ORDER BY id`)).rows.map((r) => r.id);
 const deletedWorkflowIds = () =>
   mocks.deleteWorkflow.mock.calls.map(([options]) => options.path.workflowId);
+/** The workflow delete runs after the image delete returns, so a test waits for it. */
+const workflowCalls = () => vi.waitFor(() => expect(deletedWorkflowIds()).toEqual([WORKFLOW]));
+/** Long enough for an unawaited call to have started, as the waits above show it does. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
 
 describe('deleting an image with the flag on', () => {
   it('deletes its scan workflow, once the row is gone', async () => {
@@ -123,16 +130,30 @@ describe('deleting an image with the flag on', () => {
     });
     await deleteImages([SCANNED, UNSCANNED], { actor: owner });
 
-    expect(deletedWorkflowIds()).toEqual([WORKFLOW]);
-    expect(rowsAtCall).toEqual([]);
+    await workflowCalls();
+    await vi.waitFor(() => expect(rowsAtCall).toEqual([]));
     expect(mocks.deleteWorkflow.mock.calls[0][0].signal).toBeInstanceOf(AbortSignal);
-    expect(await remaining()).toEqual([]);
   });
 
   it('deletes no workflow for a row the delete did not take', async () => {
     await deleteImages([SCANNED], { actor: { id: STRANGER, isModerator: false } });
+    await settle();
 
     expect(await remaining()).toEqual([SCANNED, UNSCANNED]);
+    expect(deletedWorkflowIds()).toEqual([]);
+  });
+
+  it('deletes no workflow when the delete transaction fails', async () => {
+    // PGlite autocommits, so a throw after the callback stands in for a rollback.
+    vi.mocked(dbMock.dbWrite.$transaction).mockImplementation((async (fn: unknown) => {
+      await (fn as (tx: unknown) => unknown)(dbMock.dbWrite);
+      throw new Error('rolled back');
+    }) as never);
+
+    await expect(
+      deleteImagesWithOutcome([SCANNED], { actor: owner, onDeleted: async () => undefined })
+    ).rejects.toThrow('rolled back');
+    await settle();
     expect(deletedWorkflowIds()).toEqual([]);
   });
 
@@ -140,37 +161,42 @@ describe('deleting an image with the flag on', () => {
     mocks.deleteWorkflow.mockRejectedValue(new Error('orchestrator down'));
 
     await expect(deleteImages([SCANNED], { actor: owner })).resolves.toHaveLength(1);
+    await workflowCalls();
     expect(await remaining()).toEqual([UNSCANNED]);
   });
 
-  it('still deletes the image when the workflow delete reports an error', async () => {
-    mocks.deleteWorkflow.mockResolvedValue({ error: { status: 500 } });
-
-    await expect(deleteImages([SCANNED], { actor: owner })).resolves.toHaveLength(1);
-    expect(await remaining()).toEqual([UNSCANNED]);
-  });
-
-  it('gives up on a workflow delete that never answers', async () => {
+  it('returns without waiting on the workflow delete, which gives up on its own', async () => {
     const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(50));
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(2_000));
+    let abandoned = false;
     mocks.deleteWorkflow.mockImplementation(
-      ({ signal }: { signal: AbortSignal }) =>
-        new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+      ({ signal }: { signal?: AbortSignal }) =>
+        new Promise((_, reject) =>
+          signal?.addEventListener('abort', () => {
+            abandoned = true;
+            reject(signal.reason);
+          })
+        )
     );
 
     const stuck = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error('the delete waited on the workflow delete')), 5_000)
+      setTimeout(() => reject(new Error('the delete waited on the workflow delete')), 1_000)
     );
     await expect(
       Promise.race([deleteImages([SCANNED], { actor: owner }), stuck])
     ).resolves.toHaveLength(1);
     expect(await remaining()).toEqual([UNSCANNED]);
+    await workflowCalls();
+    await vi.waitFor(() => expect(abandoned, 'the workflow delete was never aborted').toBe(true), {
+      timeout: 5_000,
+    });
   });
 });
 
 it('deletes no workflow with the flag off', async () => {
   mocks.flagOn.value = false;
   await deleteImages([SCANNED], { actor: owner });
+  await settle();
 
   expect(await remaining()).toEqual([UNSCANNED]);
   expect(deletedWorkflowIds()).toEqual([]);

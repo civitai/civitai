@@ -1345,7 +1345,8 @@ async function deleteListedImages(
       collections,
       profilePictureUserIds,
     });
-    await deleteScanWorkflows(rows, scanWorkflows);
+    // Not awaited: the deletion and the retraction below never wait on the orchestrator.
+    void deleteScanWorkflows(rows, scanWorkflows);
 
     if (!retractPublicBlobs) return rows;
     return await retractFromStorage(rows, { retractPublicBlobs, retractionGate, ownLimit });
@@ -1354,7 +1355,8 @@ async function deleteListedImages(
 }
 
 const SCAN_WORKFLOW_DELETE_TIMEOUT_MS = 10_000;
-const SCAN_WORKFLOW_DELETE_CONCURRENCY = 5;
+// Process-wide, so concurrent batches and deletes share one cap.
+const scanWorkflowDeleteLimit = pLimit(5);
 
 /** Each image's ingestion scan workflow, read before the DELETE takes the row. */
 async function readScanWorkflowIds(ids: number[]): Promise<Map<number, string>> {
@@ -1383,12 +1385,11 @@ async function readScanWorkflowIds(ids: number[]): Promise<Map<number, string>> 
  * them. The rows are already committed as gone, so a failure is logged and never thrown.
  */
 async function deleteScanWorkflows(rows: DeletedImageRow[], workflowIds: Map<number, string>) {
-  const limit = pLimit(SCAN_WORKFLOW_DELETE_CONCURRENCY);
   await Promise.all(
     rows.flatMap(({ id }) => {
       const workflowId = workflowIds.get(id);
       if (!workflowId) return [];
-      return limit(async () => {
+      return scanWorkflowDeleteLimit(async () => {
         try {
           await deleteWorkflow({
             workflowId,
