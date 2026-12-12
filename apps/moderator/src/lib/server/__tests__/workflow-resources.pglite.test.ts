@@ -5,7 +5,10 @@ import { freshPglite } from '../../../test/pglite';
 import type { GeneratedWorkflow, WorkflowResource } from '../user-workflows.service';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 
-const { dbHandle } = vi.hoisted(() => ({ dbHandle: { current: null as unknown } }));
+const { dbHandle, deniedPages } = vi.hoisted(() => ({
+  dbHandle: { current: null as unknown },
+  deniedPages: new Set<string>(),
+}));
 
 vi.mock('$lib/server/db', () => ({
   get dbRead() {
@@ -14,10 +17,16 @@ vi.mock('$lib/server/db', () => ({
   },
   dbWrite: {},
 }));
-vi.mock('$lib/server/access', () => ({ canAccess: () => true }));
+vi.mock('$lib/server/access', () => ({
+  canAccess: (_user: unknown, path: string) => !deniedPages.has(path),
+}));
 vi.mock('../axiom', () => ({ logToAxiom: vi.fn(async () => undefined) }));
+vi.mock('../redis', async () => (await import('../../../test/orchestrator-sign-in')).redisModule);
+const { hubAnswer, ORCHESTRATOR, orchestratorJwt, signIn, signInEnv, signOutAll } = await import(
+  '../../../test/orchestrator-sign-in'
+);
 
-process.env.ORCHESTRATOR_ENDPOINT = 'https://orchestrator.example';
+signInEnv();
 process.env.ORCHESTRATOR_ACCESS_TOKEN = 'test-token';
 
 const { nameWorkflowResources } = await import('../workflow-resources.service');
@@ -41,6 +50,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  deniedPages.clear();
   dbHandle.current = null;
   await db.close();
 });
@@ -83,15 +93,24 @@ describe('nameWorkflowResources', () => {
 
 describe('/api/user-workflows resource names', () => {
   const fetchMock = vi.fn();
+  const MODERATOR = 1;
   beforeEach(() => {
-    fetchMock.mockReset().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        items: [{ id: '5-20260818171734275', metadata: { resources: [{ id: 101 }] }, steps: [] }],
-        next: null,
-      }),
-    } as Response);
+    signOutAll();
+    signIn(MODERATOR);
+    fetchMock.mockReset().mockImplementation(
+      async (url: string) =>
+        hubAnswer(String(url), MODERATOR) ??
+        ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            items: [
+              { id: '5-20260818171734275', metadata: { resources: [{ id: 101 }] }, steps: [] },
+            ],
+            next: null,
+          }),
+        } as Response)
+    );
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
@@ -101,10 +120,38 @@ describe('/api/user-workflows resource names', () => {
     const res = (await GET({
       params: { userId: '5' },
       url: new URL(`http://x/api/user-workflows/5${search}`),
-      locals: { user: { id: 1 }, grants: { 'user.generations.view': true } },
+      locals: { user: { id: MODERATOR }, grants: { 'user.generations.view': true } },
     } as never)) as Response;
     return { status: res.status, body: (await res.json()) as { items: GeneratedWorkflow[] } };
   };
+
+  it.each([[''], ['?ids=5-20260818171734275']])(
+    'reads %s as the signed-in moderator, never with the app credential',
+    async (search) => {
+      expect((await call(search)).status).toBe(200);
+      const reads = fetchMock.mock.calls.filter(([url]) =>
+        String(url).startsWith(`${ORCHESTRATOR}/v1/manager/`)
+      );
+      expect(reads.length).toBeGreaterThan(0);
+      for (const [, init] of reads)
+        expect(new Headers(init?.headers).get('Authorization')).toBe(
+          `Bearer ${orchestratorJwt(MODERATOR)}`
+        );
+    }
+  );
+
+  it('answers a moderator with no orchestrator sign-in with a 401 the panel can tell apart', async () => {
+    // Another moderator than the one signed in above, whose exchanged token the process still holds.
+    const res = (await GET({
+      params: { userId: '5' },
+      url: new URL('http://x/api/user-workflows/5?ids=5-20260818171734275'),
+      locals: { user: { id: 2 }, grants: { 'user.generations.view': true } },
+    } as never)) as Response;
+    expect(res.status).toBe(401);
+    const { isOrchestratorSignInRequired } = await import('$lib/orchestrator-sign-in');
+    expect(isOrchestratorSignInRequired({ body: await res.json() })).toBe(true);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith(ORCHESTRATOR))).toBe(false);
+  });
 
   it('names the resources of the page it returns', async () => {
     const { status, body } = await call();
@@ -122,6 +169,13 @@ describe('/api/user-workflows resource names', () => {
       name: 'Base Model',
       versionName: 'v1.0',
     });
+  });
+
+  it('links each workflow to its request view only for a moderator who can open that page', async () => {
+    expect((await call()).body.items[0].requestUrl).toBe('/generation/5-20260818171734275');
+    deniedPages.add('/generation');
+    expect((await call()).body.items[0].requestUrl).toBeNull();
+    expect((await call('?ids=5-20260818171734275')).body.items[0].requestUrl).toBeNull();
   });
 
   it('still returns the page, resources listed by id, when the name lookup fails', async () => {

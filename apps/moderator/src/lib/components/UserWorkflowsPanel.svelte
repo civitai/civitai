@@ -4,9 +4,12 @@
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Tabs, TabsList, TabsTrigger } from '@civitai/ui/components/ui/tabs/index.js';
+  import { page as appPage } from '$app/state';
+  import OrchestratorSignInPrompt from './OrchestratorSignInPrompt.svelte';
   import UserWorkflowCard from './UserWorkflowCard.svelte';
   import WalkPager from './WalkPager.svelte';
   import { fetchJson } from '$lib/fetch-json';
+  import { isOrchestratorSignInRequired } from '$lib/orchestrator-sign-in';
   import { num } from '$lib/format';
   import { denied } from '$lib/permissions';
   import { userWorkflowsRequest } from '$lib/user-workflows-request';
@@ -100,6 +103,10 @@
     index += 1;
   };
 </script>
+
+{#snippet signIn()}
+  <OrchestratorSignInPrompt returnTo={appPage.url.pathname + appPage.url.search} />
+{/snippet}
 
 {#snippet row(workflow: GeneratedWorkflow)}
   <!-- On a filtered tab, a row from elsewhere (app blocks also tag `gen`) must say so. -->
@@ -197,10 +204,14 @@
         </ul>
       {/if}
     {:catch e}
-      <p class="mt-3 text-sm text-red-300">
-        Could not load the listed generations: {e.message}
-        {@render showAll()}
-      </p>
+      {#if isOrchestratorSignInRequired(e)}
+        <div class="mt-3">{@render signIn()}</div>
+      {:else}
+        <p class="mt-3 text-sm text-red-300">
+          Could not load the listed generations: {e.message}
+          {@render showAll()}
+        </p>
+      {/if}
     {/await}
   {/if}
 
@@ -229,6 +240,13 @@
       <p class="mt-3 text-sm text-dark-2">Loading generations…</p>
     {:then result}
       {#if result}
+        {#if result.otherOwners > 0}
+          <p class="mt-3 text-xs text-red-300">
+            The orchestrator returned {num(result.otherOwners)} generation{result.otherOwners === 1
+              ? ''
+              : 's'} of another account for this one; they are not shown.
+          </p>
+        {/if}
         {#if result.items.length === 0}
           <p class="mt-3 text-sm text-dark-2">
             No successful generations on record for this account
@@ -250,7 +268,11 @@
         {/if}
       {/if}
     {:catch e}
-      <p class="mt-3 text-sm text-red-300">Could not load generations: {e.message}</p>
+      {#if isOrchestratorSignInRequired(e)}
+        <div class="mt-3">{@render signIn()}</div>
+      {:else}
+        <p class="mt-3 text-sm text-red-300">Could not load generations: {e.message}</p>
+      {/if}
     {/await}
   {/if}
 </section>

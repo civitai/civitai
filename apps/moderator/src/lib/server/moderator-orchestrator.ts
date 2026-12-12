@@ -11,8 +11,8 @@ import { REDIS_KEYS, type RedisKeyTemplateCache } from '@civitai/redis';
 import type { Cookies } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { getRedis } from './redis';
+import type { ManagerFetch } from './user-workflows.service';
 
-const SIGN_IN_PATH = '/api/auth/orchestrator/authorize';
 const CALLBACK_PATH = '/api/auth/orchestrator/callback';
 const FLOW_COOKIE = 'mods_orchestrator_oauth';
 const FLOW_TTL_SECONDS = 600;
@@ -28,9 +28,23 @@ export class OrchestratorSignInRequired extends Error {
   }
 }
 
-/** Where a page sends a moderator to sign in to the orchestrator, coming back to `returnTo`. */
-export const signInPath = (returnTo: string) =>
-  `${SIGN_IN_PATH}?returnTo=${encodeURIComponent(returnTo)}`;
+/** This deploy has no orchestrator sign-in: no client, no hub, or an orchestrator origin it may not use. */
+export class OrchestratorSignInNotConfigured extends Error {
+  constructor() {
+    super('The orchestrator sign-in is not configured.');
+  }
+}
+
+/** The auth hub could not be asked (unreachable, timed out, or a 5xx): the sign-in may be fine. */
+export class OrchestratorSignInUnavailable extends Error {
+  constructor(cause?: unknown) {
+    super('The auth hub could not be reached to sign you in to the orchestrator.', { cause });
+  }
+}
+
+/** Where a page sends a moderator to sign in to the orchestrator, coming back to `returnTo`. Client-safe,
+ *  so it lives in `$lib/orchestrator-sign-in` and a panel can build the link itself. */
+export { signInPath } from '$lib/orchestrator-sign-in';
 
 type Client = { id: string; secret: string };
 
@@ -55,7 +69,7 @@ export function startSignIn(opts: {
 }): string {
   const app = client();
   const hub = hubBaseUrl();
-  if (!app || !hub) throw new Error('The orchestrator sign-in is not configured.');
+  if (!app || !hub) throw new OrchestratorSignInNotConfigured();
 
   const { verifier, challenge } = generatePkce();
   const flow: Flow = {
@@ -112,15 +126,22 @@ export async function completeSignIn(opts: {
   const app = client();
   if (!code || !app) return { ok: false, status: 400, error: 'The auth hub returned no code.' };
 
-  const issued = await tokenRequest(app, {
-    grant_type: 'authorization_code',
-    code,
-    redirect_uri: `${opts.url.origin}${CALLBACK_PATH}`,
-    code_verifier: flow.verifier,
-  });
+  let issued: TokenResponse | null;
+  let exchanged: ExchangedToken | null;
+  try {
+    issued = await tokenRequest(app, {
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: `${opts.url.origin}${CALLBACK_PATH}`,
+      code_verifier: flow.verifier,
+    });
+    exchanged = issued && (await exchange(app, issued.access_token));
+  } catch (e) {
+    if (!(e instanceof OrchestratorSignInUnavailable)) throw e;
+    return { ok: false, status: 502, error: e.message };
+  }
   if (!issued) return { ok: false, status: 502, error: 'The auth hub did not issue a token.' };
 
-  const exchanged = await exchange(app, issued.access_token);
   if (!exchanged)
     return { ok: false, status: 502, error: 'The auth hub would not exchange the token.' };
   // The hub signs in whichever account its own session holds, which can differ from this app's.
@@ -150,7 +171,7 @@ export async function moderatorOrchestratorFetch(
 ): Promise<Response> {
   const base = orchestratorBase();
   const app = client();
-  if (!base || !app) throw new Error('The orchestrator sign-in is not configured.');
+  if (!base || !app) throw new OrchestratorSignInNotConfigured();
 
   const token = await orchestratorToken(app, userId);
   const headers = new Headers(init?.headers);
@@ -158,6 +179,23 @@ export async function moderatorOrchestratorFetch(
   const res = await fetch(`${base}${path}`, { ...init, headers });
   if (res.status === 401) exchangedTokens.delete(userId);
   return res;
+}
+
+/** The workflow reader's manager-API fetch, made as the moderator `userId`. */
+export const asModerator =
+  (userId: number): ManagerFetch =>
+  (path, init) =>
+    moderatorOrchestratorFetch(userId, path, init);
+
+/**
+ * Resolves when the moderator `userId` has an orchestrator sign-in, throwing `OrchestratorSignInRequired`
+ * when not. For a read that fans out into calls that swallow their errors, so the missing sign-in is
+ * still told apart from an orchestrator that did not answer.
+ */
+export async function requireOrchestratorSignIn(userId: number): Promise<void> {
+  const app = client();
+  if (!orchestratorBase() || !app) throw new OrchestratorSignInNotConfigured();
+  await orchestratorToken(app, userId);
 }
 
 type ExchangedToken = { token: string; userId: number; expiresAt: number };
@@ -193,22 +231,39 @@ async function exchange(app: Client, accessToken: string): Promise<ExchangedToke
 
 type TokenResponse = { access_token: string; expires_in: number };
 
+/**
+ * Null when the hub refuses the request (400/401: the token or code is not good). Throws
+ * `OrchestratorSignInUnavailable` when the hub could not be asked or answered anything else, so an
+ * outage or a rate limit never reads as a refusal: `orchestratorToken` deletes a stored sign-in only
+ * on a refusal.
+ */
 async function tokenRequest(
   app: Client,
   body: Record<string, string>
 ): Promise<TokenResponse | null> {
-  const res = await hubFetch('/api/auth/oauth/token', {
-    method: 'POST',
-    headers: {
-      authorization: clientBasicAuth(app.id, app.secret),
-      'content-type': 'application/x-www-form-urlencoded',
-    },
-    body: new URLSearchParams(body),
-    signal: AbortSignal.timeout(HUB_TIMEOUT_MS),
-  });
-  if (!res.ok) {
+  let res: Response;
+  try {
+    res = await hubFetch('/api/auth/oauth/token', {
+      method: 'POST',
+      headers: {
+        authorization: clientBasicAuth(app.id, app.secret),
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams(body),
+      signal: AbortSignal.timeout(HUB_TIMEOUT_MS),
+    });
+  } catch (e) {
+    throw new OrchestratorSignInUnavailable(e);
+  }
+  // Only 400/401 are the hub refusing the token or code; anything else not ok (a 429 rate limit, a
+  // 5xx) says nothing about it, and must not cost the moderator their sign-in.
+  if (res.status === 400 || res.status === 401) {
     void res.body?.cancel();
     return null;
+  }
+  if (!res.ok) {
+    void res.body?.cancel();
+    throw new OrchestratorSignInUnavailable();
   }
   const json = (await res.json()) as Partial<TokenResponse>;
   return typeof json.access_token === 'string' && typeof json.expires_in === 'number'

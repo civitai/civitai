@@ -14,9 +14,13 @@ process.env.ORCHESTRATOR_ACCESS_TOKEN = 'test-token';
 const logToAxiom = vi.fn(async (_data: Record<string, unknown>) => undefined);
 vi.mock('../axiom', () => ({ logToAxiom }));
 
-const { getUserGeneratedWorkflows, MAX_RESOURCES_PER_WORKFLOW } = await import(
-  '../user-workflows.service'
-);
+const {
+  getUserGeneratedWorkflows,
+  MAX_RESOURCES_PER_WORKFLOW,
+  MAX_SETTINGS_PER_WORKFLOW,
+  NSFW_CAPPED_REASON,
+  MATURE_CONTENT_REASON,
+} = await import('../user-workflows.service');
 
 const fetchMock = vi.fn();
 
@@ -90,7 +94,7 @@ const videoWorkflow = {
  * `customComfy` response (2026-09-01).
  */
 const comfyWorkflow = {
-  id: '990200015-20260901071941000',
+  id: '5-20260901071941000',
   createdAt: '2026-09-01T07:19:41.782Z',
   status: 'Succeeded',
   metadata: {},
@@ -127,7 +131,7 @@ describe('getUserGeneratedWorkflows', () => {
   it('reads prompts, params and media, and keeps what cannot be served', async () => {
     respond({ items: [imageWorkflow, videoWorkflow], next: 'cursor-2' });
 
-    const page = await getUserGeneratedWorkflows(7);
+    const page = await getUserGeneratedWorkflows(5);
 
     expect(page.nextCursor).toBe('cursor-2');
     expect(page.items).toHaveLength(2);
@@ -139,7 +143,9 @@ describe('getUserGeneratedWorkflows', () => {
     expect(image.ecosystem).toBe('Flux1');
     expect(image.media.map((m) => m.id)).toEqual(['a.png']);
     expect(image.media[0]).toMatchObject({ type: 'image', width: 1024, height: 768 });
-    expect(image.withheld).toStrictEqual([{ id: 'b.png', reason: null }]);
+    expect(image.withheld).toStrictEqual([
+      { id: 'b.png', reason: null, nsfwLevel: null, unserved: null },
+    ]);
 
     expect(video.media).toEqual([expect.objectContaining({ id: 'c.mp4', type: 'video' })]);
     // The unknown step type contributed neither media nor a withheld output.
@@ -180,12 +186,12 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const page = await getUserGeneratedWorkflows(7);
+    const page = await getUserGeneratedWorkflows(5);
 
     expect(page.items[0].withheld).toStrictEqual([
-      { id: 'x.png', reason: 'tos' },
-      { id: 'y.png', reason: null },
-      { id: 'z.png', reason: 'siteRestricted' },
+      { id: 'x.png', reason: 'tos', nsfwLevel: null, unserved: null },
+      { id: 'y.png', reason: null, nsfwLevel: null, unserved: null },
+      { id: 'z.png', reason: 'siteRestricted', nsfwLevel: null, unserved: null },
     ]);
     expect(JSON.stringify(page)).not.toContain('https://blobs/');
   });
@@ -218,24 +224,210 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const [w] = (await getUserGeneratedWorkflows(7)).items;
+    const [w] = (await getUserGeneratedWorkflows(5)).items;
 
-    expect(Object.keys(w.withheld[0]).sort()).toEqual(['id', 'reason']);
+    expect(Object.keys(w.withheld[0]).sort()).toEqual(['id', 'nsfwLevel', 'reason', 'unserved']);
   });
 
-  it('links each workflow to the orchestrator dashboard only where one is configured', async () => {
-    const body = { items: [{ id: '5-20260818171734279', steps: [] }], next: null };
-    respond(body);
-    process.env.ORCHESTRATOR_DASHBOARD_URL = 'https://dashboard.example/';
-    try {
-      expect((await getUserGeneratedWorkflows(7)).items[0].dashboardUrl).toBe(
-        'https://dashboard.example/job-search?workflow=5-20260818171734279'
-      );
-    } finally {
-      delete process.env.ORCHESTRATOR_DASHBOARD_URL;
-    }
-    respond(body);
-    expect((await getUserGeneratedWorkflows(7)).items[0].dashboardUrl).toBeNull();
+  it("drops a listed workflow that isn't the requested account's", async () => {
+    // A listing scoped to the caller instead (a moderator's own token, say) must not show their
+    // generations as this account's.
+    respond({
+      items: [
+        { id: '5-20260818171734290', steps: [] },
+        { id: '990000001-20260818171734291', steps: [] },
+      ],
+      next: null,
+    });
+    const page = await getUserGeneratedWorkflows(5);
+    expect(page.items.map((w) => w.id)).toEqual(['5-20260818171734290']);
+    // Counted, so a page that lost every row does not read as an account with none.
+    expect(page.otherOwners).toBe(1);
+  });
+
+  it('points each workflow at its request view, by its encoded id', async () => {
+    respond({ items: [{ id: '5-20260818171734279-ab1', steps: [] }], next: null });
+    expect((await getUserGeneratedWorkflows(5)).items[0].requestUrl).toBe(
+      '/generation/5-20260818171734279-ab1'
+    );
+  });
+
+  it('reads the scalar params as settings, leaving out what has its own place', async () => {
+    respond({
+      items: [
+        {
+          id: '5-20260818171734281',
+          metadata: {
+            params: {
+              prompt: 'p',
+              negativePrompt: 'n',
+              workflow: 'txt2img',
+              ecosystem: 'Flux1',
+              width: 1216,
+              steps: 28,
+              sampler: 'Euler',
+              priority: false,
+              seed: '',
+              images: [{ url: 'https://blobs/source.png' }],
+              long: 'x'.repeat(400),
+            },
+          },
+          steps: [],
+        },
+      ],
+      next: null,
+    });
+
+    const { settings } = (await getUserGeneratedWorkflows(5)).items[0];
+
+    expect(settings.map((s) => s.key)).toEqual(['width', 'steps', 'sampler', 'priority', 'long']);
+    expect(settings.find((s) => s.key === 'long')!.value).toHaveLength(301);
+    expect(settings[0]).toEqual({ key: 'width', value: '1216' });
+  });
+
+  it('keeps at most MAX_SETTINGS_PER_WORKFLOW settings', async () => {
+    const params = Object.fromEntries(
+      Array.from({ length: MAX_SETTINGS_PER_WORKFLOW + 5 }, (_, i) => [`k${i}`, i])
+    );
+    respond({
+      items: [{ id: '5-20260818171734282', metadata: { params }, steps: [] }],
+      next: null,
+    });
+    expect((await getUserGeneratedWorkflows(5)).items[0].settings).toHaveLength(
+      MAX_SETTINGS_PER_WORKFLOW
+    );
+  });
+
+  it('totals the charges per Buzz account, refunds apart, in either enum casing', async () => {
+    respond({
+      items: [
+        {
+          id: '5-20260818171734283',
+          transactions: {
+            list: [
+              { type: 'Debit', amount: 20, accountType: 'Blue' },
+              { type: 'debit', amount: 4, accountType: 'yellow' },
+              { type: 'Credit', amount: 20, accountType: 'Blue' },
+              { type: 'refund?', amount: 99, accountType: 'blue' },
+              { type: 'debit', amount: 'x', accountType: 'blue' },
+            ],
+          },
+          steps: [],
+        },
+        { id: '5-20260818171734284', steps: [] },
+      ],
+      next: null,
+    });
+
+    const [charged, unknown] = (await getUserGeneratedWorkflows(5)).items;
+
+    expect(charged.charges).toEqual([
+      { accountType: 'blue', debited: 20, credited: 20 },
+      { accountType: 'yellow', debited: 4, credited: 0 },
+    ]);
+    // No transactions on the read is not a free generation.
+    expect(unknown.charges).toBeNull();
+  });
+
+  it('withholds a served output that is blocked or over the rating cap, without its url', async () => {
+    respond({
+      items: [
+        {
+          id: '5-20260818171734285',
+          // The workflow's cap: outputs rated above it are served as a placeholder.
+          nsfwLevel: 'PG13',
+          steps: [
+            {
+              $type: 'imageGen',
+              output: {
+                images: [
+                  // Within the cap, so only its blockedReason withholds it.
+                  {
+                    url: 'https://blobs/m.png',
+                    available: true,
+                    nsfwLevel: 'pg13',
+                    blockedReason: 'tos',
+                  },
+                  { id: 'c.png', url: 'https://blobs/c.png', available: true, nsfwLevel: 'x' },
+                  { id: 'k.png', url: 'https://blobs/k.png', available: true, nsfwLevel: 'pg13' },
+                  {
+                    id: 'n.png',
+                    url: 'https://blobs/n.png',
+                    available: true,
+                    blockedReason: 'none',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      next: null,
+    });
+
+    const [w] = (await getUserGeneratedWorkflows(5)).items;
+
+    expect(w.media.map((m) => m.id)).toEqual(['k.png', 'n.png']);
+    // A blob with no id must not fall back to its url as one.
+    expect(w.withheld).toStrictEqual([
+      { id: null, reason: 'tos', nsfwLevel: 'pg13', unserved: null },
+      { id: 'c.png', reason: NSFW_CAPPED_REASON, nsfwLevel: 'x', unserved: null },
+    ]);
+    expect(JSON.stringify(w)).not.toMatch(/blobs\/(m|c)\.png/);
+  });
+
+  it("withholds a mature output of a request that doesn't allow mature content, which the manager read serves blurred", async () => {
+    const mature = { id: 'x.png', url: 'https://blobs/x.png', available: true, nsfwLevel: 'x' };
+    const safe = { id: 'p.png', url: 'https://blobs/p.png', available: true, nsfwLevel: 'pg' };
+    respond({
+      items: [
+        {
+          id: '5-20261208215807410',
+          allowMatureContent: false,
+          steps: [{ $type: 'imageGen', output: { images: [mature, safe] } }],
+        },
+        {
+          id: '5-20261208215807411',
+          allowMatureContent: true,
+          steps: [{ $type: 'imageGen', output: { images: [mature] } }],
+        },
+      ],
+      next: null,
+    });
+
+    const [notAllowed, allowed] = (await getUserGeneratedWorkflows(5)).items;
+
+    expect(notAllowed.media.map((m) => m.id)).toEqual(['p.png']);
+    expect(notAllowed.withheld).toStrictEqual([
+      { id: 'x.png', reason: MATURE_CONTENT_REASON, nsfwLevel: 'x', unserved: null },
+    ]);
+    expect(JSON.stringify(notAllowed)).not.toMatch(/blobs\/x\.png/);
+    expect(allowed.media.map((m) => m.id)).toEqual(['x.png']);
+  });
+
+  it('says an unserved output of a step still running is generating, in any status casing', async () => {
+    const pending = { id: 'q.png', url: 'https://blobs/q.png', available: false };
+    respond({
+      items: [
+        {
+          id: '5-1',
+          steps: [{ $type: 'imageGen', status: 'Processing', output: { images: [pending] } }],
+        },
+        {
+          id: '5-2',
+          steps: [{ $type: 'imageGen', status: 'failed', output: { images: [pending] } }],
+        },
+        {
+          id: '5-3',
+          steps: [{ $type: 'imageGen', status: 'succeeded', output: { images: [pending] } }],
+        },
+      ],
+      next: null,
+    });
+
+    const items = (await getUserGeneratedWorkflows(5)).items;
+
+    expect(items.map((w) => w.withheld[0].unserved)).toEqual(['generating', 'failed', null]);
   });
 
   it('keeps at most MAX_RESOURCES_PER_WORKFLOW resources per workflow', async () => {
@@ -247,7 +439,7 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const [w] = (await getUserGeneratedWorkflows(7)).items;
+    const [w] = (await getUserGeneratedWorkflows(5)).items;
 
     expect(w.resources).toHaveLength(MAX_RESOURCES_PER_WORKFLOW);
   });
@@ -274,7 +466,7 @@ describe('getUserGeneratedWorkflows', () => {
       next: null,
     });
 
-    const [w] = (await getUserGeneratedWorkflows(7)).items;
+    const [w] = (await getUserGeneratedWorkflows(5)).items;
 
     expect(w.resources).toEqual([
       { versionId: 101, air: null, name: null, strength: 0.8, model: null },
@@ -391,14 +583,16 @@ describe('getUserGeneratedWorkflows', () => {
   it('reads customComfy output, typing each blob by its filename', async () => {
     respond({ items: [comfyWorkflow], next: null });
 
-    const [comfy] = (await getUserGeneratedWorkflows(1, { source: 'comfy' })).items;
+    const [comfy] = (await getUserGeneratedWorkflows(5, { source: 'comfy' })).items;
 
     // The step carries no media type at all, so a `.mp4` served as an <img> is the failure this guards.
     expect(comfy.media.map((m) => m.type)).toEqual(['image', 'video']);
     expect(comfy.media[0]).toMatchObject({ nsfwLevel: 'pg13', width: null, height: null });
     // `tempBlobs` are the graph's intermediates; counting them would overstate what the account made.
     expect(comfy.media.map((m) => m.url)).not.toContain('https://blobs/temp.png');
-    expect(comfy.withheld).toEqual([{ id: 'customcomfy-XYZ-asset-gone.png', reason: null }]);
+    expect(comfy.withheld).toEqual([
+      { id: 'customcomfy-XYZ-asset-gone.png', reason: null, nsfwLevel: null, unserved: null },
+    ]);
     // `metadata: {}` — asserted so a future parser that invents a prompt for these is caught here.
     expect(comfy.prompt).toBeNull();
     expect(comfy.ecosystem).toBeNull();
@@ -423,7 +617,7 @@ describe('getUserGeneratedWorkflows', () => {
   it('drops rows with no id rather than keying a list on undefined', async () => {
     respond({ items: [{ createdAt: 'x' }, imageWorkflow], next: null });
 
-    const page = await getUserGeneratedWorkflows(1);
+    const page = await getUserGeneratedWorkflows(5);
 
     expect(page.items.map((w) => w.id)).toEqual([imageWorkflow.id]);
   });
@@ -447,7 +641,7 @@ describe('a slow orchestrator', () => {
   it('allows a call long enough for the measured account, inside the edge limit', async () => {
     const timeout = vi.spyOn(AbortSignal, 'timeout');
     respond({ items: [] });
-    await getUserGeneratedWorkflows(7);
+    await getUserGeneratedWorkflows(5);
     const ms = timeout.mock.calls[0][0];
     expect(ms).toBeGreaterThan(70_000);
     expect(ms).toBeLessThanOrEqual(95_000);
@@ -455,15 +649,15 @@ describe('a slow orchestrator', () => {
 
   it('logs a call over 30 s with how long it took', async () => {
     takes(45_000, async () => ({ ok: true, status: 200, json: async () => ({ items: [] }) }));
-    await getUserGeneratedWorkflows(7);
+    await getUserGeneratedWorkflows(5);
     expect(logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'user-workflows-slow', userId: 7, ms: 45_000, outcome: 'ok' })
+      expect.objectContaining({ name: 'user-workflows-slow', userId: 5, ms: 45_000, outcome: 'ok' })
     );
   });
 
   it('does not log a call that came back quickly', async () => {
     takes(2_000, async () => ({ ok: true, status: 200, json: async () => ({ items: [] }) }));
-    await getUserGeneratedWorkflows(7);
+    await getUserGeneratedWorkflows(5);
     expect(logToAxiom).not.toHaveBeenCalled();
   });
 
@@ -471,7 +665,7 @@ describe('a slow orchestrator', () => {
     takes(90_000, async () => {
       throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
     });
-    await expect(getUserGeneratedWorkflows(7)).rejects.toThrow(/timeout/);
+    await expect(getUserGeneratedWorkflows(5)).rejects.toThrow(/timeout/);
     expect(logToAxiom).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'timeout' }));
   });
 });

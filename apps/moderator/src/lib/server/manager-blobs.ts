@@ -1,0 +1,133 @@
+import { isProhibitedBlockedReason } from '@civitai/shared/orchestrator-blocked-reason';
+import { logToAxiom } from './axiom';
+import { mapBounded } from './bounded';
+import { asService, type ManagerFetch, type WithheldOutput } from './user-workflows.service';
+
+/**
+ * What a moderator may see of one withheld output's original, from the orchestrator's manager blob
+ * route. The route's presigned link never leaves the server: the page shows the original through
+ * `/api/generation-original`, which resolves it again per view and records who looked.
+ *
+ * - `original`: there is an original to show.
+ * - `withheld`: the route gives moderators none (moderation-blocked, CSAM-reviewed), or the blob's own
+ *   block is for prohibited content.
+ * - `gone`: the blob no longer exists.
+ * - `unreadable`: the route could not be asked or refused; whether an original exists is unknown.
+ */
+export type BlobView = {
+  status: 'original' | 'withheld' | 'gone' | 'unreadable';
+  contentType: string | null;
+  nsfwLevel: string | null;
+  /** The blob's own block, as its metadata records it. */
+  blockedReason: string | null;
+  /** The recorded review verdict, as its metadata records it. */
+  review: string | null;
+};
+
+type BlobRead = { url: string | null; meta: Omit<BlobView, 'status'> };
+
+const CONCURRENCY = 6;
+const CALL_TIMEOUT_MS = 10_000;
+// A request has a handful of outputs; this bounds the page if the orchestrator is slow for all of them.
+const BUDGET_MS = 20_000;
+
+const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+
+function readBlob(raw: unknown): BlobRead | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const b = raw as { url?: unknown; metadata?: unknown };
+  const m = (b.metadata && typeof b.metadata === 'object' ? b.metadata : {}) as Record<
+    string,
+    unknown
+  >;
+  const blockedReason = str(m['blocked-reason']);
+  return {
+    // Checked again here, not only before asking: the workflow read can lack the reason the blob has.
+    url: isProhibitedBlockedReason(blockedReason) ? null : str(b.url),
+    meta: {
+      contentType: str(m['Content-Type']),
+      nsfwLevel: str(m['nsfw-level']),
+      blockedReason,
+      review: str(m['review']),
+    },
+  };
+}
+
+type Fetched =
+  | { kind: 'read'; blob: BlobRead }
+  | { kind: 'gone' }
+  | { kind: 'refused'; status: number };
+
+async function fetchBlob(blobId: string, fetchManager: ManagerFetch): Promise<Fetched> {
+  const res = await fetchManager(`/v1/manager/blobs/${encodeURIComponent(blobId)}`, {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+  });
+  if (res.status === 404 || res.status === 410) {
+    void res.body?.cancel();
+    return { kind: 'gone' };
+  }
+  if (!res.ok) {
+    void res.body?.cancel();
+    return { kind: 'refused', status: res.status };
+  }
+  const blob = readBlob(await res.json());
+  return blob ? { kind: 'read', blob } : { kind: 'refused', status: res.status };
+}
+
+const NO_META = { contentType: null, nsfwLevel: null, blockedReason: null, review: null };
+
+/** The withheld outputs whose original may be asked for: never a prohibited block, never one still
+ *  generating or failed, never one without an id. */
+export const originalsToAsk = (withheld: WithheldOutput[]): string[] => [
+  ...new Set(
+    withheld
+      .filter((o) => o.id && !o.unserved && !isProhibitedBlockedReason(o.reason))
+      .map((o) => o.id!)
+  ),
+];
+
+/** What each of these blobs offers a moderator, keyed by blob id, read with the app's own credential
+ *  (the manager blob route takes it). Never carries a link. */
+export async function getBlobViews(
+  blobIds: string[],
+  fetchManager: ManagerFetch = asService
+): Promise<Record<string, BlobView>> {
+  const answers = await mapBounded(blobIds, (id) => fetchBlob(id, fetchManager), {
+    concurrency: CONCURRENCY,
+    budgetMs: BUDGET_MS,
+  });
+  const out: Record<string, BlobView> = {};
+  blobIds.forEach((id, i) => {
+    const answer = answers[i];
+    if (answer?.kind === 'read')
+      out[id] = { status: answer.blob.url ? 'original' : 'withheld', ...answer.blob.meta };
+    else if (answer?.kind === 'gone') out[id] = { status: 'gone', ...NO_META };
+    else {
+      // The status only: a body could carry a link. No answer at all is a timeout, the budget running
+      // out, or an unconfigured credential.
+      void logToAxiom({
+        name: 'manager-blob-unreadable',
+        type: 'warning',
+        status: answer?.kind === 'refused' ? answer.status : null,
+      });
+      out[id] = { status: 'unreadable', ...NO_META };
+    }
+  });
+  return out;
+}
+
+/**
+ * The original of one blob for a single view, for the proxy that streams it: its fresh link and type,
+ * or null when there is none to show. Throws when the orchestrator could not be asked.
+ */
+export async function resolveBlobOriginal(
+  blobId: string,
+  fetchManager: ManagerFetch = asService
+): Promise<{ url: string; contentType: string | null } | null> {
+  const fetched = await fetchBlob(blobId, fetchManager);
+  if (fetched.kind === 'refused')
+    throw new Error(`The orchestrator refused the blob read (${fetched.status}).`);
+  if (fetched.kind === 'gone' || !fetched.blob.url) return null;
+  return { url: fetched.blob.url, contentType: fetched.blob.meta.contentType };
+}

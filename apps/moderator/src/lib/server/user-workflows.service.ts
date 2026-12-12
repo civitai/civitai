@@ -1,6 +1,7 @@
-import { env } from '$env/dynamic/private';
 import { Air } from '@civitai/orchestration-client';
 import { MODERATOR_WORKFLOW_FILTER_MAX } from '@civitai/shared/moderator-paths';
+import { orchestratorNsfwSeverity } from '@civitai/shared/orchestrator-nsfw-level';
+import { generationRequestUrl } from './generation-request';
 import { logToAxiom } from './axiom';
 import { mapBounded } from './bounded';
 import { orchestratorBase, orchestratorFetch } from './orchestrator';
@@ -12,8 +13,9 @@ import { parseWorkflowId } from './workflow-id';
  * The main app's `orchestrator.queryUserGeneratedImages` reaches the same data by minting a token for
  * the TARGET user and calling the consumer API as them. That path is not available here — minting is a
  * main-app concern (api keys, sysRedis) and duplicating it would put a cross-user token mint in a
- * second codebase. The orchestrator's `/v1/manager/workflows` takes `UserId` directly and authenticates
- * with the service token this app already holds, so it asks the question without impersonating anyone.
+ * second codebase. The orchestrator's `/v1/manager/workflows` takes `UserId` directly, so it asks the
+ * question without impersonating anyone. Who asks is the caller's `ManagerFetch`: the moderator, signed in
+ * to the orchestrator as themselves (`asModerator`), or this app's own credential (`asService`).
  *
  * Shapes are read defensively: a step's output is `$type`-dependent (`images` for imageGen, `video` for
  * videoGen, `blobs` for customComfy, `blob` elsewhere) and the orchestrator adds step types without
@@ -70,8 +72,9 @@ export type GeneratedMedia = {
 
 export type GeneratedWorkflow = {
   id: string;
-  /** The workflow in the orchestrator dashboard; null where this deploy names no dashboard. */
-  dashboardUrl: string | null;
+  /** This workflow's request view. The reader always sets it; the endpoint clears it for a moderator
+   *  who cannot open that page, so the card never links to a 403. */
+  requestUrl: string | null;
   createdAt: string | null;
   status: string | null;
   prompt: string | null;
@@ -90,13 +93,39 @@ export type GeneratedWorkflow = {
    *  as "they generated nothing". */
   withheld: WithheldOutput[];
   resources: WorkflowResource[];
+  /** The other scalar generation params (size, steps, seed, …), in the order the metadata lists them. */
+  settings: WorkflowSetting[];
+  /** What the orchestrator charged, per Buzz account. Null when the read carried no transactions, which
+   *  is not the same as a free generation. */
+  charges: WorkflowCharge[] | null;
 };
+
+export type WorkflowSetting = { key: string; value: string };
+
+/** Net of refunds already credited back by the orchestrator. */
+export type WorkflowCharge = { accountType: string; debited: number; credited: number };
 
 /** An output with no servable bytes. Deliberately carries no url: the panel must never link to one. */
 export type WithheldOutput = {
   id: string | null;
   /** The orchestrator's `blockedReason`; null when it gave none (expiry, or no reason recorded). */
   reason: string | null;
+  /** The rating the scanner gave it, when it rated it. */
+  nsfwLevel: string | null;
+  /** Why an output with no reason has no bytes, from its step's status; null once the step finished. */
+  unserved: UnservedState | null;
+};
+
+export type UnservedState = 'generating' | 'failed' | 'canceled' | 'expired';
+
+const UNSERVED_BY_STEP_STATUS: Record<string, UnservedState> = {
+  unassigned: 'generating',
+  preparing: 'generating',
+  scheduled: 'generating',
+  processing: 'generating',
+  failed: 'failed',
+  canceled: 'canceled',
+  expired: 'expired',
 };
 
 /** A resource the workflow ran with, as its metadata recorded it. `model` is filled from the database
@@ -114,6 +143,9 @@ export type WorkflowResource = {
 export type GeneratedWorkflowPage = {
   items: GeneratedWorkflow[];
   nextCursor: string | null;
+  /** Rows the listing returned that belong to another account, dropped. Said, not hidden: a page that
+   *  lost them all would otherwise read as an account with no generations. */
+  otherOwners: number;
 };
 
 type Blobish = {
@@ -141,18 +173,47 @@ function mediaTypeFromName(name: string): 'image' | 'video' {
   return VIDEO_EXTENSIONS.some((ext) => path.endsWith(ext)) ? 'video' : 'image';
 }
 
+/** The blocked reason the main app's generator gives an output over its workflow's rating cap. */
+export const NSFW_CAPPED_REASON = 'nsfwCapped';
+/** The orchestrator's reason for a mature output of a request that doesn't allow mature content. */
+export const MATURE_CONTENT_REASON = 'MatureContent';
+
+/**
+ * An output is media only when its url serves the output itself. Withheld (`available: false`, whose url
+ * 404s), blocked (`blockedReason` set) and over the workflow's rating cap all come back with a url that
+ * serves nothing or a placeholder or blur, so they are kept as withheld, without the url: drawn as the
+ * output, a placeholder would read as what the user generated.
+ */
 function readBlob(
   raw: unknown,
-  type: 'image' | 'video' | 'byName'
+  type: 'image' | 'video' | 'byName',
+  nsfwCap: string | null,
+  stepStatus: string | null,
+  allowsMature: boolean
 ): GeneratedMedia | WithheldOutput | null {
   if (!raw || typeof raw !== 'object') return null;
   const b = raw as Blobish;
   const url = str(b.url);
-  // `available: false` still carries a URL, and it 404s.
-  if (!url || b.available === false) {
-    const reason = str(b.blockedReason);
-    // `none` is the orchestrator's own "not blocked".
-    return { id: str(b.id), reason: reason === 'none' ? null : reason };
+  const nsfwLevel = str(b.nsfwLevel);
+  const reason = blockedReason(b);
+  const capRank = orchestratorNsfwSeverity(nsfwCap);
+  const overCap = capRank >= 0 && orchestratorNsfwSeverity(nsfwLevel) > capRank;
+  // The manager read leaves out the reason the owner sees, and serves these blurred.
+  const matureNotAllowed =
+    !allowsMature && orchestratorNsfwSeverity(nsfwLevel) > orchestratorNsfwSeverity('pg13');
+  if (!url || b.available === false || reason || overCap || matureNotAllowed) {
+    const withheldReason =
+      reason ??
+      (overCap ? NSFW_CAPPED_REASON : null) ??
+      (matureNotAllowed ? MATURE_CONTENT_REASON : null);
+    return {
+      id: str(b.id),
+      reason: withheldReason,
+      nsfwLevel,
+      unserved: withheldReason
+        ? null
+        : UNSERVED_BY_STEP_STATUS[(stepStatus ?? '').toLowerCase()] ?? null,
+    };
   }
   const id = str(b.id) ?? url;
   return {
@@ -161,15 +222,26 @@ function readBlob(
     type: type === 'byName' ? mediaTypeFromName(id) : type,
     width: int(b.width),
     height: int(b.height),
-    nsfwLevel: str(b.nsfwLevel),
+    nsfwLevel,
   };
 }
 
-function readStepMedia(step: unknown): { media: GeneratedMedia[]; withheld: WithheldOutput[] } {
+function blockedReason(b: Blobish): string | null {
+  const reason = str(b.blockedReason);
+  // `none` is the orchestrator's own "not blocked".
+  return reason === 'none' ? null : reason;
+}
+
+function readStepMedia(
+  step: unknown,
+  nsfwCap: string | null,
+  allowsMature: boolean
+): { media: GeneratedMedia[]; withheld: WithheldOutput[] } {
   const media: GeneratedMedia[] = [];
   const withheld: WithheldOutput[] = [];
   const output = (step as { output?: unknown } | null)?.output;
   if (!output || typeof output !== 'object') return { media, withheld };
+  const stepStatus = str((step as { status?: unknown }).status);
 
   const o = output as { images?: unknown; video?: unknown; blob?: unknown; blobs?: unknown };
   const candidates: [unknown, 'image' | 'video' | 'byName'][] = [
@@ -182,7 +254,7 @@ function readStepMedia(step: unknown): { media: GeneratedMedia[]; withheld: With
   ];
 
   for (const [raw, type] of candidates) {
-    const read = readBlob(raw, type);
+    const read = readBlob(raw, type, nsfwCap, stepStatus, allowsMature);
     if (!read) continue;
     if ('url' in read) media.push(read);
     else withheld.push(read);
@@ -243,9 +315,51 @@ function dedupeResources(resources: WorkflowResource[]): WorkflowResource[] {
   });
 }
 
-function dashboardUrl(workflowId: string): string | null {
-  const base = env.ORCHESTRATOR_DASHBOARD_URL?.replace(/\/+$/, '');
-  return base ? `${base}/job-search?workflow=${encodeURIComponent(workflowId)}` : null;
+// Read by the request view as one row each; a malformed metadata block must not make it render hundreds.
+export const MAX_SETTINGS_PER_WORKFLOW = 40;
+const MAX_SETTING_LENGTH = 300;
+// Shown in their own places on the card and the request view.
+const NOT_SETTINGS = new Set(['prompt', 'negativePrompt', 'workflow', 'ecosystem', 'resources']);
+
+function readSettings(params: Record<string, unknown>): WorkflowSetting[] {
+  const out: WorkflowSetting[] = [];
+  for (const [key, raw] of Object.entries(params)) {
+    if (out.length >= MAX_SETTINGS_PER_WORKFLOW) break;
+    if (NOT_SETTINGS.has(key)) continue;
+    const value =
+      typeof raw === 'string'
+        ? raw
+        : typeof raw === 'number' || typeof raw === 'boolean'
+        ? String(raw)
+        : null;
+    // Objects and lists (source images, nested graphs) are not settings a moderator reads as a row.
+    if (value === null || value === '') continue;
+    out.push({
+      key,
+      value: value.length > MAX_SETTING_LENGTH ? `${value.slice(0, MAX_SETTING_LENGTH)}…` : value,
+    });
+  }
+  return out;
+}
+
+/** The manager API serialises enums PascalCase (`Debit`, `Yellow`), the consumer API camelCase. */
+function readCharges(transactions: unknown): WorkflowCharge[] | null {
+  const list = (transactions as { list?: unknown } | null | undefined)?.list;
+  if (!Array.isArray(list)) return null;
+  const byAccount = new Map<string, WorkflowCharge>();
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const t = raw as { type?: unknown; amount?: unknown; accountType?: unknown };
+    const amount = int(t.amount);
+    const type = str(t.type)?.toLowerCase();
+    if (amount === null || (type !== 'debit' && type !== 'credit')) continue;
+    const accountType = str(t.accountType)?.toLowerCase() ?? 'unknown';
+    const row = byAccount.get(accountType) ?? { accountType, debited: 0, credited: 0 };
+    if (type === 'debit') row.debited += amount;
+    else row.credited += amount;
+    byAccount.set(accountType, row);
+  }
+  return [...byAccount.values()];
 }
 
 function readWorkflow(raw: unknown): GeneratedWorkflow | null {
@@ -257,6 +371,9 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
     metadata?: { params?: Record<string, unknown>; resources?: unknown };
     steps?: unknown;
     tags?: unknown;
+    transactions?: unknown;
+    nsfwLevel?: unknown;
+    allowMatureContent?: unknown;
   };
   const id = str(w.id);
   if (!id) return null;
@@ -273,7 +390,8 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
   const withheld: WithheldOutput[] = [];
   const resources = readResources(w.metadata);
   for (const step of steps) {
-    const read = readStepMedia(step);
+    // Absent reads as allowed: only an explicit `false` withholds mature outputs.
+    const read = readStepMedia(step, str(w.nsfwLevel), w.allowMatureContent !== false);
     media.push(...read.media);
     withheld.push(...read.withheld);
     resources.push(...readResources((step as { metadata?: unknown } | null)?.metadata));
@@ -281,7 +399,7 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
 
   return {
     id,
-    dashboardUrl: dashboardUrl(id),
+    requestUrl: generationRequestUrl(id),
     createdAt: str(w.createdAt),
     status: str(w.status),
     prompt: str(params.prompt),
@@ -298,6 +416,8 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
     media,
     withheld,
     resources: dedupeResources(resources).slice(0, MAX_RESOURCES_PER_WORKFLOW),
+    settings: readSettings(params),
+    charges: readCharges(w.transactions),
   };
 }
 
@@ -312,11 +432,21 @@ function managerBase(): string {
   return base;
 }
 
+/**
+ * A call to the orchestrator's manager API by path. `asService` is the app's own credential; a page
+ * that reads as the signed-in moderator passes `moderatorOrchestratorFetch` bound to them instead.
+ */
+export type ManagerFetch = (path: string, init: RequestInit) => Promise<Response>;
+
+export const asService: ManagerFetch = (path, init) =>
+  orchestratorFetch(`${managerBase()}${path}`, init);
+
 async function queryManagerWorkflows(
   query: URLSearchParams,
-  timeoutMs: number
+  timeoutMs: number,
+  fetchManager: ManagerFetch
 ): Promise<{ items: unknown[] | null; next: string | null }> {
-  const res = await orchestratorFetch(`${managerBase()}/v1/manager/workflows?${query}`, {
+  const res = await fetchManager(`/v1/manager/workflows?${query}`, {
     headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -325,11 +455,21 @@ async function queryManagerWorkflows(
   return { items: Array.isArray(body.items) ? body.items : null, next: str(body.next) };
 }
 
+const ownedByAnother = (workflowId: string, userId: number) => {
+  const owner = parseWorkflowId(workflowId)?.ownerId;
+  return owner !== undefined && owner !== userId;
+};
+
 export async function getUserGeneratedWorkflows(
   userId: number,
-  options: { take?: number; cursor?: string | null; source?: WorkflowSource } = {}
+  options: {
+    take?: number;
+    cursor?: string | null;
+    source?: WorkflowSource;
+    fetchManager?: ManagerFetch;
+  } = {}
 ): Promise<GeneratedWorkflowPage> {
-  managerBase();
+  if (!options.fetchManager) managerBase();
   const query = new URLSearchParams({
     UserId: String(userId),
     Take: String(Math.min(Math.max(options.take ?? 20, 1), 100)),
@@ -343,7 +483,11 @@ export async function getUserGeneratedWorkflows(
   let outcome = 'error';
   let body: { items: unknown[] | null; next: string | null };
   try {
-    body = await queryManagerWorkflows(query, ORCHESTRATOR_TIMEOUT_MS);
+    body = await queryManagerWorkflows(
+      query,
+      ORCHESTRATOR_TIMEOUT_MS,
+      options.fetchManager ?? asService
+    );
     outcome = 'ok';
   } catch (e) {
     if (e instanceof Error && e.name === 'TimeoutError') outcome = 'timeout';
@@ -361,10 +505,14 @@ export async function getUserGeneratedWorkflows(
       });
     }
   }
-  return {
-    items: (body.items ?? []).map(readWorkflow).filter((w): w is GeneratedWorkflow => w !== null),
-    nextCursor: body.next,
-  };
+  // Never another account's: the owner is in the id, so a listing scoped to someone else (say, to the
+  // moderator asking) can never pass its rows off as this account's.
+  const read = (body.items ?? []).map(readWorkflow).filter((w): w is GeneratedWorkflow => !!w);
+  const items = read.filter((w) => !ownedByAnother(w.id, userId));
+  const otherOwners = read.length - items.length;
+  if (otherOwners)
+    void logToAxiom({ name: 'user-workflows-other-owner', type: 'warning', userId, otherOwners });
+  return { items, nextCursor: body.next, otherOwners };
 }
 
 export const MAX_WORKFLOW_FILTER_IDS = MODERATOR_WORKFLOW_FILTER_MAX;
@@ -408,9 +556,11 @@ export const splitWorkflowIds = (raw: string): string[] => [
  */
 export async function getUserWorkflowsByIds(
   userId: number,
-  rawIds: string
+  rawIds: string,
+  fetchManager: ManagerFetch = asService
 ): Promise<WorkflowsByIdResult> {
-  managerBase();
+  // Up front, so an unconfigured service credential is an error, not every id "unchecked".
+  if (fetchManager === asService) managerBase();
   let invalid = 0;
   const valid: string[] = [];
   for (const id of splitWorkflowIds(rawIds)) {
@@ -421,20 +571,10 @@ export async function getUserWorkflowsByIds(
   const overCap = valid.length - wanted.length;
   const own = wanted.filter((id) => parseWorkflowId(id)!.ownerId === userId);
 
-  const answers = await mapBounded(
-    own,
-    async (id) => {
-      const { items } = await queryManagerWorkflows(
-        new URLSearchParams({ UserId: String(userId), Take: '1', Cursor: id }),
-        BY_ID_CALL_TIMEOUT_MS
-      );
-      // A 2xx without a list is not an answer about the id, so it must not read as "not found".
-      if (!items) throw new Error('The orchestrator answered without a workflow list.');
-      const match = items.map(readWorkflow).find((w) => w?.id === id);
-      return match ?? null;
-    },
-    { concurrency: BY_ID_CONCURRENCY, budgetMs: BY_ID_BUDGET_MS }
-  );
+  const answers = await mapBounded(own, (id) => getUserWorkflowById(userId, id, fetchManager), {
+    concurrency: BY_ID_CONCURRENCY,
+    budgetMs: BY_ID_BUDGET_MS,
+  });
   const byId = new Map(own.map((id, i) => [id, answers[i]]));
 
   const result: WorkflowsByIdResult = {
@@ -452,4 +592,24 @@ export async function getUserWorkflowsByIds(
     else result.notFound.push(id);
   }
   return result;
+}
+
+/**
+ * One workflow of one account, by the same per-user listing (see `getUserWorkflowsByIds`). Null when the
+ * account has no such workflow; throws when the orchestrator could not be asked, so a caller can tell
+ * the two apart, and tell a missing moderator sign-in apart from both.
+ */
+export async function getUserWorkflowById(
+  userId: number,
+  id: string,
+  fetchManager: ManagerFetch = asService
+): Promise<GeneratedWorkflow | null> {
+  const { items } = await queryManagerWorkflows(
+    new URLSearchParams({ UserId: String(userId), Take: '1', Cursor: id }),
+    BY_ID_CALL_TIMEOUT_MS,
+    fetchManager
+  );
+  // A 2xx without a list is not an answer about the id, so it must not read as "not found".
+  if (!items) throw new Error('The orchestrator answered without a workflow list.');
+  return items.map(readWorkflow).find((w) => w?.id === id) ?? null;
 }

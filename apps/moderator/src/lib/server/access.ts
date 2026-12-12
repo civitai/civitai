@@ -15,6 +15,7 @@ import { MODEL_RULE_MATCHES_PATH } from '$lib/model-rule-holds';
 import { MERGE_ANALYSIS_PATH } from '$lib/model-merge-analysis';
 import { TICKET_COUNT_KEYS } from '$lib/tickets/counts';
 import { PRESERVED_VIEW_PAGE } from '$lib/preserved-view';
+import { GENERATION_REQUEST_PATH } from './generation-request';
 import { feedbackAreaLabel } from '$lib/feedback';
 import { needsReviewCountKey, needsReviewSources } from '$lib/minor-flags/needs-review';
 import { reportCountKey, reportEntityLabels, reportPath, reportQueueEntities } from '$lib/reports';
@@ -210,6 +211,9 @@ export const NAVIGATION: NavLink[] = [
   },
   // Every rated entity's owner disputes.
   { path: '/ratings', label: 'Rating Disputes', countKey: 'ratingReviews' },
+  // One generation request with every output, blocked or not. `/generation/<workflowId>` resolves to this
+  // grant by longest prefix; viewing the outputs also needs `user.generations.view`.
+  { path: GENERATION_REQUEST_PATH, label: 'Generation Requests' },
   { path: '/cosmetics/grant', label: 'Grant Cosmetics' },
   {
     label: 'Items',
