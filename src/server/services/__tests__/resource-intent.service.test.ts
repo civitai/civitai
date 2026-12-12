@@ -284,7 +284,7 @@ describe('cache behavior', () => {
       store.set(key, value);
       return 'OK';
     }) as never);
-    // Stands in for getResourceData's face read: model 111 has a .com face.
+    // Stands in for getResourceData's face read: every model has a .com face.
     mockGetResourceData.mockImplementation(async (ids: number[], opts?: { site?: string }) =>
       ids.map((id) =>
         genResource(id, {
