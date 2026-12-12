@@ -120,7 +120,7 @@ func TestServeGalleryScheduledPostgresPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := &recordingDB{}
-	d := &Deps{DB: db, Config: Config{}, Now: func() time.Time { return time.Unix(0, 0) }}
+	d := &Deps{Hydrator: model3dServed5, DB: db, Config: Config{}, Now: func() time.Time { return time.Unix(0, 0) }}
 	if _, err := Serve(context.Background(), d, Request{Input: in, Viewer: &Viewer{ID: 2112901}}); err == nil {
 		t.Fatal("want the recording DB's error")
 	}
@@ -136,7 +136,7 @@ func TestServeGalleryScheduledFeedPageIsEmpty(t *testing.T) {
 	serve := func(input string) (*Result, []string, error) {
 		t.Helper()
 		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
-		d := &Deps{Feed: feed, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+		d := &Deps{Hydrator: model3dServed5, Feed: feed, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
 		in, err := ParseGallery(parseObj(t, input), scheduledOn)
 		if err != nil {
 			t.Fatalf("%s: parse: %v", input, err)

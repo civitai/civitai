@@ -358,6 +358,12 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 			return empty, nil
 		}
 	}
+	// A 3D model's gallery: only where the model's by-id reads answer the viewer.
+	if served, err := model3dServed(ctx, d.Hydrator, in.Model3DID, viewer); err != nil {
+		return nil, err
+	} else if !served {
+		return empty, nil
+	}
 
 	// Model-gallery gates: settings, the held level of minor / SFW-only models, taken-down and owner-only models.
 	var modelIDs []int

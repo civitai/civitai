@@ -15,7 +15,7 @@ vi.mock('~/server/db/db-helpers', async (importOriginal) => {
 });
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: {} }));
 
-import { getAllImages } from '../image.service';
+import { getAllImages, getAllImagesIndex } from '../image.service';
 
 /** A 3D model's gallery answers a viewer only when the model itself does (`canServeModel3DById`). */
 
@@ -61,5 +61,37 @@ describe('getAllImages for a 3D model gallery', () => {
   it('queries images for a moderator without asking whether the model is served', async () => {
     expect(await gallery({ id: STRANGER, isModerator: true })).toBe('reached the query');
     expect(dbMock.dbRead.model3D.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('getAllImagesIndex for a 3D model gallery', () => {
+  const indexGallery = (user: { id: number; isModerator: boolean }) =>
+    getAllImagesIndex({
+      limit: 50,
+      period: 'AllTime',
+      periodMode: 'published',
+      sort: 'Newest',
+      browsingLevel: 31,
+      include: [],
+      model3dId: MODEL3D,
+      user,
+      asOwner: true,
+      asModerator: true,
+    } as unknown as Parameters<typeof getAllImagesIndex>[0]).catch(() => 'reached the feed');
+
+  it('answers an empty page when the model is not served to the viewer', async () => {
+    dbMock.dbRead.model3D.findFirst.mockResolvedValue(null);
+    expect(await indexGallery({ id: STRANGER, isModerator: false })).toEqual({
+      nextCursor: undefined,
+      items: [],
+    });
+  });
+
+  it('goes on to the feed when the model is served to the viewer', async () => {
+    dbMock.dbRead.model3D.findFirst.mockResolvedValue({ userId: 7, poi: false } as never);
+    expect(await indexGallery({ id: STRANGER, isModerator: false })).not.toEqual({
+      nextCursor: undefined,
+      items: [],
+    });
   });
 });

@@ -592,3 +592,13 @@ func FetchImages(ctx context.Context, db Querier, cache *QueryCache, h Hydrator,
 	phase.End()
 	return page, nil
 }
+
+// model3dServed is canServeModel3DById for a feed scoped to a 3D model (VisibleModel3DIDs for that
+// one id). No 3D scope (id 0) is always served.
+func model3dServed(ctx context.Context, h Hydrator, id int, viewer Viewer) (bool, error) {
+	if id == 0 {
+		return true, nil
+	}
+	vis, err := h.VisibleModel3DIDs(ctx, []int{id}, viewer.ID, viewer.IsModerator)
+	return vis[id], err
+}

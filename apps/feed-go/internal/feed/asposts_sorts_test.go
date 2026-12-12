@@ -56,14 +56,14 @@ func serveSorted(t *testing.T, input string, d *Deps) (*Result, []string, error)
 // The feed path: the mapper rejects the sort before any call, the app's 400 with its own message.
 func TestServeGalleryUnmappedSortAnswered(t *testing.T) {
 	for s, msg := range map[string]string{"Random": `Sort "Random" is not supported`, "Recently Added": `Sort "Recently Added" is not supported`} {
-		_, queries, err := serveSorted(t, `{"model3dId":5,"limit":10,"sort":"`+s+`"}`, &Deps{Config: Config{ImageIndexFeed: true}})
+		_, queries, err := serveSorted(t, `{"model3dId":5,"limit":10,"sort":"`+s+`"}`, &Deps{Hydrator: model3dServed5, Config: Config{ImageIndexFeed: true}})
 		a, ok := nodeanswer.From(err)
 		if !ok || a.Kind != nodeanswer.GallerySort || a.Status != http.StatusBadRequest || a.TRPCCode != "BAD_REQUEST" || a.TRPCMessage != msg || len(queries) != 0 {
 			t.Errorf("%s: err %v answer %+v queries %v; want the 400 %q and no feed call", s, err, a, queries, msg)
 		}
 	}
 	// A refusal the mapper reaches first is its empty page, not the 400 (generation: input:generation).
-	res, queries, err := serveSorted(t, `{"model3dId":5,"limit":10,"sort":"Random","generation":["txt2img"]}`, &Deps{Config: Config{ImageIndexFeed: true}})
+	res, queries, err := serveSorted(t, `{"model3dId":5,"limit":10,"sort":"Random","generation":["txt2img"]}`, &Deps{Hydrator: model3dServed5, Config: Config{ImageIndexFeed: true}})
 	if err != nil || res == nil || len(res.Items) != 0 || len(queries) != 0 {
 		t.Fatalf("an earlier refusal: result %+v err %v queries %v; want the empty page", res, err, queries)
 	}
@@ -71,7 +71,7 @@ func TestServeGalleryUnmappedSortAnswered(t *testing.T) {
 
 // The Postgres path (getAllImages orders neither sort without a collection) is not answered here.
 func TestServeGalleryUnmappedSortPostgresNotAnswered(t *testing.T) {
-	if _, _, err := serveSorted(t, `{"model3dId":5,"limit":10,"sort":"Random"}`, &Deps{Config: Config{}}); fallback.Reason(err) != "gallery-sort-query" {
+	if _, _, err := serveSorted(t, `{"model3dId":5,"limit":10,"sort":"Random"}`, &Deps{Hydrator: model3dServed5, Config: Config{}}); fallback.Reason(err) != "gallery-sort-query" {
 		t.Errorf("Postgres path: %v, want gallery-sort-query", err)
 	}
 }
@@ -91,7 +91,7 @@ func galleryVersion(settings string) func() *Deps {
 	cache.SetString(hydrate.GallerySettingsKey("", 2119701), []byte(settings))
 	cache.SetString(BlockedTagsKey, []byte(`[{"id":5161,"name":"a"},{"id":5351,"name":"b"}]`))
 	return func() *Deps {
-		return &Deps{DB: db, Gallery: &GalleryStore{Cache: cache, DB: db}, Blocked: &BlockedTags{Cache: cache},
+		return &Deps{Hydrator: model3dServed5, DB: db, Gallery: &GalleryStore{Cache: cache, DB: db}, Blocked: &BlockedTags{Cache: cache},
 			Config: Config{ImageIndexFeed: true, CreatorPromotions: PromotionsOff}}
 	}
 }
