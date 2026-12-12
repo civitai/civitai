@@ -2329,8 +2329,9 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 	if reason == "" {
 		reason = HandbackReasonError
 	}
+	off := s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason)
 	// A call refused by the caller rate limit is answered here with the app's own refusal (caller_limit.go).
-	if s.writeCallerLimited(w, r) {
+	if s.writeCallerLimited(w, r, off) {
 		return
 	}
 	if s.EvalMode {
@@ -2339,7 +2340,7 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 		w.WriteHeader(HandbackStatus)
 		return
 	}
-	if s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason) {
+	if off {
 		writeHandBackOff(w, r, endpoint, reason)
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -332,8 +333,8 @@ func TestCallerLimitRefundsAHandBack(t *testing.T) {
 	}
 }
 
-// A batched call over the limit is handed back for the app to refuse (this service does not write the
-// batch envelope), and not refunded.
+// A batched call over the limit is handed back for the app to refuse (it counts the call again), so
+// this service's count is taken back: one count per call.
 func TestCallerLimitBatchedRefusalHandsBack(t *testing.T) {
 	rd := testkit.NewRedis()
 	s, fb, _ := callerLimitServer(t, rd, clFlag{"enforce", true})
@@ -343,8 +344,93 @@ func TestCallerLimitBatchedRefusalHandsBack(t *testing.T) {
 	w := httptest.NewRecorder()
 	PublicMux(s).ServeHTTP(w, clRequest(c, clViewer, nil))
 	s.CallerLimit.Wait()
-	if fb.calls != 1 || w.Code != http.StatusTeapot || clCount(rd, clSessionMinute) != 6001 {
-		t.Fatalf("%d proxied %d counter %d; want handed back, not refunded", w.Code, fb.calls, clCount(rd, clSessionMinute))
+	if fb.calls != 1 || w.Code != http.StatusTeapot || clCount(rd, clSessionMinute) != 6000 {
+		t.Fatalf("%d proxied %d counter %d; want handed back and taken back to 6000", w.Code, fb.calls, clCount(rd, clSessionMinute))
+	}
+}
+
+// Where a batched call cannot be handed back (the route's hand-back off, or X-Feed-Go-No-Handback), its
+// refusal is the app's batch answer, written here, pinned literally at the limiter's clock: the one
+// call's error element in an array, status 429, Retry-After (retryAfterHeader: every call refused with
+// rate-limit meta). Never the hand-back-off 503, and the count stands (the app never sees the call).
+func TestCallerLimitBatchedRefusalWhenHandBackIsOff(t *testing.T) {
+	const want = `[{"error":{"json":{"message":"Too many requests from this account or API key. Please slow down and retry shortly.","code":-32029,"data":{"code":"TOO_MANY_REQUESTS","httpStatus":429,"path":"image.getInfinite","rateLimit":{"retryAfterSeconds":23,"retryAt":"2027-01-15T08:01:00.000Z"}}}}}]`
+	c := handBackCase{http.MethodGet, "/api/trpc/" + ProcedureInfinite + "?batch=1&input=%7B%220%22%3A%7B%22json%22%3A%7B%7D%7D%7D", EndpointInfinite, "", true}
+	for _, how := range []string{"FEED_GO_HANDBACK_OFF", NoHandbackHeader} {
+		t.Run(how, func(t *testing.T) {
+			rd := testkit.NewRedis()
+			s, fb, _ := callerLimitServer(t, rd, clFlag{"enforce", true})
+			s.InfiniteServeBatch = true
+			r := clRequest(c, clViewer, nil)
+			if how == NoHandbackHeader {
+				r.Header.Set(NoHandbackHeader, "1")
+			} else {
+				s.HandBackOff = map[string]bool{EndpointInfinite: true}
+			}
+			rd.SetStringTTL(clSessionMinute, []byte("6000"), time.Minute)
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, r)
+			s.CallerLimit.Wait()
+			if w.Code != http.StatusTooManyRequests || w.Body.String() != want || w.Header().Get("Retry-After") != "23" ||
+				w.Header().Get(ServedByHeader) != ServedByGo || fb.calls != 0 || clCount(rd, clSessionMinute) != 6001 {
+				t.Fatalf("%d %s (Retry-After %q, proxied %d, counter %d)\nwant 429 %s", w.Code, w.Body.String(),
+					w.Header().Get("Retry-After"), fb.calls, clCount(rd, clSessionMinute), want)
+			}
+		})
+	}
+}
+
+// A served call the serve-parity sampler replays to the app (whose publicProcedure counts the replay)
+// is taken back before the replay is sent: the app sees the caller's counter as it was before the
+// call, so the replay's count stands for the call (one count) and an enforcing app does not refuse
+// the replay of a call this service admitted.
+func TestCallerLimitParityReplayTakesBackTheCount(t *testing.T) {
+	for _, mode := range []string{"enforce", "log"} {
+		t.Run(mode, func(t *testing.T) {
+			registerCallerLimitScripts()
+			rd := testkit.NewRedis()
+			reg := prometheus.NewRegistry()
+			var atReplay []int64
+			var mu sync.Mutex
+			node := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				atReplay = append(atReplay, clCount(rd, clSessionMinute), clCount(rd, clAccountMinute))
+				mu.Unlock()
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"result":{"data":` + servedPayload + `}}`))
+			})
+			s, fb := paritySrv(reg, nil, node)
+			s.Resolver = &auth.Resolver{}
+			s.computeInfiniteFn = func(ctx context.Context, r *http.Request) (*computed, error) {
+				if _, err := s.Resolver.Resolve(ctx, r); err != nil {
+					return nil, err
+				}
+				return &computed{payload: []byte(servedPayload)}, nil
+			}
+			s.CallerLimit = &CallerLimit{
+				Limiter: &callerlimit.Limiter{Redis: rd, Now: func() time.Time { return clNow }},
+				Flag:    clFlag{mode, true}.read,
+			}
+			r := parityRequest()
+			r = r.WithContext(auth.WithResolved(r.Context(), clViewer, nil))
+			w := httptest.NewRecorder()
+			s.withCallerLimit(EndpointInfinite, http.HandlerFunc(s.ServeInfiniteHTTP)).ServeHTTP(w, r)
+			s.shadows.Wait()
+			s.CallerLimit.Wait()
+			if w.Code != http.StatusOK || fb.calls != 0 {
+				t.Fatalf("served %d (proxied %d), want Go's answer", w.Code, fb.calls)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(atReplay) != 2 || atReplay[0] != 0 || atReplay[1] != 0 {
+				t.Fatalf("caller and account counters when the replay reached the app: %v, want [0 0] (taken back first)", atReplay)
+			}
+			// Once everything settled (a log-only count runs in the background, maybe after the replay
+			// left): this service's count is taken back, so the app's count of the replay is the only one.
+			if got := []int64{clCount(rd, clSessionMinute), clCount(rd, clAccountMinute)}; got[0] != 0 || got[1] != 0 || !rd.Has(clSessionMinute) {
+				t.Fatalf("counters after the replay %v, want counted and taken back to [0 0]", got)
+			}
+		})
 	}
 }
 

@@ -7,20 +7,23 @@ package server
 //
 //   - withCallerLimit puts a callerRequest on each public tRPC request's context (only with
 //     Server.CallerLimit set: FEED_GO_TRPC_CALLER_LIMIT). Its gate (auth.WithResolveGate) sees the viewer
-//     the route resolves and decides the call once: the subject (callerSubjectOf: a session, an API key,
-//     an OAuth client; a moderator on a session or a full-scope key is exempt, a signed-out call is not
-//     counted), the mode (the app's flag), and the count.
+//     the route resolves and decides the call once: the subject (viewerSubject, or scopedKeySubject where
+//     keyScopeViewer admits a scoped key: a session, an API key, an OAuth client; a moderator on a session
+//     or a full-scope key is exempt, a signed-out call is not counted), the mode, and the count.
 //   - log-only: counted in the background, never refused. enforce: the route waits on the count (bounded
 //     by TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS, failing open), and a call over a limit is turned into the
 //     ReasonCallerRateLimited fallback, which handBack answers with the app's own refusal
-//     (writeCallerLimited: TOO_MANY_REQUESTS, data.rateLimit, Retry-After), or, for a batched call whose
-//     envelope this service does not write, hands back for the app to refuse from the same counters.
+//     (writeCallerLimited: TOO_MANY_REQUESTS, data.rateLimit, Retry-After). A batched call is handed
+//     back for the app to refuse from the same counters where it can be, else answered with the app's
+//     batch refusal here.
 //   - The mode: FEED_GO_TRPC_CALLER_LIMIT=log is log-only whatever the flag says; =flag follows the
 //     app's flag (flipt.VariantSwitch.KeepLastGood), counting log-only before the first read (the app's
 //     reading of no answer). The flag never makes a call hand back.
-//   - A call counted here and then handed back to the app (any other fallback) is refunded
-//     (callerlimit.RefundScript) in the background, since the app counts it again: one count per call.
-//     A refused call is never refunded.
+//   - One count per call: a call counted here that the app counts again is refunded
+//     (callerlimit.RefundScript), once: a hand-back to the app for any reason, a refused batched call
+//     included (handedBack, in the background), and a serve-parity replay of a served call (replayed,
+//     before the replay is sent). The one exception is a call the app's thin forwarder sends here (it
+//     counted it already, and its header is client-settable, so never trusted): counted by both.
 
 import (
 	"context"
@@ -177,9 +180,10 @@ type callerRequest struct {
 	// verdict is the count, once known; done is closed when it is (nil: nothing was counted).
 	verdict callerlimit.Verdict
 	done    chan struct{}
-	// refund is set when the request is handed back; refunded once the refund has started (once).
+	// refund is set when the request is handed back or replayed; refunded runs the refund once, and a
+	// second caller waits for it to finish (replayed must not send the replay before it has).
 	refund   atomic.Bool
-	refunded atomic.Bool
+	refunded sync.Once
 }
 
 type callerRequestKey struct{}
@@ -325,17 +329,18 @@ func (cr *callerRequest) refusal() int64 {
 	return cr.retryAfter
 }
 
-// handedBack takes back what the request counted, now it is handed to the app (which counts it): in the
-// background, after the count when that is still running. A refused or uncounted request takes nothing
-// back. Once per request. Nil-safe.
+// handedBack takes back what the request counted, now it is handed to the app (which counts it, a
+// refused batched call included: the app counts it again and refuses it): in the background, after the
+// count when that is still running. An uncounted request takes nothing back. Once per request (shared
+// with replayed). Nil-safe.
 func (cr *callerRequest) handedBack(ctx context.Context) {
 	if cr == nil {
 		return
 	}
 	cr.mu.Lock()
-	done, refused := cr.done, cr.retryAfter > 0
+	done := cr.done
 	cr.mu.Unlock()
-	if done == nil || refused || !cr.refund.CompareAndSwap(false, true) {
+	if done == nil || !cr.refund.CompareAndSwap(false, true) {
 		return
 	}
 	select {
@@ -348,38 +353,74 @@ func (cr *callerRequest) handedBack(ctx context.Context) {
 	cr.c.background(cr.endpoint, cr.mode, func() { cr.doRefund(bg) })
 }
 
+// replayed takes back what the request counted, now the serve-parity sampler replays it to the app,
+// whose publicProcedure counts the replay: the replay's count stands for the call, so the caller's
+// budget moves by one, and an enforcing app does not refuse a replay of a call this service admitted
+// (which would read as a parity mismatch). Synchronous, before the replay is sent, waiting (within ctx)
+// for a background count still running; if ctx ends first the count refunds itself when it finishes.
+// Once per request (shared with handedBack). Nil-safe.
+func (cr *callerRequest) replayed(ctx context.Context) {
+	if cr == nil {
+		return
+	}
+	cr.mu.Lock()
+	done := cr.done
+	cr.mu.Unlock()
+	if done == nil || !cr.refund.CompareAndSwap(false, true) {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return
+	}
+	cr.doRefund(ctx)
+}
+
 func (cr *callerRequest) doRefund(ctx context.Context) {
-	if !cr.verdict.Counted || !cr.refunded.CompareAndSwap(false, true) {
-		return
-	}
-	if err := cr.c.Limiter.Refund(ctx, cr.verdict); err != nil {
-		cr.c.count(cr.endpoint, cr.mode, CallerLimitError)
-		return
-	}
-	cr.c.count(cr.endpoint, cr.mode, CallerLimitRefunded)
+	cr.refunded.Do(func() {
+		if !cr.verdict.Counted {
+			return
+		}
+		if err := cr.c.Limiter.Refund(ctx, cr.verdict); err != nil {
+			cr.c.count(cr.endpoint, cr.mode, CallerLimitError)
+			return
+		}
+		cr.c.count(cr.endpoint, cr.mode, CallerLimitRefunded)
+	})
 }
 
 // writeCallerLimited writes the app's refusal of a call over its caller limit (runCallerRateLimit's
 // throwRateLimited) when the request on r was refused, and reports whether it did: TOO_MANY_REQUESTS,
-// 429, CALLER_RATE_LIMIT_MESSAGE and errorFormatter's `data.rateLimit`, in the request's write format,
-// with Retry-After and X-Feed-Go-Served: go. A batched call is not written here (false): it is handed
-// back, and the app refuses it from the same counters.
-func (s *Server) writeCallerLimited(w http.ResponseWriter, r *http.Request) bool {
+// 429, CALLER_RATE_LIMIT_MESSAGE and errorFormatter's `data.rateLimit`, with Retry-After
+// (retryAfterHeader: the one call's retry time) and X-Feed-Go-Served: go. An unbatched call gets the
+// error envelope in the request's write format (trpc.WriteAppError). A batched call (a batch of one,
+// the only batch this service computes) is handed back where it can be (false: the app refuses it from
+// the same counters, after this service's count is taken back); where it cannot (handBackOff: the
+// route's hand-back off, or X-Feed-Go-No-Handback), it gets the app's batch answer here
+// (trpc.WriteBatchAppError), never the hand-back-off 503.
+func (s *Server) writeCallerLimited(w http.ResponseWriter, r *http.Request, handBackOff bool) bool {
 	cr := callerRequestOf(r.Context())
 	secs := cr.refusal()
 	if secs == 0 {
 		return false
 	}
-	if _, batched := r.URL.Query()["batch"]; batched {
+	_, batched := r.URL.Query()["batch"]
+	if batched && !handBackOff {
 		return false
 	}
 	h := w.Header()
 	h.Set("Retry-After", strconv.FormatInt(secs, 10))
 	h.Set(ServedByHeader, ServedByGo)
-	trpc.WriteAppError(w, cr.procedure, &trpc.Error{
+	e := &trpc.Error{
 		Code: "TOO_MANY_REQUESTS", HTTPStatus: http.StatusTooManyRequests, Message: callerlimit.Message,
 		RateLimit: trpc.RateLimitMetaFor(secs, s.callerLimitNow()),
-	}, s.WriteDevalue && trpc.CanDecodeDevalueResponse(r.Header))
+	}
+	if batched {
+		trpc.WriteBatchAppError(w, cr.procedure, e)
+		return true
+	}
+	trpc.WriteAppError(w, cr.procedure, e, s.WriteDevalue && trpc.CanDecodeDevalueResponse(r.Header))
 	return true
 }
 

@@ -829,7 +829,8 @@ so one caller's calls answered by either side fill one budget.
 - **Who.** A session, or a full-scope personal key, as the route's Resolve answers it (`auth.ResolveGate`);
   a moderator is exempt, a banned viewer is counted (the app's `bannedUser`), a signed-out call is not.
   A scoped key or an OAuth client's key is counted where the route admits it, after the token-scope check
-  (`keyScopeViewer`: image.getInfinite, model.getAll), as the app counts it after `enforceTokenScope`.
+  (`keyScopeViewer`: image.getInfinite, model.getAll), as the app counts it after `enforceTokenScope`. A
+  key whose row id was not read is handed back uncounted (`caller-limit-unkeyed`).
 - **Switch.** `off` (unset or empty) counts nothing; `log` counts at the default limits and never
   refuses, whatever the flag says (the flag is not read); `flag` follows the flag below (needs
   `FLIPT_URL`). Any other value fails startup.
@@ -840,20 +841,23 @@ so one caller's calls answered by either side fill one budget.
   retries, as the hidden-preferences write-back's; the shared client would hold a stalled call for its
   read timeout) and refuses a call over a limit with the app's 429 (TOO_MANY_REQUESTS,
   `CALLER_RATE_LIMIT_MESSAGE`, `data.rateLimit`, Retry-After; a batched call is handed back
-  `caller-rate-limited` and the app refuses it); anything else, or no match, counts off the request
+  `caller-rate-limited` and the app refuses it, or, where it cannot be handed back (hand-back off,
+  `X-Feed-Go-No-Handback`), gets the app's batch refusal here: `[{"error":…}]`, 429, Retry-After);
+  anything else, or no match, counts off the request
   path and never refuses.
 - **Flag unreadable**: `flipt.VariantSwitch.KeepLastGood`; before a fresh pod's first read a call is
   counted log-only at the default limits, the app's reading of no answer. The flag never makes a call
   hand back.
 - **Not mirrored: the app's dev/test/preview exemption** (`isDev || isTest || isPreview`,
-  `caller-rate-limit.ts:552`). The switch is set per deployment, so leaving it `off` on a dev or preview
-  deployment is the equivalent. A key whose
-  row id was not read is handed back (`caller-limit-unkeyed`).
-- **One count per call.** A call counted here and then handed back to the app, which counts it again, is
-  refunded in the background (decrement of exactly the counters it added, never re-creating an expired
-  one). A refused call is not refunded. A call the app's thin forwarder sends here
-  (`X-Feed-Go-No-Handback`, client-settable, so never trusted to skip the count) was already counted
-  by the app: such calls count twice (the strict side).
+  `runCallerRateLimit` in `caller-rate-limit.ts`). The switch is set per deployment, so leaving it `off`
+  on a dev or preview deployment is the equivalent.
+- **One count per call.** A call counted here that the app then counts again is refunded once (a
+  decrement of exactly the counters it added, never re-creating an expired one): a hand-back for any
+  reason, a refused batched call included (in the background), and a serve-parity replay of a served
+  call (before the replay is sent, so the replay's count stands for the call and an enforcing app never
+  refuses the replay of an admitted call). The one exception: a call the app's thin forwarder sends here
+  (`X-Feed-Go-No-Handback`, client-settable, so never trusted to skip the count) was already counted by
+  the app, and counts twice (the strict side).
 - **Fail open**: a cache failure or timeout admits the call uncounted. Every decision is on
   `feed_go_trpc_caller_limit_total{feed_endpoint,mode,outcome}` (counted, over, limited, handed_back,
   refunded, error).
