@@ -469,6 +469,25 @@ describe('transferModelOwnership moves the PaidAccess owner', () => {
     expect(move).toBeGreaterThan(baseline);
   });
 
+  it("moves the models' description image rows with their post images", async () => {
+    // Posts, post images, then the description rows (`descriptionImagesMovingWith`).
+    dbMock.dbWrite.$queryRaw
+      .mockReset()
+      .mockResolvedValue([])
+      .mockResolvedValueOnce([{ id: 501 }])
+      .mockResolvedValueOnce([{ id: 601 }])
+      .mockResolvedValueOnce([{ id: 701 }]);
+
+    await transferModelOwnership({
+      modelIds: MODEL_IDS,
+      targetUserId: TARGET_USER_ID,
+      modUserId: MOD_USER_ID,
+    });
+
+    const imageUpdate = statementsFor('Image').find((s) => s.sql.includes('UPDATE "Image"'));
+    expect(imageUpdate?.values).toEqual([TARGET_USER_ID, [601, 701]]);
+  });
+
   it('does not fail a COMMITTED transfer when an invalidation throws', async () => {
     mockBustPaidAccessCache.mockRejectedValue(new Error('redis down'));
 
