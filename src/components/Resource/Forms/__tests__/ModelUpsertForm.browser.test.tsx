@@ -13,6 +13,7 @@ import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
  */
 
 const mutate = vi.hoisted(() => vi.fn());
+const featureFlags = vi.hoisted(() => ({ current: {} as Record<string, boolean> }));
 
 // Every proc the form does not save through gets react-query's empty result.
 vi.mock('~/utils/trpc', async (importOriginal) => {
@@ -61,10 +62,11 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
 });
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({}),
+  useFeatureFlags: () => featureFlags.current,
 }));
 vi.mock('~/hooks/useCurrentUser', () => ({
-  useCurrentUser: () => ({ id: 99, username: 'mod', isModerator: true, meta: {} }),
+  // A member, so the private chip is not held behind the subscription prompt.
+  useCurrentUser: () => ({ id: 99, username: 'mod', isModerator: true, tier: 'gold', meta: {} }),
 }));
 vi.mock('~/components/Buzz/CreatorProgramV2/CreatorProgram.util', () => ({
   useCreatorProgramRequirements: () => ({ requirements: undefined }),
@@ -79,6 +81,7 @@ vi.mock('~/components/RichTextEditor/RichTextEditorComponent', () => ({
   default: () => <div data-testid="rte" />,
 }));
 
+import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { ModelUpsertForm } from '~/components/Resource/Forms/ModelUpsertForm';
 
 type Model = React.ComponentProps<typeof ModelUpsertForm>['model'];
@@ -122,6 +125,7 @@ const poiRadio = (label: 'Yes' | 'No') => page.getByRole('radio', { name: label,
 
 beforeEach(() => {
   mutate.mockClear();
+  featureFlags.current = {};
 });
 
 test('saving an existing model description keeps its table', async () => {
@@ -347,5 +351,44 @@ describe('ModelUpsertForm sfwOnly under minor and an actual person', () => {
     await minorBox().click();
 
     expect(await savedSfwOnly()).toBe(false);
+  });
+
+  // The availability chips show only for a trained draft with private models on.
+  function renderTrainedDraft(overrides: Partial<typeof baseModel> = {}) {
+    featureFlags.current = { privateModels: true };
+    renderWithProviders(
+      <>
+        <ModelUpsertForm
+          model={
+            {
+              ...baseModel,
+              uploadType: 'Trained',
+              status: 'Draft',
+              ...overrides,
+            } as unknown as Model
+          }
+          onSubmit={vi.fn()}
+        >
+          {() => <button type="submit">Save</button>}
+        </ModelUpsertForm>
+        <DialogProvider />
+      </>
+    );
+  }
+
+  test('dismissing the private setup keeps sfwOnly on for a minor', async () => {
+    renderTrainedDraft({ sfwOnly: false });
+    await minorBox().click();
+    await page.getByText('Keep it private').click();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+
+    expect(await savedSfwOnly()).toBe(true);
+  });
+
+  test('going public from private keeps sfwOnly on for a minor', async () => {
+    renderTrainedDraft({ availability: 'Private', sfwOnly: true, minor: true });
+    await page.getByText('Publish publicly').click();
+
+    expect(await savedSfwOnly()).toBe(true);
   });
 });
