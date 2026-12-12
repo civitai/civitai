@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { addToQueue, checkoutQueue } from '~/server/redis/queues';
 import type { ComFaceRemovedReason, ModelMeta } from '~/server/schema/model.schema';
@@ -12,6 +12,7 @@ import {
 import type { SfwFaceVerdict } from '~/server/services/model-sfw-face.service';
 import type { NotifyTextScanRatingRaisedArgs } from '~/server/services/text-scan/notify';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
+import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 import { backoffDelay } from '~/utils/backoff';
 
@@ -286,6 +287,53 @@ export async function rescanTextAfterFaceLoss(modelId: number) {
       name: 'com-face-recheck',
       message: 'text rescan after face loss failed',
       modelId,
+      error: (error as Error).message,
+    });
+  }
+}
+
+/**
+ * Of the models whose .com cover is one of these images, those whose cover is now gone or no longer
+ * .com-safe (`isComSafeLevel`): the text scan no longer counts their face. A model with no .com
+ * title never relied on the face, and a Deleted one is not scanned, so neither is returned.
+ */
+export async function findModelsWithLostComCover(
+  db: Pick<typeof dbRead, '$queryRaw'>,
+  imageIds: number[]
+) {
+  if (!imageIds.length) return [];
+  const rows = await db.$queryRaw<{ id: number }[]>`
+    SELECT m.id
+    FROM "Model" m
+    LEFT JOIN "Image" i ON i.id = m."sfwCoverImageId"
+    WHERE m."sfwCoverImageId" = ANY(${imageIds}::int[])
+      AND m."sfwName" IS NOT NULL
+      AND m.status <> 'Deleted'
+      AND (
+        i.id IS NULL
+        OR i."nsfwLevel" = 0
+        OR (i."nsfwLevel" & ${sfwBrowsingLevelsFlag}) <> i."nsfwLevel"
+      )
+    ORDER BY m.id
+  `;
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Rescans the text of each model whose .com cover was among these images and was deleted or rated
+ * above .com's level. The jobs that every Image delete and nsfwLevel write reaches (the image
+ * trigger) call it. Reads the replica: the trigger writes the job row in the same transaction as
+ * the image change, so a job the replica shows comes with that change. Never throws.
+ */
+export async function rescanTextAfterCoverLoss(imageIds: number[]) {
+  try {
+    const modelIds = await findModelsWithLostComCover(dbRead, imageIds);
+    for (const modelId of modelIds) await rescanTextAfterFaceLoss(modelId);
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'com-face-recheck',
+      message: 'cover-loss text rescan lookup failed',
       error: (error as Error).message,
     });
   }
