@@ -1,4 +1,4 @@
-import React, { Component, useRef, useState } from 'react';
+import React, { Component, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -22,9 +22,14 @@ import { renderWithProviders } from '../../test/component-setup';
 const SPACER = 'spacer';
 const TARGET = 'target';
 
+let targetCommits = 0;
+
 function Target() {
   const ref = useRef<HTMLDivElement>(null);
   const scrollMargin = useScrollMargin(ref);
+  useEffect(() => {
+    targetCommits++;
+  });
 
   return <div ref={ref} data-testid={TARGET} data-margin={scrollMargin} style={{ height: 400 }} />;
 }
@@ -155,11 +160,14 @@ describe('useScrollMargin', () => {
     await settle();
 
     const reads = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get');
+    const commitsBefore = targetCommits;
     try {
       for (let i = 0; i < 10; i++) {
         bump();
         await new Promise((resolve) => requestAnimationFrame(resolve));
       }
+      // Zero reads only means something if the hook's component actually re-committed.
+      expect(targetCommits - commitsBefore).toBe(10);
       expect(reads).toHaveBeenCalledTimes(0);
     } finally {
       reads.mockRestore();
