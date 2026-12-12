@@ -1,9 +1,10 @@
 /**
- * The workflows CREATED through the bridge on one page load. A page's token is re-minted before
- * each expiry and on each consent change, and each of those carries the same signed `mountId`,
- * so the record is keyed on it; a token without one (not a run-page token) falls back to its own
- * `jti`. A publish without a per-publish confirm may name only these: older outputs of the same
- * viewer and app still publish, but only through the confirm.
+ * The workflows submitted on one page load, recorded by the submit procedures whether the host
+ * bridge or the app's own REST call (`/api/v1/blocks/workflows/submit`) reached them. A page's
+ * token is re-minted before each expiry and on each consent change, and each of those carries the
+ * same signed `mountId`, so the record is keyed on it; a token without one (not a run-page token)
+ * falls back to its own `jti`. A publish without a per-publish confirm may name only these: older
+ * outputs of the same viewer and app still publish, but only through the confirm.
  */
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 
