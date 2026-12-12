@@ -156,8 +156,9 @@ export const callImpersonationModel: ModelCall = async ({
 };
 
 /**
- * List price of {@link IMPERSONATION_MODEL}, USD per million tokens — the ONE place this rate
- * lives. Image inputs are billed as prompt tokens, so they are inside `promptTokens`.
+ * List price of {@link IMPERSONATION_MODEL}, USD per million tokens. The daily-challenge
+ * `MODEL_BUZZ_RATES` carries the same model's rate: change both together. Image inputs are billed
+ * as prompt tokens, so they are inside `promptTokens`.
  */
 export const IMPERSONATION_MODEL_USD_PER_MTOK = { prompt: 0.1, completion: 0.5 } as const;
 
