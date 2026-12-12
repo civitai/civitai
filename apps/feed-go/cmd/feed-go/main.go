@@ -732,8 +732,7 @@ func wireKeyThrottle(ctx context.Context, cfg *config.Config, r *auth.Resolver, 
 	}, nil
 }
 
-// callerLimitFlagSwitch is the caller limit's flag switch over read: the last good value kept through
-// failed reads however old (KeepLastGood), as the app's client keeps its last snapshot.
+// callerLimitFlagSwitch is the caller limit's flag switch over read, with KeepLastGood.
 func callerLimitFlagSwitch(read func(context.Context) (flipt.VariantDetail, error)) *flipt.VariantSwitch {
 	sw := flipt.NewVariantDetailSwitch(read)
 	sw.KeepLastGood = true
@@ -745,8 +744,7 @@ func callerLimitFlagSwitch(read func(context.Context) (flipt.VariantDetail, erro
 // FEED_GO_TRPC_CALLER_LIMIT's mode: off (nil), log (log-only, the flag never read), flag (callerlimit.Flag
 // read in the background; FLIPT_URL required, else an error). Never in eval mode nor with a frozen clock
 // (its requests are replays, and the windows must be the wall clock's). Flag read failures are logged at
-// most once a minute and keep the last good value however old (flipt.VariantSwitch.KeepLastGood), as the
-// app keeps its last snapshot.
+// most once a minute (callerLimitFlagSwitch).
 func wireCallerLimit(ctx context.Context, cfg *config.Config, cache redis.UniversalClient, prefix string, metrics *server.Metrics, log *slog.Logger) (*server.CallerLimit, error) {
 	if cfg.TRPCCallerLimit == config.CallerLimitOff || cfg.TRPCCallerLimit == "" || cache == nil || cfg.Eval.Mode || !cfg.Eval.Now.IsZero() {
 		return nil, nil

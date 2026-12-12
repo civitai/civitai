@@ -15,6 +15,8 @@ import {
   callerLimitSubject,
   callerRateLimitModeOfVariant,
   callerRateLimitsFromAttachment,
+  type CallerLimitCounter,
+  type CallerSubject,
 } from '~/server/trpc/caller-rate-limit';
 
 /**
@@ -34,6 +36,15 @@ import {
 
 type Window = { max: number; windowSeconds: number };
 type Limits = Record<'general' | 'image_detail', Record<'caller' | 'account', Window[]>>;
+type FixtureCounter = {
+  key: string;
+  group: string;
+  scope: string;
+  max: number;
+  windowSeconds: number;
+  windowEndsAt: number;
+  args: string[];
+};
 type Fixture = {
   flag: string;
   message: string;
@@ -59,15 +70,7 @@ type Fixture = {
     path: string;
     nowMs: number;
     attachment?: string;
-    counters: {
-      key: string;
-      group: string;
-      scope: string;
-      max: number;
-      windowSeconds: number;
-      windowEndsAt: number;
-      args: string[];
-    }[];
+    counters: FixtureCounter[];
   }[];
   attachments: { raw: string; limits: Limits | null }[];
 };
@@ -120,32 +123,39 @@ describe('tRPC caller rate limit: this app and feed-go count into the same keys'
     });
   }
 
+  /** The real counters of one fixture case. */
+  function countersOf(c: Fixture['counters'][number]): CallerLimitCounter[] {
+    const s = fixture.subjects.find((x) => x.name === c.subject);
+    const subject: CallerSubject | null = callerLimitSubject(ctxOf(s!.ctx));
+    const limits = callerRateLimitsFromAttachment(c.attachment ?? null);
+    return callerLimitCounters(subject!, c.path, c.nowMs, limits);
+  }
+
   for (const c of fixture.counters) {
     it(`counters: ${c.name}`, () => {
-      const s = fixture.subjects.find((x) => x.name === c.subject);
-      const subject = callerLimitSubject(ctxOf(s!.ctx));
-      const limits = callerRateLimitsFromAttachment(c.attachment ?? null);
-      const counters = callerLimitCounters(subject!, c.path, c.nowMs, limits);
+      const counters = countersOf(c);
       expect(
-        counters.map(({ key, group, scope, max, windowSeconds, windowEndsAt }) => ({
-          key,
-          group,
-          scope,
-          max,
-          windowSeconds,
-          windowEndsAt,
+        counters.map((x: CallerLimitCounter) => ({
+          key: x.key,
+          group: x.group,
+          scope: x.scope,
+          max: x.max,
+          windowSeconds: x.windowSeconds,
+          windowEndsAt: x.windowEndsAt,
         }))
       ).toEqual(
-        c.counters.map(({ key, group, scope, max, windowSeconds, windowEndsAt }) => ({
-          key: prefixCacheKey(key),
-          group,
-          scope,
-          max,
-          windowSeconds,
-          windowEndsAt,
+        c.counters.map((x: FixtureCounter) => ({
+          key: prefixCacheKey(x.key),
+          group: x.group,
+          scope: x.scope,
+          max: x.max,
+          windowSeconds: x.windowSeconds,
+          windowEndsAt: x.windowEndsAt,
         }))
       );
-      expect(callerLimitScriptArgs(counters)).toEqual(c.counters.flatMap((x) => x.args));
+      expect(callerLimitScriptArgs(counters)).toEqual(
+        c.counters.flatMap((x: FixtureCounter) => x.args)
+      );
     });
   }
 
@@ -155,8 +165,9 @@ describe('tRPC caller rate limit: this app and feed-go count into the same keys'
     });
   }
 
-  it('keys every counter under the fixture key prefix', () => {
+  it("keys every real counter under the store's prefix and the fixture's key prefix", () => {
+    const prefix = prefixCacheKey(`${fixture.keyPrefix}:{u:`);
     for (const c of fixture.counters)
-      for (const x of c.counters) expect(x.key.startsWith(`${fixture.keyPrefix}:{u:`)).toBe(true);
+      for (const x of countersOf(c)) expect(x.key.startsWith(prefix)).toBe(true);
   });
 });

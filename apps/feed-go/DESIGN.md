@@ -842,9 +842,12 @@ so one caller's calls answered by either side fill one budget.
   `CALLER_RATE_LIMIT_MESSAGE`, `data.rateLimit`, Retry-After; a batched call is handed back
   `caller-rate-limited` and the app refuses it); anything else, or no match, counts off the request
   path and never refuses.
-- **Flag unreadable**: the last good reading is kept however old (`flipt.VariantSwitch.KeepLastGood`), as
-  the app's client keeps its last snapshot; before a fresh pod's first read a call is counted log-only at
-  the default limits, the app's reading of no answer. The flag never makes a call hand back. A key whose
+- **Flag unreadable**: `flipt.VariantSwitch.KeepLastGood`; before a fresh pod's first read a call is
+  counted log-only at the default limits, the app's reading of no answer. The flag never makes a call
+  hand back.
+- **Not mirrored: the app's dev/test/preview exemption** (`isDev || isTest || isPreview`,
+  `caller-rate-limit.ts:552`). The switch is set per deployment, so leaving it `off` on a dev or preview
+  deployment is the equivalent. A key whose
   row id was not read is handed back (`caller-limit-unkeyed`).
 - **One count per call.** A call counted here and then handed back to the app, which counts it again, is
   refunded in the background (decrement of exactly the counters it added, never re-creating an expired

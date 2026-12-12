@@ -29,53 +29,11 @@ const (
 	clAccountMinute = "trpc:caller-limit:{u:41}:account:general:60:30000000"
 )
 
-// registerCallerLimitScripts registers the fake store's implementation of the counter and refund
-// scripts (the Lua's steps; the Lua itself runs against a real cluster in the integration tier).
+// registerCallerLimitScripts registers the shared fake of the counter and refund scripts (testkit.CallerLimitScript,
+// testkit.CallerLimitRefundScript); the Lua itself runs against a real cluster in the integration tier.
 func registerCallerLimitScripts() {
-	testkit.Scripts[callerlimit.Script] = func(r *testkit.Redis, keys []string, args []any) (any, error) { //nolint:unparam // testkit.Scripts' signature
-		out := make([]any, len(keys))
-		incr := func(i int) int64 {
-			v, _ := r.String(keys[i])
-			n, _ := strconv.ParseInt(string(v), 10, 64)
-			n++
-			ttl := r.Expiry(keys[i])
-			if n == 1 {
-				secs, _ := strconv.Atoi(args[3*i].(string))
-				ttl = time.Duration(secs) * time.Second
-			}
-			r.SetStringTTL(keys[i], []byte(strconv.FormatInt(n, 10)), ttl)
-			return n
-		}
-		over := false
-		for i := range keys {
-			if args[3*i+2] == "c" {
-				n := incr(i)
-				if limit, _ := strconv.ParseInt(args[3*i+1].(string), 10, 64); n > limit {
-					over = true
-				}
-				out[i] = n
-			}
-		}
-		for i := range keys {
-			if args[3*i+2] == "a" {
-				if over {
-					out[i] = int64(0)
-				} else {
-					out[i] = incr(i)
-				}
-			}
-		}
-		return out, nil
-	}
-	testkit.Scripts[callerlimit.RefundScript] = func(r *testkit.Redis, keys []string, _ []any) (any, error) { //nolint:unparam // testkit.Scripts' signature
-		for _, k := range keys {
-			if v, ok := r.String(k); ok {
-				n, _ := strconv.ParseInt(string(v), 10, 64)
-				r.SetStringTTL(k, []byte(strconv.FormatInt(n-1, 10)), r.Expiry(k))
-			}
-		}
-		return int64(0), nil
-	}
+	testkit.Scripts[callerlimit.Script] = testkit.CallerLimitScript
+	testkit.Scripts[callerlimit.RefundScript] = testkit.CallerLimitRefundScript
 }
 
 // clFlag is a flag reading: the variant key ("" no match) and whether it is known.

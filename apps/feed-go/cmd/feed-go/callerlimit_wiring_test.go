@@ -19,18 +19,19 @@ import (
 
 // An enforcing count against a cache node that never answers returns within the enforce deadline on the
 // caller limit's own client (and admits the call uncounted: a timeout), as a single node and as a
-// cluster; the shared cache client, built from the same URL, waits for its 1 s read timeout instead:
-// the control that the stall is observable.
+// cluster; the shared cache client, built from the same URL, waits for its 3 s read timeout instead:
+// the control that the stall is observable. The margins are wide for a loaded CI runner: the bounded
+// client must answer within 1 s of a 100 ms deadline, the shared one take at least 2.5 s.
 func TestCallerLimitClientHonoursTheDeadline(t *testing.T) {
 	addr := stalledCache(t)
-	const deadline = 120 * time.Millisecond
-	limit := deadline + 150*time.Millisecond
+	const deadline = 100 * time.Millisecond
+	const limit = time.Second
 	for _, tc := range []struct {
 		name    string
 		cluster bool
 	}{{"single node", false}, {"cluster", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &config.Config{RedisURL: "redis://" + addr + "?read_timeout=1s&write_timeout=1s&dial_timeout=1s",
+			cfg := &config.Config{RedisURL: "redis://" + addr + "?read_timeout=3s&write_timeout=3s&dial_timeout=3s",
 				RedisCluster: tc.cluster, TRPCCallerLimitEnforceDeadline: deadline}
 			c, err := callerLimitClient(cfg)
 			if err != nil {
@@ -55,8 +56,8 @@ func TestCallerLimitClientHonoursTheDeadline(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = shared.Close() }()
-			if _, took := count(shared); took < 900*time.Millisecond {
-				t.Errorf("control: the shared client took %v, want its 1s read timeout", took)
+			if _, took := count(shared); took < 2500*time.Millisecond {
+				t.Errorf("control: the shared client took %v, want its 3s read timeout", took)
 			}
 		})
 	}

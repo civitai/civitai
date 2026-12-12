@@ -96,9 +96,9 @@ func (s *VariantSwitch) Value() string {
 	return d.Key
 }
 
-// Detail is the current evaluation and whether it is known: a read succeeded (or Flipt answered the
-// flag does not exist, which is a known no-match) and is not older than MaxStale. Unknown (never read,
-// or every read failing for longer than MaxStale) is the zero detail. Nil-safe: unknown.
+// Detail is the current evaluation and whether it is known: known once a read has succeeded (or Flipt
+// answered the flag does not exist, a known no-match), and until the last good read is dropped as stale
+// (past MaxStale; never with KeepLastGood). Unknown is the zero detail. Nil-safe: unknown.
 func (s *VariantSwitch) Detail() (VariantDetail, bool) {
 	if s == nil {
 		return VariantDetail{}, false

@@ -211,54 +211,11 @@ func TestFixtureAttachments(t *testing.T) {
 	}
 }
 
-// fakeScripts registers the fake store's implementation of Script and RefundScript: the Lua's steps,
-// over the fake's strings. (The Lua itself runs against a real Redis Cluster in the integration tier.)
+// fakeScripts registers the shared fake of the counter and refund scripts (testkit.CallerLimitScript,
+// testkit.CallerLimitRefundScript); the Lua itself runs against a real cluster in the integration tier.
 func fakeScripts() {
-	testkit.Scripts[Script] = func(r *testkit.Redis, keys []string, args []any) (any, error) { //nolint:unparam // testkit.Scripts' signature
-		out := make([]any, len(keys))
-		incr := func(i int) int64 {
-			v, _ := r.String(keys[i])
-			n, _ := strconv.ParseInt(string(v), 10, 64)
-			n++
-			ttl := r.Expiry(keys[i])
-			if n == 1 {
-				secs, _ := strconv.Atoi(args[3*i].(string))
-				ttl = time.Duration(secs) * time.Second
-			}
-			r.SetStringTTL(keys[i], []byte(strconv.FormatInt(n, 10)), ttl)
-			return n
-		}
-		over := false
-		for i := range keys {
-			if args[3*i+2] == "c" {
-				n := incr(i)
-				limit, _ := strconv.ParseInt(args[3*i+1].(string), 10, 64)
-				if n > limit {
-					over = true
-				}
-				out[i] = n
-			}
-		}
-		for i := range keys {
-			if args[3*i+2] == "a" {
-				if over {
-					out[i] = int64(0)
-				} else {
-					out[i] = incr(i)
-				}
-			}
-		}
-		return out, nil
-	}
-	testkit.Scripts[RefundScript] = func(r *testkit.Redis, keys []string, _ []any) (any, error) { //nolint:unparam // testkit.Scripts' signature
-		for _, k := range keys {
-			if v, ok := r.String(k); ok {
-				n, _ := strconv.ParseInt(string(v), 10, 64)
-				r.SetStringTTL(k, []byte(strconv.FormatInt(n-1, 10)), r.Expiry(k))
-			}
-		}
-		return int64(0), nil
-	}
+	testkit.Scripts[Script] = testkit.CallerLimitScript
+	testkit.Scripts[RefundScript] = testkit.CallerLimitRefundScript
 }
 
 // 1_800_000_037 s: 37 s into a 60 s window (ends in 23 s), 7 s into a 10 s window (ends in 3 s).

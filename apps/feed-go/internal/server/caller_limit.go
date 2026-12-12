@@ -16,9 +16,8 @@ package server
 //     (writeCallerLimited: TOO_MANY_REQUESTS, data.rateLimit, Retry-After), or, for a batched call whose
 //     envelope this service does not write, hands back for the app to refuse from the same counters.
 //   - The mode: FEED_GO_TRPC_CALLER_LIMIT=log is log-only whatever the flag says; =flag follows the
-//     app's flag, keeping its last good reading through failed reads however old (as the app keeps its
-//     last snapshot), and counting log-only before the first read (the app's reading of no answer). The
-//     flag never makes a call hand back.
+//     app's flag (flipt.VariantSwitch.KeepLastGood), counting log-only before the first read (the app's
+//     reading of no answer). The flag never makes a call hand back.
 //   - A call counted here and then handed back to the app (any other fallback) is refunded
 //     (callerlimit.RefundScript) in the background, since the app counts it again: one count per call.
 //     A refused call is never refunded.
@@ -80,8 +79,8 @@ type CallerLimit struct {
 	// LogOnly is FEED_GO_TRPC_CALLER_LIMIT=log: every call is counted log-only at the default limits and
 	// never refused, whatever the app's flag says (Flag is not read).
 	LogOnly bool
-	// Flag is the app's flag's current evaluation and whether it is known (flipt.VariantSwitch.Detail,
-	// keeping its last good value): FEED_GO_TRPC_CALLER_LIMIT=flag.
+	// Flag is the app's flag's current evaluation and whether it is known (flipt.VariantSwitch.Detail):
+	// FEED_GO_TRPC_CALLER_LIMIT=flag.
 	Flag func() (flipt.VariantDetail, bool)
 	// Count counts one decision (feed_go_trpc_caller_limit_total: endpoint, mode, outcome); nil: not
 	// counted.
@@ -262,7 +261,7 @@ func (cr *callerRequest) decide(ctx context.Context, subject callerlimit.Subject
 		return nil
 	}
 	// Log-only at the default limits with FEED_GO_TRPC_CALLER_LIMIT=log, and before the flag's first
-	// read (the app's reading of no answer); otherwise the flag's last good reading.
+	// read (the app's reading of no answer); otherwise the flag's reading.
 	settings := callerlimit.DefaultSettings
 	if !cr.c.LogOnly && cr.c.Flag != nil {
 		if detail, known := cr.c.Flag(); known {
