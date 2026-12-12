@@ -793,6 +793,18 @@ describe('file name', () => {
     await fetchLink(url, { host: 'civitai.red', 'cf-ipcountry': 'US' });
     expect(servedName()).toBe('storedTitle_v1.safetensors');
   });
+
+  it('carries the face title on a provider link fetched on civitai.com', async () => {
+    setEnv({ DOWNLOAD_LINK_PROVIDER_API_KEY_IDS: ['555'] });
+    const versionId = facedVersion();
+    const minted = await mintProviderLink(
+      { kind: 'apikey', id: '555' },
+      { provider: 'orchestrator', modelVersionId: versionId, fileId: fileOf(versionId) }
+    );
+    if (!minted?.ok) throw new Error(`no link: ${JSON.stringify(minted)}`);
+    await fetchLink(minted.url, { host: 'civitai.com', 'cf-ipcountry': 'US' });
+    expect(servedName()).toBe('faceTitle_v1.safetensors');
+  });
 });
 
 describe('negative controls at mint', () => {
