@@ -32,6 +32,10 @@ const ROOT_ATTACH_RETRIES = 3;
  */
 const UNSETTLED_PUBLISHES = 3;
 
+/** How often a settled list's commits may read layout: at most 4 forced layouts a second while
+ * scrolling, against one per frame when every commit read. */
+const SETTLED_READ_INTERVAL_MS = 250;
+
 /**
  * Distance between the top of the scroll container and the top of `ref`, kept in
  * sync while content above it grows or shrinks (expanding descriptions, ads that
@@ -56,6 +60,10 @@ export function useScrollMargin(ref: RefObject<HTMLElement | null>) {
    * the element measures at it. A settled list does not read on its own commits — a virtualizer
    * commits on every scroll frame, and the `offsetTop` walk forced a layout on each one. */
   const commitReadRef = useRef(true);
+  /** When layout was last read. A settled list still reads on a commit at most every
+   * SETTLED_READ_INTERVAL_MS: some moves above the list resize nothing observed (a margin on a
+   * child of the root, padding on the root, growth inside a fixed-height root). */
+  const lastReadRef = useRef(-Infinity);
 
   // No dependency array: the measured element commonly mounts later than the hook (lists
   // rendered behind a loading state), so every commit checks whether it has attached.
@@ -88,6 +96,7 @@ export function useScrollMargin(ref: RefObject<HTMLElement | null>) {
     /** `resized` distinguishes the observer — content above really moved — from the
      * per-commit read, which cannot tell our own last margin from anything else. */
     const update = (resized: boolean) => {
+      lastReadRef.current = performance.now();
       const offset = getOffsetTopRelativeToAncestor(element, root);
       if (offset === null) {
         if (process.env.NODE_ENV !== 'production' && !warnedRef.current) {
@@ -137,7 +146,11 @@ export function useScrollMargin(ref: RefObject<HTMLElement | null>) {
       setScrollMargin(offset);
     };
 
-    if (commitReadRef.current) update(false);
+    if (
+      commitReadRef.current ||
+      performance.now() - lastReadRef.current >= SETTLED_READ_INTERVAL_MS
+    )
+      update(false);
 
     if (!reattached) return;
     disconnect(observedRef);

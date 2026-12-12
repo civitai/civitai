@@ -162,7 +162,7 @@ describe('useScrollMargin', () => {
   // Decision, not an accident: a virtualizer commits on every scroll frame, and reading the
   // offset there forced a layout per frame on the tree feed. Content above the list moving is
   // the observers' job once the margin has settled. Do not restore the per-commit read.
-  test('reads no layout on the commits of a settled list', async () => {
+  test('reads layout at most once per interval on the commits of a settled list', async () => {
     let bump: () => void = () => undefined;
     function Rerendering() {
       const [, setTick] = useState(0);
@@ -174,8 +174,14 @@ describe('useScrollMargin', () => {
     await vi.waitFor(() => expect(margin()).toBe(300));
     await settle();
 
+    // The first commit after a quiet spell reads; the clock then stands still, so every commit
+    // after it falls inside the same interval.
+    let commitsBefore = targetCommits;
+    bump();
+    await vi.waitFor(() => expect(targetCommits - commitsBefore).toBe(1));
+    const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
     const reads = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get');
-    const commitsBefore = targetCommits;
+    commitsBefore = targetCommits;
     try {
       for (let i = 0; i < 10; i++) {
         bump();
@@ -186,7 +192,32 @@ describe('useScrollMargin', () => {
       expect(reads).toHaveBeenCalledTimes(0);
     } finally {
       reads.mockRestore();
+      now.mockRestore();
     }
+  });
+
+  // The throttled read is the only thing that sees this move: a margin resizes no observed box
+  // and inserts no child. Without it the list stays mispositioned until something else resizes.
+  test('a margin change above a settled list is picked up by a later commit', async () => {
+    let bump: () => void = () => undefined;
+    function Rerendering() {
+      const [, setTick] = useState(0);
+      bump = () => setTick((tick) => tick + 1);
+      return <Harness spacerHeight={300} />;
+    }
+
+    renderWithProviders(<Rerendering />);
+    await vi.waitFor(() => expect(margin()).toBe(300));
+    await settle();
+
+    const spacer = document.querySelector(`[data-testid="${SPACER}"]`) as HTMLElement;
+    spacer.style.marginBottom = '40px';
+    await settle();
+    // Neither observer fired: what moves the margin below is the commit's read.
+    expect(margin()).toBe(300);
+
+    bump();
+    await vi.waitFor(() => expect(margin()).toBe(340));
   });
 
   test('measures an element that mounts after the hook', async () => {
