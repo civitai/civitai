@@ -3441,7 +3441,7 @@ const REDIS_KEYS_UNPREFIXED = {
     HEAL_ATTEMPTS: 'system:training-data-scan:heal-attempts',
     // Definite "can't read the zip" answers per zip — same key shape.
     HEAL_UNREADABLE: 'system:training-data-scan:heal-unreadable',
-    // Self-heal workflows already taken back — `system:training-data-scan:heal-taken-back:${workflowId}`.
+    // Counted resubmit workflows already taken back — `system:training-data-scan:heal-taken-back:${workflowId}`.
     HEAL_TAKEN_BACK: 'system:training-data-scan:heal-taken-back',
     // Scans whose archive listing failed, per zip — same key shape as HEAL_ATTEMPTS.
     EXTRACTION_FAILURES: 'system:training-data-scan:extraction-failures',

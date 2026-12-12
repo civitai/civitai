@@ -655,17 +655,21 @@ const healUnreadableKey = (file: PendingZip) =>
 const extractionFailuresKey = (file: PendingZip) =>
   zipKey(REDIS_KEYS.TRAINING_DATA_SCAN.EXTRACTION_FAILURES, file);
 
-async function countFor(key: ReturnType<typeof zipKey>) {
+type ZipCountKey = ReturnType<
+  typeof healAttemptsKey | typeof healUnreadableKey | typeof extractionFailuresKey
+>;
+
+async function countFor(key: ZipCountKey) {
   try {
     const count = await takeClusterWindowCount('countHealResubmit', key, HEAL_ATTEMPTS_TTL_SECONDS);
-    // takeClusterWindowCount sets the TTL only on a new key; without renewal, counts the heal
-    // adds about every 11 days would lapse before reaching the cap.
+    // takeClusterWindowCount sets the TTL only on a new key; without renewal, a count that grows
+    // about every 11 days would lapse before reaching its cap.
     await boundedClusterCall('countHealResubmit', () =>
       redis.expire(key, HEAL_ATTEMPTS_TTL_SECONDS)
     );
     return count;
   } catch {
-    // An uncounted resubmit only allows one more.
+    // A lost count only delays a give-up.
     return undefined;
   }
 }
@@ -681,7 +685,6 @@ const SUBMIT_COUNTED_OPS: ReadonlySet<string> = new Set<CountedOp>([
   'reverify',
 ]);
 
-/** Scans whose archive listing failed before the zip is given up on as Error. */
 const EXTRACTION_MAX_FAILURES = 2;
 /**
  * What the scan webhook writes on a zip whose archive could not be listed `EXTRACTION_MAX_FAILURES`
