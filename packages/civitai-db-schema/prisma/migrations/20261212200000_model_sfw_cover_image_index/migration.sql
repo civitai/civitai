@@ -1,10 +1,7 @@
--- "Model"."sfwCoverImageId" has no index. The image jobs now look models up by it every run
--- (`findModelsWithLostComCover`, called from the update-nsfw-levels and job-queue-cleanup jobs,
--- each once a minute), and with nothing to serve `"sfwCoverImageId" = ANY($1)` each lookup is a
--- parallel sequential scan of the whole table: measured on the replica 2026-12-12 at 142 ms and
--- ~115,000 shared buffers per call, about 975,000 rows. Only about 2,000 models carry a .com cover,
--- so the index is partial and tiny. The code is correct without it, only slower; apply in either
--- order.
+-- "Model"."sfwCoverImageId" had no index, so `findModelsWithLostComCover`'s
+-- `"sfwCoverImageId" = ANY($1)` was a sequential scan of the whole Model table. Few models carry a
+-- .com cover, so the index is partial and small. The code is correct without it, only slower;
+-- apply in either order.
 --
 -- Partial, so it lives only here: Prisma's schema cannot express it (as with the Comment v3
 -- indexes), and the drift check does not cover indexes.

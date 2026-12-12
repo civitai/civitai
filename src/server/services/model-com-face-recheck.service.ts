@@ -320,10 +320,10 @@ export async function findModelsWithLostComCover(
 }
 
 /**
- * Rescans the text of each model whose .com cover was among these images and was deleted or rated
- * above .com's level. The jobs that every Image delete and nsfwLevel write reaches (the image
- * trigger) call it. Reads the replica: the trigger writes the job row in the same transaction as
- * the image change, so a job the replica shows comes with that change. Never throws.
+ * Rescans the text of each model whose .com cover was among these images and is now deleted,
+ * unrated, or rated above .com's level. Reads the replica: the trigger writes the job row in the
+ * same transaction as the image change, so a job the replica shows comes with that change. Never
+ * throws.
  */
 export async function rescanTextAfterCoverLoss(imageIds: number[]) {
   try {

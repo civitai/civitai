@@ -52,6 +52,8 @@ afterAll(async () => {
   await h?.stop();
 });
 
+// Policy pinned here (civitai/civitai#12457): a .com cover counts as lost when it is deleted, unrated
+// (nsfwLevel 0), or above sfwBrowsingLevelsFlag. Change this test if .com's level changes.
 describe('which models a .com cover delete or re-rate sends to a text rescan', () => {
   const jobImageIds = Object.values(MODELS).map((m) => m.id + 100);
 
