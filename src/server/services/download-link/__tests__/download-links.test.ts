@@ -20,6 +20,12 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
  * (HINCRBY atomic per call, PXAT expiry, scripts run whole).
  */
 
+// The hosts are read from the environment at import.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+});
+
 const {
   mockIsFlipt,
   mockFliptVariant,
@@ -111,9 +117,6 @@ vi.mock('~/server/services/download-link/moderator-review.reads', () => ({
 vi.mock('~/server/prom/provider-download.metrics', () => ({
   countProviderDownload: mockCountProviderDownload,
 }));
-vi.mock('~/server/services/file.service', () => ({
-  getDownloadFilename: ({ file }: { file: { name: string } }) => file.name,
-}));
 vi.mock('~/server/db/kyselyDb.lazy', () => ({
   loadKyselyDb: async () => ({ kyselyRead: {} }),
 }));
@@ -127,8 +130,8 @@ vi.mock('~/server/services/hot-reads-5.reads', () => ({
       status: v.status,
       model: {
         id: v.modelId,
-        name: 'Model',
-        type: 'LORA',
+        name: v.modelName ?? 'Model',
+        type: v.modelType ?? 'LORA',
         publishedAt: null,
         status: v.modelStatus,
         userId: v.ownerId,
@@ -147,6 +150,22 @@ vi.mock('~/server/services/hot-reads-5.reads', () => ({
     };
   },
 }));
+// The face read (`getServedModelNames`): a version's model carries a .com face when it sets `sfwName`.
+vi.mock('~/server/services/hot-reads-7.reads', () => {
+  const readModelFaces = async (_db: unknown, ids: number[]) =>
+    [...world.versions.values()]
+      .filter((v) => ids.includes(v.modelId) && v.sfwName != null)
+      .map((v) => ({
+        id: v.modelId,
+        name: v.modelName ?? 'Model',
+        type: v.modelType ?? 'LORA',
+        nsfw: false,
+        nsfwLevel: 1,
+        sfwName: v.sfwName,
+        meta: null,
+      }));
+  return { readModelFacesViaKysely: readModelFaces, readModelFacesViaPrisma: readModelFaces };
+});
 vi.mock('~/server/services/hot-reads-6.reads', () => ({
   readDownloadFilesViaKysely: async (
     _db: unknown,
@@ -401,13 +420,13 @@ async function mint(items: unknown[], token = 'tok-client') {
   return captured;
 }
 
-async function fetchLink(url: string) {
+async function fetchLink(url: string, headers: Record<string, string> = {}) {
   const id = url.split('/api/download/l/')[1];
   const { res, captured } = makeRes();
   const req = {
     method: 'GET',
     url: `/api/download/l/${id}`,
-    headers: {},
+    headers,
     query: { id },
   } as unknown as NextApiRequest;
   await linkHandler(req, res);
@@ -747,6 +766,32 @@ describe('positive: generation-only file for an allowed user', () => {
     const result = await mintOne(userItem(EARLY_ACCESS));
     expect(result.ok).toBe(true);
     expect((await fetchLink(result.url)).status).toBe(302);
+  });
+});
+
+describe('file name', () => {
+  // A checkpoint's generic uploaded name is built from the model's title.
+  function facedVersion() {
+    version(PUBLIC_VERSION + 50, {
+      modelName: 'Stored Title',
+      modelType: 'Checkpoint',
+      sfwName: 'Face Title',
+    });
+    world.files.at(-1)!.name = 'model.safetensors';
+    return PUBLIC_VERSION + 50;
+  }
+  const servedName = () => mockResolveDownloadUrl.mock.calls.at(-1)?.[2] as string;
+
+  it('carries the face title on a civitai.com fetch, as the download route names it', async () => {
+    const { url } = await mintOne(userItem(facedVersion()));
+    await fetchLink(url, { host: 'civitai.com', 'cf-ipcountry': 'US' });
+    expect(servedName()).toBe('faceTitle_v1.safetensors');
+  });
+
+  it('keeps the stored title on a civitai.red fetch outside a restricted region', async () => {
+    const { url } = await mintOne(userItem(facedVersion()));
+    await fetchLink(url, { host: 'civitai.red', 'cf-ipcountry': 'US' });
+    expect(servedName()).toBe('storedTitle_v1.safetensors');
   });
 });
 
