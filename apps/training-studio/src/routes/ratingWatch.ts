@@ -19,7 +19,7 @@ export type RatingView =
 /** Polls on the Data step, where nothing waits on the answer. */
 export const RATING_POLLS = 6;
 export const RATING_POLL_MS = 5000;
-/** While paused: slower, and past the longest all-users pause (5 min), so the note lifts with it. */
+/** While paused: slower, since a pause lasts minutes and asking sooner changes nothing. */
 export const RATING_PAUSED_POLL_MS = 60_000;
 /** On Review: each ask reads every file of the dataset again, so it waits longer between them. */
 export const RATING_HOLD_POLL_MS = 10_000;

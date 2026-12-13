@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DatasetRatingCount } from '$lib/dataset-rating';
 import {
+  RATING_HOLD_MAX_MS,
   RATING_HOLD_POLL_MS,
   RATING_POLLS,
   RATING_STALL_MS,
@@ -98,6 +99,17 @@ describe('Review waits for the dataset to be rated', () => {
     // Gave up once the stall window passed, so the ask count is bounded by it.
     expect(asks).toBeGreaterThan(RATING_STALL_MS / RATING_HOLD_POLL_MS);
     expect(asks).toBeLessThan((2 * RATING_STALL_MS) / RATING_HOLD_POLL_MS);
+  });
+
+  it('stops waiting at the overall cap even while rating keeps making slow progress', async () => {
+    const slow = Array.from({ length: 500 }, (_, i) => answer(500 - i));
+    const { last, asks } = await watch(
+      slow,
+      { hold: true },
+      Array.from({ length: 500 }, (_, i) => `${i}.png`)
+    );
+    expect(last?.kind).toBe('stalled');
+    expect(asks).toBeLessThanOrEqual(RATING_HOLD_MAX_MS / RATING_HOLD_POLL_MS + 1);
   });
 
   it('a failed ask lets Start go, the images left on their upload rating', async () => {
