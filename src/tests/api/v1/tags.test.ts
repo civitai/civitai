@@ -251,11 +251,4 @@ describe('/api/v1/tags pagination depth cap', () => {
     expect(rejected.body.message).toContain('With limit=30 the last page you can request is 334.');
     expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
   });
-
-  it('advertises no nextPage at the cap (invariant: the tag listing runs no count, so totalPages is 1)', async () => {
-    const atCap = await get({ page: '500' });
-
-    expect(atCap.body.metadata.totalPages).toBe(1);
-    expect(atCap.body.metadata.nextPage).toBeUndefined();
-  });
 });

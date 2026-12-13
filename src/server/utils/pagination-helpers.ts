@@ -47,13 +47,10 @@ export function getPagination(limit: number, page: number | undefined) {
  * discards every skipped row, so a request's cost grows with its offset while normal use
  * stays a few pages deep. A request whose offset `(page - 1) * limit` reaches this value
  * is rejected before any query runs.
- *
- * Used by `/api/v1/creators` (`getCreatorsHandler`) and `/api/v1/tags`
- * (`getAllTagsHandler`).
  */
 export const MAX_PAGINATION_OFFSET = 10_000;
 
-/** The last page a caller may request at `limit` rows per page: 500 at limit 20. */
+/** The last page a caller may request at `limit` rows per page. */
 export function getMaxPage(limit: number) {
   return Math.ceil(MAX_PAGINATION_OFFSET / limit);
 }
