@@ -69,9 +69,10 @@ describe('the collections search index and profile counts', () => {
       CREATE TYPE "CollectionType" AS ENUM ('Model', 'Article', 'Post', 'Image', 'Music');
       CREATE TYPE "CollectionReadConfiguration" AS ENUM ('Private', 'Public', 'Unlisted');
       CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
+      CREATE TYPE "CollectionMode" AS ENUM ('Contest', 'Bookmark', 'Folder');
       CREATE TABLE "Collection" (
         id int PRIMARY KEY, "userId" int, type "CollectionType", read "CollectionReadConfiguration",
-        availability "Availability" DEFAULT 'Public', "nsfwLevel" int DEFAULT 1
+        availability "Availability" DEFAULT 'Public', "nsfwLevel" int DEFAULT 1, mode "CollectionMode"
       );
       CREATE TABLE "CollectionItem" (id serial PRIMARY KEY, "collectionId" int);
       INSERT INTO "Collection" (id, "userId", type, read) VALUES
