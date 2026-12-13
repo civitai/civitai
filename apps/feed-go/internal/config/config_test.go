@@ -624,6 +624,42 @@ func TestLoadHiddenPrefsFieldMissWriteBack(t *testing.T) {
 	}
 }
 
+// FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS and FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS are
+// off by default, and each is refused without the hidden-preferences write-back (the fill never runs
+// alone): on its own, with the fill but not the write-back, and loaded with both.
+func TestLoadRemixGalleryServePrefsMiss(t *testing.T) {
+	for _, sw := range []struct {
+		env string
+		got func(*Config) bool
+	}{
+		{"FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS", func(c *Config) bool { return c.RemixCardsServePrefsMiss }},
+		{"FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS", func(c *Config) bool { return c.RemixVisibilityServePrefsMiss }},
+	} {
+		t.Run(sw.env, func(t *testing.T) {
+			for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+				t.Setenv(k, "x://"+k)
+			}
+			c, err := Load()
+			if err != nil || sw.got(c) {
+				t.Fatalf("default: err %v; want loaded, off", err)
+			}
+			t.Setenv(sw.env, "true")
+			want := sw.env + " is on without FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK"
+			if _, err := Load(); err == nil || err.Error() != want {
+				t.Fatalf("alone: err %v, want %q", err, want)
+			}
+			t.Setenv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", "true")
+			if _, err := Load(); err == nil || err.Error() != want {
+				t.Fatalf("with the fill, no write-back: err %v, want %q", err, want)
+			}
+			t.Setenv("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", "true")
+			if c, err := Load(); err != nil || !sw.got(c) {
+				t.Fatalf("with the write-back: err %v; want loaded, on", err)
+			}
+		})
+	}
+}
+
 // FEED_GO_HIDDEN_PREFS_SERVE_SSR is off unless set to a true value (DESIGN.md §27).
 func TestLoadHiddenPrefsServeSSRDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {

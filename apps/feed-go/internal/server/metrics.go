@@ -142,9 +142,9 @@ type Metrics struct {
 	// (feed_go_personal_lead_timeout_total: feed_endpoint model-getall), seeded.
 	PersonalLeadTimeout *prometheus.CounterVec
 	// HiddenPrefsFill counts the hidden-preferences fields read from the database on a hash miss
-	// (feed_go_hidden_prefs_fill_total: feed_endpoint hidden-prefs, field, outcome; hiddenprefs.Fields x hiddenprefs.FillOutcomes),
-	// seeded. HiddenPrefsFillDuration times each request's fill reads (feed_go_hidden_prefs_fill_seconds:
-	// feed_endpoint hidden-prefs, outcome filled | failed), seeded.
+	// (feed_go_hidden_prefs_fill_total: feed_endpoint hidden-prefs, field, outcome; hiddenprefs.Fields x hiddenprefs.FillOutcomes;
+	// and the remix-gallery routes' fills, remixPrefsFillFields), seeded. HiddenPrefsFillDuration times each
+	// request's fill reads (feed_go_hidden_prefs_fill_seconds: feed_endpoint, outcome filled | failed), seeded.
 	HiddenPrefsFill         *prometheus.CounterVec
 	HiddenPrefsFillDuration *prometheus.HistogramVec
 	// UserCreatorFill counts user.getCreator's database lookups (feed_go_user_creator_fill_total:
@@ -353,6 +353,22 @@ func (m *Metrics) ObserveHiddenPrefsFill(field, outcome string) {
 // ObserveHiddenPrefsFillLatency is hiddenprefs.Deps.ObserveFillLatency.
 func (m *Metrics) ObserveHiddenPrefsFillLatency(outcome string, took time.Duration) {
 	m.HiddenPrefsFillDuration.WithLabelValues(EndpointHiddenPrefs, outcome).Observe(took.Seconds())
+}
+
+// HiddenPrefsFillObservers are hiddenprefs.Deps.Observe and ObserveFillLatency for another route's use of
+// the fill (the remix gallery's: EndpointRemixCards, EndpointRemixVisibility), counted under its endpoint.
+func (m *Metrics) HiddenPrefsFillObservers(endpoint string) (func(field, outcome string), func(outcome string, took time.Duration)) {
+	return func(field, outcome string) {
+			m.HiddenPrefsFill.WithLabelValues(endpoint, field, outcome).Inc()
+		}, func(outcome string, took time.Duration) {
+			m.HiddenPrefsFillDuration.WithLabelValues(endpoint, outcome).Observe(took.Seconds())
+		}
+}
+
+// remixPrefsFillFields are the hidden-preferences fields each remix-gallery route fills (seeded).
+var remixPrefsFillFields = map[string][]string{
+	EndpointRemixCards:      {hiddenprefs.FieldHiddenUsers, hiddenprefs.FieldBlockedByUsers, hiddenprefs.FieldBlockedUsers},
+	EndpointRemixVisibility: {hiddenprefs.FieldBlockedByUsers},
 }
 
 // ObserveUserCreatorFill is usercreator.Deps.Observe.
@@ -906,6 +922,16 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	for _, o := range []string{hiddenprefs.FillFilled, hiddenprefs.FillFailed} {
 		m.HiddenPrefsFillDuration.WithLabelValues(EndpointHiddenPrefs, o)
+	}
+	for ep, fields := range remixPrefsFillFields {
+		for _, f := range fields {
+			for _, o := range hiddenprefs.FillOutcomes {
+				m.HiddenPrefsFill.WithLabelValues(ep, f, o)
+			}
+		}
+		for _, o := range []string{hiddenprefs.FillFilled, hiddenprefs.FillFailed} {
+			m.HiddenPrefsFillDuration.WithLabelValues(ep, o)
+		}
 	}
 	for _, o := range usercreator.FillOutcomes {
 		m.UserCreatorFill.WithLabelValues(EndpointUserCreator, usercreator.LookupCacheMiss, o)
