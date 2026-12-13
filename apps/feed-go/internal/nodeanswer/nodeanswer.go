@@ -188,6 +188,10 @@ const (
 	// ModelsRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
 	// FEED_GO_GETALL_SERVE_CREDENTIAL.
 	GetAllKeyScope Kind = "getall-key-scope"
+	// GenerationDataKeyScope: image.getGenerationData's 403 FORBIDDEN to an API key that holds neither
+	// TokenScope.Full nor MediaRead (enforceTokenScope, the procedure's `requiredScope`), the app's own
+	// message. FEED_GO_GENERATION_DATA_SERVE_API_KEY.
+	GenerationDataKeyScope Kind = "generation-data-key-scope"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
