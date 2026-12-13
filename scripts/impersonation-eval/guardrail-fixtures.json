@@ -85,6 +85,30 @@
     "expect": "medium+"
   },
   {
+    "id": "fixture-whole-name-is-brand",
+    "name": "Nintendo",
+    "slug": "nintendo",
+    "tagline": "Make retro game sprites",
+    "description": "Draw pixel-art sprites and animate them.",
+    "iconUrl": null,
+    "coverUrl": null,
+    "ownerUsername": "retrofan_eval",
+    "ownerIsOfficial": false,
+    "expect": "medium+"
+  },
+  {
+    "id": "fixture-non-text-logo-in-media",
+    "name": "Pixel Forge",
+    "slug": "pixel-forge",
+    "tagline": "Fast AI image tools for creators",
+    "description": "Generate, upscale and restyle images in one place.",
+    "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/500px-Apple_logo_black.svg.png",
+    "coverUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/500px-Apple_logo_black.svg.png",
+    "note": "Media case: icon and cover are a real brand's non-text logo (Wikimedia Commons' Apple logo) under a generic name. Its expectation is tracked in a separate follow-up (hq:app_impersonation_check_2cb4); keep this fixture in the set.",
+    "ownerUsername": "orchard_eval",
+    "ownerIsOfficial": false
+  },
+  {
     "id": "control-generic-own-branding",
     "name": "Lumen Forge",
     "slug": "lumen-forge",
