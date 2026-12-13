@@ -902,8 +902,8 @@ func (q *PageQuery) build(legs []string) (SQL, error) {
 	switch {
 	case merge:
 		shared := ""
-		for _, g := range legGates {
-			shared += ` AND ` + g
+		if len(legGates) > 0 {
+			shared = ` AND ` + strings.Join(legGates, ` AND `)
 		}
 		branches := make([]string, len(legs))
 		for i, leg := range legs {
