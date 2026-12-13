@@ -681,11 +681,12 @@ func (c V1Models) Validate(bearerAuth bool) error {
 // app's values, and an unset one here where the app sets it would answer an origin the app allows as
 // one it does not, so each must be mirrored explicitly.
 // ValidateModelVersionsParityKeys refuses FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS without the
-// AUTH_INTERNAL_TOKEN that signs the key replays (authInternalToken: Config.AuthInternalToken): unsigned,
+// key that signs the key replays (authInternalToken: Config.ParityReplaySecret, FEED_GO_PARITY_REPLAY_SECRET
+// else AUTH_INTERNAL_TOKEN): unsigned,
 // the Node app would do every replayed key's bookkeeping a second time.
 func (c V1Models) ValidateModelVersionsParityKeys(authInternalToken string) error {
 	if c.ModelVersionsParityKeys && strings.TrimSpace(authInternalToken) == "" {
-		return errors.New("FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS is on without AUTH_INTERNAL_TOKEN: a key replay to the Node app must be signed with it")
+		return errors.New("FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS is on without AUTH_INTERNAL_TOKEN or FEED_GO_PARITY_REPLAY_SECRET: a key replay to the Node app must be signed")
 	}
 	return nil
 }

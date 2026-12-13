@@ -47,8 +47,9 @@ export type BearerTokenOptions = {
   onKeyMiss?: () => void;
   /**
    * Leave the key's `lastUsedAt` alone: no claim of the hourly marker, no write. Only an authenticated
-   * feed-go parity replay passes this (`authenticateRequestBearer`, feed-go-parity-replay-auth.ts):
-   * the Go service already did the request's `lastUsedAt` bookkeeping when it served it.
+   * feed-go parity replay passes this (`authenticateRequestBearer`, feed-go-parity-replay-auth.ts): a
+   * copy of a request already answered, which either had no write due (feed-go hands a due one back,
+   * `bearer-last-used`) or had it written by feed-go (FEED_GO_BEARER_LAST_USED_WRITE).
    */
   skipLastUsedWrite?: boolean;
 };

@@ -33,8 +33,9 @@ export function recordPersonalApiKeyAuthentication(
   session: BearerSessionLike,
   credential?: RequestBearerCredential
 ): void {
-  // An authenticated feed-go parity replay (feed-go-parity-replay-auth.ts): the Go service recorded
-  // this request's signals when it served it (FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL).
+  // An authenticated feed-go parity replay (feed-go-parity-replay-auth.ts) records no signal: a record of
+  // the sampled replays alone would be partial and misleading (feed-go records the requests it serves
+  // only with FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL, which production leaves off).
   if (isAuthenticatedParityReplay(req)) return;
   if (
     !session?.user ||

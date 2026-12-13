@@ -608,3 +608,43 @@ func TestV1ModelVersionsParityKeysSwitch(t *testing.T) {
 		}
 	}
 }
+
+// The signed key replays' key is read whatever FEED_GO_APIKEY_SESSION_HUB_FETCH says (audit round 1 on
+// #12453: it was AuthInternalToken, read only with that switch, so turning the hub fetch off made a pod
+// with FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS on refuse startup). FEED_GO_PARITY_REPLAY_SECRET wins over
+// AUTH_INTERNAL_TOKEN; blank is unset.
+func TestParityReplaySecretIndependentOfHubFetch(t *testing.T) {
+	for _, c := range []struct {
+		name, dedicated, internal, want, source string
+	}{
+		{"the shared service credential", "", "internal-tok", "internal-tok", "AUTH_INTERNAL_TOKEN"},
+		{"the dedicated secret wins", "dedicated-tok", "internal-tok", "dedicated-tok", "FEED_GO_PARITY_REPLAY_SECRET"},
+		{"a blank dedicated secret is unset", "  ", "internal-tok", "internal-tok", "AUTH_INTERNAL_TOKEN"},
+		{"neither", "", "", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+				t.Setenv(k, "x://"+k)
+			}
+			t.Setenv("FEED_GO_APIKEY_SESSION_HUB_FETCH", "false")
+			t.Setenv("FEED_GO_PARITY_REPLAY_SECRET", c.dedicated)
+			t.Setenv("AUTH_INTERNAL_TOKEN", c.internal)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.ParityReplaySecret != c.want || cfg.ParityReplaySecretSource != c.source {
+				t.Fatalf("secret %q from %q, want %q from %q", cfg.ParityReplaySecret, cfg.ParityReplaySecretSource, c.want, c.source)
+			}
+			// The hub-fetch token stays as it was: unread with its switch off.
+			if cfg.AuthInternalToken != "" {
+				t.Fatalf("AuthInternalToken %q read with the hub fetch off", cfg.AuthInternalToken)
+			}
+			// And the switch starts with the key read here.
+			err = V1Models{ModelVersionsParityKeys: true}.ValidateModelVersionsParityKeys(cfg.ParityReplaySecret)
+			if (err == nil) != (c.want != "") {
+				t.Fatalf("validate: %v, want refused=%v", err, c.want == "")
+			}
+		})
+	}
+}

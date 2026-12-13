@@ -5,7 +5,6 @@ import { logToAxiom } from '~/server/logging/client';
 import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
 import type { Session } from '~/types/session';
 import { routeSegments, type RouteQuery } from '~/server/utils/route-segments';
-import { isAuthenticatedParityReplay } from '~/server/auth/feed-go-parity-replay-auth';
 
 /**
  * The token scope a caller needs for the session to be returned to it. Omitted, a bearer credential
@@ -101,9 +100,6 @@ function logScopeDecision(
   outcome: 'refused' | 'moderator-withheld',
   query: RouteQuery | undefined = req.query
 ) {
-  // An authenticated feed-go parity replay (feed-go-parity-replay-auth.ts) re-asks a request this app
-  // already logged when the Go service served it: logged once, never twice.
-  if (isAuthenticatedParityReplay(req)) return;
   const route = routeTemplate(req.url, query);
   const scopeKind =
     scope === undefined ? 'full' : typeof scope === 'string' ? scope : Object.keys(scope)[0];

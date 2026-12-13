@@ -201,12 +201,12 @@ type ServeParity struct {
 	// V1ModelVersionsKeys is FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS (default off): a served
 	// `GET /api/v1/model-versions/[id]` answer to an API-key request (an Authorization line or a
 	// `?token=`) is replayed with that credential instead of skipped_credential, signed so the Node app
-	// skips the per-key bookkeeping this service already did (KeyReplaySecret, signReplay; DESIGN.md
-	// §37.6). Needs KeyReplaySecret.
+	// does not bookkeep the copy as a request of its own (KeyReplaySecret, signReplay; DESIGN.md §37.6).
+	// Needs KeyReplaySecret.
 	V1ModelVersionsKeys bool
-	// KeyReplaySecret is AUTH_INTERNAL_TOKEN, the service credential the Node app also holds: the key
-	// of the replay's proof (signReplay). Only its MAC is ever sent; "" signs nothing, and then no key
-	// request is replayed.
+	// KeyReplaySecret is the key of the replay's proof (signReplay; config.ParityReplaySecret:
+	// FEED_GO_PARITY_REPLAY_SECRET, else AUTH_INTERNAL_TOKEN, both held by the Node app too). Only its MAC
+	// is ever sent; "" signs nothing, and then no key request is replayed.
 	KeyReplaySecret string
 	// Now is the signing clock (nil = time.Now).
 	Now func() time.Time
@@ -220,19 +220,46 @@ func (p *ServeParity) now() time.Time {
 }
 
 // ParityReplayAuthHeader carries a signed key replay's proof (the Node app's
-// src/server/auth/feed-go-parity-replay-auth.ts): `v1.<unix seconds>.<hex HMAC-SHA256>`.
+// src/server/auth/feed-go-parity-replay-auth.ts): `v2.<unix seconds>.<hex HMAC-SHA256>`. Only this
+// service's own replay sets it (replayProof, the fallback proxy's Rewrite); a client's is removed from
+// every request this service forwards to the Node app.
 const ParityReplayAuthHeader = "X-Feed-Go-Parity-Replay-Auth"
 
+// ReplayProofMaxSkew is how far either side of the Node app's clock a proof's time may be (the app's
+// REPLAY_AUTH_MAX_SKEW_SECONDS). The proof is made immediately before the replay is sent and checked when
+// the app receives it: the window only has to cover the clock difference between two NTP-synchronised
+// pods and one in-cluster hop, both well under a second.
+const ReplayProofMaxSkew = 5 * time.Second
+
 // signReplay is the proof of a key replay sent at now: HMAC-SHA256 under secret of
-// "feed-go-parity-replay:v1\n<seconds>\n<METHOD>\n<request URI>", the URI as the request line names
-// it (path and query, which the Node app reads as req.url). The Node app accepts it for 60 s either
-// side of its time, for that method and URI only; if anything in between rewrote the path or query
-// it would not verify, and the replay would only be bookkept twice (the fail-safe direction).
-func signReplay(secret string, now time.Time, method, requestURI string) string {
+// "feed-go-parity-replay:v2\n<seconds>\n<METHOD>\n<Host>\n<request URI>\n<hex SHA-256 of the
+// Authorization value>", over exactly what the Node app reads (req.method, the Host header, req.url, the
+// Authorization header, "" when absent; a `?token=` is in the request URI). So a proof stands for one
+// request: another key, host, path, query or method does not verify. If anything in between rewrote
+// one of them the proof would not verify either, and the replay would be bookkept as any request (the
+// fail-safe direction).
+func signReplay(secret string, now time.Time, method, host, requestURI, authorization string) string {
+	cred := sha256.Sum256([]byte(authorization))
 	mac := hmac.New(sha256.New, []byte(secret))
 	sec := strconv.FormatInt(now.Unix(), 10)
-	_, _ = mac.Write([]byte("feed-go-parity-replay:v1\n" + sec + "\n" + method + "\n" + requestURI))
-	return "v1." + sec + "." + hex.EncodeToString(mac.Sum(nil))
+	_, _ = mac.Write([]byte("feed-go-parity-replay:v2\n" + sec + "\n" + method + "\n" + host + "\n" + requestURI + "\n" +
+		hex.EncodeToString(cred[:])))
+	return "v2." + sec + "." + hex.EncodeToString(mac.Sum(nil))
+}
+
+type replayProofKey struct{}
+
+// WithReplayProof marks ctx as carrying this service's own key-replay proof (its replay, and tests).
+func WithReplayProof(ctx context.Context, proof string) context.Context {
+	return context.WithValue(ctx, replayProofKey{}, proof)
+}
+
+// ReplayProof is the proof a request's context carries ("" for every request but this service's own
+// signed replay). The fallback proxy sets ParityReplayAuthHeader to it, and removes the header
+// otherwise, so a client's own header never reaches the Node app through this service.
+func ReplayProof(ctx context.Context) string {
+	p, _ := ctx.Value(replayProofKey{}).(string)
+	return p
 }
 
 // keyReplay reports whether a served answer to an API-key request on endpoint is replayed signed, with
@@ -301,6 +328,13 @@ func (s *Server) parityQueueLen() int {
 // seedServeParity: every outcome, and every comparison result a replay can count, per replayed
 // endpoint, reads 0 rather than an absent series.
 func (m *Metrics) seedServeParity() {
+	for _, o := range ServeParityOutcomes {
+		// The signed key replays: model versions only (ServeParity.keyReplay); never skipped_credential.
+		if slices.Contains(ParityEndpoints, EndpointV1ModelVersions) && o != ParitySkippedCredential &&
+			parityOutcomeReachable(EndpointV1ModelVersions, o) {
+			m.ServeParitySigned.WithLabelValues(EndpointV1ModelVersions, o)
+		}
+	}
 	for _, e := range ParityEndpoints {
 		for _, o := range ServeParityOutcomes {
 			if parityOutcomeReachable(e, o) {
@@ -372,22 +406,22 @@ func (s *Server) sampleParity(r *http.Request, endpoint string, c *computed, vie
 // each counted, and the replay's copy.
 func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, viewer *viewerObs) *parityReplay {
 	// An answer without its Training Data files (a rules drift) is not Node's by design: never compared.
+	signed := s.Parity.keyReplay(endpoint, r)
 	if c.trainingDataOmitted {
-		s.Metrics.ServeParity.WithLabelValues(endpoint, ParitySkippedTrainingDataOmitted).Inc()
+		s.countParity(endpoint, signed, ParitySkippedTrainingDataOmitted)
 		return nil
 	}
 	// A credential Node treats as its own viewer (an API key, a `?token=`) is never replayed: the
 	// replay would present it again, and its answer can depend on the key's scopes. The images route's
 	// API-key answers, the list's answered keys and `[id]`'s `?token=` answers are the exceptions
 	// (parityReplaysCredential).
-	signed := s.Parity.keyReplay(endpoint, r)
 	if parityCredential(r) && !parityReplaysCredential(endpoint, r, c) && !signed {
 		s.Metrics.ServeParity.WithLabelValues(endpoint, ParitySkippedCredential).Inc()
 		return nil
 	}
 	// A pod whose serve slots are near full has no room for the extra comparison work.
 	if limit := s.maxInFlight(); s.inFlight.Load()*4 >= limit*3 {
-		s.Metrics.ServeParity.WithLabelValues(endpoint, ParitySkippedBulkhead).Inc()
+		s.countParity(endpoint, signed, ParitySkippedBulkhead)
 		return nil
 	}
 	rep := &parityReplay{
@@ -508,14 +542,14 @@ func (s *Server) startParity(rep *parityReplay) {
 	s.shadowMu.Lock()
 	if s.closing {
 		s.shadowMu.Unlock()
-		s.Metrics.ServeParity.WithLabelValues(rep.endpoint, ParitySkippedClosing).Inc()
+		s.countParity(rep.endpoint, rep.signed, ParitySkippedClosing)
 		return
 	}
 	select {
 	case s.Parity.Queue <- struct{}{}:
 	default:
 		s.shadowMu.Unlock()
-		s.Metrics.ServeParity.WithLabelValues(rep.endpoint, ParityDroppedQueue).Inc()
+		s.countParity(rep.endpoint, rep.signed, ParityDroppedQueue)
 		return
 	}
 	s.shadows.Add(1)
@@ -532,14 +566,29 @@ func (s *Server) startParity(rep *parityReplay) {
 		}()
 		ctx, cancel := context.WithTimeout(s.background(), s.Parity.timeout())
 		defer cancel()
-		s.Metrics.ServeParity.WithLabelValues(rep.endpoint, s.replay(ctx, rep)).Inc()
+		s.countParity(rep.endpoint, rep.signed, s.replay(ctx, rep))
 	}()
+}
+
+// countParity counts one replay's outcome (feed_go_serve_parity_total), and a signed key replay's in
+// its own series too (feed_go_serve_parity_signed_total).
+func (s *Server) countParity(endpoint string, signed bool, outcome string) {
+	s.Metrics.ServeParity.WithLabelValues(endpoint, outcome).Inc()
+	if signed {
+		s.Metrics.ServeParitySigned.WithLabelValues(endpoint, outcome).Inc()
+	}
 }
 
 // replay sends rep to the Node app and compares its answer; it returns the outcome.
 func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 	// The served request's own target, sent only to the fixed upstream (the fallback proxy rewrites
 	// scheme and host to FEED_GO_FALLBACK_URL), never to a host the request names.
+	proof := ""
+	if rep.signed {
+		u := rep.url
+		proof = signReplay(s.Parity.KeyReplaySecret, s.Parity.now(), rep.method, rep.host, u.RequestURI(), rep.header.Get("Authorization"))
+		ctx = WithReplayProof(ctx, proof)
+	}
 	req, err := http.NewRequestWithContext(ctx, rep.method, rep.url.String(), nil) //nolint:gosec // G704: see above; the upstream is fixed
 	if err != nil {
 		return ParityBadBody
@@ -570,8 +619,8 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 	// A proof only this service can make, and only for a key replay: never carried over from the
 	// client's own request, whatever it sent.
 	req.Header.Del(ParityReplayAuthHeader)
-	if rep.signed {
-		req.Header.Set(ParityReplayAuthHeader, signReplay(s.Parity.KeyReplaySecret, s.Parity.now(), rep.method, req.URL.RequestURI()))
+	if proof != "" {
+		req.Header.Set(ParityReplayAuthHeader, proof)
 	}
 	// The app counts the replay against the caller rate limit: this service's count of the served call
 	// is taken back first (one count per call, and no 429 to an admitted call's replay).

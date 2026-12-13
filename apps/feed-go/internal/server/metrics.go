@@ -50,6 +50,10 @@ type Metrics struct {
 	// ServeParity counts the serve-side parity sampler's replays by outcome (feed_go_serve_parity_total:
 	// endpoint, outcome: ServeParityOutcomes).
 	ServeParity *prometheus.CounterVec
+	// ServeParitySigned counts the signed key replays among them (feed_go_serve_parity_signed_total:
+	// endpoint, outcome), so a soak can show API-key callers were replayed and compared
+	// (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS). Every signed replay is in ServeParity too.
+	ServeParitySigned *prometheus.CounterVec
 
 	// ShadowViewer counts the body comparison results of the endpoints whose answer reports a viewer
 	// class (model-associated: modelfeed.ViewerClasses; the tRPC feeds: FeedViewerClasses), so a serve
@@ -544,6 +548,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_serve_parity_total",
 			Help: "Serve-side parity replays (a served answer re-asked of the Node app after the response), by outcome: compared, dropped_queue, skipped_bulkhead, skipped_credential, skipped_closing, upstream_error, upstream_status, timeout, bad_body, node_not_found (remix-gallery-visibility: Node answered NOT_FOUND where Go served).",
 		}, []string{EndpointLabel, "outcome"}),
+		ServeParitySigned: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_serve_parity_signed_total",
+			Help: "The signed API-key replays among feed_go_serve_parity_total (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS), by the same outcome.",
+		}, []string{EndpointLabel, "outcome"}),
 		ShadowResponseViewer: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_shadow_response_viewer_total",
 			Help: "feed_go_shadow_response_total's match and mismatch by the sample's viewer class (anon, crawler, banned, user, moderator), for the tRPC feed endpoints (Node shadow samples only).",
@@ -934,7 +942,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}
 	}
 	reg.MustRegister(m.ShadowViewer, m.ShadowResponseViewer)
-	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
+	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.ServeParitySigned, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,

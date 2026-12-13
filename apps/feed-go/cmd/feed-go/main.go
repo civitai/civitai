@@ -1402,7 +1402,7 @@ func run(log *slog.Logger) error {
 	if err := mc.ValidateOrigin(); err != nil {
 		return err
 	}
-	if err := mc.ValidateModelVersionsParityKeys(cfg.AuthInternalToken); err != nil {
+	if err := mc.ValidateModelVersionsParityKeys(cfg.ParityReplaySecret); err != nil {
 		return err
 	}
 	if err := cfg.ValidateInfiniteUsernameMiss(opensPrimary(cfg)); err != nil {
@@ -2093,10 +2093,10 @@ func run(log *slog.Logger) error {
 		"on", srv.Parity != nil && srv.Parity.V1ImagesUpstream != nil)
 	// The model-versions route's API-key answers, replayed signed (never the secret itself in a log).
 	if srv.Parity != nil && mc.ModelVersionsParityKeys {
-		srv.Parity.V1ModelVersionsKeys, srv.Parity.KeyReplaySecret = true, cfg.AuthInternalToken
+		srv.Parity.V1ModelVersionsKeys, srv.Parity.KeyReplaySecret = true, cfg.ParityReplaySecret
 	}
 	log.Info("serve-side parity, model-versions API keys", "FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS", mc.ModelVersionsParityKeys,
-		"on", srv.Parity != nil && srv.Parity.V1ModelVersionsKeys)
+		"on", srv.Parity != nil && srv.Parity.V1ModelVersionsKeys, "secret_from", cfg.ParityReplaySecretSource)
 
 	// The failed-API-key-authentication throttle, behind the app's Flipt flag (before PublicMux, which
 	// puts it in front of every public route).

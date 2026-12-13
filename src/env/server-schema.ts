@@ -164,6 +164,9 @@ export const serverSchema = z
     // src/server/auth/privileged-route-rejections.ts). Unset or empty turns that signal off: it records
     // nothing and makes no Redis call.
     API_KEY_CLIENT_ACCOUNTS_THRESHOLD: optionalSignalThreshold(),
+    // The key of feed-go's signed parity-replay proof (src/server/auth/feed-go-parity-replay-auth.ts), a
+    // secret only this app and feed-go hold. Unset: AUTH_INTERNAL_TOKEN is the key.
+    FEED_GO_PARITY_REPLAY_SECRET: z.string().optional(),
     API_KEY_REJECTED_CLIENT_THRESHOLD: optionalSignalThreshold(),
     // The multi-account signal's window, in seconds: a whole number of minutes from one minute to one
     // hour. Unset or empty keeps the shared one-hour window (client-address-window.ts).

@@ -159,7 +159,7 @@ const decisions = new WeakMap<object, Promise<Decision>>();
 
 async function decide(req: unknown): Promise<Decision> {
   // An authenticated feed-go parity replay (feed-go-parity-replay-auth.ts) is neither gated nor counted:
-  // the Go service applied the throttle to the request it served, on the same keys.
+  // feed-go applies the same failed-key throttle, on the same keys, to the request it served.
   if (isAuthenticatedParityReplay(req)) return OFF;
   const mode = readMode();
   if (mode === 'off') return OFF;
@@ -281,8 +281,8 @@ export async function authenticateRequestBearer(
   options?: BearerTokenOptions
 ) {
   if (isAuthenticatedParityReplay(req)) {
-    // The Go service already did this request's per-key bookkeeping when it served it: the lookup
-    // only, with no `lastUsedAt` claim or write, and (decide: OFF) no throttle and no failure count.
+    // A copy of a request already answered (feed-go-parity-replay-auth.ts): the lookup only, with no
+    // `lastUsedAt` claim or write, and (decide: OFF) no throttle and no failure count.
     return getSessionFromBearerToken(token, { ...options, skipLastUsedWrite: true });
   }
   if (!isApiKeyCredential(token)) return lookup(token, options);
