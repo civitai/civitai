@@ -42,17 +42,10 @@ export function imageDetailId(params: ParsedUrlQuery | undefined) {
   return isNumber(id) ? id : null;
 }
 
-/*
- * `fetch(...).catch` leaves the SSG cache exactly as `prefetch` would (prefetch is fetch with the
- * error swallowed); `fetch` is used only to read the answer back.
- */
-
 /**
  * `ssg.image.getGenerationData.prefetch({ id })`, asking feed-go first behind
  * `feed-go-ssr-prefetch-generation-data` (default off: exactly `prefetch`). A served answer gets the
- * procedure middleware's in-place effect on its input (`applyDomainBrowsingLevels`, with the context
- * the helpers' procedures read: the session's user, the request's flags and headers), so the dehydrated
- * query key is the one Node's resolver leaves.
+ * middleware's input effect (applyImageDetailInputEffect), so the dehydrated query key is Node's.
  */
 function prefetchGenerationData({
   ssg,
@@ -78,9 +71,8 @@ function prefetchGenerationData({
 }
 
 /**
- * What the procedure's middleware (`applyDomainFeature`) does in place to a page prefetch's input on
- * Node's path, for the page's viewer: the context the helpers' procedures read is the session's user,
- * the request's flags and its headers.
+ * applyDomainBrowsingLevels for the page's viewer, as the procedure's middleware applies it on Node's
+ * path.
  */
 export function applyImageDetailInputEffect(
   input: object,
@@ -103,6 +95,11 @@ export function applyImageDetailInputEffect(
     } as unknown as Parameters<typeof applyDomainBrowsingLevels>[1]
   );
 }
+
+/*
+ * `fetch(...).catch` leaves the SSG cache exactly as `prefetch` would (prefetch is fetch with the
+ * error swallowed); `fetch` is used only to read the answer back.
+ */
 
 /** The image row the page shows as its main media, or `null` when the viewer gets none. */
 async function readImageDetailImage({ id, ssg }: { id: number; ssg?: Ssg }) {
