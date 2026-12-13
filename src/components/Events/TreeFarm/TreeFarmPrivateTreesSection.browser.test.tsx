@@ -54,8 +54,6 @@ async function renderCard(memberIds: number[]) {
 }
 
 describe('the private tree card members row', () => {
-  // A tester report: past 4 members the rest were only a "+N" count, so nobody could see who had
-  // joined.
   test('+N opens a list of every member, each linking to their profile', async () => {
     const ids = [7, 21, 22, 23, 24, 25];
     await renderCard(ids);

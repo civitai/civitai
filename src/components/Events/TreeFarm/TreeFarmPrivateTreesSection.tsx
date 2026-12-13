@@ -160,6 +160,8 @@ function PrivateTreeCard({ item }: { item: MyPrivateTree }) {
             {extra > 0 && (
               <Popover
                 position="top-end"
+                // Portalled: the card clips overflow, and a 20-member list can be taller than it.
+                withinPortal
                 withArrow
                 shadow="md"
                 middlewares={{
