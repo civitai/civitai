@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -29,10 +30,12 @@ func userList(ids ...int) string {
 }
 
 // fillDB answers the three user-list fills (hiddenprefs/fill.go) with rows per field, recording the
-// field of each query and its first argument; fail fails every query.
+// field of each query and its first argument (the fills run in parallel: under mu); fail fails every
+// query.
 type fillDB struct {
 	rows   map[string][]int
 	fail   error
+	mu     sync.Mutex
 	fields []string
 	args   []any
 }
@@ -40,14 +43,16 @@ type fillDB struct {
 func (f *fillDB) db() *testkit.DB {
 	route := func(match, field string) testkit.Route {
 		return testkit.Route{Match: match, Rows: func(args []any) (*testkit.Rows, error) {
+			f.mu.Lock()
 			f.fields = append(f.fields, field)
 			f.args = append(f.args, args[0])
+			f.mu.Unlock()
 			if f.fail != nil {
 				return nil, f.fail
 			}
 			r := testkit.NewRows([]string{"id", "username"})
 			for _, id := range f.rows[field] {
-				r.Data = append(r.Data, []any{int32(id), "u"})
+				r.Data = append(r.Data, []any{float64(id), "u"})
 			}
 			return r, nil
 		}}
