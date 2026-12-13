@@ -351,13 +351,13 @@ describe('parseModelJudgement — above info ONLY for a named third-party brand 
         'check: model-judgement',
         'brand: M00NLIT-palette',
         'quote: Moonlit Palette',
-        "kept at medium (model rated high): the brand is the app's own name, rated high or shown in the icon or cover",
+        "kept at medium (model rated high): the brand is the app's own name, rated high, or medium with the icon or cover",
       ],
     });
   });
 
-  it("🔴 an own-name finding backed by the icon or cover still flags at medium, whatever the model rated", () => {
-    for (const severity of ['low', 'medium', 'high'] as const) {
+  it("🔴 an own-name finding backed by the icon or cover and rated medium or high flags at medium", () => {
+    for (const severity of ['medium', 'high'] as const) {
       expect(
         one({ severity, brand: 'Moonlit Palette', quote: null, media: 'copied logo in the icon' })
       ).toEqual({
@@ -366,10 +366,24 @@ describe('parseModelJudgement — above info ONLY for a named third-party brand 
           'check: model-judgement',
           'brand: Moonlit Palette',
           'media: copied logo in the icon',
-          `kept at medium (model rated ${severity}): the brand is the app's own name, rated high or shown in the icon or cover`,
+          `kept at medium (model rated ${severity}): the brand is the app's own name, rated high, or medium with the icon or cover`,
         ],
       });
     }
+  });
+
+  it("🔴 an own-name finding rated LOW stays info even with media: a generic app's own logo cannot escalate", () => {
+    expect(
+      one({ severity: 'low', brand: 'Moonlit Palette', media: 'the Moonlit Palette logo in the icon' })
+    ).toEqual({
+      severity: 'info',
+      evidence: [
+        'check: model-judgement',
+        'brand: Moonlit Palette',
+        'media: the Moonlit Palette logo in the icon',
+        "held at info (model rated low): the brand is the app's own name",
+      ],
+    });
   });
 
   it('an own-name finding the model itself rated info stays info', () => {

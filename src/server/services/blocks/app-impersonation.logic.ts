@@ -347,11 +347,12 @@ const OWN_NAME_REASON = "the brand is the app's own name";
 
 /**
  * An own-name finding (the brand is the app's own name or slug) still flags, at `medium`, when the
- * model rated it `high` or backed it with the icon or cover (`media`): an app whose whole name is a
- * real brand is otherwise held at `info` like a generic own name.
+ * model rated it `high`, or rated it `medium` and backed it with the icon or cover (`media`): an app
+ * whose whole name is a real brand is otherwise held at `info` like a generic own name. A `low`
+ * rating with media stays `info`, so a generic app's own logo in its icon cannot escalate.
  */
 function ownNameStillFlags(rated: ImpersonationSeverity, media: string | null): boolean {
-  return rated === 'high' || media !== null;
+  return rated === 'high' || (rated === 'medium' && media !== null);
 }
 
 /**
@@ -431,7 +432,7 @@ export function parseModelJudgement(
         ...(held ? [`held at info (model rated ${rated}): ${held}`] : []),
         ...(ownNameKept
           ? [
-              `kept at medium (model rated ${rated}): the brand is the app's own name, rated high or shown in the icon or cover`,
+              `kept at medium (model rated ${rated}): the brand is the app's own name, rated high, or medium with the icon or cover`,
             ]
           : []),
       ],
