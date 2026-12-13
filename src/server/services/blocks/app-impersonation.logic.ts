@@ -361,7 +361,8 @@ function ownNameStillFlags(rated: ImpersonationSeverity, media: string | null): 
  * A finding is reported above `info` ONLY when it names a specific real third-party brand or
  * person (`brand`) AND backs it with the listing text that uses it (`quote`) or a description of
  * the icon/cover elements that evoke it (`media`). The brand is NOT third-party when, by
- * skeleton, it equals the app's own name or slug — unless {@link ownNameStillFlags}.
+ * skeleton, it equals the app's own name or slug. That reason is not final: the caller still
+ * keeps an own-name finding at `medium` when {@link ownNameStillFlags} (it needs the rating).
  *
  * 🔴 The owner's USERNAME is deliberately not an exemption: it is picked at signup, so an account
  * named "disney" (or after a real artist) would otherwise get that real brand held at info.
