@@ -3,14 +3,9 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const h = vi.hoisted(() => ({
   search: vi.fn(async (_args: unknown) => ({ items: [], nextCursor: undefined })),
-  cap: undefined as number | undefined,
 }));
 vi.mock('~/server/services/semantic-challenge-search.service', () => ({
   searchSemanticChallenges: h.search,
-}));
-vi.mock('~/server/utils/browsing-level', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  requestDomainBrowsingLevelCap: () => h.cap,
 }));
 
 const { createCallerFactory } = await import('~/server/trpc');
@@ -18,15 +13,42 @@ const { semanticChallengeSearchRouter } = await import(
   '~/server/routers/semantic-challenge-search.router'
 );
 
-const callerWith = (features: Record<string, boolean>) =>
+// The site's cap, decided by the real requestDomainBrowsingLevelCap from the request's context (the
+// same call the procedure middleware makes): no host is held to PG (1); a site without mature content
+// caps a signed-in viewer to the SFW levels (3); a site with it caps nothing.
+const SITE_VIEWER = { id: 77, onboarding: 15, emailVerified: new Date('2026-01-01'), meta: {} };
+const SITES = {
+  'no host': { req: { headers: {} }, user: undefined, canViewNsfw: true, cap: 1 },
+  'no mature content': {
+    req: { headers: { host: 'civitai.example' } },
+    user: SITE_VIEWER,
+    canViewNsfw: false,
+    cap: 3,
+  },
+  'mature content': {
+    req: { headers: { host: 'civitai.example' } },
+    user: SITE_VIEWER,
+    canViewNsfw: true,
+    cap: undefined,
+  },
+} as const;
+type Site = keyof typeof SITES;
+
+const callerWith = (features: Record<string, boolean>, site: Site = 'no host') =>
   createCallerFactory(semanticChallengeSearchRouter)({
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
-    features: { trpcFlagGuardPerRequest: true, challengePlatform: true, ...features },
+    user: SITES[site].user,
+    features: {
+      trpcFlagGuardPerRequest: true,
+      challengePlatform: true,
+      canViewNsfw: SITES[site].canViewNsfw,
+      ...features,
+    },
     track: { search: vi.fn(async () => undefined) },
     ip: '127.0.0.1',
     cache: {},
-    req: { headers: {} },
+    req: SITES[site].req,
     res: undefined,
   } as never);
 
@@ -39,9 +61,12 @@ describe('semanticChallengeSearch.search', () => {
     userChallenges: false,
   });
 
-  it.each([[1], [undefined]])("hands the service the site's cap (%s)", async (cap) => {
-    h.cap = cap;
-    await caller.search({ query: 'neon' });
+  it.each(Object.keys(SITES) as Site[])("hands the service the site's cap (%s)", async (site) => {
+    const cap = SITES[site].cap;
+    await callerWith(
+      { semanticChallengeSearch: true, isGreen: true, userChallenges: false },
+      site
+    ).search({ query: 'neon' });
     expect(h.search).toHaveBeenCalledTimes(1);
     expect(h.search).toHaveBeenCalledWith(expect.objectContaining({ browsingLevelCap: cap }));
   });

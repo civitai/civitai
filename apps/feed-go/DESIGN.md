@@ -9244,7 +9244,7 @@ Parity: `TestGenerationDataSSRGolden` requires the endpoint's body to equal, byt
 envelope of every served golden (the `result.data` of the body `generation-data.feed-go-golden.test.ts`
 holds to the real procedure), and each NOT_FOUND golden to be handed back by name;
 `TestGenerationDataSSRHandBacks` holds the hand-backs above, the viewer classes and an on-site image. On
-the app side, `generation-data.feed-go-ssr-prefetch.test.ts` seeds each golden's envelope through the
+the app side, `src/server/services/__tests__/generation-data.feed-go-golden.test.ts` (its SSR prefetch block) seeds each golden's envelope through the
 prefetch wrapper and requires the dehydrated state to equal the one the real procedure's own prefetch
 dehydrates. A value with shared references would dehydrate without them (the referentialEqualities
 divergence above): equal data on hydration, not equal bytes. Rollback: the app's flag off, or this switch.
