@@ -40,9 +40,13 @@ type mergeRun struct {
 	// pinned: a page fell back, so the rest of the loop takes today's shape (one timeout per request,
 	// and a fallback page's whole-model cursor is never read as a slice score).
 	pinned bool
+	// served: shape 5 answered a page, so the loop's cursor is a slice score that today's shape
+	// would misread; a later fallback ends the loop instead (an empty page, the last cursor kept).
+	served bool
 }
 
-// pageRows runs a page: shape 5 when it applies and answers, else today's statement on d.DB.
+// pageRows runs a page: shape 5 when it applies and answers, else today's statement on d.DB, except
+// after a served shape-5 page of the same loop, where a fallback returns no rows (mergeRun.served).
 func pageRows(ctx context.Context, d *Deps, q *PageQuery, today SQL, run *mergeRun) ([]modelRow, error) {
 	if rows, ok, err := multiBaseMerge(ctx, d, q, run); ok {
 		return rows, err
@@ -93,6 +97,9 @@ func multiBaseMerge(ctx context.Context, d *Deps, q *PageQuery, run *mergeRun) (
 	took := time.Since(start)
 	if err == nil {
 		observe("served", took)
+		if run != nil {
+			run.served = true
+		}
 		return rows, true, nil
 	}
 	if ctx.Err() != nil {
@@ -106,8 +113,13 @@ func multiBaseMerge(ctx context.Context, d *Deps, q *PageQuery, run *mergeRun) (
 		outcome = "timeout"
 	}
 	observe(outcome, took)
-	if run != nil {
-		run.pinned = true
+	if run == nil {
+		return nil, false, nil
+	}
+	run.pinned = true
+	if run.served {
+		// No rows: Serve ends its loop on an empty page, with the last shape-5 page's nextCursor.
+		return nil, true, nil
 	}
 	return nil, false, nil
 }

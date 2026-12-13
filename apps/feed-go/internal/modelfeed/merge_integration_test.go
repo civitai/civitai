@@ -342,3 +342,52 @@ func TestIntegrationMultiBaseMergeErrorFallsBack(t *testing.T) {
 	integWant(t, "the fallback's page", integIDs(rows), integIDs(integPage(t, pool, q)))
 	integWant(t, "outcomes", obs.got, []string{"error"})
 }
+
+// countDB counts the statements today's shape sends.
+type countDB struct {
+	Querier
+	n *int
+}
+
+func (c countDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	*c.n++
+	return c.Querier.Query(ctx, sql, args...)
+}
+
+// A fallback after a served shape-5 page of the same loop ends the loop with no rows rather than run
+// today's shape: that page's cursor is a slice score, which today's shape would read as a whole-model
+// score and skip or repeat models (lead's decision). Serve then stops on the empty page and keeps the
+// served page's nextCursor; the /models client pages on nextCursor, not page length. Revert control:
+// without mergeRun.served the second call runs today's shape and returns its rows.
+func TestIntegrationMultiBaseMergeFallbackAfterServedEndsLoop(t *testing.T) {
+	pool := integtest.Postgres(t)
+	integSeedMerge(t, pool)
+	q := mergeQuery(0, "MergeA", "MergeB", "MergeC")
+	today, err := q.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	todaySent := 0
+	obs := &outcomes{}
+	d := &Deps{DB: countDB{pool, &todaySent}, Tx: pool, MultiBaseMerge: on{}, ObserveMultiBaseMerge: obs.observe}
+	run := &mergeRun{}
+	rows, err := pageRows(integtest.Ctx(t), d, &q, today, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("the served shape-5 page has no rows")
+	}
+	d.Tx, d.MultiBaseMergeTimeout = sleepBeginner{pool, "5"}, time.Millisecond
+	rows, err = pageRows(integtest.Ctx(t), d, &q, today, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 || todaySent != 0 {
+		t.Fatalf("fallback after a served page: %d rows, today's shape sent %d time(s); want 0 and 0", len(rows), todaySent)
+	}
+	integWant(t, "outcomes", obs.got, []string{"served", "timeout"})
+	if !run.pinned {
+		t.Fatal("not pinned after the fallback")
+	}
+}
