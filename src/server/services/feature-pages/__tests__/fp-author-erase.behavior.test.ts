@@ -111,25 +111,12 @@ describe('recording an erasure', () => {
     expect((await erasure(AUTHOR)).priorStates).toEqual({ [a]: null, [late]: 'hidden' });
   });
 
-  it('a push in flight when the erasure lands records what it pushed but leaves the row erased', async () => {
+  it('a runbook removal recorded after the erasure lands leaves the row erased', async () => {
     const a = (await seed('mine')).comment.sourceId;
-    const readAt = (
-      await q<{ at: string }>(
-        `SELECT "updatedAt"::text AS at FROM "FeaturePageCommentMirror" WHERE "commentId" = $1`,
-        [a]
-      )
-    )[0].at;
     await record(AUTHOR);
-    await recordFpPush(kysely(), a, {
-      pushedState: 'hidden',
-      pushedDigest: 'late-push',
-      nextPushAt: new Date(),
-      readAt,
-    });
+    await recordFpPush(kysely(), a, 'mod-removed');
     const row = await mirrorRow(a);
     expect(row.pushedState).toBe('erased');
-    expect(row.pushedDigest).toBe('late-push');
-    // Not scheduled again: the erasure was already pushed, and a due erased row would push it forever.
     expect(row.nextPushAt).toBeNull();
   });
 

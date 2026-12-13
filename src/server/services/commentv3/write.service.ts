@@ -309,9 +309,6 @@ export async function hideComments(db: SqlRunner, ids: number[]) {
  * Sets moderation flags on live comments; returns the rows it changed. Locks every id first, in id
  * order, so what the caller reads afterwards is read under the lock even when nothing changed. A
  * hide stamps `hiddenAt` (the given one, else now) on the rows it turns hidden; a show clears it.
- * A Feature Pages comment is never unhidden or ToS-cleared here: it stays hidden until a lift exists
- * that the platform can order. Hiding one owes the platform that restriction, recorded in the same
- * transaction.
  */
 export async function setCommentFlags(
   db: SqlRunner,

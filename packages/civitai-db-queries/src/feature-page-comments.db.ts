@@ -18,90 +18,34 @@ const rows = async <R>(db: Kysely<DB>, text: string, parameters: unknown[] = [])
 const fpAuthorInStanding = (u: string) =>
   `(${u}.id IS NOT NULL AND ${u}."deletedAt" IS NULL AND ${u}."bannedAt" IS NULL AND NOT ${u}.muted)`;
 
+/** What the hide-all runbook reads of an old mirror row to aim its removal. */
 export type FpMirrorFactsRow = {
   commentId: number;
-  userId: number;
-  requestId: string;
   urn: string | null;
-  goneCause: 'author' | 'moderator' | 'refused' | null;
-  version: number;
-  pushedState: string | null;
-  pushedDigest: string | null;
   platformDigest: string | null;
-  pendingDigest: string | null;
-  pushAttempts: number;
-  nextPushAt: Date | null;
+  goneCause: 'author' | 'moderator' | 'refused' | null;
+  pushedState: string | null;
+  removeWantedAt: Date | null;
   commentExists: boolean;
   hidden: boolean | null;
   tosViolation: boolean | null;
   deletedAt: Date | null;
-  content: string | null;
-  createdAt: Date | null;
-  topicId: number | null;
-  /** The comment it answers, if any; its urn is parentUrn once that one is on the platform. */
-  parentId: number | null;
-  subjectUrn: string | null;
-  parentUrn: string | null;
   authorExists: boolean;
   authorDeletedAt: Date | null;
-  authorInStanding: boolean;
-  username: string | null;
   csamHeld: boolean;
-  /**
-   * The mirror row's own updatedAt when read: a record applies its schedule only if unchanged. As
-   * text: a Date keeps milliseconds only, and the column holds microseconds.
-   */
-  mirrorUpdatedAt: string;
-  postAttemptedAt: Date | null;
-  subjectMissingAt: Date | null;
-  removeWantedAt: Date | null;
-  restrictedAt: Date | null;
-  postSeq: number;
-  goneAt: Date | null;
-  /** The text's own event time (post or edit): the `at` a text post carries. */
-  contentAt: Date | null;
-  /** The current hide is the scan's own: a moderator hide sent now is sent for the scan. */
-  scanHide: boolean;
-  /** The `at` of the last moderator hide sent. */
-  modHideSentAt: Date | null;
-  /** Whose hide that was: 'foreign' (hidden there first by another) stays until shown again. */
-  modHideOrigin: string | null;
-  /** The text version a moderator lifted the scan's hide for. */
-  liftGrantedVersion: number | null;
-  /**
-   * A moderator lifted the last moderator hide sent from here, after it was sent: a moderator's own
-   * hide, or the scan's for this text version. Never another's.
-   */
-  liftGranted: boolean;
 };
 
-/** SQL: the current hide of comment `c` is the scan's own (mirror row `m`). */
-const FP_SCAN_HIDE = `COALESCE(c."hiddenAt" = m."scanHiddenAt" AND NOT c."tosViolation", false)`;
-
 const FACTS = `
-  SELECT m."commentId", m."userId", m."requestId", m.urn, m."goneCause", m.version, m."pushedState",
-         m."pushedDigest", m."platformDigest", m."pendingDigest", m."pushAttempts", m."nextPushAt",
-         m."updatedAt"::text AS "mirrorUpdatedAt", m."postAttemptedAt", m."subjectMissingAt",
-         m."removeWantedAt", m."restrictedAt", m."postSeq", m."goneAt", m."contentAt",
-         m."modHideSentAt", m."modHideOrigin", m."liftGrantedVersion",
-         COALESCE(m."liftGrantedAt" > m."modHideSentAt" AND (m."modHideOrigin" = 'moderator'
-           OR (m."modHideOrigin" = 'scan' AND m."liftGrantedVersion" = m.version)), false)
-           AS "liftGranted",
-         ${FP_SCAN_HIDE} AS "scanHide",
-         c.id IS NOT NULL AS "commentExists", c.hidden, c."tosViolation", c."deletedAt", c.content,
-         c."createdAt", c."entityId" AS "topicId",
-         COALESCE(c."replyToId", c."parentId") AS "parentId",
-         t.urn AS "subjectUrn", pm.urn AS "parentUrn",
+  SELECT m."commentId", m.urn, m."platformDigest", m."goneCause", m."pushedState",
+         m."removeWantedAt",
+         c.id IS NOT NULL AS "commentExists", c.hidden, c."tosViolation", c."deletedAt",
          u.id IS NOT NULL AS "authorExists", u."deletedAt" AS "authorDeletedAt",
-         ${fpAuthorInStanding('u')} AS "authorInStanding", u.username,
          ${csamQueueHeldText('CommentV3', 'm."commentId"')} AS "csamHeld"
   FROM "FeaturePageCommentMirror" m
   LEFT JOIN "CommentV3" c ON c.id = m."commentId"
-  LEFT JOIN "FeaturePageTopic" t ON t.id = c."entityId"
-  LEFT JOIN "FeaturePageCommentMirror" pm ON pm."commentId" = COALESCE(c."replyToId", c."parentId")
   LEFT JOIN "User" u ON u.id = m."userId"`;
 
-/** What "restrict" records: due now, and the alert clock started. */
+/** Marks a row due now for the runbook's removal send. */
 const FP_RESTRICT_SET = `"nextPushAt" = now(), "pushAttempts" = 0, "pendingDigest" = NULL,
   "restrictedAt" = COALESCE("restrictedAt", now()), "updatedAt" = now()`;
 
@@ -162,90 +106,19 @@ export async function fpTopicExists(db: Kysely<DB>, urn: string) {
   return !!row?.present;
 }
 
-export type FpPushRecord = {
-  pushedState?: string;
-  pushedDigest?: string | null;
-  platformDigest?: string | null;
-  urn?: string;
-  postSeq?: number;
-  /** null: nothing more to push until the dirty pass marks it again. */
-  nextPushAt: Date | null;
-  pushAttempts?: number;
-  /** The row's updatedAt when it was read for this push. */
-  readAt?: string;
-  /** Parked rather than done: the dirty pass leaves it until what it should hold changes again. */
-  parked?: boolean;
-  /** A park's marker: the want (dirty-pass digest) the parked push was for. */
-  parkedWant?: string;
-  /** A park of a push that restricts: the restriction stays owed and timed. */
-  parkedRestricting?: boolean;
-  /** true: its feature subject is not on the platform yet (kept since first seen); false: clears it. */
-  subjectMissing?: boolean;
-  /** This send set postAttemptedAt and is known to have written nothing: clears it. */
-  clearPostAttempted?: boolean;
-  /** The platform holds a removal. */
-  removeWanted?: boolean;
-  /** A moderator hide was sent at this `at`, for the scan's hide or not. */
-  modHide?: { at: Date; origin: 'scan' | 'moderator' | 'foreign' };
-};
-
 /**
- * Records one push outcome and frees the lease. What was pushed is always recorded, but 'erased' is
- * final: a push in flight when the erasure landed cannot overwrite it or schedule the row again. The
- * schedule (next push, attempts, and on success the pending digest and the restriction owed) is
- * written only if nothing changed the row since it was read; otherwise the row is due again at once
- * with its attempts reset.
+ * Records one runbook removal outcome and frees the lease. 'erased' is final: a send in flight when
+ * the erasure landed cannot overwrite it.
  */
-export async function recordFpPush(db: Kysely<DB>, commentId: number, r: FpPushRecord) {
+export async function recordFpPush(db: Kysely<DB>, commentId: number, pushedState: string) {
   await rows(
     db,
     `UPDATE "FeaturePageCommentMirror" SET
-       "pushedState" = CASE WHEN "pushedState" = 'erased' THEN 'erased'
-         ELSE COALESCE($2, "pushedState") END,
-       "pushedDigest" = CASE WHEN $3::boolean THEN $4 ELSE "pushedDigest" END,
-       "platformDigest" = CASE WHEN $5::boolean THEN $6 ELSE "platformDigest" END,
-       urn = COALESCE($7, urn),
-       "postSeq" = COALESCE($10, "postSeq"),
-       "nextPushAt" = CASE WHEN "pushedState" = 'erased' THEN NULL
-         WHEN $11::timestamptz IS NULL OR "updatedAt" = $11 THEN $8 ELSE now() END,
-       "pushAttempts" = CASE WHEN $11::timestamptz IS NULL OR "updatedAt" = $11
-         THEN COALESCE($9, "pushAttempts") ELSE 0 END,
-       "pendingDigest" = CASE WHEN ($11::timestamptz IS NULL OR "updatedAt" = $11) AND $8 IS NULL
-         THEN CASE WHEN $12::boolean THEN COALESCE($16::text, "pendingDigest") END
-         ELSE "pendingDigest" END,
-       "restrictedAt" = CASE WHEN ($11::timestamptz IS NULL OR "updatedAt" = $11) AND $8 IS NULL
-         AND NOT ($12::boolean AND $17::boolean) THEN NULL ELSE "restrictedAt" END,
-       "subjectMissingAt" = CASE WHEN $13::boolean IS NULL THEN "subjectMissingAt"
-         WHEN $13 THEN COALESCE("subjectMissingAt", now()) END,
-       "postAttemptedAt" = CASE WHEN $14::boolean THEN NULL ELSE "postAttemptedAt" END,
-       "removeWantedAt" = CASE WHEN $15::boolean THEN COALESCE("removeWantedAt", now())
-         ELSE "removeWantedAt" END,
-       "modHideSentAt" = COALESCE($18::timestamptz, "modHideSentAt"),
-       "modHideOrigin" = CASE WHEN $18::timestamptz IS NULL THEN "modHideOrigin" ELSE $19 END,
-       "leaseUntil" = NULL,
-       "updatedAt" = now()
+       "pushedState" = CASE WHEN "pushedState" = 'erased' THEN 'erased' ELSE $2 END,
+       "nextPushAt" = NULL, "pushAttempts" = 0, "pendingDigest" = NULL, "restrictedAt" = NULL,
+       "leaseUntil" = NULL, "updatedAt" = now()
      WHERE "commentId" = $1`,
-    [
-      commentId,
-      r.pushedState ?? null,
-      r.pushedDigest !== undefined,
-      r.pushedDigest ?? null,
-      r.platformDigest !== undefined,
-      r.platformDigest ?? null,
-      r.urn ?? null,
-      r.nextPushAt,
-      r.pushAttempts ?? null,
-      r.postSeq ?? null,
-      r.readAt ?? null,
-      !!r.parked,
-      r.subjectMissing ?? null,
-      !!r.clearPostAttempted,
-      !!r.removeWanted,
-      r.parkedWant ?? null,
-      !!r.parkedRestricting,
-      r.modHide?.at ?? null,
-      r.modHide?.origin ?? null,
-    ]
+    [commentId, pushedState]
   );
 }
 

@@ -83,10 +83,10 @@ async function readVisibleFpUrns() {
 }
 
 /**
- * The runbook's last resort for comments the old mirror posted to the platform: once any lease
- * left from the mirror job has run out, records a removal owed on every row, then removes every comment the platform may
- * hold text for (verdict.mod@1 removed), hidden ones included, and reads back. Rows sent but never
- * answered have no urn to aim at: they are reported as remaining. A dry run only counts.
+ * The runbook's last resort for comments the old mirror posted to the platform. Waits out leases left
+ * by the retired job, marks a removal owed on every row, removes every comment the platform may hold
+ * text for (verdict.mod@1 removed, hidden ones included) and reads back. Rows sent but never answered
+ * have no urn and are reported as remaining. A dry run only counts.
  */
 export async function hideAllFpComments({ execute }: { execute: boolean }) {
   let counts = await readFpRunbookCounts(kyselyWrite);
@@ -121,12 +121,7 @@ export async function hideAllFpComments({ execute }: { execute: boolean }) {
       removed += 1;
       const state = fpRowState(row);
       // Left as it is: 'erased' is recorded only for an erasure the platform holds.
-      if (state !== 'erased')
-        await recordFpPush(kyselyWrite, row.commentId, {
-          pushedState: state,
-          nextPushAt: null,
-          pushAttempts: 0,
-        });
+      if (state !== 'erased') await recordFpPush(kyselyWrite, row.commentId, state);
     } else failed += 1;
   }
   const remaining = (await readVisibleFpUrns()).length + counts.unreachable;
