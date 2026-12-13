@@ -435,7 +435,6 @@ export async function bulkCommentAction(input: {
       ok: false,
       error: `${failed} could not be restored and stay hidden. Restored ${affected}.`,
     };
-  // Every endpoint counts rows it actually wrote, so a short count is real.
   return { ok: true, affected };
 }
 

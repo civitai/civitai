@@ -144,24 +144,27 @@ describe('listLiveComments', () => {
     expect(ids(await list())).toEqual([b]);
   });
 
-  it('drops a comment a moderator hides with the site flag, and shows it again on unhide', async () => {
-    // The flag the site toggle and the moderator app's comment.setHidden both set.
-    const { setCommentFlags } = await import('~/server/services/commentv3/write.service');
-    const runner = {
-      query: async (sql: string, params?: unknown[]) => ({ rows: await q(sql, params) }),
-    } as Parameters<typeof setCommentFlags>[0];
-    const [a, b] = [await seedComment(), await seedComment()];
-    answer = [
-      signedComment(key, a, { subject: FEATURE }),
-      signedComment(key, b, { subject: FEATURE }),
-    ];
-    expect(await setCommentFlags(runner, [a], { hidden: true })).toHaveLength(1);
-    expirePage();
-    expect(ids(await list())).toEqual([b]);
-    expect(await setCommentFlags(runner, [a], { hidden: false })).toHaveLength(1);
-    expirePage();
-    expect(ids(await list())).toEqual([a, b]);
-  });
+  it.each(['hidden', 'tosViolation'] as const)(
+    'drops a comment a moderator flags %s through setCommentFlags, and shows it again on clear',
+    async (flag) => {
+      // hidden: the site toggle and comment.setHidden; tosViolation: restore-from-tos clears it.
+      const { setCommentFlags } = await import('~/server/services/commentv3/write.service');
+      const runner = {
+        query: async (sql: string, params?: unknown[]) => ({ rows: await q(sql, params) }),
+      } as Parameters<typeof setCommentFlags>[0];
+      const [a, b] = [await seedComment(), await seedComment()];
+      answer = [
+        signedComment(key, a, { subject: FEATURE }),
+        signedComment(key, b, { subject: FEATURE }),
+      ];
+      expect(await setCommentFlags(runner, [a], { [flag]: true })).toHaveLength(1);
+      expirePage();
+      expect(ids(await list())).toEqual([b]);
+      expect(await setCommentFlags(runner, [a], { [flag]: false })).toHaveLength(1);
+      expirePage();
+      expect(ids(await list())).toEqual([a, b]);
+    }
+  );
 
   it('asks the relay nothing for a subject civitai holds no topic for, and answers it empty', async () => {
     const unknown = 'urn:data.civitai.com:feature-pages/requests/never-commented';
