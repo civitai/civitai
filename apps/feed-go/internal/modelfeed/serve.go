@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -321,9 +322,17 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	var nextCursor any = superjson.Undefined{}
 	cursor := in.Cursor
 	var results []any
-	merge := &mergeRun{}
 	for loop := 0; len(results) < in.Limit && loop < maxLoops; {
-		page, err := servePage(ctx, d, in, level, cursor, req.Viewer, now, pageScope{take: in.Limit, exclude: pinnedIDs, board: board, featured: featured, merge: merge})
+		page, err := servePage(ctx, d, in, level, cursor, req.Viewer, now, pageScope{take: in.Limit, exclude: pinnedIDs, board: board, featured: featured})
+		if errors.Is(err, errMergeCursorLost) {
+			// Items already served (pinned included) stand, with the cursor after them; with none, the
+			// feed ends. Never an empty page with a cursor, nor a 503: the /models loader refetches both
+			// at once for as long as it is in view.
+			if len(results) == 0 && len(pinned) == 0 {
+				nextCursor = superjson.Undefined{}
+			}
+			break
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -391,8 +400,6 @@ type pageScope struct {
 	board         *newCreatorsRead
 	// featured is the request's read of the featured list (`isFeatured`), shared by every call.
 	featured *featuredRead
-	// merge is the request's shape-5 state, shared by its loop pages (nil: no shape-5 pinning).
-	merge *mergeRun
 }
 
 // newCreatorsRead is a request's read of its "new & upcoming" board (`newCreators`): getModelsRaw
@@ -664,7 +671,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	// Download Available (PageQuery.HidePrivate), the per-row transform for the versions it lists.
 	hidePrivateModels := !in.HasIDs && in.Username == "" && in.User == "" && !in.Followed && in.CollectionID == 0
 	q := PageQuery{
-		Take: scope.take, Cursor: cursor, Sort: in.Sort, BrowsingLevel: level, ViewerID: viewerID,
+		Take: scope.take, Sort: in.Sort, BrowsingLevel: level, ViewerID: viewerID,
 		IsModerator: isMod, Archived: in.Archived, DisablePoi: raw.disablePoi, DisableMinor: raw.disableMinor,
 		ExcludedTagIDs: raw.excluded, TagIDs: tagIDs, FromPlatform: in.FromPlatform, TargetUserID: targetUserID,
 		Types: in.Types, BaseModels: in.BaseModels,
@@ -681,6 +688,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
 		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable, NameQuery: in.NameQuery,
 	}
+	q.Cursor, q.MergeCursor = parsePageCursor(cursor)
 	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
 	q.KeyUser = viewer != nil && viewer.KeyUser
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
@@ -703,7 +711,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	if err := publishedBoundRefused(q); err != nil {
 		return nil, err
 	}
-	rows, err := pageRows(ctx, d, &q, stmt, scope.merge)
+	rows, err := pageRows(ctx, d, &q, stmt)
 	if err != nil {
 		return nil, err
 	}
