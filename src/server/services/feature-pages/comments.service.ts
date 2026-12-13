@@ -45,13 +45,8 @@ import {
   type SignerReply,
   signerErrorCode,
 } from '~/server/services/feature-pages.service';
-import { fpPostDigest, fpWantDigest } from '~/server/services/feature-pages/comment-state';
 import { fpHtmlToText, fpTextToHtml } from '~/server/services/feature-pages/comment-text';
-import {
-  FP_INLINE_GRACE_SECONDS,
-  isFpCommentShown,
-  pushNewFpComment,
-} from '~/server/services/feature-pages/mirror.service';
+import { isFpCommentShown } from '~/server/services/feature-pages/mirror.service';
 import {
   PLATFORM_SUBJECT_PATH,
   PlatformRefusal,
@@ -115,10 +110,9 @@ async function assertNotBlocked(ctx: ProtectedContext, html: string) {
 /** A request's own earlier answer: the comment it wrote, or its refusal once that is gone. */
 async function answerOfWrittenRequest(
   ctx: ProtectedContext,
-  written: { commentId: number; urn: string | null; pushedState: string | null },
+  written: { commentId: number },
   parent: string | null
 ): Promise<FeaturePageCommentReply> {
-  if (written.pushedState === 'refused') throw refused('Unknown feature');
   const stored = await getStoredComment(prismaRunner(dbWrite), written.commentId);
   if (!stored || stored.deletedAt) throw refused();
   return {
@@ -237,15 +231,10 @@ export async function postFeaturePageComment(
     isModerator: ctx.user.isModerator,
   });
   await assertSubjectHeld(input.subject);
-  const pending = (content: string) =>
-    fpWantDigest(
-      'visible',
-      fpPostDigest('visible', { authorName: ctx.user.username ?? '', content, version: 1 })
-    );
   let row: StoredCommentV3;
   try {
-    // The topic, the comment and its mirror row commit together. insertComment refuses a parent on
-    // another subject's thread (not found) and a locked thread or comment chain. The mirror row is
+    // The topic, the comment and its request row commit together. insertComment refuses a parent on
+    // another subject's thread (not found) and a locked thread or comment chain. The request row is
     // unique per (userId, requestId): of two concurrent sends, the second waits on the first and
     // rolls its own comment back.
     row = await writeNewComment({
@@ -256,11 +245,11 @@ export async function postFeaturePageComment(
       track: ctx.track,
       afterInsert: async (db, inserted) => {
         const { rows: claimed } = await db.query(
-          `INSERT INTO "FeaturePageCommentMirror" ("commentId", "userId", "requestId", "nextPushAt", "pendingDigest")
-           VALUES ($1, $2, $3, now() + make_interval(secs => ${FP_INLINE_GRACE_SECONDS}), $4)
+          `INSERT INTO "FeaturePageCommentMirror" ("commentId", "userId", "requestId")
+           VALUES ($1, $2, $3)
            ON CONFLICT ("userId", "requestId") DO NOTHING
            RETURNING "commentId"`,
-          [inserted.id, userId, input.requestId, pending(inserted.content)]
+          [inserted.id, userId, input.requestId]
         );
         // Another send of this request committed first: roll this comment back.
         if (!claimed.length) throw new DuplicateRequest();
@@ -273,19 +262,16 @@ export async function postFeaturePageComment(
     return answerOfWrittenRequest(ctx, winner, parentUrn);
   }
 
-  const reply = {
+  return {
     comment: await viewOf(row, ctx, {
       urn: featurePageConnectorCommentUrn(row.id),
       parent: parentUrn,
     }),
   };
-  const pushed = await pushNewFpComment(row.id);
-  if (pushed === 'refused') throw refused('Unknown feature');
-  return reply;
 }
 
 /**
- * The edit's checks and its mirror bump, run with the comment's hold lock and then its row lock
+ * The edit's checks and its requestId record, run with the comment's hold lock and then its row lock
  * held: a ToS removal, a report or a hold committed meanwhile is seen, and a resend of an edit
  * already applied changes nothing (edit A, edit B, resend A leaves B).
  */
@@ -316,8 +302,7 @@ async function fpEditUnderLock(
   if (await hasOpenCommentReport(db, current.id)) throw refused('This comment is under review.');
   await db.query(
     `UPDATE "FeaturePageCommentMirror"
-     SET version = version + 1, "contentAt" = now(), "nextPushAt" = now(), "pushAttempts" = 0,
-         "pendingDigest" = NULL, "updatedAt" = now(),
+     SET "updatedAt" = now(),
          "editRequestIds" = (array_append("editRequestIds", $2))[
            greatest(1, cardinality("editRequestIds") + 2 - ${FP_EDIT_REQUESTS_KEPT}):]
      WHERE "commentId" = $1`,
@@ -325,7 +310,7 @@ async function fpEditUnderLock(
   );
 }
 
-/** featurePages.edit: the author replaces the text; the rescan and the mirror's re-post follow. */
+/** featurePages.edit: the author replaces the text; the rescan follows. */
 export async function editFeaturePageComment(
   ctx: ProtectedContext,
   input: FeaturePageCommentEditInput

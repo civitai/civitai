@@ -313,10 +313,6 @@ export enum FLIPT_FEATURE_FLAGS {
   // `update-nsfw-levels` re-rates the articles of an image deleted or blocked outside the editor
   // (JobQueueType.UpdateArticleImages). Off, or Flipt unreadable: those rows wait.
   ARTICLE_RERATE_ON_IMAGE_CHANGE = 'article-rerate-on-image-change',
-  // Every push of a Feature Pages comment or its moderation state to the data.civitai.com platform,
-  // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
-  // never matches: on is `enabled` true, the brake is `enabled` false.
-  FEATURE_PAGES_MIRROR = 'feature-pages-mirror',
   // The data platform's signed author erasures (/api/webhooks/feature-pages-author-erase). Read with
   // no user: on is `enabled` true. Off, or missing: the endpoint answers 503.
   FEATURE_PAGES_AUTHOR_ERASE = 'feature-pages-author-erase',

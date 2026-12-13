@@ -1,8 +1,7 @@
 /**
- * Runbook: with featurePagesMirror braked, removes every Feature Pages comment the data.civitai.com
- * platform may hold text for, hidden ones included, before the mirror job is taken out. The mirror
- * is the only path that pushes later purges and erasures, so this runs first, and it must report 0
- * remaining.
+ * Runbook: removes every Feature Pages comment the old mirror posted to the data.civitai.com
+ * platform, hidden ones included, and reads back. Nothing pushes to the platform any more, so a
+ * comment left there stays until this removes it; it must report 0 remaining.
  *
  * Usage:
  *   pnpm run tsscript scripts/feature-pages/hide-all-fp-comments.ts            # dry run: count only
