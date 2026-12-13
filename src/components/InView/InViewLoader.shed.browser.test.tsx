@@ -28,6 +28,7 @@ vi.mock('~/utils/notifications', async (importOriginal) => ({
   showErrorNotification: mocks.toast,
 }));
 
+// Stubbed: the real provider needs query plumbing the scripted network doesn't serve; back-off doesn't depend on it.
 vi.mock('~/components/HiddenPreferences/HiddenPreferencesProvider', async (o) => ({
   ...(await o<object>()),
   useHiddenPreferencesContext: () => hidden,
@@ -115,6 +116,7 @@ describe('a shed (503) next page in the models feed', () => {
     // attempt 3 succeeded: the next page follows after loadTimeout, and a later shed starts the
     // back-off over at 1s rather than continuing from 4s
     expect(gaps[2]).toBeLessThan(1000);
+    expect(gaps[3]).toBeGreaterThanOrEqual(1000);
     expect(gaps[3]).toBeLessThan(2000);
   });
 
