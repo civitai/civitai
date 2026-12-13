@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -128,7 +129,7 @@ func TestServeMultiBaseMergeTimeoutLogs(t *testing.T) {
 		t.Errorf("inputs %v: want ExcludedUserIDs named, never ViewerID or Cursor", inputs)
 	}
 	text := fmt.Sprintf("%v", l.attrs)
-	for _, leak := range []string{fmt.Sprint(logViewerID), fmt.Sprint(logExcludedUser), fmt.Sprint(logExcludedTag), logCursor, fmt.Sprint(logCursorID), "97.25", "s5:"} {
+	for _, leak := range []string{strconv.Itoa(logViewerID), strconv.Itoa(logExcludedUser), strconv.Itoa(logExcludedTag), logCursor, strconv.Itoa(logCursorID), "97.25", "s5:"} {
 		if strings.Contains(text, leak) {
 			t.Errorf("line carries %q: %s", leak, text)
 		}
@@ -139,7 +140,7 @@ func TestServeMultiBaseMergeTimeoutLogs(t *testing.T) {
 // Blocked bit a moderator's level keeps.
 func TestServeMultiBaseMergeLogHidesModerator(t *testing.T) {
 	lines, args := mergeLogEnv(t, timeout57014, &Viewer{ID: logViewerID, IsModerator: true, KeyUser: true})
-	if !strings.Contains(fmt.Sprint(args), fmt.Sprint(browsing.AllLevels|browsing.Blocked)) {
+	if !strings.Contains(fmt.Sprint(args), strconv.Itoa(browsing.AllLevels|browsing.Blocked)) {
 		t.Fatalf("control: the moderator's Blocked level never reached the statement (args %v)", args)
 	}
 	if len(lines.got) != 1 {
