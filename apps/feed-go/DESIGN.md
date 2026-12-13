@@ -9432,6 +9432,9 @@ made for another key, another route or method, no key configured) is an ordinary
 before. What a replay still does in the Node app: idempotent read-through cache fills, the per-route
 Prometheus count under `parity_replay="true"`, the scope-decision log, and failure-path logs.
 
-Startup refuses the switch with no replay key (`ValidateModelVersionsParityKeys`). If a proxy between
+Startup refuses the switch with no replay key (`ValidateModelVersionsParityKeys`). Rollout: if
+`FEED_GO_PARITY_REPLAY_SECRET` is set, set it on BOTH feed-go and the Node pools together (and change it
+on both together): with it on one side only, the two sign and check under different keys and every
+replay reads `bad_mac`, so it is bookkept as an ordinary request. If a proxy between
 the services rewrote the host, path or query (or `FEED_GO_V1_FALLBACK_URL` carried a base path) the
 proof would not verify, and the replay would be bookkept as any request (the fail-safe direction).
