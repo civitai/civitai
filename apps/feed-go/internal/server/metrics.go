@@ -658,8 +658,8 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Buckets: []float64{.005, .01, .025, .05, .075, .1, .125, .15, .2, .3, .5},
 		}, []string{EndpointLabel, "outcome"}),
 		MultiBaseMerge: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name: "feed_go_multi_base_merge_seconds",
-			Help: "model.getAll multi-pick Hot pages by shape-5 outcome: served (the per-base-model merge answered), timeout (its 250ms statement_timeout: today's statement answered), error (any other shape-5 error: today's statement answered), skipped_no_tx / skipped_flag_off / skipped_input / skipped_pinned (today's statement; observed as 0). Shape-5 time only.",
+			Name:    "feed_go_multi_base_merge_seconds",
+			Help:    "model.getAll multi-pick Hot pages by shape-5 outcome: served (the per-base-model merge answered), timeout (its 250ms statement_timeout: today's statement answered), error (any other shape-5 error: today's statement answered), skipped_no_tx / skipped_flag_off / skipped_input / skipped_pinned (today's statement; observed as 0). Shape-5 time only.",
 			Buckets: []float64{.005, .01, .025, .05, .1, .15, .2, .25, .3, .5},
 		}, []string{EndpointLabel, "outcome"}),
 		PersonalLeadTimeout: prometheus.NewCounterVec(prometheus.CounterOpts{

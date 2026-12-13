@@ -537,7 +537,9 @@ func (q *PageQuery) build(legs []string) (SQL, error) {
 		and = append(and, `mm."modelId" = ANY(`+b.arg(q.SearchIDs)+`::int4[])`)
 	}
 	if !q.Archived {
-		archived := func(a string) string { return `(` + a + `."mode" IS NULL OR ` + a + `."mode" != 'Archived'::"ModelModifier")` }
+		archived := func(a string) string {
+			return `(` + a + `."mode" IS NULL OR ` + a + `."mode" != 'Archived'::"ModelModifier")`
+		}
 		gate(archived, archived)
 	}
 	owner := q.ownerViewerID()
@@ -764,7 +766,9 @@ func (q *PageQuery) build(legs []string) (SQL, error) {
 	// `if (availability) … = ${availability}::"Availability"` (the Private refusal is Serve's), else a
 	// non-moderator's feed never holds Private models.
 	if q.Availability != "" {
-		availability := func(a string) string { return a + `."availability" = ` + b.arg(q.Availability) + `::text::"Availability"` }
+		availability := func(a string) string {
+			return a + `."availability" = ` + b.arg(q.Availability) + `::text::"Availability"`
+		}
 		gate(availability, availability)
 	} else if !q.IsModerator {
 		notPrivate := func(a string) string { return a + `."availability" != 'Private'::"Availability"` }
