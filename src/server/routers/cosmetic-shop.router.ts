@@ -169,6 +169,7 @@ export const cosmeticShopRouter = router({
         buzzType,
       });
       // A bought ornament counts as ready to hang; without this the event strip waits out its cache.
+      // It must never throw: the buyer is already charged, so an error here reads as a failed purchase.
       await refreshMyReadyCount(ctx.user.id);
       return purchased;
     }),
