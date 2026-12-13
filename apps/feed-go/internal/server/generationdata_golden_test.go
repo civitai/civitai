@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -412,4 +413,215 @@ func TestGenerationDataCacheOutcomesAreSeeded(t *testing.T) {
 	if !reflect.DeepEqual(generationdata.CacheOutcomes, []string{"hit", "not_found", "lookup", "miss"}) {
 		t.Errorf("outcomes %v, want hit, not_found, lookup and miss", generationdata.CacheOutcomes)
 	}
+}
+
+// postGenerationDataSSR posts fx's input to the SSR serve endpoint on the internal mux as the image page's
+// prefetch does (the shadow-shaped body: the forwarded host and the page's viewer, user's id), resolved as
+// user (nil: signed out).
+func postGenerationDataSSR(t *testing.T, s *Server, fx generationDataFixture, user *auth.SessionUser, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(ShadowRequest{Input: fx.Request.Input, Headers: headers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if user != nil {
+		ctx = auth.WithResolved(ctx, user, nil)
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, SSRServePathPrefix+ProcedureGenerationData, strings.NewReader(string(body)))
+	InternalMux(s, http.NotFoundHandler(), false).ServeHTTP(w, r)
+	return w
+}
+
+// goldenSSRViewer is fx's viewer as a resolved session.
+func goldenSSRViewer(fx generationDataFixture) *auth.SessionUser {
+	return &auth.SessionUser{ID: fx.Viewer.ID, Username: "viewer", ShowNsfw: fx.Viewer.ShowNsfw, BrowsingLevel: fx.Viewer.BrowsingLevel}
+}
+
+// generationDataPageHeaders are the headers the image page sends for fx: its host and its own viewer.
+func generationDataPageHeaders(fx generationDataFixture) map[string]string {
+	return map[string]string{"host": fx.Host, SSRViewerHeader: strconv.Itoa(fx.Viewer.ID)}
+}
+
+// The SSR serve endpoint (FEED_GO_GENERATION_DATA_SERVE_SSR on, the public route's switch off) answers
+// the image page's image.getGenerationData prefetch with exactly the superjson envelope of Node's answer
+// (the golden tRPC body's `result.data`, which generation-data.feed-go-golden.test.ts holds to the real
+// procedure), after sending exactly Node's statements. It never proxies, never writes the cache, and
+// counts under mode ssr. Where Node throws NOT_FOUND it hands back by name, a 204 the page answers itself.
+func TestGenerationDataSSRGolden(t *testing.T) {
+	served, notFound := 0, 0
+	for _, fx := range loadGenerationDataFixtures(t) {
+		t.Run(fx.Name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			s, rdb, up, db := generationDataServer(t, reg, fx)
+			s.GenerationDataServeSSR = true
+			s.ServeGenerationData = false // the public route's switch is not this endpoint's
+			before := homeBlockCacheState(rdb)
+			w := postGenerationDataSSR(t, s, fx, goldenSSRViewer(fx), generationDataPageHeaders(fx))
+			if up.calls != 0 {
+				t.Errorf("proxied %d times, want 0", up.calls)
+			}
+			if after := homeBlockCacheState(rdb); after != before {
+				t.Errorf("the cache changed:\n before %s\n after  %s", before, after)
+			}
+			if fx.Expect.Error != "" {
+				reason := generationDataNotFound[fx.Name]
+				if reason == "" {
+					t.Fatalf("Node answers %s; no hand-back is named for it", fx.Expect.Error)
+				}
+				if w.Code != http.StatusNoContent || w.Header().Get(ServedByHeader) != ServedByNode ||
+					w.Header().Get(HandbackReasonHeader) != reason {
+					t.Errorf("%d served by %q reason %q, want 204 node %q", w.Code,
+						w.Header().Get(ServedByHeader), w.Header().Get(HandbackReasonHeader), reason)
+				}
+				notFound++
+				return
+			}
+			if w.Code != http.StatusOK || w.Header().Get(ServedByHeader) != ServedByGo {
+				t.Fatalf("status %d served by %q (reason %q), want 200 go", w.Code,
+					w.Header().Get(ServedByHeader), w.Header().Get(HandbackReasonHeader))
+			}
+			if got, want := w.Body.String(), ssrEnvelope(t, fx.Expect.SuperjsonBody); got != want {
+				t.Errorf("body:\n got %s\nwant %s", got, want)
+			}
+			for _, st := range fx.Statements {
+				if db.used[st.Name] != 1 {
+					t.Errorf("%s sent %d times, want once", st.Name, db.used[st.Name])
+				}
+			}
+			l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": ModeSSR, "outcome": "served"}
+			if v, _ := metricValue(t, reg, "feed_go_requests_total", l); v != 1 {
+				t.Errorf("requests%v = %v, want 1", l, v)
+			}
+			served++
+		})
+	}
+	// Positive control: both branches ran, over every fixture of each kind.
+	if served < 8 || notFound != len(generationDataNotFound) {
+		t.Fatalf("%d served, %d NOT_FOUND hand-backs; want at least 8 and %d", served, notFound, len(generationDataNotFound))
+	}
+}
+
+// generationDataOnSite is fx with its image's meta made on-site (`civitaiResources`, no `Version`): Node
+// answers it (onSite true), this port hands it back as generation-data-on-site.
+func generationDataOnSite(t *testing.T, fx generationDataFixture) generationDataFixture {
+	t.Helper()
+	out := fx
+	out.Statements = append([]generationDataStatement(nil), fx.Statements...)
+	for i, st := range out.Statements {
+		if st.Name != "fields" {
+			continue
+		}
+		col := -1
+		for j, c := range st.Columns {
+			if c == "meta" {
+				col = j
+			}
+		}
+		if col < 0 || len(st.Rows) != 1 {
+			t.Fatalf("fields statement %v rows %d: no meta column to rewrite", st.Columns, len(st.Rows))
+		}
+		row := append([]any(nil), st.Rows[0]...)
+		row[col] = `{"prompt": "on site", "steps": 20, "civitaiResources": [{"modelVersionId": 51001}]}`
+		st.Rows = [][]any{row}
+		out.Statements[i] = st
+		return out
+	}
+	t.Fatalf("fixture %s has no fields statement", fx.Name)
+	return out
+}
+
+// The SSR serve endpoint hands back, by name and as a 204 the page answers itself (never proxied):
+// every request while FEED_GO_GENERATION_DATA_SERVE_SSR is off, nothing read (the public route's switch
+// on does not open it); and, on, a signed-out page, a moderator, an API key's user, a banned viewer, a
+// page whose viewer is absent or is not the session resolved here, and an on-site image.
+func TestGenerationDataSSRHandBacks(t *testing.T) {
+	var base generationDataFixture
+	for _, fx := range loadGenerationDataFixtures(t) {
+		if fx.Name == "offsite-a1111-cached" {
+			base = fx
+		}
+	}
+	if base.Name == "" {
+		t.Fatal("no offsite-a1111-cached fixture")
+	}
+	viewer := goldenSSRViewer(base)
+	with := func(f func(u *auth.SessionUser)) *auth.SessionUser {
+		u := *viewer
+		f(&u)
+		return &u
+	}
+	page := generationDataPageHeaders(base)
+	otherViewer := map[string]string{"host": base.Host, SSRViewerHeader: strconv.Itoa(base.Viewer.ID + 1)}
+	anonViewer := map[string]string{"host": base.Host, SSRViewerHeader: "anon"}
+	noViewer := map[string]string{"host": base.Host}
+	cases := []struct {
+		name    string
+		on      bool
+		fx      generationDataFixture
+		user    *auth.SessionUser
+		headers map[string]string
+		reason  string
+		// read: whether anything may be read (the cache or the replica) before the hand-back.
+		read bool
+	}{
+		{"switch off", false, base, viewer, page, "generation-data-ssr-off", false},
+		{"signed out", true, base, nil, anonViewer, ReasonGenerationDataSignedOut, false},
+		{"moderator", true, base, with(func(u *auth.SessionUser) { u.IsModerator = true }), page, ReasonGenerationDataModerator, false},
+		{"api key", true, base, with(func(u *auth.SessionUser) { u.APIKey = true }), page, ReasonGenerationDataAPIKey, false},
+		{"banned", true, base, with(func(u *auth.SessionUser) { u.Banned = true }), page, "generation-data-banned", false},
+		{"another viewer", true, base, viewer, otherViewer, ReasonGenerationDataViewer, false},
+		{"page signed out, session resolved", true, base, viewer, anonViewer, ReasonGenerationDataViewer, false},
+		{"no viewer header", true, base, viewer, noViewer, ReasonGenerationDataViewer, false},
+		{"on-site", true, generationDataOnSite(t, base), viewer, page, generationdata.ReasonOnSite, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			s, rdb, up, db := generationDataServer(t, reg, c.fx)
+			s.GenerationDataServeSSR = c.on
+			s.ServeGenerationData = true // the public route's switch does not open (or close) this endpoint
+			w := postGenerationDataSSR(t, s, c.fx, c.user, c.headers)
+			if w.Code != http.StatusNoContent || w.Header().Get(ServedByHeader) != ServedByNode ||
+				w.Header().Get(HandbackReasonHeader) != c.reason {
+				t.Errorf("%d served by %q reason %q, want 204 node %q", w.Code,
+					w.Header().Get(ServedByHeader), w.Header().Get(HandbackReasonHeader), c.reason)
+			}
+			if up.calls != 0 {
+				t.Errorf("proxied %d times, want 0", up.calls)
+			}
+			read := rdb.Calls + db.used["visibility"] + db.used["fields"]
+			if !c.read && read != 0 {
+				t.Errorf("%d reads before the hand-back (cache %d, statements %v), want none", read, rdb.Calls, db.used)
+			}
+			if c.read && db.used["fields"] != 1 {
+				t.Errorf("statements %v, want the fields read once", db.used)
+			}
+			l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": ModeSSR, "reason": c.reason}
+			if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 {
+				t.Errorf("fallback%v = %v, want 1", l, v)
+			}
+		})
+	}
+}
+
+// The public route ignores a page viewer header: SSR mode alone checks it, so a browser sending one
+// changes nothing there.
+func TestGenerationDataPublicIgnoresSSRViewer(t *testing.T) {
+	for _, fx := range loadGenerationDataFixtures(t) {
+		if fx.Name != "offsite-a1111-cached" {
+			continue
+		}
+		reg := prometheus.NewRegistry()
+		s, _, _, _ := generationDataServer(t, reg, fx)
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, goldenSSRViewer(fx),
+			map[string]string{SSRViewerHeader: "1"}))
+		if w.Code != http.StatusOK || w.Header().Get(ServedByHeader) != ServedByGo {
+			t.Errorf("status %d served by %q, want 200 go", w.Code, w.Header().Get(ServedByHeader))
+		}
+		return
+	}
+	t.Fatal("no offsite-a1111-cached fixture")
 }

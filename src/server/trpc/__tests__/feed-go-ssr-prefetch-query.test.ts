@@ -132,7 +132,11 @@ describe('the procedures and their flags', () => {
     expect(SSR_QUERY_PROCEDURES).toEqual({
       'user.getCreator': 'feed-go-ssr-prefetch-user-creator',
       'hiddenPreferences.getHidden': 'feed-go-ssr-prefetch-hidden-prefs',
+      'image.getGenerationData': 'feed-go-ssr-prefetch-generation-data',
     });
+    expect(FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_GENERATION_DATA).toBe(
+      'feed-go-ssr-prefetch-generation-data'
+    );
     expect(FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_USER_CREATOR).toBe(
       'feed-go-ssr-prefetch-user-creator'
     );
@@ -453,5 +457,263 @@ describe('hiddenPreferences.getHidden (a procedure without input)', () => {
       ['fallback', 'hidden-prefs-field-miss', 'hiddenPreferences.getHidden'],
     ]);
     expect(ssg.queryClient.getQueryCache().getAll()[0].state.data).toEqual(hidden());
+  });
+});
+
+describe('image.getGenerationData (the image page, viewer-gated)', () => {
+  const GEN_URL = 'http://feed-go.test:9090/internal/serve/image.getGenerationData';
+  const genData = () => ({
+    type: 'image',
+    onSite: false,
+    process: 'txt2img',
+    meta: { prompt: 'a lighthouse', seed: 1234567890123, steps: 30 },
+    displayKeys: undefined,
+    resources: [{ imageId: 9, modelId: 1, strength: 0.8 }],
+    tools: [],
+    techniques: [],
+    external: undefined,
+    canRemix: true,
+    remixOfId: undefined,
+    remixOfIds: [],
+  });
+  const signedIn = { user: { id: 4271, isModerator: false } as never };
+
+  function genHarness(opts: { flag?: boolean; maxInFlight?: number } = {}) {
+    let resolverCalls = 0;
+    const outcomes: unknown[] = [];
+    const served: unknown[] = [];
+    const t = initTRPC.create({ transformer: superjson });
+    const router = t.router({
+      image: t.router({
+        getGenerationData: t.procedure
+          .input((raw: unknown) => raw as { id: number })
+          .query(() => {
+            resolverCalls++;
+            return genData();
+          }),
+      }),
+      hiddenPreferences: t.router({ getHidden: t.procedure.query(() => ({ hiddenImages: [] })) }),
+    });
+    const newSsg = () => createServerSideHelpers({ router, ctx: {}, transformer: superjson });
+    const fetchMock = vi.fn<typeof fetch>();
+    const flagReads: [string, string][] = [];
+    const prefetch = createFeedGoSsrPrefetch({
+      config: {
+        url: INFINITE_URL,
+        timeoutMs: 1_000,
+        parityRate: 1,
+        maxInFlight: opts.maxInFlight ?? 16,
+      },
+      enabled: () => true,
+      queryEnabled: (procedure, entity) => {
+        flagReads.push([procedure, entity]);
+        if (procedure === 'hiddenPreferences.getHidden') return true;
+        return procedure === 'image.getGenerationData' && (opts.flag ?? true);
+      },
+      fetch: fetchMock,
+      random: () => 0,
+      record: (outcome, _req, reason, procedure) => outcomes.push([outcome, reason, procedure]),
+    });
+    const run = (
+      ssg: ReturnType<typeof newSsg>,
+      session: { user: never } | null = signedIn,
+      req: typeof anonReq = anonReq
+    ) =>
+      prefetch.prefetchGenerationData({
+        ssg,
+        req,
+        session,
+        input: { id: 9 },
+        onServed: () => served.push('onServed'),
+      });
+    return {
+      newSsg,
+      fetchMock,
+      run,
+      outcomes,
+      served,
+      flagReads,
+      prefetch,
+      resolverCalls: () => resolverCalls,
+    };
+  }
+
+  it("seeds feed-go's answer exactly as Node's resolver's own prefetch, under the helper's key", async () => {
+    const h = genHarness();
+    h.fetchMock.mockResolvedValue(served(genData()));
+    const goSsg = h.newSsg();
+    await h.run(goSsg);
+    expect(h.resolverCalls()).toBe(0);
+    expect(h.outcomes).toEqual([['served', undefined, 'image.getGenerationData']]);
+    expect(h.served).toEqual(['onServed']);
+
+    const nodeSsg = h.newSsg();
+    await nodeSsg.image.getGenerationData.prefetch({ id: 9 });
+    expect(h.resolverCalls()).toBe(1);
+    expect(dehydrated(goSsg)).toBe(dehydrated(nodeSsg));
+    const q = goSsg.queryClient.getQueryCache().getAll()[0];
+    expect(q.queryKey).toEqual([
+      ['image', 'getGenerationData'],
+      { input: { id: 9 }, type: 'query' },
+    ]);
+    // superjson's explicit undefined survives (what JSON alone would drop).
+    expect(Object.prototype.hasOwnProperty.call(q.state.data, 'displayKeys')).toBe(true);
+  });
+
+  it("posts the input, the forwarded headers and the page's own viewer to its endpoint", async () => {
+    const h = genHarness();
+    h.fetchMock.mockResolvedValue(served(genData()));
+    // A viewer header on the page request is never forwarded: the page writes its own.
+    await h.run(h.newSsg(), signedIn, {
+      ...anonReq,
+      headers: { ...anonReq.headers, 'x-feed-go-ssr-viewer': '999' },
+    });
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = h.fetchMock.mock.calls[0];
+    expect(url).toBe(GEN_URL);
+    expect(JSON.parse(String(init?.body))).toEqual({
+      input: '{"json":{"id":9}}',
+      headers: {
+        host: 'civitai.example',
+        'cf-ipcountry': 'DE',
+        cookie: '__Secure-civ-token=tok',
+        'x-feed-go-ssr-viewer': '4271',
+      },
+    });
+    expect(h.flagReads).toEqual([['image.getGenerationData', '4271']]);
+  });
+
+  it.each([
+    ['signed out', null],
+    ['a moderator', { user: { id: 5, isModerator: true } as never }],
+  ] as const)(
+    "%s is never sent (feed-go only hands it back): Node's resolver, skipped_viewer",
+    async (_, session) => {
+      const h = genHarness();
+      const ssg = h.newSsg();
+      await h.run(ssg, session);
+      expect(h.fetchMock).not.toHaveBeenCalled();
+      expect(h.outcomes).toEqual([['skipped_viewer', undefined, 'image.getGenerationData']]);
+      expect(h.resolverCalls()).toBe(1);
+      expect(h.served).toEqual([]);
+      expect(ssg.queryClient.getQueryCache().getAll()[0].state.data).toEqual(genData());
+    }
+  );
+
+  it('the flag is read first: outside the rollout it is flag_off, whoever the viewer', async () => {
+    const h = genHarness({ flag: false });
+    await h.run(h.newSsg(), null);
+    await h.run(h.newSsg(), signedIn);
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(h.outcomes).toEqual([
+      ['flag_off', undefined, 'image.getGenerationData'],
+      ['flag_off', undefined, 'image.getGenerationData'],
+    ]);
+    expect(h.resolverCalls()).toBe(2);
+  });
+
+  it.each([
+    [
+      'an on-site hand-back',
+      () => handedBack('generation-data-on-site'),
+      'fallback',
+      'generation-data-on-site',
+    ],
+    [
+      'a viewer hand-back',
+      () => handedBack('generation-data-ssr-viewer'),
+      'fallback',
+      'generation-data-ssr-viewer',
+    ],
+    [
+      'a feed-go without the endpoint',
+      () => new Response('404', { status: 404 }),
+      'not_found',
+      undefined,
+    ],
+    ['another status', () => new Response('x', { status: 503 }), 'rejected', undefined],
+    [
+      'a served answer that does not decode',
+      () => new Response('not json', { status: 200, headers: { 'x-feed-go-served': 'go' } }),
+      'error',
+      undefined,
+    ],
+  ] as const)(
+    "%s runs Node's resolver, whose value is seeded, and the served effect does not run",
+    async (_, answer, outcome, reason) => {
+      const h = genHarness();
+      h.fetchMock.mockResolvedValue(answer());
+      const ssg = h.newSsg();
+      await h.run(ssg);
+      expect(h.resolverCalls()).toBe(1);
+      expect(h.outcomes).toEqual([[outcome, reason, 'image.getGenerationData']]);
+      expect(h.served).toEqual([]);
+      expect(ssg.queryClient.getQueryCache().getAll()[0].state.data).toEqual(genData());
+    }
+  );
+
+  it.each([
+    ['a timeout', Object.assign(new Error('t'), { name: 'TimeoutError' }), 'timeout'],
+    ['an abort', Object.assign(new Error('a'), { name: 'AbortError' }), 'timeout'],
+    ['a failed call', new Error('ECONNREFUSED'), 'error'],
+  ] as const)("%s runs Node's resolver", async (_, err, outcome) => {
+    const h = genHarness();
+    h.fetchMock.mockRejectedValue(err);
+    const ssg = h.newSsg();
+    await h.run(ssg);
+    expect(h.resolverCalls()).toBe(1);
+    expect(h.outcomes).toEqual([[outcome, undefined, 'image.getGenerationData']]);
+    expect(ssg.queryClient.getQueryCache().getAll()[0].state.data).toEqual(genData());
+  });
+
+  it('a credentialed request is never sent', async () => {
+    const h = genHarness();
+    const req = { ...anonReq, headers: { ...anonReq.headers, authorization: 'Bearer k' } };
+    await h.run(h.newSsg(), signedIn, req);
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(h.outcomes).toEqual([['skipped_credential', undefined, 'image.getGenerationData']]);
+    expect(h.resolverCalls()).toBe(1);
+  });
+
+  it('shares the per-process in-flight cap with the other SSR prefetches (overload)', async () => {
+    const h = genHarness({ maxInFlight: 1 });
+    let answer!: (r: Response) => void;
+    h.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (answer = r)));
+    // A hidden-preferences prefetch holds the process's one slot.
+    const held = h.prefetch.prefetchHiddenPreferences({
+      ssg: h.newSsg(),
+      req: anonReq,
+      session: signedIn,
+      features: {},
+    });
+    await vi.waitFor(() => expect(h.prefetch.inFlight()).toBe(1));
+    const ssg = h.newSsg();
+    await h.run(ssg);
+    expect(h.outcomes).toContainEqual(['overload', undefined, 'image.getGenerationData']);
+    expect(h.resolverCalls()).toBe(1);
+    expect(ssg.queryClient.getQueryCache().getAll()[0].state.data).toEqual(genData());
+    answer(served({ hiddenImages: [] }));
+    await held;
+    expect(h.prefetch.inFlight()).toBe(0);
+  });
+
+  it("off (no URL): the helper's own prefetch, unchanged, and nothing is counted", async () => {
+    const outcomes: unknown[] = [];
+    const prefetch = createFeedGoSsrPrefetch({
+      config: { url: undefined, timeoutMs: 1_000, parityRate: 0, maxInFlight: 16 },
+      enabled: () => true,
+      queryEnabled: () => true,
+      record: (o) => outcomes.push(o),
+    });
+    const helper = { prefetch: vi.fn(async () => undefined), queryOptions: vi.fn() };
+    await prefetch.prefetchGenerationData({
+      ssg: { queryClient: { prefetchQuery: vi.fn() }, image: { getGenerationData: helper } },
+      req: anonReq,
+      session: null,
+      input: { id: 9 },
+    });
+    expect(helper.prefetch).toHaveBeenCalledWith({ id: 9 });
+    expect(helper.queryOptions).not.toHaveBeenCalled();
+    expect(outcomes).toEqual([]);
   });
 });

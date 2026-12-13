@@ -587,6 +587,11 @@ type Server struct {
 	// `generation-data-off` fallback (proxied to the Node app) before anything is computed or a serve
 	// slot taken.
 	ServeGenerationData bool
+	// GenerationDataServeSSR is FEED_GO_GENERATION_DATA_SERVE_SSR (default off): answer the SSR serve
+	// endpoint `/internal/serve/image.getGenerationData` (generationdata.go) from GenerationDataRoute.
+	// Off, every request there is the `generation-data-ssr-off` hand-back before anything is read or a
+	// serve slot taken. ServeGenerationData does not open it, nor it the public route.
+	GenerationDataServeSSR bool
 	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
 	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
 	HiddenPrefs *hiddenprefs.Deps

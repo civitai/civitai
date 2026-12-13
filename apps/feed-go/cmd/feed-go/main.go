@@ -1759,6 +1759,9 @@ func run(log *slog.Logger) error {
 			Observe:   metrics.ObserveGenerationDataResourcesCache,
 		},
 		ServeGenerationData: cfg.ServeGenerationData,
+		// FEED_GO_GENERATION_DATA_SERVE_SSR: the image page's image.getGenerationData prefetch, from the
+		// same deps as the public route (FEED_GO_GENERATION_DATA_* apply to both).
+		GenerationDataServeSSR: cfg.GenerationDataServeSSR,
 		// placement.getSpace reads the target, the space rows and the owner's subscriptions on the
 		// primary (nil with the switch off) and the config, score and reserved count on the replica, while
 		// placement-space-read-cache is known off; it writes nothing.
@@ -2168,7 +2171,7 @@ func run(log *slog.Logger) error {
 	log.Info("public model.getAssociatedResourcesCardData", "FEED_GO_SERVE_ASSOCIATED", cfg.ServeAssociated,
 		"FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", cfg.ServeAssociatedSignedIn, "wildcards_flag_read", wildcards != nil)
 	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil,
-		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy)
+		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy, "FEED_GO_GENERATION_DATA_SERVE_SSR", cfg.GenerationDataServeSSR)
 	log.Info("public placement.getSpace", "FEED_GO_SERVE_PLACEMENT_SPACE", cfg.ServePlacementSpace,
 		"read-cache flag read", spaceReadCache != nil)
 	log.Info("public user.checkNotifications", "FEED_GO_SERVE_CHECK_NOTIFICATIONS", cfg.ServeCheckNotifications,

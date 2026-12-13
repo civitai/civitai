@@ -201,6 +201,11 @@ type Config struct {
 	// `image.getGenerationData` on the public route (DESIGN.md §36). Off, every request there is the
 	// `generation-data-off` fallback, proxied to the Node app unchanged.
 	ServeGenerationData bool
+	// GenerationDataServeSSR is FEED_GO_GENERATION_DATA_SERVE_SSR (default off): answer the image page's
+	// in-process `image.getGenerationData` prefetch on the internal SSR serve endpoint (DESIGN.md §36.5),
+	// apart from the public route's ServeGenerationData. Off, every request there is the
+	// `generation-data-ssr-off` hand-back and the page runs Node's resolver.
+	GenerationDataServeSSR bool
 	// ServeAssociated is FEED_GO_SERVE_ASSOCIATED (default off): compute
 	// `model.getAssociatedResourcesCardData` on the public route (DESIGN.md §17). Off, every request
 	// there is the `model-associated-off` fallback, proxied to the Node app unchanged; the shadow runs
@@ -1180,6 +1185,7 @@ func Load() (*Config, error) {
 		ServeEngagedModels:               boolEnv("FEED_GO_SERVE_ENGAGED_MODELS", false),
 		ServeDonationGoal:                boolEnv("FEED_GO_SERVE_DONATION_GOAL", false),
 		ServeGenerationData:              boolEnv("FEED_GO_SERVE_GENERATION_DATA", false),
+		GenerationDataServeSSR:           boolEnv("FEED_GO_GENERATION_DATA_SERVE_SSR", false),
 		ServeAssociated:                  boolEnv("FEED_GO_SERVE_ASSOCIATED", false),
 		ServeAssociatedSignedIn:          boolEnv("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", false),
 		GenerationDataResourcesLookup:    boolEnv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", false),

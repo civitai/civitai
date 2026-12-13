@@ -7,8 +7,12 @@ import {
 import { STORYLINE_CHAPTER_PARAM } from '~/components/Storyline/storyline-mode.utils';
 import type { getServerProxySSGHelpers } from '~/server/utils/server-side-helpers';
 import type { SsrPrefetchRequest } from '~/server/trpc/feed-go-ssr-prefetch';
-import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
+import {
+  prefetchGenerationDataForSsr,
+  prefetchHiddenPreferencesForSsr,
+} from '~/server/trpc/feed-go-ssr-prefetch';
 import type { Session } from '~/types/session';
+import { applyDomainBrowsingLevels } from '~/server/utils/browsing-level';
 import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { isNumber } from '~/utils/type-guards';
 
@@ -25,7 +29,11 @@ type ImageDetailResolverArgs = {
    */
   deferred?: boolean;
   /** The request's evaluated flags: `generationDataRequiresLogin` skips the generation data. */
-  features?: { generationDataRequiresLogin?: boolean; hiddenPrefsCompact?: boolean } | null;
+  features?: {
+    generationDataRequiresLogin?: boolean;
+    hiddenPrefsCompact?: boolean;
+    canViewNsfw?: boolean;
+  } | null;
 };
 
 /** The page's image id, or `null` when the URL's is not a number (the page is then a 404). */
@@ -38,6 +46,63 @@ export function imageDetailId(params: ParsedUrlQuery | undefined) {
  * `fetch(...).catch` leaves the SSG cache exactly as `prefetch` would (prefetch is fetch with the
  * error swallowed); `fetch` is used only to read the answer back.
  */
+
+/**
+ * `ssg.image.getGenerationData.prefetch({ id })`, asking feed-go first behind
+ * `feed-go-ssr-prefetch-generation-data` (default off: exactly `prefetch`). A served answer gets the
+ * procedure middleware's in-place effect on its input (`applyDomainBrowsingLevels`, with the context
+ * the helpers' procedures read: the session's user, the request's flags and headers), so the dehydrated
+ * query key is the one Node's resolver leaves.
+ */
+function prefetchGenerationData({
+  ssg,
+  req,
+  session,
+  features,
+  id,
+}: {
+  ssg: Ssg;
+  req: SsrPrefetchRequest;
+  session?: Session | null;
+  features: ImageDetailResolverArgs['features'];
+  id: number;
+}) {
+  const input: { id: number } = { id };
+  return prefetchGenerationDataForSsr({
+    ssg,
+    req,
+    session,
+    input,
+    onServed: () => applyImageDetailInputEffect(input, { req, session, features }),
+  });
+}
+
+/**
+ * What the procedure's middleware (`applyDomainFeature`) does in place to a page prefetch's input on
+ * Node's path, for the page's viewer: the context the helpers' procedures read is the session's user,
+ * the request's flags and its headers.
+ */
+export function applyImageDetailInputEffect(
+  input: object,
+  {
+    req,
+    session,
+    features,
+  }: {
+    req: SsrPrefetchRequest;
+    session?: Pick<Session, 'user'> | null;
+    features: ImageDetailResolverArgs['features'];
+  }
+) {
+  applyDomainBrowsingLevels(
+    input as Parameters<typeof applyDomainBrowsingLevels>[0],
+    {
+      user: session?.user,
+      features: features ?? {},
+      req,
+    } as unknown as Parameters<typeof applyDomainBrowsingLevels>[1]
+  );
+}
 
 /** The image row the page shows as its main media, or `null` when the viewer gets none. */
 async function readImageDetailImage({ id, ssg }: { id: number; ssg?: Ssg }) {
@@ -101,7 +166,9 @@ export function startImageDetailPageData({
     ? undefined
     : generationDataSignInRequired({ signedIn: !!session?.user, features })
     ? ssg?.image.getPublicProcessData.prefetch({ id })
-    : ssg?.image.getGenerationData.prefetch({ id });
+    : ssg
+    ? prefetchGenerationData({ ssg, req: ctx.req, session, features, id })
+    : undefined;
   const forcedBrowsingLevel = readImageDetailForcedBrowsingLevel({ id, ssg, session });
   const hidden = prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
 

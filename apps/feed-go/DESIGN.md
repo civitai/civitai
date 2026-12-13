@@ -9209,6 +9209,46 @@ Known divergences, each accepted:
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
 
+### 36.5 The SSR serve endpoint (the image page's prefetch)
+
+`/images/[imageId]` and `/api/page-data/images/[imageId]` prefetch `image.getGenerationData` in-process
+(`src/server/page-data/image-detail.ts`), so the public route never sees those calls.
+`POST /internal/serve/image.getGenerationData` answers that prefetch: the shadow-shaped body (§14.12: the
+raw `input` and the forwarded headers, the session cookies, host and region only) rebuilt into the tRPC
+request and computed by the public route's own computation (`computeGenerationDataFor` in SSR mode) over
+the same deps, so every `FEED_GO_GENERATION_DATA_*` switch applies to both. A served answer is a 200
+carrying the superjson envelope (the request is never marked for devalue); anything else is a 204
+hand-back with its reason, and the page runs Node's resolver.
+
+It serves exactly the viewers the public route serves (a signed-in session that is not an API key's user,
+banned or a moderator) and hands back every reason §36.2 lists, plus two of its own:
+
+| Reason                       | Why                                                                                                                                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `generation-data-ssr-off`    | `FEED_GO_GENERATION_DATA_SERVE_SSR` is off (nothing is read, no serve slot taken); `FEED_GO_SERVE_GENERATION_DATA` neither opens nor closes this endpoint                              |
+| `generation-data-ssr-viewer` | the page's own viewer (`x-feed-go-ssr-viewer`, written by the app, never forwarded) is absent or is not the session resolved here: the answer is the viewer's (owner view, blocks) |
+
+Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-generation-data` (per request
+entity) and this switch. The app asks only for a signed-in page whose session is not a moderator's
+(anything else would only be handed back: `skipped_viewer` on its counter), and never for a signed-out
+viewer under `generationDataRequiresLogin`, whose page prefetches `image.getPublicProcessData` instead.
+The endpoint takes a serve slot from the shared pool and runs under the request budget; the app bounds its
+own wait (`FEED_GO_SSR_PREFETCH_TIMEOUT_MS`, default 400 ms) and its open calls
+(`FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT`, default 16 per process, shared with the other SSR prefetches).
+Counted by the app on `civitai_app_feed_go_ssr_prefetch_total{procedure="image.getGenerationData"}`, here
+under `mode="ssr"`. The on-site hand-back (§36.2, permanent) is the expected largest reason: about a
+quarter of the public route's requests over the hour to 2026-12-12 were handed back as
+`generation-data-on-site`.
+
+Parity: `TestGenerationDataSSRGolden` requires the endpoint's body to equal, byte for byte, the superjson
+envelope of every served golden (the `result.data` of the body `generation-data.feed-go-golden.test.ts`
+holds to the real procedure), and each NOT_FOUND golden to be handed back by name;
+`TestGenerationDataSSRHandBacks` holds the hand-backs above, the viewer classes and an on-site image. On
+the app side, `generation-data.feed-go-ssr-prefetch.test.ts` seeds each golden's envelope through the
+prefetch wrapper and requires the dehydrated state to equal the one the real procedure's own prefetch
+dehydrates. A value with shared references would dehydrate without them (the referentialEqualities
+divergence above): equal data on hydration, not equal bytes. Rollback: the app's flag off, or this switch.
+
 ## 37. `GET /api/v1/model-versions/[id]` (REST; served only behind `FEED_GO_SERVE_V1_MODEL_VERSIONS`, default off)
 
 The public single-version route (`src/pages/api/v1/model-versions/[id].ts`, a `MixedAuthEndpoint`
