@@ -145,8 +145,9 @@ type Metrics struct {
 	// PersonalLeadTimeout counts the computes that passed their 150ms budget
 	// (feed_go_personal_lead_timeout_total: feed_endpoint model-getall), seeded.
 	PersonalLeadTimeout *prometheus.CounterVec
-	// MultiBaseMerge times model.getAll's multi-pick Hot pages by shape-5 outcome
-	// (feed_go_multi_base_merge_seconds: modelfeed.MultiBaseMergeOutcomes; skips observe 0), seeded.
+	// MultiBaseMerge times model.getAll's multi-pick Hot pages by shape-5 outcome and legs label
+	// (feed_go_multi_base_merge_seconds: modelfeed.MultiBaseMergeOutcomes x modelfeed.MultiBaseMergeLegs,
+	// or n/a before legs are known; skips observe 0), seeded with the reachable pairs.
 	MultiBaseMerge *prometheus.HistogramVec
 	// HiddenPrefsFill counts the hidden-preferences fields read from the database on a hash miss
 	// (feed_go_hidden_prefs_fill_total: feed_endpoint hidden-prefs, field, outcome; hiddenprefs.Fields x hiddenprefs.FillOutcomes;
@@ -395,8 +396,8 @@ func (m *Metrics) ObservePersonalLeadMiss(miss string) {
 }
 
 // ObserveMultiBaseMerge is modelfeed.Deps' ObserveMultiBaseMerge.
-func (m *Metrics) ObserveMultiBaseMerge(outcome string, took time.Duration) {
-	m.MultiBaseMerge.WithLabelValues(EndpointModelGetAll, outcome).Observe(took.Seconds())
+func (m *Metrics) ObserveMultiBaseMerge(outcome, legs string, took time.Duration) {
+	m.MultiBaseMerge.WithLabelValues(EndpointModelGetAll, outcome, legs).Observe(took.Seconds())
 }
 
 // ObservePersonalLeadCompute is modelfeed.Deps' ObservePersonalLeadCompute.
@@ -659,9 +660,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "outcome"}),
 		MultiBaseMerge: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "feed_go_multi_base_merge_seconds",
-			Help:    "model.getAll multi-pick Hot pages by shape-5 outcome: served (the per-base-model merge answered), timeout (its 250ms statement_timeout), error (any other shape-5 error): today's statement answered, or, on a page of a shape-5 scroll, the scroll ended; skipped_no_tx / skipped_flag_off / skipped_cursor / skipped_input / skipped_rare (observed as 0). Shape-5 time only.",
+			Help:    "model.getAll multi-pick Hot pages by shape-5 outcome: served (the per-base-model merge answered), timeout (its 250ms statement_timeout), error (any other shape-5 error): today's statement answered, or, on a page of a shape-5 scroll, the scroll ended; skipped_no_tx / skipped_flag_off / skipped_cursor / skipped_input / skipped_rare (observed as 0). legs: the distinct base models picked, 2-3 / 4-10 / 11-50, or n/a for the skips decided before them. Shape-5 time only.",
 			Buckets: []float64{.005, .01, .025, .05, .1, .15, .2, .25, .3, .5},
-		}, []string{EndpointLabel, "outcome"}),
+		}, []string{EndpointLabel, "outcome", "legs"}),
 		PersonalLeadTimeout: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_personal_lead_timeout_total",
 			Help: "model.getAll page 1 personal-lead computes that passed their 150ms budget (the page served with no lead, the empty lead cached for 60s).",
@@ -938,7 +939,13 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	m.PersonalLeadTimeout.WithLabelValues(EndpointModelGetAll)
 	for _, o := range modelfeed.MultiBaseMergeOutcomes {
-		m.MultiBaseMerge.WithLabelValues(EndpointModelGetAll, o)
+		if !modelfeed.MultiBaseMergeWithLegs(o) {
+			m.MultiBaseMerge.WithLabelValues(EndpointModelGetAll, o, modelfeed.MultiBaseMergeLegsNone)
+			continue
+		}
+		for _, l := range modelfeed.MultiBaseMergeLegs {
+			m.MultiBaseMerge.WithLabelValues(EndpointModelGetAll, o, l)
+		}
 	}
 	for _, f := range hiddenprefs.Fields {
 		for _, o := range hiddenprefs.FillOutcomes {

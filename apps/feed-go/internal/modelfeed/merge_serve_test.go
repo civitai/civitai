@@ -14,14 +14,16 @@ import (
 )
 
 type outcomes struct {
-	mu  sync.Mutex
-	got []string
+	mu   sync.Mutex
+	got  []string
+	legs []string
 }
 
-func (o *outcomes) observe(outcome string, _ time.Duration) {
+func (o *outcomes) observe(outcome, legs string, _ time.Duration) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.got = append(o.got, outcome)
+	o.legs = append(o.legs, legs)
 }
 
 type on struct{}
