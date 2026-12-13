@@ -75,9 +75,7 @@ describe('Equip says equipped only once the server has equipped it', () => {
   });
 });
 
-// A content decoration is placed on one piece of content from the picker, never equipped. "On your
-// content" reads the copy's target, not cosmeticStatus.equipped: the old flow stamped that with no
-// target, and such a player must be offered a place, not told it is already on something.
+// A content decoration is placed on one piece of content from the picker, never equipped.
 const copy = (equippedToId: number | null) => ({
   id: ID,
   name: 'Test Cosmetic',
