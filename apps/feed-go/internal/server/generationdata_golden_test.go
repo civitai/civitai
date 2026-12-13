@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha512"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,8 +18,10 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/vmihailenco/msgpack/v5"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
@@ -49,6 +53,17 @@ type generationDataFixture struct {
 		ShowNsfw      bool `json:"showNsfw"`
 		BrowsingLevel int  `json:"browsingLevel"`
 	} `json:"viewer"`
+	// Credential is the API key the viewer calls with (createContext's apiKeyId, apiKeyType, subject and
+	// tokenScope); nil for a session.
+	Credential *struct {
+		APIKeyID   int    `json:"apiKeyId"`
+		APIKeyType string `json:"apiKeyType"`
+		Subject    struct {
+			Type string `json:"type"`
+			ID   any    `json:"id"`
+		} `json:"subject"`
+		TokenScope string `json:"tokenScope"`
+	} `json:"credential"`
 	Host        string `json:"host"`
 	CanViewNsfw bool   `json:"canViewNsfw"`
 	Music       bool   `json:"music"`
@@ -81,6 +96,13 @@ var generationDataCacheOutcome = map[string]string{
 	"null-meta":                generationdata.CacheHit,
 	"meta-not-object":          generationdata.CacheNotFound,
 	"engine-type-js-key-order": generationdata.CacheHit,
+	// API keys (FEED_GO_GENERATION_DATA_SERVE_API_KEY on; the OAuth token with
+	// FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY too).
+	"key-full-own-hidden-meta":   generationdata.CacheNotFound,
+	"key-full-stranger":          generationdata.CacheHit,
+	"key-scoped-stranger":        generationdata.CacheHit,
+	"key-scoped-own-hidden-meta": generationdata.CacheNotFound,
+	"oauth-media-read":           generationdata.CacheNotFound,
 	// A miss looked up on the replica (FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP on).
 	"resources-miss-lookup":  "lookup",
 	"resources-miss-no-rows": "lookup",
@@ -103,8 +125,71 @@ ORDER BY ir."imageId", ir."modelVersionId"`
 
 // generationDataNotFound is the hand-back each NOT_FOUND fixture is answered with.
 var generationDataNotFound = map[string]string{
-	"not-visible":   generationdata.ReasonImageNotVisible,
-	"owner-blocked": generationdata.ReasonOwnerBlocked,
+	"not-visible":            generationdata.ReasonImageNotVisible,
+	"owner-blocked":          generationdata.ReasonOwnerBlocked,
+	"key-scoped-not-visible": generationdata.ReasonImageNotVisible,
+}
+
+// generationDataForbiddenBody is enforceTokenScope's FORBIDDEN on the procedure, as the app writes it for
+// one unbatched query.
+var generationDataForbiddenBody = trpcErrorBody(keyScopeMessage, -32003, "FORBIDDEN", 403, ProcedureGenerationData)
+
+// generationDataKeyBearer is the API key every credential fixture calls with.
+const generationDataKeyBearer = "k-golden-generation-data"
+
+// generationDataKeyServer turns s (generationDataServer's, over rdb) into one that resolves the fixture's
+// credential as the app does, with FEED_GO_GENERATION_DATA_SERVE_API_KEY on: the viewer's session entry
+// in the session cache, and the key, a cached personal key in the principal cache, or an OAuth client's
+// token on the primary only (the app never caches it; FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY on, its
+// audit rows written to the returned writer). The lastUsedAt is a minute old: no write due.
+func generationDataKeyServer(t *testing.T, s *Server, rdb *testkit.Redis, fx generationDataFixture) *auditWriter {
+	t.Helper()
+	c := fx.Credential
+	scope, err := strconv.ParseInt(c.TokenScope, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	put := func(key string, v any) {
+		b, err := msgpack.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rdb.SetString(key, b)
+	}
+	put("session:data2:"+strconv.Itoa(fx.Viewer.ID), map[string]any{"id": fx.Viewer.ID, "username": "viewer",
+		"showNsfw": fx.Viewer.ShowNsfw, "browsingLevel": fx.Viewer.BrowsingLevel})
+	packed := &hydrate.PackedReader{Redis: rdb}
+	s.Resolver = &auth.Resolver{
+		Sessions:    packed,
+		CookieNames: auth.FixedCookieNames("__Secure-civ-token"),
+		APIKeys:     &auth.APIKeys{Cache: packed, Secret: bearerTestSecret, Now: func() time.Time { return now }},
+	}
+	s.GenerationDataServeAPIKey = true
+	if c.Subject.Type == "oauth" {
+		client, _ := c.Subject.ID.(string)
+		s.Resolver.APIKeys.Primary = oauthRowDB([]any{c.APIKeyID, fx.Viewer.ID, scope, nil, now.Add(-time.Minute), nil, client, c.APIKeyType, nil})
+		s.GenerationDataServeOAuthKey = true
+		w := &auditWriter{}
+		s.OAuthAudit = w
+		return w
+	}
+	sum := sha512.Sum512([]byte(generationDataKeyBearer + bearerTestSecret))
+	put("packed:caches:api-key-principal:"+hex.EncodeToString(sum[:]), map[string]any{"apiKey": map[string]any{
+		"id": c.APIKeyID, "userId": fx.Viewer.ID, "tokenScope": scope, "tokenScopeWide": scope,
+		"lastUsedAt": now.Add(-time.Minute), "buzzLimit": nil, "clientId": nil, "type": c.APIKeyType, "expiresAt": nil,
+	}})
+	return nil
+}
+
+// generationDataOrigins are the two ways an API key's request reaches the procedure: from an allowed
+// Origin (the compute), and with none (an API client: createContext admits any Origin for a key that
+// stands for a session, here bearerOrigin). A session fixture runs from the allowed Origin only.
+func generationDataOrigins(fx generationDataFixture) []string {
+	if fx.Credential == nil {
+		return []string{"https://site.example"}
+	}
+	return []string{"https://site.example", ""}
 }
 
 // generationDataHosts are the fixtures' hosts: blue shows mature content, green does not; neither is
@@ -298,6 +383,9 @@ func generationDataRequest(host, input string, user *auth.SessionUser, headers m
 	r.Header.Set("Origin", "https://site.example")
 	for k, v := range headers {
 		r.Header.Set(k, v)
+		if v == "" {
+			r.Header.Del(k) // an empty value: no such header at all
+		}
 	}
 	if user != nil {
 		r = r.WithContext(auth.WithResolved(r.Context(), user, nil))
@@ -308,95 +396,172 @@ func generationDataRequest(host, input string, user *auth.SessionUser, headers m
 // The public route answers what Node answers, byte for byte, after sending exactly Node's statements
 // (text and arguments): superjson, and devalue for a web client that can read it, both with the private
 // Cache-Control a session's answer carries in Node too. Nothing is proxied and the cache is never
-// written. Where Node throws NOT_FOUND the request is handed back, by name, and proxied.
+// written. Where Node throws NOT_FOUND the request is handed back, by name, and proxied; where it throws
+// enforceTokenScope's FORBIDDEN, that is answered here with no statement sent. A credential fixture is
+// sent as its API key in the Authorization header and resolved by a real resolver (the viewer is
+// whatever it resolves to), from an allowed Origin and from none; an OAuth client's token admitted and
+// answered here gets exactly one scope-usage audit row.
 func TestGenerationDataGolden(t *testing.T) {
-	for _, fx := range loadGenerationDataFixtures(t) {
-		t.Run(fx.Name, func(t *testing.T) {
-			if want := map[bool]string{true: "blue.example", false: "green.example"}[fx.CanViewNsfw]; fx.Host != want {
-				t.Fatalf("host %q for canViewNsfw %v, want %q", fx.Host, fx.CanViewNsfw, want)
+	fixtures := loadGenerationDataFixtures(t)
+	keyed := 0
+	for _, fx := range fixtures {
+		if fx.Credential != nil {
+			keyed++
+		}
+	}
+	if keyed < 7 {
+		t.Fatalf("%d credential fixtures, want at least 7", keyed)
+	}
+	for _, fx := range fixtures {
+		for _, origin := range generationDataOrigins(fx) {
+			t.Run(fx.Name+"/origin="+origin, func(t *testing.T) { checkGenerationDataGolden(t, fx, origin) })
+		}
+	}
+}
+
+// checkGenerationDataGolden is TestGenerationDataGolden for one fixture and Origin ("" sends none).
+func checkGenerationDataGolden(t *testing.T, fx generationDataFixture, origin string) {
+	t.Helper()
+	if want := map[bool]string{true: "blue.example", false: "green.example"}[fx.CanViewNsfw]; fx.Host != want {
+		t.Fatalf("host %q for canViewNsfw %v, want %q", fx.Host, fx.CanViewNsfw, want)
+	}
+	user := &auth.SessionUser{ID: fx.Viewer.ID, Username: "viewer", ShowNsfw: fx.Viewer.ShowNsfw, BrowsingLevel: fx.Viewer.BrowsingLevel}
+	// headers are the request's own: the Origin, and a credential fixture's key (whose viewer the
+	// resolver reads, so none is put on the context).
+	headers := map[string]string{"Origin": origin}
+	if fx.Credential != nil {
+		user = nil
+		headers["Authorization"] = "Bearer " + generationDataKeyBearer
+	}
+	with := func(extra map[string]string) map[string]string {
+		out := map[string]string{}
+		for k, v := range headers {
+			out[k] = v
+		}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+	if fx.Expect.Error == "FORBIDDEN" {
+		if fx.Credential == nil {
+			t.Fatalf("a session fixture Node refuses FORBIDDEN")
+		}
+		reg := prometheus.NewRegistry()
+		s, rdb, up, db := generationDataServer(t, reg, fx)
+		audit := generationDataKeyServer(t, s, rdb, fx)
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, nil, headers))
+		s.WaitOAuthAudit()
+		if body := w.Body.String(); w.Code != http.StatusForbidden || body != generationDataForbiddenBody {
+			t.Errorf("status %d body %s (reasons %v), want 403 %s", w.Code, body, endpointFallbackReasons(t, reg, EndpointGenerationData), generationDataForbiddenBody)
+		}
+		if w.Header().Get(ServedByHeader) != ServedByGo || up.calls != 0 || len(db.used) != 0 {
+			t.Errorf("served by %q, proxied %d times, statements %v; want go, 0 and none", w.Header().Get(ServedByHeader), up.calls, db.used)
+		}
+		if audit != nil && len(audit.rows()) != 0 {
+			t.Errorf("audit rows %v for a refused call, want none", audit.rows())
+		}
+		return
+	}
+	if fx.Expect.Error != "" {
+		reason, ok := generationDataNotFound[fx.Name]
+		if !ok || fx.Expect.Error != "NOT_FOUND" {
+			t.Fatalf("Node answers %s; no hand-back is named for it", fx.Expect.Error)
+		}
+		reg := prometheus.NewRegistry()
+		s, rdb, up, db := generationDataServer(t, reg, fx)
+		var audit *auditWriter
+		if fx.Credential != nil {
+			audit = generationDataKeyServer(t, s, rdb, fx)
+		}
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, user, headers))
+		s.WaitOAuthAudit()
+		if audit != nil && len(audit.rows()) != 0 {
+			t.Errorf("audit rows %v for a call handed back, want none", audit.rows())
+		}
+		if up.calls != 1 || w.Header().Get(ServedByHeader) == ServedByGo {
+			t.Errorf("proxied %d times, served by %q; want 1 and not go", up.calls, w.Header().Get(ServedByHeader))
+		}
+		if db.used["visibility"] != 1 || db.used["fields"] != 0 || db.used["faces"] != 0 {
+			t.Errorf("statements %v; want the visibility statement once and nothing else", db.used)
+		}
+		if c := generationDataCacheCounts(t, reg); c[generationdata.CacheHit]+c[generationdata.CacheNotFound]+c[generationdata.CacheMiss] != 0 {
+			t.Errorf("cache outcomes %v on a NOT_FOUND, want none", c)
+		}
+		l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": reason}
+		if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 {
+			t.Errorf("fallback%v = %v, want 1 (reasons %v)", l, v, endpointFallbackReasons(t, reg, EndpointGenerationData))
+		}
+		return
+	}
+	formats := []struct {
+		name    string
+		headers map[string]string
+		want    string
+	}{
+		{"superjson", with(nil), fx.Expect.SuperjsonBody},
+		{"devalue", with(map[string]string{"x-client": "web", "x-client-version": "5.1.0"}), fx.Expect.DevalueBody},
+	}
+	for _, f := range formats {
+		reg := prometheus.NewRegistry()
+		s, rdb, up, db := generationDataServer(t, reg, fx)
+		var audit *auditWriter
+		if fx.Credential != nil {
+			audit = generationDataKeyServer(t, s, rdb, fx)
+		}
+		before := homeBlockCacheState(rdb)
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, user, f.headers))
+		s.WaitOAuthAudit()
+		if audit != nil {
+			want := []any{wantAuditSQL, fx.Viewer.ID, "client-g1", "MediaRead", ProcedureGenerationData, 200}
+			if rows := audit.rows(); len(rows) != 1 || !reflect.DeepEqual(rows[0], want) {
+				t.Errorf("%s: audit rows %v, want one %v", f.name, rows, want)
 			}
-			user := &auth.SessionUser{ID: fx.Viewer.ID, Username: "viewer", ShowNsfw: fx.Viewer.ShowNsfw, BrowsingLevel: fx.Viewer.BrowsingLevel}
-			if fx.Expect.Error != "" {
-				reason, ok := generationDataNotFound[fx.Name]
-				if !ok || fx.Expect.Error != "NOT_FOUND" {
-					t.Fatalf("Node answers %s; no hand-back is named for it", fx.Expect.Error)
-				}
-				reg := prometheus.NewRegistry()
-				s, _, up, db := generationDataServer(t, reg, fx)
-				w := httptest.NewRecorder()
-				PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, user, nil))
-				if up.calls != 1 || w.Header().Get(ServedByHeader) == ServedByGo {
-					t.Errorf("proxied %d times, served by %q; want 1 and not go", up.calls, w.Header().Get(ServedByHeader))
-				}
-				if db.used["visibility"] != 1 || db.used["fields"] != 0 || db.used["faces"] != 0 {
-					t.Errorf("statements %v; want the visibility statement once and nothing else", db.used)
-				}
-				if c := generationDataCacheCounts(t, reg); c[generationdata.CacheHit]+c[generationdata.CacheNotFound]+c[generationdata.CacheMiss] != 0 {
-					t.Errorf("cache outcomes %v on a NOT_FOUND, want none", c)
-				}
-				l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": reason}
-				if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 {
-					t.Errorf("fallback%v = %v, want 1 (reasons %v)", l, v, endpointFallbackReasons(t, reg, EndpointGenerationData))
-				}
-				return
+		}
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status %d (served by %q, reasons %v), want 200", f.name, w.Code,
+				w.Header().Get(ServedByHeader), endpointFallbackReasons(t, reg, EndpointGenerationData))
+		}
+		body, _ := io.ReadAll(w.Body)
+		if string(body) != f.want {
+			t.Errorf("%s body:\n got %s\nwant %s", f.name, body, f.want)
+		}
+		if cc := w.Header().Get("Cache-Control"); cc != apipolicy.PrivateCacheControl() {
+			t.Errorf("%s: Cache-Control %q, want the private %q (a session's answer)", f.name, cc, apipolicy.PrivateCacheControl())
+		}
+		if w.Header().Get(ServedByHeader) != ServedByGo || up.calls != 0 {
+			t.Errorf("%s: served by %q, proxied %d times; want go and 0", f.name, w.Header().Get(ServedByHeader), up.calls)
+		}
+		if after := homeBlockCacheState(rdb); after != before {
+			t.Errorf("%s: the cache changed:\n before %s\n after  %s", f.name, before, after)
+		}
+		// The music flag decides the visibility statement (every fixture holds it off; the
+		// statement with it on is held by the comment-section-route and votable-tags goldens):
+		// read once, for this viewer.
+		if flag := s.Music.(*stubUserFlag); len(flag.calls) != 1 || flag.calls[0].entityID != strconv.Itoa(fx.Viewer.ID) {
+			t.Errorf("%s: music flag reads %+v, want one for %d", f.name, flag.calls, fx.Viewer.ID)
+		}
+		for _, st := range fx.Statements {
+			if db.used[st.Name] != 1 {
+				t.Errorf("%s: %s sent %d times, want once", f.name, st.Name, db.used[st.Name])
 			}
-			formats := []struct {
-				name    string
-				headers map[string]string
-				want    string
-			}{
-				{"superjson", nil, fx.Expect.SuperjsonBody},
-				{"devalue", map[string]string{"x-client": "web", "x-client-version": "5.1.0"}, fx.Expect.DevalueBody},
+		}
+		want, ok := generationDataCacheOutcome[fx.Name]
+		if !ok {
+			t.Fatalf("no cache outcome named for fixture %s", fx.Name)
+		}
+		for o, v := range generationDataCacheCounts(t, reg) {
+			if w := map[bool]float64{true: 1, false: 0}[o == want]; v != w {
+				t.Errorf("%s: feed_go_generation_data_resources_cache_total{outcome=%q} = %v, want %v", f.name, o, v, w)
 			}
-			for _, f := range formats {
-				reg := prometheus.NewRegistry()
-				s, rdb, up, db := generationDataServer(t, reg, fx)
-				before := homeBlockCacheState(rdb)
-				w := httptest.NewRecorder()
-				PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, user, f.headers))
-				if w.Code != http.StatusOK {
-					t.Fatalf("%s: status %d (served by %q, reasons %v), want 200", f.name, w.Code,
-						w.Header().Get(ServedByHeader), endpointFallbackReasons(t, reg, EndpointGenerationData))
-				}
-				body, _ := io.ReadAll(w.Body)
-				if string(body) != f.want {
-					t.Errorf("%s body:\n got %s\nwant %s", f.name, body, f.want)
-				}
-				if cc := w.Header().Get("Cache-Control"); cc != apipolicy.PrivateCacheControl() {
-					t.Errorf("%s: Cache-Control %q, want the private %q (a session's answer)", f.name, cc, apipolicy.PrivateCacheControl())
-				}
-				if w.Header().Get(ServedByHeader) != ServedByGo || up.calls != 0 {
-					t.Errorf("%s: served by %q, proxied %d times; want go and 0", f.name, w.Header().Get(ServedByHeader), up.calls)
-				}
-				if after := homeBlockCacheState(rdb); after != before {
-					t.Errorf("%s: the cache changed:\n before %s\n after  %s", f.name, before, after)
-				}
-				// The music flag decides the visibility statement (every fixture holds it off; the
-				// statement with it on is held by the comment-section-route and votable-tags goldens):
-				// read once, for this viewer.
-				if flag := s.Music.(*stubUserFlag); len(flag.calls) != 1 || flag.calls[0].entityID != strconv.Itoa(fx.Viewer.ID) {
-					t.Errorf("%s: music flag reads %+v, want one for %d", f.name, flag.calls, fx.Viewer.ID)
-				}
-				for _, st := range fx.Statements {
-					if db.used[st.Name] != 1 {
-						t.Errorf("%s: %s sent %d times, want once", f.name, st.Name, db.used[st.Name])
-					}
-				}
-				want, ok := generationDataCacheOutcome[fx.Name]
-				if !ok {
-					t.Fatalf("no cache outcome named for fixture %s", fx.Name)
-				}
-				for o, v := range generationDataCacheCounts(t, reg) {
-					if w := map[bool]float64{true: 1, false: 0}[o == want]; v != w {
-						t.Errorf("%s: feed_go_generation_data_resources_cache_total{outcome=%q} = %v, want %v", f.name, o, v, w)
-					}
-				}
-				l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "outcome": "served"}
-				if v, _ := metricValue(t, reg, "feed_go_requests_total", l); v != 1 {
-					t.Errorf("%s: requests%v = %v, want 1", f.name, l, v)
-				}
-			}
-		})
+		}
+		l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "outcome": "served"}
+		if v, _ := metricValue(t, reg, "feed_go_requests_total", l); v != 1 {
+			t.Errorf("%s: requests%v = %v, want 1", f.name, l, v)
+		}
 	}
 }
 

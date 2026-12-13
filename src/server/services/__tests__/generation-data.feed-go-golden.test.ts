@@ -11,8 +11,12 @@
  * getImageGenerationFields and getServedModelNames. It runs over the same entries and rows, so a
  * transcription that drifts from the code fails here, as does a gate added to the procedure that the
  * port does not hold, and feed-go's own golden test (internal/server/generationdata_golden_test.go)
- * holds the port to the same fixtures. The caller's context is the fixture's session: its user, a
- * session credential (no API key), the fixture's host and canViewNsfw.
+ * holds the port to the same fixtures. The caller's context is the fixture's viewer: its user, its
+ * credential (a session's, with no API key, or an API key's tokenScope, apiKeyId, apiKeyType and
+ * subject, as createContext sets them for a bearer: a full-scope personal key, a scoped key, an OAuth
+ * client's token, each over a user who is not a moderator, so withModeratorRightsFor changes nothing),
+ * the fixture's host and canViewNsfw. enforceTokenScope runs in the chain, so a key without MediaRead
+ * gets its FORBIDDEN.
  *
  * What is faked: the process boundaries only. The database (every Kysely statement, eager and lazy,
  * answered from the fixture's rows after its text and arguments are checked; a json or jsonb column
@@ -45,10 +49,18 @@ type Statement = {
   json: string[];
   rows: unknown[][];
 };
+type Credential = {
+  apiKeyId: number;
+  apiKeyType: string;
+  subject: { type: 'apiKey' | 'oauth'; id: number | string };
+  /** A TokenScope bigint, as decimal text. */
+  tokenScope: string;
+};
 type Fixture = {
   name: string;
   now: string;
   viewer: { id: number; showNsfw: boolean; browsingLevel: number };
+  credential: Credential | null;
   host: string;
   canViewNsfw: boolean;
   music: boolean;
@@ -131,8 +143,9 @@ const revive = (v: unknown): unknown => {
   return v;
 };
 
-/** `image.getGenerationData` called through the router, for the fixture's session. */
+/** `image.getGenerationData` called through the router, for the fixture's viewer and credential. */
 async function procedure(fixture: Fixture) {
+  const credential = fixture.credential;
   const caller = imageRouter.createCaller({
     user: {
       id: fixture.viewer.id,
@@ -141,8 +154,9 @@ async function procedure(fixture: Fixture) {
       browsingLevel: fixture.viewer.browsingLevel,
     },
     acceptableOrigin: true,
-    tokenScope: TokenScope.Full,
-    apiKeyId: null,
+    tokenScope: credential ? BigInt(credential.tokenScope) : TokenScope.Full,
+    apiKeyId: credential?.apiKeyId ?? null,
+    ...(credential ? { apiKeyType: credential.apiKeyType, subject: credential.subject } : {}),
     req: { headers: { host: fixture.host } },
     res: { setHeader: () => undefined },
     cache: { edgeTTL: 0 },
@@ -231,6 +245,16 @@ describe('feed-go generation-data golden: the procedure over each fixture', () =
     // An image-resources miss looked up on the replica: one with rows, one without.
     expect(names.filter((n) => n === 'resources').length).toBeGreaterThanOrEqual(2);
     expect(fixtures.every((f) => f.music === false)).toBe(true);
+    // Every credential kind the port decides: a full-scope personal key, a scoped key (answered, not
+    // found, refused), an OAuth client's token.
+    const subjects = fixtures.map((f) => f.credential?.subject.type ?? 'session');
+    expect(subjects.filter((s) => s === 'apiKey').length).toBeGreaterThanOrEqual(5);
+    expect(subjects.filter((s) => s === 'oauth').length).toBeGreaterThanOrEqual(1);
+    expect(
+      fixtures.filter((f) => f.credential && BigInt(f.credential.tokenScope) !== TokenScope.Full)
+        .length
+    ).toBeGreaterThanOrEqual(4);
+    expect(fixtures.filter((f) => f.expect.error === 'FORBIDDEN').length).toBeGreaterThanOrEqual(1);
   });
 
   for (const fixture of fixtures) {

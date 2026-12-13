@@ -221,6 +221,20 @@ type Config struct {
 	// answer an image whose meta carries ComfyUI meta (`comfy`) as imageMetaOutput reads it
 	// (generationdata.Deps.Comfy). Off, it is the `generation-data-comfy` hand-back, as before.
 	GenerationDataComfy bool
+	// GenerationDataServeAPIKey is FEED_GO_GENERATION_DATA_SERVE_API_KEY (default off; acts only with
+	// ServeGenerationData and FEED_GO_BEARER_AUTH): image.getGenerationData decides an API key as
+	// createContext and enforceTokenScope decide it (server.Server.GenerationDataServeAPIKey): a
+	// full-scope personal key as the session it reads as, any other key holding MediaRead as its user
+	// without the owner's or moderator's view, a key without it the app's 403. Off, every API key is
+	// handed back (`generation-data-api-key`, `bearer-scoped-key`), as before.
+	GenerationDataServeAPIKey bool
+	// GenerationDataServeOAuthKey is FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY (default off; acts only with
+	// FEED_GO_GENERATION_DATA_SERVE_API_KEY and FEED_GO_BEARER_KEY_MISS_FILL): on image.getGenerationData,
+	// a key the app never caches (an OAuth client's token, an `Access` token) read from its primary row
+	// and decided as enforceTokenScope decides it; an admitted OAuth client's token is answered only with
+	// the audit pool FEED_GO_INFINITE_OAUTH_AUDIT_WRITE opens (its scope-usage row written after the
+	// answer), else handed back `generation-data-oauth-audit`. Off, the `bearer-key-uncacheable` fallback.
+	GenerationDataServeOAuthKey bool
 	// ServePlacementSpace is FEED_GO_SERVE_PLACEMENT_SPACE (default off): compute `placement.getSpace` on
 	// the public route (DESIGN.md §32). Off, every request there is the `placement-space-off` fallback,
 	// proxied to the Node app unchanged.
@@ -1184,6 +1198,8 @@ func Load() (*Config, error) {
 		ServeAssociatedSignedIn:          boolEnv("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", false),
 		GenerationDataResourcesLookup:    boolEnv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", false),
 		GenerationDataComfy:              boolEnv("FEED_GO_GENERATION_DATA_COMFY", false),
+		GenerationDataServeAPIKey:        boolEnv("FEED_GO_GENERATION_DATA_SERVE_API_KEY", false),
+		GenerationDataServeOAuthKey:      boolEnv("FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", false),
 		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
 		ServeCheckNotifications:          boolEnv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),

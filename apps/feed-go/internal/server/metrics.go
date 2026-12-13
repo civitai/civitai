@@ -277,9 +277,10 @@ type Metrics struct {
 	// back with the route's switch off (FEED_GO_V1_ANSWER_UNKNOWN_KEY, FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY).
 	// Seeded on the three v1 routes for every outcome, and on site-search for signed-out and off.
 	V1UnknownKey *prometheus.CounterVec
-	// OAuthAuditWrites counts the external-OAuth scope-usage audit rows image.getInfinite writes for the
-	// OAuth client calls it answers (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE), by result
-	// (feed_go_oauth_audit_writes_total: endpoint, result: OAuthAuditResults). Seeded on infinite.
+	// OAuthAuditWrites counts the external-OAuth scope-usage audit rows image.getInfinite and
+	// image.getGenerationData write for the OAuth client calls they answer (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE,
+	// FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY), by result (feed_go_oauth_audit_writes_total: endpoint,
+	// result: OAuthAuditResults). Seeded on both.
 	OAuthAuditWrites *prometheus.CounterVec
 	// V1ModelsListSession counts the public `GET /api/v1/models` requests whose session cookie
 	// V1ListAnonSessions read, by what the cookie resolved to (feed_go_v1_models_list_session_total:
@@ -760,7 +761,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "outcome"}),
 		OAuthAuditWrites: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_oauth_audit_writes_total",
-			Help: "External-OAuth scope-usage audit rows (block_scope_invocations, source external-oauth) written for the public image.getInfinite calls from an OAuth client's key this service answers (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE), by result: written, failed (the insert failed: logged, the answer unchanged), busy (too many inserts running: not written).",
+			Help: "External-OAuth scope-usage audit rows (block_scope_invocations, source external-oauth) written for the public image.getInfinite and image.getGenerationData calls from an OAuth client's key this service answers (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE, FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY), by result: written, failed (the insert failed: logged, the answer unchanged), busy (too many inserts running: not written).",
 		}, []string{EndpointLabel, "result"}),
 		V1ModelsListSession: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_session_total",
@@ -996,6 +997,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	for _, r := range OAuthAuditResults {
 		m.OAuthAuditWrites.WithLabelValues(EndpointInfinite, r)
+		m.OAuthAuditWrites.WithLabelValues(EndpointGenerationData, r)
 	}
 	// Site search hands back every `?token=` unread, so its unknown key is never a cookie case.
 	for _, o := range []string{V1UnknownKeySignedOut, V1UnknownKeyOff} {

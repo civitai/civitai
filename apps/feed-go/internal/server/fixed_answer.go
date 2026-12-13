@@ -128,6 +128,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.InfiniteServeCredential
 	case nodeanswer.GetAllKeyScope:
 		return s.GetAllServeCredential
+	case nodeanswer.GenerationDataKeyScope:
+		return s.GenerationDataServeAPIKey
 	case nodeanswer.GetAllUserNotFound:
 		return s.GetAllServeUsernameMiss
 	case nodeanswer.GetAllPublishedBoundRefused:
@@ -595,6 +597,10 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.GetAllKeyScope && endpoint == EndpointModelGetAll:
 		// enforceTokenScope's FORBIDDEN, its own message, ahead of model.getAll's input schema.
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case a.Kind == nodeanswer.GenerationDataKeyScope && endpoint == EndpointGenerationData:
+		// enforceTokenScope's FORBIDDEN, its own message (the input was read first here; every input
+		// the schema refuses was handed back before the key was decided).
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.GetAllUserNotFound && endpoint == EndpointModelGetAll:
 		// getModelsRaw's NOT_FOUND `User not found`, rethrown by getModelsFeed as the TRPCError it is.

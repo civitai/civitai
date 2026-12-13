@@ -796,6 +796,30 @@ func TestLoadGenerationDataComfyDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_GENERATION_DATA_SERVE_API_KEY and FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY are each off unless
+// set to a true value, and neither reads the other's variable (DESIGN.md §36.5).
+func TestLoadGenerationDataServeAPIKeyDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for _, name := range []string{"FEED_GO_GENERATION_DATA_SERVE_API_KEY", "FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY"} {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			t.Setenv("FEED_GO_GENERATION_DATA_SERVE_API_KEY", "")
+			t.Setenv("FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", "")
+			t.Setenv(name, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, oauth := c.GenerationDataServeAPIKey, c.GenerationDataServeOAuthKey
+			wantKey, wantOAuth := name == "FEED_GO_GENERATION_DATA_SERVE_API_KEY" && want, name == "FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY" && want
+			if key != wantKey || oauth != wantOAuth {
+				t.Errorf("%s=%q -> api key %v, oauth key %v; want %v, %v", name, in, key, oauth, wantKey, wantOAuth)
+			}
+		}
+	}
+}
+
 // FEED_GO_SERVE_ACTIVE_SALES is off unless set to a true value (DESIGN.md §28).
 func TestLoadServeActiveSalesDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
