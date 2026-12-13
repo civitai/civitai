@@ -31,6 +31,7 @@
   "blockedBy": null,
   "statements": [],
   "expect": {
-    "error": "FORBIDDEN"
+    "error": "FORBIDDEN",
+    "errorBody": "{\"error\":{\"json\":{\"message\":\"Your API key does not have the required scope for this action\",\"code\":-32003,\"data\":{\"code\":\"FORBIDDEN\",\"httpStatus\":403,\"path\":\"image.getGenerationData\"}}}}"
   }
 }

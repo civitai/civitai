@@ -1252,7 +1252,23 @@ for (const spec of fixtures) {
     blockedBy: spec.blockedBy,
     statements,
     expect: spec.error
-      ? { error: spec.error }
+      ? spec.error === 'FORBIDDEN'
+        ? // enforceTokenScope's FORBIDDEN as the app writes it for one unbatched GET (superjson, errorFormatter's
+          // shape; production carries no `stack`). The Node golden test renders the real procedure's response
+          // through tRPC's HTTP handler and requires these bytes.
+          {
+            error: spec.error,
+            errorBody: JSON.stringify({
+              error: {
+                json: {
+                  message: 'Your API key does not have the required scope for this action',
+                  code: -32003,
+                  data: { code: 'FORBIDDEN', httpStatus: 403, path: 'image.getGenerationData' },
+                },
+              },
+            }),
+          }
+        : { error: spec.error }
       : {
           superjsonBody: JSON.stringify({ result: { data: superjson.serialize(value) } }),
           devalueBody: devalueBody(value),

@@ -81,7 +81,10 @@ type generationDataFixture struct {
 	} `json:"redis"`
 	Statements []generationDataStatement `json:"statements"`
 	Expect     struct {
-		Error         string `json:"error"`
+		Error string `json:"error"`
+		// ErrorBody is the app's response body for an error the app writes here (enforceTokenScope's
+		// FORBIDDEN), rendered by the Node golden test through tRPC's HTTP handler.
+		ErrorBody     string `json:"errorBody"`
 		SuperjsonBody string `json:"superjsonBody"`
 		DevalueBody   string `json:"devalueBody"`
 	} `json:"expect"`
@@ -131,8 +134,20 @@ var generationDataNotFound = map[string]string{
 }
 
 // generationDataForbiddenBody is enforceTokenScope's FORBIDDEN on the procedure, as the app writes it for
-// one unbatched query.
-var generationDataForbiddenBody = trpcErrorBody(keyScopeMessage, -32003, "FORBIDDEN", 403, ProcedureGenerationData)
+// one unbatched query: the `key-scoped-no-media-read` golden's bytes, rendered by the Node golden test from
+// the real procedure through tRPC's HTTP handler ("" when the fixture is missing, which fails every case
+// comparing to it, and TestGenerationDataGolden names the fixture).
+var generationDataForbiddenBody = func() string {
+	b, err := os.ReadFile(filepath.Join(generationDataGoldenDir, "key-scoped-no-media-read.json"))
+	if err != nil {
+		return ""
+	}
+	var fx generationDataFixture
+	if json.Unmarshal(b, &fx) != nil {
+		return ""
+	}
+	return fx.Expect.ErrorBody
+}()
 
 // generationDataKeyBearer is the API key every credential fixture calls with.
 const generationDataKeyBearer = "k-golden-generation-data"
@@ -453,8 +468,11 @@ func checkGenerationDataGolden(t *testing.T, fx generationDataFixture, origin st
 		w := httptest.NewRecorder()
 		PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, nil, headers))
 		s.WaitOAuthAudit()
-		if body := w.Body.String(); w.Code != http.StatusForbidden || body != generationDataForbiddenBody {
-			t.Errorf("status %d body %s (reasons %v), want 403 %s", w.Code, body, endpointFallbackReasons(t, reg, EndpointGenerationData), generationDataForbiddenBody)
+		if fx.Expect.ErrorBody == "" {
+			t.Fatalf("a FORBIDDEN fixture without Node's body")
+		}
+		if body := w.Body.String(); w.Code != http.StatusForbidden || body != fx.Expect.ErrorBody {
+			t.Errorf("status %d body %s (reasons %v), want Node's 403 %s", w.Code, body, endpointFallbackReasons(t, reg, EndpointGenerationData), fx.Expect.ErrorBody)
 		}
 		if w.Header().Get(ServedByHeader) != ServedByGo || up.calls != 0 || len(db.used) != 0 {
 			t.Errorf("served by %q, proxied %d times, statements %v; want go, 0 and none", w.Header().Get(ServedByHeader), up.calls, db.used)

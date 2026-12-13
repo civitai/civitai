@@ -387,6 +387,64 @@ func TestGenerationDataOAuthAuditMetric(t *testing.T) {
 	}
 }
 
+// gdOwnRowReplica answers the visibility statement with one row, the image of user 42 rated R (8), and
+// every other statement with no row; it records which visibility statement was sent (gdReplica's labels).
+func gdOwnRowReplica(g *gdReplica) *testkit.DB {
+	inner := g.db()
+	return &testkit.DB{Routes: []testkit.Route{{SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
+		rows, err := inner.Routes[0].SQLRows(sql, args)
+		if err == nil && strings.Contains(sql, `NULL::boolean AS "visibleSignedOut"`) {
+			rows.Data = append(rows.Data, []any{int32(5310001), int32(42), int32(8), int32(5319000), "Scanned", nil, nil})
+		}
+		return rows, err
+	}}}}
+}
+
+// A key without the owner's view gets no owner exemption from the media rule or the block check, at the
+// route: on the green host (the SFW cap), a scoped key's and an OAuth token's OWN image rated R is
+// handed back `generation-data-media-capped` (Node withholds its media references; answering it would
+// give the key media Node withholds), with the blocked-by list never read (no entry for user 42: a read
+// would be `generation-data-prefs-miss`). The control: the user's full-scope personal key, which reads as
+// the owner's session, passes the media rule and the block check (the fields statement then finds no
+// row: `generation-data-image-gone`).
+func TestGenerationDataKeyOwnImageAboveCap(t *testing.T) {
+	fresh := time.Now().Add(-10 * time.Minute)
+	for _, c := range []struct {
+		name, key string
+		oauthRow  []any
+		reason    string
+		statement string
+	}{
+		{"scoped key", "k-media-read", nil, generationdata.ReasonMediaCapped, "no-viewer"},
+		{"OAuth token", "k-cold-oauth", []any{91, 42, auth.ScopeMediaRead, nil, fresh, nil, "client-1", "Access", nil}, generationdata.ReasonMediaCapped, "no-viewer"},
+		{"full-scope key (control)", "k-full-user", nil, generationdata.ReasonImageGone, "owner:42"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			s, g, up := gdKeyServer(t, reg)
+			s.GenerationDataServeAPIKey = true
+			s.GenerationDataRoute.Replica = gdOwnRowReplica(g)
+			if c.oauthRow != nil {
+				s.GenerationDataServeOAuthKey = true
+				s.Resolver.APIKeys.Primary = oauthRowDB(c.oauthRow)
+				s.OAuthAudit = &auditWriter{}
+			}
+			r := generationDataRequest("green.example", `{"json":{"id":5310001}}`, nil,
+				map[string]string{"Authorization": "Bearer " + c.key})
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, r)
+			s.WaitOAuthAudit()
+			l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": c.reason}
+			if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 || up.calls != 1 {
+				t.Fatalf("fallback%v = %v, proxied %d (reasons %v); want 1 and 1", l, v, up.calls, endpointFallbackReasons(t, reg, EndpointGenerationData))
+			}
+			if got := g.statements(); !strings.HasPrefix(got, c.statement) {
+				t.Errorf("statements %q, want the %s statement first", got, c.statement)
+			}
+		})
+	}
+}
+
 // lastUsedRecorder records each lastUsedAt row update's key id.
 type lastUsedRecorder struct {
 	mu   sync.Mutex

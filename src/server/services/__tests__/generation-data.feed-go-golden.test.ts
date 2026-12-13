@@ -71,7 +71,7 @@ type Fixture = {
   };
   blockedBy: number[] | null;
   statements: Statement[];
-  expect: { error?: string; superjsonBody?: string; devalueBody?: string };
+  expect: { error?: string; errorBody?: string; superjsonBody?: string; devalueBody?: string };
 };
 
 const dir = path.resolve(__dirname, '../../../../apps/feed-go/testdata/golden/generation-data');
@@ -143,10 +143,10 @@ const revive = (v: unknown): unknown => {
   return v;
 };
 
-/** `image.getGenerationData` called through the router, for the fixture's viewer and credential. */
-async function procedure(fixture: Fixture) {
+/** The tRPC context of the fixture's viewer and credential, as createContext builds it. */
+function contextOf(fixture: Fixture) {
   const credential = fixture.credential;
-  const caller = imageRouter.createCaller({
+  return {
     user: {
       id: fixture.viewer.id,
       isModerator: false,
@@ -162,8 +162,35 @@ async function procedure(fixture: Fixture) {
     cache: { edgeTTL: 0 },
     features: { canViewNsfw: fixture.canViewNsfw },
     track: { action: vi.fn(() => Promise.resolve(true)) },
-  } as never);
+  };
+}
+
+/** `image.getGenerationData` called through the router, for the fixture's viewer and credential. */
+async function procedure(fixture: Fixture) {
+  const caller = imageRouter.createCaller(contextOf(fixture) as never);
   return caller.getGenerationData(JSON.parse(fixture.request.input).json);
+}
+
+/**
+ * The app's HTTP response body to the fixture's unbatched GET: the image router mounted as `image` on the
+ * app's own tRPC instance (its transformer and errorFormatter) behind tRPC's fetch handler. `data.stack`,
+ * which tRPC adds outside production only, is dropped.
+ */
+async function responseBody(fixture: Fixture) {
+  const { router } = await import('~/server/trpc');
+  const { fetchRequestHandler } = await import('@trpc/server/adapters/fetch');
+  const url = `http://localhost/api/trpc/image.getGenerationData?input=${encodeURIComponent(
+    fixture.request.input
+  )}`;
+  const res = await fetchRequestHandler({
+    endpoint: '/api/trpc',
+    req: new Request(url, { method: 'GET' }),
+    router: router({ image: imageRouter }),
+    createContext: () => contextOf(fixture) as never,
+  });
+  const body = (await res.json()) as { error?: { json?: { data?: { stack?: unknown } } } };
+  delete body.error?.json?.data?.stack;
+  return { status: res.status, body: JSON.stringify(body) };
 }
 
 beforeAll(() => {
@@ -254,6 +281,9 @@ describe('feed-go generation-data golden: the procedure over each fixture', () =
       fixtures.filter((f) => f.credential && BigInt(f.credential.tokenScope) !== TokenScope.Full)
         .length
     ).toBeGreaterThanOrEqual(4);
+    expect(
+      fixtures.filter((f) => f.expect.error === 'FORBIDDEN' && f.expect.errorBody).length
+    ).toBe(fixtures.filter((f) => f.expect.error === 'FORBIDDEN').length);
     expect(fixtures.filter((f) => f.expect.error === 'FORBIDDEN').length).toBeGreaterThanOrEqual(1);
   });
 
@@ -264,6 +294,12 @@ describe('feed-go generation-data golden: the procedure over each fixture', () =
       const run = procedure(fixture);
       if (fixture.expect.error) {
         await expect(run).rejects.toMatchObject({ code: fixture.expect.error });
+        if (fixture.expect.errorBody) {
+          // The bytes the app writes for it, which feed-go's golden test requires of its own answer.
+          const { status, body } = await responseBody(fixture);
+          expect(status).toBe(403);
+          expect(body).toBe(fixture.expect.errorBody);
+        }
       } else {
         const result = await run;
         expect(JSON.stringify({ result: { data: superjson.serialize(result) } })).toBe(
