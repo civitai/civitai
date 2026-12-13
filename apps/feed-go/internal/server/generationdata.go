@@ -46,6 +46,11 @@ const (
 	// browsing level (getRequestBrowsingLevel, where the domain shows mature content) holds a value this
 	// port does not read as JS does.
 	ReasonGenerationDataLevelUnread = "generation-data-level-prefs-unread"
+	// ReasonGenerationDataViewer: on the SSR serve endpoint, the page's own viewer (SSRViewerHeader) is
+	// absent or is not the session this service resolved from the forwarded cookies. The answer is the
+	// viewer's (the owner sees held media, a block hides the image), so a disagreement must never serve
+	// another viewer's answer: Node answers.
+	ReasonGenerationDataViewer = "generation-data-ssr-viewer"
 )
 
 // errGenerationDataOff is the `generation-data-off` fallback: the public route with the switch off.
@@ -84,8 +89,52 @@ func (s *Server) generationDataOAuthKey() bool {
 	return s.GenerationDataServeAPIKey && s.GenerationDataServeOAuthKey
 }
 
-// computeGenerationData answers an `image.getGenerationData` request (assertGenerationDataAccess, then
-// getImageGenerationData for this viewer), or returns a fallback.
+// errGenerationDataSSROff is the `generation-data-ssr-off` hand-back: the SSR serve endpoint with
+// FEED_GO_GENERATION_DATA_SERVE_SSR off.
+var errGenerationDataSSROff = fallback.New("generation-data-ssr-off")
+
+// SSRServeGenerationDataHandler is `POST /internal/serve/image.getGenerationData` (DESIGN.md §36.6): the
+// same request, answers and status codes as SSRServeInfiniteHandler, computed by
+// ssrComputeGenerationData.
+func (s *Server) SSRServeGenerationDataHandler(w http.ResponseWriter, r *http.Request) {
+	withProfileLabels(r.Context(), EndpointGenerationData, ModeSSR, func(ctx context.Context) {
+		s.ssrServe(w, r.WithContext(ctx), EndpointGenerationData, s.ssrComputeGenerationData)
+	})
+}
+
+// ssrComputeGenerationData answers the image page's `image.getGenerationData` prefetch: the
+// shadow-shaped body rebuilt into the tRPC request (syntheticTRPCRequest) and computed by
+// computeGenerationDataFor in SSR mode, in a serve slot under the request budget. Off
+// (GenerationDataServeSSR), the `generation-data-ssr-off` hand-back before anything is read or a slot
+// taken. The public route's ServeGenerationData does not open it.
+func (s *Server) ssrComputeGenerationData(ctx context.Context, req ShadowRequest) (*computed, error) {
+	if !s.GenerationDataServeSSR {
+		return nil, errGenerationDataSSROff
+	}
+	r, err := syntheticTRPCRequest(ctx, ShadowRequest{Input: req.Input, Headers: req.Headers}, ProcedureGenerationData)
+	if err != nil {
+		return nil, err
+	}
+	fn := func(ctx context.Context, r *http.Request) (*computed, error) {
+		return s.computeGenerationDataFor(ctx, r, true)
+	}
+	if s.computeGenerationDataFn != nil {
+		fn = s.computeGenerationDataFn
+	}
+	return s.computeInSlot(r, EndpointGenerationData, ModeSSR, s.budget(), fn)
+}
+
+// computeGenerationData is computeGenerationDataFor on the public route.
+func (s *Server) computeGenerationData(ctx context.Context, r *http.Request) (*computed, error) {
+	return s.computeGenerationDataFor(ctx, r, false)
+}
+
+// computeGenerationDataFor answers an `image.getGenerationData` request (assertGenerationDataAccess, then
+// getImageGenerationData for this viewer), or returns a fallback. ssr is the SSR serve endpoint's
+// request (the image page's in-process prefetch, DESIGN.md §36.6): it serves exactly the viewers the
+// public route serves, and additionally requires the page's own viewer (SSRViewerHeader) to be the
+// session resolved here, else ReasonGenerationDataViewer. The answer is superjson there (the request is
+// never marked for devalue).
 //
 // Served: a signed-in session that is not a moderator or banned (so assertGenerationDataAccess passes
 // whatever generationDataRequiresLogin says, ownerOrModeratorViewer(ctx) is the session's user,
@@ -101,7 +150,7 @@ func (s *Server) generationDataOAuthKey() bool {
 // features and modelFaceReader derive them. Cache policy is createContext's: nothing in this
 // procedure's chain changes it for a session (keepCrawlerAnswerOutOfEdgeCache touches only signed-out
 // crawlers), so a session's answer carries the private Cache-Control, as Node's does.
-func (s *Server) computeGenerationData(ctx context.Context, r *http.Request) (*computed, error) {
+func (s *Server) computeGenerationDataFor(ctx context.Context, r *http.Request, ssr bool) (*computed, error) {
 	d := s.GenerationDataRoute
 	if d == nil || d.Cache == nil || d.Replica == nil || d.Prefs == nil || s.Resolver == nil {
 		return nil, fallback.New("generation-data-unconfigured")
@@ -133,6 +182,11 @@ func (s *Server) computeGenerationData(ctx context.Context, r *http.Request) (*c
 		return nil, fallback.New(ReasonGenerationDataAPIKey)
 	case user.IsModerator:
 		return nil, fallback.New(ReasonGenerationDataModerator)
+	}
+	if ssr {
+		if got, want := r.Header.Get(SSRViewerHeader), strconv.Itoa(user.ID); got != want {
+			return nil, fallback.Newf(ReasonGenerationDataViewer, "page %q, resolved %q", got, want)
+		}
 	}
 	if s.Music == nil {
 		return nil, fallback.New(ReasonGenerationDataMusicUnknown)

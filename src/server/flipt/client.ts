@@ -436,6 +436,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // serve endpoint first, per request entity. Also needs FEED_GO_SHADOW_URL on the pool and
   // FEED_GO_HIDDEN_PREFS_SERVE_SSR on feed-go. See `src/server/trpc/feed-go-ssr-prefetch.ts`.
   FEED_GO_SSR_PREFETCH_HIDDEN_PREFS = 'feed-go-ssr-prefetch-hidden-prefs',
+  // Boolean, default off: the image page's `image.getGenerationData` prefetch (/images/[imageId] and
+  // /api/page-data/images/[imageId]) asks feed-go's internal SSR serve endpoint first, per request
+  // entity, for a signed-in non-moderator page only. Also needs FEED_GO_SHADOW_URL on the pool and
+  // FEED_GO_GENERATION_DATA_SERVE_SSR on feed-go (off there, every call is handed back). See
+  // `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_GENERATION_DATA = 'feed-go-ssr-prefetch-generation-data',
   // The store grid's and the public REST list's reads of the app store's listings read model
   // (app-index-go `GET /listings`). Variant: `shadow` (serve the database, compare off the response
   // path) | `serve` (serve the read model where it can answer, the database otherwise); any other

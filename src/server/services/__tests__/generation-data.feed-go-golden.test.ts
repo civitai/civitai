@@ -131,6 +131,13 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
 
 const { imageRouter } = await import('~/server/routers/image.router');
 const { TokenScope } = await import('~/shared/constants/token-scope.constants');
+const { router } = await import('~/server/trpc');
+const { createServerSideHelpers } = await import('@trpc/react-query/server');
+const { createFeedGoSsrPrefetch } = await import('~/server/trpc/feed-go-ssr-prefetch');
+const { buildTransformer, writeSerializeWithFallback } = await import(
+  '~/shared/utils/trpc-union-transformer'
+);
+const { applyImageDetailInputEffect } = await import('~/server/page-data/image-detail');
 
 /** A fixture value with its `{ "$date": iso }` markers made Dates, as msgpackr unpacks them. */
 const revive = (v: unknown): unknown => {
@@ -143,7 +150,10 @@ const revive = (v: unknown): unknown => {
   return v;
 };
 
-/** The tRPC context of the fixture's viewer and credential, as createContext builds it. */
+/**
+ * The tRPC context of the fixture's viewer and credential, as createContext builds it (the caller's, and
+ * the SSR helpers').
+ */
 function contextOf(fixture: Fixture) {
   const credential = fixture.credential;
   return {
@@ -312,5 +322,152 @@ describe('feed-go generation-data golden: the procedure over each fixture', () =
       expect(state.failures).toEqual([]);
       expect(state.used).toEqual(fixture.statements.map((s) => s.name));
     });
+  }
+});
+
+/**
+ * The image page's SSR prefetch via feed-go (`prefetchGenerationData`, DESIGN.md §36.6): seeded with
+ * feed-go's answer to a fixture, which feed-go's TestGenerationDataSSRGolden holds to be the envelope of
+ * the fixture's superjson body (`result.data`, the bytes this file's procedure test holds the real
+ * procedure to), the page's dehydrated state must be byte-identical to the one the real procedure's own
+ * `prefetch` leaves, in both SSR write formats (superjson, and devalue under TRPC_WRITE_DEVALUE); and the
+ * real procedure must not have run. A hand-back (on-site, or any other reason) runs the real procedure,
+ * whose value is the one seeded; a NOT_FOUND hand-back leaves no query, exactly as the plain prefetch.
+ */
+describe("feed-go generation-data golden: the image page's SSR prefetch via feed-go", () => {
+  const appRouter = router({ image: imageRouter });
+  const formats = [
+    ['superjson', buildTransformer(superjson.serialize)],
+    ['devalue', buildTransformer(writeSerializeWithFallback)],
+  ] as const;
+
+  /** The golden tRPC body's `result.data`: what feed-go's SSR serve endpoint answers. */
+  const envelope = (body: string) => JSON.stringify(JSON.parse(body).result.data);
+
+  function pagePrefetch(fixture: Fixture, answer: () => Response) {
+    const fetchMock = vi.fn<typeof fetch>(async () => answer());
+    const outcomes: unknown[] = [];
+    const prefetch = createFeedGoSsrPrefetch({
+      config: {
+        url: 'http://feed-go.test:9090/internal/serve/image.getInfinite',
+        timeoutMs: 1_000,
+        parityRate: 0,
+        maxInFlight: 16,
+      },
+      enabled: () => false,
+      queryEnabled: (procedure) => procedure === 'image.getGenerationData',
+      fetch: fetchMock,
+      random: () => 0,
+      record: (outcome, _req, reason, procedure) => outcomes.push([outcome, reason, procedure]),
+    });
+    const req = { url: `/images/${fixture.name}`, headers: { host: fixture.host } };
+    const session = { user: { id: fixture.viewer.id, isModerator: false } as never };
+    // The page's request flags: the fixture's (the procedure's context reads the same object).
+    const features = { canViewNsfw: fixture.canViewNsfw };
+    const run = (ssg: never) => {
+      const input = JSON.parse(fixture.request.input).json;
+      return prefetch.prefetchGenerationData({
+        ssg,
+        req,
+        session,
+        input,
+        // What the page passes (image-detail.ts): the middleware's in-place effect on a served input.
+        onServed: () => applyImageDetailInputEffect(input, { req, session, features }),
+      });
+    };
+    return { fetchMock, outcomes, run };
+  }
+
+  const served = (fixture: Fixture) => () =>
+    new Response(envelope(fixture.expect.superjsonBody!), {
+      status: 200,
+      headers: { 'x-feed-go-served': 'go', 'content-type': 'application/json' },
+    });
+  const handedBack = (reason: string) => () =>
+    new Response(null, {
+      status: 204,
+      headers: { 'x-feed-go-served': 'node', 'x-feed-go-handback-reason': reason },
+    });
+
+  // A credential fixture is not a page prefetch: the page forwards its session cookies, never an API key
+  // (the procedure test above holds those fixtures).
+  const pageFixtures = fixtures.filter((f) => !f.credential);
+  it('runs over every session fixture and skips only the credential ones', () => {
+    expect(pageFixtures.length).toBeGreaterThan(0);
+    expect(fixtures.length - pageFixtures.length).toBeGreaterThanOrEqual(7);
+  });
+
+  for (const fixture of pageFixtures) {
+    for (const [format, transformer] of formats) {
+      const newSsg = () =>
+        createServerSideHelpers({
+          router: appRouter,
+          ctx: contextOf(fixture) as never,
+          transformer,
+        });
+      // A fresh object per call, as the page builds `{ id }` per render.
+      const input = () => JSON.parse(fixture.request.input).json;
+
+      /** The real procedure's own prefetch: the state the page dehydrates today. */
+      async function nodeState() {
+        state.used = [];
+        const ssg = newSsg();
+        await ssg.image.getGenerationData.prefetch(input());
+        const used = state.used;
+        state.used = [];
+        return { dehydrated: JSON.stringify(ssg.dehydrate()), used };
+      }
+
+      if (!fixture.expect.error) {
+        it(`${fixture.name} (${format}): feed-go's answer dehydrates byte for byte as the real procedure's`, async () => {
+          state.fixture = fixture;
+          vi.setSystemTime(new Date(fixture.now));
+          const node = await nodeState();
+          // Positive control: Node's own prefetch ran the procedure (its image-resources lookup may be
+          // answered from the per-pod L1 the procedure test above filled, so the visibility statement
+          // is what is required here; that test holds the full list).
+          expect(node.used).toContain('visibility');
+
+          const page = pagePrefetch(fixture, served(fixture));
+          const ssg = newSsg();
+          await page.run(ssg as never);
+          expect(page.outcomes).toEqual([['served', undefined, 'image.getGenerationData']]);
+          // The real procedure did not run: none of its statements were sent.
+          expect(state.used).toEqual([]);
+          expect(JSON.stringify(ssg.dehydrate())).toBe(node.dehydrated);
+          // What was asked: the page's input and host, and the page's own viewer.
+          const body = JSON.parse(String(page.fetchMock.mock.calls[0][1]?.body));
+          expect(body.input).toBe(fixture.request.input);
+          expect(body.headers).toEqual({
+            host: fixture.host,
+            'x-feed-go-ssr-viewer': String(fixture.viewer.id),
+          });
+          expect(state.failures).toEqual([]);
+        });
+      }
+
+      it(`${fixture.name} (${format}): a hand-back runs the real procedure, whose value is seeded`, async () => {
+        state.fixture = fixture;
+        vi.setSystemTime(new Date(fixture.now));
+        const node = await nodeState();
+        const reason = fixture.expect.error
+          ? 'generation-data-image-not-visible'
+          : 'generation-data-on-site';
+        const page = pagePrefetch(fixture, handedBack(reason));
+        const ssg = newSsg();
+        await page.run(ssg as never);
+        expect(page.outcomes).toEqual([['fallback', reason, 'image.getGenerationData']]);
+        // The real procedure ran, sending what Node's own prefetch sent.
+        expect(node.used).toContain('visibility');
+        expect(state.used).toEqual(node.used);
+        expect(JSON.stringify(ssg.dehydrate())).toBe(node.dehydrated);
+        // Positive control: a served fixture dehydrates its query; a NOT_FOUND dehydrates none.
+        const queries = (ssg.queryClient.getQueryCache().getAll() ?? []).filter(
+          (q) => q.state.status === 'success'
+        );
+        expect(queries).toHaveLength(fixture.expect.error ? 0 : 1);
+        expect(state.failures).toEqual([]);
+      });
+    }
   }
 });

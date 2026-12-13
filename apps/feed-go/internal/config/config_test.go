@@ -2821,3 +2821,25 @@ func TestLoadFeedHydrateEmptySwitches(t *testing.T) {
 		}
 	}
 }
+
+// FEED_GO_GENERATION_DATA_SERVE_SSR is off unless set to a true value, and apart from the public route's
+// FEED_GO_SERVE_GENERATION_DATA (DESIGN.md §36.6).
+func TestLoadGenerationDataServeSSRDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_GENERATION_DATA", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GENERATION_DATA_SERVE_SSR", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GenerationDataServeSSR != want {
+			t.Errorf("FEED_GO_GENERATION_DATA_SERVE_SSR=%q -> %v, want %v", in, c.GenerationDataServeSSR, want)
+		}
+		if !c.ServeGenerationData {
+			t.Errorf("FEED_GO_GENERATION_DATA_SERVE_SSR=%q turned the public route's switch off", in)
+		}
+	}
+}

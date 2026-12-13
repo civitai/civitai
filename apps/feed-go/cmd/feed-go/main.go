@@ -1825,6 +1825,9 @@ func run(log *slog.Logger) error {
 			Observe:   metrics.ObserveGenerationDataResourcesCache,
 		},
 		ServeGenerationData: cfg.ServeGenerationData,
+		// FEED_GO_GENERATION_DATA_SERVE_SSR: the image page's image.getGenerationData prefetch, from the
+		// same deps as the public route (FEED_GO_GENERATION_DATA_* apply to both).
+		GenerationDataServeSSR: cfg.GenerationDataServeSSR,
 		// FEED_GO_GENERATION_DATA_SERVE_API_KEY / _SERVE_OAUTH_KEY: image.getGenerationData's API keys
 		// decided here, as createContext and enforceTokenScope decide them, and its keys the app never
 		// caches read from their primary row (an OAuth client's token answered only with the audit pool).
@@ -2246,7 +2249,8 @@ func run(log *slog.Logger) error {
 	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil,
 		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy,
 		"FEED_GO_GENERATION_DATA_SERVE_API_KEY", cfg.GenerationDataServeAPIKey,
-		"FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", cfg.GenerationDataServeOAuthKey)
+		"FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", cfg.GenerationDataServeOAuthKey,
+		"FEED_GO_GENERATION_DATA_SERVE_SSR", cfg.GenerationDataServeSSR)
 	log.Info("public placement.getSpace", "FEED_GO_SERVE_PLACEMENT_SPACE", cfg.ServePlacementSpace,
 		"read-cache flag read", spaceReadCache != nil)
 	log.Info("public user.checkNotifications", "FEED_GO_SERVE_CHECK_NOTIFICATIONS", cfg.ServeCheckNotifications,
