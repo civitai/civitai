@@ -1445,7 +1445,7 @@ func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*comp
 		return nil, err
 	}
 	out := &computed{value: ans.Value, trivial: ans.Trivial, viewerClass: feedViewerClass(user, crawler)}
-	if user == nil && !crawler {
+	if user == nil && !crawler && !ans.Uncacheable {
 		// createContext: cacheable without a session user (a banned user still has one) and without a
 		// verified crawler.
 		out.ttl = &trpc.SignedOutTTL

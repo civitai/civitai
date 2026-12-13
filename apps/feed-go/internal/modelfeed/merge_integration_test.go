@@ -341,9 +341,7 @@ func (c countDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, 
 
 // A page of a shape-5 scroll never runs today's shape: its cursor is a slice score, which today's
 // shape would read as a whole-model score and skip or repeat models. Shape 5 failing on it is
-// errMergeCursorLost and the flag off an empty page; Serve ends the feed on both (lead's decisions,
-// 2026-12-13). Revert control: without the
-// MergeCursor cases in pageRows both calls run today's shape and return its rows.
+// errMergeCursorLost and the flag off an empty page; Serve ends the feed on both.
 func TestIntegrationMultiBaseMergeCursorNeverRunsToday(t *testing.T) {
 	pool := integtest.Postgres(t)
 	integSeedMerge(t, pool)
@@ -412,11 +410,11 @@ func integScroll(t *testing.T, first, rest *Deps) []int {
 	return nil
 }
 
-// A scroll stays on the shape that started it when the next request would take the other one
-// (finding f_04d6cb8f35d0): the flag turned off under a shape-5 scroll, or on under today's. What is
+// A scroll stays on the shape that started it when the next request would take the other one: the
+// flag turned off under a shape-5 scroll, or on under today's. What is
 // served is a prefix of the one-shape scroll, so no model twice and none skipped. ModelMetric's whole-model
 // hotScore is set to interleave with the slice scores, so a cursor read by the other shape lands mid
-// list. Fail-first: on the code before mergeCursorMark both cases fail.
+// list.
 func TestIntegrationMultiBaseMergeCursorAcrossRequests(t *testing.T) {
 	pool := integtest.Postgres(t)
 	integSeedMerge(t, pool)

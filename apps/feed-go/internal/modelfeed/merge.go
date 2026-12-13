@@ -52,8 +52,8 @@ func parsePageCursor(cursor string) (keyset string, merge bool) {
 }
 
 // mergeTypes are the type filters shape 5 runs with (no type filter runs it too). A rarer type walks
-// every leg for few rows and hits the 250ms timeout every time (Poses × 44 bases: 11 of 11 on the
-// replica, 2026-12-13), costing the page 250ms before today's shape answers it. To add a type,
+// every leg for few rows and can hit the 250ms timeout every time (Poses × 44 bases did on the
+// replica), costing the page 250ms before today's shape answers it. To add a type,
 // measure it on the replica first (testdata/multi-base-merge/measure.json) against today's shape.
 var mergeTypes = map[string]bool{"Checkpoint": true, "LORA": true}
 

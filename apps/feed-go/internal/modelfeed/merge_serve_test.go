@@ -73,12 +73,16 @@ func nextCursorOf(t *testing.T, a *Answer) any {
 
 var timeout57014 = &pgconn.PgError{Code: "57014"}
 
-// A served shape-5 page hands out a marked cursor, and a marked cursor reaches the SQL unmarked.
+// A served shape-5 page hands out a marked cursor, and a marked request cursor is accepted (Build
+// refuses one still marked).
 func TestServeMultiBaseMergeMarksCursor(t *testing.T) {
 	e, obs, _ := mergeEnv([]any{[]testRow{{id: 10, owner: 9, cursor: "97|10"}, {id: 11, owner: 9, cursor: "95|11"}, {id: 12, owner: 9, cursor: "90|12"}}})
 	ans, err := Serve(t.Context(), e.deps, Request{Input: mergeInput("s5:99|3")})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ans.Uncacheable {
+		t.Fatal("a served shape-5 page is marked uncacheable")
 	}
 	if got := nextCursorOf(t, ans); got != "s5:90|12" {
 		t.Fatalf("nextCursor %v, want s5:90|12", got)
@@ -135,7 +139,7 @@ func TestServeMultiBaseMergeSkips(t *testing.T) {
 
 // Shape 5 failing on a marked cursor ends the feed: with nothing served, no items and nextCursor
 // undefined, never the request's cursor (the /models loader refetches a page with a cursor, and a
-// 503, at once for as long as it is in view: lead's decision, 2026-12-13). The second case is a
+// 503, at once for as long as it is in view), and no shared cache keeps it. The second case is a
 // request whose first loop page was all filtered out (its cursor set, no items): the old cursor must
 // not survive it.
 func TestServeMultiBaseMergeCursorLost(t *testing.T) {
@@ -157,8 +161,8 @@ func TestServeMultiBaseMergeCursorLost(t *testing.T) {
 		if next, ok := nextCursorOf(t, ans).(superjson.Undefined); !ok {
 			t.Fatalf("%s: nextCursor %v, want undefined (the end of the feed)", c.name, next)
 		}
-		if obs.got[len(obs.got)-1] != "timeout" {
-			t.Fatalf("%s: outcomes %v", c.name, obs.got)
+		if obs.got[len(obs.got)-1] != "timeout" || !ans.Uncacheable {
+			t.Fatalf("%s: outcomes %v, uncacheable %v; want timeout, true", c.name, obs.got, ans.Uncacheable)
 		}
 	}
 	// Items already served stand, with the cursor after them: one more request, which ends the feed if
@@ -168,7 +172,7 @@ func TestServeMultiBaseMergeCursorLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := itemIDs(t, ans); !reflect.DeepEqual(got, []int64{10}) || nextCursorOf(t, ans) != "s5:95|51" {
+	if got := itemIDs(t, ans); !reflect.DeepEqual(got, []int64{10}) || nextCursorOf(t, ans) != "s5:95|51" || !ans.Uncacheable {
 		t.Fatalf("items %v, nextCursor %v; want [10] and s5:95|51", got, nextCursorOf(t, ans))
 	}
 	// Page 1's pinned items count as served: the loop's own pages all filtered out, then lost, keep

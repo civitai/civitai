@@ -245,6 +245,9 @@ type Answer struct {
 	Value superjson.Object
 	// Trivial: no model row was loaded (limit 0, a blocked tag, pages the query answered empty).
 	Trivial bool
+	// Uncacheable: a shape-5 scroll ended early because shape 5 failed on it, a transient answer no
+	// shared cache may keep (signed-out viewers with the same filters walk the same cursors).
+	Uncacheable bool
 }
 
 // Serve is getModelsInfiniteHandler for the supported subset, then getModelsFeed. The
@@ -322,6 +325,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	var nextCursor any = superjson.Undefined{}
 	cursor := in.Cursor
 	var results []any
+	uncacheable := false
 	for loop := 0; len(results) < in.Limit && loop < maxLoops; {
 		page, err := servePage(ctx, d, in, level, cursor, req.Viewer, now, pageScope{take: in.Limit, exclude: pinnedIDs, board: board, featured: featured})
 		if errors.Is(err, errMergeCursorLost) {
@@ -331,6 +335,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 			if len(results) == 0 && len(pinned) == 0 {
 				nextCursor = superjson.Undefined{}
 			}
+			uncacheable = true
 			break
 		}
 		if err != nil {
@@ -349,8 +354,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	}
 	items = append(append(items, pinned...), results...)
 	return &Answer{
-		Value:   superjson.Object{{Key: "items", Val: items}, {Key: "nextCursor", Val: nextCursor}},
-		Trivial: !loaded,
+		Value:       superjson.Object{{Key: "items", Val: items}, {Key: "nextCursor", Val: nextCursor}},
+		Trivial:     !loaded,
+		Uncacheable: uncacheable,
 	}, nil
 }
 
