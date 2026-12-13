@@ -140,6 +140,15 @@ type Deps struct {
 	// ObservePersonalLeadCompute, when set, times each page 1 lead compute by its
 	// PersonalLeadComputeOutcomes outcome (feed_go_personal_lead_compute_seconds).
 	ObservePersonalLeadCompute func(outcome string, took time.Duration)
+	// Tx opens shape 5's read-only transaction (the replica pool; nil: shape 5 is skipped,
+	// skipped_no_tx). MultiBaseMerge is the MultiBaseMergeFlag switch (nil: off).
+	// MultiBaseMergeTimeout is shape 5's statement_timeout (0: multiBaseMergeTimeout).
+	Tx                    TxBeginner
+	MultiBaseMerge        Switch
+	MultiBaseMergeTimeout time.Duration
+	// ObserveMultiBaseMerge, when set, times each multi-pick Hot page by its MultiBaseMergeOutcomes
+	// outcome (feed_go_multi_base_merge_seconds; skips observe 0).
+	ObserveMultiBaseMerge func(outcome string, took time.Duration)
 	// Primary is the primary database (Node's dbWrite), read only by a creator name (`username ||
 	// user`) the replica has no user for (FEED_GO_GETALL_SERVE_USERNAME_MISS sets it): a user there is
 	// the creator filter, none getModelsRaw's 404 (userNotFound, written by the server behind the same
@@ -312,8 +321,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	var nextCursor any = superjson.Undefined{}
 	cursor := in.Cursor
 	var results []any
+	merge := &mergeRun{}
 	for loop := 0; len(results) < in.Limit && loop < maxLoops; {
-		page, err := servePage(ctx, d, in, level, cursor, req.Viewer, now, pageScope{take: in.Limit, exclude: pinnedIDs, board: board, featured: featured})
+		page, err := servePage(ctx, d, in, level, cursor, req.Viewer, now, pageScope{take: in.Limit, exclude: pinnedIDs, board: board, featured: featured, merge: merge})
 		if err != nil {
 			return nil, err
 		}
@@ -381,6 +391,8 @@ type pageScope struct {
 	board         *newCreatorsRead
 	// featured is the request's read of the featured list (`isFeatured`), shared by every call.
 	featured *featuredRead
+	// merge is the request's shape-5 state, shared by its loop pages (nil: no shape-5 pinning).
+	merge *mergeRun
 }
 
 // newCreatorsRead is a request's read of its "new & upcoming" board (`newCreators`): getModelsRaw
@@ -691,11 +703,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	if err := publishedBoundRefused(q); err != nil {
 		return nil, err
 	}
-	pgRows, err := d.DB.Query(ctx, stmt.Text, stmt.Args...)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := scanModelRows(pgRows)
+	rows, err := pageRows(ctx, d, &q, stmt, scope.merge)
 	if err != nil {
 		return nil, err
 	}

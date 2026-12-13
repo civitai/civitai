@@ -2627,7 +2627,9 @@ func newGoldenModelPG(t testing.TB, fx *goldenFixture) *goldenModelPG {
 			page := db.ModelPages[g.pages]
 			g.pages++
 			if page.Cursor == nil {
-				if strings.Contains(sql, "UNION ALL") || strings.Contains(sql, ") OR (") {
+				// Shape 5 (model-feed-multi-base-merge) is a UNION ALL of legs; its cursor sits in each leg.
+				shape5 := strings.HasPrefix(sql, "/* modelfeed:shape5 */")
+				if shape5 && strings.Contains(sql, `x."hotScore" <=`) || !shape5 && (strings.Contains(sql, "UNION ALL") || strings.Contains(sql, ") OR (")) {
 					return nil, fmt.Errorf("golden: page %d has no cursor in Node, feed-go sent one", g.pages)
 				}
 			} else if err := goldenCheckBound(*page.Cursor, page.Bound, args); err != nil {
