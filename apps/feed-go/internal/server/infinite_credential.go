@@ -145,10 +145,10 @@ func (s *Server) infiniteViewer(ctx context.Context, r *http.Request) (user *aut
 	return s.keyScopeViewer(ctx, r, EndpointInfinite)
 }
 
-// keyScopeViewer is endpoint's viewer (image.getInfinite's or model.getAll's): the resolver's answer,
-// and with the endpoint's switch on (InfiniteServeCredential, GetAllServeCredential), a
-// `bearer-scoped-key` hand-back decided as the app decides it, against the procedure's requiredScope
-// (keyScopeRoutes). keyUser reports a user read with neither the owner's nor the moderator's view.
+// keyScopeViewer is endpoint's viewer (image.getInfinite's, model.getAll's or image.getGenerationData's):
+// the resolver's answer, and with the endpoint's switch on (InfiniteServeCredential, GetAllServeCredential,
+// GenerationDataServeAPIKey), a `bearer-scoped-key` hand-back decided as the app decides it, against the
+// procedure's requiredScope (keyScopeRoutes). keyUser reports a user read with neither the owner's nor the moderator's view.
 func (s *Server) keyScopeViewer(ctx context.Context, r *http.Request, endpoint string) (user *auth.SessionUser, keyUser bool, err error) {
 	user, err = s.keyResolve(ctx, r, endpoint)
 	if s.signedOutUnknownKey(endpoint, err) {
@@ -170,9 +170,10 @@ func (s *Server) keyScopeViewer(ctx context.Context, r *http.Request, endpoint s
 	}
 	if k.OAuthClient {
 		// Admitted: the app writes the external-OAuth scope-usage audit row after the procedure settles
-		// (maybeRecordOauthScopeUsage). With FEED_GO_INFINITE_OAUTH_AUDIT_WRITE the request carries a
-		// pending row (ServeInfiniteHTTP), written here once the answer is (oauth_audit.go); without one,
-		// the app answers the call.
+		// (maybeRecordOauthScopeUsage). With an audit pool the request carries a pending row
+		// (ServeInfiniteHTTP, ServeGenerationDataHTTP), written once the answer is (oauth_audit.go);
+		// without one the call is handed back, so the app answers it (ReasonGenerationDataOAuthAudit on
+		// image.getGenerationData, ReasonInfiniteOAuthAudit on every other endpoint).
 		a := oauthAuditOf(ctx)
 		switch {
 		case a != nil && (endpoint == EndpointInfinite || endpoint == EndpointGenerationData):

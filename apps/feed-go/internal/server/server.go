@@ -2190,10 +2190,11 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 // session: the key is resolved first (inside the serve slot and the budget), the answer kept on the
 // context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback. A key that
 // is not a full-scope personal key (`bearer-scoped-key`) still stands for a session, so the app admits
-// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths and on model.getAll with
-// GetAllServeCredential (keyScopePaths), fn runs with that answer kept and keyScopeViewer decides it
-// there, as on an allowed Origin; otherwise on image.getInfinite it is handed back naming this path
-// (`origin`), and on every other endpoint it is handed back unchanged.
+// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths, on model.getAll with
+// GetAllServeCredential and on image.getGenerationData with GenerationDataServeAPIKey (keyScopePaths),
+// fn runs with that answer kept and keyScopeViewer decides it there, as on an allowed Origin; otherwise
+// on image.getInfinite it is handed back naming this path (`origin`), and on every other endpoint it is
+// handed back unchanged.
 func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		user, err := s.keyResolve(ctx, r, endpoint)
