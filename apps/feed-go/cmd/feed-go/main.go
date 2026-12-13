@@ -322,6 +322,30 @@ func placementSpaceReadCacheSwitch(ctx context.Context, cfg *config.Config, log 
 	return sw, nil
 }
 
+// multiBaseMergeSwitch reads modelfeed.MultiBaseMergeFlag in the background (every
+// flipt.RefreshInterval, until ctx ends); nil without FLIPT_URL. A failed read keeps the last good
+// value for flipt.DefaultMaxStale, then reads off: today's statement. Failures are logged at most once
+// a minute.
+func multiBaseMergeSwitch(ctx context.Context, cfg *config.Config, log *slog.Logger) (*flipt.Switch, error) {
+	if cfg.FliptURL == "" {
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return nil, err
+	}
+	sw := flipt.NewSwitch(func(ctx context.Context) (bool, error) { return fc.Boolean(ctx, modelfeed.MultiBaseMergeFlag) })
+	var lastLog time.Time
+	sw.OnError = func(err error) {
+		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+			lastLog = now
+			log.Warn("flag read failed; the last good value holds", "flag", modelfeed.MultiBaseMergeFlag, "err", err)
+		}
+	}
+	sw.Start(ctx)
+	return sw, nil
+}
+
 // readCacheSwitch is sw as placementspace reads it: nil (not a typed nil) when no flag is read.
 func readCacheSwitch(sw *flipt.Switch) placementspace.Switch {
 	if sw == nil {
@@ -1357,6 +1381,17 @@ func run(log *slog.Logger) error {
 				Primary:             primary,
 				Observe:             metrics.ObservePersonalLeadMiss},
 		},
+	}
+	// Shape 5 of a multi-pick Hot page (modelfeed.MultiBaseMergeFlag): its read-only transaction on the
+	// replica pool, its switch (nil without FLIPT_URL: off), and its outcomes.
+	models.Tx = pool
+	models.ObserveMultiBaseMerge = metrics.ObserveMultiBaseMerge
+	mergeSwitch, err := multiBaseMergeSwitch(ctx, cfg, log)
+	if err != nil {
+		return err
+	}
+	if mergeSwitch != nil {
+		models.MultiBaseMerge = mergeSwitch
 	}
 	if cfg.GetAllServeUsernameMiss && primary != nil {
 		// A replica creator-name miss on model.getAll (FEED_GO_GETALL_SERVE_USERNAME_MISS), read as
