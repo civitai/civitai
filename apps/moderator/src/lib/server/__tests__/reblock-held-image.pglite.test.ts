@@ -1125,10 +1125,11 @@ describe('bulk Unaction of a large selection', () => {
       [FIRST, FIRST + COUNT - 1]
     );
     plain = dbHandle.current;
-    // Scaled down from the write pool (`createKyselyClients`) to run in seconds. Keep `max` above
-    // `BULK_DB_CONCURRENCY` and far below the selection.
+    // Scaled down from the write pool (`createKyselyClients`) to run in seconds. Keep `max` above what
+    // each action holds at its cap (`BULK_DB_CONCURRENCY` accepts, `BULK_REMOVE_CONCURRENCY` removals
+    // of about six connections each) and far below the selection.
     dbHandle.current = new Kysely({
-      dialect: pooled(pgliteDialect(db), { max: 12, connectTimeoutMs: 40, statementMs: 3 }),
+      dialect: pooled(pgliteDialect(db), { max: 14, connectTimeoutMs: 40, statementMs: 3 }),
     });
   });
 

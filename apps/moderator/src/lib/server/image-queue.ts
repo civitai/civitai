@@ -392,6 +392,9 @@ function shownFlags(value: FormDataEntryValue | null): Map<number, string | null
  *  request on the pod shares (`createKyselyClients`), so this stays well under its `max`: an unbounded
  *  fan-out over a large selection timed out connecting. */
 export const BULK_DB_CONCURRENCY = 10;
+/** `bulkBlock`'s removals at once: each fans out to about six write connections at a time
+ *  (`applyBlockSideEffects`' `Promise.all`), so this is `BULK_DB_CONCURRENCY` divided by that. */
+export const BULK_REMOVE_CONCURRENCY = 2;
 
 /** The CSAM queue's own view clears the CSAM review flag for a moderator who holds that review; every
  *  other queue, and `/reports/image` (no `slug`), leaves the flag on. */
@@ -546,7 +549,7 @@ export async function removeImagesWithReports(form: FormData, event: RequestEven
   };
   const reportsByImage = await reportIdsByImage(reportIds);
   const csamBlocklistFailed: number[] = [];
-  const results = await mapLimit(imageIds, BULK_DB_CONCURRENCY, (imageId) =>
+  const results = await mapLimit(imageIds, BULK_REMOVE_CONCURRENCY, (imageId) =>
     blockImage({
       imageId,
       userId: locals.user.id,
