@@ -111,7 +111,7 @@ func (g *gdReplica) statements() string {
 // the key resolver, a replica that returns no row (so an admitted key ends in the visibility
 // statement's not-visible hand-back, which names the statement the viewer was read with), and the
 // caller limit counting log-only.
-func gdKeyServer(t *testing.T, reg *prometheus.Registry) (*Server, *gdReplica, *proxyRecorder, *testkit.Redis) {
+func gdKeyServer(t *testing.T, reg *prometheus.Registry) (*Server, *gdReplica, *proxyRecorder) {
 	t.Helper()
 	fx := generationDataCase(t, "offsite-a1111-cached")
 	s, _, up, _ := generationDataServer(t, reg, fx)
@@ -126,7 +126,7 @@ func gdKeyServer(t *testing.T, reg *prometheus.Registry) (*Server, *gdReplica, *
 		Count:   s.Metrics.CountTRPCCallerLimit,
 	}
 	t.Cleanup(s.CallerLimit.Wait)
-	return s, g, up, rd
+	return s, g, up
 }
 
 // gdKeyRequest is an API client's call: the key in the Authorization header, from origin ("" none).
@@ -189,7 +189,7 @@ func TestGenerationDataKeyViewer(t *testing.T) {
 		for _, origin := range []string{"https://site.example", ""} {
 			t.Run(c.name+"/origin="+origin, func(t *testing.T) {
 				reg := prometheus.NewRegistry()
-				s, g, up, _ := gdKeyServer(t, reg)
+				s, g, up := gdKeyServer(t, reg)
 				s.GenerationDataServeAPIKey = c.on
 				w := httptest.NewRecorder()
 				PublicMux(s).ServeHTTP(w, gdKeyRequest(t, c.key, origin))
@@ -228,7 +228,7 @@ func TestGenerationDataKeyViewer(t *testing.T) {
 // `bearer-last-used` hand-back (TestGenerationDataKeyViewer).
 func TestGenerationDataKeyLastUsedWrite(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	s, g, _, _ := gdKeyServer(t, reg)
+	s, g, _ := gdKeyServer(t, reg)
 	s.GenerationDataServeAPIKey = true
 	lw := &lastUsedRecorder{}
 	s.Resolver.APIKeys.LastUsed = lw
@@ -275,7 +275,7 @@ func TestGenerationDataOAuthKey(t *testing.T) {
 		for _, origin := range []string{"https://site.example", ""} {
 			t.Run(c.name+"/origin="+origin, func(t *testing.T) {
 				reg := prometheus.NewRegistry()
-				s, g, up, _ := gdKeyServer(t, reg)
+				s, g, up := gdKeyServer(t, reg)
 				s.GenerationDataServeAPIKey, s.GenerationDataServeOAuthKey = c.apiKey, c.oauth
 				s.Resolver.APIKeys.Primary = oauthRowDB(c.row)
 				aw := &auditWriter{}
