@@ -240,10 +240,7 @@ export async function postFeaturePageComment(
   await assertSubjectHeld(input.subject);
   let row: StoredCommentV3;
   try {
-    // The topic, the comment and its request row commit together. insertComment refuses a parent on
-    // another subject's thread (not found) and a locked thread or comment chain. The request row is
-    // unique per (userId, requestId): of two concurrent sends, the second waits on the first and
-    // rolls its own comment back.
+    // The request row is unique per (userId, requestId): a concurrent second send waits on the first.
     row = await writeNewComment({
       userId,
       section: (db) => upsertTopic(db, input.subject),

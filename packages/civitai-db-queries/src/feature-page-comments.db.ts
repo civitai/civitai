@@ -4,8 +4,8 @@ import { csamQueueHeldText } from '@civitai/shared/held-url';
 
 /**
  * Feature Pages comment reads and writes: the live read's visibility facts, author erasure, and the
- * request dedupe rows of the old mirror table. Every read joins "CommentV3" by primary
- * key: an "entityType" equality alone on "CommentV3" would scan the whole table.
+ * request dedupe rows. The visibility read joins "CommentV3" by primary key: an "entityType"
+ * equality alone on "CommentV3" would scan the whole table.
  */
 
 const rows = async <R>(db: Kysely<DB>, text: string, parameters: unknown[] = []) =>
@@ -35,8 +35,8 @@ export type FpVisibilityRow = {
 };
 
 /**
- * The live read's facts, from "CommentV3" itself: a comment with no mirror row is read like any
- * other. Ids that are not Feature Pages comments return no row.
+ * The live read's facts, from "CommentV3" itself. Ids that are not Feature Pages comments return
+ * no row.
  */
 export function readFpVisibility(db: Kysely<DB>, commentIds: number[]) {
   if (!commentIds.length) return Promise.resolve([] as FpVisibilityRow[]);

@@ -612,8 +612,8 @@ export const createReport = async ({
       throw throwBadRequestError('You cannot report your own text.');
   }
   await assertReportedPlacementIsOnEntity({ type, entityId: id, details: data.details });
-  // A Feature Pages comment's delete and edit read its open reports under lock, so a
-  // report on one is open or it is a new row, whoever files it.
+  // A Feature Pages comment's delete or edit may close its open reports meanwhile: fold only into
+  // one still Pending when written, so this report never lands on a closed one.
   const reportsFeaturePageComment =
     type === ReportEntity.CommentV3 && (await isFeaturePageComment(callerTx ?? dbWrite, id));
 
