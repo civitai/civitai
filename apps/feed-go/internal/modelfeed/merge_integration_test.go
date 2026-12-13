@@ -8,8 +8,8 @@ package modelfeed
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -207,21 +207,6 @@ func shape5Running(t *testing.T, pool *pgxpool.Pool) int {
 	return n
 }
 
-type outcomes struct {
-	mu  sync.Mutex
-	got []string
-}
-
-func (o *outcomes) observe(outcome string, _ time.Duration) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.got = append(o.got, outcome)
-}
-
-type on struct{}
-
-func (on) On() bool { return true }
-
 // The timeout: Postgres ends the statement (statement_timeout, not only the Go deadline), today's
 // page is served, and no backend is left running it. Revert controls, run by hand: without the
 // SET LOCAL the 57014 assertion fails; with the statement on the pool rather than the transaction,
@@ -249,9 +234,8 @@ func TestIntegrationMultiBaseMergeTimeout(t *testing.T) {
 	}
 	obs := &outcomes{}
 	d := &Deps{DB: pool, Tx: sleepBeginner{pool, "5"}, MultiBaseMerge: on{}, MultiBaseMergeTimeout: time.Millisecond, ObserveMultiBaseMerge: obs.observe}
-	run := &mergeRun{}
 	start := time.Now()
-	rows, err := pageRows(integtest.Ctx(t), d, &q, today, run)
+	rows, err := pageRows(integtest.Ctx(t), d, &q, today)
 	if err != nil {
 		t.Fatalf("pageRows: %v", err)
 	}
@@ -260,18 +244,19 @@ func TestIntegrationMultiBaseMergeTimeout(t *testing.T) {
 	}
 	integWant(t, "the fallback's page", integIDs(rows), wantToday)
 	integWant(t, "outcomes", obs.got, []string{"timeout"})
-	if !run.pinned {
-		t.Fatal("the request was not pinned to today's shape after a timeout")
-	}
 	time.Sleep(300 * time.Millisecond)
 	if n := shape5Running(t, pool); n != 0 {
 		t.Fatalf("%d backend(s) still running shape 5 300ms after the timeout", n)
 	}
-	// The next loop page takes today's shape without trying shape 5.
-	if _, err := pageRows(integtest.Ctx(t), d, &q, today, run); err != nil {
+	// The fallback page's cursor is today's: the next page takes today's shape without trying shape 5.
+	integSetCursor(&q, *rows[len(rows)-1].CursorID)
+	if today, err = q.Build(); err != nil {
 		t.Fatal(err)
 	}
-	integWant(t, "outcomes after the pin", obs.got, []string{"timeout", "skipped_pinned"})
+	if _, err := pageRows(integtest.Ctx(t), d, &q, today); err != nil {
+		t.Fatal(err)
+	}
+	integWant(t, "outcomes after the fallback", obs.got, []string{"timeout", "skipped_cursor"})
 }
 
 // The control: with a 10s timeout the same sleeping statement is found running, so the probe above can
@@ -288,7 +273,7 @@ func TestIntegrationMultiBaseMergeProbeSeesRunning(t *testing.T) {
 	d := &Deps{DB: pool, Tx: sleepBeginner{pool, "1"}, MultiBaseMerge: on{}, MultiBaseMergeTimeout: 10 * time.Second, ObserveMultiBaseMerge: obs.observe}
 	done := make(chan error, 1)
 	go func() {
-		_, err := pageRows(context.Background(), d, &q, today, &mergeRun{})
+		_, err := pageRows(context.Background(), d, &q, today)
 		done <- err
 	}()
 	time.Sleep(300 * time.Millisecond)
@@ -314,7 +299,7 @@ func TestIntegrationMultiBaseMergeSlowFallback(t *testing.T) {
 	}
 	obs := &outcomes{}
 	d := &Deps{DB: sleepDB{pool, "0.4"}, Tx: sleepBeginner{pool, "5"}, MultiBaseMerge: on{}, MultiBaseMergeTimeout: time.Millisecond, ObserveMultiBaseMerge: obs.observe}
-	rows, err := pageRows(integtest.Ctx(t), d, &q, today, &mergeRun{})
+	rows, err := pageRows(integtest.Ctx(t), d, &q, today)
 	if err != nil {
 		t.Fatalf("slow fallback: %v", err)
 	}
@@ -335,7 +320,7 @@ func TestIntegrationMultiBaseMergeErrorFallsBack(t *testing.T) {
 	}
 	obs := &outcomes{}
 	d := &Deps{DB: pool, Tx: sleepBeginner{pool, "'x'"}, MultiBaseMerge: on{}, ObserveMultiBaseMerge: obs.observe}
-	rows, err := pageRows(integtest.Ctx(t), d, &q, today, &mergeRun{})
+	rows, err := pageRows(integtest.Ctx(t), d, &q, today)
 	if err != nil {
 		t.Fatalf("error fallback: %v", err)
 	}
@@ -354,12 +339,10 @@ func (c countDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, 
 	return c.Querier.Query(ctx, sql, args...)
 }
 
-// A fallback after a served shape-5 page of the same loop ends the loop with no rows rather than run
-// today's shape: that page's cursor is a slice score, which today's shape would read as a whole-model
-// score and skip or repeat models (lead's decision). Serve then stops on the empty page and keeps the
-// served page's nextCursor; the /models client pages on nextCursor, not page length. Revert control:
-// without mergeRun.served the second call runs today's shape and returns its rows.
-func TestIntegrationMultiBaseMergeFallbackAfterServedEndsLoop(t *testing.T) {
+// A page of a shape-5 scroll never runs today's shape: its cursor is a slice score, which today's
+// shape would read as a whole-model score and skip or repeat models. Shape 5 failing on it is
+// errMergeCursorLost and the flag off an empty page; Serve ends the feed on both.
+func TestIntegrationMultiBaseMergeCursorNeverRunsToday(t *testing.T) {
 	pool := integtest.Postgres(t)
 	integSeedMerge(t, pool)
 	q := mergeQuery(0, "MergeA", "MergeB", "MergeC")
@@ -370,24 +353,107 @@ func TestIntegrationMultiBaseMergeFallbackAfterServedEndsLoop(t *testing.T) {
 	todaySent := 0
 	obs := &outcomes{}
 	d := &Deps{DB: countDB{pool, &todaySent}, Tx: pool, MultiBaseMerge: on{}, ObserveMultiBaseMerge: obs.observe}
-	run := &mergeRun{}
-	rows, err := pageRows(integtest.Ctx(t), d, &q, today, run)
+	rows, err := pageRows(integtest.Ctx(t), d, &q, today)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) == 0 {
-		t.Fatal("the served shape-5 page has no rows")
+	if len(rows) <= q.Take || !strings.HasPrefix(*rows[q.Take].CursorID, mergeCursorMark) {
+		t.Fatalf("the served shape-5 page has no marked next cursor: %d rows", len(rows))
+	}
+	integSetCursor(&q, *rows[q.Take].CursorID)
+	if today, err = q.Build(); err != nil {
+		t.Fatal(err)
 	}
 	d.Tx, d.MultiBaseMergeTimeout = sleepBeginner{pool, "5"}, time.Millisecond
-	rows, err = pageRows(integtest.Ctx(t), d, &q, today, run)
-	if err != nil {
-		t.Fatal(err)
+	rows, err = pageRows(integtest.Ctx(t), d, &q, today)
+	if !errors.Is(err, errMergeCursorLost) || len(rows) != 0 || todaySent != 0 {
+		t.Fatalf("timeout on a shape-5 cursor: %d rows, err %v, today's shape sent %d time(s); want 0, errMergeCursorLost, 0", len(rows), err, todaySent)
 	}
-	if len(rows) != 0 || todaySent != 0 {
-		t.Fatalf("fallback after a served page: %d rows, today's shape sent %d time(s); want 0 and 0", len(rows), todaySent)
+	d.MultiBaseMerge = nil
+	rows, err = pageRows(integtest.Ctx(t), d, &q, today)
+	if err != nil || len(rows) != 0 || todaySent != 0 {
+		t.Fatalf("flag off on a shape-5 cursor: %d rows, err %v, today's shape sent %d time(s); want 0, nil, 0", len(rows), err, todaySent)
 	}
-	integWant(t, "outcomes", obs.got, []string{"served", "timeout"})
-	if !run.pinned {
-		t.Fatal("not pinned after the fallback")
+	integWant(t, "outcomes", obs.got, []string{"served", "timeout", "skipped_flag_off"})
+}
+
+// integSetCursor sets q's cursor as servePage does from a request's.
+func integSetCursor(q *PageQuery, cursor string) { q.Cursor, q.MergeCursor = parsePageCursor(cursor) }
+
+// integScroll pages a scroll the way /models does, one request per page: page 1 with first, every
+// later page with rest, each request with the previous page's nextCursor.
+func integScroll(t *testing.T, first, rest *Deps) []int {
+	t.Helper()
+	q := mergeQuery(0, "MergeA", "MergeB", "MergeC")
+	var ids []int
+	for i := 0; i < 10; i++ {
+		d := rest
+		if i == 0 {
+			d = first
+		}
+		today, err := q.Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := pageRows(integtest.Ctx(t), d, &q, today)
+		if err != nil {
+			t.Fatalf("page %d: %v", i+1, err)
+		}
+		page := integIDs(rows)
+		if len(rows) <= q.Take {
+			return append(ids, page...)
+		}
+		ids = append(ids, page[:q.Take]...)
+		integSetCursor(&q, *rows[q.Take].CursorID)
+	}
+	t.Fatal("more than 10 pages")
+	return nil
+}
+
+// A scroll stays on the shape that started it when the next request would take the other one: the
+// flag turned off under a shape-5 scroll, or on under today's. What is
+// served is a prefix of the one-shape scroll, so no model twice and none skipped. ModelMetric's whole-model
+// hotScore is set to interleave with the slice scores, so a cursor read by the other shape lands mid
+// list.
+func TestIntegrationMultiBaseMergeCursorAcrossRequests(t *testing.T) {
+	pool := integtest.Postgres(t)
+	integSeedMerge(t, pool)
+	integtest.Exec(t, pool, `UPDATE "ModelMetric" SET "hotScore" = 110 - ("modelId" - 3140000) * 5 WHERE "modelId" BETWEEN 3140001 AND 3140013`)
+	shape5 := &Deps{DB: pool, Tx: pool, MultiBaseMerge: on{}}
+	off := &Deps{DB: pool, Tx: pool}
+	for _, c := range []struct {
+		name        string
+		first, rest *Deps
+	}{
+		{"shape 5, then the flag off", shape5, off},
+		{"the flag off, then on", off, shape5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			want := integScroll(t, c.first, c.first)
+			got := integScroll(t, c.first, c.rest)
+			seen := map[int]bool{}
+			dups := 0
+			for _, id := range got {
+				if seen[id] {
+					dups++
+				}
+				seen[id] = true
+			}
+			// Skipped: a model the one-shape scroll ranks above the last one served, never served.
+			skipped, last := 0, -1
+			for i, id := range want {
+				if len(got) > 0 && id == got[len(got)-1] {
+					last = i
+				}
+			}
+			for _, id := range want[:last+1] {
+				if !seen[id] {
+					skipped++
+				}
+			}
+			if len(got) > len(want) || !slices.Equal(got, want[:len(got)]) {
+				t.Fatalf("served %v against the one-shape scroll %v: %d duplicate(s), %d skipped", got, want, dups, skipped)
+			}
+		})
 	}
 }

@@ -20,7 +20,9 @@ import (
 type PageQuery struct {
 	Take   int
 	Cursor string
-	Sort   string
+	// MergeCursor: Cursor came from a shape-5 page (mergeCursorMark, stripped).
+	MergeCursor bool
+	Sort        string
 	// PeriodCutoff is `decreaseDate(new Date(), 1, period)` when the period filter applies; zero = none.
 	PeriodCutoff  time.Time
 	BrowsingLevel int
