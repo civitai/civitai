@@ -22,7 +22,7 @@ type mergeOutcomes struct {
 	got []string
 }
 
-func (o *mergeOutcomes) observe(outcome string, _ time.Duration) {
+func (o *mergeOutcomes) observe(outcome, _ string, _ time.Duration) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.got = append(o.got, outcome)

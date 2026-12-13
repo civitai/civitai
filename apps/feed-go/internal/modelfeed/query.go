@@ -24,8 +24,11 @@ type PageQuery struct {
 	MergeCursor bool
 	Sort        string
 	// PeriodCutoff is `decreaseDate(new Date(), 1, period)` when the period filter applies; zero = none.
-	PeriodCutoff  time.Time
-	BrowsingLevel int
+	PeriodCutoff time.Time
+	// Period and PeriodMode are the request's, for shape 5's failure line only (no statement reads
+	// them: PeriodCutoff carries the period).
+	Period, PeriodMode string
+	BrowsingLevel      int
 	// ViewerID is the session user (0 = signed out: bound as NULL, as Node binds `undefined`).
 	ViewerID int
 	// KeyUser: ViewerID is an API key's user read without the owner's view (Viewer.KeyUser):

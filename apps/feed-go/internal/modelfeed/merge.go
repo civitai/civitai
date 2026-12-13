@@ -3,6 +3,9 @@ package modelfeed
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -10,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
 
 // MultiBaseMergeFlag is the Flipt boolean that sends a multi-pick Hot page to shape 5
@@ -36,6 +41,32 @@ const multiBaseMergeTimeout = 250 * time.Millisecond
 // unmarked cursor (today's shape issued it), an input shape 5 does not take, a type it predictably
 // loses on (mergeTypes).
 var MultiBaseMergeOutcomes = []string{"served", "timeout", "error", "skipped_no_tx", "skipped_flag_off", "skipped_cursor", "skipped_input", "skipped_rare"}
+
+// MultiBaseMergeLegsNone is the legs label of the outcomes observed before the legs are known (the
+// skips through skipped_input).
+const MultiBaseMergeLegsNone = "n/a"
+
+// MultiBaseMergeLegs are the legs labels of the outcomes observed with legs (mergeLegsBucket).
+var MultiBaseMergeLegs = []string{"2-3", "4-10", "11-" + strconv.Itoa(maxMergeLegs)}
+
+// MultiBaseMergeWithLegs reports whether outcome is observed with a legs bucket (else
+// MultiBaseMergeLegsNone).
+func MultiBaseMergeWithLegs(outcome string) bool {
+	return outcome == "served" || outcome == "timeout" || outcome == "error" || outcome == "skipped_rare"
+}
+
+// mergeLegsBucket is the legs label of n legs (mergeLegs holds n to 2..maxMergeLegs).
+func mergeLegsBucket(n int) string {
+	switch {
+	case n >= 2 && n <= 3:
+		return MultiBaseMergeLegs[0]
+	case n >= 4 && n <= 10:
+		return MultiBaseMergeLegs[1]
+	case n >= 11 && n <= maxMergeLegs:
+		return MultiBaseMergeLegs[2]
+	}
+	return MultiBaseMergeLegsNone
+}
 
 // mergeCursorMark leads every nextCursor a shape-5 page issues. Shape 5's cursor is a slice's
 // hotScore and today's a whole model's, so the two shapes cannot continue each other's scroll; the
@@ -100,9 +131,10 @@ func multiBaseMerge(ctx context.Context, d *Deps, q *PageQuery) (rows []modelRow
 	if q.Sort != SortHot || len(q.BaseModels) < 2 {
 		return nil, false, nil
 	}
+	legsLabel := MultiBaseMergeLegsNone
 	observe := func(outcome string, took time.Duration) {
 		if d.ObserveMultiBaseMerge != nil {
-			d.ObserveMultiBaseMerge(outcome, took)
+			d.ObserveMultiBaseMerge(outcome, legsLabel, took)
 		}
 	}
 	// No transaction first, so the flag-off release check also proves Tx is wired.
@@ -124,6 +156,7 @@ func multiBaseMerge(ctx context.Context, d *Deps, q *PageQuery) (rows []modelRow
 		observe("skipped_input", 0)
 		return nil, false, nil
 	}
+	legsLabel = mergeLegsBucket(len(legs))
 	if !mergeTypesAllowed(q.Types) {
 		observe("skipped_rare", 0)
 		return nil, false, nil
@@ -131,10 +164,11 @@ func multiBaseMerge(ctx context.Context, d *Deps, q *PageQuery) (rows []modelRow
 	stmt, err := q.BuildMultiBaseMerge(legs)
 	if err != nil {
 		observe("error", 0)
+		logMergeFailure(ctx, d, q, legs, legsLabel, "error", "build", err, -1)
 		return nil, true, err
 	}
 	start := time.Now()
-	rows, err = runShape5(ctx, d, stmt)
+	rows, phase, err := runShape5(ctx, d, stmt)
 	took := time.Since(start)
 	if err != nil {
 		outcome := "error"
@@ -143,6 +177,7 @@ func multiBaseMerge(ctx context.Context, d *Deps, q *PageQuery) (rows []modelRow
 			outcome = "timeout"
 		}
 		observe(outcome, took)
+		logMergeFailure(ctx, d, q, legs, legsLabel, outcome, phase, err, took)
 		return nil, true, err
 	}
 	observe("served", took)
@@ -160,7 +195,8 @@ func multiBaseMerge(ctx context.Context, d *Deps, q *PageQuery) (rows []modelRow
 // A Go deadline alone would leave the backend running (pgx's default deadline handler sends no
 // cancel), so Postgres ends it; the context is only a backstop. On any error the transaction is rolled
 // back, and its connection released, before the caller runs today's shape on the pool.
-func runShape5(ctx context.Context, d *Deps, stmt SQL) ([]modelRow, error) {
+// phase is the step that failed: begin (a pool wait lands here), set_timeout, query or commit.
+func runShape5(ctx context.Context, d *Deps, stmt SQL) (rows []modelRow, phase string, err error) {
 	timeout := d.MultiBaseMergeTimeout
 	if timeout <= 0 {
 		timeout = multiBaseMergeTimeout
@@ -169,24 +205,82 @@ func runShape5(ctx context.Context, d *Deps, stmt SQL) ([]modelRow, error) {
 	defer cancel()
 	tx, err := d.Tx.BeginTx(bctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, err
+		return nil, "begin", err
 	}
-	var rows []modelRow
+	phase = "set_timeout"
 	_, err = tx.Exec(bctx, "SET LOCAL statement_timeout = '"+strconv.FormatInt(max(timeout.Milliseconds(), 1), 10)+"ms'")
 	if err == nil {
+		phase = "query"
 		var pgRows pgx.Rows
 		if pgRows, err = engagedmodels.Unprepared(tx).Query(bctx, stmt.Text, stmt.Args...); err == nil {
 			rows, err = scanModelRows(pgRows)
 		}
 	}
 	if err == nil {
+		phase = "commit"
 		err = tx.Commit(bctx)
 	}
 	if err != nil {
 		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		_ = tx.Rollback(rctx)
 		rcancel()
-		return nil, err
+		return nil, phase, err
 	}
-	return rows, nil
+	return rows, "", nil
+}
+
+// mergeLogSkip are the PageQuery fields a failure line never names in `inputs`: the viewer and the
+// cursor (never logged), and the ones it logs by value.
+var mergeLogSkip = map[string]bool{
+	"ViewerID": true, "IsModerator": true, "KeyUser": true, "Cursor": true, "MergeCursor": true, "Take": true,
+	"Sort": true, "BaseModels": true, "Types": true, "CheckpointType": true, "BrowsingLevel": true,
+	"Period": true, "PeriodMode": true, "PeriodCutoff": true,
+}
+
+// logMergeFailure writes a failed shape-5 page's line (Deps.LogMultiBaseMerge), unless the request
+// itself ended. took < 0: the statement never ran (no elapsedMs).
+func logMergeFailure(ctx context.Context, d *Deps, q *PageQuery, legs []string, legsLabel, outcome, phase string, err error, took time.Duration) {
+	if d.LogMultiBaseMerge == nil || ctx.Err() != nil {
+		return
+	}
+	d.LogMultiBaseMerge(ctx, outcome, legsLabel, func() []slog.Attr {
+		attrs := []slog.Attr{slog.String("outcome", outcome), slog.String("phase", phase), slog.String("errClass", fallback.Class(err))}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			attrs = append(attrs, slog.String("pgCode", pgErr.Code))
+		}
+		if took >= 0 {
+			attrs = append(attrs, slog.Int64("elapsedMs", took.Milliseconds()))
+		}
+		// The input takes any base-model string: only the table's names are written.
+		names := make([]string, len(legs))
+		for i, bm := range legs {
+			names[i] = "(other)"
+			if _, ok := generationTypes[bm]; ok {
+				names[i] = bm
+			} else if _, ok := gateEcosystems[bm]; ok {
+				names[i] = bm
+			}
+		}
+		return append(attrs, slog.Int("legs", len(legs)), slog.Any("baseModels", names), slog.Any("types", q.Types),
+			slog.String("checkpointType", q.CheckpointType), slog.Int("browsingLevel", browsing.OnlySelectable(q.BrowsingLevel)),
+			slog.String("sort", q.Sort), slog.String("period", q.Period), slog.String("periodMode", q.PeriodMode),
+			slog.Any("inputs", setPageInputs(q)), slog.Bool("signedIn", q.ViewerID != 0))
+	})
+}
+
+// setPageInputs names q's non-zero fields outside mergeLogSkip (names only, never values), sorted.
+func setPageInputs(q *PageQuery) []string {
+	v := reflect.ValueOf(q).Elem()
+	t := v.Type()
+	var names []string
+	for i := range t.NumField() {
+		f, fv := t.Field(i), v.Field(i)
+		if mergeLogSkip[f.Name] || fv.IsZero() || ((fv.Kind() == reflect.Slice || fv.Kind() == reflect.Map) && fv.Len() == 0) {
+			continue
+		}
+		names = append(names, f.Name)
+	}
+	slices.Sort(names)
+	return names
 }

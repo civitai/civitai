@@ -228,7 +228,7 @@ func TestIntegrationMultiBaseMergeTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = runShape5(integtest.Ctx(t), &Deps{Tx: sleepBeginner{pool, "5"}, MultiBaseMergeTimeout: time.Millisecond}, stmt)
+	_, _, err = runShape5(integtest.Ctx(t), &Deps{Tx: sleepBeginner{pool, "5"}, MultiBaseMergeTimeout: time.Millisecond}, stmt)
 	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "57014" {
 		t.Fatalf("shape 5 under a 1ms timeout: %v, want statement_timeout's 57014", err)
 	}

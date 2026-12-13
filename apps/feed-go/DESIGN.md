@@ -2135,6 +2135,15 @@ its last). No line is needed to see the rest: `feed_go_fallback_total` counts ev
 `feed_go_errors_total{feed_endpoint, mode, class}` (mode `serve` | `shadow` | `probe` | `proxy`) every
 error, rate-limited or not.
 
+These lines never carry the request input, with one exception: `multi-base-merge-failed`, one per failed
+shape-5 page (a statement timeout or other error, not a request that had already ended: the client left
+or its budget ran out), at the error rate per (outcome, legs label). It carries the pick on purpose, so
+the slow picks can be found. That means closed-set values and field names only, never free text or an
+id: the base models (any name outside the embedded base-model table is written `(other)`), the types,
+the checkpoint type, the selectable browsing level, the sort, the period and period mode, the names of
+the other set inputs, `signedIn`, the leg count, and the phase, error class, SQLSTATE and elapsed ms.
+`feed_go_multi_base_merge_seconds{outcome, legs}` counts every page.
+
 | Variable                          | Meaning                                                                                                                          |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `FEED_GO_FALLBACK_LOG_PER_MIN`    | Fallback lines per key per minute (default 0: none).                                                                             |

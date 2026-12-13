@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -148,8 +149,11 @@ type Deps struct {
 	MultiBaseMerge        Switch
 	MultiBaseMergeTimeout time.Duration
 	// ObserveMultiBaseMerge, when set, times each multi-pick Hot page by its MultiBaseMergeOutcomes
-	// outcome (feed_go_multi_base_merge_seconds; skips observe 0).
-	ObserveMultiBaseMerge func(outcome string, took time.Duration)
+	// outcome and legs label (feed_go_multi_base_merge_seconds; skips observe 0).
+	ObserveMultiBaseMerge func(outcome, legs string, took time.Duration)
+	// LogMultiBaseMerge, when set, writes a failed shape-5 page's line (server.EventLog.MultiBaseMerge,
+	// rate-limited per outcome and legs label); attrs is called only for a line it writes.
+	LogMultiBaseMerge func(ctx context.Context, outcome, legs string, attrs func() []slog.Attr)
 	// Primary is the primary database (Node's dbWrite), read only by a creator name (`username ||
 	// user`) the replica has no user for (FEED_GO_GETALL_SERVE_USERNAME_MISS sets it): a user there is
 	// the creator filter, none getModelsRaw's 404 (userNotFound, written by the server behind the same
@@ -697,6 +701,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	q.Cursor, q.MergeCursor = parsePageCursor(cursor)
 	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
 	q.KeyUser = viewer != nil && viewer.KeyUser
+	q.Period, q.PeriodMode = in.Period, in.PeriodMode
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
 	}

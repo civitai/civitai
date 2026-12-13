@@ -1321,6 +1321,8 @@ func run(log *slog.Logger) error {
 	}
 	// The model.getAll shadow shares the replica, the cache readers, the gallery settings and the
 	// addons; its own flags are mirrored by FEED_GO_* variables (DESIGN.md §15.3).
+	// One EventLog, so shape 5's failure line shares the server's limiter.
+	events := &server.EventLog{Log: log, FallbackPerMinute: cfg.FallbackLogPerMinute, ErrorPerMinute: cfg.ErrorLogPerMinute}
 	models := &modelfeed.Deps{
 		DB:      pool,
 		Sources: sources,
@@ -1386,6 +1388,7 @@ func run(log *slog.Logger) error {
 	// replica pool, its switch (nil without FLIPT_URL: off), and its outcomes.
 	models.Tx = pool
 	models.ObserveMultiBaseMerge = metrics.ObserveMultiBaseMerge
+	models.LogMultiBaseMerge = events.MultiBaseMerge
 	mergeSwitch, err := multiBaseMergeSwitch(ctx, cfg, log)
 	if err != nil {
 		return err
@@ -2055,7 +2058,7 @@ func run(log *slog.Logger) error {
 		RequestBudget:          cfg.RequestBudget,
 		// The pool's resolved ceiling (FEED_GO_DB_MAX_CONNS, the URL's pool_max_conns, or the default).
 		MaxInFlight: server.ResolveMaxInFlight(log, cfg.MaxInFlight, int(poolCfg.MaxConns)),
-		Events:      &server.EventLog{Log: log, FallbackPerMinute: cfg.FallbackLogPerMinute, ErrorPerMinute: cfg.ErrorLogPerMinute},
+		Events:      events,
 		// FEED_GO_EVAL_MODE (default off): hand-backs answer the stub, never the Node app.
 		EvalMode: cfg.Eval.Mode,
 	}
