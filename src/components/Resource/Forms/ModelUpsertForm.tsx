@@ -400,7 +400,7 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
   // from the moderator using the field itself. RHF's watch `type` cannot: once any field has had a
   // change event, `type: 'change'` stays in its form state and rides on every later setValue.
   const settingDerivedValue = useRef(false);
-  // The creator's own choice, which minor, an actual person and private override only while set.
+  // The creator's own sfwOnly choice, kept apart from the form value that derived writes overwrite.
   const ownSfwOnly = useRef(defaultValues.sfwOnly ?? false);
   const setDerivedValue: typeof form.setValue = (...args) => {
     settingDerivedValue.current = true;
