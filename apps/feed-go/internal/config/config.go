@@ -141,6 +141,17 @@ type Config struct {
 	// the host's owner on the visibility (their listable pending count, the ceiling their gallery accepts;
 	// DESIGN.md §25). Off, the owner is the `remix-visibility-owner` fallback.
 	RemixGalleryVisibilityServeOwner bool
+	// RemixCardsServePrefsMiss is FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS (default off): on the
+	// card summaries, a signed-in viewer whose hidden or blocked users the hidden-preferences hash does not
+	// hold is answered as Node's getCached answers them, through the hidden-preferences fill and its
+	// write-back (internal/hiddenprefs UserIDs; DESIGN.md §22, §27.5), instead of the
+	// `remix-gallery-hidden-prefs-miss` hand-back. On without HiddenPrefsFieldMissWriteBack, Load fails: the
+	// fill never runs alone (without the write-back nothing refills the hash).
+	RemixCardsServePrefsMiss bool
+	// RemixVisibilityServePrefsMiss is FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS (default
+	// off): RemixCardsServePrefsMiss for the visibility's blocked-by list (DESIGN.md §25), instead of
+	// the `remix-visibility-prefs-miss` hand-back. On without HiddenPrefsFieldMissWriteBack, Load fails.
+	RemixVisibilityServePrefsMiss bool
 	// RemixGalleryHostsWriteBack is FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK (default off): write a
 	// looked-up hosts-cache miss back as Node's fetch writes it (DESIGN.md §22.5). Off, a miss is
 	// answered from the replica and nothing is written.
@@ -897,6 +908,13 @@ type Config struct {
 	// AuthInternalToken is AUTH_INTERNAL_TOKEN (same var as the Node app, which presents it on the same
 	// call), read only with APIKeySessionHubFetch. Never logged: only whether it is set.
 	AuthInternalToken string
+	// ParityReplaySecret is the key of the signed key replays' proof (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS,
+	// server.ServeParity.KeyReplaySecret): FEED_GO_PARITY_REPLAY_SECRET, a secret only this service and the
+	// Node app hold, else AUTH_INTERNAL_TOKEN (the service credential both already hold). Read whatever
+	// other switches say (unlike AuthInternalToken), so turning off FEED_GO_APIKEY_SESSION_HUB_FETCH does not
+	// unset it. ParityReplaySecretSource names which one it came from ("" for neither). Never logged.
+	ParityReplaySecret       string
+	ParityReplaySecretSource string
 	// BearerLastUsedWrite is FEED_GO_BEARER_LAST_USED_WRITE (default off): make the hourly API-key
 	// `lastUsedAt` write the app makes (auth.APIKeys.LastUsed: its Redis claim, then the row update, fire
 	// and forget) and answer, instead of falling back (`bearer-last-used`). Needs FEED_GO_BEARER_AUTH
@@ -1179,6 +1197,8 @@ func Load() (*Config, error) {
 		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
 		RemixGalleryVisibilityReadTier:   boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER", false),
 		RemixGalleryVisibilityServeOwner: boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER", false),
+		RemixCardsServePrefsMiss:         boolEnv("FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS", false),
+		RemixVisibilityServePrefsMiss:    boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS", false),
 		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
 		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
 		ResourceSelectServeOfficialPin:   boolEnv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", false),
@@ -1362,6 +1382,7 @@ func Load() (*Config, error) {
 	c.RevocationMarkerCache = envSwitchOn(os.Getenv("SESSION_REVOCATION_CACHE"))
 	c.SessionHubFetch = boolEnv("FEED_GO_SESSION_HUB_FETCH", false)
 	c.AuthHubInternalURL = os.Getenv("AUTH_HUB_INTERNAL_URL")
+	c.ParityReplaySecret, c.ParityReplaySecretSource = ParityReplaySecret(os.Getenv)
 	if c.APIKeySessionHubFetch = boolEnv("FEED_GO_APIKEY_SESSION_HUB_FETCH", false); c.APIKeySessionHubFetch {
 		c.AuthInternalToken = os.Getenv("AUTH_INTERNAL_TOKEN")
 	}
@@ -1558,6 +1579,12 @@ func Load() (*Config, error) {
 	}
 	if c.HiddenPrefsFieldMissWriteBack && !c.HiddenPrefsServeFieldMiss {
 		return nil, errors.New("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK is on without FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS")
+	}
+	if c.RemixCardsServePrefsMiss && !c.HiddenPrefsFieldMissWriteBack {
+		return nil, errors.New("FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS is on without FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK")
+	}
+	if c.RemixVisibilityServePrefsMiss && !c.HiddenPrefsFieldMissWriteBack {
+		return nil, errors.New("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS is on without FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK")
 	}
 	if c.BearerLastUsedWrite && !c.BearerAuth {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH")
@@ -2090,4 +2117,15 @@ func (c *Config) ValidateV1ImagesUsernameMiss(primaryOpen bool) error {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
 	}
 	return nil
+}
+
+// ParityReplaySecret is the signed key replays' key from getenv: FEED_GO_PARITY_REPLAY_SECRET when it is
+// set (not blank), else AUTH_INTERNAL_TOKEN, else none; and the name it came from ("" for none).
+func ParityReplaySecret(getenv func(string) string) (secret, source string) {
+	for _, name := range []string{"FEED_GO_PARITY_REPLAY_SECRET", "AUTH_INTERNAL_TOKEN"} {
+		if v := getenv(name); strings.TrimSpace(v) != "" {
+			return v, name
+		}
+	}
+	return "", ""
 }

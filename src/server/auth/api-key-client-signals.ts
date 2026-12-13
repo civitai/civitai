@@ -3,6 +3,7 @@ import { recordApiKeyClientAccount } from './api-key-client-accounts';
 import { recordPersonalKeyAuth } from './personal-key-auth-metrics';
 import { checkApiKeyFromRejectedClient } from './privileged-route-rejections';
 import type { RequestBearerCredential } from './request-bearer-token';
+import { isAuthenticatedParityReplay } from './feed-go-parity-replay-auth';
 
 /** The fields of a bearer session (`getSessionFromBearerToken`) this hook reads. */
 type BearerSessionLike = {
@@ -32,6 +33,10 @@ export function recordPersonalApiKeyAuthentication(
   session: BearerSessionLike,
   credential?: RequestBearerCredential
 ): void {
+  // An authenticated feed-go parity replay (feed-go-parity-replay-auth.ts) records no signal: a record of
+  // the sampled replays alone would be partial and misleading (feed-go records the requests it serves
+  // only with FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL, which production leaves off).
+  if (isAuthenticatedParityReplay(req)) return;
   if (
     !session?.user ||
     session.apiKeyType !== ApiKeyType.User ||

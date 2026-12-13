@@ -544,6 +544,23 @@ func remixHostsWriter(cfg *config.Config, cache redis.UniversalClient) redis.Uni
 	return cache
 }
 
+// remixPrefsFill is a remix-gallery route's hidden-preferences fill (remixgallery.Deps.HiddenFill,
+// BlockedByFill) with its switch on, else nil: the hidden-preferences route's own dependencies (the same
+// cache, replica, primary and bounded write-back client: one fill, one write-back), the fill on, each
+// outcome counted under endpoint. config.Load refuses either switch without
+// FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK, so the write-back is wired wherever it can be (never in eval
+// mode or with a frozen clock: hiddenPrefsWritesBack). A block-list miss with the primary pool not opened
+// still hands back.
+func remixPrefsFill(on bool, base *hiddenprefs.Deps, metrics *server.Metrics, endpoint string) *hiddenprefs.Deps {
+	if !on {
+		return nil
+	}
+	d := *base
+	d.FillMisses = true
+	d.Observe, d.ObserveFillLatency = metrics.HiddenPrefsFillObservers(endpoint)
+	return &d
+}
+
 // remixVisibilityTierKey is the key the remix-gallery visibility reads the owner's cap tier under:
 // TIER_METADATA_KEY as config reads it with FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER on, else ""
 // (no tier read: an answer the tier would change is handed back).
@@ -1402,6 +1419,9 @@ func run(log *slog.Logger) error {
 	if err := mc.ValidateOrigin(); err != nil {
 		return err
 	}
+	if err := mc.ValidateModelVersionsParityKeys(cfg.ParityReplaySecret); err != nil {
+		return err
+	}
 	if err := cfg.ValidateInfiniteUsernameMiss(opensPrimary(cfg)); err != nil {
 		return err
 	}
@@ -1641,6 +1661,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		log.Info("user.checkNotifications unconfigured", "reason", err.Error())
 	}
+	// hiddenPreferences.getHidden's cache read and field-miss fill (FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS,
+	// FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK), also the remix gallery's fill (remixPrefsFill).
+	hiddenPrefs := &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix,
+		FillMisses: cfg.HiddenPrefsServeFieldMiss, Replica: pool, Primary: primary,
+		WriteBack: hiddenPrefsWriter != nil, Writer: hiddenPrefsWriter,
+		Observe: metrics.ObserveHiddenPrefsFill, ObserveFillLatency: metrics.ObserveHiddenPrefsFillLatency}
 	srv := &server.Server{
 		Version:          version,
 		Resolver:         resolver,
@@ -1652,8 +1678,8 @@ func run(log *slog.Logger) error {
 			ServeUserCollections: cfg.HomeBlockServeUserCollections,
 			ServeCosmeticShop:    cfg.HomeBlockServeCosmeticShop},
 		ServeHomeBlock: cfg.ServeHomeBlock,
-		// placement.getRemixGalleryCardSummaries reads the replica and the cache cluster, never writes
-		// either (the hosts negative cache and the viewer's hidden-preferences hash, read only).
+		// placement.getRemixGalleryCardSummaries reads the replica and the cache cluster; it writes the cache
+		// only behind a switch (the hosts cache's and the hidden-preferences hash's write-backs, below).
 		RemixGallery: &remixgallery.Deps{
 			Replica: pool,
 			// placement.getRemixGalleryVisibility's target, space and subscription reads, which Node
@@ -1663,6 +1689,11 @@ func run(log *slog.Logger) error {
 			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			// The visibility's host check reads the viewer's blocked-by list (amIBlockedByUser).
 			BlockedBy: &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			// FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS / _VISIBILITY_SERVE_PREFS_MISS: a viewer's hidden
+			// or blocked users the hash does not hold filled as Node's getCached fills them, by the
+			// hidden-preferences fill and its write-back (nil: handed back).
+			HiddenFill:    remixPrefsFill(cfg.RemixCardsServePrefsMiss, hiddenPrefs, metrics, server.EndpointRemixCards),
+			BlockedByFill: remixPrefsFill(cfg.RemixVisibilityServePrefsMiss, hiddenPrefs, metrics, server.EndpointRemixVisibility),
 			// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK: a looked-up miss written back as Node writes it.
 			HostsWriter: remixHostsWriter(cfg, cache),
 			// FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER: the space owner's cap tier read under
@@ -1789,10 +1820,7 @@ func run(log *slog.Logger) error {
 		// and the primary for the block lists (nil when it is not opened: such a miss still hands back);
 		// nothing is written. FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK writes those fields back into the
 		// hash, through a lease, on its own bounded client (never in eval mode or with a frozen clock).
-		HiddenPrefs: &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix,
-			FillMisses: cfg.HiddenPrefsServeFieldMiss, Replica: pool, Primary: primary,
-			WriteBack: hiddenPrefsWriter != nil, Writer: hiddenPrefsWriter,
-			Observe: metrics.ObserveHiddenPrefsFill, ObserveFillLatency: metrics.ObserveHiddenPrefsFillLatency},
+		HiddenPrefs:         hiddenPrefs,
 		HiddenPrefsServeSSR: cfg.HiddenPrefsServeSSR,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
@@ -2093,6 +2121,12 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("serve-side parity, /api/v1/images", "FEED_GO_SERVE_PARITY_V1_IMAGES", mc.ParityImages,
 		"on", srv.Parity != nil && srv.Parity.V1ImagesUpstream != nil)
+	// The model-versions route's API-key answers, replayed signed (never the secret itself in a log).
+	if srv.Parity != nil && mc.ModelVersionsParityKeys {
+		srv.Parity.V1ModelVersionsKeys, srv.Parity.KeyReplaySecret = true, cfg.ParityReplaySecret
+	}
+	log.Info("serve-side parity, model-versions API keys", "FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS", mc.ModelVersionsParityKeys,
+		"on", srv.Parity != nil && srv.Parity.V1ModelVersionsKeys, "secret_from", cfg.ParityReplaySecretSource)
 
 	// The failed-API-key-authentication throttle, behind the app's Flipt flag (before PublicMux, which
 	// puts it in front of every public route).
@@ -2162,7 +2196,9 @@ func run(log *slog.Logger) error {
 		"FEED_GO_USER_CREATOR_SERVE_USERNAME", cfg.UserCreatorServeUsername)
 	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR,
 		"FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", cfg.HiddenPrefsServeFieldMiss, "block_list_fill_primary", primary != nil,
-		"FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", cfg.HiddenPrefsFieldMissWriteBack, "writeback_active", hiddenPrefsWritesBack(cfg))
+		"FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", cfg.HiddenPrefsFieldMissWriteBack, "writeback_active", hiddenPrefsWritesBack(cfg),
+		"FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS", cfg.RemixCardsServePrefsMiss,
+		"FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS", cfg.RemixVisibilityServePrefsMiss)
 	log.Info("public model.getActiveSales", "FEED_GO_SERVE_ACTIVE_SALES", cfg.ServeActiveSales)
 	log.Info("public storyline.getForPosts", "FEED_GO_SERVE_STORYLINE_POSTS", cfg.ServeStorylinePosts,
 		"storylines_flag_read", storylinesFlag != nil)

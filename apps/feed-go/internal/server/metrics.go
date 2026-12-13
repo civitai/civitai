@@ -50,6 +50,10 @@ type Metrics struct {
 	// ServeParity counts the serve-side parity sampler's replays by outcome (feed_go_serve_parity_total:
 	// endpoint, outcome: ServeParityOutcomes).
 	ServeParity *prometheus.CounterVec
+	// ServeParitySigned counts the signed key replays among them (feed_go_serve_parity_signed_total:
+	// endpoint, outcome), so a soak can show API-key callers were replayed and compared
+	// (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS). Every signed replay is in ServeParity too.
+	ServeParitySigned *prometheus.CounterVec
 
 	// ShadowViewer counts the body comparison results of the endpoints whose answer reports a viewer
 	// class (model-associated: modelfeed.ViewerClasses; the tRPC feeds: FeedViewerClasses), so a serve
@@ -142,9 +146,9 @@ type Metrics struct {
 	// (feed_go_personal_lead_timeout_total: feed_endpoint model-getall), seeded.
 	PersonalLeadTimeout *prometheus.CounterVec
 	// HiddenPrefsFill counts the hidden-preferences fields read from the database on a hash miss
-	// (feed_go_hidden_prefs_fill_total: feed_endpoint hidden-prefs, field, outcome; hiddenprefs.Fields x hiddenprefs.FillOutcomes),
-	// seeded. HiddenPrefsFillDuration times each request's fill reads (feed_go_hidden_prefs_fill_seconds:
-	// feed_endpoint hidden-prefs, outcome filled | failed), seeded.
+	// (feed_go_hidden_prefs_fill_total: feed_endpoint hidden-prefs, field, outcome; hiddenprefs.Fields x hiddenprefs.FillOutcomes;
+	// and the remix-gallery routes' fills, remixPrefsFillFields), seeded. HiddenPrefsFillDuration times each
+	// request's fill reads (feed_go_hidden_prefs_fill_seconds: feed_endpoint, outcome filled | failed), seeded.
 	HiddenPrefsFill         *prometheus.CounterVec
 	HiddenPrefsFillDuration *prometheus.HistogramVec
 	// UserCreatorFill counts user.getCreator's database lookups (feed_go_user_creator_fill_total:
@@ -356,6 +360,22 @@ func (m *Metrics) ObserveHiddenPrefsFillLatency(outcome string, took time.Durati
 	m.HiddenPrefsFillDuration.WithLabelValues(EndpointHiddenPrefs, outcome).Observe(took.Seconds())
 }
 
+// HiddenPrefsFillObservers are hiddenprefs.Deps.Observe and ObserveFillLatency for another route's use of
+// the fill (the remix gallery's: EndpointRemixCards, EndpointRemixVisibility), counted under its endpoint.
+func (m *Metrics) HiddenPrefsFillObservers(endpoint string) (func(field, outcome string), func(outcome string, took time.Duration)) {
+	return func(field, outcome string) {
+			m.HiddenPrefsFill.WithLabelValues(endpoint, field, outcome).Inc()
+		}, func(outcome string, took time.Duration) {
+			m.HiddenPrefsFillDuration.WithLabelValues(endpoint, outcome).Observe(took.Seconds())
+		}
+}
+
+// remixPrefsFillFields are the hidden-preferences fields each remix-gallery route fills (seeded).
+var remixPrefsFillFields = map[string][]string{
+	EndpointRemixCards:      {hiddenprefs.FieldHiddenUsers, hiddenprefs.FieldBlockedByUsers, hiddenprefs.FieldBlockedUsers},
+	EndpointRemixVisibility: {hiddenprefs.FieldBlockedByUsers},
+}
+
 // ObserveUserCreatorFill is usercreator.Deps.Observe.
 func (m *Metrics) ObserveUserCreatorFill(lookup, outcome string) {
 	m.UserCreatorFill.WithLabelValues(EndpointUserCreator, lookup, outcome).Inc()
@@ -544,6 +564,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		ServeParity: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_serve_parity_total",
 			Help: "Serve-side parity replays (a served answer re-asked of the Node app after the response), by outcome: compared, dropped_queue, skipped_bulkhead, skipped_credential, skipped_closing, upstream_error, upstream_status, timeout, bad_body, node_not_found (remix-gallery-visibility: Node answered NOT_FOUND where Go served).",
+		}, []string{EndpointLabel, "outcome"}),
+		ServeParitySigned: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_serve_parity_signed_total",
+			Help: "The signed API-key replays among feed_go_serve_parity_total (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS), by the same outcome.",
 		}, []string{EndpointLabel, "outcome"}),
 		ShadowResponseViewer: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_shadow_response_viewer_total",
@@ -908,6 +932,16 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	for _, o := range []string{hiddenprefs.FillFilled, hiddenprefs.FillFailed} {
 		m.HiddenPrefsFillDuration.WithLabelValues(EndpointHiddenPrefs, o)
 	}
+	for ep, fields := range remixPrefsFillFields {
+		for _, f := range fields {
+			for _, o := range hiddenprefs.FillOutcomes {
+				m.HiddenPrefsFill.WithLabelValues(ep, f, o)
+			}
+		}
+		for _, o := range []string{hiddenprefs.FillFilled, hiddenprefs.FillFailed} {
+			m.HiddenPrefsFillDuration.WithLabelValues(ep, o)
+		}
+	}
 	for _, o := range usercreator.FillOutcomes {
 		m.UserCreatorFill.WithLabelValues(EndpointUserCreator, usercreator.LookupCacheMiss, o)
 	}
@@ -935,7 +969,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}
 	}
 	reg.MustRegister(m.ShadowViewer, m.ShadowResponseViewer)
-	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
+	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.ServeParitySigned, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,

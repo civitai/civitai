@@ -7332,7 +7332,7 @@ client that reads it (`TRPC_WRITE_DEVALUE`).
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`        | the gates every public tRPC route shares (a verified crawler's cap and cache policy are not modelled)                                                                                                       |
 | `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned` | viewers this port does not answer yet                                                                                                                                                                       |
 | `remix-gallery-flag-unknown`                                               | a storylines flag that could not be read (no `FLIPT_URL`, or a failed read): Node evaluates it, falling back to its static availability when Flipt is down                                                  |
-| `remix-gallery-hidden-prefs-miss`, `remix-gallery-hidden-prefs-failed`     | a signed-in viewer's hidden or blocked users not cached (Node reads the database and fills the hash), or unreadable; read only where Node reads them                                                        |
+| `remix-gallery-hidden-prefs-miss`, `remix-gallery-hidden-prefs-failed`     | a signed-in viewer's hidden or blocked users not cached (Node reads the database and fills the hash), or unreadable; read only where Node reads them. With `FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS` (§27.6) a miss is filled instead, and is this hand-back only for a block list with the primary pool not opened; the fill's own `hidden-prefs-fill-failed` and `hidden-prefs-shape` stand |
 | `remix-gallery-excluded-cap`                                               | more than 30 000 excluded ids, where Node's cap could drop some                                                                                                                                             |
 | `remix-gallery-previews`                                                   | a previews column that is not the array of `{url, type, nsfwLevel}` the statement builds                                                                                                                    |
 | `remix-gallery-value`                                                      | a string holding U+2028 / U+2029 (JSON.stringify writes them otherwise than the writer here)                                                                                                                |
@@ -7346,6 +7346,10 @@ route as it reaches Node. Every env name of this route starts `FEED_GO_REMIX_GAL
 slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
 `remix-gallery-cards` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's
 Go transport (per-procedure flag) or the ingress routes the procedure here; nothing in this change does.
+`FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS` (default off; refused without
+`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`): a viewer's hidden or blocked users the hash does not hold
+are filled and written back by the hidden-preferences fill (§27.6) instead of the
+`remix-gallery-hidden-prefs-miss` hand-back.
 
 ### 22.4 Parity evidence and known divergences
 
@@ -7677,7 +7681,7 @@ shown; Node reads it for every caller whenever the space has free slots.
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`        | the gates every public tRPC route shares                                                                                                                                                                                                                                                                                                                             |
 | `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned` | viewers this port does not answer yet                                                                                                                                                                                                                                                                                                                                |
 | `remix-visibility-host-not-visible`                                        | the router's host check, as far as this port shows it: no row from the visibility statement (unpublished, unscanned, held, Private to another user, blocked, owner-only, a song, ...), the host's owner blocked the viewer, a block marker, or a rating outside the request's domain cap (PG signed out, PG/PG-13 signed in on green, PG for a request with no Host) |
-| `remix-visibility-prefs-miss`, `remix-visibility-prefs-unread`             | a signed-in viewer's blocked-by list is not cached (Node reads the database and fills it), or could not be read                                                                                                                                                                                                                                                      |
+| `remix-visibility-prefs-miss`, `remix-visibility-prefs-unread`             | a signed-in viewer's blocked-by list is not cached (Node reads the database and fills it), or could not be read. With `FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS` (§27.6) a miss is filled from the primary instead (this hand-back only with the primary pool not opened; the fill's `hidden-prefs-fill-failed` and `hidden-prefs-shape` stand) |
 | `remix-visibility-owner`                                                   | the host's owner (known from the host check's row) with `FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER` off (the default)                                                                                                                                                                                                                                             |
 | `remix-visibility-owner-blocked-host`                                      | the owner, with it on, of a host carrying a block marker (`ownerMediaAllowed` lets them through an exempt block only, not modelled)                                                                                                                                                                                                                                  |
 | `remix-visibility-viewer-pending`                                          | a viewer with a pending submission to the host: the rows (dates, queue images) are not modelled                                                                                                                                                                                                                                                                      |
@@ -7706,6 +7710,10 @@ skips it. The fixtures `signed-in-owner-viewer`, `signed-in-owner-minor-host` an
 serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
 `remix-gallery-visibility` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web
 client's Go transport or the ingress routes the procedure here; nothing in this change does.
+`FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS` (default off; refused without
+`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`): a non-owner viewer's blocked-by list the hash does not hold
+is filled and written back by the hidden-preferences fill (§27.6) instead of the
+`remix-visibility-prefs-miss` hand-back; the owner's is never read, as `amIBlockedByUser` does not.
 
 ### 25.4 Parity evidence and known divergences
 
@@ -8132,6 +8140,36 @@ the release of its own lease only, several fields at once, and the Go side's arg
 release after a failed write and after a lease EVAL that ran though the client gave up.
 `TestWriteBackClientHonoursItsBound` holds the write-back client to its bound against a cache that
 never answers (the shared client, as control, takes its read timeout).
+
+### 27.6 The remix gallery's lists (`FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS`, `FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS`, default off)
+
+The card summaries read three fields of the same hash (`getViewerExcludedIds`: `hidden-users-5`,
+`blocked-by-users-2`, `blocked-users-2`, each `getCached`), the visibility's host check one
+(`amIBlockedByUser`: `blocked-by-users-2`). Each route reads them with `modelfeed.PackedHiddenPrefs` and,
+on a miss, hands back (`remix-gallery-hidden-prefs-miss`, `remix-visibility-prefs-miss`). With its switch on,
+a miss is answered by `hiddenprefs.UserIDs`: the hash read again (one HGETALL), only the route's fields
+classified as §27.5 classifies them (absent, empty, null or not unpacking: missing; anything but an array of
+objects with a safe-integer `id`: `hidden-prefs-shape`), and each missing one filled by the same fill and
+write-back (`Deps.fill`: the hidden users from the replica, the block lists from the primary, the lease,
+Node's bytes). No other field is read or filled (`getCached` fills only its own). A block list with the
+primary pool not opened stays the route's own miss, an unreadable hash its own `-failed` / `-unread`.
+
+One implementation, one set of dependencies: each route's fill is a copy of the hidden-preferences
+route's `hiddenprefs.Deps` (the same cache, pools and bounded write-back client) with the fill on and its
+outcomes counted under the route (`feed_go_hidden_prefs_fill_total{feed_endpoint="remix-gallery-cards"|
+"remix-gallery-visibility"}`, `feed_go_hidden_prefs_fill_seconds`). Load refuses either switch without
+`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK` (which needs `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS`): the fill
+never runs alone.
+
+Parity: `gen-remix-gallery.mjs` (`signed-in-hidden-users-miss`, `signed-in-block-lists-miss`,
+`signed-in-prefs-hash-absent`) and `gen-remix-visibility.mjs` (`signed-in-blocked-by-miss`,
+`signed-in-blocked-by-miss-empty`, `signed-in-blocked-by-miss-owner-blocked-viewer`) record, per missing
+list, Node's statement (text, values, pool), its rows and the value it writes back; the two Node golden tests
+run the real service and router over them with only the database and cache mocked and require the same
+fills and writes. `TestRemixCardsGolden` and `TestRemixVisibilityGolden` require this port's bytes, each
+fill once on Node's pool by Node's statement, the written field byte for byte and every other field
+untouched; `TestRemixCardsGoldenPrefsMissHandsBack` and `TestRemixVisibilityGoldenPrefsMissHandsBack` the
+hand-back with the switch off and with no primary pool.
 
 ## 28. `model.getActiveSales` (tRPC; served only behind `FEED_GO_SERVE_ACTIVE_SALES`, default off)
 
@@ -9410,3 +9448,51 @@ handler over every case, `internal/v1models/modelversion_golden_test.go` this po
 
 `FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD` (default off) answers a method other than GET with the
 wrapper's preflight 200 or 405, as `FEED_GO_V1_MODELS_ANSWER_METHOD` does for the list (`v1Method`).
+
+### 37.6 Key callers in the parity replay (`FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS`, default off)
+
+The serve-side replay (§37.3) skips every request carrying an API credential (`skipped_credential`),
+so a soak of this route would hold only signed-out answers to Node's. With the switch on, a served
+answer to an API-key request (an Authorization line or a `?token=`) is replayed with that credential,
+as the request carried it, and compared into the same serve-parity series; each such replay is also
+counted in `feed_go_serve_parity_signed_total{feed_endpoint, outcome}`. A session cookie is no API
+credential: its answers are replayed already, as every cookie answer is.
+
+The replay is a copy of a request already answered, so it must not do that request's per-key
+bookkeeping in the Node app a second time. It carries `X-Feed-Go-Parity-Replay-Auth:
+v2.<unix seconds>.<hex>`, HMAC-SHA256 under the replay key of
+`feed-go-parity-replay:v2\n<seconds>\n<METHOD>\n<Host>\n<request URI>\n<hex SHA-256 of the
+Authorization value>` (`signReplay`). The key is `FEED_GO_PARITY_REPLAY_SECRET` (a secret only the two
+services hold), else `AUTH_INTERNAL_TOKEN` (`config.ParityReplaySecret`, read whatever the hub-fetch
+switch says); only the MAC is sent. The proof stands for one request: another key, host, path, query
+or method does not verify. Only this service's own replay carries one: it rides the replay's context
+(`WithReplayProof`) and the fallback proxy sets it from there, and removes a client's own header from
+every request it forwards (hand-backs and replays alike).
+
+The Node app (`src/server/auth/feed-go-parity-replay-auth.ts`) honours it only beside the plain
+replay marker, only on `GET /api/v1/model-versions/<digits>`, only within 5 s either side of its own
+clock (`REPLAY_AUTH_MAX_SKEW_SECONDS`, `ReplayProofMaxSkew`: the proof is made just before the send and
+checked on receipt, so the window covers only NTP clock difference and one in-cluster hop), compared in
+constant time, and counts every verdict on a request carrying the marker in
+`civitai_app_feed_go_parity_replay_verify_total{result}` (accepted, absent, malformed, wrong_route,
+stale, bad_mac, no_secret). For an accepted proof, and that request only, it skips:
+
+- the failed-key throttle (`api-key-auth-throttle.ts` `decide`): no cooldown read, no decision count,
+  no 429, and so no key-miss failure count. This service applies the same throttle, on the same keys,
+  to the request it served;
+- the `lastUsedAt` claim and write (`skipLastUsedWrite`): the served request either had no write due
+  (a due one is handed back, `bearer-last-used`) or this service wrote it
+  (`FEED_GO_BEARER_LAST_USED_WRITE`);
+- the API-key client signals and the personal-key metrics: not because this service recorded them
+  (only with `FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL`), but because signals of the sampled replays alone
+  would be a partial, misleading record.
+
+It does NOT skip the `rest-scope-decision` log: this service writes no such line, so the replay's is
+the sampled request's only one. Anything else (no proof, a forged, stale or misdirected one, a proof
+made for another key, another route or method, no key configured) is an ordinary request, bookkept as
+before. What a replay still does in the Node app: idempotent read-through cache fills, the per-route
+Prometheus count under `parity_replay="true"`, the scope-decision log, and failure-path logs.
+
+Startup refuses the switch with no replay key (`ValidateModelVersionsParityKeys`). If a proxy between
+the services rewrote the host, path or query (or `FEED_GO_V1_FALLBACK_URL` carried a base path) the
+proof would not verify, and the replay would be bookkept as any request (the fail-safe direction).
