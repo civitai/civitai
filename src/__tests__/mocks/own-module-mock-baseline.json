@@ -1028,7 +1028,7 @@
   "src/server/__tests__/blocks/resource-intent.endpoint.test.ts": 5,
   "src/server/__tests__/by-hash-ids-endpoint.test.ts": 1,
   "src/server/__tests__/by-hash-single-endpoint.test.ts": 3,
-  "src/server/__tests__/challenge-text-query-guard.router.test.ts": 6,
+  "src/server/__tests__/challenge-text-query-guard.router.test.ts": 5,
   "src/server/__tests__/chat-completion-scan-endpoint.test.ts": 2,
   "src/server/__tests__/clickup-webhook-endpoint.test.ts": 1,
   "src/server/__tests__/cosmetic-pack-conservation.test.ts": 2,

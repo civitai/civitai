@@ -1,140 +1,202 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServerSideHelpers } from '@trpc/react-query/server';
+import { initTRPC } from '@trpc/server';
+import superjson from 'superjson';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
 
 /**
  * Which generation-data query `/images/[imageId]` (and its page-data endpoint) prefetches, and through
- * what: `image.getGenerationData` always goes through the SSR prefetch via feed-go
- * (`prefetchGenerationDataForSsr`, default off: exactly the helper's `prefetch`), which decides itself
- * whether feed-go is asked (flag, viewer); `image.getPublicProcessData` (a signed-out viewer under
- * `generationDataRequiresLogin`) never does. The order the four prefetches start in is the page's
- * `trpcState` order, and a served answer's input gets the procedure middleware's in-place effect.
+ * what, end to end through the process's SSR prefetch via feed-go (`FEED_GO_SHADOW_URL` set, the
+ * `feed-go-ssr-prefetch-generation-data` flag on, feed-go's answer faked at `fetch`):
+ *
+ *  - a signed-in non-moderator page asks feed-go's `image.getGenerationData` serve endpoint with its own
+ *    viewer, and a served answer is seeded with the procedure middleware's in-place effect on its
+ *    input (the query key the real resolver's run would leave);
+ *  - a signed-out page under `generationDataRequiresLogin` prefetches `image.getPublicProcessData`, and
+ *    never asks feed-go;
+ *  - the four prefetches dehydrate in the page's `trpcState` order.
+ *
+ * Only the flag evaluator (a boundary module) and `fetch` are faked; the procedures are a stand-in
+ * router behind the real server-side helpers.
  */
 
-const calls = vi.hoisted(() => ({ order: [] as string[] }));
-const wrapper = vi.hoisted(() => ({
-  generationData: vi.fn(async (_args: Record<string, unknown>) => undefined),
-  hidden: vi.fn(async () => undefined),
-}));
-vi.mock('~/server/trpc/feed-go-ssr-prefetch', () => ({
-  prefetchGenerationDataForSsr: (args: Record<string, unknown>) => {
-    calls.order.push('image.getGenerationData (feed-go wrapper)');
-    return wrapper.generationData(args);
-  },
-  prefetchHiddenPreferencesForSsr: () => {
-    calls.order.push('hiddenPreferences.getHidden');
-    return wrapper.hidden();
-  },
-}));
+const FLAG = 'feed-go-ssr-prefetch-generation-data';
+const flags = vi.hoisted(() => ({ on: new Set<string>() }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof FliptClient>();
+  return { ...actual, isFliptSync: (flag: string) => flags.on.has(flag) };
+});
 
 const { startImageDetailPageData, applyImageDetailInputEffect } = await import(
   '~/server/page-data/image-detail'
 );
+const { resetFeedGoSsrPrefetchForTests } = await import('~/server/trpc/feed-go-ssr-prefetch');
 
-function fakeSsg() {
-  const spy = (name: string) =>
-    vi.fn(async () => {
-      calls.order.push(name);
-      return null;
+const resolved: string[] = [];
+const genData = () => ({ type: 'image', onSite: false, meta: { prompt: 'p' }, resources: [] });
+const t = initTRPC.create({ transformer: superjson });
+const q = <T>(name: string, value: () => T) =>
+  t.procedure
+    .input((raw: unknown) => raw as Record<string, unknown>)
+    .query(() => {
+      resolved.push(name);
+      return value();
     });
-  return {
-    image: {
-      get: { fetch: spy('image.get') },
-      getContestCollectionDetails: { fetch: spy('image.getContestCollectionDetails') },
-      getPublicProcessData: { prefetch: spy('image.getPublicProcessData') },
-      getGenerationData: { prefetch: spy('image.getGenerationData (direct)') },
-    },
-  };
-}
+const router = t.router({
+  image: t.router({
+    get: q('image.get', () => ({ id: 77, nsfwLevel: 1 })),
+    getContestCollectionDetails: q('image.getContestCollectionDetails', () => ({
+      collectionItems: [],
+    })),
+    getPublicProcessData: q('image.getPublicProcessData', () => ({ process: 'txt2img' })),
+    getGenerationData: q('image.getGenerationData', genData),
+  }),
+  hiddenPreferences: t.router({
+    getHidden: t.procedure.query(() => {
+      resolved.push('hiddenPreferences.getHidden');
+      return { hiddenImages: [] };
+    }),
+  }),
+});
+const newSsg = () => createServerSideHelpers({ router, ctx: {}, transformer: superjson });
+
+const fetchMock = vi.fn<typeof fetch>();
+const served = (value: unknown) =>
+  new Response(JSON.stringify(superjson.serialize(value)), {
+    status: 200,
+    headers: { 'x-feed-go-served': 'go', 'content-type': 'application/json' },
+  });
 
 const req = { url: '/images/77', headers: { host: 'civitai.example' } };
 const signedIn = { user: { id: 4271, isModerator: false } } as never;
 
-function start(opts: {
+let previousUrl: string | undefined;
+beforeAll(() => {
+  previousUrl = process.env.FEED_GO_SHADOW_URL;
+  process.env.FEED_GO_SHADOW_URL = 'http://feed-go.test:9090';
+  vi.stubGlobal('fetch', fetchMock);
+});
+afterAll(() => {
+  if (previousUrl === undefined) delete process.env.FEED_GO_SHADOW_URL;
+  else process.env.FEED_GO_SHADOW_URL = previousUrl;
+  vi.unstubAllGlobals();
+  resetFeedGoSsrPrefetchForTests();
+});
+beforeEach(() => {
+  resetFeedGoSsrPrefetchForTests();
+  resolved.length = 0;
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(async () => served(genData()));
+  flags.on = new Set([FLAG]);
+});
+
+async function render(opts: {
   session: unknown;
-  requiresLogin: boolean;
+  features: Record<string, boolean>;
   deferred?: boolean;
-  ssg?: ReturnType<typeof fakeSsg>;
 }) {
-  const ssg = opts.ssg ?? fakeSsg();
-  const features = { generationDataRequiresLogin: opts.requiresLogin };
+  const ssg = newSsg();
   const started = startImageDetailPageData({
     ctx: { params: { imageId: '77' }, req },
     ssg: ssg as never,
     session: opts.session as never,
     deferred: opts.deferred,
-    features,
+    features: opts.features,
   });
-  return { ssg, started, features };
+  if ('notFound' in started) throw new Error('not found');
+  await started.result;
+  const queries = ssg.queryClient.getQueryCache().getAll();
+  return { ssg, queries, keys: queries.map((x) => (x.queryKey as [string[]])[0].join('.')) };
 }
 
-beforeEach(() => {
-  calls.order.length = 0;
-  wrapper.generationData.mockClear();
-  wrapper.hidden.mockClear();
-});
+const genCalls = () =>
+  fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/image.getGenerationData'));
 
-describe('the image page prefetches its generation data through the feed-go wrapper', () => {
+describe("the image page's generation data, through the SSR prefetch via feed-go", () => {
   it.each([
-    ['signed in, generationDataRequiresLogin on', signedIn, true],
-    ['signed in, generationDataRequiresLogin off', signedIn, false],
-    // The wrapper itself never asks feed-go for a signed-out viewer (skipped_viewer).
-    ['signed out, generationDataRequiresLogin off', null, false],
-  ] as const)('%s: image.getGenerationData, via the wrapper', async (_, session, requiresLogin) => {
-    const { ssg, started } = start({ session, requiresLogin });
-    expect('result' in started).toBe(true);
-    expect(wrapper.generationData).toHaveBeenCalledTimes(1);
-    const args = wrapper.generationData.mock.calls[0][0];
-    expect(args.ssg).toBe(ssg);
-    expect(args.req).toBe(req);
-    expect(args.session).toBe(session);
-    expect(args.input).toEqual({ id: 77 });
-    expect(typeof args.onServed).toBe('function');
-    expect(ssg.image.getGenerationData.prefetch).not.toHaveBeenCalled();
-    expect(ssg.image.getPublicProcessData.prefetch).not.toHaveBeenCalled();
-    // The page's trpcState order: image.get, the generation data, the contest details, the hidden
-    // preferences (the contest details are read signed in only).
-    expect(calls.order.slice(0, 2)).toEqual([
-      'image.get',
-      'image.getGenerationData (feed-go wrapper)',
-    ]);
-    expect(calls.order[calls.order.length - 1]).toBe('hiddenPreferences.getHidden');
+    ['generationDataRequiresLogin on', true],
+    ['generationDataRequiresLogin off', false],
+  ] as const)(
+    'signed in (%s): feed-go answers, with the page viewer, in trpcState order',
+    async (_, requiresLogin) => {
+      const { queries, keys } = await render({
+        session: signedIn,
+        features: { generationDataRequiresLogin: requiresLogin, canViewNsfw: true },
+      });
+      expect(genCalls()).toHaveLength(1);
+      const body = JSON.parse(String(genCalls()[0][1]?.body));
+      expect(body.input).toBe('{"json":{"id":77}}');
+      expect(body.headers['x-feed-go-ssr-viewer']).toBe('4271');
+      // feed-go's answer seeded the state: Node's resolver did not run for it.
+      expect(resolved).not.toContain('image.getGenerationData');
+      expect(keys).toEqual([
+        'image.get',
+        'image.getGenerationData',
+        'image.getContestCollectionDetails',
+        'hiddenPreferences.getHidden',
+      ]);
+      expect(queries[1].state.data).toEqual(genData());
+    }
+  );
+
+  it("a served answer's input gets the middleware's in-place effect (a capped domain's level)", async () => {
+    const { queries } = await render({ session: signedIn, features: { canViewNsfw: false } });
+    expect(genCalls()).toHaveLength(1);
+    const key = queries[1].queryKey as [string[], { input: Record<string, unknown> }];
+    const expected = { id: 77 };
+    applyImageDetailInputEffect(expected, { req, session: signedIn, features: {} });
+    expect(key[1].input).toEqual(expected);
+    expect(key[1].input.browsingLevel).toBe(3);
   });
 
-  it('signed out under generationDataRequiresLogin: image.getPublicProcessData, never the wrapper', () => {
-    const { ssg } = start({ session: null, requiresLogin: true });
-    expect(ssg.image.getPublicProcessData.prefetch).toHaveBeenCalledWith({ id: 77 });
-    expect(wrapper.generationData).not.toHaveBeenCalled();
-    expect(ssg.image.getGenerationData.prefetch).not.toHaveBeenCalled();
+  it("a hand-back runs Node's resolver, which sees the page's own input", async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(null, {
+          status: 204,
+          headers: {
+            'x-feed-go-served': 'node',
+            'x-feed-go-handback-reason': 'generation-data-on-site',
+          },
+        })
+    );
+    const { queries } = await render({ session: signedIn, features: { canViewNsfw: true } });
+    expect(resolved).toContain('image.getGenerationData');
+    expect(queries[1].state.data).toEqual(genData());
   });
 
-  it('deferred (the ssrSignedInSkipPrefetchImages skip arm): no generation data at all', () => {
-    const { ssg } = start({ session: signedIn, requiresLogin: false, deferred: true });
-    expect(wrapper.generationData).not.toHaveBeenCalled();
-    expect(ssg.image.getGenerationData.prefetch).not.toHaveBeenCalled();
-    expect(ssg.image.getPublicProcessData.prefetch).not.toHaveBeenCalled();
-  });
-
-  it('no helpers: nothing is prefetched', () => {
-    startImageDetailPageData({
-      ctx: { params: { imageId: '77' }, req },
-      session: signedIn,
-      features: {},
+  it('signed out under generationDataRequiresLogin: image.getPublicProcessData, feed-go never asked', async () => {
+    const { keys } = await render({
+      session: null,
+      features: { generationDataRequiresLogin: true },
     });
-    expect(wrapper.generationData).not.toHaveBeenCalled();
+    expect(genCalls()).toHaveLength(0);
+    expect(keys).toContain('image.getPublicProcessData');
+    expect(keys).not.toContain('image.getGenerationData');
   });
 
-  it("onServed writes the input the page passed, as the procedure's middleware would", () => {
-    start({ session: signedIn, requiresLogin: false });
-    const args = wrapper.generationData.mock.calls[0][0] as {
-      input: Record<string, unknown>;
-      onServed: () => void;
-    };
-    expect(args.input).toEqual({ id: 77 });
-    args.onServed();
-    // A domain without mature content (no canViewNsfw) caps a signed-in viewer to the SFW levels.
-    const capped = { id: 77 } as Record<string, unknown>;
-    applyImageDetailInputEffect(capped, { req, session: signedIn, features: {} });
-    expect(args.input).toEqual(capped);
-    expect(typeof capped.browsingLevel).toBe('number');
+  it("signed out without the login gate: Node's resolver, feed-go never asked (skipped_viewer)", async () => {
+    const { keys } = await render({
+      session: null,
+      features: { generationDataRequiresLogin: false },
+    });
+    expect(genCalls()).toHaveLength(0);
+    expect(keys).toContain('image.getGenerationData');
+    expect(resolved).toContain('image.getGenerationData');
+  });
+
+  it("the flag off: Node's resolver, feed-go never asked", async () => {
+    flags.on = new Set();
+    await render({ session: signedIn, features: { canViewNsfw: true } });
+    expect(genCalls()).toHaveLength(0);
+    expect(resolved).toContain('image.getGenerationData');
+  });
+
+  it('deferred (the ssrSignedInSkipPrefetchImages skip arm): no generation data at all', async () => {
+    const { keys } = await render({ session: signedIn, features: {}, deferred: true });
+    expect(genCalls()).toHaveLength(0);
+    expect(keys).not.toContain('image.getGenerationData');
+    expect(keys).not.toContain('image.getPublicProcessData');
   });
 });
 
@@ -149,7 +211,7 @@ describe('applyImageDetailInputEffect (the middleware effect a served answer rep
     expect(input).toEqual({ id: 1, browsingLevel: 3 });
   });
 
-  it('leaves a signed-in viewer’s input alone where mature content is shown (no cap)', () => {
+  it("leaves a signed-in viewer's input alone where mature content is shown (no cap)", () => {
     const input = { id: 1 } as Record<string, unknown>;
     applyImageDetailInputEffect(input, { req, session: signedIn, features: { canViewNsfw: true } });
     expect(input).toEqual({ id: 1 });
