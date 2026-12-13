@@ -605,19 +605,21 @@ type Server struct {
 	ServeGenerationData bool
 	// GenerationDataServeSSR is FEED_GO_GENERATION_DATA_SERVE_SSR (default off): answer the SSR serve
 	// endpoint `/internal/serve/image.getGenerationData` (generationdata.go) from GenerationDataRoute.
-	// Off, every request there is the `generation-data-ssr-off` hand-back before anything is read or a
-	// serve slot taken. ServeGenerationData does not open it, nor it the public route.
+	// Off, every request there is the `generation-data-ssr-off` hand-back once the body is parsed, before
+	// any store is read or a serve slot taken. ServeGenerationData does not open it, nor it the public route.
 	GenerationDataServeSSR bool
 	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
 	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
 	HiddenPrefs *hiddenprefs.Deps
 	// HiddenPrefsServeSSR is FEED_GO_HIDDEN_PREFS_SERVE_SSR (default off): answer the SSR serve endpoint
 	// `/internal/serve/hiddenPreferences.getHidden`. Off, every request there is the
-	// `hidden-prefs-ssr-off` hand-back before anything is read or a serve slot taken.
+	// `hidden-prefs-ssr-off` hand-back once the body is parsed, before any store is read or a serve slot
+	// taken.
 	HiddenPrefsServeSSR bool
 	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer the SSR serve endpoint
 	// `/internal/serve/user.getCreator` (ssr_serve.go). Off, every request there is the
-	// `user-creator-ssr-off` hand-back before anything is read or a serve slot taken.
+	// `user-creator-ssr-off` hand-back once the body is parsed, before any store is read or a serve slot
+	// taken.
 	UserCreatorServeSSR bool
 	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
 	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.

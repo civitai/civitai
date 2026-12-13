@@ -7882,8 +7882,8 @@ session, records it). A moderator, a banned session, an API credential and every
 
 Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-user-creator` (per request
 entity: the user id or an anonymous bucket; off, the page runs Node's resolver without asking) and this
-service's `FEED_GO_USER_CREATOR_SERVE_SSR` (off, every request is `user-creator-ssr-off`, before anything
-is read or a slot taken). `FEED_GO_SERVE_USER_CREATOR` is the public route's alone and opens nothing
+service's `FEED_GO_USER_CREATOR_SERVE_SSR` (off, every request is `user-creator-ssr-off` once the body is
+parsed, before any store is read or a slot taken). `FEED_GO_SERVE_USER_CREATOR` is the public route's alone and opens nothing
 here. The app counts each prefetch on `civitai_app_feed_go_ssr_prefetch_total{procedure="user.getCreator"}`
 by outcome and reason; this service counts it under `mode="ssr"` on `feed_go_requests_total` and
 `feed_go_fallback_total` (`feed_endpoint="user-creator"`). Rollback: the app's flag off, or this switch.
@@ -9324,7 +9324,7 @@ banned or a moderator) and hands back every reason §36.2 lists, plus two of its
 
 | Reason                       | Why                                                                                                                                                                                   |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `generation-data-ssr-off`    | `FEED_GO_GENERATION_DATA_SERVE_SSR` is off (nothing is read, no serve slot taken); `FEED_GO_SERVE_GENERATION_DATA` neither opens nor closes this endpoint                              |
+| `generation-data-ssr-off`    | `FEED_GO_GENERATION_DATA_SERVE_SSR` is off (no store is read, no serve slot taken); `FEED_GO_SERVE_GENERATION_DATA` neither opens nor closes this endpoint                           |
 | `generation-data-ssr-viewer` | the page's own viewer (`x-feed-go-ssr-viewer`, written by the app, never forwarded) is absent or is not the session resolved here: the answer is the viewer's (owner view, blocks) |
 
 Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-generation-data` (per request
@@ -9335,9 +9335,8 @@ The endpoint takes a serve slot from the shared pool and runs under the request 
 own wait (`FEED_GO_SSR_PREFETCH_TIMEOUT_MS`, default 400 ms) and its open calls
 (`FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT`, default 16 per process, shared with the other SSR prefetches).
 Counted by the app on `civitai_app_feed_go_ssr_prefetch_total{procedure="image.getGenerationData"}`, here
-under `mode="ssr"`. The on-site hand-back (§36.2, permanent) is the expected largest reason: about a
-quarter of the public route's requests over the hour to 2026-12-12 were handed back as
-`generation-data-on-site`.
+under `mode="ssr"`. The on-site hand-back (§36.2, `generation-data-on-site`, permanent) is expected
+to be the largest reason.
 
 Parity: `TestGenerationDataSSRGolden` requires the endpoint's body to equal, byte for byte, the superjson
 envelope of every served golden (the `result.data` of the body `generation-data.feed-go-golden.test.ts`

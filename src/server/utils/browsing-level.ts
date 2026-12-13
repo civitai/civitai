@@ -233,10 +233,9 @@ export function clampRequestBrowsingLevels(input: RequestBrowsingLevels, cap: nu
 
 /**
  * `applyDomainFeature`'s effect on a request's raw input, in place: the Blocked bit dropped unless a
- * moderator asked, then the levels held to the domain cap. Every public procedure runs it on the
- * object its caller passed, so a server-side helper's query key (which holds that same object) is
- * written to as well; the SSR prefetch via feed-go applies it to a served answer's input for the same
- * key (`src/server/page-data/image-detail.ts`).
+ * moderator asked, then the levels held to the domain cap. It mutates the object the caller passed, and
+ * a server-side helper's query key holds that same object, so a caller that answers without the
+ * middleware must apply it to leave the same key.
  */
 export function applyDomainBrowsingLevels(
   input: RequestBrowsingLevels,
