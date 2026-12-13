@@ -119,6 +119,7 @@ export type ModEndpoint =
   | 'comment/bulk-delete'
   | 'comment/remove-as-tos'
   | 'comment/restore-from-tos'
+  | 'comment/set-hidden'
   | 'cosmetic/holdings-removed'
   | 'feedback/ticket-bug'
   | 'cosmetic/refund-box-purchase'
@@ -352,9 +353,11 @@ const countOf = (body: Record<string, unknown>, keys: string[]) =>
 // The main app's bulk comment and review endpoints reject more than 500 ids in one call.
 const MOD_ENDPOINT_ID_BATCH = 500;
 
-// BULK COMMENT ACTIONS (Retool's DeleteComments / ToSComments), by CommentV3 id.
+export type CommentBulkAction = 'bulkDelete' | 'removeAsTos' | 'restoreFromTos' | 'hide' | 'unhide';
+
+// BULK COMMENT ACTIONS (Retool's DeleteComments / ToSComments, plus hide/unhide), by CommentV3 id.
 export async function bulkCommentAction(input: {
-  action: 'bulkDelete' | 'removeAsTos' | 'restoreFromTos';
+  action: CommentBulkAction;
   commentIds: number[];
   userId: number;
   moderatorId: number;
@@ -365,6 +368,8 @@ export async function bulkCommentAction(input: {
     bulkDelete: ['comment/bulk-delete', 'Comment delete'],
     removeAsTos: ['comment/remove-as-tos', 'Comment ToS'],
     restoreFromTos: ['comment/restore-from-tos', 'Comment ToS restore'],
+    hide: ['comment/set-hidden', 'Comment hide'],
+    unhide: ['comment/set-hidden', 'Comment unhide'],
   } as const;
   const [path, label] = ENDPOINTS[input.action];
 
@@ -385,17 +390,23 @@ export async function bulkCommentAction(input: {
   let failed = 0;
   for (let i = 0; i < input.commentIds.length; i += MOD_ENDPOINT_ID_BATCH) {
     const commentIds = input.commentIds.slice(i, i + MOD_ENDPOINT_ID_BATCH);
-    const result = await callModEndpoint(path, { commentIds }, label);
+    const hidden =
+      input.action === 'hide'
+        ? { hidden: true }
+        : input.action === 'unhide'
+        ? { hidden: false }
+        : {};
+    const result = await callModEndpoint(path, { commentIds, ...hidden }, label);
     if (!result.ok) {
       if (!affected) return result;
       await logAction(`comments:${input.action}:${affected}`, input.userId, input.moderatorId);
-      const hidden = failed ? ` ${failed} more could not be restored and stay hidden.` : '';
+      const stuck = failed ? ` ${failed} more could not be restored and stay hidden.` : '';
       return {
         ok: false,
-        error: `${affected} of ${input.commentIds.length} went through,${hidden} then: ${result.error} Reload.`,
+        error: `${affected} of ${input.commentIds.length} went through,${stuck} then: ${result.error} Reload.`,
       };
     }
-    // `bulkDelete` answers `{ deleted }`; the ToS pair answer `{ comments: { count, failed? } }`.
+    // `bulkDelete` answers `{ deleted }`; the others answer `{ comments: { count, failed? } }`.
     const section = result.body.comments;
     const tos = section && typeof section === 'object' ? (section as Record<string, unknown>) : {};
     affected +=
@@ -410,6 +421,10 @@ export async function bulkCommentAction(input: {
       error:
         input.action === 'restoreFromTos'
           ? 'Nothing changed — those comments may not be flagged. Reload.'
+          : input.action === 'hide' || input.action === 'unhide'
+          ? `Nothing changed — those comments may already be ${
+              input.action === 'hide' ? 'hidden' : 'shown'
+            }. Reload.`
           : 'Nothing changed — those comments may already be gone. Reload.',
     };
 
@@ -420,7 +435,7 @@ export async function bulkCommentAction(input: {
       ok: false,
       error: `${failed} could not be restored and stay hidden. Restored ${affected}.`,
     };
-  // Both endpoints count rows they actually wrote, so a short count is real.
+  // Every endpoint counts rows it actually wrote, so a short count is real.
   return { ok: true, affected };
 }
 

@@ -823,7 +823,7 @@ export const actions: Actions = {
     const input = parseForm(
       userIdSchema.extend({
         kind: z.enum(['comments', 'reviews']),
-        op: z.enum(['delete', 'tos', 'untos', 'exclude', 'include']),
+        op: z.enum(['delete', 'tos', 'untos', 'hide', 'unhide', 'exclude', 'include']),
       }),
       form
     );
@@ -836,16 +836,17 @@ export const actions: Actions = {
         .filter(isInt4Id);
 
     if (input.kind === 'comments') {
-      if (input.op !== 'delete' && input.op !== 'tos' && input.op !== 'untos')
-        return contentFail('Unsupported action for comments.');
+      const COMMENT_ACTIONS = {
+        delete: 'bulkDelete',
+        tos: 'removeAsTos',
+        untos: 'restoreFromTos',
+        hide: 'hide',
+        unhide: 'unhide',
+      } as const;
+      if (!(input.op in COMMENT_ACTIONS)) return contentFail('Unsupported action for comments.');
       const commentIds = ids('commentIds');
       const result = await bulkCommentAction({
-        action:
-          input.op === 'delete'
-            ? 'bulkDelete'
-            : input.op === 'tos'
-            ? 'removeAsTos'
-            : 'restoreFromTos',
+        action: COMMENT_ACTIONS[input.op as keyof typeof COMMENT_ACTIONS],
         commentIds,
         userId: input.userId,
         moderatorId: locals.user.id,
@@ -859,7 +860,7 @@ export const actions: Actions = {
       };
     }
 
-    if (input.op === 'tos' || input.op === 'untos')
+    if (input.op === 'tos' || input.op === 'untos' || input.op === 'hide' || input.op === 'unhide')
       return contentFail('Unsupported action for reviews.');
     const result = await bulkReviewAction({
       action: input.op === 'delete' ? 'delete' : 'setExclude',

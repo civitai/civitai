@@ -3,8 +3,8 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { csamQueueHeldText } from '@civitai/shared/held-url';
 
 /**
- * Feature Pages comment reads and writes: the live read's visibility facts, author erasure, and what
- * the hide-all runbook still needs of the old mirror table. Every read joins "CommentV3" by primary
+ * Feature Pages comment reads and writes: the live read's visibility facts, author erasure, and the
+ * request dedupe rows of the old mirror table. Every read joins "CommentV3" by primary
  * key: an "entityType" equality alone on "CommentV3" would scan the whole table.
  */
 
@@ -17,46 +17,6 @@ const rows = async <R>(db: Kysely<DB>, text: string, parameters: unknown[] = [])
  */
 const fpAuthorInStanding = (u: string) =>
   `(${u}.id IS NOT NULL AND ${u}."deletedAt" IS NULL AND ${u}."bannedAt" IS NULL AND NOT ${u}.muted)`;
-
-/** What the hide-all runbook reads of an old mirror row to aim its removal. */
-export type FpMirrorFactsRow = {
-  commentId: number;
-  urn: string | null;
-  platformDigest: string | null;
-  goneCause: 'author' | 'moderator' | 'refused' | null;
-  pushedState: string | null;
-  removeWantedAt: Date | null;
-  commentExists: boolean;
-  hidden: boolean | null;
-  tosViolation: boolean | null;
-  deletedAt: Date | null;
-  authorExists: boolean;
-  authorDeletedAt: Date | null;
-  csamHeld: boolean;
-};
-
-const FACTS = `
-  SELECT m."commentId", m.urn, m."platformDigest", m."goneCause", m."pushedState",
-         m."removeWantedAt",
-         c.id IS NOT NULL AS "commentExists", c.hidden, c."tosViolation", c."deletedAt",
-         u.id IS NOT NULL AS "authorExists", u."deletedAt" AS "authorDeletedAt",
-         ${csamQueueHeldText('CommentV3', 'm."commentId"')} AS "csamHeld"
-  FROM "FeaturePageCommentMirror" m
-  LEFT JOIN "CommentV3" c ON c.id = m."commentId"
-  LEFT JOIN "User" u ON u.id = m."userId"`;
-
-/** Marks a row due now for the runbook's removal send. */
-const FP_RESTRICT_SET = `"nextPushAt" = now(), "pushAttempts" = 0, "pendingDigest" = NULL,
-  "restrictedAt" = COALESCE("restrictedAt", now()), "updatedAt" = now()`;
-
-export function readFpMirrorFacts(db: Kysely<DB>, commentIds: number[]) {
-  if (!commentIds.length) return Promise.resolve([] as FpMirrorFactsRow[]);
-  return rows<FpMirrorFactsRow>(
-    db,
-    `${FACTS} WHERE m."commentId" = ANY($1::int[]) ORDER BY m."commentId"`,
-    [commentIds]
-  );
-}
 
 /** What drops a comment from a live read, and its author and topic: no content. */
 export type FpVisibilityRow = {
@@ -104,22 +64,6 @@ export async function fpTopicExists(db: Kysely<DB>, urn: string) {
     [urn]
   );
   return !!row?.present;
-}
-
-/**
- * Records one runbook removal outcome and frees the lease. 'erased' is final: a send in flight when
- * the erasure landed cannot overwrite it.
- */
-export async function recordFpPush(db: Kysely<DB>, commentId: number, pushedState: string) {
-  await rows(
-    db,
-    `UPDATE "FeaturePageCommentMirror" SET
-       "pushedState" = CASE WHEN "pushedState" = 'erased' THEN 'erased' ELSE $2 END,
-       "nextPushAt" = NULL, "pushAttempts" = 0, "pendingDigest" = NULL, "restrictedAt" = NULL,
-       "leaseUntil" = NULL, "updatedAt" = now()
-     WHERE "commentId" = $1`,
-    [commentId, pushedState]
-  );
 }
 
 /**
@@ -224,37 +168,4 @@ export function readFpMirrorByUrns(db: Kysely<DB>, urns: string[]) {
      FROM "FeaturePageCommentMirror" WHERE urn = ANY($1::text[])`,
     [urns]
   );
-}
-
-/**
- * The runbook's first step, in one statement before any send: every row not erased or refused owes
- * a removal. Returns the rows the platform may hold text for.
- */
-export async function markFpRunbookRemoval(db: Kysely<DB>) {
-  return rows<{ commentId: number; reachable: boolean }>(
-    db,
-    `UPDATE "FeaturePageCommentMirror" SET "removeWantedAt" = COALESCE("removeWantedAt", now()), ${FP_RESTRICT_SET}
-     WHERE "pushedState" IS DISTINCT FROM 'erased' AND "pushedState" IS DISTINCT FROM 'refused'
-       AND "goneCause" IS DISTINCT FROM 'refused'
-     RETURNING "commentId", urn IS NOT NULL AS reachable`
-  );
-}
-
-/** For the runbook: leased rows, rows with a urn, and rows it cannot reach yet (sent, never answered). */
-export async function readFpRunbookCounts(db: Kysely<DB>) {
-  const [counts] = await rows<{ leased: number; unreachable: number; targets: number }>(
-    db,
-    `SELECT count(*) FILTER (WHERE "leaseUntil" > now())::int AS leased,
-            count(*) FILTER (WHERE urn IS NOT NULL AND "pushedState" IS DISTINCT FROM 'erased'
-              AND "pushedState" IS DISTINCT FROM 'refused')::int AS targets,
-            count(*) FILTER (WHERE urn IS NULL AND "postAttemptedAt" IS NOT NULL
-              AND "pushedState" IS DISTINCT FROM 'erased'
-              AND "pushedState" IS DISTINCT FROM 'refused')::int AS unreachable
-     FROM "FeaturePageCommentMirror"`
-  );
-  return {
-    leased: counts?.leased ?? 0,
-    unreachable: counts?.unreachable ?? 0,
-    targets: counts?.targets ?? 0,
-  };
 }

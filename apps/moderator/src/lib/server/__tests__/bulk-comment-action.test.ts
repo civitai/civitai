@@ -47,7 +47,7 @@ beforeEach(() => {
   });
 });
 
-const run = (action: 'bulkDelete' | 'removeAsTos' | 'restoreFromTos') =>
+const run = (action: 'bulkDelete' | 'removeAsTos' | 'restoreFromTos' | 'hide' | 'unhide') =>
   bulkCommentAction({ action, commentIds: [1, 2, 3], userId: 8, moderatorId: 9 });
 const activities = () => recordModActivity.mock.calls.map(([row]) => row.activity);
 
@@ -151,5 +151,29 @@ describe('a ToS removal', () => {
 
     await expect(run('removeAsTos')).resolves.toEqual({ ok: true, affected: 3 });
     expect(activities()).toEqual(['comments:removeAsTos:3']);
+  });
+});
+
+describe('a hide or unhide', () => {
+  it('sends the flag the site toggle sets, and records what it changed', async () => {
+    body = { comments: { count: 3 } };
+    await expect(run('hide')).resolves.toEqual({ ok: true, affected: 3 });
+    expect(sent).toEqual({ commentIds: [1, 2, 3], hidden: true });
+    expect(activities()).toEqual(['comments:hide:3']);
+
+    recordModActivity.mockClear();
+    body = { comments: { count: 2 } };
+    await expect(run('unhide')).resolves.toEqual({ ok: true, affected: 2 });
+    expect(sent).toEqual({ commentIds: [1, 2, 3], hidden: false });
+    expect(activities()).toEqual(['comments:unhide:2']);
+  });
+
+  it('records nothing when no comment changed', async () => {
+    body = { comments: { count: 0 } };
+    await expect(run('unhide')).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/already be shown/),
+    });
+    expect(activities()).toEqual([]);
   });
 });

@@ -1,7 +1,15 @@
 import { clientAddress } from '$lib/server/request-meta';
 import { error, fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import { setReportStatus, getGameMirrors, getReportedGame } from '$lib/server/reports.service';
+import {
+  setReportStatus,
+  getGameMirrors,
+  getReportedCommentHidden,
+  getReportedEntityId,
+  getReportedGame,
+} from '$lib/server/reports.service';
+import { bulkCommentAction } from '$lib/server/user-actions.service';
+import { dbWrite } from '$lib/server/db';
 import { delistGame, delistReason } from '$lib/server/game-frame';
 import {
   getDeletedReportStorylines,
@@ -37,15 +45,23 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
   const queue = await loadReportQueue(type, url);
   const entityIds = queue.items.flatMap((r) => (r.entityId != null ? [r.entityId] : []));
   const reportIds = queue.items.map((r) => r.id);
-  const [games, storylines, storylineHolds, deletedStorylines, serviceOfferings, serviceReviews] =
-    await Promise.all([
-      type === 'gameFrameGame' ? getGameMirrors(entityIds) : [],
-      type === 'storyline' ? getReportedStorylines(entityIds) : [],
-      type === 'storyline' ? getStorylineReportHolds(reportIds) : [],
-      type === 'storyline' ? getDeletedReportStorylines(reportIds) : [],
-      type === 'serviceOffering' ? getReportedServiceOfferings(entityIds) : [],
-      type === 'serviceOffering' ? getReportedServiceReviews(reportIds, locals.user) : new Map(),
-    ]);
+  const [
+    games,
+    storylines,
+    storylineHolds,
+    deletedStorylines,
+    serviceOfferings,
+    serviceReviews,
+    commentHidden,
+  ] = await Promise.all([
+    type === 'gameFrameGame' ? getGameMirrors(entityIds) : [],
+    type === 'storyline' ? getReportedStorylines(entityIds) : [],
+    type === 'storyline' ? getStorylineReportHolds(reportIds) : [],
+    type === 'storyline' ? getDeletedReportStorylines(reportIds) : [],
+    type === 'serviceOffering' ? getReportedServiceOfferings(entityIds) : [],
+    type === 'serviceOffering' ? getReportedServiceReviews(reportIds, locals.user) : new Map(),
+    type === 'commentV3' ? getReportedCommentHidden(entityIds) : new Map<number, boolean>(),
+  ]);
 
   return {
     ...queue,
@@ -57,6 +73,8 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
     serviceOfferings,
     // Keyed by report id: only a review report is in it.
     serviceReviews: Object.fromEntries(serviceReviews),
+    // Keyed by comment id: whether the reported comment is hidden now.
+    commentHidden: Object.fromEntries(commentHidden),
   };
 };
 
@@ -224,6 +242,40 @@ export const actions: Actions = {
     });
     if (!result.ok) return fail(410, { error: `Released, but ${result.error}`, gone: true });
     return { success: true, serviceOfferingTakedown: 'Released' };
+  },
+
+  /** Hides or unhides the reported comment, as the site's toggle does. Leaves the report's status as it is. */
+  commentHidden: async ({ request, locals, params }) => {
+    const type = reportEntityForSlug(params.slug);
+    if (type !== 'commentV3' || !canAccess(locals.user, reportPath(type)))
+      return fail(403, { error: 'Not permitted.' });
+
+    const data = await request.formData();
+    const id = Number(data.get('id'));
+    const hidden = data.get('hidden');
+    if (!Number.isInteger(id) || id <= 0) return fail(400, { error: 'Invalid report.' });
+    if (hidden !== 'true' && hidden !== 'false') return fail(400, { error: 'Invalid request.' });
+
+    const commentId = await getReportedEntityId('commentV3', id);
+    const comment = commentId
+      ? await dbWrite
+          .selectFrom('CommentV3')
+          .select('userId')
+          .where('id', '=', commentId)
+          .where('deletedAt', 'is', null)
+          .executeTakeFirst()
+      : undefined;
+    if (!commentId || !comment)
+      return fail(410, { error: 'That comment no longer exists.', gone: true });
+
+    const result = await bulkCommentAction({
+      action: hidden === 'true' ? 'hide' : 'unhide',
+      commentIds: [commentId],
+      userId: comment.userId,
+      moderatorId: locals.user.id,
+    });
+    if (!result.ok) return fail(409, { error: result.error });
+    return { success: true, commentHidden: hidden === 'true' };
   },
 
   /** Leaves the report's status as it is. */

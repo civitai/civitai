@@ -8,6 +8,7 @@ import {
 import {
   readFpMirrorByRequest,
   readFpMirrorByUrns,
+  readFpVisibility,
 } from '@civitai/db-queries/feature-page-comments';
 import { fileReport } from '~/server/controllers/report.controller';
 import type { ProtectedContext } from '~/server/createContext';
@@ -46,7 +47,7 @@ import {
   signerErrorCode,
 } from '~/server/services/feature-pages.service';
 import { fpHtmlToText, fpTextToHtml } from '~/server/services/feature-pages/comment-text';
-import { isFpCommentShown } from '~/server/services/feature-pages/mirror.service';
+import { isFpRowShown } from '~/server/services/feature-pages/comment-state';
 import {
   PLATFORM_SUBJECT_PATH,
   PlatformRefusal,
@@ -56,6 +57,12 @@ import { maskProfanityInChat } from '~/server/services/profanity-mask.service';
 import { handleLogError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { lockCsamHold } from '~/server/services/text-scan/actions/csam-hold';
 import { ReportEntity } from '~/shared/utils/report-helpers';
+
+/** What the frame shows, by the live read's rule. */
+async function isFpCommentShown(commentId: number) {
+  const [row] = await readFpVisibility(kyselyWrite, [commentId]);
+  return !!row && isFpRowShown(row);
+}
 
 export type FeaturePageCommentView = {
   /** The connector's name for it; an edit answers with the urn the frame sent. */

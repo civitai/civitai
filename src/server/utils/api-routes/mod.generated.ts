@@ -38,6 +38,7 @@ export const routes: ApiRoutes = {
   'comment/move-thread': () => import('~/server/api-routes/mod/comment/move-thread'),
   'comment/remove-as-tos': () => import('~/server/api-routes/mod/comment/remove-as-tos'),
   'comment/restore-from-tos': () => import('~/server/api-routes/mod/comment/restore-from-tos'),
+  'comment/set-hidden': () => import('~/server/api-routes/mod/comment/set-hidden'),
   'compute-tags': () => import('~/server/api-routes/mod/compute-tags'),
   'cosmetic/assign-by-target': () => import('~/server/api-routes/mod/cosmetic/assign-by-target'),
   'cosmetic/create': () => import('~/server/api-routes/mod/cosmetic/create'),

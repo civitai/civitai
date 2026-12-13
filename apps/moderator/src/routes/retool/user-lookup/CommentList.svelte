@@ -1,6 +1,6 @@
 <script
   lang="ts"
-  generics="T extends { id: number; content: string; createdAt: Date | string; tosViolation: boolean | null }"
+  generics="T extends { id: number; content: string; createdAt: Date | string; tosViolation: boolean | null; hidden: boolean }"
 >
   import type { Snippet } from 'svelte';
   import { enhance } from '$app/forms';
@@ -61,6 +61,9 @@
   // refetch the page, and a later refetch reads the replica, which can lag.
   const tosAfterAction = new SvelteMap<number, boolean>();
   const flaggedNow = (c: T) => tosAfterAction.get(c.id) ?? !!c.tosViolation;
+  // Same for a hide or unhide.
+  const hiddenAfterAction = new SvelteMap<number, boolean>();
+  const hiddenNow = (c: T) => hiddenAfterAction.get(c.id) ?? c.hidden;
   // Outlives a page turn: the panel keeps this mounted while paging.
   const selected = new SelectionSet<number>();
   let partial = $state<string | null>(null);
@@ -93,7 +96,9 @@
       if (data?.op === 'delete') {
         removed = [...removed, ...acted];
         onDeleted?.();
-      } else for (const id of acted) tosAfterAction.set(id, data?.op === 'tos');
+      } else if (data?.op === 'hide' || data?.op === 'unhide')
+        for (const id of acted) hiddenAfterAction.set(id, data.op === 'hide');
+      else for (const id of acted) tosAfterAction.set(id, data?.op === 'tos');
     },
   });
 
@@ -159,6 +164,7 @@
               {/if}
               {@render link(c)}
               {#if flaggedNow(c)}<Badge variant="destructive">ToS</Badge>{/if}
+              {#if hiddenNow(c)}<Badge variant="secondary">Hidden</Badge>{/if}
               <span class="text-xs text-dark-2">{dateTime(c.createdAt)}</span>
             </div>
             <p class="line-clamp-2 text-dark-1">{plainText(c.content)}</p>
@@ -191,6 +197,24 @@
       {/snippet}
       {#snippet actions()}
         <div class="ml-auto flex flex-wrap gap-2">
+          <ConfirmSubmit
+            label="Hide"
+            name="op"
+            value="hide"
+            count={posting.length}
+            noun="comment"
+            submitting={form.submitting}
+            tip="Hide every selected comment, as the site's hide does. Nothing is reported or notified."
+          />
+          <ConfirmSubmit
+            label="Unhide"
+            name="op"
+            value="unhide"
+            count={posting.length}
+            noun="comment"
+            submitting={form.submitting}
+            tip="Show every selected hidden comment again. A ToS-flagged one stays hidden until restored from ToS."
+          />
           <ConfirmSubmit
             label="Delete"
             name="op"

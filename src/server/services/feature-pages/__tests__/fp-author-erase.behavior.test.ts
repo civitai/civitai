@@ -5,7 +5,7 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
 import '~/__tests__/mocks/logging.mock';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { recordFpAuthorErasure, recordFpPush } from '@civitai/db-queries/feature-page-comments';
+import { recordFpAuthorErasure } from '@civitai/db-queries/feature-page-comments';
 import type * as FliptClient from '~/server/flipt/client';
 import {
   AUTHOR,
@@ -109,15 +109,6 @@ describe('recording an erasure', () => {
     expect(await record(AUTHOR)).toEqual({ recorded: 'existing', marked: 1 });
     expect((await mirrorRow(late)).pushedState).toBe('erased');
     expect((await erasure(AUTHOR)).priorStates).toEqual({ [a]: null, [late]: 'hidden' });
-  });
-
-  it('a runbook removal recorded after the erasure lands leaves the row erased', async () => {
-    const a = (await seed('mine')).comment.sourceId;
-    await record(AUTHOR);
-    await recordFpPush(kysely(), a, 'mod-removed');
-    const row = await mirrorRow(a);
-    expect(row.pushedState).toBe('erased');
-    expect(row.nextPushAt).toBeNull();
   });
 
   it('records an author with no comments, and refuses new authors past the hourly cap', async () => {

@@ -7,6 +7,10 @@ export const commentIdSchema = z.object({
   commentIds: idList.min(1).describe('Comment ids.'),
 });
 
+export const commentSetHiddenSchema = commentIdSchema.extend({
+  hidden: z.boolean().describe('true hides them, false shows them again.'),
+});
+
 export const commentAffected = (input: { commentIds: number[] }) => ({
   commentIds: input.commentIds,
 });

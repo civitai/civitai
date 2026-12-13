@@ -104,6 +104,12 @@
     onSettled: reloadIfGone,
   });
   let confirmingTakedown = $state<number | null>(null);
+  const commentForm = new FormState({
+    onSuccess: (result) =>
+      toast.success(result?.commentHidden ? 'Comment hidden' : 'Comment shown again'),
+    reload: true,
+    onSettled: reloadIfGone,
+  });
   const offeringForm = new FormState({
     onSuccess: (result) => {
       confirmingOfferingTakedown = null;
@@ -191,6 +197,7 @@
     confirmingDelist = null;
     storylineForm.error = null;
     confirmingTakedown = null;
+    commentForm.error = null;
     offeringForm.error = null;
     confirmingOfferingTakedown = null;
     offeringReason = '';
@@ -490,6 +497,23 @@
             {/if}
             {#if delistForm.error}
               <p class="mt-2 text-sm text-red-300" role="alert">{delistForm.error}</p>
+            {/if}
+          </div>
+        {/if}
+
+        {#if data.type === 'commentV3' && selected.entityId != null && selected.entityId in data.commentHidden}
+          {@const hidden = data.commentHidden[selected.entityId]}
+          <div class="rounded-lg border p-3">
+            <p class="mb-2 text-sm">{hidden ? 'This comment is hidden.' : 'This comment is shown.'}</p>
+            <form method="POST" action="?/commentHidden" use:enhance={commentForm.enhance}>
+              <input type="hidden" name="id" value={selected.id} />
+              <input type="hidden" name="hidden" value={String(!hidden)} />
+              <Button type="submit" size="sm" variant="outline" disabled={commentForm.submitting}>
+                {hidden ? 'Unhide comment' : 'Hide comment'}
+              </Button>
+            </form>
+            {#if commentForm.error}
+              <p class="mt-2 text-sm text-red-300" role="alert">{commentForm.error}</p>
             {/if}
           </div>
         {/if}

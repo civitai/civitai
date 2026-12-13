@@ -938,6 +938,18 @@ export async function getReportedEntityId(
   return rows[0]?.id ?? null;
 }
 
+/** Whether each reported comment is hidden now, by comment id. A deleted one has no entry. */
+export async function getReportedCommentHidden(ids: number[]): Promise<Map<number, boolean>> {
+  if (!ids.length) return new Map();
+  const rows = await dbRead
+    .selectFrom('CommentV3')
+    .select(['id', 'hidden'])
+    .where('id', 'in', ids)
+    .where('deletedAt', 'is', null)
+    .execute();
+  return new Map(rows.map((r) => [r.id, r.hidden]));
+}
+
 export async function getReportedModelId(reportId: number): Promise<number | null> {
   // The primary, not the replica: the moderator is acting on a row they just opened.
   const row = await dbWrite

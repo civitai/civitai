@@ -338,6 +338,7 @@ export type UserComment = {
   createdAt: Date;
   content: string;
   tosViolation: boolean | null;
+  hidden: boolean;
   /** What the comment is ON. A reply carries its entity on its own row. */
   entityType: string;
   entityId: number;
@@ -378,7 +379,7 @@ export async function getComments(
   q?: string
 ): Promise<Capped<UserComment> & { next: ModActivityCursor | null }> {
   const rows = await userComments(userId, q)
-    .select(['id', 'createdAt', 'content', 'tosViolation', 'entityType', 'entityId'])
+    .select(['id', 'createdAt', 'content', 'tosViolation', 'hidden', 'entityType', 'entityId'])
     .select(sql<string>`"createdAt"::text`.as('cursorAt'))
     .$if(!!before, (qb) =>
       qb.where(sql<boolean>`("createdAt", "id") < (${before!.at}::timestamptz, ${before!.id})`)
