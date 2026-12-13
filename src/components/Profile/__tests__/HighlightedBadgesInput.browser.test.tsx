@@ -59,11 +59,11 @@ describe('HighlightedBadgesInput', () => {
     );
     const list = page.getByRole('list', { name: 'Pin order' }).element();
     const label = page.getByText('All badges').element();
-    await expect.element(page.getByText('Drag to reorder')).toBeVisible();
+    await expect.element(page.getByText('Drag to reorder', { exact: true })).toBeVisible();
     expect(list.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await view.rerender(<HighlightedBadgesInput badges={badges} value={[1]} onChange={vi.fn()} />);
     await expect.element(page.getByText('All badges')).not.toBeInTheDocument();
-    await expect.element(page.getByText('Drag to reorder')).not.toBeInTheDocument();
+    await expect.element(page.getByText('Drag to reorder', { exact: true })).not.toBeInTheDocument();
   });
 
   const siblings = [
