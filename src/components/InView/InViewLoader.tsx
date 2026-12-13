@@ -2,11 +2,12 @@ import type { CSSProperties } from 'react';
 import React, { useEffect, useRef, useState } from 'react';
 import { useInView, type IntersectionOptions } from 'react-intersection-observer';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
+import { backoffDelay } from '~/utils/backoff';
 
 const BACKOFF_BASE_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
 
-/** A react-query `fetchNextPage` resolves (never rejects) with `isError` when the page failed. */
+/** react-query's fetchNextPage resolves with isError set on failure instead of rejecting. */
 const isFailedLoad = (result: unknown) =>
   typeof result === 'object' &&
   result !== null &&
@@ -50,10 +51,9 @@ export function InViewLoader({
         } catch {
           failed = true;
         }
-        // A shed or failing server gets exponentially more room until a load succeeds.
         failures.current = failed ? failures.current + 1 : 0;
         const delay = failed
-          ? Math.min(BACKOFF_BASE_MS * 2 ** (failures.current - 1), BACKOFF_MAX_MS)
+          ? backoffDelay(failures.current - 1, { baseMs: BACKOFF_BASE_MS, maxMs: BACKOFF_MAX_MS })
           : loadTimeout;
         setTimeout(() => setCanLoad(true), delay);
       };
