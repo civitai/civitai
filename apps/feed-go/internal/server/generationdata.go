@@ -105,8 +105,9 @@ func (s *Server) SSRServeGenerationDataHandler(w http.ResponseWriter, r *http.Re
 // ssrComputeGenerationData answers the image page's `image.getGenerationData` prefetch: the
 // shadow-shaped body rebuilt into the tRPC request (syntheticTRPCRequest) and computed by
 // computeGenerationDataFor in SSR mode, in a serve slot under the request budget. Off
-// (GenerationDataServeSSR), the `generation-data-ssr-off` hand-back before anything is read or a slot
-// taken. The public route's ServeGenerationData does not open it.
+// (GenerationDataServeSSR), the `generation-data-ssr-off` hand-back once the body is parsed, before the
+// request is rebuilt, any store is read or a slot taken. The public route's ServeGenerationData does
+// not open it.
 func (s *Server) ssrComputeGenerationData(ctx context.Context, req ShadowRequest) (*computed, error) {
 	if !s.GenerationDataServeSSR {
 		return nil, errGenerationDataSSROff
@@ -184,8 +185,8 @@ func (s *Server) computeGenerationDataFor(ctx context.Context, r *http.Request, 
 		return nil, fallback.New(ReasonGenerationDataModerator)
 	}
 	if ssr {
-		if got, want := r.Header.Get(SSRViewerHeader), strconv.Itoa(user.ID); got != want {
-			return nil, fallback.Newf(ReasonGenerationDataViewer, "page %q, resolved %q", got, want)
+		if err := ssrViewerMismatch(r, user, ReasonGenerationDataViewer); err != nil {
+			return nil, err
 		}
 	}
 	if s.Music == nil {
