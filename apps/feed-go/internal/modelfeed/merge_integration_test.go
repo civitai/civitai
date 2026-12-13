@@ -8,6 +8,7 @@ package modelfeed
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -389,5 +390,86 @@ func TestIntegrationMultiBaseMergeFallbackAfterServedEndsLoop(t *testing.T) {
 	integWant(t, "outcomes", obs.got, []string{"served", "timeout"})
 	if !run.pinned {
 		t.Fatal("not pinned after the fallback")
+	}
+}
+
+// integSetCursor sets q's cursor as servePage does from a request's.
+func integSetCursor(q *PageQuery, cursor string) { q.Cursor = cursor }
+
+// integScroll pages a scroll the way /models does, one request per page: page 1 with first, every
+// later page with rest, each request with the previous page's nextCursor.
+func integScroll(t *testing.T, first, rest *Deps) []int {
+	t.Helper()
+	q := mergeQuery(0, "MergeA", "MergeB", "MergeC")
+	var ids []int
+	for i := 0; i < 10; i++ {
+		d := rest
+		if i == 0 {
+			d = first
+		}
+		today, err := q.Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := pageRows(integtest.Ctx(t), d, &q, today, &mergeRun{})
+		if err != nil {
+			t.Fatalf("page %d: %v", i+1, err)
+		}
+		page := integIDs(rows)
+		if len(rows) <= q.Take {
+			return append(ids, page...)
+		}
+		ids = append(ids, page[:q.Take]...)
+		integSetCursor(&q, *rows[q.Take].CursorID)
+	}
+	t.Fatal("more than 10 pages")
+	return nil
+}
+
+// A scroll stays on the shape that started it when the next request would take the other one
+// (finding f_04d6cb8f35d0): the flag turned off under a shape-5 scroll, or on under today's. What is
+// served is a prefix of the one-shape scroll, so no model twice and none skipped. ModelMetric's whole-model
+// hotScore is set to interleave with the slice scores, so a cursor read by the other shape lands mid
+// list. Fail-first: on the code before mergeCursorMark both cases fail.
+func TestIntegrationMultiBaseMergeCursorAcrossRequests(t *testing.T) {
+	pool := integtest.Postgres(t)
+	integSeedMerge(t, pool)
+	integtest.Exec(t, pool, `UPDATE "ModelMetric" SET "hotScore" = 110 - ("modelId" - 3140000) * 5 WHERE "modelId" BETWEEN 3140001 AND 3140013`)
+	shape5 := &Deps{DB: pool, Tx: pool, MultiBaseMerge: on{}}
+	off := &Deps{DB: pool, Tx: pool}
+	for _, c := range []struct {
+		name        string
+		first, rest *Deps
+	}{
+		{"shape 5, then the flag off", shape5, off},
+		{"the flag off, then on", off, shape5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			want := integScroll(t, c.first, c.first)
+			got := integScroll(t, c.first, c.rest)
+			seen := map[int]bool{}
+			dups := 0
+			for _, id := range got {
+				if seen[id] {
+					dups++
+				}
+				seen[id] = true
+			}
+			// Skipped: a model the one-shape scroll ranks above the last one served, never served.
+			skipped, last := 0, -1
+			for i, id := range want {
+				if len(got) > 0 && id == got[len(got)-1] {
+					last = i
+				}
+			}
+			for _, id := range want[:last+1] {
+				if !seen[id] {
+					skipped++
+				}
+			}
+			if len(got) > len(want) || !slices.Equal(got, want[:len(got)]) {
+				t.Fatalf("served %v against the one-shape scroll %v: %d duplicate(s), %d skipped", got, want, dups, skipped)
+			}
+		})
 	}
 }
