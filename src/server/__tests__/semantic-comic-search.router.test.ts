@@ -13,9 +13,6 @@ const { createCallerFactory } = await import('~/server/trpc');
 const { semanticComicSearchRouter } = await import('~/server/routers/semantic-comic-search.router');
 
 const TRACK = { search: vi.fn(async () => undefined), action: vi.fn(async () => undefined) };
-// The site's cap, decided by the real requestDomainBrowsingLevelCap from the request's context (the
-// same call the procedure middleware makes): no host is held to PG (1); a site without mature content
-// caps a signed-in viewer to the SFW levels (3); a site with it caps nothing.
 const VIEWER = SITE_VIEWER;
 const callerWith = (semanticComicSearch: boolean, site: Site = 'mature content') =>
   createCallerFactory(semanticComicSearchRouter)({

@@ -1,6 +1,8 @@
 /**
- * The three site contexts a semantic-search router test runs under, with the browsing-level cap
- * requestDomainBrowsingLevelCap gives each (literal: a change to the cap rule turns these red).
+ * The three site contexts a semantic-search router test runs under, with the browsing-level cap the real
+ * requestDomainBrowsingLevelCap gives each (the same call the procedure middleware makes): no host is held
+ * to PG (1); a site without mature content caps a signed-in viewer to the SFW levels (3); a site with it
+ * caps nothing. Literal: a change to the cap rule turns these red.
  */
 export const SITE_VIEWER = {
   id: 77,

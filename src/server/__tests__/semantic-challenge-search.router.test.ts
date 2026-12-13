@@ -14,10 +14,6 @@ const { semanticChallengeSearchRouter } = await import(
   '~/server/routers/semantic-challenge-search.router'
 );
 
-// The site's cap, decided by the real requestDomainBrowsingLevelCap from the request's context (the
-// same call the procedure middleware makes): no host is held to PG (1); a site without mature content
-// caps a signed-in viewer to the SFW levels (3); a site with it caps nothing.
-
 const callerWith = (features: Record<string, boolean>, site: Site = 'no host') =>
   createCallerFactory(semanticChallengeSearchRouter)({
     acceptableOrigin: true,
