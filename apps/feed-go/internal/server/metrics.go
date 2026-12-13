@@ -145,6 +145,9 @@ type Metrics struct {
 	// PersonalLeadTimeout counts the computes that passed their 150ms budget
 	// (feed_go_personal_lead_timeout_total: feed_endpoint model-getall), seeded.
 	PersonalLeadTimeout *prometheus.CounterVec
+	// MultiBaseMerge times model.getAll's multi-pick Hot pages by shape-5 outcome
+	// (feed_go_multi_base_merge_seconds: modelfeed.MultiBaseMergeOutcomes; skips observe 0), seeded.
+	MultiBaseMerge *prometheus.HistogramVec
 	// HiddenPrefsFill counts the hidden-preferences fields read from the database on a hash miss
 	// (feed_go_hidden_prefs_fill_total: feed_endpoint hidden-prefs, field, outcome; hiddenprefs.Fields x hiddenprefs.FillOutcomes;
 	// and the remix-gallery routes' fills, remixPrefsFillFields), seeded. HiddenPrefsFillDuration times each
@@ -389,6 +392,11 @@ func (m *Metrics) ObserveUserCreatorFillLatency(lookup, outcome string, took tim
 // ObservePersonalLeadMiss is modelfeed.PersonalLeadStore's Observe.
 func (m *Metrics) ObservePersonalLeadMiss(miss string) {
 	m.PersonalLeadMiss.WithLabelValues(EndpointModelGetAll, miss).Inc()
+}
+
+// ObserveMultiBaseMerge is modelfeed.Deps' ObserveMultiBaseMerge.
+func (m *Metrics) ObserveMultiBaseMerge(outcome string, took time.Duration) {
+	m.MultiBaseMerge.WithLabelValues(EndpointModelGetAll, outcome).Observe(took.Seconds())
 }
 
 // ObservePersonalLeadCompute is modelfeed.Deps' ObservePersonalLeadCompute.
@@ -648,6 +656,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Help: "model.getAll page 1 personal-lead compute wall time (a cached lead is not observed), by outcome: computed (inside the 150ms budget), timeout (the budget passed: no lead), no-candidates, failed (an error, or a read that hands the page back), canceled (the request ended first).",
 			// Resolves the 150ms budget: timeouts land just above it.
 			Buckets: []float64{.005, .01, .025, .05, .075, .1, .125, .15, .2, .3, .5},
+		}, []string{EndpointLabel, "outcome"}),
+		MultiBaseMerge: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "feed_go_multi_base_merge_seconds",
+			Help:    "model.getAll multi-pick Hot pages by shape-5 outcome: served (the per-base-model merge answered), timeout (its 250ms statement_timeout: today's statement answered), error (any other shape-5 error: today's statement answered), skipped_no_tx / skipped_flag_off / skipped_input / skipped_pinned (today's statement; observed as 0). Shape-5 time only.",
+			Buckets: []float64{.005, .01, .025, .05, .1, .15, .2, .25, .3, .5},
 		}, []string{EndpointLabel, "outcome"}),
 		PersonalLeadTimeout: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_personal_lead_timeout_total",
@@ -924,6 +937,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.PersonalLeadCompute.WithLabelValues(EndpointModelGetAll, o)
 	}
 	m.PersonalLeadTimeout.WithLabelValues(EndpointModelGetAll)
+	for _, o := range modelfeed.MultiBaseMergeOutcomes {
+		m.MultiBaseMerge.WithLabelValues(EndpointModelGetAll, o)
+	}
 	for _, f := range hiddenprefs.Fields {
 		for _, o := range hiddenprefs.FillOutcomes {
 			m.HiddenPrefsFill.WithLabelValues(EndpointHiddenPrefs, f, o)
@@ -972,7 +988,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.ServeParitySigned, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.MultiBaseMerge, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
