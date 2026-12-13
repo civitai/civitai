@@ -10,7 +10,8 @@
     "hosts": {},
     "hiddenPrefs": {
       "key": "",
-      "fields": {}
+      "fields": {},
+      "fills": []
     }
   },
   "blockedBy": null,

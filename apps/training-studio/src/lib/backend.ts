@@ -31,7 +31,7 @@ export type {
 export type { SubmittedBatch, TrainingItem } from '$lib/train-core';
 export type { AutoLabelItem, AutoLabelMode, AutoLabelResult } from '$lib/autolabel-core';
 import type { AutoLabelItem, AutoLabelMode, AutoLabelResult } from '$lib/autolabel-core';
-import type { DatasetRatingCount } from '$lib/dataset-rating';
+import type { DatasetRatingCount, SubmitRating } from '$lib/dataset-rating';
 import type { ReadinessCheck, ReadinessProbe } from '$lib/upload-readiness';
 
 /** One run's fully-resolved training config, as `submitTraining` sends it (the wire contract of the
@@ -77,7 +77,8 @@ export interface StudioBackend {
     workflowId: string,
     signal: AbortSignal
   ): Promise<{ done: boolean; results: AutoLabelResult[] }>;
-  submitTraining(runs: TrainingRunPayload[]): Promise<SubmittedBatch>;
+  /** `rating` rides along for the log only. */
+  submitTraining(runs: TrainingRunPayload[], rating?: SubmitRating): Promise<SubmittedBatch>;
   /** The server's mature count for these dataset blobs under the v2 rating, which also starts rating
    *  the rest. Absent, or `enabled: false`, means Review counts from the upload rating. */
   datasetRating?(blobIds: string[]): Promise<DatasetRatingCount>;

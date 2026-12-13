@@ -12,6 +12,7 @@ import { countDatasetMature } from '$lib/train-core';
 import type { DatasetRatingCount } from '$lib/dataset-rating';
 import { isDatasetBlobIds } from '$lib/orchestrator-core';
 import { textCheckCookie } from '$lib/server/text-check';
+import { datasetLogRef } from '$lib/server/dataset-ref';
 
 // Review's mature count under the v2 rating, the count the submit will make from what is rated now,
 // and a background start on rating the rest so the submit finds them rated. Off for this user: `enabled`
@@ -37,7 +38,9 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     locals.user.id,
     rating.matureLevel,
     count.unratedKeys,
-    textCheckCookie(locals, request)
+    textCheckCookie(locals, request),
+    undefined,
+    datasetLogRef(blobIds)
   );
   return json({
     enabled: true,

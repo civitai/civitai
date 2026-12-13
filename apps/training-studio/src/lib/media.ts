@@ -54,3 +54,9 @@ export function extOfAir(air: string): string | undefined {
   const ext = path.slice(dot + 1).toLowerCase();
   return /^\w+$/.test(ext) ? ext : undefined;
 }
+
+/** An image blob, by its extension: the only kind the dataset rating rates. */
+export const isImageAir = (air: string): boolean => {
+  const ext = extOfAir(air);
+  return ext !== undefined && mediaOfExt(ext) === 'image';
+};

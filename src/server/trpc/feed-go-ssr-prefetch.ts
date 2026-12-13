@@ -49,7 +49,7 @@ import type { Session } from '~/types/session';
  * from `civitai_app_ssr_prefetch_calls_total`.
  *
  * A plain query's prefetch (`prefetchQuery`: `user.getCreator`, DESIGN.md §26.5,
- * `hiddenPreferences.getHidden`, §27, and `image.getGenerationData`, §36.5) takes the same
+ * `hiddenPreferences.getHidden`, §27, and `image.getGenerationData`, §36.6) takes the same
  * serving path to `/internal/serve/<procedure>`, each procedure behind a default-off Flipt flag of its
  * own (SSR_QUERY_PROCEDURES), with no parity sample and no bot-cache skip. A bot-cache candidate is
  * signed out, and feed-go answers it exactly what Node's resolver would put into that render: the same

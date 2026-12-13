@@ -1,6 +1,9 @@
 // Generates generation-data/: Node's answer to `image.getGenerationData` (assertGenerationDataAccess, then
 // getImageGenerationData, src/server/services/image.service.ts) for a signed-in session that is not a
-// moderator, the statements it sends and the cache entries it reads, per fixture (DESIGN.md §36).
+// moderator, and for an API key's user (DESIGN.md §36.5: a full-scope personal key, which reads as the
+// session; a scoped key or an OAuth client's token, which reads with neither the owner's nor the
+// moderator's view; a key enforceTokenScope refuses), the statements it sends and the cache entries it
+// reads, per fixture (DESIGN.md §36).
 //
 // What is real Node code and what is transcribed:
 //   - real: msgpackr's module-level `pack` (the image-resources entry and the hidden-preferences field, as
@@ -9,7 +12,10 @@
 //     them), the repo's `superjson` and `devalue` (the two response formats, devalue-body.mjs), and the
 //     image visibility statement's text, read from comment-section-route/cases.json (written from the real
 //     assertImageVisibleToViewer);
-//   - transcribed: the visibility statement's arguments for `{ id, userId, isModerator: false,
+//   - transcribed: the visibility statement for a viewer with no owner's view (`{ id, userId: undefined,
+//     isModerator: false, ownerSeesHeld: false, music: false }`: the session text above with each viewer
+//     fragment in its signed-out shape, signedOutVisibilityStatement), enforceTokenScope's refusal of a
+//     key without MediaRead, the visibility statement's arguments for `{ id, userId, isModerator: false,
 //     ownerSeesHeld: true, music: false }` (every fixture's viewer holds no `music` flag: canSeeSongs
 //     reads it from the user's feature flags, which the app test cannot set without mocking a module
 //     of its own; the statement with the flag on is held by comment-section-route and votable-tags), amIBlockedByUser over the blocked-by list, viewerCanSeeImageMedia
@@ -104,6 +110,66 @@ function visibilityStatement(imageId, viewerId, music) {
   ];
   if (!music) args.push(v);
   return { sql: visibilityText(music), args };
+}
+
+// The same statement for a viewer whose credential carries no owner's view (ownerOrModeratorViewer(ctx)
+// undefined: an API key that is not a full-scope personal key): `{ id, userId: undefined, isModerator:
+// false, ownerSeesHeld: false, music }`. Each viewer fragment of imageVisibilityConditions takes its
+// signed-out shape (no `OR i."userId" = …` owner exception: the report-listed rule, the review hold, acceptable
+// minors, the minor-mature rule, blockedFor, the base-model restriction, the songs clause; the poi rule
+// without its viewer), and every `userId` it still binds is undefined (null here, as pg sends it).
+const SIGNED_OUT_FRAGMENTS = [
+  [
+    '(NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id) OR i."userId" = $2)',
+    '(NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id))',
+  ],
+  [
+    '("p"."userId" = $17 OR NOT EXISTS (\n    SELECT 1 FROM "ModelVersion" pmv\n    JOIN "Model" pm ON pm.id = pmv."modelId"\n    WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE OR "pm"."userId" = $18)\n  ))',
+    'NOT EXISTS (\n    SELECT 1 FROM "ModelVersion" pmv\n    JOIN "Model" pm ON pm.id = pmv."modelId"\n    WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE)\n  )',
+  ],
+  ['(i."acceptableMinor" = FALSE OR i."userId" = $22)', '(i."acceptableMinor" = FALSE)'],
+  ['NOT IN ($23,$24) OR i."userId" = $25)', 'NOT IN ($23,$24))'],
+  ['>= $26)) OR i."userId" = $27)', '>= $26)))'],
+  ['(i."blockedFor" IS NULL OR i."userId" = $28)', '(i."blockedFor" IS NULL)'],
+  ['OR NOT i."modelRestricted" OR i."userId" = $30)', 'OR NOT i."modelRestricted")'],
+  [`(i."type" != 'audio' OR i."userId" = $31)`, `i."type" != 'audio'`],
+];
+function signedOutVisibilityStatement(imageId, music) {
+  let sql = visibilityText(music);
+  for (const [from, to] of SIGNED_OUT_FRAGMENTS) {
+    if (music && from.includes(`'audio'`)) continue;
+    const n = sql.split(from).length - 1;
+    if (n !== 1) throw new Error(`${n} occurrences of a viewer fragment: ${from}`);
+    sql = sql.replace(from, to);
+  }
+  let i = 0;
+  sql = sql.replace(/\$\d+/g, () => `$${++i}`);
+  const args = [
+    imageId,
+    'Scanned',
+    'Blocked',
+    'NotFound',
+    'Error',
+    'Knights Vote',
+    'permanent',
+    'permanent',
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    32,
+    null,
+    null,
+    'csam',
+    'minor',
+    4,
+    60,
+  ];
+  if (i !== args.length) throw new Error(`${i} placeholders for ${args.length} arguments`);
+  return { sql, args };
 }
 
 // kysely's Postgres compiler with no connection: the text and parameters the replica client sends.
@@ -509,6 +575,44 @@ const technique = (id, name, notes = null) => ({ notes, technique: { id, name } 
 const MATURE = { showNsfw: true, browsingLevel: 31 };
 const SFW_ONLY = { showNsfw: false, browsingLevel: 1 };
 
+// An API key's credential (createContext's tokenScope, apiKeyId, apiKeyType and subject), by kind: a
+// full-scope personal key (isSessionOrFullUserKey: the session's views), a scoped personal key, an OAuth
+// client's access token. The scope values are literal TokenScope bits (packages/civitai-auth/src/
+// token-scope.ts): Full is bits 0..24, MediaRead 1<<5, ModelsRead 1<<2, the ReadOnly preset 10701093.
+const API_KEY_ID = 8801;
+const SCOPE_FULL = 33554431;
+const SCOPE_MEDIA_READ = 32;
+const SCOPE_MODELS_READ = 4;
+const SCOPE_READ_ONLY = 10701093;
+const OAUTH_CLIENT = 'client-g1';
+function credentialOf(c) {
+  if (!c) return null;
+  switch (c.kind) {
+    case 'full':
+      return {
+        apiKeyId: API_KEY_ID,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: API_KEY_ID },
+        tokenScope: String(SCOPE_FULL),
+      };
+    case 'scoped':
+      return {
+        apiKeyId: API_KEY_ID,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: API_KEY_ID },
+        tokenScope: String(c.scope),
+      };
+    case 'oauth':
+      return {
+        apiKeyId: API_KEY_ID,
+        apiKeyType: 'Access',
+        subject: { type: 'oauth', id: OAUTH_CLIENT },
+        tokenScope: String(c.scope),
+      };
+  }
+  throw new Error(`credential kind ${c.kind}`);
+}
+
 const fixtures = [
   {
     // Another user's image (the blocked-by list read, the owner not on it), a viewer shown
@@ -845,6 +949,144 @@ const fixtures = [
     tools: [tool(305, 'ComfyUI', 1)],
     techniques: [],
   },
+  // ---- API keys (DESIGN.md §36.5) ----
+  {
+    // A full-scope personal key reads as the session: the owner's statement, and the viewer's own image
+    // keeps the owner's exemptions (no blocked-by read, the media outside the green cap). hideMeta: no
+    // meta, process or remix, for the owner too.
+    name: 'key-full-own-hidden-meta',
+    credential: { kind: 'full' },
+    imageId: 5310021,
+    owner: VIEWER,
+    nsfwLevel: 8,
+    viewer: MATURE,
+    canViewNsfw: false,
+    music: false,
+    blockedBy: null,
+    meta: { prompt: 'my private prompt', steps: 30, sampler: 'Euler' },
+    generationProcess: 'txt2img',
+    type: 'image',
+    hideMeta: true,
+    cache: notFound(5310021),
+    faces: null,
+    tools: [],
+    techniques: [technique(404, 'Upscaling')],
+  },
+  {
+    // A full-scope personal key on another user's image: the owner block check reads the blocked-by
+    // list (the owner not on it), as for the session.
+    name: 'key-full-stranger',
+    credential: { kind: 'full' },
+    imageId: 5310022,
+    owner: 9121,
+    nsfwLevel: 1,
+    viewer: SFW_ONLY,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: [9122],
+    meta: { prompt: 'a quiet harbour', steps: 20, cfgScale: 4 },
+    generationProcess: 'txt2img',
+    type: 'image',
+    hideMeta: false,
+    cache: entry(5310022, [res(5310022, 61051, 51051, 'Harbour XL', 'Checkpoint', 'v1')]),
+    faces: [face(51051, 'Harbour XL', 'Checkpoint', { sfwName: 'Harbour .com' })],
+    tools: [],
+    techniques: [],
+  },
+  {
+    // A key holding MediaRead alone, on another user's image: the statement with no viewer (no
+    // owner exception, ownerSeesHeld false) and no owner block check, so the blocked-by list is never
+    // read. Within the green cap.
+    name: 'key-scoped-stranger',
+    credential: { kind: 'scoped', scope: SCOPE_MEDIA_READ },
+    imageId: 5310023,
+    owner: 9123,
+    nsfwLevel: 2,
+    viewer: MATURE,
+    canViewNsfw: false,
+    music: false,
+    blockedBy: null,
+    meta: { prompt: 'neon alley in rain', steps: 24, seed: 7 },
+    generationProcess: 'txt2img',
+    type: 'image',
+    hideMeta: false,
+    cache: entry(5310023, [
+      res(5310023, 61061, 51061, 'Neon LoRA', 'LORA', 'v1', { strength: 70 }),
+    ]),
+    faces: [],
+    tools: [tool(306, 'Lightroom', 1)],
+    techniques: [],
+  },
+  {
+    // The ReadOnly preset (it holds MediaRead) on the key's own image: still the statement with no viewer
+    // and no blocked-by read; the media within the cap (blue: none), so no owner exemption is needed.
+    // hideMeta: no meta for the owner on this key either.
+    name: 'key-scoped-own-hidden-meta',
+    credential: { kind: 'scoped', scope: SCOPE_READ_ONLY },
+    imageId: 5310024,
+    owner: VIEWER,
+    nsfwLevel: 4,
+    viewer: MATURE,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: null,
+    meta: { prompt: 'kept to myself' },
+    generationProcess: null,
+    type: 'image',
+    hideMeta: true,
+    cache: notFound(5310024),
+    faces: null,
+    tools: [],
+    techniques: [],
+  },
+  {
+    // A scoped key on an image the statement with no viewer does not return (the key's own unpublished
+    // upload, say, which its session would see): NOT_FOUND, nothing else read.
+    name: 'key-scoped-not-visible',
+    credential: { kind: 'scoped', scope: SCOPE_MEDIA_READ },
+    imageId: 5310025,
+    owner: null,
+    viewer: MATURE,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: null,
+    error: 'NOT_FOUND',
+  },
+  {
+    // A key holding neither Full nor MediaRead (ModelsRead alone): enforceTokenScope's FORBIDDEN before
+    // the query runs, so no statement is sent.
+    name: 'key-scoped-no-media-read',
+    credential: { kind: 'scoped', scope: SCOPE_MODELS_READ },
+    imageId: 5310026,
+    owner: null,
+    viewer: MATURE,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: null,
+    error: 'FORBIDDEN',
+  },
+  {
+    // An OAuth client's access token holding MediaRead: read as a scoped key (the subject is `oauth`,
+    // never isFullScopeUserKey), so the statement with no viewer; enforceTokenScope writes its
+    // scope-usage audit row after the call, which is not part of the answer.
+    name: 'oauth-media-read',
+    credential: { kind: 'oauth', scope: SCOPE_MEDIA_READ },
+    imageId: 5310027,
+    owner: 9124,
+    nsfwLevel: 1,
+    viewer: SFW_ONLY,
+    canViewNsfw: true,
+    music: false,
+    blockedBy: null,
+    meta: { prompt: 'paper cranes', steps: 18 },
+    generationProcess: 'img2img',
+    type: 'image',
+    hideMeta: false,
+    cache: notFound(5310027),
+    faces: null,
+    tools: [],
+    techniques: [],
+  },
   {
     // Not visible (the statement returns no row): NOT_FOUND, nothing else read.
     name: 'not-visible',
@@ -883,35 +1125,45 @@ for (const spec of fixtures) {
       spec.blockedBy.map((id) => ({ id, username: `user${id}` }))
     );
 
-  const vis = visibilityStatement(spec.imageId, VIEWER, spec.music);
-  const statements = [
-    {
-      name: 'visibility',
-      sql: vis.sql,
-      args: vis.args,
-      columns: [
-        'id',
-        'userId',
-        'nsfwLevel',
-        'postId',
-        'ingestion',
-        'blockedFor',
-        'visibleSignedOut',
-      ],
-      json: [],
-      rows:
-        spec.owner == null
-          ? []
-          : [[spec.imageId, spec.owner, spec.nsfwLevel, 5319000, 'Scanned', null, null]],
-    },
-  ];
+  // ownerOrModeratorViewer(ctx): the user on a session or a full-scope personal key, no one otherwise.
+  const ownerView = !spec.credential || spec.credential.kind === 'full';
+  if (!ownerView && spec.blockedBy)
+    throw new Error(`${spec.name}: no owner block check runs without the owner's view`);
+  const vis = ownerView
+    ? visibilityStatement(spec.imageId, VIEWER, spec.music)
+    : signedOutVisibilityStatement(spec.imageId, spec.music);
+  // enforceTokenScope refuses a key without the procedure's requiredScope before the query runs.
+  const refused = spec.error === 'FORBIDDEN';
+  const statements = refused
+    ? []
+    : [
+        {
+          name: 'visibility',
+          sql: vis.sql,
+          args: vis.args,
+          columns: [
+            'id',
+            'userId',
+            'nsfwLevel',
+            'postId',
+            'ingestion',
+            'blockedFor',
+            'visibleSignedOut',
+          ],
+          json: [],
+          rows:
+            spec.owner == null
+              ? []
+              : [[spec.imageId, spec.owner, spec.nsfwLevel, 5319000, 'Scanned', null, null]],
+        },
+      ];
   let value;
   if (!spec.error) {
-    if (spec.owner !== VIEWER && spec.blockedBy?.includes(spec.owner))
+    if (ownerView && spec.owner !== VIEWER && spec.blockedBy?.includes(spec.owner))
       throw new Error(`${spec.name}: the owner blocked the viewer`);
     if (
       !spec.canViewNsfw &&
-      spec.owner !== VIEWER &&
+      (!ownerView || spec.owner !== VIEWER) &&
       (spec.nsfwLevel & SFW_LEVELS) !== spec.nsfwLevel
     )
       throw new Error(`${spec.name}: the rating is outside the cap`);
@@ -991,6 +1243,7 @@ for (const spec of fixtures) {
     name: spec.name,
     now: NOW,
     viewer: { id: VIEWER, ...spec.viewer },
+    credential: credentialOf(spec.credential),
     host: spec.canViewNsfw ? 'blue.example' : 'green.example',
     canViewNsfw: spec.canViewNsfw,
     music: spec.music,
@@ -999,7 +1252,23 @@ for (const spec of fixtures) {
     blockedBy: spec.blockedBy,
     statements,
     expect: spec.error
-      ? { error: spec.error }
+      ? spec.error === 'FORBIDDEN'
+        ? // enforceTokenScope's FORBIDDEN as the app writes it for one unbatched GET (superjson, errorFormatter's
+          // shape; production carries no `stack`). The Node golden test renders the real procedure's response
+          // through tRPC's HTTP handler and requires these bytes.
+          {
+            error: spec.error,
+            errorBody: JSON.stringify({
+              error: {
+                json: {
+                  message: 'Your API key does not have the required scope for this action',
+                  code: -32003,
+                  data: { code: 'FORBIDDEN', httpStatus: 403, path: 'image.getGenerationData' },
+                },
+              },
+            }),
+          }
+        : { error: spec.error }
       : {
           superjsonBody: JSON.stringify({ result: { data: superjson.serialize(value) } }),
           devalueBody: devalueBody(value),
