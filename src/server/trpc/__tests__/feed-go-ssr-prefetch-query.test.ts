@@ -134,8 +134,8 @@ describe('the procedures and their flags', () => {
       'hiddenPreferences.getHidden': 'feed-go-ssr-prefetch-hidden-prefs',
       'image.getGenerationData': 'feed-go-ssr-prefetch-generation-data',
     });
-    // The flag names are Flipt's keys (created by name in the flipt repo): a rename here alone leaves
-    // the code reading a flag that does not exist, so it would stay off.
+    // The flag names are Flipt's keys: a rename here alone leaves the code reading a flag that does not
+    // exist, so it would stay off.
     expect(FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_GENERATION_DATA).toBe(
       'feed-go-ssr-prefetch-generation-data'
     );
