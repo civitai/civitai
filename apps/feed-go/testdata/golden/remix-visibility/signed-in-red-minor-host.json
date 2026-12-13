@@ -12,7 +12,8 @@
       "key": "packed:user:1401:hidden-prefs",
       "fields": {
         "blocked-by-users-2": "kA=="
-      }
+      },
+      "fills": []
     }
   },
   "blockedBy": [],

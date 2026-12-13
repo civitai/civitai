@@ -141,6 +141,17 @@ type Config struct {
 	// the host's owner on the visibility (their listable pending count, the ceiling their gallery accepts;
 	// DESIGN.md §25). Off, the owner is the `remix-visibility-owner` fallback.
 	RemixGalleryVisibilityServeOwner bool
+	// RemixCardsServePrefsMiss is FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS (default off): on the
+	// card summaries, a signed-in viewer whose hidden or blocked users the hidden-preferences hash does not
+	// hold is answered as Node's getCached answers them, through the hidden-preferences fill and its
+	// write-back (internal/hiddenprefs UserIDs; DESIGN.md §22, §27.5), instead of the
+	// `remix-gallery-hidden-prefs-miss` hand-back. On without HiddenPrefsFieldMissWriteBack, Load fails: the
+	// fill never runs alone (without the write-back nothing refills the hash).
+	RemixCardsServePrefsMiss bool
+	// RemixVisibilityServePrefsMiss is FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS (default
+	// off): RemixCardsServePrefsMiss for the visibility's blocked-by list (DESIGN.md §25), instead of
+	// the `remix-visibility-prefs-miss` hand-back. On without HiddenPrefsFieldMissWriteBack, Load fails.
+	RemixVisibilityServePrefsMiss bool
 	// RemixGalleryHostsWriteBack is FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK (default off): write a
 	// looked-up hosts-cache miss back as Node's fetch writes it (DESIGN.md §22.5). Off, a miss is
 	// answered from the replica and nothing is written.
@@ -1172,6 +1183,8 @@ func Load() (*Config, error) {
 		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
 		RemixGalleryVisibilityReadTier:   boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER", false),
 		RemixGalleryVisibilityServeOwner: boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER", false),
+		RemixCardsServePrefsMiss:         boolEnv("FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS", false),
+		RemixVisibilityServePrefsMiss:    boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS", false),
 		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
 		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
 		ResourceSelectServeOfficialPin:   boolEnv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", false),
@@ -1550,6 +1563,12 @@ func Load() (*Config, error) {
 	}
 	if c.HiddenPrefsFieldMissWriteBack && !c.HiddenPrefsServeFieldMiss {
 		return nil, errors.New("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK is on without FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS")
+	}
+	if c.RemixCardsServePrefsMiss && !c.HiddenPrefsFieldMissWriteBack {
+		return nil, errors.New("FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS is on without FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK")
+	}
+	if c.RemixVisibilityServePrefsMiss && !c.HiddenPrefsFieldMissWriteBack {
+		return nil, errors.New("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS is on without FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK")
 	}
 	if c.BearerLastUsedWrite && !c.BearerAuth {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH")
