@@ -1263,22 +1263,25 @@
       </div>
     {/each}
 
-    <Button
-      class="mt-4 w-full"
-      onclick={() => start()}
-      disabled={startBlocked}
-    >
-      {#if starting}
-        <IconBoltFilled size={16} stroke={2} class="mr-1 inline" /> Starting…
-      {:else}
-        <IconBoltFilled
-          size={16}
-          stroke={2}
-          class="mr-1 inline {totalSplit?.blue && !totalSplit.rest ? 'text-blue-400' : ''}"
-        />
-        {multi ? `Start ${selection.runs.length} runs` : 'Start training'}
-      {/if}
-    </Button>
+    <!-- Held Start can last minutes while rating runs: it must read as unavailable, not as broken. -->
+    <div class={startBlocked && !starting ? 'cursor-not-allowed' : ''}>
+      <Button
+        class="mt-4 w-full {startBlocked && !starting ? 'disabled:opacity-30' : ''}"
+        onclick={() => start()}
+        disabled={startBlocked}
+      >
+        {#if starting}
+          <IconBoltFilled size={16} stroke={2} class="mr-1 inline" /> Starting…
+        {:else}
+          <IconBoltFilled
+            size={16}
+            stroke={2}
+            class="mr-1 inline {totalSplit?.blue && !totalSplit.rest ? 'text-blue-400' : ''}"
+          />
+          {multi ? `Start ${selection.runs.length} runs` : 'Start training'}
+        {/if}
+      </Button>
+    </div>
     {#if trainingDisabled}
       <p class="mt-2 text-center font-mono text-xs text-dark-2">
         Training is currently disabled — see the notice above.

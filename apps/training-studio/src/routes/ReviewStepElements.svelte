@@ -1240,17 +1240,20 @@
       </civitai-alert>
     {/each}
 
-    <civitai-button
-      class="mt-4"
-      size="lg"
-      full-width
-      loading={starting}
-      disabled={startBlocked}
-      onclick={() => start()}
-    >
-      <span slot="left"><IconBoltFilled size={16} stroke={2} /></span>
-      {#if starting}Starting…{:else}{multi ? `Start ${selection.runs.length} runs` : 'Start training'}{/if}
-    </civitai-button>
+    <!-- Held Start can last minutes while rating runs: it must read as unavailable, not as broken. -->
+    <div class={startBlocked && !starting ? 'cursor-not-allowed' : ''}>
+      <civitai-button
+        class="mt-4 {startBlocked && !starting ? 'opacity-60' : ''}"
+        size="lg"
+        full-width
+        loading={starting}
+        disabled={startBlocked}
+        onclick={() => start()}
+      >
+        <span slot="left"><IconBoltFilled size={16} stroke={2} /></span>
+        {#if starting}Starting…{:else}{multi ? `Start ${selection.runs.length} runs` : 'Start training'}{/if}
+      </civitai-button>
+    </div>
     {#if trainingDisabled}
       <p class="mt-2 text-center font-mono text-xs text-dark-2">
         Training is currently disabled — see the notice above.
