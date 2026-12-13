@@ -204,10 +204,21 @@ func number(v any) (float64, bool) {
 // Request is one call.
 type Request struct {
 	ImageID int
-	// ViewerID is the signed-in session's user: never a moderator, an API key's user or banned (the
-	// server hands those back), so ownerOrModeratorViewer(ctx) is this user, actsAsModerator is false
+	// ViewerID is the viewer's user: never a moderator (as the request reads it) or banned (the server
+	// hands those back). Unless KeyUser, it is a session or a full-scope personal API key
+	// (isSessionOrFullUserKey), so ownerOrModeratorViewer(ctx) is this user, actsAsModerator is false
 	// and ownerSeesHeld is true.
 	ViewerID int
+	// KeyUser marks a viewer whose credential carries neither the owner's nor the moderator's view: an
+	// API key that is not a full-scope personal key (a scoped or System key, an OAuth client's token),
+	// whose user createContext still sets as ctx.user (assertGenerationDataAccess passes it) with any
+	// moderator rights withheld. getImageGenerationData then reads ownerOrModeratorViewer(ctx) as
+	// undefined: the visibility statement with no viewer and ownerSeesHeld false
+	// (commentv3.ImageVisibleSignedOut, under the user's own music flag), no owner block check
+	// (amIBlockedByUser runs only with a userId, so the blocked-by list is not read), and
+	// viewerCanSeeImageMedia without the owner's exemption (canViewImageMedia and the collection-manager
+	// read both need isSessionOrFullUserKey): the domain cap alone, for the owner too.
+	KeyUser bool
 	// Music is the viewer's `music` flag (canSeeSongs(ctx.user) for a viewer who is not a moderator).
 	Music bool
 	// Cap is the request's domain cap (domainBrowsingLevelCap: browsing.DomainCap for a signed-in
@@ -236,13 +247,19 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 		g, gctx   = errgroup.WithContext(ctx)
 	)
 	g.Go(safe.Go(func() (err error) {
+		if req.KeyUser {
+			row, err = commentv3.ImageVisibleSignedOut(gctx, d.Replica, req.ImageID, req.Music)
+			return err
+		}
 		row, err = commentv3.ImageVisible(gctx, d.Replica, req.ImageID, req.ViewerID, req.Music)
 		return err
 	}))
-	g.Go(safe.Go(func() error {
-		blockedBy, prefsOK, prefsErr = d.Prefs.BlockedByUserIDs(gctx, req.ViewerID)
-		return nil
-	}))
+	if !req.KeyUser {
+		g.Go(safe.Go(func() error {
+			blockedBy, prefsOK, prefsErr = d.Prefs.BlockedByUserIDs(gctx, req.ViewerID)
+			return nil
+		}))
+	}
 	g.Go(safe.Go(func() error { b.Exec(gctx); return nil }))
 	if err := g.Wait(); err != nil {
 		return nil, err
@@ -250,8 +267,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	if row == nil {
 		return nil, fallback.New(ReasonImageNotVisible)
 	}
-	// amIBlockedByUser: the viewer's own image is never blocked, and its cache is not read.
-	if row.UserID != req.ViewerID {
+	// amIBlockedByUser: the viewer's own image is never blocked, and its cache is not read. A KeyUser
+	// viewer has no userId there, so Node runs no block check.
+	if !req.KeyUser && row.UserID != req.ViewerID {
 		switch {
 		case prefsErr != nil:
 			return nil, fallback.Wrap(ReasonPrefsUnread, prefsErr)
@@ -304,14 +322,16 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 // mediaVisible is viewerCanSeeImageMedia for a viewer who is not a moderator, as far as this port
 // decides it: nil when the viewer may see the image's media (so the meta keeps its media references),
 // else a hand-back. A block marker refuses it to everyone but its owner on an exempt block
-// (ownerMediaAllowed), so any block is handed back (ReasonMediaBlocked). Otherwise the owner sees it,
-// and anyone else when the domain caps nothing or the image's rating is within the cap
-// (canViewImageMedia); outside it Node asks the post's collection managers (ReasonMediaCapped).
+// (ownerMediaAllowed), so any block is handed back (ReasonMediaBlocked). Otherwise the owner sees it
+// (on a session or a full-scope personal key only: never a KeyUser), and anyone else when the domain
+// caps nothing or the image's rating is within the cap (canViewImageMedia); outside it Node asks the
+// post's collection managers (ReasonMediaCapped; for a KeyUser it asks nobody and withholds the media
+// references, which this port does not model either).
 func mediaVisible(row *commentv3.ImageVisibleRow, req Request) error {
 	if row.BlockedFor != nil || row.Ingestion == "Blocked" {
 		return fallback.New(ReasonMediaBlocked)
 	}
-	if row.UserID == req.ViewerID || req.Cap == 0 {
+	if (!req.KeyUser && row.UserID == req.ViewerID) || req.Cap == 0 {
 		return nil
 	}
 	// isRatingWithinCap: unrated and mixed ratings reaching above the cap fail closed.

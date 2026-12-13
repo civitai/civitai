@@ -9136,8 +9136,9 @@ createContext's cache policy applies; nothing in the chain changes it for a sess
 ### 36.2 What is served, and what is handed back
 
 Served (`internal/generationdata`, `computeGenerationData`): an unbatched GET with `{ id }` (the
-client's `authed` accepted and ignored), the id a positive int4, from a signed-in session that is not an
-API key's user, banned or a moderator, its `music` flag read from Flipt per viewer (`fliptuser`). The
+client's `authed` accepted and ignored), the id a positive int4, from a signed-in session that is not
+banned or a moderator (and, with `FEED_GO_GENERATION_DATA_SERVE_API_KEY`, an API key's user as §36.5
+reads it), its `music` flag read from Flipt per viewer (`fliptuser`). The
 visibility statement, the blocked-by list and the resources entry are read together; then the media
 rule, the fields statement and, where a resource's model may be served another face, the faces
 statement. Only shapes the port reproduces exactly are answered:
@@ -9150,7 +9151,8 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-id`                                                 | an id that is not a positive int4 (not modelled)                                                                                                                                                                                                                                                                                      |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`  | the gates every public tRPC route shares                                                                                                                                                                                                                                                                                              |
 | `generation-data-signed-out`                                         | Node refuses it while `generationDataRequiresLogin` is on and otherwise gives it the public TTL; the client sends signed-out browsers to `/api/trpc`                                                                                                                                                                                  |
-| `generation-data-api-key`, `generation-data-banned`                  | a key's MediaRead scope, owner view and media rule, and a banned session's context, are not modelled                                                                                                                                                                                                                                  |
+| `generation-data-api-key`, `generation-data-banned`                  | a full-scope personal key with `FEED_GO_GENERATION_DATA_SERVE_API_KEY` off (any other key is then the resolver's `bearer-scoped-key`; on, §36.5); a banned session's context is not modelled                                                                                                                                          |
+| `generation-data-oauth-audit`                                        | an OAuth client's token enforceTokenScope admits, with no audit pool: the app writes its scope-usage audit row (§36.5)                                                                                                                                                                                                                |
 | `generation-data-moderator`                                          | another visibility statement and every image's media                                                                                                                                                                                                                                                                                  |
 | `generation-data-music-flag-unknown`                                 | the `music` flag could not be read; the visibility statement depends on it                                                                                                                                                                                                                                                            |
 | `generation-data-image-not-visible`, `generation-data-owner-blocked` | Node's NOT_FOUND                                                                                                                                                                                                                                                                                                                      |
@@ -9186,7 +9188,8 @@ procedure's own share is read from `feed_go_generation_data_resources_cache_tota
 
 `FEED_GO_SERVE_GENERATION_DATA` (default off). `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` (default off):
 look an image-resources miss up on the replica (§36.4). `FEED_GO_GENERATION_DATA_COMFY` (default off):
-answer ComfyUI meta (§36.4). Every other env name of this route starts
+answer ComfyUI meta (§36.4). `FEED_GO_GENERATION_DATA_SERVE_API_KEY` and
+`FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (default off): decide API keys and OAuth tokens (§36.5). Every other env name of this route starts
 `FEED_GO_GENERATION_DATA_` (the deletion clock's `generation-data` label; `FEED_GO_GENERATION_` alone is
 other knobs'). Flipt: the viewer's `music` flag decides the visibility statement. `kysely-hot-reads-7`
 picks only which client reads the faces; this port always sends the Kysely statement (Prisma's reads the
@@ -9246,6 +9249,64 @@ Known divergences, each accepted:
   refresh;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+### 36.5 API keys and OAuth tokens (`FEED_GO_GENERATION_DATA_SERVE_API_KEY`, default off)
+
+Measured 2026-12-12 18Z: API-key and OAuth callers send ~14.3/s straight to `/api/trpc/image.getGenerationData`
+(`civitai_app_trpc_caller_calls_total{caller="api_key"}`; 21/s at 16Z), spread over several keys. With the
+switch on, this route decides their credential as Node's tRPC stack does, reusing the v1 routes' key
+resolution (the principal cache, the key-miss fill, the lastUsedAt write, the failed-key throttle in front
+of every public route) and image.getInfinite's key decision (`keyScopeViewer`):
+
+1. createContext (`getServerAuthSession({ scope: 'defer' })`: no REST scope on this path) gives
+   `ctx.user` the key's user. A key that stands for no session (a banned or memorialized user, the
+   moderation account, a client-credentials or runner token) leaves no user: signed out, handed back
+   (`generation-data-signed-out`; from a foreign Origin, the app's origin refusal, handed back too).
+   `withModeratorRightsFor` withholds a moderator's rights on any key but a full-scope personal one.
+   Any Origin is admitted for a key with a user (`isBearerAuth`), so an API client sending none is
+   decided on the refused-Origin path exactly as on an allowed one;
+2. enforceTokenScope against the procedure's `requiredScope: TokenScope.MediaRead`: exactly
+   `TokenScope.Full` passes whatever the key's type; any other scope must hold MediaRead, else the app's
+   403 FORBIDDEN `Your API key does not have the required scope for this action`, written here
+   (`nodeanswer.GenerationDataKeyScope`; the input is read first here, and every input the schema refuses
+   was handed back before the key was decided). An admitted OAuth client's token gets its
+   external-OAuth scope-usage audit row after the call (`block_scope_invocations`, `MediaRead`,
+   `image.getGenerationData`, the status), written here through the pool
+   `FEED_GO_INFINITE_OAUTH_AUDIT_WRITE` opens; with no pool it is handed back
+   (`generation-data-oauth-audit`, Node-owned under the hand-back-off switch);
+3. the caller rate limit counts what callerRateLimit counts after that check, once: a full-scope key at
+   the resolve (`key:<id>`; a moderator on one is exempt), any other admitted key when admitted, an OAuth
+   token under its client; never a 403 or a signed-out call; a hand-back takes the count back;
+4. `assertGenerationDataAccess` passes (a user), then getImageGenerationData:
+   - a **full-scope personal key** (`isFullScopeUserKey`) reads exactly as its user's session: the
+     owner's statement, the owner block check, the owner's media exemption (a moderator's is handed back);
+   - **any other key** (a scoped or System key, Full plus an opt-in bit, an OAuth client's or `Access`
+     token) reads with `ownerOrModeratorViewer(ctx)` undefined (`generationdata.Request.KeyUser`): the
+     visibility statement with no viewer (`{ userId: undefined, ownerSeesHeld: false, music }`: every
+     viewer fragment in its signed-out shape, every `userId` bound NULL; `commentv3.ImageVisibleSignedOut`),
+     no owner block check (no blocked-by read), and the media rule without the owner's exemption (the
+     key's own image outside the domain cap is handed back, `generation-data-media-capped`). The user's
+     own `music` flag still decides the songs clause; its browsing level still decides the faces.
+
+`FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (with the API-key switch and `FEED_GO_BEARER_KEY_MISS_FILL`) reads
+a key the app never caches from its primary row, as getSessionFromBearerToken does on every request; off,
+`bearer-key-uncacheable`. Every other answer the resolver gives a key (a miss it does not fill, a
+revocation tombstone, an expiring key, a due lastUsedAt write without `FEED_GO_BEARER_LAST_USED_WRITE`) is
+its own hand-back, unchanged. Off, a full-scope key is `generation-data-api-key` and any other
+`bearer-scoped-key`, as before.
+
+Parity: the goldens `key-full-own-hidden-meta`, `key-full-stranger`, `key-scoped-stranger`,
+`key-scoped-own-hidden-meta`, `key-scoped-not-visible`, `key-scoped-no-media-read` (the FORBIDDEN, no
+statement sent) and `oauth-media-read` carry the credential (apiKeyId, apiKeyType, subject, tokenScope);
+the Node golden test calls the real procedure through the router with that context (enforceTokenScope in
+the chain), and `TestGenerationDataGolden` sends the key in the Authorization header through a real
+resolver, from an allowed Origin and from none. `TestGenerationDataKeyViewer` holds every key class
+(scopes, types, moderators, banned and memorialized users, client-credentials, unknown, revoked, a due
+lastUsedAt), the caller-limit counts and the switch off; `TestGenerationDataOAuthKey` the OAuth tokens.
+
+Rollout order: the civitai release carrying this, the switch on in the feed-go Deployment, and the
+edge route sending keyed `/api/trpc/image.getGenerationData` to feed-go (talos), in either of the last two
+orders: the route alone, with the switch off, only adds a hop (every key is handed back to the trpc pool).
 
 ## 37. `GET /api/v1/model-versions/[id]` (REST; served only behind `FEED_GO_SERVE_V1_MODEL_VERSIONS`, default off)
 
