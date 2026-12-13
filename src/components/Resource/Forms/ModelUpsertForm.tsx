@@ -968,19 +968,28 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
                       return;
                     }
 
+                    // Nothing is stored until the dialog completes, so a refused or dismissed one
+                    // puts the chip back on what the model actually is.
+                    const restoreAvailability = () => {
+                      const availability = model?.availability ?? Availability.Public;
+                      form.setValue('availability', availability);
+                      syncSfwOnly({ availability });
+                    };
+                    const parsed = schema.safeParse(form.getValues());
+                    if (!parsed.success) {
+                      restoreAvailability();
+                      showErrorNotification({
+                        title: 'This model cannot be made private',
+                        error: new Error(
+                          parsed.error.issues[0]?.message ?? 'Invalid model settings'
+                        ),
+                      });
+                      return;
+                    }
+
                     dialogStore.trigger({
                       component: PrivateModelAutomaticSetup,
-                      props: {
-                        ...schema.parse(form.getValues()),
-                        modelVersionId,
-                        // Nothing is stored until the dialog completes, so a dismissed one puts
-                        // the chip back on what the model actually is.
-                        onCancel: () => {
-                          const availability = model?.availability ?? Availability.Public;
-                          form.setValue('availability', availability);
-                          syncSfwOnly({ availability });
-                        },
-                      },
+                      props: { ...parsed.data, modelVersionId, onCancel: restoreAvailability },
                     });
 
                     return;

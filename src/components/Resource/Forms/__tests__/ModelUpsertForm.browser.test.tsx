@@ -401,14 +401,13 @@ describe('ModelUpsertForm sfwOnly under minor and an actual person', () => {
     expect(mutate.mock.calls[0][0].availability).toBe('Public');
   });
 
-  // A mature model fails the private setup's validation, so no dialog opens.
-  test('going back to public leaves sfwOnly off for a mature model', async () => {
+  test('a mature model refused as private goes back to public with sfwOnly off', async () => {
     renderTrainedDraft({ sfwOnly: true });
     await matureThemes().click();
     await page.getByText('Keep it private').click();
-    await page.getByText('Publish publicly').click();
 
     expect(await savedSfwOnly()).toBe(false);
+    expect(mutate.mock.calls[0][0].availability).toBe('Public');
   });
 
   test('picking private turns sfwOnly on', async () => {
