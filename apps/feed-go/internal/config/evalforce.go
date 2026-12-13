@@ -105,7 +105,7 @@ var evalNeeds = []evalNeed{
 var evalIndependent = []string{
 	"Validate",                        // V1Models, SiteSearch: fallback URLs, bearer auth
 	"ValidateOrigin",                  // block-app origin settings
-	"ValidateModelVersionsParityKeys", // AUTH_INTERNAL_TOKEN, which eval mode does not change
+	"ValidateModelVersionsParityKeys", // Config.ParityReplaySecret, which eval mode does not change
 	"ValidateOwnList",                 // sibling serve switches
 	"ValidateMisses",                  // FEED_GO_COMPUTE_MISSES, which eval mode leaves as set (replica reads)
 	"ValidateV1ImagesInput",           // images input switch pairs (tags, date cursor, other methods)

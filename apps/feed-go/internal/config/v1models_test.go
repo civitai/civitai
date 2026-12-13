@@ -584,8 +584,8 @@ func TestParseParityRates(t *testing.T) {
 	}
 }
 
-// FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS defaults off and is refused at startup without the
-// AUTH_INTERNAL_TOKEN that signs the key replays (blank counts as unset).
+// FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS defaults off and is refused at startup without a key to sign the
+// replays (Config.ParityReplaySecret; blank counts as unset).
 func TestV1ModelVersionsParityKeysSwitch(t *testing.T) {
 	t.Setenv("FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS", "")
 	if LoadV1Models().ModelVersionsParityKeys {
@@ -609,10 +609,9 @@ func TestV1ModelVersionsParityKeysSwitch(t *testing.T) {
 	}
 }
 
-// The signed key replays' key is read whatever FEED_GO_APIKEY_SESSION_HUB_FETCH says (audit round 1 on
-// #12453: it was AuthInternalToken, read only with that switch, so turning the hub fetch off made a pod
-// with FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS on refuse startup). FEED_GO_PARITY_REPLAY_SECRET wins over
-// AUTH_INTERNAL_TOKEN; blank is unset.
+// The signed key replays' key is read whatever FEED_GO_APIKEY_SESSION_HUB_FETCH says, so turning the hub
+// fetch off never stops a pod with FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS on from starting.
+// FEED_GO_PARITY_REPLAY_SECRET wins over AUTH_INTERNAL_TOKEN; blank is unset.
 func TestParityReplaySecretIndependentOfHubFetch(t *testing.T) {
 	for _, c := range []struct {
 		name, dedicated, internal, want, source string

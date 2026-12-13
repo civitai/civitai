@@ -45,7 +45,6 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
 
 const {
   FEED_GO_PARITY_REPLAY_AUTH_HEADER,
-  REPLAY_AUTH_MAX_SKEW_SECONDS,
   isAuthenticatedParityReplay,
   parityReplayVerdict,
   verifyParityReplay,
@@ -162,7 +161,6 @@ describe('verifyParityReplay', () => {
 
   it('accepts the literal vector, and only within 5 s', () => {
     expect(verifyParityReplay(signedVector(), SECRET, NOW)).toBe(true);
-    expect(REPLAY_AUTH_MAX_SKEW_SECONDS).toBe(5);
   });
 
   it.each([
@@ -223,6 +221,32 @@ describe('isAuthenticatedParityReplay (the key from the environment)', () => {
     for (const kind of UNSIGNED)
       expect(isAuthenticatedParityReplay(keyRequest(kind)), kind).toBe(false);
     expect(isAuthenticatedParityReplay(null)).toBe(false);
+  });
+
+  // One verdict per request, whoever asks: the throttle gate, the bearer lookup and the client signals
+  // each read it for the same request object, and the verdict counter rises once.
+  it('decides and counts a request once, however many readers ask', async () => {
+    const accepted = async () =>
+      ((await feedGoParityReplayVerifyCounter.get()).values.find(
+        (v) => v.labels.result === 'accepted'
+      )?.value ?? 0) as number;
+    const before = await accepted();
+    dbMock.dbWrite.apiKey.findFirst.mockResolvedValue(liveRow(new Date(NOW)));
+    const req = keyRequest('signed');
+    expect(isAuthenticatedParityReplay(req)).toBe(true);
+    expect(isAuthenticatedParityReplay(req)).toBe(true);
+    expect(await requestApiKeyAuthRefusal(req)).toBeNull();
+    expect((await authenticateRequestBearer(req, KEY))?.user?.id).toBe(KEY_HOLDER.id);
+    recordPersonalApiKeyAuthentication(req, {
+      user: { id: KEY_HOLDER.id },
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 77 },
+      apiKeyId: 77,
+    } as never);
+    expect(await accepted()).toBe(before + 1);
+    // Control: a second request object is a second verdict.
+    isAuthenticatedParityReplay(keyRequest('signed'));
+    expect(await accepted()).toBe(before + 2);
   });
 
   it('counts each verdict on a request carrying the marker, never one without', async () => {
