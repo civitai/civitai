@@ -235,7 +235,7 @@ export default function PlaceHatModal({
                           })}
                     />
                     {badge && (
-                      // Top right: the hat sits on the top-left corner.
+                      // Top right: a hat sits on the top-left corner.
                       <Badge
                         size="xs"
                         variant="filled"
