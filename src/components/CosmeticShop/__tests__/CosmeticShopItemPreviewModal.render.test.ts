@@ -112,6 +112,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   document.body.innerHTML = '';
+  vi.restoreAllMocks();
 });
 
 describe('CosmeticShopItemPreviewModal purchase button', () => {
@@ -167,7 +168,6 @@ describe('CosmeticShopItemPreviewModal owned content decoration', () => {
       event: undefined,
       hat: { cosmeticId: COSMETIC_ID, claimKey: 'k0', placedOn: null },
     });
-    trigger.mockRestore();
   });
 
   it('shows no ownership line for a hat the user does not hold', async () => {
