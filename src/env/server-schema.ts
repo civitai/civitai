@@ -165,7 +165,8 @@ export const serverSchema = z
     // nothing and makes no Redis call.
     API_KEY_CLIENT_ACCOUNTS_THRESHOLD: optionalSignalThreshold(),
     // The key of feed-go's signed parity-replay proof (src/server/auth/feed-go-parity-replay-auth.ts), a
-    // secret only this app and feed-go hold. Unset: AUTH_INTERNAL_TOKEN is the key.
+    // secret only this app and feed-go hold. Unset: AUTH_INTERNAL_TOKEN is the key. Set it on these pools
+    // and feed-go together: on one side only, every replay reads bad_mac.
     FEED_GO_PARITY_REPLAY_SECRET: z.string().optional(),
     API_KEY_REJECTED_CLIENT_THRESHOLD: optionalSignalThreshold(),
     // The multi-account signal's window, in seconds: a whole number of minutes from one minute to one
