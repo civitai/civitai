@@ -388,9 +388,9 @@ function shownFlags(value: FormDataEntryValue | null): Map<number, string | null
   }
 }
 
-/** Images (or reports) a bulk action works at once. Each runs its own queries on the write pool, whose
- *  20 connections every other request on the pod shares: a selection of ~90 asked for them all at
- *  once and the tail timed out connecting. Half the pool, so other requests keep the rest. */
+/** Images (or reports) a bulk action works at once. Each runs its own queries on the write pool every
+ *  request on the pod shares (`createKyselyClients`), so this stays well under its `max`: an unbounded
+ *  fan-out over a large selection timed out connecting. */
 export const BULK_DB_CONCURRENCY = 10;
 
 /** The CSAM queue's own view clears the CSAM review flag for a moderator who holds that review; every

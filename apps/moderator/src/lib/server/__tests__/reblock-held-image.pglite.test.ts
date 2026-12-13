@@ -1032,7 +1032,7 @@ describe('setRating on a blocked image', () => {
 /**
  * pg-pool at its limit, over the one PGlite connection: `max` connections out at once, a caller past
  * that waits its turn and gives up after `connectTimeoutMs` with pg-pool's own message. Each
- * statement takes `statementMs`, as a round trip does. An open transaction holds every other
+ * statement takes `statementMs`. An open transaction holds every other
  * connection's statements until it ends, since on the one PGlite connection they would run inside it.
  */
 function pooled(
@@ -1125,8 +1125,8 @@ describe('bulk Unaction of a large selection', () => {
       [FIRST, FIRST + COUNT - 1]
     );
     plain = dbHandle.current;
-    // The pod's write pool is 20 connections with a 5s connect timeout (`createPool`). Scaled down to
-    // run in seconds: a pool just above `BULK_DB_CONCURRENCY`, far smaller than the selection.
+    // Scaled down from the write pool (`createKyselyClients`) to run in seconds. Keep `max` above
+    // `BULK_DB_CONCURRENCY` and far below the selection.
     dbHandle.current = new Kysely({
       dialect: pooled(pgliteDialect(db), { max: 12, connectTimeoutMs: 40, statementMs: 3 }),
     });
@@ -1136,8 +1136,8 @@ describe('bulk Unaction of a large selection', () => {
     dbHandle.current = plain;
   });
 
-  // Unactioning ~90 images 500'd: every accept asked the pool for a connection at once, the tail
-  // timed out connecting, and no report left the queue.
+  // Regression: every accept asked the pool for a connection at once, the tail timed out connecting,
+  // and no report left the queue.
   it('accepts every image and moves every report on a pool smaller than the selection', async () => {
     const result = await imageQueueActions.bulkAccept(
       event({ imageIds: ids.join(','), reportIds: ids.map(report).join(',') })
@@ -1156,5 +1156,20 @@ describe('bulk Unaction of a large selection', () => {
       [FIRST]
     );
     expect(left.rows).toEqual([]);
+  }, 30_000);
+
+  it('removes every image and actions every report on the same pool', async () => {
+    const result = await imageQueueActions.bulkBlock(
+      event({ imageIds: ids.join(','), reportIds: ids.map(report).join(',') })
+    );
+
+    expect(result).toMatchObject({ success: true });
+    expect(
+      setReportStatus.mock.calls
+        .map(([a]) => a)
+        .filter((a) => a.status === 'Actioned')
+        .map((a) => a.id)
+        .sort()
+    ).toEqual(ids.map(report).sort());
   }, 30_000);
 });
