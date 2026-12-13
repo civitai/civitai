@@ -777,6 +777,37 @@ describe('what reaches Axiom', () => {
     });
     expect(JSON.stringify(log)).not.toMatch(/secretblob|verdicts|levels/);
   });
+
+  it("the submit logs whether Start now skipped the wait, and the job and submit share the dataset's id", async () => {
+    axiomLog.mockClear();
+    scan.mockResolvedValue(false);
+    warmDatasetRating('t', 13, 1, ['a.png'], 'c', undefined, 'ref-1');
+    await vi.waitFor(() => expect(loggedAs('dataset rating job')).toBeDefined());
+    expect((loggedAs('dataset rating job')!.payload as Record<string, unknown>).datasetRef).toBe(
+      'ref-1'
+    );
+    logSubmitMatureCount(
+      13,
+      {
+        images: 3,
+        mature: 0,
+        failed: 0,
+        rated: 1,
+        unratedKeys: ['b', 'c'],
+        verdicts: {},
+        levels: {},
+        v2NotMatureUploadMature: 0,
+        v2MatureUploadNotMature: 0,
+      },
+      { datasetRef: 'ref-1', rating: { state: 'rating', startNow: true, unrated: 2 } }
+    );
+    expect(loggedAs('submit mature count')!.payload).toMatchObject({
+      datasetRef: 'ref-1',
+      reviewRating: 'rating',
+      startNow: true,
+      reviewUnrated: 2,
+    });
+  });
 });
 
 it('gives back the allowance for images a job did not reach', async () => {
