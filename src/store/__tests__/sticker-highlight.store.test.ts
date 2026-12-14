@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import * as React from 'react';
-import type { act as actType } from 'react-dom/test-utils';
+import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   isStickerHighlighted,
@@ -9,15 +8,13 @@ import {
   useStickerHighlightStore,
 } from '~/store/sticker-highlight.store';
 
-const act = (React as unknown as { act: typeof actType }).act;
-
 function mount(ids: number[]) {
   const root = createRoot(document.createElement('div'));
   const Probe = () => {
     useStickerHighlight(ids);
     return null;
   };
-  act(() => root.render(React.createElement(Probe)));
+  act(() => root.render(createElement(Probe)));
   return { unmount: () => act(() => root.unmount()) };
 }
 
