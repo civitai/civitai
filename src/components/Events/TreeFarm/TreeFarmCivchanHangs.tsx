@@ -132,7 +132,7 @@ function CivchanHangList({
   ornaments: TreeFarmMyOrnament[];
   onGoToLineTree: (anchor: string, ids: number[]) => void;
 }) {
-  // Read afresh on every open: the N above it moves with every tick, and the cache never stales.
+  // Read afresh on every open: the N above it moves with every tick.
   const { data, isLoading, isError } = trpc.treeFarm.getMyCivchanHangs.useQuery(undefined, {
     staleTime: 0,
   });

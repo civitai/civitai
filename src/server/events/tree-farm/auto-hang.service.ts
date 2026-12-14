@@ -169,14 +169,18 @@ export async function setOrnamentAutoHang(userId: number, cosmeticId: number, on
   return { cosmeticId, on };
 }
 
+/** Civchan's hangs today for `placer` (a `p.`-aliased Placement): her count, her budget and her list all read this. */
+const civchanHungTodaySql = (placer: Prisma.Sql) => Prisma.sql`
+  p."placerId" = ${placer} AND p.free = true AND p."createdAt" >= ${utcDayStartSql}
+    AND p.data ->> 'event' = ${EVENT} AND p.data ->> ${AUTO_HUNG_KEY} = 'true'`;
+
 /** The viewer's own state for the slice; read while the UI flag is on, or while they have her on. */
 export async function getMyAutoHang(userId: number, isMember?: IsMember) {
   const [[row], eligibility] = await Promise.all([
     dbWrite.$queryRaw<{ on: boolean; hungToday: number }[]>`
       SELECT ${autoHangOnSql()} IS TRUE AS on,
         (SELECT count(*)::int FROM "Placement" p
-         WHERE p."placerId" = u.id AND p.free = true AND p."createdAt" >= ${utcDayStartSql}
-           AND p.data ->> 'event' = ${EVENT} AND p.data ->> ${AUTO_HUNG_KEY} = 'true') AS "hungToday"
+         WHERE ${civchanHungTodaySql(Prisma.raw('u.id'))}) AS "hungToday"
       FROM "User" u WHERE u.id = ${userId}
     `,
     getAutoHangEligibility([userId], isMember),
@@ -200,7 +204,7 @@ export async function getMyAutoHangOptOuts(userId: number) {
   return new Set(rows.map((r) => r.cosmeticId));
 }
 
-/** Most rows the hung-today list reads; Civchan hangs well under this per player per day. */
+/** Most rows the hung-today list reads. */
 export const CIVCHAN_HANGS_LIST_MAX = 300;
 
 export type CivchanHang = {
@@ -210,15 +214,18 @@ export type CivchanHang = {
   /** Null when the tree is no longer on the line or shipped, or its image fails the tree rule. */
   imageUrl: string | null;
   treeId: number | null;
-  /** `line`/`full` trees are drafts, seen only on the event page; `shipped` ones have an image page. */
+  /**
+   * `line`/`full` trees are drafts, seen only on the event page; `shipped` ones have an image page.
+   * `shipping` is a shipped tree whose post is not yet published (or is Private): no image page yet.
+   */
   treeStatus: string | null;
   treeNumber: number | null;
   removed: boolean;
 };
 
 /**
- * Where Civchan hung the viewer's ornaments today, newest first: exactly the rows `hungToday` counts,
- * so the list never disagrees with "I hung N". A hang taken off its tree since still used the day,
+ * Where Civchan hung the viewer's ornaments today, newest first: the same predicate `hungToday` counts
+ * by, so the list never disagrees with "I hung N". A hang taken off its tree since still used the day,
  * so it is listed with `removed`.
  */
 export async function getMyCivchanHangsToday(userId: number): Promise<CivchanHang[]> {
@@ -227,8 +234,7 @@ export async function getMyCivchanHangsToday(userId: number): Promise<CivchanHan
     WITH h AS (
       SELECT p.id, p."targetId", p."createdAt", p.status, (p.data ->> 'cosmeticId')::int AS "cosmeticId"
       FROM "Placement" p
-      WHERE p."placerId" = ${userId} AND p.free = true AND p."createdAt" >= ${utcDayStartSql}
-        AND p.data ->> 'event' = ${EVENT} AND p.data ->> ${AUTO_HUNG_KEY} = 'true'
+      WHERE ${civchanHungTodaySql(Prisma.sql`${userId}`)}
       ORDER BY p."createdAt" DESC, p.id DESC
       LIMIT ${CIVCHAN_HANGS_LIST_MAX}
     ),
@@ -454,9 +460,7 @@ async function readBotStats(userIds: number[], now: Date) {
     SELECT p."placerId" AS "userId", count(*)::int AS today, max(p."createdAt") AS last,
       count(*) FILTER (WHERE p."createdAt" >= ${hourStart})::int AS "thisHour"
     FROM "Placement" p
-    WHERE p."placerId" = ANY(${userIds}::int[]) AND p.free = true
-      AND p."createdAt" >= ${utcDayStartSql}
-      AND p.data ->> 'event' = ${EVENT} AND p.data ->> ${AUTO_HUNG_KEY} = 'true'
+    WHERE ${civchanHungTodaySql(Prisma.sql`ANY(${userIds}::int[])`)}
     GROUP BY p."placerId"
   `;
   const stats = new Map<number, BotStats>(rows.map((r) => [r.userId, r]));

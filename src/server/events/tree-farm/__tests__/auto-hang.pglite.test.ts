@@ -823,6 +823,13 @@ describe('the hung-today list', () => {
     expect(shipped.map((hang) => [hang.treeStatus, hang.imageUrl])).toEqual(
       list.map(() => ['shipped', 'tree-art'])
     );
+    // A Private post's image page is closed to players, so it lists like an unpublished one.
+    await h.pg.exec(`UPDATE "Post" SET availability = 'Private' WHERE id = ${tree}`);
+    const hidden = await getMyCivchanHangsToday(1);
+    expect(hidden.map((hang) => [hang.treeStatus, hang.imageUrl])).toEqual(
+      list.map(() => ['shipping', null])
+    );
+    await h.pg.exec(`UPDATE "Post" SET availability = 'Public' WHERE id = ${tree}`);
 
     // Pulled for moderation since: every row stays, so the count still agrees, but not its picture.
     await h.pg.exec(`UPDATE "Image" SET "tosViolation" = true WHERE id = ${tree}`);
