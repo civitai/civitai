@@ -27,6 +27,10 @@
  * `$queryRaw` is answered on the replica client from the fixture's `resources` statement after its
  * text and arguments are checked; a read on the primary client is a failure (the test environment
  * holds image-resource-use-write off and no lag flag, so Node reads the replica).
+ * A capped image (a rating outside the domain cap, for a viewer who is not its owner on a session or a
+ * full-scope key) runs managesPostCollection: its `$queryRaw` is answered on the replica client from the
+ * fixture's `collection-manager` statement after its text and arguments are checked, so the real
+ * withoutMediaReferences decides the answer for a viewer who does not manage the post's collection.
  * The clock is the fixture's instant. The viewer's `music` flag is the test environment's: off, as
  * every fixture holds it. Each fixture
  * names its own image, so imageResourcesCache's per-pod L1 never answers one fixture from another.
@@ -233,11 +237,14 @@ beforeEach(() => {
   // imageResourcesCache's lookupFn on a miss: the replica, answered from the fixture's `resources`.
   dbMock.dbRead.$queryRaw.mockImplementation((async (...args: unknown[]) => {
     const { sql, values } = prismaQuery(args);
+    // managesPostCollection, for a capped image: answered from the fixture's `collection-manager`.
+    const manager = sql.includes('"CollectionContributor"');
     // Any other raw read answers as the shared mock's default does (no rows).
-    if (!sql.includes('"ImageResourceNew"')) return [];
-    const st = state.fixture.statements.find((s) => s.name === 'resources' && s.sql === sql);
+    if (!manager && !sql.includes('"ImageResourceNew"')) return [];
+    const name = manager ? 'collection-manager' : 'resources';
+    const st = state.fixture.statements.find((s) => s.name === name && s.sql === sql);
     if (!st) {
-      state.failures.push(`an image-resources lookup the fixture does not hold:\n${sql}`);
+      state.failures.push(`a ${name} read the fixture does not hold:\n${sql}`);
       return [];
     }
     state.used.push(st.name);
@@ -281,6 +288,12 @@ describe('feed-go generation-data golden: the procedure over each fixture', () =
     expect(fixtures.filter((f) => f.expect.error).length).toBeGreaterThanOrEqual(2);
     // An image-resources miss looked up on the replica: one with rows, one without.
     expect(names.filter((n) => n === 'resources').length).toBeGreaterThanOrEqual(2);
+    // A capped image's collection-manager read: a manager (the media kept) and not (withheld).
+    const managers = fixtures.flatMap((f) =>
+      f.statements.filter((s) => s.name === 'collection-manager').map((s) => s.rows[0]?.[0])
+    );
+    expect(managers).toContain(true);
+    expect(managers).toContain(false);
     expect(fixtures.every((f) => f.music === false)).toBe(true);
     // Every credential kind the port decides: a full-scope personal key, a scoped key (answered, not
     // found, refused), an OAuth client's token.

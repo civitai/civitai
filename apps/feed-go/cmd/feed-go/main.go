@@ -1824,8 +1824,11 @@ func run(log *slog.Logger) error {
 			Replica:   pool,
 			Resources: generationDataResources(cfg, sources, resourcesSwitch),
 			Comfy:     cfg.GenerationDataComfy,
-			Prefs:     &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
-			Observe:   metrics.ObserveGenerationDataResourcesCache,
+			// FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED: a capped image's collection-manager read and
+			// its meta without media references, instead of the hand-back.
+			MediaCapped: cfg.GenerationDataServeMediaCapped,
+			Prefs:       &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			Observe:     metrics.ObserveGenerationDataResourcesCache,
 		},
 		ServeGenerationData: cfg.ServeGenerationData,
 		// FEED_GO_GENERATION_DATA_SERVE_SSR: the image page's image.getGenerationData prefetch, from the
@@ -2251,6 +2254,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", cfg.ServeAssociatedSignedIn, "wildcards_flag_read", wildcards != nil)
 	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil,
 		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy,
+		"FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED", cfg.GenerationDataServeMediaCapped,
 		"FEED_GO_GENERATION_DATA_SERVE_API_KEY", cfg.GenerationDataServeAPIKey,
 		"FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", cfg.GenerationDataServeOAuthKey,
 		"FEED_GO_GENERATION_DATA_SERVE_SSR", cfg.GenerationDataServeSSR)

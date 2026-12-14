@@ -147,7 +147,7 @@ func TestReadMetaOrderAndFolds(t *testing.T) {
 		if strings.Contains(c.want, `"Version"`) {
 			meta = strings.TrimSuffix(meta, "}") + `, "Version": "v"}`
 		}
-		m, err := readMeta(&fields{meta: []byte(meta)}, false)
+		m, err := readMeta(&fields{meta: []byte(meta)}, false, false)
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
 			continue
@@ -185,7 +185,7 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		`{"civitaiResources": [{"modelVersionId": 1}]}`: ReasonOnSite,
 		`{"civitaiResources": [{"modelVersionId": 1}], "Model": "urn:air:sdxl:checkpoint:1"}`: ReasonOnSite,
 	} {
-		_, err := readMeta(&fields{meta: []byte(meta)}, false)
+		_, err := readMeta(&fields{meta: []byte(meta)}, false, false)
 		if got := fallback.Reason(err); got != reason {
 			t.Errorf("%s: %q (%v), want %q", meta, got, err, reason)
 		}
@@ -195,7 +195,7 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		`{"civitaiResources": [{"modelVersionId": 1}], "Version": "v1"}`,
 		`{"civitaiResources": [{"modelVersionId": 1}], "Model": "sdxl"}`,
 	} {
-		if _, err := readMeta(&fields{meta: []byte(meta)}, false); err != nil {
+		if _, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil {
 			t.Errorf("%s: %v, want served", meta, err)
 		}
 	}
@@ -206,17 +206,17 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		{meta: []byte(`null`)},
 		{meta: []byte(`{"prompt": "p", "steps": "coerced"}`), hideMeta: true},
 	} {
-		m, err := readMeta(f, false)
+		m, err := readMeta(f, false, false)
 		if err != nil || m.set {
 			t.Errorf("%s (hidden %v): %+v, %v; want no meta", f.meta, f.hideMeta, m, err)
 		}
 	}
 	// Hidden, the source, comfy and external checks still hand back (Node reads the raw meta for them),
 	// comfy only with the comfy port off.
-	if _, err := readMeta(&fields{meta: []byte(`{"comfy": "{}"}`), hideMeta: true}, false); fallback.Reason(err) != ReasonComfy {
+	if _, err := readMeta(&fields{meta: []byte(`{"comfy": "{}"}`), hideMeta: true}, false, false); fallback.Reason(err) != ReasonComfy {
 		t.Errorf("hidden comfy, port off: %v", err)
 	}
-	if m, err := readMeta(&fields{meta: []byte(`{"comfy": null}`), hideMeta: true}, true); err != nil || m.set {
+	if m, err := readMeta(&fields{meta: []byte(`{"comfy": null}`), hideMeta: true}, true, false); err != nil || m.set {
 		t.Errorf("hidden comfy, port on: %+v, %v; want no meta (withheld whatever it holds)", m, err)
 	}
 }
@@ -225,7 +225,7 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 func TestReadMetaOnSiteSong(t *testing.T) {
 	for _, ecosystem := range []string{"Ace", "MiniMaxMusic3", "YuE2", "Sonilo", "SeedAudio"} {
 		meta := `{"seed": 1, "prompt": "a song", "workflow": "txt2music", "ecosystem": "` + ecosystem + `"}`
-		_, err := readMeta(&fields{meta: []byte(meta)}, false)
+		_, err := readMeta(&fields{meta: []byte(meta)}, false, false)
 		if got := fallback.Reason(err); got != ReasonOnSite {
 			t.Errorf("%s: %q (%v), want %q", meta, got, err, ReasonOnSite)
 		}
@@ -238,7 +238,7 @@ func TestReadMetaOnSiteSong(t *testing.T) {
 		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Version": "v1"}`,
 		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Model": "sdxl"}`,
 	} {
-		if _, err := readMeta(&fields{meta: []byte(meta)}, false); err != nil {
+		if _, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil {
 			t.Errorf("%s: %v, want served", meta, err)
 		}
 	}
@@ -263,7 +263,7 @@ func TestReadMetaComfy(t *testing.T) {
 		{"an empty object", `{"comfy": "{}"}`, `{"comfy":{}}`},
 		{"no prompt or workflow", `{"comfy": {"other": 1}}`, `{"comfy":{}}`},
 	} {
-		m, err := readMeta(&fields{meta: []byte(c.meta)}, true)
+		m, err := readMeta(&fields{meta: []byte(c.meta)}, true, false)
 		if err != nil || !m.set {
 			t.Errorf("%s: %+v, %v", c.name, m, err)
 			continue
@@ -285,13 +285,13 @@ func TestReadMetaComfy(t *testing.T) {
 		"nodes not a list":            `{"comfy": {"workflow": {"nodes": {}}}}`,
 		"a node not an object":        `{"comfy": {"workflow": {"nodes": [1]}}}`,
 	} {
-		_, err := readMeta(&fields{meta: []byte(meta)}, true)
+		_, err := readMeta(&fields{meta: []byte(meta)}, true, false)
 		if got := fallback.Reason(err); got != ReasonComfy {
 			t.Errorf("%s: %q (%v), want %q", name, got, err, ReasonComfy)
 		}
 	}
 	// Off, any comfy key hands back before the parse, as before the port.
-	if _, err := readMeta(&fields{meta: []byte(`{"comfy": {"prompt": {}}}`)}, false); fallback.Reason(err) != ReasonComfy {
+	if _, err := readMeta(&fields{meta: []byte(`{"comfy": {"prompt": {}}}`)}, false, false); fallback.Reason(err) != ReasonComfy {
 		t.Errorf("port off: %v, want %q", err, ReasonComfy)
 	}
 }
@@ -312,7 +312,7 @@ func TestProcessOfComfy(t *testing.T) {
 		{`{"comfy": {}, "ключ": "non-ASCII key"}`, "comfy"},
 	} {
 		v := parsed(t, c.meta)
-		got, err := processOf(v.(superjson.Object), &gp)
+		got, err := processOf(v.(superjson.Object), true, &gp)
 		if err != nil || got != c.want {
 			t.Errorf("%s: %v, %v; want %v", c.meta, got, err, c.want)
 		}
@@ -338,13 +338,13 @@ func TestProcessOf(t *testing.T) {
 		{"empty column, no suffix", `{"controlnet": 1}`, &empty, ""},
 	} {
 		v, _ := parseJS([]byte(c.meta))
-		got, err := processOf(v.(superjson.Object), c.gp)
+		got, err := processOf(v.(superjson.Object), false, c.gp)
 		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %#v, %v; want %#v", c.name, got, err, c.want)
 		}
 	}
 	v, _ := parseJS([]byte(`{"ControlNét": 1}`))
-	if _, err := processOf(v.(superjson.Object), &txt); fallback.Reason(err) != ReasonMetaValue {
+	if _, err := processOf(v.(superjson.Object), false, &txt); fallback.Reason(err) != ReasonMetaValue {
 		t.Errorf("a non-ASCII key: %v, want %s", err, ReasonMetaValue)
 	}
 }

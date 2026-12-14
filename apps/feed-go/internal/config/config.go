@@ -237,6 +237,12 @@ type Config struct {
 	// answer an image whose meta carries ComfyUI meta (`comfy`) as imageMetaOutput reads it
 	// (generationdata.Deps.Comfy). Off, it is the `generation-data-comfy` hand-back, as before.
 	GenerationDataComfy bool
+	// GenerationDataServeMediaCapped is FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED (default off): with
+	// ServeGenerationData, answer an image rated outside the domain cap as viewerCanSeeImageMedia and
+	// withoutMediaReferences decide it (generationdata.Deps.MediaCapped): a session or a full-scope personal
+	// key managing the post's collection keeps the media (one replica read), everyone else gets the meta
+	// without its media references. Off, it is the `generation-data-media-capped` hand-back, as before.
+	GenerationDataServeMediaCapped bool
 	// GenerationDataServeAPIKey is FEED_GO_GENERATION_DATA_SERVE_API_KEY (default off; acts only with
 	// ServeGenerationData and FEED_GO_BEARER_AUTH): image.getGenerationData decides an API key as
 	// createContext and enforceTokenScope decide it (server.Server.GenerationDataServeAPIKey): a
@@ -1224,6 +1230,7 @@ func Load() (*Config, error) {
 		ServeAssociatedSignedIn:          boolEnv("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", false),
 		GenerationDataResourcesLookup:    boolEnv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", false),
 		GenerationDataComfy:              boolEnv("FEED_GO_GENERATION_DATA_COMFY", false),
+		GenerationDataServeMediaCapped:   boolEnv("FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED", false),
 		GenerationDataServeAPIKey:        boolEnv("FEED_GO_GENERATION_DATA_SERVE_API_KEY", false),
 		GenerationDataServeOAuthKey:      boolEnv("FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", false),
 		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
