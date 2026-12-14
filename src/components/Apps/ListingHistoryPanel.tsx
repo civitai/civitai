@@ -56,14 +56,13 @@ import { reviewThreadDeveloperUrl } from '~/shared/utils/app-review-thread';
  *
  *     🔴 `rejected` IS **NOT** A SECOND SUCH POPULATION, and an earlier draft of this
  *     comment said it was. Measured across all 33 `appListing` write sites: nothing writes
- *     `AppListing.status = 'rejected'`. An on-site reject DELETES the pre-approval draft
- *     listing (releasing the slug) and an off-site reject writes `removed` via
- *     `closeTerminalListing`; the two `status:'rejected'` writes in the tree are both on the
- *     publish-REQUEST tables, which are a different column entirely. So the `rejected`
- *     branch is a FAIL-SAFE for a value the DB CHECK permits and legacy rows may carry — it
- *     is right to keep and right to test, but it serves nobody today, and describing it as a
- *     stranded population overstates what this move rescues. The authors of rejected first
- *     versions are served by the orphan group, which stays on `/apps/mine` untouched.
+ *     `AppListing.status = 'rejected'`. An on-site reject keeps the pre-approval draft, so a
+ *     rejected first version keeps its listing and shows on its history page, and an off-site
+ *     reject writes `removed` via `closeTerminalListing`; the two `status:'rejected'` writes in
+ *     the tree are both on the publish-REQUEST tables, which are a different column entirely.
+ *     So the `rejected` branch is a FAIL-SAFE for a value the DB CHECK permits and legacy rows
+ *     may carry — it is right to keep and right to test, but it serves nobody today, and
+ *     describing it as a stranded population overstates what this move rescues.
  *   - a submission whose LISTING WAS DELETED (a mod purge, or an expired draft another user
  *     superseded; a reject or a withdraw keeps the draft). That population has no listing and
  *     therefore no authoring page at all; it is served by the "Submissions without a listing"

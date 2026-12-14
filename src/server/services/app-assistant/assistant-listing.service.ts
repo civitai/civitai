@@ -120,7 +120,7 @@ export async function readAssistantListing(args: {
     if (!made || 'refused' in made) return made;
     row = made;
   }
-  // The owner's App Assistant working on a draft backed by their live app keeps it from expiring.
+  // A pre-approval draft whose owner still has the app open in App Assistant stays alive.
   if (
     ensure &&
     !impersonating &&
