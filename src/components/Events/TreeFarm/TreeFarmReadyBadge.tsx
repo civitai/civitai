@@ -1,7 +1,7 @@
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
 
-// The server's cache TTL (getMyReadyCount): sooner would read the same entry. The strip stays
+// The server's cache TTL (getMyReadyCount), which it cuts short when an ornament recharges. The strip stays
 // mounted across navigation, so it re-reads on this interval to pick up new and recharged ornaments.
 const READY_COUNT_STALE_MS = 5 * 60 * 1000;
 

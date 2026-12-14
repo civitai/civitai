@@ -72,6 +72,23 @@ describe('getMyTreeFarm', () => {
   });
 });
 
+// The client's refetch timer and the cached count's re-read both key on the soonest, not the first.
+it('gives nextReadyAt as the soonest recharging ornament', async () => {
+  const at = (h: number) => new Date(Date.UTC(2026, 11, 15, h));
+  dbMock.dbWrite.$queryRaw.mockResolvedValueOnce(
+    [at(20), null, at(9), at(14)].map((readyAt, i) => ({
+      cosmeticId: i + 1,
+      name: 'x',
+      data: null,
+      starter: false,
+      readyAt,
+    })) as never
+  );
+  const res = await getMyTreeFarm(5);
+  expect(res.nextReadyAt).toEqual(at(9));
+  expect(res.readyToday).toBe(1);
+});
+
 /**
  * The event strip's count: a replica read cached per user (the strip is on every page). Redis is
  * the boundary, held here as a map so a write is what the next read sees.
