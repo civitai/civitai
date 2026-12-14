@@ -21,8 +21,8 @@ const officialUserID = 12042163
 // treeFarmEndsAt is TREE_FARM_2026_ENDS_AT (src/shared/constants/treefarm2026.constants.ts).
 var treeFarmEndsAt = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// feedFollowList is feedFollowList (src/server/events/tree-farm/followed-feed.ts): CivitaiOfficial is
-// left out of the follow list the feed is asked with until the event ends.
+// feedFollowList mirrors src/server/events/tree-farm/followed-feed.ts: CivitaiOfficial is left out of
+// the follow list the feed is asked with until the event ends.
 func feedFollowList(follows []int, now time.Time) []int {
 	if follows == nil || !now.Before(treeFarmEndsAt) {
 		return follows

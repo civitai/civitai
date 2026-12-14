@@ -212,7 +212,7 @@ describe('getAllImagesIndex on the feed service', () => {
 
   // Decision (hq:feed_service_exclude_19zf): during the event CivitaiOfficial posts almost nothing
   // but trees, so it is not asked of the feed at all and its Followed page is not trees the hydrate
-  // drops. If you are removing this, the follower's page goes back to 0 of 100 rows.
+  // drops. If you are removing this, those followers go back to near-empty Followed pages.
   describe('Followed, while Tree Farm runs', () => {
     const OFFICIAL = constants.system.officialUserId;
     const followed = () => ({ ...request(), sort: 'Newest', period: 'AllTime', followed: true });
