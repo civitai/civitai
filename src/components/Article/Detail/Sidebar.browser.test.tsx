@@ -107,7 +107,9 @@ describe('article sidebar accordion', () => {
 
   // The sidebar is sticky: whatever runs past the visible height (the creator card) can't be reached.
   test('the contents give up room so the whole sidebar fits the visible height', async () => {
-    const rest = <div style={{ height: 200 }} />;
+    // Sized so the list lands between its 120px floor and 300px cap whether the accordion header
+    // renders styled (~44px) or unstyled (~172px), so the fit check fails without the clamp either way.
+    const rest = <div style={{ height: 270 }} />;
     await renderSidebar({ attachments: [], height: 800, headings: 30, rest });
     // The viewport minus the header counted twice (2 * 60), the footer (45) and the sticky gap (2 * 16).
     const room = 800 - 2 * 60 - 45 - 2 * 16;
