@@ -123,7 +123,8 @@ export async function searchSemanticImages({
     user,
     await isNonModClampOn(user)
   );
-  if (collection === 'videos' && !user?.isModerator) {
+  // Image hydration serves no Blocked level to anyone, so in the index gate it only wastes slots.
+  if (collection !== 'videos' || !user?.isModerator) {
     browsingLevel = Flags.removeFlag(browsingLevel, NsfwLevel.Blocked);
     if (!browsingLevel) return emptyPage();
   }
