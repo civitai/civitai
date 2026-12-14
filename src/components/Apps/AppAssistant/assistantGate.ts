@@ -15,9 +15,11 @@ import {
   REPORT_READY,
   SET_FEEDBACK_STATUS,
   SET_CHECKLIST,
+  SHOW_LISTING,
   SUBMIT_FOR_REVIEW,
   USE_OPEN_APP,
   addKeptScreenshots,
+  createShowListingTool,
   captureOfferedScreenshots,
   createCoverArt,
   createFeedbackTools,
@@ -32,6 +34,8 @@ import {
   normalizeChecklist,
   unconfiguredFeedbackSource,
   type AppFeedbackSource,
+  type AssistantListing,
+  type AssistantListingDeps,
   type CaptureDeps,
   type CoverArtDeps,
   type CoverPressDeps,
@@ -54,6 +58,7 @@ import type { ListingTextCardDeps } from '~/components/Apps/AppAssistant/assista
 import { createListingTextCards } from '~/components/Apps/AppAssistant/assistantListingText';
 import type { SubmitCardsDeps } from '~/components/Apps/AppAssistant/assistantSubmit';
 import { createSubmitCards } from '~/components/Apps/AppAssistant/assistantSubmit';
+import { createListingCards } from '~/components/Apps/AppAssistant/assistantListing';
 
 // The gate's rules live in `@civitai/app-assistant`, so the server runner applies the same ones; the
 // page adds what only it can do: the checklist, ready, Submit for review and feedback status cards.
@@ -111,6 +116,7 @@ export function createAssistantGate({
   tell,
   onAppChanged,
   resubmit,
+  listing,
 }: {
   /** The page's own refusal for a call, if any; counted against the per-reply limit like any call. */
   refuse?: (name: string) => string | null;
@@ -160,8 +166,25 @@ export function createAssistantGate({
    * submit_for_review offer says it replaces that version, bumping a same version first.
    */
   resubmit?: ResubmitSource;
+  /**
+   * The open app's store listing, as civitai reads it (`listing-state.ts`): what report_ready (which
+   * makes its draft), submit_for_review (refused while a required piece is missing) and
+   * `show_listing` read, and what each listing card is read again from (`refresh`, no draft made).
+   * Without it, no `show_listing` and no listing gate.
+   */
+  listing?: { deps: AssistantListingDeps; refresh(app: string): Promise<AssistantListing | null> };
 } = {}): AssistantGate {
-  const submitCards = submit ? createSubmitCards(submit) : null;
+  const listingCards = listing
+    ? createListingCards({ refresh: listing.refresh, openApp: () => openApp?.() ?? null, tell })
+    : null;
+  const submitCards = submit
+    ? createSubmitCards({
+        ...submit,
+        ...(listingCards
+          ? { listingCard: listingCards.cardFor, sentListingCard: listingCards.cardForApp }
+          : {}),
+      })
+    : null;
   const feedbackCards = feedback ? createFeedbackStatusCards(feedback) : null;
   let feedbackOffers = 0;
   const feedbackPrefix = Math.random().toString(36).slice(2, 10);
@@ -266,11 +289,26 @@ export function createAssistantGate({
     openApp,
     onAppChanged,
     ...(resubmit ? { resubmit } : {}),
+    ...(listing ? { listing: listing.deps } : {}),
   });
 
   const set_checklist: ChatTool = { ...core.tools[SET_CHECKLIST], render: renderChecklist };
 
-  const report_ready: ChatTool = { ...core.tools[REPORT_READY], render: renderReady };
+  // A passing report_ready made the listing's draft: its card carries the listing it read.
+  const report_ready: ChatTool = {
+    ...core.tools[REPORT_READY],
+    render: listingCards
+      ? (call) => {
+          const card = renderReady(call);
+          const listed = card ? listingCards.render(call) : undefined;
+          if (card && listed) card.append(listed);
+          return card;
+        }
+      : renderReady,
+  };
+  const show_listing: ChatTool | null = listing
+    ? { ...createShowListingTool(listing.deps)[SHOW_LISTING]!, render: listingCards!.render }
+    : null;
   const submit_for_review: ChatTool = {
     ...core.tools[SUBMIT_FOR_REVIEW],
     ...(submitCards ? { render: submitCards.render } : {}),
@@ -283,6 +321,7 @@ export function createAssistantGate({
     beforeToolCall: core.beforeToolCall,
     onToolResult: (result) => {
       core.onToolResult(result);
+      listingCards?.onToolResult(result);
       submitCards?.onToolResult(result, currentApp?.() ?? null);
       feedbackCards?.onToolResult(result);
       coverCards?.onToolResult(result);
@@ -295,6 +334,7 @@ export function createAssistantGate({
       [SET_CHECKLIST]: set_checklist,
       [REPORT_READY]: report_ready,
       [SUBMIT_FOR_REVIEW]: submit_for_review,
+      ...(show_listing ? { [SHOW_LISTING]: show_listing } : {}),
       ...feedbackTools,
       ...(feedbackCards
         ? {

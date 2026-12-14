@@ -1,0 +1,345 @@
+import { isAppBlockId } from './app-key';
+import { LISTING_FIXES, listingProblemCodeOf, type ListingProblemCode } from './listing-fixes';
+import type { AssistantTool, ToolResult } from './tool';
+
+/**
+ * The open app's store listing as App Assistant reads it: one read, made by civitai at the moment
+ * it is asked (`readAssistantListing` in civitai's `assistant-listing.service.ts`), and the ONE
+ * thing the listing checklist, `show_listing`'s card and `submit_for_review`'s gate judge each
+ * piece by. Never the model's account of what it did, and never the history of its tool calls: an
+ * offered cover may not have been made, a made one may have failed to attach, and a reload shows
+ * old cards whose press may or may not have landed.
+ *
+ * The listing exists before the app is submitted. As soon as report_ready passes (or show_listing
+ * or submit_for_review is called), civitai makes the app's store listing as a DRAFT: the same
+ * pre-approval draft a first submit made before (`submitVersion`'s draft-at-submit), which the
+ * submit then reuses. It is in no review queue until the user's press on Submit for review sends
+ * the app, so the icon, cover, screenshots and text all go on it first.
+ */
+export const SHOW_LISTING = 'show_listing';
+
+/**
+ * Where the listing stands, for the card: `in_review` is a listing whose app version (or the
+ * listing itself) waits for a moderator; a draft never sent is `draft`.
+ */
+export const ASSISTANT_LISTING_STATUSES = [
+  'draft',
+  'in_review',
+  'approved',
+  'rejected',
+  'removed',
+] as const;
+export type AssistantListingStatus = (typeof ASSISTANT_LISTING_STATUSES)[number];
+
+export interface AssistantListing {
+  /** The app's key, which its on-site listing's slug is. */
+  app: string;
+  listingId: string;
+  name: string;
+  tagline: string | null;
+  status: AssistantListingStatus;
+  /** The icon's and the cover's image (civitai's image key or URL), or null when it has none. */
+  iconImage: string | null;
+  coverImage: string | null;
+  /**
+   * Every listing problem civitai reports for what the next submission would publish
+   * (`computeListingProblems`), by code. A piece is present exactly when its code is absent.
+   */
+  problems: { code: ListingProblemCode; blocking: boolean }[];
+}
+
+const MAX_TEXT = 300;
+const MAX_IMAGE = 2048;
+
+/** `value` (a listing as it came over the wire) as an {@link AssistantListing}, or null. */
+export function assistantListingOf(value: unknown): AssistantListing | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.app !== 'string' || !isAppBlockId(v.app)) return null;
+  if (typeof v.listingId !== 'string' || !v.listingId || v.listingId.length > 64) return null;
+  if (typeof v.name !== 'string' || !v.name || v.name.length > MAX_TEXT) return null;
+  if (!(ASSISTANT_LISTING_STATUSES as readonly unknown[]).includes(v.status)) return null;
+  const text = (x: unknown, max: number) =>
+    typeof x === 'string' && x && x.length <= max ? x : null;
+  if (!Array.isArray(v.problems)) return null;
+  const seen = new Set<string>();
+  const problems: AssistantListing['problems'] = [];
+  for (const p of v.problems.slice(0, 64)) {
+    const code = listingProblemCodeOf((p as { code?: unknown } | null)?.code);
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    problems.push({ code, blocking: (p as { blocking?: unknown }).blocking === true });
+  }
+  return {
+    app: v.app,
+    listingId: v.listingId,
+    name: v.name,
+    tagline: text(v.tagline, MAX_TEXT),
+    status: v.status as AssistantListingStatus,
+    iconImage: text(v.iconImage, MAX_IMAGE),
+    coverImage: text(v.coverImage, MAX_IMAGE),
+    problems,
+  };
+}
+
+export type ListingPieceKey =
+  | 'icon'
+  | 'cover'
+  | 'description'
+  | 'tagline'
+  | 'category'
+  | 'screenshots'
+  | 'issueTracker';
+
+export interface ListingPiece {
+  key: ListingPieceKey;
+  label: string;
+  /** The listing problem civitai reports while this piece is missing. */
+  code: ListingProblemCode;
+  /** `submit_for_review` is refused while it is missing; the others may be skipped. */
+  required: boolean;
+}
+
+/**
+ * The pieces of a store listing, in the order the checklist shows them and the assistant offers
+ * them: the required ones first. Required: the publish floor (icon and cover, civitai's
+ * `FLOOR_ASSETS`) and a description, which App Assistant asks for before a submit even though
+ * civitai only recommends it. Tagline, category, screenshots and an issue tracker are offered and
+ * may be skipped. The source repository is left out: it can be published only once the app is
+ * approved (`SOURCE_AFTER_APPROVAL_FIX`).
+ */
+export const LISTING_PIECES: readonly ListingPiece[] = [
+  { key: 'icon', label: 'Icon', code: 'missing-icon', required: true },
+  { key: 'cover', label: 'Cover image', code: 'missing-cover', required: true },
+  { key: 'description', label: 'Description', code: 'empty-description', required: true },
+  { key: 'tagline', label: 'Tagline', code: 'empty-tagline', required: false },
+  { key: 'category', label: 'Category', code: 'empty-category', required: false },
+  { key: 'screenshots', label: 'Screenshots', code: 'no-screenshots', required: false },
+  { key: 'issueTracker', label: 'Issue tracker link', code: 'no-issue-tracker', required: false },
+];
+
+/**
+ * What refuses `submit_for_review`: each required piece missing, and an image a scan blocked
+ * (civitai's go-live gate refuses it, whatever else the listing has). In the order they are named.
+ */
+export const SUBMIT_BLOCKING_CODES: readonly ListingProblemCode[] = [
+  ...LISTING_PIECES.filter((piece) => piece.required).map((piece) => piece.code),
+  'blocked-media',
+];
+
+export interface ListingPieceState extends ListingPiece {
+  present: boolean;
+}
+
+const has = (listing: AssistantListing, code: ListingProblemCode) =>
+  listing.problems.some((p) => p.code === code);
+
+/** Each piece of `listing`, present or missing, as civitai's read says. */
+export function listingPieces(listing: AssistantListing): ListingPieceState[] {
+  return LISTING_PIECES.map((piece) => ({ ...piece, present: !has(listing, piece.code) }));
+}
+
+/** The codes that refuse a submit now, in {@link SUBMIT_BLOCKING_CODES} order; empty when none. */
+export function listingSubmitBlockers(listing: AssistantListing): ListingProblemCode[] {
+  return SUBMIT_BLOCKING_CODES.filter((code) => has(listing, code));
+}
+
+/** How a refusal and the assistant's notes name each piece. */
+const PIECE_PHRASE: Partial<Record<ListingProblemCode, string>> = {
+  'missing-icon': 'an icon',
+  'missing-cover': 'a cover image',
+  'empty-description': 'a description',
+  'empty-tagline': 'a tagline',
+  'empty-category': 'a category',
+  'no-screenshots': 'screenshots',
+  'no-issue-tracker': 'an issue tracker link',
+  'blocked-media': 'a replacement for the image a scan blocked',
+};
+
+/** A piece's fix as the assistant reads it: the tool, or who acts. */
+function fixOf(code: ListingProblemCode): string {
+  const fix = LISTING_FIXES[code];
+  return fix.by === 'tool' ? fix.tool : fix.by;
+}
+
+/**
+ * Everything the listing still needs that someone can act on, required first (in
+ * {@link SUBMIT_BLOCKING_CODES} order), then the optional pieces in {@link LISTING_PIECES} order.
+ */
+export function listingStillNeeds(listing: AssistantListing): ListingProblemCode[] {
+  const required = listingSubmitBlockers(listing);
+  const optional = LISTING_PIECES.filter((p) => !p.required && has(listing, p.code)).map(
+    (p) => p.code
+  );
+  return [...required, ...optional];
+}
+
+/** One line per piece: `- an icon (required) [set_app_icon]`. */
+function neededLines(listing: AssistantListing): string[] {
+  const blocking = new Set(SUBMIT_BLOCKING_CODES);
+  return listingStillNeeds(listing).map(
+    (code) =>
+      `- ${PIECE_PHRASE[code] ?? code} (${blocking.has(code) ? 'required' : 'optional'}) [${fixOf(
+        code
+      )}]`
+  );
+}
+
+/**
+ * What `submit_for_review` is refused with while the listing lacks a required piece: each one,
+ * named, in order, with what fixes it.
+ */
+export function listingSubmitRefusal(listing: AssistantListing): string {
+  const blockers = listingSubmitBlockers(listing);
+  const named = blockers.map((code) => `${PIECE_PHRASE[code] ?? code} [${fixOf(code)}]`);
+  return `Not ready yet: the app's store listing still needs ${named.join(
+    ', '
+  )}. Offer the first one with ask_choice now, then each next one after the user's answer, in this order. Once none is missing, call submit_for_review again.`;
+}
+
+/** What the assistant is told about the listing after report_ready and show_listing. */
+export function listingNeedsNote(listing: AssistantListing): string {
+  const lines = neededLines(listing);
+  if (!lines.length)
+    return "The app's store listing has every piece: the user sees each one ticked on the card. If they want it in the App Store, offer submit_for_review.";
+  return [
+    "The user sees a card with each piece of the app's store listing, as Civitai has it now. Still needed, in this order (each with its fix):",
+    ...lines,
+    'Offer the first one with ask_choice now, and each next one after the user’s answer, in this order; an optional one may be skipped, a required one may not. Offer submit_for_review only once no required piece is missing. Tell the user what the card shows, never from memory.',
+  ].join('\n');
+}
+
+/**
+ * The open app's block.manifest.json keys that are the store listing's text, as the submission
+ * would carry them: what civitai's approve writes onto the listing (`buildListingScalarSync`), so
+ * the text pieces are judged on what will be published.
+ */
+export interface ListingManifestText {
+  name?: string;
+  description?: string;
+  tagline?: string;
+  category?: string;
+  bugs?: string;
+  repository?: string;
+  contentRating?: string;
+}
+
+/** The longest each key is sent: well over what a submit accepts, so nothing it takes is cut. */
+export const LISTING_MANIFEST_TEXT_MAX: Readonly<Record<keyof ListingManifestText, number>> = {
+  name: 200,
+  description: 10_000,
+  tagline: 500,
+  category: 64,
+  bugs: 2048,
+  repository: 2048,
+  contentRating: 8,
+};
+
+/** The listing text keys of a block.manifest.json's text; null when it is not a JSON object. */
+export function listingManifestTextOf(text: string): ListingManifestText | null {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return null;
+  const out: ListingManifestText = {};
+  for (const [key, max] of Object.entries(LISTING_MANIFEST_TEXT_MAX) as [
+    keyof ListingManifestText,
+    number
+  ][]) {
+    const value = (manifest as Record<string, unknown>)[key];
+    if (typeof value === 'string') out[key] = value.slice(0, max);
+  }
+  return out;
+}
+
+/**
+ * civitai's read of the user's own store listing for `app`. With `ensure`, a draft is made first
+ * when the app has none. `manifest` is the open app's listing text as the submission would carry
+ * it (null when it could not be read). Null: no listing of theirs (and none could be made). Throws
+ * a message for the user when it could not be read.
+ */
+export type ReadAssistantListing = (
+  app: string,
+  opts: { ensure: boolean; manifest: ListingManifestText | null },
+  signal?: AbortSignal
+) => Promise<AssistantListing | null>;
+
+// The chat shows the user every thrown error: written for them.
+export const LISTING_NO_APP = 'There is no app open, so there is no store listing to show.';
+export const LISTING_NONE =
+  'This app has no store listing, and one could not be made for it: its name may be taken by another app.';
+export const LISTING_UNREADABLE = 'Your app’s store listing could not be read right now.';
+export const LISTING_NOT_SET_UP = 'Store listings cannot be read here.';
+
+/** What a `show_listing` call returns: the page draws the card from `listing`, never from the reply. */
+export interface ListingCardResult {
+  listing: AssistantListing;
+  note: string;
+}
+
+/** The listing a finished `show_listing` (or a report_ready / submit offer carrying one) read. */
+export function listingCardOf({
+  name,
+  output,
+  isError,
+  refused,
+  stopped,
+}: Pick<
+  ToolResult,
+  'name' | 'output' | 'isError' | 'refused' | 'stopped'
+>): AssistantListing | null {
+  if (isError || refused !== undefined || stopped) return null;
+  if (name !== SHOW_LISTING && name !== 'report_ready' && name !== 'submit_for_review') return null;
+  return assistantListingOf((output as { listing?: unknown } | null | undefined)?.listing);
+}
+
+/** The listing read, wrapped so the tools and the gate never wait on a read that hangs. */
+export interface AssistantListingDeps {
+  /** The open app's key, or null. */
+  currentApp(): string | null;
+  read: ReadAssistantListing;
+  /** The open app's listing text from its block.manifest.json; null when it cannot be read. */
+  manifest(): Promise<ListingManifestText | null>;
+}
+
+/**
+ * The open app's listing, read now (a draft made when it has none): what report_ready,
+ * submit_for_review and show_listing all read. Throws a message for the user.
+ */
+export async function readOpenAppListing(
+  deps: AssistantListingDeps,
+  signal?: AbortSignal
+): Promise<AssistantListing> {
+  const app = deps.currentApp();
+  if (!app || !isAppBlockId(app)) throw new Error(LISTING_NO_APP);
+  const manifest = await deps.manifest().catch(() => null);
+  let listing: AssistantListing | null;
+  try {
+    listing = await deps.read(app, { ensure: true, manifest }, signal);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Error(error instanceof Error && error.message ? error.message : LISTING_UNREADABLE);
+  }
+  if (!listing) throw new Error(LISTING_NONE);
+  return listing;
+}
+
+/** `show_listing`: reads the open app's listing now and shows it as a card. */
+export function createShowListingTool(deps: AssistantListingDeps): Record<string, AssistantTool> {
+  const tool: AssistantTool = {
+    description:
+      "Show the user the open app's store listing as Civitai has it right now: a card with its status (draft, in review, approved or rejected) and each piece (icon, cover, description, tagline, category, screenshots, issue tracker link) ticked or missing. Call it whenever the user asks whether the listing is done, what it still needs, or whether the app is in review or live, and after a listing change was saved. It makes the listing's draft first if the app has none. Its answer, not your memory, says what is set.",
+    activity: 'Reading your store listing…',
+    inputSchema: { properties: {} },
+    // The chat passes its call context second (`ChatTool`); only its abort signal is read.
+    async execute(_input, context?: { signal?: AbortSignal }) {
+      const listing = await readOpenAppListing(deps, context?.signal);
+      const result: ListingCardResult = { listing, note: listingNeedsNote(listing) };
+      return result;
+    },
+  };
+  return { [SHOW_LISTING]: tool };
+}

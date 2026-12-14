@@ -367,6 +367,23 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
 // The server runner's Restart preview: the page's look for a live preview, the runner's restart,
 // and what the pane is handed (`restart`).
 /** App hibernate: the sleeping list, civitai's procedures and the wake/sleep the page asks for. */
+/**
+ * The store listing civitai reads for the open app (`appListings.getMyAssistantListing`): complete,
+ * so the listing gate lets a submit through; a test about the listing sets its own.
+ */
+const listingRead = vi.hoisted(() => ({
+  mutate: vi.fn(async ({ app }: { app: string }) => ({
+    app,
+    listingId: 'apl_workspace',
+    name: app,
+    tagline: null,
+    status: 'draft',
+    iconImage: null,
+    coverImage: null,
+    problems: [] as { code: string; blocking: boolean }[],
+  })),
+}));
+
 const hib = vi.hoisted(() => ({
   sleeping: [] as {
     app: string;
@@ -654,7 +671,14 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     }),
     trpcVanilla: new Proxy(real.trpcVanilla, {
       get: (target, key) =>
-        key === 'appHibernation' ? appHibernation : Reflect.get(target, key, target),
+        key === 'appHibernation'
+          ? appHibernation
+          : key === 'appListings'
+          ? new Proxy(Reflect.get(target, key, target) as object, {
+              get: (listings, name) =>
+                name === 'getMyAssistantListing' ? listingRead : Reflect.get(listings, name),
+            })
+          : Reflect.get(target, key, target),
     }),
   };
 });
@@ -2514,6 +2538,7 @@ describe('AppAssistantWorkspace tool gate', () => {
       'set_app_icon',
       'set_checklist',
       'set_feedback_status',
+      'show_listing',
       'start_preview',
       'stop_preview',
       'submit_for_review',
@@ -3177,6 +3202,7 @@ describe('AppAssistantWorkspace preview on the server runner', () => {
       'set_app_icon',
       'set_checklist',
       'set_feedback_status',
+      'show_listing',
       'start_preview',
       'stop_preview',
       'submit_for_review',

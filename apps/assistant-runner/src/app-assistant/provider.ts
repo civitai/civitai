@@ -30,6 +30,7 @@ import {
   UPDATE_LISTING_TEXT,
   READ_DOCS,
   SET_APP_ICON,
+  SHOW_LISTING,
   WAKE_APP,
   sleepingNotLive,
   startOrWakeApp,
@@ -74,6 +75,7 @@ import { runnerCoverTools, unconfiguredCoverTools, type CoverListings } from './
 import { DevTunnelError, type DevTunnels } from './dev-tunnel';
 import { toolResultsOf } from './history';
 import { runnerListingMediaTools, unconfiguredListingMediaTools } from './listing-media';
+import { openAppListingDeps, runnerListingTools, unconfiguredListingTools } from './listing';
 import { openAppNativeDialogs } from './native-dialogs';
 import { openAppBuildCheck } from './build-check';
 import { RunnerPreview, type AutoPreview } from './preview';
@@ -191,6 +193,8 @@ const RUNNER_PAGE_TOOLS = [
   PUBLISH_APP_SOURCE,
   // Offers new listing text; the page's card reads block.manifest.json and, on the press, writes it.
   UPDATE_LISTING_TEXT,
+  // The open app's store listing as civitai reads it now; the page draws its card from the result.
+  SHOW_LISTING,
   // What the open app did while it ran (`app_activity`), read by civitai as the run's user.
   ...RUNNER_ACTIVITY_TOOLS,
   // App hibernate: offered only while civitai lists the user's sleeping apps (the flag on).
@@ -420,6 +424,12 @@ export class AppAssistantTools implements ToolProvider {
       // learns from it which version of theirs a submit replaces.
       const feedbackSource =
         this.#options.appFeedback?.(runId, signal) ?? unconfiguredFeedbackSource;
+      // The store cover's listing read, and the store listing as App Assistant judges it: civitai's
+      // reads as the run's user. The listing feeds the gate (report_ready makes its draft,
+      // submit_for_review is refused while it lacks a required piece) and show_listing.
+      const covers = this.#options.covers?.(runId);
+      const readListing = covers?.listings.assistantListing;
+      const listingDeps = readListing ? openAppListingDeps(sandbox, readListing, signal) : null;
       const core = createGateCore({
         refuse: (name) =>
           // Features are planned for an app, so not before one exists.
@@ -442,6 +452,7 @@ export class AppAssistantTools implements ToolProvider {
         // A sandbox with run_checks is told to run it; the others, npm test and tsc.
         sandboxFeatures: () => sandbox.features,
         ...(sourceSaves ? { onAppChanged: (app: string) => sourceSaves.changed(app) } : {}),
+        ...(listingDeps ? { listing: listingDeps } : {}),
       });
       core.restore({
         conversationId,
@@ -507,7 +518,6 @@ export class AppAssistantTools implements ToolProvider {
         });
       const sdkUpgrade = await upgradeSdk();
       // The store cover: the page's own tool (`createCoverArt`).
-      const covers = this.#options.covers?.(runId);
       const coverTools: Record<string, ChatTool> = covers
         ? runnerCoverTools({
             currentApp: () => sandbox.active?.app ?? null,
@@ -551,6 +561,7 @@ export class AppAssistantTools implements ToolProvider {
         ...preview.tools(),
         ...coverTools,
         ...mediaTools,
+        ...(listingDeps ? runnerListingTools(listingDeps) : unconfiguredListingTools()),
         ...runnerActivityTools({
           // The preview's block id, not the app's key: the two differ when the key's was taken.
           currentApp: () => livePreview.previewBlockId(signal),

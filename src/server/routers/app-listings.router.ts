@@ -79,6 +79,7 @@ import {
   unpublishOwnListingSchema,
 } from '~/server/schema/blocks/offsite-moderation.schema';
 import { messageAppOwnerSchema } from '~/server/schema/blocks/app-moderator-message.schema';
+import { assistantListingReadSchema } from '~/server/schema/blocks/assistant-listing.schema';
 import {
   getPublicReleaseNotesSchema,
   releaseNotesRequestSchema,
@@ -1106,6 +1107,34 @@ export const appListingsRouter = router({
       } catch (err) {
         throw mapOffsiteError(err);
       }
+    }),
+
+  /**
+   * APP ASSISTANT: the caller's own store listing for the app open in App Assistant, as its
+   * listing checklist, `show_listing` card and Submit for review gate judge it
+   * (`readAssistantListing`). With `ensure`, the app's pre-approval DRAFT listing is made first when
+   * it has none: only for a key that is one of the caller's own App Assistant apps, and never while
+   * impersonating. A MUTATION because of that write. Answers `null` for no listing of theirs, so a
+   * slug that is someone else's reads exactly like one with no listing. Rate-limited as
+   * `getMyListingForApp`, the read it stands beside.
+   */
+  getMyAssistantListing: appDeveloperProcedure
+    .meta({ blockApiKeys: true })
+    .use(rateLimit(usageLimits('apps.listing-lookups')))
+    .input(assistantListingReadSchema)
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+      const { assistantListingAccess, readAssistantListing } = await import(
+        '~/server/services/app-assistant/assistant-listing.service'
+      );
+      const impersonatedBy = ctx.impersonatedBy ?? null;
+      return readAssistantListing({
+        userId: ctx.user.id,
+        app: input.app,
+        ensure: input.ensure && impersonatedBy === null,
+        manifest: input.manifest,
+        access: assistantListingAccess({ userId: ctx.user.id, app: input.app, impersonatedBy }),
+      });
     }),
 
   /**

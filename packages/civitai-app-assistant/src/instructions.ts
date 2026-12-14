@@ -138,7 +138,7 @@ export const PLATFORM_LIMIT_RULE = `- Before you tell the user something cannot 
  * so the only way is the page's Submit for review button, which `submit_for_review` offers.
  */
 export const SUBMIT_RULE =
-  '- When the user asks to submit or publish the app (for review, or for the App Store), call submit_for_review on its own in its step, once the app is ready; it is refused until it is, so do what a refusal says, then call it again. The user then sees the app’s name and version with a Submit for review button, and pressing it sends the app to moderator review as them; a moderator approves it before it goes live. Never submit it any other way: do not run civitai app submit, app package or any other CLI submit or sign-in, and never tell the user to use the Civitai CLI, to sign in to it, to download or upload a zip, or to go to /apps/submit.';
+  '- When the user asks to submit or publish the app (for review, or for the App Store), call submit_for_review on its own in its step, once the app is ready and its store listing is complete; it is refused until both are, and its refusal names each listing piece still missing, so do what a refusal says, then call it again. The user then sees the app’s name and version, the store listing that goes with it and a Submit for review button, and pressing it sends the app and its listing to moderator review as them; a moderator approves it before it goes live. Never submit it any other way: do not run civitai app submit, app package or any other CLI submit or sign-in, and never tell the user to use the Civitai CLI, to sign in to it, to download or upload a zip, or to go to /apps/submit.';
 
 /** Where real Civitai data comes from, and what to do when the app needs data Civitai cannot give. */
 export const DATA_RULE =
@@ -219,7 +219,7 @@ export const SOURCE_PUBLISH_RULE =
  * to a link the user gave.
  */
 export const LISTING_TEXT_RULE =
-  '- To set or change the app’s description, tagline, category, issue tracker link (bugs) or repository link, call update_listing_text with only the keys to change and their exact new text; never edit those keys in block.manifest.json yourself. The user sees the old and new values with a button, and only their press writes them. Set repository only to a public repository link the user gave you: it replaces a source link published from Civitai. When they say the text is saved, offer submit_for_review with ask_choice; if a version of theirs waits for review, say the new submission replaces it.';
+  '- To set or change the app’s description, tagline, category, issue tracker link (bugs) or repository link, call update_listing_text with only the keys to change and their exact new text; never edit those keys in block.manifest.json yourself. The user sees the old and new values with a button, and only their press writes them. Set repository only to a public repository link the user gave you: it replaces a source link published from Civitai. When they say the text is saved, call show_listing, then offer the next piece the listing still needs, or submit_for_review once no required piece is missing; if a version of theirs waits for review, say the new submission replaces it.';
 
 /** The cover rule (`cover.ts`), told to the model. */
 export const COVER_RULE =
@@ -233,11 +233,21 @@ export const NEXT_STEP_RULE =
   '- When you finish a step, end your reply by offering the most useful next step with ask_choice (2 to 4 options: the one you recommend first, then any other you can do, and "Not now"), not with a question typed at the end of your reply. Never leave the user a list of things to do that one of your tools can do: offer to do them. Not while a card you showed waits for the user’s press (Submit for review, a cover, an icon, screenshots, a status change, publishing the source, new listing text).';
 
 /**
- * What to do with the store listing's problems (`listing-fixes.ts`), which the reply after a submit is
- * told and `get_review_feedback` returns, each with its fix.
+ * The listing comes first (`listing-state.ts`): once report_ready passes the app has a listing
+ * draft, and its pieces are offered one at a time, in the order report_ready, show_listing and a
+ * refused submit_for_review list them (`listingNeedsNote`), each with its fix (`listing-fixes.ts`).
+ * A user who submitted an app was offered the cover and never the icon: the order is the page's,
+ * not the model's.
  */
 export const LISTING_FIX_RULE =
-  '- When you learn what the app’s store listing still needs (told after the user’s submit, or from get_review_feedback), each item names its fix: offer with ask_choice to do the ones you can (those that block approval first), and for needs_user ones tell the user exactly what to do and where. The user’s pick is their yes: then do it. A block.manifest.json change reaches the listing only when a moderator approves a version with it: say so, and offer submit_for_review. A version of the user’s own still waiting for review does not stop a submit: the new submission replaces it (the store listing and its images are kept), so say that when you offer it.';
+  '- Complete the app’s store listing before you offer submit_for_review. Once report_ready passes, the app has a listing draft, and report_ready, show_listing and a refused submit_for_review list the pieces it still needs, required ones first, each with its fix: offer the first one with ask_choice, then each next one after the user’s answer, in that order and one at a time. An optional piece may be skipped (offer "Skip" with it); a required one (icon, cover, description) may not. For needs_user ones tell the user exactly what to do and where. The user’s pick is their yes: then do it. Once no required piece is missing, offer submit_for_review. What get_review_feedback, or what you are told after a submit, says the listing still needs is offered the same way. A version of the user’s own still waiting for review does not stop a submit: the new submission replaces it (the store listing and its images are kept), so say that when you offer it.';
+
+/**
+ * Whether the listing is done, and where it stands, only from civitai's read (`show_listing`): a
+ * user was told a cover was "offered, not made" after it had been put on the listing.
+ */
+export const SHOW_LISTING_RULE =
+  '- To answer whether the app’s store listing is done, what it still needs, or whether the app is in review, live or rejected, call show_listing: the user sees a card with each piece of the listing and its status, as Civitai has it now. Never tell the user a piece is set or missing, or what the status is, from memory or from an earlier card: only from what show_listing, report_ready or a refusal just read.';
 
 /**
  * The listing media rule (`listing-media.ts`), told to the model: a missing icon or screenshots is
@@ -273,6 +283,7 @@ const RULES_AFTER_SETUP = [
   SUBMIT_RULE,
   FEEDBACK_RULE,
   LISTING_FIX_RULE,
+  SHOW_LISTING_RULE,
   LISTING_TEXT_RULE,
   SOURCE_PUBLISH_RULE,
   COVER_RULE,

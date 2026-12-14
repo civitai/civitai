@@ -1,0 +1,301 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  GENERATE_APP_COVER,
+  REPORT_READY,
+  SET_CHECKLIST,
+  SHOW_LISTING,
+  SUBMIT_FOR_REVIEW,
+  createGateCore,
+  createShowListingTool,
+  listingManifestTextOf,
+  listingPieces,
+  type AssistantListing,
+  type AssistantListingDeps,
+  type ListingManifestText,
+  type ListingProblemCode,
+} from '@civitai/app-assistant';
+
+/**
+ * Listing first, then submit (operator decision, 2026-12-14): App Assistant completes the app's
+ * store listing BEFORE it offers Submit for review, and judges each piece of it only from civitai's
+ * own read of the listing, made at the moment it is asked, never from what the assistant said or
+ * which tools it called. Driven through the shared gate (`createGateCore`), which the page and the
+ * server runner both run.
+ */
+
+const APP = 'trending-ecosystems';
+const ctx = { conversationId: 'conv-1', reply: 1 };
+
+/** A listing with every piece: the shape civitai's read answers. */
+const complete = (over: Partial<AssistantListing> = {}): AssistantListing => ({
+  app: APP,
+  listingId: 'apl_complete',
+  name: 'Trending Ecosystems',
+  tagline: 'What is rising this week',
+  status: 'draft',
+  iconImage: 'icon-key',
+  coverImage: 'cover-key',
+  problems: [],
+  ...over,
+});
+
+/** The listing civitai reads now; a test changes it between calls, as a user's press would. */
+function server(initial: AssistantListing | null) {
+  const state = { listing: initial };
+  const read = vi.fn<AssistantListingDeps['read']>(async () => state.listing);
+  const manifest: ListingManifestText = { name: 'Trending Ecosystems', description: 'x' };
+  const deps: AssistantListingDeps = {
+    currentApp: () => APP,
+    read,
+    manifest: async () => manifest,
+  };
+  return { state, read, deps };
+}
+
+/** A gate whose app passed every check report_ready asks for, and report_ready itself. */
+async function readyGate(deps: AssistantListingDeps) {
+  const gate = createGateCore({ listing: deps });
+  const allow = (name: string, input: unknown = {}) => gate.beforeToolCall(name, input, ctx);
+  const items = [{ label: 'Trending list', done: true }];
+  await allow(SET_CHECKLIST, { items });
+  const shown = await gate.tools[SET_CHECKLIST].execute({ items });
+  gate.onToolResult({ name: SET_CHECKLIST, input: { items }, output: shown, isError: false });
+  for (const [name, input, output] of [
+    ['sandbox__preview_check', {}, 'render: ok'],
+    ['sandbox__run_command', { command: `cd ${APP} && npm test` }, 'exit_code: 0'],
+    ['sandbox__run_command', { command: `cd ${APP} && npx tsc --noEmit` }, 'exit_code: 0'],
+  ] as const) {
+    await allow(name, input);
+    gate.onToolResult({ name, input, output, isError: false });
+  }
+  const input = { data: 'civitai' };
+  expect(await allow(REPORT_READY, input)).toEqual({ allow: true });
+  const ready = (await gate.tools[REPORT_READY].execute(input)) as Record<string, unknown>;
+  gate.onToolResult({ name: REPORT_READY, input, output: ready, isError: false });
+  return { gate, ready };
+}
+
+/** submit_for_review as a reply calls it: the gate, then the tool. Its refusal, or its offer. */
+async function submit(gate: Awaited<ReturnType<typeof readyGate>>['gate']) {
+  const decision = await gate.beforeToolCall(SUBMIT_FOR_REVIEW, {}, ctx);
+  if (decision && 'refuse' in decision) return { refused: decision.refuse };
+  try {
+    return { offer: (await gate.tools[SUBMIT_FOR_REVIEW].execute({})) as Record<string, unknown> };
+  } catch (error) {
+    return { refused: (error as Error).message };
+  }
+}
+
+describe('report_ready makes the listing draft, before any submit', () => {
+  it('reads the listing with ensure (the draft is made), and carries it to the card', async () => {
+    const { read, deps } = server(
+      complete({ problems: [{ code: 'missing-icon', blocking: true }] })
+    );
+    const { ready } = await readyGate(deps);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(
+      APP,
+      { ensure: true, manifest: { name: 'Trending Ecosystems', description: 'x' } },
+      undefined
+    );
+    expect(ready).toMatchObject({ ready: true, listing: { listingId: 'apl_complete' } });
+    expect(ready.listingNote).toBe(
+      [
+        "The user sees a card with each piece of the app's store listing, as Civitai has it now. Still needed, in this order (each with its fix):",
+        '- an icon (required) [set_app_icon]',
+        'Offer the first one with ask_choice now, and each next one after the user’s answer, in this order; an optional one may be skipped, a required one may not. Offer submit_for_review only once no required piece is missing. Tell the user what the card shows, never from memory.',
+      ].join('\n')
+    );
+  });
+
+  it('a listing that cannot be read never refuses report_ready: it only says so', async () => {
+    const { read, deps } = server(null);
+    read.mockRejectedValueOnce(new Error('Civitai did not answer.'));
+    const { ready } = await readyGate(deps);
+    expect(ready).toMatchObject({
+      ready: true,
+      listingNote: "The app's store listing could not be read: Civitai did not answer.",
+    });
+  });
+});
+
+describe('submit_for_review is refused while a required listing piece is missing', () => {
+  // One fixture per code that refuses a submit, each with its own id and name, so a mutant that
+  // answers one case's refusal for every case is caught.
+  const cases: [ListingProblemCode, string, string][] = [
+    ['missing-icon', 'apl_no_icon', 'an icon [set_app_icon]'],
+    ['missing-cover', 'apl_no_cover', 'a cover image [generate_app_cover]'],
+    ['empty-description', 'apl_no_description', 'a description [update_listing_text]'],
+    ['blocked-media', 'apl_blocked', 'a replacement for the image a scan blocked [needs_user]'],
+  ];
+
+  it.each(cases)('%s: refused, naming exactly that piece', async (code, listingId, named) => {
+    const listing = complete({
+      listingId,
+      name: `Listing ${listingId}`,
+      problems: [{ code, blocking: true }],
+    });
+    const { deps } = server(listing);
+    const { gate } = await readyGate(deps);
+    const { refused } = await submit(gate);
+    expect(refused).toBe(
+      `Not ready yet: the app's store listing still needs ${named}. Offer the first one with ask_choice now, then each next one after the user's answer, in this order. Once none is missing, call submit_for_review again.`
+    );
+    for (const [other, , otherNamed] of cases)
+      if (other !== code) expect(refused).not.toContain(otherNamed);
+  });
+
+  it('names every missing required piece, in order, and never an optional one', async () => {
+    const { deps } = server(
+      complete({
+        problems: [
+          { code: 'no-screenshots', blocking: false },
+          { code: 'empty-description', blocking: false },
+          { code: 'empty-tagline', blocking: false },
+          { code: 'missing-cover', blocking: true },
+          { code: 'missing-icon', blocking: true },
+        ],
+      })
+    );
+    const { gate } = await readyGate(deps);
+    expect((await submit(gate)).refused).toBe(
+      "Not ready yet: the app's store listing still needs an icon [set_app_icon], a cover image [generate_app_cover], a description [update_listing_text]. Offer the first one with ask_choice now, then each next one after the user's answer, in this order. Once none is missing, call submit_for_review again."
+    );
+  });
+
+  it('optional pieces (screenshots, tagline, category, issue tracker) never refuse it', async () => {
+    const optional: ListingProblemCode[] = [
+      'no-screenshots',
+      'empty-tagline',
+      'empty-category',
+      'no-issue-tracker',
+      'no-source-repo',
+      'scanning-media',
+    ];
+    const listing = complete({ problems: optional.map((code) => ({ code, blocking: false })) });
+    const { deps } = server(listing);
+    const { gate } = await readyGate(deps);
+    const { offer, refused } = await submit(gate);
+    expect(refused).toBeUndefined();
+    // The offer carries the listing the gate read, for the Submit for review card's checklist.
+    expect(offer).toMatchObject({ awaitsUser: true, listing });
+  });
+
+  it('is offered once every required piece is present, with the listing it read', async () => {
+    const listing = complete({ listingId: 'apl_ready_to_send', name: 'Ready to send' });
+    const { deps } = server(listing);
+    const { gate } = await readyGate(deps);
+    const { offer } = await submit(gate);
+    expect(offer?.listing).toEqual(listing);
+    expect(offer?.note).toBe(
+      'The user now sees the app’s name and version, the store listing that goes with it (each piece ticked, as Civitai has it now) and a Submit for review button. Tell them in one short sentence to press it to send the app and its listing to moderator review; nothing is sent until they do, and it goes live only once a moderator approves it. Your reply ends here.'
+    );
+  });
+
+  it('judges the server read at submit time, not what the model claimed or the calls it made', async () => {
+    // The model offered a cover, a card showed earlier that a cover was there, and the reply said
+    // the cover was made: the listing civitai reads NOW has none, so the submit is refused.
+    const { state, read, deps } = server(complete());
+    const { gate } = await readyGate(deps);
+    gate.onToolResult({
+      name: GENERATE_APP_COVER,
+      input: { prompt: 'a forest of charts' },
+      output: { awaitsUser: true, coverOffer: 'c1', app: APP, listingId: 'apl_complete' },
+      isError: false,
+    });
+    gate.onToolResult({
+      name: SHOW_LISTING,
+      input: {},
+      output: { listing: complete(), note: 'every piece' },
+      isError: false,
+    });
+    state.listing = complete({
+      listingId: 'apl_cover_gone',
+      problems: [{ code: 'missing-cover', blocking: true }],
+    });
+    const before = read.mock.calls.length;
+    const { refused } = await submit(gate);
+    expect(read.mock.calls.length).toBe(before + 1);
+    expect(refused).toContain('a cover image [generate_app_cover]');
+
+    // ...and once the server has the cover, the same chat is offered the button.
+    state.listing = complete({ listingId: 'apl_cover_back' });
+    expect((await submit(gate)).offer).toMatchObject({ listing: { listingId: 'apl_cover_back' } });
+  });
+
+  it('a listing that cannot be read offers nothing', async () => {
+    const { read, deps } = server(complete());
+    const { gate } = await readyGate(deps);
+    read.mockRejectedValueOnce(new Error('Your app’s store listing could not be read right now.'));
+    expect((await submit(gate)).refused).toBe(
+      'Not offered: Your app’s store listing could not be read right now. The store listing is checked before every submit, so call submit_for_review again in a moment.'
+    );
+  });
+});
+
+describe('show_listing', () => {
+  it('reads the listing now (making its draft when there is none) and returns it for the card', async () => {
+    const { state, read, deps } = server(complete({ status: 'in_review' }));
+    const tool = createShowListingTool(deps)[SHOW_LISTING]!;
+    const first = (await tool.execute({})) as { listing: AssistantListing };
+    expect(first.listing.status).toBe('in_review');
+    // The user asks "is it done?": a new read, the new status.
+    state.listing = complete({ status: 'approved' });
+    const second = (await tool.execute({})) as { listing: AssistantListing; note: string };
+    expect(second.listing.status).toBe('approved');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls.every(([, opts]) => opts.ensure === true)).toBe(true);
+    expect(second.note).toBe(
+      "The app's store listing has every piece: the user sees each one ticked on the card. If they want it in the App Store, offer submit_for_review."
+    );
+  });
+
+  it('says so when the app has no listing and none could be made', async () => {
+    const { deps } = server(null);
+    await expect(createShowListingTool(deps)[SHOW_LISTING]!.execute({})).rejects.toThrow(
+      'This app has no store listing, and one could not be made for it: its name may be taken by another app.'
+    );
+  });
+});
+
+describe('the listing pieces', () => {
+  it('a piece is present exactly when civitai reports no problem for it', () => {
+    const pieces = listingPieces(
+      complete({
+        problems: [
+          { code: 'missing-cover', blocking: true },
+          { code: 'empty-category', blocking: false },
+        ],
+      })
+    );
+    expect(pieces.map((p) => [p.key, p.present, p.required])).toEqual([
+      ['icon', true, true],
+      ['cover', false, true],
+      ['description', true, true],
+      ['tagline', true, false],
+      ['category', false, false],
+      ['screenshots', true, false],
+      ['issueTracker', true, false],
+    ]);
+  });
+
+  it('the listing text is read from block.manifest.json, as the submission carries it', () => {
+    expect(
+      listingManifestTextOf(
+        JSON.stringify({
+          blockId: APP,
+          name: 'Trending',
+          description: 'Rising ecosystems',
+          tagline: 7,
+          bugs: 'https://example.com/issues',
+          scopes: ['ai:write:budgeted'],
+        })
+      )
+    ).toEqual({
+      name: 'Trending',
+      description: 'Rising ecosystems',
+      bugs: 'https://example.com/issues',
+    });
+    expect(listingManifestTextOf('not json')).toBeNull();
+  });
+});

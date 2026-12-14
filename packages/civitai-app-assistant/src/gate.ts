@@ -5,6 +5,14 @@ import { SUBMIT_FOR_REVIEW, createSubmitTool, type ResubmitSource } from './subm
 import { themeAdvisoriesFrom, type Advisory, type ThemeEvidence } from './theme-evidence';
 import { nativeDialogRefusal, type NativeDialogFinding } from './native-dialogs';
 import {
+  listingNeedsNote,
+  listingSubmitBlockers,
+  listingSubmitRefusal,
+  readOpenAppListing,
+  type AssistantListing,
+  type AssistantListingDeps,
+} from './listing-state';
+import {
   BUILD_CHECK_TIMEOUT_MS,
   buildCheckRefusal,
   buildCheckSkippedNote,
@@ -320,7 +328,23 @@ export interface GateCoreOptions {
    * bump is told to `onAppChanged`, as any change to the app). Both the runner and the page set it.
    */
   resubmit?: ResubmitSource;
+  /**
+   * The open app's store listing, read by civitai at the moment it is asked (`listing-state.ts`).
+   * Set, a report_ready that passes makes the listing's draft (when the app has none) and carries
+   * what it still needs, and submit_for_review is refused (`listingSubmitRefusal`, naming each
+   * piece) while a required piece is missing, and offers the listing it read with the button.
+   * Judged only on that read: never on what the assistant said or which tools it called. Both the
+   * page and the runner set it.
+   */
+  listing?: AssistantListingDeps;
 }
+
+/** What submit_for_review is refused with when the listing could not be read: nothing is offered. */
+export const listingUnreadableRefusal = (why: string) =>
+  `Not offered: ${why.replace(
+    /\.?$/,
+    '.'
+  )} The store listing is checked before every submit, so call submit_for_review again in a moment.`;
 
 /** The longest submit_for_review waits for the build check: the sandbox's own bound, plus slack. */
 export const BUILD_CHECK_GATE_TIMEOUT_MS = BUILD_CHECK_TIMEOUT_MS + 20_000;
@@ -464,6 +488,7 @@ export function createGateCore({
   themeEvidence,
   nativeDialogs,
   resubmit,
+  listing,
 }: GateCoreOptions = {}): GateCore {
   const runChecks = () => sandboxFeatures?.()?.runChecks === true;
   let conversationId: string | null = null;
@@ -775,9 +800,17 @@ export function createGateCore({
       const data = dataSourceOf(input.data);
       // Advice about the look, never a refusal: `ready` is the same with or without it.
       const advisories = await readyAdvisories(themeEvidence);
+      // The app is ready: its store listing's draft is made now (when it has none), so the media
+      // and text go on it before the submit. Never a refusal: a failed read only says so.
+      const drafted = listing ? await readListingFor(listing) : null;
       return {
         ready: true,
         data,
+        ...(drafted && 'listing' in drafted
+          ? { listing: drafted.listing, listingNote: listingNeedsNote(drafted.listing) }
+          : drafted
+          ? { listingNote: `The app's store listing could not be read: ${drafted.error}` }
+          : {}),
         ...(advisories.length
           ? {
               advisories,
@@ -787,13 +820,29 @@ export function createGateCore({
           : {}),
         note:
           data === 'sample'
-            ? 'Tell the user the app is ready for review, that it shows sample data, not real Civitai data, and what was checked: the preview check, the tests, the typecheck and each checklist item. The user sees a card saying these checks passed and that the data is sample data. If they want it in the App Store, call submit_for_review when they ask.'
-            : 'Tell the user the app is ready for review, and what was checked: the preview check, the tests, the typecheck and each checklist item. The user sees a card saying these checks passed. If they want it in the App Store, call submit_for_review when they ask.',
+            ? `Tell the user the app is ready for review, that it shows sample data, not real Civitai data, and what was checked: the preview check, the tests, the typecheck and each checklist item. The user sees a card saying these checks passed and that the data is sample data. ${readyNext(
+                !!listing
+              )}`
+            : `Tell the user the app is ready for review, and what was checked: the preview check, the tests, the typecheck and each checklist item. The user sees a card saying these checks passed. ${readyNext(
+                !!listing
+              )}`,
       };
     },
   };
 
+  // Read fresh at the gate, every time: the listing changes by the user's presses on cards.
+  const listingCheck = listing
+    ? async (): Promise<{ refusal: string } | { listing: AssistantListing }> => {
+        const read = await readListingFor(listing);
+        if ('error' in read) return { refusal: listingUnreadableRefusal(read.error) };
+        return listingSubmitBlockers(read.listing).length
+          ? { refusal: listingSubmitRefusal(read.listing) }
+          : read;
+      }
+    : undefined;
+
   const submit_for_review = createSubmitTool({
+    ...(listingCheck ? { listing: listingCheck } : {}),
     refusal: async () =>
       runningRefusal(SUBMIT_FOR_REVIEW) ??
       submitRefusal() ??
@@ -852,6 +901,26 @@ export function createGateCore({
       if (app !== null && !chosenLive.has(id)) chosenApps.set(id, app);
     },
   };
+}
+
+/** What report_ready's note says comes next: the listing, when the gate reads one. */
+function readyNext(withListing: boolean): string {
+  return withListing
+    ? "Then complete the app's store listing, as listingNote says, before you offer submit_for_review; the user asks to submit only once it is complete."
+    : 'If they want it in the App Store, call submit_for_review when they ask.';
+}
+
+/** The open app's listing, or why it could not be read; never throws. */
+async function readListingFor(
+  deps: AssistantListingDeps
+): Promise<{ listing: AssistantListing } | { error: string }> {
+  try {
+    return { listing: await readOpenAppListing(deps) };
+  } catch (error) {
+    return {
+      error: error instanceof Error && error.message ? error.message : 'it could not be read',
+    };
+  }
 }
 
 /** report_ready's description: the checks as the open app's sandbox runs them. */

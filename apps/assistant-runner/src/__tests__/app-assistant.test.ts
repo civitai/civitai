@@ -160,6 +160,7 @@ describe('App Assistant’s tools on the runner', () => {
       'set_app_icon',
       'set_checklist',
       'set_feedback_status',
+      'show_listing',
       'start_preview',
       'stop_preview',
       'submit_for_review',

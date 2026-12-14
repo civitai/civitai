@@ -57,15 +57,18 @@ import {
   SANDBOX_SERVER_LABEL,
   WAKE_APP,
   WakeSeedError,
+  assistantListingOf,
   chosenAppOf,
   createAppFeedbackSource,
   createSourceSaveScheduler,
   limitCardOf,
+  listingManifestTextOf,
   manifestResubmitSource,
   ownVersionInReview,
   safeOldest,
   sleepingNotLive,
   startOrWakeApp,
+  type ListingManifestText,
   type SubmittedListing,
   type WakeResult,
 } from '@civitai/app-assistant';
@@ -799,7 +802,34 @@ export function AppAssistantWorkspace({
       if (!app || !files) throw new Error('the app is not running');
       return { app, files };
     };
+    // The open app's store listing, as civitai reads it as the user: the listing text the next
+    // submission carries is read from the app's block.manifest.json, never from the assistant.
+    const readListing = async (
+      app: string,
+      opts: { ensure: boolean; manifest: ListingManifestText | null }
+    ) =>
+      assistantListingOf(
+        await trpcVanilla.appListings.getMyAssistantListing.mutate({ app, ...opts })
+      );
+    const openAppListingText = async (app: string) => {
+      const files = manifestFilesRef.current;
+      if (!files || live.current.active?.app !== app) return null;
+      return files.read(app).then(listingManifestTextOf, () => null);
+    };
     return createAssistantGate({
+      listing: {
+        deps: {
+          currentApp: () => live.current.active?.app ?? null,
+          read: readListing,
+          manifest: async () => {
+            const app = live.current.active?.app;
+            return app ? openAppListingText(app) : null;
+          },
+        },
+        // A card read again as it is first drawn: no draft is made by just looking.
+        refresh: async (app) =>
+          readListing(app, { ensure: false, manifest: await openAppListingText(app) }),
+      },
       refuse: (name) =>
         // Features are planned for an app, so not before one exists.
         name === SET_CHECKLIST && !live.current.active ? NO_APP_REFUSAL : appTools.refusal(name),
