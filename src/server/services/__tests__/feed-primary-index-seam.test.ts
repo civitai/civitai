@@ -215,7 +215,10 @@ describe('getAllImagesIndex on the feed service', () => {
   // drops. If you are removing this, those followers go back to near-empty Followed pages.
   describe('Followed, while Tree Farm runs', () => {
     const OFFICIAL = constants.system.officialUserId;
-    const followed = () => ({ ...request(), sort: 'Newest', period: 'AllTime', followed: true });
+    const followed = () =>
+      ({ ...request(), sort: 'Newest', period: 'AllTime', followed: true } as Parameters<
+        typeof getAllImagesIndex
+      >[0]);
     const sentUserIds = () =>
       new URLSearchParams(fetchFeedPrimary.mock.calls[0][0] as string).get('userIds');
     const at = (date: Date) => vi.useFakeTimers({ toFake: ['Date'], now: date });
