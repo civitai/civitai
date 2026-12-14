@@ -88,7 +88,9 @@ vi.mock('~/components/Dialog/RoutedDialogLink', async (importOriginal) => ({
 }));
 
 import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
+import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { RecentlyPlayedSection, RisingSection } from '~/components/Music/MusicLandingSections';
+import { MUSIC_FEED_COLUMN_WIDTH } from '~/components/Music/song-card.constants';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import type { MusicList } from '~/store/music-player.store';
 import { useMusicPlayerStore } from '~/store/music-player.store';
@@ -105,8 +107,13 @@ const song = (id: number) =>
 const catalog = Array.from({ length: 40 }, (_, i) => song(i + 1));
 const byId = (id: number) => catalog[id - 1];
 
+// The sections size their cards from the page's masonry columns, as MusicFeedPage provides them.
 const renderSections = (ui: ReactNode) =>
-  renderWithProviders(<SignedOutSessionProvider>{ui}</SignedOutSessionProvider>);
+  renderWithProviders(
+    <SignedOutSessionProvider>
+      <MasonryProvider columnWidth={MUSIC_FEED_COLUMN_WIDTH}>{ui}</MasonryProvider>
+    </SignedOutSessionProvider>
+  );
 
 const playFromList = vi.fn<(list: MusicList) => void>();
 
