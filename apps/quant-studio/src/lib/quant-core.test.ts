@@ -109,6 +109,17 @@ describe('workflowToQuant', () => {
     });
   });
 
+  it('reads the real output size of a finished step when the orchestrator reports it', () => {
+    expect(
+      workflowToQuant(
+        workflow({
+          status: 'succeeded',
+          output: { model: { id: 'b1', available: true, size: 1_865_622_448 } },
+        })
+      )
+    ).toMatchObject({ state: 'ready', sizeKB: 1_865_622_448 / 1024, estimatedSizeKB: 290 });
+  });
+
   it('reads a finished step whose file is gone as expired, with nothing to download', () => {
     expect(
       workflowToQuant(

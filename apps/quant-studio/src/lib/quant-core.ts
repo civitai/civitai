@@ -146,6 +146,8 @@ export interface QuantRow {
   modelName: string;
   versionName: string;
   estimatedSizeKB: number | null;
+  /** The finished file's real size, when the orchestrator reports it. */
+  sizeKB: number | null;
   blobId: string | null;
 }
 
@@ -166,7 +168,14 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
         status?: string;
         estimatedProgressRate?: number | null;
         input?: { format?: string };
-        output?: { model?: { id?: string; available?: boolean; blockedReason?: string | null } };
+        output?: {
+          model?: {
+            id?: string;
+            available?: boolean;
+            blockedReason?: string | null;
+            size?: number;
+          };
+        };
       }
     | undefined;
   if (!workflow.id || !step) return null;
@@ -200,6 +209,7 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
       typeof meta.sourceSizeKB === 'number' && isFormat(format)
         ? estimatedSizeKB(meta.sourceSizeKB, format)
         : null,
+    sizeKB: state === 'ready' && typeof blob?.size === 'number' ? blob.size / 1024 : null,
     blobId: state === 'ready' ? blob?.id ?? null : null,
   };
 }
