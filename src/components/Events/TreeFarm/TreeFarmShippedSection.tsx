@@ -112,8 +112,7 @@ function ShippedTreeCell({ data: t }: { data: ShippedTree }) {
 }
 
 // Primitive props, so section updates skip existing cards' wrapper and tree image (passing the tree
-// object would defeat memo). The sponsor is the cached image's user object, which keeps its
-// identity until a re-fetch.
+// object would defeat memo). The sponsor is the image's own user object: never build a fresh one.
 const ShippedTreeCard = memo(function ShippedTreeCard({
   id,
   url,

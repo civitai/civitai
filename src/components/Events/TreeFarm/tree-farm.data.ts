@@ -9,7 +9,6 @@ import {
   TREE_ORNAMENT_SCALE,
 } from '~/shared/constants/treefarm2026.constants';
 import { imageWithStickersUrl } from '~/components/Placement/queue-routes';
-import { constants } from '~/server/common/constants';
 import { skyBlendAt } from '~/shared/utils/north-pole-time';
 import { useQueryImages } from '~/components/Image/image.utils';
 import { ImageSort } from '~/server/common/enums';
@@ -30,6 +29,7 @@ import type {
   TreeFarmMyRanks,
 } from './tree-farm.types';
 import { TREE_FARM_EVENT } from './tree-farm.types';
+import { isLineTreeOwner } from './tree-farm.utils';
 import {
   goalPollMs,
   linePollMs,
@@ -264,8 +264,7 @@ export function useTreeFarmShipped() {
         id: image.id,
         url: image.url,
         number: numbers?.[image.id] ?? null,
-        // A private tree's image moves to its sponsor when it ships; a line tree stays the official account's.
-        sponsor: image.user.id === constants.system.officialUserId ? null : image.user,
+        sponsor: isLineTreeOwner(image.user.id) ? null : image.user,
       })),
     ].map((tree) => ({
       ...tree,

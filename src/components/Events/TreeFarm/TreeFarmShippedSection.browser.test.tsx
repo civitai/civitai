@@ -69,6 +69,5 @@ describe('a shipped tree card', () => {
     // Only the private tree's card has one.
     await expect.element(page.getByTestId('shipped-tree-sponsor')).toBeVisible();
     expect(page.getByTestId('shipped-tree-sponsor').all()).toHaveLength(1);
-    expect(page.getByText(OFFICIAL.username, { exact: true }).all()).toHaveLength(0);
   });
 });

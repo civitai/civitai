@@ -1,5 +1,4 @@
 import { createContext, useContext, useMemo } from 'react';
-import { constants } from '~/server/common/constants';
 import type { TreeCard } from '~/server/events/tree-farm/tree-card';
 import { TREE_FARM_TREE_CARDS_MAX } from '~/shared/constants/treefarm2026.constants';
 import { canReadEvent } from '~/shared/constants/event-access.constants';
@@ -7,6 +6,7 @@ import { chunkIds } from '~/utils/array-helpers';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { trpc } from '~/utils/trpc';
 import { TREE_FARM_EVENT } from './tree-farm.types';
+import { isLineTreeOwner } from './tree-farm.utils';
 
 /** Exported for tests, which hand a card its tree directly. */
 export const TreeCardBatchContext = createContext<Record<number, TreeCard> | null>(null);
@@ -25,9 +25,7 @@ export function TreeCardBatchProvider({
 }) {
   const imageIds = useMemo(
     () =>
-      (images ?? [])
-        .filter((image) => image.user?.id === constants.system.officialUserId)
-        .map((image) => image.id),
+      (images ?? []).filter((image) => isLineTreeOwner(image.user?.id)).map((image) => image.id),
     [images]
   );
   // Not useTreeFarmAccess: tree-farm.data would pull the event page into every feed.
