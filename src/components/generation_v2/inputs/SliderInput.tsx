@@ -112,6 +112,7 @@ export function SliderInput({
   const numberRef = useRef<HTMLInputElement>(null);
   const [numberWidth, setNumberWidth] = useState<string>();
   const [draft, setDraft] = useState<number>();
+  const [typed, setTyped] = useState<number | string>();
   const [editing, setEditing] = useState(false);
 
   const precision = initialPrecision ?? step?.toString().split('.')[1]?.length;
@@ -199,10 +200,23 @@ export function SliderInput({
             max={max}
             step={step}
             decimalScale={precision}
-            value={shown}
-            onChange={(typed) => {
-              const next = typeof typed === 'string' ? parseFloat(typed) : typed;
-              if (Number.isFinite(next)) commit(next);
+            value={typed ?? shown}
+            onChange={(next) => {
+              setTyped(next);
+              // A `sliderDef` field clamps what it receives: committing the "2" of "25" would
+              // snap it to min.
+              const parsed = typeof next === 'string' ? parseFloat(next) : next;
+              if (Number.isFinite(parsed) && snapToStep(parsed, range) === parsed) commit(parsed);
+            }}
+            onBlur={(e) => {
+              const parsed = parseFloat(e.currentTarget.value);
+              if (Number.isFinite(parsed)) commit(snapToStep(parsed, range));
+              setTyped(undefined);
+              numberProps?.onBlur?.(e);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+              numberProps?.onKeyDown?.(e);
             }}
             disabled={disabled}
           />

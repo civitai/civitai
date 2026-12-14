@@ -1176,8 +1176,13 @@ describe('submitVersion', () => {
       const result = await submit();
       expect(result.replaced).toEqual({ publishRequestId: 'pubreq_old', version: '0.1.0' });
       expect(mockDbWrite.appListing.create).not.toHaveBeenCalled();
-      // No listing write of any kind (a withdraw would delete the draft).
-      expect(mockDbWrite.appListing.updateMany).not.toHaveBeenCalled();
+      // No listing write but the timestamp touch that keeps the reused draft from being
+      // superseded while the submit runs (a withdraw would have deleted it).
+      expect(
+        (mockDbWrite.appListing.updateMany.mock.calls as unknown[][]).map((c) =>
+          Object.keys((c[0] as { data: object }).data)
+        )
+      ).toEqual([['updatedAt']]);
     });
 
     it('🔴 a later version leaves the live listing as it is', async () => {
@@ -1792,7 +1797,13 @@ describe('withdrawRequest', () => {
 
     await withdrawRequest({ publishRequestId: 'pubreq_version', userId: 42 });
 
-    expect(mockDbWrite.appListing.updateMany).not.toHaveBeenCalled();
+    // No listing STATUS write (a close). The withdraw's draft-activity touch (#12500), which
+    // writes only `updatedAt`, is not a close.
+    expect(
+      mockDbWrite.appListing.updateMany.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { data?: { status?: unknown } })?.data?.status !== undefined
+      )
+    ).toEqual([]);
     expect(mockDbWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
     // The version withdraw itself still happened — only the listing close is refused.
     expect(mockDbWrite.appBlockPublishRequest.updateMany).toHaveBeenCalledWith({
@@ -1861,7 +1872,13 @@ describe('withdrawRequest', () => {
 
     await withdrawRequest({ publishRequestId: 'pubreq_first', userId: 42 });
 
-    expect(mockDbWrite.appListing.updateMany).not.toHaveBeenCalled();
+    // No listing STATUS write (a close). The withdraw's draft-activity touch (#12500), which
+    // writes only `updatedAt`, is not a close.
+    expect(
+      mockDbWrite.appListing.updateMany.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { data?: { status?: unknown } })?.data?.status !== undefined
+      )
+    ).toEqual([]);
     expect(mockDbWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
   });
 
