@@ -18,7 +18,7 @@ import { PENDING_CONTROL_Z } from '~/components/Sticker/placement-layers';
 import type { PeekToggleCorner } from '~/components/Sticker/peek-toggle-corner';
 import {
   PEEK_TOGGLE_CORNER_CLASS,
-  peekToggleCorner,
+  peekTogglePlacement,
 } from '~/components/Sticker/peek-toggle-corner';
 import { StickerPlacementActions } from '~/components/Sticker/StickerPlacementActions';
 import { StickerPendingBar } from '~/components/Sticker/StickerPendingBar';
@@ -491,11 +491,11 @@ export function StickerPlacementOverlay({
       ? [...bottomCorners]
       : videoTaken
     : takenCorners;
-  const toggleCorner = peekToggleCorner(
-    visible
-      .filter((placement) => placement.isPending && placement.ownerId === viewerId)
-      .map(({ data }) => data),
-    toggleTakenCorners
+  // Every sticker drawn, not only the viewer's pending ones: the pill hides a placed one just the same.
+  const { corner: toggleCorner, compact: compactToggle } = peekTogglePlacement(
+    visible.map(({ data }) => data),
+    toggleTakenCorners,
+    controlBox.width
   );
 
   return (
@@ -927,11 +927,26 @@ export function StickerPlacementOverlay({
             radius="xl"
             variant="default"
             className={clsx('pointer-events-auto absolute', PEEK_TOGGLE_CORNER_CLASS[toggleCorner])}
-            leftSection={peek ? <IconEye size={16} /> : <IconEyeOff size={16} />}
+            w={compactToggle ? 44 : undefined}
+            px={compactToggle ? 0 : undefined}
+            leftSection={
+              compactToggle ? undefined : peek ? <IconEye size={16} /> : <IconEyeOff size={16} />
+            }
             aria-pressed={peek}
+            aria-label={peek ? 'Show controls' : 'Hide controls'}
             onClick={() => setPeeking(!peek)}
           >
-            {peek ? 'Show controls' : 'Hide controls'}
+            {compactToggle ? (
+              peek ? (
+                <IconEye size={18} />
+              ) : (
+                <IconEyeOff size={18} />
+              )
+            ) : peek ? (
+              'Show controls'
+            ) : (
+              'Hide controls'
+            )}
           </Button>
         </div>
       )}
