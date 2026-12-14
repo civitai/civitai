@@ -516,14 +516,15 @@ describe('an upload whose scan failed', () => {
     await vi.waitFor(() =>
       expect(card().textContent).toContain("can't be scanned. Only you can see it.")
     );
-    expect(card().textContent).not.toContain('keep retrying');
+    expect(card().textContent).not.toContain("couldn't finish scanning");
     expect(openPost()?.textContent).toBe('Open post to delete it');
   });
 
-  // No `scanFailure` (Error reached outside the endpoint) reads as retrying.
-  test('tells its owner a failure of no known kind may still clear', async () => {
+  // No `scanFailure` (Error reached outside the endpoint) reads as unfinished.
+  test('tells its owner a failure of no known kind did not finish, promising no retry', async () => {
     renderFailed({});
-    await vi.waitFor(() => expect(card().textContent).toContain('keep retrying'));
+    await vi.waitFor(() => expect(card().textContent).toContain("couldn't finish scanning"));
+    expect(card().textContent).not.toContain('retrying');
     expect(card().textContent).not.toContain("can't be scanned. Only you can see it.");
     expect(openPost()?.textContent).toBe('Open post to delete it');
   });

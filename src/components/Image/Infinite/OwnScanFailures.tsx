@@ -11,13 +11,13 @@ export const SCAN_FAILED_COPY: Record<ScanFailureKind, string> = {
   permanent:
     "This file can't be scanned, so only you can see it. Delete it and upload a different version.",
   retrying:
-    "We couldn't finish scanning this, so only you can see it. We'll keep retrying for a while; if it stays, delete it and upload it again.",
+    "We couldn't finish scanning this, so only you can see it. You can delete it and upload it again.",
 };
 
 /** The card's short form of `SCAN_FAILED_COPY`, so the notice leaves the media mostly in view. */
 export const SCAN_FAILED_CARD_COPY: Record<ScanFailureKind, string> = {
   permanent: "This file can't be scanned. Only you can see it.",
-  retrying: "We'll keep retrying. Only you can see it.",
+  retrying: "We couldn't finish scanning this. Only you can see it.",
 };
 
 const PINNED_COUNT = 8;
