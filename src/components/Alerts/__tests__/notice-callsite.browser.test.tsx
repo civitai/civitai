@@ -511,8 +511,9 @@ describe('Tree Farm / TreeFarmCivchanSlice explainer', () => {
     expect(saved[0], 'no explainer callback for a user who already dismissed it').toBeUndefined();
   });
 
-  test('does not open, or persist, when the server refuses the turn-on', async () => {
-    // A refused setAutoHang never calls onSaved; the explainer must wait for the turn-on that works.
+  test('does not open, or persist, until the turn-on is saved', async () => {
+    // The slice half only: it hands over onSaved and waits. useTreeFarmAutoHangToggles is what calls
+    // it, from setAutoHang's onSuccess, so a refusal never does.
     const saved: Array<(() => void) | undefined> = [];
     renderSlice((_on, onSaved) => saved.push(onSaved));
     await turnOn();

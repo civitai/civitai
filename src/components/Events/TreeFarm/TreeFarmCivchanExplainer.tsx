@@ -18,7 +18,6 @@ const POINTS = [
   },
 ];
 
-/** Shown the first time a player turns Civchan on. */
 export function TreeFarmCivchanExplainer({
   opened,
   onClose,
