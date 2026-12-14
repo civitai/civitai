@@ -159,8 +159,12 @@ const ShippedTreeCard = memo(function ShippedTreeCard({
         </Text>
       )}
       {sponsor && (
-        <div className="flex min-w-0 items-center gap-1.5 px-1" data-testid="shipped-tree-sponsor">
-          <Text size="xs" c="dimmed">
+        // min-w-0 all the way down, or a long name runs past the card instead of truncating.
+        <div
+          className="flex min-w-0 items-center gap-1.5 px-1 [&_.mantine-Group-root]:min-w-0 [&_.mantine-Group-root]:max-w-full [&_.mantine-Stack-root]:min-w-0"
+          data-testid="shipped-tree-sponsor"
+        >
+          <Text size="xs" c="gray.4" className="shrink-0">
             by
           </Text>
           <UserAvatar user={sponsor} withUsername size="xs" linkToProfile />

@@ -255,7 +255,7 @@ export function useTreeFarmShipped() {
   const { hiddenImages } = useHiddenPreferencesContext();
   return {
     data: [
-      // The push carries no owner: a private tree's credit appears once the list re-reads.
+      // Pushed trees come from the line, which never holds a private tree.
       ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }).map((tree) => ({
         ...tree,
         sponsor: null,

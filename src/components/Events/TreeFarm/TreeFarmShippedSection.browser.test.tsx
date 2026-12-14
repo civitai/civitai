@@ -38,8 +38,8 @@ async function renderShipped() {
       items: [feedImage(LINE_TREE, OFFICIAL), feedImage(PRIVATE_TREE, SPONSOR)],
       nextCursor: undefined,
     }),
-    // A private tree has no stagedAt, so it never gets a number.
-    'treeFarm.getShippedNumbers': () => ({ [LINE_TREE]: 7 }),
+    // A private tree has no stagedAt, so its number is 0, which the card hides.
+    'treeFarm.getShippedNumbers': () => ({ [LINE_TREE]: 7, [PRIVATE_TREE]: 0 }),
   });
   mounted = await renderWithTrpcWire(
     <HiddenPreferencesProvider>

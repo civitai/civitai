@@ -12,8 +12,9 @@ import { TREE_FARM_EVENT } from './tree-farm.types';
 export const TreeCardBatchContext = createContext<Record<number, TreeCard> | null>(null);
 
 /**
- * The dressed card of each shipped tree in a feed. Only the official account ships trees, so only
- * its images are looked up: a feed without one makes no request at all.
+ * The dressed card of each shipped line tree in a feed. Those are the official account's images, so
+ * only its images are looked up: a feed without one makes no request at all. A shipped private tree
+ * belongs to its sponsor and keeps the ordinary card.
  */
 export function TreeCardBatchProvider({
   images,
