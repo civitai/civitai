@@ -338,7 +338,7 @@ describe('topUpFeedPage', () => {
     });
   });
 
-  it.each([{ stale: true as const }, { servedSort: ImageSort.MostReactions }])(
+  it.each([{ stale: true as const }, { servedSort: ImageSort.MostReactions as const }])(
     'drops a %o page mid-scroll and answers the gathered rows on its cursor',
     async (mark) => {
       const page = (data: number[], nextCursor: string) => ({
@@ -375,7 +375,7 @@ describe('topUpFeedPage', () => {
     expect(result).not.toMatchObject({ reason: 'hydrate:empty' });
   });
 
-  it.each([{ stale: true as const }, { servedSort: ImageSort.MostReactions }])(
+  it.each([{ stale: true as const }, { servedSort: ImageSort.MostReactions as const }])(
     'passes a %o first page through unchanged',
     async (mark) => {
       const first = {
