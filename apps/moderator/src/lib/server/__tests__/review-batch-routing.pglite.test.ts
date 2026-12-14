@@ -8,6 +8,7 @@ import {
   CSAM_RESTRICTION_CASES,
   csamCaseCleanupSql,
 } from '../../../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Which images a review batch may show on the general tier (`imageRoutesHeld`, shared with the main
@@ -91,6 +92,7 @@ let db: PGlite;
 beforeAll(async () => {
   db = await freshPglite();
   await db.exec(SCHEMA);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(`
     INSERT INTO "Image" ("id", "needsReview", "minor", "nsfwLevel", "pHash", "ingestion", "blockedFor") VALUES
       (10, 'csam', FALSE, 1, NULL, 'Scanned', NULL), (11, 'poi', FALSE, 1, NULL, 'Scanned', NULL),

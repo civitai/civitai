@@ -1,5 +1,6 @@
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import type { CandidateFilter, CandidateSource } from '~/server/services/semantic-search-client';
@@ -96,7 +97,7 @@ const SCHEMA = `
     id int PRIMARY KEY, "userId" int NOT NULL REFERENCES "User"(id), unlisted boolean NOT NULL,
     "publishedAt" timestamp(3), status "ArticleStatus" NOT NULL,
     ingestion "ArticleIngestionStatus" NOT NULL, "tosViolation" boolean NOT NULL,
-    availability "Availability" NOT NULL
+    availability "Availability" NOT NULL, title text NOT NULL DEFAULT ''
   );
 `;
 const ELIGIBLE = `now(), 'Published', 'Scanned', false, 'Public'`;
@@ -115,14 +116,18 @@ beforeAll(async () => {
 afterAll(() => harness.stop());
 
 let sent: CandidateFilter[];
+// `wordMatches`: the points holding every query word (`allWords`), in their similarity order.
 const ranking =
-  (ids: number[], correctedQuery?: string): CandidateSource =>
+  (ids: number[], correctedQuery?: string, wordMatches: number[] = []): CandidateSource =>
   async ({ filter, offset, limit }) => {
     sent.push(filter);
-    return { ids: ids.slice(offset, offset + limit), correctedQuery };
+    const excluded = new Set(filter.excludedIds);
+    const pool = (filter.allWords ? wordMatches : ids).filter((id) => !excluded.has(id));
+    return { ids: pool.slice(offset, offset + limit), correctedQuery };
   };
 
 beforeEach(() => {
+  installFakeCacheRedis();
   h.isFlipt.mockReset().mockResolvedValue(false);
   h.evalBoolean.mockReset().mockReturnValue({ enabled: false });
   h.fliptClient = { evaluateBoolean: () => h.evalBoolean() };
@@ -143,12 +148,15 @@ beforeEach(() => {
   dbMock.dbRead.collectionItem.findMany.mockClear();
 });
 
+// The database lives for the whole file; a test that retitles articles must not rank a later one.
+afterEach(() => harness.pg.exec(`UPDATE "Article" SET title = ''`));
+
 const MOD = { id: 501, isModerator: true } as SessionUser;
 const search = (ids: number[], browsingLevel = 1, user?: SessionUser) =>
   searchSemanticArticles({
     input: { query: 'guide', browsingLevel, limit: 10 },
     user,
-    asModerator: false,
+    asModerator: true,
     candidateSource: ranking(ids),
   });
 
@@ -164,6 +172,25 @@ describe('semantic article search', () => {
     const { items } = await search([20, 13, 21, 10, 22, 23, 24]);
     expect(items.map((a) => a.id)).toEqual([20, 21, 10, 22]);
     expect(items.filter((a) => a.user.id === 7)).toHaveLength(MAX_HITS_PER_USER);
+  });
+
+  it('ranks the articles holding every query word first, those titled with them ahead', async () => {
+    await harness.pg.exec(`
+      UPDATE "Article" SET title = CASE id
+        WHEN 10 THEN 'Anima LoRA train settings'
+        WHEN 21 THEN 'Anima Ports!'
+        WHEN 22 THEN 'Anima Training, a guide'
+        ELSE 'Something else' END;
+    `);
+    const { items } = await searchSemanticArticles({
+      input: { query: 'anima train', browsingLevel: 1, limit: 10 },
+      asModerator: false,
+      // By meaning: 23 and 21 first. 21, 22 and 10 hold both words, 21 only in its body.
+      candidateSource: ranking([23, 21, 22, 10], undefined, [21, 22, 10]),
+    });
+    // Whole title words, then title words starting with them, then the body match, then the rest.
+    expect(items.map((a) => a.id)).toEqual([10, 22, 21, 23]);
+    expect(sent[0].allWords).toEqual({ key: 'search_text', text: 'anima train' });
   });
 
   describe('a level after stripBlockedForNonModerator, which the procedure middleware runs', () => {
@@ -203,7 +230,7 @@ describe('semantic article search refinements', () => {
   const refined = (input: { usernames?: string[]; tagNames?: string[] }) =>
     searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, ...input },
-      asModerator: false,
+      asModerator: true,
       candidateSource: ranking([10]),
     });
 
@@ -232,7 +259,7 @@ describe("the articles feed's filters", () => {
     searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, ...input },
       user: { id: 5, isModerator: false } as SessionUser,
-      asModerator: false,
+      asModerator: true,
       candidateSource: ranking([10, 11]),
     });
 
@@ -247,8 +274,9 @@ describe("the articles feed's filters", () => {
     try {
       await feedSearch({ period: MetricTimeframe.Week });
       expect(sent[0].range).toEqual({ key: 'publishedAt', gte: '2026-11-09T10:00:00.000Z' });
+      sent = [];
       await feedSearch({ period: MetricTimeframe.AllTime });
-      expect(sent[1].range).toEqual({ key: 'publishedAt', gte: undefined });
+      expect(sent[0].range).toEqual({ key: 'publishedAt', gte: undefined });
     } finally {
       vi.useRealTimers();
     }
@@ -340,7 +368,7 @@ describe("the articles feed's filters", () => {
     lists({ engaged: [10] });
     await searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, favorites: true, hidden: true },
-      asModerator: false,
+      asModerator: true,
       candidateSource: ranking([10]),
     });
     expect(dbMock.dbRead.articleEngagement.findMany).not.toHaveBeenCalled();
@@ -383,7 +411,7 @@ describe('semantic article search: the query audit and the browsing level', () =
         ...(over.spellcheck === false && { spellcheck: false }),
       },
       user: 'user' in over ? over.user : VIEWER,
-      asModerator: false,
+      asModerator: true,
       track,
       candidateSource: ranking([10], over.correctedQuery),
     }).then((result) => ({ result, track }));
@@ -400,6 +428,33 @@ describe('semantic article search: the query audit and the browsing level', () =
       refusedBy: 'minor',
     });
     expect(sent).toHaveLength(0);
+  });
+
+  it('judges a moderator without the moderator view (a scoped key) as anyone', async () => {
+    h.includesInappropriate.mockReturnValue('minor');
+    // Each search gets its own query text: the candidate cache writes fire-and-forget, so another
+    // case's 'guide' block can land in this case's store and turn a request into a cache hit.
+    const search = (query: string, user: SessionUser) =>
+      searchSemanticArticles({
+        input: { query, browsingLevel: 31, limit: 10 },
+        user,
+        asModerator: false,
+        candidateSource: ranking([10]),
+      });
+    // The gate an ordinary signed-in viewer's requests carry: what "as anyone" means.
+    await search('viewer scope reference', VIEWER);
+    const anyone = sent.map((f) => f.gate);
+    expect(anyone).toHaveLength(2);
+    sent = [];
+
+    const result = await search('moderator scope check', MOD);
+    expect(result.items.map((a) => a.id)).toEqual([10]);
+    // Word matches first (#11708), then by meaning: both asked, neither with the moderator view.
+    expect(sent.map((f) => f.allWords)).toEqual([
+      { key: 'search_text', text: 'moderator scope check' },
+      undefined,
+    ]);
+    expect(sent.map((f) => f.gate)).toEqual(anyone);
   });
 
   it('searches a minor query for a non-moderator instead of refusing it, and records it', async () => {
@@ -557,7 +612,7 @@ describe('semantic article search: the query audit and the browsing level', () =
     await searchSemanticArticles({
       input: { query: 'Shikata nee', browsingLevel: 1, limit: 10, spellcheck: false },
       user: VIEWER,
-      asModerator: false,
+      asModerator: true,
       candidateSource: async ({ query }) => {
         queries.push(query);
         return { ids: [] };
@@ -592,16 +647,18 @@ describe.each([
 ])('semantic article search for a moderator on %s', (_label, credential, asModerator) => {
   beforeEach(() => {
     setEnv({ SEARCH_SERVICE_URL: 'http://search.test/' });
-    vi.stubGlobal('fetch', async () =>
-      Response.json({ corrected: 'guide', changes: [], hits: [{ id: 10 }] })
-    );
+    // Article 10 matches, unless the request excludes it (the rest after the word matches).
+    vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+      const { filter } = JSON.parse(init.body) as { filter: { must_not: { has_id?: number[] }[] } };
+      const excluded = filter.must_not.some((c) => c.has_id?.includes(10));
+      return Response.json({ corrected: 'guide', changes: [], hits: excluded ? [] : [{ id: 10 }] });
+    });
   });
   afterEach(() => vi.unstubAllGlobals());
 
   it(`hydrates covers as a moderator: ${asModerator}`, async () => {
-    const { semanticArticleSearchRouter } = await import(
-      '~/server/routers/semantic-article-search.router'
-    );
+    const { semanticArticleSearchRouter } =
+      await import('~/server/routers/semantic-article-search.router');
     const caller = semanticArticleSearchRouter.createCaller({
       acceptableOrigin: true,
       user: { id: 501, isModerator: true, muted: false, onboarding: 0x1f },
@@ -624,11 +681,12 @@ describeSemanticAuditContract({
     searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, cursor },
       user,
-      asModerator: false,
+      asModerator: true,
       candidateSource: source,
     }),
   ids: [10, 20],
   recorded: h.recordAudit,
   narrowToMinor: () => h.includesInappropriate.mockReturnValue('minor'),
   refuse: () => h.includesInappropriate.mockReturnValue('poi'),
+  ownCache: true,
 });

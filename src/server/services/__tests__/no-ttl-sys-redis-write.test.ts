@@ -37,7 +37,6 @@ const EXEMPT = ['src/server/redis/client.ts'];
 
 const BASELINE: Counts = {
   'src/pages/api/testing/fee-allowance-boost.ts': 1,
-  'src/pages/api/testing/redis-cluster.ts': 1,
   'src/pages/api/v1/blocks/dev-token.ts': 2,
   'src/pages/api/v1/blocks/submissions.ts': 2,
   'src/pages/api/v1/blocks/withdraw.ts': 2,
@@ -87,7 +86,6 @@ const BASELINE: Counts = {
   'src/server/utils/block-goods-rate-limit.ts': 4,
   'src/server/utils/block-tip-rate-limit.ts': 4,
   'src/server/utils/moderator-endpoint.ts': 1,
-  'src/server/utils/rate-limiting.ts': 2,
 };
 
 const MESSAGE_GROWN =

@@ -5,6 +5,7 @@ import {
   buildCandidatesQuery,
   withoutUnservable,
 } from '~/server/services/auto-feature-images.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -63,6 +64,7 @@ beforeAll(async () => {
       SELECT ${SOURCE}, id, 'ACCEPTED', now() - interval '1 hour'
       FROM unnest(ARRAY[${CONTROL}, ${CONTENT_FAILED}, ${NO_GATE_ROW}, ${VIDEO}, ${BLOCKED_VIDEO}, ${PHASH_TWIN}, ${AUDIO}]) AS id;
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 
 afterAll(async () => {

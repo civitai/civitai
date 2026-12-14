@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Caches from '~/server/redis/caches';
 
 vi.mock('~/server/redis/caches', async (importOriginal) => ({
@@ -8,6 +8,11 @@ vi.mock('~/server/redis/caches', async (importOriginal) => ({
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 import { Model3DStatus } from '~/shared/utils/prisma/enums';
+
+// The model itself is reachable by id; model3d-by-id-reachable.test.ts covers when it is not.
+beforeEach(() => {
+  dbMock.dbRead.model3D.findFirst.mockResolvedValue({ id: 9 } as never);
+});
 
 const {
   getModel3DById,

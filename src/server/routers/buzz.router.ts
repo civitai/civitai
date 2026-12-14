@@ -34,7 +34,13 @@ import {
   getUserBuzzAccountsForDisplay,
 } from '~/server/services/buzz.service';
 import { rateLimit } from '~/server/middleware.trpc';
-import { guardedProcedure, isFlagProtected, protectedProcedure, router } from '~/server/trpc';
+import {
+  guardedProcedure,
+  isFlagProtected,
+  protectedProcedure,
+  router,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const buzzProcedure = protectedProcedure.use(isFlagProtected('buzz'));
@@ -60,12 +66,14 @@ export const buzzRouter = router({
     .input(getUserBuzzTransactionsMultiSchema)
     .query(getUserTransactionsMultiHandler),
   tipUser: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.SocialTip, blockApiKeys: true })
     .use(isFlagProtected('buzz'))
     .input(userBuzzTransactionInputSchema)
     .mutation(createBuzzTipTransactionHandler),
   completeStripeBuzzPurchase: buzzProcedure
-    .meta({ requiredScope: TokenScope.Full })
+    .use(refuseImpersonatedMoney)
+    .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
     .input(completeStripeBuzzPurchaseTransactionInput)
     .mutation(completeStripeBuzzPurchaseHandler),
   getAccountTransactions: buzzProcedure
@@ -77,14 +85,16 @@ export const buzzRouter = router({
     .input(getByIdStringSchema)
     .query(({ input, ctx }) => getClaimStatus({ ...input, userId: ctx.user.id })),
   claim: buzzProcedure
-    .meta({ requiredScope: TokenScope.BuzzRead })
+    .use(refuseImpersonatedMoney)
+    .meta({ requiredScope: TokenScope.UserWrite })
     .input(getByIdStringSchema)
     .mutation(({ input, ctx }) => claimBuzz({ ...input, userId: ctx.user.id })),
   getUserMultipliers: buzzProcedure
     .meta({ requiredScope: TokenScope.BuzzRead })
     .query(getUserMultipliersHandler),
   claimDailyBoostReward: buzzProcedure
-    .meta({ requiredScope: TokenScope.BuzzRead })
+    .use(refuseImpersonatedMoney)
+    .meta({ requiredScope: TokenScope.UserWrite })
     .mutation(claimDailyBoostRewardHandler),
   getEarnPotential: buzzProcedure
     .meta({ requiredScope: TokenScope.BuzzRead })
@@ -107,7 +117,8 @@ export const buzzRouter = router({
     .input(getDailyBuzzCompensationInput)
     .query(getDailyCompensationRewardHandler),
   claimWatchedAdReward: buzzProcedure
-    .meta({ requiredScope: TokenScope.BuzzRead })
+    .use(refuseImpersonatedMoney)
+    .meta({ requiredScope: TokenScope.UserWrite })
     .input(claimWatchedAdRewardSchema)
     .mutation(({ input, ctx }) =>
       claimWatchedAdReward({ ...input, userId: ctx.user.id, ip: ctx.ip })

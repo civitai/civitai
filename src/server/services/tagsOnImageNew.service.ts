@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { Prisma } from '@prisma/client';
 import { tagLevelRecomputeSql } from '~/server/utils/tag-level-recompute-sql';
 import { dbWrite } from '~/server/db/client';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
@@ -7,6 +8,12 @@ import type { TagSource } from '~/shared/utils/prisma/enums';
 import { pgDbWrite } from '~/server/db/pgDb';
 import { Limiter } from '~/server/utils/concurrency-helpers';
 import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
+import {
+  MINOR_TAGS_DISABLED_ACTIVITY,
+  minorTagsDisabledActivityRows,
+  type MinorTagsDisabledKind,
+} from '@civitai/shared/minor-review-activity';
+import { minorTagsToDisableSql } from '@civitai/shared/minor-ruling-tags';
 import type { TagRule } from '~/server/services/system-cache';
 import { getModeratedTags, getTagRules } from '~/server/services/system-cache';
 import { createImageTagsForReview } from '~/server/services/image-review.service';
@@ -153,6 +160,53 @@ export async function upsertTagsOnImageNew(
     ids: args.map((x) => x.imageId),
     action: SearchIndexUpdateQueueAction.Update,
   });
+}
+
+/**
+ * A moderator ruled these images do not show a minor: disable their live minor-related tags
+ * (`minorTagsToDisableSql`), with an undo row per image (`minorTagsDisabledActivityRows`). Disabled,
+ * not deleted, so a rescan (insert-or-skip) does not bring them back. The moderator app's
+ * `disableMinorTagsAfterRuling` is the same rule on its own DB client. Returns the rows it disabled.
+ */
+export async function disableMinorTagsAfterRuling({
+  imageIds,
+  moderatorId,
+  kind,
+  rulingModeratorId,
+}: {
+  imageIds: number[];
+  /** The ModActivity row's actor: the ruling moderator, or the system user for a backfill. */
+  moderatorId: number;
+  kind: MinorTagsDisabledKind;
+  /** A backfill's: the moderator whose earlier ruling this carries out. */
+  rulingModeratorId?: number;
+}) {
+  if (!imageIds.length) return [];
+  const rows = await dbWrite.$queryRaw<
+    { imageId: number; tagId: number; attributes: number }[]
+  >`${Prisma.raw(minorTagsToDisableSql(imageIds))}`;
+  if (!rows.length) return rows;
+  await upsertTagsOnImageNew(
+    rows.map(({ imageId, tagId }) => ({
+      imageId,
+      tagId,
+      automated: false,
+      disabled: true,
+      needsReview: false,
+    })),
+    { withheld: { csamReview: false, then: 'skip' } }
+  );
+  const activity = minorTagsDisabledActivityRows(rows, { moderatorId, kind, rulingModeratorId });
+  await dbWrite.$executeRaw`
+    INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity, details, "createdAt")
+    VALUES ${Prisma.join(
+      activity.map(
+        (row) =>
+          Prisma.sql`(${row.userId}, 'image', ${row.entityId}, ${MINOR_TAGS_DISABLED_ACTIVITY}, ${row.details}::jsonb, clock_timestamp())`
+      )
+    )}
+  `;
+  return rows;
 }
 
 export async function deleteTagsOnImageNew(

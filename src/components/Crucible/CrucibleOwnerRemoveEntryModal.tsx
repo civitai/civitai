@@ -9,6 +9,7 @@ import {
   type CrucibleOwnerRemovalReason,
 } from '~/utils/crucible-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
+import type { CrucibleReviewCheck } from '~/shared/constants/crucible.constants';
 import { trpc } from '~/utils/trpc';
 
 const reasonOptions = Object.entries(crucibleOwnerRemovalReasons).map(([value, label]) => ({
@@ -22,20 +23,23 @@ function OwnerRemoveEntryForm({
   entrantName,
   entryFee,
   removalsLeft,
+  flaggedCheck,
 }: {
   crucibleId: number;
   entryId: number;
   entrantName?: string | null;
   entryFee: number;
   removalsLeft: number;
+  /** Removing from the check review queue: no cap, and the queue's own procedure. */
+  flaggedCheck?: CrucibleReviewCheck;
 }) {
   const { onClose } = useDialogContext();
   const utils = trpc.useUtils();
   const [reason, setReason] = useState<CrucibleOwnerRemovalReason | null>(null);
   const [note, setNote] = useState('');
 
-  const removeEntry = trpc.crucible.ownerRemoveEntry.useMutation({
-    onSuccess: (result) => {
+  const mutationOptions = {
+    onSuccess: (result: { refundedAmount: number }) => {
       showSuccessNotification({
         title: 'Entry removed',
         message: result.refundedAmount
@@ -44,17 +48,26 @@ function OwnerRemoveEntryForm({
       });
       onClose();
     },
-    onError: (error) =>
+    onError: (error: { message: string }) =>
       showErrorNotification({ title: 'Could not remove entry', error: new Error(error.message) }),
     // The count moves even when the removal fails on the cap, so refresh either way.
     onSettled: () => {
       utils.crucible.getById.invalidate({ id: crucibleId });
       utils.crucible.getEntries.invalidate({ crucibleId });
+      if (flaggedCheck) utils.crucible.getFlaggedEntries.invalidate({ crucibleId });
     },
-  });
+  };
+  const ownerRemove = trpc.crucible.ownerRemoveEntry.useMutation(mutationOptions);
+  const queueRemove = trpc.crucible.reviewFlaggedEntry.useMutation(mutationOptions);
+  const isPending = ownerRemove.isPending || queueRemove.isPending;
+  const submit = (input: { reason: CrucibleOwnerRemovalReason; note?: string }) =>
+    flaggedCheck
+      ? queueRemove.mutate({ entryId, check: flaggedCheck, decision: 'remove', ...input })
+      : ownerRemove.mutate({ entryId, ...input });
 
+  const capped = !flaggedCheck && removalsLeft === 0;
   const noteRequired = reason === 'other';
-  const canSubmit = removalsLeft > 0 && !!reason && (!noteRequired || !!note.trim());
+  const canSubmit = !capped && !!reason && (!noteRequired || !!note.trim());
 
   return (
     <Stack gap="sm">
@@ -73,7 +86,7 @@ function OwnerRemoveEntryForm({
         onChange={(value) => setReason(value as CrucibleOwnerRemovalReason | null)}
         allowDeselect={false}
         comboboxProps={{ withinPortal: true, zIndex: 500 }}
-        disabled={removalsLeft === 0}
+        disabled={capped}
         withAsterisk
       />
       {noteRequired && (
@@ -87,11 +100,13 @@ function OwnerRemoveEntryForm({
           withAsterisk
         />
       )}
-      <Text size="sm" c={removalsLeft === 0 ? 'red' : 'dimmed'}>
-        {removalsLeft === 0
-          ? `You've used all ${CRUCIBLE_OWNER_REMOVAL_CAP} removals for this crucible. Ask a moderator to remove any other entries.`
-          : `${removalsLeft} of ${CRUCIBLE_OWNER_REMOVAL_CAP} removals left for this crucible.`}
-      </Text>
+      {!flaggedCheck && (
+        <Text size="sm" c={capped ? 'red' : 'dimmed'}>
+          {capped
+            ? `You've used all ${CRUCIBLE_OWNER_REMOVAL_CAP} removals for this crucible. Ask a moderator to remove any other entries.`
+            : `${removalsLeft} of ${CRUCIBLE_OWNER_REMOVAL_CAP} removals left for this crucible.`}
+        </Text>
+      )}
       <Group justify="flex-end">
         <Button variant="default" onClick={() => onClose()}>
           Keep it
@@ -99,11 +114,8 @@ function OwnerRemoveEntryForm({
         <Button
           color="red"
           disabled={!canSubmit}
-          loading={removeEntry.isPending}
-          onClick={() =>
-            reason &&
-            removeEntry.mutate({ entryId, reason, note: noteRequired ? note.trim() : undefined })
-          }
+          loading={isPending}
+          onClick={() => reason && submit({ reason, note: noteRequired ? note.trim() : undefined })}
         >
           Remove entry
         </Button>

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	stdgzip "compress/gzip"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -267,57 +266,6 @@ func TestClientSpans(t *testing.T) {
 	}
 }
 
-// IndexUpdatedAt is `GET /indexes/<uid>` on the client's host with its bearer key, and answers the
-// index's updatedAt as the backend wrote it; a status other than 200, or a body without a non-empty
-// string updatedAt, is an error.
-func TestClientIndexUpdatedAt(t *testing.T) {
-	cases := []struct {
-		name, body, want string
-		status           int
-	}{
-		{"updatedAt", `{"uid":"tools_v2","createdAt":"2026-01-02T03:04:05.6Z","updatedAt":"2026-11-29T21:00:04.5Z","primaryKey":"id"}`, "2026-11-29T21:00:04.5Z", 200},
-		{"refused", `{"message":"The provided API key is invalid.","code":"invalid_api_key"}`, "", 403},
-		{"unauthorized", `{"message":"The Authorization header is missing.","code":"missing_authorization_header"}`, "", 401},
-		{"a 500", `{"message":"internal"}`, "", 500},
-		{"no updatedAt", `{"uid":"tools_v2","primaryKey":"id"}`, "", 200},
-		{"an empty updatedAt", `{"uid":"tools_v2","updatedAt":""}`, "", 200},
-		{"a number", `{"uid":"tools_v2","updatedAt":1764450004}`, "", 200},
-		{"not JSON", `<html>`, "", 200},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var method, path, auth string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				method, path, auth = r.Method, r.URL.Path, r.Header.Get("Authorization")
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			defer srv.Close()
-			c, err := NewClient(srv.URL, "k-search-1", ClientOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := c.IndexUpdatedAt(context.Background(), "tools_v2")
-			if method != http.MethodGet || path != "/indexes/tools_v2" || auth != "Bearer k-search-1" {
-				t.Fatalf("call %s %s auth %q, want GET /indexes/tools_v2 with the bearer key", method, path, auth)
-			}
-			if tc.want == "" {
-				if err == nil {
-					t.Fatalf("updatedAt %q, want an error", got)
-				}
-				// A 401 or 403 is the key's missing permission, told apart from every other failure.
-				if forbidden := tc.status == 401 || tc.status == 403; errors.Is(err, ErrIndexForbidden) != forbidden {
-					t.Fatalf("status %d: errors.Is(err, ErrIndexForbidden) = %v, want %v (%v)", tc.status, !forbidden, forbidden, err)
-				}
-				return
-			}
-			if err != nil || got != tc.want {
-				t.Fatalf("updatedAt %q, %v; want %q", got, err, tc.want)
-			}
-		})
-	}
-}
-
 // rotatingBackend knows only the keys in known; any other key is answered with refusal (status, body).
 // keys records the bearer key of every call.
 type rotatingBackend struct {
@@ -341,10 +289,6 @@ func newRotatingBackend(t *testing.T, refusalStatus int, refusalBody string, kno
 			_, _ = io.WriteString(w, b.refusalBody)
 			return
 		}
-		if r.Method == http.MethodGet {
-			_, _ = io.WriteString(w, `{"uid":"tools_v2","updatedAt":"2026-11-29T21:00:04.5Z"}`)
-			return
-		}
 		_, _ = io.WriteString(w, `{"results":[]}`)
 	}))
 	t.Cleanup(b.srv.Close)
@@ -361,7 +305,7 @@ func (b *rotatingBackend) knows(keys ...string) {
 const refusedAsUnknown = `{"message":"The provided API key is invalid.","code":"invalid_api_key","type":"auth"}`
 
 // While the keys are rotated, a call the backend refuses with invalid_api_key is resent once with the
-// other key, which then holds, for searches and index reads alike; a rollback goes back the same way.
+// other key, which then holds for the next call; a rollback goes back the same way.
 func TestClientRotatedKeys(t *testing.T) {
 	ctx := context.Background()
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
@@ -372,12 +316,11 @@ func TestClientRotatedKeys(t *testing.T) {
 		}
 		c.SetNextAPIKey("k-new", nil)
 
-		res, err := c.Post(ctx, "/multi-search", []byte(`{"queries":[]}`))
-		if err != nil || res.Status != http.StatusOK {
-			t.Fatalf("%d: Post = %v, %v; want a 200 after the resend", status, res, err)
-		}
-		if _, err := c.IndexUpdatedAt(ctx, "tools_v2"); err != nil {
-			t.Fatalf("%d: IndexUpdatedAt: %v", status, err)
+		for i := range 2 {
+			res, err := c.Post(ctx, "/multi-search", []byte(`{"queries":[]}`))
+			if err != nil || res.Status != http.StatusOK {
+				t.Fatalf("%d: Post #%d = %v, %v; want a 200", status, i+1, res, err)
+			}
 		}
 		if want := []string{"k-old", "k-new", "k-new"}; !slices.Equal(b.keys, want) {
 			t.Fatalf("%d: keys sent %v, want %v", status, b.keys, want)
@@ -385,11 +328,11 @@ func TestClientRotatedKeys(t *testing.T) {
 
 		b.knows("k-old")
 		b.keys = nil
-		if _, err := c.IndexUpdatedAt(ctx, "tools_v2"); err != nil {
-			t.Fatalf("%d: IndexUpdatedAt after a rollback: %v", status, err)
-		}
-		if _, err := c.Post(ctx, "/multi-search", []byte(`{"queries":[]}`)); err != nil {
-			t.Fatal(err)
+		for i := range 2 {
+			res, err := c.Post(ctx, "/multi-search", []byte(`{"queries":[]}`))
+			if err != nil || res.Status != http.StatusOK {
+				t.Fatalf("%d: Post #%d after a rollback = %v, %v; want a 200", status, i+1, res, err)
+			}
 		}
 		if want := []string{"k-new", "k-old", "k-old"}; !slices.Equal(b.keys, want) {
 			t.Fatalf("%d: keys sent after a rollback %v, want %v", status, b.keys, want)

@@ -11,6 +11,8 @@ import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fi
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { IsClient } from '~/components/IsClient/IsClient';
+import { useModel3DSearchText } from '~/components/Model3D/Infinite/model3d-feed';
+import { SearchSortLock } from '~/components/Search/SearchSortLock';
 import { SelectMenuV2 } from '~/components/SelectMenu/SelectMenu';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useDomainColor } from '~/hooks/useDomainColor';
@@ -61,6 +63,8 @@ export function Model3DFeedFilters({ ...groupProps }: GroupProps) {
   // toggle would be a no-op for them. Only logged-in users actually have
   // PG-13 access to opt in/out of.
   const showPG13Toggle = domainColor === 'green' && !!currentUser;
+  // The search filters by level only, so while it answers, the feed's period and modifiers are hidden.
+  const searching = !!useModel3DSearchText();
 
   const sort = useMemo<Model3DSort>(() => {
     const raw = typeof query.sort === 'string' ? query.sort : undefined;
@@ -136,10 +140,11 @@ export function Model3DFeedFilters({ ...groupProps }: GroupProps) {
   });
 
   const filterLength =
-    (mergedFilters.period !== MetricTimeframe.AllTime ? 1 : 0) +
-    (mergedFilters.animated ? 1 : 0) +
-    (mergedFilters.unrated ? 1 : 0) +
+    (!searching && mergedFilters.period !== MetricTimeframe.AllTime ? 1 : 0) +
+    (!searching && mergedFilters.animated ? 1 : 0) +
+    (!searching && mergedFilters.unrated ? 1 : 0) +
     (showPG13Toggle && mergedFilters.includePG13 ? 1 : 0);
+  const showFilters = !searching || showPG13Toggle;
 
   const target = (
     <Indicator
@@ -158,25 +163,27 @@ export function Model3DFeedFilters({ ...groupProps }: GroupProps) {
 
   const dropdownBody = (
     <Stack gap="lg" p="md">
-      <Stack gap="md">
-        <Divider label="Time period" className="text-sm font-bold" mb={4} />
-        <IsClient>
-          <Chip.Group
-            value={mergedFilters.period}
-            onChange={(value) =>
-              patchPending({ period: (value as MetricTimeframe) ?? MetricTimeframe.AllTime })
-            }
-          >
-            <Group gap={8}>
-              {periodOptions.map((opt) => (
-                <FilterChip key={opt.value} value={opt.value}>
-                  <span>{opt.label}</span>
-                </FilterChip>
-              ))}
-            </Group>
-          </Chip.Group>
-        </IsClient>
-      </Stack>
+      {!searching && (
+        <Stack gap="md">
+          <Divider label="Time period" className="text-sm font-bold" mb={4} />
+          <IsClient>
+            <Chip.Group
+              value={mergedFilters.period}
+              onChange={(value) =>
+                patchPending({ period: (value as MetricTimeframe) ?? MetricTimeframe.AllTime })
+              }
+            >
+              <Group gap={8}>
+                {periodOptions.map((opt) => (
+                  <FilterChip key={opt.value} value={opt.value}>
+                    <span>{opt.label}</span>
+                  </FilterChip>
+                ))}
+              </Group>
+            </Chip.Group>
+          </IsClient>
+        </Stack>
+      )}
 
       <Stack gap="md">
         <Divider label="Modifiers" className="text-sm font-bold" mb={4} />
@@ -189,14 +196,16 @@ export function Model3DFeedFilters({ ...groupProps }: GroupProps) {
               <span>Include PG-13</span>
             </FilterChip>
           )}
-          <FilterChip
-            checked={mergedFilters.animated}
-            onChange={(checked) => patchPending({ animated: checked })}
-          >
-            <span>Animated</span>
-          </FilterChip>
+          {!searching && (
+            <FilterChip
+              checked={mergedFilters.animated}
+              onChange={(checked) => patchPending({ animated: checked })}
+            >
+              <span>Animated</span>
+            </FilterChip>
+          )}
           {/* Mod-only: surface not-yet-rated models so they can be triaged. */}
-          {isModerator && (
+          {isModerator && !searching && (
             <FilterChip
               checked={mergedFilters.unrated}
               onChange={(checked) => patchPending({ unrated: checked })}
@@ -221,13 +230,17 @@ export function Model3DFeedFilters({ ...groupProps }: GroupProps) {
 
   return (
     <Group className={classes.filtersWrapper} gap={8} wrap="nowrap" {...groupProps}>
-      <SelectMenuV2
-        label={sort}
-        value={sort}
-        options={sortOptions}
-        onClick={(value) => setQuery({ sort: value === Model3DSort.Newest ? undefined : value })}
-      />
-      {mobile ? (
+      {searching ? (
+        <SearchSortLock />
+      ) : (
+        <SelectMenuV2
+          label={sort}
+          value={sort}
+          options={sortOptions}
+          onClick={(value) => setQuery({ sort: value === Model3DSort.Newest ? undefined : value })}
+        />
+      )}
+      {!showFilters ? null : mobile ? (
         <>
           {target}
           <Drawer

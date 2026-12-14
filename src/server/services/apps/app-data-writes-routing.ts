@@ -20,11 +20,14 @@
  *    stays on the site's path for every read. The service would refuse or redirect each read of a
  *    read-hooked collection anyway (the adapter ends its streams `read_hooked`); this keeps the SDK
  *    from being pointed there at all;
+ *  - the app's approved manifest declares no `keyedBy: "author"` collection: the service does not
+ *    serve author keys yet (it refuses them `not_viewer_keyed`), so such an app stays on the site;
  *  - the `app-data-writes-via-service` flag is on for the app (entity = the app block id);
  *  - no collection the app IMPORTS (`storage.imports`) is read-hooked in its source: the approved
  *    manifest of each imported source app, by blockId, declares no `readHook` on an imported
  *    collection. Through an import the hook is the SOURCE's, and the service answers every keyed
- *    or shared read of such a collection `503 read_hooked`. Fails closed: a lookup that fails, or
+ *    or shared read of such a collection `503 read_hooked`. Likewise no imported collection is
+ *    `keyedBy: "author"` in its source. Fails closed: a lookup that fails, or
  *    an import entry whose collection list is not a list (any `readHook` of that source counts),
  *    leaves the key absent. A source with no row is skipped: its reads are refused on either path.
  *
@@ -36,6 +39,7 @@
 import { env } from '~/env/server';
 import { isPlainHttpsUrl } from '~/env/plain-https-url';
 import {
+  manifestDeclaresAuthorKeyed,
   manifestDeclaresImportedCollections,
   manifestDeclaresReadHook,
 } from '~/shared/constants/block-storage.constants';
@@ -78,22 +82,22 @@ export type AppDataInitDeps = {
 };
 
 /**
- * Whether any collection `manifest` imports is read-hooked in its source's approved manifest.
- * Throws when the lookup does.
+ * Whether any collection `manifest` imports is read-hooked or author-keyed in its source's
+ * approved manifest (the service serves neither). Throws when the lookup does.
  */
-async function importsReadHooked(
+async function importsNeedTheSite(
   manifest: unknown,
   sourceManifests: AppDataInitDeps['sourceManifests']
 ): Promise<boolean> {
   const imports = manifestDeclaresImportedCollections(manifest);
   if (imports.length === 0) return false;
   const sources = await sourceManifests([...new Set(imports.map((i) => i.from))]);
+  const needsSite = (source: unknown, c?: string) =>
+    manifestDeclaresReadHook(source, c) || manifestDeclaresAuthorKeyed(source, c);
   return imports.some(({ from, collections }) => {
     if (!sources.has(from)) return false;
     const source = sources.get(from);
-    return collections === null
-      ? manifestDeclaresReadHook(source)
-      : collections.some((c) => manifestDeclaresReadHook(source, c));
+    return collections === null ? needsSite(source) : collections.some((c) => needsSite(source, c));
   });
 }
 
@@ -110,9 +114,10 @@ export async function resolveAppDataInit(
   if (url === undefined || !isPlainHttpsUrl(url)) return {};
   if (!APP_DATA_SLUG.test(input.blockId)) return {};
   if (manifestDeclaresReadHook(input.manifest)) return {};
+  if (manifestDeclaresAuthorKeyed(input.manifest)) return {};
   if (!(await deps.enabled(input.appBlockId, input.blockId))) return {};
   try {
-    if (await importsReadHooked(input.manifest, deps.sourceManifests)) return {};
+    if (await importsNeedTheSite(input.manifest, deps.sourceManifests)) return {};
   } catch {
     return {};
   }

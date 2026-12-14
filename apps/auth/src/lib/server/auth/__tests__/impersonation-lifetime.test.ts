@@ -58,8 +58,22 @@ describe('impersonation session lifetime', () => {
     expect(expiresIn).toBe(10 * 60);
   });
 
+  it('gives each start its own id, which a refresh keeps, even when two starts share an end time', async () => {
+    await mintUserSession(target, { parent: modSession, impersonatedBy: 100 });
+    const first = minted().claims as SessionClaims;
+    await mintUserSession(target, { parent: modSession, impersonatedBy: 100 });
+    const second = minted().claims as SessionClaims;
+    expect(first.impExp).toBe(second.impExp);
+    expect(typeof first.impId).toBe('string');
+    expect(first.impId).not.toBe(second.impId);
+
+    await reissueSession({ ...first, jti: 'imp-jti' }, 7, 'imp-jti');
+    expect(minted().claims.impId).toBe(first.impId);
+  });
+
   it("gives a moderator's own session no end time of its own", async () => {
     await mintUserSession(target, { parent: modSession });
     expect(minted().claims).not.toHaveProperty('impExp');
+    expect(minted().claims).not.toHaveProperty('impId');
   });
 });

@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   classifyImageScanFailure,
+  effectiveScanFailureClass,
   getImageScanRetryLimit,
+  SCAN_NO_RESULT_REASON,
   ImageScanFailureClass,
   IMAGE_SCAN_TRANSIENT_RETRY_LIMIT,
   IMAGE_SCAN_UNKNOWN_RETRY_LIMIT,
@@ -93,6 +95,13 @@ describe('classifyImageScanFailure', () => {
         failureType: 'workflow-failed',
       })
     ).toBe(ImageScanFailureClass.Transient);
+  });
+
+  // The cron re-reads a stored Unknown through its reason, so the reason must keep reading Unknown.
+  it('reads the reason recorded when the queue gives up as unknown', () => {
+    expect(effectiveScanFailureClass(ImageScanFailureClass.Unknown, SCAN_NO_RESULT_REASON)).toBe(
+      ImageScanFailureClass.Unknown
+    );
   });
 });
 

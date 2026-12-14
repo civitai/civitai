@@ -14,10 +14,12 @@ import {
   model3dThumbnailLevelText,
 } from '~/server/services/semantic-model3d-eligibility';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 // Users: 1 clean, 2 banned, 3 deleted, 4 a CsamReport's subject, 5 its secondary user, 7 another
 // clean owner, 8 a reported image owner.
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TYPE "Model3DStatus" AS ENUM ('Draft', 'Published', 'Unpublished');
   CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
@@ -50,7 +52,7 @@ const SCHEMA = `
     poi boolean NOT NULL,
     availability "Availability" NOT NULL
   );
-`;
+` + csamReportListingSql();
 
 const eligible = {
   userId: '1',

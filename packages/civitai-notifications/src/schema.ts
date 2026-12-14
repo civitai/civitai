@@ -122,6 +122,8 @@ export const createNotificationRow = z.object({
   category: notificationCategory,
   users: z.array(z.number()),
   details: z.record(z.string(), z.any()),
+  // Debounced sends drop every recipient with a settings row for the type, so an opt-in type
+  // (row = subscribed) must not set this.
   debounceSeconds: z.number().optional(),
   dedupeKey,
 });

@@ -185,6 +185,9 @@ function refusal(error: unknown) {
   return `${statusCode} ${(body ?? '').slice(0, 500)}`;
 }
 
+/** The urls a `purgeUrlsOrThrow` failure left unpurged: its failed batches and any it never sent. */
+export const unpurgedUrls = (error: unknown) => (error as { unpurged?: string[] } | null)?.unpurged;
+
 /**
  * `purgeCache` for a caller that must know the purge happened. Every batch is attempted, in order,
  * and any failure throws once all have been tried; a 429 stops the rest, which would be refused too.
@@ -195,7 +198,9 @@ function refusal(error: unknown) {
 export async function purgeUrlsOrThrow(urls: string[], { timeoutMs = 5_000 } = {}) {
   if (!env.CF_ZONE_ID || !client) return;
   const errors: unknown[] = [];
-  for (const files of chunk(urls, PURGE_BATCH_SIZE)) {
+  const batches = chunk(urls, PURGE_BATCH_SIZE);
+  const unpurged: string[] = [];
+  for (const [i, files] of batches.entries()) {
     // The client takes no abort signal; a hung request must not hold the caller indefinitely.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -207,16 +212,24 @@ export async function purgeUrlsOrThrow(urls: string[], { timeoutMs = 5_000 } = {
       ]);
     } catch (error) {
       errors.push(error);
-      if (isRateLimited(error)) break;
+      unpurged.push(...files);
+      if (isRateLimited(error)) {
+        unpurged.push(...batches.slice(i + 1).flat());
+        break;
+      }
     } finally {
       clearTimeout(timer);
     }
   }
   if (!errors.length) return;
-  if (errors.every(isRateLimited)) throw new CloudflarePurgeBusyError(errors);
+  if (errors.every(isRateLimited))
+    throw Object.assign(new CloudflarePurgeBusyError(errors), { unpurged });
   const refused = errors.map(refusal).find((r) => r !== undefined);
-  throw new AggregateError(
-    errors,
-    `${errors.length} cloudflare purge batch(es) failed${refused ? `; refused: ${refused}` : ''}`
+  throw Object.assign(
+    new AggregateError(
+      errors,
+      `${errors.length} cloudflare purge batch(es) failed${refused ? `; refused: ${refused}` : ''}`
+    ),
+    { unpurged }
   );
 }

@@ -39,9 +39,9 @@ import {
 import {
   acceptImagesWithReports,
   parseResolutionReason,
-  rateImages,
   removeImagesWithReports,
 } from '$lib/server/image-queue';
+import { rateImages } from '$lib/server/image-rate';
 import { logAxiomError } from '$lib/server/axiom';
 import { resolveRatingReviewAction } from '$lib/server/rating-review-actions';
 import { getSongLinks } from '$lib/server/song-links.service';

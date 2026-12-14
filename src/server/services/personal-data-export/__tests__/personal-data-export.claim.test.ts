@@ -6,6 +6,7 @@ import path from 'path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as ArchiveModule from '../archive';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -70,11 +71,12 @@ beforeAll(async () => {
   await db.exec(`
     CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, "blockedFor" text, "needsReview" text,
       minor boolean DEFAULT false, ingestion text DEFAULT 'Scanned');
-    CREATE TABLE "CsamReport" (id int, "userId" int, images jsonb, details jsonb NOT NULL DEFAULT '{}',
+    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb, details jsonb NOT NULL DEFAULT '{}',
       "reportSentAt" timestamp(3), "archivedAt" timestamp(3));
     CREATE TABLE "Report" (id int PRIMARY KEY, reason text, status text);
     CREATE TABLE "UserReport" ("reportId" int, "userId" int);
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 afterAll(() => db?.close());
 

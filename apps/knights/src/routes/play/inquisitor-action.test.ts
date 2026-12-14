@@ -167,7 +167,7 @@ describe('inquisitor actions', () => {
     expect(await counts()).toEqual({ votes: 0, sent: 0, skips: 0, open: 1 });
   });
 
-  it("writes an agreed new level through the main app with a token exchanged from the moderator's session, then confirms", async () => {
+  it("writes an agreed new level through the main app with a token exchanged from the moderator's session, then confirms without a check", async () => {
     const id = await review([{ moderatorId: OTHER, answer: '8' }]);
     // The main app writes the ruling as the moderator, as its endpoint does.
     fetchMock.mockImplementation(async () => {
@@ -181,8 +181,8 @@ describe('inquisitor actions', () => {
 
     expect(
       await call('inquisitorVote', { token: sealReview('secret', MOD, id), answer: '8' })
-    ).toEqual({
-      reviewed: 'confirmed',
+    ).toMatchObject({
+      reviewed: 'confirmed-no-check',
     });
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe('https://main.example/api/mod/image/set-nsfw-level');
@@ -191,8 +191,9 @@ describe('inquisitor actions', () => {
     const [exchanged] = hubExchange.mock.calls[0];
     expect(exchanged.get('subject_token')).toBe('mod-session');
     expect(exchanged.get('image_id')).toBe('1');
+    // The moderators overruled the players' level: written to the image, but no skill check.
     expect((await pg.query(`SELECT pool,source,answer FROM "KnightsReferenceImage"`)).rows).toEqual(
-      [{ pool: 'skillCheck', source: 'inquisitor', answer: '8' }]
+      []
     );
   });
 

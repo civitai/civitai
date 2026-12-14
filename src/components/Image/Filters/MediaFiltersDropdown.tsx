@@ -31,6 +31,9 @@ import { useFiltersContext } from '~/providers/FiltersProvider';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { GetInfiniteImagesOutput } from '~/server/schema/image.schema';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
+import { ImageSort } from '~/server/common/enums';
+import { isFeedWithoutHot, isSortAvailable } from '~/components/Filters/sort-availability';
+import { useRefusedHotStore } from '~/components/Filters/refused-hot.store';
 import { removeEmpty } from '~/utils/object-helpers';
 import { getDisplayName, titleCase } from '~/utils/string-helpers';
 import type { MediaFilterKey } from '~/components/Image/Filters/media-filter-keys';
@@ -115,6 +118,7 @@ export function MediaFiltersDropdown({
   const showJumpTo = jumpToSort !== undefined;
   const turfPlayer = useHatTurfFeedPlayer();
   const teamColor = useTeamColor();
+  const isMusic = filterType === 'music';
   // The legacy hide* booleans fold into `excluded` so there is one gate, not two.
   const excluded = useMemo<MediaFilterKey[]>(
     () => [
@@ -123,8 +127,10 @@ export function MediaFiltersDropdown({
       ...(hideMediaTypes ? (['types'] as const) : []),
       ...(hideBaseModels ? (['baseModels'] as const) : []),
       ...(hideTools ? (['tools'] as const) : []),
+      // A song is posted without tools or techniques.
+      ...(isMusic ? (['tools', 'techniques'] as const) : []),
     ],
-    [exclude, unavailable, hideMediaTypes, hideBaseModels, hideTools]
+    [exclude, unavailable, hideMediaTypes, hideBaseModels, hideTools, isMusic]
   );
   const shows = useCallback((key: MediaFilterKey) => !excluded.includes(key), [excluded]);
   // Hat Turf's filters, on the main image feed for players only (as the server serves them).
@@ -315,6 +321,25 @@ export function MediaFiltersDropdown({
   // Both are served by the database hydrate, which has no period or remix filter. Expired hats have
   // no rank, so a Hat Turf sort (and its team chips) does not apply to them.
   const turfHydrated = hatSorted || myHats;
+  // Hot is always all time. The stored period is left alone, for the sort the viewer goes back to.
+  // Read from the flag, not useSortAvailability, which needs a provider this dropdown runs without.
+  const hotSort = !!useOptionalFeatureFlags()?.imageHotSort;
+  const refusedHot = useRefusedHotStore((state) => state.refused);
+  const hotSorted =
+    !hatSorted &&
+    'sort' in mergedFilters &&
+    mergedFilters.sort === ImageSort.Hot &&
+    isSortAvailable(
+      { type: filterType, value: ImageSort.Hot },
+      {
+        isModerator: false,
+        canViewNsfw: false,
+        showNsfw: false,
+        hotSort,
+        withoutHot: isFeedWithoutHot(mergedFilters as Parameters<typeof isFeedWithoutHot>[0]),
+        refusedHot,
+      }
+    );
 
   // maybe have individual filter length with labels next to them
 
@@ -334,6 +359,7 @@ export function MediaFiltersDropdown({
     (shows('techniques') && !!mergedFilters.techniques?.length ? 1 : 0) +
     (shows('period') &&
     !turfHydrated &&
+    !hotSorted &&
     mergedFilters.period &&
     mergedFilters.period !== MetricTimeframe.AllTime
       ? 1
@@ -384,7 +410,10 @@ export function MediaFiltersDropdown({
           <PeriodFilter
             type={filterType}
             variant="chips"
-            value={mergedFilters.period ?? MetricTimeframe.AllTime}
+            value={
+              hotSorted ? MetricTimeframe.AllTime : mergedFilters.period ?? MetricTimeframe.AllTime
+            }
+            disabled={hotSorted}
             onChange={(period) => handleChange(showJumpTo ? periodPatch(period) : { period })}
           />
           {showJumpTo && (
@@ -685,6 +714,7 @@ export function MediaFiltersDropdown({
             <Divider label="Base model" className="text-sm font-bold" mb={4} />
             <BaseModelFilterSelect
               includeHidden
+              mediaType={isMusic ? MediaType.audio : undefined}
               value={mergedFilters.baseModels ?? []}
               onChange={(baseModels) => handleChange({ baseModels })}
             />

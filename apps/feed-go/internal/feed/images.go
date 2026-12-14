@@ -235,7 +235,7 @@ type Viewer struct {
 type Hydrator interface {
 	// Page is every cache-backed lookup of a page, its cache reads in one pipeline per dependency stage.
 	Page(ctx context.Context, req hydrate.PageRequest) (*hydrate.Page, error)
-	VisibleModel3DIDs(ctx context.Context, ids []int, viewerID int, isModerator bool) (map[int]bool, error)
+	Model3DVisibility
 }
 
 // Hydrated is everything the per-image transform joins in.
@@ -479,6 +479,8 @@ func buildImage(r RawImage, hy *Hydrated, viewer Viewer) Image {
 		blockedFor = ownerVisibleBlockedFor(r.BlockedFor)
 	}
 
+	detected, manual := resourceVersionIDs(hy.Resources[r.ID])
+
 	// Key order follows the JS object: the SELECT's columns (spread), with in-place overrides keeping
 	// their position, then the added keys. `...feedThumbnailFields(...)` follows `meta`: its
 	// `nsfwLevel` overrides in place and its `thumbnailUrl` is added there, before `modelVersionIds`.
@@ -512,8 +514,8 @@ func buildImage(r RawImage, hy *Hydrated, viewer Viewer) Image {
 		{Key: "poi", Val: r.Poi},
 		{Key: "restricted", Val: r.Restricted},
 		{Key: "thumbnailUrl", Val: thumbURL},
-		{Key: "modelVersionIds", Val: []any{}},
-		{Key: "modelVersionIdsManual", Val: []any{}},
+		{Key: "modelVersionIds", Val: detected},
+		{Key: "modelVersionIdsManual", Val: manual},
 		{Key: "user", Val: user},
 		{Key: "stats", Val: stats},
 		{Key: "reactions", Val: reactions},
@@ -535,6 +537,21 @@ func buildImage(r RawImage, hy *Hydrated, viewer Viewer) Image {
 		PublishedAt: publishedAt, ModelVerID: intOrNil(r.ModelVersionID), User: user, Stats: stats,
 		sortAt: sortAt,
 	}
+}
+
+// resourceVersionIDs is `modelVersionIds` (the detected resources) and `modelVersionIdsManual` (the
+// uploader-asserted ones) of an image's cached resources, in cached order: `[]` and `[]` without any
+// (no `includeBaseModel`, or an image the lookup found none for).
+func resourceVersionIDs(resources []hydrate.ImageResource) (detected, manual []any) {
+	detected, manual = []any{}, []any{}
+	for _, res := range resources {
+		if res.Detected {
+			detected = append(detected, int64(res.ModelVersionID))
+		} else {
+			manual = append(manual, int64(res.ModelVersionID))
+		}
+	}
+	return detected, manual
 }
 
 func pick(ok bool, v any) any {
@@ -564,7 +581,8 @@ func FetchImages(ctx context.Context, db Querier, cache *QueryCache, h Hydrator,
 		rows = rows[:len(rows)-1]
 		page.NextCursor = next.CursorID
 	}
-	hy, err := Hydrate(ctx, h, rows, viewer, visibleEvents)
+	hy, err := hydrateRows(ctx, h, rows, viewer, viewer.ID, visibleEvents,
+		includes{profilePictures: true, cosmetics: true, baseModel: q.IncludeBaseModel})
 	if err != nil {
 		return nil, err
 	}
@@ -573,4 +591,19 @@ func FetchImages(ctx context.Context, db Querier, cache *QueryCache, h Hydrator,
 	page.Images = BuildImages(rows, hy, viewer, now)
 	phase.End()
 	return page, nil
+}
+
+// Model3DVisibility is getVisibleModel3DIds (implemented by *hydrate.Sources).
+type Model3DVisibility interface {
+	VisibleModel3DIDs(ctx context.Context, ids []int, viewerID int, isModerator bool) (map[int]bool, error)
+}
+
+// model3dServed mirrors canServeModel3DById (src/server/services/model3d.service.ts) for a feed scoped
+// to a 3D model.
+func model3dServed(ctx context.Context, h Model3DVisibility, id int, viewer Viewer) (bool, error) {
+	if id == 0 {
+		return true, nil
+	}
+	vis, err := h.VisibleModel3DIDs(ctx, []int{id}, viewer.ID, viewer.IsModerator)
+	return vis[id], err
 }

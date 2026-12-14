@@ -10,6 +10,7 @@ import type {
   ProviderFetchPrincipal,
 } from '~/server/services/download-link/generation-fetch.service';
 import { checkGenerationFetch } from '~/server/services/download-link/generation-fetch.service';
+import { providerLinkMinReuseMs } from '~/server/services/download-link/provider-link-refresh';
 import type { DownloadLinkCredential } from '~/server/services/download-link/download-link.store';
 import {
   createLink,
@@ -28,6 +29,9 @@ import {
 } from '~/server/services/download-link/download-link.store';
 import { serveProviderFetch } from '~/server/services/provider-download/provider-download.service';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
+import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
+import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
+import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 import { logUrlExpiry } from '~/server/utils/url-expiry-log';
 import type { Session } from '~/types/session';
 import { getBaseUrl } from '~/server/utils/url-helpers';
@@ -69,7 +73,7 @@ export type DownloadLinkProvider = 'orchestrator';
 export type MintError = GenerationFetchRefusal | 'rate-limited';
 export type MintItemResult =
   | { ok: true; url: string; linkId: string; expiresAt: string; reused: boolean }
-  | { ok: false; status: number; error: MintError };
+  | { ok: false; status: number; error: MintError; rateLimit?: RateLimitMeta };
 
 const REFUSAL_STATUS: Record<MintError, number> = {
   'not-found': 404,
@@ -86,10 +90,12 @@ const REFUSAL_STATUS: Record<MintError, number> = {
   'rate-limited': 429,
 };
 
-const refused = (error: MintError): MintItemResult => ({
+/** `retryAfterSeconds`: a refusal by the per-user budget, which says when it clears. */
+const refused = (error: MintError, retryAfterSeconds?: number): MintItemResult => ({
   ok: false,
   status: REFUSAL_STATUS[error],
   error,
+  ...(retryAfterSeconds !== undefined && { rateLimit: rateLimitMetaFor(retryAfterSeconds) }),
 });
 
 /**
@@ -142,7 +148,9 @@ function logMint(
  * The user a user item mints for, or why it is refused. Each user is loaded once and their budget
  * taken in one step for all their items; the earliest items in request order get what it grants.
  */
-type ItemGate = { principal: GenerationFetchPrincipal | null } | { refusal: MintError };
+type ItemGate =
+  | { principal: GenerationFetchPrincipal | null }
+  | { refusal: MintError; retryAfterSeconds?: number };
 
 async function gateItems(
   credential: DownloadLinkCredential,
@@ -169,14 +177,14 @@ async function gateItems(
         for (const i of indexes) gates[i] = { refusal: 'unauthorized' };
         return;
       }
-      const { granted } = await takeMintBudget(
+      const { granted, retryAfterSeconds } = await takeMintBudget(
         `user:${principal.id}`,
         indexes.length,
         env.DOWNLOAD_LINK_MINT_LIMIT_PER_USER,
         now
       );
       indexes.forEach((i, n) => {
-        gates[i] = n < granted ? { principal } : { refusal: 'rate-limited' };
+        gates[i] = n < granted ? { principal } : { refusal: 'rate-limited', retryAfterSeconds };
       });
     }),
     MINT_CONCURRENCY
@@ -208,7 +216,9 @@ async function mintOne(
     onBehalfOfUserId,
     provider,
     now,
-    minRemainingMs: env.DOWNLOAD_LINK_MIN_REUSE_SECONDS * 1000,
+    minRemainingMs: provider
+      ? providerLinkMinReuseMs()
+      : env.DOWNLOAD_LINK_MIN_REUSE_SECONDS * 1000,
     maxExpiresAt: now + item.ttlSeconds * 1000,
   });
   if (reusable) {
@@ -273,7 +283,7 @@ export async function mintDownloadLinks(
       const gate = gates[i];
       results[i] =
         'refusal' in gate
-          ? refused(gate.refusal)
+          ? refused(gate.refusal, gate.retryAfterSeconds)
           : await mintOne(credential, item, gate.principal, now);
       logMint(credential, item, results[i]);
     }),
@@ -437,6 +447,7 @@ export async function fetchDownloadLink({
       fileId: link.fileId,
       principal: { kind: 'provider', provider: link.provider, credential },
       cacheReads: true,
+      showSfwFace: downloadNameShowsSfwFace(req),
     });
     if (check.ok && check.fileId !== link.fileId) return refuseUse(link.linkId, 'not-found', fetch);
     const served = await serveProviderFetch({
@@ -466,6 +477,7 @@ export async function fetchDownloadLink({
     fileId: link.fileId,
     principal,
     cacheReads: true,
+    showSfwFace: downloadNameShowsSfwFace(req),
   });
   if (!check.ok || check.fileId !== link.fileId)
     return refuseUse(link.linkId, check.ok ? 'not-found' : check.error, fetch);

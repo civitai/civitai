@@ -9,8 +9,9 @@ import type * as FeatureFlagsService from '~/server/services/feature-flags.servi
  * env are faked. The refusal lands before any Forgejo write.
  */
 
-const { mockIsAppBlocksEnabled, forgejo } = vi.hoisted(() => ({
+const { mockIsAppBlocksEnabled, mockAgenticReviewEnabled, forgejo } = vi.hoisted(() => ({
   mockIsAppBlocksEnabled: vi.fn(),
+  mockAgenticReviewEnabled: vi.fn(),
   forgejo: {
     commitFiles: vi.fn(),
     createRepoFromTemplate: vi.fn(),
@@ -21,6 +22,7 @@ const { mockIsAppBlocksEnabled, forgejo } = vi.hoisted(() => ({
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: mockIsAppBlocksEnabled,
   isAppBlocksAuthorEnabled: vi.fn(async () => true),
+  isAppBlocksAgenticReviewEnabled: mockAgenticReviewEnabled,
 }));
 vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsService>()),
@@ -121,6 +123,7 @@ beforeEach(() => {
     FORGEJO_WEBHOOK_SECRET: 's',
   });
   mockIsAppBlocksEnabled.mockResolvedValue(true);
+  mockAgenticReviewEnabled.mockResolvedValue(false);
   dbMock.dbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
     id: 'pubreq_1',
     status: 'pending',
@@ -263,6 +266,64 @@ describe('blocks.approveRequest with an open review hold', () => {
       caller.approveRequest({ publishRequestId: 'pubreq_1', holdOverrideReason: 'ok.' })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(forgejo.commitFiles).not.toHaveBeenCalled();
+  });
+});
+
+// The router reads the lane flag with the session user (a read without it returns the base value,
+// off); the service cannot. Gate: docs/features/app-blocks.md, "Agentic-review gate".
+describe('blocks.approveRequest and the agentic review', () => {
+  // This fixture's owner has not accepted the developer terms, a check that runs after the gate:
+  // reaching it shows the gate let the approve through.
+  const PAST_THE_GATE = {
+    code: 'BAD_REQUEST',
+    message: expect.stringContaining('App Developer Terms'),
+  };
+
+  function reportsTable(newest: string | null) {
+    dbMock.dbWrite.$queryRaw.mockImplementation(((
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      const sql = Prisma.sql(strings, ...values).text;
+      if (sql.includes('app_review_agent_reports'))
+        return Promise.resolve(newest == null ? [] : [{ status: newest }]);
+      if (sql.includes('information_schema.columns')) return Promise.resolve([{ present: true }]);
+      return Promise.resolve([]);
+    }) as never);
+  }
+
+  it('🔴 lane on for the moderator, failed review, no reason: PRECONDITION_FAILED before any write', async () => {
+    mockAgenticReviewEnabled.mockResolvedValue(true);
+    reportsTable('failed');
+    const caller = blocksRouter.createCaller(fakeCtx(mod) as never);
+    const err = await caller.approveRequest({ publishRequestId: 'pubreq_1' }).catch((e) => e);
+    expect(err?.code).toBe('PRECONDITION_FAILED');
+    expect(err?.message).toContain('did not complete');
+    expect(mockAgenticReviewEnabled).toHaveBeenCalledWith({
+      user: expect.objectContaining({ id: 1 }),
+    });
+    expect(forgejo.commitFiles).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('lane on, failed review, with a reason: gets past the agentic gate', async () => {
+    mockAgenticReviewEnabled.mockResolvedValue(true);
+    reportsTable('failed');
+    const caller = blocksRouter.createCaller(fakeCtx(mod) as never);
+    const err = await caller
+      .approveRequest({
+        publishRequestId: 'pubreq_1',
+        agentReviewOverrideReason: 'reviewed by hand; the agent hit a provider outage',
+      })
+      .catch((e) => e);
+    expect(err).toMatchObject(PAST_THE_GATE);
+  });
+
+  it('lane off: a failed review does not gate the approve', async () => {
+    reportsTable('failed');
+    const caller = blocksRouter.createCaller(fakeCtx(mod) as never);
+    const err = await caller.approveRequest({ publishRequestId: 'pubreq_1' }).catch((e) => e);
+    expect(err).toMatchObject(PAST_THE_GATE);
   });
 });
 

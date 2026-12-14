@@ -246,6 +246,10 @@ func loadV1IssueTexts(src *inputschema.ImagesIssues) *v1IssueSet {
 			for _, v := range issue.Values {
 				s.imageSorts[v] = true
 			}
+			if len(issue.Values) > 0 {
+				// Forced so a `sort=Hot` falls back (`v1-sort`) whatever copy of the schema this build embeds.
+				s.imageSorts[SortHot] = true
+			}
 		}
 	}
 	return s

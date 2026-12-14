@@ -1,5 +1,5 @@
-import type { SafeRequestOptions } from '~/server/utils/safe-fetch';
-import { SafeFetchError } from '~/server/utils/safe-fetch';
+import type { SafeRequestOptions } from '@civitai/shared/safe-fetch';
+import { SafeFetchError } from '@civitai/shared/safe-fetch';
 
 /** Plain `fetch` followed up to 20 redirects; every hop here is still re-validated and pinned. */
 const WEBHOOK_MAX_REDIRECTS = 20;

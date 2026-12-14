@@ -99,15 +99,28 @@ describe('ModelsInfinite with a search', () => {
     vi.mocked(useRouter().replace).mockClear();
   });
 
-  test("opens a pasted hash's model once, replacing the search in history", async () => {
+  test("opens a pasted hash's model once, replacing the search, without flashing the result", async () => {
+    state.hashMatch = { modelId: 30, modelVersionId: 3000, modelName: 'Kuro' };
+    const { rerender } = await render();
+    await expect.poll(() => vi.mocked(useRouter().replace).mock.calls.length).toBe(1);
+    const rendersBefore = state.searchQueries.length;
+    await rerender(<ModelsInfinite filters={{ query: '  anime  girl ' }} searchable />);
+    await expect.poll(() => state.searchQueries.length).toBeGreaterThan(rendersBefore);
+    expect(vi.mocked(useRouter().replace).mock.calls).toEqual([
+      ['/models/30/kuro?modelVersionId=3000'],
+    ]);
+    expect(page.getByText('model 101').query()).toBeNull();
+    expect(page.getByText('Models matching “anime girl”').query()).toBeNull();
+    expect(document.querySelector('.mantine-Loader-root')).not.toBeNull();
+  });
+
+  test('opens the model again when its navigation was cancelled', async () => {
+    vi.mocked(useRouter().replace).mockResolvedValueOnce(false);
     state.hashMatch = { modelId: 30, modelVersionId: 3000, modelName: 'Kuro' };
     const { rerender } = await render();
     await expect.poll(() => vi.mocked(useRouter().replace).mock.calls.length).toBe(1);
     await rerender(<ModelsInfinite filters={{ query: '  anime  girl ' }} searchable />);
-    await expect.element(page.getByText('model 101')).toBeInTheDocument();
-    expect(vi.mocked(useRouter().replace).mock.calls).toEqual([
-      ['/models/30/kuro?modelVersionId=3000'],
-    ]);
+    await expect.poll(() => vi.mocked(useRouter().replace).mock.calls.length).toBe(2);
   });
 
   test('stays on the results without a hash match', async () => {

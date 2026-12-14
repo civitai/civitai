@@ -38,6 +38,8 @@ type InfiniteModelsProps = {
   showEmptyCta?: boolean;
   /** The models page: with `modelFeedSearch`, its `?query=` is answered by the semantic search. */
   searchable?: boolean;
+  /** Called when the feed's first page has settled, loaded or failed. */
+  onFirstPageLoaded?: () => void;
 };
 
 export function ModelsInfinite(props: InfiniteModelsProps) {
@@ -79,6 +81,13 @@ function SearchableModelsFeed(props: InfiniteModelsProps) {
   useOpenHashMatch(search.hashMatch);
   const shown = shownRefusalOf(refusal, search.error, search.serverRefusal);
   if (shown) return <SearchRefusalNotice {...shown} />;
+  // The model page is loading; showing its one-card result first would flash.
+  if (search.hashMatch)
+    return (
+      <Center p="xl">
+        <Loader size="xl" />
+      </Center>
+    );
   return <ModelsFeed {...props} feedSearch={text ? { text, search } : undefined} />;
 }
 
@@ -94,7 +103,11 @@ function useOpenHashMatch(match: ReturnType<typeof useSemanticModelFeed>['hashMa
     const url = getModelUrl(match);
     if (opened.current === url) return;
     opened.current = url;
-    void router.replace(url);
+    // A cancelled navigation resolves false; without the reset the loader would never clear.
+    const retry = () => {
+      if (opened.current === url) opened.current = undefined;
+    };
+    router.replace(url).then((navigated) => !navigated && retry(), retry);
   }, [match, router]);
 }
 
@@ -105,6 +118,7 @@ function ModelsFeed({
   showAds,
   showEmptyCta,
   feedSearch,
+  onFirstPageLoaded,
   ...props
 }: InfiniteModelsProps & { feedSearch?: FeedSearch }) {
   const filters = useInfiniteModelFilters(props);
@@ -122,6 +136,9 @@ function ModelsFeed({
   const modelIds = models.map((m) => m.id);
   const salesByModelId = useModelSaleBadges(modelIds);
   useEngagedModelsPrefetch(modelIds);
+  useEffect(() => {
+    if (feed.isFetched) onFirstPageLoaded?.();
+  }, [feed.isFetched, onFirstPageLoaded]);
 
   return (
     <ModelCardContextProvider

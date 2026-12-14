@@ -1,3 +1,4 @@
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
@@ -226,13 +227,31 @@ beforeEach(async () => {
 });
 
 const postable = (imageIds: number[]) =>
-  resolveAppPublishedImages({ imageIds, userId: VIEWER, appId: APP, browsingLevel: BROWSING });
+  resolveAppPublishedImages({
+    imageIds,
+    userId: VIEWER,
+    appId: APP,
+    browsingLevel: BROWSING,
+    appBlockId: 'apb_test',
+  });
 
 const postableAtR = (imageIds: number[]) =>
-  resolveAppPublishedImages({ imageIds, userId: VIEWER, appId: APP, browsingLevel: R_ALLOWED });
+  resolveAppPublishedImages({
+    imageIds,
+    userId: VIEWER,
+    appId: APP,
+    browsingLevel: R_ALLOWED,
+    appBlockId: 'apb_test',
+  });
 
 const gatedRead = (imageIds: number[]) =>
-  getBlockGatedImagesByIds({ imageIds, browsingLevel: BROWSING, appId: APP, userId: VIEWER });
+  getBlockGatedImagesByIds({
+    imageIds,
+    browsingLevel: BROWSING,
+    appId: APP,
+    userId: VIEWER,
+    appRatingCeiling: allBrowsingLevelsFlag,
+  });
 
 const gatedReadAs = (
   imageIds: number[],
@@ -243,6 +262,7 @@ const gatedReadAs = (
     browsingLevel: over.browsingLevel ?? BROWSING,
     appId: over.appId ?? APP,
     userId: over.userId ?? VIEWER,
+    appRatingCeiling: allBrowsingLevelsFlag,
   });
 
 async function expectNotPostable(id: number) {
@@ -300,6 +320,11 @@ describe('uploaded rows are SFW-only on the post path; published rows keep the v
   });
 
   it('still accepts an R-level PUBLISHED row for a viewer whose ceiling admits R (unchanged)', async () => {
+    // An `r` app: its rating admits the row, so only the viewer clamp is under test.
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValueOnce({
+      appId: APP,
+      contentRating: 'r',
+    } as never);
     const out = await postableAtR([PUBLISHED_MATURE]);
     expect(out.map((i) => [i.imageId, i.nsfwLevel])).toEqual([[PUBLISHED_MATURE, MATURE]]);
   });
@@ -426,7 +451,13 @@ describe('gated cross-user read: a mature image made with a restricted base mode
   });
 
   const readAtR = (imageIds: number[]) =>
-    getBlockGatedImagesByIds({ imageIds, browsingLevel: R_ALLOWED, appId: APP, userId: VIEWER });
+    getBlockGatedImagesByIds({
+      imageIds,
+      browsingLevel: R_ALLOWED,
+      appId: APP,
+      userId: VIEWER,
+      appRatingCeiling: allBrowsingLevelsFlag,
+    });
 
   it('is hidden from a viewer who did not upload it, whose ceiling admits its level', async () => {
     const { images } = await readAtR([RESTRICTED_OTHER_USER, PUBLISHED_MATURE]);

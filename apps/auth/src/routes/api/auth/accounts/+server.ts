@@ -1,11 +1,11 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { canSwitch, isLinkedAndFresh, listAccounts, removeAccount } from '$lib/server/auth/device';
-import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import { listChooserAccounts } from '$lib/server/auth/account-switch';
+import { canSwitch, removeAccount } from '$lib/server/auth/device';
 
 // GET /api/auth/accounts — the browser's linked-account list for the switcher menu. DISPLAY ONLY (no
 // credentials leave the hub): resolves each linked userId to { username, image } from the shared session
-// cache, marks the active one, and drops accounts idle >30d. See cutover doc (E).
+// cache, marks the active one, and drops accounts idle >30d or signed out everywhere since. See cutover doc (E).
 // Convention: route failures throw `error(status)`, BUT this is a display endpoint, so "not signed in / no
 // device" returns an empty list (200) rather than a 401 — the switcher just shows nothing. The set is listed
 // only when the caller's principal (the impersonating moderator, else the active account) is linked and fresh
@@ -14,23 +14,7 @@ export const GET: RequestHandler = async ({ locals }) => {
   if (!locals.user) return json({ accounts: [] });
   const deviceId = locals.deviceId;
   if (!deviceId) return json({ accounts: [] });
-  const principal = locals.impersonatedBy ?? locals.user.id;
-  if (!(await isLinkedAndFresh(deviceId, principal))) return json({ accounts: [] });
-
-  const linked = await listAccounts(deviceId);
-  const accounts = await Promise.all(
-    linked.map(async ({ userId, lastSwitchedAt }) => {
-      const account = await getOrProduceSessionUser(userId).catch(() => null);
-      return {
-        userId,
-        username: account?.username,
-        image: account?.image,
-        lastSwitchedAt,
-        active: locals.user?.id === userId,
-      };
-    })
-  );
-  return json({ accounts });
+  return json({ accounts: await listChooserAccounts(locals, deviceId) });
 };
 
 // POST lists too: it is the form a service caller uses, since the session travels in the body and a GET has none.

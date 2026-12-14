@@ -49,10 +49,12 @@ import {
   publicProcedure,
   router,
   verifiedProcedure,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { eventViewerOf } from '~/server/events/event-viewer';
 import { mysteryBoxesShownTo } from '~/server/utils/mystery-box-viewer';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { refreshMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
 
@@ -146,6 +148,7 @@ export const cosmeticShopRouter = router({
       });
     }),
   purchaseShopItem: verifiedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.CollectionsWrite, blockApiKeys: true })
     .input(purchaseCosmeticShopItemInput)
     .use(itemHolderInFlightLimit)
@@ -153,7 +156,7 @@ export const cosmeticShopRouter = router({
       // Calculate domain-allowed account types at router level
       const [buzzType] = getAllowedAccountTypes(ctx.features);
 
-      return purchaseCosmeticShopItem({
+      const purchased = await purchaseCosmeticShopItem({
         ...input,
         stickersEnabled: ctx.features.stickers,
         packsEnabled: ctx.features.cosmeticPacks,
@@ -165,6 +168,10 @@ export const cosmeticShopRouter = router({
         isModerator: eventViewerOf(ctx).isModerator,
         buzzType,
       });
+      // A bought ornament counts as ready to hang; without this the event strip waits out its cache.
+      // This runs after the charge, so anything thrown here reads to the buyer as a failed purchase.
+      await refreshMyReadyCount(ctx.user.id);
+      return purchased;
     }),
   getWishlistedShopItemIds: protectedProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })

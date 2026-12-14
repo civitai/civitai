@@ -1,10 +1,9 @@
-import { REDIS_SYS_KEYS } from '@civitai/redis';
+import { REDIS_SYS_KEYS, waitForRedisReady } from '@civitai/redis';
 import type { AccessTokenJwtClaims, SessionSigner } from '@civitai/auth';
 import { logToAxiom } from '$lib/server/axiom';
 import { parseTokenScope, TokenScope, tokenScopeMaskToList } from '@civitai/auth/token-scope';
 import { db } from '$lib/server/db/db';
 import { getSysRedis } from '$lib/server/redis';
-import { waitForRedisReady } from '$lib/server/redis-ready';
 import { raceTimeout } from './timeout';
 import { isRefusedModerationAccount } from '$lib/server/auth/moderation-account';
 import { isMemorializedFlags } from '@civitai/shared/memorial';

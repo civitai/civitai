@@ -105,19 +105,33 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
             busy={pending === null}
             disabled={isPending || !current}
             onClick={() => mutate({ event, cosmeticId: null })}
-            label={isOrnament ? 'None' : 'Automatic'}
+            label="Automatic"
             testId="showcase-hat-auto"
           >
             <div className="grid aspect-square w-full place-items-center rounded-md bg-gray-1 px-2 text-center dark:bg-dark-7">
-              {isOrnament ? (
-                <IconCircleOff size={32} stroke={1.5} className="text-dimmed" aria-hidden />
-              ) : (
-                <Text size="xs" c="dimmed">
-                  {noDefaultHat ? 'No hat until you place one' : 'Your top hat'}
-                </Text>
-              )}
+              <Text size="xs" c="dimmed">
+                {isOrnament
+                  ? 'Your first ornament'
+                  : noDefaultHat
+                  ? 'No hat until you place one'
+                  : 'Your top hat'}
+              </Text>
             </div>
           </Tile>
+          {isOrnament && (
+            <Tile
+              selected={!!current?.off}
+              busy={isPending && variables?.off === true}
+              disabled={isPending || !current}
+              onClick={() => mutate({ event, off: true })}
+              label="None"
+              testId="showcase-hat-off"
+            >
+              <div className="grid aspect-square w-full place-items-center rounded-md bg-gray-1 dark:bg-dark-7">
+                <IconCircleOff size={32} stroke={1.5} className="text-dimmed" aria-hidden />
+              </div>
+            </Tile>
+          )}
           {designs.map((hat) => (
             <Tile
               key={hat.cosmeticId}

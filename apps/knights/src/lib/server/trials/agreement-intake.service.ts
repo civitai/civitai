@@ -10,7 +10,7 @@ import {
 } from '@civitai/db/knights';
 import { servableImage } from '../image-gate';
 import { BUCKET_LEVELS } from '../queue/feed';
-import { MODERATOR_RULING_ACTIVITY } from './harvest.service';
+import { MODERATOR_RULING_ACTIVITY } from '../moderation/activity';
 
 const DAY_MS = 86_400_000;
 
@@ -63,70 +63,7 @@ export async function takeAgreementIntake(
     if (need <= 0) continue;
 
     const candidates = await readWithoutJit(db, (trx) =>
-      trx
-        .selectFrom('KnightsQueueItem as i')
-        .innerJoin('Image as img', 'img.id', 'i.imageId')
-        .innerJoin('Post as p', 'p.id', 'img.postId')
-        .select(['i.imageId'])
-        .where('i.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
-        .where('i.minRank', '=', 'Knight')
-        // Written back to the image: a resolved item still awaiting its write-back may yet be rerouted.
-        .where('i.status', '=', 'Resolved')
-        .where('i.appliedAt', 'is not', null)
-        .where('i.resolvedValue', '=', String(level))
-        .where('i.resolvedAt', '>=', utc(since))
-        .where(servableImage)
-        .where('img.nsfwLevel', '=', level)
-        .where('img.nsfwLevelLocked', '=', true)
-        .where((eb) =>
-          eb.and([
-            eb.not(
-              eb.exists(
-                eb
-                  .selectFrom('ModActivity as m')
-                  .select(sql<number>`1`.as('one'))
-                  .whereRef('m.entityId', '=', 'i.imageId')
-                  .where('m.entityType', '=', 'image')
-                  // Not `setNsfwLevelKono`: that is Knights' own write-back of this verdict, always after resolvedAt.
-                  .where('m.activity', '=', MODERATOR_RULING_ACTIVITY)
-                  .whereRef('m.createdAt', '>', 'i.resolvedAt')
-              )
-            ),
-            eb.not(
-              eb.exists(
-                eb
-                  .selectFrom('KnightsReferenceImage as r')
-                  .select(sql<number>`1`.as('one'))
-                  .whereRef('r.imageId', '=', 'i.imageId')
-              )
-            ),
-            // Unanimous: no vote at the stage, held or not, gave another answer ...
-            eb.not(
-              eb.exists(
-                eb
-                  .selectFrom('KnightsVote as v')
-                  .select(sql<number>`1`.as('one'))
-                  .whereRef('v.itemId', '=', 'i.id')
-                  .where('v.stage', '=', 'Knight')
-                  .whereRef('v.answer', '!=', 'i.resolvedValue')
-              )
-            ),
-            // ... and enough distinct players carried weight.
-            eb(
-              eb
-                .selectFrom('KnightsVote as v')
-                .select(sql<number>`count(DISTINCT "v"."playerId")`.as('n'))
-                .whereRef('v.itemId', '=', 'i.id')
-                .where('v.stage', '=', 'Knight')
-                .where('v.weight', '>', 0),
-              '>=',
-              config.minPlayers
-            ),
-          ])
-        )
-        .orderBy('i.resolvedAt', 'desc')
-        .limit(need)
-        .execute()
+      agreementCandidates(trx, { level, since, need, minPlayers: config.minPlayers }).execute()
     );
 
     const imageIds = [...new Set(candidates.map((c) => c.imageId))];
@@ -151,4 +88,84 @@ export async function takeAgreementIntake(
     added += inserted.length;
   }
   return { added };
+}
+
+/**
+ * One level's candidates, newest first. Served by "KnightsQueueItem_agreement_intake_idx", which reads them in
+ * `resolvedAt DESC` order and stops after `need` matches; without it the read settles every recent verdict first.
+ */
+export function agreementCandidates(
+  db: Kysely<DB>,
+  {
+    level,
+    since,
+    need,
+    minPlayers,
+  }: { level: number; since: Date; need: number; minPlayers: number }
+) {
+  return (
+    db
+      .selectFrom('KnightsQueueItem as i')
+      .innerJoin('Image as img', 'img.id', 'i.imageId')
+      .innerJoin('Post as p', 'p.id', 'img.postId')
+      .select(['i.imageId'])
+      .where('i.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
+      .where('i.minRank', '=', 'Knight')
+      // Written back to the image: a resolved item still awaiting its write-back may yet be rerouted.
+      .where('i.status', '=', 'Resolved')
+      .where('i.appliedAt', 'is not', null)
+      .where('i.resolvedValue', '=', String(level))
+      .where('i.resolvedAt', '>=', utc(since))
+      .where(servableImage)
+      .where('img.nsfwLevel', '=', level)
+      .where('img.nsfwLevelLocked', '=', true)
+      .where((eb) =>
+        eb.and([
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom('ModActivity as m')
+                .select(sql<number>`1`.as('one'))
+                .whereRef('m.entityId', '=', 'i.imageId')
+                .where('m.entityType', '=', 'image')
+                // Not `setNsfwLevelKono`: that is Knights' own write-back of this verdict, always after resolvedAt.
+                .where('m.activity', '=', MODERATOR_RULING_ACTIVITY)
+                .whereRef('m.createdAt', '>', 'i.resolvedAt')
+            )
+          ),
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom('KnightsReferenceImage as r')
+                .select(sql<number>`1`.as('one'))
+                .whereRef('r.imageId', '=', 'i.imageId')
+            )
+          ),
+          // Unanimous: no vote at the stage, held or not, gave another answer ...
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom('KnightsVote as v')
+                .select(sql<number>`1`.as('one'))
+                .whereRef('v.itemId', '=', 'i.id')
+                .where('v.stage', '=', 'Knight')
+                .whereRef('v.answer', '!=', 'i.resolvedValue')
+            )
+          ),
+          // ... and enough distinct players carried weight.
+          eb(
+            eb
+              .selectFrom('KnightsVote as v')
+              .select(sql<number>`count(DISTINCT "v"."playerId")`.as('n'))
+              .whereRef('v.itemId', '=', 'i.id')
+              .where('v.stage', '=', 'Knight')
+              .where('v.weight', '>', 0),
+            '>=',
+            minPlayers
+          ),
+        ])
+      )
+      .orderBy('i.resolvedAt', 'desc')
+      .limit(need)
+  );
 }

@@ -26,7 +26,7 @@ import React, {
 import type { SearchBoxProps } from 'react-instantsearch';
 import { InstantSearch, useInstantSearch, useSearchBox } from 'react-instantsearch';
 import { ClearableAutoComplete } from '~/components/ClearableAutoComplete/ClearableAutoComplete';
-import { slugit } from '~/utils/string-helpers';
+import { getModel3DUrl, slugit } from '~/utils/string-helpers';
 import { createInstantMeiliSearch } from '~/components/Search/site-search-client';
 import { createAutocompleteSearchClient } from '~/components/AutocompleteSearch/autocomplete-search-client';
 import { isSiteSearchProxyEnabled } from '~/components/Search/site-search-transport';
@@ -77,6 +77,7 @@ import { useFeedSearchSync } from '~/components/AutocompleteSearch/useFeedSearch
 import { ToolSearchItem } from '~/components/AutocompleteSearch/renderItems/tools';
 import { ComicsSearchItem } from '~/components/AutocompleteSearch/renderItems/comics';
 import { SongsSearchItem } from '~/components/AutocompleteSearch/renderItems/songs';
+import { Model3DSearchItem } from '~/components/AutocompleteSearch/renderItems/model3d';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { SearchPolicyMessage } from '~/components/Search/SearchRefusalNotice';
 
@@ -99,9 +100,11 @@ import { useShowsSfwFace } from '~/hooks/useShowsSfwFace';
 import { searchHitName } from '~/shared/utils/model-sfw-face';
 import { imageIdFromDrop, mayCarryImage } from '~/components/AutocompleteSearch/image-drop';
 import {
-  searchUploadFileFromDrop,
-  setPendingSearchUpload,
-} from '~/components/Search/ImageSearchUpload/pending-search-upload';
+  SEARCH_UPLOAD_DROP_TARGET,
+  searchWithDroppedFile,
+  useDropsSearchUploadFiles,
+} from '~/components/Search/ImageSearchUpload/search-upload-drop';
+import { useSearchUpload } from '~/components/Search/ImageSearchUpload/useSearchUpload';
 import { moreLikeThisHref, offersMoreLikeThis } from '~/components/Image/MoreLikeThisButton';
 
 const REFUSAL_ITEMS: Record<string, SearchRefusal> = {
@@ -209,7 +212,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
         rightSectionProps={{
           className: classes.targetSelectorRightSection,
         }}
-        maxDropdownHeight={280}
+        withScrollArea={false}
         data={enabledTargets}
         rightSection={<IconChevronDown size={16} color="currentColor" />}
         style={{ flexShrink: 1 }}
@@ -570,24 +573,26 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
 
   const dropsImages =
     offersMoreLikeThis(features) && isImageSearchIndex(searchIndexMap[indexNameProp]);
-  const dropsFiles = dropsImages && features.imageSearchUpload && !!currentUser;
+  // From any index: the drop goes to the images feed.
+  const dropsFiles = useDropsSearchUploadFiles();
+  // Mounted on every page: clears an upload left by someone signed in earlier on this tab.
+  useSearchUpload();
   const handleDragOver = (event: React.DragEvent) => {
     if (dropsImages && mayCarryImage(event.dataTransfer.types)) event.preventDefault();
     else if (dropsFiles && event.dataTransfer.types.includes('Files')) event.preventDefault();
   };
   const handleDrop = (event: React.DragEvent) => {
-    if (!dropsImages) return;
-    const imageId = imageIdFromDrop(event.dataTransfer, [window.location.host]);
+    const imageId = dropsImages
+      ? imageIdFromDrop(event.dataTransfer, [window.location.host])
+      : undefined;
     if (imageId) {
       event.preventDefault();
       void router.push(moreLikeThisHref(features, imageId));
       return;
     }
-    const file = dropsFiles ? searchUploadFileFromDrop(event.dataTransfer) : undefined;
-    if (!file) return;
+    if (!dropsFiles || !currentUser || !event.dataTransfer.files?.length) return;
     event.preventDefault();
-    setPendingSearchUpload(file);
-    void router.push('/search/by-image');
+    searchWithDroppedFile(event.dataTransfer, currentUser.id, router.push);
   };
 
   // Off a feed, blur empties the input as it always has but leaves the carried copy alone; on a feed
@@ -693,6 +698,8 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
         return `/comics/${hit.id as number}`;
       case 'songs':
         return `/images/${hit.id as number}`;
+      case 'model3d':
+        return getModel3DUrl({ id: hit.id as number, name: hit.name as string });
       case 'models':
       default:
         return `/${indexName}/${hit.id as number}/${slugit(
@@ -731,6 +738,7 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
         onClear={handleClear}
         onDragOver={handleDragOver}
         onDrop={handleDrop}
+        {...SEARCH_UPLOAD_DROP_TARGET}
         onKeyDown={getHotkeyHandler([
           ['esc', blurAndDiscardCarriedText],
           ['Enter', handleSubmit],
@@ -858,4 +866,5 @@ const IndexRenderItem: Record<SearchIndexKey, React.ComponentType<any>> = {
   tools: ToolSearchItem,
   comics: ComicsSearchItem,
   songs: SongsSearchItem,
+  model3d: Model3DSearchItem,
 };

@@ -84,6 +84,9 @@ const UNGATED: Record<string, Reason> = {
   'pages/api/internal/app-assistant/app-activity.ts': 'service',
   'pages/api/internal/app-assistant/app-feedback/review.ts': 'service',
   'pages/api/internal/app-assistant/app-feedback/user.ts': 'service',
+  // The runner's listing read: the runner's shared secret plus a signed run grant, reading only
+  // the grant's own user (`runnerAssistantListingRoute`), as its sibling `cover/listing.ts`.
+  'pages/api/internal/app-assistant/cover/assistant-listing.ts': 'service',
   'pages/api/internal/app-assistant/cover/listing.ts': 'service',
   'pages/api/internal/app-assistant/dev-tunnel/keepalive.ts': 'service',
   'pages/api/internal/app-assistant/dev-tunnel/start.ts': 'service',
@@ -104,9 +107,7 @@ const UNGATED: Record<string, Reason> = {
   'pages/api/internal/blocks/git-push.ts': 'service',
   'pages/api/internal/blocks/review-build-callback.ts': 'service',
   'pages/api/internal/blocks/storage/[[...path]].ts': 'service',
-  'pages/api/internal/blocks/workflow-completed.ts': 'service',
   'pages/api/internal/dev-tunnel-gate.ts': 'service',
-  'pages/api/internal/feed-bench.ts': 'no-data',
   'pages/api/internal/game-frame/reports/games/[slug].ts': 'service',
   'pages/api/internal/game-frame/reports/index.ts': 'service',
   'pages/api/internal/mod-gate.ts': 'service',

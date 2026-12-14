@@ -197,6 +197,14 @@ describe('the full-ci label', () => {
     );
   });
 
+  // Every ready PR, labelled or not, and only a PR: no dispatch reaches it, since a dispatch can
+  // run the whole component suite instead.
+  it('lint.yml runs colocated-browser on every ready PR, and nowhere else', () => {
+    expect(norm(load('lint.yml').jobs?.['colocated-browser']?.if ?? '')).toBe(
+      "github.event_name == 'pull_request' && !github.event.pull_request.draft"
+    );
+  });
+
   // The split tier: the plan, the shards and the ledger take the same gate, the ledger after a
   // `!cancelled()` so a red shard still gets its verdict.
   it('lint.yml:related-ledger keeps the check name and needs the shards', () => {
@@ -261,6 +269,7 @@ describe('the full-ci label', () => {
     [
       'lint.yml',
       [
+        'colocated-browser',
         'component',
         'component-ledger',
         'component-verify',
@@ -277,6 +286,8 @@ describe('the full-ci label', () => {
         'unit',
         'unit-verify',
         'batch-suites',
+        // Runs on its own dispatch only (`only: unit-clock`), never on a PR: no draft gate.
+        'unit-clock-verdict',
       ].sort(),
     ],
     ['apps.yml', ['apps', 'apps-ledger', 'apps-typecheck', 'apps-verify', 'creator-studio-build']],
@@ -321,7 +332,9 @@ describe('the full-ci label', () => {
     it("is exactly the suites a full-ci dispatch may skip on the PR run's verdict", () => {
       expect(needsPassed.map(([id]) => id).sort()).toEqual(['packages', 'typecheck-tests']);
       for (const id of ['component', 'component-ledger'])
-        expect(JSON.stringify(jobs[id] ?? {}), `${id} reads \`passed\``).not.toMatch(/needs\.passed/);
+        expect(JSON.stringify(jobs[id] ?? {}), `${id} reads \`passed\``).not.toMatch(
+          /needs\.passed/
+        );
     });
 
     it.each(needsPassed.map(([id]) => id))('%s still runs when `passed` is skipped', (id) => {
@@ -545,7 +558,10 @@ describe('the full-ci label', () => {
       const RUN = 'https://github.com/o/r/actions/runs/77';
       const runStep = (job: Job, env: Record<string, string>) => {
         const script = path.join(tmp, 'step.sh');
-        writeFileSync(script, (job.steps ?? []).find((st) => typeof st.run === 'string')?.run ?? '');
+        writeFileSync(
+          script,
+          (job.steps ?? []).find((st) => typeof st.run === 'string')?.run ?? ''
+        );
         writeFileSync(log, '');
         execFileSync('bash', ['-e', script], {
           cwd: path.resolve(HERE, '../..'),

@@ -152,6 +152,7 @@ import { refundBidsForVersions } from '~/server/services/auction.service';
 import { purgeUserAppStorageForAccountWipe } from '~/server/services/apps/user-storage-purge.service';
 import deleteUserImages from '~/server/api-routes/mod/delete-user-images';
 import removeAllContentWebhook from '~/server/api-routes/mod/remove-all-content';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const CLEAN = 1;
 const REPORTED = 2; // named on a pending report
@@ -279,6 +280,7 @@ beforeAll(async () => {
     );
   `);
   await holder.db.exec(imageUseTablesSql);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
   await holder.db.exec(
     readFileSync(
       path.resolve(
@@ -316,7 +318,7 @@ beforeEach(async () => {
   notYetOnReplica = [];
   session.user = { id: 9, isModerator: true, bannedAt: null };
   await holder.db.exec(`
-    TRUNCATE "CsamReport", "Image", "PostText", "BountyBenefactor", "Collection", "ModelVersion",
+    TRUNCATE "CsamReport", "CsamReportListedImage", "Image", "PostText", "BountyBenefactor", "Collection", "ModelVersion",
       "CommentV3", "CommentV3Report", "CommentV3Reaction", "CommentTopic",
       "ModActivity", "BountyUnpaidAward",
       ${[...SEEDED_TABLES, ...QA_DATA].map((t) => `"${t}"`).join(', ')} RESTART IDENTITY;
@@ -915,11 +917,11 @@ describe('/api/mod/remove-all-content', () => {
 });
 
 describe('/api/mod/delete-user-images', () => {
-  const call = async (userId: number, extra: Record<string, string> = {}) => {
+  const call = async (userId: number, extra: Record<string, string> = {}, method = 'POST') => {
     const res = fakeRes();
     await deleteUserImages(
       {
-        method: 'GET',
+        method,
         query: { userId: String(userId), ...extra },
         headers: {},
         cookies: {},
@@ -928,6 +930,12 @@ describe('/api/mod/delete-user-images', () => {
     );
     return res;
   };
+
+  it('refuses GET, deleting nothing', async () => {
+    const res = await call(CLEAN, {}, 'GET');
+    expect(res.statusCode).toBe(405);
+    expect(await remaining(CLEAN)).toEqual(seeded(CLEAN));
+  });
 
   it('deletes the account’s images', async () => {
     const res = await call(CLEAN);

@@ -3,6 +3,7 @@ import {
   IMAGE_USES,
   IMAGE_USES_WITHOUT_RELATION,
 } from '../content-deletion.db';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * DDL for a test database that runs `queueImageDeletes` or the child-safety case: every table they
@@ -51,6 +52,9 @@ export const imageUseTablesSql = [
   `CREATE TABLE IF NOT EXISTS "ItemDefinition" (id serial PRIMARY KEY)`,
   `ALTER TABLE "ItemDefinition" ADD COLUMN IF NOT EXISTS "imageUrl" text`,
   `CREATE TABLE IF NOT EXISTS "ImageCdnShopTakedown" (url text PRIMARY KEY)`,
+  `CREATE TABLE IF NOT EXISTS "ImageCdnHardDelete" (
+    "imageId" int PRIMARY KEY, url text NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS "ModActivity" (id serial PRIMARY KEY)`,
   `ALTER TABLE "ModActivity" ADD COLUMN IF NOT EXISTS "userId" int`,
   `ALTER TABLE "ModActivity" ADD COLUMN IF NOT EXISTS activity text`,
@@ -77,6 +81,7 @@ export const imageUseTablesSql = [
   `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS id int`,
   `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "deletedAt" timestamp(3)`,
   `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "bannedAt" timestamp(3)`,
+  csamReportListingSql(),
 ].join(';\n');
 
 /** DDL for a test database that runs `serverCopyImageSql`: the deal file and review copy tables. */
@@ -102,4 +107,5 @@ export const postModelTablesSql = [
   `ALTER TABLE "Model" ADD COLUMN IF NOT EXISTS poi boolean NOT NULL DEFAULT false`,
   `CREATE TABLE IF NOT EXISTS "CsamReport" (id serial PRIMARY KEY)`,
   `ALTER TABLE "CsamReport" ADD COLUMN IF NOT EXISTS images jsonb`,
+  csamReportListingSql(),
 ].join(';\n');

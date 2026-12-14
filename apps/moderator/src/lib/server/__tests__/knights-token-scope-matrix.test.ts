@@ -4,7 +4,7 @@ import { authenticateWebhookToken } from '$lib/server/webhook-endpoint';
 const KNIGHTS = 'knights-tag-review-token';
 const INBOUND = 'inbound-only-token';
 const saved = { ...process.env };
-const ev = (path: string, token: string, how: 'query' | 'header' = 'query') => {
+const ev = (path: string, token: string, how: 'query' | 'header' = 'header') => {
   const url = new URL(`https://moderator.civitai.com${path}`);
   if (how === 'query') url.searchParams.set('token', token);
   const headers = how === 'header' ? { authorization: `Bearer ${token}` } : undefined;
@@ -53,12 +53,10 @@ describe('KNIGHTS_TAG_REVIEW_TOKEN scope', () => {
       '/api/mod/image-tag-moderate'
     );
   });
-  it('unset knights token: only MOD works on the scoped path', () => {
+  it('unset knights token: nothing is configured on the scoped path', () => {
     delete process.env.KNIGHTS_TAG_REVIEW_TOKEN;
-    expect(status(authenticateWebhookToken(ev('/api/mod/image-tag-moderate', KNIGHTS)))).toBe(401);
-    expect(status(authenticateWebhookToken(ev('/api/mod/image-tag-moderate', INBOUND)))).toBe(
-      'authenticated'
-    );
+    expect(status(authenticateWebhookToken(ev('/api/mod/image-tag-moderate', KNIGHTS)))).toBe(503);
+    expect(status(authenticateWebhookToken(ev('/api/mod/image-tag-moderate', INBOUND)))).toBe(503);
   });
   it('knights token set, MOD unset: other routes fail closed 503, scoped path works', () => {
     delete process.env.MOD_INBOUND_TOKEN;
@@ -67,17 +65,10 @@ describe('KNIGHTS_TAG_REVIEW_TOKEN scope', () => {
       'authenticated'
     );
   });
-  // The order follows main's rule for scoped credentials: a shared value resolves to the narrower class (last-match-wins),
-  // so on the scoped path it attributes to the Knights token, and elsewhere only MOD_INBOUND_TOKEN can match it.
-  it('same value in both: the scoped path attributes to the Knights token, every other path to MOD', () => {
+  // Accepting a shared value under each name would give its holder both scopes.
+  it('same value in both: accepted on neither scope', () => {
     process.env.KNIGHTS_TAG_REVIEW_TOKEN = INBOUND;
-    expect(authenticateWebhookToken(ev('/api/mod/image-tag-moderate', INBOUND))).toEqual({
-      kind: 'authenticated',
-      credential: 'KNIGHTS_TAG_REVIEW_TOKEN',
-    });
-    expect(authenticateWebhookToken(ev('/api/mod/image-moderate', INBOUND))).toEqual({
-      kind: 'authenticated',
-      credential: 'MOD_INBOUND_TOKEN',
-    });
+    expect(status(authenticateWebhookToken(ev('/api/mod/image-tag-moderate', INBOUND)))).toBe(503);
+    expect(status(authenticateWebhookToken(ev('/api/mod/image-moderate', INBOUND)))).toBe(503);
   });
 });

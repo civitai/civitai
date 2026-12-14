@@ -3,7 +3,7 @@
 One JSON file per request shape: `as-posts/` for `image.getImagesAsPostsInfinite`, `infinite/` for
 `image.getInfinite`, `v1-images/` for `GET /api/v1/images`, `model-getall/` for `model.getAll`,
 `v1-models/` for `GET /api/v1/models` and `/api/v1/models/[id]` (that directory has its own format and
-harness: see "v1-models" below), and `metrics/populate.json` for the image metric-hash miss path
+harness: see "v1-models" below), `v1-model-versions/visibility.json` for `GET /api/v1/model-versions/[id]`'s caller x version visibility (written by `gen-v1-model-versions.mjs`, its `expect` required of the real handler by the app's `private-visibility.test.ts` and of feed-go by `internal/v1models/modelversion_golden_test.go`), and `metrics/populate.json` for the image metric-hash miss path
 (see "metrics" below).
 `internal/server/golden_test.go` loads every file, builds a real `*Server`
 over in-memory fakes (`internal/testkit`) holding exactly what the fixture records, computes the
@@ -122,14 +122,18 @@ and be joined in every keyset branch). `spec.addons` replaces the system-redis a
 middleware, the addons, the .com face, the viewer image filter, the minor content rule, metric
 privacy, `isGenerationEligible`, the gate rule schema and its helpers, `superjson`) and transcribes
 the orchestration that reads the database and the caches. Its own format: `request` (the raw input,
-the viewer, the domain cap), `config` (the coverage and promotions mirrors), `world` (the source
-model, the association rows, the approved promotion count, the page-query rows and the image-query
-rows Node's queries returned, the model-data cache entries, the users, the gallery settings, the
-privacy defaults and memberships, the hidden-preferences ids, the stored gate rules, the addons),
-`binds` (the model ids and level Node bound on the page query, the version ids of the image read) and
-`expect` (`envelope` or `fallback`). `internal/modelfeed/assoc_golden_test.go` runs each through
-`ParseAssociated` and `ServeAssociated` over fakes holding that world (the real hidden-preferences
-and gate-rule readers over in-memory Redis), requires the binds, and compares with `shadow.Compare`.
+the viewer, the domain cap, whether the host is green), `config` (the coverage and promotions mirrors,
+the viewer's `wildcards` flag: true, false or `unknown`), `world` (the source model, the association
+rows, the approved promotion count, the page-query rows and the image-query rows Node's queries
+returned, the model-data cache entries, the users, the gallery settings, the privacy defaults and
+memberships, the hidden-preferences ids, the stored gate rules, the WildcardSet rows, the addons),
+`binds` (the model ids and level Node bound on the page query, the version ids of the image read, the
+Wildcards versions and sfwOnly of the wildcard-set read) and `expect` (`envelope` or `fallback`).
+`internal/modelfeed/assoc_golden_test.go` runs each through `ParseAssociated` and `ServeAssociated` over
+fakes holding that world (the real hidden-preferences and gate-rule readers over in-memory Redis, the
+real wildcard-set reader over the world's rows), requires the binds, and compares with
+`shadow.Compare`. It also writes each served fixture's devalue body to `devalue/model-assoc/`
+(devalue-body.mjs), which `TestAssocGoldenDevalue` requires byte for byte.
 
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-assoc.mjs   # model-assoc/
@@ -328,10 +332,11 @@ feed-go is fixed.
 `site-search-refusal/refused.json` is the Node app's answer on the SFW site to a site search its
 profanity check refuses: the `request`, the `status` (422), the handler's own `cacheControl` and the
 exact `body` text. Written by hand from `src/pages/api/search/[...path].ts` and held to the real
-handler (verdict profane, and a clean control) by `src/server/__tests__/feed-go-site-search.golden.test.ts`.
-`internal/server/sitesearch_profanity_answer_test.go` requires feed-go's answer with
-`FEED_GO_SEARCH_SERVE_PROFANITY` on to be the same status and bytes. When the Node test fails, correct
-the file from the app's answer, never from feed-go's.
+handler (verdict profane, and a clean control) by `src/server/__tests__/feed-go-site-search.golden.test.ts`
+until the Node implementation of the route was deleted (DESIGN.md §20.3): the file is now a frozen
+record of Node's answer. `internal/server/sitesearch_profanity_answer_test.go` requires feed-go's answer
+with `FEED_GO_SEARCH_SERVE_PROFANITY` on to be the same status and bytes. Never correct the file from
+feed-go's answer.
 
 ## `site-search/`
 
@@ -343,15 +348,25 @@ user's `id`, `isModerator`, `browsingLevel`, `showNsfw`; null when signed out), 
 (the exact text Node writes), or `fallback` (the reason feed-go's public route must hand the
 request back with; the harness runs those fixtures as the public route) and
 `nodeStatus` (what Node then answers). Written by hand from the Node code; held to the real handler by
-`src/server/__tests__/feed-go-site-search.golden.test.ts`, whose failure prints `GOLDEN-ACTUAL` — set a
-fixture's expectation from that output only. `internal/server/sitesearch_golden_test.go` runs feed-go
-over the same files. Upstream bodies are written in `JSON.stringify`'s form, so the bytes compare equal.
+`src/server/__tests__/feed-go-site-search.golden.test.ts` until the Node implementation of the route was
+deleted (DESIGN.md §20.3): the fixtures are now a frozen record of Node's answers, never to be
+re-derived from feed-go's. `internal/server/sitesearch_golden_test.go` runs feed-go over the same files. Upstream bodies are written in `JSON.stringify`'s form, so the bytes compare equal.
+
+## `site-search-unknown-key/`
+
+`answers.json`: `POST /api/search/*` with an API key that has no ApiKey row (DESIGN.md §18.7). Each
+case runs the signed-out request of a `site-search/` fixture with the case's headers and pins Node's
+status, headers and body. Held to the real Node route (wrapper and session layer, only the key lookup
+faked) by `src/server/__tests__/feed-go-site-search.golden.test.ts` until the Node implementation of
+the route was deleted (DESIGN.md §20.3): the file is now a frozen record of Node's answers, never to be
+re-derived from feed-go's. `internal/server/sitesearch_unknown_key_test.go` holds feed-go to it.
 
 ## `home-block/`
 
 `homeBlock.getHomeBlock` on the shared-cache hit (DESIGN.md §21): one file per block (a Feed, a
 Leaderboard, a FeaturedModelVersion, a FeaturedCollections and a system Collection block, and a user's
-clone of the Feed and of the Collection block, each with Dates), holding the request (`host`, the raw `input`), the HomeBlock row (`db.homeBlock`, its
+clone of the Feed and of the Collection block, and three CosmeticShop blocks: an empty section, an empty
+section marked `random`, and a section with items that does not rotate, each with Dates), holding the request (`host`, the raw `input`), the HomeBlock row (`db.homeBlock`, its
 `metadata` as the text Postgres prints for the jsonb), the one cache entry (`redis`: its key, the
 msgpackr bytes as base64 and the readable `value`) and Node's answer (`expect`: status, every
 response header, the body); a clone's file also holds `now` and `systemRedis`, the system-metadata
@@ -593,6 +608,10 @@ read's connection and the cache cluster (the builder's fetch for this cache is t
 script's header). `src/server/__tests__/feed-go-user-creator.test.ts` runs both again through the real
 cache builder over the shared redis mock. `internal/server/usercreator_golden_test.go` holds feed-go to
 the hit's bytes from the same entry, and to the named hand-back for the moderator and username cases.
+The fill is recorded too (`fill.packed`: the entry's bytes at the file's `cachedAt`; `fill.superjsonBody`
+and `fill.devalueBody`: Node's answer to the miss; `cache`: the real `createUserCreatorCache` options),
+and `internal/server/usercreator_fill_test.go` holds feed-go's own fill (DESIGN.md §26.6) to the
+statements, bodies and entry bytes, and its username lookup to the username cases.
 The `signed-out` case (no session, the model page's `{ id }` input) is the page prefetch the SSR serve
 endpoint serves (DESIGN.md §26.5) and the public route hands back; its answer is the same as a signed-in
 viewer's, which the generator records rather than assumes.

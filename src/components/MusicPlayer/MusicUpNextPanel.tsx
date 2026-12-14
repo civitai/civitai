@@ -64,7 +64,8 @@ function upNextSummary(tracks: MusicTrack[]) {
   if (!tracks.length) return null;
   const seconds = tracks.reduce((sum, t) => sum + (t.durationSec || 0), 0);
   const minutes = Math.max(1, Math.round(seconds / 60));
-  return `${tracks.length} ${tracks.length === 1 ? 'song' : 'songs'} · ${minutes} min`;
+  // "up next", not "songs": the playing song sits above the list and is not counted.
+  return `${tracks.length} up next · ${minutes} min`;
 }
 
 type DropHint = { id: UniqueIdentifier; side: 'before' | 'after' } | null;

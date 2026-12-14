@@ -40,7 +40,7 @@ import {
 } from '@/vector-sync/eligibility';
 import type { ModelStamp, VectorPoint } from '@/vector-sync/qdrant';
 import type { ImagePayload } from '@/vector-sync/source';
-import { reconcile } from '@/vector-sync/reconcile';
+import { EXTRA_READ_CAP, reconcile } from '@/vector-sync/reconcile';
 import { syncImageIds } from '@/vector-sync/sync';
 
 function imageRow(id: number, patch: Partial<ImageRow> = {}): ImageRow {
@@ -1566,21 +1566,27 @@ describe('backfill lease', () => {
   });
 });
 
+/** FakePg that also answers reconcile's eligible-id query; `stale` ids are left out of it. */
+function reconcilePg(rows: ImageRow[], stale: number[] = []) {
+  const pg = new FakePg().put(...rows);
+  const base = pg.query;
+  pg.query = (async (sql: string, params: unknown[]) => {
+    if (sql.startsWith('SELECT i.id FROM "Image" i WHERE i.id >= $1')) {
+      const [lo, hi] = params as number[];
+      return {
+        rows: [...pg.images.values()]
+          .filter((r) => r.id >= lo && r.id < hi && isEligible(r) && !stale.includes(r.id))
+          .map((r) => ({ id: r.id })),
+      };
+    }
+    return base(sql, params);
+  }) as FakePg['query'];
+  return pg;
+}
+
 describe('reconcile', () => {
   test('embeds eligible ids missing from Qdrant and deletes points that are no longer eligible', async () => {
-    const pg = new FakePg().put(imageRow(1), imageRow(2), imageRow(3, { minor: true }));
-    const base = pg.query;
-    pg.query = (async (sql: string, params: unknown[]) => {
-      if (sql.startsWith('SELECT i.id FROM "Image" i WHERE i.id >= $1')) {
-        const [lo, hi] = params as number[];
-        return {
-          rows: [...pg.images.values()]
-            .filter((r) => r.id >= lo && r.id < hi && isEligible(r))
-            .map((r) => ({ id: r.id })),
-        };
-      }
-      return base(sql, params);
-    }) as FakePg['query'];
+    const pg = reconcilePg([imageRow(1), imageRow(2), imageRow(3, { minor: true })]);
     const store = new FakeStore();
     store.points.set(2, { vector: [2], payload: {} as ImagePayload });
     store.points.set(3, { vector: [3], payload: {} as ImagePayload });
@@ -1588,6 +1594,111 @@ describe('reconcile', () => {
     const result = await reconcile({ from: 0, to: 10, bucket: 5 }, deps(pg, store));
     expect([...store.points.keys()].sort()).toEqual([1, 2]);
     expect(result).toMatchObject({ buckets: 2, drifted: 1, missing: 1, extra: 1 });
+  });
+
+  // Extra points: 3-6 fail a rule, 7 has no row, 8 is eligible but missing from the stale id read.
+  const driftRows = () => [
+    imageRow(1),
+    imageRow(2),
+    imageRow(3, { minor: true }),
+    imageRow(4, { acceptableMinor: true }),
+    imageRow(5, { poi: true }),
+    imageRow(6, { minor: true }),
+    imageRow(8),
+  ];
+  const driftStore = () => {
+    const store = new FakeStore();
+    for (const id of [2, 3, 4, 5, 6, 7, 8])
+      store.points.set(id, { vector: [id], payload: {} as ImagePayload });
+    return store;
+  };
+
+  test('a dry run splits extra ids by the rule they fail, with sample ids, and writes nothing', async () => {
+    const pg = reconcilePg(driftRows(), [8]);
+    const store = driftStore();
+    const info = vi.spyOn(logger, 'info');
+    try {
+      const result = await reconcile(
+        { from: 0, to: 10, bucket: 10 },
+        { ...deps(pg, store), dryRun: true }
+      );
+      expect(result.extra).toBe(6);
+      expect(result.extraByRule).toEqual({
+        minor: 2,
+        acceptableMinor: 1,
+        poi: 1,
+        'no-row': 1,
+        'passes-rules': 1,
+      });
+      const bucket = info.mock.calls.find(
+        ([, msg]) => msg === 'vector-reconcile: bucket'
+      )?.[0] as unknown as Record<string, unknown>;
+      expect(bucket.extraSample).toEqual([
+        [3, 'minor'],
+        [4, 'acceptableMinor'],
+        [5, 'poi'],
+      ]);
+      expect(Object.keys(bucket).sort()).toEqual(
+        [
+          'extra',
+          'extraByRule',
+          'extraSample',
+          'hi',
+          'lo',
+          'missing',
+          'ms',
+          'postgres',
+          'qdrant',
+        ].sort()
+      );
+    } finally {
+      info.mockRestore();
+    }
+    expect(store.deletes).toEqual([]);
+    expect(store.points.size).toBe(7);
+  });
+
+  test('a dry run reads at most EXTRA_READ_CAP extra rows per bucket and counts the rest unread', async () => {
+    const pg = reconcilePg([]);
+    const store = new FakeStore();
+    for (let id = 1; id <= EXTRA_READ_CAP + 3; id++)
+      store.points.set(id, { vector: [id], payload: {} as ImagePayload });
+    const reads: number[] = [];
+    const base = pg.query;
+    pg.query = (async (sql: string, params: unknown[]) => {
+      if (sql.includes('i.id = ANY')) reads.push((params[0] as number[]).length);
+      return base(sql, params);
+    }) as FakePg['query'];
+
+    const result = await reconcile(
+      { from: 0, to: EXTRA_READ_CAP + 10, bucket: EXTRA_READ_CAP + 10 },
+      { ...deps(pg, store), dryRun: true }
+    );
+    expect(reads).toEqual([EXTRA_READ_CAP]);
+    expect(result.extraByRule).toEqual({ 'no-row': EXTRA_READ_CAP, unread: 3 });
+  });
+
+  // Decision (lead, 2026-12-08): the split is dry-run only. A write run must keep deleting exactly
+  // as before and log no split; do not move explainExtra out of the dry-run branch.
+  test('a write run is unchanged by the dry-run split: it deletes the same points and logs no split', async () => {
+    const pg = reconcilePg(driftRows(), [8]);
+    const store = driftStore();
+    const info = vi.spyOn(logger, 'info');
+    try {
+      const result = await reconcile({ from: 0, to: 10, bucket: 10 }, deps(pg, store));
+      expect(result.extraByRule).toEqual({});
+      const bucket = info.mock.calls.find(
+        ([, msg]) => msg === 'vector-reconcile: bucket'
+      )?.[0] as unknown as Record<string, unknown>;
+      expect(bucket).toBeDefined();
+      expect(bucket).not.toHaveProperty('extraByRule');
+      expect(bucket).not.toHaveProperty('extraSample');
+    } finally {
+      info.mockRestore();
+    }
+    // syncImageIds' own row reads, measured before the split existed; an explain read makes 3.
+    expect(pg.queries.filter((q) => q.includes('i.id = ANY'))).toHaveLength(2);
+    expect([...store.points.keys()].sort((a, b) => a - b)).toEqual([1, 2, 8]);
   });
 });
 

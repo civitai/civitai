@@ -24,5 +24,7 @@ export const load: LayoutServerLoad = async ({ locals }) => ({
   elementsUi: locals.devPreview
     ? true
     : (await allowedModelFlags(locals.user, [ELEMENTS_UI_FLAG_KEY])).length > 0,
+  // Only the dev-login preview fetches stand-in samples directly (HostContext.config.devPreview).
+  devPreview: !!locals.devPreview,
   userId: locals.user.id,
 });

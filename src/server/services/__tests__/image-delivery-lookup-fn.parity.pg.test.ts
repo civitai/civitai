@@ -36,9 +36,15 @@ const ROLE = {
   noUsage: 'idl_fn_parity_no_usage', // EXECUTE only
 } as const;
 
-const MIGRATION = resolve(
-  __dirname,
-  '../../../../packages/civitai-db-schema/prisma/migrations/20261106120000_image_delivery_lookup_fn/migration.sql'
+// Every migration that defines the function, in the order they are applied.
+const MIGRATIONS = [
+  '20261106120000_image_delivery_lookup_fn',
+  '20280111120000_image_delivery_lookup_audio_meta_shown',
+].map((name) =>
+  resolve(
+    __dirname,
+    `../../../../packages/civitai-db-schema/prisma/migrations/${name}/migration.sql`
+  )
 );
 
 const databaseUrl = (url: string) => {
@@ -70,6 +76,8 @@ const UPPER_HEX = 'ABCDEF12-3456-4789-ABCD-EF0123456789';
 const LOWER_HEX = UPPER_HEX.toLowerCase();
 const MIXED_HEX = 'Abcdef12-3456-4789-abcd-ef0123456789';
 const MISSING = 'parity/missing.jpeg';
+const HIDDEN_SONG = 'parity/hidden-song.mp3';
+const GONE_HIDDEN_SONG = 'parity/gone-hidden-song.mp3';
 
 // Inserted in this order; with no index on url, that is the scan order a missing ORDER BY returns.
 const ROWS: Row[] = [
@@ -177,11 +185,29 @@ const ROWS: Row[] = [
     mimeType: 'video/webm',
     ingestion: 'Scanned',
   },
+  {
+    id: 9314,
+    url: HIDDEN_SONG,
+    hideMeta: true,
+    type: 'audio',
+    mimeType: 'audio/mpeg',
+    ingestion: 'Scanned',
+  },
+  {
+    id: 9315,
+    url: GONE_HIDDEN_SONG,
+    hideMeta: true,
+    type: 'audio',
+    mimeType: 'audio/mpeg',
+    ingestion: 'NotFound',
+  },
 ];
 
 const rowById = (id: number) => {
   const { ingestion: _, ...row } = ROWS.find((r) => r.id === id)!;
-  return row;
+  // A song's metadata is never hidden from the delivery path: the cacher cannot strip it from audio,
+  // and a hidden song would not play. The app still hides the prompt.
+  return row.type === 'audio' ? { ...row, hideMeta: false } : row;
 };
 
 const MEDIA_TYPES = ['image', 'video', 'audio'];
@@ -257,7 +283,7 @@ describe.skipIf(!adminUrl)(
           );
 
         await setup.query(`SET ROLE "${ROLE.owner}"`);
-        await setup.query(readFileSync(MIGRATION, 'utf8'));
+        for (const migration of MIGRATIONS) await setup.query(readFileSync(migration, 'utf8'));
         await setup.query('RESET ROLE');
         await setup.query(`
         GRANT EXECUTE ON FUNCTION public.image_delivery_lookup(text) TO "${ROLE.caller}", "${ROLE.noUsage}";
@@ -295,6 +321,8 @@ describe.skipIf(!adminUrl)(
         ['an uppercase-hex url matches only itself', UPPER_HEX, 9312],
         ['its lowercase twin matches only itself', LOWER_HEX, 9313],
         ['a mixed-case spelling of both matches neither', MIXED_HEX, null],
+        ['a song with its prompt hidden reports its metadata shown', HIDDEN_SONG, 9314],
+        ['a gone song with its prompt hidden: left out, as a shown one is', GONE_HIDDEN_SONG, null],
         ['no row for the url', MISSING, null],
         ['an empty url', '', null],
       ])('%s', async (_, url, id) => {
@@ -354,11 +382,13 @@ describe.skipIf(!adminUrl)(
 
           await client.query('BEGIN');
           await client.query('DROP FUNCTION public.image_delivery_lookup(text)');
-          await client.query('SAVEPOINT before_apply');
-          await expect(client.query(readFileSync(MIGRATION, 'utf8'))).rejects.toThrow(
-            'apply as the owner of "Image" (SET ROLE <owner>), not a superuser'
-          );
-          await client.query('ROLLBACK TO SAVEPOINT before_apply');
+          for (const migration of MIGRATIONS) {
+            await client.query('SAVEPOINT before_apply');
+            await expect(client.query(readFileSync(migration, 'utf8'))).rejects.toThrow(
+              'apply as the owner of "Image" (SET ROLE <owner>), not a superuser'
+            );
+            await client.query('ROLLBACK TO SAVEPOINT before_apply');
+          }
           const [fn] = (
             await client.query(
               `SELECT to_regprocedure('public.image_delivery_lookup(text)') IS NULL AS absent`

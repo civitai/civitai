@@ -1,7 +1,10 @@
 package generationdata
 
 import (
+	"strings"
+
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/jskeys"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -33,8 +36,11 @@ const (
 	kindStrings
 	// kindExtra: `extra`, an object that is undefined whenever it does not parse (.catch(undefined)).
 	kindExtra
-	// kindHandedBack: comfy and external, handed back before the parse.
+	// kindHandedBack: external, handed back before the parse.
 	kindHandedBack
+	// kindComfy: comfy (parseComfy), read only with the comfy port on (readMeta hands it back before
+	// the parse otherwise).
+	kindComfy
 )
 
 // fieldKind is a nested object field's type.
@@ -78,7 +84,7 @@ var metaShape = []shapeKey{
 	}},
 	{key: "clipSkip", kind: kindNumber},
 	{key: "Clip skip", kind: kindNumber},
-	{key: "comfy", kind: kindHandedBack},
+	{key: "comfy", kind: kindComfy},
 	{key: "external", kind: kindHandedBack},
 	{key: "effects", kind: kindAnyRecord},
 	{key: "engine", kind: kindString},
@@ -231,6 +237,8 @@ func parseShapeValue(s shapeKey, v any) (any, error) {
 		return po, nil
 	case kindHandedBack:
 		return nil, badMeta(s.key)
+	case kindComfy:
+		return parseComfy(v)
 	}
 	return nil, badMeta(s.key)
 }
@@ -275,6 +283,75 @@ func parseObject(o superjson.Object, fields []objectField) (superjson.Object, bo
 		out = append(out, superjson.Field{Key: f.key, Val: v})
 	}
 	return out, true
+}
+
+// parseComfy is imageMetaOutput's `comfy`: z.preprocess (a string has its first `"workflow": undefined`
+// replaced by `"workflow": {}` and its first `[NaN]` by `[]`, then JSON.parse), then
+// comfyMetaSchema.optional(): z.object({prompt: z.looseObject({}), workflow: z.looseObject({nodes:
+// z.looseObject({}).array().optional()})}).partial(), which strips every other key. Output keys come in
+// shape order (prompt, workflow; in workflow nodes first, then its other keys), in JS own-key order.
+// ReasonComfy where the parse is not modelled: a string JSON.parse would reject here (Node's preprocess
+// then reads {}, which this port does not claim to agree with), and every value the schema refuses
+// (null, a non-object, a prompt or workflow that is not an object, nodes that are not a list of
+// objects), which fails the whole meta parse in Node.
+func parseComfy(v any) (any, error) {
+	c := v
+	if s, ok := v.(string); ok {
+		s = strings.Replace(s, `"workflow": undefined`, `"workflow": {}`, 1)
+		s = strings.Replace(s, "[NaN]", "[]", 1)
+		p, err := parseJS([]byte(s))
+		if err != nil {
+			return nil, fallback.Newf(ReasonComfy, "unparsed: %v", err)
+		}
+		c = p
+	}
+	o, ok := c.(superjson.Object)
+	if !ok {
+		return nil, fallback.Newf(ReasonComfy, "a %T", c)
+	}
+	out := make(superjson.Object, 0, 2)
+	if p, ok := o.Get("prompt"); ok {
+		po, ok := p.(superjson.Object)
+		if !ok {
+			return nil, fallback.Newf(ReasonComfy, "prompt is a %T", p)
+		}
+		out = append(out, superjson.Field{Key: "prompt", Val: jsKeys(cloneObject(po))})
+	}
+	if w, ok := o.Get("workflow"); ok {
+		wo, ok := w.(superjson.Object)
+		if !ok {
+			return nil, fallback.Newf(ReasonComfy, "workflow is a %T", w)
+		}
+		wf := make(superjson.Object, 0, len(wo))
+		if n, ok := wo.Get("nodes"); ok {
+			list, ok := n.([]any)
+			if !ok {
+				return nil, fallback.Newf(ReasonComfy, "nodes is a %T", n)
+			}
+			nodes := make([]any, len(list))
+			for i, item := range list {
+				no, ok := item.(superjson.Object)
+				if !ok {
+					return nil, fallback.Newf(ReasonComfy, "a node is a %T", item)
+				}
+				nodes[i] = jsKeys(cloneObject(no))
+			}
+			wf = append(wf, superjson.Field{Key: "nodes", Val: nodes})
+		}
+		for _, f := range wo {
+			if f.Key != "nodes" {
+				wf = append(wf, f)
+			}
+		}
+		out = append(out, superjson.Field{Key: "workflow", Val: jsKeys(wf)})
+	}
+	return out, nil
+}
+
+// jsKeys is o in JS own-key order (array-index keys first, ascending), as a new object built by
+// assignment holds them.
+func jsKeys(o superjson.Object) superjson.Object {
+	return jskeys.Order(o, func(f superjson.Field) string { return f.Key })
 }
 
 func cloneObject(o superjson.Object) superjson.Object {

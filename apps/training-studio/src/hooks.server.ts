@@ -1,13 +1,15 @@
-import type { Handle } from '@sveltejs/kit';
-import { dev } from '$app/environment';
+import type { Handle, ServerInit } from '@sveltejs/kit';
+import { building, dev } from '$app/environment';
 import {
   isNavigationRequest,
+  spokeForbiddenResponse,
   spokeReauthResponse,
+  spokeSwitchAccountUrl,
   spokeUnavailableResponse,
   withSetCookies,
   type SessionUser,
 } from '@civitai/auth';
-import { guard } from '$lib/server/auth';
+import { guard, isRevoked } from '$lib/server/auth';
 import { isTrainingStudioAllowed } from '$lib/server/flipt';
 import { EMBED_FORWARDED_PATHS, mainAppAllowsEmbed } from '$lib/server/main-app-access';
 
@@ -17,11 +19,17 @@ import { EMBED_FORWARDED_PATHS, mainAppAllowsEmbed } from '$lib/server/main-app-
 const DEV_LOGIN = dev && process.env.TRAINING_STUDIO_DEV_LOGIN !== '0';
 const DEV_USER = { id: 0, username: 'dev-preview' } as unknown as SessionUser;
 
+// The dev login never reads the session store.
+export const init: ServerInit = async () => {
+  if (!building && !DEV_LOGIN) await isRevoked.warm();
+};
+
 // AUTH ADAPTER — read the Cookie header → ask the shared spoke guard → act. The guard's decision logic is
 // framework-agnostic (@civitai/auth `createSpokeGuard`); only this hook is SvelteKit-specific.
 //
 //   login     → no valid session → redirect to this app's /api/auth/authorize, returning here afterward
-//   forbidden → signed in but fails `require` → redirect to civitai.com (not a 403 — re-login can't help)
+//   forbidden → signed in but fails `require` → a page load gets "<user> can't use Training Studio" with
+//               Switch account; anything else is redirected to civitai.com
 //   ok        → authenticated user → populate locals.user and continue
 //
 // Public paths that must resolve without a session — the brand favicon (also prerendered at build, where
@@ -36,9 +44,9 @@ const PUBLIC_PATHS = new Set([
 const FORBIDDEN_REDIRECT = 'https://civitai.com';
 
 // A signed-in user who isn't in the closed-beta segment (see `isTrainingStudioAllowed`) gets this instead
-// of the app — a plain page, not a redirect, since re-login can't help. Self-contained (the hook runs
-// before SvelteKit rendering).
-const closedBetaPage = () =>
+// of the app, with a way to switch to another account. Self-contained (the hook runs before SvelteKit
+// rendering).
+const closedBetaPage = (switchUrl: string) =>
   new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -59,7 +67,8 @@ const closedBetaPage = () =>
   <span class="badge">Closed beta</span>
   <h1>Training Studio isn't open yet</h1>
   <p>It's currently in a closed beta. Your account isn't in the beta group yet.</p>
-  <p style="margin-top:1rem"><a href="https://civitai.com">← Back to Civitai</a></p>
+  <p style="margin-top:1rem"><a href="${switchUrl.replaceAll('&', '&amp;')}">Switch account</a> ·
+    <a href="https://civitai.com">Back to Civitai</a></p>
 </div></body></html>`,
     { status: 403, headers: { 'content-type': 'text/html; charset=utf-8' } }
   );
@@ -83,7 +92,11 @@ export const handle: Handle = async ({ event, resolve }) => {
   }
   if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
   if (result.status === 'forbidden') {
-    return new Response(null, { status: 303, headers: { location: FORBIDDEN_REDIRECT } });
+    return spokeForbiddenResponse(event.request, {
+      appName: 'Training Studio',
+      username: result.user.username,
+      backUrl: FORBIDDEN_REDIRECT,
+    });
   }
 
   // Closed-beta gate (Flipt): a signed-in user outside the segment can't use the app. Moderators always
@@ -97,7 +110,7 @@ export const handle: Handle = async ({ event, resolve }) => {
       (await mainAppAllowsEmbed(cookie, result.user.id))
     )
   ) {
-    return withSetCookies(closedBetaPage(), result.setCookies);
+    return withSetCookies(closedBetaPage(spokeSwitchAccountUrl(event.url.href)), result.setCookies);
   }
 
   event.locals.user = result.user;

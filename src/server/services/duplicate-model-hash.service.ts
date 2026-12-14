@@ -5,6 +5,7 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import { unpublishModelById } from '~/server/services/model.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
+import { weightsLockedSql } from '~/server/utils/weights-locked-sql';
 import { primaryModelFileTypes } from '~/utils/file-display-helpers';
 import type { ModelFileType } from '~/server/common/constants';
 import type { ModelStatus } from '~/shared/utils/prisma/enums';
@@ -29,6 +30,7 @@ export type CrossOwnerDuplicate = {
   originalVersionId: number;
   originalUserId: number;
   originalFileId: number;
+  originalWeightsLocked: boolean;
   ownerCount: number;
   earliestHolderUserId: number;
   earliestHolderFileId: number;
@@ -103,6 +105,7 @@ export async function findCrossOwnerDuplicate({
       ov.id "originalVersionId",
       om."userId" "originalUserId",
       o.id "originalFileId",
+      ${weightsLockedSql('ov')} "originalWeightsLocked",
       (
         SELECT min(f.id)
         FROM "ModelFileHash" h
@@ -162,7 +165,11 @@ export async function findCrossOwnerDuplicate({
 }
 
 export function duplicateHashMessage(match: CrossOwnerDuplicate) {
-  return `This model contains a file identical to one in another creator's model (/models/${match.originalModelId}?modelVersionId=${match.originalVersionId}). Re-uploading another creator's files is not allowed.`;
+  // A weights-locked version's hashes must not resolve to it, so its link is left out.
+  const where = match.originalWeightsLocked
+    ? ''
+    : ` (/models/${match.originalModelId}?modelVersionId=${match.originalVersionId})`;
+  return `This model contains a file identical to one in another creator's model${where}. Re-uploading another creator's files is not allowed.`;
 }
 
 // Axiom: name 'duplicate-model-hash'. message is the outcome: 'unpublished' / 'blocked' (flag on),

@@ -34,7 +34,6 @@ vi.mock('~/server/services/image.service', async (importOriginal) => ({
 // The real withhold check; the gallery hold and settings are other suites' concern.
 vi.mock('~/server/services/model.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModelService>()),
-  getGallerySettingsByModelId: async () => null,
   getHeldGalleryLevel: async () => undefined,
   getHeldLevelsByPost: async () => new Map(),
 }));
@@ -61,15 +60,10 @@ vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => {
         : actual.getDbWithoutLag(...args),
   };
 });
-vi.mock('~/server/services/promotion.service', () => ({
-  getSponsoredGalleryPost: async () => undefined,
-}));
 
-const {
-  getInfiniteImagesHandler,
-  getImagesAsPostsInfiniteHandler,
-  getImagesForModelVersionHandler,
-} = await import('~/server/controllers/image.controller');
+const { getInfiniteImagesHandler, getImagesForModelVersionHandler } = await import(
+  '~/server/controllers/image.controller'
+);
 const { getPostsInfiniteHandler } = await import('~/server/controllers/post.controller');
 const { isModelGalleryWithheld } = await import('~/server/services/model.service');
 
@@ -135,14 +129,6 @@ const surfaces = [
     (user?: User, subject?: unknown, versionId = 10) =>
       getInfiniteImagesHandler({
         input: feedInput({ reviewId: versionId / 10 }),
-        ctx: ctx(user, subject),
-      }).then((result) => result.items),
-  ],
-  [
-    'image.getImagesAsPostsInfinite',
-    (user?: User, subject?: unknown, versionId = 10) =>
-      getImagesAsPostsInfiniteHandler({
-        input: feedInput({ modelId: versionId / 10, modelVersionId: versionId }),
         ctx: ctx(user, subject),
       }).then((result) => result.items),
   ],
@@ -319,16 +305,6 @@ describe('a request listing posts, some withheld from the viewer', () => {
       'image.getInfinite',
       async (postIds: number[], user?: User, subject?: unknown, cursor?: number) => {
         await getInfiniteImagesHandler({
-          input: feedInput({ postIds, cursor }),
-          ctx: ctx(user, subject),
-        });
-        return (fetches.mock.calls as unknown as [Page][]).map(([q]) => q);
-      },
-    ],
-    [
-      'image.getImagesAsPostsInfinite',
-      async (postIds: number[], user?: User, subject?: unknown, cursor?: number) => {
-        await getImagesAsPostsInfiniteHandler({
           input: feedInput({ postIds, cursor }),
           ctx: ctx(user, subject),
         });

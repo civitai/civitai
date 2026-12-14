@@ -5,7 +5,7 @@ import { webhookProcessors } from '~/server/webhooks/utils.webhooks';
 import { buildWebhookRequest, createWebhookDeliverer } from '~/server/webhooks/deliver-webhook';
 import type { Task } from '~/server/utils/concurrency-helpers';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
-import { safeRequest } from '~/server/utils/safe-fetch';
+import { safeRequest } from '@civitai/shared/safe-fetch';
 
 export const sendWebhooksJob = createJob('send-webhooks', '*/1 * * * *', async () => {
   const [lastSent, setLastSent] = await getJobDate('last-sent-webhooks');

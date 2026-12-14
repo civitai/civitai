@@ -27,6 +27,7 @@ import { ArticleProcessing } from '~/components/Article/ArticleProcessing';
 import { Page } from '~/components/AppLayout/Page';
 import { ArticleContextMenu } from '~/components/Article/ArticleContextMenu';
 import { ArticleDetailComments } from '~/components/Article/Detail/ArticleDetailComments';
+import { ModeratorContentImages } from '~/components/Article/ModeratorContentImages';
 import { ArticleScanStatus } from '~/components/Article/ArticleScanStatus';
 import { useArticleScanStatus } from '~/hooks/useArticleScanStatus';
 import {
@@ -291,11 +292,11 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
   const tags = article.tags.filter((tag) => !tag.isCategory);
 
   const actionButtons = (
-    <Group gap={4} align="center" wrap="nowrap">
+    <Group gap={4} align="center" wrap="nowrap" style={{ flexShrink: 0 }}>
       <InteractiveTipBuzzButton toUserId={article.user.id} entityType="Article" entityId={id}>
         <IconBadge
           radius="sm"
-          style={{ cursor: 'pointer' }}
+          style={{ cursor: 'pointer', flexShrink: 0 }}
           color="gray"
           size="lg"
           h={28}
@@ -322,7 +323,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
                     style={{ fill: isFavorite ? theme.colors.gray[2] : undefined }}
                   />
                 }
-                style={{ cursor: 'pointer' }}
+                style={{ cursor: 'pointer', flexShrink: 0 }}
                 onClick={() => toggle(ArticleEngagementType.Favorite)}
               >
                 <Text className={classes.badgeText}>
@@ -386,7 +387,12 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
         <Title fw="bold" className={classes.title} order={1}>
           {article.title}
         </Title>
-        <Group align="center" className={classes.titleWrapper} wrap="nowrap">
+        <Group
+          align="center"
+          className={classes.titleWrapper}
+          wrap="nowrap"
+          style={{ flexShrink: 0 }}
+        >
           {!mobile && actionButtons}
           <ArticleContextMenu article={article} />
         </Group>
@@ -487,6 +493,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
           onComplete={() => queryUtils.article.getById.invalidate({ id: article.id })}
         />
       )}
+      <ModeratorContentImages images={article.moderatorContentImages} isModerator={isModerator} />
       <OwnerRatingControls entityType="Article" entityId={article.id} isOwner={!!isActualOwner} />
       {article.status === ArticleStatus.Published && (
         <FirstPublishCard

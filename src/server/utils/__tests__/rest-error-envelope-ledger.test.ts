@@ -353,7 +353,6 @@ const KNOWN_UNFIXED_SAME_CLASS: string[] = [
   // silently just because this ledger stops looking at it.
   'admin/huggingface-import.ts',
   'admin/temp/clamp-publishedat-bumps.ts',
-  'admin/temp/migrate-article-images.ts',
   'admin/test.ts',
   'admin/update-freshdesk-customer.ts',
   'mod/csam-upload.ts',
@@ -368,15 +367,10 @@ const KNOWN_UNFIXED_SAME_CLASS: string[] = [
   // `{ error: FEEDBACK_CAPTURE_OWNER_REFUSAL }`, a string constant we wrote; no caught error object.
   'mod/remove-images.ts',
   'mod/reprocess-buzz-purchases.ts',
-  'mod/reprocess-order.ts',
   'mod/resource-training-v2.ts',
   'mod/scanner-policies/export-dataset.ts',
   'mod/withdraw-from-bank.ts',
-  'testing/blocks.ts',
-  'testing/blue-buzz-paid-access.ts',
   'testing/model-file-scan.ts',
-  'testing/redis-cluster.ts',
-  'testing/xguard-test.ts',
   'webhooks/resource-training-v2/[modelVersionId].ts',
   'webhooks/resource-training.ts',
   'webhooks/run-jobs/[[...run]].ts',

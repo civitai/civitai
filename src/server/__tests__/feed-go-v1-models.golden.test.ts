@@ -602,6 +602,12 @@ async function runFixture(f: Fixture, extraHeaders: Record<string, string>, real
     ) => {
       const sql = Prisma.sql(strings, ...values);
       if (sql.text.includes('FROM "ModelVersionShowcaseItem"')) return [];
+      // servedModelDescriptions' statement: the fixture's description image rows of the models it
+      // names.
+      if (sql.text.includes('FROM "ImageConnection"'))
+        return (revive(f.world.descriptionImages ?? []) as { entityId: number }[]).filter((r) =>
+          sql.values.includes(r.entityId)
+        );
       state.trainingDataSql.push({ text: sql.text, values: sql.values });
       const candidates = (sql.values[0] ?? []) as number[];
       return (revive(f.world.trainingData ?? []) as Record<string, unknown>[])

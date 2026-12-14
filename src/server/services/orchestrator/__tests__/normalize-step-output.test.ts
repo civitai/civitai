@@ -202,6 +202,70 @@ describe('a hidden first pass', () => {
   });
 });
 
+describe('a workflow submitted with its base pass hidden', () => {
+  const hidden = { suppressOutput: true };
+  const basePass = {
+    $type: 'imageGen',
+    name: '$0',
+    status: 'succeeded',
+    input: { operation: 'createImage', quantity: 1 },
+    metadata: hidden,
+    output: { images: [image('base', 'pg')] },
+  };
+
+  it.each([
+    [
+      'txt2img:hires-fix',
+      [
+        {
+          $type: 'imageUpscaler',
+          name: '$1',
+          status: 'succeeded',
+          metadata: hidden,
+          output: { blob: image('upscaled', 'pg') },
+        },
+        {
+          $type: 'imageGen',
+          name: '$2',
+          status: 'succeeded',
+          input: { operation: 'createVariant', quantity: 1 },
+          output: { images: [image('fixed', 'pg')] },
+        },
+      ],
+    ],
+    [
+      'txt2img:face-fix',
+      [
+        {
+          $type: 'imageFaceFix',
+          name: '$1',
+          status: 'succeeded',
+          output: { images: [image('fixed', 'pg')] },
+        },
+      ],
+    ],
+  ])('%s shows each base image beside its fixed image, and nothing else', async (key, rest) => {
+    const { formatGenerationResponse2 } = await import('../orchestration-new.service');
+    const { WorkflowData } = await import('~/shared/orchestrator/workflow-data');
+    const [normalized] = await formatGenerationResponse2(
+      [
+        {
+          id: 'wf',
+          status: 'succeeded',
+          createdAt: '2026-12-09T00:00:00Z',
+          metadata: { params: { workflow: key } },
+          steps: [basePass, ...rest],
+        } as never,
+      ],
+      undefined,
+      { skipResourceEnrichment: true }
+    );
+    const wf = new WorkflowData(normalized as never, { domain: { green: true } as never });
+
+    expect(wf.displayOutput.map((o) => o.id)).toEqual(['base', 'fixed']);
+  });
+});
+
 describe('a per-image face-fix step', () => {
   it("shows its own image's seed, not the workflow's", async () => {
     const { formatStepOutputs } = await import('../orchestration-new.service');

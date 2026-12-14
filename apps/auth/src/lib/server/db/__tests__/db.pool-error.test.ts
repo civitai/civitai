@@ -1,5 +1,6 @@
+import { createRequire } from 'node:module';
 import type pgModule from 'pg';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Regression: an 'error' emitted with no listener is an uncaught exception that exits the process. When
 // a database connection drops, node-postgres emits 'error' on the client and, for an idle client, on the
@@ -28,6 +29,7 @@ vi.mock('../../axiom', () => ({ logAxiomError: h.logAxiomError }));
 
 process.env.DATABASE_URL = 'postgresql://user:pass@127.0.0.1:1/test';
 
+const zoneBefore = process.env.TZ;
 const dropped = () => new Error('Connection terminated unexpectedly');
 
 describe('auth hub db pool', () => {
@@ -40,6 +42,22 @@ describe('auth hub db pool', () => {
   });
 
   beforeEach(() => h.logAxiomError.mockClear());
+  afterEach(() => {
+    process.env.TZ = zoneBefore;
+  });
+
+  it('binds a Date and reads a timestamp as UTC, whatever the host zone', () => {
+    const { prepareValue } = createRequire(import.meta.url)('pg/lib/utils.js') as {
+      prepareValue: (value: unknown) => unknown;
+    };
+    const parse = pool.options.types?.getTypeParser(1114, 'text') as (value: string) => Date;
+    process.env.TZ = 'America/Denver';
+    const instant = new Date('2026-12-09T16:00:00.000Z');
+    expect(instant.getTimezoneOffset()).not.toBe(0);
+
+    expect(prepareValue(instant)).toBe('2026-12-09T16:00:00.000+00:00');
+    expect(parse('2026-12-09 16:00:00').getTime()).toBe(instant.getTime());
+  });
 
   it('survives an idle-client error re-emitted on the pool', () => {
     expect(() => pool.emit('error', dropped())).not.toThrow();

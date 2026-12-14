@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbWrite } from '~/server/db/client';
+import { csamReportListingProblemNow } from '~/server/jobs/csam-report-listing-check';
 import { logToAxiom } from '~/server/logging/client';
 import { jobDurationHistogram, jobErrorsCounter, seedJobMetrics } from '~/server/prom/client';
 import { longTaskLabelsArmed, runWithLongTaskLabel } from '~/server/eventloop-longtask';
@@ -49,6 +50,12 @@ export type JobOptions = {
    * pod's lock lapses within seconds regardless of this option.
    */
   keepLockOnDisconnect?: boolean;
+  /**
+   * The job reads CsamReport listings (through "CsamReportListedImage"). Each run first checks the table is in step
+   * with the reports and refuses (throws, so it logs as a job error) when it is not: a stale table would let the job
+   * treat a listed image as unlisted.
+   */
+  readsCsamReportListings?: boolean;
 };
 
 export type JobStatus = 'running' | 'canceled' | 'finished';
@@ -128,9 +135,14 @@ export function createJob(
       // blocks inside this job to `job:<name>`. Costs one AsyncLocalStorage.run() per
       // job invocation and is OFF by default; when disarmed this is the original
       // direct call. See src/server/eventloop-longtask.ts.
-      const started = longTaskLabelsArmed
-        ? runWithLongTaskLabel(`job:${name}`, () => fn(jobContext))
-        : fn(jobContext);
+      const runFn = options.readsCsamReportListings
+        ? async () => {
+            const problem = await csamReportListingProblemNow();
+            if (problem) throw new Error(`${name} refused: ${problem}`);
+            return fn(jobContext);
+          }
+        : () => fn(jobContext);
+      const started = longTaskLabelsArmed ? runWithLongTaskLabel(`job:${name}`, runFn) : runFn();
       const result = started
         .catch((e) => {
           jobErrorsCounter.inc({ job: name });

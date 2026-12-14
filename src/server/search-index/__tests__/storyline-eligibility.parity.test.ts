@@ -18,8 +18,10 @@ import {
   storylineSemanticEligibleText,
 } from '~/server/services/storyline-visibility.sql';
 import { storylineCeiling, storylineLevelAllowed } from '~/shared/utils/storyline';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
   CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp(3), "deletedAt" timestamp(3));
   INSERT INTO "User" VALUES (1, NULL, NULL), (2, now(), NULL), (3, NULL, now()), (4, NULL, NULL),
@@ -53,7 +55,7 @@ const SCHEMA = `
   CREATE TABLE "PostText" (id serial PRIMARY KEY, "postId" int NOT NULL, "csamHeld" boolean NOT NULL);
   CREATE TABLE "TextScanHold" (id serial PRIMARY KEY, "entityType" text NOT NULL,
     "entityId" int NOT NULL, label text NOT NULL, status text NOT NULL);
-`;
+` + csamReportListingSql();
 
 const eligible = {
   /** Storyline: owner, tosViolation. */

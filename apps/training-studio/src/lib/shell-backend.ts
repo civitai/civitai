@@ -81,11 +81,21 @@ export const shellBackend: StudioBackend = {
     return ((await res.json()) as { live: boolean }).live;
   },
 
+  customModelProblem: async (air) =>
+    (
+      await getFor<{ problem: string | null }>(
+        `/api/custom-model?air=${encodeURIComponent(air)}`,
+        'Custom model check failed'
+      )
+    ).problem,
+
   getRunDataset: async (workflowId) => {
     const res = await fetch(`/api/run-dataset?id=${encodeURIComponent(workflowId)}`);
     if (!res.ok) throw new Error("Couldn't load that dataset.");
     return (await res.json()) as DatasetItem[];
   },
+
+  sampleBlob: async (air, workflowId) => (await shellBackend.datasetBlob(air, workflowId)).blob,
 
   datasetBlob: async (air, workflowId) => {
     const res = await fetch(

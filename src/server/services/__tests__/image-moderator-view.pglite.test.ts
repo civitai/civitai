@@ -13,6 +13,7 @@ import {
   WITHHELD_TABLES_SQL,
   csamCaseCleanupSql,
 } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A moderator opens an image by id under the moderator-view rule: every review hold but csam, and
@@ -119,6 +120,7 @@ beforeAll(async () => {
     CREATE TABLE "JobQueue" ("entityId" int NOT NULL, "entityType" "EntityType" NOT NULL,
       type "JobQueueType" NOT NULL, data jsonb, "createdAt" timestamp NOT NULL DEFAULT now());
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(childSafetyCaseTablesSql);
   const triggers = readFileSync(
     path.resolve(

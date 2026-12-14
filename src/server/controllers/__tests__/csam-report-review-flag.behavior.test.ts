@@ -6,6 +6,7 @@ import type * as CsamService from '~/server/services/csam.service';
 import type * as ImageService from '~/server/services/image.service';
 import type * as ReportService from '~/server/services/report.service';
 import type * as UserService from '~/server/services/user.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Filing a report takes the moderator-only review flag off each reported image blocked as CSAM whose
@@ -130,6 +131,7 @@ beforeAll(async () => {
       status "AppealStatus" NOT NULL
     );
   `);
+  await applyCsamReportListing((sql) => pg.exec(sql));
 });
 
 beforeEach(async () => {
@@ -138,7 +140,7 @@ beforeEach(async () => {
   createSupplementalCsamReport.mockClear();
   afterCsamImageBlock.mockClear();
   await pg.exec(`
-    TRUNCATE "Image", "CsamReport", "ImageDeferredBlockEffect", "Appeal";
+    TRUNCATE "Image", "CsamReport", "CsamReportListedImage", "ImageDeferredBlockEffect", "Appeal";
     INSERT INTO "Image" (id, "userId", ingestion, "needsReview") VALUES
       (${OWNED}, ${OWNER}, 'Scanned', 'csam'),
       (${OTHER_OWNERS}, ${OTHER_OWNER}, 'Blocked', 'csam'),

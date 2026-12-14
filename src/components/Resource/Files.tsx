@@ -754,7 +754,9 @@ function FileCard({
             </Tooltip>
             <Group gap={6} wrap="nowrap">
               <Text size="xs" c="dimmed">
-                {[fileSizeStr, formatLabel].filter(Boolean).join(' \u2022 ')}
+                {versionFile.dataPurged
+                  ? 'Training data removed after 30 days'
+                  : [fileSizeStr, formatLabel].filter(Boolean).join(' \u2022 ')}
               </Text>
               {isMissingRequiredInfo(versionFile) && (
                 <Badge color="yellow" variant="light" size="xs">
@@ -770,22 +772,27 @@ function FileCard({
                 </Text>
               </Group>
             )}
-            {showRequiredToggle && !versionFile.isUploading && !versionFile.isCheckingOfficial && (
-              <Switch
-                size="xs"
-                label="Required"
-                checked={versionFile.isRequired ?? false}
-                onChange={(e) => handleToggleRequired(e.currentTarget.checked)}
-                mt={4}
-              />
-            )}
+            {showRequiredToggle &&
+              !versionFile.dataPurged &&
+              !versionFile.isUploading &&
+              !versionFile.isCheckingOfficial && (
+                <Switch
+                  size="xs"
+                  label="Required"
+                  checked={versionFile.isRequired ?? false}
+                  onChange={(e) => handleToggleRequired(e.currentTarget.checked)}
+                  mt={4}
+                />
+              )}
           </div>
         </Group>
         {/* Selects render during upload too, so the user can set type/precision/
             size/quant while the bytes upload — the save reads the latest via
             filesRef. */}
         <Group gap="xs" align="flex-end">
-          <FileEditForm file={versionFile} fileTypes={fileTypes} index={index} />
+          {!versionFile.dataPurged && (
+            <FileEditForm file={versionFile} fileTypes={fileTypes} index={index} />
+          )}
           {!versionFile.isUploading && showRename && versionFile.id && !trackedFile && (
             <Popover
               opened={renameOpen}
@@ -1077,8 +1084,9 @@ function FileEditForm({
     versionFile.type &&
     componentFileTypes.includes(versionFile.type as (typeof componentFileTypes)[number]);
   const isComponentFile = !!isComponentFileByType;
-  const isGguf = versionFile.name.endsWith('.gguf');
-  const isZip = versionFile.name.endsWith('.zip');
+  const lowerName = versionFile.name.toLowerCase();
+  const isGguf = lowerName.endsWith('.gguf');
+  const isZip = lowerName.endsWith('.zip');
 
   // Show precision/quant/format for model checkpoint files AND component files
   const showMetadataSelects = isCheckpoint || isComponentFile;

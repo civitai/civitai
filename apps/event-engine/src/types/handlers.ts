@@ -1,6 +1,7 @@
 import { MetricEvent, CacheUpdate, Operation } from './events'
 import { OutboxRecord } from '@/common/services/outbox'
 import { SpineWorkflowRequest } from './spine'
+import type { MetricEventRow } from '@/services/secondary-metric-tee'
 
 export interface DatabaseProxies {
   pg: {
@@ -38,6 +39,13 @@ export interface HandlerContext<T = any> extends DatabaseProxies {
   operation: Operation            // Debezium operation or 'create' for non-Debezium
   eventTimestamp: Date            // Source commit time; what metric events are stamped with
   actions: HandlerActions
+  /**
+   * Hands rows a handler has ALREADY written to the primary metric events table to the secondary
+   * tee. Present only when METRICS_TEE_HANDLER_INSERTS is on and the tee is enabled; absent
+   * otherwise, so a handler that sees it undefined must keep its original write path. Never
+   * throws. Pass the exact row objects written to the primary, so both sides carry the same keys.
+   */
+  teeMetricRows?: (rows: MetricEventRow[]) => void
 }
 
 export interface DebugConfig<T = any> {

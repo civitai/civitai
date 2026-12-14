@@ -27,6 +27,7 @@ vi.mock('~/providers/AppProvider', () => ({
 
 vi.mock('react-instantsearch', async (importOriginal) => ({
   ...(await importOriginal<typeof InstantSearch>()),
+  useCurrentRefinements: () => ({ items: [] }),
   useRefinementList: () => ({
     items: mocks.refinementItems,
     refine: vi.fn(),

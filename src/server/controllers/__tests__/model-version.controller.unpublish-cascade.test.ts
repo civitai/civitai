@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 
 /**
  * Unpublishing a model's last published version would otherwise leave the model published with
@@ -263,5 +264,42 @@ describe('unpublishModelVersionHandler — last published version', () => {
     });
     expect(modelEvent).toHaveBeenCalledTimes(1);
     expect(modelVersionEvent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('unpublish with an early-access refund — impersonated session', () => {
+  // The refund debits the creator's own account, so only the creator signed in directly may consent.
+  const callAs = (input: Record<string, unknown>, impersonatedBy: number | null) =>
+    unpublishModelVersionHandler({
+      input: { id: VERSION_ID, ...input },
+      ctx: {
+        user: { id: OWNER_ID, isModerator: false },
+        impersonatedBy,
+        track: { modelVersionEvent: vi.fn(), modelEvent: vi.fn() },
+      },
+    } as never);
+  const refund = { refundEarlyAccess: true, expected: { scope: 'model', totalBuzz: 900 } };
+
+  it('refuses the refund and unpublishes nothing', async () => {
+    await expect(callAs(refund, 1)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+    });
+    expect(mockUnpublishModelById).not.toHaveBeenCalled();
+    expect(mockUnpublishModelVersionById).not.toHaveBeenCalled();
+  });
+
+  it('control: the creator signed in directly gets the refund unpublish', async () => {
+    await callAs(refund, null);
+
+    expect(mockUnpublishModelById).toHaveBeenCalledTimes(1);
+  });
+
+  it('still unpublishes when no refund is asked for', async () => {
+    mockModelRequirement.mockResolvedValue({ totalBuzz: 0 });
+
+    await callAs({}, 1);
+
+    expect(mockUnpublishModelById).toHaveBeenCalledTimes(1);
   });
 });

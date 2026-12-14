@@ -96,6 +96,10 @@ describe('visibility', () => {
     await expect(
       commentSurface('featurePage').assertVisible?.(1, moderator)
     ).resolves.toBeUndefined();
+    const scopedModerator = { user: { id: 9, isModerator: true }, apiKeyId: 9, tokenScope: 1n };
+    await expect(
+      commentSurface('featurePage').assertVisible?.(1, scopedModerator as never)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });
 
@@ -108,8 +112,11 @@ describe('a post', () => {
     vi.useFakeTimers({ now: new Date('2026-11-13T00:00:00Z'), toFake: ['Date'] });
     try {
       dbMock.dbRead.post.findFirst.mockResolvedValue(null as never);
-      // The post detail rule, for each viewer: published and rated, theirs, or a collection they judge.
-      const { getPostDetailVisibility } = await import('~/server/services/post-detail-visibility');
+      // The post detail rule, for each viewer: published and rated, theirs, or a collection they judge;
+      // less a ToS-removed or Private post, which only its owner and moderators keep.
+      const { getPostCommentsVisibility } = await import(
+        '~/server/services/post-detail-visibility'
+      );
       for (const [ctx, user] of [
         [stranger, { id: 3, isModerator: false }],
         [anon, undefined],
@@ -117,12 +124,23 @@ describe('a post', () => {
         dbMock.dbRead.post.findFirst.mockClear();
         await expect(visible(7, ctx)).rejects.toMatchObject({ code: 'NOT_FOUND' });
         expect(dbMock.dbRead.post.findFirst).toHaveBeenCalledWith(
-          expect.objectContaining({ where: { id: 7, ...getPostDetailVisibility(user) } })
+          expect.objectContaining({ where: { id: 7, ...getPostCommentsVisibility(user) } })
         );
       }
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("reads a moderator's session with no restriction, a ToS-removed or Private post included", async () => {
+    dbMock.dbRead.post.findFirst.mockResolvedValue({ id: 7 } as never);
+    dbMock.dbRead.post.findFirst.mockClear();
+    await expect(
+      visible(7, { user: { id: 3, isModerator: true } } as never)
+    ).resolves.toBeUndefined();
+    expect(dbMock.dbRead.post.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 7, OR: undefined } })
+    );
   });
 
   it('is readable when the rule finds the post (control)', async () => {

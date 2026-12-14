@@ -8,6 +8,7 @@ import {
   nonImageIds,
   parseExcludedTagIds,
 } from '~/server/services/curation-gate';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -62,6 +63,7 @@ beforeAll(async () => {
       (${CHILD_TAGGED}, ${child}, false), (${PRIVATE_TAGGED}, ${PRIVATE_TAG}, false),
       (${DISABLED_TAG}, ${child}, true);
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 
 afterAll(async () => {

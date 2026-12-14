@@ -36,8 +36,9 @@ import (
 // and the primary (noKeyRows) has no row for it. Every "on" row answered here was the
 // `bearer-key-unknown` hand-back before the switch existed.
 
-// searchUnknownKeyDir holds the golden pinned against the real Node route by
-// src/server/__tests__/feed-go-site-search.golden.test.ts.
+// searchUnknownKeyDir holds the golden that src/server/__tests__/feed-go-site-search.golden.test.ts
+// held to the real Node route until the route's Node implementation was deleted (DESIGN.md §20.3): it
+// is now a frozen record of Node's answers, never to be re-derived from feed-go's.
 const searchUnknownKeyDir = "../../testdata/golden/site-search-unknown-key"
 
 // searchUnknownKeyResolver is searchKeyResolver with the principal-cache miss fill on over a primary

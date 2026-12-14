@@ -22,8 +22,22 @@ export type TreeFarmHungPush = {
   placement: PlacedSticker;
 };
 
-/** Trees shipped off the line or staged onto it: the line's set of trees changed. */
-export type TreeFarmLinePush = { event: string };
+/** The hangs of one window, sent as one push when there was more than one. */
+export type TreeFarmHungBatchPush = { event: string; hangs: TreeFarmHungPush[] };
+
+/**
+ * Trees shipped off the line or staged onto it: the line's set of trees changed. `treesShipped` is
+ * the count after it; null when the server could not read it, or from a server that predates it.
+ * `rungOpened`: the goal changed (a milestone became claimable or got a target), so re-read it.
+ * `shipped`: the trees now in the shipped list; null when the list changed some other way or from a
+ * server that predates it, so the list must be re-read.
+ */
+export type TreeFarmLinePush = {
+  event: string;
+  treesShipped: number | null;
+  rungOpened: boolean;
+  shipped: number[] | null;
+};
 
 const isId = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
 
@@ -50,5 +64,22 @@ export function readHungPush(raw: unknown, event: string): TreeFarmHungPush | nu
 /** A line push for this event, or null for anything else. */
 export function readLinePush(raw: unknown, event: string): TreeFarmLinePush | null {
   const push = (raw ?? {}) as Partial<TreeFarmLinePush>;
-  return push.event === event ? { event } : null;
+  if (push.event !== event) return null;
+  return {
+    event,
+    treesShipped: isId(push.treesShipped) ? push.treesShipped : null,
+    // Missing from a server that predates it: re-read the goal to be safe.
+    rungOpened: push.rungOpened !== false,
+    shipped: Array.isArray(push.shipped) ? push.shipped.filter(isId) : null,
+  };
+}
+
+/**
+ * The hangs in a hung push, single or batched, as the raw items to read with readHungPush; none
+ * when a batch is not this event's.
+ */
+export function hungPushItems(raw: unknown, event: string): unknown[] {
+  if (typeof raw !== 'object' || raw === null || !('hangs' in raw)) return [raw];
+  const batch = raw as Partial<TreeFarmHungBatchPush>;
+  return batch.event === event && Array.isArray(batch.hangs) ? batch.hangs : [];
 }

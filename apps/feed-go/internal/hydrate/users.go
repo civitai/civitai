@@ -90,10 +90,21 @@ func userCosmeticsFrom(ids []int, got map[int]Entry) (map[int][]equippedCosmetic
 	return perUser, cosmeticIDs, nil
 }
 
+// isSidebarBackground is getCosmeticsForUsers' filter (src/server/services/user.service.ts): a
+// cosmetic record of type CosmeticType.SidebarBackground is left out of every surface that draws a
+// user beside content; only the profile page draws it. The image and model pages
+// (joinUserCosmetics) and the comment authors (CommentAuthors) share it.
+func isSidebarBackground(rec superjson.Object) bool {
+	t, _ := rec.Get("type")
+	return t == "SidebarBackground"
+}
+
 // joinUserCosmetics is getCosmeticsForUsers' second half: per user id, the wire array
 // `[{cosmeticId, data, cosmetic}]`, each equipped entry with its cosmetic record, or undefined when
-// the record exists nowhere. cosmetics is cosmeticsFrom's answer for (at least) the ids
-// userCosmeticsFrom returned; a record is a pure function of its id, so extra ids change nothing.
+// the record exists nowhere. An entry whose record is a SidebarBackground is left out, as
+// getCosmeticsForUsers' filter does (only the profile page draws one); an entry with no record stays.
+// cosmetics is cosmeticsFrom's answer for (at least) the ids userCosmeticsFrom returned; a record is a
+// pure function of its id, so extra ids change nothing.
 func joinUserCosmetics(perUser map[int][]equippedCosmetic, cosmetics map[int]superjson.Object) map[int][]any {
 	out := make(map[int][]any, len(perUser))
 	for uid, list := range perUser {
@@ -101,6 +112,9 @@ func joinUserCosmetics(perUser map[int][]equippedCosmetic, cosmetics map[int]sup
 		for _, c := range list {
 			var cosmetic any = superjson.Undefined{}
 			if rec, ok := cosmetics[c.cosmeticID]; ok {
+				if isSidebarBackground(rec) {
+					continue
+				}
 				cosmetic = rec
 			}
 			arr = append(arr, superjson.Object{

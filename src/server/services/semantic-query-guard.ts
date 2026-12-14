@@ -63,10 +63,7 @@ export type QueryRefusal =
   | 'error'
   | false;
 
-/**
- * The search viewer with its moderator view taken from the credential (`actsAsModerator`) and the
- * account's role together: every clamp, verdict and refusal mark downstream reads this.
- */
+/** The viewer whose `isModerator` is true only when the account is a moderator AND the credential acts as one. */
 export function searchViewer(user: SessionUser | undefined, asModerator: boolean) {
   return user && { ...user, isModerator: asModerator && !!user.isModerator };
 }
@@ -267,7 +264,7 @@ export async function dryRunSemanticQuery(query: string) {
   return { nonModerator: await outcome(false), moderator: await outcome(true) };
 }
 
-export type QueryStage = 'query' | 'correction';
+export type QueryStage = 'query' | 'correction' | 'steer' | 'steer_not';
 
 export function recordRefusal(
   track: QueryTracker | undefined,
@@ -375,11 +372,14 @@ export function beginSemanticAudit({
   index,
   viewer,
   query,
+  negativeQuery,
   firstPage,
 }: {
   index: SearchCollection;
   viewer: SemanticAuditEntry['viewer'];
   query: string | undefined;
+  /** "More like this" steered away from this text. */
+  negativeQuery?: string;
   firstPage: boolean;
 }) {
   let wordVerdict: QueryRefusal = false;
@@ -394,6 +394,7 @@ export function beginSemanticAudit({
     index,
     viewer,
     query: query ?? '',
+    ...(negativeQuery && { negativeQuery }),
     browsingLevel,
     wordVerdict,
     withholdIds,
@@ -428,16 +429,14 @@ export function beginSemanticAudit({
             searchPath ?? (wordVerdict ? 'narrowed' : 'served')
           )
         );
-      // refused_upload_level (an upload above the viewer's level) is deliberately not marked refused.
       const path = searchPath ?? 'served';
-      const by =
-        path === 'refused_upload_level'
-          ? undefined
-          : path.startsWith('refused_')
-          ? refusedByWord(wordVerdict) ?? 'error'
-          : result.items.length
-          ? undefined
-          : refusedByGuard(candidates?.guard);
+      // Marked refused so the upload's chip says so; no word check refused it, so no `refusedBy`.
+      if (path === 'refused_upload_level') return { ...result, refused: true };
+      const by = path.startsWith('refused_')
+        ? refusedByWord(wordVerdict) ?? 'error'
+        : result.items.length
+        ? undefined
+        : refusedByGuard(candidates?.guard);
       return withRefusal(result, viewer, by);
     },
     /**

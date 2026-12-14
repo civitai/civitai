@@ -55,7 +55,7 @@ function DumbPeriodFilter({
         <Chip.Group value={value} onChange={(v) => onChange(v as MetricTimeframe)}>
           <Group gap={8}>
             {options.map((x, index) => (
-              <FilterChip key={index} value={x.value}>
+              <FilterChip key={index} value={x.value} disabled={disabled}>
                 <span>{x.label}</span>
               </FilterChip>
             ))}

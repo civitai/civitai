@@ -115,7 +115,6 @@ node .claude/skills/redis-inspect/query.mjs --sys info
 |---------|-------------|
 | `system:*` | System configuration |
 | `generation:*` | Generation limits/status |
-| `download:limits` | Download limits |
 | `job:*` | Job state |
 | `event:*` | Event configurations |
 | `new-order:*` | New Order game state |

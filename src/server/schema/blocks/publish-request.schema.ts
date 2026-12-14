@@ -2,6 +2,7 @@ import * as z from 'zod';
 import { BLOCK_SLUG } from '@civitai/app-assistant';
 import { OFFSITE_MOD_REASON_MIN } from '~/server/schema/blocks/offsite-moderation.schema';
 import { AGENT_REVIEW_SECTIONS } from '~/shared/constants/agent-review-section.constants';
+import { OFFSITE_CHANGELOG_MAX, stripNulChars } from '~/shared/utils/app-release-notes';
 import {
   AGENT_REVIEW_MODEL_ID_MAX,
   AGENT_REVIEW_MODEL_ID_RE,
@@ -183,6 +184,15 @@ export const submitVersionSchema = z.object({
     .boolean()
     .nullish()
     .transform((v) => v ?? undefined),
+  // The developer's "What's new" for this version: optional plain text, the off-site changelog's
+  // bound. OPTIONAL, same wire contract as the fields above (omit or `null` = none). Screened and
+  // stored by `submitVersion`; public once the version is approved.
+  changelog: z
+    .string()
+    .max(OFFSITE_CHANGELOG_MAX)
+    .transform(stripNulChars)
+    .nullish()
+    .transform((v) => v ?? undefined),
 });
 
 export type SubmitVersionInput = z.infer<typeof submitVersionSchema>;
@@ -199,6 +209,7 @@ const SUBMIT_VERSION_FIELD_HINTS: Record<string, string> = {
   sdkFloorOverride:
     'sdkFloorOverride must be a list of at most 8 { package, installed, minimum } strings',
   allowUnmergedPlatformUpdate: 'allowUnmergedPlatformUpdate must be a boolean',
+  changelog: `changelog must be a string of at most ${OFFSITE_CHANGELOG_MAX} characters`,
 };
 
 /** The message both submit routes have always returned for a parse failure. */
@@ -283,6 +294,7 @@ export const approveRequestSchema = z.object({
   mediaSplit: z.enum(LISTING_MEDIA_SPLIT_DECISIONS).optional(),
   holdOverrideReason: holdReasonSchema.optional(),
   holdOverrideIds: z.array(z.number().int().positive()).max(MAX_OPEN_HOLDS_PER_APP).optional(),
+  agentReviewOverrideReason: holdReasonSchema.optional(),
 });
 
 export type ApproveRequestInput = z.infer<typeof approveRequestSchema>;

@@ -27,6 +27,7 @@ export function ImageStickerOverlay({
   isVideo = false,
   alwaysShow = false,
   revealOnce = false,
+  compactChrome = false,
 }: {
   imageId: number;
   /** The image wears an event hat, which the owner's peek toggle must not sit under. */
@@ -41,6 +42,8 @@ export function ImageStickerOverlay({
    * reveal on every return reads as the stickers fading out and back.
    */
   revealOnce?: boolean;
+  /** Smaller, translucent draft handles, for small stickers on a busy image (Tree Farm ornaments). */
+  compactChrome?: boolean;
 }) {
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
@@ -180,7 +183,7 @@ export function ImageStickerOverlay({
               bindPose={bindPose}
             />
           )}
-          {isPlacing && <DraftStickerLayer />}
+          {isPlacing && <DraftStickerLayer compactChrome={compactChrome} />}
         </div>
       )}
       {isPlacing && video && (

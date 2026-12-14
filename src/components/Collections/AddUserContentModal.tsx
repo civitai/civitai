@@ -45,6 +45,7 @@ import { useCollection } from './collection.utils';
 import clsx from 'clsx';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { ownContentPickerFilters } from '~/components/Image/image.utils';
+import { guardLabelFor, SongCardArt } from '~/components/Cards/SongCardArt';
 
 export function AddUserContentModal({ collectionId }: Props) {
   const dialog = useDialogContext();
@@ -102,6 +103,7 @@ export function AddUserContentModal({ collectionId }: Props) {
           });
           await queryUtils.image.getInfinite.invalidate();
           await queryUtils.collection.getById.invalidate({ id: collectionId });
+          await queryUtils.collection.getEntryCount.invalidate({ id: collectionId });
           await queryUtils.collection.getAllUser.invalidate();
         },
         onError(error) {
@@ -132,6 +134,7 @@ export function AddUserContentModal({ collectionId }: Props) {
     saveCollectionItemsMutation.mutate(data, {
       onSuccess: async () => {
         handleClose();
+        await queryUtils.collection.getEntryCount.invalidate({ id: collectionId });
         await queryUtils.image.getInfinite.invalidate();
         if (collection?.type === CollectionType.Music)
           await queryUtils.user.getBookmarkedSongs.invalidate();
@@ -244,7 +247,7 @@ export function AddUserContentModal({ collectionId }: Props) {
 
 type Props = { collectionId: number };
 
-function SelectableImageCard({ data: image }: { data: ImageGetInfinite[number] }) {
+export function SelectableImageCard({ data: image }: { data: ImageGetInfinite[number] }) {
   const toggleSelected = useStore((state) => state.toggleSelected);
   const selected = useStore(useCallback((state) => !!state.selected[image.id], [image.id]));
 
@@ -256,11 +259,22 @@ function SelectableImageCard({ data: image }: { data: ImageGetInfinite[number] }
       withBorder
     >
       <div style={{ position: 'relative' }}>
-        <ImageGuard2 image={image}>
+        <ImageGuard2 image={image} explainLabel={guardLabelFor(image.type)}>
           {(safe) => (
             <>
               <ImageGuard2.BlurToggle className="absolute left-2 top-2 z-10" />
-              {!safe ? (
+              {image.type === 'audio' ? (
+                <AspectRatio ratio={1}>
+                  <SongCardArt
+                    songId={image.id}
+                    showCover={safe}
+                    width={225}
+                    iconSize={48}
+                    className="size-full"
+                    gradient
+                  />
+                </AspectRatio>
+              ) : !safe ? (
                 <AspectRatio ratio={(image?.width ?? 1) / (image?.height ?? 1)}>
                   <MediaHash {...image} />
                 </AspectRatio>

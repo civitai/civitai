@@ -1,7 +1,13 @@
 import { sql, type ExpressionBuilder, type Expression, type SqlBool } from 'kysely';
 import { childBrowsingTagIds, NsfwLevel } from '@civitai/shared';
 import type { DB } from '@civitai/db-schema/kysely';
-import { csamSignalImageSql, heldImageSql, unreadableImageSql } from '@civitai/shared/held-media';
+import {
+  csamSignalImageSql,
+  heldImageSql,
+  minorScanFlagSql,
+  minorVoteReasonSql,
+  unreadableImageSql,
+} from '@civitai/shared/held-media';
 import { reportListedUrlSql } from '@civitai/shared/held-url';
 
 type Joined = DB & { img: DB['Image']; p: DB['Post'] };
@@ -54,16 +60,14 @@ export const minorSignalScan = (eb: Builder) =>
               .selectFrom('ScanLabelFlag as sf')
               .select(sql<number>`1`.as('one'))
               .whereRef('sf.itemId', '=', 'si.id')
-              .where(sql<SqlBool>`sf.snapshot ->> 'minorDetected' = 'true'`)
+              .where(sql<SqlBool>`${sql.raw(minorScanFlagSql('sf'))}`)
           ),
           w.exists(
             w
               .selectFrom('ScanLabelVote as sv')
               .select(sql<number>`1`.as('one'))
               .whereRef('sv.itemId', '=', 'si.id')
-              .where((v) =>
-                v.or([v('sv.reason', '=', 'school-nsfw'), v('sv.reason', 'like', 'minor-%')])
-              )
+              .where(sql<SqlBool>`${sql.raw(minorVoteReasonSql('sv'))}`)
           ),
         ])
       )

@@ -28,7 +28,7 @@ Prints numbered post-deploy steps with this version's real URLs and commands, an
 2. **Publish**, with the green **Publish** button in the version panel of `/models/<modelId>?modelVersionId=<id>`. It says whether this publishes the model and the version together (the model is still a Draft) or only the version.
 3. **Remove the gate.** It prints one `generation-gate-rules` command for each rule that hides or blocks the version or its ecosystem, including rules set by hand.
 4. **Confirm as a non-mod.**
-5. **Optional follow-ups:** `GenerationBaseModel`, `AuctionBase`, training, the landing page, and `coverage remove` for `ExternalGeneration` versions.
+5. **Optional follow-ups:** `GenerationBaseModel`, `AuctionBase`, training, the landing page, and `coverage remove` for `ExternalGeneration` versions (only those: a non-`ExternalGeneration` ecosystem default keeps its row).
 
 **The order is fixed: publish, then remove the gate.** While the rule is in place, the published version stays hidden from non-mods everywhere, so publishing exposes nothing early. Removing the gate first shows everyone a Draft model they can't generate with.
 

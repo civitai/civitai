@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as PostService from '~/server/services/post.service';
-import type * as CommonService from '~/server/services/common.service';
 import type * as BrowsingLevelUtils from '~/server/utils/browsing-level';
 import { OUTSIDE_TRIAL, recordingSsg, SIGNED_IN, trialRequest } from '../ssr-skip-prefetch.fixture';
 
@@ -12,12 +11,13 @@ import { OUTSIDE_TRIAL, recordingSsg, SIGNED_IN, trialRequest } from '../ssr-ski
  *   blocked creator); no image list and no image filters; the page gets `deferredSsr: true`.
  * - Flag OFF, the model page's flag, anonymous, a verified bot, a bot-cache candidate or a
  *   `/_next/data` request: the full prefetch set and the props exactly as before (no `deferredSsr`).
- * - Every 404 (bad id, missing post, private post) and the ad gating are the same in every arm.
+ * - Every 404 (bad id, missing post, a post `getPostDetail` refuses) and the ad gating are the same
+ *   in every arm.
  */
 
 const m = vi.hoisted(() => ({
   post: null as null | Record<string, unknown>,
-  hasAccess: true,
+  refused: false,
   imageFilters: 0,
 }));
 
@@ -29,12 +29,11 @@ vi.mock('~/server/utils/ssr-client-only-sections', () => ({
 }));
 vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<typeof PostService>()),
-  getPostDetail: async () => m.post,
-}));
-vi.mock('~/server/services/common.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof CommonService>()),
-  hasEntityAccess: async ({ entityIds }: { entityIds: number[] }) =>
-    entityIds.map((entityId) => ({ entityId, hasAccess: m.hasAccess })),
+  // `getPostDetail`'s contract: NOT_FOUND for a post the viewer may not see (Private, ToS-removed).
+  getPostDetail: async () => {
+    if (m.refused) throw Object.assign(new Error('Not found'), { code: 'NOT_FOUND' });
+    return m.post;
+  },
 }));
 vi.mock('~/server/utils/browsing-level', async (importOriginal) => ({
   ...(await importOriginal<typeof BrowsingLevelUtils>()),
@@ -108,7 +107,7 @@ const page = (deferredSsr: boolean) => ({
 
 beforeEach(() => {
   m.post = PUBLIC_POST;
-  m.hasAccess = true;
+  m.refused = false;
   m.imageFilters = 0;
 });
 
@@ -161,7 +160,7 @@ describe('post page getServerSideProps — ssrSignedInSkipPrefetchPosts', () => 
     expect(cohort).toBeUndefined();
   });
 
-  it('ON + signed in, a private post the viewer may see: the shell, after the access check', async () => {
+  it('ON + signed in, a private post the viewer may see: the shell', async () => {
     m.post = { ...PUBLIC_POST, availability: 'Private' };
     const { result, procs, cohort } = await run({ features: ON });
 
@@ -196,9 +195,9 @@ describe.each(ARMS)('post page 404 outcomes — $name', ({ features, viewer }) =
     expect(cohort).toBeUndefined();
   });
 
-  it('a private post the viewer has no access to is a 404', async () => {
+  it('a post getPostDetail refuses the viewer (Private or ToS-removed) is a 404', async () => {
     m.post = { ...PUBLIC_POST, availability: 'Private' };
-    m.hasAccess = false;
+    m.refused = true;
     const { result, procs, cohort } = await run({ features, viewer });
 
     expect(result).toEqual({ notFound: true });

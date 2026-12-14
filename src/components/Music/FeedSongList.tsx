@@ -6,14 +6,10 @@ import { ImagesProvider, useImagesContext } from '~/components/Image/Providers/I
 import { Tooltip } from '~/components/MantineOverlays';
 import type { SongImage, SongList } from '~/components/MusicPlayer/PostSong';
 import { playSongFromList, SongMenuItems } from '~/components/MusicPlayer/PostSong';
-import {
-  useMusicPlayerCovers,
-  useSongListCovers,
-} from '~/components/MusicPlayer/useMusicPlayerCover';
+import { useLooseSongCover, useSongListCovers } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useSongListPlays } from '~/components/Music/useSongPlays';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
-import type { PlayerSongCover } from '~/server/services/post.service';
 import type { SongGenreTagIds } from '~/server/services/song-genre.service';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
 import { songGenreFromTagIds } from '~/shared/constants/song-genres';
@@ -51,7 +47,7 @@ export function SongListProviders({
   );
 }
 
-const SongCoversContext = createContext<Map<number, PlayerSongCover> | null>(null);
+const SongCoversContext = createContext<ReturnType<typeof useSongListCovers> | null>(null);
 const SongPlaysContext = createContext<Record<number, number> | null>(null);
 const SongGenreTagIdsContext = createContext<SongGenreTagIds | undefined>(undefined);
 
@@ -98,10 +94,18 @@ export function FeedSongGenresProvider({
   );
 }
 
-export function useFeedSongCover(songId: number) {
+/**
+ * A song's cover: from its feed's read, else read with the other songs on screen; `loading` until
+ * whichever read it comes from has answered.
+ */
+export function useFeedSongCoverState(songId: number) {
   const feedCovers = useContext(SongCoversContext);
-  const ownCovers = useMusicPlayerCovers(feedCovers ? [] : [songId]);
-  return (feedCovers ?? ownCovers).get(songId);
+  const features = useFeatureFlags();
+  // Without the music flag the server refuses the read; the song shows the default art.
+  const own = useLooseSongCover(songId, { enabled: !feedCovers && !!features.music });
+  return feedCovers
+    ? { cover: feedCovers.covers.get(songId), loading: feedCovers.pending.has(songId) }
+    : own;
 }
 
 /**

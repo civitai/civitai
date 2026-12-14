@@ -14,6 +14,7 @@ import {
   type ReportListedViewer,
 } from '~/server/services/report-listed-visibility';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Article cards (the feed and Civitai News) show the cover, else the banner once it is servable:
@@ -99,6 +100,7 @@ beforeAll(async () => {
     INSERT INTO "CsamReport" ("userId", images) VALUES
       (${OWNER}, '[{"id": ${LISTED_COVER_IMAGE}}, "${LISTED_BANNER_IMAGE}"]');
   `);
+  await applyCsamReportListing((sql) => pg.exec(sql));
 });
 afterAll(() => pg.close());
 

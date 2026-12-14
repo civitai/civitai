@@ -19,3 +19,12 @@ describe('CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN', () => {
     expect(field.parse(value)).toBe(15);
   });
 });
+
+describe('CDN_ACCESS_SYNC_MAX_HARD_DELETE_RETRACTS_PER_RUN', () => {
+  const hardDeletes = serverSchema.shape.CDN_ACCESS_SYNC_MAX_HARD_DELETE_RETRACTS_PER_RUN;
+  it('reads a positive integer and falls back to 30 otherwise', () => {
+    expect(hardDeletes.parse('7')).toBe(7);
+    for (const value of [undefined, '0', '-3', 'abc', '2.5'])
+      expect(hardDeletes.parse(value)).toBe(30);
+  });
+});

@@ -843,7 +843,7 @@ describe('unpublishModelById — early access refund gate', () => {
     });
     // A reasoned take-down puts the VERSION at UnpublishedViolation, which the nested updateMany
     // this replaced did not do — it always wrote plain Unpublished. That difference decides whether
-    // an owner can republish the version afterwards, and it is what restore-models has to match.
+    // an owner can republish the version afterwards.
     expect(takeDownParams()[0]).toBe('UnpublishedViolation');
     expect(mockTx.model.update.mock.calls[0][0].data.status).toBe('UnpublishedViolation');
     // And the version's updatedAt is stamped — raw SQL gets no @updatedAt.

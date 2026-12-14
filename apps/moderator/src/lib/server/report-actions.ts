@@ -1,3 +1,4 @@
+import { clientAddress } from '$lib/server/request-meta';
 import { sendAsCivitai } from './message-as-civitai';
 import { MESSAGE_AS_CIVITAI_MAX_LENGTH } from '$lib/message-as-civitai';
 import { fail, type Actions } from '@sveltejs/kit';
@@ -77,7 +78,7 @@ export function reportModerationActions(pagePath: string) {
         id: input.id,
         status: input.status,
         userId: locals.user.id,
-        ip: getClientAddress(),
+        ip: clientAddress(getClientAddress),
       });
       if (!result.ok) return scopedFail('report', result.error);
       return { success: true };

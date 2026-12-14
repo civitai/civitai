@@ -6,10 +6,12 @@
     followTrace,
     interpretTraceLine,
     PHASE_LABEL,
-    startupOverdue,
+    TRACE_SILENCE_MS,
     traceLineNote,
     traceLineText,
+    traceLineTime,
     tracePath,
+    traceSilent,
     type TrainingPhase,
   } from '$lib/trace';
 
@@ -40,6 +42,7 @@
   let secondsPerStep = $state<number | null>(null);
   let raw = $state<string[]>([]);
   let started = $state(false);
+  let lastLineAt = $state<number | null>(null);
   let seq = 0;
   let rawLines = $derived(
     raw.map((line, i) => {
@@ -50,6 +53,7 @@
 
   function ingest(line: string) {
     started = true;
+    lastLineAt = traceLineTime(line, Date.now());
     const s = interpretTraceLine(line);
     // One loss reading per training step would push every other line out of the raw log.
     if (s.kind !== 'loss') {
@@ -90,7 +94,9 @@
     const timer = setInterval(() => (now = Date.now()), 60_000);
     return () => clearInterval(timer);
   });
-  const overdue = $derived(!started && startupOverdue(startedAt, now));
+  // Before the first line this times the start-up; after it, a run that stops mid-epoch (the step counter
+  // frozen with the workflow still running).
+  const overdue = $derived(traceSilent(started ? lastLineAt : startedAt, now));
   const supportUrl = $derived(hostConfig().supportUrl);
 
   const phaseLabel = $derived(phase ? PHASE_LABEL[phase] : null);
@@ -172,8 +178,8 @@
 
 <div class="overflow-hidden rounded-xl border border-dark-4 bg-dark-7">
   <div class="flex items-center gap-2 border-b border-dark-4 px-4 py-2.5">
-    <span class="h-2 w-2 animate-pulse rounded-full bg-primary"></span>
-    <span class="text-sm font-semibold text-dark-0">Live progress</span>
+    <span class={['h-2 w-2 rounded-full', overdue ? 'bg-dark-2' : 'animate-pulse bg-primary']}></span>
+    <span class="text-sm font-semibold text-dark-0">{overdue ? 'No recent progress' : 'Live progress'}</span>
     {#if phaseLabel}
       <span class="text-sm text-dark-1">
         {phaseLabel}{#if epochLabel !== null}<span class="text-dark-2"> · epoch {epochLabel}</span>{/if}
@@ -187,14 +193,6 @@
         <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-dark-2"></span>
         Trainer is starting up — the live feed begins with the first training step.
       </div>
-      {#if overdue}
-        <p class="mt-2 text-sm text-dark-2">
-          This is taking longer than a normal start-up. If nothing changes, contact
-          {#if supportUrl}<a href={supportUrl} target="_blank" rel="noreferrer" class="text-primary hover:underline"
-              >support</a
-            >{:else}support{/if} with this page's workflow ID.
-        </p>
-      {/if}
     {:else if phase === 'training' && step !== null && maxSteps}
       <div class="mb-1.5 flex items-baseline justify-between gap-2 text-sm">
         {#if epochStep !== null && stepsPerEpoch !== null}
@@ -222,6 +220,17 @@
         <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-dark-2"></span>
         {phaseLabel ?? 'Working'}…
       </div>
+    {/if}
+
+    {#if overdue}
+      <p class="mt-2 text-sm text-dark-2">
+        {started
+          ? `The trainer has sent no progress for over ${TRACE_SILENCE_MS / 60_000} minutes.`
+          : 'This is taking longer than a normal start-up.'} If nothing changes, contact
+        {#if supportUrl}<a href={supportUrl} target="_blank" rel="noreferrer" class="text-primary hover:underline"
+            >support</a
+          >{:else}support{/if} with this page's workflow ID.
+      </p>
     {/if}
 
     <details class="mt-3">

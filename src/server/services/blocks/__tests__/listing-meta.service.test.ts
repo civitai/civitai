@@ -34,7 +34,7 @@ const { mockSafeFetch, SafeFetchError } = vi.hoisted(() => {
   }
   return { mockSafeFetch: vi.fn(), SafeFetchError };
 });
-vi.mock('~/server/utils/safe-fetch', () => ({ safeFetch: mockSafeFetch, SafeFetchError }));
+vi.mock('@civitai/shared/safe-fetch', () => ({ safeFetch: mockSafeFetch, SafeFetchError }));
 
 const { mockMetadata, mockToBuffer, mockSharp } = vi.hoisted(() => {
   const mockMetadata = vi.fn();
@@ -108,9 +108,10 @@ describe('fetchListingMeta', () => {
 
   it('maps a SafeFetchError to a friendly BAD_REQUEST (no leak)', async () => {
     mockSafeFetch.mockRejectedValue(new SafeFetchError('blocked_host', 'host resolves to private'));
-    await expect(
-      fetchListingMeta({ url: 'https://vendor.example.com' })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: expect.stringMatching(/preview info/i) });
+    await expect(fetchListingMeta({ url: 'https://vendor.example.com' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringMatching(/preview info/i),
+    });
   });
 
   it('returns {} when the page has no usable tags (graceful)', async () => {
@@ -180,7 +181,10 @@ describe('ingestListingAssetFromUrl', () => {
   it('maps a SafeFetchError to a friendly BAD_REQUEST', async () => {
     mockSafeFetch.mockRejectedValue(new SafeFetchError('too_large', 'oversize'));
     await expect(
-      ingestListingAssetFromUrl({ input: { url: 'https://cdn.example.com/x', kind: 'icon' }, userId: 1 })
+      ingestListingAssetFromUrl({
+        input: { url: 'https://cdn.example.com/x', kind: 'icon' },
+        userId: 1,
+      })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockCreateImage).not.toHaveBeenCalled();
   });
@@ -193,7 +197,10 @@ describe('ingestListingAssetFromUrl', () => {
     });
     mockMetadata.mockResolvedValue({ width: 100, height: 100, format: 'gif' });
     await expect(
-      ingestListingAssetFromUrl({ input: { url: 'https://cdn.example.com/x.gif', kind: 'icon' }, userId: 1 })
+      ingestListingAssetFromUrl({
+        input: { url: 'https://cdn.example.com/x.gif', kind: 'icon' },
+        userId: 1,
+      })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockUploadImageBufferToStore).not.toHaveBeenCalled();
     expect(mockCreateImage).not.toHaveBeenCalled();
@@ -226,7 +233,10 @@ describe('ingestListingAssetFromUrl', () => {
     });
     mockMetadata.mockRejectedValue(new Error('unsupported image format'));
     await expect(
-      ingestListingAssetFromUrl({ input: { url: 'https://cdn.example.com/x', kind: 'icon' }, userId: 1 })
+      ingestListingAssetFromUrl({
+        input: { url: 'https://cdn.example.com/x', kind: 'icon' },
+        userId: 1,
+      })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockCreateImage).not.toHaveBeenCalled();
   });
@@ -252,7 +262,8 @@ describe('ingestListingAssetFromDataUri', () => {
 
   it('decodes + RASTERIZES a data:image/svg+xml icon to PNG, stores the PNG (never raw SVG), and createImage runs the standard scan pipeline', async () => {
     primeRaster();
-    const svg = 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E';
+    const svg =
+      'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E';
     const res = await ingestListingAssetFromDataUri({
       input: { dataUri: svg, kind: 'icon' },
       userId: 7,
@@ -316,7 +327,10 @@ describe('ingestListingAssetFromDataUri', () => {
 
   it('REJECTS a malformed data URI (no payload separator)', async () => {
     await expect(
-      ingestListingAssetFromDataUri({ input: { dataUri: 'data:image/png;base64', kind: 'icon' }, userId: 1 })
+      ingestListingAssetFromDataUri({
+        input: { dataUri: 'data:image/png;base64', kind: 'icon' },
+        userId: 1,
+      })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockUploadImageBufferToStore).not.toHaveBeenCalled();
     expect(mockCreateImage).not.toHaveBeenCalled();

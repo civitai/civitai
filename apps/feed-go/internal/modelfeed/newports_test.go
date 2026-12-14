@@ -77,7 +77,7 @@ func TestPortPublishedRange(t *testing.T) {
 		}
 	}
 	// Empty values were never a fallback (isEmpty): off, they are parsed as before.
-	if in, err := parseWith(t, `{"json":{"publishedFrom":null,"publishedTo":""}}`, Ports{}); err != nil || !in.PublishedFrom.IsZero() || !in.PublishedTo.IsZero() {
+	if in, err := parseWith(t, `{"json":{"publishedFrom":null,"publishedTo":""}}`, Ports{}); err != nil || in.HasPublishedFrom || in.HasPublishedTo {
 		t.Fatalf("off, empty values: %v (%q), want parsed with no range", err, fallback.Reason(err))
 	}
 
@@ -96,8 +96,10 @@ func TestPortPublishedRange(t *testing.T) {
 		if err != nil {
 			t.Fatalf("on, %s: %v (%q)", c.raw, err, fallback.Reason(err))
 		}
-		if !in.PublishedFrom.Equal(c.from) || !in.PublishedTo.Equal(c.to) {
-			t.Errorf("on, %s: from %v to %v, want %v %v", c.raw, in.PublishedFrom, in.PublishedTo, c.from, c.to)
+		sent := !c.from.IsZero()
+		if !in.PublishedFrom.Equal(c.from) || !in.PublishedTo.Equal(c.to) || in.HasPublishedFrom != sent || in.HasPublishedTo != sent {
+			t.Errorf("on, %s: from %v (%v) to %v (%v), want %v %v (%v)", c.raw, in.PublishedFrom, in.HasPublishedFrom,
+				in.PublishedTo, in.HasPublishedTo, c.from, c.to, sent)
 		}
 	}
 	for raw, want := range map[string]string{
@@ -146,7 +148,7 @@ const selCols = `SELECT mm."modelId" as "id", m."name"::text as "name", m."sfwNa
 // the bounds again after the period clause and before the status one.
 func TestBuildPublishedRangeSingleBranch(t *testing.T) {
 	gte, lt := day(2026, 5, 15), day(2026, 6, 16)
-	stmt := build(t, PageQuery{Take: 2, Sort: SortNewest, BrowsingLevel: 1, PublishedGte: gte, PublishedLt: lt,
+	stmt := build(t, PageQuery{Take: 2, Sort: SortNewest, BrowsingLevel: 1, PublishedGte: gte, PublishedLt: lt, HasPublishedGte: true, HasPublishedLt: true,
 		PeriodCutoff: day(2026, 5, 1)})
 	want := `WITH ranged AS MATERIALIZED (
 		  SELECT "id" FROM "Model"
@@ -179,7 +181,7 @@ func TestBuildPublishedRangeSingleBranch(t *testing.T) {
 func TestBuildPublishedRangeSplitCursor(t *testing.T) {
 	gte, lt := day(2026, 6, 2), day(2026, 6, 3)
 	stmt := build(t, PageQuery{Take: 1, Sort: SortHighestRated, BrowsingLevel: 31, Cursor: "70|80|5002", ViewerID: 7,
-		Types: []string{"LORA"}, PublishedGte: gte, PublishedLt: lt})
+		Types: []string{"LORA"}, PublishedGte: gte, PublishedLt: lt, HasPublishedGte: true, HasPublishedLt: true})
 	where := `(mm."mode" IS NULL OR mm."mode" != 'Archived'::"ModelModifier")
 		AND (mm."mode" IS DISTINCT FROM 'TakenDown'::"ModelModifier" OR mm."userId" = $14)
 		AND m.type = ANY($4::text[]::"ModelType"[])
@@ -236,7 +238,7 @@ func TestBuildPublishedRangeBaseModelPaths(t *testing.T) {
 		{[]string{"A", "B"}, SortNewest, `) mbm ON true JOIN ranged ON ranged."id" = m."id" WHERE`},
 		{[]string{"A", "B"}, SortHighestRated, `) mbm JOIN ranged ON ranged."id" = m."id" WHERE`},
 	} {
-		got := norm(build(t, PageQuery{Take: 2, Sort: c.sort, BrowsingLevel: 1, BaseModels: c.bms, PublishedGte: gte, PublishedLt: lt}).Text)
+		got := norm(build(t, PageQuery{Take: 2, Sort: c.sort, BrowsingLevel: 1, BaseModels: c.bms, PublishedGte: gte, PublishedLt: lt, HasPublishedGte: true, HasPublishedLt: true}).Text)
 		if !strings.Contains(got, c.from) || !strings.HasPrefix(got, `WITH ranged AS MATERIALIZED (SELECT "id" FROM "Model" WHERE`) {
 			t.Errorf("%v %s: want %s and the CTE first in\n%s", c.bms, c.sort, c.from, got)
 		}
@@ -441,7 +443,7 @@ func TestServeNewCreatorsAddonScope(t *testing.T) {
 func TestServePublishedRangeBounds(t *testing.T) {
 	e, _ := newCreatorsEnv([]testRow{{id: 1, owner: 9, cursor: "c"}})
 	in := baseInput()
-	in.PublishedFrom, in.PublishedTo = day(2026, 5, 15), day(2026, 6, 15)
+	in.PublishedFrom, in.PublishedTo, in.HasPublishedFrom, in.HasPublishedTo = day(2026, 5, 15), day(2026, 6, 15), true, true
 	if _, err := serve(t, e, in, nil); err != nil {
 		t.Fatal(err)
 	}

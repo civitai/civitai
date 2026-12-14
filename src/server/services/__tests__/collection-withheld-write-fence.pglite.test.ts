@@ -111,6 +111,8 @@ describe('saveItemInCollections, a moderator saving an image', () => {
         withheld: { csamReview },
       },
       harness.prisma as unknown as PrismaClient as never
+    ).then((rows) =>
+      rows.filter((r) => r.outcome === 'withheld').map(({ collectionId }) => ({ collectionId }))
     );
 
   it('leaves out an ACCEPTED entry for the withheld image', async () => {

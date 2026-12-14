@@ -18,6 +18,10 @@ import {
   validateStickerCosmetic,
 } from '~/server/services/cosmetic.service';
 import { assertCosmeticArtworkUpload } from '~/server/services/creator-shop.service';
+import {
+  bustDefaultCosmeticsCache,
+  DEFAULT_COSMETIC_TYPE,
+} from '~/server/services/default-cosmetics.service';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 
 type Row = {
@@ -130,6 +134,7 @@ export async function patchCosmetic(
   if (!updated) throw throwBadRequestError(`Cosmetic ${id} cannot take this edit`);
 
   await cosmeticCache.refresh([id]);
+  if (type === DEFAULT_COSMETIC_TYPE) await bustDefaultCosmeticsCache();
   if (isWornOnContent(type, updated.data)) await refreshCosmeticWearers(id, updated.data);
   const url = getCosmeticArtworkUrl(updated.data);
   if (url && url !== oldUrl) queueHash({ id, url });

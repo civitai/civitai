@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 import {
+  modelFaceReader,
   resolveRequestBrowsingLevels,
   type RequestBrowsingLevels,
 } from '~/server/utils/browsing-level';
@@ -92,5 +93,23 @@ describe('resolveRequestBrowsingLevels, signed out', () => {
       } as unknown as Ctx['req'],
     });
     expect(input.browsingLevel).toBeUndefined();
+  });
+});
+
+// Notification details are rendered at this level (an article above it is named as hidden).
+describe('modelFaceReader carries the reader’s browsing level', () => {
+  const reader = (user: Ctx['user'], canViewNsfw: boolean) =>
+    modelFaceReader({
+      user,
+      features: { canViewNsfw } as Ctx['features'],
+      req: { headers: { host: 'example.test' } } as Ctx['req'],
+    });
+
+  it('the viewer’s own saved level where mature content is allowed', () => {
+    expect(reader(signedIn(true), true).browsingLevel).toBe(13);
+  });
+
+  it('PG when the viewer has mature content off', () => {
+    expect(reader(signedIn(false), true).browsingLevel).toBe(1);
   });
 });

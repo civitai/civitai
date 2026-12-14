@@ -20,10 +20,11 @@ import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import type { ModelTensorSummary } from '~/utils/model-tensor-metadata';
 import {
   CHECKPOINT_WEIGHT_FILE_TYPES,
-  inferTensorMetadataFormat,
   isTransientTensorReadError,
   STANDALONE_WEIGHT_FILE_TYPES,
   storesTensorSummary,
+  SUMMARISED_MODEL_TYPES,
+  summaryFormat,
 } from '~/utils/model-tensor-metadata';
 import { createJob } from './job';
 
@@ -57,15 +58,14 @@ export const tensorSummaryFillCounter = registerCounterWithLabels({
 
 type QueuedFile = TensorSummaryFile & {
   type: string;
-  modelType: string;
   tensorSummary: unknown;
 };
 export type TensorSummaryReader = (file: QueuedFile) => Promise<ModelTensorSummary>;
 
 /**
  * Backfills `ModelFile.tensorSummary` for the files that existed before scan-time filling, oldest
- * first, and reads again the files whose retry marker is due. Only the files pricing reads
- * precision from get one.
+ * first, and reads again the files whose retry marker is due. Only the files pricing reads a
+ * header fact from get one (`storesTensorSummary`).
  */
 export const fillModelFileTensorSummaryJob = createJob(
   'fill-model-file-tensor-summary',
@@ -114,7 +114,7 @@ async function newestFileId() {
   return max ?? 0;
 }
 
-/** Scanned files pricing may read precision from. */
+/** Scanned files of the types `storesTensorSummary` takes, whatever their format. */
 function weightFilesQuery() {
   // primary: a replica behind by more than a minute would hand the next run the files this one wrote.
   return kyselyWrite
@@ -139,7 +139,7 @@ function weightFilesQuery() {
       eb.or([
         eb('mf.type', 'in', STANDALONE_WEIGHT_FILE_TYPES),
         eb.and([
-          eb('m.type', '=', 'Checkpoint'),
+          eb('m.type', 'in', SUMMARISED_MODEL_TYPES),
           eb('mf.type', 'in', [...CHECKPOINT_WEIGHT_FILE_TYPES]),
         ]),
       ])
@@ -174,12 +174,13 @@ export async function fillTensorSummaries(
   checkIfCanceled: () => void = () => undefined,
   { stopOnOutage = true }: { stopOnOutage?: boolean } = {}
 ) {
-  // GGUF and other formats carry no precision pricing reads; they are left NULL.
+  // GGUF and other formats carry nothing pricing reads; they are left NULL.
   const inScope = (file: QueuedFile) =>
     storesTensorSummary({
       modelType: file.modelType,
       fileType: file.type,
-      format: inferTensorMetadataFormat({
+      format: summaryFormat({
+        modelType: file.modelType,
         name: file.name,
         metadata: file.metadata as BasicFileMetadata | null,
       }),

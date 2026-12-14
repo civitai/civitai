@@ -6,7 +6,10 @@ export const SESSION_LINEAGE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 /** An impersonation session ends this long after it starts, however often it is refreshed. */
 export const IMPERSONATION_MAX_AGE_MS = 60 * 60 * 1000;
 
-export type FamilyClaims = Pick<SessionClaims, 'sid' | 'iat0' | 'impersonatedBy' | 'impExp'>;
+export type FamilyClaims = Pick<
+  SessionClaims,
+  'sid' | 'iat0' | 'impersonatedBy' | 'impExp' | 'impId'
+>;
 
 /** A root session is its own family; every descendant carries the root's id as `sid`. */
 export function familyId(claims: Pick<SessionClaims, 'sid' | 'jti'>): string | undefined {
@@ -29,6 +32,7 @@ export function familyClaims(
   if (parent && !opts.clearImpersonation) {
     if (parent.impersonatedBy != null) out.impersonatedBy = parent.impersonatedBy;
     if (parent.impExp != null) out.impExp = parent.impExp;
+    if (parent.impId != null) out.impId = parent.impId;
   }
   return out;
 }

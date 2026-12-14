@@ -51,6 +51,10 @@ import { trpc } from '~/utils/trpc';
 import { trpcKeepalive } from '~/utils/trpc-keepalive';
 import type { OnsiteReviewSelection } from '~/components/Apps/OnsiteReviewModal';
 import {
+  AgentReviewApproveNotice,
+  useAgentReviewApproveGate,
+} from '~/components/Apps/AgentReviewApproveGate';
+import {
   holdOverrideSatisfied,
   PublishRequestHoldsPanel,
   useOpenPublishRequestHolds,
@@ -202,8 +206,14 @@ export function ReviewActionBar({
   // reason passes both this and the holds (never a hard block).
   const bootOverrideMissing =
     !buildBlocked && bootCheckOverrideMissing(request.previewBootCheck, holdOverrideReason);
+  const agentGate = useAgentReviewApproveGate(request, mode === 'pending');
   const approveGated =
-    splitStateUnknown || floorBlocked || holdBlocked || bootOverrideMissing || buildBlocked;
+    splitStateUnknown ||
+    floorBlocked ||
+    holdBlocked ||
+    bootOverrideMissing ||
+    buildBlocked ||
+    agentGate.blocked;
 
   const approveMut = trpc.blocks.approveRequest.useMutation({
     onSuccess: async (result) => {
@@ -268,6 +278,7 @@ export function ReviewActionBar({
           holdOverrideIds: openHolds.map((h) => h.id),
         }
       : {}),
+    ...agentGate.approveInput,
   });
 
   const approveLater = () => {
@@ -415,6 +426,7 @@ export function ReviewActionBar({
             maxRows={6}
           />
         )}
+        <AgentReviewApproveNotice publishRequestId={request.id} state={agentGate} disabled={busy} />
         {bootUnavailable && (
           <Alert color="yellow" variant="light" data-testid="apps-review-boot-check-unavailable">
             {BOOT_CHECK_UNAVAILABLE_NOTICE}

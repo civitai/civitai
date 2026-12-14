@@ -784,10 +784,16 @@ async function v3SweepDeps(): Promise<V3SweepDeps> {
   };
 }
 
-export const appealDecisionRecordsJob = createJob('appeal-decision-records', '40 4 * * *', () =>
-  runAppealDecisionRecords()
+export const appealDecisionRecordsJob = createJob(
+  'appeal-decision-records',
+  '40 4 * * *',
+  () => runAppealDecisionRecords(),
+  { readsCsamReportListings: true }
 );
 
-export const appealTrainingCopyJob = createJob('appeal-training-copy', '*/10 * * * *', () =>
-  copyRejectedForTraining()
+export const appealTrainingCopyJob = createJob(
+  'appeal-training-copy',
+  '*/10 * * * *',
+  () => copyRejectedForTraining(),
+  { readsCsamReportListings: true }
 );

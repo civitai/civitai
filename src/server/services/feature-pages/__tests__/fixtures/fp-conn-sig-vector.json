@@ -1,0 +1,52 @@
+{
+  "note": "Throwaway test key, not prod. Entities signed exactly as the data platform's connector host signs them.",
+  "jwk": {
+    "kty": "OKP",
+    "crv": "Ed25519",
+    "x": "jGNkSYep890xQ7DutvHYCuGjooNuLIWu3y_ayfXWbTU",
+    "kid": "a3kVAtgqDepIrsHGbwDcyuOlP3UYYUnA-m1wrXnxAVg",
+    "use": "sig",
+    "alg": "EdDSA"
+  },
+  "entities": [
+    {
+      "urn": "urn:conn.data.civitai.com:comments/123",
+      "schemas": [
+        "urn:schema:data.civitai.com:comment@v1"
+      ],
+      "rev": "d5441b3e5dfcd6b0",
+      "body": {
+        "subject": "urn:data.civitai.com:feature-pages/features/test-feature",
+        "author": {
+          "h1": "h1-0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "authorName": "test-user",
+        "text": "Test comment, dummy text.",
+        "at": "2026-12-01T00:00:00.000Z"
+      },
+      "meta": {
+        "signing": {
+          "seq": "0001765000000000",
+          "jws": "eyJhbGciOiJFZERTQSIsImlzcyI6ImNvbm4uZGF0YS5jaXZpdGFpLmNvbSIsImtpZCI6ImEza1ZBdGdxRGVwSXJzSEdid0RjeXVPbFAzVVlZVW5BLW0xd3JYbnhBVmcifQ..JyOG1rMIEKgMnLyBjxuyhnGtCnbOWaa3WIGQcxfitQql6fZMbkbsgPNpD_2MpCbfwZPwMUtIE6597EASgcD0Dg"
+        }
+      }
+    },
+    {
+      "urn": "urn:conn.data.civitai.com:comment-counts/35ec3812ffde208518ae5a9b",
+      "schemas": [
+        "urn:schema:conn.data.civitai.com:comment-count@v1"
+      ],
+      "rev": "380ae01d7f7212bd",
+      "body": {
+        "subject": "urn:data.civitai.com:feature-pages/features/test-feature",
+        "count": 1
+      },
+      "meta": {
+        "signing": {
+          "seq": "0001765000000000",
+          "jws": "eyJhbGciOiJFZERTQSIsImlzcyI6ImNvbm4uZGF0YS5jaXZpdGFpLmNvbSIsImtpZCI6ImEza1ZBdGdxRGVwSXJzSEdid0RjeXVPbFAzVVlZVW5BLW0xd3JYbnhBVmcifQ..EnwDS5GsW8H0_0Kn_vX-Vj7S6e2s6XjuvwHxXDwBYVj2g5fsuL2vXf-qr_6yqD7L1ovBxIrg0-Hb67Tg2T0NBg"
+        }
+      }
+    }
+  ]
+}

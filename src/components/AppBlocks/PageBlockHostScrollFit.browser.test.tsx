@@ -20,7 +20,7 @@ import type * as TrpcMod from '~/utils/trpc';
  * available to the page is
  *
  *     100dvh − header − subNav − subNav's mb-3 − RewardsBonusBanner
- *            − AppFooter − AdhesiveAd
+ *            − AppFooter − bottom ad
  *
  * Every term after `header` is ≥ 0 and several are > 0 on a normal render, so
  * the host was ALWAYS taller than the scroll viewport it sat in. There is no
@@ -239,7 +239,7 @@ function renderInScrollChain(fit: 'viewport' | 'fill', containerHeight: number) 
  * `Page(…, { scrollable: false })` puts `overflow-hidden` on every ancestor, so
  * whatever the page renders is the ONLY thing that can offer a scrollbar. That
  * is the whole point of the fix at normal sizes, and the hazard at small ones:
- * the site's fixed chrome (header 60 + AppFooter 45 + its mt-3 12 + AdhesiveAd
+ * the site's fixed chrome (header 60 + AppFooter 45 + its mt-3 12 + bottom ad
  * 90 desktop / 50 mobile) cannot shrink, so on a short viewport the app absorbs
  * the entire shortfall.
  *

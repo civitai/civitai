@@ -5,12 +5,12 @@ import { useEffect, useRef } from 'react';
 import { HEXAGON } from '~/components/CreatorJourney/tier-badge';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { NextLink } from '~/components/NextLink/NextLink';
-import { CosmeticSample } from '~/components/Shop/CosmeticSample';
+import { useIsClient } from '~/providers/IsClientProvider';
 import { formatDate } from '~/utils/date-helpers';
-import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
 import { IconTreeFarmPine } from './TreeFarmPineIcon';
+import { TreeFarmRewardThumb } from './TreeFarmRewardThumb';
 import { useNameplateSampleName } from './tree-farm.data';
 import type {
   TreeFarmGoal,
@@ -18,18 +18,16 @@ import type {
   TreeFarmMilestone,
   TreeFarmMyMilestone,
 } from './tree-farm.types';
-import { goalProgress, rewardLabel } from './tree-farm.utils';
+import { formatEtaDuration, goalEta, goalProgress, rewardLabel } from './tree-farm.utils';
 
 export function TreeFarmGoalSection({
   goal,
   mine,
   signedIn,
-  onClaimed,
 }: {
   goal: TreeFarmGoal;
   mine: TreeFarmMyMilestone[];
   signedIn: boolean;
-  onClaimed: () => void;
 }) {
   // A rung that opens while the page is open: re-read whether this viewer may claim it.
   const utils = trpc.useUtils();
@@ -41,12 +39,7 @@ export function TreeFarmGoalSection({
     if (signedIn) void utils.treeFarm.getMyMilestones.invalidate();
   }, [reached, signedIn, utils]);
 
-  const claim = trpc.user.claimCosmetic.useMutation({
-    onSuccess: onClaimed,
-    onError: (error) =>
-      showErrorNotification({ title: 'Unable to claim', error: new Error(error.message) }),
-  });
-  const { next } = goalProgress(goal.treesShipped, goal.milestones);
+  const { next, remaining } = goalProgress(goal.treesShipped, goal.milestones);
   const targets = goal.milestones.flatMap((m) => (m.at === null ? [] : [m.at]));
   const railMax = Math.max(1, ...targets);
   const railPct = Math.min(100, (goal.treesShipped / railMax) * 100);
@@ -75,6 +68,7 @@ export function TreeFarmGoalSection({
           </div>
         </div>
         <Rail pct={railPct} milestones={goal.milestones} railMax={railMax} />
+        <GoalEta remaining={remaining} pace={goal.pace} />
         <div className="flex flex-col gap-2">
           {goal.milestones.map((m) => (
             <MilestoneRow
@@ -83,11 +77,6 @@ export function TreeFarmGoalSection({
               state={mine.find((x) => x.id === m.id)}
               signedIn={signedIn}
               treesShipped={goal.treesShipped}
-              claiming={
-                claim.isPending &&
-                claim.variables?.id === mine.find((x) => x.id === m.id)?.cosmeticId
-              }
-              onClaim={(cosmeticId) => claim.mutate({ id: cosmeticId })}
             />
           ))}
           {goal.lockedMilestones.map((m) => (
@@ -96,6 +85,24 @@ export function TreeFarmGoalSection({
         </div>
       </div>
     </section>
+  );
+}
+
+/** The next unlock at the recent pace, in the viewer's own time, so it waits for the client. */
+function GoalEta({ remaining, pace }: { remaining: number | null; pace: TreeFarmGoal['pace'] }) {
+  const isClient = useIsClient();
+  const eta = goalEta(remaining, pace);
+  if (!isClient || !eta) return null;
+  const when =
+    eta.hours >= 48
+      ? formatDate(eta.at, 'MMM D')
+      : new Date().toDateString() === eta.at.toDateString()
+      ? formatDate(eta.at, 'h A')
+      : formatDate(eta.at, 'ddd h A');
+  return (
+    <Text size="sm" c="gray.3">
+      {formatEtaDuration(eta.hours)} at the current pace (around {when} your time)
+    </Text>
   );
 }
 
@@ -149,17 +156,13 @@ function MilestoneRow({
   state,
   signedIn,
   treesShipped,
-  claiming,
-  onClaim,
 }: {
   milestone: TreeFarmMilestone;
   state: TreeFarmMyMilestone | undefined;
   signedIn: boolean;
   treesShipped: number;
-  claiming: boolean;
-  onClaim: (cosmeticId: number) => void;
 }) {
-  const claimable = signedIn && !!state?.claimable && state.cosmeticId != null;
+  const claimable = signedIn && !!state?.claimable;
   const toGo = m.at === null ? null : Math.max(0, m.at - treesShipped);
   const sampleName = useNameplateSampleName();
   const label = m.cosmetic ? rewardLabel(m.cosmetic.name, m.cosmetic.type, m.id) : null;
@@ -168,13 +171,14 @@ function MilestoneRow({
       className={clsx(styles.tile, 'flex items-center gap-4 rounded-xl px-4 py-2.5')}
       style={m.reached ? undefined : { opacity: 0.85 }}
     >
-      <div className="flex h-16 min-w-16 max-w-[200px] shrink-0 items-center justify-center overflow-hidden [&>div]:!w-auto [&_img]:max-h-16 [&_img]:w-auto [&_img]:object-contain">
-        {m.cosmetic ? (
-          <CosmeticSample cosmetic={m.cosmetic as never} size="md" sampleText={sampleName} />
-        ) : (
-          <RewardPlaceholder type={null} />
-        )}
-      </div>
+      <TreeFarmRewardThumb
+        reward={m.cosmetic as never}
+        slot="row"
+        sampleText={sampleName}
+        className="h-16 min-w-16 max-w-[200px]"
+        imgMax="[&_img]:max-h-16"
+        fallback={<RewardPlaceholder type={null} />}
+      />
       <div className="flex min-w-0 flex-1 flex-col">
         <Text fw={600} className="truncate">
           {label?.title ?? 'Reward coming soon'}
@@ -198,21 +202,14 @@ function MilestoneRow({
             </>
           )}
         </Text>
-        {claimable && m.claimUrl && (
-          <Text component={NextLink} href={m.claimUrl} size="xs" c="gray.4" td="underline">
-            Open claim page
-          </Text>
-        )}
       </div>
       {signedIn && state?.claimed ? (
-        <span className="rounded-full bg-green-600 px-3 py-1 text-sm font-semibold">Claimed</span>
-      ) : claimable ? (
-        <Button
-          radius="xl"
-          color="red"
-          loading={claiming}
-          onClick={() => onClaim(state!.cosmeticId!)}
-        >
+        <span className="inline-flex items-center gap-1 rounded-full bg-green-600 px-3 py-1 text-sm font-semibold">
+          <IconCheck size={16} aria-hidden />
+          Claimed
+        </span>
+      ) : claimable && m.claimUrl ? (
+        <Button component={NextLink} href={m.claimUrl} radius="xl" color="green">
           Claim
         </Button>
       ) : !m.reached && toGo !== null ? (

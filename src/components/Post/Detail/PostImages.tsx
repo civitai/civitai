@@ -299,6 +299,16 @@ export function PostImages({
                                     vimeoVideoId={vimeoVideoId}
                                   />
                                 )}
+                                {safe && showsControlStrip && (
+                                  // Firefox's native controls take every click on the video and
+                                  // dispatch nothing to the page, so the link never opens. This
+                                  // layer catches clicks above the control strip, in Firefox only:
+                                  // in Chromium it would cover the controls' overflow menu.
+                                  <div
+                                    data-testid="post-video-link-layer"
+                                    className="absolute inset-x-0 bottom-12 top-0 hidden supports-[-moz-appearance:none]:block"
+                                  />
+                                )}
                               </RoutedDialogLink>
                             )}
                             {safe && features.stickerPlacement && (

@@ -9,6 +9,7 @@ import {
   heldPHashTwinProbeSql,
   heldPHashTwinSql,
 } from '@civitai/shared/held-media';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * `heldPHashTwinSql` run against the columns it reads: a copy of held bytes under another url. Read by
@@ -32,16 +33,7 @@ beforeAll(async () => {
     CREATE TABLE "ScanLabelFlag" ("itemId" integer NOT NULL, snapshot jsonb);
     CREATE TABLE "ScanLabelVote" ("itemId" integer NOT NULL, reason text);
   `);
-  // heldPHashTwinProbeSql reads the listings through this function.
-  await db.pg.exec(
-    readFileSync(
-      join(
-        __dirname,
-        '../../../../packages/civitai-db-schema/prisma/migrations/20280108120000_csam_report_listed_ids_idx/migration.sql'
-      ),
-      'utf8'
-    ).replaceAll(' CONCURRENTLY', '')
-  );
+  await applyCsamReportListing((sql) => db.pg.exec(sql));
 });
 
 afterAll(async () => {
@@ -50,7 +42,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await db.pg.exec(
-    `TRUNCATE "Image", "BlockedImage", "CsamReport", "ScanLabelItem", "ScanLabelFlag", "ScanLabelVote";`
+    `TRUNCATE "Image", "BlockedImage", "CsamReport", "CsamReportListedImage", "ScanLabelItem", "ScanLabelFlag", "ScanLabelVote";`
   );
   // The candidate: clean on its own row, at its own url, sharing pHash 77.
   await db.pg.exec(`INSERT INTO "Image" (id, url, "pHash") VALUES (1, 'copy', 77)`);
@@ -393,6 +385,7 @@ describe('heldPHashTwinProbeSql reads "CsamReport" details through an index', ()
         SELECT g, jsonb_build_object('secondaryUserId', g + 1) FROM generate_series(1, 2000) g;
       CREATE INDEX "Image_pHash_idx" ON "Image" ("pHash");
     `);
+    await applyCsamReportListing((sql) => plan.pg.exec(sql));
     for (const migration of [
       '20280108120000_csam_report_listed_ids_idx',
       '20261227140000_evidence_hold_owner_held_indexes',

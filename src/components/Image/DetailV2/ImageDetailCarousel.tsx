@@ -21,6 +21,7 @@ import { shouldDisplayHtmlControls } from '~/components/EdgeMedia/EdgeMedia.util
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ConnectProps } from '~/components/ImageGuard/ImageGuard2';
 import { ImageGuardContent } from '~/components/ImageGuard/ImageGuard2';
+import { guardLabelFor } from '~/components/Cards/SongCardArt';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { useAspectRatioFit } from '~/hooks/useAspectRatioFit';
 import { useResizeObserver } from '~/hooks/useResizeObserver';
@@ -387,7 +388,7 @@ function ImageContent({
       : null;
   if (song)
     return (
-      <ImageGuardContent image={image} {...connect}>
+      <ImageGuardContent image={image} explainLabel={guardLabelFor('audio')} {...connect}>
         {(safe) => <SongDetailStage image={song} revealed={safe} />}
       </ImageGuardContent>
     );

@@ -9,7 +9,7 @@ import {
   AGENT_REVIEW_SECTIONS,
   type AgentReviewSection,
 } from '~/shared/constants/agent-review-section.constants';
-import { checkCallbackTimestamp } from './review-build-callback';
+import { checkCallbackTimestamp } from '~/server/services/blocks/callback-timestamp';
 
 /**
  * POST /api/internal/blocks/agent-report-callback  (AGENTIC MOD CODE-REVIEW, P1)
@@ -184,7 +184,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
 
   // Replay-freshness (enforce-if-present). The bearer's short TTL is the primary
   // replay bound; this tightens it when the runner stamps a `ts`.
-  const tsCheck = checkCallbackTimestamp(body.ts);
+  const tsCheck = checkCallbackTimestamp(body.ts, { allowMissing: true });
   if (!tsCheck.ok) {
     res.status(401).json({ error: 'Stale or invalid timestamp' });
     return;
@@ -249,15 +249,71 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
 
   res.status(200).json({ ok: true, applied: true });
 
-  // On-site only: the impersonation check reads an AppBlockPublishRequest, which a connect
-  // listing request is not.
-  if (agentReviewLaneFor(body.publishRequestId) === 'connect') return;
+  const publishRequestId = body.publishRequestId;
+  const onsite = agentReviewLaneFor(publishRequestId) !== 'connect';
 
-  // The IMPERSONATION check (name, branding, listing art) runs here, once the agent's report
-  // has landed, and writes into that report's security audit. After the response, so the agent
-  // pod is not held open by a second model call; it never throws.
-  const { runImpersonationCheckForRequest } = await import(
-    '~/server/services/blocks/app-impersonation-check.service'
+  // A request already decided (a moderator re-run after approval) has no later decision to tear
+  // its agent down, so the report landing is the last chance to. Never throws.
+  const { teardownAgentReviewIfDecided } = await import(
+    '~/server/services/blocks/agent-review.service'
   );
-  await runImpersonationCheckForRequest(body.publishRequestId);
+  await teardownAgentReviewIfDecided(publishRequestId);
+
+  // Two checks after the response, so the agent pod is not held open by more model calls. They
+  // run side by side and neither can delay, fail or skip the other (each also never throws):
+  //   - the release-notes check, both lanes (see the function);
+  //   - the IMPERSONATION check (name, branding, listing art), on-site only: it reads an
+  //     AppBlockPublishRequest, which a connect listing request is not. It writes into the
+  //     report's security audit.
+  await Promise.allSettled([
+    checkReleaseNotesAfterReport(publishRequestId),
+    onsite
+      ? import('~/server/services/blocks/app-impersonation-check.service').then((m) =>
+          m.runImpersonationCheckForRequest(publishRequestId)
+        )
+      : Promise.resolve(),
+  ]);
+
+  // After both checks have settled: the hook reads the impersonation check's result.
+  if (onsite) {
+    const { maybeAutoApproveFirstParty } = await import(
+      '~/server/services/blocks/first-party-autoship.service'
+    );
+    await maybeAutoApproveFirstParty(publishRequestId);
+  }
 });
+
+/**
+ * The agent review's release-notes section: compare the version's notes with what its diff
+ * changed and store the result against the report that just landed (`runReleaseNotesCheck`, gated
+ * on `app-release-notes`). After the response, like the impersonation check; never throws.
+ */
+async function checkReleaseNotesAfterReport(publishRequestId: string): Promise<void> {
+  try {
+    const [{ dbWrite }, notes] = await Promise.all([
+      import('~/server/db/client'),
+      import('~/server/services/blocks/app-release-notes.service'),
+    ]);
+    // primary: the report row was written just above.
+    const report = await dbWrite.appReviewAgentReport.findFirst({
+      where: { publishRequestId },
+      orderBy: { startedAt: 'desc' },
+      select: { id: true },
+    });
+    if (!report) return;
+    await notes.runReleaseNotesCheck({
+      db: dbWrite,
+      publishRequestId,
+      reportId: report.id,
+      loadDiff:
+        notes.releaseNotesKindFor(publishRequestId) === 'listing'
+          ? () => notes.loadListingReleaseNotesDiff(dbWrite, publishRequestId)
+          : async () =>
+              (
+                await import('~/server/services/blocks/publish-request.service')
+              ).loadBlockReleaseNotesDiff(publishRequestId),
+    });
+  } catch {
+    // Best-effort: the report has landed; the panel shows no release-notes section.
+  }
+}

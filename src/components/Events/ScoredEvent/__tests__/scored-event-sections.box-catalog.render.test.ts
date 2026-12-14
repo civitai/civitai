@@ -47,7 +47,6 @@ vi.mock('~/components/Events/ScoredEvent/ScoredEventHero', () => ({
   ScoredEventHero: marker('hero'),
 }));
 vi.mock('~/components/Events/ScoredEvent/MyEventHats', () => ({ MyEventHats: marker('hats') }));
-vi.mock('~/components/HomeBlocks/ShowEventHomeBlock', () => ({ ShowEventHomeBlock: () => null }));
 vi.mock('~/components/Events/ScoredEvent/event-points-live', () => ({
   useEventTeamsLivePoints: () => undefined,
   MyHatsLivePoints: () => null,

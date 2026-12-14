@@ -9,6 +9,7 @@ import {
 import {
   ProfileSidebarAvatar,
   ProfileSidebarName,
+  sidebarArtTop,
   sidebarAvatarPaddingTop,
 } from '~/components/Profile/ProfileSidebarHead';
 import { SidebarBackgroundLayer } from '~/components/Profile/SidebarBackgroundArt';
@@ -51,6 +52,10 @@ export function ProfileSidebarPreview({
   const stats = user?.stats;
   const showStats = !!stats && Object.values(stats).some((stat) => stat !== 0);
 
+  const roomInput = user
+    ? { user, avatarSize: sidebarAvatarSize, redesign: true, showEventCosmetics }
+    : null;
+
   return (
     <div
       aria-hidden
@@ -62,16 +67,7 @@ export function ProfileSidebarPreview({
         className="relative isolate"
         gap="md"
         p="md"
-        pt={
-          user
-            ? sidebarAvatarPaddingTop({
-                user,
-                avatarSize: sidebarAvatarSize,
-                redesign: true,
-                showEventCosmetics,
-              })
-            : 'md'
-        }
+        pt={roomInput ? sidebarAvatarPaddingTop(roomInput) : 'md'}
         style={{
           width: sidebarWidth,
           zoom: width / sidebarWidth,
@@ -85,7 +81,12 @@ export function ProfileSidebarPreview({
             background: profileSidebarSurface(sidebarColor, scheme),
           }}
         />
-        {background?.url && <SidebarBackgroundLayer data={background} />}
+        {background?.url && (
+          <SidebarBackgroundLayer
+            data={background}
+            top={roomInput ? sidebarArtTop(roomInput) : 0}
+          />
+        )}
         {user ? (
           <Stack gap="md" align="center">
             <ProfileSidebarAvatar

@@ -84,6 +84,7 @@ vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
     selector({ autoplayGifs: false }),
 }));
 vi.mock('~/components/Image/Providers/ImagesProvider', () => ({
+  ImagesProvider: ({ children }: { children: ReactNode }) => children,
   useImagesContext: () => ({ getImages: () => [] }),
 }));
 // The header's buttons are real only where a test measures them (the +N chip below).

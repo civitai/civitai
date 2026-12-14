@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { computeBoxOdds, drawFromOdds } from '@civitai/shared/box-odds';
+import { computeBoxOdds, drawFromOdds, packGuaranteeTierIds } from '@civitai/shared/box-odds';
 import { randomInt } from 'crypto';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { syncEventRosterMember } from '~/server/events/points/roster-sync';
@@ -20,7 +20,6 @@ import {
 } from '~/server/services/buzz.service';
 import {
   countHeldItems,
-  countHeldItemsBySourceSuffix,
   findHeldItemById,
   findHeldItemBySource,
   grantItem,
@@ -41,17 +40,15 @@ import {
   beginShopPurchase,
   chargeForShopPurchase,
   chargeRetryOptions,
-  claimShopPurchaseUnderLock,
+  claimUnderItemHolderLock,
+  countDailyBlueClaims,
   countPendingShopPurchaseClaims,
-  findShopPurchaseClaim,
   markClaimPaid,
   purchaseStateUnknown,
   refundCallOptions,
   refundClaimedCharge,
   runPurchaseChecks,
-  SHOP_PURCHASE_CLAIM_STATUS,
   shopPurchaseTransactionId,
-  shopPurchaseUserPrefix,
 } from '~/server/services/shop-purchase-charge';
 import {
   isPrismaLockTimeout,
@@ -60,7 +57,6 @@ import {
   throwRateLimitError,
 } from '~/server/utils/errorHandling';
 import { createKeyedTtlMemo, createTtlMemo } from '~/server/utils/ttl-memoize';
-import { startOfDay } from '~/utils/date-helpers';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import {
@@ -479,6 +475,8 @@ export type MysteryBoxView = {
     size: number;
     /** The tiers the pack's first box draws from while any of them has something left. */
     guaranteedTierIds: number[];
+    /** The viewer's unopened pack first boxes (`Item.id`s): each still owes a guaranteed draw. */
+    owedGuaranteeBoxItemIds: string[];
   } | null;
   tiers: {
     id: number;
@@ -771,7 +769,7 @@ export async function buildBoxViews(
     (box) => playable && box.status === ITEM_DEFINITION_STATUS.published
   );
   const dailyBlueUsed = sellable.some((box) => offersDailyBlue(box, onSale(box.id)))
-    ? (await countDailyBlueClaims(dbRead, { userId })) > 0
+    ? (await countDailyBlueClaims(dbRead, { userId, kind: 'blueBox' })) > 0
     : false;
 
   const views = await Promise.all(
@@ -779,9 +777,8 @@ export async function buildBoxViews(
       const sold = playable && box.status === ITEM_DEFINITION_STATUS.published;
       const listing = sold ? onSale(box.id) : undefined;
       const pack = sold && withPack ? packOnSale(box.id) : undefined;
-      const heldBoxItemIds = held
-        .filter((item) => item.itemDefinitionId === box.id)
-        .map((item) => item.id.toString());
+      const heldOfBox = held.filter((item) => item.itemDefinitionId === box.id);
+      const heldBoxItemIds = heldOfBox.map((item) => item.id.toString());
       if (!listing && !pack && !heldBoxItemIds.length) return null;
 
       return buildMysteryBoxView(box, {
@@ -806,6 +803,11 @@ export async function buildBoxViews(
               availableTo: pack.availableTo,
               size: pack.pack.size,
               guaranteedTierIds: pack.pack.guaranteedTierIds,
+              // shortcut: a pack still settling (a pending claim) is not counted; the view is
+              // re-read once it lands.
+              owedGuaranteeBoxItemIds: heldOfBox
+                .filter((item) => item.sourceKey.endsWith(packBoxSourceKey('', 1)))
+                .map((item) => item.id.toString()),
             }
           : null,
       });
@@ -859,7 +861,7 @@ const PENDING_CLAIM_RESERVES_MS = 15 * 60 * 1000;
 
 /**
  * A user's purchases of this box still settling, across its listings: the boxes they will grant
- * (a pack's claim counts its size), and how many of them are packs.
+ * (a pack's claim counts its size).
  */
 async function countPendingBoxClaims(
   tx: Prisma.TransactionClient,
@@ -885,13 +887,8 @@ async function countPendingBoxClaims(
     else singleIds.push(listing.id);
   }
   let boxes = singleIds.length ? await count(singleIds) : 0;
-  let packs = 0;
-  for (const listing of packListings) {
-    const pending = await count([listing.id]);
-    boxes += pending * listing.size;
-    packs += pending;
-  }
-  return { boxes, packs };
+  for (const listing of packListings) boxes += (await count([listing.id])) * listing.size;
+  return { boxes };
 }
 
 /**
@@ -905,33 +902,6 @@ function sellsDailyBlue(meta: unknown, box: { sellerId: number | null; params: u
     box.sellerId == null &&
     isEventShopItemData(box.params ?? {})
   );
-}
-
-/**
- * The buyer's Blue box purchases this UTC day: paid, pending, or with a refund whose outcome is
- * unknown. A declined charge deletes its claim, so it does not count. Decides a claim only under
- * the buyer's `lockItemHolder`.
- *
- * shortcut: a day is the claim's creation day, which the (status, createdAt) index serves. An
- * uncharged claim from an earlier day resumed today is not counted, so it can sell a second box
- * that day. Upgrade by stamping the charge day on the claim if that is ever seen.
- */
-function countDailyBlueClaims(
-  db: Prisma.TransactionClient,
-  { userId, exceptTransactionId }: { userId: number; exceptTransactionId?: string }
-) {
-  const dayStart = startOfDay(new Date(), { utc: true });
-  const { pending, paid, refunding } = SHOP_PURCHASE_CLAIM_STATUS;
-  return db.cosmeticShopPurchaseClaim.count({
-    where: {
-      status: { in: [pending, paid, refunding] },
-      createdAt: { gte: dayStart },
-      transactionId: {
-        startsWith: shopPurchaseUserPrefix('blueBox', userId),
-        ...(exceptTransactionId ? { not: exceptTransactionId } : {}),
-      },
-    },
-  });
 }
 
 export const DAILY_BLUE_BOX_USED_MESSAGE =
@@ -1111,69 +1081,42 @@ export async function purchaseMysteryBox({
     ? await runPurchaseChecks(pendingClaim, () => getEventBuyerTeam(event, userId))
     : undefined;
 
-  const claim = await dbWrite
-    .$transaction(async (tx) => {
-      await lockItemHolder(tx, userId);
-      // A request with the same key that claimed while this one was on its way here: its purchase
-      // was checked when it claimed, and resuming it answers 'already completed' once it is paid.
-      const sameKeyClaim = existingClaim ? null : await findShopPurchaseClaim(transactionId, tx);
-      if (!chargedBefore && !sameKeyClaim)
-        await runPurchaseChecks(pendingClaim, async () => {
-          if (
-            dailyBlue &&
-            (await countDailyBlueClaims(tx, { userId, exceptTransactionId: transactionId })) > 0
-          )
-            throw throwBadRequestError(DAILY_BLUE_BOX_USED_MESSAGE);
-          await assertBoxSellable(tx, box.id);
-          const pool = await getBoxPoolForUser(tx, { boxDefinitionId: box.id, userId, team });
-          const held = await countHeldItems(tx, { itemDefinitionId: box.id, userId });
-          const pending = await countPendingBoxClaims(tx, {
-            boxDefinitionId: box.id,
-            userId,
-            exceptTransactionId: transactionId,
-          });
-          const reserved = held + pending.boxes;
-          if (pool.length <= reserved)
-            throw throwBadRequestError(
-              reserved > 0
-                ? 'Your unopened boxes already cover everything left in this box'
-                : "You've collected everything in this box"
-            );
-          if (!pack) return;
-          if (pool.length < reserved + pack.size)
-            throw throwBadRequestError(
-              `There are fewer than ${pack.size} things left in this box for you. Buy single boxes instead.`
-            );
-          // Each unopened or pending pack holds one guaranteed draw against the same tiers.
-          const { guaranteedTierIds } = pack;
-          const guaranteedLeft = pool.filter((entry) =>
-            guaranteedTierIds.includes(entry.tierId)
-          ).length;
-          // An unopened first box of a pack still owes its guaranteed draw.
-          const guaranteedHeld = await countHeldItemsBySourceSuffix(tx, {
-            itemDefinitionId: box.id,
-            userId,
-            sourceSuffix: packBoxSourceKey('', 1),
-          });
-          if (guaranteedLeft < guaranteedHeld + pending.packs + 1)
-            throw throwBadRequestError(
-              "There isn't enough left in this box for a pack's guaranteed pull. Buy single boxes instead."
-            );
-        });
-      // Committed with the checks above, before the lock is released: a competing purchase waiting on
-      // the lock then counts it as pending.
-      return claimShopPurchaseUnderLock(
-        tx,
-        claimContext(shopItem.unitAmount),
-        existingClaim ?? sameKeyClaim,
-        expectedUnitAmount
-      );
-    })
-    .catch((error) => {
-      // Rolled back before the charge, so trying again is safe.
-      if (isPrismaLockTimeout(error)) throw throwRateLimitError(ITEM_HOLDER_BUSY_MESSAGE, error);
-      throw error;
-    });
+  const claim = await claimUnderItemHolderLock(start, {
+    userId,
+    context: claimContext(shopItem.unitAmount),
+    expectedAmount: expectedUnitAmount,
+    checks: async (tx) => {
+      if (
+        dailyBlue &&
+        (await countDailyBlueClaims(tx, {
+          userId,
+          kind: 'blueBox',
+          exceptTransactionId: transactionId,
+        })) > 0
+      )
+        throw throwBadRequestError(DAILY_BLUE_BOX_USED_MESSAGE);
+      await assertBoxSellable(tx, box.id);
+      const pool = await getBoxPoolForUser(tx, { boxDefinitionId: box.id, userId, team });
+      const held = await countHeldItems(tx, { itemDefinitionId: box.id, userId });
+      const pending = await countPendingBoxClaims(tx, {
+        boxDefinitionId: box.id,
+        userId,
+        exceptTransactionId: transactionId,
+      });
+      const reserved = held + pending.boxes;
+      if (pool.length <= reserved)
+        throw throwBadRequestError(
+          reserved > 0
+            ? 'Your unopened boxes already cover everything left in this box'
+            : "You've collected everything in this box"
+        );
+      if (!pack) return;
+      if (pool.length < reserved + pack.size)
+        throw throwBadRequestError(
+          `There are fewer than ${pack.size} things left in this box for you. Buy single boxes instead.`
+        );
+    },
+  });
 
   const unitAmount = claim.amount;
   const chargeContext = { shopItemId, userId, transactionId, amount: unitAmount };
@@ -1283,7 +1226,7 @@ export type MysteryBoxOpenResult = {
   cosmeticId: number | null;
   /** The odds this draw ran under, from the opening's own record. */
   odds: { tierWeight: number; eligibleWeight: number; tierPoolSize: number };
-  /** Drawn from a pack's guaranteed tiers only. */
+  /** A pack's first box: drawn from its guaranteed tiers, or the rarest tier left once those are owned. */
   guaranteed: boolean;
   /** True when this answers an open that already happened (a retry or a double-click). */
   replayed: boolean;
@@ -1446,15 +1389,15 @@ export async function openMysteryBox({
         boxDefinitionId: box.id,
         userId,
       });
-      // With none of the guaranteed tiers left for the holder, the box draws from all of it.
-      const guaranteedPool = guaranteedTierIds
-        ? pool.filter((entry) => guaranteedTierIds.includes(entry.tierId))
+      const drawTierIds = guaranteedTierIds
+        ? packGuaranteeTierIds(tiers, pool, guaranteedTierIds)
         : [];
+      const guaranteedPool = pool.filter((entry) => drawTierIds.includes(entry.tierId));
       const guaranteed = guaranteedPool.length > 0;
       const draw = drawFromOdds(
         guaranteed
           ? computeBoxOdds(
-              tiers.filter((tier) => guaranteedTierIds?.includes(tier.id)),
+              tiers.filter((tier) => drawTierIds.includes(tier.id)),
               guaranteedPool
             )
           : computeBoxOdds(tiers, pool),

@@ -59,7 +59,7 @@ function preferCurrentFiles<T extends { deletedAt?: Date | null }>(files: T[]): 
  * Ported from the main app's `pickBestTrainingFile` — the scoring, not just "the first row": picking
  * differently shows a moderator a workflow id that belongs to a different attempt.
  */
-function pickBestTrainingFile<T extends { metadata: unknown; deletedAt?: Date | null }>(
+export function pickBestTrainingFile<T extends { metadata: unknown; deletedAt?: Date | null }>(
   all: T[]
 ): T | undefined {
   const files = preferCurrentFiles(all);

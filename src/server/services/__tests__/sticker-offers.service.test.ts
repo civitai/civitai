@@ -17,6 +17,7 @@ vi.mock('~/server/services/user-preferences.service', () => ({
 // one freezes its shape into every later file in the same worker.
 import { getStickerOffers } from '../sticker.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { LIVE_SELLER_SHOP_ITEM_WHERE } from '~/server/schema/creator-shop.schema';
 
 dbMock.dbRead.cosmetic.findMany.mockImplementation((...args: unknown[]) =>
   (mocks.cosmeticFindMany as (...a: unknown[]) => unknown)(...args)
@@ -150,6 +151,8 @@ describe('getStickerOffers', () => {
     await offers();
     const { where } = mocks.shopItemFindMany.mock.calls[0][0];
     expect(where).toMatchObject({ status: 'Published', listed: true });
-    expect(where.AND).toHaveLength(2);
+    expect(where.AND).toHaveLength(3);
+    // A deleted creator's top-up is refused, so it gets no price (hq:creator_shop_keeps_t91v).
+    expect(where.AND).toContainEqual(LIVE_SELLER_SHOP_ITEM_WHERE);
   });
 });

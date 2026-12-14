@@ -1,10 +1,22 @@
 import { Button, Text } from '@mantine/core';
 import { Menu, Popover } from '~/components/MantineOverlays';
 import { IconFlag, IconMessageReport } from '@tabler/icons-react';
+import dynamic from 'next/dynamic';
 import { useState } from 'react';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
+
+// The paid path (Buzz button, payment keys) loads only when the server offers it a price, so it
+// stays out of every image menu's bundle.
+const PaidMinorReviewMenuItem = dynamic(
+  () => import('./OwnerMinorPaid').then((m) => m.PaidMinorReviewMenuItem),
+  { ssr: false }
+);
+const PaidMinorReviewAction = dynamic(
+  () => import('./OwnerMinorPaid').then((m) => m.PaidMinorReviewAction),
+  { ssr: false }
+);
 
 function useOwnerMinorActions(imageId: number) {
   const utils = trpc.useUtils();
@@ -63,6 +75,7 @@ export function OwnerMinorMenuItems({ imageId, minor }: { imageId: number; minor
       </Menu.Item>
     );
   if (!data?.canRequest) return null;
+  if (data.price) return <PaidMinorReviewMenuItem imageId={imageId} price={data.price} />;
   return (
     <Menu.Item leftSection={<IconMessageReport size={14} stroke={1.5} />} onClick={confirmRequest}>
       Request minor flag review
@@ -73,13 +86,18 @@ export function OwnerMinorMenuItems({ imageId, minor }: { imageId: number; minor
 function OwnerMinorReviewPanel({ imageId }: { imageId: number }) {
   const { confirmRequest } = useOwnerMinorActions(imageId);
   const { data } = trpc.image.getOwnerMinorReviewState.useQuery({ id: imageId });
+  const price = data?.canRequest ? data.price : undefined;
   return (
     <div className="flex max-w-64 flex-col gap-2">
       <Text size="sm">This image is flagged as showing a minor.</Text>
-      {data?.canRequest && (
-        <Button size="xs" onClick={confirmRequest}>
-          Request review
-        </Button>
+      {price ? (
+        <PaidMinorReviewAction imageId={imageId} price={price} />
+      ) : (
+        data?.canRequest && (
+          <Button size="xs" onClick={confirmRequest}>
+            Request review
+          </Button>
+        )
       )}
     </div>
   );

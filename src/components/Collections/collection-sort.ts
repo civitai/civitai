@@ -1,12 +1,14 @@
 import {
   ArticleSort,
   ArticleSortHidden,
+  CollectionItemSort,
   ImageSort,
   ImageSortHidden,
   ModelSort,
   PostSort,
   PostSortHidden,
 } from '~/server/common/enums';
+import { CollectionType } from '~/shared/utils/prisma/enums';
 
 const visible = <T extends string>(all: T[], hidden: Record<string, T>) =>
   all.filter((x) => !Object.values(hidden).includes(x));
@@ -72,3 +74,33 @@ export const contestArticleSorts = visible(Object.values(ArticleSort), ArticleSo
 export const contestPostSorts = visible(Object.values(PostSort), PostSortHidden).filter(
   (sort) => sort !== PostSort.Oldest
 );
+
+const pageSortOptions: Partial<Record<CollectionType, string[]>> = {
+  [CollectionType.Model]: modelCollectionSortOptions,
+  [CollectionType.Post]: postCollectionSortOptions,
+  [CollectionType.Article]: articleCollectionSortOptions,
+};
+
+/**
+ * Select mode's order for the sort the collection page shows. A sort it cannot mirror (a
+ * metric sort, a contest's shuffle) falls back to Recently Added with `exact: false`.
+ */
+export const resolveSelectModeSort = ({
+  type,
+  querySort,
+  isContest,
+}: {
+  type: CollectionType;
+  querySort?: string;
+  isContest?: boolean;
+}): { sort: CollectionItemSort; exact: boolean } => {
+  const fallback = { sort: CollectionItemSort.RecentlyAdded, exact: false };
+  if (isContest) return fallback;
+  const pageSort =
+    type === CollectionType.Image || type === CollectionType.Music
+      ? resolveImageCollectionSort({ querySort: querySort as ImageSort })
+      : querySort ?? CollectionItemSort.Newest;
+  const options = pageSortOptions[type];
+  const sort = Object.values(CollectionItemSort).find((value) => value === pageSort);
+  return sort && (!options || options.includes(sort)) ? { sort, exact: true } : fallback;
+};

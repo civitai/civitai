@@ -1,35 +1,32 @@
 import { Chip, Pill, Text } from '@mantine/core';
-import { useRouter } from 'next/router';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import type { PickedTag } from '~/components/SemanticSearch/TagMultiPicker';
 import { TagMultiPicker } from '~/components/SemanticSearch/TagMultiPicker';
-import { removeEmpty } from '~/utils/object-helpers';
+import { useSetMoreLikeThisQuery } from '~/components/Image/Infinite/useSetMoreLikeThisQuery';
 import { trpc } from '~/utils/trpc';
 
 const ANCHOR_TAG_CHIPS = 8;
 
 /**
  * "More like this" steering: one tag whose images move ahead among the closest matches. Picked from
- * the anchor's own tags or by search; a new pick is a history entry, so Back undoes it.
+ * the anchor's own tags or by search.
  */
 export function MoreLikeThisPrefer({
   imageId,
   preferTagId,
+  disabled,
 }: {
   imageId: number;
   preferTagId?: number;
+  /** Off while More of / Less of steers the search: the two are not combined. */
+  disabled?: boolean;
 }) {
-  const router = useRouter();
+  const setQuery = useSetMoreLikeThisQuery();
   const [picked, setPicked] = useState<PickedTag>();
   const { data: tags = [] } = trpc.tag.getVotableTags.useQuery({ id: imageId, type: 'image' });
 
-  const setPrefer = (tagId: number | undefined) =>
-    void router.push(
-      { pathname: router.pathname, query: removeEmpty({ ...router.query, prefer: tagId }) },
-      undefined,
-      { shallow: true }
-    );
+  const setPrefer = (tagId: number | undefined) => setQuery({ prefer: tagId });
   const searched = picked?.id === preferTagId ? picked : undefined;
 
   return (
@@ -38,6 +35,7 @@ export function MoreLikeThisPrefer({
       preferTagId={preferTagId}
       searchedTagId={searched?.id}
       onPrefer={setPrefer}
+      disabled={disabled}
     >
       <div className="w-48">
         <TagMultiPicker
@@ -60,6 +58,7 @@ export function PreferTagChips({
   preferTagId,
   searchedTagId,
   onPrefer,
+  disabled,
   children,
 }: {
   anchorTags: { id: number; name: string }[];
@@ -67,6 +66,7 @@ export function PreferTagChips({
   /** The preferred tag when it was picked by search, so the picker shows it. */
   searchedTagId?: number;
   onPrefer: (tagId: number | undefined) => void;
+  disabled?: boolean;
   children?: ReactNode;
 }) {
   // A preferred tag from a shared link that is neither the anchor's nor searched here.
@@ -83,21 +83,24 @@ export function PreferTagChips({
           <Chip
             key={tag.id}
             size="xs"
-            checked={tag.id === preferTagId}
+            checked={!disabled && tag.id === preferTagId}
+            disabled={disabled}
             onChange={(checked) => onPrefer(checked ? tag.id : undefined)}
           >
             {tag.name}
           </Chip>
         ))}
-        {fromLink && (
+        {fromLink && !disabled && (
           <Pill withRemoveButton onRemove={() => onPrefer(undefined)}>
             A preferred tag
           </Pill>
         )}
-        {children}
+        {!disabled && children}
       </div>
       <Text size="xs" c="dimmed">
-        Matches the subject first; use Prefer to favour a style or trait.
+        {disabled
+          ? 'Prefer is off while More of / Less of is set.'
+          : 'Matches the subject first; use Prefer to favour a style or trait.'}
       </Text>
     </div>
   );

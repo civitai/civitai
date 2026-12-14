@@ -22,6 +22,7 @@ import {
   moderatorWithheldSql,
 } from '@civitai/shared/retracted-media-tier';
 import { semanticImageHeldText } from '~/server/services/semantic-image-flags.sql';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Which images `/api/mod/retracted-media` serves, and to whom: the shared `retracted-media-tier`
@@ -104,6 +105,7 @@ beforeAll(async () => {
     );
     ${WITHHELD_TABLES_SQL}
   `);
+  await applyCsamReportListing((sql) => pg.exec(sql));
   for (const r of rows)
     await pg.query(
       `INSERT INTO "Image" (id, url, ingestion, "needsReview", "blockedFor", minor, "nsfwLevel", "userId",

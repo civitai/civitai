@@ -22,7 +22,6 @@ const searchIndexes = [
   BOUNTIES_SEARCH_INDEX,
   TOOLS_SEARCH_INDEX,
   COMICS_SEARCH_INDEX,
-  // TODO: add MODELS_3D_SEARCH_INDEX once the Model3D parser + routing is implemented
 ] as const;
 export type SearchIndex = (typeof searchIndexes)[number];
 export const SearchIndexEntityTypes = {
@@ -35,7 +34,6 @@ export const SearchIndexEntityTypes = {
   [TOOLS_SEARCH_INDEX]: 'Tool',
   [COMICS_SEARCH_INDEX]: 'Comic',
   [SONGS_SEARCH_INDEX]: 'Image',
-  // TODO: implement Model3D search parser
   [MODELS_3D_SEARCH_INDEX]: 'Model3D',
 } as const;
 

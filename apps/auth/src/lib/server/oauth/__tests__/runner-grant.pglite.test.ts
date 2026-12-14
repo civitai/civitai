@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
+import { createRequire } from 'node:module';
 import {
   Kysely,
   PostgresAdapter,
@@ -8,7 +9,7 @@ import {
   type DatabaseConnection,
   type Dialect,
 } from 'kysely';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Flipt from '$lib/server/flipt';
 
 /**
@@ -53,17 +54,18 @@ vi.mock('$lib/server/redis', () => {
     if (h.redisMode === 'throws' || h.redisMode === 'limits-throw') throw new Error('redis down');
     return [incr(options.keys[0]), 60];
   };
-  // The miss limit's scripts: reserve (INCR, replies the count) and release (DECR while positive).
+  // The miss limit reserves with the same script and releases with DECR while positive.
   const evalScript = async (script: string, options: { keys: string[] }) => {
-    if (script.includes('{count, ttl}')) return consume(script, options);
-    if (h.redisMode === 'throws' || h.redisMode === 'miss-throws') throw new Error('redis down');
     const key = options.keys[0];
+    if (!key.includes(':runner-grant-miss:')) return consume(script, options);
+    if (h.redisMode === 'throws' || h.redisMode === 'miss-throws') throw new Error('redis down');
     if (script.includes('DECR')) {
       const count = h.counters.get(key) ?? 0;
       if (count > 0) h.counters.set(key, count - 1);
       return Math.max(0, count - 1);
     }
-    return incr(key);
+    if (!script.includes('{count, ttl}')) throw new Error('unexpected miss script');
+    return [incr(key), 60];
   };
   const store = {
     evalSha: consume,
@@ -86,11 +88,16 @@ vi.mock('$lib/server/axiom', () => ({
 }));
 vi.mock('$lib/server/auth/request', () => ({ getClientIp: () => '203.0.113.9' }));
 
+// How the hub's pg pool serializes a parameter (pg ships no types for it).
+const { prepareValue } = createRequire(import.meta.url)('pg/lib/utils.js') as {
+  prepareValue: (value: unknown) => unknown;
+};
 const { POST } = await import('../../../../routes/api/auth/oauth/token/+server');
 const { oauthServer } = await import('../server');
 const { toOAuthRequest, newOAuthResponse } = await import('../http');
 const { RUNNER_TOKEN_SCOPE } = await import('../runner-client');
 const { RUNNER_GRANT } = await import('../runner-grant');
+const { grantOfflineImplied } = await import('../offline-grant');
 const { generateSecretHash } = await import('@civitai/auth/secret-hash');
 
 const USER = 6200;
@@ -145,7 +152,9 @@ let pg: PGlite;
 function pgliteDialect(db: PGlite, poolSize?: number): Dialect {
   const connection: DatabaseConnection = {
     async executeQuery(compiled) {
-      const result = await db.query(compiled.sql, compiled.parameters as unknown[]);
+      // A Date goes through pg's default binding: process-local time with an offset.
+      const params = compiled.parameters.map((p) => (p instanceof Date ? prepareValue(p) : p));
+      const result = await db.query(compiled.sql, params);
       const hook = h.afterAuthorizationRead;
       if (
         hook &&
@@ -347,7 +356,8 @@ describe('the runner grant', () => {
       pg.query(
         `INSERT INTO "ApiKey" ("key", "tokenScope", "userId", "type", "expiresAt", "clientId", "mintOrigin")
          VALUES ($1, 1, $2, 'Access', $3, $4, $5)`,
-        [key, userId, past, clientId, mintOrigin]
+        // As the hub writes ApiKey.expiresAt.
+        [key, userId, prepareValue(past), clientId, mintOrigin]
       );
     await insert(USER, RUNNER, 'runner_authorization', 'expired-runner');
     await insert(USER + 1, RUNNER, 'runner_authorization', 'other-user');
@@ -430,7 +440,7 @@ describe('the runner grant', () => {
       [
         'an authorization made before the offline grant',
         'authorization predates offline grant',
-        () => pg.query(`UPDATE "OauthConsent" SET "offlineGrantedAt" = now()`),
+        () => pg.query(`UPDATE "OauthConsent" SET "offlineGrantedAt" = timezone('UTC', now())`),
       ],
       ['a banned user', 'user banned', () => pg.query(`UPDATE "User" SET "bannedAt" = now()`)],
       ['a deleted user', 'user deleted', () => pg.query(`UPDATE "User" SET "deletedAt" = now()`)],
@@ -462,6 +472,34 @@ describe('the runner grant', () => {
       // Only an id and handle that do not belong together count against the client.
       expect(h.counters.get(MISS_KEY) ?? 0).toBe(MISS_REASONS.has(reason) ? 1 : 0);
       expect(await rows()).toEqual([]);
+    });
+  });
+
+  // The consent column has no zone and holds UTC. The grant writes it and the runner grant reads it
+  // in a process that is not on UTC; a write or a read in local time moves the grant by the offset.
+  describe.each(['America/Denver', 'Asia/Tokyo'])('with the process in %s', (zone) => {
+    const processZone = process.env.TZ;
+    beforeAll(() => {
+      process.env.TZ = zone;
+    });
+    afterAll(() => {
+      if (processZone === undefined) delete process.env.TZ;
+      else process.env.TZ = processZone;
+    });
+
+    it.each([
+      ['mints for an authorization made after the grant', 2 * HOUR, 200],
+      ['refuses an authorization made before the grant', HOUR / 2, 400],
+    ])('%s', async (_, grantedAgo, status) => {
+      expect(new Date(2026, 0, 1).getTimezoneOffset()).not.toBe(0);
+      await pg.query(`UPDATE "OauthConsent" SET "offlineGrantedAt" = NULL`);
+      await grantOfflineImplied({
+        userId: USER,
+        clientId: RUNNER,
+        scope: RUNNER_TOKEN_SCOPE,
+        now: new Date(Date.now() - grantedAgo),
+      });
+      expect((await post()).status).toBe(status);
     });
   });
 

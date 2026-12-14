@@ -97,7 +97,7 @@ func TestServeGalleryPostIDFeedPageIsEmpty(t *testing.T) {
 	serve := func(input string) (*Result, []string, error) {
 		t.Helper()
 		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
-		d := &Deps{Feed: feed, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+		d := &Deps{Model3Ds: model3dServed5, Feed: feed, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
 		in, err := ParseGallery(parseObj(t, input), postIDOn)
 		if err != nil {
 			t.Fatalf("%s: parse: %v", input, err)
@@ -123,7 +123,7 @@ func TestServeGalleryPostIDPostgresIndexPageFallsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := &recordingDB{}
-	d := &Deps{DB: db, Config: Config{}, Now: func() time.Time { return time.Unix(0, 0) }}
+	d := &Deps{Model3Ds: model3dServed5, DB: db, Config: Config{}, Now: func() time.Time { return time.Unix(0, 0) }}
 	// A moderator: the post-scope gates are not this test's subject.
 	if _, err := Serve(context.Background(), d, Request{Input: in, Viewer: &Viewer{ID: 1, IsModerator: true}}); fallback.Reason(err) != "gallery-post-index-order" || len(db.sql) != 0 {
 		t.Fatalf("err %v, queries %d; want gallery-post-index-order before any query", err, len(db.sql))
@@ -183,7 +183,7 @@ func postGallery(t *testing.T, input string, viewer *Viewer) (*Result, []string,
 	for _, m := range []int{2113701, 2113702} {
 		cache.SetString(hydrate.GallerySettingsKey("", m), []byte(`{"sfwHeld":false,"pinnedPosts":{}}`))
 	}
-	d := &Deps{DB: db, Gallery: &GalleryStore{Cache: cache, DB: db}, Hydrator: &recordingHydrator{page: &hydrate.Page{}},
+	d := &Deps{DB: db, Gallery: &GalleryStore{Cache: cache, DB: db}, Hydrator: &resourceHydrator{recordingHydrator: &recordingHydrator{page: &hydrate.Page{}}},
 		Models: fakeModels{posts: map[int]int{2113501: 2113601, 2113502: 2113602}, versions: map[int]int{2113601: 2113701, 2113602: 2113702}},
 		Config: Config{CreatorPromotions: PromotionsOff}, Now: func() time.Time { return time.Unix(0, 0) }}
 	in, err := ParseGallery(parseObj(t, input), postIDOn)

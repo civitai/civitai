@@ -8,6 +8,7 @@ import {
 import { Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 // PGlite boots a WASM Postgres; under a full parallel run that alone can pass the default hook budget.
 vi.setConfig({ hookTimeout: 60_000 });
@@ -35,7 +36,8 @@ vi.mock('../deferred-block-effects', async (importOriginal) => ({
 
 const { clearUserCsamFlags, clearRemovedFlagsUnlessHeld } = await import('../csam-flag-clear');
 
-const SCHEMA = `
+const SCHEMA =
+  `
 ${TEXT_SCAN_HOLD_TABLE_SQL}
 CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'PendingManualAssignment');
 CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "bannedAt" TIMESTAMP(3), "meta" JSONB);
@@ -56,7 +58,7 @@ CREATE TABLE "CsamReport" (
 CREATE TABLE "ModActivity" (
   "id" SERIAL PRIMARY KEY, "userId" INTEGER, "entityType" TEXT, "entityId" INTEGER, "activity" TEXT
 );
-`;
+` + csamReportListingSql();
 
 const MOD = 9;
 

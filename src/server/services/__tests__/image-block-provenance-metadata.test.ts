@@ -4,6 +4,7 @@ vi.mock('~/server/utils/created-image-media-probe', () => ({
   probeCreatedImageMedia: vi.fn(async () => 'present'),
 }));
 
+import { KEPT_HIDE_MARKER } from '@civitai/shared/kept-hide-marker';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { imageSchema } from '~/server/schema/image.schema';
@@ -282,6 +283,34 @@ describe('createImage', () => {
       metadata: { ...CLIENT_METADATA, ...forged },
     } as never);
     expect(createdMetadata()).toEqual(UNRELATED);
+  });
+
+  it('drops a client kept-hide marker from the schema, a single create and both bulk writers', async () => {
+    const forged = { [KEPT_HIDE_MARKER]: 'client-hide' };
+    const parsed = imageSchema.parse({ url: KEY, metadata: { size: 1, ...forged } });
+    expect(parsed.metadata).toEqual({ size: 1 });
+
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, ...forged },
+    } as never);
+    expect(createdMetadata()).toEqual(UNRELATED);
+
+    const images = [{ url: KEY, type: 'image', metadata: { ...CLIENT_METADATA, ...forged } }];
+    await createEntityImages({ images: images as never, userId: 1 });
+    await updateEntityImages({
+      entityId: 5,
+      entityType: 'Bounty',
+      images: images as never,
+      userId: 1,
+    });
+    const bulkRows = dbMock.dbWrite.image.createMany.mock.calls.flatMap(
+      ([arg]) => arg.data as { metadata: unknown }[]
+    );
+    expect(bulkRows.map((r) => r.metadata)).toEqual([UNRELATED, UNRELATED]);
   });
 
   it("keeps a song's csam-hold marker from a non-moderator reader and gives it to a moderator", () => {

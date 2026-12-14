@@ -6,6 +6,7 @@ import {
 import {
   createCustomer,
   createSubscribeSession,
+  previewSubscriptionChange,
   createManageSubscriptionSession,
   createDonateSession,
   getBuzzPackages,
@@ -51,7 +52,7 @@ export const createDonateSessionHandler = async ({
 };
 
 export const createSubscriptionSessionHandler = async ({
-  input: { priceId, refCode, blockAttribution },
+  input: { priceId, refCode, blockAttribution, confirmedAmountDue, confirmedCurrency },
   ctx,
 }: {
   input: Schema.CreateSubscribeSessionInput;
@@ -62,6 +63,8 @@ export const createSubscriptionSessionHandler = async ({
   const result = await createSubscribeSession({
     priceId,
     refCode,
+    confirmedAmountDue,
+    confirmedCurrency,
     // FIN-1 re-derivation happens inside createSubscribeSession, which has
     // the authenticated buyer id. The client value is untrusted.
     blockAttribution,
@@ -76,6 +79,14 @@ export const createSubscriptionSessionHandler = async ({
 
   return result;
 };
+
+export const previewSubscriptionChangeHandler = async ({
+  input: { priceId },
+  ctx,
+}: {
+  input: Schema.PreviewSubscriptionChangeInput;
+  ctx: ProtectedContext;
+}) => previewSubscriptionChange({ priceId, customerId: ctx.user.customerId, userId: ctx.user.id });
 
 export const createManageSubscriptionSessionHandler = async ({
   ctx,

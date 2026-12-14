@@ -11,6 +11,7 @@ import {
   trainingReviewState,
 } from '@civitai/shared/training-review';
 import { slugify } from '$lib/slug';
+import { extOfAir } from '$lib/media';
 import {
   cardByAirEcosystem,
   cardByEcosystem,
@@ -915,6 +916,11 @@ export function runFileStem(name: string, base: string): string {
   return baseSlug && !run.includes(baseSlug) ? `${run}-${baseSlug}` : run;
 }
 
+/** The run's "Training settings" download, named like its other files. */
+export function settingsFileName(name: string, base: string): string {
+  return `${runFileStem(name, base)}-training-settings.json`;
+}
+
 /** Zero-padded to the run's largest epoch number (min 2 digits) so names sort in epoch order. */
 export function epochTag(epoch: number, maxEpoch: number): string {
   return String(epoch).padStart(Math.max(2, String(maxEpoch).length), '0');
@@ -944,7 +950,7 @@ export function namedDownloadUrl(url: string, fileName: string): string {
   return `${url}${sep}filename=${encodeURIComponent(fileName)}&download=true`;
 }
 
-export type ArchiveKind = 'weights' | 'samples';
+export type ArchiveKind = 'weights';
 export interface ArchivePart {
   entries: { blobId: string; fileName: string }[];
   archiveName: string;
@@ -968,21 +974,19 @@ export function estimateArchiveTokenLength(part: ArchivePart): number {
   return Math.ceil(manifest.length / 3) * 4 + 64;
 }
 
-/** A run's "download all" archives of one kind — `weights` (every epoch's LoRA) or `samples` (every
- *  epoch's sample images) — ascending by epoch, deduped by blob id, packed into as few parts as
- *  `ARCHIVE_TOKEN_BUDGET` and `MAX_ARCHIVE_ENTRIES` allow. Weights and samples are separate archives
- *  so the file a user can't regenerate never shares a URL budget with dozens of images. Legacy runs
- *  whose epochs carry only signed URLs (no blob ids) yield no parts. */
-export function epochArchiveParts(w: FetchedWorkflow, kind: ArchiveKind): ArchivePart[] {
+/** A run's "download all" weights archives (every epoch's LoRA), ascending by epoch, deduped by blob
+ *  id, packed into as few parts as `ARCHIVE_TOKEN_BUDGET` and `MAX_ARCHIVE_ENTRIES` allow. Samples are
+ *  zipped in the browser instead (`sampleZipEntries`). Legacy runs whose epochs carry only signed URLs
+ *  (no blob ids) yield no parts. */
+export function epochArchiveParts(w: FetchedWorkflow): ArchivePart[] {
   const { output, name, base } = resolveWorkflow(w);
-  // Flat names (`<run>-<base>-epoch-03.safetensors`, `…-epoch-03-sample-2.png`): the orchestrator
-  // strips path components from entry names.
+  // Flat names (`<run>-<base>-epoch-03.safetensors`): the orchestrator strips path components from
+  // entry names.
   const stem = runFileStem(name, base);
   const epochs = [...(output.epochs ?? [])].sort(
     (a, b) => (a.epochNumber ?? 0) - (b.epochNumber ?? 0)
   );
   const maxEpoch = epochs.at(-1)?.epochNumber ?? 0;
-  const tag = (e: TrainingEpochOutput) => epochTag(e.epochNumber ?? 0, maxEpoch);
 
   const entries: ArchivePart['entries'] = [];
   const seen = new Set<string>();
@@ -992,18 +996,11 @@ export function epochArchiveParts(w: FetchedWorkflow, kind: ArchiveKind): Archiv
     entries.push({ blobId, fileName });
   };
   for (const e of epochs) {
-    if (kind === 'weights') {
-      const key = epochModelKey(e.model);
-      if (key) add(key, epochWeightsFileName(stem, e.epochNumber ?? 0, maxEpoch, key));
-    } else {
-      epochSamples(e).forEach((sample, i) => {
-        if (!sample.available || typeof sample.id !== 'string' || !sample.id) return;
-        add(sample.id, `${stem}-epoch-${tag(e)}-sample-${i + 1}${blobExt(sample.id, '')}`);
-      });
-    }
+    const key = epochModelKey(e.model);
+    if (key) add(key, epochWeightsFileName(stem, e.epochNumber ?? 0, maxEpoch, key));
   }
 
-  const label = kind === 'weights' ? 'checkpoints' : 'samples';
+  const label = 'checkpoints';
   // Packed against the longest name a part can get, so renaming parts afterwards can't push one over.
   const nameFor = (i: number, total: number) =>
     total === 1 ? `${stem}-${label}.zip` : `${stem}-${label}-${i + 1}-of-${total}.zip`;
@@ -1023,6 +1020,39 @@ export function epochArchiveParts(w: FetchedWorkflow, kind: ArchiveKind): Archiv
   }
   if (current.length) groups.push(current);
   return groups.map((g, i) => ({ entries: g, archiveName: nameFor(i, groups.length) }));
+}
+
+/** One sample image for the client-built samples zip: `base` names the image and its `.txt` (the
+ *  prompt that made it), as the dataset zip pairs an image with its caption. */
+export interface SampleZipEntry {
+  base: string;
+  ext?: string;
+  caption: string;
+  url: string;
+}
+
+/** Every epoch's samples, ascending, as `<run>-<base>-epoch-NN-sample-K`: K is the prompt slot, kept
+ *  when a slot's sample is missing so a name always means the same prompt across epochs. */
+export function sampleZipEntries(
+  d: Pick<TrainingDetail, 'name' | 'base' | 'prompts' | 'epochs'>
+): SampleZipEntry[] {
+  const stem = runFileStem(d.name, d.base);
+  const epochs = [...d.epochs].sort((a, b) => a.number - b.number);
+  const maxEpoch = Math.max(0, ...epochs.map((e) => e.number));
+  return epochs.flatMap((e) =>
+    e.samples.flatMap((url, i) =>
+      url
+        ? [
+            {
+              base: `${stem}-epoch-${epochTag(e.number, maxEpoch)}-sample-${i + 1}`,
+              ext: extOfAir(url),
+              caption: d.prompts[i] ?? '',
+              url,
+            },
+          ]
+        : []
+    )
+  );
 }
 
 /** Preview rows for the dev-login user (id 0), who has no real orchestrator token. */

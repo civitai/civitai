@@ -21,6 +21,7 @@ import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as CreatorShop from '~/server/services/creator-shop.service';
 import type * as NotificationService from '~/server/services/notification.service';
 import { childSafetyCaseTablesSql } from '~/server/services/__tests__/child-safety-case-tables';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -355,6 +356,7 @@ beforeAll(async () => {
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb NOT NULL DEFAULT '[]',
       details jsonb NOT NULL DEFAULT '{}', "reportSentAt" timestamp, "archivedAt" timestamp);
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
   // The review text check reads the csam queue's rows.
   await holder.db.exec(`
     CREATE TABLE "EntityModeration" ("entityType" text NOT NULL, "entityId" int NOT NULL, blocked boolean,

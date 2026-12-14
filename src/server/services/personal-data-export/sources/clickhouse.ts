@@ -306,6 +306,13 @@ export const CH_TABLES: ChTable[] = [
     keep: /^(time|createdAt|date|prompt|negativePrompt)$/,
     add: { blocked: true },
   },
+  {
+    file: 'data/clickhouse/tree-farm-auto-hang.jsonl',
+    table: 'default.treeFarmAutoHangEvents',
+    where: 'userId = {uid:Int64}',
+    description:
+      'Tree Farm ornaments Civchan hung or could not hang for you, and when you turned her on or off.',
+  },
 ];
 
 /** Activity counted by type: counts only, never the events. */

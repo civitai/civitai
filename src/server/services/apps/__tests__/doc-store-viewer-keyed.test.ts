@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { deriveViewerKey } from '~/server/services/apps/doc-store-viewer-keyed';
-import { DOC_STORE_BOUNDS } from '~/server/services/apps/doc-store.types';
+import { AUTHOR_KEY_MAX, DOC_STORE_BOUNDS } from '~/server/services/apps/doc-store.types';
 
 /**
  * GOLDEN VECTORS for the viewer-keyed document key (docs/app-storage-generic-core.md, "Key
@@ -73,5 +73,46 @@ describe('deriveViewerKey — golden vectors', () => {
     expect(deriveViewerKey(`${SECRET}-other`, base)).not.toBe(
       `${PARENT}:ce4gzqzsrgjueh344vtna5vj5i`
     );
+  });
+});
+
+/**
+ * `author`: the namespace leaves the collection out, so one author has one namespace across the
+ * app's `author` collections, and the client's key follows it. Expected values computed outside
+ * this codebase, as above, over (app id, namespace, "", "author", "", viewer user id).
+ */
+describe('deriveViewerKey — author', () => {
+  const author = { ...base, mode: 'author' as const, parent: 'clip:abc:1' };
+
+  it.each([
+    ['viewer 1', author, 'ogb63zvlshjungsjhvgq3wfev4:clip:abc:1'],
+    [
+      'viewer 2: another namespace',
+      { ...author, viewerUid: V2 },
+      'f4fqz6d44k5ej5p5cnc3ndvxce:clip:abc:1',
+    ],
+    [
+      'another collection: the same namespace',
+      { ...author, collection: 'takes' },
+      'ogb63zvlshjungsjhvgq3wfev4:clip:abc:1',
+    ],
+    [
+      'another app: another namespace',
+      { ...author, appId: 'apb_golden2' },
+      'nwa77caitubt64a5w6d5pe7juq:clip:abc:1',
+    ],
+    [
+      'another token-kind namespace: another namespace',
+      { ...author, ns: 'dev:824017' },
+      'gj5yllk735gkmksqlwityyd5iy:clip:abc:1',
+    ],
+  ])('%s', (_label, tuple, expected) => {
+    expect(deriveViewerKey(SECRET, tuple)).toBe(expected);
+  });
+
+  it('the longest client key makes a 128-character key inside the store key grammar', () => {
+    const key = deriveViewerKey(SECRET, { ...author, parent: 'k'.repeat(AUTHOR_KEY_MAX) });
+    expect(key).toHaveLength(128);
+    expect(DOC_STORE_BOUNDS.key.test(key)).toBe(true);
   });
 });

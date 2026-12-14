@@ -94,7 +94,7 @@ export const GET_ALL_IMAGES_PER_MODEL = 12;
  * (postId,index-ordered, browsing-agnostic) images, a mixed-level model whose only
  * browsing-safe image sits past index 6 is dropped from an SFW-mode viewer's feed
  * (`hidden.noImages`). 6 (vs 1) preserves 5 fall-through candidates beyond the cover
- * and mirrors the sibling `GALLERY_POST_IMAGE_SLICE`; the residual risk is real but
+ * and mirrors the Gallery's slice of 6 (the Go feed service's `GalleryPostImageSlice`); the residual risk is real but
  * bounded, measured, and instantly reversible. OFF ⇒ the cap stays
  * `GET_ALL_IMAGES_PER_MODEL` (12) — the COUNT is byte-identical to today (the
  * always-on field trim still applies to both branches). Ramp ONLY by the Flipt

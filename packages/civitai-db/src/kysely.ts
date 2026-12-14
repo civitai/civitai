@@ -21,6 +21,9 @@ export type { Generated, RawBuilder } from 'kysely';
 /** Binds a Date as a UTC `timestamp`; node-postgres would otherwise send it in the host's timezone. */
 export const utc = (date: Date) => sql<Date>`${date.toISOString()}::timestamp`;
 
+/** `date` as the UTC wall-clock text a `timestamp without time zone` column stores. */
+export const toUtcTimestamp = (date: Date) => date.toISOString().replace('T', ' ').replace('Z', '');
+
 /** Reads a `timestamp without time zone` value as the UTC instant it was written as. */
 export const parseTimestampAsUtc = (val: string) => new Date(val.replace(' ', 'T') + 'Z');
 

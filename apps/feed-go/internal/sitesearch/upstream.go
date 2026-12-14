@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptrace"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -38,8 +36,8 @@ type Response struct {
 }
 
 // Upstream answers one search call: a POST of body to path (`/multi-search`,
-// `/indexes/<uid>/search`, `/indexes/<uid>/facet-search`). The shadow answers it from the response
-// Node recorded for the same request (Recorded); the public route from the search backend (Client).
+// `/indexes/<uid>/search`, `/indexes/<uid>/facet-search`): the search backend (Client) on the public
+// route, a test's fake elsewhere.
 type Upstream interface {
 	Post(ctx context.Context, path string, body []byte) (*Response, error)
 }
@@ -198,74 +196,6 @@ func (c *Client) post(ctx context.Context, path string, body []byte, apiKey stri
 	return &Response{Status: res.StatusCode, Body: raw}, nil
 }
 
-// IndexStamper reads a search index's last-update instant (the serve-side parity replay's churn
-// check, FEED_GO_SEARCH_PARITY_FACET_COUNTS). Client is one.
-type IndexStamper interface {
-	IndexUpdatedAt(ctx context.Context, uid string) (string, error)
-}
-
-// ErrIndexForbidden is IndexUpdatedAt's error for a 401 or 403: the key may not read the index's
-// metadata (the backend's `indexes.get` action), as opposed to a failed or malformed read.
-var ErrIndexForbidden = errors.New("sitesearch: index info refused for the key")
-
-// maxIndexInfoBody caps the bytes read from an index's metadata (`GET /indexes/<uid>`: its uid, primary
-// key and two instants).
-const maxIndexInfoBody = 64 << 10
-
-// IndexUpdatedAt is the backend's `GET /indexes/<uid>` with the client's own host and bearer key: the
-// index's `updatedAt`, as the backend writes it. A status other than 200, a body that is not an object
-// with a non-empty string `updatedAt`, or a failed call is an error. No Accept-Encoding is asked, so
-// the body comes as it is.
-func (c *Client) IndexUpdatedAt(ctx context.Context, uid string) (string, error) {
-	status, raw, err := c.keys.Send(func(key string) (int, []byte, error) {
-		return c.indexInfo(ctx, uid, key)
-	})
-	if err != nil {
-		return "", err
-	}
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return "", fmt.Errorf("%w (status %d)", ErrIndexForbidden, status)
-	}
-	if status != http.StatusOK {
-		return "", fmt.Errorf("sitesearch: index info status %d", status)
-	}
-	if len(raw) > maxIndexInfoBody {
-		return "", fmt.Errorf("sitesearch: index info past %d bytes", maxIndexInfoBody)
-	}
-	var info struct {
-		UpdatedAt *string `json:"updatedAt"`
-	}
-	if err := json.Unmarshal(raw, &info); err != nil {
-		return "", err
-	}
-	if info.UpdatedAt == nil || *info.UpdatedAt == "" {
-		return "", errors.New("sitesearch: index info without updatedAt")
-	}
-	return *info.UpdatedAt, nil
-}
-
-// indexInfo is one `GET /indexes/<uid>` of IndexUpdatedAt's, with apiKey as its bearer key: the
-// status and up to maxIndexInfoBody+1 bytes of the body.
-func (c *Client) indexInfo(ctx context.Context, uid, apiKey string) (int, []byte, error) {
-	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, c.host+"/indexes/"+url.PathEscape(uid), nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	if apiKey != "" {
-		hr.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	res, err := c.http.Do(hr) //nolint:gosec // G704: the configured search host, not a request-derived URL
-	if err != nil {
-		return 0, nil, err
-	}
-	defer func() { _ = res.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, maxIndexInfoBody+1))
-	if err != nil {
-		return 0, nil, err
-	}
-	return res.StatusCode, raw, nil
-}
-
 // responseEncoding is the encoding the body came in: the Content-Encoding header, or `gzip` when
 // net/http decoded it (and removed the header); `identity` for none.
 func responseEncoding(res *http.Response) string {
@@ -405,16 +335,4 @@ func (t *callTrace) attrs() []attribute.KeyValue {
 		kv = append(kv, attrTLS.Float64(ms(t.tlsDone.Sub(t.tlsStart))))
 	}
 	return kv
-}
-
-// Recorded is the search response Node recorded for a sampled request: the shadow reshapes it instead
-// of asking the backend again, so the comparison is deterministic and costs the backend nothing.
-type Recorded struct {
-	Body []byte
-}
-
-// Post answers every call with the recorded 200 (Node posts only the samples it answered 200, which
-// needed a 200 from the backend).
-func (r Recorded) Post(context.Context, string, []byte) (*Response, error) {
-	return &Response{Status: http.StatusOK, Body: r.Body}, nil
 }

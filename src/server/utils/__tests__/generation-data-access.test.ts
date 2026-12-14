@@ -81,7 +81,8 @@ describe('withoutProfileCoverMeta', () => {
   });
 });
 
-// image.getInfinite and image.getImagesAsPostsInfinite read the input this returns.
+// image.getInfinite reads the input this returns (image.getImagesAsPostsInfinite read it too until
+// its Node implementation was deleted; the Go feed service answers that procedure now).
 describe('imageFeedInputForViewer', () => {
   const input = { limit: 10, include: ['cosmetics', 'metaSelect', 'tags'] };
 

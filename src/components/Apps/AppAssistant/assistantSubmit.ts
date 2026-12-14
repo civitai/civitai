@@ -6,15 +6,19 @@ import type {
 } from '@civitai/components-chat/civitai-chat';
 import {
   LISTING_FIXES,
+  assistantListingOf,
   listingProblemCodeOf,
   submitOfferOf,
   submitReplacesOf,
   type SubmitReplaces,
+  type AssistantListing,
   type ListingProblemCode as AssistantListingProblemCode,
   type SubmittedListing,
 } from '@civitai/app-assistant';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
+import { isSlugTakenMessage } from '~/shared/utils/slug-taken';
 import { REPLACE_DURING_APPROVE_CODE } from '~/shared/utils/publish-request-replaced';
+import { OFFSITE_CHANGELOG_MAX } from '~/shared/utils/app-release-notes';
 import {
   unjustifiedSensitiveScopes,
   type SensitiveScopeManifestInput,
@@ -47,6 +51,8 @@ export interface SubmitManifest {
 export interface PreparedSubmit {
   bundle: Blob;
   manifest: SubmitManifest;
+  /** What the user typed in the card's optional "What's new" box; kept across a retry. */
+  changelog?: string;
 }
 
 export interface SubmitReceipt {
@@ -256,7 +262,8 @@ export function platformUpdateMissingRefusal(details: unknown): string {
 
 /** What the user reads when the route refused: its own message, and what to do about it. */
 function refusalMessage(status: number, message: string | null): string {
-  if (message && OWNED_BY_ANOTHER.test(message)) return NAME_TAKEN;
+  // A name another user's live listing or draft holds: the same way out, a new name.
+  if (message && (OWNED_BY_ANOTHER.test(message) || isSlugTakenMessage(message))) return NAME_TAKEN;
   // The service's messages are written for the CLI too; the card never shows a command to run.
   if (message && /\bcivitai app\b/.test(message)) return REFUSED_PLAINLY;
   if (status === 401) return 'You are signed out. Sign in again, then press Submit for review.';
@@ -272,6 +279,28 @@ function refusalMessage(status: number, message: string | null): string {
   return SUBMIT_UNREACHABLE;
 }
 
+/**
+ * The optional "What's new" box: shown on the app's store page once the version is approved. It
+ * writes into `prepared`, so the text survives the card re-rendering after a refused press.
+ */
+function changelogBox(prepared: PreparedSubmit): HTMLLabelElement {
+  const label = document.createElement('label');
+  label.style.cssText = 'display:block;margin-top:8px';
+  label.append(line("What's new in this version (optional, shown on your app's page)"));
+  const box = document.createElement('textarea');
+  box.rows = 3;
+  box.maxLength = OFFSITE_CHANGELOG_MAX;
+  box.value = prepared.changelog ?? '';
+  box.style.cssText =
+    'display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:6px;border-radius:6px;border:1px solid var(--civitai-color-border, #8884);font:inherit;background:transparent;color:inherit';
+  box.setAttribute('data-testid', 'app-assistant-submit-changelog');
+  box.addEventListener('input', () => {
+    prepared.changelog = box.value;
+  });
+  label.append(box);
+  return label;
+}
+
 /** Sends `prepared` to the review queue as the signed-in user. */
 export async function sendForReview(
   prepared: PreparedSubmit,
@@ -283,7 +312,10 @@ export async function sendForReview(
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ bundleBase64: await base64Of(prepared.bundle) }),
+      body: JSON.stringify({
+        bundleBase64: await base64Of(prepared.bundle),
+        ...(prepared.changelog?.trim() ? { changelog: prepared.changelog.trim() } : {}),
+      }),
     });
   } catch {
     throw new SubmitError(SUBMIT_UNREACHABLE, 0);
@@ -354,6 +386,13 @@ export interface SubmitCardsDeps {
    * it again. The chat says why a message did not go itself (`sendAsUser`).
    */
   followUp?(): Promise<boolean>;
+  /**
+   * The store listing card for the listing an offer carries (`listingCards.cardFor`): the card
+   * shows what goes in with the submission, each piece as civitai read it when the offer was made.
+   */
+  listingCard?(listing: AssistantListing): HTMLElement;
+  /** A sent submit's listing card for app `app`, read now (`listingCards.cardForApp`): In review. */
+  sentListingCard?(app: string): HTMLElement;
 }
 
 /** A sent submit the page holds for the next reply, and whether a message has carried it yet. */
@@ -366,6 +405,11 @@ export type HeldSubmit = { listing: SubmittedListing; seen: boolean };
 export function heldSubmitAfterSend(held: HeldSubmit | null, edit: boolean): HeldSubmit | null {
   if (!held || edit) return held;
   return held.seen ? null : { ...held, seen: true };
+}
+
+/** The store listing a `submit_for_review` offer carries, or null. */
+function offeredListingOf(output: unknown): AssistantListing | null {
+  return assistantListingOf((output as { listing?: unknown } | null | undefined)?.listing);
 }
 
 /** The sent card's button, and the message it sends as the user's. */
@@ -428,6 +472,10 @@ interface Card {
   phase: Phase;
   /** The version in review the offer said this submit replaces; null when none. */
   replaces: SubmitReplaces | null;
+  /** The store listing the offer read, which goes in with the submission; null when none. */
+  listing: AssistantListing | null;
+  /** Its listing card, made once: the offer is drawn again after a refused press. */
+  listingEl?: HTMLElement;
   /** The offer closed while it was being sent: a failed send gives no button back. */
   withdrawn?: true;
 }
@@ -437,7 +485,14 @@ interface Card {
  * only until anything else happens in the conversation: the checks it passed were of the app as it
  * was then. An offer from an earlier visit has an id this page never issued, so it shows no button.
  */
-export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCardsDeps): SubmitCards {
+export function createSubmitCards({
+  prepare,
+  send,
+  sent,
+  followUp,
+  listingCard,
+  sentListingCard,
+}: SubmitCardsDeps): SubmitCards {
   const cards = new Map<string, Card>();
   let open: { id: string; sandbox: string } | null = null;
 
@@ -524,7 +579,18 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
     const note = line('A moderator reviews it before it goes live.');
     const replaces = card.replaces ? [line(replacesLine(card.replaces))] : [];
     replaces[0]?.setAttribute('data-testid', 'app-assistant-submit-replaces');
-    show(card, what, ...replaces, note, ...(error ? [line(error, 'alert')] : []), button);
+    if (card.listing && listingCard) card.listingEl ??= listingCard(card.listing);
+    const listing = card.listingEl ? [card.listingEl] : [];
+    show(
+      card,
+      what,
+      ...replaces,
+      ...listing,
+      note,
+      changelogBox(prepared),
+      ...(error ? [line(error, 'alert')] : []),
+      button
+    );
   };
 
   const press = async (card: Card, prepared: PreparedSubmit, button: HTMLButtonElement) => {
@@ -537,10 +603,13 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
       card.phase = 'sent';
       // The bundle's blockId is the app's key (`submitBundleFromExport` refuses any other).
       sent?.(receipt, prepared.manifest.blockId);
+      // A sent submit's listing is in review; its card says so.
       show(
         card,
         line(submittedText(prepared.manifest, receipt?.replaced), 'status'),
-        ...listingLines(receipt?.listing)
+        ...(sentListingCard
+          ? [sentListingCard(prepared.manifest.blockId)]
+          : listingLines(receipt?.listing))
       );
     } catch (error) {
       const message = error instanceof SubmitError ? error.message : SUBMIT_UNREACHABLE;
@@ -590,14 +659,18 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
   };
 
   /** The card for offer `id`: made once, then the same element on every render. */
-  const cardFor = (id: string, replaces: SubmitReplaces | null) => {
+  const cardFor = (
+    id: string,
+    replaces: SubmitReplaces | null,
+    listing: AssistantListing | null
+  ) => {
     let card = cards.get(id);
     if (card) return card;
     const el = document.createElement('div');
     el.setAttribute('role', 'group');
     el.setAttribute('aria-label', 'Submit for review');
     el.style.cssText = CARD_STYLE;
-    card = { el, phase: 'waiting', replaces };
+    card = { el, phase: 'waiting', replaces, listing };
     show(card);
     cards.set(id, card);
     if (open?.id === id) start(card, open.sandbox);
@@ -618,7 +691,7 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
         isError: call.state === 'error',
       });
       if (call.state !== 'done' || !id) return undefined;
-      return cardFor(id, submitReplacesOf(call.output)).el;
+      return cardFor(id, submitReplacesOf(call.output), offeredListingOf(call.output)).el;
     },
     onToolResult(result, sandbox) {
       const id = submitOfferOf(result);
@@ -629,6 +702,7 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
       const card = cards.get(id);
       if (card?.phase === 'waiting') {
         card.replaces ??= submitReplacesOf(result.output);
+        card.listing ??= offeredListingOf(result.output);
         start(card, sandbox);
       }
     },

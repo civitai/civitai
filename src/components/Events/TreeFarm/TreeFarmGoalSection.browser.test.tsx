@@ -16,7 +16,7 @@ const rung = (id: string, at: number, reached: boolean): TreeFarmMilestone => ({
   at,
   reached,
   cosmetic: null,
-  claimUrl: null,
+  claimUrl: `/claim/cosmetic/${at}`,
   claimsCloseAt: new Date('2027-01-08T00:00:00Z'),
 });
 
@@ -37,22 +37,21 @@ const mineFor = (reason: TreeFarmMyMilestone['reason']): TreeFarmMyMilestone[] =
   },
 ];
 
-const noop = () => undefined;
-
 function renderSection(mine: TreeFarmMyMilestone[], signedIn: boolean) {
   return renderWithProviders(
     <ScriptedTrpcNetwork answer={() => undefined} staleTime={Infinity}>
-      <TreeFarmGoalSection goal={goal(12)} mine={mine} signedIn={signedIn} onClaimed={noop} />
+      <TreeFarmGoalSection goal={goal(12)} mine={mine} signedIn={signedIn} />
     </ScriptedTrpcNetwork>
   );
 }
 
-const claimButton = () => page.getByRole('button', { name: 'Claim' });
+const claimButton = () => page.getByRole('link', { name: 'Claim' });
 
 describe('the community goal Claim', () => {
   test('is offered only to a signed-in viewer whose reward is claimable', async () => {
     const claimable = await renderSection(mineFor('claimable'), true);
-    await expect.element(claimButton()).toBeVisible();
+    // Claiming happens on the claim page, where the claim is an event; claimed in place, it went unnoticed.
+    await expect.element(claimButton()).toHaveAttribute('href', '/claim/cosmetic/10');
     await claimable.unmount();
 
     const signedOut = await renderSection(mineFor('claimable'), false);
@@ -92,12 +91,7 @@ describe('the community goal Claim', () => {
           <button type="button" onClick={() => setShipped(50)}>
             Ship to 50
           </button>
-          <TreeFarmGoalSection
-            goal={goal(shipped)}
-            mine={mine.data ?? []}
-            signedIn
-            onClaimed={noop}
-          />
+          <TreeFarmGoalSection goal={goal(shipped)} mine={mine.data ?? []} signedIn />
         </>
       );
     }
@@ -133,7 +127,7 @@ describe('a nameplate reward', () => {
   const renderNameplate = (user?: { id: number; username: string }) =>
     renderWithProviders(
       <ScriptedTrpcNetwork answer={() => undefined} staleTime={Infinity}>
-        <TreeFarmGoalSection goal={withNameplate} mine={[]} signedIn={!!user} onClaimed={noop} />
+        <TreeFarmGoalSection goal={withNameplate} mine={[]} signedIn={!!user} />
       </ScriptedTrpcNetwork>,
       { user }
     );
@@ -168,7 +162,6 @@ describe('the locked milestones', () => {
           }}
           mine={[]}
           signedIn
-          onClaimed={noop}
         />
       </ScriptedTrpcNetwork>
     );

@@ -2,6 +2,7 @@
   import { browser } from '$lib/host';
   import { IconBoltFilled, IconCheck, IconChevronDown } from '@tabler/icons-svelte';
   import { getEdgeUrl } from '$lib/edge-url';
+  import { spokeSwitchAccountPath } from '@civitai/auth/client';
   import { buzzMode, type BuzzMode } from '$lib/buzz-mode.svelte';
   import { buzzBalance } from '$lib/buzz-balance.svelte';
   import { dismiss } from '$lib/actions/dismiss';
@@ -149,6 +150,20 @@
             Signed in as <span class="text-dark-0">{username}</span>
           </div>
           {#if logoutUrl}
+            <a
+              href={spokeSwitchAccountPath('/')}
+              data-sveltekit-reload
+              onclick={(e) => {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                window.location.href = spokeSwitchAccountPath(
+                  window.location.pathname + window.location.search
+                );
+              }}
+              class="block rounded px-3 py-2 text-sm text-dark-2 transition-colors hover:bg-dark-5 hover:text-white"
+            >
+              Switch account
+            </a>
             <a
               href={logoutUrl}
               data-sveltekit-reload

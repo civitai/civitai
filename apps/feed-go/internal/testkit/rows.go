@@ -2,6 +2,8 @@ package testkit
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"reflect"
@@ -15,7 +17,9 @@ import (
 
 // Rows is a pgx.Rows over literal values. Scan assigns each column to its destination by reflection,
 // converting between Go numeric kinds and from string to []byte (a jsonb column as its text); a nil
-// value scans into a pointer destination as nil and fails for a non-pointer one, as pgx does.
+// value scans into a pointer destination as nil and fails for a non-pointer one, as pgx does. A nil
+// destination skips its column, and a sql.Scanner destination (pgtype.Int8, pgtype.Text, …) is handed
+// the value as database/sql's driver value (integers as int64, float32 as float64), as pgx does.
 // Values returns the stored values as they are (what rowsToMaps reads).
 type Rows struct {
 	Cols []string
@@ -89,6 +93,16 @@ func (r *Rows) colName(i int) string {
 }
 
 func assign(dest, val any) error {
+	if dest == nil {
+		return nil
+	}
+	if sc, ok := dest.(sql.Scanner); ok {
+		v, err := driver.DefaultParameterConverter.ConvertValue(val)
+		if err != nil {
+			return err
+		}
+		return sc.Scan(v)
+	}
 	dv := reflect.ValueOf(dest)
 	if dv.Kind() != reflect.Pointer || dv.IsNil() {
 		return fmt.Errorf("destination %T is not a non-nil pointer", dest)
@@ -164,6 +178,8 @@ type DB struct {
 
 	mu    sync.Mutex
 	Calls []string
+	// TxCalls are the statements run in the transactions BeginTx opened, in order.
+	TxCalls []TxCall
 }
 
 // Query implements feed.Querier and hydrate.Querier.
@@ -209,3 +225,58 @@ func firstLine(sql string) string {
 	}
 	return ""
 }
+
+// TxCall is one statement a Tx ran: its text, and whether it was sent unnamed
+// (pgx.QueryExecModeExec as the first argument).
+type TxCall struct {
+	SQL      string
+	Unnamed  bool
+	ReadOnly bool
+}
+
+// BeginTx opens a Tx over d: its Exec statements are recorded, its Query statements recorded and
+// answered by d's routes (a leading pgx.QueryExecMode argument dropped), and Commit / Rollback
+// recorded as "COMMIT" / "ROLLBACK".
+func (d *DB) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &Tx{db: d, readOnly: opts.AccessMode == pgx.ReadOnly}, nil
+}
+
+// Tx is DB's transaction (BeginTx). Methods it does not implement panic (the embedded nil pgx.Tx).
+type Tx struct {
+	pgx.Tx
+	db       *DB
+	readOnly bool
+}
+
+func (t *Tx) record(sql string, unnamed bool) {
+	t.db.mu.Lock()
+	t.db.TxCalls = append(t.db.TxCalls, TxCall{SQL: sql, Unnamed: unnamed, ReadOnly: t.readOnly})
+	t.db.mu.Unlock()
+}
+
+// Exec records sql.
+func (t *Tx) Exec(ctx context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	t.record(sql, false)
+	return pgconn.CommandTag{}, ctx.Err()
+}
+
+// Query records sql and answers it from the DB's routes.
+func (t *Tx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	unnamed := false
+	if len(args) > 0 {
+		if mode, ok := args[0].(pgx.QueryExecMode); ok {
+			unnamed, args = mode == pgx.QueryExecModeExec, args[1:]
+		}
+	}
+	t.record(sql, unnamed)
+	return t.db.Query(ctx, sql, args...)
+}
+
+// Commit records COMMIT.
+func (t *Tx) Commit(context.Context) error { t.record("COMMIT", false); return nil }
+
+// Rollback records ROLLBACK.
+func (t *Tx) Rollback(context.Context) error { t.record("ROLLBACK", false); return nil }

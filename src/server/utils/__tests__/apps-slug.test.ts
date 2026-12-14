@@ -285,6 +285,11 @@ describe('newBlockIdError', () => {
       'src/server/services/blocks/publish-request.service.ts',
       'src/server/services/remix-app-registry.service.ts',
     ]);
-    expect(scan.callersOf('newBlockIdError')).toEqual(creators);
+    // Plus one pre-check that creates no block: App Assistant refuses a draft listing under a key
+    // `submitVersion` would later refuse to create a block from, so the user is told before
+    // building a listing for a name that can never be submitted.
+    expect(scan.callersOf('newBlockIdError')).toEqual(
+      [...creators, 'src/server/services/app-assistant/assistant-listing.service.ts'].sort()
+    );
   });
 });

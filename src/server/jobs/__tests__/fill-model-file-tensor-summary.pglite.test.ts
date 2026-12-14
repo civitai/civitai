@@ -26,8 +26,8 @@ describe('the backfill query', () => {
     await db.exec(`${MODEL_FILE}
       CREATE TABLE "Model" (id int PRIMARY KEY, type text);
       CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int);
-      INSERT INTO "Model" VALUES (1, 'Checkpoint'), (2, 'LORA');
-      INSERT INTO "ModelVersion" VALUES (10, 1), (20, 2);
+      INSERT INTO "Model" VALUES (1, 'Checkpoint'), (2, 'LORA'), (3, 'Upscaler');
+      INSERT INTO "ModelVersion" VALUES (10, 1), (20, 2), (30, 3);
       INSERT INTO "ModelFile" (id, "modelVersionId", name, type, "scannedAt", "tensorSummary") VALUES
         (1, 10, 'before-cursor.safetensors', 'Model', now(), NULL),
         (2, 10, 'queued.safetensors', 'Model', now(), NULL),
@@ -42,7 +42,10 @@ describe('the backfill query', () => {
         (11, 10, 'due.safetensors', 'Model', now(), '{"version": 1, "error": "503", "retryable": true, "attempts": 1, "retryAt": "2026-12-01T00:00:00Z"}'),
         (12, 10, 'not-due.safetensors', 'Model', now(), '{"version": 1, "error": "503", "retryable": true, "attempts": 1, "retryAt": "2026-12-03T00:00:00Z"}'),
         (13, 20, 'due-lora.safetensors', 'Model', now(), '{"version": 1, "error": "503", "retryable": true, "attempts": 1, "retryAt": "2026-12-01T00:00:00Z"}'),
-        (14, 10, 'unreadable.safetensors', 'Model', now(), '{"version": 1, "error": "bad header"}');
+        (14, 10, 'unreadable.safetensors', 'Model', now(), '{"version": 1, "error": "bad header"}'),
+        (15, 30, 'upscaler.safetensors', 'Model', now(), NULL),
+        (16, 30, 'upscaler.yaml', 'Config', now(), NULL),
+        (17, 30, 'due-upscaler.safetensors', 'Model', now(), '{"version": 1, "error": "503", "retryable": true, "attempts": 1, "retryAt": "2026-12-01T00:00:00Z"}');
     `);
   });
   afterAll(() => db.close());
@@ -53,10 +56,16 @@ describe('the backfill query', () => {
     expect(rows.map((r) => r.id)).toEqual([2, 6, 8, 9]);
   });
 
+  it('takes an upscaler model file, and not its other files', async () => {
+    const { sql, parameters } = queuedFilesQuery({ cursor: 14, end: 17 }).compile();
+    const { rows } = await db.query<{ id: number }>(sql, [...parameters]);
+    expect(rows.map((r) => r.id)).toEqual([15]);
+  });
+
   it('takes files in scope whose retry marker is due', async () => {
     const { sql, parameters } = retryFilesQuery(new Date('2026-12-02T00:00:00Z')).compile();
     const { rows } = await db.query<{ id: number }>(sql, [...parameters]);
-    expect(rows.map((r) => r.id)).toEqual([11]);
+    expect(rows.map((r) => r.id)).toEqual([11, 17]);
   });
 });
 
@@ -123,18 +132,20 @@ describe('queueTensorSummaryReads', () => {
 
   beforeAll(async () => {
     h = await startPglitePrisma(`${MODEL_FILE}
-      CREATE TYPE "ModelType" AS ENUM ('Checkpoint', 'LORA');
+      CREATE TYPE "ModelType" AS ENUM ('Checkpoint', 'LORA', 'Upscaler');
       CREATE TABLE "Model" (id int PRIMARY KEY, type "ModelType");
       CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int);
-      INSERT INTO "Model" VALUES (1, 'Checkpoint'), (2, 'LORA');
-      INSERT INTO "ModelVersion" VALUES (10, 1), (20, 2);
+      INSERT INTO "Model" VALUES (1, 'Checkpoint'), (2, 'LORA'), (3, 'Upscaler');
+      INSERT INTO "ModelVersion" VALUES (10, 1), (20, 2), (30, 3);
       INSERT INTO "ModelFile" (id, "modelVersionId", type, "scannedAt", "tensorSummary") VALUES
         (1, 10, 'Model', now(), NULL),
         (2, 10, 'Model', now(), '{"version": 1, "precision": "fp16"}'),
         (3, 10, 'Model', NULL, NULL),
         (4, 10, 'VAE', now(), NULL),
         (5, 20, 'Model', now(), NULL),
-        (6, 20, 'UNet', now(), NULL);
+        (6, 20, 'UNet', now(), NULL),
+        (7, 30, 'Model', now(), NULL),
+        (8, 30, 'Config', now(), NULL);
     `);
     dbMock.dbWrite.modelFile.updateMany.mockImplementation((args) =>
       h.prisma.modelFile.updateMany(args)
@@ -155,5 +166,8 @@ describe('queueTensorSummaryReads', () => {
 
     await queueTensorSummaryReads({ modelId: 2 });
     expect(await due()).toEqual([1, 6]);
+
+    await queueTensorSummaryReads({ modelId: 3 });
+    expect(await due()).toEqual([1, 6, 7]);
   });
 });

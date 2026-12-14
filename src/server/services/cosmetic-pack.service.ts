@@ -12,6 +12,7 @@ import {
   computePackAmountDue,
   isConsumableCosmeticType,
   isSelfAuthoredPackMember,
+  LIVE_SELLER_SHOP_ITEM_WHERE,
   packMembersMissing,
 } from '~/server/schema/creator-shop.schema';
 import {
@@ -94,6 +95,9 @@ export const getPackMembers = async (shopItemId: number): Promise<PackMemberList
       cosmeticId: { in: cosmeticIds },
       status: CosmeticShopItemStatus.Published,
       archivedAt: null,
+      // A member whose creator deleted their account is off sale, so the pack counts it missing
+      // rather than paying its share into the deleted account.
+      AND: [LIVE_SELLER_SHOP_ITEM_WHERE],
     },
     orderBy: { id: 'asc' },
     select: {

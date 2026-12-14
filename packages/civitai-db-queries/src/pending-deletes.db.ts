@@ -13,6 +13,8 @@ import {
   csamReportNamedUserIdsSql,
   type CsamReportFilter,
 } from '@civitai/shared/held-media';
+import { MINOR_TAGS_DISABLED_ACTIVITY } from '@civitai/shared/minor-review-activity';
+import { KEPT_HIDE_MARKER } from '@civitai/shared/kept-hide-marker';
 
 // The `PendingDelete` queue: a delete a child-safety case keeps, or a parent's cleanup, until the main
 // app's `pending-deletes` job can carry it out. How the pieces fit: docs/features/pending-deletes.md.
@@ -29,12 +31,17 @@ export const PENDING_DELETES_ACTOR = { system: 'pending-deletes' } as const;
  */
 export const KEPT_HIDE_PRIOR = 'prior';
 
+export { KEPT_HIDE_MARKER };
+
 /**
- * The key of an image's `metadata` that the kept-delete hide sets to its `hide` id. The table's
- * `KEPT_HIDE_TRIGGER` drops it from any later write that names a block column (migration
- * `20271203120000_image_kept_hide_marker_drop`).
+ * An image a kept delete hid, for the "Image" row aliased `alias`: Blocked, with `metadata` carrying
+ * `KEPT_HIDE_MARKER`, as the hide writes them together. Rated as if deleted where a rating must not
+ * tell its owner of the hide.
  */
-export const KEPT_HIDE_MARKER = 'keptHide';
+export function keptHiddenSqlText(alias: string): string {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new Error(`Not an alias: ${alias}`);
+  return `COALESCE(${alias}.ingestion = 'Blocked' AND jsonb_typeof(${alias}."metadata") = 'object' AND ${alias}."metadata" ? '${KEPT_HIDE_MARKER}', false)`;
+}
 
 /** The "Image" trigger that drops `KEPT_HIDE_MARKER`. Without it enabled, nothing is lifted. */
 export const KEPT_HIDE_TRIGGER = 'trg_image_kept_hide_drop_marker';
@@ -123,14 +130,18 @@ const timestampOr = (text: RawBuilder<unknown>) =>
   sql`CASE WHEN ${text} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9:.]+(Z|[+-][0-9]{2}(:?[0-9]{2})?)?$'
     THEN (${text})::timestamptz END`;
 
-/** A moderator has acted on the item since `since` (text); an unreadable `since` counts any earlier activity. */
+/**
+ * A moderator has acted on the item since `since` (text); an unreadable `since` counts any earlier
+ * activity. A tag disable (a ruling's follow-up, or a backfill's) is not a moderator acting.
+ */
 export const moderatorActedSince = (
   entityType: 'image' | 'post' | 'user',
   id: RawBuilder<unknown>,
   since: RawBuilder<unknown>
 ) =>
   sql<boolean>`EXISTS (SELECT 1 FROM "ModActivity" ma WHERE ma."entityType" = ${entityType}
-    AND ma."entityId" = ${id} AND ma."createdAt" >= COALESCE(${timestampOr(since)}, '-infinity'))`;
+    AND ma."entityId" = ${id} AND ma."createdAt" >= COALESCE(${timestampOr(since)}, '-infinity')
+    AND ma.activity <> ${MINOR_TAGS_DISABLED_ACTIVITY})`;
 
 /** The queued delete is not a moderator's: a moderator's delete is never lifted by a release. */
 export const notModeratorAsk = (data: RawBuilder<unknown>) =>

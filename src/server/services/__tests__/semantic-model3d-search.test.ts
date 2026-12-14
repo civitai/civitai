@@ -6,6 +6,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import type { CandidateFilter, CandidateSource } from '~/server/services/semantic-search-client';
 import type { SessionUser } from '~/types/session';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 import { describeSemanticAuditContract } from './semantic-audit.harness';
@@ -20,6 +21,7 @@ const h = vi.hoisted(() => ({
     vi.fn<(input: { prompt?: string }, nsfw?: boolean) => 'minor' | 'poi' | false>(),
   evalBoolean: vi.fn<() => { enabled: unknown }>(),
   fliptClient: null as null | { evaluateBoolean: () => { enabled: unknown } },
+  blockedTags: [] as { id: number; name: string }[],
 }));
 
 vi.mock('~/server/services/semantic-search-audit.service', async (importOriginal) => ({
@@ -48,7 +50,10 @@ vi.mock('~/utils/metadata/audit', () => ({
   includesPoi: () => false,
   includesMinor: () => false,
 }));
-vi.mock('~/server/services/system-cache', () => ({ getBrowsingSettingAddons: async () => [] }));
+vi.mock('~/server/services/system-cache', () => ({
+  getBrowsingSettingAddons: async () => [],
+  getBlockedBrowsingTags: async () => h.blockedTags,
+}));
 vi.mock('~/server/services/user-preferences.service', () => ({
   getAllHiddenForUser: async () => ({
     hiddenUsers: [{ id: 901 }],
@@ -62,7 +67,8 @@ const { searchSemanticModels3D, MAX_HITS_PER_USER } = await import(
   '~/server/services/semantic-model3d-search.service'
 );
 
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp, "deletedAt" timestamp);
   CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, ingestion text, "needsReview" text,
     "tosViolation" boolean DEFAULT false, "blockedFor" text, "nsfwLevel" int,
@@ -74,7 +80,7 @@ const SCHEMA = `
     "deletedAt" timestamp, "nsfwLevel" int, "tosViolation" boolean DEFAULT false,
     unlisted boolean DEFAULT false, minor boolean DEFAULT false, poi boolean DEFAULT false,
     availability text DEFAULT 'Public');
-`;
+` + csamReportListingSql();
 
 const { PG, R } = NsfwLevel;
 
@@ -154,6 +160,7 @@ beforeEach(async () => {
   h.includesInappropriate.mockReset().mockReturnValue(false);
   h.evalBoolean.mockReset().mockReturnValue({ enabled: true });
   h.fliptClient = { evaluateBoolean: () => h.evalBoolean() };
+  h.blockedTags = [];
   loggingMock.logToAxiom.mockClear();
 });
 
@@ -220,6 +227,24 @@ describe('semantic 3D model search', () => {
     expect(shown(await search([20, 3], { tagIds: [5] }))).toEqual([3]);
   });
 
+  it('drops a blocked tag from the tag filter', async () => {
+    h.blockedTags = [{ id: 77, name: 'blocked' }];
+    await model(3, { tags: [5] });
+    expect(shown(await search([3], { tagIds: [77, 5] }))).toEqual([3]);
+    expect(sent[0].tagIds).toEqual([5]);
+  });
+
+  it.each([
+    ['a signed-out viewer', undefined],
+    ['the owner', { id: 3, isModerator: false } as SessionUser],
+    ['a moderator', MOD],
+  ])('returns an empty page to %s for a filter of only blocked tags', async (_, user) => {
+    h.blockedTags = [{ id: 77, name: 'blocked' }];
+    await model(3, { tags: [77] });
+    expect(shown(await search([3], { tagIds: [77], user }))).toEqual([]);
+    expect(sent).toHaveLength(0);
+  });
+
   it("narrows a non-moderator's minor query to the safe levels, gate and re-check both", async () => {
     // The containment clamp lifted, so the viewer's own R level is what the verdict narrows.
     h.evalBoolean.mockReturnValue({ enabled: false });
@@ -250,6 +275,22 @@ describe('semantic 3D model search', () => {
     await model(1);
     expect(shown(await search([1], { correctedQuery: 'corrected' }))).toEqual([]);
     expect(shown(await search([1], { correctedQuery: 'fine' }))).toEqual([1]);
+  });
+
+  it("drops hits scoring under 80% of the query's best, on later pages too", async () => {
+    for (const id of [1, 2, 3, 4, 5]) await model(id);
+    const scores = [0.58, 0.52, 0.47, 0.46, 0.39];
+    const scored: CandidateSource = async ({ offset, limit }) => ({
+      ids: [1, 2, 3, 4, 5].slice(offset, offset + limit),
+      scores: scores.slice(offset, offset + limit),
+    });
+    const page = (cursor?: number) =>
+      searchSemanticModels3D({
+        input: { query: 'zombie', browsingLevel: PG, limit: 10, cursor },
+        candidateSource: scored,
+      });
+    expect(shown(await page())).toEqual([1, 2, 3]);
+    expect(shown(await page(1))).toEqual([2, 3]);
   });
 });
 

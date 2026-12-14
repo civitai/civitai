@@ -1,0 +1,111 @@
+{
+  "source": {
+    "imageId": 7,
+    "url": "https://image.example/source.png",
+    "width": 1200,
+    "height": 800
+  },
+  "trace": [
+    {
+      "type": "ask",
+      "spec": {
+        "kind": "image",
+        "prompt": "Style \"hi\" it's \\n \\ ${ctx.source} */ // x y\nz"
+      },
+      "answer": 0
+    },
+    {
+      "type": "ask",
+      "spec": {
+        "kind": "text",
+        "prompt": "Anything else?",
+        "maxLength": 100,
+        "optional": true
+      },
+      "answer": "remix"
+    },
+    {
+      "type": "ask",
+      "spec": {
+        "kind": "image",
+        "prompt": "A second reference",
+        "optional": true
+      },
+      "answer": 0
+    },
+    {
+      "type": "workflow",
+      "request": {
+        "kind": "image",
+        "prompt": "Blend remix",
+        "images": [
+          {
+            "url": "https://image.example/source.png",
+            "width": 1200,
+            "height": 800
+          },
+          {
+            "url": "https://image.example/source.png",
+            "width": 1200,
+            "height": 800
+          },
+          {
+            "url": "https://image.example/source.png",
+            "width": 1200,
+            "height": 800
+          }
+        ],
+        "aspectRatio": "source",
+        "quantity": 1
+      },
+      "result": {
+        "workflowId": "mock-3",
+        "images": [
+          {
+            "url": "mock://remix/3/0",
+            "width": 1200,
+            "height": 800
+          }
+        ]
+      }
+    },
+    {
+      "type": "workflow",
+      "request": {
+        "kind": "image",
+        "prompt": "Refine",
+        "images": [
+          {
+            "url": "mock://remix/3/0",
+            "width": 1200,
+            "height": 800
+          },
+          {
+            "url": "https://image.example/source.png",
+            "width": 1200,
+            "height": 800
+          }
+        ],
+        "aspectRatio": "1:1",
+        "quantity": 1
+      },
+      "result": {
+        "workflowId": "mock-4",
+        "images": [
+          {
+            "url": "mock://remix/4/0",
+            "width": 1200,
+            "height": 800
+          }
+        ]
+      }
+    }
+  ],
+  "outputs": [
+    {
+      "url": "mock://remix/4/0",
+      "width": 1200,
+      "height": 800
+    }
+  ]
+}

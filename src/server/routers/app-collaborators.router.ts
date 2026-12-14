@@ -123,7 +123,7 @@ export const appCollaboratorsRouter = router({
    * (notification only). Rate-limited so an owner cannot spray invitations.
    */
   invite: appDeveloperProcedure
-    .use(rejectImpersonation(COLLABORATORS_REFUSED))
+    .use(rejectImpersonation(COLLABORATORS_REFUSED, 'invite'))
     .use(rateLimit(usageLimits('apps.collaborator-invites')))
     .input(inviteAppCollaboratorSchema)
     .mutation(async ({ ctx, input }) => {
@@ -173,7 +173,7 @@ export const appCollaboratorsRouter = router({
 
   /** OWNER: remove a collaborator (any status). Revokes their repo write. */
   remove: appDeveloperProcedure
-    .use(rejectImpersonation(COLLABORATORS_REFUSED))
+    .use(rejectImpersonation(COLLABORATORS_REFUSED, 'remove'))
     .input(removeAppCollaboratorSchema)
     .mutation(async ({ ctx, input }) => {
       const { removeCollaborator } = await import(

@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Audit from '~/utils/metadata/audit';
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A song has no tags to audit, so its scan hands the writer the level to store. Everything that can
@@ -92,6 +93,7 @@ beforeAll(async () => {
       "archivedAt" timestamp(3)
     );
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
   await holder.db.exec(WITHHELD_RULE_ON_IMAGE_SQL);
 });
 
@@ -132,7 +134,7 @@ beforeEach(async () => {
     return [{ poi: false, minor: false, hasResource: false }];
   }) as never);
   await holder.db.exec(`
-    TRUNCATE "Image", "User", "Appeal", "EvidenceHeldUser", "EvidenceHoldImage", "CsamReport";
+    TRUNCATE "Image", "User", "Appeal", "EvidenceHeldUser", "EvidenceHoldImage", "CsamReport", "CsamReportListedImage";
     INSERT INTO "User" (id, "bannedAt") VALUES (${OWNER}, NULL), (${BANNED}, now());
   `);
 });

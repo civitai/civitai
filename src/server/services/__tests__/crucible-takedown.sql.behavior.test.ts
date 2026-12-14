@@ -87,7 +87,7 @@ beforeAll(async () => {
       "takenDownAt" timestamp(3), "takenDownById" int, "takedownReason" text,
       "takedownRefundsCreator" boolean NOT NULL DEFAULT false);
     CREATE TABLE "CrucibleEntry"(id int PRIMARY KEY, "crucibleId" int, "imageId" int,
-      "userId" int DEFAULT 1);
+      "userId" int DEFAULT 1, "referenceDetail" jsonb);
     CREATE TABLE "Image"(id int PRIMARY KEY, "postId" int);
     CREATE TABLE "Post"(id int PRIMARY KEY, "publishedAt" timestamp(3), metadata jsonb,
       "userId" int DEFAULT 1);
@@ -147,18 +147,7 @@ beforeEach(async () => {
   dbMock.dbWrite.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) =>
     fn({
       $queryRaw: async () => [{ id: 1 }],
-      crucibleEntry: {
-        updateMany: async ({ where }: { where: { id: number; userId: number } }) => ({
-          count:
-            (
-              await db.query(
-                `UPDATE "CrucibleEntry" SET "imageId" = NULL
-                 WHERE id = $1 AND "userId" = $2 AND "imageId" IS NOT NULL`,
-                [where.id, where.userId]
-              )
-            ).affectedRows ?? 0,
-        }),
-      },
+      $executeRaw: dbMock.dbWrite.$executeRaw,
     })) as never);
   dbMock.dbWrite.image.findMany.mockImplementation(
     (async ({ where }: { where: { postId: { in: number[] } } }) =>

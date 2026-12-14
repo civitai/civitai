@@ -7,6 +7,7 @@ import type * as ArticleService from '~/server/services/article.service';
 import type * as TextScanRoute from '~/server/services/text-scan/route';
 import type * as UserService from '~/server/services/user.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.mock('~/server/services/article.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ArticleService>()),
@@ -850,6 +851,16 @@ describe('comments on a shared draft', () => {
     ).resolves.toBeUndefined();
   });
 
+  it("hides an unpublished article's comments from a moderator's scoped key", async () => {
+    status(ArticleStatus.Unpublished);
+    const scopedModerator = {
+      ...as(MODERATOR, { cookie: false, isModerator: true }),
+      apiKeyId: 9,
+      tokenScope: 1n,
+    };
+    await expect(gate(scopedModerator)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
   it('follows the article availability rule for comments: owner and moderator, no link', async () => {
     // Answers availability only when the gate selects it.
     dbMock.dbRead.article.findUnique.mockImplementation((async ({
@@ -942,6 +953,7 @@ describe('getArticleByShareToken: images listed on a report', () => {
         (${COVER}, ${AUTHOR}), (${BANNER}, ${AUTHOR}), (${LISTED_BODY}, ${AUTHOR}), (${CLEAN_BODY}, ${AUTHOR});
       INSERT INTO "CsamReport" (images) VALUES ('[{"id": ${COVER}}, {"id": ${LISTED_BODY}}]');
     `);
+    await applyCsamReportListing((sql) => pg.exec(sql));
   });
   afterAll(() => pg?.close());
 
@@ -952,7 +964,9 @@ describe('getArticleByShareToken: images listed on a report', () => {
       ...values: unknown[]
     ) => {
       const sql = Prisma.sql(strings, ...(values as never[]));
-      return sql.text.includes('"CsamReport"') ? (await pg.query(sql.text, sql.values)).rows : [];
+      return /"CsamReport(ListedImage)?"/.test(sql.text)
+        ? (await pg.query(sql.text, sql.values)).rows
+        : [];
     }) as never);
     articles({ content, coverImage: image(COVER), bannerImage: image(BANNER) });
     shareCheck({ textHash: sharedArticleTextHash({ title: `Article ${ARTICLE}`, content }) });

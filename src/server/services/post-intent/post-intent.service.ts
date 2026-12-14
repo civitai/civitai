@@ -36,7 +36,7 @@ import { findOrCreateTagsByName } from '~/server/services/tag.service';
 import { getToolByDomain } from '~/server/services/tool.service';
 import { scanEntityInBackground } from '~/server/services/text-scan/submit';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
-import { SafeFetchError, safeFetch } from '~/server/utils/safe-fetch';
+import { SafeFetchError, safeFetch } from '@civitai/shared/safe-fetch';
 import { ratingAllowedOnHost } from '~/server/utils/server-domain';
 import { constants } from '~/server/common/constants';
 import { effectiveSubListingRating } from '~/shared/constants/app-sub-listing.constants';
@@ -50,7 +50,6 @@ import {
 
 const APPROVED = 'approved';
 
-/** Per app, across its users: not a per-user limit, so it stays a code constant. */
 export const POST_INTENT_APP_STAGE_LIMIT = { max: 2000, windowSeconds: 60 * 60 };
 const STAGE_LOCK_SECONDS = 30 * 60;
 const SWEEP_BUDGET_MS = 4 * 60 * 1000;

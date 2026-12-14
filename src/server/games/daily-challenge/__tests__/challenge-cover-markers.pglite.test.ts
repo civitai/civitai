@@ -4,6 +4,7 @@ import '~/__tests__/mocks/logging.mock';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { getChallengeById } from '~/server/games/daily-challenge/challenge-helpers';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /** The challenge read's cover fields, computed by its real SQL in an in-process Postgres. */
 
@@ -75,6 +76,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb);
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 afterAll(() => db.close());
 

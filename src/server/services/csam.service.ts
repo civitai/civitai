@@ -32,7 +32,7 @@ import { getPagination, getPagingData } from '~/server/utils/pagination-helpers'
 import type { PaginationInput } from '~/server/schema/base.schema';
 import type { Ncmec } from '~/server/http/ncmec/ncmec.schema';
 import { isProd } from '~/env/other';
-import { getFileForModelVersion } from '~/server/services/file.service';
+import { getReportPackTrainingDataFile } from '~/server/services/file.service';
 import { MAX_POST_IMAGES_WIDTH } from '~/server/common/constants';
 import {
   blockImagesAsCsamInTransaction,
@@ -629,15 +629,7 @@ async function getTrainingDataZipStream({
   versionId: number;
 }) {
   const reportingUser = await getReportingUser(reportedById);
-  const modelFile = await getFileForModelVersion({
-    modelVersionId: versionId,
-    type: 'Training Data',
-    user: reportingUser ?? undefined,
-    // Fetched server-side to build a report, not on a user's behalf.
-    attribution: { caller: 'other', actor: 'internal' },
-    redCapable: true,
-    weightsLockExempt: 'csam-report',
-  });
+  const modelFile = await getReportPackTrainingDataFile(versionId, reportingUser ?? undefined);
   if (modelFile.status !== 'success') throw new Error('training data not found');
 
   const response = await fetch(modelFile.url);

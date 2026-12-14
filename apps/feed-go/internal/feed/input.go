@@ -25,9 +25,18 @@ const (
 	SortOldest        = "Oldest"
 )
 
+// SortHot is ImageSort.Hot. This service does not serve the Hot order: it is in imageSortValues and
+// v1IssueTexts.imageSorts only, so both image routes hand it to Node. The one exception is
+// `/api/v1/images` with V1Ports.HotAsReactions, which reads it as Most Reactions, as the app's handler
+// searches it while `imageHotSort` is off (withHotSortGate); its caller confirms the flag first.
+const SortHot = "Hot"
+
 // Input is the parsed getInfiniteImagesSchema for the supported subset.
 type Input struct {
-	Limit int
+	// SortByRegion is set by the server when the sort served (browsing.ResolveFeedSort) depends on the
+	// viewer's region, which the edge cache does not key on: such an answer is never edge-cached.
+	SortByRegion bool
+	Limit        int
 	// Cursor is the cursor's numeric value: a number, or a string of digits (0 = none or not numeric).
 	Cursor int
 	// CursorText is the cursor as sent when it was a non-empty string: the feed service's
@@ -164,9 +173,10 @@ func UnsupportedInputKeys() []string { return append([]string(nil), unsupportedK
 var knownSorts = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true, SortNewest: true, SortOldest: true}
 
 // imageSortValues are ImageSort's values (src/server/common/enums.ts), the input schemas'
-// `z.enum(ImageSort)`: knownSorts plus the collection-only Random and Recently Added.
+// `z.enum(ImageSort)`: knownSorts plus the collection-only Random and Recently Added, and SortHot,
+// which Node answers.
 var imageSortValues = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true,
-	SortNewest: true, SortOldest: true, SortRandom: true, SortRecentlyAdded: true}
+	SortNewest: true, SortOldest: true, SortRandom: true, SortRecentlyAdded: true, SortHot: true}
 
 // sortRefusal marks an `input-sort` fallback whose value is outside ImageSort: the input schema
 // refuses it (Node's BAD_REQUEST before the handler runs). SortOutsideSchema reads it.

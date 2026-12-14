@@ -256,6 +256,7 @@ export const profileHideableTabs = [
   'posts',
   'images',
   'videos',
+  'music',
   '3d-models',
   'articles',
   'comics',

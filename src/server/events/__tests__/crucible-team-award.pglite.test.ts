@@ -63,6 +63,10 @@ const TEAMLESS = 102;
 const BANNED = 103;
 const EXCLUDED = 104;
 
+const REFERENCE_VERDICT_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280108130500_crucible_reference_verdict_disputed/migration.sql'
+);
 const AWARD_RESULT_MIGRATION = path.resolve(
   __dirname,
   '../../../../packages/civitai-db-schema/prisma/migrations/20270103120000_event_award_result/migration.sql'
@@ -118,7 +122,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "CrucibleEntry" (
       id int PRIMARY KEY, "crucibleId" int, "userId" int, "imageId" int,
-      "referenceVerdict" text, "referenceAttempts" int NOT NULL DEFAULT 0
+      "referenceVerdict" text, "referenceAttempts" int NOT NULL DEFAULT 0, "referenceDetail" jsonb
     );
     CREATE TABLE "Cosmetic" (id int PRIMARY KEY, type text, data jsonb);
     CREATE TABLE "UserCosmetic" (
@@ -140,6 +144,7 @@ beforeAll(async () => {
   `);
   // The settle also reads the frozen award results.
   await db.exec(readFileSync(AWARD_RESULT_MIGRATION, 'utf8'));
+  await db.exec(readFileSync(REFERENCE_VERDICT_MIGRATION, 'utf8'));
 });
 afterAll(async () => db.close());
 
@@ -224,14 +229,19 @@ describe('team points for accepted crucible entrants', () => {
     expect(await settled()).toBe(0);
   });
 
-  it("accepts an enforce starting-image crucible's entry only once the check has passed it", async () => {
+  it("accepts an enforce starting-image crucible's entry only once the check has passed or disputed it", async () => {
     await db.query(`UPDATE "Crucible" SET "startingImageMode" = 'enforce' WHERE id = $1`, [RALLY]);
     try {
       const unchecked = await enter(1);
       await enter(2);
       await enter(3);
       const retrying = await enter(4);
+      await enter(5);
       await db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'pass' WHERE id = 2`);
+      await db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'disputed' WHERE id = 5`);
+      await expect(
+        db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'bogus' WHERE id = 5`)
+      ).rejects.toThrow(/CrucibleEntry_referenceVerdict_check/);
       await db.query(
         `UPDATE "CrucibleEntry" SET "referenceVerdict" = 'unscored', "referenceAttempts" = 3 WHERE id = 3`
       );
@@ -239,9 +249,18 @@ describe('team points for accepted crucible entrants', () => {
         `UPDATE "CrucibleEntry" SET "referenceVerdict" = 'unscored', "referenceAttempts" = 1 WHERE id = 4`
       );
 
-      expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ accepted: 2 });
+      // A disputed entry stays in while a moderator decides it.
+      expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ accepted: 3 });
       expect(await acceptCrucibleEntry(unchecked)).toBe(false);
       expect(await acceptCrucibleEntry(retrying)).toBe(false);
+
+      // Out of tries with no verdict, it is accepted once the owner keeps it from the review queue.
+      await db.query(`UPDATE "CrucibleEntry" SET "referenceAttempts" = 3 WHERE id = 1`);
+      expect(await acceptCrucibleEntry(unchecked)).toBe(false);
+      await db.query(
+        `UPDATE "CrucibleEntry" SET "referenceDetail" = '{"flag": {"review": {"decision": "keep"}}}' WHERE id = 1`
+      );
+      expect(await acceptCrucibleEntry(unchecked)).toBe(true);
     } finally {
       await db.query(`UPDATE "Crucible" SET "startingImageMode" = NULL WHERE id = $1`, [RALLY]);
     }

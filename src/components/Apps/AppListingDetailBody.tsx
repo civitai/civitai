@@ -111,6 +111,7 @@ import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
 import { SmartCreatorCard } from '~/components/CreatorCard/CreatorCard';
 import { ListingForkAttribution } from '~/components/Apps/ListingForkAttribution';
 import { ListingForksSection } from '~/components/Apps/ListingForksSection';
+import { ListingReleaseNotesSection } from '~/components/Apps/ListingReleaseNotesSection';
 import { ListingForkButton } from '~/components/Apps/ForkAppAction';
 import { WorkOnAppButton, useWorkGate, useWorkTarget } from '~/components/Apps/WorkOnAppAction';
 import { IconBadge } from '~/components/IconBadge/IconBadge';
@@ -1486,6 +1487,10 @@ export function AppListingDetailBody({
             )}
 
             <ScreenshotGallery screenshots={detail.screenshots} name={detail.name} />
+
+            {/* "What's new": approved versions' release notes. Live surface only; renders nothing
+                while the server's `app-release-notes` flag is off. */}
+            {!preview && <ListingReleaseNotesSection slug={detail.slug} />}
 
             {/* "N forks" + the published forks. Live surface only (a preview's `detail.id` is not
                 guaranteed to be a listing id), and the section gates itself on the fork rollout

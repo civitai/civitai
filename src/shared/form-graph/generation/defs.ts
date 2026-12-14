@@ -64,7 +64,7 @@ export function resolveAspectRatioLabel<T extends AspectRatioOption>(
 
 export * from '../defs';
 import { cachedFactory } from 'form-graph';
-import { snapToStep, type NumberMeta } from '../defs';
+import { boolDef, snapToStep, type NumberMeta } from '../defs';
 import { imageObjectSchema, type ImageObjectValue } from '~/shared/generation/values';
 
 /**
@@ -135,10 +135,12 @@ export function img2imgImages(config: Parameters<typeof imagesDef>[0]) {
   );
 }
 
-/**
- * images/video are stored per WORKFLOW, not per
- * family — wrap the def fn so the resolved def carries that scope.
- */
+/** The transparent-background toggle, offered only on png output. */
+export function transparentDef({ _ext }: { _ext: { outputFormat?: string } }) {
+  return _ext.outputFormat === 'png' ? boolDef(false) : null;
+}
+
+/** Stored per WORKFLOW, not per family: wrap the def fn so the resolved def carries that scope. */
 export function workflowScoped<B extends { _ext: { workflow: string } }, D extends object | null>(
   fn: (bag: B) => D
 ): (bag: B) => D {

@@ -460,16 +460,14 @@ describe('overriding the image level', () => {
   ) => castReviewVote(db, { reviewId, moderatorId, answer }, { ...voteDeps, setImageLevel: port });
   beforeEach(() => setImageLevel.mockClear());
 
-  it('writes the mods level once when they agree on another level, then confirms at it', async () => {
+  it('writes the mods level once when they overrule the players, then confirms at it without a check', async () => {
     const id = await reviewed(1);
     await voteWith(id, MOD_A, '8');
-    expect(await voteWith(id, MOD_B, '8')).toEqual({ status: 'confirmed' });
+    expect(await voteWith(id, MOD_B, '8')).toEqual({ status: 'confirmed-no-check' });
     expect(setImageLevel).toHaveBeenCalledTimes(1);
     expect(setImageLevel).toHaveBeenCalledWith(1, 8, MOD_B);
     expect(await reviewRow(id)).toMatchObject({ status: 'confirmed', confirmedValue: '8' });
-    expect(await pool()).toEqual([
-      { imageId: 1, pool: 'skillCheck', source: 'inquisitor', answer: '8' },
-    ]);
+    expect(await pool()).toEqual([]);
   });
 
   it('writes the agreed level even when it keeps the image out of the pool: confirmed, both votes kept, no check', async () => {
@@ -495,6 +493,38 @@ describe('overriding the image level', () => {
     await voteWith(id, MOD_A, '4');
     expect(await voteWith(id, MOD_B, '4')).toEqual({ status: 'confirmed' });
     expect(setImageLevel).not.toHaveBeenCalled();
+  });
+
+  it('retires the check an overruled image already was at another level, and counts it', async () => {
+    const id = await reviewed(1);
+    await pg.query(
+      `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source","questionKey") VALUES (1,'skillCheck','4','inquisitor',$1)`,
+      [Q]
+    );
+    const before = await counterValue('knights_skill_checks_retired_total', {
+      reason: 'overruled',
+    });
+    await voteWith(id, MOD_A, '8');
+    expect(await voteWith(id, MOD_B, '8')).toEqual({ status: 'confirmed-no-check' });
+    expect(
+      (await pg.query(`SELECT answer, status FROM "KnightsReferenceImage" WHERE "imageId"=1`)).rows
+    ).toEqual([{ answer: '4', status: 'retired' }]);
+    expect(await counterValue('knights_skill_checks_retired_total', { reason: 'overruled' })).toBe(
+      before + 1
+    );
+  });
+
+  it('retires a probation check at the overruled level, so it never becomes an active check', async () => {
+    const id = await reviewed(1);
+    await pg.query(
+      `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source","status","questionKey") VALUES (1,'hiddenCheck','4','agreement','probation',$1)`,
+      [Q]
+    );
+    await voteWith(id, MOD_A, '8');
+    expect(await voteWith(id, MOD_B, '8')).toEqual({ status: 'confirmed-no-check' });
+    expect(
+      (await pg.query(`SELECT answer, status FROM "KnightsReferenceImage" WHERE "imageId"=1`)).rows
+    ).toEqual([{ answer: '4', status: 'retired' }]);
   });
 
   it('records no vote and leaves the review open and unclaimed when the main app refuses, so the mod can retry', async () => {
@@ -528,7 +558,7 @@ describe('overriding the image level', () => {
         .rows[0]
     ).toEqual({ status: 'open', claimedBy: null });
     expect(await pool()).toEqual([]);
-    expect(await voteWith(id, MOD_B, '8')).toEqual({ status: 'confirmed' });
+    expect(await voteWith(id, MOD_B, '8')).toEqual({ status: 'confirmed-no-check' });
   });
 
   it('says the level may have been taken when the main app gives no answer and the image did not move', async () => {
@@ -552,12 +582,11 @@ describe('overriding the image level', () => {
       await setImageLevel(imageId, level);
       throw new OverrideWriteError('main app did not answer the rating (TimeoutError)', true);
     });
-    expect(await voteWith(id, MOD_B, '8', landedSilently)).toEqual({ status: 'confirmed' });
+    expect(await voteWith(id, MOD_B, '8', landedSilently)).toEqual({
+      status: 'confirmed-no-check',
+    });
     expect(vi.mocked(logToAxiom).mock.calls.map(([event]) => [event.type, event.payload])).toEqual([
       ['info', expect.objectContaining({ status: null, ambiguous: true, landed: true })],
-    ]);
-    expect(await pool()).toEqual([
-      { imageId: 1, pool: 'skillCheck', source: 'inquisitor', answer: '8' },
     ]);
   });
   it("confirms the same moderator's retry when their own write already landed under their claim", async () => {
@@ -569,7 +598,7 @@ describe('overriding the image level', () => {
       [MOD_B, new Date(NOW.getTime() + 60_000), id]
     );
     await setImageLevel(1, 8, MOD_B);
-    expect(await voteWith(id, MOD_B, '8')).toEqual({ status: 'confirmed' });
+    expect(await voteWith(id, MOD_B, '8')).toEqual({ status: 'confirmed-no-check' });
     expect(setImageLevel).toHaveBeenCalledTimes(1);
   });
 
@@ -667,7 +696,7 @@ describe('overriding the image level', () => {
     ];
     const before = await snapshot();
     await voteWith(reviewId, MOD_A, '8');
-    expect(await voteWith(reviewId, MOD_B, '8')).toEqual({ status: 'confirmed' });
+    expect(await voteWith(reviewId, MOD_B, '8')).toEqual({ status: 'confirmed-no-check' });
     expect(await snapshot()).toEqual(before);
   });
 
@@ -684,7 +713,7 @@ describe('overriding the image level', () => {
       new Date(NOW.getTime() - 60_000),
       id,
     ]);
-    expect(await voteWith(id, MOD_C, '8')).toEqual({ status: 'confirmed' });
+    expect(await voteWith(id, MOD_C, '8')).toEqual({ status: 'confirmed-no-check' });
   });
 });
 

@@ -57,6 +57,26 @@ describe('personal-data-export column policy, over every planned read', () => {
     );
   });
 
+  it("App release notes: the submitter's export carries their typed and generated notes", () => {
+    const plan = planFor('AppReleaseNote');
+    expect(selected('AppReleaseNote')).toEqual(
+      expect.arrayContaining(['publishRequestId', 'slug', 'developerNotes', 'generatedNotes'])
+    );
+    expect(selectSql(plan)).toContain(`"submitted_by_user_id" = ${SUBJECT}`);
+    const row = {
+      publishRequestId: 'pubreq_export_1',
+      submittedByUserId: SUBJECT,
+      developerNotes: 'Adds album sharing.',
+      generatedNotes: '- Share albums.',
+      editedByUserId: OTHER,
+    };
+    expect(transformRow(plan, row, SUBJECT).out).toMatchObject({
+      developerNotes: 'Adds album sharing.',
+      generatedNotes: '- Share albums.',
+      editedByUserId: STAFF_PLACEHOLDER,
+    });
+  });
+
   /**
    * Named literally, not through the policy's own lists and patterns: a check that judges the plan
    * with the same rules that made it moves with them, and stays green when one is weakened.

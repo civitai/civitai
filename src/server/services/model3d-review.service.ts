@@ -3,6 +3,10 @@ import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { TRPCError } from '@trpc/server';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwIfBlockedByOwners } from '~/server/services/block-check.service';
+import { canServeModel3DById, getWritableModel3DById } from '~/server/services/model3d.service';
+import { getImageIdsVisibleToViewer } from '~/server/services/image-visibility.service';
+import { isServableLevel, isServableLevelOrOwnUnrated } from '~/server/common/image-visibility';
+import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import {
   throwAuthorizationError,
   throwBadRequestError,
@@ -11,7 +15,6 @@ import {
 } from '~/server/utils/errorHandling';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import { getPagination, getPagingData } from '~/server/utils/pagination-helpers';
-import { Model3DStatus } from '~/shared/utils/prisma/enums';
 import type {
   DeleteModel3DReviewInput,
   GetModel3DReviewsInput,
@@ -45,6 +48,7 @@ const reviewSelect = {
       images: {
         select: {
           id: true,
+          userId: true,
           url: true,
           name: true,
           width: true,
@@ -98,22 +102,10 @@ export const upsertModel3DReview = async ({
     if (dupe) id = dupe.id;
   }
 
-  // Guard: must target a real, non-deleted Model3D. Published-or-owner gating
-  // happens elsewhere — reviewers may be reviewing a mod's draft for QA.
-  const model3d = await dbRead.model3D.findUnique({
-    where: { id: model3dId },
-    select: { id: true, userId: true, status: true, deletedAt: true },
+  const model3d = await getWritableModel3DById(model3dId, {
+    userId: user.id,
+    isModerator: user.isModerator,
   });
-  if (!model3d || model3d.deletedAt) {
-    throw throwNotFoundError(`No 3D model with id ${model3dId}`);
-  }
-  if (
-    model3d.status !== Model3DStatus.Published &&
-    !user.isModerator &&
-    model3d.userId !== user.id
-  ) {
-    throw throwBadRequestError('Cannot review a 3D model that has not been published.');
-  }
 
   // A review is content on someone else's model, so the owner's block applies here as it does on
   // comments and resource reviews. Edits included — a review written before a block would otherwise
@@ -206,15 +198,23 @@ export const upsertModel3DReview = async ({
 export const getModel3DReviews = async ({
   input,
   user,
+  browsingLevel = publicBrowsingLevelsFlag,
   asModerator = false,
+  asOwner = false,
 }: {
   input: GetModel3DReviewsInput;
   user?: SessionUser | null;
-  /** `actsAsModerator(ctx)`: excluded reviews are listed. */
+  /** The viewer's resolved, capped level (`relatedPostsBrowsingLevel`); unset reads PG only. */
+  browsingLevel?: number;
+  /** `actsAsModerator(ctx)`: excluded reviews are listed, and review images at every level. */
   asModerator?: boolean;
+  /** `isSessionOrFullUserKey(ctx)`: the viewer's own held review images are listed. */
+  asOwner?: boolean;
 }) => {
   try {
     const { model3dId, username, hasDetails } = input;
+    if (!(await canServeModel3DById(model3dId, { userId: user?.id, isModerator: asModerator })))
+      throw throwNotFoundError(`No 3D model with id ${model3dId}`);
     const { take, skip } = getPagination(input.limit, input.page);
 
     const where: Prisma.Model3DReviewWhereInput = {
@@ -237,7 +237,33 @@ export const getModel3DReviews = async ({
       dbRead.model3DReview.count({ where }),
     ]);
 
-    return getPagingData({ items, count }, take, input.page);
+    const ownerId = asOwner ? user?.id : undefined;
+    const visibleImageIds = await getImageIdsVisibleToViewer({
+      ids: items.flatMap((review) => review.post?.images.map((image) => image.id) ?? []),
+      userId: ownerId,
+      isModerator: asModerator,
+      ownerKeepsBlockedRow: false,
+    });
+    const visibleItems = items.map((review) =>
+      review.post
+        ? {
+            ...review,
+            post: {
+              ...review.post,
+              images: review.post.images.filter(
+                (image) =>
+                  visibleImageIds.has(image.id) &&
+                  (asModerator ||
+                    (ownerId
+                      ? isServableLevelOrOwnUnrated(image, browsingLevel, ownerId)
+                      : isServableLevel(image.nsfwLevel, browsingLevel)))
+              ),
+            },
+          }
+        : review
+    );
+
+    return getPagingData({ items: visibleItems, count }, take, input.page);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);

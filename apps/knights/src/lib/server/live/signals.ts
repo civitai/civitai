@@ -1,23 +1,18 @@
+import { KNIGHTS_GAME_SETTINGS as GAME } from '@civitai/shared/new-order';
 import { env } from '$env/dynamic/private';
 import { logToAxiom } from '../axiom';
 import { storedSettings } from '../settings/runtime';
 
 const TIMEOUT_MS = 3000;
 
-const switchedOff = (raw: string | undefined) =>
-  ['true', '1', 'yes', 'on'].includes((raw ?? '').trim().toLowerCase());
-
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const base = () => env.SIGNALS_ENDPOINT?.trim().replace(/\/+$/, '') || undefined;
 
-/**
- * Live updates run when the signal service is configured, unless the kill switch is set: the one saved on the moderator Config
- * page wins, else `KNIGHTS_SIGNALS_DISABLED`.
- */
+/** Live updates run when the signal service is configured, unless the kill switch saved on the moderator Config page is set. */
 export async function signalsEnabled(): Promise<boolean> {
   if (!base()) return false;
-  return !((await storedSettings()).signalsDisabled ?? switchedOff(env.KNIGHTS_SIGNALS_DISABLED));
+  return !((await storedSettings()).signalsDisabled ?? GAME.signalsDisabled.default);
 }
 
 /** A SignalR access token for the player; null when live updates are off or the service fails, so the page does not connect. */

@@ -71,6 +71,9 @@ type Deps struct {
 	DB       Querier
 	Cache    *QueryCache
 	Hydrator Hydrator
+	// Model3Ds answers which 3D models a viewer may reach by id, for a feed scoped to one
+	// (model3dServed). Not Hydrator: a go-first probe replaces that, and must still resolve this.
+	Model3Ds Model3DVisibility
 	Gallery  *GalleryStore
 	Addons   *AddonSource
 	// Feed is the feed service; nil = not configured (index-path requests fall back).
@@ -358,6 +361,11 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 			return empty, nil
 		}
 	}
+	if served, err := model3dServed(ctx, d.Model3Ds, in.Model3DID, viewer); err != nil {
+		return nil, err
+	} else if !served {
+		return empty, nil
+	}
 
 	// Model-gallery gates: settings, the held level of minor / SFW-only models, taken-down and owner-only models.
 	var modelIDs []int
@@ -550,6 +558,13 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		BaseModels:        in.Filters.BaseModels,
 		NewCreators:       in.Filters.NewCreators,
 		NewCreatorUserIDs: board,
+		// A version's gallery reads every image's resources for the post card's auto-detected and
+		// manually-added resource icons: the page and its completions (`!!input.modelVersionId`), and
+		// the pinned and sponsored posts (only fetched for a version) through extraQuery. A cold
+		// image-resources entry falls the request back unless FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS is on
+		// (see DESIGN.md, `image-resources-miss`); with Node's implementation deleted (§20.1) that
+		// fallback is the hand-back-off 503, not a Node answer.
+		IncludeBaseModel: in.ModelVersionID != 0,
 	}
 
 	overscan := int(math.Ceil(float64(in.Limit) * 2)) // so posts can be merged

@@ -539,6 +539,7 @@ describe('contest collection items: every image writer busts after its write', (
 
     await bulkSaveItems({
       input: {
+        impersonatedBy: null,
         userId: COLLECTION_OWNER_ID,
         collectionId: COLLECTION_ID,
         imageIds: [id, otherId],

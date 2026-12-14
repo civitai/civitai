@@ -2,6 +2,7 @@ import type * as ContentDeletion from '@civitai/db-queries/content-deletion';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type * as BlocklistService from '~/server/services/blocklist.service';
 import type * as BlurbMaterializeService from '~/server/services/blurb-materialize.service';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
@@ -91,6 +92,9 @@ const storedArticle = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // From UNRECORDED_KEYS_ACCEPTED_UNTIL a save refuses an upload key with no issue record. The
+  // images here are the author's uploads, so each key's record names the author.
+  redisMock.redis.mGet.mockImplementation(async (keys: string[]) => keys.map(() => String(AUTHOR)));
   dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
   // Each row answers both reads: the orphan check's imageId and the save's connected image.
   dbMock.dbWrite.imageConnection.findMany.mockResolvedValue(
@@ -104,43 +108,6 @@ beforeEach(() => {
   dbMock.dbRead.article.findUnique.mockResolvedValue(storedArticle as never);
   dbMock.dbWrite.article.update.mockResolvedValue(storedArticle as never);
   dbMock.dbWrite.article.delete.mockResolvedValue({ coverId: null } as never);
-});
-
-describe('an owner save that leaves out an image held for review', () => {
-  const HELD = { id: 30, needsReview: 'csam' };
-  const PLAIN = { id: 31, needsReview: null };
-
-  beforeEach(() => {
-    // The article's connections, filtered as Prisma would: a dropped filter widens the result.
-    dbMock.dbWrite.imageConnection.findMany.mockImplementation((async ({ where }: any) => {
-      const { entityType: _type, entityId: _id, imageId, NOT, ...rest } = where;
-      if (Object.keys(rest).length) throw new Error(`unexpected filter ${Object.keys(rest)}`);
-      return [HELD, PLAIN]
-        .filter((image) => !imageId.notIn.includes(image.id))
-        .filter((image) => !NOT || image.needsReview !== NOT.image.needsReview)
-        .map((image) => ({ imageId: image.id }));
-    }) as never);
-  });
-
-  const save = () =>
-    linkArticleContentImages({
-      articleId: ARTICLE_ID,
-      content: '',
-      userId: AUTHOR,
-      ownerId: AUTHOR,
-      cleanupOnly: true,
-    });
-  const deletedConnections = () =>
-    dbMock.dbWrite.imageConnection.deleteMany.mock.calls.flatMap(
-      ([args]: any) => args.where.imageId.in
-    );
-
-  it('🔴 keeps the held image connected to the article and unqueued, and takes the plain one', async () => {
-    await save();
-
-    expect(deletedConnections()).toEqual([PLAIN.id]);
-    expect(queuedIds()).toEqual([PLAIN.id]);
-  });
 });
 
 describe("a content image whose row is another user's", () => {
@@ -166,6 +133,7 @@ describe("a content image whose row is another user's", () => {
       content: `<edge-media url="${FOREIGN.url}" type="image"></edge-media>`,
       userId: AUTHOR,
       ownerId: AUTHOR,
+      addedUrls: new Set(),
       cleanupOnly: true,
     });
 
@@ -466,7 +434,8 @@ describe('the article cover and banner on save', () => {
         _strings: TemplateStringsArray,
         ...values: unknown[]
       ) =>
-        listed && values.some((v) => (v as { sql?: string })?.sql?.includes('"CsamReport"'))
+        listed &&
+        values.some((v) => /"CsamReport(ListedImage)?"/.test((v as { sql?: string })?.sql ?? ''))
           ? [{ id: OLD_BANNER }]
           : []) as never);
       await save({ coverImage: OLD_COVER, bannerImage: null }, MODERATOR, reportListedViewer);
@@ -517,7 +486,7 @@ describe('a save from the edit form with a body image listed on a report', () =>
       strings: TemplateStringsArray,
       ...values: unknown[]
     ) =>
-      Prisma.sql(strings, ...(values as never[])).sql.includes('"CsamReport"')
+      /"CsamReport(ListedImage)?"/.test(Prisma.sql(strings, ...(values as never[])).sql)
         ? [{ id: LISTED.id }]
         : []) as never);
   });
@@ -671,6 +640,7 @@ describe('a save from the edit form with a body image listed on a report', () =>
         content: '',
         userId: AUTHOR,
         ownerId: AUTHOR,
+        addedUrls: new Set(),
         cleanupOnly: true,
       });
     const deletedConnections = () =>

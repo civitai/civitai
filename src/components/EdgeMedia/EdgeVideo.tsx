@@ -1,4 +1,5 @@
 import { ThemeIcon } from '@mantine/core';
+import { claimPlayback } from '~/components/Audio/exclusive-playback';
 import { HoverCard } from '~/components/MantineOverlays';
 import {
   IconMaximize,
@@ -28,8 +29,9 @@ import clsx from 'clsx';
 import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
 import styles from './EdgeVideo.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { useDialogId } from '~/components/Dialog/dialogId';
-import { useDialogStore } from '~/components/Dialog/dialogStore';
+import { useIsFrontLayer } from '~/components/Dialog/dialogId';
+import { previewBudget } from '~/components/EdgeMedia/previewBudget';
+import { usePreviewHealth } from '~/components/EdgeMedia/usePreviewHealth';
 import { getVideoPosition, recordVideoPosition } from '~/store/video-playback.store';
 
 type VideoProps = Omit<
@@ -124,6 +126,11 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     const [showPlayIndicator, setShowPlayIndicator] = useState(false);
     const [isPlaying, setIsPlaying] = useState(false);
     const [autoplayFailed, setAutoplayFailed] = useState(false);
+
+    // A muted preview must not interrupt a song.
+    useEffect(() => {
+      if (isPlaying && !muted && ref.current) claimPlayback(ref.current);
+    }, [isPlaying, muted]);
     // The overlay marks a video that came up paused; once the viewer has toggled playback
     // themselves, the control bar is the indicator.
     const [userToggled, setUserToggled] = useState(false);
@@ -141,7 +148,9 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       isFullscreen && !!containerRef.current && document.fullscreenElement === containerRef.current;
     const [volume, setVolume] = useLocalStorage({
       key: GLOBAL_VOLUME_KEY,
-      defaultValue: muted ? 0 : 0.5,
+      // Not tied to `muted`: Mantine saves the default on mount, and a silent preview saving 0 muted
+      // every other player on the page.
+      defaultValue: 0.5,
     });
 
     // Re-sync muted when the forcing prop flips or the persisted volume resolves to 0 (volume
@@ -344,26 +353,43 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     // ensure that video only plays when it is in the current view/dialog
     // Not a depth captured at mount: a player that mounts under an already-open dialog (the page
     // behind the image detail remounts on a remix click) would take that depth as its own.
-    const dialogId = useDialogId();
-    const isCurrentStack = useDialogStore((state) => {
-      const top = state.dialogs[state.dialogs.length - 1];
-      return dialogId === undefined ? !top : top?.id === dialogId;
-    });
+    const isCurrentStack = useIsFrontLayer();
 
     const [canPlay, setCanPlay] = useState(false);
     const isPreview = !controls && !html5Controls;
+    // Held across re-runs of the observer effect below: `loaded` flips after the slot is granted,
+    // and releasing then would hand the slot on while this preview keeps playing.
+    const slotRef = useRef<(() => void) | undefined>(undefined);
+    const releaseSlot = () => {
+      slotRef.current?.();
+      slotRef.current = undefined;
+    };
+    useEffect(() => releaseSlot, [videoUrl]);
+
     useEffect(() => {
       const videoElem = ref.current;
-      if (!videoElem || !options?.anim || autoPlay) return;
+      if (!videoElem || !options?.anim || autoPlay) return releaseSlot();
       let dwell: ReturnType<typeof setTimeout> | undefined;
       const observer = new IntersectionObserver(
-        ([{ intersectionRatio }]) => {
+        (entries) => {
+          // One callback can carry several entries for this element, oldest first; a fast scroll
+          // past it delivers [in view, out of view], and only the last is where it is now.
+          const { intersectionRatio } = entries[entries.length - 1];
           clearTimeout(dwell);
           const inView = intersectionRatio >= threshold;
+          // Holding a slot (granted or still queued) and still in view, e.g. a ratio crossing: keep it.
+          if (inView && isPreview && slotRef.current) return;
+          releaseSlot();
           if (!inView || !isPreview) return setCanPlay(inView);
           // Every play() fetches the file and opens a decoder; a fast scroll through a feed of
           // video covers would start each one it passes, so only one the viewer stops on plays.
-          dwell = setTimeout(() => setCanPlay(true), PREVIEW_PLAY_DWELL_MS);
+          dwell = setTimeout(() => {
+            slotRef.current = previewBudget.request(
+              intersectionRatio,
+              () => setCanPlay(true),
+              () => setCanPlay(false)
+            );
+          }, PREVIEW_PLAY_DWELL_MS);
         },
         { root: node?.current, threshold: [threshold, 1 - threshold] }
       );
@@ -374,6 +400,8 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
         observer.disconnect();
       };
     }, [threshold, options?.anim, loaded, autoPlay, isPreview]);
+
+    usePreviewHealth(ref, isPreview && !!options?.anim && !autoPlay && canPlay, videoUrl);
 
     useEffect(() => {
       const videoElem = ref.current;
@@ -427,8 +455,8 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     useEffect(() => {
       const videoElem = ref.current;
       if (!keepPlaying || !videoElem) return;
-      const observer = new IntersectionObserver(([entry]) => {
-        if (!entry.isIntersecting && !videoElem.paused) videoElem.pause();
+      const observer = new IntersectionObserver((entries) => {
+        if (!entries[entries.length - 1].isIntersecting && !videoElem.paused) videoElem.pause();
       });
       observer.observe(videoElem);
       return () => observer.disconnect();

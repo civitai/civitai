@@ -35,6 +35,7 @@ export function placementControlPosition({
   gap,
   control,
   box,
+  bottomReserve = 0,
 }: {
   /** 0–1, fraction of the box's width. The sticker's centre. */
   x: number;
@@ -46,10 +47,16 @@ export function placementControlPosition({
   gap: number;
   control: ControlSize;
   box: ControlBox;
+  /**
+   * Px along the bottom the controls stay out of: a video's own control strip, which the owner
+   * must still reach, so the box ends that much sooner for these buttons.
+   */
+  bottomReserve?: number;
 }): { left: number; top: number } | null {
   if (!(box.width > 0) || !(box.height > 0)) return null;
   if (!(control.width > 0) || !(control.height > 0)) return null;
 
+  const usable = Math.max(0, box.height - bottomReserve);
   const centreY = y * box.height;
   const halfSticker = stickerHeight / 2;
 
@@ -64,14 +71,14 @@ export function placementControlPosition({
    * honest answer — the controls end up overlapping the artwork, which is worse
    * than the alternative of being unreachable.
    */
-  const top = below + control.height <= box.height ? below : above >= 0 ? above : below;
+  const top = below + control.height <= usable ? below : above >= 0 ? above : below;
 
   return {
     // The caller drops its `-translate-x-1/2`: this is the control's LEFT edge,
     // so the clamp can be stated against the box rather than against a
     // half-width the transform hides.
     left: clamp(x * box.width - control.width / 2, 0, box.width - control.width),
-    top: clamp(top, 0, box.height - control.height),
+    top: clamp(top, 0, usable - control.height),
   };
 }
 

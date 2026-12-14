@@ -9,6 +9,7 @@ import {
   reviewBootCheckSummary,
 } from '~/shared/utils/review-boot-check';
 import { SHARED_HTML_SINK_HOLD_LABEL } from '~/server/services/blocks/shared-html-sink-check';
+import { agentReportSectionsOkSql } from '~/server/services/blocks/agent-report-sql';
 import {
   HOLD_LABEL_MAX,
   HOLD_REASON_MAX,
@@ -17,6 +18,13 @@ import {
   APPROVE_CLAIM_TTL_MINUTES,
   type PublishRequestHoldKind,
 } from '~/shared/constants/publish-request-holds.constants';
+import {
+  AGENT_REVIEW_OVERRIDE_COLUMN_MISSING_REFUSAL,
+  AGENT_REVIEW_OVERRIDE_REFUSAL,
+  AGENT_REVIEW_RUNNING_REFUSAL,
+  agentReviewApproveGate,
+  agentReviewOverrideReasonValid,
+} from '~/shared/utils/agent-review-approve-gate';
 import {
   NO_LONGER_PENDING_REFUSAL,
   REPLACED_BY_KEY,
@@ -422,6 +430,36 @@ export async function checkReviewGatesBeforeApprove(
 }
 
 /**
+ * The on-site approve's agent-review gate ({@link agentReviewApproveGate}). An override is refused
+ * while the manual-apply column that records it is absent, so a reason is never dropped.
+ */
+export async function checkAgentReviewBeforeApprove(
+  db: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  input: { publishRequestId: string; overrideReason?: string | null }
+): Promise<{ overrideReason: string | null }> {
+  const [newest] = await db.$queryRaw<{ status: string; sectionsOk: boolean | null }[]>`
+    SELECT r.status, ${agentReportSectionsOkSql} AS "sectionsOk"
+    FROM app_review_agent_reports r
+    WHERE r.publish_request_id = ${input.publishRequestId}
+    ORDER BY r.started_at DESC, r.id DESC
+    LIMIT 1`;
+  const gate = agentReviewApproveGate(newest);
+  if (gate === 'clear') return { overrideReason: null };
+  if (gate === 'running') throw new PublishRequestHeldError(AGENT_REVIEW_RUNNING_REFUSAL, []);
+  if (!agentReviewOverrideReasonValid(input.overrideReason))
+    throw new PublishRequestHeldError(AGENT_REVIEW_OVERRIDE_REFUSAL, []);
+  const [column] = await db.$queryRaw<{ present: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_name = 'app_block_publish_requests'
+        AND column_name = 'agent_review_override_reason'
+    ) AS present`;
+  if (!column?.present)
+    throw new PublishRequestHeldError(AGENT_REVIEW_OVERRIDE_COLUMN_MISSING_REFUSAL, []);
+  return { overrideReason: (input.overrideReason ?? '').trim() };
+}
+
+/**
  * For an approve whose writes span outside I/O (on-site): re-checks the holds under the app lock
  * and records that an approve is running, so {@link placeHold} refuses until
  * {@link releaseApproveClaim}. A claim older than {@link APPROVE_CLAIM_TTL_MINUTES} is ignored, so
@@ -429,8 +467,13 @@ export async function checkReviewGatesBeforeApprove(
  */
 export async function claimApprove(
   tx: RawClient,
-  input: ApproveHoldInput & { publishRequestId: string; actorUserId: number }
-): Promise<ApproveClaim> {
+  input: ApproveHoldInput & {
+    publishRequestId: string;
+    actorUserId: number;
+    /** Set when the agent-review lane is on for the reviewer: the gate is read again here. */
+    agentReview?: { overrideReason?: string | null };
+  }
+): Promise<ApproveClaim & { agentReviewOverrideReason: string | null }> {
   await lockApp(tx, input.slug);
   // Read under the lock a resubmit's replace takes ({@link replaceOwnPendingRequest}): a version
   // replaced, withdrawn or decided since the approve read it is never approved. (A row that is gone
@@ -440,6 +483,16 @@ export async function claimApprove(
   if (request && request.status !== 'pending')
     throw new PublishRequestHeldError(NO_LONGER_PENDING_REFUSAL, []);
   assertHoldsOverridable(await getOpenHoldsBySlug(tx, [input.slug]), input);
+  // An agent review starts under this lock and refuses while a claim is live, so a run this read
+  // does not see cannot start until the approve ends.
+  const agentReviewOverrideReason = input.agentReview
+    ? (
+        await checkAgentReviewBeforeApprove(tx, {
+          publishRequestId: input.publishRequestId,
+          overrideReason: input.agentReview.overrideReason,
+        })
+      ).overrideReason
+    : null;
   if (await liveClaimExists(tx, input.slug))
     throw new PublishRequestHeldError(
       'Another approve of this app is already running. Wait for it to finish, then reload.',
@@ -453,7 +506,7 @@ export async function claimApprove(
     ON CONFLICT (slug) DO UPDATE SET publish_request_id = EXCLUDED.publish_request_id,
       claimed_by_user_id = EXCLUDED.claimed_by_user_id, claimed_at = now(),
       claim_token = EXCLUDED.claim_token`;
-  return { slug: input.slug, token };
+  return { slug: input.slug, token, agentReviewOverrideReason };
 }
 
 export type ApproveClaim = { slug: string; token: string };

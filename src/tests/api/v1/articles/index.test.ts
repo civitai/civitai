@@ -32,7 +32,8 @@ vi.mock('~/server/utils/public-api-rate-limit', () => ({
 // MixedAuthEndpoint → passthrough that injects the test session user (req.user).
 // handleEndpointError → faithful minimal reimplementation (TRPCError → mapped
 // HTTP status), so a NOT_FOUND from the service becomes a 404.
-vi.mock('~/server/utils/endpoint-helpers', () => ({
+vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
+  sendRestRateLimited: (await importOriginal<typeof EndpointHelpers>()).sendRestRateLimited,
   MixedAuthEndpoint: (handler: any) => (req: any, res: any) => handler(req, res, req.user),
   handleEndpointError: (res: any, e: any) => {
     if (e instanceof TRPCError) {
@@ -59,6 +60,17 @@ vi.mock('~/server/utils/region-blocking', () => ({
 
 import listHandler from '~/pages/api/v1/articles/index';
 import detailHandler from '~/pages/api/v1/articles/[id]';
+import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
+
+/** What `checkPublicApiRateLimit` answers for a caller over its limit. */
+const refusal = (retryAfterSeconds: number) => ({
+  allowed: false,
+  retryAfterSeconds,
+  rateLimit: {
+    retryAfterSeconds,
+    retryAt: new Date(Date.now() + retryAfterSeconds * 1000).toISOString(),
+  },
+});
 
 function createMocks({
   query = {},
@@ -209,15 +221,20 @@ describe('GET /api/v1/articles (list)', () => {
   });
 
   it('RATE LIMIT: returns 429 + Retry-After and skips the service when the limiter denies', async () => {
-    mockRateLimit.mockResolvedValue({ allowed: false, retryAfterSeconds: 42 });
+    mockRateLimit.mockResolvedValue(refusal(42));
     const { req, res } = createMocks({ query: {} });
 
     await listHandler(req, res);
 
     expect(res._getStatusCode()).toBe(429);
     expect(res._getHeader('Retry-After')).toBe('42');
+    // The old body field stays beside the standard meta.
+    expect(res._getJSONData()).toMatchObject({
+      error: 'Rate limit exceeded, please retry shortly.',
+      rateLimit: { retryAfterSeconds: 42 },
+    });
     // A 429 must NEVER be edge-cached (per-IP/per-user) — a cached public 429 would be served fleet-wide.
-    expect(res._getHeader('Cache-Control')).toBe('no-store');
+    expect(res._getHeader('Cache-Control')).toBe('no-store, max-age=0');
     expect(mockGetArticles).not.toHaveBeenCalled();
   });
 });
@@ -445,14 +462,14 @@ describe('GET /api/v1/articles/[id] (detail)', () => {
   });
 
   it('RATE LIMIT: 429 + Retry-After, service skipped', async () => {
-    mockRateLimit.mockResolvedValue({ allowed: false, retryAfterSeconds: 10 });
+    mockRateLimit.mockResolvedValue(refusal(10));
     const { req, res } = createMocks({ query: { id: '3' } });
 
     await detailHandler(req, res);
 
     expect(res._getStatusCode()).toBe(429);
     expect(res._getHeader('Retry-After')).toBe('10');
-    expect(res._getHeader('Cache-Control')).toBe('no-store');
+    expect(res._getHeader('Cache-Control')).toBe('no-store, max-age=0');
     expect(mockGetArticleById).not.toHaveBeenCalled();
   });
 });

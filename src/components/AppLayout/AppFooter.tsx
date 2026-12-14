@@ -3,6 +3,7 @@ import { useLocalStorage } from '@mantine/hooks';
 import { IconArrowUp } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useRef, useState } from 'react';
+import { FooterAd } from '~/components/Ads/AdhesiveAd';
 import { FloatingHelpMenu } from '~/components/Assistant/FloatingHelpMenu';
 import { ManageConsentFooterLink } from '~/components/Consent/ManageConsentFooterLink';
 import { PrivacyPreferencesFooterLink } from '~/components/Consent/PrivacyPreferencesFooterLink';
@@ -156,9 +157,8 @@ export function AppFooter() {
       // Lets bars outside this tree follow the slide-out: globals.css turns it
       // into `--app-footer-offset`.
       data-hidden={!showFooter || undefined}
-      // The hide transform has to travel the bar's REAL height, which is now
-      // `--footer-height` plus whatever inset the bar pays. Using
-      // `--footer-height` alone leaves the "hidden" footer peeking by up to 34px.
+      // Slide by the bar's height (with the inset it pays) only, not the whole box, so the
+      // desktop `FooterAd` above it stays at the viewport's bottom edge.
       style={
         !showFooter
           ? {
@@ -168,6 +168,9 @@ export function AppFooter() {
           : undefined
       }
     >
+      {/* Before the cluster: DOM order paints the cluster over the ad and the bar over the
+          cluster (which hides Scroll-to-top behind the bar while the footer shows). */}
+      <FooterAd />
       {/* Absolute inside the sticky `<footer>`, so this offset is measured from
           the footer's PADDING box — i.e. from the bottom of the strip the bar
           now pays, not from the bottom of the bar. It has to grow by the same

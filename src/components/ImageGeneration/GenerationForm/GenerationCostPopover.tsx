@@ -325,6 +325,7 @@ export function GenerationCostPopoverDetail({
                     variant="subtle"
                     size="xs"
                     radius="xl"
+                    aria-label="Licensing fee details"
                     onClick={(e: React.MouseEvent) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -334,7 +335,6 @@ export function GenerationCostPopoverDetail({
                         children: (
                           <LicensingFeeDetail
                             fees={workflowCost.fees ?? {}}
-                            quantity={factors.quantity ?? 1}
                             type={buzzAccountType}
                           />
                         ),
@@ -452,15 +452,12 @@ function BreakdownExplanation() {
         <span className="font-semibold">Sampler Multiplier:</span> Some samplers cause generation to
         take more time and because of that increase the total cost of generating.
       </li>
-      {/* <li className="mb-2">
-        <span className="font-semibold">Workflow Cost:</span> Some workflows cost extra because they
-        take extra time to run on our hardware.
-      </li> */}
       <li className="mb-2">
         <span className="font-semibold">Licensing Fees:</span> Some resources charge a per-image
         licensing fee set by their creator. When you use one, its fee is added to the cost and paid
-        to the resource&apos;s creator. This total is the sum of the fees for every resource in your
-        request.
+        to the resource&apos;s creator. Workflows that generate in more than one pass, such as Hires
+        Fix from a prompt, charge it for each pass. This total is the sum of the fees for every
+        resource in your request.
       </li>
       <li className="mb-2">
         <span className="font-semibold">Creator Tip:</span> Show appreciation to the creator of the
@@ -477,19 +474,15 @@ function BreakdownExplanation() {
 }
 
 /**
- * Per-resource licensing fee breakdown. The whatIf `fees` dict is keyed by resource
- * AIR with the total charged for that resource across the whole request; we parse
- * each to its version id, batch-fetch the resources for their model/version name,
- * and show the per-image cost (charged ÷ quantity, so the rows stay consistent with
- * the aggregate). Rows without a resolvable resource fall back to the raw AIR.
+ * `fees` amounts are the total charged for the whole request. Don't divide by
+ * `factors.quantity`: it is a price multiplier, not an image count, and a multi-pass
+ * workflow (hires fix from a prompt) charges the fee on every pass's images.
  */
 function LicensingFeeDetail({
   fees,
-  quantity,
   type,
 }: {
   fees: Record<string, number>;
-  quantity: number;
   type?: BuzzSpendType;
 }) {
   const entries = Object.entries(fees);
@@ -503,14 +496,14 @@ function LicensingFeeDetail({
   );
 
   const byId = new Map((versions ?? []).map((v) => [v.id, v]));
-  const perImageDivisor = quantity > 0 ? quantity : 1;
 
   return (
     <div className="flex flex-col gap-3">
       <Text size="sm" c="dimmed">
-        Some resources charge a licensing fee set by their creator, paid to them each time you
-        generate an image with the resource. The amounts below are per image — your total scales
-        with the number of images you generate.
+        Some resources charge a licensing fee set by their creator, paid to them for every image
+        generated with the resource. Workflows that generate in more than one pass, such as Hires
+        Fix from a prompt, charge it for each pass. The amounts below are what this request charges
+        for each resource.
       </Text>
       {isLoading ? (
         <div className="flex justify-center p-4">
@@ -552,12 +545,9 @@ function LicensingFeeDetail({
                     </Text>
                   )}
                 </div>
-                <Group gap={4} wrap="nowrap" className="shrink-0">
-                  <BuzzValue amount={amount / perImageDivisor} type={type} />
-                  <Text size="xs" c="dimmed">
-                    / image
-                  </Text>
-                </Group>
+                <div className="shrink-0">
+                  <BuzzValue amount={amount} type={type} />
+                </div>
               </div>
             );
           })}

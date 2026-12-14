@@ -49,7 +49,7 @@ describe('procedure metrics and the feed-go parity replay', () => {
   it('counts an ordinary call (the positive control)', async () => {
     await call({ host: 'civitai.com' });
     expect(trpcProcedureDuration.observe).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(trpcProcedureDuration.observe).mock.calls[0][0]).toEqual({ path: 'q' });
+    expect(vi.mocked(trpcProcedureDuration.observe).mock.calls[0][0]).toEqual({ path: 'q', via: '-' });
     expect(h.recordTrpcCall).toHaveBeenCalledTimes(1);
   });
 

@@ -10,6 +10,7 @@ import {
   Loader,
   Paper,
   Stack,
+  Switch,
   Text,
   TextInput,
   Textarea,
@@ -30,7 +31,10 @@ import { NextLink } from '~/components/NextLink/NextLink';
 import type { PatchCosmeticInput } from '~/server/schema/cosmetic.schema';
 import { editableCosmeticDataKeys } from '~/server/schema/cosmetic.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { CosmeticFlag } from '~/shared/constants/cosmetic-flags.constants';
 import { isEventDecorationData } from '~/shared/constants/event-decoration.constants';
+import { Flags } from '~/shared/utils/flags';
+import { CosmeticType } from '~/shared/utils/prisma/enums';
 import type { CosmeticGetById } from '~/types/router';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -56,6 +60,17 @@ export default function CosmeticEditPage() {
     },
     onError: (error) =>
       showErrorNotification({ title: 'Could not save the hat', error: new Error(error.message) }),
+  });
+
+  const setDefault = trpc.cosmetic.setDefault.useMutation({
+    async onSuccess(saved) {
+      queryUtils.cosmetic.getById.setData({ id }, (current) =>
+        current ? { ...current, flags: saved.flags } : current
+      );
+      await queryUtils.cosmetic.getPaged.invalidate();
+    },
+    onError: (error) =>
+      showErrorNotification({ title: 'Could not save', error: new Error(error.message) }),
   });
 
   if (isLoading || loadingShopItems)
@@ -86,6 +101,17 @@ export default function CosmeticEditPage() {
               {hat && ` · ${hat.event}${hat.team ? ` · ${hat.team}` : ''}`}
             </Text>
           </Stack>
+          {cosmetic.type === CosmeticType.SidebarBackground && cosmetic.createdById == null && (
+            <Switch
+              label="Default (free for everyone)"
+              description="Offered in every profile's sidebar background picker, and granted when someone equips it"
+              checked={Flags.hasFlag(cosmetic.flags, CosmeticFlag.Default)}
+              disabled={setDefault.isPending}
+              onChange={(event) =>
+                setDefault.mutate({ id, isDefault: event.currentTarget.checked })
+              }
+            />
+          )}
           <CosmeticForm
             // Remount after a save so the form starts again from what was stored.
             key={JSON.stringify([

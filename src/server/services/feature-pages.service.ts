@@ -18,6 +18,7 @@ import {
   FEATURE_PAGES_FEATURE_URN_PREFIX,
   FEATURE_PAGES_HOST_ORIGINS,
   featurePageSlugRegex,
+  featurePageTitleFromSlug,
 } from '~/shared/constants/feature-pages.constants';
 import {
   PLATFORM_HANDLE_PATH,
@@ -167,7 +168,8 @@ export async function getFeaturePageProps({ ctx, features, session }: FeaturePag
   const embed = resolveFeaturePageEmbed(env.FEATURE_PAGES_EMBED_URL, feature, ctx.req.headers.host);
   if (!embed || !isFeaturePagesSignerConfigured()) return { notFound: true as const };
   const viewerAuthor = session?.user ? await getFeaturePageViewerHandle(session.user.id) : null;
-  return { props: { ...embed, feature, viewerAuthor } };
+  const title = featurePageTitleFromSlug(slug);
+  return { props: { ...embed, feature, title, viewerAuthor } };
 }
 
 const viewerHandleKey = (userId: number) =>

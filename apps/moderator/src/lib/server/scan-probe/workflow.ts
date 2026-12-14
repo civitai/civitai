@@ -40,12 +40,21 @@ const STORAGE_KEY = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
  * is not ported; port it if those images ever need probing.
  */
 export function probeMediaUrl(key: string): string | null {
+  if (!safeImageOrigin(key)) return null;
+  try {
+    return new URL(getEdgeUrl(key, { type: 'image' })).href;
+  } catch {
+    return null;
+  }
+}
+
+/** The configured https image origin when `key` is a plain storage key under it (see `probeMediaUrl`), else null. */
+export function safeImageOrigin(key: string): string | null {
   const base = env.PUBLIC_IMAGE_LOCATION;
   if (!base || !STORAGE_KEY.test(key)) return null;
   if (key.split('/').some((segment) => segment === '.' || segment === '..')) return null;
   try {
-    if (new URL(base).protocol !== 'https:') return null;
-    return new URL(getEdgeUrl(key, { type: 'image' })).href;
+    return new URL(base).protocol === 'https:' ? base : null;
   } catch {
     return null;
   }

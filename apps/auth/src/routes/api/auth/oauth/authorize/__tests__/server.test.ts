@@ -16,6 +16,10 @@ const h = vi.hoisted(() => ({
   skipConsent: false,
   isFirstParty: false,
   handoffUser: undefined as { id: number } | undefined,
+  lineage: undefined as { family: string; iat0?: number } | undefined,
+  chooserSeen: undefined as unknown,
+  chooserFlag: false,
+  flagReadFor: [] as number[],
 }));
 
 vi.mock('$lib/server/db/db', () => ({
@@ -39,6 +43,13 @@ vi.mock('$lib/server/db/db', () => ({
     },
   },
 }));
+vi.mock('$lib/server/flipt', () => ({
+  isGlobalFlagOn: async () => false,
+  isUserFlagOn: async (flag: string, userId: number) => {
+    h.flagReadFor.push(userId);
+    return flag === 'hub-account-chooser' && h.chooserFlag;
+  },
+}));
 vi.mock('$lib/server/oauth/server', () => ({ oauthServer: { authorize: h.authorize } }));
 vi.mock('$lib/server/oauth/rate-limit', async (importOriginal) => ({
   ...(await importOriginal<typeof OAuthRateLimit>()),
@@ -52,8 +63,14 @@ vi.mock('$lib/server/auth/device', () => ({
   touchAccount: vi.fn(async () => undefined),
 }));
 vi.mock('$lib/server/auth/pending-authz', () => ({
-  resolveAuthorizingUser: async (o: { sessionUser?: unknown }) =>
-    h.handoffUser ?? o.sessionUser ?? { id: 7 },
+  resolveAuthorizingUser: async (o: { sessionUser?: unknown; chooser?: unknown }) => {
+    h.chooserSeen = o.chooser;
+    return {
+      status: 'user',
+      user: h.handoffUser ?? o.sessionUser ?? { id: 7 },
+      ...(h.lineage && { lineage: h.lineage }),
+    };
+  },
 }));
 vi.mock('$lib/server/auth/session-producer', () => ({ getOrProduceSessionUser: vi.fn() }));
 vi.mock('$lib/server/oauth/access', () => ({ checkClientAccess: async () => ({ allowed: true }) }));
@@ -106,6 +123,9 @@ beforeEach(() => {
   h.skipConsent = false;
   h.isFirstParty = false;
   h.handoffUser = undefined;
+  h.lineage = undefined;
+  h.chooserFlag = false;
+  h.flagReadFor.length = 0;
 });
 
 /** A sign-in starting at /authorize (no approval yet). Returns the response, or the redirect it throws. */
@@ -375,6 +395,26 @@ describe('authorize — family', () => {
     );
   });
 
+  it("hands an account picked on the chooser the picking session's family and sign-in time", async () => {
+    h.handoffUser = { id: 9 };
+    h.lineage = { family: 'family-a', iat0: 5 };
+    const session = {
+      sub: '7',
+      jti: 'j',
+      sid: 'family-a',
+      iat0: 5,
+      impersonatedBy: 100,
+      impExp: 999,
+    };
+    await start({}, { user: { id: 7 }, session, impersonatedBy: 100 });
+    expect(storeOidcContext).toHaveBeenCalledWith(
+      'the-code',
+      expect.objectContaining({ family: 'family-a', iat0: 5, impersonatedBy: undefined })
+    );
+    // The pick is checked against this request's client and session, acting as the moderator.
+    expect(h.chooserSeen).toEqual({ clientId: expect.any(String), session, principal: 100 });
+  });
+
   it("hands an impersonation hub session's impersonation to the site's session", async () => {
     const session = { sub: '7', jti: 'j', sid: 'family-a', impersonatedBy: 100, impExp: 999 };
     await start({}, { user: { id: 7 }, session, impersonatedBy: 100 });
@@ -465,5 +505,193 @@ describe('authorize — during impersonation', () => {
     h.skipConsent = true;
     await start({}, { user: { id: 7 } });
     expect(h.authorize).toHaveBeenCalled();
+  });
+});
+
+describe('authorize — prompt=select_account and the hub account chooser', () => {
+  const chooser = (res: { location?: string }) => res.location?.startsWith('/choose?') ?? false;
+
+  beforeEach(() => {
+    h.isFirstParty = true;
+    h.skipConsent = true;
+    h.authorize.mockResolvedValue({ authorizationCode: 'the-code' });
+  });
+
+  it('sends a first-party app to the chooser with its request, with the flag on', async () => {
+    h.chooserFlag = true;
+    const res = await start({ prompt: 'select_account' });
+    expect(res.status).toBe(303);
+    expect(chooser(res)).toBe(true);
+    const params = new URL(res.location!, 'https://auth.civitai.com').searchParams;
+    expect(params.get('client_id')).toBe('game-frame');
+    expect(params.get('code_challenge')).toBe('c');
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('reads the flag for the impersonating moderator, not the account they impersonate', async () => {
+    h.chooserFlag = true;
+    await start({ prompt: 'select_account' }, { user: { id: 7 }, impersonatedBy: 3 });
+    expect(h.flagReadFor).toEqual([3]);
+  });
+
+  it('sends a first-party app to the add-account sign-in with the flag off, and that comes back here', async () => {
+    const res = await start({ prompt: 'select_account' });
+    expect(res.status).toBe(303);
+    const login = new URL(res.location!, 'https://auth.civitai.com');
+    expect(login.pathname).toBe('/login');
+    expect(login.searchParams.get('reason')).toBe('switch-accounts');
+    expect(h.authorize).not.toHaveBeenCalled();
+
+    const back = new URL(login.searchParams.get('returnUrl')!, 'https://auth.civitai.com');
+    expect(back.pathname).toBe('/api/auth/oauth/authorize');
+    expect(back.searchParams.get('client_id')).toBe('game-frame');
+    expect(back.searchParams.get('code_challenge')).toBe('c');
+    expect(back.searchParams.has('prompt')).toBe(false);
+
+    // Signed in again (as whichever account), the return issues a code instead of looping.
+    const again = await start(Object.fromEntries(back.searchParams));
+    expect(again.location).toBe('https://games.example.com/cb?code=the-code&state=s');
+  });
+
+  it('issues the code for a request that comes back carrying a pick, even of the hub account', async () => {
+    h.chooserFlag = true;
+    // The hub session was switched to the picked account in another tab meanwhile.
+    h.handoffUser = { id: 7 };
+    h.lineage = { family: 'fam', iat0: 1 };
+    const res = await start({ prompt: 'select_account' });
+    expect(res.location).toBe('https://games.example.com/cb?code=the-code&state=s');
+  });
+
+  it('keeps a registered app that skips consent on the consent page picker, not the chooser', async () => {
+    h.chooserFlag = true;
+    h.isFirstParty = false;
+    const res = await start({ prompt: 'select_account' });
+    expect(chooser(res)).toBe(false);
+    expect(res.location).toContain('/login/oauth/authorize?');
+  });
+
+  it('keeps the consent page picker for a registered app that also asks for prompt=consent', async () => {
+    h.chooserFlag = true;
+    h.isFirstParty = false;
+    const res = await start({ prompt: 'consent select_account' });
+    expect(res.location).toContain('/login/oauth/authorize?');
+  });
+
+  it('sends a pick that names another account back to the chooser, issuing nothing', async () => {
+    h.chooserFlag = true;
+    const res = await start({ account: '8' }); // picked 8, but no pick reached /authorize
+    expect(chooser(res)).toBe(true);
+    expect(new URL(res.location!, 'https://x').searchParams.get('account')).toBeNull();
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('issues the code for a picked account other than the hub session, as that account', async () => {
+    h.chooserFlag = true;
+    h.handoffUser = { id: 8 }; // the pick reached /authorize; the hub session is still 7
+    h.lineage = { family: 'fam', iat0: 1 };
+    const res = await start({ account: '8' });
+    expect(res.location).toBe('https://games.example.com/cb?code=the-code&state=s');
+    const [, , options] = h.authorize.mock.calls[0];
+    expect(options.authenticateHandler.handle()).toMatchObject({ id: 8 });
+  });
+
+  it('answers prompt=none with login_required for another account, showing no hub page', async () => {
+    h.chooserFlag = true;
+    h.isFirstParty = false; // a registered app gets its errors at its redirect_uri
+    const res = await start({ account: '8', prompt: 'none' });
+    expect(new URL(res.location!).searchParams.get('error')).toBe('login_required');
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('sends a registered app naming another account to its consent page, not the chooser', async () => {
+    h.chooserFlag = true;
+    h.isFirstParty = false;
+    const res = await start({ account: '8' });
+    expect(res.location).toMatch(/^\/login\/oauth\/authorize\?/);
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('with the flag off, returns an error for another account instead of the chooser', async () => {
+    h.isFirstParty = false;
+    const res = await start({ account: '8' });
+    expect(chooser(res)).toBe(false);
+    expect(new URL(res.location!).searchParams.get('error')).toBe('account_selection_required');
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('issues the code when the pick names the account it is for', async () => {
+    const res = await start({ account: '7' });
+    expect(res.location).toBe('https://games.example.com/cb?code=the-code&state=s');
+  });
+
+  it('keeps the consent page picker for a registered app with a consent screen', async () => {
+    h.chooserFlag = true;
+    h.isFirstParty = false;
+    h.skipConsent = false;
+    const res = await start({ prompt: 'select_account' });
+    expect(res.location).toContain('/login/oauth/authorize?');
+  });
+});
+
+describe('authorize — an approval names the account the consent page showed', () => {
+  beforeEach(() => h.authorize.mockResolvedValue({ authorizationCode: 'the-code' }));
+
+  async function approveAs(account: string) {
+    const body = new URLSearchParams({
+      client_id: 'game-frame',
+      redirect_uri: 'https://games.example.com/cb',
+      response_type: 'code',
+      state: 's',
+      code_challenge: 'c',
+      code_challenge_method: 'S256',
+      scope: String(TokenScope.UserRead),
+      approved: 'true',
+      remember: 'true',
+      account,
+    });
+    const url = new URL('https://auth.civitai.com/api/auth/oauth/authorize');
+    try {
+      await POST({
+        request: new Request(url, {
+          method: 'POST',
+          body,
+          headers: { origin: 'https://auth.civitai.com' },
+        }),
+        url,
+        locals: { user: { id: 7 } },
+        getClientAddress: () => '203.0.113.9',
+        cookies: { get: () => undefined, set: () => undefined },
+      } as never);
+    } catch (e) {
+      return (e as { location?: string }).location;
+    }
+  }
+
+  it('goes back to the consent page for another account, storing and issuing nothing', async () => {
+    const location = await approveAs('8');
+    expect(location).toMatch(/^\/login\/oauth\/authorize\?/);
+    const params = new URL(location!, 'https://auth.civitai.com').searchParams;
+    expect(params.get('approved')).toBeNull();
+    expect(params.get('account')).toBeNull();
+    expect(params.get('client_id')).toBe('game-frame');
+    expect(h.inserts).toEqual([]);
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('issues the code for the account it showed', async () => {
+    expect(await approveAs('7')).toBe('https://games.example.com/cb?code=the-code&state=s');
+  });
+
+  // The field is only compared with the account /authorize would issue for; it never names one.
+  it.each([
+    ['another account on this browser', '9'],
+    ['an arbitrary id', '999999'],
+  ])('never issues a code for %s named in a tampered field', async (_, account) => {
+    h.handoffUser = { id: 8 }; // the account picked on the consent page
+    h.lineage = { family: 'fam', iat0: 1 };
+    const location = await approveAs(account);
+    expect(location).toMatch(/^\/login\/oauth\/authorize\?/);
+    expect(h.authorize).not.toHaveBeenCalled();
+    expect(h.inserts).toEqual([]);
   });
 });

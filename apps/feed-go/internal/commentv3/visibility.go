@@ -27,14 +27,7 @@ const imageVisibleText = `
       i."blockedFor", NULL::boolean AS "visibleSignedOut"
     FROM "Image" i
     LEFT JOIN "Post" p ON p.id = i."postId"
-    WHERE i.id = $1 AND ((i.id)::text NOT IN (SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL) OR i."userId" = $2) AND (i."needsReview" IS NULL AND (
+    WHERE i.id = $1 AND (NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id) OR i."userId" = $2) AND (i."needsReview" IS NULL AND (
     "i"."ingestion" = $3::"ImageIngestionStatus"
     OR (
       "i"."nsfwLevelLocked" = TRUE
@@ -88,6 +81,96 @@ const imageVisibleText = `
     WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE OR "pm"."userId" = $18)
   )) AND (i."nsfwLevel" != $19 OR i."userId" = $20) AND (i."nsfwLevel" != 0 OR i."userId" = $21) AND (i."acceptableMinor" = FALSE OR i."userId" = $22) AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($23,$24) OR i."userId" = $25) AND (NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= $26)) OR i."userId" = $27) AND (i."blockedFor" IS NULL OR i."userId" = $28) AND ((i."nsfwLevel" & $29) = 0 OR NOT i."modelRestricted" OR i."userId" = $30) AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id"))`
 
+// imageVisibleSignedOutText is the statement assertImageVisibleToViewer sends for `{ id, userId:
+// undefined, isModerator: false, ownerSeesHeld: false, music }`, as Kysely compiles it, without the songs
+// clause and the trailing whitespace: what getImageGenerationData sends for a viewer who reads with
+// neither the owner's nor the moderator's view (ownerOrModeratorViewer(ctx) undefined: an API key that
+// is not a full-scope personal key). imageVisibilityConditions takes each viewer fragment's signed-out
+// shape (no report-listed, review-hold, acceptable-minor, minor-mature, blockedFor or base-model
+// owner exception; the poi rule without a viewer), and every `userId` it still binds is undefined, sent
+// as NULL (nil here), as pg sends an undefined parameter. Node's own text: the generation-data golden
+// holds it and src/server/services/__tests__/generation-data.feed-go-golden.test.ts recomputes it.
+const imageVisibleSignedOutText = `
+    SELECT i.id, i."userId", i."nsfwLevel", i."postId", i.ingestion::text AS ingestion,
+      i."blockedFor", NULL::boolean AS "visibleSignedOut"
+    FROM "Image" i
+    LEFT JOIN "Post" p ON p.id = i."postId"
+    WHERE i.id = $1 AND (NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id)) AND (i."needsReview" IS NULL AND (
+    "i"."ingestion" = $2::"ImageIngestionStatus"
+    OR (
+      "i"."nsfwLevelLocked" = TRUE
+      AND "i"."ingestion" NOT IN ($3::"ImageIngestionStatus",$4::"ImageIngestionStatus")
+      AND NOT (
+        "i"."ingestion" = $5::"ImageIngestionStatus"
+        AND (
+          COALESCE("i"."metadata"->>'nsfwLevelReason', '') = $6
+          OR (
+  COALESCE("i"."scanJobs"->'error'->>'failureClass', '') = $7
+  OR COALESCE("i"."scanJobs"->'lastFailure'->>'failureClass', '') = $8
+  OR COALESCE("i"."scanJobs"->'permanentFailure' = 'true'::jsonb, FALSE)
+)
+        )
+      )
+    )
+  ) OR i."userId" = $9) AND (
+      p."publishedAt" < now()
+      OR p."userId" = $10
+      
+      OR (i."postId" IS NULL AND i."userId" = $11)
+      OR (i."postId" IS NULL AND EXISTS (
+        SELECT 1 FROM "Article" a
+        WHERE (a."coverId" = i.id OR a."bannerId" = i.id)
+          AND a.status = 'Published'
+          AND a."publishedAt" IS NOT NULL
+          AND a.ingestion = 'Scanned'
+          AND (a.availability != 'Private' OR a."userId" = $12)
+      ))
+      OR (i."postId" IS NULL AND (
+        EXISTS (
+          SELECT 1 FROM "ImageConnection" ic
+          JOIN "Bounty" b ON b.id = ic."entityId"
+          WHERE ic."imageId" = i.id
+            AND ic."entityType" = 'Bounty'
+            AND (b.availability != 'Private' OR b."userId" = $13)
+        )
+        OR EXISTS (
+          SELECT 1 FROM "ImageConnection" ic
+          JOIN "BountyEntry" be ON be.id = ic."entityId"
+          JOIN "Bounty" b ON b.id = be."bountyId"
+          WHERE ic."imageId" = i.id
+            AND ic."entityType" = 'BountyEntry'
+            AND (b.availability != 'Private' OR b."userId" = $14)
+        )
+      ))
+      
+    ) AND (i."postId" IS NULL OR p."availability" != 'Private' OR p."userId" = $15) AND NOT EXISTS (
+    SELECT 1 FROM "ModelVersion" pmv
+    JOIN "Model" pm ON pm.id = pmv."modelId"
+    WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE)
+  ) AND (i."nsfwLevel" != $16 OR i."userId" = $17) AND (i."nsfwLevel" != 0 OR i."userId" = $18) AND (i."acceptableMinor" = FALSE) AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($19,$20)) AND (NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= $21))) AND (i."blockedFor" IS NULL) AND ((i."nsfwLevel" & $22) = 0 OR NOT i."modelRestricted") AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id"))`
+
+// imageSignedOutSongsClause is songsHiddenSql({ music: false, ownerId: undefined }): appended only when
+// the viewer's music flag is off.
+const imageSignedOutSongsClause = ` AND i."type" != 'audio'`
+
+// imageVisibleSignedOutStmt is imageVisibleSignedOutText's statement and arguments for the image: every
+// `userId` Node binds is nil.
+func imageVisibleSignedOutStmt(imageID int, music bool) (string, []any) {
+	args := []any{
+		imageID,
+		"Scanned", "Blocked", "NotFound", "Error", "Knights Vote", "permanent", "permanent",
+		nil, nil, nil, nil, nil, nil, nil,
+		32, nil, nil,
+		"csam", "minor",
+		4,
+		60,
+	}
+	if music {
+		return imageVisibleSignedOutText + "\n  ", args
+	}
+	return imageVisibleSignedOutText + imageSignedOutSongsClause + "\n  ", args
+}
+
 // imageSongsClause is songsHiddenSql({ music: false, ownerId }): appended (as $31) only when the
 // viewer's music flag is off.
 const imageSongsClause = ` AND (i."type" != 'audio' OR i."userId" = $31)`
@@ -114,6 +197,56 @@ func imageVisibleStmt(imageID, viewerID int, music bool) (string, []any) {
 // ModelVisibleSQL is getModelVisibleToViewer's read (`dbRead.model.findUnique({ where: { id },
 // select: { status, userId, poi } })`): a Prisma read, so its text is this port's own.
 const ModelVisibleSQL = `SELECT status::text AS status, "userId", poi FROM "Model" WHERE id = $1`
+
+// PostVisibleSQL is assertPostCommentsVisible's read (src/server/services/commentv3/surfaces.ts):
+// `dbRead.post.findFirst({ where: { id, ...getPostCommentsVisibility(viewer) } })`
+// (src/server/services/post-detail-visibility.ts) for a signed-in viewer who is not a moderator, the
+// session's user (postDetailReader with a session's credentialViews). A Prisma read, so its text is this
+// port's own, written after getPostDetailRow's Kysely twin (packages/civitai-db-queries/src/
+// hot-reads-6.db.ts) for getPostDetailVisibility's part: the viewer's own post; else a post not removed
+// for a ToS violation and not Private (getPostCommentsVisibility's part) that, unless it is on a version
+// of a `poi` model someone else owns, is published before now and rated (nsfwLevel not 0), or is in a
+// collection the viewer MANAGEs. Nothing else is read: not the post's unlisted, not the viewer's
+// browsing level, not whether its owner blocked the viewer. It also returns the post's userId, the
+// owner isViewerContentOwner reads from the same row. $1 the post, $2 the viewer.
+const PostVisibleSQL = `SELECT p."userId" FROM "Post" p
+WHERE p.id = $1 AND (
+  p."userId" = $2
+  OR (
+    p."tosViolation" = FALSE
+    AND p.availability <> 'Private'
+    AND NOT EXISTS (
+      SELECT 1 FROM "ModelVersion" pmv
+      JOIN "Model" pm ON pm.id = pmv."modelId"
+      WHERE pmv.id = p."modelVersionId" AND pm.poi = TRUE AND pm."userId" <> $2
+    )
+    AND (
+      (p."publishedAt" < now() AND p."nsfwLevel" <> 0)
+      OR (p."collectionId" IS NOT NULL AND EXISTS (
+        SELECT 1 FROM "Collection" col
+        JOIN "CollectionContributor" cc ON cc."collectionId" = col.id
+        WHERE col.id = p."collectionId" AND cc."userId" = $2
+          AND cc.permissions::text[] @> ARRAY['MANAGE']::text[]
+      ))
+    )
+  )
+)`
+
+// ArticleVisibleSQL is assertArticleCommentsVisible's read (`dbRead.article.findUnique({ where: { id },
+// select: { userId, status, availability } })`): a Prisma read, so its text is this port's own.
+const ArticleVisibleSQL = `SELECT "userId", status::text AS status, availability::text AS availability FROM "Article" WHERE id = $1`
+
+// ArticleVisibleTo is assertArticleCommentsVisible for a signed-in viewer who is not a moderator, as far
+// as it answers without the request: a published article that is not Private (canViewArticle with no
+// viewer), or the viewer's own. Every other article is false here, though Node may still answer it: an
+// unpublished one opens to a viewer holding its share-link cookie (getArticleByShareToken), so the
+// caller hands it back rather than answering NOT_FOUND itself.
+func ArticleVisibleTo(status, availability string, ownerID, viewerID int) bool {
+	if status == "Published" && availability != "Private" {
+		return true
+	}
+	return viewerID > 0 && viewerID == ownerID
+}
 
 // rawStmt is a statement whose text is written whole.
 func rawStmt(sql string, args []any) *stmt {
@@ -159,6 +292,21 @@ type ImageVisibleRow struct {
 // and the block reason.
 func ImageVisible(ctx context.Context, db Querier, imageID, viewerID int, music bool) (*ImageVisibleRow, error) {
 	sql, args := imageVisibleStmt(imageID, viewerID, music)
+	return imageVisibleRow(ctx, db, sql, args)
+}
+
+// ImageVisibleSignedOut is ImageVisible for a viewer whose request carries neither the owner's nor the
+// moderator's view (`userId: undefined, ownerSeesHeld: false`; imageVisibleSignedOutText): the row, or
+// nil when the statement returns none. music is the viewer's own flag (canSeeSongs(ctx.user)), which
+// Node still reads for such a viewer. No owner block check follows it in Node (amIBlockedByUser runs
+// only with a userId).
+func ImageVisibleSignedOut(ctx context.Context, db Querier, imageID int, music bool) (*ImageVisibleRow, error) {
+	sql, args := imageVisibleSignedOutStmt(imageID, music)
+	return imageVisibleRow(ctx, db, sql, args)
+}
+
+// imageVisibleRow runs one of the visibility statements and reads its row (nil: none).
+func imageVisibleRow(ctx context.Context, db Querier, sql string, args []any) (*ImageVisibleRow, error) {
 	rows, err := queryMaps(ctx, db, rawStmt(sql, args))
 	if err != nil {
 		return nil, err
@@ -191,7 +339,8 @@ func ImageVisible(ctx context.Context, db Querier, imageID, viewerID int, music 
 //
 // Image: the visibility statement; a row is visible, and its userId is the owner. Model: published or
 // the viewer's own, and not `poi` unless the viewer's (isModelVisibleTo, with the session's user as
-// the poi viewer).
+// the poi viewer). Post: PostVisibleSQL returns a row. Article: ArticleVisibleTo (a draft another user
+// owns is handed back, as a share link may open it).
 func assertReadable(ctx context.Context, db Querier, req Request) (ownerID int, err error) {
 	switch req.Input.Entity.Type {
 	case "image":
@@ -225,6 +374,43 @@ func assertReadable(ctx context.Context, db Querier, req Request) (ownerID int, 
 		}
 		if !ModelVisibleTo(status, owner, poi != nil && *poi, req.ViewerID) {
 			return 0, fallback.New(ReasonModelNotVisible)
+		}
+		return owner, nil
+	case "post":
+		rows, err := queryMaps(ctx, db, rawStmt(PostVisibleSQL, []any{req.Input.Entity.ID, req.ViewerID}))
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 {
+			return 0, fallback.New(ReasonPostNotVisible)
+		}
+		owner, err := toInt(rows[0]["userId"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: post userId: %w", err)
+		}
+		return owner, nil
+	case "article":
+		rows, err := queryMaps(ctx, db, rawStmt(ArticleVisibleSQL, []any{req.Input.Entity.ID}))
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 {
+			return 0, fallback.New(ReasonArticleNotVisible)
+		}
+		owner, err := toInt(rows[0]["userId"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: article userId: %w", err)
+		}
+		status, err := toString(rows[0]["status"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: article status: %w", err)
+		}
+		availability, err := toString(rows[0]["availability"])
+		if err != nil {
+			return 0, fmt.Errorf("commentv3: article availability: %w", err)
+		}
+		if !ArticleVisibleTo(status, availability, owner, req.ViewerID) {
+			return 0, fallback.New(ReasonArticleNotVisible)
 		}
 		return owner, nil
 	}

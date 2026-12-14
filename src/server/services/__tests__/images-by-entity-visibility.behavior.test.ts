@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Runs `getImagesByEntity`'s real query, which backs the bounty and bounty-entry image reads,
@@ -79,6 +80,7 @@ beforeAll(async () => {
     INSERT INTO "ImageConnection" VALUES (${REPORT_LISTED}, 11, 'BountyEntry');
     INSERT INTO "CsamReport" ("userId", images) VALUES (${OWNER}, '[{"id": ${REPORT_LISTED}}]');
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(raw.queryRaw);
 });

@@ -17,8 +17,14 @@ vi.mock('~/server/services/user-preferences.service', () => ({
   getBlockedPairIds: (...args: unknown[]) => getBlockedPairIds(...args),
 }));
 vi.mock('~/server/redis/caches', () => ({ refreshOwnedStickerCache: vi.fn() }));
-const { assertPackPurchasable, computePackPayouts, grantPackMembers, packBlueBuzzVeto } =
-  await import('~/server/services/cosmetic-pack.service');
+const {
+  assertPackPurchasable,
+  computePackPayouts,
+  getPackMembers,
+  grantPackMembers,
+  packBlueBuzzVeto,
+} = await import('~/server/services/cosmetic-pack.service');
+const { LIVE_SELLER_SHOP_ITEM_WHERE } = await import('~/server/schema/creator-shop.schema');
 
 // No two quantities here are equal unless a test is about them being equal. The
 // buyer, the pack creator and each member's creator are distinct ids; prices are
@@ -579,5 +585,30 @@ describe('grantPackMembers', () => {
       claimKey: 'pack-tx',
     });
     expect(createManyUserCosmetic).not.toHaveBeenCalled();
+  });
+});
+
+// A member whose creator deleted their account must lose its listing here, so the pack counts it
+// missing (above) instead of paying its share into the deleted account. Which listings the clause
+// keeps is pinned against Postgres in live-seller-shop-item-where.pglite.test.ts
+// (hq:creator_shop_keeps_t91v).
+describe('getPackMembers', () => {
+  it('only resolves members through listings whose seller account stands', async () => {
+    dbMock.dbRead.cosmeticShopItemCosmetic.findMany.mockResolvedValueOnce([
+      {
+        cosmeticId: 61,
+        floorAmount: 1300,
+        cosmetic: { id: 61, name: 'm', type: CosmeticType.Badge, data: {}, createdById: 503 },
+      },
+    ] as never);
+    dbMock.dbRead.cosmeticShopItem.findMany.mockClear();
+    dbMock.dbRead.cosmeticShopItem.findMany.mockResolvedValueOnce([]);
+
+    await getPackMembers(77);
+
+    const { where } = dbMock.dbRead.cosmeticShopItem.findMany.mock.calls[0][0] as {
+      where: { AND?: unknown[] };
+    };
+    expect(where.AND).toEqual([LIVE_SELLER_SHOP_ITEM_WHERE]);
   });
 });

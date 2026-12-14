@@ -92,7 +92,8 @@ export type PostDetailViewer = { id: number; isModerator?: boolean } | undefined
 
 /**
  * The post row `getPostDetail` reads (`postSelect`, <civitai>/src/server/selectors/post.selector.ts)
- * minus its user, with the same visibility as `getPostDetailVisibility`
+ * minus its user, plus `tosViolation` (read by `canViewRestrictedPost`, not returned by `getPostDetail`),
+ * with the same visibility as `getPostDetailVisibility`
  * (<civitai>/src/server/services/post-detail-visibility.ts):
  *   - a moderator sees every post;
  *   - anyone sees a post published before `now` whose `nsfwLevel` is not 0;
@@ -123,6 +124,7 @@ export function getPostDetailRow(
       'Post.userId',
       'Post.publishedAt',
       'Post.availability',
+      'Post.tosViolation',
       jsonArrayFrom(
         eb
           .selectFrom('TagsOnPost')
@@ -323,6 +325,8 @@ export type DownloadFilesWhere = {
   type?: string;
   /** Only `visibility = 'Public'` files. */
   publicOnly?: boolean;
+  /** Also kept (soft-deleted) files. */
+  includeDeleted?: boolean;
 };
 
 /**
@@ -342,6 +346,8 @@ export function listDownloadFiles(db: Kysely<DB>, where: DownloadFilesWhere) {
       'ModelFile.sizeKB',
       'ModelFile.pickleScanResult',
       'ModelFile.virusScanResult',
+      'ModelFile.dataPurged',
+      'ModelFile.deletedAt',
       jsonArrayFrom(
         eb
           .selectFrom('ModelFileHash')
@@ -352,7 +358,7 @@ export function listDownloadFiles(db: Kysely<DB>, where: DownloadFilesWhere) {
     ])
     .where('ModelFile.modelVersionId', '=', where.modelVersionId);
   if (where.notReplaced) query = query.where('ModelFile.replacedAt', 'is', null);
-  query = query.where('ModelFile.deletedAt', 'is', null);
+  if (!where.includeDeleted) query = query.where('ModelFile.deletedAt', 'is', null);
   if (where.type !== undefined) query = query.where('ModelFile.type', '=', where.type);
   if (where.publicOnly) query = query.where('ModelFile.visibility', '=', 'Public');
   return query.execute();

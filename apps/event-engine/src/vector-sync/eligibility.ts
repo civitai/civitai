@@ -44,13 +44,20 @@ const RULES: Rule[] = [
   { column: 'nsfwLevel', bitClear: BLOCKED_LEVEL },
 ];
 
+function passes(rule: Rule, row: ImageRow): boolean {
+  const value = row[rule.column];
+  if ('isNull' in rule) return (value === null || value === undefined) === rule.isNull;
+  if ('bitClear' in rule) return typeof value === 'number' && (value & rule.bitClear) === 0;
+  return value === rule.equals;
+}
+
+/** The column of the first rule `row` fails, or null when it is eligible. */
+export function failedRule(row: ImageRow): string | null {
+  return RULES.find((rule) => !passes(rule, row))?.column ?? null;
+}
+
 export function isEligible(row: ImageRow): boolean {
-  return RULES.every((rule) => {
-    const value = row[rule.column];
-    if ('isNull' in rule) return (value === null || value === undefined) === rule.isNull;
-    if ('bitClear' in rule) return typeof value === 'number' && (value & rule.bitClear) === 0;
-    return value === rule.equals;
-  });
+  return failedRule(row) === null;
 }
 
 /** The same rules as a SQL predicate over `alias`. */

@@ -24,7 +24,8 @@ export { createImpersonationClient } from './impersonation-client'; // moderator
 export { probeInternalParity } from './hub'; // does the hub accept this app's service credential
 export { hubBaseUrl, hubFetch } from './hub';
 export type { ImpersonationClient, ImpersonationResult } from './impersonation-client';
-export { createSpokeGuard } from './spoke-guard'; // framework-agnostic first-party app session+role gate
+export { createSpokeGuard, impersonatorOf } from './spoke-guard'; // framework-agnostic first-party app session+role gate
+export { withoutModeratorPowers, KEPT_WHILE_IMPERSONATING } from './impersonated-view'; // an impersonation's user view
 export { createSlotTally, type SlotCounts } from './slot-tally';
 export {
   MODERATION_ACCOUNT_USERNAME,
@@ -42,6 +43,7 @@ export {
   spokeAuthorize,
   spokeCallback,
   spokeAuthorizeUrl,
+  spokeSwitchAccountUrl,
   spokeReauthResponse,
   spokeUnavailableResponse,
   spokeSessionCookies,
@@ -56,6 +58,12 @@ export {
   clearLoginRetryCookie,
   SESSION_REAUTH_HEADER,
 } from './spoke-signin'; // a first-party app's own sign-in routes
+export {
+  isDocumentRequest,
+  spokeForbiddenResponse,
+  wrongAccountHtml,
+  type WrongAccountPageOptions,
+} from './spoke-wrong-account';
 export type { SpokeSignInEvent, SpokeSignInOptions, SpokeCallbackOptions } from './spoke-signin';
 export {
   createRevocationCheck,
@@ -71,6 +79,7 @@ export type {
   RevocationDegradedVerdict,
   RevocationFailureReason,
   RevocationOutcome,
+  RevocationWarmOutcome,
 } from './revocation-check';
 export {
   buildAuthorizeRedirect,
@@ -162,7 +171,13 @@ export * from './constants';
 export { firstPartyClientId, FIRST_PARTY_ID_PREFIX, SPOKE_CALLBACK_PATH } from './first-party'; // shared first-party client-id contract (hub + spoke; pure, browser-safe)
 export { spokeLogout, spokeLogoutCookies } from './spoke-logout';
 export type { SpokeLogoutOptions } from './spoke-logout';
-export { hubLoginUrl, hubLogoutUrl, type ProviderId, type HubLoginUrlOptions } from './providers';
+export {
+  hubLoginUrl,
+  hubLogoutUrl,
+  switchAccountUrl,
+  type ProviderId,
+  type HubLoginUrlOptions,
+} from './providers';
 export { appRole, appRoles, hasAppRole, APP_ROLE_SEPARATOR } from './roles'; // app-namespaced role helpers (read SessionUser.roles by prefix)
 export type { SessionUser, SessionClaims } from './types';
 export * from './app-token';

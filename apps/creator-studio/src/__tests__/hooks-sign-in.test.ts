@@ -7,6 +7,7 @@ const { guardCheck } = vi.hoisted(() => {
 });
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
 vi.mock('$lib/server/auth', () => ({ guard: { check: guardCheck } }));
+vi.mock('$app/environment', () => ({ building: false, dev: false }));
 vi.mock('$lib/server/db', () => ({ dbPool: {} }));
 vi.mock('$lib/server/logger', () => ({
   getLogger: () => ({ logToAxiom: async () => undefined }),

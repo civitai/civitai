@@ -5,6 +5,7 @@ import {
   isTransientTensorReadError,
   ModelFileFetchError,
   storesTensorSummary,
+  summaryFormat,
   type ModelTensorInfo,
 } from '~/utils/model-tensor-metadata';
 
@@ -58,6 +59,29 @@ describe('getWeightPrecision', () => {
   });
 });
 
+describe('analyzeModelTensors', () => {
+  it('names the upscaler network a file holds, and leaves other files without one', () => {
+    const esrgan = ['model.0.weight', 'model.1.sub.0.RDB1.conv1.0.weight', 'model.3.weight'];
+    expect(
+      analyzeModelTensors(
+        'SafeTensor',
+        esrgan.map((name) => tensor(name, 'F32', 64))
+      ).upscalerArchitecture
+    ).toBe('ESRGAN');
+    expect(
+      analyzeModelTensors('SafeTensor', [tensor('model.diffusion_model.w', 'BF16', 64)])
+    ).not.toHaveProperty('upscalerArchitecture');
+  });
+
+  it("judges a pickle's precision by its float weights, not its integer buffers", () => {
+    const tensors = [
+      tensor('layers.0.attn.relative_position_index', 'I64', 4_000),
+      tensor('conv_first.weight', 'F16', 1_000),
+    ];
+    expect(analyzeModelTensors('PickleTensor', tensors).precision).toBe('fp16');
+  });
+});
+
 describe('isTransientTensorReadError', () => {
   it.each([
     ['a host 503', new ModelFileFetchError('range: 503', 503), true],
@@ -73,7 +97,8 @@ describe('isTransientTensorReadError', () => {
   });
 });
 
-// The pricing scope: generation pricing reads precision from checkpoint, diffusionmodel and unet AIRs.
+// The pricing scope: generation pricing reads precision from checkpoint, diffusionmodel and unet
+// AIRs, and the architecture from upscaler AIRs.
 describe('storesTensorSummary', () => {
   it.each([
     ['a checkpoint model file', 'Checkpoint', 'Model', 'SafeTensor', true],
@@ -83,7 +108,25 @@ describe('storesTensorSummary', () => {
     ['a LoRA', 'LORA', 'Model', 'SafeTensor', false],
     ['a checkpoint VAE', 'Checkpoint', 'VAE', 'SafeTensor', false],
     ['a GGUF checkpoint', 'Checkpoint', 'Model', 'GGUF', false],
+    ['an upscaler model file', 'Upscaler', 'Model', 'SafeTensor', true],
+    ['an upscaler in a pickle file', 'Upscaler', 'Model', null, false],
+    ['an upscaler config', 'Upscaler', 'Config', 'SafeTensor', false],
   ] as const)('%s: %s', (_case, modelType, fileType, format, expected) => {
+    expect(storesTensorSummary({ modelType, fileType, format })).toBe(expected);
+  });
+});
+
+// Only an upscaler's pickle is summarised: a checkpoint's .pt stays unread.
+describe('storesTensorSummary with summaryFormat', () => {
+  it.each([
+    ['an upscaler .pt', 'Upscaler', 'Model', '4x.pt', 'PickleTensor', true],
+    ['a checkpoint .ckpt', 'Checkpoint', 'Model', 'm.ckpt', 'PickleTensor', false],
+    ['a LoRA .pt', 'LORA', 'Model', 'l.pt', 'PickleTensor', false],
+    ['an embedding .pt', 'TextualInversion', 'Model', 'e.pt', 'PickleTensor', false],
+    ['an upscaler .bin of format Other', 'Upscaler', 'Model', '4x.bin', 'Other', false],
+    ['an upscaler safetensors', 'Upscaler', 'Model', '4x.safetensors', 'SafeTensor', true],
+  ] as const)('%s: %s', (_case, modelType, fileType, name, fileFormat, expected) => {
+    const format = summaryFormat({ modelType, name, metadata: { format: fileFormat } });
     expect(storesTensorSummary({ modelType, fileType, format })).toBe(expected);
   });
 });

@@ -40,6 +40,7 @@ type FeedSearchFlags = Partial<
     | 'videoFeedSearch'
     | 'semanticVideoSearch'
     | 'music'
+    | 'semanticModel3DSearch'
   >
 >;
 
@@ -66,6 +67,7 @@ const FEED_SEARCH = {
   },
   bounties: { flag: 'semanticBountySearch', pathname: '/bounties', profilePathname: undefined },
   songs: { flag: 'music', pathname: '/music', profilePathname: undefined },
+  model3d: { flag: 'semanticModel3DSearch', pathname: '/3d-models', profilePathname: undefined },
 } as const satisfies Partial<
   Record<
     SearchIndexKey,
@@ -137,11 +139,13 @@ export function searchSectionFromPath(path: string) {
 
 /**
  * The section the header bar's target follows: on /videos, the Images target, whose search there
- * runs on the video index; on /music, the Songs target while the bar offers it.
+ * runs on the video index; on /music and /3d-models, the Music and 3D Models targets while the bar
+ * offers them.
  */
 export function searchSectionFor(path: string, features: FeedSearchFlags) {
   const section = searchSectionFromPath(path);
   if (section === 'music' && features.music) return 'songs';
+  if (section === '3d-models' && features.semanticModel3DSearch) return 'model3d';
   return section === 'videos' && videoFeedSearchOn(features) ? 'images' : section;
 }
 
@@ -157,7 +161,11 @@ export function legacyImageSearchDestination(
 type PageSearchFlags = Partial<
   Pick<
     FeatureAccess,
-    'semanticChallengeSearch' | 'semanticCrucibleSearch' | 'servicesFeedSearch' | 'pageSearch'
+    | 'semanticChallengeSearch'
+    | 'semanticCrucibleSearch'
+    | 'semanticModel3DSearch'
+    | 'servicesFeedSearch'
+    | 'pageSearch'
   >
 >;
 

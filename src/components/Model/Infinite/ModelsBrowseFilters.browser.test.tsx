@@ -132,18 +132,19 @@ const answerTags = (path: string, input: unknown) => {
   return { items, nextCursor: undefined };
 };
 
-const mount = async () =>
-  renderWithProviders(
-    <ScriptedTrpcNetwork answer={answerTags}>
-      <HiddenPreferencesProvider>
-        <IsClientProvider>
-          <FiltersProvider>
-            <Toolbar />
-          </FiltersProvider>
-        </IsClientProvider>
-      </HiddenPreferencesProvider>
-    </ScriptedTrpcNetwork>
-  );
+// A new `visit` remounts the store, as a page load does, so it reads localStorage again.
+const tree = (visit = 0) => (
+  <ScriptedTrpcNetwork key={visit} answer={answerTags}>
+    <HiddenPreferencesProvider>
+      <IsClientProvider>
+        <FiltersProvider>
+          <Toolbar />
+        </FiltersProvider>
+      </IsClientProvider>
+    </HiddenPreferencesProvider>
+  </ScriptedTrpcNetwork>
+);
+const mount = async () => renderWithProviders(tree());
 
 /** The filters the feed most recently asked the server for. */
 const lastRequest = () => mocks.requested.at(-1) ?? {};
@@ -308,6 +309,65 @@ describe('/models filters and the address bar', () => {
     await expect.poll(() => lastRequest().publishedFrom).toBeUndefined();
   });
 
+  test('a published range picked in the menu does not come back on the next bare visit', async () => {
+    const view = await mount();
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Published from'), '2024-12-01');
+    await userEvent.click(page.getByText('LoRA', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => router.query.types).toEqual(['LORA']);
+    expect(router.query.publishedFrom).toBe('2024-12-01');
+    expect(router.query.publishedTo).toBe('2024-12-01');
+
+    // A fresh page load: the store is read back from localStorage, the URL is bare.
+    router.query = {};
+    mocks.requested.length = 0;
+    await view.rerender(tree(1));
+
+    await expect.poll(() => router.query.types).toEqual(['LORA']);
+    expect(router.query.publishedFrom).toBeUndefined();
+    expect(mocks.requested.map((request) => request.publishedFrom)).toEqual(
+      mocks.requested.map(() => undefined)
+    );
+  });
+
+  test('a published range left in the stored filters does not come back on a bare /models', async () => {
+    localStorage.setItem(
+      'model-filters',
+      JSON.stringify({
+        types: ['Checkpoint'],
+        publishedFrom: '2026-11-26',
+        publishedTo: '2026-11-26',
+      })
+    );
+
+    await mount();
+
+    await expect.poll(() => router.query.types).toEqual(['Checkpoint']);
+    expect(router.query.publishedFrom).toBeUndefined();
+    expect(mocks.requested.map((request) => request.publishedFrom)).toEqual(
+      mocks.requested.map(() => undefined)
+    );
+  });
+
+  test('a stored range alone is not shown, nor carried along by the next filter picked', async () => {
+    localStorage.setItem(
+      'model-filters',
+      JSON.stringify({ publishedFrom: '2026-11-26', publishedTo: '2026-11-26' })
+    );
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await expect.element(page.getByLabelText('Published from')).toHaveValue('');
+    await userEvent.click(page.getByText('LoRA', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.types).toEqual(['LORA']);
+    await expect.poll(() => lastRequest().types).toEqual(['LORA']);
+    expect(router.query.publishedFrom).toBeUndefined();
+    expect(lastRequest().publishedFrom).toBeUndefined();
+  });
+
   test('a sort picked in the toolbar is written to the URL', async () => {
     await mount();
 
@@ -428,6 +488,32 @@ describe('/models filters and the address bar', () => {
     await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
     await expect.poll(() => lastRequest().hidePaid).toBe(true);
     expect(lastRequest().priceMin).toBeUndefined();
+  });
+
+  test('Hide Free asks for paid models only and clears Hide Paid', async () => {
+    router.query = { hidePaid: 'true' };
+    await mount();
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Hide Free', { exact: true }));
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Free' })).toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Paid' })).not.toBeChecked();
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('1');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().priceMin).toBe(1);
+    expect(lastRequest().hidePaid).toBeUndefined();
+    expect(String(router.query.priceMin)).toBe('1');
+  });
+
+  // The chip stands for a minimum of 1 only, so it can't claim (or, unticked, wipe) a typed minimum.
+  test('a typed minimum price above 1 leaves Hide Free unticked', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('100');
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Free' })).not.toBeChecked();
   });
 
   test('a commercial use picked in the menu sends every license value it stands for', async () => {

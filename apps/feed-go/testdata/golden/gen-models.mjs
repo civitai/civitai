@@ -53,7 +53,6 @@ async function repo(path) {
 }
 const images = await repo('src/server/utils/model-getall-images.ts');
 const face = await repo('src/shared/utils/model-sfw-face.ts');
-const { getDisplayName } = await repo('src/utils/string-helpers.ts');
 const privacy = await repo('src/server/utils/model-metric-privacy.ts');
 const { isGenerationEligible } = await repo(
   'packages/civitai-shared/src/generation-eligibility.ts'
@@ -103,8 +102,7 @@ const { ilikeContains } = await repo('src/server/utils/ilike.ts');
 const NOW = new Date('2026-06-15T12:00:00.000Z');
 
 /** getModelsRaw's served face (servedNamesForModels + servedModelText): the model's name and
- *  description, and a neutral model's version names, numbered among its listed versions
- *  (publicModelVersionWhere at NOW). */
+ *  description, and the .com face's blank version descriptions. */
 function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel) {
   const model = { ...rawModel, meta };
   // The face reads the model's own level (modelNsfwLevel), not the metric copy (nsfwLevel).
@@ -112,18 +110,7 @@ function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel)
     kind: 'viewer',
     showSfwFace,
   });
-  const text = face.servedModelText(model, served, getDisplayName(model.type));
-  const listed =
-    served === 'neutral'
-      ? versions
-          .filter(
-            (v) =>
-              v.status === 'Published' &&
-              model.status === 'Published' &&
-              (v.publishedAt == null || new Date(v.publishedAt) <= NOW)
-          )
-          .map((v) => v.id)
-      : [];
+  const text = face.servedModelText(model, served);
   const { sfwName: _n, sfwDescription: _d, ...rest } = rawModel;
   return {
     served,
@@ -135,14 +122,7 @@ function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel)
     versions: (vs) =>
       served === 'own'
         ? vs
-        : vs.map((v) => ({
-            ...v,
-            description: '',
-            ...(served === 'neutral' && {
-              name: face.neutralVersionName(listed, v.id),
-              trainedWords: [],
-            }),
-          })),
+        : vs.map((v) => ({ ...v, description: '' })),
   };
 }
 const CACHED_AT = new Date('2026-06-15T11:55:00.000Z');
@@ -1010,7 +990,8 @@ function getModelsRaw({
   if (enforcement.emptyResult) return { items: [], isPrivate: false };
   const { take, username, user, baseModels, modelVersionIds, status, ids, followed, query } = input;
   // A creator's own list matches the name in SQL, not in the index (civitai#11695).
-  const nameQuery = query && (username || user) && !ids ? query : undefined;
+  // A creator's own list or a collection (civitai#11864) matches the name in SQL.
+  const nameQuery = query && (username || user || input.collectionId) && !ids ? query : undefined;
   if (query && !nameQuery && (!ids || ids.length === 0))
     throw new Error('the search index call is not modelled');
   const includeDetails = !!include?.includes('details');
@@ -1928,6 +1909,56 @@ const SPECS = [
     input: { collectionId: 42, sort: 'Newest', limit: 2, browsingLevel: 31 },
     pages: [],
   },
+  // A text `query` beside a collection, no creator (behind FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY,
+  // with FEED_GO_GETALL_SERVE_INPUT_QUERY): getModelsRaw's nameQuery (civitai#11864), the same
+  // `m."name" ILIKE` as a creator's, with the collection's semi-join and read check unchanged.
+  {
+    name: 'fallback-collection-query-off',
+    description:
+      'A query beside a collection with the collection-query switch off (the query switch on): handed back to Node (input-query).',
+    host: HOST.green,
+    config: { serveInputQuery: true },
+    input: { collectionId: 41, sort: 'Newest', limit: 3, browsingLevel: 31, query: 'Model' },
+    fallback: 'input-query',
+  },
+  {
+    name: 'collection-query-public-signed-out',
+    description:
+      'A query beside a Public collection signed out: no search call, the name pattern bound as ilikeContains escapes it, beside the collection semi-join; the page holds the matching items.',
+    host: HOST.green,
+    config: { serveInputQuery: true, serveInputCollectionQuery: true },
+    input: { collectionId: 41, sort: 'Newest', limit: 3, browsingLevel: 31, query: 'Model 5%_x' },
+    pages: [{ cursor: null, ids: [5001, 5005] }],
+  },
+  {
+    name: 'collection-query-no-match',
+    description:
+      'A query beside a Public collection that no item matches: the page query answers no row, an empty page with no nextCursor.',
+    host: HOST.green,
+    config: { serveInputQuery: true, serveInputCollectionQuery: true },
+    input: { collectionId: 41, sort: 'Newest', limit: 3, browsingLevel: 31, query: 'zebra' },
+    pages: [{ cursor: null, ids: [] }],
+  },
+  {
+    name: 'collection-query-private-owner',
+    description:
+      'A query beside a Private collection read by its owner: the name pattern bound beside the semi-join that keeps the owner’s own in-review items.',
+    host: HOST.blue,
+    viewer: 1001,
+    config: { serveInputQuery: true, serveInputCollectionQuery: true },
+    input: { collectionId: 42, sort: 'Newest', limit: 2, browsingLevel: 31, query: 'model' },
+    pages: [{ cursor: null, ids: [5001] }],
+  },
+  {
+    name: 'collection-query-private-other-viewer',
+    description:
+      'A query beside a Private collection the viewer cannot read: an empty answer and no page query, as without the query.',
+    host: HOST.blue,
+    viewer: 1003,
+    config: { serveInputQuery: true, serveInputCollectionQuery: true },
+    input: { collectionId: 42, sort: 'Newest', limit: 2, browsingLevel: 31, query: 'model' },
+    pages: [],
+  },
   {
     name: 'collection-private-signed-out',
     description:
@@ -2518,6 +2549,15 @@ const SPECS = [
       browsingLevel: 31,
     },
     pages: [{ cursor: '70|80|5002', ids: [5002] }],
+  },
+  {
+    name: 'published-range-year-one',
+    description:
+      'A range starting 0001-01-01 (time.Time’s zero in Go): publishedDateSchema and publishedRangeError pass it, so the bounds are bound as any others; no model is published then, an empty page.',
+    host: HOST.green,
+    config: { servePublishedRange: true },
+    input: { publishedFrom: '0001-01-01', publishedTo: '0001-01-05', limit: 2, browsingLevel: 1 },
+    pages: [{ cursor: null, ids: [] }],
   },
   {
     name: 'fallback-published-from-off',

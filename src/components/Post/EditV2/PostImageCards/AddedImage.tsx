@@ -130,6 +130,7 @@ import { isDefined } from '~/utils/type-guards';
 import { RemixSourcesCard } from '~/components/RemixGallery/RemixSourcesCard';
 import { CustomCard } from './CustomCard';
 import { SongDetails } from './SongDetails';
+import { songPromptOf } from '~/components/Music/song-prompt';
 import { SongMedia } from './SongMedia';
 import { SongGenreSelect, SongTags } from './SongGenreTags';
 import { SongRemixSwitch } from './SongRemixSwitch';
@@ -736,6 +737,8 @@ function EditDetail() {
 
   const { meta, hideMeta, resourceHelper: resources, blockedFor } = image;
   const isAudio = image.type === MediaType.audio;
+  const songPrompt = isAudio ? songPromptOf(meta) : undefined;
+  const promptText = songPrompt ? songPrompt.text : meta?.prompt;
   const hidePromptDescriptionId = useId();
 
   // Unrated resources stay expanded so they can be rated in place; only rated ones collapse.
@@ -963,9 +966,14 @@ function EditDetail() {
                   Lyrics stay visible.
                 </Text>
               )}
-              {meta?.prompt && (
+              {songPrompt?.text && songPrompt.label === 'Style' && (
+                <Text size="xs" fw={600} c="dimmed" className={hideMeta ? 'opacity-20' : undefined}>
+                  Style
+                </Text>
+              )}
+              {promptText && (
                 <Text className={`line-clamp-3 leading-5 ${hideMeta ? 'opacity-20' : ''}`}>
-                  {meta.prompt}
+                  {promptText}
                 </Text>
               )}
               {meta?.negativePrompt && (

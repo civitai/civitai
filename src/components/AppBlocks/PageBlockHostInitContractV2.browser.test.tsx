@@ -237,7 +237,7 @@ describe('PageBlockHost BLOCK_INIT — blockErrors:v1, only where the host colle
     const { posts, init } = await mountAndCaptureInit({
       surface: 'review-preview' as BlockHostSurface,
     });
-    expect(init.capabilities).toEqual(['workflowMedia:v1', 'blockErrors:v1']);
+    expect(init.capabilities).toEqual(['workflowMedia:v1', 'publishBatch:v1', 'blockErrors:v1']);
     // …without turning the review app's document store local: that is the dev tunnel's signal.
     expect(init).not.toHaveProperty('storageMode');
     posts.stop();
@@ -245,7 +245,7 @@ describe('PageBlockHost BLOCK_INIT — blockErrors:v1, only where the host colle
 
   test('the public run surface does not: a published app is never asked for them', async () => {
     const { posts, init } = await mountAndCaptureInit({ surface: 'page-run' as BlockHostSurface });
-    expect(init.capabilities).toEqual(['workflowMedia:v1']);
+    expect(init.capabilities).toEqual(['workflowMedia:v1', 'publishBatch:v1']);
     posts.stop();
   });
 });

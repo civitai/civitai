@@ -299,7 +299,7 @@ describe('the images the articles index withholds', () => {
     ({
       $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
         const sql = Prisma.sql(strings, ...(values as never[])).sql;
-        return (sql.includes('"CsamReport"') ? listed : byModel).map((id) => ({ id }));
+        return (/"CsamReport(ListedImage)?"/.test(sql) ? listed : byModel).map((id) => ({ id }));
       },
     } as never);
 

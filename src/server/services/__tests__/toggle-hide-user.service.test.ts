@@ -303,12 +303,18 @@ describe('toggleFollowUser — scoped writes', () => {
   it('following over a Hide converts that Hide and nothing else', async () => {
     engagement.findUnique.mockResolvedValue({ type: 'Hide' });
 
+    const before = Date.now();
     await expect(toggleFollowUser({ userId, targetUserId })).resolves.toBe(true);
+    const after = Date.now();
 
     expect(engagement.updateMany).toHaveBeenCalledWith({
       where: { ...scoped, type: 'Hide' },
-      data: { type: 'Follow' },
+      data: { type: 'Follow', createdAt: expect.any(Date) },
     });
+    // The follow time, not the Hide's: the personal lead weighs follows by this age.
+    const { createdAt } = engagement.updateMany.mock.calls[0][0].data as { createdAt: Date };
+    expect(createdAt.getTime()).toBeGreaterThanOrEqual(before);
+    expect(createdAt.getTime()).toBeLessThanOrEqual(after);
   });
 
   it('reports NO follow when the Hide it read is gone', async () => {

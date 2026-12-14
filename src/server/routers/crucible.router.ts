@@ -3,6 +3,8 @@ import {
   cancelCrucibleHandler,
   removeCrucibleEntryHandler,
   ownerRemoveCrucibleEntryHandler,
+  getFlaggedCrucibleEntriesHandler,
+  reviewFlaggedCrucibleEntryHandler,
   takeDownCrucibleHandler,
   withdrawCrucibleEntryHandler,
   updateCrucibleHandler,
@@ -40,6 +42,8 @@ import {
   cancelCrucibleSchema,
   removeCrucibleEntrySchema,
   ownerRemoveCrucibleEntrySchema,
+  getFlaggedCrucibleEntriesSchema,
+  reviewFlaggedCrucibleEntrySchema,
   takeDownCrucibleSchema,
   withdrawCrucibleEntrySchema,
   updateCrucibleSchema,
@@ -73,6 +77,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 
 export const crucibleRouter = router({
@@ -115,6 +120,7 @@ export const crucibleRouter = router({
     .query(getJudgeEligibilityHandler),
 
   create: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(createCrucibleInputSchema)
     .mutation(createCrucibleHandler),
@@ -130,6 +136,7 @@ export const crucibleRouter = router({
     .query(checkEntryEligibilityHandler),
 
   submitEntry: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(submitEntrySchema)
     .mutation(submitEntryHandler),
@@ -166,6 +173,7 @@ export const crucibleRouter = router({
     .mutation(dismissJudgingPairHandler),
 
   cancel: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(cancelCrucibleSchema)
     .mutation(cancelCrucibleHandler),
@@ -185,12 +193,24 @@ export const crucibleRouter = router({
     .input(ownerRemoveCrucibleEntrySchema)
     .mutation(ownerRemoveCrucibleEntryHandler),
 
+  getFlaggedEntries: guardedProcedure
+    .use(isFlagProtected('crucible'))
+    .input(getFlaggedCrucibleEntriesSchema)
+    .query(getFlaggedCrucibleEntriesHandler),
+
+  reviewFlaggedEntry: guardedProcedure
+    .use(isFlagProtected('crucible'))
+    .input(reviewFlaggedCrucibleEntrySchema)
+    .mutation(reviewFlaggedCrucibleEntryHandler),
+
   withdrawEntry: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(withdrawCrucibleEntrySchema)
     .mutation(withdrawCrucibleEntryHandler),
 
   update: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('crucible'))
     .input(updateCrucibleSchema)
     .mutation(updateCrucibleHandler),

@@ -1,20 +1,14 @@
-import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_FROM_REPORTS_SQL } from '@civitai/shared/held-media';
 import { childSafetyImageCase } from '@civitai/db-queries/child-safety-case';
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { toPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { finalCsamHeldSql } from '~/server/services/creator-service-deal-file-held-sql';
-import { constants } from '~/server/common/constants';
 import { Prisma } from '@prisma/client';
 import { NsfwLevel } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
-import {
-  CopyObjectCommand,
-  GetObjectCommand,
-  HeadObjectCommand,
-  type S3Client,
-} from '@aws-sdk/client-s3';
+import { GetObjectCommand, HeadObjectCommand, type S3Client } from '@aws-sdk/client-s3';
 import { randomUUID } from 'crypto';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import type {
@@ -53,6 +47,7 @@ import {
   SERVICE_FINAL_EXTENSIONS,
   SERVICE_FINAL_PDF_REFUSAL,
   SERVICE_FINAL_VIDEO_EXTENSIONS,
+  SERVICE_FINAL_VIDEO_MAX_BYTES,
   SERVICE_FINAL_VIDEO_TOO_LARGE,
   SERVICE_FINAL_MAX_BYTES,
   SERVICE_FINAL_MAX_FILES,
@@ -88,6 +83,7 @@ import {
   headObject,
   uploadImageBufferToStore,
 } from '~/utils/s3-utils';
+import { copyObject } from '~/utils/s3-copy';
 import { purgeObjectVersions } from '@civitai/storage/s3-purge-versions';
 import { dealFilesHeld } from '~/server/services/creator-service-deal-file-retention';
 
@@ -156,7 +152,7 @@ export function assertFinalFileType(fileName: string, { video = true } = {}) {
 function assertScannableFile(fileName: string, size: number, { video = true } = {}) {
   assertFinalFileType(fileName, { video });
   if (size > SERVICE_FINAL_MAX_BYTES) throw throwBadRequestError('That file is too large.');
-  if (isFinalVideoName(fileName) && size > constants.mediaUpload.maxVideoFileSize)
+  if (isFinalVideoName(fileName) && size > SERVICE_FINAL_VIDEO_MAX_BYTES)
     throw throwBadRequestError(SERVICE_FINAL_VIDEO_TOO_LARGE);
   // An image is scanned whole, so it has its own, lower, cap.
   if (
@@ -428,28 +424,38 @@ async function completeUpload(fileId: number, scope: Prisma.Sql) {
   const heldKey = `${UPLOAD_KEY_ROOT}/files/${file.dealId}/${
     file.round
   }/${file.kind.toLowerCase()}/${randomUUID()}`;
+  const sizeMismatch = async () => {
+    const reason = 'The uploaded file did not match its declared size.';
+    if ((await failFile(file.id, reason, 'Uploading')) === 0) return currentState(file.id);
+    await discardFailedUpload(bucket, file, heldKey);
+    throw throwBadRequestError(reason);
+  };
+  // Before the copy, so an upload of the wrong size is never copied.
+  if (uploaded.size !== null && uploaded.size !== file.size) return sizeMismatch();
   try {
-    await getS3Client().send(
-      new CopyObjectCommand({
-        Bucket: bucket,
-        Key: heldKey,
-        CopySource: encodeURI(`${bucket}/${file.s3Key}`),
-      })
-    );
-  } catch {
-    // Not a verdict on the file: the bucket could not be read. Nothing is deleted.
+    await copyObject({
+      client: getS3Client(),
+      bucket,
+      sourceKey: file.s3Key,
+      destKey: heldKey,
+      size: file.size,
+    });
+  } catch (error) {
+    // Not a verdict on the file: the bucket could not be read, or the upload changed under the copy.
+    // Nothing is deleted; a retry measures it again.
+    logToAxiom({
+      type: 'error',
+      name: 'service-deal-file-copy',
+      message: 'could not copy an upload to its held key',
+      payload: { fileId: file.id, size: file.size, error: (error as Error)?.message },
+    });
     throw couldNotCheck();
   }
 
   // The copy is what gets measured. The uploader can no longer change it.
   const held = await headObject(bucket, heldKey);
   if (held.status === 'unknown') throw couldNotCheck();
-  if (held.status === 'absent' || held.size !== file.size) {
-    const reason = 'The uploaded file did not match its declared size.';
-    if ((await failFile(file.id, reason, 'Uploading')) === 0) return currentState(file.id);
-    await discardFailedUpload(bucket, file, heldKey);
-    throw throwBadRequestError(reason);
-  }
+  if (held.status === 'absent' || held.size !== file.size) return sizeMismatch();
 
   if (file.kind !== 'Preview' && fileExtension(file.fileName) === 'zip') {
     const refusal = await zipRefusal(bucket, heldKey);
@@ -775,7 +781,9 @@ export const entryOnlyOverLevel = (e: Prisma.Sql) => Prisma.sql`(
       AND EXISTS (SELECT 1 FROM "Image" oi WHERE oi."id" = ${e}."imageId"
         AND oi."ingestion" = 'Scanned'::"ImageIngestionStatus" AND oi."needsReview" IS NULL
         AND NOT oi."poi" AND NOT oi."minor" AND oi."blockedFor" IS NULL
-        AND ((oi."id")::text IN (${Prisma.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})) IS NOT TRUE
+        AND ((oi."id")::text IN (${Prisma.raw(
+          CSAM_REPORT_LISTED_IMAGE_IDS_FROM_REPORTS_SQL
+        )})) IS NOT TRUE
         AND ${toPrismaSql(childSafetyImageCase('oi'))} IS NOT TRUE))
     -- Or the purge already deleted its copy, so a run that stops part-way does not strand the file.
     OR (${e}."imageId" IS NULL
@@ -926,13 +934,13 @@ async function keepServerCopy(bucket: string, fileId: number, uploaderKey: strin
   let lastError: unknown;
   for (let attempt = 0; attempt < HELD_COPY_ATTEMPTS; attempt++) {
     try {
-      await getS3Client().send(
-        new CopyObjectCommand({
-          Bucket: bucket,
-          Key: serverKey,
-          CopySource: encodeURI(`${bucket}/${uploaderKey}`),
-        })
-      );
+      // No expected size: an upload that never completed is kept as it stands, whatever its size.
+      await copyObject({
+        client: getS3Client(),
+        bucket,
+        sourceKey: uploaderKey,
+        destKey: serverKey,
+      });
       await dbWrite.$executeRaw`
         UPDATE "ServiceDealFile" SET "s3Key" = ${serverKey}::text
         WHERE "id" = ${fileId}::int AND "s3Key" = ${uploaderKey}::text`;

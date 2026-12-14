@@ -19,6 +19,7 @@ import { bountyNsfwFlagLevel } from '~/server/services/bounty-rated-level';
 import { upsertBountyEntryInputSchema } from '~/server/schema/bounty-entry.schema';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const {
   mockAssert,
@@ -1352,6 +1353,7 @@ describe("bounty entry images and the owner's view, against the real image query
       INSERT INTO "ImageConnection" VALUES (${CLEAN}, 3, 'BountyEntry'), (${HELD}, 3, 'BountyEntry'),
         (${UNSCANNED}, 3, 'BountyEntry'), (${IN_REVIEW}, 3, 'BountyEntry');
     `);
+    await applyCsamReportListing((sql) => pg.exec(sql));
   });
   afterAll(() => pg.close());
 
@@ -1455,6 +1457,7 @@ describe('who the bounty reads serve a report-listed image', () => {
       INSERT INTO "ImageConnection" VALUES (${CLEAN}, 9, 'Bounty'), (${LISTED}, 9, 'Bounty');
       INSERT INTO "CsamReport" ("userId", images) VALUES (${UPLOADER}, '[${LISTED}]');
     `);
+    await applyCsamReportListing((sql) => pg.exec(sql));
   });
   afterAll(() => pg.close());
 

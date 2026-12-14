@@ -419,9 +419,7 @@ export const modelNotifications = createNotificationProcessor({
     toggleable: false,
     prepareMessage: ({ details }) => ({
       message: `The hash in the metadata of your resource "${details.modelName}: ${details.versionName}" has been corrected. Please redownload it to ensure that your images report the correct hash going forward.`,
-      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${
-        details.versionId
-      }`,
+      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${details.versionId}`,
     }),
   },
   'model-version-showcase-featured': {
@@ -432,9 +430,7 @@ export const modelNotifications = createNotificationProcessor({
       message: `${details.username ?? 'A creator'} featured your image in the ${
         details.modelName
       } showcase`,
-      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${
-        details.modelVersionId
-      }`,
+      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${details.modelVersionId}`,
     }),
   },
   'model-gallery-post-pinned': {
@@ -445,9 +441,7 @@ export const modelNotifications = createNotificationProcessor({
       message: `${details.username ?? 'A creator'} pinned your post to the ${
         details.modelName
       } gallery`,
-      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${
-        details.modelVersionId
-      }`,
+      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${details.modelVersionId}`,
     }),
   },
 });

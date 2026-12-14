@@ -3,6 +3,7 @@
   import { IconCheck, IconArrowLeft, IconHistory } from '@tabler/icons-svelte';
   import { backend, hostConfig, navigate } from '$lib/host';
   import { higherNsfwRating, ratingBreakdown } from '$lib/nsfw-rating';
+  import type { SubmitRating } from '$lib/dataset-rating';
   import { submitNotice } from '$lib/submit-notice.svelte';
   import { untrainableBlobs } from '$lib/submit-limits';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
@@ -57,6 +58,7 @@
   import { MatureRepriceError } from '$lib/mature-charge';
   import { newSubmitKey } from '$lib/submit-key';
   import { watchReadiness, type ReadinessView } from './uploadReadiness';
+  import { watchDatasetRating, type RatingView } from './ratingWatch';
   import {
     draftEntries,
     draftModelsAllowed,
@@ -97,11 +99,14 @@
   let labelMode = $state<LabelType>('tag');
   // Auto-label behavior, owned here like labelMode/trigger so it survives Back/Continue:
   // 'auto' labels each upload batch as it settles (the historical behavior); 'manual' waits for the
-  // explicit Auto-label button. `excludeTags` are never applied by auto-label results (tag mode).
+  // explicit Auto-label button. `excludeTags` are never applied by auto-label results (tag mode);
+  // `maxTags` caps the tagger's tags per image and `prependTags` lead every tag-mode result.
   let autoLabel = $state<'auto' | 'manual'>('auto');
   let excludeTags = $state<string[]>([...JUNK_TAGS]);
   let excludeCharacter = $state(true);
   let excludeSource = $state(true);
+  let prependTags = $state<string[]>([]);
+  let maxTags = $state<number | null>(null);
   // Review-step fields (the name is also asked on Select), owned here for the same reason. Name and
   // prompts remember what they were seeded from: while unedited they follow a changed trigger /
   // dataset, once edited they're kept. Empty
@@ -194,6 +199,8 @@
         excludeTags,
         excludeCharacter,
         excludeSource,
+        prependTags,
+        maxTags,
         reviewName,
         samplePrompts,
         runParams,
@@ -233,6 +240,8 @@
     excludeTags = s.excludeTags;
     excludeCharacter = s.excludeCharacter;
     excludeSource = s.excludeSource;
+    prependTags = s.prependTags ?? [];
+    maxTags = s.maxTags ?? null;
     reviewName = s.reviewName;
     reviewNameSeed = s.reviewNameSeed;
     samplePrompts = s.samplePrompts;
@@ -298,8 +307,13 @@
   let ratedMature = $state<{ key: string; count: number } | null>(null);
   // Whether the server answered with the v2 rating on, so the Data step offers its filters.
   let ratingV2 = $state(false);
-  const RATING_POLLS = 6;
-  const RATING_POLL_MS = 5000;
+  // How far the server got rating this dataset, for the dataset it was made for. Review holds Start while
+  // it rates; on the Data step a pause makes "Not rated yet" say why.
+  let rating = $state<{ key: string; view: RatingView } | null>(null);
+  const ratingView = $derived<RatingView>(
+    rating?.key === datasetKey ? rating.view : { kind: 'off' }
+  );
+  const ratingPaused = $derived(ratingView.kind === 'paused');
   // On the Data step, after uploads stop landing, so new images are rated before Review.
   const RATING_SETTLE_MS = 3000;
   $effect(() => {
@@ -312,28 +326,21 @@
     const key = datasetKey;
     const ids = untrack(() => datasetBlobIds);
     if (ids.length === 0) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const ask = async (poll: number) => {
-      try {
-        const res = await be.datasetRating!(ids);
-        if (stopped || !res.enabled) return;
-        ratingV2 = true;
-        // The letter chips go away under the v2 rating: a letter filter left on would hide images.
-        if (untrack(() => dataFilter).startsWith('rating:')) dataFilter = 'all';
-        const count = applyRatingAnswer(untrack(() => images), res);
-        if (count !== undefined) ratedMature = { key, count };
-        if (res.unrated > 0 && poll < RATING_POLLS)
-          timer = setTimeout(() => void ask(poll + 1), RATING_POLL_MS);
-      } catch {
-        // the upload rating's count stands
-      }
-    };
-    timer = setTimeout(() => void ask(1), onData ? RATING_SETTLE_MS : 0);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
+    return watchDatasetRating(
+      ids,
+      {
+        ask: (blobIds) => be.datasetRating!(blobIds),
+        onAnswer: (res) => {
+          ratingV2 = true;
+          // The letter chips go away under the v2 rating: a letter filter left on would hide images.
+          if (untrack(() => dataFilter).startsWith('rating:')) dataFilter = 'all';
+          const count = applyRatingAnswer(untrack(() => images), res);
+          if (count !== undefined) ratedMature = { key, count };
+        },
+        onView: (view) => (rating = { key, view }),
+      },
+      { delayMs: onData ? RATING_SETTLE_MS : 0, hold: !onData }
+    );
   });
   const reviewMatureCount = $derived(
     ratedMature?.key === datasetKey ? ratedMature.count : matureCount
@@ -516,9 +523,16 @@
     prompts: SamplePrompt[],
     name: string,
     currencies: string[],
-    reviewedMature: number
+    reviewedMature: number,
+    startNow: boolean
   ) {
     if (!selection) return;
+    const view = ratingView;
+    const submitRating: SubmitRating = {
+      state: view.kind,
+      startNow,
+      unrated: 'unrated' in view ? view.unrated : 0,
+    };
     // An edit run's pairs go as blobs placed by path — each image was uploaded and scanned on its own.
     const edit = trainsPairs ? { items: pairItems(pairs), pairs: readyPairs.length } : undefined;
     const runs = buildTrainingRuns(
@@ -538,7 +552,7 @@
     }));
     let batch: SubmittedBatch;
     try {
-      batch = await backend().submitTraining(keyed);
+      batch = await backend().submitTraining(keyed, submitRating);
     } catch (e) {
       // The server counted mature images Review didn't: mark them so the dataset's tiles count them too.
       if (e instanceof MatureRepriceError) {
@@ -681,6 +695,7 @@
       {selection}
       {prices}
       {ratingV2}
+      {ratingPaused}
       findReplace={enabledModelFlags.includes(TAG_FIND_REPLACE_FLAG_KEY)}
       {reuseItems}
       bind:images
@@ -692,6 +707,8 @@
       bind:excludeTags
       bind:excludeCharacter
       bind:excludeSource
+      bind:prependTags
+      bind:maxTags
       onContinue={enterReview}
       onBack={() => {
         leaveData();
@@ -715,6 +732,7 @@
       {untrainableFiles}
       matureCount={reviewMatureCount}
       {matureRatings}
+      rating={ratingView}
       readiness={readinessView}
       {readinessRemoveCount}
       onCheckReadinessAgain={() => readinessRound++}

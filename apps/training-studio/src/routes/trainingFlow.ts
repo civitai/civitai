@@ -1289,26 +1289,48 @@ export function parseLabel(text: string, mode: LabelType): { tags: string[]; cap
 /** Where an auto-label result goes relative to the label an image already has. */
 export type LabelPosition = 'after' | 'before' | 'replace';
 
+export interface AutoTagShape {
+  maxTags?: number | null;
+  prepend?: string[];
+}
+
+/** The tag-limit field's value: a whole number of at least 1, or null (no limit) for anything else. */
+export function parseTagLimit(value: unknown): number | null {
+  const n = typeof value === 'string' && !value.trim() ? NaN : Math.floor(Number(value));
+  return Number.isFinite(n) && n >= 1 ? n : null;
+}
+
 /** An image's label after an auto-label result lands. Only the dataset format's field reaches
  *  training (labelString), so a tagger result on a caption dataset — or a caption on a tag dataset —
- *  is written into that field, which is how one .txt ends up holding both. `exclude` filters tagger
- *  output only. An empty result keeps the label. */
+ *  is written into that field, which is how one .txt ends up holding both. `exclude` and `maxTags`
+ *  apply to tagger output only (the tagger sends its tags most confident first, so the limit keeps the
+ *  best), after exclusion. `prepend` leads the merged tags whatever the position (so keep-tokens keeps
+ *  it) and isn't counted against the limit. An empty result keeps the label. */
 export function mergeAutoLabel(
   img: Pick<Img, 'tags' | 'caption'>,
   result: { tags?: string[]; caption?: string },
   format: LabelType,
   position: LabelPosition,
-  exclude: TagExcluder
+  exclude: TagExcluder,
+  { maxTags, prepend = [] }: AutoTagShape = {}
 ): { tags: string[]; caption: string } {
-  const newTags = [...new Set(result.tags ?? [])].filter((t) => !exclude(t));
+  const newTags = [...new Set(result.tags ?? [])]
+    .filter((t) => !exclude(t))
+    .slice(0, maxTags ?? undefined);
   const newCaption = result.caption?.trim() ?? '';
 
   if (format === 'tag') {
-    const incoming = newTags.length ? newTags : splitTags(newCaption);
-    if (!incoming.length) return { tags: img.tags, caption: img.caption };
-    if (position === 'replace') return { tags: incoming, caption: img.caption };
-    const [first, second] = position === 'after' ? [img.tags, incoming] : [incoming, img.tags];
-    return { tags: [...new Set([...first, ...second])], caption: img.caption };
+    const labeled = newTags.length ? newTags : splitTags(newCaption);
+    if (!labeled.length) return { tags: img.tags, caption: img.caption };
+    const [first, second] =
+      position === 'replace'
+        ? [labeled, []]
+        : position === 'after'
+        ? [img.tags, labeled]
+        : [labeled, img.tags];
+    const leading = new Set(prepend.map((t) => t.toLowerCase()));
+    const rest = [...first, ...second].filter((t) => !leading.has(t.toLowerCase()));
+    return { tags: [...new Set([...prepend, ...rest])], caption: img.caption };
   }
 
   const incoming = newTags.length ? newTags.join(', ') : newCaption;

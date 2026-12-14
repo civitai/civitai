@@ -8,14 +8,12 @@ import {
   imageDetailMainImageUrlFor,
   startImageDetailPageData,
 } from '~/server/page-data/image-detail';
-import { resolveChatSettings } from '~/server/schema/chat.schema';
-import type { UserSettingsChat } from '~/server/schema/chat.schema';
-import type { FeatureAccess } from '~/server/services/feature-flags.service';
+import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import {
-  computeUserFeatureFlagsOverlay,
-  getFeatureFlagsAsync,
-  getFliptGatedEligibility,
-} from '~/server/services/feature-flags.service';
+  jsonRoundTrip,
+  PAGE_DATA_CACHE_CONTROL as CACHE_CONTROL,
+  shellPageDataBody,
+} from '~/server/page-data/shell-page-data-body';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 import { getRequestCredential } from '~/server/auth/request-credential';
@@ -24,7 +22,6 @@ import {
   resolveSettingsBootstrapSeeds,
   settingsBootstrapRequest,
 } from '~/server/services/settings-bootstrap.service';
-import { getRegion } from '~/server/utils/region-blocking';
 import { syncShellRouteCookie } from '~/server/shell/shell-response';
 import {
   dehydrateSsgState,
@@ -69,10 +66,7 @@ import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
  * Region blocking is the proxy's (`apiRegionBlockMiddleware`; `/api/page-data` is in its matcher).
  */
 
-const CACHE_CONTROL = 'private, no-store';
 const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
-
-const jsonRoundTrip = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   res.setHeader('Cache-Control', CACHE_CONTROL);
@@ -165,42 +159,21 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     res.flushHeaders();
 
     const bootstrap = jsonRoundTrip(await bootstrapSeeds);
-    const { settings } = bootstrap;
-
-    let userFeatureFlags: FeatureAccess | undefined;
-    let chatSettings: UserSettingsChat | undefined;
-    if (session?.user && settings) {
-      userFeatureFlags = computeUserFeatureFlagsOverlay(
-        settings.features,
-        flags,
-        getFliptGatedEligibility({ user: session.user, host: req.headers.host, req })
-      );
-      chatSettings = resolveChatSettings(settings.chat);
-    }
 
     const result = await pageData.result;
 
-    // Named one by one, under the `pageProps` names `_app` gives them, so a field the bootstrap
-    // gains later is not published here unreviewed. ONE write: the body is whole or absent.
+    // ONE write: the body is whole or absent.
     res.end(
-      JSON.stringify({
-        session,
-        settings,
-        tosMeta: bootstrap.tosMeta,
-        announcements: bootstrap.announcements,
-        following: bootstrap.following,
-        browsingSettingsAddons: bootstrap.browsingSettingsAddons,
-        liveNow: bootstrap.liveNow,
-        navBanners: bootstrap.navBanners,
-        siteAlerts: bootstrap.siteAlerts,
-        eventSeeds: bootstrap.eventSeeds,
-        flags,
-        userFeatureFlags,
-        chatSettings,
-        region: getRegion(req),
-        adsGated: resolveAdsGated(result, flags),
-        trpcState: dehydrateSsgState(ssg, req.url),
-      })
+      JSON.stringify(
+        shellPageDataBody({
+          req,
+          session,
+          flags,
+          bootstrap,
+          adsGated: resolveAdsGated(result, flags),
+          trpcState: dehydrateSsgState(ssg, req.url),
+        })
+      )
     );
   } catch (e) {
     logToAxiom({

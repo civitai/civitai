@@ -25,6 +25,7 @@ import { CacheTTL } from '~/server/common/constants';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import { logToAxiom } from '~/server/logging/client';
+import { countMiniModerationCaller } from '~/server/prom/mini-moderation-caller.metrics';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { matchesOrchestratorServiceToken } from '~/server/auth/orchestrator-service-token';
 import {
@@ -65,7 +66,7 @@ import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { servedVersionName, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isEvictable, isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
@@ -871,36 +872,40 @@ async function handler(
     file: targetFile,
     versionFiles: files,
   };
+  // An epoch response downloads the epoch, not the file this summary describes.
+  const storedSummary = trainingResults ? null : readStoredTensorSummary(targetFile.tensorSummary);
+  const tensorSummary =
+    storedSummary?.format !== 'PickleTensor' ||
+    (await isFlipt(FLIPT_FEATURE_FLAGS.UPSCALER_PICKLE_ARCHITECTURE))
+      ? storedSummary
+      : null;
   const data = {
     air,
     defaultFileId: getGenerationFile(files)?.id ?? null,
-    versionName: servedVersionName(
-      served,
-      modelVersion.modelId,
-      modelVersion.id,
-      modelVersion.versionName
-    ),
+    versionName: modelVersion.versionName,
     modelName,
     userId: modelVersion.modelUserId,
     baseModel: modelVersion.baseModel,
     availability: modelVersion.availability,
     publishedAt: modelVersion.publishedAt,
-    size: targetFile.sizeKB, // nullable
+    size: withholdLockedUrl ? null : targetFile.sizeKB, // nullable
     fileType: targetFile.type,
     // A viewer gets the name the download route serves under its face. The orchestrator is not a
-    // viewer, and neutral names repeat across models, so it keeps the stored-name download name.
-    fileName: safeDecodeURIComponent(
-      orchestrator ? resolveModelFileName(fileNaming) : servedModelFileName(fileNaming, fileServed)
-    ),
+    // viewer, so it keeps the stored-name download name.
+    fileName: withholdLockedUrl
+      ? null
+      : safeDecodeURIComponent(
+          orchestrator
+            ? resolveModelFileName(fileNaming)
+            : servedModelFileName(fileNaming, fileServed)
+        ),
     // nullable - hashes (all available hash types)
-    hashes: targetFile.hashes,
+    hashes: withholdLockedUrl ? null : targetFile.hashes,
     downloadUrls: withholdEpochUrl || withholdLockedUrl ? [] : downloadUrls, // nullable
     weightsLocked,
     format, // nullable
-    // An epoch response downloads the epoch, not the file this summary describes.
-    precision: trainingResults
-      ? null
-      : readStoredTensorSummary(targetFile.tensorSummary)?.precision ?? null,
+    precision: tensorSummary?.precision ?? null,
+    upscalerArchitecture: tensorSummary?.upscalerArchitecture ?? null,
     canGenerate,
     isFeatured,
     isPromoted: modelVersion.isPromoted,
@@ -922,7 +927,7 @@ async function handler(
     ...(includeModeration ? { moderation } : {}),
     ...(downloadLink ? { downloadLink } : {}),
   };
-  logMiniModerationCaller(req, user, modelVersion, includeModeration);
+  countMiniModerationCallerFor(req, user, modelVersion, includeModeration);
   if (includeModeration || downloadLink || weightsLocked)
     res.setHeader('Cache-Control', 'private, no-store');
   const preset = res.getHeader?.('X-Expires');
@@ -996,11 +1001,14 @@ async function isLockedWeightsCaller(
   return !!credential && mayFetchLockedWeights(credential) && !(await isScopeRefused());
 }
 
-/** Logs which principal the request's credential resolves to. */
-function logMiniModerationCaller(
+/**
+ * Counts which principal the request's credential resolves to. A counter, not a log event: the
+ * orchestrator's calls are all credentialed, and an event each sent one outbound write per call.
+ */
+function countMiniModerationCallerFor(
   req: NextApiRequest,
   user: Session['user'] | undefined,
-  { id: modelVersionId, modelUserId: ownerId }: { id: number; modelUserId: number },
+  { modelUserId: ownerId }: { modelUserId: number },
   moderationIncluded: boolean
 ) {
   const orchestrator = matchesOrchestratorServiceToken(req);
@@ -1013,14 +1021,7 @@ function logMiniModerationCaller(
     : user?.id && user.id === ownerId
     ? 'owner'
     : 'other';
-  logToAxiom({
-    type: 'info',
-    name: 'mini-moderation-caller',
-    modelVersionId,
-    resolvedAs,
-    principal,
-    moderationIncluded,
-  });
+  countMiniModerationCaller(resolvedAs, principal, moderationIncluded);
 }
 
 const RESIGN_TIMEOUT_MS = 3000;

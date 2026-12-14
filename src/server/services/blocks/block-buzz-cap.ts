@@ -1,5 +1,5 @@
 import { REDIS_KEYS, REDIS_SYS_KEYS, redis, sysRedis } from '~/server/redis/client';
-import { calendarWindow } from '~/server/services/usage-limit-counters';
+import { calendarWindow } from '~/server/utils/calendar-window';
 
 /** UTC calendar day, e.g. '2026-06-02': the window every per-day block Buzz counter keys on. */
 export function buzzCapWindowKey(): string {

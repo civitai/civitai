@@ -1,3 +1,4 @@
+import { PRE_CUTOFF_VOID_REASON } from '@civitai/shared/scan-label-void';
 import { dbWrite } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
@@ -49,7 +50,7 @@ export async function recordScanLabelFlag({
       `;
 
       // One statement, so a flag never lands without its item. A redelivered webhook is a no-op.
-      await tx.$executeRaw`
+      const recorded = await tx.$executeRaw`
         WITH item AS (
           INSERT INTO "ScanLabelItem" ("imageId", lane, "firstFlaggedAt", status)
           SELECT img.id, 'flagged', ${flaggedAt}, 'open'
@@ -74,6 +75,14 @@ export async function recordScanLabelFlag({
         FROM item
         ON CONFLICT ("workflowId") DO NOTHING
       `;
+      // A new flag reopens a pre-cutoff void, firstFlaggedAt no earlier than now so a late flag dated
+      // before the cutoff cannot land back in the void's scope.
+      if (recorded > 0)
+        await tx.$executeRaw`
+          UPDATE "ScanLabelItem"
+          SET status = 'open', "voidReason" = NULL, "firstFlaggedAt" = GREATEST(${flaggedAt}, now())
+          WHERE "imageId" = ${imageId} AND status = 'void' AND "voidReason" = ${PRE_CUTOFF_VOID_REASON}
+        `;
     });
   } catch (error) {
     logToAxiom({

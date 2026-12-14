@@ -157,3 +157,19 @@ describe('READ_SCOPE_LABELS', () => {
     expect(READ_SCOPE_LABELS['user:read:self']).toBe('Read your viewer profile');
   });
 });
+
+describe('describeBlockAction — publish.outputs', () => {
+  const items = [
+    { workflowId: 'wf', outputIndex: 0, imageId: 5 },
+    { workflowId: 'wf', outputIndex: 1, imageId: null },
+  ];
+
+  it('says a publish without asking was one, and counts what was published', () => {
+    expect(describeBlockAction({ action: 'publish.outputs', consentKind: 'standing', items })).toBe(
+      "Published 1 image to this app's shared grid without asking"
+    );
+    expect(describeBlockAction({ action: 'publish.outputs', consentKind: 'click', items })).toBe(
+      "Published 1 image to this app's shared grid"
+    );
+  });
+});

@@ -7,6 +7,7 @@ import type * as SystemCache from '~/server/services/system-cache';
 import type * as UserPreferencesService from '~/server/services/user-preferences.service';
 import type * as FileService from '~/server/services/file.service';
 import type * as CollectionCoverVisibility from '~/server/services/collection-cover-visibility';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * An article's cover that is minor-flagged and rated R or above reaches only the image's owner and
@@ -573,6 +574,7 @@ describe('the article page body under the report-listed rule', () => {
         (${COVER}, ${OWNER});
       INSERT INTO "CsamReport" (images) VALUES ('[${OWN_BODY}, {"id": ${OTHERS_BODY}}, ${COVER}]');
     `);
+    await applyCsamReportListing((sql) => pg.exec(sql));
   });
   afterAll(() => pg?.close());
 
@@ -582,7 +584,9 @@ describe('the article page body under the report-listed rule', () => {
       ...values: unknown[]
     ) => {
       const sql = Prisma.sql(strings, ...(values as never[]));
-      return sql.text.includes('"CsamReport"') ? (await pg.query(sql.text, sql.values)).rows : [];
+      return /"CsamReport(ListedImage)?"/.test(sql.text)
+        ? (await pg.query(sql.text, sql.values)).rows
+        : [];
     }) as never);
     dbMock.dbRead.article.findFirst.mockResolvedValue({
       id: 1,

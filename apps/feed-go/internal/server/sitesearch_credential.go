@@ -53,15 +53,15 @@ const searchPrivateCacheControl = "max-age=0, private, no-cache"
 // searchCredential is the compute's credential check: nil for a request with no Authorization line and
 // no `?token=`, or, on the public route with SearchServeCredential, for one whose Authorization header
 // the compute's Resolve decides (above), a `?token=` beside it included. Otherwise the hand-back:
-// `bearer-token` (the switch off, or a shadow sample, whose credential is redacted),
+// `bearer-token` (the switch off),
 // `bearer-multiple-headers`, `bearer-query-token` (a `?token=` with no Authorization line).
-func (s *Server) searchCredential(r *http.Request, serving bool) error {
+func (s *Server) searchCredential(r *http.Request) error {
 	lines := len(r.Header.Values("Authorization"))
 	query := auth.AnyQueryToken(r.URL.RawQuery)
 	switch {
 	case lines == 0 && !query:
 		return nil
-	case !serving || !s.SearchServeCredential:
+	case !s.SearchServeCredential:
 		return fallback.New("bearer-token")
 	case lines > 1:
 		// Node keeps the first and discards the rest; a proxy in between may not. Not decided here.
@@ -86,7 +86,7 @@ func (s *Server) searchCredential(r *http.Request, serving bool) error {
 // a cookie session's views (`bearer-scoped-key`: getApiAuthSession answers it anonymous or as its user,
 // never refuses it, so the 451 follows either way). The key is read as the wrapper reads it (Resolve:
 // with FEED_GO_BEARER_LAST_USED_WRITE a due lastUsedAt write is made, as getSessionFromBearerToken makes
-// it). A shadow sample never resolves one.
+// it).
 func (s *Server) searchRegionCredential(r *http.Request) error {
 	handBack := fallback.Safef("region-blocked", "%s", "credential")
 	if !s.SearchServeCredential || !s.SearchAnswerRegionBlocked || isSampled(r.Context()) || s.Resolver == nil {
@@ -179,11 +179,12 @@ func (s *Server) searchUnknownKey(err error) error {
 // system user (-1) on its own keys, never reaches this: the principal read refuses a userId below 1
 // (`bearer-key-cache-shape`). A key that stands for no session is already signed out, and every other
 // key keeps its own hand-back: a due lastUsedAt write without FEED_GO_BEARER_LAST_USED_WRITE, an
-// expiring key, and so on. With its switch off, or on a shadow sample (whose credential is redacted
-// before this), a key never cached is `bearer-key-uncacheable` and a cached one `bearer-scoped-key`.
-func (s *Server) searchResolve(ctx context.Context, r *http.Request, serving bool) (user *auth.SessionUser, keyUser bool, err error) {
-	user, err = s.Resolver.ResolveWith(ctx, r, auth.ResolveOptions{Uncacheable: serving && s.SearchServeOAuthKey})
-	if err == nil || !serving {
+// expiring key, and so on. With its switch off, a key never cached is `bearer-key-uncacheable` and a
+// cached one `bearer-scoped-key`. (Site search has no shadow since its Node implementation was deleted,
+// DESIGN.md §20.3, so every call is a serving one.)
+func (s *Server) searchResolve(ctx context.Context, r *http.Request) (user *auth.SessionUser, keyUser bool, err error) {
+	user, err = s.Resolver.ResolveWith(ctx, r, auth.ResolveOptions{Uncacheable: s.SearchServeOAuthKey})
+	if err == nil {
 		return user, false, err
 	}
 	if auth.UnknownKey(err) {

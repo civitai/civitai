@@ -1,3 +1,4 @@
+import { Notifications } from '@mantine/notifications';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type * as RemixUtils from '~/components/Image/Remix/remix.utils';
@@ -163,5 +164,29 @@ describe('RemixMenu count rule', () => {
 
     await expect.element(page.getByText('Reuse prompt & resources')).toBeVisible();
     expect(startPromptReuse).not.toHaveBeenCalled();
+  });
+});
+
+describe('RemixMenu failures', () => {
+  const song = { ...base, type: 'audio' as RemixSourceImage['type'] };
+
+  test('a remix that fails to load says so instead of failing silently', async () => {
+    startPromptReuse.mockImplementationOnce(() =>
+      Promise.reject(new Error('unsupported generation data type'))
+    );
+    renderWithProviders(
+      <>
+        <Notifications />
+        <RemixMenu image={song} source="test">
+          <button type="button">Remix</button>
+        </RemixMenu>
+      </>
+    );
+
+    await page.getByRole('button', { name: 'Remix' }).click();
+
+    expect(startPromptReuse).toHaveBeenCalledWith(song);
+    await expect.element(page.getByText('Could not load this remix')).toBeVisible();
+    await expect.element(page.getByText('unsupported generation data type')).toBeVisible();
   });
 });

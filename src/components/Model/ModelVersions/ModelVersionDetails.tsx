@@ -34,6 +34,7 @@ import {
   IconDownload,
   IconExclamationMark,
   IconFileSettings,
+  IconStack2,
   IconFlag,
   IconGavel,
   IconHeart,
@@ -65,6 +66,7 @@ import { CivitaiLinkManageButton } from '~/components/CivitaiLink/CivitaiLinkMan
 import { useCivitaiLink } from '~/components/CivitaiLink/CivitaiLinkProvider';
 import { CollectionFollowAction } from '~/components/Collections/components/CollectionFollow';
 import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
+import { useClampToElement } from '~/components/ContentClamp/useClampToElement';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { SmartCreatorCard } from '~/components/CreatorCard/CreatorCard';
 import { AnimatedCount, useLiveMetrics, useMetricSubscription } from '~/components/Metrics';
@@ -102,6 +104,8 @@ import { ModelURN, URNExplanation } from '~/components/Model/ModelURN/ModelURN';
 import { DownloadVariantDropdown } from '~/components/Model/ModelVersions/DownloadVariantDropdown';
 import { ModelModerationCard } from '~/components/Model/ModelVersions/ModelModerationCard';
 import { ModelTensorMetadata } from '~/components/Model/ModelVersions/ModelTensorMetadata';
+import { CommunityQuants } from '~/components/QuantStudio/CommunityQuants';
+import { useQuantizable } from '~/components/QuantStudio/QuantizeEntryRow';
 import { LoadedCornerBadge } from '~/components/ResourceLoad/ResourceResidency';
 import { ModelVersionReview } from '~/components/Model/ModelVersions/ModelVersionReview';
 import { RequiredComponentsSection } from '~/components/Model/ModelVersions/RequiredComponentsSection';
@@ -138,7 +142,10 @@ import { ThumbsDownIcon, ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon
 import { TrackView } from '~/components/TrackView/TrackView';
 import { TrainedWords } from '~/components/TrainedWords/TrainedWords';
 import { ToggleVaultButton } from '~/components/Vault/ToggleVaultButton';
-import { BaseModelLicense } from '~/components/Model/ModelVersions/BaseModelLicense';
+import {
+  BaseModelLicense,
+  LicenseUsageTerms,
+} from '~/components/Model/ModelVersions/BaseModelLicense';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useEngagedModelMembership } from '~/hooks/useEngagedModelMembership';
 import { applyNotifyToggled } from '~/store/engaged-models.optimistic';
@@ -147,18 +154,22 @@ import { useIsMobile } from '~/hooks/useIsMobile';
 import useIsClient from '~/hooks/useIsClient';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
+  baseModelLicenses,
   CAROUSEL_LIMIT,
   constants,
   getEffectiveCommercialUse,
   getDisplayedBaseModelLicense,
-  getEffectiveDifferentLicense,
   hasAdditionalLicensePermissions,
   isNonCommercialBaseModel,
   NOT_COMMERCIALLY_AVAILABLE_LABEL,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
-import { getBaseModelGroup, isMatureRestricted } from '~/shared/constants/basemodel.constants';
+import {
+  type BaseModel,
+  getBaseModelGroup,
+  isMatureRestricted,
+} from '~/shared/constants/basemodel.constants';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { getEcosystemSeoPageForKey } from '~/shared/constants/ecosystem-seo.constants';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -257,6 +268,12 @@ function ModelVersionDetailsContent({
     modelVersion: permissionData,
   });
   const mobile = useIsMobile({ unmeasured: initialMobile });
+  const { targetRef: descriptionRef, height: descriptionMaxHeight } =
+    useClampToElement<HTMLDivElement>({
+      referenceRef: adContainerRef,
+      enabled: !mobile,
+      minHeight: 460,
+    });
 
   // Live metrics for model version stats
   const liveMetrics = useLiveMetrics('ModelVersion', version.id, {
@@ -323,6 +340,11 @@ function ModelVersionDetailsContent({
     ];
   }, [groupedFiles]);
   const tensorMetadataEnabled = detailAccordions.includes('tensor-metadata');
+  const quantizable = useQuantizable({
+    files: modelFilesVisible,
+    modelType: model.type,
+    canDownload,
+  });
 
   // Shared active-file selection: the download variant picker drives it, and the
   // Tensors panel and the details rows below follow it (instead of each having
@@ -585,6 +607,7 @@ function ModelVersionDetailsContent({
   const deleted = !!model.deletedAt && model.status === ModelStatus.Deleted;
   const showEditButton = isOwnerOrMod && !deleted && !showRequestReview;
   const license = getDisplayedBaseModelLicense(version.baseModel);
+  const baseLicense = baseModelLicenses[version.baseModel as BaseModel];
   // Link the base model to its ecosystem SEO landing page when one is live (SEO internal linking).
   const ecosystemSeoPage = getEcosystemSeoPageForKey(getBaseModelGroup(version.baseModel));
   // Base model can restrict mature content (e.g. Ideogram) and/or commercial use.
@@ -651,6 +674,7 @@ function ModelVersionDetailsContent({
           isLoadingAccess={isLoadingAccess}
           archived={archived}
           notCommerciallyLocked={notCommerciallyLocked}
+          canQuantize={quantizable}
           onPurchase={() => onPurchase('download')}
         />
       </Card.Section>
@@ -1502,6 +1526,27 @@ function ModelVersionDetailsContent({
                   </Accordion.Panel>
                 </Accordion.Item>
               )}
+            {isDownloadable && features.quantStudio && canDownload && (
+              <Accordion.Item value="community-quants">
+                <Accordion.Control>
+                  <Group gap="xs">
+                    <IconStack2 size={18} style={{ color: theme.colors.dark[2] }} />
+                    <Text fw={500}>Community quants</Text>
+                    <Text size="xs" c="dimmed">
+                      Made with Quant Studio
+                    </Text>
+                  </Group>
+                </Accordion.Control>
+                <Accordion.Panel>
+                  <CommunityQuants
+                    versionId={version.id}
+                    open={detailAccordions.includes('community-quants')}
+                    canRemove={!!isOwnerOrMod}
+                    canQuantize={quantizable}
+                  />
+                </Accordion.Panel>
+              </Accordion.Item>
+            )}
             <Accordion.Item value="version-details">
               <Accordion.Control>
                 <Group justify="space-between">
@@ -2003,17 +2048,12 @@ function ModelVersionDetailsContent({
                   ...model,
                   // Permissions are derived per displayed version from its base model:
                   // non-commercial base models (e.g. Ideogram) force commercial use off,
-                  // mature-restricted base models force SFW-only generation, and
-                  // same-license base models (e.g. LTXV 2.5) force merges to match.
+                  // and mature-restricted base models force SFW-only generation.
                   allowCommercialUse: getEffectiveCommercialUse(
                     model.allowCommercialUse,
                     version.baseModel
                   ),
                   sfwOnly: model.sfwOnly || baseModelRestrictsMature,
-                  allowDifferentLicense: getEffectiveDifferentLicense(
-                    model.allowDifferentLicense,
-                    version.baseModel
-                  ),
                 }}
                 ml="auto"
               />
@@ -2024,6 +2064,12 @@ function ModelVersionDetailsContent({
               {license.notice}
             </Text>
           )}
+          {baseLicense?.requiresSameLicense && (
+            <Text size="xs" c="dimmed">
+              {`The base model's license (${baseLicense.name}) still applies to merges.`}
+            </Text>
+          )}
+          {license?.usageTerms && <LicenseUsageTerms parts={license.usageTerms} />}
           {license?.poweredBy && (
             <Text size="xs" fw={500}>
               {license.poweredBy}
@@ -2053,9 +2099,11 @@ function ModelVersionDetailsContent({
             />
           )}
           {model.description ? (
-            <ContentClamp maxHeight={460}>
-              <RenderHtml html={model.description} withMentions allowTables />
-            </ContentClamp>
+            <div ref={descriptionRef}>
+              <ContentClamp maxHeight={descriptionMaxHeight}>
+                <RenderHtml html={model.description} withMentions allowTables />
+              </ContentClamp>
+            </div>
           ) : null}
         </Stack>
       </VersionDetailsCol>

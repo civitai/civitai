@@ -105,7 +105,9 @@ describe('restricted outputs — snapshotFromWorkflow', () => {
   it('(c) mature app, mature allowed: an R output is { url, nsfwLevel: r }', () => {
     for (const allowMatureContent of [true, undefined, null]) {
       const snap = snapshotFromWorkflow(wf([image('r1', 'r')], { allowMatureContent }), MATURE);
-      expect(snap.outputs).toStrictEqual([{ url: 'https://cdn/r1.png', nsfwLevel: 'r' }]);
+      expect(snap.outputs).toStrictEqual([
+        { url: 'https://cdn/r1.png', nsfwLevel: 'r', kind: 'image' },
+      ]);
       expect(snap.imageUrls).toStrictEqual(['https://cdn/r1.png']);
     }
   });
@@ -117,8 +119,8 @@ describe('restricted outputs — snapshotFromWorkflow', () => {
         ceiling
       );
       expect(snap.outputs).toStrictEqual([
-        { url: 'https://cdn/p1.png', nsfwLevel: 'pg' },
-        { url: 'https://cdn/p2.png', nsfwLevel: 'pg13' },
+        { url: 'https://cdn/p1.png', nsfwLevel: 'pg', kind: 'image' },
+        { url: 'https://cdn/p2.png', nsfwLevel: 'pg13', kind: 'image' },
       ]);
       expect(snap.imageUrls).toStrictEqual(['https://cdn/p1.png', 'https://cdn/p2.png']);
     }
@@ -140,9 +142,9 @@ describe('restricted outputs — snapshotFromWorkflow', () => {
       MATURE
     );
     expect(snap.outputs).toStrictEqual([
-      { url: 'https://cdn/m0.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/m0.png', nsfwLevel: 'pg', kind: 'image' },
       { restricted: true, reason: 'pool' },
-      { url: 'https://cdn/m2.png', nsfwLevel: 'pg13' },
+      { url: 'https://cdn/m2.png', nsfwLevel: 'pg13', kind: 'image' },
       { restricted: true, reason: 'pool' },
       // Unrated on a workflow that refused mature content: HELD, no url, no rating.
       { pending: true },
@@ -173,11 +175,11 @@ describe('restricted outputs — snapshotFromWorkflow', () => {
       MATURE
     );
     expect(snap.outputs).toStrictEqual([
-      { url: 'https://cdn/ok.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/ok.png', nsfwLevel: 'pg', kind: 'image' },
       { restricted: true, reason: 'ceiling' },
       { blocked: true },
       { blocked: true },
-      { url: 'https://cdn/ok2.png', nsfwLevel: 'pg13' },
+      { url: 'https://cdn/ok2.png', nsfwLevel: 'pg13', kind: 'image' },
     ]);
     expect(snap.imageUrls).toStrictEqual(['https://cdn/ok.png', 'https://cdn/ok2.png']);
     const wire = JSON.stringify(snap);
@@ -254,14 +256,14 @@ describe('restricted outputs — snapshotFromWorkflow', () => {
         imageUrls: ['https://cdn/w1.png'],
         outputs: [
           { restricted: true, reason: 'pool' },
-          { url: 'https://cdn/w1.png', nsfwLevel: 'pg' },
+          { url: 'https://cdn/w1.png', nsfwLevel: 'pg', kind: 'image' },
         ],
       },
     ]);
     expect(snap.imageUrls).toStrictEqual(['https://cdn/w1.png']);
     expect(snap.outputs).toStrictEqual([
       { restricted: true, reason: 'pool' },
-      { url: 'https://cdn/w1.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/w1.png', nsfwLevel: 'pg', kind: 'image' },
     ]);
     expect(JSON.stringify(snap)).not.toContain('https://cdn/w0.png');
   });
@@ -332,9 +334,9 @@ describe('(h) restricted outputs — projectAppWorkflow', () => {
       cost: 8,
       createdAt: '2026-11-14T00:00:00.000Z',
       outputs: [
-        { url: 'https://cdn/q0.png', nsfwLevel: 'pg' },
+        { url: 'https://cdn/q0.png', nsfwLevel: 'pg', kind: 'image' },
         { restricted: true, reason: 'pool' },
-        { url: 'https://cdn/q2.png', nsfwLevel: 'pg13' },
+        { url: 'https://cdn/q2.png', nsfwLevel: 'pg13', kind: 'image' },
       ],
     });
   });
@@ -354,7 +356,9 @@ describe('(h) restricted outputs — projectAppWorkflow', () => {
     expect(projected.images).toStrictEqual([
       { url: 'https://cdn/q1.png', width: 512, height: 768, nsfwLevel: 4 },
     ]);
-    expect(projected.outputs).toStrictEqual([{ url: 'https://cdn/q1.png', nsfwLevel: 'r' }]);
+    expect(projected.outputs).toStrictEqual([
+      { url: 'https://cdn/q1.png', nsfwLevel: 'r', kind: 'image' },
+    ]);
   });
 
   it('images is index-aligned with the snapshot imageUrls under the same ceiling', () => {
@@ -386,7 +390,7 @@ describe('🔴 F1 — unrated outputs are held, at every level', () => {
     const snap = snapshotFromWorkflow(workflow, SFW);
     expect(snap.outputs).toStrictEqual([
       { pending: true },
-      { url: 'https://cdn/u1.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/u1.png', nsfwLevel: 'pg', kind: 'image' },
     ]);
     expect(snap.ratingPending).toBe(true);
     expect(snap.steps?.[0].ratingPending).toBe(true);
@@ -708,6 +712,16 @@ describe('🔴 round 4 — never-rated delivery is gated on exactly what it clai
     const snap = snapshotFromWorkflow(step('videoGen', input, { video }), SFW);
     expect(snap.outputs).toStrictEqual([{ pending: true }]);
     expect(JSON.stringify(snap)).not.toContain('tv.mp4');
+  });
+
+  it('a delivered video names its kind, as the listing does', () => {
+    const snap = snapshotFromWorkflow(
+      step('videoGen', { engine: 'wan' }, { video: { ...video, nsfwLevel: 'pg' } }),
+      SFW
+    );
+    expect(snap.outputs).toStrictEqual([
+      { url: 'https://cdn/tv.mp4', nsfwLevel: 'pg', kind: 'video' },
+    ]);
   });
 
   it('only a VIDEO is delivered: an unrated image from a kling videoGen step is held', () => {
@@ -1177,7 +1191,7 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     expect(snap.outputs).toStrictEqual([
       { url: 'https://cdn/g1.glb', nsfwLevel: 'pg13' },
       { url: 'https://cdn/f1.fbx', nsfwLevel: 'pg13' },
-      { url: 'https://cdn/t1.png', nsfwLevel: 'pg13' },
+      { url: 'https://cdn/t1.png', nsfwLevel: 'pg13', kind: 'image' },
     ]);
     expect(snap.model3dOutputs).toStrictEqual([GLB_LABEL, FBX_LABEL]);
     expect(snap).not.toHaveProperty('ratingPending');
@@ -1247,7 +1261,7 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     ).toStrictEqual([
       { url: 'https://cdn/g1.glb', nsfwLevel: 'pg13' },
       { pending: true },
-      { url: 'https://cdn/t1.png', nsfwLevel: 'pg13' },
+      { url: 'https://cdn/t1.png', nsfwLevel: 'pg13', kind: 'image' },
     ]);
   });
 
@@ -1330,7 +1344,7 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     );
     expect(rendered.outputs).toStrictEqual([
       { blocked: true },
-      { url: 'https://cdn/t1.png', nsfwLevel: 'pg' },
+      { url: 'https://cdn/t1.png', nsfwLevel: 'pg', kind: 'image' },
     ]);
     expect(JSON.stringify(rendered)).not.toContain('g1.glb');
     // A MatureContent thumbnail and a Moderated render: the mesh reports the moderation block.
@@ -1441,6 +1455,25 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     expect(orchestratorBlobType({ available: true })).toBe(null);
     expect(orchestratorBlobType(null)).toBe(null);
   });
+
+  it('orchestratorBlobType: a duration and a size with no type make a video', () => {
+    expect(orchestratorBlobType({ duration: 6, width: 704, available: true })).toBe('video');
+    expect(orchestratorBlobType({ duration: 6, height: 960, available: true })).toBe('video');
+    expect(orchestratorBlobType({ type: 'image', duration: 6, width: 704 })).toBe('image');
+    expect(orchestratorBlobType({ duration: null, width: 704 })).toBe(null);
+  });
+
+  it('orchestratorBlobType: a blob typed video is a video with no duration or size', () => {
+    expect(orchestratorBlobType({ type: 'video', duration: null, width: null })).toBe('video');
+  });
+
+  it('🔴 orchestratorBlobType: a typeless AudioBlob shape (duration, no size) is not a video', () => {
+    // Audio in an MP4 container passes the container-only video sniff, so typing it 'video' would
+    // publish it as a video row. Untyped, publish reads it as an image and refuses the bytes.
+    expect(
+      orchestratorBlobType({ id: 'a', available: true, url: 'https://cdn/a.mp4', duration: 6 })
+    ).toBe(null);
+  });
 });
 
 describe('output positions carry the media type publish routes on', () => {
@@ -1478,5 +1511,140 @@ describe('output positions carry the media type publish routes on', () => {
       ['https://cdn/i0.png', 'image'],
       ['https://cdn/v1.mp4', 'video'],
     ]);
+  });
+  // A video blob that reaches the projection without its `type` (the orchestrator omits it on a
+  // blob declared as its subtype) is still a video position, on every step shape LC clips use.
+  it.each([
+    [
+      'videoGen primary video',
+      'videoGen',
+      {
+        video: {
+          id: 'v',
+          available: true,
+          url: 'https://cdn/v.mp4',
+          nsfwLevel: 'pg',
+          duration: 6,
+          width: 704,
+          height: 960,
+        },
+      },
+    ],
+    [
+      'videoGen additional videos',
+      'videoGen',
+      {
+        additionalVideos: [
+          {
+            id: 'v',
+            available: true,
+            url: 'https://cdn/v.mp4',
+            nsfwLevel: 'pg',
+            duration: 6,
+            width: 704,
+            height: 960,
+          },
+        ],
+      },
+    ],
+    [
+      'comfy blobs',
+      'comfy',
+      {
+        blobs: [
+          {
+            id: 'v',
+            available: true,
+            url: 'https://cdn/v.mp4',
+            nsfwLevel: 'pg',
+            duration: 6,
+            width: 704,
+            height: 960,
+          },
+        ],
+      },
+    ],
+  ])('%s: a typeless video blob with a duration is a video position', (_l, $type, output) => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [{ $type, name: BLOCK_STEP_NAME, status: 'succeeded', metadata: {}, output }],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual(['video']);
+  });
+
+  it.each([
+    [
+      'video',
+      { video: { id: 'v', available: true, url: 'https://cdn/v.mp4', width: 768, height: 960 } },
+    ],
+    [
+      'additionalVideos',
+      {
+        additionalVideos: [
+          { id: 'v', available: true, url: 'https://cdn/v.mp4', width: 768, height: 960 },
+        ],
+      },
+    ],
+  ])('🔴 a videoGen %s blob with no type and no duration is a video position', (_l, output) => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [
+          { $type: 'videoGen', name: BLOCK_STEP_NAME, status: 'succeeded', metadata: {}, output },
+        ],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual(['video']);
+  });
+
+  it('a typeless blob with no duration outside a videoGen video slot stays untyped', () => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [
+          {
+            $type: 'comfy',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              blobs: [
+                { id: 'i', available: true, url: 'https://cdn/i.png', width: 768, height: 960 },
+              ],
+            },
+          },
+        ],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual([null]);
+  });
+
+  it('a videoGen blob typed video with a null duration is a video position', () => {
+    const { positions } = projectAppWorkflowWithPositions(
+      wf([], {
+        steps: [
+          {
+            $type: 'videoGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              video: {
+                type: 'video',
+                id: 'v',
+                available: true,
+                url: 'https://cdn/v.mp4',
+                nsfwLevel: 'pg',
+                duration: null,
+              },
+            },
+          },
+        ],
+      }),
+      MATURE
+    );
+    expect(positions.map((p) => p.mediaType)).toStrictEqual(['video']);
   });
 });

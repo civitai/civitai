@@ -272,6 +272,19 @@ describe('choosing among files that share a hash', () => {
     expect(tried(gate)).toEqual([1, 2, 3]);
   });
 
+  // Unranked, a status sorts at -1 and beats every refusal, so purged training data would win over
+  // the purchase redirect.
+  it('ranks early-access over data-removed over not-found', async () => {
+    await copy(1);
+    await copy(2);
+    await copy(3);
+    const refusals = { 1: 'data-removed', 2: 'early-access', 3: 'not-found' };
+    expect((await pick(fakeGate([], refusals))).fileResult.status).toBe('early-access');
+    expect((await pick(fakeGate([], { ...refusals, 2: 'not-found' }))).fileResult.status).toBe(
+      'data-removed'
+    );
+  });
+
   it('logs a refusal as capped only when copies were left untried', async () => {
     await copy(1);
     await copy(2, { modelStatus: 'Deleted' });
@@ -462,7 +475,23 @@ describe('taken-down copies are logged, not refused', () => {
     const result = await pick(fakeGate([1]));
 
     expect(result.fileResult).toMatchObject({ status: 'success', fileId: 1 });
-    expect(messages()).toEqual(['served_with_taken_down_copy']);
+    // Only these top-level keys reach the prod Axiom dataset; anything else must sit in `payload`.
+    expect(logs()).toEqual([
+      {
+        name: 'download-by-hash',
+        type: 'info',
+        message: 'served_with_taken_down_copy',
+        payload: expect.objectContaining({
+          hash: HASH,
+          urlKind: 'sha256',
+          groupSize: 3,
+          liveCount: 1,
+          servedFileId: 1,
+          takenDownFileIds: expect.arrayContaining([2, 3]),
+          sizeMismatch: true,
+        }),
+      },
+    ]);
   });
 
   it.each([
@@ -605,9 +634,11 @@ describe('a provider token holder', () => {
     expect(logs()).toContainEqual(
       expect.objectContaining({
         message: 'served_with_taken_down_copy',
-        urlKind: 'sha256',
-        provider: 'RunPods',
-        servedFileId: 2,
+        payload: expect.objectContaining({
+          urlKind: 'sha256',
+          provider: 'RunPods',
+          servedFileId: 2,
+        }),
       })
     );
   });

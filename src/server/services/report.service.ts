@@ -2,6 +2,7 @@ import { credentialViews } from '~/server/auth/full-user-credential';
 import { Prisma } from '@prisma/client';
 import { notWithheldTargetSql } from '@civitai/shared/retracted-media-tier';
 import { randomUUID } from 'crypto';
+import { lowerFirst } from 'lodash-es';
 import { MERGE_PERMISSION_REPORT_REASON } from '@civitai/shared/merge-permission';
 import { NO_REPORT_REWARD_KEY, reportersWithoutReward } from '@civitai/shared/report-reward';
 import {
@@ -65,6 +66,10 @@ import {
   updateArticleNsfwLevels,
 } from '~/server/services/nsfwLevels.service';
 import { trackModActivity } from '~/server/services/moderator.service';
+import {
+  getWritableModel3DById,
+  getWritableModel3DReviewById,
+} from '~/server/services/model3d.service';
 import { createNotification } from '~/server/services/notification.service';
 import { notifyImageAutoBlocked } from '~/server/services/image-rule-block-notice';
 import { bustCachesForPosts } from '~/server/services/post.service';
@@ -235,7 +240,6 @@ export const findReportToFoldInto = ({
   reason,
   details,
   pendingOnly,
-  filedBySystem,
   tx,
 }: {
   reportType: ReportEntity;
@@ -244,8 +248,6 @@ export const findReportToFoldInto = ({
   details?: MixedObject;
   /** Fold only into a report still waiting for a moderator. */
   pendingOnly?: boolean;
-  /** Fold only into a report the system filed (true) or one a person filed (false). */
-  filedBySystem?: boolean;
   tx?: Prisma.TransactionClient;
 }) => {
   const db = tx ?? dbWrite;
@@ -273,9 +275,6 @@ export const findReportToFoldInto = ({
       reason,
       [reportType]: { [entityIdField]: entityReportId },
       ...(pendingOnly ? { status: ReportStatus.Pending } : {}),
-      ...(filedBySystem === undefined
-        ? {}
-        : { userId: filedBySystem ? constants.system.user.id : { not: constants.system.user.id } }),
       ...(narrowing.length ? { AND: narrowing } : {}),
     },
     orderBy: { id: 'desc' },
@@ -290,7 +289,6 @@ const validateReportCreation = async ({
   details,
   pendingOnly,
   whilePending,
-  filedBySystem,
   tx,
 }: {
   userId: number;
@@ -301,7 +299,6 @@ const validateReportCreation = async ({
   pendingOnly?: boolean;
   /** Fold only if the report is still Pending when written, else return null so a new one is filed. */
   whilePending?: boolean;
-  filedBySystem?: boolean;
   tx?: Prisma.TransactionClient;
 }): Promise<Report | null> => {
   const db = tx ?? dbWrite;
@@ -311,7 +308,6 @@ const validateReportCreation = async ({
     reason,
     details,
     pendingOnly,
-    filedBySystem,
     tx,
   });
 
@@ -580,6 +576,9 @@ export const createReport = async ({
     !(await dbRead.storyline.findUnique({ where: { id }, select: { id: true } }))
   )
     throw throwNotFoundError('That storyline no longer exists.');
+  if (type === ReportEntity.Model3D) await getWritableModel3DById(id, { userId, isModerator });
+  if (type === ReportEntity.Model3DReview)
+    await getWritableModel3DReviewById(id, { userId, isModerator });
   if (
     type === ReportEntity.ServiceOffering &&
     !(await dbRead.serviceOffering.findUnique({ where: { id }, select: { id: true } }))
@@ -613,8 +612,8 @@ export const createReport = async ({
       throw throwBadRequestError('You cannot report your own text.');
   }
   await assertReportedPlacementIsOnEntity({ type, entityId: id, details: data.details });
-  // A Feature Pages comment's delete, edit and refusal read its open reports under lock, so a
-  // report on one is open or it is a new row, whoever files it.
+  // A Feature Pages comment's delete or edit may close its open reports meanwhile: fold only into
+  // one still Pending when written, so this report never lands on a closed one.
   const reportsFeaturePageComment =
     type === ReportEntity.CommentV3 && (await isFeaturePageComment(callerTx ?? dbWrite, id));
 
@@ -668,11 +667,6 @@ export const createReport = async ({
             reportsFeaturePageComment ||
             foldIntoPendingOnly,
           whilePending: reportsFeaturePageComment,
-          // The scan's report on a Feature Pages comment is what a moderator's dismissal lifts its
-          // hide by, and a person's report holds that lift: neither is folded into the other.
-          filedBySystem: reportsFeaturePageComment
-            ? userId === constants.system.user.id
-            : undefined,
           tx: callerTx,
         })
       : null;
@@ -904,17 +898,6 @@ export async function bulkSetReportStatus({
       ? await removedReporterIds(ids)
       : new Set<number>();
 
-  // Only a set holding a report on a Feature Pages comment reads the mirror table, so every other
-  // set runs as before, whatever this environment has of that table.
-  const touchesFeaturePages =
-    status === ReportStatus.Unactioned &&
-    (
-      await dbWrite.$queryRaw<{ found: number }[]>`
-        SELECT 1 AS found FROM "CommentV3Report" cr JOIN "CommentV3" c ON c.id = cr."commentId"
-        WHERE cr."reportId" = ANY(${ids}::int[]) AND c."entityType"::text = 'featurePage'
-        LIMIT 1`
-    ).length > 0;
-
   // One guarded statement on the primary, as the moderator app's `setReportStatus` writes it: a
   // report another path has already moved to `status` matches nothing, so it is not rewritten and
   // its reporters are not paid a second time. Who is paid comes from the rows this changed.
@@ -933,13 +916,6 @@ export async function bulkSetReportStatus({
       }
     WHERE id = ANY(${ids}::int[]) AND status != ${status}::"ReportStatus"
       ${fromStatus ? Prisma.sql`AND status = ${fromStatus}::"ReportStatus"` : Prisma.empty}
-      ${
-        // A batch lifts no scan hide: the scan's report on its hide waits for its own dismissal.
-        touchesFeaturePages
-          ? Prisma.sql`AND NOT EXISTS (SELECT 1 FROM "FeaturePageCommentMirror" m
-              WHERE m."scanHideReportId" = "Report".id)`
-          : Prisma.empty
-      }
     RETURNING id, "userId", "alsoReportedBy", details
   `;
 
@@ -1152,12 +1128,129 @@ export async function getAppealDetails({
   return { ...appeal, entityDetails };
 }
 
+/** The fee for an appeal past the free ones, and for a minor-flag review request past the free ones. */
+export const APPEAL_FEE = 100;
+
+const APPEAL_FEE_DECLINED = 'There was an error creating the appeal transaction.';
+
+/** Every appeal fee's external id starts with this, so a refund by prefix can tell it apart. */
+export const isAppealPrefix = (prefix: string) => prefix.startsWith('appeal-');
+
+/**
+ * Charges the appeal fee once for a client key, then records it once, under the key's lock: the
+ * keyed charge path (`chargeByPrefix`, then `recordKeyedCharge`). A retry with the same key reuses
+ * the charge and, once recorded, returns the first record. A record that fails refunds the charge
+ * (up to `refundAttempts` times, every leg under the prefix) and throws `recordFailed(error)`.
+ */
+export async function chargeAndRecordAppealFee<T>({
+  prefix,
+  userId,
+  buzzType,
+  description,
+  declinedMessage = APPEAL_FEE_DECLINED,
+  findRecorded,
+  record,
+  recordFailed,
+  refundAttempts,
+}: {
+  prefix: string;
+  userId: number;
+  buzzType: BuzzSpendType;
+  /** The charge's description; the refund's is "Refund " plus it, lowercased first letter. */
+  description: string;
+  /** What the user is told when the ledger declines the charge. */
+  declinedMessage?: string;
+  findRecorded: (tx: Prisma.TransactionClient) => Promise<T | null | undefined>;
+  record: (tx: Prisma.TransactionClient) => Promise<T>;
+  recordFailed?: (error: unknown) => unknown;
+  refundAttempts?: number;
+}): Promise<T> {
+  // Imported here, not at the top: this module is in the image.service import cycle, and a static
+  // import pulls these into it.
+  const { chargeByPrefix, prefixWasRefunded } = await import('~/server/services/buzz-keyed-charge');
+  const { CHARGE_LOCKED_READ, CHARGE_LOCKED_REFUND, recordKeyedCharge } = await import(
+    '~/server/services/buzz-charge-lock'
+  );
+  const { refundAllLegsByPrefix } = await import('~/server/services/buzz-prefix-refund');
+  const feeContext = { userId, amount: APPEAL_FEE };
+  await chargeByPrefix(prefix, feeContext, {
+    reusable: true,
+    expected: {
+      amount: APPEAL_FEE,
+      fromAccountId: userId,
+      fromAccountTypes: [buzzType],
+      toAccountId: 0,
+      type: TransactionType.Appeal,
+    },
+    charge: () =>
+      createMultiAccountBuzzTransaction({
+        amount: APPEAL_FEE,
+        fromAccountId: userId,
+        toAccountId: 0,
+        type: TransactionType.Appeal,
+        fromAccountTypes: [buzzType],
+        description,
+        externalTransactionIdPrefix: prefix,
+      }),
+    declined: () => new TRPCError({ code: 'BAD_REQUEST', message: declinedMessage }),
+  });
+  return recordKeyedCharge(prefix, feeContext, {
+    findRecorded,
+    isRefunded: () => prefixWasRefunded(prefix, feeContext, CHARGE_LOCKED_READ),
+    record,
+    refund: async () => {
+      const { refundedLegs, alreadyRefundedLegs } = await refundAllLegsByPrefix(
+        { externalTransactionIdPrefix: prefix, description: `Refund ${lowerFirst(description)}` },
+        { refund: CHARGE_LOCKED_REFUND, read: CHARGE_LOCKED_READ }
+      );
+      // The charge just succeeded, so a prefix listing no legs is a lagging ledger, not a settled fee.
+      if (refundedLegs + alreadyRefundedLegs === 0)
+        throw new Error(`No appeal fee charge is listed under ${prefix}`);
+    },
+    recordFailed,
+    refundAttempts,
+  });
+}
+
+/**
+ * Refunds a recorded appeal-prefixed fee once. Under the fee's key lock, and only the legs the
+ * ledger shows with no refund yet, so two callers (or a retry after a crash between the refund and
+ * the caller's own marker) never refund a leg twice, and a prefix with one leg already refunded
+ * still gets the rest back. `refunded: false` means every leg already was. A prefix listing no
+ * legs throws: a lagging read must not mark a charged fee as settled.
+ */
+export async function refundAppealFeeOnce({
+  prefix,
+  userId,
+  description,
+}: {
+  prefix: string;
+  userId: number;
+  description: string;
+}): Promise<{ refunded: boolean }> {
+  const { getPrefixRefundState, refundAllLegsByPrefix } = await import(
+    '~/server/services/buzz-prefix-refund'
+  );
+  const { CHARGE_LOCKED_READ, CHARGE_LOCKED_REFUND, withChargeKeyLock } = await import(
+    '~/server/services/buzz-charge-lock'
+  );
+  const feeContext = { userId, amount: APPEAL_FEE };
+  return withChargeKeyLock(prefix, feeContext, async () => {
+    const { reversed, missing } = await getPrefixRefundState(prefix, CHARGE_LOCKED_READ);
+    if (!reversed.length && !missing.length)
+      throw new Error(`No appeal fee charge is listed under ${prefix}`);
+    if (!missing.length) return { refunded: false };
+    const { refundedLegs } = await refundAllLegsByPrefix(
+      { externalTransactionIdPrefix: prefix, description },
+      { refund: CHARGE_LOCKED_REFUND, read: CHARGE_LOCKED_READ }
+    );
+    return { refunded: refundedLegs > 0 };
+  });
+}
+
 // The failure path refunds by this prefix, so two submits in the same millisecond must not share it.
 const getAppealPrefix = (userId: number) =>
   `appeal-${userId}-${new Date().getTime()}-${randomUUID().slice(0, 8)}`;
-const isAppealPrefix = (prefix: string) => prefix.startsWith('appeal-');
-
-const APPEAL_FEE = 100;
 
 /**
  * The appeal fee's external id prefix for one appeal. With the client's key (a uuid, minted once per
@@ -1248,48 +1341,19 @@ export async function createEntityAppeal({
 
       if (idempotencyKey !== undefined) {
         // Charged once per appeal across the user's retries, then recorded once under the key's
-        // lock; see chargeByPrefix and recordKeyedCharge. Imported here, not at the top: this
-        // module is in the image.service import cycle, and a static import pulls them into it.
-        const { chargeByPrefix, prefixWasRefunded } = await import(
-          '~/server/services/buzz-keyed-charge'
+        // lock. Imported here, not at the top: this module is in the image.service import cycle.
+        const { ROUTINE_REFUSAL_REFUND_ATTEMPTS } = await import(
+          '~/server/services/buzz-charge-lock'
         );
-        const {
-          CHARGE_LOCKED_READ,
-          CHARGE_LOCKED_REFUND,
-          recordKeyedCharge,
-          ROUTINE_REFUSAL_REFUND_ATTEMPTS,
-        } = await import('~/server/services/buzz-charge-lock');
         const prefix = appealFeeTransactionPrefix(userId, entityType, entityId, idempotencyKey);
-        const feeContext = { userId, amount: APPEAL_FEE };
-        await chargeByPrefix(prefix, feeContext, {
-          reusable: true,
-          expected: {
-            amount: APPEAL_FEE,
-            fromAccountId: userId,
-            fromAccountTypes: [buzzType],
-            toAccountId: 0,
-            type: TransactionType.Appeal,
-          },
-          charge: () => charge(prefix),
-          declined: () =>
-            new TRPCError({
-              code: 'BAD_REQUEST',
-              message: 'There was an error creating the appeal transaction.',
-            }),
-        });
-        return recordKeyedCharge(prefix, feeContext, {
+        return chargeAndRecordAppealFee({
+          prefix,
+          userId,
+          buzzType,
+          description: `Appeal fee for ${entityType} ${entityId}`,
           findRecorded: (tx) =>
             tx.appeal.findFirst({ where: { userId, buzzTransactionId: prefix } }),
-          isRefunded: () => prefixWasRefunded(prefix, feeContext, CHARGE_LOCKED_READ),
           record: (tx) => writeAppeal(tx, prefix),
-          refund: () =>
-            refundMultiAccountTransaction(
-              {
-                externalTransactionIdPrefix: prefix,
-                description: `Refund appeal fee for ${entityType} ${entityId}`,
-              },
-              CHARGE_LOCKED_REFUND
-            ),
           // Lost the race on the one-Pending-appeal-per-entity index to a concurrent submit.
           recordFailed: (error) =>
             isPrismaUniqueViolation(error)

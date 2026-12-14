@@ -1,5 +1,18 @@
-import { Button, Center, Chip, Group, Loader, Stack, Text, Title } from '@mantine/core';
-import { IconChevronLeft, IconPencil } from '@tabler/icons-react';
+import {
+  Button,
+  Center,
+  Chip,
+  CloseButton,
+  Group,
+  Loader,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+} from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
+import { IconChevronLeft, IconPencil, IconSearch } from '@tabler/icons-react';
+import { useState } from 'react';
 import { FolderPrivacyBadges } from '~/components/Profile/Folders/FolderPrivacyBadges';
 import { useRouter } from 'next/router';
 import { NotFound } from '~/components/AppLayout/NotFound';
@@ -27,6 +40,7 @@ import { openFolderEditModal } from '~/components/Dialog/triggers/folder-edit';
 import { folderUrl } from '~/components/Profile/Folders/folder.utils';
 import { folderPreviewLimit } from '~/components/Profile/Folders/folder-preview';
 import { FolderPreviewGroup } from '~/components/Profile/Folders/FolderPreviewGroup';
+import { FolderSearchResults } from '~/components/Profile/Folders/FolderSearchResults';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
 import { constants } from '~/server/common/constants';
 import { ArticleSort, ImageSort, ModelSort, PostSort } from '~/server/common/enums';
@@ -51,6 +65,8 @@ export const getServerSideProps = createServerSideProps({
   },
 });
 
+// Folder search covers these types; posts aren't searchable yet.
+type ItemType = 'Model' | 'Image' | 'Article';
 type View = 'all' | 'models' | 'images' | 'articles' | 'posts';
 const views: {
   value: View;
@@ -76,6 +92,9 @@ function UserFolderPage() {
       { shallow: true, scroll: false }
     );
 
+  const [search, setSearch] = useState('');
+  const [query] = useDebouncedValue(search.trim(), 300);
+
   const { data: user, isLoading } = trpc.userProfile.get.useQuery(
     { username },
     { enabled: !!username }
@@ -100,6 +119,9 @@ function UserFolderPage() {
   if (!user || !folder) return <NotFound />;
 
   const profileUser = { id: user.id, username: user.username ?? username };
+  const viewCount = views.find((v) => v.value === view)?.count ?? 'total';
+  const searchTypes: ItemType[] =
+    viewCount === 'total' ? ['Model', 'Image', 'Article'] : viewCount === 'Post' ? [] : [viewCount];
 
   return (
     <Stack gap="md" py="md">
@@ -139,20 +161,38 @@ function UserFolderPage() {
         </Group>
       )}
 
-      <Group gap="xs">
-        {views
-          .filter((v) => v.value === 'all' || folder.counts[v.count] > 0)
-          .map((v) => (
-            <Chip
-              key={v.value}
-              checked={view === v.value}
-              onChange={() => setView(v.value)}
-              variant="outline"
-              radius="md"
-            >
-              {v.label} {folder.counts[v.count]}
-            </Chip>
-          ))}
+      <Group gap="xs" justify="space-between">
+        <Group gap="xs">
+          {views
+            .filter((v) => v.value === 'all' || folder.counts[v.count] > 0)
+            .map((v) => (
+              <Chip
+                key={v.value}
+                checked={view === v.value}
+                onChange={() => setView(v.value)}
+                variant="outline"
+                radius="md"
+              >
+                {v.label} {folder.counts[v.count]}
+              </Chip>
+            ))}
+        </Group>
+        {folder.counts.total > 0 && (
+          <TextInput
+            className="w-full sm:w-64"
+            radius="xl"
+            placeholder="Search this folder"
+            aria-label="Search this folder"
+            leftSection={<IconSearch size={16} />}
+            rightSection={
+              search ? (
+                <CloseButton size="sm" aria-label="Clear search" onClick={() => setSearch('')} />
+              ) : null
+            }
+            value={search}
+            onChange={(event) => setSearch(event.currentTarget.value)}
+          />
+        )}
       </Group>
 
       {folder.counts.total === 0 ? (
@@ -163,7 +203,14 @@ function UserFolderPage() {
         </Text>
       ) : (
         <IsClient>
-          {view === 'all' ? (
+          {query ? (
+            <FolderSearchResults
+              folderId={folder.id}
+              query={query}
+              types={searchTypes}
+              counts={folder.counts}
+            />
+          ) : view === 'all' ? (
             <AllView folderId={folder.id} counts={folder.counts} onSeeAll={setView} />
           ) : (
             <MasonryProvider columnWidth={constants.cardSizes.model}>

@@ -92,6 +92,22 @@ describe('resolveAppDataInit', () => {
       { ...ALL_HOLD, manifest: READ_HOOKED_MANIFEST },
       deps(),
     ],
+    [
+      '🔴 the approved manifest declares a keyedBy "author" collection (the service has no author keys)',
+      {
+        ...ALL_HOLD,
+        manifest: {
+          ...UNHOOKED_MANIFEST,
+          storage: {
+            collections: {
+              ...UNHOOKED_MANIFEST.storage.collections,
+              clips: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: true },
+            },
+          },
+        },
+      },
+      deps(),
+    ],
   ];
   it.each(flippedAlone)('%s: the key is ABSENT', async (_name, input, d) => {
     const out = await resolveAppDataInit(input, d);
@@ -185,6 +201,36 @@ describe('resolveAppDataInit: imported source collections', () => {
     expect(out).toEqual({});
   });
 
+  const AUTHOR_SOURCE = {
+    ...UNHOOKED_MANIFEST,
+    storage: {
+      collections: {
+        ...UNHOOKED_MANIFEST.storage.collections,
+        clips: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: true },
+      },
+    },
+  };
+
+  it('🔴 an imported collection that is keyedBy "author" in its source: the key is ABSENT', async () => {
+    const d = depsWith({ [SOURCE]: AUTHOR_SOURCE });
+    expect(
+      await resolveAppDataInit(
+        importing([{ from: SOURCE, collections: ['clips'], access: 'readwrite' }]),
+        d
+      )
+    ).toEqual({});
+  });
+
+  it('an author-keyed source collection that is NOT imported: { url, slug }', async () => {
+    const d = depsWith({ [SOURCE]: AUTHOR_SOURCE });
+    expect(
+      await resolveAppDataInit(
+        importing([{ from: SOURCE, collections: ['notes'], access: 'read' }]),
+        d
+      )
+    ).toEqual({ appData: { url: URL_OK, slug: BLOCK_ID } });
+  });
+
   it('a hooked source whose hooked collection is NOT imported: { url, slug }', async () => {
     const d = depsWith({ [SOURCE]: READ_HOOKED_MANIFEST });
     expect(
@@ -225,6 +271,11 @@ describe('resolveAppDataInit: imported source collections', () => {
 
   it('an import entry whose collections are not a list: any readHook of that source counts', async () => {
     const d = depsWith({ [SOURCE]: READ_HOOKED_MANIFEST });
+    expect(await resolveAppDataInit(importing([{ from: SOURCE, access: 'read' }]), d)).toEqual({});
+  });
+
+  it('🔴 an import entry whose collections are not a list: an author-keyed source counts', async () => {
+    const d = depsWith({ [SOURCE]: AUTHOR_SOURCE });
     expect(await resolveAppDataInit(importing([{ from: SOURCE, access: 'read' }]), d)).toEqual({});
   });
 

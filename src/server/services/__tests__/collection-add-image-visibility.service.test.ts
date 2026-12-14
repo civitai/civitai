@@ -1,7 +1,10 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@prisma/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as ImageVisibility from '~/server/services/image-visibility.service';
 import type * as SearchIndex from '~/server/search-index';
 import type * as HomeBlockCache from '~/server/services/home-block-cache.service';
@@ -59,7 +62,17 @@ beforeAll(async () => {
       "rejectionReason" "CollectionItemRejectionReason", "rejectionDetail" text
     );
     CREATE UNIQUE INDEX ON "CollectionItem" ("collectionId", "imageId") WHERE "imageId" IS NOT NULL;
+    CREATE TABLE "Challenge" (id int PRIMARY KEY, "prizePool" int NOT NULL DEFAULT 0);
   `);
+  await withheld.db.exec(
+    readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../../packages/civitai-db-schema/prisma/migrations/20280113120000_challenge_entry_fee/migration.sql'
+      ),
+      'utf8'
+    )
+  );
 }, 60_000);
 
 vi.mock('~/server/services/image-visibility.service', async (importOriginal) => ({
@@ -67,6 +80,7 @@ vi.mock('~/server/services/image-visibility.service', async (importOriginal) => 
   assertImagesVisibleToViewer: assertVisible,
 }));
 const { createNotification } = vi.hoisted(() => ({ createNotification: vi.fn() }));
+const buzzFetch = vi.fn();
 vi.mock('~/server/services/notification.service', () => ({ createNotification }));
 vi.mock('~/server/search-index', async (importOriginal) => ({
   ...(await importOriginal<typeof SearchIndex>()),
@@ -530,6 +544,319 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
       await expect(modSave(true)).resolves.toBe('added');
       expect(await entries()).toHaveLength(1);
     });
+
+    // civitai/civitai#11969
+    describe('to a user challenge with an entry fee', () => {
+      // The Buzz service is reached over HTTP. A charge either throws before committing
+      // ('throw'), commits its legs and then throws ('commit-then-throw', as a gateway timeout
+      // can), is refused for lack of funds ('refuse'), or succeeds ('ok'). A ledger read finds
+      // each leg once a charge has committed it.
+      type Charge = 'throw' | 'commit-then-throw' | 'refuse' | 'ok';
+      // `next` overrides `charge` for the next batches, one entry per batch.
+      let buzz: { charge: Charge; next: Charge[]; ledger: Map<string, unknown> };
+      const prizePool = async () =>
+        (await withheld.db.query<{ prizePool: number }>(`SELECT "prizePool" FROM "Challenge"`))
+          .rows[0].prizePool;
+      let entriesAtCharge: number[];
+      const charges = () =>
+        buzzFetch.mock.calls.filter(([, init]) => (init?.method ?? 'GET').toUpperCase() !== 'GET')
+          .length;
+      beforeEach(async () => {
+        const contest = { ...collectionRow, mode: 'Contest' };
+        mockDbRead.collection.findMany.mockResolvedValue([contest]);
+        mockDbRead.collection.findUnique.mockResolvedValue(contest);
+        mockDbRead.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
+          strings.join('').includes('"CommentV3"')
+            ? []
+            : [
+                {
+                  id: COLLECTION_ID,
+                  read: 'Public',
+                  write: 'Public',
+                  userId: OWNER_ID,
+                  type: 'Image',
+                  mode: 'Contest',
+                  contributorPermissions: null,
+                  collaborationDisabledAt: null,
+                },
+              ]) as never);
+        mockDbRead.image.findMany.mockResolvedValue([]);
+        // A retry reads the entry an earlier save left, as the primary would.
+        mockDbRead.collectionItem.findMany.mockImplementation(
+          (async () =>
+            (
+              await withheld.db.query(
+                `SELECT id, "collectionId", "tagId", "addedById", NULL AS note FROM "CollectionItem" WHERE "imageId" = $1`,
+                [TARGET]
+              )
+            ).rows) as never
+        );
+        mockDbWrite.challenge.findFirst.mockResolvedValue({
+          id: 5,
+          createdById: OWNER_ID,
+          status: 'Active',
+          entryFee: 10,
+          buzzType: 'yellow',
+        } as never);
+        buzz = { charge: 'throw', next: [], ledger: new Map() };
+        entriesAtCharge = [];
+        await withheld.db.exec(`
+          DELETE FROM "ChallengeEntryFee";
+          DELETE FROM "Challenge";
+          INSERT INTO "Challenge" (id) VALUES (5);
+        `);
+        vi.stubGlobal('fetch', buzzFetch);
+        buzzFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+          const isRead = (init?.method ?? 'GET').toUpperCase() === 'GET';
+          if (isRead && String(url).includes('/transactions/')) {
+            const leg = decodeURIComponent(String(url).split('/transactions/')[1]);
+            return buzz.ledger.has(leg)
+              ? new Response(
+                  JSON.stringify({
+                    date: '2026-12-08T00:00:00Z',
+                    type: 'Purchase',
+                    fromAccountId: MOD,
+                    toAccountId: 0,
+                    fromAccountType: 'yellow',
+                    toAccountType: 'yellow',
+                    amount: 10,
+                    details: buzz.ledger.get(leg),
+                  }),
+                  { status: 200 }
+                )
+              : new Response(null, { status: 404 });
+          }
+          entriesAtCharge.push((await entries()).length);
+          const charge = buzz.next.shift() ?? buzz.charge;
+          if (charge === 'throw') throw new Error('buzz unavailable');
+          const sent = JSON.parse(String(init?.body)) as {
+            externalTransactionId: string;
+            details?: unknown;
+          }[];
+          const commit = () =>
+            sent.forEach((t) => buzz.ledger.set(t.externalTransactionId, t.details));
+          if (charge === 'commit-then-throw') {
+            commit();
+            throw new Error('buzz unavailable');
+          }
+          if (charge === 'ok') commit();
+          // The batch endpoint leaves a refused leg out of both arrays.
+          const transactions = charge === 'ok' ? sent.map((_, i) => ({ id: `t${i}` })) : [];
+          return new Response(JSON.stringify({ transactions, conflicts: [] }), { status: 200 });
+        });
+        mockDbWrite.collectionItem.deleteMany.mockImplementation((async ({
+          where,
+        }: {
+          where: { id: { in: number[] } };
+        }) => {
+          const { affectedRows } = await withheld.db.query(
+            `DELETE FROM "CollectionItem" WHERE id = ANY($1::int[])`,
+            [where.id.in]
+          );
+          return { count: affectedRows ?? 0 };
+        }) as never);
+      });
+      afterEach(async () => {
+        vi.unstubAllGlobals();
+        await withheld.db.exec(`DELETE FROM "TagsOnCollection"`);
+      });
+      const contestSave = (tagId?: number) =>
+        save({
+          imageId: TARGET,
+          collections: [{ collectionId: COLLECTION_ID, tagId }],
+          userId: MOD,
+          isModerator: true,
+          canAccessUserChallenges: true,
+        });
+
+      it('charges no fee for an entry the withheld fence left out', async () => {
+        race = { before: /INSERT INTO "CollectionItem"/, run: withholdTarget };
+        await expect(contestSave()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(buzzFetch).not.toHaveBeenCalled();
+      });
+
+      it('charges once the entry lands, and removes it when Buzz refuses the charge', async () => {
+        buzz.charge = 'refuse';
+        await expect(contestSave()).rejects.toThrow('enough Buzz');
+        expect(charges()).toBe(1);
+        expect(await entries()).toEqual([]);
+      });
+
+      it('keeps the entry a concurrent save of the same image inserted when Buzz refuses this charge', async () => {
+        buzz.charge = 'refuse';
+        race = {
+          before: /INSERT INTO "CollectionItem"/,
+          run: () =>
+            withheld.db.exec(
+              `INSERT INTO "CollectionItem" ("collectionId", "addedById", "imageId") VALUES (${COLLECTION_ID}, ${MOD}, ${TARGET})`
+            ),
+        };
+        await expect(contestSave()).rejects.toThrow('enough Buzz');
+        expect(charges()).toBe(1);
+        expect(await entries()).toHaveLength(1);
+      });
+
+      it('removes its entry and fails the save when the charge throws, and a retry charges it', async () => {
+        await expect(contestSave()).rejects.toThrow('buzz unavailable');
+        expect(await entries()).toEqual([]);
+        buzz.charge = 'ok';
+        await expect(contestSave()).resolves.toBe('added');
+        expect(await entries()).toHaveLength(1);
+        expect(buzz.ledger.size).toBe(1);
+      });
+
+      describe('with a tag', () => {
+        // The tag was a category tag when the save read the collection.
+        beforeEach(() => {
+          const contest = {
+            ...collectionRow,
+            mode: 'Contest',
+            tags: [{ tag: { id: 77, name: 'cat' }, filterableOnly: false }],
+          };
+          mockDbRead.collection.findMany.mockResolvedValue([contest]);
+          mockDbRead.collection.findUnique.mockResolvedValue(contest);
+          buzz.charge = 'ok';
+        });
+
+        it('charges nothing for an entry the write drops for its tag', async () => {
+          // ...and is a system tag by the time it writes, so the write leaves the entry out. What
+          // the save answers then is not settled (today 'added', though nothing was written).
+          await withheld.db.exec(
+            `INSERT INTO "TagsOnCollection" VALUES (${COLLECTION_ID}, 77, true)`
+          );
+          await contestSave(77).catch(() => undefined);
+          expect(await entries()).toEqual([]);
+          expect(charges()).toBe(0);
+        });
+
+        it('inserts and charges once when the tag is still writable (control)', async () => {
+          await withheld.db.exec(
+            `INSERT INTO "TagsOnCollection" VALUES (${COLLECTION_ID}, 77, false)`
+          );
+          await expect(contestSave(77)).resolves.toBe('added');
+          expect(await entries()).toMatchObject([{ imageId: TARGET, tagId: 77 }]);
+          expect(charges()).toBe(1);
+        });
+      });
+
+      it('charges both legs of a fee above the house cut, each after the entry landed', async () => {
+        mockDbWrite.challenge.findFirst.mockResolvedValue({
+          id: 5,
+          createdById: OWNER_ID,
+          status: 'Active',
+          entryFee: 50,
+          buzzType: 'yellow',
+        } as never);
+        buzz.charge = 'ok';
+        await expect(contestSave()).resolves.toBe('added');
+        expect(entriesAtCharge).toEqual([1, 1]);
+        // 50 splits into the 25 house cut and 25 for the pool.
+        expect(await prizePool()).toBe(25);
+      });
+
+      it('re-adds an entry whose charge committed and then threw, without charging it again', async () => {
+        buzz.charge = 'commit-then-throw';
+        await expect(contestSave()).rejects.toThrow('buzz unavailable');
+        expect(await entries()).toEqual([]);
+        buzz.charge = 'ok';
+        await expect(contestSave()).resolves.toBe('added');
+        expect(charges()).toBe(1);
+        expect(await entries()).toHaveLength(1);
+      });
+
+      it('logs the challenge a thrown charge was for', async () => {
+        buzz.charge = 'commit-then-throw';
+        await expect(contestSave()).rejects.toThrow('buzz unavailable');
+        expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: 'contest-entry-fee-unverified',
+            payload: expect.objectContaining({ challengeId: 5, imageId: TARGET }),
+          })
+        );
+      });
+
+      it('grows the prize pool once when a pool leg committed before the charge threw', async () => {
+        mockDbWrite.challenge.findFirst.mockResolvedValue({
+          id: 5,
+          createdById: OWNER_ID,
+          status: 'Active',
+          entryFee: 50,
+          buzzType: 'yellow',
+        } as never);
+        buzz.next = ['ok', 'commit-then-throw'];
+        await expect(contestSave()).rejects.toThrow('buzz unavailable');
+        buzz.charge = 'ok';
+        await expect(contestSave()).resolves.toBe('added');
+        await expect(contestSave()).resolves.toBe('added');
+        // 50 splits into the 25 house cut and 25 for the pool.
+        expect(await prizePool()).toBe(25);
+      });
+
+      it('never answers added for an entry a concurrent save then removes', async () => {
+        // Save B reads no entry, and save A inserts one before B writes, so B's write finds it
+        // there and B pays for it. A's charge hangs until B has answered, then throws.
+        buzz.charge = 'ok';
+        let saveBSettled!: () => void;
+        const saveBDone = new Promise<void>((r) => (saveBSettled = r));
+        const charge = buzzFetch.getMockImplementation()!;
+        let posts = 0;
+        buzzFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+          if ((init?.method ?? 'GET').toUpperCase() === 'GET') return charge(url, init);
+          if (++posts > 1) return charge(url, init);
+          await Promise.race([saveBDone, new Promise((r) => setTimeout(r, 2_000))]);
+          throw new Error('buzz unavailable');
+        });
+        let saveA: Promise<unknown> = Promise.resolve();
+        race = {
+          before: /INSERT INTO "CollectionItem"/,
+          run: async () => {
+            race = null;
+            saveA = contestSave();
+            saveA.catch(() => undefined);
+            await vi.waitFor(async () => expect(await entries()).toHaveLength(1));
+          },
+        };
+        const saveB = contestSave().finally(saveBSettled);
+        await expect(saveB).resolves.toBe('added');
+        await expect(saveA).rejects.toThrow('buzz unavailable');
+        expect(posts).toBe(2);
+        expect(await entries()).toHaveLength(1);
+      });
+
+      it('fails a save whose entry a concurrent rollback removed before it recorded payment', async () => {
+        // As above, but A's charge throws and A rolls back while B's charge is still in flight,
+        // so B pays for an entry that is already gone.
+        buzz.charge = 'ok';
+        const charge = buzzFetch.getMockImplementation()!;
+        let saveA: Promise<unknown> = Promise.resolve();
+        let bCharging!: () => void;
+        const bReachedCharge = new Promise<void>((r) => (bCharging = r));
+        let posts = 0;
+        buzzFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+          if ((init?.method ?? 'GET').toUpperCase() === 'GET') return charge(url, init);
+          if (++posts === 1) {
+            await Promise.race([bReachedCharge, new Promise((r) => setTimeout(r, 2_000))]);
+            throw new Error('buzz unavailable');
+          }
+          bCharging();
+          await saveA.catch(() => undefined);
+          return charge(url, init);
+        });
+        race = {
+          before: /INSERT INTO "CollectionItem"/,
+          run: async () => {
+            race = null;
+            saveA = contestSave();
+            saveA.catch(() => undefined);
+            await vi.waitFor(async () => expect(await entries()).toHaveLength(1));
+          },
+        };
+        await expect(contestSave()).rejects.toMatchObject({ code: 'CONFLICT' });
+        await expect(saveA).rejects.toThrow('buzz unavailable');
+        expect(posts).toBe(2);
+        expect(await entries()).toEqual([]);
+      });
+    });
   });
 
   describe('bulkSaveItems', () => {
@@ -565,6 +892,53 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
         `INSERT INTO "CollectionItem" ("collectionId", "addedById", "imageId") VALUES (${COLLECTION_ID}, ${MOD}, ${CLEAN})`
       );
       await expect(modBulk([CLEAN, TARGET])).resolves.toEqual({ count: 1, imageIds: [TARGET] });
+    });
+
+    it('rolls back an unpaid entry when the fee charge throws, and keeps one recorded as paid', async () => {
+      const contest = { ...collectionRow, mode: 'Contest' };
+      mockDbRead.collection.findUnique.mockResolvedValue(contest);
+      mockDbRead.collection.findMany.mockResolvedValue([contest]);
+      mockDbWrite.challenge.findFirst.mockResolvedValue({
+        id: 5,
+        createdById: OWNER_ID,
+        status: 'Active',
+        entryFee: 10,
+        buzzType: 'yellow',
+      } as never);
+      // A concurrent save of CLEAN has already paid for it.
+      await withheld.db.exec(`
+        DELETE FROM "ChallengeEntryFee";
+        DELETE FROM "Challenge";
+        INSERT INTO "Challenge" (id) VALUES (5);
+        INSERT INTO "ChallengeEntryFee" ("challengeId", "imageId", "collectionId", "userId")
+        VALUES (5, ${CLEAN}, ${COLLECTION_ID}, ${MOD});
+      `);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          if ((init?.method ?? 'GET').toUpperCase() === 'GET')
+            return new Response(null, { status: 404 });
+          throw new Error('buzz unavailable');
+        })
+      );
+      try {
+        await expect(
+          bulkSaveItems({
+            input: {
+              collectionId: COLLECTION_ID,
+              imageIds: [CLEAN, TARGET],
+              userId: MOD,
+              isModerator: true,
+              canAccessUserChallenges: true,
+            } as never,
+            permissions: { collectionId: COLLECTION_ID, write: true, manage: true } as never,
+          })
+        ).rejects.toThrow('buzz unavailable');
+        expect((await entries()).map((e) => e.imageId)).toEqual([CLEAN]);
+      } finally {
+        vi.unstubAllGlobals();
+        await withheld.db.exec(`DELETE FROM "ChallengeEntryFee"`);
+      }
     });
   });
 
@@ -634,7 +1008,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
   });
 
   describe('upsertCollection with a first image', () => {
-    const modCreate = () =>
+    const modCreate = (csamReview = false) =>
       upsertCollection({
         input: {
           name: 'Mine',
@@ -644,6 +1018,7 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
           userId: MOD,
           isModerator: true,
           ownerView: true,
+          csamReview,
         },
       } as never);
 
@@ -657,12 +1032,16 @@ describe("a moderator's ACCEPTED write when the image is withheld after the chec
 
     it('creates it when nothing is withheld (control)', async () => {
       mockDbWrite.collection.create.mockResolvedValue({ id: 77, userId: MOD } as never);
-      const error = await modCreate().then(
-        () => null,
-        (e: unknown) => e
-      );
-      expect(error).not.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(modCreate()).resolves.toMatchObject({ id: 77 });
       expect(mockDbWrite.collection.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('creates it for a moderator with the grant', async () => {
+      mockDbWrite.collection.create.mockImplementation((async () => {
+        await withholdTarget();
+        return { id: 77, userId: MOD };
+      }) as never);
+      await expect(modCreate(true)).resolves.toMatchObject({ id: 77 });
     });
   });
 });

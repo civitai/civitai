@@ -1,4 +1,6 @@
+import { logToAxiom } from '~/server/logging/client';
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
+import { readTorchPickleTensors } from '~/server/utils/torch-pickle';
 import type {
   RetryMarker,
   StoredTensorSummary,
@@ -12,11 +14,12 @@ import type {
   ModelTensorSummary,
 } from '~/utils/model-tensor-metadata';
 import {
-  inferTensorMetadataFormat,
+  analyzeModelTensors,
   isTransientTensorReadError,
   ModelFileFetchError,
   parseModelTensorMetadata,
   storesTensorSummary,
+  summaryFormat,
 } from '~/utils/model-tensor-metadata';
 
 // Kept apart from tensor-metadata.service, which the badge endpoint loads: resolving a download
@@ -41,6 +44,7 @@ export type TensorSummaryFile = {
   url: string;
   name: string;
   metadata: unknown;
+  modelType: string | null;
   sizeKB: number;
   dataPurged: boolean;
   replacedAt: Date | null;
@@ -52,10 +56,7 @@ export type TensorSummaryFile = {
  * the host or the file was at fault (`isTransientTensorReadError`).
  */
 export async function readTensorSummary(file: TensorSummaryFile): Promise<ModelTensorSummary> {
-  const format = inferTensorMetadataFormat({
-    name: file.name,
-    metadata: file.metadata as BasicFileMetadata | null,
-  });
+  const format = fileSummaryFormat(file);
   if (!format) throw new Error('unsupported format');
   if (file.dataPurged || file.replacedAt) throw new Error('file no longer stored');
 
@@ -68,8 +69,27 @@ export async function readTensorSummary(file: TensorSummaryFile): Promise<ModelT
   } catch (error) {
     throw resolveFailure(error);
   }
-  return readHeaderSummary({ url, format, sizeKB: file.sizeKB });
+  const summary = await readHeaderSummary({ url, format, sizeKB: file.sizeKB });
+  if (format === 'PickleTensor')
+    logToAxiom({
+      type: 'info',
+      name: 'tensor-summary-pickle',
+      message: 'pickle upscaler read',
+      fileId: file.id,
+      payload: {
+        upscalerArchitecture: summary.upscalerArchitecture ?? null,
+        precision: summary.precision,
+      },
+    });
+  return summary;
 }
+
+const fileSummaryFormat = (file: TensorSummaryFile) =>
+  summaryFormat({
+    modelType: file.modelType,
+    name: file.name,
+    metadata: file.metadata as BasicFileMetadata | null,
+  });
 
 /** Only a resolver that says the bytes are gone is final; anything else may answer next time. */
 export function resolveFailure(error: unknown) {
@@ -89,16 +109,25 @@ export async function readHeaderSummary({
   sizeKB: number;
   fetchImpl?: FetchLike;
 }): Promise<ModelTensorSummary> {
-  const { tensors, ...summary } = await parseModelTensorMetadata({
-    url,
-    format,
-    fileSizeBytes: sizeKB * 1024,
-    // Always estimated: the model's type can change after this read, so the tensor-metadata
-    // endpoint decides per request whether to show it.
-    estimateVram: true,
-    signal: fetchTimeoutSignal(READ_TIMEOUT_MS),
-    fetchImpl,
-  });
+  const signal = fetchTimeoutSignal(READ_TIMEOUT_MS);
+  const { tensors, ...summary } =
+    format === 'PickleTensor'
+      ? analyzeModelTensors(
+          format,
+          await readTorchPickleTensors({ url, signal, fetchImpl }),
+          // The tensor viewer never shows a pickle.
+          { estimateVram: false }
+        )
+      : await parseModelTensorMetadata({
+          url,
+          format,
+          fileSizeBytes: sizeKB * 1024,
+          // Always estimated: the model's type can change after this read, so the tensor-metadata
+          // endpoint decides per request whether to show it.
+          estimateVram: true,
+          signal,
+          fetchImpl,
+        });
   if (JSON.stringify(summary).length > MAX_SUMMARY_BYTES)
     throw new Error('header summary too large');
   return summary;
@@ -131,16 +160,12 @@ export function hostFailure(error: unknown, previous: unknown): TensorSummaryFai
  * or when a replaced file is restored. A retry marker goes on first, so a read cut short (a host
  * failure, or the process stopping) leaves the file for the fill job to retry.
  */
-export async function fillTensorSummary(
-  file: TensorSummaryFile & { type: string; modelType: string | null }
-) {
-  const format = inferTensorMetadataFormat({
-    name: file.name,
-    metadata: file.metadata as BasicFileMetadata | null,
-  });
+export async function fillTensorSummary(file: TensorSummaryFile & { type: string }) {
+  const format = fileSummaryFormat(file);
   if (!storesTensorSummary({ modelType: file.modelType, fileType: file.type, format })) return;
 
-  const busy = inlineReads >= MAX_INLINE_READS;
+  // A pickle is never parsed inline (scan webhook or restore); only the fill job reads it.
+  const busy = inlineReads >= MAX_INLINE_READS || format === 'PickleTensor';
   const pending: StoredTensorSummary | null = await storeTensorSummary(file, {
     error: 'not read yet',
     retryable: true,

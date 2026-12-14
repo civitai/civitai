@@ -14,6 +14,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * The submit replies are covered in `blocks.router.workflow.test.ts` (that suite carries
  * the submit path's mocks). The estimate is a whatIf and has no output to restrict.
  *
+ * The batch publish (`items`) is here too, for its mocks: every workflow's guards run before
+ * any output is fetched, so one bad item refuses the batch.
+ *
  * Mock strategy copied from `blocks.router.workflowScope.test.ts`.
  */
 
@@ -89,13 +92,20 @@ vi.mock('~/server/services/blocks/user-app-surface.service', () => ({
 }));
 vi.mock('~/server/services/user.service', () => ({ getUserById: mockGetUserById }));
 /** The media-serve flag, off unless a test turns it on. */
-const servingFlag = vi.hoisted(() => ({ on: false }));
-vi.mock('~/server/flipt/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof FliptClient>()),
-  ensureFliptInitialized: async () => undefined,
-  isFliptSync: (flag: string) =>
-    flag === 'app-blocks-workflow-media-serve' ? servingFlag.on : false,
-}));
+const servingFlag = vi.hoisted(() => ({ on: false, brake: true }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const orig = await importOriginal<typeof FliptClient>();
+  return {
+    ...orig,
+    ensureFliptInitialized: async () => undefined,
+    readFliptBoolean: ((flag, ...rest) =>
+      flag === orig.FLIPT_FEATURE_FLAGS.APP_BLOCKS_IMPERSONATION
+        ? Promise.resolve(servingFlag.brake)
+        : orig.readFliptBoolean(flag, ...rest)) as typeof orig.readFliptBoolean,
+    isFliptSync: (flag: string) =>
+      flag === 'app-blocks-workflow-media-serve' ? servingFlag.on : false,
+  };
+});
 vi.mock('~/server/auth/session-client', () => ({
   sessionClient: { getSessionUserById: (...args: unknown[]) => mockGetSessionUser(...args) },
 }));
@@ -122,6 +132,10 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+
+/** Every read names an available output's kind (all images here). */
+const withImageKind = (outputs: readonly object[]) =>
+  outputs.map((output) => ('url' in output ? { ...output, kind: 'image' } : output));
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 
 redisMock.redis.set.mockImplementation(async () => undefined);
@@ -298,7 +312,7 @@ describe.each(CASES)('restricted outputs never reach %s', (_label, maxBrowsingLe
   it('pollWorkflow and cancelWorkflow: outputs keeps the position; imageUrls drops it', async () => {
     for (const procedure of ['pollWorkflow', 'cancelWorkflow'] as const) {
       const { snapshot } = await READS[procedure]();
-      expect(snapshot.outputs).toStrictEqual(EXPECTED_OUTPUTS);
+      expect(snapshot.outputs).toStrictEqual(withImageKind(EXPECTED_OUTPUTS));
       expect(snapshot.imageUrls).toStrictEqual([OK_A, OK_B]);
     }
   });
@@ -308,7 +322,7 @@ describe.each(CASES)('restricted outputs never reach %s', (_label, maxBrowsingLe
     const canceled = (await READS.cancelAppWorkflow()).workflow;
     for (const workflow of [listed, canceled]) {
       expect(workflow.images.map((i) => i.url)).toStrictEqual([OK_A, OK_B]);
-      expect(workflow.outputs).toStrictEqual(EXPECTED_OUTPUTS);
+      expect(workflow.outputs).toStrictEqual(withImageKind(EXPECTED_OUTPUTS));
     }
   });
 
@@ -415,9 +429,9 @@ describe('🔴 F1 — an output still being rated is held, and naming it is refu
   it('pollWorkflow holds it: no url, ratingPending set', async () => {
     const { snapshot } = await READS.pollWorkflow();
     expect(snapshot.outputs).toStrictEqual([
-      { url: OK_A, nsfwLevel: 'pg' },
+      { url: OK_A, nsfwLevel: 'pg', kind: 'image' },
       { pending: true },
-      { url: OK_B, nsfwLevel: 'pg13' },
+      { url: OK_B, nsfwLevel: 'pg13', kind: 'image' },
     ]);
     expect(snapshot.ratingPending).toBe(true);
     // The orchestrator says succeeded; an app is told processing, so an old SDK keeps polling.
@@ -494,9 +508,9 @@ describe('CONTROL: the same workflow, mature content allowed', () => {
     const { snapshot } = await READS.pollWorkflow();
     expect(snapshot.imageUrls).toStrictEqual([OK_A, SECRET, OK_B]);
     expect(snapshot.outputs).toStrictEqual([
-      { url: OK_A, nsfwLevel: 'pg' },
-      { url: SECRET, nsfwLevel: 'r' },
-      { url: OK_B, nsfwLevel: 'pg13' },
+      { url: OK_A, nsfwLevel: 'pg', kind: 'image' },
+      { url: SECRET, nsfwLevel: 'r', kind: 'image' },
+      { url: OK_B, nsfwLevel: 'pg13', kind: 'image' },
     ]);
   });
 });
@@ -556,7 +570,7 @@ describe("🔴 every read and publish judges outputs at the viewer's own level",
     it('pollWorkflow and cancelWorkflow', async () => {
       for (const procedure of ['pollWorkflow', 'cancelWorkflow'] as const) {
         const { snapshot } = await READS[procedure]();
-        expect(snapshot.outputs).toStrictEqual(expected);
+        expect(snapshot.outputs).toStrictEqual(withImageKind(expected));
         expect(snapshot.imageUrls).toStrictEqual(urls);
       }
     });
@@ -565,7 +579,7 @@ describe("🔴 every read and publish judges outputs at the viewer's own level",
       const listed = (await READS.queryAppWorkflows()).workflows[0];
       const canceled = (await READS.cancelAppWorkflow()).workflow;
       for (const workflow of [listed, canceled]) {
-        expect(workflow.outputs).toStrictEqual(expected);
+        expect(workflow.outputs).toStrictEqual(withImageKind(expected));
         expect(workflow.images.map((i) => i.url)).toStrictEqual(urls);
       }
     });
@@ -669,5 +683,295 @@ describe('🔴 serving on: publish refuses what the poll restricts', () => {
     servingFlag.on = false;
     await publish([2]);
     expect(fetched()).toStrictEqual([OK_B]);
+  });
+});
+
+const WF_A = `${VIEWER}-20261114120000001`;
+const WF_B = `${VIEWER}-20261114120000002`;
+const url = (workflowId: string, i: number) => `https://blobs.example.test/${workflowId}-${i}.mp4`;
+
+/**
+ * A finished workflow of this app with `count` usable outputs. `restrictedAt` rates that
+ * position R on a workflow that does not allow mature content, so it is restricted.
+ */
+function batchWorkflow(
+  id: string,
+  { count = 2, restrictedAt }: { count?: number; restrictedAt?: number } = {}
+) {
+  return {
+    id,
+    status: 'succeeded',
+    createdAt: '2026-11-14T12:00:00.000Z',
+    cost: { total: 17 },
+    allowMatureContent: false,
+    tags: ['civitai', 'app-block', APP_TAG],
+    steps: [
+      {
+        $type: 'customComfy',
+        name: 'block-custom-comfy',
+        status: 'succeeded',
+        output: {
+          blobs: Array.from({ length: count }, (_, i) => ({
+            id: `${id}-${i}`,
+            type: 'video',
+            url: url(id, i),
+            available: true,
+            nsfwLevel: i === restrictedAt ? 'r' : 'pg',
+          })),
+        },
+      },
+    ],
+  };
+}
+
+const batchImageIds: Record<string, number> = {
+  [url(WF_A, 0)]: 101,
+  [url(WF_A, 1)]: 102,
+  [url(WF_B, 0)]: 201,
+  [url(WF_B, 1)]: 202,
+};
+const publish = (input: Record<string, unknown>) =>
+  caller({ id: VIEWER }).publishGenerationOutputs({ blockToken: 'tok', ...input } as never);
+
+describe('publishGenerationOutputs with items: several workflows under one consent', () => {
+  beforeEach(() => {
+    mockVerifyBlockToken.mockResolvedValue(validClaims());
+    mockGetWorkflow.mockImplementation(async ({ path }: { path: { workflowId: string } }) =>
+      batchWorkflow(path.workflowId)
+    );
+    // Each output's image id is derived from its url, so a result can be checked by position.
+    mockPersistBlockWorkflowOutputImage.mockImplementation(
+      async ({ imageUrl }: { imageUrl: string }) => ({ imageId: batchImageIds[imageUrl] })
+    );
+  });
+
+  it("publishes every workflow's outputs and maps each output to its image, in request order", async () => {
+    const result = await publish({
+      items: [
+        { workflowId: WF_B, imageIndexes: [1] },
+        { workflowId: WF_A, imageIndexes: [0, 1] },
+      ],
+    });
+    expect(result).toEqual({
+      imageIds: [202, 101, 102],
+      items: [
+        { workflowId: WF_B, published: [{ index: 1, imageId: 202 }], failedIndexes: [] },
+        {
+          workflowId: WF_A,
+          published: [
+            { index: 0, imageId: 101 },
+            { index: 1, imageId: 102 },
+          ],
+          failedIndexes: [],
+        },
+      ],
+    });
+    expect(mockPersistBlockWorkflowOutputImage).toHaveBeenCalledWith(
+      expect.objectContaining({ imageUrl: url(WF_B, 1), mediaType: 'video', userId: VIEWER })
+    );
+  });
+
+  it('a single workflowId still returns only imageIds', async () => {
+    await expect(publish({ workflowId: WF_A, imageIndexes: [0, 1] })).resolves.toEqual({
+      imageIds: [101, 102],
+    });
+  });
+
+  it("one workflow that is not this app's refuses the whole batch before anything is fetched", async () => {
+    // The hoisted mock is typed with no parameters; this one reads the workflow it is asked about.
+    mockBlockWorkflowOwnedByAppUser.mockImplementation(
+      (async ({ workflowId }: { workflowId: string }) => workflowId !== WF_B) as never
+    );
+    await expect(
+      publish({
+        items: [
+          { workflowId: WF_A, imageIndexes: [0, 1] },
+          { workflowId: WF_B, imageIndexes: [0, 1] },
+        ],
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: `workflow ${WF_B}: workflow is not in this app subqueue`,
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('one restricted output named in one item refuses the whole batch, nothing fetched', async () => {
+    mockGetWorkflow.mockImplementation(async ({ path }: { path: { workflowId: string } }) =>
+      batchWorkflow(path.workflowId, path.workflowId === WF_B ? { restrictedAt: 0 } : {})
+    );
+    await expect(
+      publish({
+        items: [
+          { workflowId: WF_A, imageIndexes: [0, 1] },
+          { workflowId: WF_B, imageIndexes: [0] },
+        ],
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `workflow ${WF_B}: output 0 is restricted`,
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('an output index that does not exist refuses a batch (a single publish skips it)', async () => {
+    await expect(
+      publish({ items: [{ workflowId: WF_A, imageIndexes: [0, 5] }] })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `workflow ${WF_A}: output 5 does not exist`,
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+    await expect(publish({ workflowId: WF_A, imageIndexes: [0, 5] })).resolves.toEqual({
+      imageIds: [101],
+    });
+  });
+
+  it('more than 20 outputs in total is refused, not truncated', async () => {
+    const ids = Array.from({ length: 11 }, (_, i) => `${VIEWER}-2026111412000010${i}`);
+    await expect(
+      publish({ items: ids.map((workflowId) => ({ workflowId, imageIndexes: [0, 1] })) })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'a batch publishes at most 20 outputs; this one names 22',
+    });
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('charges one rate token per workflow before reading any, then the remainder before fetching', async () => {
+    await publish({
+      items: [
+        { workflowId: WF_A, imageIndexes: [0] },
+        { workflowId: WF_B, imageIndexes: [0, 1] },
+      ],
+    });
+    const install = validClaims().blockInstanceId;
+    // 2 workflows up front, then 3 outputs - 2 already charged.
+    expect(mockCheckBlockPublishRateLimit.mock.calls).toEqual([
+      [install, 2],
+      [install, 1],
+    ]);
+    const [firstCharge] = mockCheckBlockPublishRateLimit.mock.invocationCallOrder;
+    expect(firstCharge).toBeLessThan(mockGetWorkflow.mock.invocationCallOrder[0]);
+  });
+
+  it('a single publish of a workflow with more than 20 outputs still publishes the first 20', async () => {
+    mockGetWorkflow.mockResolvedValue(batchWorkflow(WF_A, { count: 25 }));
+    await publish({ workflowId: WF_A });
+    expect(mockPersistBlockWorkflowOutputImage).toHaveBeenCalledTimes(20);
+  });
+
+  it('a refused up-front charge reads no workflow and fetches nothing', async () => {
+    mockCheckBlockPublishRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      retryAfterSeconds: 30,
+    } as never);
+    await expect(
+      publish({
+        items: [
+          { workflowId: WF_A, imageIndexes: [0, 1] },
+          { workflowId: WF_B, imageIndexes: [0, 1] },
+        ],
+      })
+    ).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+    });
+    expect(mockGetWorkflow).not.toHaveBeenCalled();
+    expect(mockPersistBlockWorkflowOutputImage).not.toHaveBeenCalled();
+  });
+
+  it('an output that fails to publish is listed in failedIndexes; the rest still publish', async () => {
+    mockPersistBlockWorkflowOutputImage.mockImplementation(
+      async ({ imageUrl }: { imageUrl: string }) => {
+        if (imageUrl === url(WF_A, 1)) throw new Error('fetch failed');
+        return { imageId: batchImageIds[imageUrl] };
+      }
+    );
+    const result = await publish({
+      items: [
+        { workflowId: WF_A, imageIndexes: [0, 1] },
+        { workflowId: WF_B, imageIndexes: [0, 1] },
+      ],
+    });
+    expect(result).toMatchObject({
+      imageIds: [101, 201, 202],
+      items: [
+        { workflowId: WF_A, published: [{ index: 0, imageId: 101 }], failedIndexes: [1] },
+        { workflowId: WF_B, failedIndexes: [] },
+      ],
+    });
+  });
+
+  it('fetches several outputs at once, never more than 4', async () => {
+    const ids = Array.from({ length: 10 }, (_, i) => `${VIEWER}-2026111412000020${i}`);
+    let inFlight = 0;
+    let most = 0;
+    mockPersistBlockWorkflowOutputImage.mockImplementation(async () => {
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return { imageId: 1 };
+    });
+    await publish({ items: ids.map((workflowId) => ({ workflowId, imageIndexes: [0, 1] })) });
+    expect(mockPersistBlockWorkflowOutputImage).toHaveBeenCalledTimes(20);
+    expect(most).toBe(4);
+  });
+
+  it.each([
+    [
+      'both workflowId and items',
+      { workflowId: WF_A, items: [{ workflowId: WF_B, imageIndexes: [0, 1] }] },
+    ],
+    ['neither', {}],
+    [
+      'imageIndexes outside the items',
+      { items: [{ workflowId: WF_A, imageIndexes: [0, 1] }], imageIndexes: [0] },
+    ],
+    [
+      'the same workflow twice',
+      {
+        items: [
+          { workflowId: WF_A, imageIndexes: [0, 1] },
+          { workflowId: WF_A, imageIndexes: [0, 1] },
+        ],
+      },
+    ],
+    ['no items', { items: [] }],
+    ['an item without imageIndexes', { items: [{ workflowId: WF_A }] }],
+    ['an item with empty imageIndexes', { items: [{ workflowId: WF_A, imageIndexes: [] }] }],
+  ])('refuses %s', async (_label, input) => {
+    await expect(publish(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockGetWorkflow).not.toHaveBeenCalled();
+  });
+});
+
+describe('publishGenerationOutputs — a staff act-as token, re-checked at use', () => {
+  const MOD = 5;
+  beforeEach(() => {
+    servingFlag.brake = true;
+    setEnv({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [VIEWER] });
+    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue({ app: { userId: VIEWER } } as never);
+    mockVerifyBlockToken.mockResolvedValue(
+      validClaims({
+        maxBrowsingLevel: sfwBrowsingLevelsFlag,
+        impersonatedBy: MOD,
+        staffActAs: true,
+        impExp: Date.now() + 600_000,
+        impId: 'i',
+      })
+    );
+  });
+  const publish = () =>
+    caller({ id: VIEWER }).publishGenerationOutputs({ blockToken: 'tok', workflowId: OWN_ID });
+
+  it('publishes with the brake on, and is refused once it is turned off', async () => {
+    await expect(publish()).resolves.toEqual({ imageIds: [701, 702] });
+    servingFlag.brake = false;
+    await expect(publish()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('staff_act_as_cap'),
+    });
+    expect(mockPersistBlockWorkflowOutputImage).toHaveBeenCalledTimes(2);
   });
 });

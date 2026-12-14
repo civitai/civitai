@@ -106,6 +106,7 @@ import {
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { formatDate as formatDateHelper } from '~/utils/date-helpers';
+import { ReleaseNotesReviewCard } from '~/components/Apps/ReleaseNotesReviewCard';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { withLiveNote } from '~/components/Apps/appListingDetailModActions';
@@ -586,6 +587,7 @@ export function OffsiteReviewModalBody({
   //     does not implement, and defaulting the approve control to the app's rating offers
   //     a value the server will silently raise past.
   const isOnsiteRepublishReview = isOnsite && (request.appListing?.revisionOfId ?? null) == null;
+  const hasReleaseNotes = !isOnsite && (request.appListing?.revisionOfId ?? null) != null;
   const declaredRating = request.appListing?.contentRating ?? null;
   // The app's rating (the CAP for an on-site media revision), narrowed to a valid
   // enum value; null when unknown/invalid.
@@ -777,7 +779,7 @@ export function OffsiteReviewModalBody({
               </Group>
             )}
           </Group>
-          {request.changelog && (
+          {request.changelog && !hasReleaseNotes && (
             <Stack gap={2}>
               <Text size="xs" c="dimmed">
                 Submitter note
@@ -789,6 +791,15 @@ export function OffsiteReviewModalBody({
           )}
         </Stack>
       </Card>
+
+      {/* An off-site REVISION is a new version of a live app: its changelog is its public
+            "What's new". A first submit's note is for the reviewer only, shown above. */}
+      {hasReleaseNotes && (
+        <ReleaseNotesReviewCard
+          publishRequestId={request.id}
+          editable={request.status === 'pending'}
+        />
+      )}
 
       {/* 🔴 The BEFORE, immediately above the AFTER. Renders nothing unless the
             request targets a shadow revision (`revisionOfId` set). */}

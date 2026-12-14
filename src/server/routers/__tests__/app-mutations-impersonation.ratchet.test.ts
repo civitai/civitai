@@ -112,11 +112,14 @@ const SPECS: Spec[] = [
       'setListingVisibilityAsModerator',
       'setListingOfficial',
       'setReviewExclude',
+      'updateReleaseNotes',
     ],
     exempt: {
       hideMyApp: "only the user sees it: hides an app from the user's own launcher",
       unhideMyApp: "only the user sees it: undoes hideMyApp on the user's own launcher",
       getPublishedSourceDownload: 'public read: a download link for published source, no author',
+      getMyAssistantListing:
+        "a read while impersonating: the service makes nothing then and answers 'impersonating'",
     },
   },
   {

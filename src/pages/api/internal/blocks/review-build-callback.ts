@@ -5,9 +5,12 @@ import { withAxiom } from '@civitai/next-axiom';
 import { env } from '~/env/server';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import {
+  isAppBlocksArtifactDigestEnabled,
   isAppBlocksPipelineEnabled,
   isAppBlocksReviewSharedServerEnabled,
 } from '~/server/services/app-blocks-flag';
+import { recordReviewedArtifactDigest } from '~/server/services/blocks/artifact-digest.service';
+import { appendBuildDigest, parseArtifactDigest } from '~/shared/utils/app-artifact-digest';
 import {
   triggerApplyReview,
   triggerReviewUnpublish,
@@ -19,6 +22,7 @@ import {
   recordBuildAttempt,
 } from '~/server/services/blocks/build-attempts.service';
 import { deriveFailureClass, parseBuildSignals } from '~/server/services/blocks/build-signals';
+import { checkCallbackTimestamp } from '~/server/services/blocks/callback-timestamp';
 import { redactBuildFailureExcerpt } from '~/server/services/blocks/build-failure-reason';
 import { settleFailedReviewBuild } from '~/server/services/blocks/review-autodeploy.service';
 import {
@@ -100,28 +104,11 @@ type CallbackBody = {
   failureReason?: unknown;
   // OPTIONAL structured signals, read and validated by `parseBuildSignals` (same contract
   // as the production build-callback; an invalid one is dropped, never fatal).
+  // OPTIONAL `sha256:<64 hex>` digest of the built output (`~/shared/utils/app-artifact-digest`),
+  // sent only on a successful build that computed one. Absent or malformed reads as "no digest";
+  // it never fails the callback.
+  artifactDigest?: unknown;
 };
-
-const TS_TOLERANCE_SECONDS = 300;
-
-/** Pure replay-freshness check on the HMAC-bound `ts` (enforce-if-present).
- *  Exported so the skew window is unit-tested without driving the handler. */
-export function checkCallbackTimestamp(
-  ts: unknown,
-  nowSec: number = Math.floor(Date.now() / 1000)
-): { ok: true } | { ok: false; reason: string } {
-  if (ts === undefined || ts === null) return { ok: true };
-  if (typeof ts !== 'number' || !Number.isFinite(ts)) {
-    return { ok: false, reason: 'ts present but not a finite number' };
-  }
-  if (Math.abs(nowSec - ts) > TS_TOLERANCE_SECONDS) {
-    return {
-      ok: false,
-      reason: `ts skew ${Math.abs(nowSec - ts)}s exceeds ${TS_TOLERANCE_SECONDS}s`,
-    };
-  }
-  return { ok: true };
-}
 
 function safeEqualHex(a: string, b: string): boolean {
   const A = Buffer.from(a, 'hex');
@@ -166,7 +153,7 @@ export function expectedReviewImageRef(slug: string, sha: string): string {
 // `setNxKeepTtlWithEx` primitive (a single Lua SET NX + EXPIRE returning a typed
 // boolean — true = newly set). Keyed on publishRequestId (not appBlockId — a
 // PENDING request has no appBlockId yet) + the review sha. Complementary to the
-// HMAC-bound `ts` freshness check above: the `ts` window bounds replay to ±300s
+// required HMAC-bound `ts` freshness check: the `ts` window bounds replay
 // without Redis; this dedups concurrent/duplicate authentic callbacks for the
 // same review.
 //
@@ -513,7 +500,12 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   // THE BUILD GATE: the build passed, so this request is verified from here on, whatever happens
   // to its preview (the watchers below spread this detail, so a failed deploy keeps it).
   const firstPass = !baseDetail.verifiedSha;
-  baseDetail = { ...baseDetail, sharedServer, ...passedBuild(baseDetail, body.sha) };
+  baseDetail = {
+    ...baseDetail,
+    sharedServer,
+    ...passedBuild(baseDetail, body.sha),
+    ...(await recordPassedBuildDigest(body, baseDetail)),
+  };
 
   const markedDeploying = await markReviewPreviewState(
     body.publishRequestId,
@@ -871,6 +863,39 @@ export function passedBuild(
     return { verifiedSha: baseDetail.verifiedSha, verifiedAt: baseDetail.verifiedAt };
   }
   return { verifiedSha: sha, verifiedAt: new Date().toISOString() };
+}
+
+/**
+ * ARTIFACT DIGEST, record only (flag `app-blocks-artifact-digest`): a passed build that reported
+ * the digest of its output becomes the request's reviewed digest, and is appended to the detail's
+ * bounded history, which flags two builds of the same commit that produced different output (a
+ * warning; nothing is blocked). Returns the detail fields to merge: none when the flag is off or
+ * the build sent no valid digest, so the detail is then exactly what it was before. Never throws.
+ */
+export async function recordPassedBuildDigest(
+  body: { publishRequestId?: string; slug?: string; sha?: string; artifactDigest?: unknown },
+  baseDetail: { buildDigests?: unknown; nondeterministicBuild?: unknown }
+): Promise<ReturnType<typeof appendBuildDigest> | Record<string, never>> {
+  const digest = parseArtifactDigest(body.artifactDigest);
+  if (!digest || !body.publishRequestId || !body.slug || !body.sha) return {};
+  try {
+    if (!(await isAppBlocksArtifactDigestEnabled())) return {};
+    const { dbWrite } = await import('~/server/db/client');
+    const previous = await recordReviewedArtifactDigest(dbWrite, {
+      publishRequestId: body.publishRequestId,
+      // Bound to the callback's own app: a request of another slug records nothing.
+      slug: body.slug,
+      sha: body.sha,
+      digest,
+    });
+    return appendBuildDigest(
+      baseDetail,
+      { sha: body.sha, digest, at: new Date().toISOString() },
+      previous === 'not-recorded' ? null : previous
+    );
+  } catch {
+    return {};
+  }
 }
 
 /** The request just became reviewable: alert moderators (review-autodeploy.service). */

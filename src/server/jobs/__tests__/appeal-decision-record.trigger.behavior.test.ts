@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Booting PGlite (WASM Postgres) can exceed the default hook timeout on a contended runner.
@@ -16,6 +17,7 @@ const MIGRATIONS = [
   '20261020120000_appeal_decision_record',
   '20271210120000_csam_comma_list_appeal_record',
   '20271231210300_csam_scalar_listing_appeal_record',
+  '20280108130300_appeal_record_listed_image_table',
 ].map((dir) =>
   path.resolve(
     __dirname,
@@ -63,6 +65,7 @@ beforeAll(async () => {
       "images" jsonb NOT NULL DEFAULT '[]'
     );
   `);
+  await applyCsamReportListing((sql) => db.pg.exec(sql));
   for (const migration of MIGRATIONS) await db.pg.exec(readFileSync(migration, 'utf8'));
 });
 
@@ -72,7 +75,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await db.pg.exec(`
-    TRUNCATE "AppealDecisionRecord", "Appeal", "Image", "CsamReport" RESTART IDENTITY;
+    TRUNCATE "AppealDecisionRecord", "Appeal", "Image", "CsamReport" RESTART IDENTITY CASCADE;
   `);
   await db.pg.query(
     `INSERT INTO "Image" ("id", "userId", "url", "pHash", "meta", "metadata", "nsfwLevel",

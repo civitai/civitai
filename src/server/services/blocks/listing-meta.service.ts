@@ -12,7 +12,7 @@ import type {
 } from '~/server/schema/blocks/listing-meta.schema';
 import { extractListingMeta, type ListingMetaSuggestion } from '~/server/utils/og-metadata';
 import { isAnimatedRaster } from '~/server/utils/image-animation';
-import { SafeFetchError, safeFetch } from '~/server/utils/safe-fetch';
+import { SafeFetchError, safeFetch } from '@civitai/shared/safe-fetch';
 
 /**
  * App Store Listings (W13) — external-listing METADATA AUTO-PULL service.

@@ -32,6 +32,8 @@ describe('no-unledgered-app-author-subject-read', () => {
     expect(occurrences('appBlocksAuthorSubject')).toEqual({
       'src/server/auth/full-user-credential.ts': 2,
       'src/server/createContext.ts': 4,
+      // Logging only: its `control` count. Goes when the temporary log does.
+      'src/server/logging/trpc-viewer-narrowed-log.ts': 2,
     });
   });
 

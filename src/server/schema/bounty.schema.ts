@@ -5,7 +5,6 @@ import {
   Currency,
   MetricTimeframe,
 } from '~/shared/utils/prisma/enums';
-import dayjs from '~/shared/utils/dayjs';
 import * as z from 'zod';
 import { constants } from '~/server/common/constants';
 import { comfylessImageSchema } from '~/server/schema/image.schema';
@@ -13,13 +12,14 @@ import { BountySort, BountyStatus } from '../common/enums';
 import { infiniteQuerySchema } from './base.schema';
 import { baseFileSchema } from './file.schema';
 import { tagSchema } from './tag.schema';
-import { stripTime } from '~/utils/date-helpers';
+import {
+  BOUNTY_DEADLINE_TOO_SOON,
+  BOUNTY_START_SLACK_MS,
+  earliestBountyDeadline,
+} from '~/shared/utils/bounty-window';
 import { stringToDate } from '~/utils/zod-helpers';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
 import { BOUNTY_AWARD_RULINGS } from '@civitai/shared/bounty-award';
-
-// A function, not a value: a bound computed at module load freezes "today" at the pod's boot date.
-const utcToday = () => dayjs.utc(stripTime(new Date()));
 
 export type GetInfiniteBountySchema = z.infer<typeof getInfiniteBountySchema>;
 export const getInfiniteBountySchema = infiniteQuerySchema.merge(
@@ -71,16 +71,14 @@ export const createBountyInputSchema = z.object({
     .max(constants.bounties.maxCreateAmount),
   currency: z.enum(Currency),
   expiresAt: stringToDate(
-    z
-      .date()
-      .refine(
-        (date) => date >= utcToday().add(1, 'day').toDate(),
-        'Expiration date must come after the start date'
-      )
+    z.date().refine((date) => date >= earliestBountyDeadline(), BOUNTY_DEADLINE_TOO_SOON)
   ),
   startsAt: z.coerce
     .date()
-    .refine((date) => date >= utcToday().toDate(), 'Start date must be in the future'),
+    .refine(
+      (date) => date.getTime() >= Date.now() - BOUNTY_START_SLACK_MS,
+      'Start date must be in the future'
+    ),
   mode: z.enum(BountyMode),
   type: z.enum(BountyType),
   details: bountyDetailsSchema.passthrough().partial().optional(),
@@ -123,14 +121,8 @@ export const updateBountyInputSchema = createBountyInputSchema
     images: bountyImagesSchema,
     shownImageIds: shownImageIdsSchema,
     startsAt: z.coerce.date(),
-    expiresAt: stringToDate(
-      z
-        .date()
-        .refine(
-          (date) => date >= dayjs().add(1, 'day').startOf('day').toDate(),
-          'Expiration date must be in the future'
-        )
-    ),
+    // The "24 hours from now" floor is applied in upsertBounty, and only when the deadline changes.
+    expiresAt: stringToDate(z.date()),
     lockedProperties: z.string().array().optional(),
   });
 

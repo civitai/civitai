@@ -12,6 +12,7 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DB } from '@civitai/db-schema/kysely';
 import { enqueueKnightsItems } from '~/server/services/knights/enqueue.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -93,6 +94,7 @@ beforeAll(async () => {
      CREATE TABLE "ModelVersion" (id INTEGER PRIMARY KEY, "modelId" INTEGER NOT NULL, status TEXT NOT NULL, availability TEXT NOT NULL);
      CREATE TABLE "CsamReport" (id SERIAL PRIMARY KEY, "userId" INTEGER, images JSONB NOT NULL DEFAULT '[]', details JSONB);`
   );
+  await applyCsamReportListing((sql) => pg.exec(sql));
   await pg.exec(migration('20261210120000_knights_v2_tables'));
   db = new Kysely<DB>({ dialect: dialect(pg) });
 });

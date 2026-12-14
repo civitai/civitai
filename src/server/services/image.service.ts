@@ -6,7 +6,7 @@ import {
   songAllowsRemix,
 } from '~/shared/form-graph/generation/audio/song-metadata';
 import { tagLevelRecomputeSql } from '~/server/utils/tag-level-recompute-sql';
-import { rerateSongOfRatedCover } from '~/server/services/audio-scan/song-rating';
+import { rerateSongOfRatedCover, rerateSongSafely } from '~/server/services/audio-scan/song-rating';
 import { fallbackUserImageColumn } from '~/server/services/profile-picture-fallback.sql';
 import {
   assertMayLoosenImages,
@@ -47,7 +47,7 @@ import {
 import { ingestionResolveRefusal } from '@civitai/shared/image-ingestion';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 import { randomUUID } from 'crypto';
-import { chunk, isEqual, uniq, uniqBy } from 'lodash-es';
+import { chunk, countBy, isEqual, uniq, uniqBy } from 'lodash-es';
 import {
   MINOR_CLEARED_ACTIVITY,
   MINOR_KEPT_ACTIVITY,
@@ -77,7 +77,7 @@ import {
   feedRequestCapture,
   type CapturableSearchInput,
 } from '~/server/services/feed-request-capture.service';
-import { CURSOR_UNPARSED, DEEP_OFFSET } from '~/server/services/feed-shadow.service';
+import { CURSOR_UNPARSED, DEEP_OFFSET, feedPageLimit } from '~/server/services/feed-shadow.service';
 import { resolveJumpTo } from '~/shared/utils/jump-to-month';
 import { imageForViewer, ownerVisibleBlockedFor } from '~/shared/utils/image-blocked';
 import {
@@ -87,10 +87,17 @@ import {
   fetchFeedPrimary,
   hydrateWithReadRescue,
   serveFromFeed,
+  topUpFeedPage,
   type FeedPrimaryRoute,
 } from '~/server/services/feed-primary.service';
-import { parseFeedCursor } from '~/server/common/feed-cursor';
+import { isFeedCursor } from '~/server/common/feed-cursor';
 import { CacheTTL } from '~/server/common/constants';
+import {
+  FOLLOWED_TREE_TOP_UP_CALLS,
+  feedFollowList,
+  followedFeedTreeExclusion,
+  followsOfficial,
+} from '~/server/events/tree-farm/followed-feed';
 import {
   hasBlockMarker,
   hasBlockMarkerSql,
@@ -333,7 +340,10 @@ import {
 import { bustCachesForPosts, updatePostNsfwLevel } from '~/server/services/post.service';
 import { invalidateImageVisibilityCaches } from '~/server/services/image-visibility-invalidation.service';
 import { bulkSetReportStatus, resolveEntityAppeal } from '~/server/services/report.service';
-import { upsertTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
+import {
+  disableMinorTagsAfterRuling,
+  upsertTagsOnImageNew,
+} from '~/server/services/tagsOnImageNew.service';
 import {
   getBasicDataForUsers,
   getCosmeticsForUsers,
@@ -352,8 +362,12 @@ import {
   inRetractionSlot,
   MAX_IN_FLIGHT_RETRACTIONS,
   newRetractionGate,
+  retractionCounts,
+  retractedBlobUrls,
   type RetractionGate,
+  retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
+import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
 import {
   handleLogError,
   throwAuthorizationError,
@@ -454,7 +468,7 @@ import { readWithoutJit, servableImageContent } from '@civitai/db/knights';
 import { KNIGHTS_NSFW_LEVEL_QUESTION, NO_CONSENSUS_RERATE_REASON } from '@civitai/shared/new-order';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { kyselyOver } from '~/server/db/prisma-kysely';
-import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
+import { fromPrismaSql, isPgInt4 } from '~/server/db/prisma-sql-kysely';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { revertRestrictedReviewLifts } from '~/server/services/knights/restricted-review';
 import {
@@ -462,6 +476,8 @@ import {
   readKnightsSourcesConfig,
 } from '~/server/services/knights/sources';
 import { readUserIdByUsernameViaKysely } from '~/server/services/hot-reads-6.reads';
+import { hotReads13On, int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
+import { restrictedPostWhere } from '~/server/services/post-detail-access';
 import { MetricService } from '../../../event-engine-common/services/metrics';
 import { cacheKeys } from '../../../event-engine-common/utils/cache-keys';
 import type { ImageMetrics } from '../../../event-engine-common/types/metric-types';
@@ -477,8 +493,12 @@ import {
   ImageIngestionUrlBlockedError,
   isAllowedImageScanUrl,
 } from '~/server/utils/image-scan-url';
+import { limitCreateTimeProbes, probeImageDimensions } from '~/server/services/image-dimensions';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import { getGenerationDisplayKeys } from '~/server/services/orchestrator/legacy-metadata-mapper';
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { deleteWorkflow } from '~/server/services/orchestrator/workflows';
+import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import {
   sanitizeProvenance,
   storedSourceImageIds,
@@ -618,6 +638,8 @@ export async function purgeResizeCache({
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
     }
+    // Read from a retraction's answer; purged after the slot is freed.
+    let blobUrls: string[] = [];
 
     // 🔴 A retraction waits for the answer. The service does not stop a retraction when the caller
     // aborts, so abandoning it at 2 s only frees this caller's concurrency slot while the work goes
@@ -652,6 +674,11 @@ export async function purgeResizeCache({
             });
             return 'busy';
           }
+          // Read once: a retraction's counts, on a 503 partial failure as on a 2xx, and its deleted blobs.
+          const body: unknown = retract ? await res.json().catch(() => null) : null;
+          const counts = retract ? retractionCounts(body) : null;
+          // Whatever the outcome: a resend's answer cannot name blobs this one already deleted.
+          if (retract) blobUrls = retractedBlobUrls(body);
           // 🔴 `fetch` DOES NOT REJECT ON A NON-2xx. Without this branch a 401 (missing/most likely
           // stale shared secret), a 409 refusal or a 503 partial failure all land in the success
           // path and vanish — so invalidation could stop working COMPLETELY and produce not one log
@@ -667,6 +694,19 @@ export async function purgeResizeCache({
               imageKey: url,
               scope,
               status: res.status,
+              payload: { counts },
+            });
+            return 'unconfirmed';
+          }
+          // A 2xx retraction that may have left copies behind is not confirmed, so the caller's
+          // retry sends it again (`retractionShortfall`).
+          if (retract && retractionShortfall(counts)) {
+            logToAxiom({
+              type: 'error',
+              name: 'image-cacher-retraction-shortfall',
+              message: 'image-cacher retraction answered with a shortfall; not confirmed',
+              imageKey: url,
+              payload: { counts },
             });
             return 'unconfirmed';
           }
@@ -698,7 +738,11 @@ export async function purgeResizeCache({
           return send();
         }, retractionGate).then((outcome) => (outcome === HELD_BACK ? 'busy' : outcome))
       : send();
-    if (waitMs !== undefined) return await invalidation;
+    if (waitMs !== undefined) {
+      const outcome = await invalidation;
+      await purgeRetractedEdge(url, blobUrls, 'image-delete');
+      return outcome;
+    }
   }
   return 'unconfirmed';
 }
@@ -1233,20 +1277,24 @@ async function deleteListedImages(
   // This call's own rows run no wider than the shared limit, so they never wait out their slot
   // behind each other; only other senders in the process can hold them back.
   const ownLimit = pLimit(MAX_IN_FLIGHT_RETRACTIONS);
+  const deletesScanWorkflows = await isFlipt(FLIPT_FEATURE_FLAGS.IMAGE_DELETE_SCAN_WORKFLOW);
   const keptForCase: number[] = [];
   const deleted = await Limiter({ batchSize: 100 }).process(uniq(ids), async (ids) => {
     // Read before the DELETE, which cascades `CollectionItem` and the report links and nulls
     // `User.profilePictureId`. Neither read throws.
     // The song's delete cascades its `Track` row, the only link to its cover.
-    const [covers, collections, profilePictureUserIds, reported] = await Promise.all([
-      readSongCovers(kyselyOver(dbWrite), ids),
-      getCollectionIdsForImages({ imageIds: ids, source: 'image-delete' }),
-      getProfilePictureUserIds(ids).catch(() => [] as number[]),
-      // Only an owner delete can keep an object. A failed read counts as reported, so it purges.
-      deletedById === undefined
-        ? new Set<number>()
-        : imagesWithOpenReports(ids).catch(() => new Set(ids)),
-    ]);
+    const [covers, collections, profilePictureUserIds, reported, scanWorkflows] = await Promise.all(
+      [
+        readSongCovers(kyselyOver(dbWrite), ids),
+        getCollectionIdsForImages({ imageIds: ids, source: 'image-delete' }),
+        getProfilePictureUserIds(ids).catch(() => [] as number[]),
+        // Only an owner delete can keep an object. A failed read counts as reported, so it purges.
+        deletedById === undefined
+          ? new Set<number>()
+          : imagesWithOpenReports(ids).catch(() => new Set(ids)),
+        deletesScanWorkflows ? readScanWorkflowIds(ids) : new Map<number, string>(),
+      ]
+    );
 
     const asked =
       !onlyWhere || 'toOperationNode' in onlyWhere ? onlyWhere : fromPrismaSql<boolean>(onlyWhere);
@@ -1304,11 +1352,87 @@ async function deleteListedImages(
       collections,
       profilePictureUserIds,
     });
+    // Not awaited, so the retraction below and the return never wait on the orchestrator.
+    void deleteScanWorkflows(rows, scanWorkflows);
 
     if (!retractPublicBlobs) return rows;
     return await retractFromStorage(rows, { retractPublicBlobs, retractionGate, ownLimit });
   });
   return { deleted, kept: keptForCase };
+}
+
+const SCAN_WORKFLOW_DELETE_TIMEOUT_MS = 10_000;
+// Module scope, not per batch: `Limiter` runs several batches at once.
+const scanWorkflowDeleteLimit = pLimit(5);
+
+/** Each image's ingestion scan workflow, read before the DELETE takes the row. */
+async function readScanWorkflowIds(ids: number[]): Promise<Map<number, string>> {
+  try {
+    // primary: read just before the same rows are deleted on the primary.
+    const rows = await kyselyOver(dbWrite)
+      .selectFrom('Image')
+      .select(['id', sql<string | null>`"scanJobs"->>'workflowId'`.as('workflowId')])
+      .where('id', 'in', ids)
+      .execute();
+    return new Map(rows.flatMap((row) => (row.workflowId ? [[row.id, row.workflowId]] : [])));
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'image-scan-workflow-delete',
+      message: 'could not read scan workflow ids',
+      imageIds: ids,
+      error: safeError(error),
+    });
+    return new Map();
+  }
+}
+
+/**
+ * Deletes the scan workflows of the rows the DELETE took, with the site's credential that created
+ * them. The rows are already committed as gone, so a failure is logged and never thrown.
+ */
+async function deleteScanWorkflows(rows: DeletedImageRow[], workflowIds: Map<number, string>) {
+  await Promise.all(
+    rows.flatMap(({ id }) => {
+      const workflowId = workflowIds.get(id);
+      if (!workflowId) return [];
+      // Before any await, so it is logged as soon as the delete has committed. A scheduled line
+      // with no outcome line is a delete that was lost (e.g. to a restart).
+      logToAxiom({
+        type: 'info',
+        name: 'image-scan-workflow-delete',
+        imageId: id,
+        workflowId,
+        outcome: 'scheduled',
+      });
+      return scanWorkflowDeleteLimit(async () => {
+        try {
+          await deleteWorkflow({
+            workflowId,
+            client: internalOrchestratorClient,
+            throwOnError: true,
+            signal: fetchTimeoutSignal(SCAN_WORKFLOW_DELETE_TIMEOUT_MS),
+          });
+          logToAxiom({
+            type: 'info',
+            name: 'image-scan-workflow-delete',
+            imageId: id,
+            workflowId,
+            outcome: 'deleted',
+          });
+        } catch (error) {
+          logToAxiom({
+            type: 'error',
+            name: 'image-scan-workflow-delete',
+            imageId: id,
+            workflowId,
+            outcome: 'failed',
+            error: safeError(error),
+          });
+        }
+      });
+    })
+  );
 }
 
 /**
@@ -1530,6 +1654,7 @@ export async function handleUnblockImages({
               ruleBlocked: boolean;
               ruleReason: string | null;
               ownReviewId: number | null;
+              minor: boolean;
             }[]
           >`
           WITH written AS (
@@ -1668,6 +1793,16 @@ export async function handleUnblockImages({
             );
           }),
         ]);
+        // A plain accept that left the image unflagged is a ruling too.
+        const fromMinorQueue = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
+        if (minorRulingModeratorId)
+          await disableMinorTagsAfterRulingLogged({
+            imageIds: rows
+              .filter((row) => fromMinorQueue.has(row.id) && !row.minor)
+              .map((row) => row.id),
+            moderatorId: minorRulingModeratorId,
+            kind: removeMinorFlag ? 'explicit' : 'implicit',
+          });
         // Bust after the writes above land so a concurrent reader can't refill the cache from pre-update rows.
         if (postIds.length) await bustCachesForPosts(postIds);
 
@@ -1744,35 +1879,40 @@ export async function handleUnblockImages({
     }
   }
   // The appeals of the rows that committed settle even after a chunk rejected: those rows are lifted.
-  try {
-    // Resolve any pending appeals for images that were in appeal review
-    // A row the lift put under its rule Block keeps its appeal pending: settling it would lift it again.
-    const appealImageIds = liftedAll
-      .filter((img) => img.needsReview === 'appeal' && !ruleBlockedSet.has(img.id))
-      .map((img) => img.id);
-
-    if (appealImageIds.length > 0) {
-      await resolveEntityAppeal({
+  // Each step has its own try, so an appeal throw does not skip the remix mark. The first error is
+  // rethrown (a chunk rejection first); any later one is logged under the step that threw it.
+  let stepError: { error: unknown } | undefined = failure;
+  const runStep = async (message: string, step: () => Promise<unknown>) => {
+    try {
+      await step();
+    } catch (error) {
+      if (!stepError) {
+        stepError = { error };
+        return;
+      }
+      logToAxiom({ type: 'error', name: 'unblock-images', message, error: safeError(error) });
+    }
+  };
+  // A row the lift put under its rule Block keeps its appeal pending: settling it would lift it again.
+  const appealImageIds = liftedAll
+    .filter((img) => img.needsReview === 'appeal' && !ruleBlockedSet.has(img.id))
+    .map((img) => img.id);
+  if (appealImageIds.length > 0) {
+    await runStep('appeal resolution failed after an earlier unblock error', () =>
+      resolveEntityAppeal({
         ids: appealImageIds,
         entityType: EntityType.Image,
         status: AppealStatus.Approved,
         userId: moderatorId,
         csamReview,
-      });
-    }
-
-    // Prevent remix-source audit job from re-flagging accepted images
-    await markRemixSourceReviewed(liftedAll);
-  } catch (error) {
-    if (!failure) throw error;
-    logToAxiom({
-      type: 'error',
-      name: 'unblock-images',
-      message: 'appeal resolution failed after a lift chunk rejected',
-      error: safeError(error),
-    });
+      })
+    );
   }
-  if (failure) throw failure.error;
+  // Prevent remix-source audit job from re-flagging accepted images
+  await runStep('remix-source review mark failed after an earlier unblock error', () =>
+    markRemixSourceReviewed(liftedAll)
+  );
+  if (stepError) throw stepError.error;
 
   // Kept apart: a row kept blocked while its owner is deleted was not restored.
   const keptSet = new Set(kept);
@@ -2166,13 +2306,23 @@ export async function refreshImageLevelCaches(ids: number[]) {
 /**
  * Rates images a lift just took off the Blocked level (the lift itself resets and unlocks them), then
  * sends a never-tagged one the recompute leaves unrated back to the scanner. The recompute skips a
- * locked row, so a moderator's rating since the lift stands.
+ * locked row, so a moderator's rating since the lift stands. A song, which the recompute skips, is
+ * re-rated from its own scans instead.
  */
 export async function rerateLiftedImages(ids: number[], ownReviewIds: number[] = []) {
   ids = [...new Set(ids)];
   if (!ids.length) return;
   await updateNsfwLevel(ids);
+  await rerateLiftedSongs(ids);
   await rescanUnratedImages(ids, ownReviewIds);
+}
+
+/** A song's failed re-rate only logs: the lift has committed. */
+export async function rerateLiftedSongs(ids: number[]) {
+  // primary: the lift just reset these rows
+  const songs = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT id FROM "Image" WHERE id = ANY(${ids}::int[]) AND type = 'audio'`;
+  for (const { id } of songs) await rerateSongSafely(id, 'lift');
 }
 
 /**
@@ -2849,6 +2999,19 @@ const feedHydrateDatapacketRescueCounter = registerCounterWithLabels({
 });
 const IDS_EMPTY_LOG_INTERVAL_MS = 10_000;
 let idsEmptyLoggedAt = 0;
+/** A feed scoped to a 3D model the viewer cannot reach by id (`canServeModel3DById`) is empty. */
+async function model3dGalleryRefused(
+  model3dId: number | undefined,
+  viewer: { id?: number; isModerator: boolean }
+) {
+  if (!model3dId) return false;
+  const { canServeModel3DById } = await model3dService();
+  return !(await canServeModel3DById(model3dId, {
+    userId: viewer.id,
+    isModerator: viewer.isModerator,
+  }));
+}
+
 function noteEmptyIdsPage(
   input: {
     ids?: number[];
@@ -3105,6 +3268,10 @@ const getAllImagesUncaptured = async (
     asModerator: input.asModerator,
     asOwner: input.asOwner,
   });
+  if (await model3dGalleryRefused(model3dId, { id: ownerId, isModerator })) {
+    noteEmptyIdsPage(input, 'model3d-not-served');
+    return { nextCursor: undefined, items: [] };
+  }
   // Moderators opting into the "pending review" collection filter get the same
   // unscanned-content visibility as the existing `pending` flag (nsfwLevel = 0 allowed).
   const effectivePending = pending || (isModerator && !!pendingReviewOnly);
@@ -3406,6 +3573,8 @@ const getAllImagesUncaptured = async (
   if (userId && followed && prefetchedUserFollows?.length) {
     isPersonalized = true; // per-user follow set
     AND.push(Prisma.sql`i."userId" IN (${Prisma.join(prefetchedUserFollows)})`);
+    const withoutTrees = followedFeedTreeExclusion(prefetchedUserFollows, 'image');
+    if (withoutTrees) AND.push(withoutTrees);
   }
 
   // Filter to creators on the "new & upcoming" board. Unlike `followed` this set is
@@ -3937,7 +4106,7 @@ const getAllImagesUncaptured = async (
   // model's id would otherwise leak as a clickable chip on the feed-modal path.
   // Most feed images aren't linked (model3dId null) so the common page skips the
   // query entirely; the linked few resolve in ONE batched query (no N+1),
-  // applying the SAME `canViewModel3d` predicate as the single-post lookup.
+  // under the rule the by-id 3D reads use.
   const rawModel3dIds = [
     ...new Set(rawImages.map((i) => i.model3dId).filter((id): id is number => id != null)),
   ];
@@ -4153,7 +4322,11 @@ const getThumbnailsForImages = async (imageIds: number[]) => {
 
 type GetAllImagesIndexResult = AsyncReturnType<typeof getAllImages>;
 /** Names who answered: the feed service, or the Postgres query when there is none. */
-type GetAllImagesIndexSourcedResult = GetAllImagesIndexResult & { source?: 'feed' | 'db' };
+type GetAllImagesIndexSourcedResult = GetAllImagesIndexResult & {
+  source?: 'feed' | 'db';
+  /** Set only when the feed refused Hot and the page is Most Reactions. */
+  servedSort?: ImageSort;
+};
 export async function findUserIdByUsername(username: string) {
   const user =
     (await readUserIdByUsernameViaKysely(kyselyRead, username)) ??
@@ -4183,32 +4356,6 @@ async function prepareImageFeedRequest(
 }
 
 /**
- * How many image rows each post holds, before any visibility filter, so it is an upper bound on
- * what a filtered fetch of the post can return. Reads the index-only `postId_covered_idx`.
- */
-export async function getPostImageCounts({
-  postIds,
-  dbTarget,
-}: {
-  postIds: number[];
-  dbTarget: 'read' | 'datapacket';
-}) {
-  if (!postIds.length) return new Map<number, number>();
-  const db = dbTarget === 'datapacket' ? datapacketDbRead : pgDbRead;
-  const { rows } = await queryWithTimeout(
-    db,
-    IMAGE_FEED_STATEMENT_TIMEOUT_MS,
-    Prisma.sql`
-      SELECT i."postId", count(*)::int AS "count"
-      FROM "Image" i
-      WHERE i."postId" = ANY(${postIds}::int[])
-      GROUP BY i."postId"
-    `
-  );
-  return new Map((rows as { postId: number; count: number }[]).map((r) => [r.postId, r.count]));
-}
-
-/**
  * Asks the feed service for the page and loads its rows from Postgres. `hydrateInput` is the
  * image query the rows are loaded with; the feed's paging and period are dropped from it.
  */
@@ -4220,7 +4367,9 @@ async function serveImagesFromFeedService(
   const started = Date.now();
   const { currentUserId } = searchInput;
   const [followedUserIds, newCreatorUserIds, hub] = await Promise.all([
-    searchInput.followed && currentUserId ? getUserFollows(currentUserId) : undefined,
+    searchInput.followed && currentUserId
+      ? getUserFollows(currentUserId).then((follows) => feedFollowList(follows))
+      : undefined,
     searchInput.newCreators
       ? getNewCreatorUserIds({
           entity: 'images',
@@ -4231,9 +4380,14 @@ async function serveImagesFromFeedService(
     searchInput.hubId ? resolveHubForFeed(searchInput) : undefined,
   ]);
   const heldVersionLevels = hub?.hubSources?.heldVersionLevels;
-  const served = await withSpan('image:feedPrimary', () =>
+  const feedInput = { ...searchInput, followedUserIds, newCreatorUserIds, ...hub };
+  // The hydrate drops shipped trees from a CivitaiOfficial follower's Followed page, which the
+  // feed picked with them in it, so the page is made up from the feed's next pages.
+  const topUp = !!searchInput.followed && followsOfficial(followedUserIds);
+  // A top-up call continues on the feed's cursor, which the request's offset must not override.
+  const serve = (cursor: typeof searchInput.cursor, topUpCall = false) =>
     serveFromFeed(
-      { ...searchInput, followedUserIds, newCreatorUserIds, ...hub },
+      topUpCall ? { ...feedInput, cursor, offset: undefined } : { ...feedInput, cursor },
       {
         fetchFeed: fetchFeedPrimary,
         hydrate: async (ids) =>
@@ -4246,8 +4400,19 @@ async function serveImagesFromFeedService(
           ? (rows) => holdHubPage(rows, heldVersionLevels, feedViewer(hydrateInput).id)
           : undefined,
         route,
+        ...(topUp ? { topUp: true as const } : {}),
       }
-    )
+    );
+  const served = await withSpan('image:feedPrimary', () =>
+    topUp
+      ? topUpFeedPage(
+          feedPageLimit(searchInput.limit),
+          searchInput.cursor,
+          (cursor) => serve(cursor, cursor !== searchInput.cursor),
+          FOLLOWED_TREE_TOP_UP_CALLS,
+          route
+        )
+      : serve(searchInput.cursor)
   );
   // A stale page (feed-primary-degrade) is not an answer the feed gave for this request.
   if (served.ok && !served.page.stale) {
@@ -4327,7 +4492,7 @@ export async function getImagesFromFeedServiceForRest(
 ): Promise<GetAllImagesIndexResult> {
   // Without a feed service (local development) the Postgres query answers, which has no hubs.
   if (!feedPrimaryAvailable()) {
-    if (parseFeedCursor(searchInput.cursor) !== undefined)
+    if (isFeedCursor(searchInput.cursor))
       throw throwBadRequestError('This cursor can no longer be continued; start again without it');
     if (searchInput.hubId) return { items: [], nextCursor: undefined };
     return getAllImages(hydrateInput);
@@ -4363,7 +4528,7 @@ export async function getImagesFromFeedServiceForRest(
   // A `feed:` cursor is a scroll the feed started: one it cannot continue under these filters is
   // refused rather than answered as an empty end of the feed.
   if (
-    parseFeedCursor(searchInput.cursor) !== undefined &&
+    isFeedCursor(searchInput.cursor) &&
     served.reason !== 'hydrate:empty' &&
     !isTransientFeedReason(served.reason)
   )
@@ -4424,6 +4589,8 @@ export const getAllImagesIndex = async (
 
   const prepared = await prepareImageFeedRequest(input, viewer);
   if (prepared.blocked) return { nextCursor: undefined, items: [] };
+  if (await model3dGalleryRefused(input.model3dId, viewer))
+    return { nextCursor: undefined, items: [] };
   const { userId } = prepared;
   if (input.username && userId === undefined) throw throwNotFoundError('User not found');
 
@@ -4455,7 +4622,12 @@ export const getAllImagesIndex = async (
     'website'
   );
   if (served.ok)
-    return { items: served.page.data, nextCursor: served.page.nextCursor, source: 'feed' };
+    return {
+      items: served.page.data,
+      nextCursor: served.page.nextCursor,
+      source: 'feed',
+      ...(served.page.servedSort ? { servedSort: served.page.servedSort } : {}),
+    };
   return { ...answerWithoutFeed(served, 'website'), source: 'feed' };
 };
 
@@ -5094,45 +5266,26 @@ export async function filterPinnedImagesToVersion<T extends { id: number }>(
   });
 }
 
-type GetImageRaw = GetAllImagesRaw & {
-  reactions?: ReviewReactions[];
-  /** `ownerCsamMarkedSql`, read only with `ownerReviewedBlocks`, for the viewer's own blocked image. */
-  ownerCsamMarked?: boolean | null;
-  reviewId: number | null;
-  dealId: number | null;
-  sellerId: number | null;
-  postId?: number | null;
-  // User fields from JOIN (not in GetAllImagesRaw since main query uses cache)
-  username: string | null;
-  userImage: string | null;
-  deletedAt: Date | null;
-};
-export const getImage = async ({
+/** `getImage`'s statement: the image, its owner, post and review, and the viewer's reactions. */
+export function getImageStatement({
   id,
   userId,
   isModerator,
-  ownerSeesHeld = false,
+  ownerSeesHeld,
   shownReviewImageLevels,
   music,
-  ownerReviewedBlocks = false,
+  ownerReviewedBlocks,
   seesReportListed,
-  metricsGuard,
-}: GetImageInput & {
+}: {
+  id: number;
   userId?: number;
   isModerator?: boolean;
-  /** The image page's read: its stats read goes through `image-metrics-ssr-guard`. */
-  metricsGuard?: ImageMetricsGuard;
-  /** `imageVisibilityConditions`' `seesReportListed`. */
-  seesReportListed?: boolean;
-  /** `imageVisibilityConditions`' `ownerSeesHeld`: the image page's read, not a remix or other use. */
-  ownerSeesHeld?: boolean;
-  /** `imageVisibilityConditions`' `shownReviewImageLevels`: the image page's read only. */
+  ownerSeesHeld: boolean;
   shownReviewImageLevels?: number;
-  /** `imageVisibilityConditions`' `music`: the viewer's flag, for a read that should hide songs. */
   music?: boolean;
-  /** Read `ownerCsamMarked` for `ownerMediaAllowed`'s `reviewedBlocks` (the `ownerBlockedMedia` flag). */
-  ownerReviewedBlocks?: boolean;
-}) => {
+  ownerReviewedBlocks: boolean;
+  seesReportListed?: boolean;
+}): Prisma.Sql {
   const AND = [
     Prisma.sql`i.id = ${id}`,
     ...imageVisibilityConditions({
@@ -5146,7 +5299,7 @@ export const getImage = async ({
     }),
   ];
 
-  const rawImages = await dbRead.$queryRaw<GetImageRaw[]>`
+  return Prisma.sql`
     SELECT
       i.id,
       i.name,
@@ -5214,6 +5367,65 @@ export const getImage = async ({
     LEFT JOIN LATERAL ${reviewOfImageSql} rw ON TRUE
     WHERE ${Prisma.join(AND, ' AND ')}
   `;
+}
+
+type GetImageRaw = GetAllImagesRaw & {
+  reactions?: ReviewReactions[];
+  /** `ownerCsamMarkedSql`, read only with `ownerReviewedBlocks`, for the viewer's own blocked image. */
+  ownerCsamMarked?: boolean | null;
+  reviewId: number | null;
+  dealId: number | null;
+  sellerId: number | null;
+  postId?: number | null;
+  // User fields from JOIN (not in GetAllImagesRaw since main query uses cache)
+  username: string | null;
+  userImage: string | null;
+  deletedAt: Date | null;
+};
+export const getImage = async ({
+  id,
+  userId,
+  isModerator,
+  ownerSeesHeld = false,
+  shownReviewImageLevels,
+  music,
+  ownerReviewedBlocks = false,
+  seesReportListed,
+  metricsGuard,
+}: GetImageInput & {
+  userId?: number;
+  isModerator?: boolean;
+  /** The image page's read: its stats read goes through `image-metrics-ssr-guard`. */
+  metricsGuard?: ImageMetricsGuard;
+  /** `imageVisibilityConditions`' `seesReportListed`. */
+  seesReportListed?: boolean;
+  /** `imageVisibilityConditions`' `ownerSeesHeld`: the image page's read, not a remix or other use. */
+  ownerSeesHeld?: boolean;
+  /** `imageVisibilityConditions`' `shownReviewImageLevels`: the image page's read only. */
+  shownReviewImageLevels?: number;
+  /** `imageVisibilityConditions`' `music`: the viewer's flag, for a read that should hide songs. */
+  music?: boolean;
+  /** Read `ownerCsamMarked` for `ownerMediaAllowed`'s `reviewedBlocks` (the `ownerBlockedMedia` flag). */
+  ownerReviewedBlocks?: boolean;
+}) => {
+  const kyselyOn = hotReads13On();
+  // An id past int4 names no image: not found, as Prisma answered, rather than a range error.
+  if (kyselyOn && !isPgInt4(id)) throw throwNotFoundError(`No image with id ${id}`);
+  const rawImages = await runHotRead13<GetImageRaw>(
+    dbRead,
+    getImageStatement({
+      id,
+      userId,
+      isModerator,
+      ownerSeesHeld,
+      shownReviewImageLevels,
+      music,
+      ownerReviewedBlocks,
+      seesReportListed,
+    }),
+    kyselyOn,
+    'tag'
+  );
   if (!rawImages.length) throw throwNotFoundError(`No image with id ${id}`);
 
   const [
@@ -5341,9 +5553,33 @@ export const getImageResources = async ({
     withSignedOutVerdict: true,
     ownerSeesHeld,
   });
-  const resources = await dbRead.$queryRaw<
-    (ImageResourceHelperModel & { sfwName: string | null; modelNsfw: boolean })[]
-  >`
+  const resources = await readImageResourcesForImage(id);
+
+  return {
+    resources,
+    visibleSignedOut: !!visibleSignedOut,
+    variesBySignIn: generationDataGateActive(features),
+  };
+};
+
+/**
+ * `getImageResources`' read: the image's published resources from `ImageResourceHelper`, on the
+ * replica. Through `runHotRead13`, so `kysely-hot-reads-13` decides the executor.
+ */
+export async function readImageResourcesForImage(id: number) {
+  const kyselyOn = hotReads13On();
+  // An id past int4 names no image: no rows, as Prisma answered, rather than a range error.
+  if (kyselyOn && !isPgInt4(id)) return [];
+  return runHotRead13<ImageResourceHelperModel & { sfwName: string | null; modelNsfw: boolean }>(
+    dbRead,
+    imageResourcesForImageStatement(id),
+    kyselyOn,
+    'tag'
+  );
+}
+
+/** `readImageResourcesForImage`'s statement. */
+export const imageResourcesForImageStatement = (id: number) => Prisma.sql`
     SELECT
       irh."imageId",
       irh."reviewId",
@@ -5372,13 +5608,6 @@ export const getImageResources = async ({
       irh."imageId" = ${Prisma.sql`${id}`}
     AND irh."modelVersionId" IS NOT NULL
   `;
-
-  return {
-    resources,
-    visibleSignedOut: !!visibleSignedOut,
-    variesBySignIn: generationDataGateActive(features),
-  };
-};
 
 /**
  * The counts `getImage` puts in `stats`, for an image the viewer may open by id
@@ -5441,10 +5670,17 @@ export type ImagesForModelVersions = {
   minor?: boolean;
 };
 
-export const getImagesForModelVersion = async ({
-  modelVersionIds,
-  excludedTagIds,
-  excludedIds,
+/**
+ * `getImagesForModelVersion`'s statement. With `kyselyOn` (`kysely-hot-reads-13`) it is shaped for
+ * the pg pools: caller ids past int4 are dropped (an int4 column matches none of them, so Prisma's
+ * answer is unchanged; the pools would raise "out of range"), and the version id array is cast to
+ * `int[]` (an untyped `ARRAY[$1, ...]` resolves to text[], and `integer = text` does not exist).
+ * Null when no version id is left.
+ */
+export function imagesForModelVersionStatement({
+  modelVersionIds: askedModelVersionIds,
+  excludedTagIds: askedExcludedTagIds,
+  excludedIds: askedExcludedIds,
   excludedUserIds,
   excludePoi,
   excludeMinor,
@@ -5455,9 +5691,9 @@ export const getImagesForModelVersion = async ({
   ownerSeesHeld = false,
   asModerator = false,
   browsingLevel,
-  db,
+  kyselyOn,
 }: {
-  modelVersionIds: number | number[];
+  modelVersionIds: number[];
   excludedTagIds?: number[];
   excludedIds?: number[];
   excludedUserIds?: number[];
@@ -5467,18 +5703,24 @@ export const getImagesForModelVersion = async ({
   include?: Array<'meta' | 'tags'>;
   user?: SessionUser;
   pending?: boolean;
-  /** `isSessionOrFullUserKey(ctx)`: a `pending` read shows the viewer their own held images. */
   ownerSeesHeld?: boolean;
-  /** `actsAsModerator(ctx)`: a moderator's `pending` read keeps every hold but csam. */
   asModerator?: boolean;
   browsingLevel?: number;
-  // Optional db override. Cache lookupFn passes dbWrite during refresh() so the
-  // cache always repopulates from primary; default reads still use the lagged
-  // replica.
-  db?: typeof dbRead;
-}) => {
-  if (!Array.isArray(modelVersionIds)) modelVersionIds = [modelVersionIds];
-  if (!modelVersionIds.length) return [] as ImagesForModelVersions[];
+  kyselyOn: boolean;
+}): Prisma.Sql | null {
+  const modelVersionIds = kyselyOn ? int4Only(askedModelVersionIds) : askedModelVersionIds;
+  if (!modelVersionIds.length) return null;
+  // Dropping an excluded tag id keeps its clause (`nsfwLevel != 0` holds without it): a list left
+  // empty becomes `IN (NULL)`, which matches no tag, as the dropped ids matched none.
+  const excludedTagIds =
+    kyselyOn && askedExcludedTagIds?.length
+      ? ((ids) => (ids.length ? ids : [null]))(int4Only(askedExcludedTagIds))
+      : askedExcludedTagIds;
+  // `i.id NOT IN (...)` of ids no image has excludes nothing, so a list left empty drops the clause.
+  const excludedIds = kyselyOn && askedExcludedIds ? int4Only(askedExcludedIds) : askedExcludedIds;
+  const versionIdArray = kyselyOn
+    ? Prisma.sql`ARRAY[${Prisma.join(modelVersionIds)}]::int[]`
+    : Prisma.sql`ARRAY[${Prisma.join(modelVersionIds)}]`;
 
   const userId = user?.id;
   const isModerator = user?.isModerator ?? false;
@@ -5543,7 +5785,7 @@ export const getImagesForModelVersion = async ({
       SELECT
         i.id,
         full_mv.id::int AS "modelVersionId"
-      FROM unnest(ARRAY[${Prisma.join(modelVersionIds)}]) AS full_mv(id)
+      FROM unnest(${versionIdArray}) AS full_mv(id)
       CROSS JOIN LATERAL
       (
         SELECT
@@ -5599,7 +5841,67 @@ export const getImagesForModelVersion = async ({
     JOIN "Post" p ON p.id = i."postId"
     ORDER BY i."postId", i."index", i.id
   `;
-  const images = await (db ?? dbRead).$queryRaw<ImagesForModelVersions[]>(query);
+  return query;
+}
+
+export const getImagesForModelVersion = async ({
+  modelVersionIds,
+  excludedTagIds,
+  excludedIds,
+  excludedUserIds,
+  excludePoi,
+  excludeMinor,
+  imagesPerVersion = 1,
+  include = [],
+  user,
+  pending,
+  ownerSeesHeld = false,
+  asModerator = false,
+  browsingLevel,
+  db,
+}: {
+  modelVersionIds: number | number[];
+  excludedTagIds?: number[];
+  excludedIds?: number[];
+  excludedUserIds?: number[];
+  excludePoi?: boolean;
+  excludeMinor?: boolean;
+  imagesPerVersion?: number;
+  include?: Array<'meta' | 'tags'>;
+  user?: SessionUser;
+  pending?: boolean;
+  /** `isSessionOrFullUserKey(ctx)`: a `pending` read shows the viewer their own held images. */
+  ownerSeesHeld?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator's `pending` read keeps every hold but csam. */
+  asModerator?: boolean;
+  browsingLevel?: number;
+  // Optional db override. Cache lookupFn passes dbWrite during refresh() so the
+  // cache always repopulates from primary; default reads still use the lagged
+  // replica.
+  db?: typeof dbRead;
+}) => {
+  if (!Array.isArray(modelVersionIds)) modelVersionIds = [modelVersionIds];
+  if (!modelVersionIds.length) return [] as ImagesForModelVersions[];
+
+  const kyselyOn = hotReads13On();
+  const query = imagesForModelVersionStatement({
+    modelVersionIds,
+    excludedTagIds,
+    excludedIds,
+    excludedUserIds,
+    excludePoi,
+    excludeMinor,
+    imagesPerVersion,
+    include,
+    user,
+    pending,
+    ownerSeesHeld,
+    asModerator,
+    browsingLevel,
+    kyselyOn,
+  });
+  if (!query) return [] as ImagesForModelVersions[];
+  const images = await runHotRead13<ImagesForModelVersions>(db ?? dbRead, query, kyselyOn, 'sql');
 
   // const remainingModelVersionIds = modelVersionIds.filter(
   //   (x) => !images.some((i) => i.modelVersionId === x)
@@ -6298,27 +6600,26 @@ export async function createImage({
    * each caller, because a predicate open-coded at N sites is wrong at N-1 of them. It
    * cannot live in the zod schema, because it needs IO.
    *
-   * 🔴 IT IS NOT EVERY `Image` ROW, AND THIS COMMENT USED TO CLAIM IT WAS. Six write
+   * 🔴 IT IS NOT EVERY `Image` ROW, AND THIS COMMENT USED TO CLAIM IT WAS. Five write
    * paths reach the `Image` table without passing through here, so their rows appear in
    * neither the numerator nor the denominator of anything this emits:
    *   1. `article.service.ts` `linkArticleContentImages` (`tx.image.createManyAndReturn`)
    *   2. `createEntityImages`, below in this file (`dbClient.image.createMany`)
    *   3. `updateEntityImages`, below in this file (`dbClient.image.createMany`)
    *   4. `blocks/app-listing-assets.service.ts` (`dbWrite.image.create`)
-   *   5. `server/api-routes/admin/temp/migrate-article-images.ts` (a one-off admin backfill)
-   *   6. `jobs/daily-challenge-processing.ts` `duplicateImage` — a raw
+   *   5. `jobs/daily-challenge-processing.ts` `duplicateImage` — a raw
    *      `INSERT INTO "Image" (…) SELECT … FROM "Image" i WHERE i.id = …` that re-owns an
    *      existing row's columns (`url` first among them) to another user, for the
    *      challenge cover.
    *
-   * 🔴 THIS LIST SAID FIVE UNTIL A ROUND-2 AUDIT FOUND (6), so treat it as a claim that
+   * 🔴 THIS LIST ONCE MISSED (5) UNTIL A ROUND-2 AUDIT FOUND IT, so treat it as a claim that
    * has already been wrong once. The population it asserts over is: every
    * `.image.(create|createMany|createManyAndReturn|upsert)` call and every raw
    * `INSERT INTO "Image"` under `src/`, excluding test files. Re-derive it, do not trust
-   * it — and note that (6) is the LOWER-risk shape of the two kinds here: its `url` is
+   * it — and note that (5) is the LOWER-risk shape of the two kinds here: its `url` is
    * copied from a row that already exists rather than freshly minted from a client
    * upload, so it can propagate an existing defective key but cannot create a new one.
-   * (1)–(5) all take their `url` from their INPUT rather than from an existing `Image`
+   * (1)–(4) all take their `url` from their INPUT rather than from an existing `Image`
    * row, so those are where a brand-new orphan key can enter. That is a claim about the
    * SHAPE of each write, not a ranking — nothing here has measured a per-path rate.
    *
@@ -6512,6 +6813,17 @@ export async function createImage({
   if (image.type === MediaType.video && (!image.width || !image.height)) {
     void fillVideoDimensions({ id: result.id, url: image.url }).catch(() => null);
   }
+  if (image.type === MediaType.image && (!image.width || !image.height)) {
+    void limitCreateTimeProbes(() => fillImageDimensions({ id: result.id, url: image.url })).catch(
+      (e) =>
+        logToAxiom({
+          type: 'error',
+          name: 'image-dimensions-fill',
+          message: (e as Error).message,
+          imageId: result.id,
+        })
+    );
+  }
 
   if (!skipIngestion) {
     await upsertImageFlag({ imageId: result.id, prompt: image.meta?.prompt });
@@ -6544,26 +6856,72 @@ export async function createImage({
 export async function fillVideoDimensions({ id, url }: { id: number; url: string }) {
   const dimensions = await probeVideoDimensions(url);
   if (!dimensions) return null;
+  const written = await writeMissingDimensions({ id, ...dimensions });
+  return written ? dimensions : null;
+}
 
-  const { width, height, duration } = dimensions;
+/**
+ * Reads a stored image and writes its width/height onto a row missing them, plus blurhash and
+ * MIME type where the row has none (existing ones are kept). Returns what was read, or null when
+ * the url is not an upload key, the image could not be read, or the row already had dimensions.
+ * `reindex: false` leaves the cache bust and search update to a batching caller.
+ */
+export async function fillImageDimensions({
+  id,
+  url,
+  reindex = true,
+}: {
+  id: number;
+  url: string;
+  reindex?: boolean;
+}) {
+  const dimensions = await probeImageDimensions(url);
+  if (!dimensions) return null;
+  const written = await writeMissingDimensions({ id, ...dimensions, reindex });
+  return written ? dimensions : null;
+}
+
+/**
+ * The one write for a row still missing width/height. A null `hash`, `mimeType` or `duration`
+ * leaves the row's value as it is, and a recorded duration is never replaced.
+ */
+async function writeMissingDimensions({
+  id,
+  width,
+  height,
+  hash = null,
+  mimeType = null,
+  duration = null,
+  reindex = true,
+}: {
+  id: number;
+  width: number;
+  height: number;
+  hash?: string | null;
+  mimeType?: string | null;
+  duration?: number | null;
+  reindex?: boolean;
+}) {
   const written = await dbWrite.$executeRaw`
     UPDATE "Image"
     SET
       width = ${width},
       height = ${height},
+      hash = COALESCE(hash, ${hash}),
+      "mimeType" = COALESCE("mimeType", ${mimeType}),
       metadata = COALESCE(metadata, '{}'::jsonb)
         || jsonb_build_object('width', ${width}::int, 'height', ${height}::int)
         || CASE
-             WHEN metadata ? 'duration' OR ${duration ?? null}::float8 IS NULL THEN '{}'::jsonb
-             ELSE jsonb_build_object('duration', ${duration ?? null}::float8)
+             WHEN metadata ? 'duration' OR ${duration}::float8 IS NULL THEN '{}'::jsonb
+             ELSE jsonb_build_object('duration', ${duration}::float8)
            END
     WHERE id = ${id} AND (width IS NULL OR height IS NULL)
   `;
-  if (!written) return null;
-
-  await imageMetadataCache.bust(id);
-  await queueImageSearchIndexUpdate({ ids: [id], action: SearchIndexUpdateQueueAction.Update });
-  return dimensions;
+  if (written && reindex) {
+    await imageMetadataCache.bust(id);
+    await queueImageSearchIndexUpdate({ ids: [id], action: SearchIndexUpdateQueueAction.Update });
+  }
+  return written > 0;
 }
 
 const uncheckedUrls = (images: { url: string }[], checked: string[] = []) =>
@@ -7659,6 +8017,9 @@ async function knightsLiftsEnabled() {
 }
 
 const BLOCKED_RATING_REFUSED = 'This image is blocked: lift the block before rating it.';
+// The moderator app's wording for the same refusal (`SONG_RATING_REFUSALS.unreviewed`).
+const SONG_UNREVIEWED_RATING_REFUSED =
+  'This song has not been reviewed yet: its own scans decide it first, and are retried automatically. Rate it once they have.';
 
 /** For a write to `"Image" i`: the row is not withheld from the caller, read in the write itself. */
 const notWithheldRowSql = (withheldFor: { csamReview: boolean }) =>
@@ -7700,11 +8061,13 @@ export async function updateImageNsfwLevel({
       },
     });
     if (!image) throw throwNotFoundError('Image not found');
-    // The lock would count as the song's review, which only its own scan may give.
-    if (image.type === MediaType.audio)
+    // A Knights consensus never rates a song; a moderator may once its own scans reviewed it (ingestion Scanned), as in the moderator app.
+    if (image.type === MediaType.audio && activity === 'setNsfwLevelKono')
       throw throwBadRequestError(
         'A song is published only by its own scan, which is retried automatically; it cannot be rated here.'
       );
+    if (image.type === MediaType.audio && image.ingestion !== ImageIngestionStatus.Scanned)
+      throw throwBadRequestError(SONG_UNREVIEWED_RATING_REFUSED);
     // A Knights consensus is a vote, not a moderator's decision, and has no grant to check.
     const loosens =
       activity !== 'setNsfwLevelKono' && loosensImageLevel(image.nsfwLevel, nsfwLevel);
@@ -7766,6 +8129,8 @@ export async function updateImageNsfwLevel({
         SET "nsfwLevel" = ${nsfwLevel}, "nsfwLevelLocked" = true,
           "metadata" = ${JSON.stringify(nextMetadata)}::jsonb, "updatedAt" = ${new Date()}
         WHERE i.id = ${id} AND ${noBlockMarker} AND ${fence}
+          -- A rescan that started since the read leaves the song unreviewed.
+          AND (i.type <> 'audio' OR i.ingestion = 'Scanned')
         RETURNING i.id
       `.execute(kyselyWrite);
       const written = !!row;
@@ -7783,6 +8148,8 @@ export async function updateImageNsfwLevel({
         if (loosens || nowLowers) await assertMayLoosenImages([id], { csamReview });
       }
       if (!written) {
+        if (image.type === MediaType.audio && !hasBlockMarker(image))
+          throw throwBadRequestError(SONG_UNREVIEWED_RATING_REFUSED);
         if (skipBlocked) return skippedBlocked();
         throw throwBadRequestError(BLOCKED_RATING_REFUSED);
       }
@@ -8465,10 +8832,7 @@ export async function getImageGenerationData({ id, viewer }: { id: number; viewe
     site,
     showSfwFace
   );
-  const resources = withServedModelNames(cachedResources, servedNames, {
-    id: 'modelVersionId',
-    name: 'versionName',
-  }).map((r) => ({
+  const resources = withServedModelNames(cachedResources, servedNames).map((r) => ({
     imageId: r.imageId,
     modelVersionId: r.modelVersionId,
     strength: r.strength,
@@ -9032,15 +9396,25 @@ export async function queueImageSearchIndexUpdate({
   }
 }
 
-export async function getPostDetailByImageId({ imageId }: { imageId: number }) {
+/**
+ * The title and detail of an image's post, or null. A Private or ToS-removed post answers null to
+ * anyone but its owner and moderators (`restrictedPostWhere`, the rule `getPostDetail` applies).
+ */
+export async function getPostDetailByImageId({
+  imageId,
+  viewer,
+}: {
+  imageId: number;
+  viewer: { id: number; isModerator?: boolean } | undefined;
+}) {
   const image = await dbRead.image.findUnique({
     where: { id: imageId },
     select: { postId: true },
   });
   if (!image || !image.postId) return null;
 
-  const post = await dbRead.post.findUnique({
-    where: { id: image.postId },
+  const post = await dbRead.post.findFirst({
+    where: { id: image.postId, ...restrictedPostWhere(viewer) },
     select: { title: true, detail: true },
   });
   if (!post) return null;
@@ -9712,8 +10086,34 @@ export const updateImagesFlag = async ({
   // Only the rows it wrote: a gone id is neither reported nor reindexed.
   const written = rows.map((r) => r.id);
   await afterImagesFlagWritten({ ids: written, flag });
+  if (flag === 'minor' && !value && moderatorId !== undefined)
+    await disableMinorTagsAfterRulingLogged({ imageIds: written, moderatorId, kind: 'explicit' });
   return written;
 };
+
+/** The flag is already written: a failed tag disable is logged, never thrown. */
+async function disableMinorTagsAfterRulingLogged(
+  input: Parameters<typeof disableMinorTagsAfterRuling>[0]
+) {
+  if (!input.imageIds.length) return;
+  try {
+    const disabled = await disableMinorTagsAfterRuling(input);
+    if (disabled.length)
+      logToAxiom({
+        type: 'info',
+        name: 'minor-ruling-tag-disable',
+        imageIds: uniq(disabled.map((row) => row.imageId)),
+        payload: { tagCounts: countBy(disabled, 'tagId') },
+      });
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'minor-ruling-tag-disable',
+      imageIds: input.imageIds,
+      error: safeError(error),
+    });
+  }
+}
 
 /**
  * What every write of an image's minor or poi flag must be followed by, whichever path wrote it,

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { SafeFetchError } from '~/server/utils/safe-fetch';
+import { SafeFetchError } from '@civitai/shared/safe-fetch';
 import {
   buildWebhookRequest,
   createWebhookDeliverer,

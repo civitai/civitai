@@ -1,9 +1,12 @@
 import type { AppReviewAgentReport } from '@prisma/client';
+import type * as Crypto from 'crypto';
 // Type-only: the client itself is imported lazily inside each function, as before.
 import type { dbRead as dbReadClient } from '~/server/db/client';
 import type { ConnectCivitaiChecks } from '~/shared/constants/connect-agent-review.constants';
 import { TRPCError } from '@trpc/server';
 import { env } from '~/env/server';
+import { withDistributedLock } from '~/server/utils/distributed-lock';
+import { logToAxiom } from '~/server/logging/client';
 import {
   assertAppsNamespaceWritable,
   getDp1Target,
@@ -30,7 +33,7 @@ import type { AgentReviewModelRefusal } from '~/server/services/blocks/agent-rev
 /**
  * AGENTIC MOD CODE-REVIEW (App Blocks P1) — provisioning lane.
  *
- * A moderator reviewing a PENDING publish request can dispatch an EPHEMERAL,
+ * A moderator reviewing a pending (or already approved, on-site) publish request can dispatch an EPHEMERAL,
  * sandboxed review agent. Two lanes share this one dispatcher: on-site
  * (`AppBlockPublishRequest`, the hosted bundle) and OAuth-connect
  * (`AppListingPublishRequest`, see `connect-agent-review.service`). This service is
@@ -70,7 +73,7 @@ export function agentReviewName(publishRequestId: string): string {
   // Lazy require: crypto is node-builtin, kept off the module top so this stays
   // import-cheap for the (dark) importers.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { createHash } = require('crypto') as typeof import('crypto');
+  const { createHash } = require('crypto') as typeof Crypto;
   const hash = createHash('sha1').update(publishRequestId).digest('hex').slice(0, 12);
   return `review-agent-${hash}`;
 }
@@ -114,7 +117,8 @@ export type StartAgentReviewResult = {
 };
 
 /**
- * Dispatch an ephemeral review agent for a PENDING publish request of either lane.
+ * Dispatch an ephemeral review agent for a publish request of either lane: pending, or (on-site
+ * only) approved, for a moderator re-run.
  *
  * Steps (mirroring the review-sandbox lane's shape):
  *   a. Load the AppBlockPublishRequest (slug, bundle pointers, version, app key,
@@ -170,6 +174,34 @@ export async function startAgentReview(
       throw err;
     }
   }
+  // Shares its key with teardownAgentReviewIfDecided, so a teardown never lands between this
+  // start's gate read and its running-row insert.
+  const started = await withDistributedLock(
+    { key: agentReviewRequestLockKey(publishRequestId), ...AGENT_REVIEW_START_LOCK },
+    async () => {
+      try {
+        return await dispatchAgentReview(args, { targeted, requested, latest, analysisModel });
+      } catch (err) {
+        await teardownIfDecided(publishRequestId).catch(() => undefined);
+        throw err;
+      }
+    }
+  );
+  if (!started) throw new TRPCError({ code: 'CONFLICT', message: AGENT_REVIEW_REQUEST_BUSY });
+  return started;
+}
+
+async function dispatchAgentReview(
+  args: StartAgentReviewArgs,
+  run: {
+    targeted: boolean;
+    requested: AgentReviewSection[];
+    latest: AppReviewAgentReport | null;
+    analysisModel: AgentReviewModelOption | null;
+  }
+): Promise<StartAgentReviewResult> {
+  const { publishRequestId } = args;
+  const { targeted, requested, latest, analysisModel } = run;
   const { dbRead, dbWrite } = await import('~/server/db/client');
 
   // ONE DISPATCHER, TWO LANES. The id says which publish request this is: an on-site
@@ -180,7 +212,7 @@ export async function startAgentReview(
   const subject =
     lane === 'connect'
       ? await prepareConnectSubject(publishRequestId, dbRead)
-      : await prepareOnsiteSubject(publishRequestId, dbRead);
+      : await prepareOnsiteSubject(publishRequestId, args.modUserId, dbRead);
 
   const bundleObjectKey = subject.bundleObjectKey;
   const { presignBundleGet } = await import('~/utils/bundle-s3');
@@ -244,21 +276,28 @@ export async function startAgentReview(
     subject.lane === 'connect'
       ? { kind: 'external', appBlockId: null, oauthClientId: subject.oauthClientId }
       : { kind: 'onsite', appBlockId: subject.appBlockId };
-  await dbWrite.appReviewAgentReport.create({
-    data: {
-      ...carried,
-      id: reportId,
-      publishRequestId,
-      slug: subject.slug,
-      ...laneData,
-      version: subject.version,
-      bundleSha256: subject.bundleSha256,
-      status: 'running',
-      startedAt: new Date(),
-      priorReportId: prior?.id ?? null,
-      // Named up front so the run is identifiable while it is running.
-      ...(analysisModel ? { model: toRunnerModelId(analysisModel.id) } : {}),
-    },
+  const { lockAppAndReadApproveRunning } = await import('./publish-request-holds.service');
+  await dbWrite.$transaction(async (tx) => {
+    // Under the app lock claimApprove takes: an approve either sees this running row when it
+    // claims, or holds the claim and this start refuses.
+    if (subject.lane === 'onsite' && (await lockAppAndReadApproveRunning(tx, subject.slug)))
+      throw new TRPCError({ code: 'CONFLICT', message: AGENT_REVIEW_APPROVE_RUNNING });
+    await tx.appReviewAgentReport.create({
+      data: {
+        ...carried,
+        id: reportId,
+        publishRequestId,
+        slug: subject.slug,
+        ...laneData,
+        version: subject.version,
+        bundleSha256: subject.bundleSha256,
+        status: 'running',
+        startedAt: new Date(),
+        priorReportId: prior?.id ?? null,
+        // Named up front so the run is identifiable while it is running.
+        ...(analysisModel ? { model: toRunnerModelId(analysisModel.id) } : {}),
+      },
+    });
   });
 
   if (subject.lane === 'connect') await finishConnectInsert(subject, reportId, publishRequestId);
@@ -279,6 +318,68 @@ export async function startAgentReview(
         }
       : undefined,
   });
+}
+
+const AGENT_REVIEW_START_LOCK = { ttl: 30, autoRenew: true, retryDelay: 250, maxRetries: 20 };
+export const agentReviewRequestLockKey = (publishRequestId: string) =>
+  `agent-review-request:${publishRequestId}`;
+export const AGENT_REVIEW_APPROVE_RUNNING =
+  'A moderator is approving this app right now. Check the request once the approve finishes.';
+export const AGENT_REVIEW_REQUEST_BUSY =
+  'Could not start this review: another start or teardown of it is running, or the lock service is unavailable. Try again in a few seconds; if it keeps failing, report it.';
+
+/**
+ * Tear down the agent review of a request a moderator already decided, once no run of it is
+ * running: such a request has no later decision to do it. Skipped (and logged) when the request
+ * lock is not acquired: a start holding it tears down through its own report; with the lock
+ * service down nothing retries it. Never throws.
+ */
+export async function teardownAgentReviewIfDecided(publishRequestId: string): Promise<void> {
+  try {
+    const ran = await withDistributedLock(
+      { key: agentReviewRequestLockKey(publishRequestId), ttl: 30, autoRenew: true, maxRetries: 0 },
+      async () => {
+        await teardownIfDecided(publishRequestId);
+        return true;
+      }
+    );
+    // Also null when Redis is unreachable; the sweep only sees running rows, so leave a trace.
+    if (!ran)
+      logToAxiom({
+        name: 'agent-report-teardown-skipped',
+        type: 'warning',
+        message: 'request lock not acquired',
+        payload: { publishRequestId },
+      });
+  } catch (err) {
+    logToAxiom({
+      name: 'agent-report-teardown-failed',
+      type: 'error',
+      message: err instanceof Error ? err.message : String(err),
+      payload: { publishRequestId },
+    });
+  }
+}
+
+/** Unlocked: the caller holds {@link agentReviewRequestLockKey}. */
+async function teardownIfDecided(publishRequestId: string): Promise<void> {
+  // A connect listing request is not an AppBlockPublishRequest; its lane tears down on its own.
+  if (agentReviewLaneFor(publishRequestId) === 'connect') return;
+  const { dbWrite } = await import('~/server/db/client');
+  // primary: a replica can lag behind the decision this teardown depends on.
+  const request = await dbWrite.appBlockPublishRequest.findUnique({
+    where: { id: publishRequestId },
+    select: { status: true },
+  });
+  if (!request || request.status === 'pending') return;
+  // primary: a run started a moment ago must be seen, or this tears it down.
+  const running = await dbWrite.appReviewAgentReport.findFirst({
+    where: { publishRequestId, status: 'running' },
+    select: { id: true },
+  });
+  if (running) return;
+  const { teardownAgentReviewForRequest } = await import('./publish-request.service');
+  await teardownAgentReviewForRequest(publishRequestId);
 }
 
 const RERUN_ALL_HINT =
@@ -429,12 +530,13 @@ async function finishConnectInsert(
   await assertConnectStillPending(publishRequestId);
 }
 
-/** On-site lane (a)–(b): the pending AppBlockPublishRequest and the ONE object the pod pulls. */
+/** On-site lane (a)–(b): the pending or approved AppBlockPublishRequest and the ONE object the pod pulls. */
 async function prepareOnsiteSubject(
   publishRequestId: string,
+  modUserId: number | null,
   dbRead: DbRead
 ): Promise<OnsiteSubject> {
-  // (a) Load the pending on-site publish request. The whole review lane
+  // (a) Load the on-site publish request. The whole review lane
   // (previewRequest / teardownReviewForRequest) targets AppBlockPublishRequest;
   // this mirrors it.
   const request = await dbRead.appBlockPublishRequest.findUnique({
@@ -451,9 +553,12 @@ async function prepareOnsiteSubject(
     },
   });
   if (!request) throw new Error(`publish request ${publishRequestId} not found`);
-  if (request.status !== 'pending') {
+  // A moderator may also re-run the review on an APPROVED request (a run that failed before the
+  // decision leaves no complete report otherwise). The automatic start stays pending-only.
+  const reviewable = modUserId == null ? ['pending'] : ['pending', 'approved'];
+  if (!reviewable.includes(request.status)) {
     throw new Error(
-      `publish request ${publishRequestId} is not pending (status=${request.status})`
+      `publish request ${publishRequestId} is not reviewable (status=${request.status})`
     );
   }
 
@@ -589,7 +694,6 @@ async function provisionAndRecordStart(opts: {
 
   // AUDIT: who started this run. An automatic start (no moderator) is recorded as `system`.
   // Fire-and-forget: the audit must never fail the start.
-  const { logToAxiom } = await import('~/server/logging/client');
   logToAxiom(
     {
       name: 'app-blocks.review.agent-start',

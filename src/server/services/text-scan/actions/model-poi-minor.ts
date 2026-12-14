@@ -749,6 +749,7 @@ export async function stampModelTextScanAppeal({
   note,
   expectTextHash,
   heldDetection,
+  andWhere,
 }: {
   modelId: number;
   userId: number;
@@ -762,6 +763,8 @@ export async function stampModelTextScanAppeal({
   expectTextHash?: string;
   /** A held detection being ruled on: the verdict its label records, as the flag entry may not carry it whole. */
   heldDetection?: TextScanModelRuling['heldDetection'];
+  /** A further condition on the model row (alias `m`) for the stamp to land. */
+  andWhere?: Prisma.Sql;
 }): Promise<number> {
   if (!labels.length) return 0;
   // A grant covers the text the moderator reviewed, per label because the scan that owns a label
@@ -800,6 +803,7 @@ export async function stampModelTextScanAppeal({
           ? Prisma.sql`AND ${flagEntryPath(labels[0])}->>'textHash' = ${expectTextHash}`
           : Prisma.empty
       }
+      ${andWhere ? Prisma.sql`AND ${andWhere}` : Prisma.empty}
   `,
     (changed) => changed > 0
   );

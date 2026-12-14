@@ -41,6 +41,7 @@ import {
   resolveTagIds,
   resolveTags,
   resolveUserIds,
+  isSteered,
   searchServiceSource,
   withPreferredTagFirst,
   withTagMatchesFirst,
@@ -114,12 +115,7 @@ export async function searchSemanticImages({
    * Search by uploaded image: the upload's scanned level and the URL to embed, from an upload that
    * passed the scan gate. Replaces `imageId` and `query`.
    */
-  uploadAnchor?: {
-    nsfwLevel: number;
-    imageUrl: string;
-    /** Passed with no age check: searched at PG only, whatever the viewer asked for. */
-    pgOnly?: boolean;
-  };
+  uploadAnchor?: { nsfwLevel: number; imageUrl: string };
 }) {
   const user = searchViewer(sessionUser, asModerator);
   let browsingLevel = resolveSemanticBrowsingLevel(
@@ -127,7 +123,8 @@ export async function searchSemanticImages({
     user,
     await isNonModClampOn(user)
   );
-  if (collection === 'videos' && !user?.isModerator) {
+  // Image hydration serves no Blocked level to anyone, so in the index gate it only wastes slots.
+  if (collection !== 'videos' || !user?.isModerator) {
     browsingLevel = Flags.removeFlag(browsingLevel, NsfwLevel.Blocked);
     if (!browsingLevel) return emptyPage();
   }
@@ -161,7 +158,8 @@ export async function searchSemanticImages({
   const audit = beginSemanticAudit({
     index: collection,
     viewer: user,
-    query: input.query,
+    query: input.query ?? input.steerText,
+    negativeQuery: input.steerNotText,
     firstPage: !input.cursor,
   });
   const refusalOf = makeRefusalOf({
@@ -176,10 +174,32 @@ export async function searchSemanticImages({
     audit,
   });
   const refusal = input.query ? await refusalOf(input.query, 'query') : false;
-  const verdictLevel = queryVerdictLevel(refusal, browsingLevel, user?.isModerator);
-  const queryRefused = verdictLevel === 'refuse' || (refuseNarrowing && !!refusal);
+  // Steer texts are searched text: judged as a query is, and a refused "less of" refuses too.
+  const steerRefusals = [
+    input.steerText ? await refusalOf(input.steerText, 'steer') : false,
+    input.steerNotText ? await refusalOf(input.steerNotText, 'steer_not') : false,
+  ];
+  const wordVerdicts = [refusal, ...steerRefusals];
+  const levelOf = (verdict: QueryRefusal) =>
+    queryVerdictLevel(verdict, browsingLevel, user?.isModerator);
+  const steerRefused = steerRefusals.some((verdict) => levelOf(verdict) === 'refuse');
+  // The strictest verdict wins: a refusal, else a narrowing (every narrowing is the same level).
+  const verdictLevel = wordVerdicts
+    .map(levelOf)
+    .reduce((strictest, next) =>
+      strictest === 'refuse' || next === 'refuse'
+        ? 'refuse'
+        : strictest !== browsingLevel
+        ? strictest
+        : next
+    );
+  const queryRefused = verdictLevel === 'refuse' || (refuseNarrowing && wordVerdicts.some(Boolean));
   const refusedPath: RefusedSearchPath =
-    verdictLevel === 'refuse' ? 'refused_query' : 'refused_own_images';
+    verdictLevel !== 'refuse'
+      ? 'refused_own_images'
+      : steerRefused
+      ? 'refused_steer'
+      : 'refused_query';
   if (!queryRefused && verdictLevel !== browsingLevel) {
     browsingLevel = verdictLevel;
     addons = addonsFor(browsingLevel);
@@ -246,7 +266,6 @@ export async function searchSemanticImages({
   if (uploadAnchor && collection === 'videos')
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Search by upload covers images only' });
   if (uploadAnchor) {
-    if (uploadAnchor.pgOnly) level = NsfwLevel.PG;
     // An upload is never served, so no visibility check refuses it: refuse a level the viewer
     // (already capped to the domain) may not see here.
     if (!Flags.intersects(level, uploadAnchor.nsfwLevel))
@@ -274,7 +293,13 @@ export async function searchSemanticImages({
   // The candidate cache holds nothing per user, and an upload is one user's.
   const cachedSource = uploadAnchor
     ? candidateSource
-    : withCandidateCache(collection, candidateSource, user?.isModerator ? 'mod' : 'user');
+    : withCandidateCache(
+        collection,
+        candidateSource,
+        user?.isModerator ? 'mod' : 'user',
+        undefined,
+        input.source
+      );
 
   // Hidden tags, users and images are left to hydration and `excluded` below: as Qdrant must_nots
   // they cost over a second per search on the on-disk payload, and hydration enforces them anyway.
@@ -313,7 +338,11 @@ export async function searchSemanticImages({
   const query: SearchQuery = uploadAnchor
     ? { imageUrl: uploadAnchor.imageUrl }
     : input.imageId
-    ? { similarTo: input.imageId }
+    ? {
+        similarTo: input.imageId,
+        ...(input.steerText && { steer: input.steerText }),
+        ...(input.steerNotText && { steerNot: input.steerNotText }),
+      }
     : input.spellcheck === false
     ? { text: input.query ?? '', spellcheck: false }
     : { text: input.query ?? '' };
@@ -326,7 +355,7 @@ export async function searchSemanticImages({
       : undefined;
   // A blocked or viewer-hidden tag is not boosted: hydration would drop every image it ranks first.
   const preferTagId =
-    'similarTo' in query && collection === 'images'
+    'similarTo' in query && !isSteered(query) && collection === 'images'
       ? input.preferTagIds?.find(
           (id) => !blockedTags.some((b) => b.id === id) && !viewerExcludedTagIds.includes(id)
         )
@@ -374,5 +403,10 @@ export async function searchSemanticImages({
       level,
       async () => first ?? { ids: [] }
     );
-  return audit.done({ ...page, correctedQuery }, level);
+  return audit.done(
+    { ...page, correctedQuery },
+    level,
+    // A narrowed steered search stays `narrowed`.
+    isSteered(query) && !wordVerdicts.some(Boolean) ? 'steered' : undefined
+  );
 }

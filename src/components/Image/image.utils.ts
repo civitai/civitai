@@ -1,4 +1,4 @@
-import { resolveFeedSort } from '~/components/Filters/sort-availability';
+import { isFeedWithoutHot, resolveFeedSort } from '~/components/Filters/sort-availability';
 import { useSortAvailability } from '~/components/Filters/useSortAvailability';
 import { withPlaceholderData } from '~/hooks/trpcHelpers';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
@@ -95,7 +95,11 @@ export const useImageFilters = (
   const filters = removeEmpty({ ...storeFilters, ...query });
   // A sort the menu withholds is still a sort the query runs on, whether it came
   // from the store, a link or the schema default.
-  return { ...filters, sort: resolveFeedSort({ type, value: filters.sort }, availability) };
+  const withoutHot = isFeedWithoutHot(filters);
+  return {
+    ...filters,
+    sort: resolveFeedSort({ type, value: filters.sort }, { ...availability, withoutHot }),
+  };
 };
 
 export const useDumbImageFilters = (defaultFilters?: Partial<GetInfiniteImagesInput>) => {

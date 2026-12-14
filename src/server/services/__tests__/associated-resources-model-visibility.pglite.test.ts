@@ -230,10 +230,10 @@ describe('getAssociatedResourcesSimple model side', () => {
     return item?.name;
   };
 
-  it('names a mature model with no complete .com face neutrally on .com, never by its stored name', async () => {
+  it('names a mature model with no complete .com face by its own title on .com', async () => {
     const id = MODELS.matureFaceless.id;
-    expect(await nameOn('com', PG, id)).toBe('LoRA on Civitai');
-    expect(await nameOn('com', ALL, id)).toBe('LoRA on Civitai');
+    expect(await nameOn('com', PG, id)).toBe('matureFaceless');
+    expect(await nameOn('com', ALL, id)).toBe('matureFaceless');
     expect(await nameOn('red', PG, id)).toBe('Clean title');
     expect(await nameOn('red', ALL, id)).toBe('matureFaceless');
   });

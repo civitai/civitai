@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import sanitize from 'sanitize-html';
 import {
   readerArticleBody,
   removeBodyMedia,
   servableBodyImageUrls,
+  siteImageUuids,
 } from '~/server/utils/article-body-media';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 
@@ -117,10 +119,23 @@ describe('removeBodyMedia', () => {
       ).toBe('<p>a</p>');
   });
 
+  it('🔴 drops a site image whose tag ends past where a plain scan reads it', () => {
+    const decoy = cdn(`${KEPT}/x.jpeg`);
+    const src = cdn(`${HELD}/x.jpeg`);
+    for (const tag of [
+      `<img alt=' src="${decoy}">' src="${src}">`,
+      `<img src="${decoy}" alt="x>" src="${src}">`,
+      `<edge-media type=' url="${KEPT}">' url="${HELD}"></edge-media>`,
+    ])
+      expect(
+        removeBodyMedia(`<p>a</p>${tag}`, { keepSiteMedia: new Set([KEPT]), withheld: [] })
+      ).not.toContain(HELD);
+  });
+
   it('returns a body with nothing to remove as stored', () => {
-    const html = `<p>a<br></p><edge-media url="${KEPT}" type="video"></edge-media><img src="${cdn(
+    const html = `<p>a<br /></p><edge-media url="${KEPT}" type="video"></edge-media><img src="${cdn(
       `${KEPT}/x.jpeg`
-    )}">`;
+    )}" />`;
 
     expect(removeBodyMedia(html, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(html);
   });
@@ -191,25 +206,25 @@ describe('removeBodyMedia', () => {
 
   it('keeps a site image with no uuid, and one on another host naming a uuid', () => {
     for (const img of [
-      '<img src="/images/logo.png">',
-      `<img src="https://example.com/${HELD}.png">`,
+      '<img src="/images/logo.png" />',
+      `<img src="https://example.com/${HELD}.png" />`,
     ])
       expect(removeBodyMedia(img, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(img);
   });
 
   it('keeps a plain kept site image with a variant', () => {
-    const img = `<img src="https://image.civitai.com/h/${KEPT}/width=450">`;
+    const img = `<img src="https://image.civitai.com/h/${KEPT}/width=450" />`;
     expect(removeBodyMedia(img, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(img);
   });
 
   it('keeps a kept site image whose filename names another uuid', () => {
-    const img = `<img src="${cdn(`${KEPT}/width=450/${HELD}.jpeg`)}">`;
+    const img = `<img src="${cdn(`${KEPT}/width=450/${HELD}.jpeg`)}" />`;
     expect(removeBodyMedia(img, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(img);
   });
 
   it('keeps a site image whose uuid differs from the kept url only in case', () => {
     const lower = 'abcdef12-3456-4789-8abc-def123456789';
-    const img = `<img src="${cdn(`${lower.toUpperCase()}/x.jpeg`)}">`;
+    const img = `<img src="${cdn(`${lower.toUpperCase()}/x.jpeg`)}" />`;
     expect(removeBodyMedia(img, { keepSiteMedia: new Set([lower]), withheld: [] })).toBe(img);
   });
 
@@ -227,7 +242,7 @@ describe('removeBodyMedia', () => {
   });
 
   it('changes nothing when nothing is withheld and nothing is kept', () => {
-    const html = `<img src="${cdn(`${HELD}/x.jpeg`)}">`;
+    const html = `<img src="${cdn(`${HELD}/x.jpeg`)}" />`;
 
     expect(removeBodyMedia(html, { withheld: [] })).toBe(html);
   });
@@ -325,6 +340,142 @@ describe('a reader is served only the site images linked to the article', () => 
 
   it('🔴 drops an unlinked row however its source spells it', () => {
     expect(serve(`<img src="https://example.com/${OTHERS}.png" />`)).toBe('');
+  });
+
+  describe('a link to a site image', () => {
+    const link = (href: string) => `<p><a href="${href}" target="_blank">see</a></p>`;
+    const asText = '<p><a target="_blank">see</a></p>';
+
+    it('🔴 is shown as text when the image has no row', () => {
+      expect(serve(link(cdn(`${ROWLESS}/original=true/x.jpeg`)))).toBe(asText);
+      expect(serve(link(cdn(`${ROWLESS.toUpperCase()}/original=true/x.jpeg`)))).toBe(asText);
+    });
+
+    it('🔴 is shown as text when its path spells the image so only a decoder reads it', () => {
+      expect(serve(link(cdn(`${ROWLESS}%2fx/original=true/x.jpeg`)))).toBe(asText);
+    });
+
+    it('🔴 is shown as text on every site image host an img is read on', () => {
+      for (const host of [
+        'https://s3.us-east-1.wasabisys.com/civitai-media',
+        'https://civitai-prod.s3.amazonaws.com',
+        'https://media.civitai.com',
+      ])
+        expect(serve(link(`${host}/${ROWLESS}/x.jpeg`))).toBe(asText);
+    });
+
+    it('🔴 is shown as text however the tag hides its href from a plain scan', () => {
+      const src = cdn(`${ROWLESS}/original=true/x.jpeg`);
+      for (const tag of [
+        `<a title=">" href="${src}">`,
+        `<a href='${src}'>`,
+        `<a href="${src}&amp;x=1">`,
+        `<a href="${cdn(`${LINKED}/x.jpeg`)}" href="${src}">`,
+        `<a title=' href="${cdn(`${LINKED}/x.jpeg`)}">' href="${src}">`,
+        `<a href="${cdn(`${LINKED}/x.jpeg`)}" title="x>" href="${src}">`,
+      ])
+        for (const rows of [rowUrls, new Set<string>()])
+          expect(
+            readerArticleBody(`<p>${tag}see</a></p>`, [linked], new Set(), { rowUrls: rows })
+              .content
+          ).not.toContain(ROWLESS);
+    });
+
+    it('🔴 is shown as text when it names a kept image and one not kept', () => {
+      expect(serve(link(cdn(`${LINKED}%2f${ROWLESS}/x.jpeg`)))).toBe(asText);
+    });
+
+    it('keeps its href when it shows a linked servable image', () => {
+      const href = cdn(`${LINKED}/original=true/x.jpeg`);
+      expect(serve(link(href))).toBe(link(href));
+    });
+
+    it('🔴 is shown as text once the linked image row is deleted', () => {
+      const href = cdn(`${LINKED}/original=true/x.jpeg`);
+      expect(readerArticleBody(link(href), [], new Set(), { ownerId: 1 }).content).toBe(asText);
+    });
+
+    it('keeps an href on another host, or on the CDN naming no image', () => {
+      const external = link(`https://example.com/${ROWLESS}`);
+      expect(serve(external)).toBe(external);
+      const page = link('https://civitai.com/articles/1');
+      expect(serve(page)).toBe(page);
+      const account = link(cdn(''));
+      expect(serve(account)).toBe(account);
+    });
+
+    it("keeps the href in the owner's view", () => {
+      const html = link(cdn(`${ROWLESS}/original=true/x.jpeg`));
+      expect(removeBodyMedia(html, { withheld: [], keepSiteMedia: new Set([LINKED]) })).toBe(html);
+    });
+  });
+});
+
+describe('what a reader is served is decided by the parse alone', () => {
+  const LINKED = '44444444-4444-4444-8444-444444444444';
+  const ROWLESS = '66666666-6666-4666-8666-666666666666';
+  const linked = {
+    id: 4,
+    url: LINKED,
+    ingestion: 'Scanned' as const,
+    nsfwLevel: 1,
+    needsReview: null,
+    tosViolation: false,
+    blockedFor: null,
+    modelRestricted: false,
+    minor: false,
+    userId: 1,
+  };
+  const k = cdn(`${LINKED}/x.jpeg`);
+  const b = cdn(`${ROWLESS}/x.jpeg`);
+  /** Tags whose kept-looking spelling a scan of the HTML could read while the parser reads another. */
+  const decoys = (tag: string, attr: string, kept: string, bad: string) => [
+    `<${tag} title=" ${attr}="${kept}" title=">x" ${attr}="${bad}">`,
+    `<${tag} x=a"b\v${attr}="${kept}" y=">" ${attr}="${bad}">`,
+    `<${tag} x=a"b\u00a0${attr}="${kept}" y=">" ${attr}="${bad}">`,
+    `<${tag} title=' ${attr}="${kept}">' ${attr}="${bad}">`,
+    `<${tag.toUpperCase()} ${attr.toUpperCase()}='${bad}'>`,
+    `<${tag}/${attr}="${bad}">`,
+  ];
+  const corpus = [
+    ...decoys('a', 'href', k, b).map((tag) => `<p>${tag}see</a></p>`),
+    ...decoys('img', 'src', k, b),
+    ...decoys('edge-media', 'url', LINKED, ROWLESS).map((tag) => `${tag}</edge-media>`),
+  ];
+  /** Every site uuid the parser reads in a link, image or edge-media of `html`. */
+  const parsedUuids = (html: string) => {
+    const uuids = new Set<string>();
+    const read = (value: string | undefined) =>
+      siteImageUuids(value ?? '').forEach((uuid) => uuids.add(uuid));
+    sanitize(html, {
+      allowedTags: false,
+      allowedAttributes: false,
+      allowVulnerableTags: true,
+      allowedSchemesAppliedToAttributes: [],
+      transformTags: {
+        a: (tagName, attribs) => (read(attribs.href), { tagName, attribs }),
+        img: (tagName, attribs) => (read(attribs.src), { tagName, attribs }),
+        'edge-media': (tagName, attribs) => {
+          if (attribs.url) uuids.add(attribs.url.toLowerCase());
+          return { tagName, attribs };
+        },
+      },
+    });
+    return [...uuids];
+  };
+
+  it.each(corpus)('🔴 serves only the kept image the parser reads in %s', (html) => {
+    expect(parsedUuids(html)).toContain(ROWLESS);
+    const served = readerArticleBody(html, [linked], new Set(), { ownerId: 1 }).content;
+    expect(parsedUuids(served).filter((uuid) => uuid !== LINKED)).toEqual([]);
+  });
+
+  it('keeps the kept image in a link, an img and an edge-media', () => {
+    const html = `<p><a href="${k}">kept</a><img src="${k}"><edge-media url="${LINKED}"></edge-media></p>`;
+    const served = readerArticleBody(html, [linked], new Set(), { ownerId: 1 }).content;
+    expect(served).toContain(`href="${k}"`);
+    expect(served).toContain(`src="${k}"`);
+    expect(served).toContain(`url="${LINKED}"`);
   });
 });
 

@@ -50,11 +50,12 @@ describe('getCreatorShopFees', () => {
     expect(fees.submission.ContentDecoration).toBe(10000);
   });
 
-  it('serves 10000 for every type and 1000 for packs when the row is absent', async () => {
+  it('serves 10000 per type (5000 for sidebar backgrounds) and 1000 for packs when the row is absent', async () => {
     const fees = await getCreatorShopFees();
 
     expect(fees).toEqual(DEFAULT_CREATOR_SHOP_FEES);
-    for (const type of creatorCosmeticTypes) expect(fees.submission[type]).toBe(10000);
+    for (const type of creatorCosmeticTypes)
+      expect(fees.submission[type]).toBe(type === 'SidebarBackground' ? 5000 : 10000);
     expect(fees.pack).toBe(1000);
   });
 

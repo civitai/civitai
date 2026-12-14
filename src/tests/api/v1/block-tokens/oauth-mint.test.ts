@@ -225,6 +225,7 @@ describe('POST /api/v1/block-tokens — auth: "oauth" manifests', () => {
       userId: 42,
       appBlockId: 'apb_page',
       scopes: expect.arrayContaining(['models:read:self']),
+      origin: 'mint',
     });
     expect(mockHub.mintAppToken).toHaveBeenCalledWith({
       userId: 42,

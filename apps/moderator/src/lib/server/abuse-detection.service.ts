@@ -767,6 +767,18 @@ export async function getAbuseFindingsForUser(
   return { findings: rows.slice(0, limit).map(toFinding), truncated: rows.length > limit };
 }
 
+/** Whether `runId` reported any finding for `userId`. */
+export async function isUserInRun(runId: number, userId: number): Promise<boolean> {
+  const row = await abuseDb()
+    .selectFrom('abuse_detection_finding')
+    .select('id')
+    .where('run_id', '=', runId)
+    .where('user_id', '=', userId)
+    .limit(1)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
 /** The distinct detectors that have ever reported, for the board's filter. */
 export async function getAbuseDetectors(): Promise<string[]> {
   const rows = await abuseDb()
@@ -894,7 +906,7 @@ export async function recordAbuseVerdict(input: {
   findingId: number;
   verdict: AbuseVerdict;
   verdictBy: string;
-}): Promise<{ updated: number; groupKey: string | null }> {
+}): Promise<{ updated: number; groupKey: string | null; userIds: number[] }> {
   const db = abuseDb();
   try {
     // The clicked finding, read first — it is what supplies the group key, and reading it is also
@@ -905,7 +917,7 @@ export async function recordAbuseVerdict(input: {
       .where('id', '=', input.findingId)
       .where('run_id', '=', input.runId)
       .executeTakeFirst();
-    if (!target) return { updated: 0, groupKey: null };
+    if (!target) return { updated: 0, groupKey: null, userIds: [] };
 
     const groupKey = target.group_key ?? null;
     let q = db
@@ -921,8 +933,13 @@ export async function recordAbuseVerdict(input: {
     q =
       groupKey === null ? q.where('id', '=', input.findingId) : q.where('group_key', '=', groupKey);
 
-    const result = await q.executeTakeFirst();
-    return { updated: Number(result?.numUpdatedRows ?? 0), groupKey };
+    // The ruled accounts, so an `fp` can lift the exclusion on every one the ruling covers.
+    const rows = await q.returning('user_id').execute();
+    return {
+      updated: rows.length,
+      groupKey,
+      userIds: [...new Set(rows.map((r) => Number(r.user_id)))],
+    };
   } catch (e) {
     // 🔴 A WRITE MUST NOT DEGRADE. Accepting a ruling the database never stored, and rendering it as
     // recorded, is worse than refusing it — the moderator moves on believing the row is graded.

@@ -31,6 +31,7 @@ import {
   useGenerationContextStore,
 } from '~/components/ImageGeneration/GenerationProvider';
 import { useMembershipUpsell } from '~/components/ImageGeneration/MembershipUpsell';
+import { LicenseUsageTerms } from '~/components/Model/ModelVersions/BaseModelLicense';
 import { useServerDomains } from '~/providers/AppProvider';
 import { useSyncAccount } from '~/hooks/useSyncAccount';
 import { QueueSnackbar } from '~/components/ImageGeneration/QueueSnackbar';
@@ -798,43 +799,49 @@ function BlueBuzzMatureReminder() {
 }
 
 // =============================================================================
-// Attribution
+// Licence notices
 // =============================================================================
 
-/** Licences that oblige naming the model in the product's own UI. */
-function EcosystemAttribution() {
+/** Licences that oblige naming the model in the product's own UI, or bind the user to terms by its use. */
+function EcosystemLicenseNotices() {
   return (
     <Controller
       graph={generationHub}
       name="ecosystem"
       render={({ value: ecosystem }) => {
         const ecosystemId = ecosystem ? ecosystemByKey.get(ecosystem)?.id : undefined;
-        const license =
+        const licenses =
           ecosystemId == null
-            ? undefined
-            : getBaseModelsByEcosystemId(ecosystemId)
-                .map((baseModel) => getBaseModelLicense(baseModel.id))
-                .find((found) => !!found?.attribution);
-        if (!license?.attribution) return null;
+            ? []
+            : getBaseModelsByEcosystemId(ecosystemId).map((baseModel) =>
+                getBaseModelLicense(baseModel.id)
+              );
+        const attributed = licenses.find((found) => !!found?.attribution);
+        const usageTerms = licenses.find((found) => !!found?.usageTerms)?.usageTerms;
         return (
-          <Text size="xs" ta="center">
-            {license.attribution}
-            {license.url && (
-              <>
-                {' · '}
-                <Text
-                  component="a"
-                  href={license.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  td="underline"
-                  inherit
-                >
-                  License
-                </Text>
-              </>
+          <>
+            {attributed?.attribution && (
+              <Text size="xs" ta="center">
+                {attributed.attribution}
+                {attributed.url && (
+                  <>
+                    {' · '}
+                    <Text
+                      component="a"
+                      href={attributed.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      td="underline"
+                      inherit
+                    >
+                      License
+                    </Text>
+                  </>
+                )}
+              </Text>
             )}
-          </Text>
+            {usageTerms && <LicenseUsageTerms parts={usageTerms} ta="center" />}
+          </>
         );
       }}
     />
@@ -1243,7 +1250,7 @@ export function FormFooter({
         </div>
       )}
 
-      <EcosystemAttribution />
+      <EcosystemLicenseNotices />
     </>
   );
 }

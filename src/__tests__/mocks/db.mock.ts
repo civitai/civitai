@@ -13,6 +13,12 @@ import { hybridNode, registerDefaults, type HybridNode } from './hybrid';
  * `dbRead` and `dbWrite` are DISTINCT here. Many hand-written mocks aliased them to one
  * object, which let a `dbWrite` call satisfy a `dbRead` assertion; a file that relied on
  * that has to name the client it actually exercises.
+ *
+ * Implementations AND call history reset once per FILE (`resetSharedMocks()` in
+ * src/__tests__/setup.ts), not per test. Any call-history assertion sees calls from
+ * earlier tests in the same file: `toHaveBeenCalledWith` can pass on a stale call and
+ * `not.toHaveBeenCalled()` can fail on one. Clear the method first (`mockClear()` in
+ * `beforeEach`, which keeps the declared behaviour).
  */
 
 const READ_ROOT = 'dbRead';

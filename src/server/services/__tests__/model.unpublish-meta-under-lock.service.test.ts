@@ -144,6 +144,7 @@ vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
 
 import unpublishAllModels from '~/server/api-routes/admin/unpublish-all-models';
 import { unpublishModelById } from '~/server/services/model.service';
+import { trackModActivity } from '~/server/services/moderator.service';
 import { unpublishForModelRules } from '~/server/services/text-scan/actions/model-rules';
 import { ModelStatus } from '~/shared/utils/prisma/enums';
 
@@ -361,5 +362,43 @@ describe('unpublish-all-models', () => {
     );
 
     expect(written()).toMatchObject({ status: ModelStatus.UnpublishedViolation, meta: MID_FLIGHT });
+  });
+
+  // 🔴 The owner asked for this, so the owner stays the unpublisher. Any other id here reads as a
+  // takedown: cdn-access retracts their post images and deletes the public copies.
+  it('stamps the owner as unpublisher and logs no moderation row', async () => {
+    setupModel({ locked: { status: ModelStatus.Published, meta: {} } });
+    mockDbWrite.model.findMany.mockResolvedValue([{ id: MODEL_ID, name: 'Model' }]);
+    const res = { status: vi.fn(() => res), json: vi.fn(() => res) };
+
+    await (unpublishAllModels as unknown as (req: unknown, r: unknown) => Promise<unknown>)(
+      { query: { userId: String(OWNER_ID) } },
+      res
+    );
+
+    expect(written().meta.unpublishedBy).toBe(OWNER_ID);
+    expect(trackModActivity).not.toHaveBeenCalled();
+  });
+});
+
+describe('unpublishModelById moderation activity', () => {
+  it("logs no row for a reasonless unpublish that keeps a moderator's status", async () => {
+    setupModel({ locked: { status: ModelStatus.UnpublishedViolation, meta: {} } });
+
+    await unpublishModelById({ id: MODEL_ID, userId: MOD_ID, isModerator: true });
+
+    expect(trackModActivity).not.toHaveBeenCalled();
+  });
+
+  it("logs a moderator's take-down of someone else's model", async () => {
+    setupModel({ locked: { status: ModelStatus.Published, meta: {} } });
+
+    await unpublishModelById({ id: MODEL_ID, userId: MOD_ID, isModerator: true, reason: 'other' });
+
+    expect(trackModActivity).toHaveBeenCalledExactlyOnceWith(
+      MOD_ID,
+      expect.objectContaining({ entityId: MODEL_ID, activity: 'unpublish' }),
+      expect.anything()
+    );
   });
 });

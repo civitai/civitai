@@ -1,3 +1,7 @@
+import type { ModelType } from '~/shared/utils/prisma/enums';
+import type { UpscalerArchitecture } from '~/utils/upscaler-architecture';
+import { detectUpscalerArchitecture } from '~/utils/upscaler-architecture';
+
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
 
@@ -10,7 +14,8 @@ const COMFY_DYNAMIC_VRAM_PAGE_BYTES = 32 * MiB;
 
 export type FetchLike = typeof fetch;
 
-export type ModelTensorFormat = 'SafeTensor' | 'GGUF';
+/** PickleTensor is a torch zip upscaler, read only by the fill job (`readTorchPickleTensors`). */
+export type ModelTensorFormat = 'SafeTensor' | 'GGUF' | 'PickleTensor';
 export type ModelTensorVramSupport = {
   modelType?: string | null;
   fileType?: string | null;
@@ -61,6 +66,8 @@ export type ModelTensorAnalysis = {
   vramEstimate: ModelVramEstimate | null;
   /** fp8, bf16, int8 and so on, for safetensors; null for GGUF. See getWeightPrecision. */
   precision: string | null;
+  /** Set when the file holds a known upscaler network (detectUpscalerArchitecture). */
+  upscalerArchitecture?: UpscalerArchitecture;
   tensors: ModelTensorInfo[];
 };
 
@@ -68,7 +75,7 @@ export type ModelTensorSummary = Omit<ModelTensorAnalysis, 'tensors'>;
 
 type ParseModelTensorMetadataOptions = {
   url: string;
-  format: ModelTensorFormat;
+  format: Exclude<ModelTensorFormat, 'PickleTensor'>;
   fileSizeBytes?: number;
   estimateVram?: boolean;
   signal?: AbortSignal;
@@ -114,6 +121,8 @@ export function analyzeModelTensors(
     dtypeCounts.set(tensor.dtype, summary);
   }
 
+  const upscalerArchitecture = detectUpscalerArchitecture(tensors.map(({ name }) => name));
+
   return {
     format,
     tensorCount: tensors.length,
@@ -121,13 +130,21 @@ export function analyzeModelTensors(
     dtypeCounts: [...dtypeCounts.values()].sort((a, b) => b.bytes - a.bytes),
     largestTensor,
     vramEstimate: estimateVram ? estimateComfyDynamicOffloadVram(tensors) : null,
-    // Pricing reads safetensors only, and a GGUF quantisation names no precision.
-    precision: format === 'SafeTensor' ? getWeightPrecision(tensors) : null,
+    // A GGUF quantisation names no precision. A pickle's integer buffers (Swin's
+    // relative_position_index) are not weights.
+    precision:
+      format === 'SafeTensor'
+        ? getWeightPrecision(tensors)
+        : format === 'PickleTensor'
+        ? getWeightPrecision(tensors.filter(({ dtype }) => FLOAT_DTYPES.has(dtype)))
+        : null,
+    ...(upscalerArchitecture ? { upscalerArchitecture } : {}),
     tensors,
   };
 }
 
 const DIFFUSION_MODEL_PREFIX = 'model.diffusion_model.';
+const FLOAT_DTYPES = new Set(['F64', 'F32', 'F16', 'BF16']);
 const PRECISION_BY_DTYPE: Record<string, string> = {
   BF16: 'bf16',
   F16: 'fp16',
@@ -192,20 +209,46 @@ export function supportsTensorVramEstimate({ modelType, fileType }: ModelTensorV
 /** File types whose AIR names the file kind whatever the model's type (see `stringifyAIR`). */
 export const STANDALONE_WEIGHT_FILE_TYPES = ['UNet', 'Diffusion Model'];
 
+/** Model types whose weight files (`CHECKPOINT_WEIGHT_FILE_TYPES`) get a stored summary. */
+export const SUMMARISED_MODEL_TYPES: ModelType[] = ['Checkpoint', 'Upscaler'];
+
 /**
- * The files generation pricing reads precision from: safetensors whose AIR type is checkpoint,
- * diffusionmodel or unet. Only these get a stored `ModelFile.tensorSummary`.
+ * The files generation pricing reads from: safetensors with a checkpoint, diffusionmodel or unet
+ * AIR (precision) or an upscaler AIR (architecture), and an upscaler's torch pickle (the mini
+ * route hands that one to pricing only while `upscaler-pickle-architecture` is on). Only these get
+ * a stored summary.
  */
 export function storesTensorSummary({
   modelType,
   fileType,
   format,
 }: ModelTensorVramSupport & { format: ModelTensorFormat | null }) {
+  const weightFile = CHECKPOINT_WEIGHT_FILE_TYPES.has(fileType ?? '');
+  if (format === 'PickleTensor') return modelType === 'Upscaler' && weightFile;
   return (
     format === 'SafeTensor' &&
     (STANDALONE_WEIGHT_FILE_TYPES.includes(fileType ?? '') ||
-      supportsTensorVramEstimate({ modelType, fileType }))
+      (SUMMARISED_MODEL_TYPES.some((type) => type === modelType) && weightFile))
   );
+}
+
+/**
+ * The format a file's stored summary is read in, or null when it has none. Unlike
+ * `inferTensorMetadataFormat`, which decides what the tensor viewer shows, it takes an upscaler's
+ * torch pickle.
+ */
+export function summaryFormat({
+  modelType,
+  name,
+  metadata,
+}: {
+  modelType: string | null;
+  name: string;
+  metadata: BasicFileMetadata | null;
+}): ModelTensorFormat | null {
+  const format = inferTensorMetadataFormat({ name, metadata });
+  if (format) return format;
+  return modelType === 'Upscaler' && metadata?.format === 'PickleTensor' ? 'PickleTensor' : null;
 }
 
 export function buildTensorDisplayRows(tensors: ModelTensorInfo[]): ModelTensorDisplayRow[] {
@@ -251,7 +294,7 @@ export function buildTensorDisplayRows(tensors: ModelTensorInfo[]): ModelTensorD
 export function inferTensorMetadataFormat(file: {
   name?: string | null;
   metadata?: BasicFileMetadata | null;
-}): ModelTensorFormat | null {
+}): Exclude<ModelTensorFormat, 'PickleTensor'> | null {
   const format = file.metadata?.format;
   if (format === 'SafeTensor' || format === 'GGUF') return format;
 
@@ -528,7 +571,7 @@ function getElementCount(shape: number[]) {
   return shape.reduce((product, dimension) => product * dimension, 1);
 }
 
-async function fetchByteRange(
+export async function fetchByteRange(
   url: string,
   start: number,
   end: number,

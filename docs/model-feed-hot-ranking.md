@@ -510,7 +510,7 @@ sorts explicitly, so **adding `Hot` changes more than the model feed** whether w
 | Profile / storefront sections | Unaffected — each passes its own sort | none |
 | 3D models feed | Unaffected — `Model3DSort` is a separate enum, deliberately "limited to keys we can actually compute against Model3D + Model3DMetric" (`model3d.schema.ts:11–14`) | none |
 | Generator resource picker | Unaffected — its own `ResourceSort`, served from Meilisearch via `meiliSortFor` (`resource-select.service.ts:56`) | see below |
-| `sort-availability.ts` | No change needed. It withholds only `Newest`/`Oldest` by name, and `resolveFeedSort` rewrites image feeds only | none |
+| `sort-availability.ts` | No change needed. It withholds `Newest`/`Oldest` by name, and `Hot` only on the image feed types (`resolvedSortTypes`, behind `imageHotSort`); `resolveFeedSort` rewrites image feeds only | none |
 
 ### Collections and contests are the decision
 

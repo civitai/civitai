@@ -1,13 +1,20 @@
 import * as z from 'zod';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
 import { studioModelNotOwnerDeleted } from '~/server/services/orchestrator/training/studio-draft-filter';
 import { studioWithheldWorkflowIds } from '~/server/services/orchestrator/training/studio-withheld';
+import {
+  isModelDeleted,
+  isModelTakenDown,
+  isVersionPublished,
+} from '~/server/utils/model-version-gates';
+import { ModelStatus } from '~/shared/utils/prisma/enums';
 
 const schema = z.object({
   id: z.coerce.number().int().positive(),
   versionId: z.coerce.number().int().positive().optional(),
 });
+const customVersionSchema = z.object({ customVersionId: z.coerce.number().int().positive() });
 const MAX_WORKFLOW_IDS = 100;
 const workflowIdsSchema = z.object({
   userId: z.coerce.number().int().positive(),
@@ -29,6 +36,24 @@ export default AuthedEndpoint(async (req, res, user) => {
       lockedOnly: !!user.isModerator,
     });
     return res.json({ withheld });
+  }
+
+  // A custom base model's version: the orchestrator still resolves deleted and unpublished ones, which
+  // then fail on the worker after the run is charged. The owner keeps their own unpublished version.
+  if (req.query.customVersionId !== undefined) {
+    const input = customVersionSchema.safeParse(req.query);
+    if (!input.success) return res.status(400).json({ error: 'Invalid version id.' });
+    const version = await dbRead.modelVersion.findUnique({
+      where: { id: input.data.customVersionId },
+      select: { status: true, model: { select: { status: true, mode: true, userId: true } } },
+    });
+    const trainable =
+      !!version &&
+      !isModelDeleted(version) &&
+      version.status !== ModelStatus.Deleted &&
+      !isModelTakenDown(version) &&
+      (isVersionPublished(version) || version.model.userId === user.id);
+    return res.json({ trainable });
   }
 
   const input = schema.safeParse(req.query);

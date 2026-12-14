@@ -79,6 +79,12 @@ import {
   unpublishOwnListingSchema,
 } from '~/server/schema/blocks/offsite-moderation.schema';
 import { messageAppOwnerSchema } from '~/server/schema/blocks/app-moderator-message.schema';
+import { assistantListingReadSchema } from '~/server/schema/blocks/assistant-listing.schema';
+import {
+  getPublicReleaseNotesSchema,
+  releaseNotesRequestSchema,
+  updateReleaseNotesSchema,
+} from '~/server/schema/blocks/app-release-notes.schema';
 import {
   postReviewMessageSchema,
   reviewThreadSubjectSchema,
@@ -936,7 +942,7 @@ export const appListingsRouter = router({
    * to a shadow, on an owner-unpublished `removed` it is refused.
    */
   updateListing: appDeveloperProcedure
-    .use(rejectImpersonation(LISTING_REFUSED))
+    .use(rejectImpersonation(LISTING_REFUSED, 'updateListing'))
     .meta(listingMediaCliScope)
     .use(rateLimit(usageLimits('apps.listing-edits')))
     .input(updateListingSchema)
@@ -1026,7 +1032,7 @@ export const appListingsRouter = router({
    *       revision draft the caller owns. It cannot touch a live parent at all.
    */
   updateRevisionDraft: appDeveloperProcedure
-    .use(rejectImpersonation(LISTING_REFUSED))
+    .use(rejectImpersonation(LISTING_REFUSED, 'updateRevisionDraft'))
     .meta(listingMediaCliScope)
     .use(rateLimit(usageLimits('apps.listing-edits')))
     .input(updateRevisionDraftSchema)
@@ -1104,6 +1110,30 @@ export const appListingsRouter = router({
     }),
 
   /**
+   * APP ASSISTANT: the caller's own listing for the open app (`readAssistantListing`). A mutation
+   * because `ensure` may create the draft. Rate-limited as `getMyListingForApp`.
+   */
+  getMyAssistantListing: appDeveloperProcedure
+    .meta({ blockApiKeys: true })
+    .use(rateLimit(usageLimits('apps.listing-lookups')))
+    .input(assistantListingReadSchema)
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+      const { assistantListingAccess, readAssistantListing } = await import(
+        '~/server/services/app-assistant/assistant-listing.service'
+      );
+      const impersonatedBy = ctx.impersonatedBy ?? null;
+      return readAssistantListing({
+        userId: ctx.user.id,
+        app: input.app,
+        ensure: input.ensure,
+        impersonating: impersonatedBy !== null,
+        manifest: input.manifest,
+        access: assistantListingAccess({ userId: ctx.user.id, app: input.app, impersonatedBy }),
+      });
+    }),
+
+  /**
    * AUTHOR: open (or re-open) a shadow-draft revision of an APPROVED listing so its
    * MATERIAL fields / assets can be edited while the current version stays live.
    * Idempotent (re-opening returns the existing shadow). Returns the shadow id;
@@ -1111,7 +1141,7 @@ export const appListingsRouter = router({
    * (passing the shadow id) and calls `submitListingRevision`.
    */
   beginListingRevision: appDeveloperProcedure
-    .use(rejectImpersonation(LISTING_REFUSED))
+    .use(rejectImpersonation(LISTING_REFUSED, 'beginListingRevision'))
     .meta(listingMediaCliScope)
     .input(beginListingRevisionSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1138,7 +1168,7 @@ export const appListingsRouter = router({
    * `mapOffsiteError`.
    */
   submitListingRevision: appDeveloperProcedure
-    .use(rejectImpersonation(LISTING_REFUSED))
+    .use(rejectImpersonation(LISTING_REFUSED, 'submitListingRevision'))
     .meta(listingMediaCliScope)
     .use(rateLimit(usageLimits('apps.listing-revision-submits')))
     .input(submitListingRevisionSchema)
@@ -1309,7 +1339,13 @@ export const appListingsRouter = router({
   listMine: appDeveloperProcedure.meta(listingMediaCliScope).query(async ({ ctx }) => {
     if (!ctx.user) return [];
     const { listMyAppListings } = await import('~/server/services/blocks/app-access.service');
-    return listMyAppListings({ userId: ctx.user.id });
+    const rows = await listMyAppListings({ userId: ctx.user.id });
+    // ARTIFACT DIGEST (flag `app-blocks-artifact-digest`): each on-site app's approved and served
+    // output digest, for the /apps/build table. Rows are unchanged when it is off or none exist.
+    const { withAppArtifactDigests } = await import(
+      '~/server/services/blocks/artifact-digest.service'
+    );
+    return withAppArtifactDigests(rows);
   }),
 
   /**
@@ -1426,6 +1462,26 @@ export const appListingsRouter = router({
       });
     }),
 
+  /**
+   * PUBLIC: an app's "What's new" — its live version's release notes and earlier approved
+   * versions' — under the store detail's own gates. `null` while `app-release-notes` is off.
+   */
+  getReleaseNotes: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .input(getPublicReleaseNotesSchema)
+    .query(async ({ ctx, input }) => {
+      const [{ dbRead }, { getPublicReleaseNotes, releaseNotesEnabled }] = await Promise.all([
+        import('~/server/db/client'),
+        import('~/server/services/blocks/app-release-notes.service'),
+      ]);
+      // Flag first, so a store page view costs no listing read while the feature is off.
+      if (!(await releaseNotesEnabled())) return null;
+      const ref = await storeVisibleListingRef(ctx, input.slug);
+      if (!ref) return null;
+      return getPublicReleaseNotes(dbRead, ref.id, { flagOn: async () => true });
+    }),
+
   /** PUBLIC: a one-minute download link for the zip of an app's published source. */
   getPublishedSourceDownload: publicProcedure
     .use(enforceAppListingsReadFlag)
@@ -1485,13 +1541,13 @@ export const appListingsRouter = router({
    * `submitted_by_user_id` is the only identity the surviving record carries. Without this
    * proc that population is unreachable from anywhere in the product.
    *
-   * 🔴 A REJECT NO LONGER PUTS A SUBMISSION HERE (clawgate #302). `rejectRequest` keeps the
-   * draft, so a newly rejected first version has a listing the caller owns and renders on the
-   * APP-KEYED table instead, via `blockRequestWhereForListing`'s null-FK slug branch — the
-   * de-dup in `listMyOrphanedSubmissions` excludes it from this read on purpose. The
-   * population that still lands here: first versions the developer WITHDREW (which does
-   * delete the draft), anything a mod `purgeListing`d, and the rows rejected before that
-   * change. The "your app was rejected" notification points at `OWNER_SUBMISSIONS_URL`
+   * 🔴 A REJECT OR A WITHDRAW NO LONGER PUTS A SUBMISSION HERE (clawgate #302, #12500). Both
+   * keep the draft, so a newly rejected or withdrawn first version has a listing the caller
+   * owns and renders on the APP-KEYED table instead, via `blockRequestWhereForListing`'s
+   * null-FK slug branch — the de-dup in `listMyOrphanedSubmissions` excludes it from this read
+   * on purpose. The population that still lands here: anything a mod `purgeListing`d, a draft
+   * that expired and another user superseded (`draft-listing-reservation.ts`), and the rows
+   * rejected or withdrawn before those changes. The "your app was rejected" notification points at `OWNER_SUBMISSIONS_URL`
    * (`/apps/build`, state C), which renders both surfaces, so it is correct either way.
    *
    * ⚠️ Two clauses here were stale until the `/apps/build` consolidation corrected them, and
@@ -1524,6 +1580,53 @@ export const appListingsRouter = router({
         '~/server/services/blocks/offsite-listing.service'
       );
       return listPendingOffsiteRequests(input);
+    }),
+
+  /** MOD: a pending or decided version's release notes, both texts, for the review screens. */
+  getReleaseNotesForReview: moderatorProcedure
+    .input(releaseNotesRequestSchema)
+    .query(async ({ input }) => {
+      const [{ dbRead }, notesService] = await Promise.all([
+        import('~/server/db/client'),
+        import('~/server/services/blocks/app-release-notes.service'),
+      ]);
+      const [notes, storeEnabled] = await Promise.all([
+        notesService.getReleaseNotesForReview(dbRead, input.publishRequestId),
+        notesService.releaseNotesEnabled(),
+      ]);
+      // `storeEnabled`: whether the store shows notes at all yet (the card's wording).
+      // `generating`: generated notes may still land, so the card polls (none generate while off).
+      const generating =
+        storeEnabled &&
+        (await notesService.releaseNotesStillGenerating(dbRead, notes).catch(() => false));
+      return { ...notes, storeEnabled, generating };
+    }),
+
+  /**
+   * MOD: correct either release-notes text before approving (pending versions only). Recorded
+   * on the row (who, when) and as a `moderator-edit` moderation event with the before and after.
+   */
+  updateReleaseNotes: moderatorProcedure
+    .input(updateReleaseNotesSchema)
+    .mutation(async ({ ctx, input }) => {
+      const [{ dbWrite }, { editReleaseNotes, ReleaseNotesEditError }] = await Promise.all([
+        import('~/server/db/client'),
+        import('~/server/services/blocks/app-release-notes.service'),
+      ]);
+      try {
+        return await editReleaseNotes(dbWrite, {
+          publishRequestId: input.publishRequestId,
+          developerNotes: input.developerNotes,
+          generatedNotes: input.generatedNotes,
+          actorUserId: ctx.user.id,
+        });
+      } catch (err) {
+        if (err instanceof ReleaseNotesEditError) {
+          if (err.code === 'NOT_FOUND') throw throwNotFoundError(err.message);
+          throw new TRPCError({ code: 'BAD_REQUEST', message: err.message, cause: err });
+        }
+        throw err;
+      }
     }),
 
   /** MOD: approved off-site request history. */
@@ -1636,6 +1739,9 @@ export const appListingsRouter = router({
    * (`one_open_per_reporter`) dedups a duplicate open report → a friendly
    * CONFLICT via `mapOffsiteError`. Reporting a non-approved / missing listing →
    * NOT_REPORTABLE(BAD_REQUEST) / NOT_FOUND. Unexpected infra → INTERNAL (no leak).
+   *
+   * Input is `{ appListingId }` (the store's ⋮ menu) or `{ target, appRoute? }` (the running
+   * app's chrome, `reportListingFromFrame`); both write the same `AppListingReport` row.
    */
   reportListing: protectedProcedure
     .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
@@ -1650,8 +1756,16 @@ export const appListingsRouter = router({
     .input(reportListingSchema)
     .mutation(async ({ ctx, input }) => {
       if (!ctx.user) throw throwAuthorizationError('Not authenticated');
-      const { reportListing } = await import('~/server/services/blocks/offsite-moderation.service');
       try {
+        if ('target' in input) {
+          const { reportListingFromFrame } = await import(
+            '~/server/services/blocks/app-frame-report.service'
+          );
+          return await reportListingFromFrame({ user: ctx.user, input });
+        }
+        const { reportListing } = await import(
+          '~/server/services/blocks/offsite-moderation.service'
+        );
         return await reportListing({ input, userId: ctx.user.id });
       } catch (err) {
         throw mapOffsiteError(err);

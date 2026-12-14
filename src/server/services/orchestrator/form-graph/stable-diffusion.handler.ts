@@ -17,7 +17,7 @@ import type {
   Sd1CreateImageGenInput,
   SdxlCreateImageGenInput,
 } from '@civitai/orchestration-client';
-import { DEFAULT_UPSCALER_AIR } from '~/shared/constants/basemodel.constants';
+import { upscalerStepModel } from '~/shared/form-graph/generation/workflows/image-upscale.graph';
 import {
   clampToRange,
   DRAFT_WORKFLOW,
@@ -162,10 +162,11 @@ export const createStableDiffusionInput = defineHandler<
     const target = { width: data.upscaleWidth, height: data.upscaleHeight };
     if (!source.width || !target.width || !target.height)
       throw new Error('Hires fix needs source and upscale dimensions');
+    if (!data.upscaler) throw new Error('Hires fix needs an upscaler');
     const input: ImageUpscalerInputWritable = {
       engine: 'comfy',
       image,
-      model: DEFAULT_UPSCALER_AIR,
+      model: upscalerStepModel(data.upscaler.id, ctx.airs.getOrThrow(data.upscaler.id), source),
       scale: target.width / source.width,
       outputFormat: hiddenFormat,
     };
@@ -187,19 +188,15 @@ export const createStableDiffusionInput = defineHandler<
 
   if (pass) {
     const size = { width: data.aspectRatio?.width, height: data.aspectRatio?.height };
+    // Shown: each base image is delivered beside its fixed image, as the Comfy templates did.
     const create: ComfySd1CreateImageGenInput | ComfySdxlCreateImageGenInput = {
       ...comfy,
       operation: 'createImage',
       ...size,
       seed,
       quantity,
-      outputFormat: hiddenFormat,
     };
-    const generateIndex = push({
-      $type: 'imageGen',
-      input: removeEmpty(create),
-      metadata: { suppressOutput: true },
-    });
+    const generateIndex = push({ $type: 'imageGen', input: removeEmpty(create) });
     for (let i = 0; i < quantity; i++) {
       const image = buildStepRef(generateIndex, `output.images[${i}].url`);
       if (pass === 'faceFix') faceFix(image, seed + i, 1);

@@ -41,6 +41,7 @@ import type { ModelTensorAnalysis, ModelTensorSummary } from '~/utils/model-tens
 import {
   CHECKPOINT_WEIGHT_FILE_TYPES,
   STANDALONE_WEIGHT_FILE_TYPES,
+  SUMMARISED_MODEL_TYPES,
 } from '~/utils/model-tensor-metadata';
 
 // Readers ignore a row stored under another version. Bumping it also means setting the column back
@@ -150,7 +151,7 @@ export async function queueTensorSummaryReads(scope: { fileIds: number[] } | { m
         { type: { in: STANDALONE_WEIGHT_FILE_TYPES } },
         {
           type: { in: [...CHECKPOINT_WEIGHT_FILE_TYPES] },
-          modelVersion: { model: { type: 'Checkpoint' } },
+          modelVersion: { model: { type: { in: SUMMARISED_MODEL_TYPES } } },
         },
       ],
     },

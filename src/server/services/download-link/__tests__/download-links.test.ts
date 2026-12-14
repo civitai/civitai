@@ -20,6 +20,12 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
  * (HINCRBY atomic per call, PXAT expiry, scripts run whole).
  */
 
+// The hosts are read from the environment at import.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+});
+
 const {
   mockIsFlipt,
   mockFliptVariant,
@@ -111,9 +117,6 @@ vi.mock('~/server/services/download-link/moderator-review.reads', () => ({
 vi.mock('~/server/prom/provider-download.metrics', () => ({
   countProviderDownload: mockCountProviderDownload,
 }));
-vi.mock('~/server/services/file.service', () => ({
-  getDownloadFilename: ({ file }: { file: { name: string } }) => file.name,
-}));
 vi.mock('~/server/db/kyselyDb.lazy', () => ({
   loadKyselyDb: async () => ({ kyselyRead: {} }),
 }));
@@ -127,8 +130,8 @@ vi.mock('~/server/services/hot-reads-5.reads', () => ({
       status: v.status,
       model: {
         id: v.modelId,
-        name: 'Model',
-        type: 'LORA',
+        name: v.modelName ?? 'Model',
+        type: v.modelType ?? 'LORA',
         publishedAt: null,
         status: v.modelStatus,
         userId: v.ownerId,
@@ -147,6 +150,22 @@ vi.mock('~/server/services/hot-reads-5.reads', () => ({
     };
   },
 }));
+// The face read (`getServedModelNames`): a version's model carries a .com face when it sets `sfwName`.
+vi.mock('~/server/services/hot-reads-7.reads', () => {
+  const readModelFaces = async (_db: unknown, ids: number[]) =>
+    [...world.versions.values()]
+      .filter((v) => ids.includes(v.modelId) && v.sfwName != null)
+      .map((v) => ({
+        id: v.modelId,
+        name: v.modelName ?? 'Model',
+        type: v.modelType ?? 'LORA',
+        nsfw: false,
+        nsfwLevel: 1,
+        sfwName: v.sfwName,
+        meta: null,
+      }));
+  return { readModelFacesViaKysely: readModelFaces, readModelFacesViaPrisma: readModelFaces };
+});
 vi.mock('~/server/services/hot-reads-6.reads', () => ({
   readDownloadFilesViaKysely: async (
     _db: unknown,
@@ -401,13 +420,13 @@ async function mint(items: unknown[], token = 'tok-client') {
   return captured;
 }
 
-async function fetchLink(url: string) {
+async function fetchLink(url: string, headers: Record<string, string> = {}) {
   const id = url.split('/api/download/l/')[1];
   const { res, captured } = makeRes();
   const req = {
     method: 'GET',
     url: `/api/download/l/${id}`,
-    headers: {},
+    headers,
     query: { id },
   } as unknown as NextApiRequest;
   await linkHandler(req, res);
@@ -587,18 +606,20 @@ function wireDb() {
     async ({ where }: { where: { id: string } }) => world.clients.get(where.id) ?? null
   );
   // hasEntityAccess's EntityAccess read: `(${permissions} & ea.permissions) != 0`, the ids, the
-  // entity type, the user.
+  // entity type, the user. It arrives as a tag call of the statement's flattened pieces
+  // (hot-reads-13.reads), so the values are read by where the text places them.
   dbMock.dbWrite.$queryRaw.mockImplementation(
-    async (
-      _strings: TemplateStringsArray,
-      permissionSql: { values?: unknown[] },
-      idsSql: { values: number[] },
-      _entityType: string,
-      userId: number
-    ) => {
-      const permissions = permissionSql?.values?.[0] as number | undefined;
+    async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.reduce((acc, piece, i) => acc + (i ? `$${i - 1}` : '') + piece, '');
+      const at = (ref: string) => values[Number(ref.trim().slice(1))];
+      const permissionRef = /\((\$\d+) & ea\."permissions"\)/.exec(text)?.[1];
+      const permissions = permissionRef ? (at(permissionRef) as number) : undefined;
+      const ids = (/"accessToId" IN \(([^)]*)\)/.exec(text)?.[1] ?? '')
+        .split(',')
+        .map((ref) => at(ref) as number);
+      const userId = at(/"accessorId" = (\$\d+)/.exec(text)?.[1] ?? '$-1') as number;
       return world.grants
-        .filter((g) => g.userId === userId && idsSql.values.includes(g.versionId))
+        .filter((g) => g.userId === userId && ids.includes(g.versionId))
         .map((g) => ({
           entityId: g.versionId,
           hasAccess: permissions ? (permissions & g.permissions) !== 0 : true,
@@ -745,6 +766,44 @@ describe('positive: generation-only file for an allowed user', () => {
     const result = await mintOne(userItem(EARLY_ACCESS));
     expect(result.ok).toBe(true);
     expect((await fetchLink(result.url)).status).toBe(302);
+  });
+});
+
+describe('file name', () => {
+  // A checkpoint's generic uploaded name is built from the model's title.
+  function facedVersion() {
+    version(PUBLIC_VERSION + 50, {
+      modelName: 'Stored Title',
+      modelType: 'Checkpoint',
+      sfwName: 'Face Title',
+    });
+    world.files.at(-1)!.name = 'model.safetensors';
+    return PUBLIC_VERSION + 50;
+  }
+  const servedName = () => mockResolveDownloadUrl.mock.calls.at(-1)?.[2] as string;
+
+  it('carries the face title on a civitai.com fetch, as the download route names it', async () => {
+    const { url } = await mintOne(userItem(facedVersion()));
+    await fetchLink(url, { host: 'civitai.com', 'cf-ipcountry': 'US' });
+    expect(servedName()).toBe('faceTitle_v1.safetensors');
+  });
+
+  it('keeps the stored title on a civitai.red fetch outside a restricted region', async () => {
+    const { url } = await mintOne(userItem(facedVersion()));
+    await fetchLink(url, { host: 'civitai.red', 'cf-ipcountry': 'US' });
+    expect(servedName()).toBe('storedTitle_v1.safetensors');
+  });
+
+  it('carries the face title on a provider link fetched on civitai.com', async () => {
+    setEnv({ DOWNLOAD_LINK_PROVIDER_API_KEY_IDS: ['555'] });
+    const versionId = facedVersion();
+    const minted = await mintProviderLink(
+      { kind: 'apikey', id: '555' },
+      { provider: 'orchestrator', modelVersionId: versionId, fileId: fileOf(versionId) }
+    );
+    if (!minted?.ok) throw new Error(`no link: ${JSON.stringify(minted)}`);
+    await fetchLink(minted.url, { host: 'civitai.com', 'cf-ipcountry': 'US' });
+    expect(servedName()).toBe('faceTitle_v1.safetensors');
   });
 });
 
@@ -1129,6 +1188,15 @@ describe('reuse', () => {
     expect(second.url).not.toBe(first.url);
   });
 
+  // Invariant guard: the provider floor (providerLinkMinReuseMs, at least 70 min) is for provider
+  // links only. A user link with 1h left is reused under a 10 min env floor, never re-minted.
+  it('reuses a user link down to DOWNLOAD_LINK_MIN_REUSE_SECONDS itself, under the provider floor', async () => {
+    setEnv({ DOWNLOAD_LINK_MIN_REUSE_SECONDS: 600 });
+    const first = await mintOne(userItem(PUBLIC_VERSION, USER, { ttlSeconds: 3600 }));
+    const second = await mintOne(userItem(PUBLIC_VERSION));
+    expect(second).toMatchObject({ ok: true, reused: true, url: first.url, linkId: first.linkId });
+  });
+
   it('mints fresh after the secret rotates rather than returning a dead URL', async () => {
     const first = await mintOne(userItem(PUBLIC_VERSION));
     setEnv({ DOWNLOAD_LINK_SECRET: 'rotated-secret-abcdef0123456789abcdef' });
@@ -1182,7 +1250,12 @@ describe('mint limits', () => {
       userItem(GENERATION_ONLY),
       userItem(PUBLIC_VERSION),
     ]);
-    expect(res.body.items[2]).toEqual({ ok: false, status: 429, error: 'rate-limited' });
+    expect(res.body.items[2]).toEqual({
+      ok: false,
+      status: 429,
+      error: 'rate-limited',
+      rateLimit: { retryAfterSeconds: expect.any(Number), retryAt: expect.any(String) },
+    });
   });
 
   it('never grants past the per-user limit across concurrent calls', async () => {
@@ -1483,28 +1556,28 @@ describe('provider links', () => {
     expect(await mintFor(UNPUBLISHED, now)).toMatchObject({ ok: false, error: 'rate-limited' });
   });
 
-  it('is minted fresh by a refresh at the X-Expires it was served with', async () => {
-    const now = Date.now();
-    const first = await minted(PUBLIC_VERSION, now);
-    const expires = (link: { expiresAt: string }, at: number) =>
-      miniResponseExpiresAt({
-        now: at,
-        moderation: false,
-        downloadLinkExpiresAt: Date.parse(link.expiresAt),
-      })!;
-    // Refresh at each X-Expires: every one is in the future, and a fresh link arrives before the
-    // first one expires.
-    let at = now;
-    let link = first;
-    while (link.url === first.url) {
-      const next = expires(link, at);
-      expect(next).toBeGreaterThan(at);
-      expect(next).toBeLessThan(Date.parse(first.expiresAt));
-      at = next;
-      link = await minted(PUBLIC_VERSION, at);
+  it.each([7200, 600, 0])(
+    'is minted fresh by a refresh at the X-Expires it was served with, an hour or more before it expires (DOWNLOAD_LINK_MIN_REUSE_SECONDS=%i)',
+    async (reuseSeconds) => {
+      setEnv({ DOWNLOAD_LINK_MIN_REUSE_SECONDS: reuseSeconds });
+      const now = Date.now();
+      const first = await minted(PUBLIC_VERSION, now);
+      const expires = (link: { expiresAt: string }, at: number) =>
+        miniResponseExpiresAt({
+          now: at,
+          moderation: false,
+          downloadLinkExpiresAt: Date.parse(link.expiresAt),
+        })!;
+      // The first X-Expires is already the refresh point, and the refresh there is a fresh link,
+      // with time left on the old one for a refetch that is slow or fails for a while.
+      const at = expires(first, now);
+      expect(at).toBeGreaterThan(now + 60 * 60 * 1000);
+      expect(Date.parse(first.expiresAt) - at).toBeGreaterThanOrEqual(60 * 60 * 1000);
+      const link = await minted(PUBLIC_VERSION, at);
+      expect(link.url).not.toBe(first.url);
+      expect(expires(link, at)).toBeGreaterThan(at);
     }
-    expect(expires(link, at)).toBeGreaterThan(at);
-  });
+  );
 
   it('answers the mint route 503 and serves provider links when the flag is on for provider only', async () => {
     const apiLink = await mintOne(userItem(PUBLIC_VERSION));

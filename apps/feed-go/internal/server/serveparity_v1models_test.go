@@ -362,7 +362,7 @@ func TestServeParityV1ModelsSeeded(t *testing.T) {
 	NewMetrics(reg)
 	for _, e := range []string{"v1-models"} {
 		for _, o := range []string{"compared", "dropped_queue", "skipped_bulkhead", "skipped_credential", "skipped_closing",
-			"upstream_error", "upstream_status", "timeout", "bad_body"} {
+			"upstream_error", "upstream_status", "timeout", "bad_body", "skipped_training_data_omitted"} {
 			if v, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": e, "outcome": o}); !found || v != 0 {
 				t.Errorf("serve_parity{%s,%s} = %v found=%v, want a 0 series", e, o, v, found)
 			}

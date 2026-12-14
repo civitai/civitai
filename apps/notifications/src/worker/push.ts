@@ -61,9 +61,29 @@ type SubscriptionRow = {
   endpoint: string;
   p256dh: string;
   auth: string;
+  browsingLevel: number | null;
+  showNsfw: boolean | null;
+  isModerator: boolean | null;
 };
 
+/** The settings a push is rendered at; the main app turns them into a browsing level. */
+type Reader = Pick<SubscriptionRow, 'browsingLevel' | 'showNsfw' | 'isModerator'>;
+const readerOf = ({ browsingLevel, showNsfw, isModerator }: SubscriptionRow): Reader => ({
+  browsingLevel,
+  showNsfw,
+  isModerator,
+});
+const readerKey = (sub: SubscriptionRow) => JSON.stringify(readerOf(sub));
+/**
+ * Types whose rendering depends on the reader's level (the main app's article detail fetcher), so
+ * they render once per reader group. Every other type renders once, in one call, for everybody; a
+ * level-dependent type left off this list renders at level 0, so it hides rather than leaks.
+ */
+const LEVEL_DEPENDENT_TYPES = new Set(['new-article-from-following']);
+const NO_READER: Reader = { browsingLevel: null, showNsfw: null, isModerator: null };
+
 type PushPayload = { title: string; body: string; url: string | null };
+const RENDER_BATCH_MAX = 100;
 
 function quotaKey(userId: number) {
   const day = new Date().toISOString().slice(0, 10);
@@ -92,10 +112,15 @@ async function checkQuota(userId: number): Promise<'send' | 'summary' | 'skip'> 
   }
 }
 
-async function renderPayload(
+/**
+ * One payload per reader, in the order given: what a push may name depends on who reads it (an
+ * article above a recipient's level is named as hidden).
+ */
+async function renderPayloads(
   type: string,
-  details: Record<string, any>
-): Promise<PushPayload | null> {
+  details: Record<string, any>,
+  readers: Reader[]
+): Promise<(PushPayload | null)[] | null> {
   try {
     const res = await fetch(
       // encodeURIComponent, not raw: a token containing `&`, `#`, `+` or `%` would otherwise be
@@ -107,7 +132,9 @@ async function renderPayload(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notifications: [{ type, details }] }),
+        body: JSON.stringify({
+          notifications: readers.map((reader) => ({ type, details, ...reader })),
+        }),
         signal: AbortSignal.timeout(RENDER_TIMEOUT_MS),
       }
     );
@@ -120,7 +147,7 @@ async function renderPayload(
       return null;
     }
     const data = (await res.json()) as { results: (PushPayload | null)[] };
-    return data.results[0] ?? null;
+    return readers.map((_, i) => data.results[i] ?? null);
   } catch (e) {
     logAxiomError(e as Error);
     return null;
@@ -130,9 +157,11 @@ async function renderPayload(
 /** Affected users who hold a UserPushSetting row for this type, with their live subscriptions. */
 async function getTargetSubscriptions(userIds: number[], type: string): Promise<SubscriptionRow[]> {
   const query = await mainDbRead().cancellableQuery<SubscriptionRow>(
-    `SELECT ps.id, ps."userId", ps.endpoint, ps.p256dh, ps.auth
+    `SELECT ps.id, ps."userId", ps.endpoint, ps.p256dh, ps.auth,
+       u."browsingLevel", u."showNsfw", u."isModerator"
      FROM "PushSubscription" ps
      JOIN "UserPushSetting" ups ON ups."userId" = ps."userId" AND ups."type" = $2
+     JOIN "User" u ON u.id = ps."userId"
      WHERE ps."userId" = ANY($1::int[])`,
     [userIds, type]
   );
@@ -272,8 +301,19 @@ export async function dispatchPush(
     const subscriptions = await getTargetSubscriptions(affectedUserIds, type);
     if (subscriptions.length === 0) return;
 
-    const payload = await renderPayload(type, details);
-    if (!payload) return;
+    const byReader = LEVEL_DEPENDENT_TYPES.has(type);
+    const keyOf = (sub: SubscriptionRow) => (byReader ? readerKey(sub) : '');
+    const readers = new Map(
+      subscriptions.map((sub) => [keyOf(sub), byReader ? readerOf(sub) : NO_READER])
+    );
+    // render-push takes at most 100 entries a request.
+    const rendered: (PushPayload | null)[] = [];
+    for (const batch of chunk([...readers.values()], RENDER_BATCH_MAX)) {
+      const payloads = await renderPayloads(type, details, batch);
+      if (!payloads) return;
+      rendered.push(...payloads);
+    }
+    const payloadByReader = new Map([...readers.keys()].map((key, i) => [key, rendered[i]]));
 
     const byUser = new Map<number, SubscriptionRow[]>();
     for (const sub of subscriptions) {
@@ -284,6 +324,8 @@ export async function dispatchPush(
 
     const jobs: { sub: SubscriptionRow; payload: PushPayload }[] = [];
     for (const [userId, subs] of byUser) {
+      const payload = subs[0] && payloadByReader.get(keyOf(subs[0]));
+      if (!payload) continue;
       const quota = await checkQuota(userId);
       if (quota === 'skip') {
         pushDeliveryTotal.inc({ outcome: 'capped', type });

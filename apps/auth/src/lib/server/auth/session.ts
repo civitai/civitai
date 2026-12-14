@@ -30,7 +30,7 @@ import { cookieJar } from './cookie-jar';
 import { verifier } from './verifier';
 import { isUnconfirmedSession } from './unconfirmed-session';
 import { acceptHubSession } from './lineage';
-import { issuePendingAuthz } from './pending-authz';
+import { clearPendingAuthz, issuePendingAuthz } from './pending-authz';
 import { registrableDomain } from './domain';
 import { isRefusedModerationAccount } from './moderation-account';
 import { refuseAccountSession } from './account-refusal';
@@ -149,6 +149,7 @@ export async function mintSession(
   if (opts.impersonatedBy) {
     lineage.impersonatedBy = opts.impersonatedBy;
     lineage.impExp = now + IMPERSONATION_MAX_AGE_MS;
+    lineage.impId = randomUUID();
   }
   // Decided on the lineage being minted: a switch or sign-in from an impersonation clears it, so it is refused.
   await refuseAccountSession(user.id, opts.impersonatedBy ? 'impersonate' : 'mint', {
@@ -311,6 +312,9 @@ export async function establishSession(
   // session's family, so one sign-out ends both.
   let family: string | undefined;
   if (!handedOff) {
+    // This sign-in is the browser's identity now; an earlier hand-off left unspent (its record unreadable
+    // then) would otherwise be spent for its own account by the spoke's next authorization.
+    clearPendingAuthz(cookies);
     const minted = await mintSession(user, {
       parent: confirmedPrior ?? null,
       iat0: Date.now(),

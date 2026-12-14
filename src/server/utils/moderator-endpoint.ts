@@ -4,8 +4,10 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { isAccessTokenJwt } from '@civitai/auth';
-import { getBearerTokenUser, getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { authenticateRequestBearer } from '~/server/auth/api-key-auth-throttle';
+import { getBearerTokenUser } from '~/server/auth/bearer-token';
 import { refuseModerationAccountSession } from '~/server/auth/moderation-account';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { isFullScopeUserKey, type BearerCredential } from '~/server/auth/full-user-credential';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import {
@@ -17,9 +19,13 @@ import { Tracker } from '~/server/clickhouse/client';
 import { dbWrite } from '~/server/db/client';
 import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
+import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
+import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 import {
   FULL_SCOPE_SESSION_REQUIRED,
   isFullScopeSession,
+  isSessionOrAcceptedBearer,
 } from '~/server/utils/require-full-scope-session';
 import type { Session, SessionUser } from '~/types/session';
 
@@ -182,8 +188,9 @@ async function resolveActor(
       if (!opts?.exchange) return { status: 401, error: 'Invalid API key' };
       return resolveExchangeActor(token, opts.exchange);
     }
-    const session = await getSessionFromBearerToken(token);
+    const session = await authenticateRequestBearer(req, token);
     if (!session?.user) return { status: 401, error: 'Invalid API key' };
+    recordPersonalApiKeyAuthentication(req, session, { token, transport: 'header' });
     return {
       actor: session.user as SessionUser,
       fullCredential: isFullScopeUserKey(session as BearerCredential),
@@ -195,6 +202,10 @@ async function resolveActor(
   // refused for its credential (fullCredential) rather than as a non-moderator.
   const session = await getServerAuthSession({ req, res, scope: 'defer' });
   if (!session?.user) return { status: 401, error: 'Not signed in' };
+  // The session's user is the impersonated account; whoever impersonates acts as them, never as a
+  // moderator. (API keys belong to their own user, and the hub never exchanges an impersonation.)
+  if (session.impersonatedBy != null)
+    return { status: 403, error: ACTION_UNAVAILABLE_WHILE_IMPERSONATING };
   return {
     actor: session.user as SessionUser,
     fullCredential: isFullScopeSession(req),
@@ -260,6 +271,7 @@ async function withinActorRateLimit(
     retryAfterSeconds: retryAfter,
     limit: limit.max,
     windowSeconds: limit.windowSeconds,
+    rateLimit: rateLimitMetaFor(Math.max(retryAfter, 1)),
   });
   return false;
 }
@@ -425,11 +437,14 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
       res,
       exchange ? { exchange: { path: exchange.path, clientId: exchange.clientId } } : undefined
     );
-    if ('error' in authorized)
+    if ('error' in authorized) {
+      recordPrivilegedRouteRejection(req, authorized.status);
       return res.status(authorized.status).json({ error: authorized.error });
+    }
 
     const { actor, apiKeyId, exchangeJti, exchangeImageId } = authorized;
     if (def.privileged && !actor.permissions?.includes(def.privileged)) {
+      recordPrivilegedRouteRejection(req, 403);
       return res
         .status(403)
         .json({ error: `Permission "${def.privileged}" required for this action` });
@@ -460,8 +475,10 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
     // Last before the write, so a refusal above never uses the token up.
     if (exchangeJti) {
       const claim = await claimExchangeJti(exchangeJti);
-      if (claim === 'replay')
+      if (claim === 'replay') {
+        recordPrivilegedRouteRejection(req, 401);
         return res.status(401).json({ error: 'Exchanged token already used' });
+      }
       if (claim === 'unavailable') return res.status(503).json({ error: 'exchange-unavailable' });
     }
 
@@ -494,6 +511,15 @@ export function defineModeratorEndpoint<S extends z.ZodType, TOutput>(
 
   return handle;
 }
+
+/**
+ * The caller is a person signed in to the site or the moderator app (whose session cookie it
+ * forwards): no bearer credential of any kind (header, `?token=`, or one the session resolved) and
+ * no API key. For an action an agent may prepare but only a person may take.
+ */
+export const isSessionCaller = ({ req, apiKeyId }: SessionCaller) =>
+  apiKeyId === null && isSessionOrAcceptedBearer(req, () => false);
+export type SessionCaller = Pick<ModeratorCtx, 'req' | 'apiKeyId'>;
 
 /**
  * Thrown by a handler whose write committed but whose follow-up step failed, so repeating the call is

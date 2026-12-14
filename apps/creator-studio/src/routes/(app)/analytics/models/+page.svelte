@@ -314,7 +314,9 @@
     <Table.Root>
       <Table.Header>
         <Table.Row>
-          <Table.Head>{grouping.value === 'model' ? 'Model' : 'Model · version'}</Table.Head>
+          <Table.Head class="sticky left-0 z-10 bg-card"
+            >{grouping.value === 'model' ? 'Model' : 'Model · version'}</Table.Head
+          >
           {#if showImpressions}
             <Table.Head class="p-0">
               {@render sortButton(
@@ -349,7 +351,7 @@
       <Table.Body>
         {#each pageRows as m (m.modelVersionId)}
           <Table.Row>
-            <Table.Cell class="align-top">
+            <Table.Cell class="sticky left-0 z-10 bg-card align-top">
               {#if m.modelId}
                 <a
                   href="/analytics/models/{m.modelId}"

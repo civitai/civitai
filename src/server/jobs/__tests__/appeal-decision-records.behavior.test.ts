@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -125,6 +126,7 @@ beforeAll(async () => {
       "withdrawnAt" timestamptz(3), "withdrawReason" text
     );
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
   for (const file of MIGRATIONS) await holder.db.exec(readFileSync(file, 'utf8'));
 });
 
@@ -945,14 +947,17 @@ describe('the scrub reads one definition of a report listing', () => {
     );
 
   it('the appeal record trigger carries CSAM_REPORT_LISTED_IMAGE_IDS_SQL', () => {
-    expect(migration('20271231210300_csam_scalar_listing_appeal_record')).toContain(
+    expect(migration('20280108130300_appeal_record_listed_image_table')).toContain(
       CSAM_REPORT_LISTED_IMAGE_IDS_SQL
     );
   });
 
   it('label_store.image_row_excluded carries it, schema-qualified', () => {
-    expect(migration('20271231210400_csam_scalar_listing_label_store')).toContain(
-      CSAM_REPORT_LISTED_IMAGE_IDS_SQL.replace('FROM "CsamReport"', 'FROM public."CsamReport"')
+    expect(migration('20280108130250_label_store_listed_image_functions')).toContain(
+      CSAM_REPORT_LISTED_IMAGE_IDS_SQL.replace(
+        'FROM "CsamReportListedImage"',
+        'FROM public."CsamReportListedImage"'
+      )
     );
   });
 });

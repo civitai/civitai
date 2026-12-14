@@ -3,9 +3,11 @@ import { isAdFreeRoute, isRequestsRoute } from '~/components/Ads/ad-free-routes'
 import { resolveAdState } from '~/components/Ads/ad-state';
 import { overrideGoogleUsStatesLink } from '~/components/Ads/google-cmp';
 import Script from 'next/script';
-import React, { createContext, useContext, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
+import { isUsingNextRouter } from '~/components/BrowserRouter/BrowserRouterProvider';
 import { useThirdPartyConsent } from '~/components/Consent/consent.context';
+import { selectTopDialogId, useDialogStore } from '~/components/Dialog/dialogStore';
 import { detectPrivacyUi } from '~/components/Consent/privacy-ui';
 import { env } from '~/env/client';
 import { outwardTrafficAllowed } from '~/env/local-origin';
@@ -118,7 +120,7 @@ export function AdsProvider({
   useRequestsRouteReload(ads.adsEnabled || ads.consentTag);
   useDirectAdsProbe(ads.directAdsProbe);
   useGatedPageReload(ads.gatedPage, ads.path);
-  useSparteoPageVars(ads.sparteoTag, ads.pageType, ads.path, ads.noAdPage);
+  useSparteoPageVars(ads.sparteoTag, ads.pageType, ads.noAdPage);
 
   return (
     <AdsContext.Provider
@@ -275,12 +277,67 @@ function useGatedPageReload(gatedPage: boolean, path: string) {
   }, [gatedPage, path]);
 }
 
-/** Sparteo asks a single-page app to push `_vars` on every route change. */
-function useSparteoPageVars(enabled: boolean, pageType: string, path: string, noAdPage: boolean) {
+/** Sparteo targets by `page_type`, so this must not reuse a route's value such as `images` or `models`. */
+const IMAGE_MODAL_PAGE_TYPE = 'image-modal';
+
+/**
+ * Pushes Sparteo `_vars` when the URL changes. Routed dialogs usually change it via `history`
+ * directly, which `router.asPath` doesn't reflect, so this also listens for `locationchange`.
+ */
+function useSparteoPageVars(enabled: boolean, pageType: string, noAdPage: boolean) {
+  const router = useRouter();
+  const [location, setLocation] = useState<{ href: string; imageModal: boolean }>();
+  // A ref, not a dep: `pageType` changes a render before `location`, so a dep would push twice per navigation.
+  const pageTypeRef = useRef(pageType);
+  pageTypeRef.current = pageType;
+
   useEffect(() => {
     if (!enabled) return;
-    window._hbdbrk = window._hbdbrk || [];
-    // Sparteo's docs set `no_ad` only to true; other pages leave it out.
-    window._hbdbrk.push(['_vars', { page_type: pageType, ...(noAdPage && { no_ad: true }) }]);
-  }, [enabled, pageType, path, noAdPage]);
+    const update = () => {
+      const href = currentHref();
+      const imageModal = isImageModalUrl();
+      setLocation((prev) =>
+        prev?.href === href && prev.imageModal === imageModal ? prev : { href, imageModal }
+      );
+    };
+    // A Back that Next handles fires `locationchange` before the route renders, while `pageType` is
+    // still the page being left; this effect's next run covers it.
+    const onLocationChange = () => {
+      if (!isUsingNextRouter()) update();
+    };
+    update();
+    addEventListener('locationchange', onLocationChange);
+    return () => removeEventListener('locationchange', onLocationChange);
+  }, [enabled, router.asPath]);
+
+  // Sparteo rescans on every push, so a layer change pushes too. A task later, reading the URL and
+  // top dialog then: a URL change and the dialog it opens, or a Back that updates them in separate
+  // renders, push once, after the page's placements have changed. (A frame would wait for a hidden tab.)
+  const frontLayer = useDialogStore(selectTopDialogId);
+  const lastPushRef = useRef<string>();
+  useEffect(() => {
+    if (!enabled || !location) return;
+    const timeout = setTimeout(() => {
+      const vars = {
+        page_type: isImageModalUrl() ? IMAGE_MODAL_PAGE_TYPE : pageTypeRef.current,
+        // Sparteo's docs set `no_ad` only to true; other pages leave it out.
+        ...(noAdPage && { no_ad: true }),
+      };
+      const top = selectTopDialogId(useDialogStore.getState());
+      const key = JSON.stringify([currentHref(), String(top), vars]);
+      if (key === lastPushRef.current) return;
+      lastPushRef.current = key;
+      window._hbdbrk = window._hbdbrk || [];
+      window._hbdbrk.push(['_vars', vars]);
+    });
+    return () => clearTimeout(timeout);
+  }, [enabled, location, noAdPage, frontLayer]);
+}
+
+const currentHref = () => window.location.pathname + window.location.search;
+
+/** Routed dialogs keep their own query in `history.state.url`. */
+function isImageModalUrl() {
+  const routedQuery = new URLSearchParams(String(history.state?.url ?? '').split('?')[1]);
+  return routedQuery.getAll('dialog').includes('imageDetail');
 }

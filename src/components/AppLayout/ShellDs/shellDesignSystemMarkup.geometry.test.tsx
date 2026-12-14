@@ -139,6 +139,7 @@ vi.mock('~/components/Assistant/FloatingHelpMenu', () => ({ FloatingHelpMenu: ()
 
 const { AppHeader } = await import('~/components/AppLayout/AppHeader/AppHeader');
 const { AppFooter } = await import('~/components/AppLayout/AppFooter');
+const { AdsContext } = await import('~/components/Ads/AdsProvider');
 const { HomeTabs } = await import('~/components/HomeContentToggle/HomeContentToggle');
 const { theme } = await import('~/providers/ThemeProvider');
 
@@ -175,7 +176,11 @@ function Shell() {
             <HomeTabs />
           </div>
           <div className="flex-1" />
-          <AppFooter />
+          <AdsContext.Provider
+            value={{ adsEnabled: false, adTagAllowed: false, useDirectAds: false }}
+          >
+            <AppFooter />
+          </AdsContext.Provider>
         </div>
       </MantineProvider>
       {/* Where the pointer is parked before anything is measured, so no control is left

@@ -12,11 +12,30 @@ import { Prisma } from '@prisma/client';
 // Video generations posted from the Queue/Feed carry `civitaiResources` too,
 // so they're covered by the same predicate — no separate engine check needed.
 
+// Songs record no civitaiResources, so txt2music plus an audio ecosystem marks them.
+// feed-go mirrors this (internal/generationdata onSite); change both.
+// imageOnSiteSql deliberately does not.
+export const ON_SITE_AUDIO_ECOSYSTEMS = new Set([
+  'Ace',
+  'MiniMaxMusic3',
+  'YuE2',
+  'Sonilo',
+  'SeedAudio',
+]);
+
+function isOnSiteSongMeta(m: Record<string, unknown>) {
+  return (
+    m.workflow === 'txt2music' &&
+    typeof m.ecosystem === 'string' &&
+    ON_SITE_AUDIO_ECOSYSTEMS.has(m.ecosystem)
+  );
+}
+
 export function isImageMetaOnSite(meta: unknown): boolean {
   if (!meta || typeof meta !== 'object') return false;
   const m = meta as Record<string, unknown>;
 
-  if (!('civitaiResources' in m)) return false;
+  if (!('civitaiResources' in m) && !isOnSiteSongMeta(m)) return false;
   if ('Version' in m) return false;
   if ('Model' in m && !(typeof m.Model === 'string' && m.Model.startsWith('urn:air:'))) {
     return false;

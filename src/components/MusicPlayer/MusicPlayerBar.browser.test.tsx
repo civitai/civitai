@@ -333,6 +333,60 @@ describe('the global player bar', () => {
         }
       });
 
+  test.each([1280, 1100, 1000, 900, 770])(
+    'at %ipx every control is inside the bar, none overlaps another, and the waveform has room',
+    async (width) => {
+      await page.viewport(width, 800);
+      await renderWithProviders(<MusicPlayerBar />);
+      await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
+      const edge = bar().getBoundingClientRect();
+      const controls = [
+        ...bar().querySelectorAll<HTMLElement>('button, a, [role="slider"]'),
+      ].filter((el) => el.getClientRects().length > 0);
+      const boxes = controls.map((el) => ({
+        name: el.getAttribute('aria-label') ?? el.textContent,
+        box: el.getBoundingClientRect(),
+      }));
+      for (const { name, box } of boxes) {
+        expect(box.left, `${name} starts inside`).toBeGreaterThanOrEqual(edge.left);
+        expect(box.right, `${name} ends inside`).toBeLessThanOrEqual(edge.right);
+      }
+      // The cover and title links share the song; the waveform spans the row between the controls.
+      const row = boxes.filter(({ name }) => name !== 'Song progress');
+      for (let i = 0; i < row.length; i++)
+        for (let j = i + 1; j < row.length; j++) {
+          const [a, b] = [row[i].box, row[j].box];
+          const apart =
+            a.right <= b.left + 0.5 ||
+            b.right <= a.left + 0.5 ||
+            a.bottom <= b.top + 0.5 ||
+            b.bottom <= a.top + 0.5;
+          expect(apart, `${row[i].name} / ${row[j].name}`).toBe(true);
+        }
+      const waveform = page.getByRole('slider', { name: 'Song progress' }).element();
+      expect(waveform.getBoundingClientRect().width).toBeGreaterThanOrEqual(120);
+      for (const name of ['Minimize player', 'Previous', 'Pause', 'Next', 'Save', 'Up next'])
+        await expect.element(button(name)).toBeVisible();
+      for (const name of ['Mute', 'Close player']) await expect.element(button(name)).toBeVisible();
+      await expect
+        .element(button('Show timed comments').or(button('Hide timed comments')))
+        .toBeVisible();
+      // What makes room on a narrower bar: the volume slider below 1024px; shuffle, repeat and
+      // the times below 900px (shuffle and repeat stay in Up next).
+      const shown = (el: Element | null) => !!el && el.getClientRects().length > 0;
+      expect(shown(page.getByRole('slider', { name: 'Volume' }).query())).toBe(width >= 1024);
+      for (const name of ['Shuffle', 'Repeat'])
+        expect(shown(button(name).query()), name).toBe(width >= 900);
+      for (const time of ['1:24', '3:32'])
+        expect(shown(page.getByText(time, { exact: true }).query()), time).toBe(width >= 900);
+      // The times inside the bar sit within it, the elapsed one left of the waveform.
+      if (width >= 900) {
+        const elapsed = page.getByText('1:24', { exact: true }).element().getBoundingClientRect();
+        expect(elapsed.right).toBeLessThanOrEqual(waveform.getBoundingClientRect().left);
+      }
+    }
+  );
+
   test('is slim: 72px tall on desktop', async () => {
     await renderWithProviders(<MusicPlayerBar />);
     await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
@@ -561,9 +615,9 @@ describe('the global player bar', () => {
     expect(bar()).toBeNull();
   });
 
-  test('a song that failed to load stays on the bar, not playing, and can be skipped', async () => {
-    player().addToUpNext({ ...song, id: 3, title: 'Palm Static' });
+  test('a song that failed to load with nothing to skip to stays on the bar, not playing', async () => {
     act(() => player().markError());
+    player().addToUpNext({ ...song, id: 3, title: 'Palm Static' });
     await renderWithProviders(<MusicPlayerBar />);
     await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
     await expect.element(button('Play')).toBeInTheDocument();
@@ -612,9 +666,10 @@ describe('on a phone', () => {
       .elements()
       .map((el) => el.getAttribute('aria-label'));
     expect(names).toEqual(['Open now playing', 'Pause']);
+    // It opens the song's detail on its Discussion.
     await expect
       .element(region.getByRole('link', { name: 'Comments' }))
-      .toHaveAttribute('href', expect.stringContaining(`/images/${SONG_ID}`));
+      .toHaveAttribute('href', `/images/${SONG_ID}?comments=1`);
     expect(page.getByRole('slider').elements()).toHaveLength(0);
     expect(document.querySelector('[data-testid="timed-comment-strip"]')).toBeNull();
     expect(document.querySelector('[data-testid="timed-comment-label"]')).toBeNull();

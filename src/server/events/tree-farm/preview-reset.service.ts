@@ -12,7 +12,7 @@ import {
   TREE_FARM_2026_STARTS_AT,
 } from '~/shared/constants/treefarm2026.constants';
 import { getTreeFarmRungState } from './boards.service';
-import { bustLineCache, getFreshTreesCollectionId, lockTreePublish } from './line.service';
+import { refreshLineCache, getFreshTreesCollectionId, lockTreePublish } from './line.service';
 import { ornamentOnImageSql } from './ornament-row';
 
 const EVENT = TREE_FARM_2026_EVENT;
@@ -181,7 +181,7 @@ export async function resetTreeFarmPreview({
     await resetPass(after, moderatorId, steps);
     after = await readPreview(now);
   }
-  await bustLineCache();
+  await refreshLineCache();
 
   const left = leftovers(after);
   logToAxiom({

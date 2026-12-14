@@ -7,6 +7,7 @@ import { pgliteDialect } from './abuse-detection-pglite.harness';
 import { applyGrants } from '../access';
 import { IMAGE_PAGES_SCHEMA } from './appeal-media-schema';
 import { TEXT_SCAN_HOLD_TABLE_SQL } from '../../../test/held-image-tables';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Pins the media access rule (`restrictedImageIds` in retracted-media.ts, civitai/civitai#10170). Image actions refuse a batch with an image the media access rule withholds from this moderator,
@@ -164,6 +165,7 @@ beforeEach(async () => {
   declineRemoval.mockClear();
   db = await freshPglite();
   await db.exec(IMAGE_PAGES_SCHEMA);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(
     `CREATE TABLE "CollectionItem" (id SERIAL, "collectionId" INTEGER, "imageId" INTEGER)`
   );
@@ -1260,7 +1262,7 @@ describe('the reported and review queues, without the grant', () => {
   });
 
   it('withholds every card, rather than failing to load, when the read fails', async () => {
-    await db.exec(`DROP TABLE "CsamReport"`);
+    await db.exec(`DROP TABLE "CsamReportListedImage", "CsamReport"`);
     const cards = await minor(WITHOUT_GRANT);
     expect([...cards.values()].map((c) => c.restricted)).toEqual([true, true]);
   });

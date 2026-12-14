@@ -1,5 +1,6 @@
 import { Alert, Anchor, Button, Card, List, Loader, Stack, Text, Title } from '@mantine/core';
 import { useEffect, useRef, useState } from 'react';
+import { caseDecisionLabel } from '@civitai/moderation/schema';
 import type { CaseView as View } from '~/server/services/takedown-requests.service';
 import { takeCaseLinkToken } from './case-link-token';
 import { cleanValues, RequestFields, type FieldValues } from './RequestFields';
@@ -73,6 +74,12 @@ export function CaseView({ publicRef }: { publicRef: string }) {
         <Text>
           Status: <strong>{view.state.label}</strong>
         </Text>
+        {view.decided && (
+          <Text>
+            Decided: <strong>{caseDecisionLabel(view.decided.decision)}</strong> ·{' '}
+            {new Date(view.decided.at).toUTCString()}
+          </Text>
+        )}
       </Stack>
       {view.items.length > 0 && (
         <Stack gap={4}>
@@ -88,6 +95,7 @@ export function CaseView({ publicRef }: { publicRef: string }) {
           </List>
         </Stack>
       )}
+      {view.decided && view.actions.length > 0 && <Text fw={600}>Steps after the decision</Text>}
       {view.actions.map((a) => (
         <CaseAction key={a.id} publicRef={publicRef} action={a} onDone={refresh} />
       ))}

@@ -91,17 +91,22 @@ async function loadBlockedBrowsingContext(input: AddonTarget, viewer: Viewer) {
 }
 
 /**
- * The addon exclusions `enforceBlockedBrowsingTags` adds to an image feed with no owner filter, at
- * `browsingLevel`, for a reader that has no tag filter of its own to strip.
+ * The addon exclusions the image and models feeds add at `browsingLevel` (`enforceBlockedBrowsingTags`,
+ * `enforceBlockedBrowsingTagsForModels`), for a feed with no tag filter of its own to strip. A feed
+ * scoped to the viewer's own `userId` or `username` keeps their tag exclusions off, as there.
  */
-export async function resolveImageFeedAddonExclusions({
+export async function resolveFeedAddonExclusions({
   browsingLevel,
+  userId,
+  username,
   viewer = {},
 }: {
   browsingLevel?: number;
+  userId?: number;
+  username?: string;
   viewer?: Viewer;
 }) {
-  const target: AddonTarget = { browsingLevel };
+  const target: AddonTarget = { browsingLevel, userId, username };
   applyAddonExclusions(target, await resolveAddons(target, viewer), viewer);
   return {
     excludedTagIds: target.excludedTagIds ?? [],

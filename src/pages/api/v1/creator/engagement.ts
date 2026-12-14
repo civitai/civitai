@@ -10,13 +10,17 @@ import {
   getCreatorEngagement,
 } from '~/server/services/creator-engagement.service';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
-import { AuthedEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
+import {
+  AuthedEndpoint,
+  handleEndpointError,
+  sendRestRateLimited,
+} from '~/server/utils/endpoint-helpers';
 import { checkFixedWindow } from '~/server/utils/public-api-rate-limit';
+import { usageLimitMeta } from '~/server/utils/rate-limit-error';
 import { requireFullScopeSession } from '~/server/utils/require-full-scope-session';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import type { SessionUser } from '~/types/session';
-
-const RATE_LIMIT_PER_MINUTE = 30;
 
 const querySchema = z.object({
   type: z.enum(engagementItemTypes).optional(),
@@ -37,15 +41,18 @@ export default AuthedEndpoint(async function handler(
   if (!(await getFeatureFlagsAsync({ user, req })).creatorEngagementApi)
     return res.status(404).json({ error: 'Not Found' });
 
+  const { limit } = await resolveUsageLimit('api.v1.creator-engagement', { id: user.id });
   const rateLimit = await checkFixedWindow(
     prefixCacheKey(`creator-engagement:rate-limit:user:${user.id}`),
-    RATE_LIMIT_PER_MINUTE,
+    limit,
     60
   );
-  if (!rateLimit.allowed) {
-    res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
-    return res.status(429).json({ error: 'Rate limit exceeded, please retry shortly.' });
-  }
+  if (!rateLimit.allowed)
+    return sendRestRateLimited(
+      res,
+      'Rate limit exceeded, please retry shortly.',
+      usageLimitMeta('api.v1.creator-engagement', rateLimit.retryAfterSeconds)
+    );
 
   const parsed = querySchema.safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ error: z.prettifyError(parsed.error) });

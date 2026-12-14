@@ -10,10 +10,7 @@ import type { ShellRouteName } from '~/server/shell/shell-mode';
 import { applyShellEdgeHeaders } from '~/server/shell/shell-response';
 import { SHELL_RENDERED_REQ_KEY, SHELL_REQ_KEY } from '~/shared/constants/shell.constants';
 import type { BotCacheRoutePattern } from '~/server/bot-cache/bot-cache';
-import {
-  applyBotCachePrivateHeaders,
-  botCacheResponseRefusal,
-} from '~/server/bot-cache/bot-cache';
+import { applyBotCachePrivateHeaders, botCacheResponseRefusal } from '~/server/bot-cache/bot-cache';
 import { captureBotCacheRender } from '~/server/bot-cache/bot-cache-origin';
 
 export default class _Document extends Document {
@@ -37,7 +34,7 @@ export default class _Document extends Document {
     };
     const shellRoute = marks[SHELL_REQ_KEY];
     if (shellRoute && marks[SHELL_RENDERED_REQ_KEY] === shellRoute && ctx.res) {
-      applyShellEdgeHeaders(ctx.res, shellRoute);
+      applyShellEdgeHeaders(ctx.res, shellRoute, ctx.req?.url);
     } else if (ctx.res && botCacheResponseRefusal(ctx.req, ctx.res, ctx.pathname) === null) {
       applyBotCachePrivateHeaders(ctx.res);
       captureBotCacheRender(ctx.req, ctx.res, ctx.pathname as BotCacheRoutePattern);

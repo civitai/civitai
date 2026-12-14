@@ -50,6 +50,8 @@ export function civitaiClientStub() {
     HappyHorseV11ReferenceToVideoInput HappyHorseV11TextToVideoInput
     HappyHorseV1ImageToVideoInput HappyHorseV1ReferenceToVideoInput
     HappyHorseV1TextToVideoInput HappyHorseV1VideoEditInput
+    HappyWanImageToVideoInputWritable HappyWanReferenceToVideoInputWritable
+    HappyWanTextToVideoInputWritable
     Hunyuan3dImageTo3dComfyPolyGenInput HunyuanVdeoGenInput ImageBlob ImageGenInput
     ImageGenStepTemplate ImageJobControlNet ImageJobNetworkParams
     ImageResourceTrainingOutput ImageResourceTrainingStep ImageResourceTrainingStepTemplate

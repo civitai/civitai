@@ -21,6 +21,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
 )
 
@@ -712,6 +713,13 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 		"feed_go_bearer_last_used_total": true,
 		// An API key's uncached user is read from the hub while resolving it, likewise.
 		"feed_go_apikey_session_hub_total": true,
+		// An API key's client signals are recorded while resolving it, likewise.
+		"feed_go_api_key_client_signal_total": true, "feed_go_api_key_client_signal_reports_total": true,
+		// So is the failed-API-key throttle, decided before any route runs.
+		"feed_go_api_key_auth_failures_total": true, "feed_go_api_key_auth_throttle_total": true,
+		"feed_go_api_key_auth_throttle_errors_total": true,
+		// So are an API key's personal-key auth metrics.
+		"feed_go_personal_key_auth_total": true, "feed_go_personal_key_query_hll_total": true,
 		// A writer's batch mixes endpoints: its dropped rows are per table.
 		"feed_go_eval_capture_rows_dropped_total": true}
 	checked := 0
@@ -739,26 +747,60 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// feed_go_shadow_response_viewer_total (the tRPC feeds' per-viewer-class header results),
 	// feed_go_devalue_write_total, feed_go_serve_parity_total, feed_go_eval_capture_total and
 	// feed_go_eval_capture_unresolved_total included; 26: feed_go_feed_retry_total (seeded on infinite);
-	// 27: feed_go_shadow_servable_total (seeded on site-search); 28: feed_go_metrics_full_wait_total
-	// (seeded on as-posts); 29: feed_go_parity_long_refused_total (seeded on infinite, model-getall, v1-models and v1-images);
-	// 30, 31: feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (seeded on
-	// site-search); 32-35: the page-prefetch shadow families feed_go_ssr_shadow_compare_total,
-	// feed_go_ssr_shadow_field_diffs_total, feed_go_ssr_shadow_response_total and
-	// feed_go_ssr_shadow_compare_viewer_total; 36: feed_go_trpc_entry_total (seeded on the eighteen tRPC
-	// endpoints); 37: feed_go_v1_models_list_key_total (seeded on v1-models); 38:
-	// feed_go_v1_models_list_session_total (seeded on v1-models); 39: feed_go_feed_hydrate_retry_total
-	// (seeded on as-posts); 40: feed_go_v1_images_query_token_total (seeded on v1-images); 41:
-	// feed_go_personal_lead_miss_total (seeded on model-getall); 42: feed_go_v1_unknown_key_total (seeded on
-	// v1-images, v1-models, v1-models-id and site-search); 43: feed_go_v1_models_list_own_username_total (seeded on
-	// v1-models); 44: feed_go_v1_models_own_list_total (seeded on v1-models); 45:
-	// feed_go_v1_images_key_port_total (seeded on v1-images); 46: feed_go_v1_images_username_miss_total
-	// (seeded on v1-images); 47:
-	// feed_go_v1_images_input_port_total (seeded on v1-images); 48: feed_go_votable_tags_cache_total
-	// (seeded on votable-tags); 49: feed_go_check_notifications_degraded_total (seeded on
-	// check-notifications); 50: feed_go_generation_data_resources_cache_total (seeded on
-	// generation-data).
-	if checked != 50 {
-		t.Fatalf("checked %d per-endpoint families, want 50 (a family was renamed or lost)", checked)
+	// 27: feed_go_metrics_full_wait_total (seeded on as-posts); 28: feed_go_parity_long_refused_total
+	// (seeded on infinite, model-getall, v1-models and v1-images); 29-32: the page-prefetch shadow
+	// families feed_go_ssr_shadow_compare_total, feed_go_ssr_shadow_field_diffs_total,
+	// feed_go_ssr_shadow_response_total and feed_go_ssr_shadow_compare_viewer_total; 33:
+	// feed_go_trpc_entry_total (seeded on the nineteen tRPC endpoints); 34: feed_go_v1_models_list_key_total
+	// (seeded on v1-models); 35: feed_go_v1_models_list_session_total (seeded on v1-models); 36:
+	// feed_go_feed_hydrate_retry_total (seeded on as-posts); 37: feed_go_v1_images_query_token_total
+	// (seeded on v1-images); 38: feed_go_personal_lead_miss_total (seeded on model-getall); 39:
+	// feed_go_v1_unknown_key_total (seeded on v1-images, v1-models, v1-models-id and site-search); 40:
+	// feed_go_v1_models_list_own_username_total (seeded on v1-models); 41: feed_go_v1_models_own_list_total
+	// (seeded on v1-models); 42: feed_go_v1_images_key_port_total (seeded on v1-images); 43:
+	// feed_go_v1_images_username_miss_total (seeded on v1-images); 44: feed_go_v1_images_input_port_total
+	// (seeded on v1-images); 45: feed_go_votable_tags_cache_total (seeded on votable-tags); 46:
+	// feed_go_check_notifications_degraded_total (seeded on check-notifications); 47:
+	// feed_go_generation_data_resources_cache_total (seeded on generation-data); 48:
+	// feed_go_personal_lead_compute_seconds and 49: feed_go_personal_lead_timeout_total (both seeded on
+	// model-getall); 50: feed_go_comment_section_entity_other_total (seeded on comment-section); 51:
+	// feed_go_oauth_audit_writes_total (seeded on infinite); 52: feed_go_hidden_prefs_fill_total and 53:
+	// feed_go_hidden_prefs_fill_seconds (both seeded on hidden-prefs); 54: feed_go_user_creator_fill_total
+	// and 55: feed_go_user_creator_fill_seconds (both seeded on user-creator); 56:
+	// feed_go_serve_parity_signed_total (seeded on v1-model-versions); 57: feed_go_multi_base_merge_seconds
+	// (seeded on model-getall). Gone with site search's
+	// Node implementation (DESIGN.md §20.3): feed_go_shadow_servable_total (its shadow's servable probe),
+	// feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (its serve-parity
+	// churn check).
+	if checked != 57 {
+		t.Fatalf("checked %d per-endpoint families, want 57 (a family was renamed or lost)", checked)
+	}
+}
+
+// Page 1's lead compute: each outcome and the timeout counter exported from the start reading 0; an
+// observation lands in its outcome's histogram, and only a timeout counts against the budget.
+func TestPersonalLeadComputeMetrics(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := NewMetrics(reg)
+	for _, o := range modelfeed.PersonalLeadComputeOutcomes {
+		if v, found := metricValue(t, reg, "feed_go_personal_lead_compute_seconds", map[string]string{EndpointLabel: EndpointModelGetAll, "outcome": o}); !found || v != 0 {
+			t.Errorf("compute{outcome=%q} = %v (found %v), want an exported 0", o, v, found)
+		}
+	}
+	timeouts := map[string]string{EndpointLabel: EndpointModelGetAll}
+	if v, found := metricValue(t, reg, "feed_go_personal_lead_timeout_total", timeouts); !found || v != 0 {
+		t.Errorf("timeout = %v (found %v), want an exported 0", v, found)
+	}
+	m.ObservePersonalLeadCompute("computed", 40*time.Millisecond)
+	m.ObservePersonalLeadCompute("timeout", 150*time.Millisecond)
+	m.ObservePersonalLeadCompute("timeout", 151*time.Millisecond)
+	for o, want := range map[string]float64{"computed": 1, "timeout": 2, "failed": 0} {
+		if v, _ := metricValue(t, reg, "feed_go_personal_lead_compute_seconds", map[string]string{EndpointLabel: EndpointModelGetAll, "outcome": o}); v != want {
+			t.Errorf("compute{outcome=%q} count %v, want %v", o, v, want)
+		}
+	}
+	if v, _ := metricValue(t, reg, "feed_go_personal_lead_timeout_total", timeouts); v != 2 {
+		t.Errorf("timeout = %v, want 2", v)
 	}
 }
 

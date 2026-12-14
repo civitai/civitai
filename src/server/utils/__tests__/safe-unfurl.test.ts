@@ -9,7 +9,7 @@ vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }));
 vi.mock('node:https', () => ({ default: { request: requestMock } }));
 
 import { lookup } from 'node:dns/promises';
-import { SafeFetchError } from '~/server/utils/safe-fetch';
+import { SafeFetchError } from '@civitai/shared/safe-fetch';
 import { safeUnfurl } from '~/server/utils/safe-unfurl';
 
 const lookupMock = vi.mocked(lookup);

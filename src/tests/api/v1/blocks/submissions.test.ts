@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import '~/__tests__/mocks/logging.mock';
 
 /**
  * Handler-level coverage for GET /api/v1/blocks/submissions — the token-auth,
@@ -130,26 +130,36 @@ vi.mock('~/server/flipt/client', () => ({
 import handler from '~/pages/api/v1/blocks/submissions';
 import { Prisma } from '@prisma/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED } from '~/server/auth/full-user-credential';
 
 const OWNER_ID = 7;
 
-// Personal-access (user-type) key + moderator.
-const MOD_SESSION = {
+// The `civitai login` token, as `getSessionFromBearerToken` resolves it: an `Access` key issued to
+// the first-party `civitai-cli` OAuth client, carrying AppBlocksSubmit. The only bearer credential
+// this route accepts.
+const CLI_TOKEN = {
+  apiKeyType: 'Access',
+  subject: { type: 'oauth', id: 'civitai-cli' },
+  tokenScope: TokenScope.UserRead | TokenScope.AppBlocksSubmit,
+};
+const MOD_SESSION = { user: { id: OWNER_ID, isModerator: true }, apiKeyId: 42, ...CLI_TOKEN };
+const NONMOD_SESSION = { user: { id: 8, isModerator: false }, apiKeyId: 43, ...CLI_TOKEN };
+// A personal-access (user-type) key: refused here at any scope, Full included.
+const MOD_PERSONAL_KEY_SESSION = {
   user: { id: OWNER_ID, isModerator: true },
-  apiKeyId: 42,
-  subject: { type: 'apiKey', id: 42 },
+  apiKeyId: 52,
+  apiKeyType: 'User',
+  subject: { type: 'apiKey', id: 52 },
   tokenScope: TokenScope.Full,
 };
-const NONMOD_SESSION = {
-  user: { id: 8, isModerator: false },
-  apiKeyId: 43,
-  subject: { type: 'apiKey', id: 43 },
-  tokenScope: TokenScope.Full,
-};
+const PERSONAL_KEY_REFUSAL = APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED;
+const OTHER_CREDENTIAL_REFUSAL =
+  'App Blocks author actions need a signed-in session or a `civitai login` token. Run `civitai login` (or use the website) and try again.';
 // An OAuth-client token WITHOUT the AppBlocksSubmit bit (TokenScope.Full excludes it).
 const OAUTH_UNSCOPED_SESSION = {
   user: { id: OWNER_ID, isModerator: true },
   apiKeyId: 99,
+  apiKeyType: 'Access',
   subject: { type: 'oauth', id: 'client_abc' },
   tokenScope: TokenScope.Full,
 };
@@ -158,6 +168,7 @@ const OAUTH_UNSCOPED_SESSION = {
 const OAUTH_SCOPED_SESSION = {
   user: { id: OWNER_ID, isModerator: true },
   apiKeyId: 100,
+  apiKeyType: 'Access',
   subject: { type: 'oauth', id: 'civitai-cli' },
   tokenScope: TokenScope.UserRead | TokenScope.AppBlocksSubmit,
 };
@@ -207,7 +218,7 @@ beforeEach(() => {
 });
 
 function authGet(query: Record<string, string> = {}) {
-  return createMocks({ headers: { authorization: 'Bearer personal-key' }, query });
+  return createMocks({ headers: { authorization: 'Bearer cli-or-personal-token' }, query });
 }
 
 describe('GET /api/v1/blocks/submissions', () => {
@@ -237,7 +248,7 @@ describe('GET /api/v1/blocks/submissions', () => {
     const { req, res } = authGet();
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(403);
-    expect((res._getJSONData() as { message: string }).message).toContain('submit scope');
+    expect((res._getJSONData() as { message: string }).message).toBe(OTHER_CREDENTIAL_REFUSAL);
     // Rejected before flag / db — no leak.
     expect(mockIsAppBlocksEnabled).not.toHaveBeenCalled();
     expect(mockFindMany).not.toHaveBeenCalled();
@@ -251,6 +262,34 @@ describe('GET /api/v1/blocks/submissions', () => {
     expect(mockFindMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { submittedByUserId: OWNER_ID } })
     );
+  });
+
+  // Personal API keys can't perform App Blocks author actions: any scope, Full included, is
+  // refused 403 pointing at `civitai login`, before the flag, the author gate and the service.
+  it.each([
+    ['Full', TokenScope.Full],
+    ['Full plus AppBlocksSubmit', TokenScope.Full | TokenScope.AppBlocksSubmit],
+    ['UserRead plus AppBlocksSubmit', TokenScope.UserRead | TokenScope.AppBlocksSubmit],
+  ])("403s a moderator's personal API key holding %s", async (_, tokenScope) => {
+    mockGetSession.mockResolvedValueOnce({ ...MOD_PERSONAL_KEY_SESSION, tokenScope });
+    const { req, res } = authGet();
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect((res._getJSONData() as { message: string }).message).toBe(PERSONAL_KEY_REFUSAL);
+    expect(mockIsAppBlocksEnabled).not.toHaveBeenCalled();
+    expect(mockFindMany).not.toHaveBeenCalled();
+  });
+
+  it("403s another OAuth client's token even when it carries AppBlocksSubmit", async () => {
+    mockGetSession.mockResolvedValueOnce({
+      ...OAUTH_SCOPED_SESSION,
+      subject: { type: 'oauth', id: 'some-other-app' },
+    });
+    const { req, res } = authGet();
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect((res._getJSONData() as { message: string }).message).toBe(OTHER_CREDENTIAL_REFUSAL);
+    expect(mockFindMany).not.toHaveBeenCalled();
   });
 
   it('403 when the resolved user is NOT a moderator (and not a cohort author)', async () => {
@@ -274,7 +313,7 @@ describe('GET /api/v1/blocks/submissions', () => {
     mockGetSession.mockResolvedValueOnce({
       user: { id: OWNER_ID, isModerator: true, bannedAt: new Date() },
       apiKeyId: 44,
-      subject: { type: 'apiKey', id: 44 },
+      ...CLI_TOKEN,
     });
     const { req, res } = authGet();
     await handler(req as never, res as never);
@@ -922,79 +961,27 @@ describe('GET /api/v1/blocks/submissions — the build check', () => {
   });
 });
 
-describe('/api/v1/blocks/submissions under bearer-scope-tighten', () => {
+// The personal-key refusal is not the `bearer-scope-tighten` flag's: it holds in every variant, and
+// the route no longer reads the flag at all.
+describe('/api/v1/blocks/submissions and bearer-scope-tighten', () => {
   beforeEach(() => {
     mockFliptVariant.mockReset();
   });
 
-  // A personal key narrower than Full.
-  const NARROW_KEY_SESSION = {
-    ...MOD_SESSION,
-    apiKeyType: 'User',
-    tokenScope: TokenScope.UserRead | TokenScope.ModelsRead,
-  };
-  const FULL_KEY_SESSION = { ...MOD_SESSION, apiKeyType: 'User' };
+  it.each(['off', 'log', 'enforce'])(
+    '%s: a Full personal key is refused without reading the flag',
+    async (variant) => {
+      mockFliptVariant.mockResolvedValue(variant);
+      mockGetSession.mockResolvedValueOnce(MOD_PERSONAL_KEY_SESSION);
+      const { req, res } = authGet();
+      await handler(req as never, res as never);
+      expect(res._getStatusCode()).toBe(403);
+      expect(mockFindMany).not.toHaveBeenCalled();
+      expect(mockFliptVariant).not.toHaveBeenCalledWith('bearer-scope-tighten');
+    }
+  );
 
-  it('enforce: 403s a narrow personal key before any other work', async () => {
-    mockFliptVariant.mockResolvedValue('enforce');
-    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
-    const { req, res } = authGet();
-    await handler(req as never, res as never);
-    expect(res._getStatusCode()).toBe(403);
-    expect((res._getJSONData() as { message: string }).message).toContain('Full Access');
-    expect(mockIsAppBlocksEnabled).not.toHaveBeenCalled();
-    expect(mockFliptVariant).toHaveBeenCalledWith('bearer-scope-tighten');
-  });
-
-  it('log: lets a narrow personal key through and logs it', async () => {
-    mockFliptVariant.mockResolvedValue('log');
-    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
-    const { req, res } = authGet();
-    await handler(req as never, res as never);
-    expect(res._getStatusCode()).toBe(200);
-    expect(mockFindMany).toHaveBeenCalled();
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'bearer-scope-refused',
-        payload: expect.objectContaining({
-          mode: 'log',
-          route: '/api/v1/blocks/submissions',
-          credentialKind: 'apiKey',
-          apiKeyId: NARROW_KEY_SESSION.apiKeyId,
-        }),
-      })
-    );
-  });
-
-  it('off (any unknown variant): lets a narrow personal key through without logging', async () => {
-    mockFliptVariant.mockResolvedValue('bogus');
-    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
-    const { req, res } = authGet();
-    await handler(req as never, res as never);
-    expect(res._getStatusCode()).toBe(200);
-    expect(loggingMock.logToAxiom).not.toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'bearer-scope-refused' })
-    );
-  });
-
-  it('off when the flag read fails', async () => {
-    mockFliptVariant.mockRejectedValue(new Error('flipt down'));
-    mockGetSession.mockResolvedValueOnce(NARROW_KEY_SESSION);
-    const { req, res } = authGet();
-    await handler(req as never, res as never);
-    expect(res._getStatusCode()).toBe(200);
-  });
-
-  it('enforce: a Full Access personal key passes without reading the flag', async () => {
-    mockFliptVariant.mockResolvedValue('enforce');
-    mockGetSession.mockResolvedValueOnce(FULL_KEY_SESSION);
-    const { req, res } = authGet();
-    await handler(req as never, res as never);
-    expect(res._getStatusCode()).toBe(200);
-    expect(mockFliptVariant).not.toHaveBeenCalled();
-  });
-
-  it('enforce: an OAuth token carrying AppBlocksSubmit passes', async () => {
+  it('enforce: the civitai-cli token passes', async () => {
     mockFliptVariant.mockResolvedValue('enforce');
     mockGetSession.mockResolvedValueOnce(OAUTH_SCOPED_SESSION);
     const { req, res } = authGet();

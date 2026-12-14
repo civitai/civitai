@@ -31,6 +31,7 @@ import {
 import { getByIdSchema } from '~/server/schema/base.schema';
 import type { Context } from '~/server/createContext';
 import { getEffectiveBrowsingLevel } from '~/server/games/daily-challenge/challenge-visibility';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { challengeTextQueryLevel } from '~/server/services/semantic-challenge-search.service';
 import { z } from 'zod';
 import {
@@ -39,6 +40,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import {
   checkImageEligibility,
@@ -107,7 +109,10 @@ import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
  */
 async function guardTextQuery(
   input: { query?: string; browsingLevel?: number },
-  ctx: Pick<Context, 'features' | 'user' | 'track'>
+  ctx: Pick<
+    Context,
+    'features' | 'user' | 'track' | 'apiKeyId' | 'apiKeyType' | 'subject' | 'tokenScope'
+  >
 ): Promise<{ browsingLevel: number | undefined; ownRowsExempt?: false } | 'refuse'> {
   const query = input.query?.trim();
   if (!query) return { browsingLevel: input.browsingLevel };
@@ -120,6 +125,7 @@ async function guardTextQuery(
     query,
     level: effective,
     user: ctx.user,
+    asModerator: actsAsModerator(ctx),
     track: ctx.track,
   });
   if (verdict === 'refuse') return 'refuse';
@@ -251,6 +257,7 @@ export const challengeRouter = router({
 
   // Pay to guarantee entries get reviewed by the AI judge
   requestReview: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.SocialWrite, blockApiKeys: true })
     .input(requestReviewSchema)
     .use(isFlagProtected('challengePlatform'))
@@ -318,6 +325,7 @@ export const challengeRouter = router({
   // Eligibility (score + standing + tier cap), ownership, and edit-locks are enforced
   // in the service (upsertUserChallenge). Dark behind the `userChallenges` flag.
   upsertUserChallenge: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.SocialWrite, blockApiKeys: true })
     .input(userChallengeUpsertSchema)
     .use(isFlagProtected('challengePlatform'))
@@ -334,6 +342,7 @@ export const challengeRouter = router({
   // User: delete own Scheduled, entry-free challenge (refunds escrowed prize). Owner/status guards
   // enforced in the service.
   deleteUserChallenge: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.SocialWrite, blockApiKeys: true })
     .input(getByIdSchema)
     .use(isFlagProtected('challengePlatform'))

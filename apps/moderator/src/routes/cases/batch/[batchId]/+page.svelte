@@ -154,20 +154,22 @@
           </Button>
         </form>
       {/if}
-      <!-- A native post: the response is a file download, not an action result. -->
-      <form
-        method="POST"
-        action="/cases/batch/{data.batchId}/export"
-        data-sveltekit-reload
-        onsubmit={(e) => {
-          const ask =
-            'Exporting holds in-app sends of this batch until its sent.jsonl is imported, ' +
-            'and the batch can no longer be undone. Export?';
-          if (!confirm(ask)) e.preventDefault();
-        }}
-      >
-        <Button type="submit" variant="outline">Export unsent rows for the fallback</Button>
-      </form>
+      {#if data.canPii}
+        <!-- A native post: the response is a file download, not an action result. -->
+        <form
+          method="POST"
+          action="/cases/batch/{data.batchId}/export"
+          data-sveltekit-reload
+          onsubmit={(e) => {
+            const ask =
+              'Exporting holds in-app sends of this batch until its sent.jsonl is imported, ' +
+              'and the batch can no longer be undone. Export?';
+            if (!confirm(ask)) e.preventDefault();
+          }}
+        >
+          <Button type="submit" variant="outline">Export unsent rows for the fallback</Button>
+        </form>
+      {/if}
       <form
         method="POST"
         action="?/importSent"

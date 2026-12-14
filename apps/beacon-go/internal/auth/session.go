@@ -131,6 +131,12 @@ func (r *Resolver) Resolve(ctx context.Context, req *http.Request) (*SessionUser
 	if u.Memorialized && claims.ImpersonatedBy == nil {
 		return nil, nil
 	}
+	// getHubSession: an impersonation carries the user's view, never a moderator's (@civitai/auth
+	// withoutModeratorPowers), so moderator-targeted flags evaluate as for the user.
+	if claims.ImpersonatedBy != nil {
+		u.IsModerator = false
+		u.FliptTarget.IsModerator = false
+	}
 	if r.OnSlot != nil {
 		r.OnSlot(CookieSlot(tokenCookie))
 	}

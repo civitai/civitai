@@ -4,16 +4,12 @@ const recordModActivity = vi.hoisted(() => vi.fn(async (_row: { activity: string
 // The selected ids the ownership check finds under another author; every other read returns nothing.
 const foreign = vi.hoisted(() => ({ ids: [] as number[] }));
 const readSql = vi.hoisted(() => [] as string[]);
-// The selected Feature Pages comments still ToS-flagged when read back on the primary.
-const stillFlagged = vi.hoisted(() => ({ ids: [] as number[], sql: [] as string[] }));
 
 vi.mock('$lib/server/db', async () => {
   const { capturingDb } = await import('../../../test/capture-sql');
   const rows = (sql: string) =>
     sql.includes('"CommentV3"') ? foreign.ids.map((id) => ({ id })) : [];
-  const written = (sql: string) =>
-    sql.includes('featurePage') ? stillFlagged.ids.map((id) => ({ id })) : [];
-  return { dbRead: capturingDb(readSql, rows), dbWrite: capturingDb(stillFlagged.sql, written) };
+  return { dbRead: capturingDb(readSql, rows), dbWrite: capturingDb([], () => []) };
 });
 vi.mock('../mod-activity', () => ({ recordModActivity, recordModActivityBatch: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({
@@ -34,8 +30,6 @@ let batches: number[];
 
 beforeEach(() => {
   foreign.ids = [];
-  stillFlagged.ids = [];
-  stillFlagged.sql.length = 0;
   readSql.length = 0;
   sent = undefined;
   vi.unstubAllGlobals();
@@ -53,7 +47,7 @@ beforeEach(() => {
   });
 });
 
-const run = (action: 'bulkDelete' | 'removeAsTos' | 'restoreFromTos') =>
+const run = (action: 'bulkDelete' | 'removeAsTos' | 'restoreFromTos' | 'hide' | 'unhide') =>
   bulkCommentAction({ action, commentIds: [1, 2, 3], userId: 8, moderatorId: 9 });
 const activities = () => recordModActivity.mock.calls.map(([row]) => row.activity);
 
@@ -148,37 +142,6 @@ describe('a ToS restore', () => {
   });
 });
 
-describe('a ToS restore over Feature Pages comments, which it never shows again', () => {
-  it('names them as held, never "nothing changed", when every one was held', async () => {
-    body = { comments: { count: 0, reopenedReports: 0, held: 3, failed: 0 } };
-    stillFlagged.ids = [1, 2, 3];
-
-    await expect(run('restoreFromTos')).resolves.toEqual({
-      ok: true,
-      affected: 0,
-      heldIds: [1, 2, 3],
-    });
-    expect(activities()).toEqual([]);
-    // Read back as those still flagged and live among the selection.
-    expect(stillFlagged.sql).toHaveLength(1);
-    expect(stillFlagged.sql[0]).toMatch(/"id" in \(\$1, \$2, \$3\)/);
-    expect(stillFlagged.sql[0]).toMatch(/"tosViolation" = \$\d/);
-    expect(stillFlagged.sql[0]).toMatch(/"deletedAt" is null/);
-  });
-
-  it('names the held ones apart from those restored', async () => {
-    body = { comments: { count: 1, reopenedReports: 0, held: 2, failed: 0 } };
-    stillFlagged.ids = [2, 3];
-
-    await expect(run('restoreFromTos')).resolves.toEqual({
-      ok: true,
-      affected: 1,
-      heldIds: [2, 3],
-    });
-    expect(activities()).toEqual(['comments:restoreFromTos:1']);
-  });
-});
-
 describe('a ToS removal', () => {
   it('reads the count from the comments section', async () => {
     body = {
@@ -188,5 +151,29 @@ describe('a ToS removal', () => {
 
     await expect(run('removeAsTos')).resolves.toEqual({ ok: true, affected: 3 });
     expect(activities()).toEqual(['comments:removeAsTos:3']);
+  });
+});
+
+describe('a hide or unhide', () => {
+  it('sends the flag the site toggle sets, and records what it changed', async () => {
+    body = { comments: { count: 3 } };
+    await expect(run('hide')).resolves.toEqual({ ok: true, affected: 3 });
+    expect(sent).toEqual({ commentIds: [1, 2, 3], hidden: true });
+    expect(activities()).toEqual(['comments:hide:3']);
+
+    recordModActivity.mockClear();
+    body = { comments: { count: 2 } };
+    await expect(run('unhide')).resolves.toEqual({ ok: true, affected: 2 });
+    expect(sent).toEqual({ commentIds: [1, 2, 3], hidden: false });
+    expect(activities()).toEqual(['comments:unhide:2']);
+  });
+
+  it('records nothing when no comment changed', async () => {
+    body = { comments: { count: 0 } };
+    await expect(run('unhide')).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/already be shown/),
+    });
+    expect(activities()).toEqual([]);
   });
 });

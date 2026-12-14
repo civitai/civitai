@@ -10,12 +10,15 @@ package trpc
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
@@ -230,6 +233,22 @@ type Error struct {
 	Code       string // TRPC_ERROR_CODE_KEY, e.g. BAD_REQUEST
 	HTTPStatus int
 	Message    string
+	// RateLimit is the refusal's retry metadata (the app's `cause.rateLimit`, rateLimitMetaFor), which
+	// its errorFormatter lifts into `data.rateLimit`; nil for an error carrying none.
+	RateLimit *RateLimitMeta
+}
+
+// RateLimitMeta is rateLimitMetaFor's RateLimitMeta (src/server/utils/rate-limit-error.ts):
+// `retryAfterSeconds`, and `retryAt`, Date.toISOString of now plus that many seconds.
+type RateLimitMeta struct {
+	RetryAfterSeconds int64
+	RetryAt           string
+}
+
+// RateLimitMetaFor is rateLimitMetaFor(secs) at now: retryAt in UTC with milliseconds.
+func RateLimitMetaFor(secs int64, now time.Time) *RateLimitMeta {
+	return &RateLimitMeta{RetryAfterSeconds: secs,
+		RetryAt: now.Add(time.Duration(secs) * time.Second).UTC().Format("2006-01-02T15:04:05.000Z")}
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -249,16 +268,54 @@ var jsonRPCCode = map[string]int{
 
 // errorShape is getErrorShape's default shape (@trpc/server) for e on path, in a production build:
 // `{message, code, data: {code, httpStatus, path}}`, no `data.stack` (isDev is off).
+//
+// With e.RateLimit, errorFormatter's `{ ...formatted, data: { ...formatted.data, rateLimit } }`: the
+// meta last in `data`.
 func errorShape(path string, e *Error) superjson.Object {
+	data := superjson.Object{
+		{Key: "code", Val: e.Code},
+		{Key: "httpStatus", Val: e.HTTPStatus},
+		{Key: "path", Val: path},
+	}
+	if e.RateLimit != nil {
+		data = append(data, superjson.Field{Key: "rateLimit", Val: superjson.Object{
+			{Key: "retryAfterSeconds", Val: e.RateLimit.RetryAfterSeconds},
+			{Key: "retryAt", Val: e.RateLimit.RetryAt},
+		}})
+	}
 	return superjson.Object{
 		{Key: "message", Val: e.Message},
 		{Key: "code", Val: jsonRPCCode[e.Code]},
-		{Key: "data", Val: superjson.Object{
-			{Key: "code", Val: e.Code},
-			{Key: "httpStatus", Val: e.HTTPStatus},
-			{Key: "path", Val: path},
-		}},
+		{Key: "data", Val: data},
 	}
+}
+
+// GenericServerErrorMessage is GENERIC_SERVER_ERROR_MESSAGE (src/server/utils/rest-error-envelope.ts).
+const GenericServerErrorMessage = "An unexpected error occurred"
+
+// newErrorRef is getClientSafeError's errorRef: `randomBytes(6).toString('hex')`.
+func newErrorRef() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// clientSafe is formatShape's rewrite of a 5xx other than 503 (src/server/trpc/error-formatter.ts):
+// `{ ...shape, message: "<generic> (ref: <ref>)", data: { ...shape.data, errorRef: <ref> } }`.
+func clientSafe(shape superjson.Object, ref string) superjson.Object {
+	out := make(superjson.Object, 0, len(shape))
+	for _, f := range shape {
+		switch f.Key {
+		case "message":
+			f.Val = GenericServerErrorMessage + " (ref: " + ref + ")"
+		case "data":
+			if d, ok := f.Val.(superjson.Object); ok {
+				f.Val = append(append(superjson.Object(nil), d...), superjson.Field{Key: "errorRef", Val: ref})
+			}
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // WriteAppError writes e as the main app's tRPC route answers one unbatched query whose procedure
@@ -266,9 +323,9 @@ func errorShape(path string, e *Error) superjson.Object {
 //
 //   - the status is e.HTTPStatus (getHTTPStatusCode of the one call);
 //   - the body is `{"error":<shape>}`, the shape errorShape's, through the app's errorFormatter
-//     (src/server/trpc/error-formatter.ts) unchanged — so only for an error it does not rewrite: a 4xx,
-//     or a 503 (getClientSafeError keeps a 503's message; every other 5xx gets a generic one with an
-//     errorRef), carrying no cause flag and no rate-limit meta;
+//     (src/server/trpc/error-formatter.ts): a 4xx or a 503 unchanged (getClientSafeError keeps a 503's
+//     message), every other 5xx client-safe (clientSafe: the generic message and a fresh errorRef, e's
+//     own message never sent); for an error carrying no cause flag and no rate-limit meta;
 //   - the shape is serialized by the response transformer (responseWriteSerialize): devalue when
 //     asDevalue (DevalueWrite: an error is never edge-cacheable, so never pinned to superjson), as a
 //     JSON string, superjson's `{"json":…}` otherwise, and superjson when devalue refuses the value
@@ -278,8 +335,14 @@ func errorShape(path string, e *Error) superjson.Object {
 //     devalue answer sets that same value).
 //
 // The route's per-caller and per-pod headers are not written, as on WriteResult (DESIGN.md §7).
-func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool) {
+//
+// It returns the errorRef it wrote ("" for none), which the app's onError logs beside the error.
+func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool) (errorRef string) {
 	shape := errorShape(path, e)
+	if e.HTTPStatus >= 500 && e.HTTPStatus != http.StatusServiceUnavailable {
+		errorRef = newErrorRef()
+		shape = clientSafe(shape, errorRef)
+	}
 	var (
 		enc []byte
 		err error
@@ -292,7 +355,7 @@ func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool)
 	}
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+		return ""
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
@@ -302,6 +365,28 @@ func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool)
 	_, _ = w.Write([]byte(`{"error":`))
 	_, _ = w.Write(enc)
 	_, _ = w.Write([]byte(`}`))
+	return errorRef
+}
+
+// WriteBatchAppError writes e as the app's tRPC route answers a batch of one call whose procedure threw
+// it (tRPC v11's JSON batch, resolveResponse): the body is the one call's error element in an array,
+// `[{"error":<shape>}]`, the shape errorShape's in superjson (the batch-of-one path is never devalue);
+// the status is the call's own (getHTTPStatusCode of a batch whose every call has one status); and the
+// headers are WriteAppError's. Only an error the app sends to the client unchanged (a 4xx) is written.
+func WriteBatchAppError(w http.ResponseWriter, path string, e *Error) {
+	enc, err := superjson.Serialize(errorShape(path, e))
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", apipolicy.PrivateCacheControl())
+	h.Set("Vary", Vary)
+	w.WriteHeader(e.HTTPStatus)
+	_, _ = w.Write([]byte(`[{"error":`))
+	_, _ = w.Write(enc)
+	_, _ = w.Write([]byte(`}]`))
 }
 
 // WriteError writes a tRPC error envelope (superjson-wrapped, as the app's error formatter output is).

@@ -493,7 +493,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND (ht.refused OR ht."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" th WHERE th."entityType" = 'PostText'
       AND th."entityId" = ht.id AND th.label = 'csam' AND th.status = 'Pending') OR (
       (ht."nsfwLevel" = 0 OR hp."publishedAt" IS NULL OR hp."publishedAt" >= now()
-      OR hp."nsfwLevel" = 0) AND hp."userId" <> pc."userId"
+      OR hp."nsfwLevel" = 0 OR hp."tosViolation" OR hp.availability = 'Private') AND hp."userId" <> pc."userId"
       ))
       )
       AND NOT EXISTS (
@@ -645,7 +645,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND (ht.refused OR ht."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" th WHERE th."entityType" = 'PostText'
       AND th."entityId" = ht.id AND th.label = 'csam' AND th.status = 'Pending') OR (
       (ht."nsfwLevel" = 0 OR hp."publishedAt" IS NULL OR hp."publishedAt" >= now()
-      OR hp."nsfwLevel" = 0)
+      OR hp."nsfwLevel" = 0 OR hp."tosViolation" OR hp.availability = 'Private')
       ))
       )
       AND (c."entityType" <> 'appListing' OR al.slug IS NOT NULL)
@@ -747,7 +747,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND (ht.refused OR ht."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" th WHERE th."entityType" = 'PostText'
       AND th."entityId" = ht.id AND th.label = 'csam' AND th.status = 'Pending') OR (
       (ht."nsfwLevel" = 0 OR hp."publishedAt" IS NULL OR hp."publishedAt" >= now()
-      OR hp."nsfwLevel" = 0)
+      OR hp."nsfwLevel" = 0 OR hp."tosViolation" OR hp.availability = 'Private')
       ))
       )
       UNION

@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/generationdata"
 	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
+	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
 
 // generationDataCase is the golden fixture `offsite-a1111-cached`: an image another user owns, its
@@ -224,53 +226,76 @@ func generationDataRatedFixture(t *testing.T, nsfwLevel int) generationDataFixtu
 	return fx
 }
 
-// The domain cap is the request's: another user's image rated above it is handed back as
-// generation-data-media-capped (Node withholds the meta's media references there) before its fields
-// are read, never served with them. On the green host (SFW cap PG|PG13) an X image is capped; with no
-// Host the request is held to PG, so even a PG13 image the green host serves is capped; on the blue
-// host (no cap) the X image is served with its media reference. Ratings 8 (X) and 2 (PG13) and caps 3
-// (green), 1 (no Host) and 0 (blue) are pairwise distinct, so each case decides on its own bound.
+// The domain cap is the request's. With FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED off, another user's
+// image rated above it is handed back as generation-data-media-capped (Node withholds the meta's media
+// references there) before its fields are read, never served with them; on, it is served without the
+// media reference after one collection-manager read (not a manager). On the green host (SFW cap
+// PG|PG13) an X image is capped; with no Host the request is held to PG, so even a PG13 image the green
+// host serves is capped; on the blue host (no cap) the X image is served with its media reference,
+// nothing asked. Ratings 8 (X) and 2 (PG13) and caps 3 (green), 1 (no Host) and 0 (blue) are pairwise
+// distinct, so each case decides on its own bound.
 func TestGenerationDataMediaCappedByDomain(t *testing.T) {
-	for _, k := range []struct {
-		name      string
-		host      string
-		nsfwLevel int
-		capped    bool
-	}{
-		{"green host, X image", "green.example", 8, true},
-		{"no Host, X image", "", 8, true},
-		{"no Host, PG13 image", "", 2, true},
-		{"green host, PG13 image (control for no Host)", "green.example", 2, false},
-		{"blue host, X image (control)", "blue.example", 8, false},
-	} {
-		fx := generationDataRatedFixture(t, k.nsfwLevel)
-		reg := prometheus.NewRegistry()
-		s, _, up, db := generationDataServer(t, reg, fx)
-		w := httptest.NewRecorder()
-		PublicMux(s).ServeHTTP(w, generationDataRequest(k.host, fx.Request.Input, generationDataViewer(fx), nil))
-		body, _ := io.ReadAll(w.Body)
-		l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": generationdata.ReasonMediaCapped}
-		capped, _ := metricValue(t, reg, "feed_go_fallback_total", l)
-		leaked := strings.Contains(string(body), generationDataMediaURL)
-		if k.capped {
-			if capped != 1 || up.calls != 1 || w.Header().Get(ServedByHeader) == ServedByGo || leaked {
-				t.Errorf("%s: fallback%v = %v, proxied %d, served by %q, media reference in body %v; want 1, 1, not go, false (reasons %v)",
-					k.name, l, capped, up.calls, w.Header().Get(ServedByHeader), leaked, endpointFallbackReasons(t, reg, EndpointGenerationData))
+	for _, on := range []bool{false, true} {
+		for _, k := range []struct {
+			name      string
+			host      string
+			nsfwLevel int
+			capped    bool
+		}{
+			{"green host, X image", "green.example", 8, true},
+			{"no Host, X image", "", 8, true},
+			{"no Host, PG13 image", "", 2, true},
+			{"green host, PG13 image (control for no Host)", "green.example", 2, false},
+			{"blue host, X image (control)", "blue.example", 8, false},
+		} {
+			name := fmt.Sprintf("%s (switch on %v)", k.name, on)
+			fx := generationDataRatedFixture(t, k.nsfwLevel)
+			reg := prometheus.NewRegistry()
+			s, _, up, db := generationDataServer(t, reg, fx)
+			s.GenerationDataRoute.MediaCapped = on
+			managerReads := 0
+			s.GenerationDataRoute.Replica = &testkit.DB{Routes: []testkit.Route{
+				{Match: `"CollectionContributor"`, Rows: func([]any) (*testkit.Rows, error) {
+					managerReads++
+					return testkit.NewRows([]string{"managed"}, []any{false}), nil
+				}},
+				db.route(),
+			}}
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, generationDataRequest(k.host, fx.Request.Input, generationDataViewer(fx), nil))
+			body, _ := io.ReadAll(w.Body)
+			l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": generationdata.ReasonMediaCapped}
+			capped, _ := metricValue(t, reg, "feed_go_fallback_total", l)
+			leaked := strings.Contains(string(body), generationDataMediaURL)
+			switch {
+			case k.capped && !on:
+				if capped != 1 || up.calls != 1 || w.Header().Get(ServedByHeader) == ServedByGo || leaked {
+					t.Errorf("%s: fallback%v = %v, proxied %d, served by %q, media reference in body %v; want 1, 1, not go, false (reasons %v)",
+						name, l, capped, up.calls, w.Header().Get(ServedByHeader), leaked, endpointFallbackReasons(t, reg, EndpointGenerationData))
+				}
+				if db.used["visibility"] != 1 || db.used["fields"] != 0 || db.used["faces"] != 0 || managerReads != 0 {
+					t.Errorf("%s: statements %v, %d manager reads; want the visibility statement once and nothing else", name, db.used, managerReads)
+				}
+			case k.capped && on:
+				if w.Code != http.StatusOK || capped != 0 || up.calls != 0 || w.Header().Get(ServedByHeader) != ServedByGo || leaked || managerReads != 1 ||
+					!strings.Contains(string(body), `"prompt":"a lighthouse at dusk, oil painting"`) {
+					t.Errorf("%s: status %d, fallback%v = %v, proxied %d, served by %q, media reference in body %v, %d manager reads; want 200, 0, 0, go, false, 1 (reasons %v)",
+						name, w.Code, l, capped, up.calls, w.Header().Get(ServedByHeader), leaked, managerReads, endpointFallbackReasons(t, reg, EndpointGenerationData))
+				}
+			default:
+				if w.Code != http.StatusOK || capped != 0 || up.calls != 0 || w.Header().Get(ServedByHeader) != ServedByGo || !leaked || managerReads != 0 {
+					t.Errorf("%s: status %d, fallback%v = %v, proxied %d, served by %q, media reference in body %v, %d manager reads; want 200, 0, 0, go, true, 0 (reasons %v)",
+						name, w.Code, l, capped, up.calls, w.Header().Get(ServedByHeader), leaked, managerReads, endpointFallbackReasons(t, reg, EndpointGenerationData))
+				}
 			}
-			if db.used["visibility"] != 1 || db.used["fields"] != 0 || db.used["faces"] != 0 {
-				t.Errorf("%s: statements %v; want the visibility statement once and nothing else", k.name, db.used)
-			}
-			continue
-		}
-		if w.Code != http.StatusOK || capped != 0 || up.calls != 0 || w.Header().Get(ServedByHeader) != ServedByGo || !leaked {
-			t.Errorf("%s: status %d, fallback%v = %v, proxied %d, served by %q, media reference in body %v; want 200, 0, 0, go, true (reasons %v)",
-				k.name, w.Code, l, capped, up.calls, w.Header().Get(ServedByHeader), leaked, endpointFallbackReasons(t, reg, EndpointGenerationData))
 		}
 	}
 }
 
-// A resources-cache miss (no key) is handed back after the visibility statement and counted as a
-// miss, before the fields statement; an entry filed under another id is handed back as such.
+// With the lookup off (FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP, the default), a resources-cache miss
+// (no key) is handed back after the visibility statement and counted as a miss, before the fields
+// statement; an entry filed under another id is handed back as such. With it on, a debounce marker (a
+// miss Node would not write back) is still handed back, after the fields statement, with no lookup.
 func TestGenerationDataResourcesCacheHandBacks(t *testing.T) {
 	fx := generationDataCase(t, "offsite-a1111-cached")
 	const key = generationdata.ResourcesKey + ":5310001"
@@ -291,6 +316,7 @@ func TestGenerationDataResourcesCacheHandBacks(t *testing.T) {
 		f.Redis.Packed = nil
 		reg := prometheus.NewRegistry()
 		s, rdb, up, db := generationDataServer(t, reg, f)
+		s.GenerationDataRoute.Resources = nil
 		if k.value != nil {
 			rdb.SetString(key, k.value)
 		}
@@ -306,5 +332,26 @@ func TestGenerationDataResourcesCacheHandBacks(t *testing.T) {
 		if c := generationDataCacheCounts(t, reg); c[generationdata.CacheMiss] != k.miss {
 			t.Errorf("%s: cache outcomes %v, want miss %v", k.name, c, k.miss)
 		}
+	}
+
+	f := fx
+	f.Redis.Packed = nil
+	reg := prometheus.NewRegistry()
+	s, rdb, up, db := generationDataServer(t, reg, f)
+	if s.GenerationDataRoute.Resources == nil {
+		t.Fatal("the harness has no lookup")
+	}
+	rdb.SetString(key, jspack.Pack(jspack.O("imageId", 5310001.0, "debounce", true)))
+	w := httptest.NewRecorder()
+	PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, generationDataViewer(fx), nil))
+	l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": generationdata.ReasonResourcesMiss}
+	if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 || up.calls != 1 {
+		t.Errorf("lookup on, a debounce marker: fallback%v = %v, proxied %d; want 1 and 1 (reasons %v)", l, v, up.calls, endpointFallbackReasons(t, reg, EndpointGenerationData))
+	}
+	if db.used["fields"] != 1 || db.used["resources"] != 0 {
+		t.Errorf("lookup on, a debounce marker: statements %v; want the fields statement and no lookup", db.used)
+	}
+	if c := generationDataCacheCounts(t, reg); c[generationdata.CacheMiss] != 1 || c[generationdata.CacheLookup] != 0 {
+		t.Errorf("lookup on, a debounce marker: cache outcomes %v, want one miss", c)
 	}
 }

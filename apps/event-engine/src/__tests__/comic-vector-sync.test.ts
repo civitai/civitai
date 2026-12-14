@@ -1,3 +1,4 @@
+import { csamReportListingSql } from '../../../../packages/civitai-shared/src/csam-report-listing-harness';
 import { describe, expect, test } from 'vitest';
 import { comicDomain, comicRefFromEvent } from '@/vector-sync/comics/domain';
 import { getComicDocs } from '@/vector-sync/comics/source';
@@ -14,6 +15,7 @@ describe('comic payload, against the real query', () => {
         "deletedAt" timestamp);
       CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL
         DEFAULT '{}', images jsonb NOT NULL DEFAULT '[]');
+${csamReportListingSql()}
       CREATE TABLE "ComicProject" (id int PRIMARY KEY, name text, description text,
         genre "ComicGenre", "nsfwLevel" int, "updatedAt" timestamp, "userId" int,
         "coverImageId" int, status text, "tosViolation" boolean);

@@ -114,6 +114,7 @@ import {
   moderatorProcedure,
   protectedProcedure,
   publicProcedure,
+  refuseImpersonatedMoney,
   router,
   verifiedProcedure,
 } from '~/server/trpc';
@@ -155,6 +156,13 @@ const skipEdgeCacheForModerators = middleware(({ ctx, next }) => {
   return next({ ctx: { ...ctx, cache: { ...ctx.cache, skip: true } } });
 });
 
+const ENABLE_TIPALTI_MESSAGE = 'Only a moderator can enable Tipalti.';
+const OTHER_USER_PAYMENTS_MESSAGE = "You can't manage another user's payment settings.";
+const assertOwnOrModerator = (user: { id: number; isModerator?: boolean | null }, id: number) => {
+  if (id !== user.id && !user.isModerator)
+    throw new TRPCError({ code: 'FORBIDDEN', message: OTHER_USER_PAYMENTS_MESSAGE });
+};
+
 export const userRouter = router({
   getCreator: publicProcedure
     .meta({ requiredScope: TokenScope.UserRead })
@@ -186,6 +194,7 @@ export const userRouter = router({
   getUsageLimits: protectedProcedure
     .meta({ anyOfScopes: USAGE_LIMITS_SCOPES })
     .input(getUsageLimitsSchema)
+    .use(rateLimit(usageLimits('account.usage-limit-reads')))
     .query(({ ctx, input }) =>
       getUsageLimits({
         user: ctx.user,
@@ -445,6 +454,7 @@ export const userRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .query(getUserPaymentMethodsHandler),
   deletePaymentMethod: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .input(paymentMethodDeleteInput)
     .mutation(deleteUserPaymentMethodHandler),
@@ -496,7 +506,8 @@ export const userRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .use(isFlagProtected('userPaymentConfiguration'))
     .input(getByIdSchema)
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
+      assertOwnOrModerator(ctx.user, input.id);
       const config = await dbRead.userPaymentConfiguration.findUnique({
         where: { userId: input.id },
         select: { tipaltiAccountId: true },
@@ -504,10 +515,15 @@ export const userRouter = router({
       return { enabled: !!config?.tipaltiAccountId };
     }),
   enableTipalti: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })
     .use(isFlagProtected('userPaymentConfiguration'))
     .input(getByIdSchema)
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
+      // Enabling grants creatorsProgram, which opens Buzz withdrawals, so it is staff-only even for
+      // the caller's own account.
+      if (!ctx.user.isModerator)
+        throw new TRPCError({ code: 'FORBIDDEN', message: ENABLE_TIPALTI_MESSAGE });
       await createTipaltiPayee({ userId: input.id });
       await createNotification({
         userId: input.id,

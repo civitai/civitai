@@ -247,6 +247,35 @@ describe('defineModeratorEndpoint', () => {
     expect(handlerSpy.mock.calls[0][1].actor.id).toBe(9);
   });
 
+  // Moderator A impersonating moderator B: the session's user is B, a moderator. It must not act as one.
+  it('refuses a moderator session that is an impersonation, writing nothing; the same moderator signed in directly is served', async () => {
+    mockServerSession.mockResolvedValue({ user: { ...MOD }, impersonatedBy: 5 });
+    const { handler, handlerSpy } = build();
+    const refused = createMocks({ body: { value: 1 } });
+    await handler(refused.req as never, refused.res as never);
+    expect(refused.res._getStatusCode()).toBe(403);
+    expect(refused.res._getJSONData()).toEqual({
+      error: "This action isn't available while impersonating.",
+    });
+    expect(handlerSpy).not.toHaveBeenCalled();
+
+    signedInAs({});
+    const direct = createMocks({ body: { value: 1 } });
+    await handler(direct.req as never, direct.res as never);
+    expect(direct.res._getStatusCode()).toBe(200);
+    expect(handlerSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an impersonated moderator session on a stream endpoint too', async () => {
+    mockServerSession.mockResolvedValue({ user: { ...MOD }, impersonatedBy: 5 });
+    const streamHandler = vi.fn();
+    const handler = defineModeratorStreamEndpoint('test.stream', { handler: streamHandler });
+    const { req, res } = createMocks({ method: 'POST' });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(403);
+    expect(streamHandler).not.toHaveBeenCalled();
+  });
+
   it('returns 403 when the user is not a moderator', async () => {
     signedInAs({ isModerator: false });
     const { handler } = build();
@@ -695,5 +724,54 @@ describe('defineModeratorEndpoint with exchange', () => {
       body: { error: 'Invalid API key' },
     });
     expect(handlerSpy).not.toHaveBeenCalled();
+  });
+});
+
+// The API-key client signals (src/server/auth/api-key-client-signals.ts) run where this endpoint
+// resolves a bearer key itself, not only inside getServerAuthSession (mocked here, so it adds none).
+describe('defineModeratorEndpoint runs the API-key client signals for the key it resolves', () => {
+  const REJECTIONS_KEY = /^caches:privileged-route-rejections:\d+:203\.0\.113\.5$/;
+  const callWith = async (session: Record<string, unknown>) => {
+    mockGetSession.mockResolvedValue({
+      user: { ...MOD, id: 9 },
+      tokenScope: TokenScope.Full,
+      ...session,
+    });
+    const { handler } = build();
+    const { req, res } = createMocks({
+      headers: {
+        authorization: 'Bearer good',
+        'cf-connecting-ip': '203.0.113.5',
+        'cf-ray': 'test-ray',
+      },
+      body: { value: 1 },
+    });
+    await handler(req as never, res as never);
+    return res._getStatusCode();
+  };
+
+  beforeEach(() => {
+    // A fixture threshold: the signal is off while unset.
+    setEnv({ API_KEY_REJECTED_CLIENT_THRESHOLD: 7 });
+    redisMock.redis.get.mockReset().mockResolvedValue(null);
+  });
+
+  it('for a personal API key', async () => {
+    expect(
+      await callWith({ apiKeyId: 1, apiKeyType: 'User', subject: { type: 'apiKey', id: 1 } })
+    ).toBe(200);
+    await vi.waitFor(() =>
+      expect(redisMock.redis.get).toHaveBeenCalledWith(expect.stringMatching(REJECTIONS_KEY))
+    );
+  });
+
+  it('and not for an OAuth token', async () => {
+    await callWith({
+      apiKeyId: 2,
+      apiKeyType: 'Access',
+      subject: { type: 'oauth', id: 'client-1' },
+    });
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    expect(redisMock.redis.get).not.toHaveBeenCalled();
   });
 });

@@ -5,6 +5,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import { parseBitwiseBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import type * as MeiliUtil from '~/server/meilisearch/util';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The bounties index has no viewer, so each document carries only the images a signed-out
@@ -100,6 +101,7 @@ beforeAll(async () => {
       (${MINOR_R}, NULL, ${NsfwLevel.R}, NULL, true, false),
       (${HIDDEN_META}, '{"prompt": "secret"}', 1, NULL, false, true);
   `);
+  await applyCsamReportListing((sql) => pg.exec(sql));
   await pg.exec(`
     INSERT INTO "Image" (id) VALUES (${NSFW_UNRATED}), (${NSFW_RATED_R}), (${NSFW_TEXT_RATED_R});
     INSERT INTO "Image" (id, minor) VALUES (${MINOR_PG_ON_NSFW}, true);

@@ -29,7 +29,7 @@ import {
 /**
  * MiniMax H3. Four builds behind one version picker: MiniMax's API build
  * (Standard, Highspeed or Lite tiers), the comfy build (LoRAs, seed, a turbo toggle that
- * reshapes the steps range; also runs custom H3 checkpoints), H3 Max through FAL (Max or Max Turbo, resolution, seed) and
+ * pins steps at 4; also runs custom H3 checkpoints), H3 Max through FAL (Max or Max Turbo, resolution, seed) and
  * HeyGen Video 1 (resolution, seed; first frame only). Prompt is required even
  * with images (H3 rejects text-less requests). No negative prompt.
  */
@@ -146,11 +146,12 @@ const comfy = defineGraph<FamilyExt>()
   .field('resources', familyResources)
   .field('seed', SEED)
   .field('turbo', boolDef(false))
-  // scoped per mode: each turbo state remembers its own steps — without the
-  // scope, the adopted 30 sticks (out of range) when turbo reshapes the range
+  // scoped per mode so turning turbo off restores the user's standard steps.
+  // Turbo is pinned at 4: the turbo LoRA is step-distilled and the orchestrator
+  // runs 4 steps whatever it is sent, so any other value lands wrong in the metadata
   .field('steps', ({ turbo }) => ({
     ...(turbo === true
-      ? sliderDef({ min: 1, max: 20, default: 8 })
+      ? sliderDef({ min: 4, max: 4, default: 4 })
       : sliderDef({ min: 10, max: 60, default: 30 })),
     scope: turbo === true ? 'turbo' : 'standard',
   }))

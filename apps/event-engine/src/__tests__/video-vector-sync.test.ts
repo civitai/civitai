@@ -1,3 +1,4 @@
+import { csamReportListingSql } from '../../../../packages/civitai-shared/src/csam-report-listing-harness';
 import { describe, expect, test } from 'vitest';
 import {
   backfillDomain,
@@ -23,6 +24,7 @@ const SCHEMA = `
     width int, height int, metadata jsonb DEFAULT '{}');
   CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL DEFAULT '{}',
     images jsonb NOT NULL DEFAULT '[]');
+${csamReportListingSql()}
   CREATE TABLE "TagsOnImageDetails" ("imageId" int, "tagId" int, disabled boolean DEFAULT false);
   CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "baseModel" text);
   CREATE TABLE "ImageResourceNew" ("imageId" int, "modelVersionId" int);

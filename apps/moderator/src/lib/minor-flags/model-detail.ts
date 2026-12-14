@@ -1,6 +1,6 @@
-import { getBrowsingLevelLabel } from '@civitai/shared';
 import { bytes, ordinal, plural } from '$lib/format';
 import { ago, yearMonth } from '$lib/minor-flags/appeal-row';
+import { modelLevelBadge } from '$lib/nsfw-levels';
 import type { FlagLabel } from '$lib/minor-flags/text-scan-verdicts';
 
 /** The payload of `<tab>/detail/[modelId]`: what only the open detail pane shows. */
@@ -77,7 +77,7 @@ export const versionsText = (count: number, latestPublishedAt: string | null, no
   }`;
 
 export const ratingText = (nsfwLevel: number, locked: boolean) =>
-  `${getBrowsingLevelLabel(nsfwLevel)}${locked ? ', locked' : ''}`;
+  `${modelLevelBadge(nsfwLevel).label}${locked ? ', locked' : ''}`;
 
 export const filesText = (file: MainFile | null) =>
   file

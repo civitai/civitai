@@ -47,7 +47,7 @@ const deal = { type: DEAL, details: { dealId: 7, offeringTitle: 'Portrait' } };
 beforeAll(async () => {
   db.pg = new PGlite();
   await db.pg.exec(`
-    CREATE TABLE "User" ("id" integer PRIMARY KEY, "email" text, "deletedAt" timestamp(3), "bannedAt" timestamp(3));
+    CREATE TABLE "User" ("id" integer PRIMARY KEY, "email" text, "deletedAt" timestamp(3), "bannedAt" timestamp(3), "browsingLevel" integer, "showNsfw" boolean, "isModerator" boolean);
     CREATE TABLE "PushSubscription" ("id" serial PRIMARY KEY, "userId" integer NOT NULL);
     CREATE TABLE "UserPushSetting" ("userId" integer NOT NULL, "type" text NOT NULL, PRIMARY KEY ("userId", "type"));
   `);
