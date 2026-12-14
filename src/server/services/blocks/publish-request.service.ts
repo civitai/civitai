@@ -39,7 +39,7 @@ import type {
 import { sniffImageFormat } from '~/shared/utils/image-magic-bytes';
 import { reviewUserChipSelect } from '~/server/selectors/review-user-chip.selector';
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import type {
   PriorListing,
   PriorRuntime,
@@ -2033,22 +2033,21 @@ class ListingFloorRefusal extends Error {
  * BEST-EFFORT: the submit has already been queued, so a failed read yields `null` rather than
  * failing a submission that succeeded.
  */
-async function submitListingReadiness(args: {
+export async function submitListingReadiness(args: {
   slug: string;
   submittedByUserId: number;
   existingAppBlockId: string | null;
   manifest: Record<string, unknown>;
+  /** The database it reads; the primary unless set (tests). */
+  db?: PrismaClient;
 }): Promise<SubmitListingReadiness | null> {
   try {
-    const [
-      { dbWrite },
-      { computeListingProblems, floorProblems, listingProblemInput, listingProblemLinksFrom },
-      { loadListingAssetScansBatch },
-    ] = await Promise.all([
+    const [{ dbWrite: primary }, { floorProblems }, { readListingProblems }] = await Promise.all([
       import('~/server/db/client'),
       import('./listing-problems'),
-      import('./listing-asset-scans'),
+      import('./listing-problems-read'),
     ]);
+    const dbWrite = args.db ?? primary;
     const select = {
       id: true,
       kind: true,
@@ -2080,6 +2079,7 @@ async function submitListingReadiness(args: {
       submittedByUserId: args.submittedByUserId,
       appBlockId: args.existingAppBlockId,
       select,
+      db: dbWrite,
     });
     const row =
       target?.listing ??
@@ -2105,49 +2105,16 @@ async function submitListingReadiness(args: {
     const floor = checkListingMeetsFloor(row);
     const missing = floor.ok ? [] : floor.missing;
     const approvalBlocked = !!target?.firstGoLive && missing.length > 0;
-    const scans = await loadListingAssetScansBatch(
-      [{ id: row.id, iconId: row.iconId, coverId: row.coverId }],
-      dbWrite
-    );
-    // The trust-link nudge. On-site links are manifest-governed: a NEW draft is minted with them,
-    // but an existing listing (a reused draft, an update) only takes them at approve, so the
-    // SUBMITTED manifest is what this submit is about: its `repository` / `bugs`
-    // decide the nudge. The columns are still read, for one thing only — whether each exists
-    // here: a link whose column is absent is reported as unknown (no nudge), never as missing.
-    const kind = row.kind === 'offsite' ? 'offsite' : 'onsite';
-    const [
-      { readListingProblemLinkMaps },
-      { resolveListingIssueTracker, resolveListingSourceRepo },
-      { platformSourceRepoFor },
-    ] = await Promise.all([
-      import('./app-listing-issue-tracker.service'),
-      import('./app-listing-mapper'),
-      import('./platform-source-link'),
-    ]);
-    const linkMaps = await readListingProblemLinkMaps([row.id], dbWrite);
-    const links =
-      kind === 'onsite'
-        ? {
-            sourceRepoUrl: linkMaps.sourceRepoUrls.has(row.id)
-              ? resolveListingSourceRepo(args.manifest, {
-                  current: linkMaps.sourceRepoUrls.get(row.id) ?? null,
-                  repo: platformSourceRepoFor(args.slug),
-                })
-              : undefined,
-            issueTrackerUrl: linkMaps.issueTrackerUrls.has(row.id)
-              ? resolveListingIssueTracker(args.manifest)
-              : undefined,
-          }
-        : listingProblemLinksFrom(row.id, linkMaps);
-    const { problems } = computeListingProblems(
-      listingProblemInput(row, {
-        kind,
-        appRating:
-          typeof args.manifest.contentRating === 'string' ? args.manifest.contentRating : null,
-        assetScans: scans.get(row.id) ?? [],
-        links,
-      })
-    );
+    // The trust-link nudge judges an on-site listing's links on the SUBMITTED manifest (an
+    // existing listing only takes them at approve); the text is the listing's as it stands.
+    const problems = await readListingProblems(dbWrite, {
+      row,
+      slug: args.slug,
+      manifest: args.manifest,
+      text: 'row',
+      appRating:
+        typeof args.manifest.contentRating === 'string' ? args.manifest.contentRating : null,
+    });
     return {
       approvalBlocked,
       missing,
@@ -3455,8 +3422,9 @@ async function resolvePublishTarget<T>(args: {
   submittedByUserId: number;
   appBlockId: string | null;
   select: Prisma.AppListingSelect;
+  db?: PrismaClient;
 }): Promise<{ listing: T; firstGoLive: boolean } | null> {
-  const { dbWrite } = await import('~/server/db/client');
+  const dbWrite = args.db ?? (await import('~/server/db/client')).dbWrite;
   const draft = (await dbWrite.appListing.findFirst({
     where: draftTransitionWhere({ slug: args.slug, submittedByUserId: args.submittedByUserId }),
     select: args.select,

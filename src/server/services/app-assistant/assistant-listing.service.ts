@@ -236,62 +236,15 @@ async function problemsOf(
   app: string,
   manifest: ListingManifestText | null
 ): Promise<AssistantListing['problems']> {
-  const [
-    { computeListingProblems, listingProblemInput },
-    { loadListingAssetScansBatch },
-    { readListingProblemLinkMaps },
-    {
-      resolveListingDescription,
-      resolveListingIssueTracker,
-      resolveListingSourceRepo,
-      resolveListingTagline,
-    },
-    { platformSourceRepoFor },
-  ] = await Promise.all([
-    import('~/server/services/blocks/listing-problems'),
-    import('~/server/services/blocks/listing-asset-scans'),
-    import('~/server/services/blocks/app-listing-issue-tracker.service'),
-    import('~/server/services/blocks/app-listing-mapper'),
-    import('~/server/services/blocks/platform-source-link'),
-  ]);
-  const [scans, linkMaps] = await Promise.all([
-    loadListingAssetScansBatch([{ id: row.id, iconId: row.iconId, coverId: row.coverId }], db),
-    readListingProblemLinkMaps([row.id], db),
-  ]);
-  const object = manifest ? manifestObject(manifest) : null;
-  // A link whose column this database lacks is unknown (no nudge), never missing.
-  const links = {
-    sourceRepoUrl: linkMaps.sourceRepoUrls.has(row.id)
-      ? object
-        ? resolveListingSourceRepo(object, {
-            current: linkMaps.sourceRepoUrls.get(row.id) ?? null,
-            repo: platformSourceRepoFor(app),
-          })
-        : linkMaps.sourceRepoUrls.get(row.id) ?? null
-      : undefined,
-    issueTrackerUrl: linkMaps.issueTrackerUrls.has(row.id)
-      ? object
-        ? resolveListingIssueTracker(object)
-        : linkMaps.issueTrackerUrls.get(row.id) ?? null
-      : undefined,
-  };
-  const { problems } = computeListingProblems(
-    listingProblemInput(
-      {
-        ...row,
-        description: object ? resolveListingDescription(object) : row.description,
-        tagline: object ? resolveListingTagline(object) : row.tagline,
-        // The approve keeps a category the listing (or a moderator) already has.
-        category: row.category ?? textOf(manifest?.category),
-      },
-      {
-        kind: 'onsite',
-        appRating: textOf(manifest?.contentRating) ?? row.contentRating,
-        assetScans: scans.get(row.id) ?? [],
-        links,
-      }
-    )
-  );
+  const { readListingProblems } = await import('~/server/services/blocks/listing-problems-read');
+  const problems = await readListingProblems(db, {
+    row,
+    slug: app,
+    manifest: manifest ? manifestObject(manifest) : null,
+    // The text as the next submission carries it (the approve writes it from the manifest).
+    text: 'manifest',
+    appRating: textOf(manifest?.contentRating) ?? row.contentRating,
+  });
   return problems.map((p) => ({ code: p.code, blocking: p.severity === 'blocking' }));
 }
 

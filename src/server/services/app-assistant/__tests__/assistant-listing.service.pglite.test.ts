@@ -550,3 +550,43 @@ describe('the access rules, as production runs them', () => {
     expect(await read(USER, { ensure: false })).toBeNull();
   });
 });
+
+describe('one computation of listing problems (submit readiness and App Assistant agree)', () => {
+  /** The submitted block.manifest.json, as `submitVersion` hands it to its readiness read. */
+  const submitted = (over: Record<string, unknown> = {}) => ({
+    blockId: APP,
+    version: '0.1.0',
+    contentRating: 'g',
+    ...MANIFEST,
+    ...over,
+  });
+
+  it.each([
+    ['a complete listing', {}, {}],
+    ['no cover and no screenshots', { cover_id: null, screenshots: 0 }, {}],
+    ['no icon, and no issue tracker in the manifest', { icon_id: null }, { bugs: undefined }],
+  ] as const)('%s: the same row and manifest give the same problems', async (_, row, manifest) => {
+    await listing(row);
+    const { submitListingReadiness } = await import(
+      '~/server/services/blocks/publish-request.service'
+    );
+    const readiness = await submitListingReadiness({
+      slug: APP,
+      submittedByUserId: USER,
+      existingAppBlockId: null,
+      manifest: submitted(manifest),
+      db: db() as never,
+    });
+    const assistant = listingOfAnswer(
+      await read(USER, {
+        ensure: false,
+        manifest: { ...MANIFEST, contentRating: 'g', ...manifest } as ListingManifestText,
+      })
+    );
+    expect(readiness).not.toBeNull();
+    expect(assistant).not.toBeNull();
+    expect(assistant!.problems.map((p) => [p.code, p.blocking])).toEqual(
+      readiness!.problems.map((p) => [p.code, p.severity === 'blocking'])
+    );
+  });
+});
