@@ -45,8 +45,7 @@ export function ReviewFacts({
   const sold = item._count?.purchases ?? 0;
 
   // A sticker is priced twice — the listing buys a block of uses, and the
-  // per-use price is what a buyer pays to top up once they run dry. Reviewing
-  // the list price alone approves half the economics.
+  // per-use price is what a buyer pays to top up once they run dry.
   const stickerEconomics =
     kind === 'sticker' ? stickerEconomicsFromCosmeticData(item.cosmetic?.data) : undefined;
   const bulkRatePerUse = stickerEconomics?.uses

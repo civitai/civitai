@@ -1,5 +1,3 @@
-import type { CosmeticOffsets } from '~/server/schema/creator-shop.schema';
-
 /** The cosmetic standard: at least this share of the avatar has to stay visible under a frame. */
 export const FRAME_VISIBLE_STANDARD = 50;
 
@@ -24,14 +22,3 @@ export function avatarVisiblePercent(rgba: ArrayLike<number>, size: number) {
     }
   return inside ? Math.round(100 * (1 - covered / inside)) : 100;
 }
-
-/** Where the frame art lands on the measuring square, matching how the site positions it. */
-export const frameDrawRect = (offsets: CosmeticOffsets | null) => {
-  const o = offsets ?? { top: 0, right: 0, bottom: 0, left: 0 };
-  return {
-    x: o.left,
-    y: o.top,
-    width: FRAME_MEASURE_SIZE - o.left - o.right,
-    height: FRAME_MEASURE_SIZE - o.top - o.bottom,
-  };
-};

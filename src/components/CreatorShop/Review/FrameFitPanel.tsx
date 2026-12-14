@@ -6,8 +6,8 @@ import {
   avatarVisiblePercent,
   FRAME_MEASURE_SIZE,
   FRAME_VISIBLE_STANDARD,
-  frameDrawRect,
 } from '~/components/CreatorShop/Review/frame-coverage';
+import { decorationFrameBox } from '~/components/UserAvatar/decoration-frame.util';
 import type { CosmeticOffsets } from '~/server/schema/creator-shop.schema';
 import { MODERATOR_OFFSET_LIMIT } from '~/server/schema/creator-shop.schema';
 
@@ -30,8 +30,8 @@ function useAvatarVisiblePercent(artUrl: string | null, offsets: CosmeticOffsets
         canvas.height = FRAME_MEASURE_SIZE;
         const context = canvas.getContext('2d');
         if (!context) return;
-        const rect = frameDrawRect(offsets);
-        context.drawImage(img, rect.x, rect.y, rect.width, rect.height);
+        const box = decorationFrameBox(FRAME_MEASURE_SIZE, offsets ? { offsets } : null);
+        context.drawImage(img, box.left, box.top, box.width, box.height);
         const { data } = context.getImageData(0, 0, FRAME_MEASURE_SIZE, FRAME_MEASURE_SIZE);
         setPercent(avatarVisiblePercent(data, FRAME_MEASURE_SIZE));
       } catch {

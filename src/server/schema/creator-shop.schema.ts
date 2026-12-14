@@ -879,6 +879,8 @@ export const getReviewQueueCountsSchema = reviewQueueFiltersSchema.extend({
   countTypes: z.array(reviewQueueType).max(10).default([]),
 });
 
+export const getCreatorReviewRecordSchema = z.object({ userId: z.number().int().positive() });
+
 export const getReviewActorsSchema = z.object({
   userIds: z.array(z.number().int().positive()).min(1).max(100),
 });

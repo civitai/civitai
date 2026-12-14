@@ -271,6 +271,7 @@ export const useMutateCreatorShop = () => {
       await queryUtils.creatorShop.getManageItems.invalidate();
       await queryUtils.creatorShop.getReviewQueue.invalidate();
       await queryUtils.creatorShop.getReviewQueueCounts.invalidate();
+      await queryUtils.creatorShop.getCreatorReviewRecord.invalidate();
       // Deleting can also free a featured slot server-side.
       await queryUtils.creatorShop.getSettings.invalidate();
       await queryUtils.creatorShop.getShop.invalidate();
@@ -326,6 +327,7 @@ export const useMutateCreatorShop = () => {
     async onSettled() {
       await queryUtils.creatorShop.getReviewQueue.invalidate();
       await queryUtils.creatorShop.getReviewQueueCounts.invalidate();
+      await queryUtils.creatorShop.getCreatorReviewRecord.invalidate();
     },
     onError: onError('Failed to review item'),
   });
@@ -334,6 +336,7 @@ export const useMutateCreatorShop = () => {
     async onSuccess(result) {
       await queryUtils.creatorShop.getReviewQueue.invalidate();
       await queryUtils.creatorShop.getReviewQueueCounts.invalidate();
+      await queryUtils.creatorShop.getCreatorReviewRecord.invalidate();
       await queryUtils.creatorShop.getManageItems.invalidate();
       await queryUtils.creatorShop.getShop.invalidate();
       await queryUtils.creatorShop.getSettings.invalidate();

@@ -12,6 +12,7 @@ import {
   getEarlyAccessPricesSchema,
   getManageItemsSchema,
   getPublicShopItemsSchema,
+  getCreatorReviewRecordSchema,
   getReviewActorsSchema,
   getReviewQueueCountsSchema,
   getReviewQueueSchema,
@@ -50,6 +51,7 @@ import {
   reorderResoldItems,
   getCreatorShopReviewQueue,
   getCreatorShopReviewQueueCounts,
+  getCreatorReviewRecord,
   getReviewActors,
   getCreatorShopSettings,
   reviewCreatorShopItem,
@@ -379,6 +381,10 @@ export const creatorShopRouter = router({
     .use(isFlagProtected('creatorShop'))
     .input(getReviewQueueCountsSchema)
     .query(({ input }) => getCreatorShopReviewQueueCounts(input)),
+  getCreatorReviewRecord: moderatorProcedure
+    .use(isFlagProtected('creatorShop'))
+    .input(getCreatorReviewRecordSchema)
+    .query(({ input }) => getCreatorReviewRecord(input)),
   getReviewActors: moderatorProcedure
     .use(isFlagProtected('creatorShop'))
     .input(getReviewActorsSchema)

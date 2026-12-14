@@ -4,32 +4,6 @@ import { numberWithCommas } from '~/utils/number-helpers';
 
 type ConfirmTarget = { title: string; purchases: number };
 
-// Same warning as the creator-side manage table: purchase records/totals are
-// lost, buyers keep their cosmetics, nothing is refunded.
-export function confirmDeleteItem({ title, purchases }: ConfirmTarget, onConfirm: () => void) {
-  openConfirm({
-    title: 'Delete shop item',
-    message: (
-      <Stack gap="xs">
-        <Text size="sm">
-          Permanently delete <strong>{title}</strong>? This can&apos;t be undone and removes it from
-          every shop that lists it.
-        </Text>
-        {purchases > 0 && (
-          <Text size="sm" c="red">
-            This item has <strong>{numberWithCommas(purchases)}</strong> sale
-            {purchases === 1 ? '' : 's'}. Its purchase records and sales totals will be permanently
-            lost. Buyers keep the cosmetics they purchased — no refunds are issued.
-          </Text>
-        )}
-      </Stack>
-    ),
-    labels: { confirm: 'Delete', cancel: 'Cancel' },
-    confirmProps: { color: 'red' },
-    onConfirm,
-  });
-}
-
 // Takedown is the IP/TOS path: unlike Delete it refunds every buyer, reverses
 // the creator's earnings and strips the cosmetic from everyone who owns it.
 export function confirmTakedownItem({ title, purchases }: ConfirmTarget, onConfirm: () => void) {

@@ -17,6 +17,7 @@ vi.mock('~/server/services/creator-program.service', () => ({
 }));
 vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
 
+import type { ReviewQueueFilters } from '~/server/schema/creator-shop.schema';
 import {
   getReviewQueueCountsSchema,
   getReviewQueueSchema,
@@ -24,6 +25,7 @@ import {
 import {
   getCreatorShopReviewQueue,
   getCreatorShopReviewQueueCounts,
+  reviewQueueWhere,
 } from '../creator-shop.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
@@ -225,16 +227,43 @@ describe('getCreatorShopReviewQueueCounts', () => {
     ).toHaveLength(2);
   });
 
-  it('reports every tab, All, and each requested type', async () => {
-    mocks.shopItemCount.mockResolvedValue(3);
-    const counts = await getCreatorShopReviewQueueCounts(
-      getReviewQueueCountsSchema.parse({ countTypes: ['Badge', 'Pack'] })
+  it('puts each count in its own tab and chip', async () => {
+    const input = getReviewQueueCountsSchema.parse({
+      status: 'Published',
+      cosmeticTypes: ['Sticker'],
+      countTypes: ['Badge', 'Pack'],
+    });
+    const { countTypes: _countTypes, ...filters } = input;
+    const byFilter: [ReviewQueueFilters, number][] = [
+      [{ ...filters, status: 'PendingReview' }, 1],
+      [{ ...filters, status: 'RequestedChanges' }, 2],
+      [{ ...filters, status: 'Published' }, 3],
+      [{ ...filters, status: 'Rejected' }, 4],
+      [{ ...filters, status: 'Archived' }, 5],
+      [{ ...filters, status: undefined }, 6],
+      [{ ...filters, cosmeticTypes: undefined }, 7],
+      [{ ...filters, cosmeticTypes: ['Badge'] }, 8],
+      [{ ...filters, cosmeticTypes: ['Pack'] }, 9],
+    ];
+    const valueOf = new Map(
+      byFilter.map(([filter, value]) => [JSON.stringify(reviewQueueWhere(filter)), value])
     );
-    expect(Object.keys(counts.statuses).sort()).toEqual(
-      ['Archived', 'PendingReview', 'Published', 'Rejected', 'RequestedChanges', 'all'].sort()
+    expect(valueOf.size).toBe(byFilter.length);
+    mocks.shopItemCount.mockImplementation(({ where }: { where: unknown }) =>
+      Promise.resolve(valueOf.get(JSON.stringify(where)) ?? -1)
     );
-    expect(counts.types).toEqual({ Badge: 3, Pack: 3 });
-    expect(counts.allTypes).toBe(3);
+
+    const counts = await getCreatorShopReviewQueueCounts(input);
+    expect(counts.statuses).toEqual({
+      PendingReview: 1,
+      RequestedChanges: 2,
+      Published: 3,
+      Rejected: 4,
+      Archived: 5,
+      all: 6,
+    });
+    expect(counts.allTypes).toBe(7);
+    expect(counts.types).toEqual({ Badge: 8, Pack: 9 });
   });
 });
 

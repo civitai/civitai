@@ -2362,6 +2362,24 @@ export const getCreatorShopReviewQueueCounts = async ({
   };
 };
 
+/** How many of a creator's listings have been approved and rejected. */
+export const getCreatorReviewRecord = async ({ userId }: { userId: number }) => {
+  const groups = await dbRead.cosmeticShopItem.groupBy({
+    by: ['status'],
+    where: {
+      ...reviewQueueWhere({ userId, query: undefined }),
+      status: { in: [CosmeticShopItemStatus.Published, CosmeticShopItemStatus.Rejected] },
+    },
+    _count: { _all: true },
+  });
+  const countOf = (status: CosmeticShopItemStatus) =>
+    groups.find((group) => group.status === status)?._count._all ?? 0;
+  return {
+    approved: countOf(CosmeticShopItemStatus.Published),
+    rejected: countOf(CosmeticShopItemStatus.Rejected),
+  };
+};
+
 /** Usernames for the people named in items' histories, moderators included. */
 export const getReviewActors = ({ userIds }: { userIds: number[] }) =>
   dbRead.user.findMany({ where: { id: { in: userIds } }, select: { id: true, username: true } });

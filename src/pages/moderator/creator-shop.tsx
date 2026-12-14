@@ -13,8 +13,8 @@ import {
 import { reviewActions } from '~/components/CreatorShop/MysteryPack/review-actions';
 import type { AdverseVerdict } from '~/components/CreatorShop/Review/DecisionRail';
 import { DecisionRail, VerdictToast } from '~/components/CreatorShop/Review/DecisionRail';
+import { confirmDeleteItem } from '~/components/CreatorShop/confirm-delete-item';
 import {
-  confirmDeleteItem,
   confirmRetryTakedown,
   confirmTakedownItem,
 } from '~/components/CreatorShop/Review/review-confirms';
@@ -23,6 +23,8 @@ import { reviewKindOf, statusTabs } from '~/components/CreatorShop/Review/review
 import { ReviewPane } from '~/components/CreatorShop/Review/ReviewPane';
 import { ReviewQueue } from '~/components/CreatorShop/Review/ReviewQueue';
 import { ReviewTopBar } from '~/components/CreatorShop/Review/ReviewTopBar';
+import type { NoteRestore } from '~/components/CreatorShop/Review/undo-note';
+import { noteForSelection } from '~/components/CreatorShop/Review/undo-note';
 import { useDeferredSend } from '~/components/CreatorShop/Review/useDeferredSend';
 import { nextQueueSelection } from '~/components/CreatorShop/review-queue-selection';
 import type { StatusFilter } from '~/components/CreatorShop/Submit/review-queue-query';
@@ -36,6 +38,7 @@ import {
 } from '~/components/CreatorShop/Submit/submit.constants';
 import type { QueueRefinements } from '~/components/CreatorShop/Review/ReviewFilters';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { isTypingInEditable } from '~/hooks/useSearchFocusHotkeys';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
 import type {
   ReviewCreatorShopItemInput,
@@ -73,11 +76,9 @@ const verdictVerbs: Record<ReviewInput['action'], string> = {
 const verdictText = ({ input, title }: QueuedVerdict) =>
   `${verdictVerbs[input.action]} “${title}”.`;
 
-const isTypingTarget = (target: EventTarget | null) =>
-  target instanceof HTMLElement &&
-  (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
-    target.isContentEditable ||
-    !!target.closest('[role="dialog"]'));
+const isTypingOrInDialog = (event: KeyboardEvent) =>
+  isTypingInEditable(event) ||
+  (event.target instanceof HTMLElement && !!event.target.closest('[role="dialog"]'));
 
 function CreatorShopReviewPage() {
   const currentUser = useCurrentUser();
@@ -122,7 +123,7 @@ function CreatorShopReviewPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [noteError, setNoteError] = useState<string | null>(null);
-  const restoreNoteRef = useRef<string | null>(null);
+  const restoreNoteRef = useRef<NoteRestore | null>(null);
   const [inFlightIds, setInFlightIds] = useState<number[]>([]);
   const [sentText, setSentText] = useState<string | null>(null);
 
@@ -221,11 +222,9 @@ function CreatorShopReviewPage() {
     setSelectedId(id);
   };
 
-  // Mirror the two linkable filters back into the URL — shallow, so it never
-  // refetches the page, and `replace` so narrowing a filter does not build a
-  // back-button trail through every intermediate selection.
+  // `replace`, not push: narrowing a filter must not build a back-button trail through every
+  // intermediate selection.
   useEffect(() => {
-    // Everything this effect does NOT own is carried through untouched.
     const preserved = Object.entries(router.query).filter(
       ([key, value]) => typeof value === 'string' && key !== 'status' && key !== 'type'
     ) as [string, string][];
@@ -275,7 +274,7 @@ function CreatorShopReviewPage() {
   const isMysteryPack = !!selected && reviewKindOf(selected) === 'mysteryPack';
 
   useEffect(() => {
-    setNote(restoreNoteRef.current ?? selected?.rejectionReason ?? '');
+    setNote(noteForSelection(restoreNoteRef.current, selectedId, selected?.rejectionReason ?? ''));
     restoreNoteRef.current = null;
     setNoteError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -321,7 +320,7 @@ function CreatorShopReviewPage() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-      if (event.altKey || event.ctrlKey || event.metaKey || isTypingTarget(event.target)) return;
+      if (event.altKey || event.ctrlKey || event.metaKey || isTypingOrInDialog(event)) return;
       event.preventDefault();
       step(event.key === 'ArrowDown' ? 1 : -1);
     };
@@ -368,9 +367,10 @@ function CreatorShopReviewPage() {
   const undo = () => {
     const verdict = verdicts.cancel();
     if (!verdict) return;
-    restoreNoteRef.current = verdict.note;
-    setNote(verdict.note);
-    setSelectedId(verdict.input.id);
+    const itemId = verdict.input.id;
+    if (itemId === selectedId) return setNote(verdict.note);
+    restoreNoteRef.current = { itemId, note: verdict.note };
+    setSelectedId(itemId);
   };
 
   const requireNote = (message: string) => {
@@ -475,7 +475,13 @@ function CreatorShopReviewPage() {
               );
             }}
             onDelete={() =>
-              confirmDeleteItem(selectedTarget, () => deleteItem.mutate({ id: selected.id }))
+              confirmDeleteItem(
+                {
+                  ...selectedTarget,
+                  consequence: 'and removes it from every shop that lists it.',
+                },
+                () => deleteItem.mutate({ id: selected.id })
+              )
             }
             onRetryTakedown={() => {
               const takedown = selectedMeta.takedown;

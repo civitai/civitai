@@ -113,7 +113,6 @@ export function ReviewPane({
   const isPack = kind === 'pack' || kind === 'mysteryPack';
   const artUrl = artUrlOf(item.cosmetic?.data);
   const isAnimated = !!(item.cosmetic?.data as { animated?: boolean } | null)?.animated;
-  // The verdict the item stopped carrying the moment the creator edited it.
   const priorReview =
     item.status === CosmeticShopItemStatus.PendingReview
       ? priorReviewFromHistory(meta.history)
@@ -177,13 +176,13 @@ export function ReviewPane({
     }
   );
 
-  const creatorCounts = trpc.creatorShop.getReviewQueueCounts.useQuery(
-    { userId: submitter?.id, countTypes: [] },
+  const creatorRecord = trpc.creatorShop.getCreatorReviewRecord.useQuery(
+    { userId: submitter?.id as number },
     { enabled: !!submitter }
   );
-  const creatorStats = creatorCounts.data
-    ? `${numberWithCommas(creatorCounts.data.statuses.Published)} approved · ${numberWithCommas(
-        creatorCounts.data.statuses.Rejected
+  const creatorStats = creatorRecord.data
+    ? `${numberWithCommas(creatorRecord.data.approved)} approved · ${numberWithCommas(
+        creatorRecord.data.rejected
       )} rejected`
     : null;
   const moreFromCreator = trpc.creatorShop.getReviewQueue.useQuery(
