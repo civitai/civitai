@@ -235,7 +235,6 @@ export const treeFarmRouter = router({
       await assertTreeFarmReadable(ctx);
       return getMyTreeFarmWithAutoHang(ctx.user.id, !!ctx.features.treeFarm2026AutoHang);
     }),
-  // Where Civchan hung the viewer's ornaments today, for the list behind her "I hung N" line.
   getMyCivchanHangs: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .use(rateLimit(usageLimits('events.tree-farm-reads')))

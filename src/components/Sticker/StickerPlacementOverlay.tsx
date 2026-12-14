@@ -712,7 +712,7 @@ export function StickerPlacementOverlay({
                 />
               )}
 
-              {/* The sticker a link came to show (`?placements=`), e.g. Civchan's list of where she hung an ornament. */}
+              {/* The sticker a link came to show (`?placements=`). */}
               {surface === 'detail' && isStickerHighlighted(highlighted, placement.id) && (
                 <span
                   aria-hidden

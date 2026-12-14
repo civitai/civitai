@@ -211,7 +211,7 @@ export type CivchanHang = {
   placementId: number;
   cosmeticId: number;
   imageId: number;
-  /** Null when the tree is no longer on the line or shipped, or its image fails the tree rule. */
+  /** Null unless the tree is `line`, `full` or `shipped` and its image passes the tree rule (so null for `shipping`). */
   imageUrl: string | null;
   treeId: number | null;
   /**
