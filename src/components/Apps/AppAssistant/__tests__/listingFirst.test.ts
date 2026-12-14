@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GENERATE_APP_COVER,
   REPORT_READY,
@@ -7,7 +7,9 @@ import {
   SUBMIT_FOR_REVIEW,
   createGateCore,
   createShowListingTool,
+  LISTING_READ_TIMEOUT_MS,
   listingManifestTextOf,
+  readOpenAppListing,
   listingPieces,
   type AssistantListing,
   type AssistantListingAnswer,
@@ -100,7 +102,8 @@ describe('report_ready makes the listing draft, before any submit', () => {
     expect(read).toHaveBeenCalledWith(
       APP,
       { ensure: true, manifest: { name: 'Trending Ecosystems', description: 'x' } },
-      undefined
+      // The read's own signal: aborted by the caller's, or by the read's bound.
+      expect.any(AbortSignal)
     );
     expect(ready).toMatchObject({ ready: true, listing: { listingId: 'apl_complete' } });
     expect(ready.listingNote).toBe(
@@ -429,5 +432,66 @@ describe('the listing pieces', () => {
       bugs: 'https://example.com/issues',
     });
     expect(listingManifestTextOf('not json')).toBeNull();
+  });
+});
+
+describe('a listing read that hangs', () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** A read that never answers, and the signal it was handed. */
+  function hangingRead() {
+    const signals: AbortSignal[] = [];
+    const read = vi.fn<AssistantListingDeps['read']>(
+      (_app, _opts, signal) =>
+        new Promise(() => {
+          if (signal) signals.push(signal);
+        })
+    );
+    return { read, signals };
+  }
+
+  it('is abandoned at the bound and answers unreadable, its signal aborted', async () => {
+    vi.useFakeTimers();
+    const { read, signals } = hangingRead();
+    const deps: AssistantListingDeps = {
+      currentApp: () => APP,
+      read,
+      manifest: async () => ({ description: 'x' }),
+    };
+    let outcome: unknown = 'pending';
+    readOpenAppListing(deps).then(
+      () => (outcome = 'resolved'),
+      (error: Error) => (outcome = error.message)
+    );
+    await vi.advanceTimersByTimeAsync(LISTING_READ_TIMEOUT_MS - 1);
+    expect(outcome).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome).toBe('Your app’s store listing could not be read right now.');
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it('a caller’s abort stays an abort', async () => {
+    const { read } = hangingRead();
+    const stop = new AbortController();
+    const reading = readOpenAppListing(
+      { currentApp: () => APP, read, manifest: async () => null },
+      stop.signal
+    );
+    stop.abort(new Error('stopped by the user'));
+    await expect(reading).rejects.toThrow('stopped by the user');
+  });
+
+  it('submit_for_review is refused, not hung, when the read hangs', async () => {
+    const { read, deps } = server(complete());
+    const { gate } = await readyGate(deps);
+    read.mockImplementation(() => new Promise(() => undefined));
+    vi.useFakeTimers();
+    let outcome: unknown = 'pending';
+    submit(gate).then((r) => (outcome = r));
+    await vi.advanceTimersByTimeAsync(LISTING_READ_TIMEOUT_MS + 10);
+    expect(outcome).toEqual({
+      refused:
+        'Not offered: Your app’s store listing could not be read right now. The store listing is checked before every submit, so call submit_for_review again in a moment.',
+    });
   });
 });

@@ -26,7 +26,9 @@ export function openAppListingDeps(
 ): AssistantListingDeps {
   return {
     currentApp: () => sandbox.active?.app ?? null,
-    read: (app, opts, s) => read(app, opts, s ?? signal),
+    // The read stops with the run, and with the read's own bound (`readOpenAppListing`).
+    read: (app, opts, s) =>
+      read(app, opts, s && signal ? AbortSignal.any([s, signal]) : s ?? signal),
     manifest: () => openAppListingText(sandbox, signal),
   };
 }

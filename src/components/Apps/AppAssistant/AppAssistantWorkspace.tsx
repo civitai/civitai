@@ -808,10 +808,14 @@ export function AppAssistantWorkspace({
     // submission carries is read from the app's block.manifest.json, never from the assistant.
     const readListing = async (
       app: string,
-      opts: { ensure: boolean; manifest: ListingManifestText | null }
+      opts: { ensure: boolean; manifest: ListingManifestText | null },
+      signal?: AbortSignal
     ) => {
       const answer = assistantListingAnswerOf(
-        await trpcVanilla.appListings.getMyAssistantListing.mutate({ app, ...opts })
+        await trpcVanilla.appListings.getMyAssistantListing.mutate(
+          { app, ...opts },
+          signal ? { signal } : undefined
+        )
       );
       if (answer === undefined) throw new Error(LISTING_UNREADABLE);
       return answer;

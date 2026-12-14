@@ -4,11 +4,11 @@ import {
   listingPieces,
   listingSubmitBlockers,
   listingStillNeeds,
+  pieceOfCode,
   type AssistantListing,
   type AssistantListingStatus,
   type ListingPieceKey,
 } from '@civitai/app-assistant';
-import type { ListingProblemCode } from '@civitai/app-assistant';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { getListingDetailHref } from '~/components/Apps/appListingCardView';
 import {
@@ -58,16 +58,6 @@ export const NEXT_PIECE_MESSAGE: Readonly<Record<ListingPieceKey, string>> = {
   issueTracker: 'Add an issue tracker link to my store listing.',
 };
 
-const PIECE_OF_CODE = new Map<ListingProblemCode, ListingPieceKey>([
-  ['missing-icon', 'icon'],
-  ['missing-cover', 'cover'],
-  ['empty-description', 'description'],
-  ['empty-tagline', 'tagline'],
-  ['empty-category', 'category'],
-  ['no-screenshots', 'screenshots'],
-  ['no-issue-tracker', 'issueTracker'],
-]);
-
 /** A blocked image is replaced through App Assistant's own media cards, never a page to visit. */
 export const BLOCKED_MEDIA_LINE =
   '✗ An image on your listing was blocked by the scan: ask App Assistant for a new icon, cover or screenshots to replace it.';
@@ -75,7 +65,7 @@ export const BLOCKED_MEDIA_LINE =
 /** The next piece the user can ask App Assistant for, in the listing's order; null when none. */
 export function nextListingPiece(listing: AssistantListing): ListingPieceKey | null {
   for (const code of listingStillNeeds(listing)) {
-    const piece = PIECE_OF_CODE.get(code);
+    const piece = pieceOfCode(code);
     if (piece) return piece;
   }
   return null;

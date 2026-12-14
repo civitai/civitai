@@ -1,14 +1,15 @@
-import { isAppBlockId } from './app-key';
-import { LISTING_FIXES, listingProblemCodeOf, type ListingProblemCode } from './listing-fixes';
-import { manifestObjectOf } from './submit';
-import type { AssistantTool, ToolResult } from './tool';
-
 /**
  * The open app's store listing as App Assistant judges it: civitai's read, made at the moment it
  * is asked (`readAssistantListing`). Each piece is judged only on that read, never on the model's
  * account of what it did or the history of its tool calls. The listing is a pre-approval draft
  * before the app is submitted, so its pieces go on it first.
  */
+import { isAppBlockId } from './app-key';
+import { LISTING_FIXES, listingProblemCodeOf, type ListingProblemCode } from './listing-fixes';
+import { manifestObjectOf } from './submit';
+import type { AssistantTool, ToolResult } from './tool';
+
+/** The tool that shows the user the open app's store listing as a card. */
 export const SHOW_LISTING = 'show_listing';
 
 /**
@@ -416,7 +417,7 @@ export function listingCardOf({
   return assistantListingOf((output as { listing?: unknown } | null | undefined)?.listing);
 }
 
-/** The listing read, wrapped so the tools and the gate never wait on a read that hangs. */
+/** Where the open app's listing is read from: civitai's read, and the app's manifest text. */
 export interface AssistantListingDeps {
   /** The open app's key, or null. */
   currentApp(): string | null;
@@ -425,7 +426,18 @@ export interface AssistantListingDeps {
   manifest(): Promise<ListingManifestText | null>;
 }
 
-/** The open app's listing, read now (a draft made when it has none). Throws a message for the user. */
+/**
+ * The longest one listing read may take, the manifest read and civitai's read together. Past it the
+ * read is abandoned (its signal aborted) and answers {@link LISTING_UNREADABLE}, which the gate
+ * refuses on: a read that hangs never hangs submit_for_review or the reply.
+ */
+export const LISTING_READ_TIMEOUT_MS = 20_000;
+
+/**
+ * The open app's listing, read now (a draft made when it has none), within
+ * {@link LISTING_READ_TIMEOUT_MS}. Throws a message for the user; an abort of `signal` propagates
+ * as that abort.
+ */
 export async function readOpenAppListing(
   deps: AssistantListingDeps,
   signal?: AbortSignal,
@@ -441,18 +453,57 @@ export async function readOpenAppListing(
 ): Promise<AssistantListing | { unlisted: 'approved' }> {
   const app = deps.currentApp();
   if (!app || !isAppBlockId(app)) throw new Error(LISTING_NO_APP);
+  signal?.throwIfAborted();
+  // The read's own signal: aborted by the caller's, or by the bound.
+  const inner = new AbortController();
+  const forward = () => inner.abort(signal?.reason);
+  signal?.addEventListener('abort', forward, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(LISTING_UNREADABLE));
+      inner.abort();
+    }, LISTING_READ_TIMEOUT_MS);
+  });
+  const aborted = new Promise<never>((_, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+  const work = readWithin(deps, app, inner.signal, signal, requireManifest);
+  // Whichever loses the race settles later with nobody waiting: never an unhandled rejection.
+  for (const p of [bound, aborted, work]) p.catch(() => undefined);
+  try {
+    return await Promise.race([work, bound, aborted]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', forward);
+  }
+}
+
+async function readWithin(
+  deps: AssistantListingDeps,
+  app: string,
+  readSignal: AbortSignal,
+  callerSignal: AbortSignal | undefined,
+  requireManifest: boolean
+): Promise<AssistantListing | { unlisted: 'approved' }> {
   const manifest = await deps.manifest().catch(() => null);
   if (!manifest && requireManifest) throw new Error(LISTING_MANIFEST_UNREADABLE);
   let answer: AssistantListingAnswer;
   try {
-    answer = await deps.read(app, { ensure: true, manifest }, signal);
+    answer = await deps.read(app, { ensure: true, manifest }, readSignal);
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (callerSignal?.aborted) throw error;
+    if (readSignal.aborted) throw new Error(LISTING_UNREADABLE);
     throw new Error(error instanceof Error && error.message ? error.message : LISTING_UNREADABLE);
   }
   if (!answer) throw new Error(LISTING_NONE);
   if ('refused' in answer) throw new ListingRefusedError(answer.refused, app);
   return answer;
+}
+
+/** The listing piece a problem code says is missing, or null for a code that is no piece. */
+export function pieceOfCode(code: ListingProblemCode): ListingPieceKey | null {
+  return LISTING_PIECES.find((piece) => piece.code === code)?.key ?? null;
 }
 
 /** `show_listing`: reads the open app's listing now and shows it as a card. */
