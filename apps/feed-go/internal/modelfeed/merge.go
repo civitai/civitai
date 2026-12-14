@@ -164,20 +164,23 @@ func multiBaseMerge(ctx context.Context, d *Deps, q *PageQuery) (rows []modelRow
 	stmt, err := q.BuildMultiBaseMerge(legs)
 	if err != nil {
 		observe("error", 0)
-		logMergeFailure(ctx, d, q, legs, legsLabel, "error", "build", err, -1)
+		logMergeFailure(ctx, d, q, legs, legsLabel, "error", "build", err, -1, ctx.Err() != nil)
 		return nil, true, err
 	}
 	start := time.Now()
 	rows, phase, err := runShape5(ctx, d, stmt)
 	took := time.Since(start)
 	if err != nil {
+		// ended is read once: the outcome and whether the line is written must agree, so every
+		// observed timeout has its line (a second ctx.Err() could see the request end in between).
+		ended := ctx.Err() != nil
 		outcome := "error"
 		var pgErr *pgconn.PgError
-		if ctx.Err() == nil && ((errors.As(err, &pgErr) && pgErr.Code == "57014") || errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err)) {
+		if !ended && ((errors.As(err, &pgErr) && pgErr.Code == "57014") || errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err)) {
 			outcome = "timeout"
 		}
 		observe(outcome, took)
-		logMergeFailure(ctx, d, q, legs, legsLabel, outcome, phase, err, took)
+		logMergeFailure(ctx, d, q, legs, legsLabel, outcome, phase, err, took, ended)
 		return nil, true, err
 	}
 	observe("served", took)
@@ -238,9 +241,9 @@ var mergeLogSkip = map[string]bool{
 }
 
 // logMergeFailure writes a failed shape-5 page's line (Deps.LogMultiBaseMerge), unless the request
-// itself ended. took < 0: the statement never ran (no elapsedMs).
-func logMergeFailure(ctx context.Context, d *Deps, q *PageQuery, legs []string, legsLabel, outcome, phase string, err error, took time.Duration) {
-	if d.LogMultiBaseMerge == nil || ctx.Err() != nil {
+// itself had ended (ended, read once by the caller). took < 0: the statement never ran (no elapsedMs).
+func logMergeFailure(ctx context.Context, d *Deps, q *PageQuery, legs []string, legsLabel, outcome, phase string, err error, took time.Duration, ended bool) {
+	if d.LogMultiBaseMerge == nil || ended {
 		return
 	}
 	d.LogMultiBaseMerge(ctx, outcome, legsLabel, func() []slog.Attr {
