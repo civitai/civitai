@@ -94,6 +94,7 @@ import { isFeedCursor } from '~/server/common/feed-cursor';
 import { CacheTTL } from '~/server/common/constants';
 import {
   FOLLOWED_TREE_TOP_UP_CALLS,
+  feedFollowList,
   followedFeedTreeExclusion,
   followsOfficial,
 } from '~/server/events/tree-farm/followed-feed';
@@ -4366,7 +4367,9 @@ async function serveImagesFromFeedService(
   const started = Date.now();
   const { currentUserId } = searchInput;
   const [followedUserIds, newCreatorUserIds, hub] = await Promise.all([
-    searchInput.followed && currentUserId ? getUserFollows(currentUserId) : undefined,
+    searchInput.followed && currentUserId
+      ? getUserFollows(currentUserId).then((follows) => feedFollowList(follows))
+      : undefined,
     searchInput.newCreators
       ? getNewCreatorUserIds({
           entity: 'images',
