@@ -98,7 +98,7 @@ async function run({
     log: (_level, name, data) => void logs.push({ name, data }),
   });
   const logged = (name: string) => logs.find((l) => l.name === name)?.data;
-  return { result, reports, filed, logged };
+  return { result, reports, filed, logged, logs };
 }
 
 describe('runLinkedAccountReview', () => {
@@ -284,8 +284,75 @@ describe('runLinkedAccountReview', () => {
     const { result, logged } = await run({ config: { controlUserIds: [A, B, C, D, 9001] } });
     expect(result).toMatchObject({ status: 'control-failed', control: 'split' });
     const event = logged('linked-account-review-control');
-    expect(event?.fellOut).toEqual([{ position: 5, verdict: 'no-flow' }]);
+    expect(event?.payload).toEqual({ fellOut: [{ position: 5, verdict: 'no-flow' }] });
     expect(JSON.stringify(event)).not.toContain('9001');
+  });
+
+  it('logs no top-level key that main did not already log', async () => {
+    // The Axiom dataset is at its field limit, so a new top-level key is lost; new data goes
+    // under the `payload` map field. These are the keys main logged before this job changed.
+    const MAIN_KEYS = new Set([
+      'error',
+      'control',
+      'groups',
+      'dry_run',
+      'candidate_pairs',
+      'linked_pairs',
+      'group_accounts',
+      'triggering_accounts',
+      'groups_with_leaderboard_standing',
+      'skipped_all_excluded',
+      'skipped_recently_filed',
+      'skipped_over_cap',
+      'groups_too_large',
+      'groups_due',
+      'findings_due',
+      'control_grouped',
+      'control_split',
+      'control_missing',
+      'control_unset',
+    ]);
+    const DAY = 24 * 60 * 60 * 1000;
+    const aging: LinkedAccountReader = {
+      ...reader(),
+      flows: async (config, since, senders) => {
+        const flows = await reader().flows(config, since);
+        const short =
+          since.getTime() >= NOW.getTime() - (CONFIG.flowDays - CONTROL_AGING_DAYS) * DAY;
+        return {
+          stickers: [],
+          buzz: flows.buzz
+            .filter((e) => !(short && e.from === B && e.to === D))
+            .filter((e) => !senders || senders.includes(e.from)),
+        };
+      },
+    };
+    const broken: LinkedAccountReader = {
+      ...reader(),
+      flows: async (config, since, senders) => {
+        if (senders) throw new Error('down');
+        return reader().flows(config, since);
+      },
+    };
+    const runs = await Promise.all([
+      run({ config: { controlUserIds: [A, B, C, D, 9001] } }),
+      run({ read: aging }),
+      run({ read: broken }),
+      run(),
+    ]);
+    const names = new Set(runs.flatMap((r) => r.logs.map((l) => l.name)));
+    expect([...names].sort()).toEqual([
+      'linked-account-review-control',
+      'linked-account-review-control-aging',
+      'linked-account-review-control-aging-failed',
+      'linked-account-review-control-failed',
+      'linked-account-review-run',
+    ]);
+    const added = runs
+      .flatMap((r) => r.logs)
+      .flatMap((l) => Object.keys(l.data).map((key) => ({ event: l.name, key })))
+      .filter(({ key }) => key !== 'payload' && !MAIN_KEYS.has(key));
+    expect(added).toEqual([]);
   });
 
   describe('control aging', () => {
@@ -313,8 +380,7 @@ describe('runLinkedAccountReview', () => {
       const { result, logged, reports } = await run({ read: agingReader() });
       expect(result).toMatchObject({ status: 'filed', control: 'grouped' });
       expect(logged('linked-account-review-control-aging')).toEqual({
-        days: CONTROL_AGING_DAYS,
-        positions: [{ position: 4, verdict: 'no-flow' }],
+        payload: { days: CONTROL_AGING_DAYS, positions: [{ position: 4, verdict: 'no-flow' }] },
       });
       expect(reports[0].counters).toMatchObject({ control_aging_positions: 1 });
     });

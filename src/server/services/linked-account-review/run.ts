@@ -154,7 +154,7 @@ export async function runLinkedAccountReview(
     (p) => p.verdict !== 'grouped'
   );
   if (control !== 'grouped')
-    deps.log('error', 'linked-account-review-control', { control, fellOut });
+    deps.log('error', 'linked-account-review-control', { control, payload: { fellOut } });
 
   let aging: ControlPosition[] = [];
   if (control === 'grouped') {
@@ -167,8 +167,7 @@ export async function runLinkedAccountReview(
     }
     if (aging.length)
       deps.log('error', 'linked-account-review-control-aging', {
-        days: CONTROL_AGING_DAYS,
-        positions: aging,
+        payload: { days: CONTROL_AGING_DAYS, positions: aging },
       });
   }
 
@@ -234,12 +233,18 @@ export async function runLinkedAccountReview(
     control_split: control === 'split' ? 1 : 0,
     control_missing: control === 'missing' ? 1 : 0,
     control_unset: control === 'unset' ? 1 : 0,
-    control_aging_positions: aging.length,
   };
+  // The Axiom dataset is at its field limit, so a new logged key goes under the `payload` map
+  // field; this counter is reported but not logged.
+  const reported = { ...counters, control_aging_positions: aging.length };
 
   if (!dryRun && control !== 'grouped') {
-    deps.log('error', 'linked-account-review-control-failed', { control, fellOut, ...counters });
-    return { status: 'control-failed', control, counters };
+    deps.log('error', 'linked-account-review-control-failed', {
+      control,
+      ...counters,
+      payload: { fellOut },
+    });
+    return { status: 'control-failed', control, counters: reported };
   }
 
   const summary = dryRun
@@ -251,7 +256,7 @@ export async function runLinkedAccountReview(
     startedAt: startedAt.toISOString(),
     finishedAt: deps.now().toISOString(),
     summary,
-    counters,
+    counters: reported,
     findings: dryRun ? [] : findings,
     requireGroupKey: true,
   });
@@ -262,7 +267,12 @@ export async function runLinkedAccountReview(
   }
 
   deps.log('info', 'linked-account-review-run', { control, ...counters });
-  return { status: dryRun ? 'dry-run' : 'filed', control, counters, findings: findings.length };
+  return {
+    status: dryRun ? 'dry-run' : 'filed',
+    control,
+    counters: reported,
+    findings: findings.length,
+  };
 }
 
 export function failUnlessRan(result: LinkedAccountReviewResult) {
