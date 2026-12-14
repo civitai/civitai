@@ -43,6 +43,7 @@ describe('levelExamples', () => {
         'Big bulges',
         'Sex toys shown but not in use',
         'Suggestive poses without nudity',
+        'Vore or inflation with no nudity or sex shown',
         'Graphic violence',
       ],
       ['Visible genitals', 'Upskirt framing that shows genitals or is very explicit'],

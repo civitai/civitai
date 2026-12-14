@@ -1,6 +1,6 @@
 // Page-local: the picker renders these, and a component importing `$lib/server/*` would drag the
 // database client into the client bundle.
-import { NsfwLevel } from '@civitai/shared';
+import { browsingLevelDescriptions, NsfwLevel } from '@civitai/shared';
 
 export const SWEEP_ORDERS = ['newest', 'reactions'] as const;
 export const SWEEP_MEDIA = ['image', 'video'] as const;
@@ -37,20 +37,14 @@ export const DEFAULT_LEVELS: Record<SweepMediaParam, number[]> = {
  * Confirmed against a screenshot of the live app (2026-08-09): its rating bar and filter offer exactly
  * PG / PG-13 / R / X / XXX. No re-extract needed.
  */
-// Descriptions are Retool's `browsingLabels`, shown as tooltips on the rating buttons — the wording a
-// moderator calibrates against, which a bare letter does not carry.
-export const SWEEP_LEVELS = [
-  { value: NsfwLevel.PG, label: 'PG', description: 'Safe for work. No naughty stuff' },
-  {
-    value: NsfwLevel.PG13,
-    label: 'PG-13',
-    description: 'Revealing clothing, violence, and light gore.',
-  },
-  {
-    value: NsfwLevel.R,
-    label: 'R',
-    description: 'Adult themes and situations, partial nudity, graphic violence and death.',
-  },
-  { value: NsfwLevel.X, label: 'X', description: 'Visible genitalia and explicit adult settings' },
-  { value: NsfwLevel.XXX, label: 'XXX', description: 'Sexual content and activity' },
-];
+// Descriptions are the site-wide level lines, shown as tooltips on the rating buttons: the wording a moderator
+// calibrates against, which a bare letter does not carry.
+export const SWEEP_LEVELS = (
+  [
+    [NsfwLevel.PG, 'PG'],
+    [NsfwLevel.PG13, 'PG-13'],
+    [NsfwLevel.R, 'R'],
+    [NsfwLevel.X, 'X'],
+    [NsfwLevel.XXX, 'XXX'],
+  ] as const
+).map(([value, label]) => ({ value, label, description: browsingLevelDescriptions[value] }));
