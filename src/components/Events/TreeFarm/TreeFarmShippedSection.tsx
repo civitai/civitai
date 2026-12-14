@@ -9,6 +9,7 @@ import { NextLink } from '~/components/NextLink/NextLink';
 import { CardStickerOverlay } from '~/components/Sticker/CardStickerOverlay';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import { VirtualGrid } from '~/components/VirtualGrid/VirtualGrid';
+import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import styles from './TreeFarm.module.scss';
 import { useTreeFarmShipped } from './tree-farm.data';
 import { useInView } from '~/hooks/useInView';
@@ -105,21 +106,26 @@ const ORNAMENT_ARTWORK_WIDTH = 80;
 type ShippedTree = ReturnType<typeof useTreeFarmShipped>['data'][number];
 
 function ShippedTreeCell({ data: t }: { data: ShippedTree }) {
-  return <ShippedTreeCard id={t.id} url={t.url} href={t.href} number={t.number} />;
+  return (
+    <ShippedTreeCard id={t.id} url={t.url} href={t.href} number={t.number} sponsor={t.sponsor} />
+  );
 }
 
 // Primitive props, so section updates skip existing cards' wrapper and tree image (passing the tree
-// object would defeat memo).
+// object would defeat memo). The sponsor is the cached image's user object, which keeps its
+// identity until a re-fetch.
 const ShippedTreeCard = memo(function ShippedTreeCard({
   id,
   url,
   href,
   number,
+  sponsor,
 }: {
   id: number;
   url: string;
   href: string;
   number: number | null;
+  sponsor: ShippedTree['sponsor'];
 }) {
   // The virtualizer mounts a row inside the scroll frame (a flushSync render); the ornaments
   // arrive later, from the observer's callback, so that frame only pays for the tree image.
@@ -151,6 +157,14 @@ const ShippedTreeCard = memo(function ShippedTreeCard({
         <Text size="sm" fw={700} className="px-1">
           Tree #{number}
         </Text>
+      )}
+      {sponsor && (
+        <div className="flex min-w-0 items-center gap-1.5 px-1" data-testid="shipped-tree-sponsor">
+          <Text size="xs" c="dimmed">
+            by
+          </Text>
+          <UserAvatar user={sponsor} withUsername size="xs" linkToProfile />
+        </div>
       )}
     </div>
   );

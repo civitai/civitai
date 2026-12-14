@@ -9,6 +9,7 @@ import {
   TREE_ORNAMENT_SCALE,
 } from '~/shared/constants/treefarm2026.constants';
 import { imageWithStickersUrl } from '~/components/Placement/queue-routes';
+import { constants } from '~/server/common/constants';
 import { skyBlendAt } from '~/shared/utils/north-pole-time';
 import { useQueryImages } from '~/components/Image/image.utils';
 import { ImageSort } from '~/server/common/enums';
@@ -254,11 +255,17 @@ export function useTreeFarmShipped() {
   const { hiddenImages } = useHiddenPreferencesContext();
   return {
     data: [
-      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }),
+      // The push carries no owner: a private tree's credit appears once the list re-reads.
+      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }).map((tree) => ({
+        ...tree,
+        sponsor: null,
+      })),
       ...images.map((image) => ({
         id: image.id,
         url: image.url,
         number: numbers?.[image.id] ?? null,
+        // A private tree's image moves to its sponsor when it ships; a line tree stays the official account's.
+        sponsor: image.user.id === constants.system.officialUserId ? null : image.user,
       })),
     ].map((tree) => ({
       ...tree,
