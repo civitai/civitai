@@ -36,7 +36,8 @@ beforeAll(async () => {
     );
     CREATE TABLE "Post" (
       id int PRIMARY KEY, "publishedAt" timestamp(3), availability "Availability" DEFAULT 'Public',
-      "nsfwLevel" int DEFAULT 1, metadata jsonb DEFAULT '{}'
+      "nsfwLevel" int DEFAULT 1, metadata jsonb DEFAULT '{}',
+      "tosViolation" boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "postId" int, "userId" int DEFAULT ${UPLOADER}, "nsfwLevel" int DEFAULT 1, "needsReview" text,
@@ -65,6 +66,9 @@ beforeAll(async () => {
       (101, now() - interval '1 day', 'Private', '{}'),
       (102, NULL, 'Public', '{}'),
       (103, now() - interval '1 day', 'Public', '{"unpublishedAt": "2026-10-01"}');
+    -- Removed for a ToS violation: getPostsInfinite does not hydrate it for the reviewer.
+    INSERT INTO "Post" (id, "publishedAt", availability, metadata, "tosViolation") VALUES
+      (104, now() - interval '1 day', 'Public', '{}', true);
 
     INSERT INTO "Image" (id, "postId", "nsfwLevel", "needsReview", ingestion, "blockedFor") VALUES
       (1, 100, 1, NULL, 'Scanned', NULL),     -- rated, visible
@@ -108,7 +112,7 @@ beforeAll(async () => {
       (1, 'ACCEPTED', 22);
     INSERT INTO "CollectionItem" ("collectionId", status, "imageId", "addedById") VALUES
       (1, 'REVIEW', 17, ${OWNER}), (1, 'REVIEW', 18, ${OWNER});
-    INSERT INTO "CollectionItem" ("collectionId", status, "postId") VALUES (1, 'REVIEW', 100), (1, 'REVIEW', 101);
+    INSERT INTO "CollectionItem" ("collectionId", status, "postId") VALUES (1, 'REVIEW', 100), (1, 'REVIEW', 101), (1, 'REVIEW', 104);
     INSERT INTO "CollectionItem" ("collectionId", status, "articleId") VALUES (1, 'REVIEW', 200), (1, 'REVIEW', 201), (1, 'REVIEW', 202);
     INSERT INTO "CollectionItem" ("collectionId", status, "modelId") VALUES (1, 'REVIEW', 300), (1, 'REVIEW', 301);
   `);

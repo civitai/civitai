@@ -17,9 +17,9 @@ import { orderOrnaments } from './tree-farm.utils';
 
 const VISIBLE_TILES = 5;
 
-const LIST_SPACE = '--tree-farm-tray-space';
+export const LIST_SPACE = '--tree-farm-tray-space';
 /** Floored at 120px so a popover squeezed against the screen edge still shows a row of tiles. */
-const fitListToScreen = ({
+export const fitListToScreen = ({
   availableHeight,
   elements,
 }: {

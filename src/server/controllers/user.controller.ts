@@ -162,7 +162,13 @@ import {
   withRetries,
 } from '~/server/utils/errorHandling';
 import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
-import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
+import {
+  assertPaginationDepth,
+  capPagingDepth,
+  DEFAULT_PAGE_SIZE,
+  getPagination,
+  getPagingData,
+} from '~/server/utils/pagination-helpers';
 import { refreshSession } from '~/server/auth/session-invalidation';
 import { couldAwaitTosReacceptance } from '~/server/common/tos-reacceptance';
 import { releaseStrikeMuteOnTosAcceptance } from '~/server/services/strike.service';
@@ -1007,6 +1013,7 @@ export const getUserEngagedModelVersionsHandler = async ({
 export const getCreatorsHandler = async ({ input }: { input: Partial<GetAllSchema> }) => {
   const { limit = DEFAULT_PAGE_SIZE, page, query } = input;
   const { take, skip } = getPagination(limit, page);
+  assertPaginationDepth({ take, skip, page });
 
   try {
     const results = await getCreators({
@@ -1029,7 +1036,7 @@ export const getCreatorsHandler = async ({ input }: { input: Partial<GetAllSchem
       profilePicture: avatarAtLevel(item.profilePicture, publicBrowsingLevelsFlag),
     }));
 
-    return getPagingData({ ...results, items }, take, page);
+    return capPagingDepth(getPagingData({ ...results, items }, take, page), take);
   } catch (error) {
     throw throwDbError(error);
   }

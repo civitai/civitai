@@ -1,10 +1,16 @@
 import { randomUUID } from 'crypto';
 import type { Cookies } from '@sveltejs/kit';
-import { cookiePrefix, isSecureCookie } from '@civitai/auth';
+import { cookiePrefix, familyId, isSecureCookie, type SessionClaims } from '@civitai/auth';
 import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { evalSys, getSysRedis } from '../redis';
 import { registrableDomainOfUrl } from './domain';
-import { crossDomainHandoffTotal, crossDomainHandoffConsumeTotal } from '../metrics';
+import {
+  accountChooserTotal,
+  crossDomainHandoffTotal,
+  crossDomainHandoffConsumeTotal,
+} from '../metrics';
+import { sessions } from './registry';
+import { isUnconfirmedSession } from './unconfirmed-session';
 
 // PENDING AUTHORIZATION IDENTITY — the hub's answer to "who is this login for?" when writing the hub's own
 // session cookie would be wrong.
@@ -27,6 +33,8 @@ import { crossDomainHandoffTotal, crossDomainHandoffConsumeTotal } from '../metr
 // Hub-local by design: no spoke may read this, so unlike `civ-token`/`civ-device` the name is NOT a shared
 // contract in @civitai/auth. Only the `__Secure-` prefix rule is shared, so dev and prod agree.
 const COOKIE = `${cookiePrefix(isSecureCookie())}civ-pending`;
+// An account pick has its own name, so a pick (or clearing one) never touches a sign-in hand-off in flight.
+const PICK_COOKIE = `${cookiePrefix(isSecureCookie())}civ-pick`;
 // The whole lifetime is one redirect hop (login callback -> /authorize). Short enough that an abandoned login
 // leaves nothing usable, long enough to absorb a slow redirect.
 const TTL_S = 120;
@@ -101,6 +109,66 @@ export async function issuePendingAuthz(
 }
 
 /**
+ * A pick on the hub's account chooser: the account `userId` was chosen for client `clientId` by the hub session
+ * `issuer` (whose principal is `principal`). Carries the session's family and sign-in time so the app session
+ * minted from it joins that family and keeps its 90-day limit.
+ */
+export interface ChooserAuthz {
+  userId: number;
+  clientId: string;
+  principal: number;
+  issuer: Pick<SessionClaims, 'jti' | 'sub' | 'sid' | 'signedAt' | 'impersonatedBy'>;
+  family: string;
+  iat0?: number;
+}
+
+/**
+ * Record an account pick for client `clientId` and set the cookie that carries it to /authorize. Returns false
+ * when nothing was stored; the caller must then refuse the pick, never fall back to the session's own account.
+ */
+export async function issueChooserAuthz(
+  cookies: Cookies,
+  pick: { userId: number; clientId: string; principal: number; session: SessionClaims }
+): Promise<boolean> {
+  const { session } = pick;
+  const family = familyId(session);
+  const sys = getSysRedis();
+  if (!sys || !session.jti || !family) {
+    accountChooserTotal.inc({ outcome: 'write_failed' });
+    return false;
+  }
+  const record: ChooserAuthz = {
+    userId: pick.userId,
+    clientId: pick.clientId,
+    principal: pick.principal,
+    issuer: {
+      jti: session.jti,
+      sub: session.sub,
+      sid: session.sid,
+      signedAt: session.signedAt,
+      impersonatedBy: session.impersonatedBy,
+    },
+    family,
+    iat0: session.iat0,
+  };
+  const id = randomUUID();
+  try {
+    await sys.set(key(id), JSON.stringify(record), { EX: TTL_S });
+  } catch {
+    accountChooserTotal.inc({ outcome: 'write_failed' });
+    return false;
+  }
+  cookies.set(PICK_COOKIE, id, { ...COOKIE_OPTS, maxAge: TTL_S });
+  accountChooserTotal.inc({ outcome: 'issued' });
+  return true;
+}
+
+/** Stop sending an account pick. */
+export function clearChooserAuthz(cookies: Cookies): void {
+  cookies.delete(PICK_COOKIE, { path: COOKIE_OPTS.path, secure: COOKIE_OPTS.secure });
+}
+
+/**
  * What a request's pending cookie amounts to:
  *   none     — no record for this flow (no cookie, expired, unparseable, or minted for another spoke): use
  *              the session. An unparseable record names no domain, so it cannot be told apart from another
@@ -113,16 +181,24 @@ export async function issuePendingAuthz(
  */
 export type PendingAuthzResult =
   | { status: 'none' }
-  | { status: 'matched'; userId: number }
+  | { status: 'matched'; userId: number; lineage?: ChooserLineage }
   | { status: 'refused' };
 
-// What a claimed record becomes for the rest of its TTL. It keeps the domain so a repeat of the same flow is
-// recognised as spent (refused) while another spoke's authorization still sees "not ours" (none). It has no
-// userId, so it can never be read back as an identity.
-interface SpentMarker {
-  spent: true;
-  domain: string;
-}
+/** The hub session family and sign-in time an account pick carries to the app session minted from it. */
+export type ChooserLineage = { family: string; iat0?: number };
+
+/** The authorization an account pick may be spent on, and the hub session presenting it. */
+export type ChooserContext = {
+  clientId: string | undefined;
+  session: SessionClaims | undefined;
+  /** The impersonating moderator, else the session's account. */
+  principal: number | undefined;
+};
+
+// What a claimed record becomes for the rest of its TTL. It keeps the hand-off's domain (a pick's clientId) so a
+// repeat of the same flow is recognised as spent (refused) while another flow still sees "not ours" (none). It
+// has no userId, so it can never be read back as an identity.
+type SpentMarker = { spent: true; domain: string } | { spent: true; clientId: string };
 
 // Compare-and-swap: replace the record with the spent marker only if it still holds the value this request
 // read, so of two requests presenting the same cookie exactly one spends it. KEEPTTL leaves the record's
@@ -156,26 +232,44 @@ const CLAIM_SCRIPT = `
  */
 export async function consumePendingAuthz(
   cookies: Cookies,
-  redirectUri: string | undefined
+  redirectUri: string | undefined,
+  chooser?: ChooserContext
 ): Promise<PendingAuthzResult> {
-  const id = cookies.get(COOKIE);
+  // A pick for this client answers first; one for another client leaves the sign-in hand-off to decide.
+  if (chooser?.clientId) {
+    const picked = await consumeRecord(cookies, true, redirectUri, chooser);
+    if (picked.status !== 'none') return picked;
+  }
+  return consumeRecord(cookies, false, redirectUri, chooser);
+}
+
+async function consumeRecord(
+  cookies: Cookies,
+  pick: boolean,
+  redirectUri: string | undefined,
+  chooser: ChooserContext | undefined
+): Promise<PendingAuthzResult> {
+  const id = cookies.get(pick ? PICK_COOKIE : COOKIE);
   if (!id) return { status: 'none' };
+  const clear = () => (pick ? clearChooserAuthz(cookies) : clearPendingAuthz(cookies));
+  const count = (outcome: string) =>
+    (pick ? accountChooserTotal : crossDomainHandoffConsumeTotal).inc({ outcome });
 
   const sys = getSysRedis();
   if (!sys) {
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'store_error' });
+    count('store_error');
     return { status: 'refused' };
   }
   let raw: string | null;
   try {
     raw = await sys.get<string>(key(id));
   } catch {
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'store_error' });
+    count('store_error');
     return { status: 'refused' };
   }
   if (!raw) {
-    clearPendingAuthz(cookies); // expired or deleted (a spent record reads as its marker, below) — stop sending it
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
+    clear(); // expired or deleted (a spent record reads as its marker, below) — stop sending it
+    count('absent');
     return { status: 'none' };
   }
 
@@ -186,48 +280,96 @@ export async function consumePendingAuthz(
     parsed = null;
   }
   if (!parsed || typeof parsed !== 'object') {
-    clearPendingAuthz(cookies);
+    clear();
     await sys.del(key(id)).catch(() => undefined);
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
+    count('absent');
     return { status: 'none' };
   }
-  const record = parsed as PendingAuthz | SpentMarker;
-
-  const target = redirectUri ? registrableDomainOfUrl(redirectUri) : undefined;
-  if (!target || target !== record.domain) {
-    // Not ours — leave the record and cookie for the flow they belong to.
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'domain_mismatch' });
+  const record = parsed as PendingAuthz | ChooserAuthz | SpentMarker;
+  // An account pick is bound to the client it was made for; a sign-in hand-off to the spoke's domain.
+  if (pick !== ('clientId' in record && typeof record.clientId === 'string')) {
+    count('absent');
     return { status: 'none' };
+  }
+
+  if ('clientId' in record) {
+    if (!chooser?.clientId || chooser.clientId !== record.clientId) {
+      count('client_mismatch');
+      return { status: 'none' };
+    }
+  } else {
+    const target = redirectUri ? registrableDomainOfUrl(redirectUri) : undefined;
+    if (!target || !('domain' in record) || target !== record.domain) {
+      // Not ours — leave the record and cookie for the flow they belong to.
+      count('domain_mismatch');
+      return { status: 'none' };
+    }
   }
 
   if ('spent' in record) {
-    clearPendingAuthz(cookies);
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'spent' });
+    clear();
+    count('spent');
     return { status: 'refused' };
   }
 
-  const marker = JSON.stringify({ spent: true, domain: record.domain } satisfies SpentMarker);
+  const marker = JSON.stringify(
+    ('clientId' in record
+      ? { spent: true, clientId: record.clientId }
+      : { spent: true, domain: record.domain }) satisfies SpentMarker
+  );
   let claimed: boolean;
   try {
     claimed = Number(await evalSys(CLAIM_SCRIPT, [key(id)], [raw, marker])) === 1;
   } catch {
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'store_error' });
+    count('store_error');
     return { status: 'refused' };
   }
-  clearPendingAuthz(cookies);
+  clear();
   if (!claimed) {
     // Spent by a concurrent request between our read and our claim.
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'spent' });
+    count('spent');
     return { status: 'refused' };
   }
   // A record whose userId didn't survive the round trip is a corrupt record, not a hand-off — counting it as
   // `matched` would inflate the very number the operator reads against `issued` to tell if this is working.
   if (!Number.isFinite(record.userId)) {
-    crossDomainHandoffConsumeTotal.inc({ outcome: 'absent' });
+    count('absent');
     return { status: 'refused' };
   }
-  crossDomainHandoffConsumeTotal.inc({ outcome: 'matched' });
+  if ('clientId' in record) {
+    if (!(await pickerStillSignedIn(record, chooser!))) {
+      count('issuer_refused');
+      return { status: 'refused' };
+    }
+    count('matched');
+    return {
+      status: 'matched',
+      userId: record.userId,
+      lineage: { family: record.family, iat0: record.iat0 },
+    };
+  }
+  count('matched');
   return { status: 'matched', userId: record.userId };
+}
+
+/**
+ * The hub session that made the pick is still signed in, and is the one presenting it: same principal, same
+ * family, confirmed against the session store, and not ended since.
+ */
+async function pickerStillSignedIn(
+  record: ChooserAuthz,
+  chooser: ChooserContext
+): Promise<boolean> {
+  const { session, principal } = chooser;
+  if (!session || isUnconfirmedSession(session)) return false;
+  if (principal !== record.principal || familyId(session) !== record.family) return false;
+  // Picks are not used during view-as: no unmarked app session is minted from a view-as session.
+  if (session.impersonatedBy != null) return false;
+  try {
+    return !(await sessions.isRevoked(record.issuer));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -257,23 +399,28 @@ export async function resolveAuthorizingUser<User>(opts: {
   redirectUri: string | undefined;
   sessionUser: User | undefined;
   resolveUser: (userId: number) => Promise<User | null>;
+  chooser?: ChooserContext;
 }): Promise<AuthorizingUser<User>> {
-  const { cookies, redirectUri, sessionUser, resolveUser } = opts;
-  const pending = await consumePendingAuthz(cookies, redirectUri);
+  const { cookies, redirectUri, sessionUser, resolveUser, chooser } = opts;
+  const pending = await consumePendingAuthz(cookies, redirectUri, chooser);
   if (pending.status === 'none') {
     // no record for this flow — ordinary session request
     return sessionUser ? { status: 'user', user: sessionUser } : { status: 'signed_out' };
   }
   if (pending.status === 'refused') return { status: 'refused' };
   const user = await resolveUser(pending.userId).catch(() => null);
-  return user ? { status: 'user', user } : { status: 'refused' };
+  if (!user) return { status: 'refused' };
+  return pending.lineage
+    ? { status: 'user', user, lineage: pending.lineage }
+    : { status: 'user', user };
 }
 
 export type AuthorizingUser<User> =
-  | { status: 'user'; user: User }
+  | { status: 'user'; user: User; lineage?: ChooserLineage }
   | { status: 'signed_out' }
   | { status: 'refused' };
 
-function clearPendingAuthz(cookies: Cookies): void {
+/** Stop sending a sign-in hand-off. */
+export function clearPendingAuthz(cookies: Cookies): void {
   cookies.delete(COOKIE, { path: COOKIE_OPTS.path, secure: COOKIE_OPTS.secure });
 }

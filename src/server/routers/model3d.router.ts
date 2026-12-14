@@ -51,6 +51,7 @@ import {
   toggleModel3DFlag,
   restoreModel3D,
   updateModel3DGallerySettings,
+  trackModel3DDownload,
 } from '~/server/services/model3d.service';
 import {
   upsertModel3DReview,
@@ -87,6 +88,7 @@ const reviewsRouter = router({
       })
     ),
   getSummary: publicProcedure
+    .use(isFlagProtected('model3dFeed'))
     .input(getModel3DReviewSummarySchema)
     .query(({ input, ctx }) =>
       getModel3DReviewSummary({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
@@ -232,7 +234,12 @@ export const model3dRouter = router({
     .use(isFlagProtected('model3dFeed'))
     .input(trackModel3DDownloadSchema)
     .mutation(({ input, ctx }) =>
-      ctx.track.file({ type: 'Download', entityType: 'Model3D', entityId: input.id })
+      trackModel3DDownload({
+        id: input.id,
+        userId: ctx.user?.id,
+        isModerator: actsAsModerator(ctx),
+        track: ctx.track,
+      })
     ),
   getRelatedPosts: publicProcedure
     .use(isFlagProtected('model3dFeed'))

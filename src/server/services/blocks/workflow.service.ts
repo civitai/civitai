@@ -193,7 +193,7 @@ export function snapshotFromWorkflow(
       const extracted = isRepeatStepType(step.$type)
         ? EMPTY_STEP_EXTRACT
         : extractSnapshotStep(step, true);
-      const stepOutputList = classifyOutputs(extracted.media, step, workflow, view);
+      const stepOutputList = classifyOutputsWithKind(extracted.media, step, workflow, view);
       const stepUrls = unrestrictedUrls(stepOutputList);
       if (!member.suppressOutput) {
         imageUrls.push(...stepUrls);
@@ -224,7 +224,7 @@ export function snapshotFromWorkflow(
       continue;
     }
     const extracted = extractSnapshotStep(step, step.name === BLOCK_STEP_NAME);
-    const stepOutputList = classifyOutputs(extracted.media, step, workflow, view);
+    const stepOutputList = classifyOutputsWithKind(extracted.media, step, workflow, view);
     const stepUrls = unrestrictedUrls(stepOutputList);
     imageUrls.push(...stepUrls);
     outputs.push(...stepOutputList);
@@ -382,6 +382,17 @@ function classifyOutputs(
 function withOutputKind(output: BlockWorkflowOutput, type: string | null): BlockWorkflowOutput {
   if (!isUnrestrictedOutput(output) || (type !== 'image' && type !== 'video')) return output;
   return { ...output, kind: type };
+}
+
+function classifyOutputsWithKind(
+  slots: readonly StepOutputSlot[],
+  step: Parameters<typeof classifyOutputs>[1],
+  workflow: Workflow,
+  view: BlockOutputView
+): BlockWorkflowOutput[] {
+  return classifyOutputs(slots, step, workflow, view).map((output, i) =>
+    withOutputKind(output, slots[i].type)
+  );
 }
 
 /**
@@ -997,7 +1008,11 @@ function nativeStepOutputMedia(step: { $type: string; output?: unknown }): StepO
     | Partial<Record<'images' | 'blobs', OrchestratorBlobLike[] | null>>
     | null
     | undefined;
-  return mediaSlotsFromBlobs(output?.[key]);
+  const slots = mediaSlotsFromBlobs(output?.[key]);
+  if (key !== 'images') return slots;
+  // `output.images` is `ImageBlob[]`, but a workflow stored before the orchestrator sent
+  // `type` has untyped blobs there, which would leave the output's `kind` unknown.
+  return slots.map((slot) => (slot.type === null ? { ...slot, type: 'image' } : slot));
 }
 
 /** `step_type` label for a pass-through step: its `$type` is app-supplied, an open set. */
@@ -1266,11 +1281,7 @@ export function projectAppWorkflowWithPositions(
   const outputs: BlockWorkflowOutput[] = [];
   const add = (step: Parameters<typeof classifyOutputs>[1], slots: readonly StepOutputSlot[]) => {
     available.push(...slots);
-    outputs.push(
-      ...classifyOutputs(slots, step, workflow, view).map((output, i) =>
-        withOutputKind(output, slots[i].type)
-      )
-    );
+    outputs.push(...classifyOutputsWithKind(slots, step, workflow, view));
   };
   const trainedEpochs: TrainedEpoch[] = [];
   const model3dOutputs: BlockModel3dOutput[] = [];

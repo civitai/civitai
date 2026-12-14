@@ -1,7 +1,9 @@
 // Package remixgallery answers `placement.getRemixGalleryCardSummaries` (getRemixGalleryCardSummaries,
 // src/server/services/remix-gallery.service.ts): the remix counts, preview thumbnails and spark
 // storylines a surface's feed cards show, for one viewer. It reads the replica with Node's own
-// statements (sql.go) and the shared caches Node reads; it writes nothing. DESIGN.md §22.
+// statements (sql.go) and the shared caches Node reads; it writes only what Node's fills write, each
+// behind its own switch (Deps.HostsWriter, and the hidden-preferences write-back of Deps.HiddenFill and
+// Deps.BlockedByFill). DESIGN.md §22.
 package remixgallery
 
 import (
@@ -21,6 +23,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -53,6 +56,16 @@ type Deps struct {
 	// Hidden reads a signed-in viewer's excluded users (nil: every signed-in request that lists
 	// storylines is handed back).
 	Hidden HiddenPrefs
+	// HiddenFill, when set (FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS), answers a viewer whose hidden
+	// or blocked users Hidden finds not cached as Node's getCached does: the three fields read again from
+	// the hash and each missing one filled from the database and written back (hiddenprefs.UserIDs, the
+	// hidden-preferences route's fill), instead of the `remix-gallery-hidden-prefs-miss` hand-back. Nil
+	// hands it back.
+	HiddenFill *hiddenprefs.Deps
+	// BlockedByFill is HiddenFill for the visibility's blocked-by list
+	// (FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS): nil hands a miss back as
+	// `remix-visibility-prefs-miss`.
+	BlockedByFill *hiddenprefs.Deps
 	// HostsWriter, when set (FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK), writes a looked-up miss back to the
 	// hosts cache as Node's fetch writes it (writeHosts); nil writes nothing.
 	HostsWriter redis.UniversalClient
@@ -213,8 +226,9 @@ func unique(ids []int) []int {
 // as Node's Promise.all does. Handed back:
 //
 //   - `remix-gallery-hidden-prefs-miss` / `-failed`: a signed-in viewer's hidden or blocked users not
-//     cached / unreadable (Node reads the database and fills the hash; never done here), checked only
-//     where Node reads them (storylines listed, an int4 id asked);
+//     cached / unreadable (Node reads the database and fills the hash; done here only with
+//     Deps.HiddenFill, whose own `hidden-prefs-fill-failed` and `hidden-prefs-shape` stand), checked
+//     only where Node reads them (storylines listed, an int4 id asked);
 //   - `remix-gallery-excluded-cap`: more than MAX_EXCLUDED_USER_IDS excluded ids, where Node's cap
 //     could drop some (not modelled);
 //   - `remix-gallery-previews`: a storyline's previews not the jsonb array of {url, type, nsfwLevel}
@@ -426,12 +440,33 @@ func excludedIDs(ctx context.Context, d *Deps, viewerID int) ([]int, error) {
 		return nil, fallback.Wrap("remix-gallery-hidden-prefs-failed", err)
 	}
 	if !ok {
-		return nil, fallback.New("remix-gallery-hidden-prefs-miss")
+		if d.HiddenFill == nil {
+			return nil, fallback.New("remix-gallery-hidden-prefs-miss")
+		}
+		lists, err := hiddenprefs.UserIDs(ctx, d.HiddenFill, viewerID,
+			hiddenprefs.FieldHiddenUsers, hiddenprefs.FieldBlockedByUsers, hiddenprefs.FieldBlockedUsers)
+		if err != nil {
+			return nil, fillErr(err, "remix-gallery-hidden-prefs-miss", "remix-gallery-hidden-prefs-failed")
+		}
+		ids = append(append(append([]int(nil), lists[0]...), lists[1]...), lists[2]...)
 	}
 	if len(ids) > maxExcluded {
 		return nil, fallback.New("remix-gallery-excluded-cap")
 	}
 	return unique(ids), nil
+}
+
+// fillErr is a hiddenprefs.UserIDs fallback as the route names it: a field the fill cannot read (off,
+// or a block list with no primary pool) is the route's own miss, a failed hash read its own read
+// failure; the fill's other reasons (hidden-prefs-fill-failed, hidden-prefs-shape) stand.
+func fillErr(err error, miss, failed string) error {
+	switch fallback.Reason(err) {
+	case hiddenprefs.ReasonFieldMiss:
+		return fallback.Wrap(miss, err)
+	case hiddenprefs.ReasonHashFailed:
+		return fallback.Wrap(failed, err)
+	}
+	return err
 }
 
 // storylineSummaries is getSparkStorylineSummaries over the request's int4 ids.

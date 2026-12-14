@@ -295,14 +295,14 @@ func TestInfiniteOAuthAuditClientGoneWritesNoRow(t *testing.T) {
 	a.admit(42, "client-1")
 	sw := &statusWriter{ResponseWriter: httptest.NewRecorder()}
 	sw.Header().Set(ServedByHeader, ServedByGo)
-	s.writeOAuthAudit(context.Background(), a, sw)
+	s.writeOAuthAudit(context.Background(), a, sw, EndpointInfinite, ProcedureInfinite)
 	s.WaitOAuthAudit()
 	if rows := w.rows(); len(rows) != 0 {
 		t.Fatalf("audit rows %v with no status written, want none", rows)
 	}
 	// Control: the same row once a status is written is written, so the case above stops at the guard.
 	sw.WriteHeader(http.StatusOK)
-	s.writeOAuthAudit(context.Background(), a, sw)
+	s.writeOAuthAudit(context.Background(), a, sw, EndpointInfinite, ProcedureInfinite)
 	s.WaitOAuthAudit()
 	if rows := w.rows(); len(rows) != 1 {
 		t.Fatalf("audit rows %v after a written 200, want one", rows)

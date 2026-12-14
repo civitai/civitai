@@ -69,6 +69,7 @@ import {
 import { coocQueryTokens } from '~/server/services/resource-intent-cooc/tokenize';
 import { RESOURCE_INTENT_POOL_MERGE_SPEC_HASH } from '~/server/services/resource-intent-pool-merge';
 import { coverageAudience } from '~/server/services/generation/coverage-source';
+import type { ModelFaceSite } from '~/shared/utils/model-sfw-face';
 import {
   buildResourceIntentStage1Request,
   compileCriteria,
@@ -270,6 +271,7 @@ export function resolveSuggestionLimit(limit: number | undefined): number {
  * version still rides the shadow event, where it labels the spec generation.
  */
 export function resourceIntentCacheKey(input: {
+  site?: ModelFaceSite;
   prompt: string;
   baseModel?: string;
   browsingLevel: number;
@@ -282,6 +284,7 @@ export function resourceIntentCacheKey(input: {
     input.baseModel ?? '',
     String(input.browsingLevel),
     String(input.cap),
+    ...(input.site ? [`site:${input.site}`] : []),
     RESOURCE_INTENT_SPEC_HASH,
     RESOURCE_INTENT_STAGE3_SPEC_HASH,
   ];
@@ -307,6 +310,7 @@ export function resourceIntentCacheKey(input: {
  * which ends no other mode's key, so no other key can equal one of these.
  */
 export function v1TagsCacheKey(input: {
+  site?: ModelFaceSite;
   prompt: string;
   baseModel?: string;
   browsingLevel: number;
@@ -320,6 +324,7 @@ export function v1TagsCacheKey(input: {
     input.baseModel ?? '',
     String(input.browsingLevel),
     String(input.cap),
+    ...(input.site ? [`site:${input.site}`] : []),
     'addon',
     input.snapshot,
     input.tagsSpecHash,
@@ -332,7 +337,8 @@ export function v1TagsCacheKey(input: {
 
 async function hydrateSuggestions(
   ordered: ResourceIntentShortlistEntry[],
-  browsingLevel: number
+  browsingLevel: number,
+  site: ModelFaceSite | undefined
 ): Promise<ResourceIntentSuggestion[]> {
   if (!ordered.length) return [];
   // 🔴 NO `withPreview` — deliberately, and it is a CLAMP decision, not a cost one.
@@ -345,12 +351,13 @@ async function hydrateSuggestions(
   // "model.nsfw is the ACTIVE clamp signal in this path" — though not this reasoning:
   // it calls a future cover level desirable. Cited for the effect, not the rationale.
   // The projection emits no image field either way, so requesting one bought nothing.
-  // No options at all: `browsingLevel` is read at exactly ONE site inside
-  // getResourceData — `pickPreviewImage`, within `if (withPreview)` — so passing it
-  // without a preview is inert, and an inert maturity-shaped argument at a call site
-  // reads as a clamp that is applied and is not. That is the same shape as the bug
-  // above. The clamp that DOES apply is `resourceExceedsCatalogCeiling`, below.
-  const resources = await getResourceData(ordered.map((entry) => entry.versionId));
+  // Without a preview, `site` and `browsingLevel` only pick the name each model is served
+  // under (its .com face or its own); neither clamps. The clamp that DOES apply is
+  // `resourceExceedsCatalogCeiling`, below.
+  const resources = await getResourceData(
+    ordered.map((entry) => entry.versionId),
+    { browsingLevel, site }
+  );
   const byId = new Map(resources.map((resource) => [resource.id, resource]));
   const suggestions: ResourceIntentSuggestion[] = [];
   for (const entry of ordered) {
@@ -478,6 +485,7 @@ async function listV1Tags(
     browsingLevel: number;
     coverage: ResourceIntentCoverage;
     cap: number;
+    site?: ModelFaceSite;
   }
 ): Promise<{
   entries: ResourceIntentShortlistEntry[];
@@ -500,7 +508,7 @@ async function listV1Tags(
     coverage: req.coverage,
     cap: req.cap,
   });
-  const suggestions = await hydrateSuggestions(entries, req.browsingLevel);
+  const suggestions = await hydrateSuggestions(entries, req.browsingLevel, req.site);
   return { entries, suggestions, fallbackReason: suggestions.length ? null : 'no_candidates' };
 }
 
@@ -649,6 +657,8 @@ function logDegraded(degradedReason: string, error: unknown, model: string) {
 
 export type ResourceIntentContext = {
   browsingLevel: number;
+  /** The host the suggestions are named for (`getResourceData`'s `site`); absent, stored names. */
+  site?: ModelFaceSite;
   /** Overrides the anon coverageAudience lookup (tests; special tRPC callers). */
   coverage?: ResourceIntentCoverage;
   /** Clock for the shadow-event timestamp and the study pin check; injectable for tests. */
@@ -713,6 +723,7 @@ export async function getResourceIntent(
         baseModel: input.baseModel,
         browsingLevel: ctx.browsingLevel,
         cap,
+        site: ctx.site,
         snapshot: tagServing.snapshot?.payloadSha256 ?? COOC_FALLBACK_SNAPSHOT_KEY,
         // The snapshot's own hash, not an import of spec.ts, which fingerprints fixtures on load.
         tagsSpecHash: tagServing.snapshot?.specHash ?? '',
@@ -722,6 +733,7 @@ export async function getResourceIntent(
         baseModel: input.baseModel,
         browsingLevel: ctx.browsingLevel,
         cap,
+        site: ctx.site,
         ...(arm === 'pool_merge' && {
           poolMerge: {
             snapshot: study ? ctx.coocSnapshotId! : cooc?.contentHash ?? COOC_FALLBACK_SNAPSHOT_KEY,
@@ -812,7 +824,7 @@ export async function getResourceIntent(
           coocCandidates,
         });
         shortlistCount = merged.entries.length;
-        suggestions = await hydrateSuggestions(merged.entries, ctx.browsingLevel);
+        suggestions = await hydrateSuggestions(merged.entries, ctx.browsingLevel, ctx.site);
       };
 
       if (arm === 'v1_tags') {
@@ -830,6 +842,7 @@ export async function getResourceIntent(
             browsingLevel: ctx.browsingLevel,
             coverage,
             cap,
+            site: ctx.site,
           });
           shortlistCount = listed.entries.length;
           suggestions = listed.suggestions;
@@ -886,7 +899,7 @@ export async function getResourceIntent(
           Math.min(RESOURCE_INTENT_HYBRID_HEAD_MODELS, cap),
           cap
         );
-        suggestions = await hydrateSuggestions(ranked, ctx.browsingLevel);
+        suggestions = await hydrateSuggestions(ranked, ctx.browsingLevel, ctx.site);
       }
 
       response = {
@@ -1039,6 +1052,7 @@ export const CHECKPOINT_DEGRADED_MODEL = 'checkpoint-unavailable';
  * add-on key (whose last term is a stage spec hash) can equal one of these.
  */
 export function checkpointIntentCacheKey(input: {
+  site?: ModelFaceSite;
   arm: CheckpointArm;
   baseModel: string;
   browsingLevel: number;
@@ -1053,6 +1067,7 @@ export function checkpointIntentCacheKey(input: {
     input.baseModel,
     String(input.browsingLevel),
     String(input.width),
+    ...(input.site ? [`site:${input.site}`] : []),
     `next:${input.coverage.next}`,
     `member:${input.coverage.member}`,
   ];
@@ -1143,6 +1158,7 @@ async function getCheckpointIntent(
         browsingLevel: ctx.browsingLevel,
         width,
         coverage,
+        site: ctx.site,
         ...(arm === 'attach_bm' && {
           snapshot: attach ? snapshotHash : COOC_FALLBACK_SNAPSHOT_KEY,
         }),
@@ -1175,7 +1191,7 @@ async function getCheckpointIntent(
           ...armFields,
           intent: null,
           criteria: null,
-          suggestions: await hydrateSuggestions(entries, ctx.browsingLevel),
+          suggestions: await hydrateSuggestions(entries, ctx.browsingLevel, ctx.site),
           noneProbability: null,
           model: CHECKPOINT_MODEL,
           criteriaVersion: RESOURCE_INTENT_CRITERIA_VERSION,

@@ -85,9 +85,10 @@ var Endpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, En
 
 // ShadowEndpoints are the endpoints a shadow sample is compared for (their shadow-mode series are
 // seeded): every one but site search, whose Node implementation is deleted (DESIGN.md §20.3), so
-// nothing samples it and its shadow endpoint and handler are gone. as-posts (§20.1) and v1-models-id
-// (§20.7) are not sampled either and their shadow endpoints are not mounted, but they stay listed
-// (their series seeded at 0) because their shadow handlers remain for the golden tests.
+// nothing samples it and its shadow endpoint and handler are gone. as-posts (§20.1), v1-models-id
+// (§20.7) and v1-images (§20.5) are not sampled either and their shadow endpoints are not mounted, but
+// they stay listed (their series seeded at 0) because their shadow handlers remain for the golden and
+// port tests.
 var ShadowEndpoints = []string{EndpointAsPosts, EndpointV1Images, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointAssociated}
 
 // V1ImagesPath is the REST route the v1-images shadow describes.
@@ -226,6 +227,9 @@ type Server struct {
 	// Readiness answers the internal /readyz (the zero value is ready); Drain fails it at shutdown.
 	Readiness Readiness
 	Resolver  *auth.Resolver
+	// CallerLimit is the signed-in tRPC caller rate limit (FEED_GO_TRPC_CALLER_LIMIT, behind the app's
+	// trpc-caller-rate-limit flag; nil: none), on every public tRPC route (withCallerLimit).
+	CallerLimit *CallerLimit
 	// KeyThrottle is the failed-API-key-authentication throttle (behind the app's api-key-auth-throttle
 	// flag; nil: none), applied to every public request by PublicMux (withKeyThrottle).
 	KeyThrottle *auth.KeyThrottle
@@ -578,21 +582,44 @@ type Server struct {
 	// `generation-data-unconfigured` fallback. Not GenerationData: that is the login flag's gate
 	// (gendata.go).
 	GenerationDataRoute *generationdata.Deps
+	// GenerationDataServeAPIKey is FEED_GO_GENERATION_DATA_SERVE_API_KEY (default off; inert without
+	// ServeGenerationData): image.getGenerationData decides an API key as createContext and
+	// enforceTokenScope decide it (generationDataViewer), on the compute and on the refused-Origin path
+	// (bearerOrigin): a full-scope personal key is answered as the session it reads as, any other key
+	// holding MediaRead as its user with neither the owner's nor the moderator's view
+	// (generationdata.Request.KeyUser), a key without it gets the app's 403 FORBIDDEN
+	// (nodeanswer.GenerationDataKeyScope). Off, a full-scope personal key is the
+	// `generation-data-api-key` hand-back and any other the resolver's `bearer-scoped-key`.
+	GenerationDataServeAPIKey bool
+	// GenerationDataServeOAuthKey is FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY (default off; with
+	// GenerationDataServeAPIKey and the key-miss fill): a key the app never caches (an OAuth client's
+	// token, an `Access` token) is read from its primary row (auth.ResolveOptions.Uncacheable) and
+	// decided by keyScopeViewer; an admitted OAuth client's token is answered only with OAuthAudit set
+	// (its audit row written after the answer), else `generation-data-oauth-audit`. Off, the
+	// `bearer-key-uncacheable` hand-back.
+	GenerationDataServeOAuthKey bool
 	// ServeGenerationData is FEED_GO_SERVE_GENERATION_DATA (default off): compute
 	// `image.getGenerationData` on the public route. Off, every request there is the
 	// `generation-data-off` fallback (proxied to the Node app) before anything is computed or a serve
 	// slot taken.
 	ServeGenerationData bool
+	// GenerationDataServeSSR is FEED_GO_GENERATION_DATA_SERVE_SSR (default off): answer the SSR serve
+	// endpoint `/internal/serve/image.getGenerationData` (generationdata.go) from GenerationDataRoute.
+	// Off, every request there is the `generation-data-ssr-off` hand-back once the body is parsed, before
+	// any store is read or a serve slot taken. ServeGenerationData does not open it, nor it the public route.
+	GenerationDataServeSSR bool
 	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
 	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
 	HiddenPrefs *hiddenprefs.Deps
 	// HiddenPrefsServeSSR is FEED_GO_HIDDEN_PREFS_SERVE_SSR (default off): answer the SSR serve endpoint
 	// `/internal/serve/hiddenPreferences.getHidden`. Off, every request there is the
-	// `hidden-prefs-ssr-off` hand-back before anything is read or a serve slot taken.
+	// `hidden-prefs-ssr-off` hand-back once the body is parsed, before any store is read or a serve slot
+	// taken.
 	HiddenPrefsServeSSR bool
 	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer the SSR serve endpoint
 	// `/internal/serve/user.getCreator` (ssr_serve.go). Off, every request there is the
-	// `user-creator-ssr-off` hand-back before anything is read or a serve slot taken.
+	// `user-creator-ssr-off` hand-back once the body is parsed, before any store is read or a serve slot
+	// taken.
 	UserCreatorServeSSR bool
 	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
 	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
@@ -641,6 +668,17 @@ type Server struct {
 	// /api/v1/model-versions/{id}` (v1modelversions.go, mounted with V1Fallback); off, every request is
 	// the v1-model-versions-off fallback.
 	ServeV1ModelVersions bool
+	// V1ModelVersionsServeCredential is FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL (default off): the
+	// public model-versions route decides its caller as MixedAuthEndpoint does (v1ModelVersionsCaller:
+	// an API key or `?token=` through the list's key reading, a session cookie through Resolve) instead of
+	// handing back `bearer-token` / `v1-model-versions-session-cookie`, and decides a `poi` or Private
+	// version for that caller (the owner and a moderator see it, anyone else gets Node's 404) instead of
+	// `v1-model-versions-restricted`; a moderator reads unpublished versions (DESIGN.md §37.5).
+	V1ModelVersionsServeCredential bool
+	// V1ModelVersionsAnswerMethod is FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD (default off): a public
+	// model-versions request with a method other than GET is answered with MixedAuthEndpoint's preflight
+	// 200 or 405 (v1Method) instead of the `method` hand-back.
+	V1ModelVersionsAnswerMethod bool
 	// V1ModelsServeOrigin is FEED_GO_V1_MODELS_SERVE_ORIGIN (default off): a public `[id]` request with
 	// an Origin is answered with withBlockScope's CORS decided by BlockOrigins (DESIGN.md §16.8) instead
 	// of falling back (`v1-models-origin`). Off, it falls back as before the switch existed.
@@ -719,6 +757,15 @@ type Server struct {
 	// user, and a scoped key's user, whose 401 follows RestScopeEnforce. Off, the route behaves exactly
 	// as before it existed.
 	V1ModelsServeOwnList bool
+	// V1ModelsAnswerKeyOwnListNoSession is FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION (default
+	// off): on the PUBLIC `GET /api/v1/models` route, a query naming an own list from an API credential
+	// that stands for no session (a key with no ApiKey row decided as signed out, a banned user's full
+	// key, a token getSessionFromBearerToken answers with no session) is decided as the handler decides
+	// it with no user (noSessionOwnList): `favorites` or `hidden` named is its 401, `followed` alone the
+	// signed-out search; instead of handed back (`v1-models-key-own-list`). A credential that stands
+	// for a user (a scoped key, an OAuth client's key) is still handed back. Off, the route behaves
+	// exactly as before it existed.
+	V1ModelsAnswerKeyOwnListNoSession bool
 	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE (`off`, `report` or `enforce`), read only by
 	// V1ModelsServeOwnList's scoped-key decision and ServeV1ImagesKeyScope's.
 	RestScopeEnforce string
@@ -1009,6 +1056,9 @@ type Server struct {
 	computeV1ModelsFn func(context.Context, *http.Request) (*computed, error)
 	// computeV1ModelVersionsFn replaces the `GET /api/v1/model-versions/{id}` compute (tests only).
 	computeV1ModelVersionsFn func(context.Context, *http.Request) (*computed, error)
+	// serveModelVersionFn replaces the model-versions port (v1models.ServeModelVersion) behind the real
+	// request checks and caller decision (tests only).
+	serveModelVersionFn func(context.Context, *v1models.Deps, v1models.VersionRequest) (*v1models.VersionAnswer, error)
 	// computeAssociatedFn replaces computeAssociated (tests only).
 	computeAssociatedFn func(context.Context, *http.Request) (*computed, error)
 	// computeHomeBlockFn replaces computeHomeBlock (tests only).
@@ -1397,7 +1447,7 @@ func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*comp
 		return nil, err
 	}
 	out := &computed{value: ans.Value, trivial: ans.Trivial, viewerClass: feedViewerClass(user, crawler)}
-	if user == nil && !crawler {
+	if user == nil && !crawler && !ans.Uncacheable {
 		// createContext: cacheable without a session user (a banned user still has one) and without a
 		// verified crawler.
 		out.ttl = &trpc.SignedOutTTL
@@ -2137,7 +2187,7 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, a := withOAuthAudit(r.Context())
 		sw := &statusWriter{ResponseWriter: w}
 		s.serve(sw, r.WithContext(ctx), EndpointInfinite, ProcedureInfinite, off, fn)
-		s.writeOAuthAudit(ctx, a, sw)
+		s.writeOAuthAudit(ctx, a, sw, EndpointInfinite, ProcedureInfinite)
 		return
 	}
 	s.serve(w, r, EndpointInfinite, ProcedureInfinite, off, fn)
@@ -2147,10 +2197,11 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 // session: the key is resolved first (inside the serve slot and the budget), the answer kept on the
 // context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback. A key that
 // is not a full-scope personal key (`bearer-scoped-key`) still stands for a session, so the app admits
-// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths and on model.getAll with
-// GetAllServeCredential (keyScopePaths), fn runs with that answer kept and keyScopeViewer decides it
-// there, as on an allowed Origin; otherwise on image.getInfinite it is handed back naming this path
-// (`origin`), and on every other endpoint it is handed back unchanged.
+// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths, on model.getAll with
+// GetAllServeCredential and on image.getGenerationData with GenerationDataServeAPIKey (keyScopePaths),
+// fn runs with that answer kept and keyScopeViewer decides it there, as on an allowed Origin; otherwise
+// on image.getInfinite it is handed back naming this path (`origin`), and on every other endpoint it is
+// handed back unchanged.
 func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		user, err := s.keyResolve(ctx, r, endpoint)
@@ -2326,13 +2377,18 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 	if reason == "" {
 		reason = HandbackReasonError
 	}
+	off := s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason)
+	// A call refused by the caller rate limit is answered here with the app's own refusal (caller_limit.go).
+	if s.writeCallerLimited(w, r, off) {
+		return
+	}
 	if s.EvalMode {
 		w.Header().Set(ServedByHeader, ServedByNode)
 		w.Header().Set(HandbackReasonHeader, reason)
 		w.WriteHeader(HandbackStatus)
 		return
 	}
-	if s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason) {
+	if off {
 		writeHandBackOff(w, r, endpoint, reason)
 		return
 	}
@@ -2342,6 +2398,8 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 	}
 	// The app answers it, and counts a failed API key itself (key_throttle.go).
 	auth.MarkHandedBack(r.Context())
+	// The app counts it against the caller rate limit itself: what this service counted is taken back.
+	callerRequestOf(r.Context()).handedBack(r.Context())
 	s.proxyVia(upstream, w, r, endpoint)
 }
 

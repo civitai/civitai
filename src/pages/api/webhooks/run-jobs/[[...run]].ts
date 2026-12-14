@@ -126,11 +126,6 @@ import { handleAuctions } from '~/server/jobs/handle-auctions';
 // import { refreshImageGenerationCoverage } from '~/server/jobs/refresh-image-generation-coverage';
 import { cdnAccessReconcile, cdnAccessSync } from '~/server/jobs/cdn-access-sync';
 import { siteStatusPoll } from '~/server/jobs/site-status-poll';
-import {
-  featurePagesMirror,
-  featurePagesReconcile,
-  featurePagesSweep,
-} from '~/server/jobs/feature-pages-mirror';
 import { missedNotificationDigest } from '~/server/jobs/missed-notification-digest';
 import { idempotencyKeyPurge } from '~/server/jobs/idempotency-key-purge';
 import { searchUploadAlertPurge } from '~/server/jobs/search-upload-alert-purge';
@@ -242,6 +237,7 @@ import { crucibleEntryAcceptedJob } from '~/server/jobs/crucible-entry-accepted'
 import { crucibleThemeReviewJob } from '~/server/jobs/crucible-theme-review';
 import { crucibleStartingImageReviewJob } from '~/server/jobs/crucible-starting-image-review';
 import { prizeAutoPayJob } from '~/server/jobs/prize-autopay';
+import { quantShareSweepJob } from '~/server/jobs/quant-share-sweep';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { createLogger } from '~/utils/logging';
 import { booleanString } from '~/utils/zod-helpers';
@@ -278,9 +274,6 @@ export const jobs: Job[] = [
   cdnAccessSync,
   cdnAccessReconcile,
   siteStatusPoll,
-  featurePagesMirror,
-  featurePagesSweep,
-  featurePagesReconcile,
   missedNotificationDigest,
   idempotencyKeyPurge,
   searchUploadAlertPurge,
@@ -472,6 +465,7 @@ export const jobs: Job[] = [
   crucibleThemeReviewJob,
   crucibleStartingImageReviewJob,
   prizeAutoPayJob,
+  quantShareSweepJob,
   pushSubscriptionCleanupJob,
 ];
 

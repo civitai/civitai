@@ -88,6 +88,13 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
     // The image cards' own background is their reaction box: the picture covers the rest.
     reactions &&
       `[data-profile-content] [data-images-card]{background-color:${reactions}!important}`,
+    // In a framed card the frame's own background, not the page, is what sits behind the box, and a
+    // textured frame there makes the counts unreadable. Those keep the theme's panel opaque.
+    reactions &&
+      `[data-profile-content] [data-padded-frame] > [data-images-card]{background-color:${profileCardBackground(
+        themePanel[scheme],
+        100
+      )}!important}`,
     // Wider gutters so the background frames the content. Panels take no backdrop-filter: on a
     // composited panel, Chrome re-rasterises its cards half a pixel off, so they visibly shake.
     background && '[data-profile-content]{padding-left:24px;padding-right:24px}',

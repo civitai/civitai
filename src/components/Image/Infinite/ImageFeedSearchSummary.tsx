@@ -48,6 +48,7 @@ export const SEARCH_UPLOAD_ERROR_MESSAGES: Record<
   busy: 'A search is already running, or you have reached a limit. Try again shortly.',
   expired: 'This upload has expired. Drop the image again to search with it.',
   unavailable: 'Search by image isn’t answering right now. Try again later.',
+  'check-failed': 'We couldn’t check this image. Please try again.',
 };
 
 const isEmptyFilter = (value: unknown) =>

@@ -489,6 +489,36 @@ func TestLoadCommentSectionServeOwnerViewDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_COMMENT_SECTION_SERVE_POST and FEED_GO_COMMENT_SECTION_SERVE_ARTICLE are each off unless set
+// to a true value (DESIGN.md §24.3), and independent of each other and of the route's own switch.
+func TestLoadCommentSectionServePostArticleDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_COMMENT_SECTION", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_COMMENT_SECTION_SERVE_POST", in)
+		t.Setenv("FEED_GO_COMMENT_SECTION_SERVE_ARTICLE", "")
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.CommentSectionServePost != want || c.CommentSectionServeArticle || !c.ServeCommentSection {
+			t.Errorf("FEED_GO_COMMENT_SECTION_SERVE_POST=%q -> post %v article %v route %v, want post %v, article off, route on",
+				in, c.CommentSectionServePost, c.CommentSectionServeArticle, c.ServeCommentSection, want)
+		}
+		t.Setenv("FEED_GO_COMMENT_SECTION_SERVE_POST", "")
+		t.Setenv("FEED_GO_COMMENT_SECTION_SERVE_ARTICLE", in)
+		if c, err = Load(); err != nil {
+			t.Fatal(err)
+		}
+		if c.CommentSectionServeArticle != want || c.CommentSectionServePost || !c.ServeCommentSection {
+			t.Errorf("FEED_GO_COMMENT_SECTION_SERVE_ARTICLE=%q -> article %v post %v route %v, want article %v, post off, route on",
+				in, c.CommentSectionServeArticle, c.CommentSectionServePost, c.ServeCommentSection, want)
+		}
+	}
+}
+
 // FEED_GO_SERVE_USER_CREATOR is off unless set to a true value (DESIGN.md §26).
 func TestLoadServeUserCreatorDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -522,6 +552,37 @@ func TestLoadUserCreatorServeSSRDefaultsOff(t *testing.T) {
 		if c.UserCreatorServeSSR != want {
 			t.Errorf("FEED_GO_USER_CREATOR_SERVE_SSR=%q -> %v, want %v", in, c.UserCreatorServeSSR, want)
 		}
+	}
+}
+
+// FEED_GO_USER_CREATOR_SERVE_CACHE_MISS and FEED_GO_USER_CREATOR_SERVE_USERNAME are each off unless set
+// to a true value, and apart from each other and from the route's own switches.
+func TestLoadUserCreatorFillSwitchesDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_USER_CREATOR", "true")
+	t.Setenv("FEED_GO_USER_CREATOR_SERVE_SSR", "true")
+	for _, sw := range []struct {
+		env, other string
+		get        func(*Config) bool
+	}{
+		{"FEED_GO_USER_CREATOR_SERVE_CACHE_MISS", "FEED_GO_USER_CREATOR_SERVE_USERNAME", func(c *Config) bool { return c.UserCreatorServeCacheMiss }},
+		{"FEED_GO_USER_CREATOR_SERVE_USERNAME", "FEED_GO_USER_CREATOR_SERVE_CACHE_MISS", func(c *Config) bool { return c.UserCreatorServeUsername }},
+	} {
+		t.Setenv(sw.other, "true")
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			t.Setenv(sw.env, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := sw.get(c); got != want {
+				t.Errorf("%s=%q -> %v, want %v", sw.env, in, got, want)
+			}
+		}
+		t.Setenv(sw.env, "")
+		t.Setenv(sw.other, "")
 	}
 }
 
@@ -560,6 +621,42 @@ func TestLoadHiddenPrefsFieldMissWriteBack(t *testing.T) {
 	t.Setenv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", "true")
 	if c, err := Load(); err != nil || !c.HiddenPrefsFieldMissWriteBack {
 		t.Fatalf("both on: err %v", err)
+	}
+}
+
+// FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS and FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS are
+// off by default, and each is refused without the hidden-preferences write-back (the fill never runs
+// alone): on its own, with the fill but not the write-back, and loaded with both.
+func TestLoadRemixGalleryServePrefsMiss(t *testing.T) {
+	for _, sw := range []struct {
+		env string
+		got func(*Config) bool
+	}{
+		{"FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS", func(c *Config) bool { return c.RemixCardsServePrefsMiss }},
+		{"FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS", func(c *Config) bool { return c.RemixVisibilityServePrefsMiss }},
+	} {
+		t.Run(sw.env, func(t *testing.T) {
+			for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+				t.Setenv(k, "x://"+k)
+			}
+			c, err := Load()
+			if err != nil || sw.got(c) {
+				t.Fatalf("default: err %v; want loaded, off", err)
+			}
+			t.Setenv(sw.env, "true")
+			want := sw.env + " is on without FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK"
+			if _, err := Load(); err == nil || err.Error() != want {
+				t.Fatalf("alone: err %v, want %q", err, want)
+			}
+			t.Setenv("FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", "true")
+			if _, err := Load(); err == nil || err.Error() != want {
+				t.Fatalf("with the fill, no write-back: err %v, want %q", err, want)
+			}
+			t.Setenv("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", "true")
+			if c, err := Load(); err != nil || !sw.got(c) {
+				t.Fatalf("with the write-back: err %v; want loaded, on", err)
+			}
+		})
 	}
 }
 
@@ -731,6 +828,47 @@ func TestLoadGenerationDataComfyDefaultsOff(t *testing.T) {
 		}
 		if c.GenerationDataComfy != want {
 			t.Errorf("FEED_GO_GENERATION_DATA_COMFY=%q -> %v, want %v", in, c.GenerationDataComfy, want)
+		}
+	}
+}
+
+// FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED is off unless set to a true value (DESIGN.md §36).
+func TestLoadGenerationDataServeMediaCappedDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GenerationDataServeMediaCapped != want {
+			t.Errorf("FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED=%q -> %v, want %v", in, c.GenerationDataServeMediaCapped, want)
+		}
+	}
+}
+
+// FEED_GO_GENERATION_DATA_SERVE_API_KEY and FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY are each off unless
+// set to a true value, and neither reads the other's variable (DESIGN.md §36.5).
+func TestLoadGenerationDataServeAPIKeyDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for _, name := range []string{"FEED_GO_GENERATION_DATA_SERVE_API_KEY", "FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY"} {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			t.Setenv("FEED_GO_GENERATION_DATA_SERVE_API_KEY", "")
+			t.Setenv("FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", "")
+			t.Setenv(name, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, oauth := c.GenerationDataServeAPIKey, c.GenerationDataServeOAuthKey
+			wantKey, wantOAuth := name == "FEED_GO_GENERATION_DATA_SERVE_API_KEY" && want, name == "FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY" && want
+			if key != wantKey || oauth != wantOAuth {
+				t.Errorf("%s=%q -> api key %v, oauth key %v; want %v, %v", name, in, key, oauth, wantKey, wantOAuth)
+			}
 		}
 	}
 }
@@ -2697,6 +2835,28 @@ func TestLoadFeedHydrateEmptySwitches(t *testing.T) {
 		}
 		if got := read(c); got != want {
 			t.Errorf("%q on: %v, want %v", env, got, want)
+		}
+	}
+}
+
+// FEED_GO_GENERATION_DATA_SERVE_SSR is off unless set to a true value, and apart from the public route's
+// FEED_GO_SERVE_GENERATION_DATA (DESIGN.md §36.6).
+func TestLoadGenerationDataServeSSRDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_SERVE_GENERATION_DATA", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GENERATION_DATA_SERVE_SSR", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GenerationDataServeSSR != want {
+			t.Errorf("FEED_GO_GENERATION_DATA_SERVE_SSR=%q -> %v, want %v", in, c.GenerationDataServeSSR, want)
+		}
+		if !c.ServeGenerationData {
+			t.Errorf("FEED_GO_GENERATION_DATA_SERVE_SSR=%q turned the public route's switch off", in)
 		}
 	}
 }

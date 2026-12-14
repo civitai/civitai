@@ -165,6 +165,46 @@ describe('POST /api/auth/switch', () => {
   });
 });
 
+describe('POST /api/auth/switch — the hub follows', () => {
+  const switched = (host: string, returnPath?: string) =>
+    call(switchHandler, {
+      headers: { origin: `https://${host}`, host, ...JSON_TYPE },
+      body: { userId: 2, ...(returnPath !== undefined && { returnPath }) },
+    });
+
+  it('on civitai.com, sends the browser through the hub with the ticket and back to the page', async () => {
+    h.switch.mockResolvedValueOnce({ token: 'switched', followTicket: 'tk_1' } as never);
+
+    const res = await switched('civitai.com', '/models/1?tab=gallery');
+
+    expect(res.status).toBe(200);
+    const next = new URL((res.body as { next: string }).next);
+    expect(next.origin + next.pathname).toBe('https://auth.civitai.com/switch/follow');
+    expect(next.searchParams.get('t')).toBe('tk_1');
+    expect(next.searchParams.get('returnUrl')).toBe('https://civitai.com/models/1?tab=gallery');
+  });
+
+  it('returns to the home page for a return path off the site', async () => {
+    h.switch.mockResolvedValueOnce({ token: 'switched', followTicket: 'tk_1' } as never);
+    const res = await switched('civitai.com', '//other.example/x');
+    const next = new URL((res.body as { next: string }).next);
+    expect(next.searchParams.get('returnUrl')).toBe('https://civitai.com/');
+  });
+
+  it('on civitai.red, finishes as before even if a ticket came back', async () => {
+    h.switch.mockResolvedValueOnce({ token: 'switched', followTicket: 'tk_1' } as never);
+    const res = await switched('civitai.red', '/models/1');
+    expect(res.status).toBe(200);
+    expect((res.body as { next?: string }).next).toBeUndefined();
+  });
+
+  it('finishes as before when the hub gives no ticket', async () => {
+    const res = await switched('civitai.com', '/models/1');
+    expect(res.status).toBe(200);
+    expect((res.body as { next?: string }).next).toBeUndefined();
+  });
+});
+
 describe('/api/auth/impersonate', () => {
   it('refuses a start from another origin', async () => {
     const res = await call(impersonateHandler, {

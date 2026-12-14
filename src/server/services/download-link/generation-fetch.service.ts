@@ -4,7 +4,7 @@ import { componentFileTypes } from '~/server/common/constants';
 import { EntityAccessPermission } from '~/server/common/enums';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { hasEntityAccess } from '~/server/services/common.service';
-import { getDownloadFilename } from '~/server/services/file.service';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { readModelVersionForFileViaKysely } from '~/server/services/hot-reads-5.reads';
 import { readDownloadFilesViaKysely } from '~/server/services/hot-reads-6.reads';
 import {
@@ -24,7 +24,9 @@ import {
   isVersionPublished,
   isVersionWeightsLocked,
 } from '~/server/utils/model-version-gates';
+import { apiModelFaceSite } from '~/shared/utils/model-sfw-face';
 import { Availability, ModelStatus, ModelUsageControl } from '~/shared/utils/prisma/enums';
+import { servedModelFileName } from '~/utils/model-file-naming';
 
 /**
  * Whose access a download link carries. Always built field by field, never spread from a loaded
@@ -137,6 +139,7 @@ export async function checkGenerationFetch({
   principal,
   selectors = {},
   cacheReads = false,
+  showSfwFace,
 }: {
   modelVersionId: number;
   fileId?: number;
@@ -148,6 +151,8 @@ export async function checkGenerationFetch({
    * `gateReads`). Other mints read fresh.
    */
   cacheReads?: boolean;
+  /** Names the file under the model's .com face (`downloadNameShowsSfwFace`); omitted, stored. */
+  showSfwFace?: boolean;
 }): Promise<GenerationFetchResult> {
   const { kyselyRead } = await loadKyselyDb();
   const read = <T>(key: string, fn: () => Promise<T>) =>
@@ -262,18 +267,28 @@ export async function checkGenerationFetch({
   const versionFiles = await read('files', () =>
     readDownloadFilesViaKysely(kyselyRead, { modelVersionId })
   );
+  const served =
+    showSfwFace === undefined
+      ? { models: new Map<number, string>() }
+      : await read(`faces:${showSfwFace}`, () =>
+          getServedModelNames([version.model.id], apiModelFaceSite(showSfwFace), showSfwFace)
+        );
   return {
     ok: true,
     modelId: version.model.id,
     modelVersionId: version.id,
     fileId: file.id,
     fileUrl: file.url,
-    fileName: getDownloadFilename({
-      model: version.model,
-      modelVersion: version,
-      file,
-      versionFiles,
-    }),
+    fileName: servedModelFileName(
+      {
+        modelId: version.model.id,
+        model: version.model,
+        modelVersion: version,
+        file,
+        versionFiles,
+      },
+      served
+    ),
     sizeKB: file.sizeKB,
     nsfw: version.model.nsfw,
     inEarlyAccess,

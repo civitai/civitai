@@ -20,7 +20,8 @@
     },
     "hiddenPrefs": {
       "key": "packed:user:635:hidden-prefs",
-      "fields": {}
+      "fields": {},
+      "fills": []
     }
   },
   "blockedBy": null,

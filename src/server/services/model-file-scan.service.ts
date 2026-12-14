@@ -59,9 +59,10 @@ import {
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { PUBLIC_MODEL_STATUSES } from '~/server/services/text-scan/public-content';
 import {
+  extractionFailedTooOften,
   submitTrainingDataScanSafe,
   TRAINING_DATA_BLOB_SCAN,
-  HEAL_OP,
+  TRAINING_DATA_EXTRACTION_GAVE_UP,
   trainingDataObjectUnchanged,
   uncountUnconfirmedResubmit,
 } from '~/server/services/training-data-scan.service';
@@ -1263,7 +1264,23 @@ async function handleScanWorkflow(event: WorkflowEvent) {
           TRAINING_DATA_MAX_RATED_ENTRIES
         )
       );
-    const result = readNothing ? ScanResultCode.Error : unproven ? ScanResultCode.Pending : derived;
+    // The archive listing is what proves every entry was scanned; a zip whose listing keeps failing
+    // gives up as Error instead of waiting Pending for the self-heal.
+    const listingFailed = unproven && !!extraction && !finished(extraction);
+    const listingGaveUp =
+      listingFailed &&
+      !!trainingDataUrl &&
+      (await extractionFailedTooOften({
+        fileId,
+        url: trainingDataUrl,
+        workflowId: event.workflowId,
+      }));
+    const result =
+      readNothing || listingGaveUp
+        ? ScanResultCode.Error
+        : unproven
+        ? ScanResultCode.Pending
+        : derived;
     // Logged at once, not only at the self-heal's give-up.
     if (unproven)
       logToAxiom(
@@ -1272,6 +1289,8 @@ async function handleScanWorkflow(event: WorkflowEvent) {
           name: 'training-data-scan-unproven',
           fileId,
           workflowId: event.workflowId,
+          listingFailed,
+          gaveUp: listingGaveUp,
         },
         'webhooks'
       );
@@ -1279,6 +1298,8 @@ async function handleScanWorkflow(event: WorkflowEvent) {
       result,
       message: readNothing
         ? 'The virus scan read no files'
+        : listingGaveUp
+        ? TRAINING_DATA_EXTRACTION_GAVE_UP
         : result !== ScanResultCode.Success
         ? clamScan.output.output ?? null
         : null,
@@ -1310,11 +1331,12 @@ async function handleScanWorkflow(event: WorkflowEvent) {
           scanRequestedAt: new Date(),
         },
       });
-      if (reset && data.metadata?.op === HEAL_OP)
+      if (reset)
         await uncountUnconfirmedResubmit({
           fileId,
           url: trainingDataUrl,
           workflowId: event.workflowId,
+          op: data.metadata?.op,
         });
       logToAxiom(
         {

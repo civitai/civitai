@@ -225,6 +225,7 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   GenerationSizePreset: { subject: ['userId'] },
   WildcardSet: { subject: ['ownerUserId'] },
   Model3D: { subject: ['userId'], staff: ['deletedBy'] },
+  QuantShare: { subject: ['userId'], staff: ['removedBy'] },
   Model3DEngagement: { subject: ['userId'] },
   Model3DReview: { subject: ['userId'] },
   Model3DMetric: { subject: ['userId'] },

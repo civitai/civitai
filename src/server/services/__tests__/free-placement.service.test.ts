@@ -607,7 +607,8 @@ describe('the advisory locks have exactly one call site', () => {
   // creator-cash-withdrawal-…, bounty-k-…; or of a key naming a charge's legs together:
   // crucible-create-k-…) around the record of a charge and any refund after a failed record;
   // the Buzz charge itself runs outside. Taken first in its transaction; the only other advisory
-  // lock ever taken under it is the creator lock above, so there is no cycle. Row locks taken under
+  // locks ever taken under it are the creator lock above and the Tree Farm private-plant lock
+  // (0x74ee0012), neither of whose holders then takes a charge-key lock, so there is no cycle. Row locks taken under
   // it (the appealed Image, the entered Crucible, a new crucible's own unpaid row, a new bounty's
   // rows and the Tag rows it connects or creates) cannot close one either: only a charge-key
   // transaction waits on this lock, and it takes it before any row. A keyed cash withdrawal only
@@ -656,6 +657,9 @@ describe('the advisory locks have exactly one call site', () => {
   const ALLOWED = [
     // Tree Farm: its own lock classes (0x74ee0010/11), each taken first in its transaction.
     'events/tree-farm/line.service.ts',
+    // Tree Farm private plant (0x74ee0012, per sponsor): first in a free plant's transaction; in a paid
+    // plant, taken under buzz-charge-lock's key lock. No holder of it then takes that key lock.
+    'events/tree-farm/private-tree.service.ts',
     'events/tree-farm/tree-farm.service.ts',
     'metrics/model-image-count.ts',
     'services/access-token.service.ts',

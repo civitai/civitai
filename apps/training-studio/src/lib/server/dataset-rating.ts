@@ -13,8 +13,9 @@ import {
   RATER_MODEL,
   type DatasetRating,
   type StoredRating,
+  type SubmitRating,
 } from '$lib/dataset-rating';
-import { extOfAir, mediaOfExt } from '$lib/media';
+import { isImageAir } from '$lib/media';
 import type { OrchestratorClient } from '$lib/orchestrator-core';
 import type { MatureCount } from '$lib/train-core';
 
@@ -219,10 +220,7 @@ type RateResult =
 const BLOB_ID = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9]+)?$/;
 
 /** Only an image extension the uploader accepts; a key with no extension says nothing about its media. */
-export const isRateableKey = (blobId: string): boolean => {
-  const ext = extOfAir(blobId);
-  return ext !== undefined && mediaOfExt(ext) === 'image';
-};
+export const isRateableKey = isImageAir;
 
 /** Who a rating is for: the user's orchestrator client, their session cookie for the main app, and
  *  their mature level, which keys the cache (the main app reads the same flag for its verdict). */
@@ -441,6 +439,7 @@ interface WarmRequest {
   blobKeys: string[];
   cookie: string;
   deadlineMs: number;
+  datasetRef?: string;
 }
 
 /** Per user per pod: the running job, whether it is the one rerun, and the latest request that came in
@@ -460,12 +459,13 @@ export function warmDatasetRating(
   matureLevel: number,
   blobKeys: string[],
   cookie: string | null,
-  deadlineMs: number = DATASET_RATING_DEADLINE_MS
+  deadlineMs: number = DATASET_RATING_DEADLINE_MS,
+  datasetRef?: string
 ): void {
   // No session to call the main app with (the dev-login preview): nothing is rated.
   if (cookie === null || !blobKeys.some(isRateableKey)) return;
   if (Date.now() < globalPauseUntil) return;
-  const request = { token, matureLevel, blobKeys, cookie, deadlineMs };
+  const request = { token, matureLevel, blobKeys, cookie, deadlineMs, datasetRef };
   const active = activeJobs.get(userId);
   if (active) {
     if (!active.rerun) active.next = request;
@@ -480,7 +480,7 @@ function startJob(
   rerun: boolean,
   continuation = false
 ): void {
-  const { token, matureLevel, blobKeys, cookie, deadlineMs } = request;
+  const { token, matureLevel, blobKeys, cookie, deadlineMs, datasetRef } = request;
   const images = blobKeys.filter(isRateableKey);
   // A continuation keeps a call that comes in while it runs, so newer images are not dropped.
   const entry: { rerun: boolean; next?: WarmRequest } = { rerun: rerun && !continuation };
@@ -533,6 +533,7 @@ function startJob(
           rateLimited: summary.rateLimited,
           deadlineHit: summary.deadlineHit,
           overDailyCap: unsent.length - granted,
+          ...(datasetRef ? { datasetRef } : {}),
         },
       });
     })
@@ -552,8 +553,12 @@ function startJob(
     });
 }
 
-/** The submit's count under the v2 rating: counts only. */
-export function logSubmitMatureCount(userId: number, count: MatureCount): void {
+/** The submit's count under the v2 rating: counts only, and where Review's rating stood at Start. */
+export function logSubmitMatureCount(
+  userId: number,
+  count: MatureCount,
+  { datasetRef, rating }: { datasetRef?: string; rating?: SubmitRating } = {}
+): void {
   void logToAxiom({
     name: 'training-studio-dataset-rating',
     type: 'info',
@@ -568,6 +573,10 @@ export function logSubmitMatureCount(userId: number, count: MatureCount): void {
       unrated: count.unratedKeys.length,
       v2NotMatureUploadMature: count.v2NotMatureUploadMature,
       v2MatureUploadNotMature: count.v2MatureUploadNotMature,
+      ...(datasetRef ? { datasetRef } : {}),
+      ...(rating
+        ? { reviewRating: rating.state, startNow: rating.startNow, reviewUnrated: rating.unrated }
+        : {}),
     },
   });
 }

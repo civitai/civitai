@@ -97,6 +97,7 @@ export function StickerPlacementOverlay({
   artworkWidth = 512,
   treatment = STILL_STICKER_TREATMENT,
   surface = 'detail',
+  liftOnLayer = false,
   stagger = false,
   armed = false,
   paced = true,
@@ -166,6 +167,12 @@ export function StickerPlacementOverlay({
    * detail treatment.
    */
   surface?: StickerSurface;
+  /**
+   * Draw the Lift shadow once on the whole layer instead of on each sticker:
+   * a drop-shadow is a filter pass per element, which a sticker-heavy card pays
+   * on every scroll frame. It differs only where stickers overlap.
+   */
+  liftOnLayer?: boolean;
   /**
    * Reveal the stickers one at a time, oldest first, instead of all at once.
    *
@@ -255,7 +262,11 @@ export function StickerPlacementOverlay({
   >({});
 
   const measureBox = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
+    if (!node) {
+      boxObserver.current?.disconnect();
+      boxObserver.current = null;
+      return;
+    }
     const read = () =>
       setControlBox((current) =>
         current.width === node.offsetWidth && current.height === node.offsetHeight
@@ -380,6 +391,15 @@ export function StickerPlacementOverlay({
     if (!armed) setReplayed(false);
   }, [armed]);
 
+  const anyPending = placements.some((placement) => placement.isPending);
+  const lift = resolveTreatment({ treatment, surface, isPending: false });
+  // Not while anything is pending: a pending sticker draws with no treatment, and a shadow on the
+  // whole layer would lift it, its outline and its mark with everything else.
+  const layerFilter =
+    liftOnLayer && lift.key === 'lift' && !anyPending
+      ? lift.imageStyle?.[surface]?.filter
+      : undefined;
+
   const answering =
     interactive &&
     viewerId != null &&
@@ -488,8 +508,11 @@ export function StickerPlacementOverlay({
           the z-index it had before this change, and the ordering inside it is
           purely internal. */}
       <div
-        ref={measureBox}
+        // Only a pending placement draws anything against the box (marks, the owner's
+        // controls, the bar). The read forces a layout mid-commit, once per card on a feed.
+        ref={anyPending ? measureBox : undefined}
         className={clsx('pointer-events-none absolute inset-0 isolate overflow-hidden', className)}
+        style={layerFilter ? { filter: layerFilter } : undefined}
       >
         {visible.map((placement, index) => {
           const art = artwork.get(placement.data.cosmeticId);
@@ -597,7 +620,7 @@ export function StickerPlacementOverlay({
                 width: '100%',
                 height: 'auto',
                 display: 'block',
-                ...dressed.imageStyle?.[surface],
+                ...(layerFilter ? null : dressed.imageStyle?.[surface]),
                 ...appearance,
               }}
             />
