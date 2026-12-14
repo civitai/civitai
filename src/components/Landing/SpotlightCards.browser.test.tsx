@@ -1,11 +1,13 @@
 import '@mantine/core/styles.layer.css';
 import '~/styles/globals.css';
-import { beforeEach, describe, expect, test } from 'vitest';
-import { page } from 'vitest/browser';
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { cdp, page } from 'vitest/browser';
 import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 
 import { renderWithProviders } from '../../../test/component-setup';
 import { SpotlightCards, SpotlightCardsView } from '~/components/Landing/SpotlightCards';
+import { SPOTLIGHT_ADVANCE_MS } from '~/components/Landing/SpotlightLayout';
 import { Context, createContentSettingsStore } from '~/providers/BrowserSettingsProvider';
 
 const card = (id: number, overrides: Partial<SpotlightCardItem> = {}): SpotlightCardItem => ({
@@ -39,8 +41,23 @@ const withSettings = (ui: React.ReactElement) => (
 const hero = () => document.querySelector('[data-testid="spotlight-hero"]') as HTMLElement;
 const heroTitle = () => hero().querySelector('h3')?.textContent ?? null;
 
+type Cdp = { send: (method: string, params?: object) => Promise<unknown> };
+const client = () => cdp() as unknown as Cdp;
+const tick = (ms = SPOTLIGHT_ADVANCE_MS) =>
+  act(async () => {
+    vi.advanceTimersByTime(ms);
+  });
+
 beforeEach(async () => {
   await page.viewport(1440, 900);
+  // The stage pauses for good on pointerenter, and a pointer another test left where it renders would
+  // pause it. Park it in a corner the stage misses.
+  await client().send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 899 });
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await client().send('Emulation.setEmulatedMedia', { features: [] });
 });
 
 const counter = () => page.getByText(/^\d+ \/ \d+$/);
@@ -197,6 +214,54 @@ describe('SpotlightCards (the Stage)', () => {
 
     await page.getByRole('button', { name: 'Next featured' }).click();
     await expect.poll(panelColor).toBe('teal');
+  });
+
+  test.each([
+    ['on desktop', 1440, 900, 'Next featured'],
+    ['on a phone', 390, 844, 'Show Card 3'],
+  ])(
+    '%s the stage advances on the timer, wraps, and stops once a control is used',
+    async (_, width, height, control) => {
+      await page.viewport(width, height);
+      await client().send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: 1,
+        y: height - 1,
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      await renderWithProviders(
+        withSettings(<SpotlightCards items={[card(1), card(2), card(3)]} />)
+      );
+      await act(async () => undefined);
+      expect(heroTitle()).toBe('Card 1');
+
+      await tick();
+      expect(heroTitle()).toBe('Card 2');
+      await tick();
+      expect(heroTitle()).toBe('Card 3');
+      await tick();
+      expect(heroTitle()).toBe('Card 1');
+
+      const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${control}"]`);
+      await act(async () => button?.click());
+      const chosen = heroTitle();
+      expect(chosen).not.toBe('Card 1');
+
+      await tick(SPOTLIGHT_ADVANCE_MS * 3);
+      expect(heroTitle()).toBe(chosen);
+    }
+  );
+
+  test('does not advance under prefers-reduced-motion', async () => {
+    await client().send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await renderWithProviders(withSettings(<SpotlightCards items={[card(1), card(2)]} />));
+    await act(async () => undefined);
+
+    await tick(SPOTLIGHT_ADVANCE_MS * 2);
+    expect(heroTitle()).toBe('Card 1');
   });
 
   test('on a phone the stage stacks, with no arrows, and the strip still jumps', async () => {

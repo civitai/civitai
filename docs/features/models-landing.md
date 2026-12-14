@@ -74,10 +74,11 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   wider screens, which give the rest of their room to the words), each one fixed portrait shape smaller than the cover, under an "n / N" counter and
   previous/next arrows. The cards are a queue: next brings the first upcoming card on stage and sends
   the current one to the back, and an upcoming card jumps to itself. Where none fits, a thumbnail
-  strip with the counter and arrows takes their place. It moves only on a click.
+  strip with the counter and arrows takes their place.
 - Below `md` (phones and tablets) the Stage stacks: a 16:9 cover, the words, full-width buttons and
-  the thumbnail strip. It advances every 6 s, stops for good at the first interaction, and never
-  advances under `prefers-reduced-motion`.
+  the thumbnail strip.
+- On every screen the Stage advances every 6 s, stops for good at the first interaction (a touch,
+  hover, focus or a card chosen by hand), and never advances under `prefers-reduced-motion`.
 - The first spotlight's `LandingSpotlight` table (rows featuring a model or song) is retired: no
   code reads or writes it. A hand-applied migration copied its rows into cards; a row goes live there
   only if it passed v1's checks on its model, version, article or song at the time, as cards do not

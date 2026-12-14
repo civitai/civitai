@@ -39,8 +39,8 @@ function tilesThatFit(stageWidth: number, coverWidth: number, gap: number) {
  * right ("Up next"), as many as fit. The cards are a queue: next brings the first upcoming card on
  * stage and sends the current one to the back, previous reverses it, and an upcoming card jumps to
  * itself. Where none fits (narrow screens, phones) a thumbnail strip steps through the cards instead.
- * Below `md` the stage stacks and auto-advances until touched, hovered or focused; at `md` and up it
- * moves only on a click. The panel's colour fades between cards.
+ * Below `md` the stage stacks. On every screen it advances on its own until touched, hovered, focused
+ * or stepped by hand. The panel's colour fades between cards.
  *
  * Render props return elements (not hook calls): `cover` fills a square (or, on phones, 16:9) frame,
  * `words` is the badges, title and hook, `actions` the buttons, `tile` an upcoming card's content,
@@ -76,7 +76,7 @@ export function SpotlightLayout({
   });
   const count = items.length;
 
-  const autoAdvance = isCompact && !paused && !reducedMotion && count > 1;
+  const autoAdvance = !paused && !reducedMotion && count > 1;
   useEffect(() => {
     if (!autoAdvance) return;
     const timeout = setTimeout(
@@ -91,7 +91,11 @@ export function SpotlightLayout({
   const active = selected < count ? selected : 0;
   const card = items[active];
   const pause = () => setPaused(true);
-  const go = (index: number) => setSelected(((index % count) + count) % count);
+  // Choosing a card hands the stage to the visitor: it stops advancing on its own.
+  const go = (index: number) => {
+    pause();
+    setSelected(((index % count) + count) % count);
+  };
   const colors = [...new Set(items.map((item) => item.color))];
   // The queue after the active card: what the upcoming cards show and what next brings on stage.
   const shown = isCompact ? 0 : Math.min(room.fit, count - 1, MAX_TILES);
