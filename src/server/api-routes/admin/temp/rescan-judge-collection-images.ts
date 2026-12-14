@@ -54,7 +54,7 @@ const idFilter = (ids?: number[]) =>
 
 /**
  * The ids of the posts in judge-rated collections. The reads start from these, so Postgres walks
- * `Post_collectionId_idx` and `Image_postId_idx` rather than every image; the rows are the ones
+ * the `Post.collectionId` and `Image.postId` indexes rather than every image; the rows are the ones
  * `inJudgeCollection` matches.
  */
 async function judgeCollectionPostIds() {
