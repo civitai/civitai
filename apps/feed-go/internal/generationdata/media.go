@@ -73,9 +73,7 @@ func withoutMediaReferences(meta superjson.Object) superjson.Object {
 }
 
 // stripEntries is stripEntries (image-media-visibility.ts:344): each entry stripped under its own key,
-// the REMOVED ones dropped. Every object here comes from parseJS or parseMeta, already in that order
-// once the meta is ordered, so jsKeys changes nothing today and no test pins it (removing it is an
-// equivalent mutant); it keeps the function Object.fromEntries' for any input.
+// the REMOVED ones dropped; jsKeys keeps Object.fromEntries' key order.
 func stripEntries(o superjson.Object) superjson.Object {
 	out := make(superjson.Object, 0, len(o))
 	for _, f := range o {
