@@ -213,6 +213,16 @@ describe('withdrawRequest — KEEPS the pre-approval draft (first-version, #1250
     expect(touch!.data.updatedAt.getTime()).toBeGreaterThanOrEqual(before);
   });
 
+  it('a failed draft touch never fails the withdraw (best-effort)', async () => {
+    db.write.appListing.updateMany.mockRejectedValueOnce(new Error('db blip'));
+    await expect(
+      withdrawRequest({ publishRequestId: 'req_1', userId: SUBMITTER })
+    ).resolves.toBeUndefined();
+    expect(db.write.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'withdrawn' } })
+    );
+  });
+
   it('an already-withdrawn request is an idempotent no-op — no draft delete', async () => {
     db.read.appBlockPublishRequest.findUnique.mockResolvedValue({
       id: 'req_1',
@@ -223,5 +233,11 @@ describe('withdrawRequest — KEEPS the pre-approval draft (first-version, #1250
     });
     await withdrawRequest({ publishRequestId: 'req_1', userId: SUBMITTER });
     expect(draftDeleteCalls()).toHaveLength(0);
+    // Nothing was withdrawn, so the draft is not touched either.
+    expect(
+      (db.write.appListing.updateMany.mock.calls as unknown[][]).filter(
+        (c) => (c[0] as { data?: { updatedAt?: unknown } })?.data?.updatedAt !== undefined
+      )
+    ).toEqual([]);
   });
 });

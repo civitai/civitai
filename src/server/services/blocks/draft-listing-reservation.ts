@@ -20,11 +20,14 @@ import { Prisma, type PrismaClient } from '@prisma/client';
  * "Request-less" means no PENDING or APPROVED `AppBlockPublishRequest` for the slug by the draft's
  * owner: a draft never sent, or one whose submissions were all withdrawn or rejected.
  *
- * ACTIVITY is the LATEST of the draft's own `updatedAt` (its text, icon or cover changed) and its
- * owner's newest request for the slug: submitted (`submittedAt`) or decided (`reviewedAt`). Time a
- * draft spent waiting for review is never counted against it, so a draft rejected yesterday after
- * a month in review is live. A withdraw records no time on its request, so the withdraw itself
- * touches the draft's `updatedAt` (`withdrawRequest`).
+ * ACTIVITY is the LATEST of:
+ *  - the draft's own `updatedAt`: its text, icon or cover changed, its owner's App Assistant read
+ *    it (`readAssistantListing` touches it, at most once a day), or its app was withdrawn (a
+ *    withdraw records no time on its request, so `withdrawRequest` touches it);
+ *  - its newest screenshot row's `updatedAt` (a screenshot added, re-captioned or re-ordered; a
+ *    removal leaves no row, so it is not counted);
+ *  - its owner's newest request for the slug: submitted (`submittedAt`) or decided (`reviewedAt`).
+ * Time a draft spent waiting for review is never counted against it.
  */
 export const DRAFT_LISTING_LIMIT = 5;
 export const DRAFT_LISTING_EXPIRY_DAYS = 14;
@@ -39,7 +42,7 @@ export function draftExpiryCutoff(now: Date = new Date()): Date {
   return new Date(now.getTime() - DRAFT_LISTING_EXPIRY_DAYS * DAY_MS);
 }
 
-type ReadDb = Pick<PrismaClient, 'appListing' | 'appBlockPublishRequest'>;
+type ReadDb = Pick<PrismaClient, 'appListing' | 'appBlockPublishRequest' | 'appListingScreenshot'>;
 type WriteDb = Pick<PrismaClient, '$executeRaw'>;
 
 /** What refuses a store slug to a user, in words a developer can act on (submit and App Assistant). */
@@ -74,6 +77,10 @@ export function deleteExpiredDraft(
             OR r."submitted_at" >= ${cutoff}
             OR r."reviewed_at" >= ${cutoff}
           )
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "app_listing_screenshots" s
+        WHERE s."app_listing_id" = l."id" AND s."updated_at" >= ${cutoff}
       )`);
 }
 
@@ -95,6 +102,46 @@ async function ownerHoldsSlug(
     select: { id: true },
   });
   return !!request;
+}
+
+/** How often an owner's own read of their draft counts as activity: a timestamp write at most this often. */
+export const DRAFT_READ_TOUCH_HOURS = 24;
+
+/**
+ * The owner's App Assistant read their own pre-approval draft: that is ongoing work, so it counts
+ * as activity. Writes ONLY `updatedAt`, never text, and at most once per {@link
+ * DRAFT_READ_TOUCH_HOURS} (the WHERE skips a draft touched since). Returns whether it wrote.
+ */
+export async function touchDraftOnOwnerRead(
+  db: Pick<PrismaClient, 'appListing'>,
+  { id, userId, now = new Date() }: { id: string; userId: number; now?: Date }
+): Promise<boolean> {
+  const since = new Date(now.getTime() - DRAFT_READ_TOUCH_HOURS * 60 * 60 * 1000);
+  const { count } = await db.appListing.updateMany({
+    where: {
+      id,
+      userId,
+      kind: 'onsite',
+      status: 'draft',
+      appBlockId: null,
+      revisionOfId: null,
+      updatedAt: { lt: since },
+    },
+    data: { updatedAt: now },
+  });
+  return count > 0;
+}
+
+/** Which of `listingIds` had a screenshot added or changed since `cutoff`. */
+async function screenshotsChangedSince(
+  db: ReadDb,
+  { listingIds, cutoff }: { listingIds: string[]; cutoff: Date }
+): Promise<Set<string>> {
+  const shots = await db.appListingScreenshot.findMany({
+    where: { appListingId: { in: listingIds }, updatedAt: { gte: cutoff } },
+    select: { appListingId: true },
+  });
+  return new Set(shots.map((s) => s.appListingId));
 }
 
 /**
@@ -157,6 +204,10 @@ export async function claimDraftSlug(
   const cutoff = draftExpiryCutoff(now);
   if (!(holder.updatedAt < cutoff)) return 'taken';
   if (await ownerHoldsSlug(db.read, { slug, userId: holder.userId, cutoff })) return 'taken';
+  if (
+    await screenshotsChangedSince(db.read, { listingIds: [holder.id], cutoff }).then((s) => s.size)
+  )
+    return 'taken';
   if (dryRun) return 'free';
   const deleted = await deleteExpiredDraft(db.write, {
     id: holder.id,
@@ -178,9 +229,13 @@ export async function liveRequestlessDraftCount(
   const cutoff = draftExpiryCutoff(now);
   const drafts = await db.appListing.findMany({
     where: { kind: 'onsite', status: 'draft', appBlockId: null, revisionOfId: null, userId },
-    select: { slug: true, updatedAt: true },
+    select: { id: true, slug: true, updatedAt: true },
   });
   if (!drafts.length) return 0;
+  const shotsActive = await screenshotsChangedSince(db, {
+    listingIds: drafts.map((d) => d.id),
+    cutoff,
+  });
   const requests = await db.appBlockPublishRequest.findMany({
     where: { slug: { in: drafts.map((d) => d.slug) }, submittedByUserId: userId },
     select: { slug: true, status: true, submittedAt: true, reviewedAt: true },
@@ -188,6 +243,7 @@ export async function liveRequestlessDraftCount(
   return drafts.filter((d) => {
     const mine = requests.filter((r) => r.slug === d.slug);
     if (mine.some((r) => HOLDING_REQUEST_STATUSES.includes(r.status))) return false;
+    if (shotsActive.has(d.id)) return true;
     const latest = Math.max(
       d.updatedAt.getTime(),
       ...mine.map((r) => Math.max(r.submittedAt.getTime(), r.reviewedAt?.getTime() ?? 0))

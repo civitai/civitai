@@ -1502,8 +1502,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // status='draft', appBlockId=NULL) so the author can set listing media
   // (icon/cover/screenshots) WHILE the app is still pending review (they carry
   // forward on approve). Mirrors the proven off-site `submitExternalListing` shape (a
-  // draft listing minted at submit; neither a reject nor, since #12500, a withdraw deletes it,
-  // so the developer can fix and re-submit; its slug is bounded by `draft-listing-reservation`). Only a first-version
+  // draft listing minted at submit). Reject and withdraw keep the draft so the developer can
+  // fix and re-submit (slug bounded by draft-listing-reservation). Only a first-version
   // submit (`existingApp == null`) is meaningful: a subsequent version already has an
   // approved listing whose media edits go through the shadow-revision path.
   //
@@ -2458,7 +2458,7 @@ export async function withdrawRequest(opts: {
     // Buzz for, and App Assistant builds it before the submit. Its slug is bounded by the draft
     // expiry (`draft-listing-reservation.ts`), which counts from its last ACTIVITY: a withdraw
     // records no time on its request, so it touches the draft's `updatedAt` here. Best-effort: the
-    // withdraw has committed. (It used to delete the draft.)
+    // withdraw has committed.
     try {
       await dbWrite.appListing.updateMany({
         where: {

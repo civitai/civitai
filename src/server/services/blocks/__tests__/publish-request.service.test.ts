@@ -65,6 +65,8 @@ vi.mock('~/server/db/client', () => ({
     appBlock: { findFirst: dbMocks.appBlockFindFirst },
     appListing: { findFirst: dbMocks.appListingFindFirst, findUnique: async () => null },
     appListingPublishRequest: { findFirst: dbMocks.listingReqFindFirst },
+    // A draft's screenshot activity (`draft-listing-reservation`): none.
+    appListingScreenshot: { findMany: async () => [] },
     user: { findUnique: dbMocks.userFindUnique },
   },
   dbWrite: {

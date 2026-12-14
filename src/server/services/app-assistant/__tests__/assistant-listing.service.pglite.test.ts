@@ -110,12 +110,12 @@ async function listing({ screenshots, ...over }: Record<string, unknown> = {}) {
      VALUES (${keys.map((_, i) => `$${i + 1}`).join(', ')})`,
     keys.map((k) => row[k])
   );
-  // Two live screenshots, unless the test says the listing has none.
+  // Two live screenshots, unless the test says the listing has none; last changed with the row.
   if (screenshots !== 0)
     await h.pg.query(
-      `INSERT INTO "app_listing_screenshots" ("id", "app_listing_id", "image_id") VALUES
-       ($1, $2, 13), ($3, $2, 13)`,
-      [`apls_${row.id}_1`, row.id, `apls_${row.id}_2`]
+      `INSERT INTO "app_listing_screenshots" ("id", "app_listing_id", "image_id", "created_at", "updated_at")
+       VALUES ($1, $2, 13, $4, $4), ($3, $2, 13, $4, $4)`,
+      [`apls_${row.id}_1`, row.id, `apls_${row.id}_2`, row.updated_at]
     );
 }
 const request = (
@@ -228,17 +228,15 @@ describe('the draft listing is made before submit, outside the review queue', ()
     expect(await read(USER, { impersonating: true })).toMatchObject({ listingId: 'apl_draft' });
   });
 
-  it('a read never writes the listing, even when the manifest’s text differs (#12500 D2)', async () => {
+  it('a read never writes the listing’s text, even when the manifest’s text differs (#12500 D2)', async () => {
     await listing({ description: 'old words', name: 'Old name', updated_at: daysAgo(3) });
     const answer = await read(USER);
     expect(answer).toMatchObject({ name: 'Trending Ecosystems', problems: [] });
-    const [row] = (
-      await h.pg.query<{ description: string; name: string; updated_at: Date }>(
-        `SELECT "description", "name", "updated_at" FROM "app_listings"`
-      )
-    ).rows;
-    expect(row).toMatchObject({ description: 'old words', name: 'Old name' });
-    expect(row!.updated_at.getTime()).toBeLessThan(daysAgo(2).getTime());
+    // Its text stays the row's: the approve writes it, from the version it approves.
+    expect((await h.pg.query(`SELECT "description", "name" FROM "app_listings"`)).rows[0]).toEqual({
+      description: 'old words',
+      name: 'Old name',
+    });
   });
 });
 
@@ -319,7 +317,10 @@ describe('a draft listing holds its name only while it is live (R1)', () => {
     await draftOfA(13);
     expect(await read(B)).toEqual({ refused: 'name_taken' });
     expect((await rows()).map((r) => r.user_id)).toEqual([A]);
-    await h.pg.exec(`UPDATE "app_listings" SET "updated_at" = now() - interval '15 days'`);
+    await h.pg.exec(`
+      UPDATE "app_listings" SET "updated_at" = now() - interval '15 days';
+      UPDATE "app_listing_screenshots" SET "updated_at" = now() - interval '15 days';
+    `);
     expect(await read(B)).toMatchObject({ status: 'draft', approvedBefore: false });
     expect((await rows()).map((r) => r.user_id)).toEqual([B]);
   });
@@ -351,6 +352,45 @@ describe('a draft listing holds its name only while it is live (R1)', () => {
     expect((await rows()).map((r) => r.user_id)).toEqual([A]);
   });
 
+  it('a screenshot added or changed recently keeps a draft alive (#12500)', async () => {
+    await draftOfA(30);
+    await h.pg.exec(
+      `UPDATE "app_listing_screenshots" SET "updated_at" = now() - interval '1 day' WHERE "id" = 'apls_apl_a_1'`
+    );
+    expect(await read(B)).toEqual({ refused: 'name_taken' });
+    expect((await rows()).map((r) => r.user_id)).toEqual([A]);
+  });
+
+  it('the owner’s own App Assistant read keeps their draft alive (#12500)', async () => {
+    await draftOfA(20);
+    // A works on it: report_ready or show_listing reads it with ensure.
+    expect(await read(A)).toMatchObject({ listingId: 'apl_a' });
+    expect(await read(B)).toEqual({ refused: 'name_taken' });
+    expect((await rows()).map((r) => r.user_id)).toEqual([A]);
+  });
+
+  it('the owner’s read touches only the timestamp, at most once a day, and never on a card reload', async () => {
+    const updatedAt = async () =>
+      (await h.pg.query<{ updated_at: Date }>(`SELECT "updated_at" FROM "app_listings"`)).rows[0]!
+        .updated_at;
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    await listing({ id: 'apl_a', user_id: A, updated_at: twoHoursAgo, description: 'kept' });
+    await read(A);
+    expect((await updatedAt()).getTime()).toBe(twoHoursAgo.getTime());
+    // A card read again on load (no ensure) never writes.
+    const threeDaysAgo = daysAgo(3);
+    await h.pg.query(`UPDATE "app_listings" SET "updated_at" = $1`, [threeDaysAgo]);
+    await read(A, { ensure: false });
+    expect((await updatedAt()).getTime()).toBe(threeDaysAgo.getTime());
+    await read(A);
+    expect((await updatedAt()).getTime()).toBeGreaterThan(Date.now() - 60_000);
+    // Only the timestamp: the row's text is the row's, whatever the manifest says.
+    expect(
+      (await h.pg.query<{ description: string }>(`SELECT "description" FROM "app_listings"`))
+        .rows[0]
+    ).toEqual({ description: 'kept' });
+  });
+
   it('the caller’s own draft is never superseded, however old', async () => {
     await listing({ id: 'apl_b_old', user_id: B, updated_at: daysAgo(400) });
     expect(await read(B)).toMatchObject({ listingId: 'apl_b_old' });
@@ -375,6 +415,13 @@ describe('a draft listing holds its name only while it is live (R1)', () => {
       `UPDATE "app_listings" SET "updated_at" = now() - interval '20 days' WHERE "id" = 'apl_b_4'`
     );
     expect(await read(B)).toMatchObject({ status: 'draft' });
+  });
+
+  it('a draft kept busy only by its screenshots still counts toward the cap', async () => {
+    for (let i = 0; i < 5; i++)
+      await listing({ id: `apl_b_${i}`, slug: `b-app-${i}`, user_id: B, updated_at: daysAgo(30) });
+    await h.pg.exec(`UPDATE "app_listing_screenshots" SET "updated_at" = now() - interval '1 day'`);
+    expect(await read(B)).toEqual({ refused: 'draft_limit' });
   });
 
   it('the cap is per user: another user’s five drafts do not hold anyone else back', async () => {

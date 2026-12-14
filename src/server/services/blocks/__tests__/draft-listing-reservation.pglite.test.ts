@@ -29,6 +29,9 @@ beforeAll(async () => {
       "status" text NOT NULL, "app_block_id" text, "revision_of_id" text,
       "user_id" int NOT NULL, "updated_at" timestamptz NOT NULL
     );
+    CREATE TABLE "app_listing_screenshots" (
+      "id" text PRIMARY KEY, "app_listing_id" text NOT NULL, "updated_at" timestamptz NOT NULL
+    );
     CREATE TABLE "app_block_publish_requests" (
       "id" text PRIMARY KEY, "slug" text NOT NULL, "submitted_by_user_id" int NOT NULL,
       "status" text NOT NULL, "submitted_at" timestamptz NOT NULL, "reviewed_at" timestamptz
@@ -38,7 +41,9 @@ beforeAll(async () => {
 afterAll(() => db.pg?.close());
 
 beforeEach(async () => {
-  await db.pg.exec(`DELETE FROM "app_listings"; DELETE FROM "app_block_publish_requests";`);
+  await db.pg.exec(
+    `DELETE FROM "app_listings"; DELETE FROM "app_block_publish_requests"; DELETE FROM "app_listing_screenshots";`
+  );
   await db.pg.query(
     `INSERT INTO "app_listings" VALUES ('apl_old', 'todo-list', 'onsite', 'draft', NULL, NULL, $1, $2)`,
     [OWNER, daysAgo(40)]
@@ -76,6 +81,17 @@ describe('the supersede delete', () => {
     expect(await remaining()).toEqual(['apl_old']);
   });
 
+  it('deletes nothing when a screenshot of the draft was added or changed recently', async () => {
+    await db.pg.query(`INSERT INTO "app_listing_screenshots" VALUES ('apls_1', 'apl_old', $1)`, [
+      daysAgo(1),
+    ]);
+    expect(await del()).toBe(0);
+    expect(await remaining()).toEqual(['apl_old']);
+    // An old screenshot is no activity.
+    await db.pg.query(`UPDATE "app_listing_screenshots" SET "updated_at" = $1`, [daysAgo(30)]);
+    expect(await del()).toBe(1);
+  });
+
   it('a request of ANOTHER user for the same name does not keep the draft', async () => {
     await db.pg.query(
       `INSERT INTO "app_block_publish_requests" VALUES ('pubreq_x', 'todo-list', $1, 'rejected', $2, $2)`,
@@ -100,6 +116,7 @@ describe('the supersede delete', () => {
         }),
       },
       appBlockPublishRequest: { findFirst: async () => null },
+      appListingScreenshot: { findMany: async () => [] },
     } as never;
     expect(
       await claimDraftSlug(

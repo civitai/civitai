@@ -64,11 +64,10 @@ import { reviewThreadDeveloperUrl } from '~/shared/utils/app-review-thread';
  *     is right to keep and right to test, but it serves nobody today, and describing it as a
  *     stranded population overstates what this move rescues. The authors of rejected first
  *     versions are served by the orphan group, which stays on `/apps/mine` untouched.
- *   - a submission whose LISTING WAS DELETED (historically, a first version rejected or
- *     withdrawn released the slug; since #12500 neither deletes it, so new rows here come
- *     from a mod purge or an expired draft another user superseded). That population has no
- *     listing and therefore no authoring page at all; it is served by the "Submissions without a listing" group, which STAYS on
- *     `/apps/mine` untouched. Moving it here would have been the strand.
+ *   - a submission whose LISTING WAS DELETED (a mod purge, or an expired draft another user
+ *     superseded; a reject or a withdraw keeps the draft). That population has no listing and
+ *     therefore no authoring page at all; it is served by the "Submissions without a listing"
+ *     group, which STAYS on `/apps/mine` untouched. Moving it here would have been the strand.
  *
  * 🔴 BOTH ROLES, EVERY STATUS. `appListings.listingHistory` authorizes through
  * `resolveListingAccess` — the owner OR an accepted seat — and reads no status at all, so
@@ -515,11 +514,10 @@ export function ListingHistoryPanel({ appListingId }: { appListingId: string }) 
   /**
    * 🔴 FOUR READS, AND THE TWO ADDED AFTER REVIEW ARE THE ONES A WITHDRAW ACTUALLY MOVES.
    *
-   * A withdraw is not only a status flip on a request row. It USED to hard-delete a first
-   * version's pre-approval `draft` listing (releasing the slug), deleting the row out from
-   * under the page it was clicked on. Since #12500 `withdrawRequest` KEEPS that draft (and
-   * touches its `updatedAt`; the draft expiry in `draft-listing-reservation.ts` bounds its
-   * slug), so the listing reads still move: its history and status change under the panel.
+   * A withdraw is not only a status flip on a request row. `withdrawRequest` keeps a first
+   * version's pre-approval `draft` listing and touches its `updatedAt` (the draft expiry in
+   * `draft-listing-reservation.ts` bounds its slug), so the listing reads move too: its history
+   * and status change under the panel.
    *
    * 🔴 THIS PATH DID NOT EXIST BEFORE THIS PR. On `/apps/mine` the history panel was a row
    * disclosure, and its container invalidated THREE reads including

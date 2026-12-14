@@ -12,6 +12,7 @@ import {
   DRAFT_LISTING_LIMIT,
   claimDraftSlug,
   liveRequestlessDraftCount,
+  touchDraftOnOwnerRead,
 } from '~/server/services/blocks/draft-listing-reservation';
 
 /**
@@ -60,6 +61,7 @@ const listingSelect = {
   contentRating: true,
   appBlockId: true,
   userId: true,
+  updatedAt: true,
   iconId: true,
   coverId: true,
   icon: { select: { url: true } },
@@ -120,6 +122,10 @@ export async function readAssistantListing(args: {
     if (!made || 'refused' in made) return made;
     row = made;
   }
+  // The owner's own App Assistant (report_ready, show_listing) working on their draft keeps its
+  // name: a timestamp-only touch, at most once a day. Not a card read again on load (no ensure).
+  if (ensure && row.userId === userId && row.status === 'draft' && row.appBlockId === null)
+    await touchDraftOnOwnerRead(db, { id: row.id, userId });
   const status = await statusOf(db, row);
   return {
     app,
