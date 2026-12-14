@@ -27,9 +27,8 @@ export function draftExpiryCutoff(now: Date = new Date()): Date {
 type ReadDb = Pick<PrismaClient, 'appListing' | 'appBlockPublishRequest' | 'appListingScreenshot'>;
 type WriteDb = Pick<PrismaClient, '$executeRaw'>;
 
-/** What refuses a store slug to a user, in words a developer can act on (submit and App Assistant). */
-export const slugTakenMessage = (slug: string) =>
-  `store slug "${slug}" is already taken by another store listing; choose a different blockId`;
+/** What refuses a store slug to a user (`submitVersion`, App Assistant): the shared contract. */
+export { slugTakenMessage } from '~/shared/utils/slug-taken';
 
 /**
  * Deletes draft `id` only if, in the same statement, it is still `userId`'s pre-approval on-site

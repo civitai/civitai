@@ -16,6 +16,7 @@ import {
   type SubmittedListing,
 } from '@civitai/app-assistant';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
+import { isSlugTakenMessage } from '~/shared/utils/slug-taken';
 import { REPLACE_DURING_APPROVE_CODE } from '~/shared/utils/publish-request-replaced';
 import { OFFSITE_CHANGELOG_MAX } from '~/shared/utils/app-release-notes';
 import {
@@ -235,11 +236,6 @@ async function base64Of(blob: Blob): Promise<string> {
 
 /** `submitVersion`'s refusal of a version of an app another account owns. */
 const OWNED_BY_ANOTHER = /^app \S+ is owned by another user;/;
-/**
- * `submitVersion`'s refusal of a name another user's live listing or draft holds
- * (`slugTakenMessage`): the same way out as an app owned by another account, a new name.
- */
-const SLUG_TAKEN = /^store slug "[^"]+" is already taken by another store listing;/;
 export const NAME_TAKEN =
   'Not submitted: an app with this name already belongs to another account. Ask App Assistant to give your app a different name, then submit again.';
 /** The route refused because a moderator is approving the version in review this would replace. */
@@ -266,7 +262,8 @@ export function platformUpdateMissingRefusal(details: unknown): string {
 
 /** What the user reads when the route refused: its own message, and what to do about it. */
 function refusalMessage(status: number, message: string | null): string {
-  if (message && (OWNED_BY_ANOTHER.test(message) || SLUG_TAKEN.test(message))) return NAME_TAKEN;
+  // A name another user's live listing or draft holds: the same way out, a new name.
+  if (message && (OWNED_BY_ANOTHER.test(message) || isSlugTakenMessage(message))) return NAME_TAKEN;
   // The service's messages are written for the CLI too; the card never shows a command to run.
   if (message && /\bcivitai app\b/.test(message)) return REFUSED_PLAINLY;
   if (status === 401) return 'You are signed out. Sign in again, then press Submit for review.';

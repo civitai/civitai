@@ -512,29 +512,9 @@ export function ListingHistoryPanel({ appListingId }: { appListingId: string }) 
   const utils = trpc.useUtils();
 
   /**
-   * 🔴 FOUR READS, AND THE TWO ADDED AFTER REVIEW ARE THE ONES A WITHDRAW ACTUALLY MOVES.
-   *
-   * A withdraw is not only a status flip on a request row. `withdrawRequest` keeps a first
-   * version's pre-approval `draft` listing and touches its `updatedAt` (the draft expiry in
-   * `draft-listing-reservation.ts` bounds its slug), so the listing reads move too: its history
-   * and status change under the panel.
-   *
-   * 🔴 THIS PATH DID NOT EXIST BEFORE THIS PR. On `/apps/mine` the history panel was a row
-   * disclosure, and its container invalidated THREE reads including
-   * `listMyOrphanedSubmissions` — which is precisely where a withdrawn first version goes
-   * once its listing is gone. Moving the panel here created a surface where the same click
-   * can invalidate the page's own identity, and the first version of this callback dropped
-   * both of the reads that notice:
-   *
-   *   - `getAuthoringContext` — the read the WHOLE TAB SET derives from. Without it the
-   *     page keeps rendering Details/Collaborators/Publishing for a listing that no longer
-   *     exists, and every one of those tabs is a query that will now NOT_FOUND.
-   *   - `listMyOrphanedSubmissions` — the only surface the withdrawn submission still has.
-   *     Stale until a full reload, which is the same "it looks like it vanished" impression
-   *     the orphan group exists to stop giving.
-   *
-   * Invalidating a read that did not change is free; failing to invalidate one that did is
-   * a page rendering a listing that is gone.
+   * A withdraw changes the listing's status, its history and the orphan list, so all four reads
+   * that show them are invalidated: `listingHistory`, `listMine`, `getAuthoringContext` (the
+   * tab set derives from it) and `listMyOrphanedSubmissions`.
    */
   const refetchHistory = useCallback(() => {
     void utils.appListings.listingHistory.invalidate();

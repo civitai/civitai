@@ -3188,11 +3188,10 @@ type JoinedListing = {
  * 🔴 SLUG EQUALITY ALONE IS NOT OWNERSHIP, AND THE RELEASE IS AUTHOR-REACHABLE. A rejected
  * first-version row survives in the Rejected tab forever (that queue filters
  * `status: 'rejected'`, so a later withdrawn row hides while the earlier rejected one
- * stays). The slug is released either by the author withdrawing a LATER submission —
- * a draft left unchanged past the draft expiry being superseded by another user's
- * (`draft-listing-reservation.ts`), or a mod `purgeListing` of the orphan draft. A second developer can then claim it, and a slug-only join prints THEIR
- * icon, cover and play count on the first developer's row, under the first developer's
- * name.
+ * stays). The slug is released when a draft left unchanged past the draft expiry is
+ * superseded by another user (`draft-listing-reservation.ts`), or when a mod `purgeListing`s
+ * the orphan draft. A second developer can then claim it, and a slug-only join prints THEIR
+ * icon, cover and play count on the first developer's row, under the first developer's name.
  *
  * The off-site queue has no equivalent hole: its rows carry their own `appListingId`, so it
  * reads the relation rather than re-resolving a name.
