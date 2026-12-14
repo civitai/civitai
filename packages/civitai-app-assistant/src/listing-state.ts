@@ -4,15 +4,10 @@ import { manifestObjectOf } from './submit';
 import type { AssistantTool, ToolResult } from './tool';
 
 /**
- * The open app's store listing as App Assistant reads it: one read, made by civitai at the moment
- * it is asked (`readAssistantListing` in civitai's `assistant-listing.service.ts`), and the ONE
- * thing the listing checklist, `show_listing`'s card and `submit_for_review`'s gate judge each
- * piece by. Never the model's account of what it did, and never the history of its tool calls.
- *
- * The listing exists before the app is submitted. As soon as report_ready passes (or show_listing
- * or submit_for_review is called), civitai makes the app's store listing as a pre-approval DRAFT
- * (`createOnsiteDraftListing`), which the submit reuses. It is in no review queue until the user's
- * press on Submit for review sends the app, so the icon, cover, screenshots and text go on it first.
+ * The open app's store listing as App Assistant judges it: civitai's read, made at the moment it
+ * is asked (`readAssistantListing`). Each piece is judged only on that read, never on the model's
+ * account of what it did or the history of its tool calls. The listing is a pre-approval draft
+ * before the app is submitted, so its pieces go on it first.
  */
 export const SHOW_LISTING = 'show_listing';
 
@@ -430,10 +425,7 @@ export interface AssistantListingDeps {
   manifest(): Promise<ListingManifestText | null>;
 }
 
-/**
- * The open app's listing, read now (a draft made when it has none): what report_ready,
- * submit_for_review and show_listing all read. Throws a message for the user.
- */
+/** The open app's listing, read now (a draft made when it has none). Throws a message for the user. */
 export async function readOpenAppListing(
   deps: AssistantListingDeps,
   signal?: AbortSignal,

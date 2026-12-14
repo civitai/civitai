@@ -332,12 +332,9 @@ export interface GateCoreOptions {
    */
   resubmit?: ResubmitSource;
   /**
-   * The open app's store listing, read by civitai at the moment it is asked (`listing-state.ts`).
-   * Set, a report_ready that passes makes the listing's draft (when the app has none) and carries
-   * what it still needs, and submit_for_review is refused (`listingSubmitRefusal`, naming each
-   * piece) while a required piece is missing, and offers the listing it read with the button.
-   * Judged only on that read: never on what the assistant said or which tools it called. Both the
-   * page and the runner set it.
+   * The open app's store listing (`listing-state.ts`). Set, a FIRST submission is refused while a
+   * required piece is missing, and the gate fails closed when the listing cannot be read; the
+   * text pieces are judged on the manifest, never the row.
    */
   listing?: AssistantListingDeps;
 }

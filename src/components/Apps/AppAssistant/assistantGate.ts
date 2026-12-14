@@ -167,10 +167,8 @@ export function createAssistantGate({
    */
   resubmit?: ResubmitSource;
   /**
-   * The open app's store listing, as civitai reads it (`listing-state.ts`): what report_ready (which
-   * makes its draft), submit_for_review (refused while a required piece is missing) and
-   * `show_listing` read, and what each listing card is read again from (`refresh`, no draft made).
-   * Without it, no `show_listing` and no listing gate.
+   * The open app's store listing (`listing-state.ts`), and each card's re-read (`refresh`, which
+   * makes no draft). Without it, no `show_listing` and no listing gate.
    */
   listing?: { deps: AssistantListingDeps; refresh(app: string): Promise<AssistantListing | null> };
 } = {}): AssistantGate {

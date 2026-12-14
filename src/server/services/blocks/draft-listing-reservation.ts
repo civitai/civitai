@@ -1,33 +1,15 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 
 /**
- * How long a pre-approval DRAFT store listing may hold its slug, and how many one user may hold.
+ * Who may hold a store slug with a pre-approval DRAFT listing, and for how long.
  *
- * A first-version on-site app's draft listing (kind `onsite`, status `draft`, no backing AppBlock)
- * reserves `AppListing.slug`, which is unique across the whole store, while App Assistant app keys
- * are unique only per user. App Assistant makes the draft BEFORE the app is submitted, and a
- * withdrawn first submission keeps it, so a draft nobody submits could otherwise hold a name
- * forever and block another user's app of the same name. Two bounds, with no job of their own:
- *
- *  - {@link DRAFT_LISTING_LIMIT}: a user holds at most this many LIVE request-less drafts; App
- *    Assistant makes no more past it (a submit still mints its own).
- *  - {@link DRAFT_LISTING_EXPIRY_DAYS}: a request-less draft with no ACTIVITY for this long is
- *    EXPIRED, and another user who needs its slug (App Assistant making their draft, or their
- *    submit) supersedes it: it is deleted, then theirs is made. Never the caller's own draft,
- *    never a draft whose owner has a pending or approved request for the slug, never any other
- *    listing.
- *
- * "Request-less" means no PENDING or APPROVED `AppBlockPublishRequest` for the slug by the draft's
- * owner: a draft never sent, or one whose submissions were all withdrawn or rejected.
- *
- * ACTIVITY is the LATEST of:
- *  - the draft's own `updatedAt`: its text, icon or cover changed, its owner's App Assistant read
- *    it (`readAssistantListing` touches it, at most once a day), or its app was withdrawn (a
- *    withdraw records no time on its request, so `withdrawRequest` touches it);
- *  - its newest screenshot row's `updatedAt` (a screenshot added, re-captioned or re-ordered; a
- *    removal leaves no row, so it is not counted);
- *  - its owner's newest request for the slug: submitted (`submittedAt`) or decided (`reviewedAt`).
- * Time a draft spent waiting for review is never counted against it.
+ * `AppListing.slug` is unique across the whole store, while App Assistant app keys are unique only
+ * per user, and App Assistant makes the draft before the app is submitted. So abandoned drafts are
+ * bounded: a user holds at most {@link DRAFT_LISTING_LIMIT} live request-less drafts, and a draft
+ * with no activity for {@link DRAFT_LISTING_EXPIRY_DAYS} days may be superseded by another user who
+ * needs its slug. Never the caller's own draft, never one whose owner has a pending, approved or
+ * recent request for the slug, and never any other listing. Activity is what
+ * {@link deleteExpiredDraft} and {@link liveRequestlessDraftCount} read.
  */
 export const DRAFT_LISTING_LIMIT = 5;
 export const DRAFT_LISTING_EXPIRY_DAYS = 14;

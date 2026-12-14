@@ -17,8 +17,7 @@ import type { SdkPinSandbox } from './sdk-pin';
  * The open app's store listing on the server runner (the rule: `@civitai/app-assistant`'s
  * `listing-state.ts`): civitai's read as the run's user (`CivitaiCovers.forRun`'s
  * `assistantListing`), with the open app's listing text read from its block.manifest.json through
- * its sandbox tools, as the page reads it through the sandbox as the user. The same deps feed the
- * gate (report_ready, submit_for_review) and `show_listing`.
+ * its sandbox tools, never from the model.
  */
 export function openAppListingDeps(
   sandbox: SdkPinSandbox,

@@ -23,10 +23,9 @@ import {
  * present or missing, DRAWN BY THE PAGE from civitai's read (`listing-state.ts`), never from what
  * the assistant wrote: the card shows what Civitai has, whatever the reply says.
  *
- * One card per `show_listing` call (and the checklist on report_ready's card and Submit for
- * review's). Each card is read again ONCE as it is first drawn on this page load (a reopened chat
- * never shows a stale "In review"), and every card of an app is redrawn when a later read of it
- * arrives. Nothing polls.
+ * Each card is read again ONCE as it is first drawn on this page load, with no draft made (a
+ * reopened chat never shows a stale "In review"), and every card of an app is redrawn when a later
+ * read of it arrives. Nothing polls.
  */
 
 export const LISTING_STATUS_LABEL: Readonly<Record<AssistantListingStatus, string>> = {

@@ -2,9 +2,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { listingOfAnswer, type ListingManifestText } from '@civitai/app-assistant';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import {
+  assistantListingAccess,
   readAssistantListing,
   type AssistantListingDb,
 } from '~/server/services/app-assistant/assistant-listing.service';
+import type { AccessDb } from '~/server/services/blocks/app-access.service';
 
 vi.setConfig({ hookTimeout: 60_000 });
 
@@ -64,7 +66,17 @@ beforeAll(async () => {
       "image_id" int, "order" int NOT NULL DEFAULT 0, "caption" text,
       "created_at" timestamptz NOT NULL DEFAULT now(), "updated_at" timestamptz NOT NULL DEFAULT now()
     );
-    CREATE TABLE "app_blocks" ("id" text PRIMARY KEY, "block_id" text NOT NULL);
+    CREATE TABLE "OauthClient" ("id" text PRIMARY KEY, "userId" int NOT NULL);
+    CREATE TABLE "app_blocks" (
+      "id" text PRIMARY KEY, "block_id" text NOT NULL, "app_id" text
+    );
+    CREATE TABLE "app_collaborators" (
+      "app_listing_id" text NOT NULL, "user_id" int NOT NULL, "role" text NOT NULL DEFAULT 'editor',
+      "status" text NOT NULL DEFAULT 'pending', "displayed" boolean NOT NULL DEFAULT true,
+      "invited_by" int NOT NULL, "last_notified_at" timestamptz,
+      "created_at" timestamptz NOT NULL DEFAULT now(), "responded_at" timestamptz,
+      PRIMARY KEY ("app_listing_id", "user_id")
+    );
     CREATE TABLE "app_block_publish_requests" (
       "id" text PRIMARY KEY, "slug" text NOT NULL, "submitted_by_user_id" int NOT NULL,
       "status" text NOT NULL, "submitted_at" timestamptz NOT NULL DEFAULT now(),
@@ -80,6 +92,7 @@ beforeEach(async () => {
   await h.pg.exec(`
     DELETE FROM "app_listing_screenshots"; DELETE FROM "app_listings";
     DELETE FROM "app_blocks"; DELETE FROM "app_block_publish_requests";
+    DELETE FROM "app_collaborators"; DELETE FROM "OauthClient";
   `);
 });
 
@@ -146,7 +159,11 @@ function access({ owns = true, ships = false } = {}) {
   };
 }
 
-/** `userId`'s App Assistant reading the `app` listing. The listing editor's gate: owner only. */
+/**
+ * `userId`'s App Assistant reading the `app` listing. Whether they may edit it is the REAL rule
+ * (`assistantListingAccess`'s `mayEdit` → `resolveListingRole` on this database); whether the app
+ * is one of their sandboxes, and whether they ship an approved app, are the `rules` answers.
+ */
 function read(
   userId: number,
   {
@@ -166,9 +183,13 @@ function read(
     db: db(),
     access: {
       ...rules,
-      mayEdit: async (id: string) =>
-        (await h.prisma.appListing.findUnique({ where: { id }, select: { userId: true } }))
-          ?.userId === userId,
+      mayEdit: assistantListingAccess({
+        userId,
+        app,
+        impersonatedBy: null,
+        db: db() as unknown as AccessDb,
+        sandboxClient: async () => null,
+      }).mayEdit,
     },
   });
 }
@@ -449,5 +470,55 @@ describe('a draft listing holds its name only while it is live (R1)', () => {
     await listing({ id: 'apl_b_offsite', user_id: B, kind: 'offsite', status: 'approved' });
     expect(await read(B)).toEqual({ refused: 'own_listing' });
     expect((await rows()).map((r) => r.id)).toEqual(['apl_b_offsite']);
+  });
+});
+
+describe('the access rules, as production runs them', () => {
+  const realAccess = (userId: number, sandboxes: { app: string }[] | null) =>
+    assistantListingAccess({
+      userId,
+      app: APP,
+      impersonatedBy: null,
+      db: db() as unknown as AccessDb,
+      // The sandbox service, at its network boundary: the user's own sandboxes, or not set up.
+      sandboxClient: async () => (sandboxes ? { list: async () => sandboxes as never } : null),
+    });
+
+  it('ownsApp: the key must be one of the user’s own sandboxes', async () => {
+    expect(await realAccess(USER, [{ app: 'another-app' }]).ownsApp()).toBe(false);
+    expect(await realAccess(USER, [{ app: 'another-app' }, { app: APP }]).ownsApp()).toBe(true);
+    expect(await realAccess(USER, null).ownsApp()).toBe(false);
+  });
+
+  it('mayEdit: the owner and an accepted editor seat may; a stranger and a pending seat may not', async () => {
+    await listing({ id: 'apl_seats', user_id: A });
+    await h.pg.exec(`
+      INSERT INTO "app_collaborators" ("app_listing_id", "user_id", "status", "invited_by")
+      VALUES ('apl_seats', ${B}, 'accepted', ${A}), ('apl_seats', ${USER}, 'pending', ${A});
+    `);
+    expect(await realAccess(A, null).mayEdit('apl_seats')).toBe(true);
+    expect(await realAccess(B, null).mayEdit('apl_seats')).toBe(true);
+    expect(await realAccess(USER, null).mayEdit('apl_seats')).toBe(false);
+    expect(await realAccess(999, null).mayEdit('apl_seats')).toBe(false);
+  });
+
+  it('mayEdit: an approved on-site listing’s owner is its app’s owner, not the listing column', async () => {
+    await h.pg.exec(`
+      INSERT INTO "OauthClient" VALUES ('oc_1', ${B});
+      INSERT INTO "app_blocks" VALUES ('ab_owned', '${APP}', 'oc_1');
+    `);
+    await listing({ id: 'apl_live', user_id: A, status: 'approved', app_block_id: 'ab_owned' });
+    expect(await realAccess(B, null).mayEdit('apl_live')).toBe(true);
+    expect(await realAccess(A, null).mayEdit('apl_live')).toBe(false);
+  });
+
+  it('an accepted editor reads the owner’s listing through the service', async () => {
+    await listing({ id: 'apl_seats', user_id: A });
+    await h.pg.exec(`
+      INSERT INTO "app_collaborators" ("app_listing_id", "user_id", "status", "invited_by")
+      VALUES ('apl_seats', ${B}, 'accepted', ${A});
+    `);
+    expect(await read(B, { ensure: false })).toMatchObject({ listingId: 'apl_seats' });
+    expect(await read(USER, { ensure: false })).toBeNull();
   });
 });

@@ -8,6 +8,8 @@ import {
   type ListingManifestText,
 } from '@civitai/app-assistant';
 import { dbWrite } from '~/server/db/client';
+import type { SandboxClient } from '@civitai/app-assistant';
+import type { AccessDb } from '~/server/services/blocks/app-access.service';
 import {
   DRAFT_LISTING_LIMIT,
   claimDraftSlug,
@@ -21,16 +23,11 @@ import {
  * `submit_for_review` judge each piece by. Read on the PRIMARY at the moment it is asked, so a
  * piece the user's press just attached is seen.
  *
- * LISTING FIRST. With `ensure`, an app that has no listing yet gets one: the on-site pre-approval
- * DRAFT a first submit has always minted (`submitVersion`'s draft-at-submit: kind `onsite`,
- * status `draft`, `appBlockId` NULL, owned by the submitter), made earlier, so the icon, cover,
- * screenshots and text go on it BEFORE the app is sent. It is in no moderator queue: the review
- * queue is the pending `AppBlockPublishRequest`, which only the user's Submit for review press
- * makes, and that submit REUSES this draft (its owner-scoped reuse rule). No schema change.
- * The store slug is global while App Assistant keys are per user, so a draft made early is
- * bounded (`draft-listing-reservation.ts`): a per-user limit on live request-less drafts, and an
- * expiry after which another user who needs the slug supersedes it. A name another user holds is
- * answered `name_taken`, so App Assistant offers the same app under a new name.
+ * LISTING FIRST. With `ensure`, an app that has no listing yet gets its on-site pre-approval
+ * DRAFT (`createOnsiteDraftListing`), so the icon, cover, screenshots and text go on it before the
+ * app is sent. It is in no moderator queue until the user's Submit for review press, and that
+ * submit reuses it. Who may hold a slug, and for how long: `draft-listing-reservation.ts`. A name
+ * another user holds is answered `name_taken`, so App Assistant offers the same app renamed.
  *
  * TEXT. An on-site listing's name, tagline, description and category are manifest-governed: the
  * approve writes them from the approved version's block.manifest.json (`buildListingScalarSync`).
@@ -123,7 +120,7 @@ export async function readAssistantListing(args: {
     row = made;
   }
   // The owner's own App Assistant (report_ready, show_listing) working on their draft keeps its
-  // name: a timestamp-only touch, at most once a day. Not a card read again on load (no ensure).
+  // name. Not a card read again on load (no ensure).
   if (
     ensure &&
     !impersonating &&
@@ -297,21 +294,29 @@ async function problemsOf(
 }
 
 /**
- * The production access rules: the app is one of the user's own App Assistant sandboxes (read from
- * the sandbox service as the user, as the source-repo save reads it), and the listing is theirs to
- * edit (`resolveListingRole`, the listing editor's own gate, with no moderator override).
+ * The production access rules: the app is one of the user's own App Assistant sandboxes (read
+ * from the sandbox service as the user), and the listing is theirs to edit (`resolveListingRole`,
+ * the listing editor's own gate, with no moderator override). `sandboxClient` and `db` are the
+ * network and database boundaries, passed in by tests.
  */
 export function assistantListingAccess(args: {
   userId: number;
   app: string;
   impersonatedBy: number | null;
+  sandboxClient?: () => Promise<Pick<SandboxClient, 'list'> | null>;
+  db?: AccessDb;
 }): AssistantListingAccess {
-  return {
-    async ownsApp() {
+  const sandboxClient =
+    args.sandboxClient ??
+    (async () => {
       const { sandboxClientFor } = await import(
         '~/server/services/app-assistant/sandbox-client-for'
       );
-      const client = await sandboxClientFor(args);
+      return sandboxClientFor(args);
+    });
+  return {
+    async ownsApp() {
+      const client = await sandboxClient();
       if (!client) return false;
       const sandboxes = await client.list();
       return sandboxes.some((s) => s.app === args.app);
@@ -320,7 +325,7 @@ export function assistantListingAccess(args: {
       const { resolveListingRole } = await import(
         '~/server/services/blocks/listing-revision.service'
       );
-      return (await resolveListingRole(listingId, args.userId, false)) !== null;
+      return (await resolveListingRole(listingId, args.userId, false, args.db)) !== null;
     },
     async mayShipApp(appBlockId) {
       const { mayShipAppVersion } = await import('~/server/services/blocks/app-access.service');
