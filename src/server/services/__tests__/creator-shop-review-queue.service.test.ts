@@ -25,6 +25,7 @@ import {
 import {
   getCreatorShopReviewQueue,
   getCreatorShopReviewQueueCounts,
+  reviewQueueOrder,
   reviewQueueWhere,
 } from '../creator-shop.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -288,5 +289,18 @@ describe('review queue search', () => {
     expect(arms).toHaveLength(3);
     for (const arm of arms) expect(JSON.stringify(arm)).toContain('"contains":"ann"');
     expect(findManyArg().where.AND).toBeUndefined();
+  });
+});
+
+describe('reviewQueueOrder', () => {
+  it('orders All by submission, so unreviewed items are not pushed behind reviewed ones', () => {
+    expect(reviewQueueOrder('oldest', 'all')[0]).toEqual({ createdAt: 'asc' });
+    expect(reviewQueueOrder('oldest', 'PendingReview')[0]).toEqual({ createdAt: 'asc' });
+  });
+
+  it('orders a reviewed tab by when each item was reviewed', () => {
+    expect(reviewQueueOrder('oldest', 'Published')[0]).toEqual({
+      reviewedAt: { sort: 'asc', nulls: 'last' },
+    });
   });
 });

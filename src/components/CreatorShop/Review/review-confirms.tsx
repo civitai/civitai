@@ -4,8 +4,6 @@ import { numberWithCommas } from '~/utils/number-helpers';
 
 type ConfirmTarget = { title: string; purchases: number };
 
-// Takedown is the IP/TOS path: unlike Delete it refunds every buyer, reverses
-// the creator's earnings and strips the cosmetic from everyone who owns it.
 export function confirmTakedownItem({ title, purchases }: ConfirmTarget, onConfirm: () => void) {
   openConfirm({
     title: 'Take down shop item',

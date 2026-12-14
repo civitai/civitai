@@ -1,3 +1,4 @@
+import { statusMeta as manageStatusMeta } from '~/components/CreatorShop/Manage/manage.constants';
 import type { StatusFilter } from '~/components/CreatorShop/Submit/review-queue-query';
 import type { StickerPlacementRating } from '~/shared/constants/cosmetic-flags.constants';
 import { CosmeticShopItemStatus, CosmeticType } from '~/shared/utils/prisma/enums';
@@ -15,21 +16,15 @@ export const statusTabs: { label: string; value: StatusFilter }[] = [
   { label: 'All', value: 'all' },
 ];
 
+// The review queue's shorter labels; colours come from the manage table's map.
+const reviewStatusLabels: Partial<Record<CosmeticShopItemStatus, string>> = {
+  PendingReview: 'Pending',
+  RequestedChanges: 'Changes requested',
+};
+
 export function statusMeta(status: CosmeticShopItemStatus): { label: string; color: string } {
-  switch (status) {
-    case CosmeticShopItemStatus.PendingReview:
-      return { label: 'Pending', color: 'yellow' };
-    case CosmeticShopItemStatus.RequestedChanges:
-      return { label: 'Changes requested', color: 'orange' };
-    case CosmeticShopItemStatus.Published:
-      return { label: 'Published', color: 'green' };
-    case CosmeticShopItemStatus.Rejected:
-      return { label: 'Rejected', color: 'red' };
-    case CosmeticShopItemStatus.Archived:
-      return { label: 'Archived', color: 'gray' };
-    default:
-      return { label: getDisplayName(status), color: 'gray' };
-  }
+  const meta = manageStatusMeta[status] ?? { label: getDisplayName(status), color: 'gray' };
+  return { ...meta, label: reviewStatusLabels[status] ?? meta.label };
 }
 
 export type ReviewKind =
