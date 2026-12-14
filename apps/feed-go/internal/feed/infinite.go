@@ -1657,6 +1657,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 // `hubId`; nil there is `hubSources: null`) and hubLevel the level the feed is asked at.
 func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q ImagesQuery, viewer Viewer, now time.Time,
 	followedOn bool, follows []int, board []int, hub *feedsvc.Hub, hubLevel int) (*InfiniteAnswer, error) {
+	follows = feedFollowList(follows, now)
 	fq := feedsvc.Query{
 		BrowsingLevel:   hubLevel,
 		ExcludedTagIDs:  q.ExcludedTagIDs,
