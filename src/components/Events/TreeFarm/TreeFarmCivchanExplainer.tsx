@@ -48,7 +48,7 @@ export function TreeFarmCivchanExplainer({
             </div>
           ))}
         </Stack>
-        <Button color="pink" fullWidth onClick={onClose}>
+        <Button color="pink" fullWidth onClick={onClose} data-autofocus>
           Got it
         </Button>
       </Stack>
