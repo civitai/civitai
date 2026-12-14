@@ -272,10 +272,11 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
                 }}
                 pinned={{
                   images: scanFailures.images,
-                  header: scanFailures.hiddenCount > 0 && (
+                  header: scanFailures.count > 0 && (
                     <OwnScanFailuresSummary
-                      count={scanFailures.hiddenCount}
-                      onShowAll={scanFailures.onShowAll}
+                      count={scanFailures.count}
+                      expanded={scanFailures.expanded}
+                      onToggle={scanFailures.onToggle}
                     />
                   ),
                 }}

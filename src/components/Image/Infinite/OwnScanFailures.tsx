@@ -1,6 +1,7 @@
-import { Alert, Anchor, Button, Group, Text } from '@mantine/core';
+import { Alert, Button, Group, Text } from '@mantine/core';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
+import { NextLink } from '~/components/NextLink/NextLink';
 import type { ScanFailureKind } from '~/server/common/image-visibility';
 import { ImageIngestionStatus, type MediaType } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
@@ -10,6 +11,12 @@ export const SCAN_FAILED_COPY: Record<ScanFailureKind, string> = {
     "This file can't be scanned, so only you can see it. Delete it and upload a different version.",
   retrying:
     "We couldn't finish scanning this, so only you can see it. We'll keep retrying for a while; if it stays, delete it and upload it again.",
+};
+
+/** The card's short form of `SCAN_FAILED_COPY`, so the notice leaves the media mostly in view. */
+export const SCAN_FAILED_CARD_COPY: Record<ScanFailureKind, string> = {
+  permanent: "This file can't be scanned. Only you can see it.",
+  retrying: "We'll keep retrying. Only you can see it.",
 };
 
 const PINNED_COUNT = 8;
@@ -28,29 +35,36 @@ export const isOwnScanFailure = (image: ScanFailedImage, viewerId: number | unde
 
 export function ScanFailedAlert({ image }: { image: ScanFailedImage }) {
   return (
+    // Under the card's z-[4] corner controls, so its status icons and menus stay in view.
     <Alert
       color="red"
       variant="filled"
       radius={0}
-      className="absolute bottom-0 left-0 z-[5] w-full p-2"
+      className="absolute bottom-0 left-0 z-[3] max-h-[50%] w-full overflow-hidden p-2"
+      classNames={{ body: 'gap-1' }}
       title={
         <div className="flex items-center gap-1">
-          <IconAlertTriangle size={18} />
-          <Text inline>Scan failed</Text>
+          <IconAlertTriangle size={16} />
+          <Text inline size="sm" fw={700}>
+            Scan failed
+          </Text>
         </div>
       }
     >
-      <Text size="sm">{SCAN_FAILED_COPY[image.scanFailure ?? 'retrying']}</Text>
+      <Text size="xs" lineClamp={2}>
+        {SCAN_FAILED_CARD_COPY[image.scanFailure ?? 'retrying']}
+      </Text>
       {image.postId && (
-        <Anchor
+        <Button
+          component={NextLink}
           href={`/posts/${image.postId}/edit`}
-          size="sm"
-          fw={600}
-          c="white"
-          underline="always"
+          size="compact-sm"
+          variant="white"
+          color="red"
+          mt={4}
         >
-          Open post
-        </Anchor>
+          Open post to delete it
+        </Button>
       )}
     </Alert>
   );
@@ -58,7 +72,7 @@ export function ScanFailedAlert({ image }: { image: ScanFailedImage }) {
 
 /**
  * The viewer's own media of `type` whose scan failed, to pin atop their profile tab: the newest
- * `PINNED_COUNT`, or every one after `showAll`.
+ * `PINNED_COUNT`, or every one while expanded.
  */
 export function useOwnScanFailures({
   type,
@@ -90,33 +104,39 @@ export function useOwnScanFailures({
     if (showAll && hasNextPage && !isFetchingNextPage) fetchNextPage();
   }, [showAll, hasNextPage, isFetchingNextPage, fetchNextPage]);
 
-  if (!enabled) return { images: [], hiddenCount: 0, onShowAll: () => undefined };
+  if (!enabled) return { images: [], count: 0, expanded: false, onToggle: () => undefined };
   const pinned = first.data?.items ?? [];
   const images =
     showAll && rest.data ? [...pinned, ...rest.data.pages.flatMap((page) => page.items)] : pinned;
   const count = first.data?.count ?? 0;
   return {
     images,
-    /** The total, while only the newest are pinned and there are more. */
-    hiddenCount: !showAll && count > PINNED_COUNT ? count : 0,
-    onShowAll: () => setShowAll(true),
+    /** The total, when there are more than are pinned. */
+    count: count > PINNED_COUNT ? count : 0,
+    expanded: showAll,
+    // Collapsing keeps the loaded pages cached, so showing all again refetches nothing.
+    onToggle: () => setShowAll((value) => !value),
   };
 }
 
 export function OwnScanFailuresSummary({
   count,
-  onShowAll,
+  expanded,
+  onToggle,
 }: {
   count: number;
-  onShowAll: () => void;
+  expanded: boolean;
+  onToggle: () => void;
 }) {
   return (
     <Group gap="xs">
       <Text size="sm" c="red">
-        Showing {PINNED_COUNT} of {count} uploads that couldn&apos;t be scanned.
+        {expanded
+          ? `Showing all ${count} uploads that couldn't be scanned.`
+          : `Showing ${PINNED_COUNT} of ${count} uploads that couldn't be scanned.`}
       </Text>
-      <Button size="compact-sm" variant="subtle" color="red" onClick={onShowAll}>
-        Show all
+      <Button size="compact-sm" variant="subtle" color="red" onClick={onToggle}>
+        {expanded ? 'Show fewer' : 'Show all'}
       </Button>
     </Group>
   );

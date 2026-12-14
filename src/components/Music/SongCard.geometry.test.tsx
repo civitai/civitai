@@ -262,9 +262,9 @@ describe('a song whose scan failed', () => {
   test('tells its owner, with a way to the post', async () => {
     await renderFor(OWNER);
     await vi.waitFor(() =>
-      expect(document.body.textContent).toContain('upload a different version')
+      expect(document.body.textContent).toContain("can't be scanned. Only you can see it.")
     );
-    expect(openPost()?.textContent).toBe('Open post');
+    expect(openPost()?.textContent).toBe('Open post to delete it');
   });
 
   test('says nothing to anyone else', async () => {

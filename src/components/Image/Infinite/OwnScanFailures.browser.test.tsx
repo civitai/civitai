@@ -52,13 +52,15 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 }));
 
 function Pinned() {
-  const { images, hiddenCount, onShowAll } = useOwnScanFailures({
+  const { images, count, expanded, onToggle } = useOwnScanFailures({
     type: MediaType.image,
     enabled: true,
   });
   return (
     <>
-      {hiddenCount > 0 && <OwnScanFailuresSummary count={hiddenCount} onShowAll={onShowAll} />}
+      {count > 0 && (
+        <OwnScanFailuresSummary count={count} expanded={expanded} onToggle={onToggle} />
+      )}
       <ul>
         {images.map((image) => (
           <li key={image.id}>{image.id}</li>
@@ -81,7 +83,7 @@ describe('useOwnScanFailures', () => {
 
     await vi.waitFor(() => expect(shownIds()).toEqual([...PINNED_IDS, ...REST_IDS]));
     expect(new Set(shownIds()).size).toBe(shownIds().length);
-    expect(page.getByText('Showing 8 of 10 uploads').query()).toBeNull();
+    await expect.element(page.getByText('Showing all 10 uploads')).toBeVisible();
 
     const restRequests = calls.rest.filter((call) => call.options.enabled);
     expect(restRequests.length).toBeGreaterThan(0);
@@ -91,5 +93,18 @@ describe('useOwnScanFailures', () => {
     expect(calls.first.every((call) => call.input.limit === 8 && !('cursor' in call.input))).toBe(
       true
     );
+  });
+
+  test('Show fewer goes back to the pinned page', async () => {
+    renderWithProviders(<Pinned />);
+    await page.getByRole('button', { name: 'Show all' }).click();
+    await vi.waitFor(() => expect(shownIds()).toEqual([...PINNED_IDS, ...REST_IDS]));
+
+    await page.getByRole('button', { name: 'Show fewer' }).click();
+
+    await vi.waitFor(() => expect(shownIds()).toEqual(PINNED_IDS));
+    await expect.element(page.getByText('Showing 8 of 10 uploads')).toBeVisible();
+    // The loaded pages stay cached; collapsing switches the rest query off rather than refetching.
+    expect(calls.rest.at(-1)?.options.enabled).toBe(false);
   });
 });

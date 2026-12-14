@@ -513,17 +513,19 @@ describe('an upload whose scan failed', () => {
 
   test('tells its owner a permanent failure cannot be fixed by waiting', async () => {
     renderFailed({ scanFailure: 'permanent' });
-    await vi.waitFor(() => expect(card().textContent).toContain('upload a different version'));
+    await vi.waitFor(() =>
+      expect(card().textContent).toContain("can't be scanned. Only you can see it.")
+    );
     expect(card().textContent).not.toContain('keep retrying');
-    expect(openPost()?.textContent).toBe('Open post');
+    expect(openPost()?.textContent).toBe('Open post to delete it');
   });
 
   // No `scanFailure` (Error reached outside the endpoint) reads as retrying.
   test('tells its owner a failure of no known kind may still clear', async () => {
     renderFailed({});
     await vi.waitFor(() => expect(card().textContent).toContain('keep retrying'));
-    expect(card().textContent).not.toContain('upload a different version');
-    expect(openPost()?.textContent).toBe('Open post');
+    expect(card().textContent).not.toContain("can't be scanned. Only you can see it.");
+    expect(openPost()?.textContent).toBe('Open post to delete it');
   });
 
   test('says nothing to anyone else', async () => {
