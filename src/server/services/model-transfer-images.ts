@@ -28,7 +28,8 @@ export async function imagesMovingWith({ modelIds, postIds, sourceUserIds }: Tra
 
 /**
  * `imagesMovingWith`'s rule, for the owner write to check again against the unaliased `"Image"`:
- * the ids are read before the transaction, so a hold, use or owner change since keeps the row.
+ * the ids are read before the transaction, so a hold or owner change since keeps the row (and, for
+ * a description row, a new use).
  */
 export const imagesMovingWithSql = ({ modelIds, postIds, sourceUserIds }: TransferImages) =>
   Prisma.sql`"Image"."userId" = ANY(${sourceUserIds}::int[])
