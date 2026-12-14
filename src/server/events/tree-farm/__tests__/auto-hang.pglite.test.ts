@@ -588,6 +588,19 @@ describe('tree choice', () => {
     expect(await placed()).toEqual([mid, high, low, mid]);
   });
 
+  it('spreads two hangs of one player within one tick, before any re-read', async () => {
+    await player(1, range(11));
+    await player(2, []);
+    const [a, b] = [await lineTree(1, 10), await lineTree(2, 5)];
+    await lineTree(3, 5);
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1, refetchMs: 50_000 });
+
+    const r = await tick();
+
+    expect(r).toMatchObject({ budget: 2, hung: 2 });
+    expect(await placed()).toEqual([a, b]);
+  });
+
   it('keeps her tree when a spread-to tree fills', async () => {
     await player(1, range(11));
     await player(2, range(11));

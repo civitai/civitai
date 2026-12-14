@@ -357,8 +357,8 @@ export function nextAutoHangTree(
 }
 
 /**
- * The tree for one player's next hang: her tree, unless they already have an ornament on it, then
- * the open tree without one of theirs that `nextTree` would move her to; her tree when none is left.
+ * The tree for one player's next hang: Civchan's tree, unless the player already has an ornament on
+ * it; then the open tree without one of theirs that `nextTree` picks, else Civchan's tree.
  */
 export function autoHangTreeFor(
   trees: AutoHangTree[],
