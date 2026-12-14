@@ -102,5 +102,7 @@ describe('getOwnScanFailurePage', () => {
     });
     expect(second.items.map((x) => x.id)).toEqual([10]);
     expect(second.nextCursor).toBeUndefined();
+    // Counted on the first page only.
+    expect(second.count).toBeUndefined();
   });
 });

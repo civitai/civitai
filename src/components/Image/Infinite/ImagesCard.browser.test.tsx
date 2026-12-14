@@ -513,31 +513,29 @@ describe('an upload whose scan failed', () => {
 
   test('tells its owner a permanent failure cannot be fixed by waiting', async () => {
     renderFailed({ scanFailure: 'permanent' });
-    await vi.waitFor(() =>
-      expect(card().textContent).toContain(
-        "This file can't be scanned, so only you can see it. Delete it and upload a different version."
-      )
-    );
+    await vi.waitFor(() => expect(card().textContent).toContain('upload a different version'));
+    expect(card().textContent).not.toContain('keep retrying');
     expect(openPost()?.textContent).toBe('Open post');
   });
 
-  test('tells its owner a retrying failure may still clear', async () => {
-    renderFailed({ scanFailure: 'retrying' });
-    await vi.waitFor(() =>
-      expect(card().textContent).toContain(
-        "We couldn't finish scanning this, so only you can see it. We'll keep retrying for a while; if it stays, delete it and upload it again."
-      )
-    );
-    expect(openPost()?.textContent).toBe('Open post');
-  });
-
-  test('reads a failure with no kind as retrying', async () => {
+  // No `scanFailure` (Error reached outside the endpoint) reads as retrying.
+  test('tells its owner a failure of no known kind may still clear', async () => {
     renderFailed({});
-    await vi.waitFor(() => expect(card().textContent).toContain("We'll keep retrying"));
+    await vi.waitFor(() => expect(card().textContent).toContain('keep retrying'));
+    expect(card().textContent).not.toContain('upload a different version');
+    expect(openPost()?.textContent).toBe('Open post');
   });
 
   test('says nothing to anyone else', async () => {
     renderFailed({ scanFailure: 'permanent', user: { id: 2, username: 'someone' } });
+    await vi.waitFor(() => expect(card()).not.toBeNull());
+    await act(async () => undefined);
+    expect(card().textContent).not.toContain('Scan failed');
+    expect(openPost()).toBeNull();
+  });
+
+  test("says nothing on the owner's own scanned card", async () => {
+    renderFailed({ ingestion: 'Scanned', nsfwLevel: 1 });
     await vi.waitFor(() => expect(card()).not.toBeNull());
     await act(async () => undefined);
     expect(card().textContent).not.toContain('Scan failed');

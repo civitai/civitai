@@ -22,11 +22,10 @@ type ScanFailedImage = {
   user: { id: number };
 };
 
-/** Whether a feed card shows `ScanFailedAlert`: only the owner is told, as only they see the media. */
+/** Whether a feed card shows ScanFailedAlert. */
 export const isOwnScanFailure = (image: ScanFailedImage, viewerId: number | undefined) =>
   image.ingestion === ImageIngestionStatus.Error && viewerId === image.user.id;
 
-/** The red notice on a feed card of the viewer's own media whose scan failed. */
 export function ScanFailedAlert({ image }: { image: ScanFailedImage }) {
   return (
     <Alert
@@ -76,18 +75,25 @@ export function useOwnScanFailures({
     { ...input, limit: PINNED_COUNT },
     { enabled }
   );
-  const all = trpc.image.getOwnScanFailures.useInfiniteQuery(
+  const pinnedCursor = first.data?.nextCursor;
+  // Starts after the pinned page, so the server counts only once (count runs without a cursor).
+  const rest = trpc.image.getOwnScanFailures.useInfiniteQuery(
     { ...input, limit: PAGE_SIZE },
-    { enabled: enabled && showAll, getNextPageParam: (page) => page.nextCursor }
+    {
+      enabled: enabled && showAll && pinnedCursor !== undefined,
+      initialCursor: pinnedCursor,
+      getNextPageParam: (page) => page.nextCursor,
+    }
   );
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = all;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = rest;
   useEffect(() => {
     if (showAll && hasNextPage && !isFetchingNextPage) fetchNextPage();
   }, [showAll, hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   if (!enabled) return { images: [], hiddenCount: 0, onShowAll: () => undefined };
+  const pinned = first.data?.items ?? [];
   const images =
-    showAll && all.data ? all.data.pages.flatMap((page) => page.items) : first.data?.items ?? [];
+    showAll && rest.data ? [...pinned, ...rest.data.pages.flatMap((page) => page.items)] : pinned;
   const count = first.data?.count ?? 0;
   return {
     images,

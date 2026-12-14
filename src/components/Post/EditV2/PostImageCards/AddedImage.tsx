@@ -1344,17 +1344,7 @@ function EditDetail() {
             className="rounded-lg p-2"
             classNames={{ message: 'flex items-center justify-center gap-2' }}
           >
-            <Text align="center">
-              {image.scanFailure === 'permanent' ? (
-                SCAN_FAILED_COPY.permanent
-              ) : (
-                <>
-                  We couldn&apos;t finish analyzing this image, so it won&apos;t be visible to
-                  others. We&apos;ll keep retrying for a while — if this message is still here
-                  later, remove the image and upload it again, or contact support.
-                </>
-              )}
-            </Text>
+            <Text align="center">{SCAN_FAILED_COPY[image.scanFailure ?? 'retrying']}</Text>
           </Alert>
         )}
         {isScanNotFound && (

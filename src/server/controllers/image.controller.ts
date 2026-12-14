@@ -1218,10 +1218,7 @@ export async function handleUpdateImageNsfwLevel({
   }
 }
 
-/**
- * The caller's own media whose scan failed (`getOwnScanFailurePage`), in `image.getInfinite`'s item
- * shape, each with what the owner is told about the failure.
- */
+/** Items match image.getInfinite's shape. */
 export async function getOwnScanFailuresHandler({
   input,
   ctx,

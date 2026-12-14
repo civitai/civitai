@@ -224,7 +224,7 @@ export const imageRouter = router({
     // One `user` object per creator on the wire (`image-feed-shared-users`, dark). Here rather
     // than in the handler, which `civitai-embed` also calls directly.
     .query(async (opts) => withSharedFeedUsers(await getInfiniteImagesHandler(opts))),
-  /** The caller's own media whose scan failed, pinned atop their profile's media tabs. */
+  /** The caller's own media whose scan failed. */
   getOwnScanFailures: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getOwnScanFailuresSchema)

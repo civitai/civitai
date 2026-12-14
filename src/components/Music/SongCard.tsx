@@ -10,7 +10,7 @@ import {
 import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
 import { SongCardArt } from '~/components/Cards/SongCardArt';
 import { isOwnScanFailure, ScanFailedAlert } from '~/components/Image/Infinite/OwnScanFailures';
-import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useOptionalCivitaiSessionContext } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
@@ -48,8 +48,9 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
   const genre = useFeedSongGenre(data);
   const plays = useFeedSongPlays(data.id);
   const playing = useMusicPlayerStore((s) => s.current?.id === data.id && s.playing);
-  const currentUser = useCurrentUser();
-  const scanFailed = isOwnScanFailure(data, currentUser?.id);
+  // Optional: the card also renders where no session is mounted.
+  const session = useOptionalCivitaiSessionContext();
+  const scanFailed = isOwnScanFailure(data, session?.type === 'authed' ? session.id : undefined);
   return (
     // Pencil `AECSM`: the text sits on the card surface other cards use, under the cover.
     <div

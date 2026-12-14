@@ -63,6 +63,7 @@ import {
   SONG_COVER_RATIO,
 } from '~/components/Music/song-card.constants';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
+import { FixedSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
@@ -237,4 +238,39 @@ test('the text sits on the card surface, padded 12px under the cover', async () 
   const first = title('Midnight Arcade').getBoundingClientRect();
   expect(first.top - body.top).toBe(12);
   expect(first.left - card.getBoundingClientRect().left).toBe(12);
+});
+
+describe('a song whose scan failed', () => {
+  const OWNER = 101;
+  const failed = {
+    ...song(1, 'Midnight Arcade'),
+    ingestion: 'Error',
+    nsfwLevel: 0,
+    postId: 77,
+    scanFailure: 'permanent',
+  } as unknown as ImagesInfiniteModel;
+  const openPost = () => document.querySelector('a[href="/posts/77/edit"]');
+  const renderFor = (viewerId: number) =>
+    renderSongs(
+      <FixedSessionProvider user={{ id: viewerId }}>
+        <div style={{ width: 320 }}>
+          <SongCard data={failed} height={420} />
+        </div>
+      </FixedSessionProvider>
+    );
+
+  test('tells its owner, with a way to the post', async () => {
+    await renderFor(OWNER);
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('upload a different version')
+    );
+    expect(openPost()?.textContent).toBe('Open post');
+  });
+
+  test('says nothing to anyone else', async () => {
+    await renderFor(OWNER + 1);
+    await vi.waitFor(() => expect(title('Midnight Arcade')).toBeTruthy());
+    expect(document.body.textContent).not.toContain('Scan failed');
+    expect(openPost()).toBeNull();
+  });
 });
