@@ -83,6 +83,7 @@ export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
           {autoHang && (
             <TreeFarmCivchanSlice
               autoHang={autoHang}
+              ornaments={mine.ornaments}
               pending={civchan.pending}
               onChange={civchan.setOn}
             />
