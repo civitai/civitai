@@ -245,9 +245,10 @@ the flag on, so no playlist row exists before every reader can decode the value.
   later requests rather than started again, and one that fails is not retried for a while
   (`FAILED_TTL_SECONDS`). Until a song has peaks, the browser downloads and decodes the audio, as
   the player bar does only after a second of listening.
-- **Generation data** (the (i) popover and the detail view, `SongMeta`): the style prompt, the model
+- **Generation data** (the (i) popover and the detail view, `SongMeta`): the prompt (labelled Style for songs generated before custom modes took `prompt`), the model
   (the resource, else the ecosystem's name) and the seed. Lyrics show in the player; the generator's
-  `duration` is a cap rather than the song's length, so neither is listed.
+  `duration` is not always the song's length (a cap for MiniMax and YuE2, a target for Seed Audio),
+  so neither is listed.
 - **Genre and tags from the audio** (`tagSong`, `applySongMusicTags`): when a song is posted, the
   orchestrator's `musicTagging` step scores it against the Discogs genre and style taxonomy,
   and the raw scores are stored on `Track.musicTags`. Its styles map to `SONG_GENRES`
@@ -331,7 +332,7 @@ keys decide, and a decided song dims and the next one opens. Desktop widths only
   play: a card whose file failed plays nothing, and a song that falls back to the stored copy starts
   there at the time asked for. Then the cover
   with its rating and scan state, the automated checks as states only (passed, held, blocked, not
-  finished, failed), the generation details the song stored (model, seed, prompt, music description,
+  finished, failed), the generation details the song stored (model, seed, prompt, music description on older songs,
   lyrics source) and the owner (account age, removed songs, active strikes, other reported songs;
   the owner's counts leave out songs withheld from the moderator, as the lists do).
   The checks are "Audio scan" (the song's own verdict), "Lyrics scan" (a song with lyrics: held
