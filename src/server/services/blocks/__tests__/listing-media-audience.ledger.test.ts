@@ -165,6 +165,10 @@ const EXPECTED_PROJECTORS: Record<
 
 /** Modules that read a listing image url without the gate's columns — none of them public. */
 const EXPECTED_UNGATED_HYDRATIONS: Record<string, string> = {
+  // App Assistant's listing card and checklist: the caller's own listing only (its owner or an
+  // accepted editor, `resolveListingRole`), showing exactly what is attached, as the edit prefill.
+  'server/services/app-assistant/assistant-listing.service.ts':
+    "the owner's own App Assistant listing card",
   'server/services/blocks/app-access.service.ts': "the owner's own My-apps row",
   'server/services/blocks/app-ownership-transfer.service.ts':
     'the ownership-transfer offer, shown to the two parties of the transfer',
