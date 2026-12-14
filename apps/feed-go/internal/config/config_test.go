@@ -832,6 +832,23 @@ func TestLoadGenerationDataComfyDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED is off unless set to a true value (DESIGN.md §36).
+func TestLoadGenerationDataServeMediaCappedDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GenerationDataServeMediaCapped != want {
+			t.Errorf("FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED=%q -> %v, want %v", in, c.GenerationDataServeMediaCapped, want)
+		}
+	}
+}
+
 // FEED_GO_GENERATION_DATA_SERVE_API_KEY and FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY are each off unless
 // set to a true value, and neither reads the other's variable (DESIGN.md §36.5).
 func TestLoadGenerationDataServeAPIKeyDefaultsOff(t *testing.T) {

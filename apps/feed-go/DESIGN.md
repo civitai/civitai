@@ -9167,7 +9167,8 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-image-not-visible`, `generation-data-owner-blocked` | Node's NOT_FOUND                                                                                                                                                                                                                                                                                                                      |
 | `generation-data-prefs-miss`, `generation-data-prefs-unread`         | another user's image and the viewer's blocked-by list not cached or not readable (Node reads the database and fills it)                                                                                                                                                                                                               |
 | `generation-data-media-blocked`                                      | a block marker: Node withholds the media references, or for an exempt block the owner keeps them; neither is modelled                                                                                                                                                                                                                 |
-| `generation-data-media-capped`                                       | another user's image rated outside the domain cap: Node asks the post's collection managers, else withholds the media references                                                                                                                                                                                                      |
+| `generation-data-media-capped`                                       | another user's image (or a KeyUser's own) rated outside the domain cap, with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` off; on, it is answered as Node answers it (§36.4)                                                                                                                                                          |
+| `generation-data-media-capped-lookup`                                | with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` on, the collection-manager read of a capped image failed                                                                                                                                                                                                                            |
 | `generation-data-resources-miss`                                     | the image-resources cache does not answer and the miss is not looked up here: `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` off, or a lookup gate refuses it (`image-resource-use-write` not known off, a debounce marker or a failed read, the image's lag flag). Node looks it up (on the primary under a lag flag) and writes it back |
 | `generation-data-resources-lookup-failed`                            | the replica lookup of a miss failed                                                                                                                                                                                                                                                                                                   |
 | `generation-data-cache-id`, `generation-data-cache-value`            | an entry filed under another id, or a record Node reads with a coercion                                                                                                                                                                                                                                                               |
@@ -9176,7 +9177,7 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-level-prefs-unread`                                 | a face is read and the viewer's saved browsing level holds a value JS reads otherwise                                                                                                                                                                                                                                                 |
 | `generation-data-comfy`                                              | ComfyUI meta with `FEED_GO_GENERATION_DATA_COMFY` off; with it on, only a value the port does not model: a string JSON.parse would reject after the two replacements (Node then reads `{}`), or one `comfyMetaSchema` refuses (null, a non-object, a prompt or workflow that is not an object, nodes that are not a list of objects)  |
 | `generation-data-external`                                           | an external source, whose URLs zod validates                                                                                                                                                                                                                                                                                          |
-| `generation-data-source-images`                                      | recorded source images: Node reads each source's visibility to decide the media references                                                                                                                                                                                                                                            |
+| `generation-data-source-images`                                      | recorded source images on an image whose media the viewer may see: Node reads each source's visibility to decide the media references (a withheld meta never asks)                                                                                                                                                                    |
 | `generation-data-on-site`                                            | an on-site generation: its `displayKeys` run the generation graph. A deliberate, permanent hand-back: `getGenerationDisplayKeys` parses the meta through `generationHub` (`src/shared/form-graph`, 73 files, about 10.5k lines, and the `form-graph` engine), which is not worth a port for this route                                |
 | `generation-data-meta-value`                                         | a meta value the parse reads with a coercion, a default or a failure (a number as a string, a null where a string or number is read, a malformed nested record), a non-ASCII key where the ControlNet rule lower-cases keys, `__proto__`                                                                                              |
 | `generation-data-value`                                              | an answer value superjson writes otherwise than the writer here                                                                                                                                                                                                                                                                       |
@@ -9184,7 +9185,8 @@ statement. Only shapes the port reproduces exactly are answered:
 A failed statement is an error (`error` hand-back), as Node's is a 500. Content safety: every branch in
 which Node would answer a viewer less than the stored meta (a block, a capped rating, unseen source
 images, a hidden meta's prompt) is either reproduced (`hideMeta`, the visibility statement, the owner
-block) or handed back; nothing is answered with more than Node's answer.
+block, and with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` the capped rating) or handed back; nothing is
+answered with more than Node's answer.
 
 What that leaves served, measured read-only on 2026-12-05: of 20,000 recent posted images, 40.9% carry
 on-site meta, 21.8% ComfyUI meta, 6.6% `hideMeta`, 4.0% recorded source images, none an external source;
@@ -9197,7 +9199,8 @@ procedure's own share is read from `feed_go_generation_data_resources_cache_tota
 
 `FEED_GO_SERVE_GENERATION_DATA` (default off). `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` (default off):
 look an image-resources miss up on the replica (§36.4). `FEED_GO_GENERATION_DATA_COMFY` (default off):
-answer ComfyUI meta (§36.4). `FEED_GO_GENERATION_DATA_SERVE_API_KEY` and
+answer ComfyUI meta (§36.4). `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` (default off): answer an image
+rated outside the domain cap (§36.4). `FEED_GO_GENERATION_DATA_SERVE_API_KEY` and
 `FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (default off): decide API keys and OAuth tokens (§36.5). Every other env name of this route starts
 `FEED_GO_GENERATION_DATA_` (the deletion clock's `generation-data` label; `FEED_GO_GENERATION_` alone is
 other knobs'). Flipt: the viewer's `music` flag decides the visibility statement. `kysely-hot-reads-7`
@@ -9251,6 +9254,26 @@ Known divergences, each accepted:
   for a non-empty `controlNets`. A string JSON.parse would reject is handed back rather than answered
   as Node's `{}`, because Go's parser and JS's are not proven to reject the same strings. Goldens:
   `comfy-string-controlnet`, `comfy-workflow-undefined-nan`, `comfy-object-engine`;
+- **A capped image is answered, not handed back** (`FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED`).
+  Measured 2026-12-13/14, ~3,200 calls per 10 minutes were handed back `generation-data-media-capped`
+  once keyed traffic reached the route (~300 before). viewerCanSeeImageMedia
+  (`src/server/utils/image-media-visibility.ts`) shows the media to the owner (a session or a full-scope
+  personal key only) and within the cap; past it, a session or a full-scope personal key whose image has a
+  post asks `managesPostCollection` (one replica read, its Prisma.sql text byte for byte,
+  `ManagesPostCollectionSQL`; a failed read is `generation-data-media-capped-lookup`), before the fields
+  statement as Node does. A manager keeps the media (and recorded source images then stay handed back);
+  a KeyUser, an image with no post and everyone else get the meta through `withoutMediaReferences`: every
+  entry holding a `url` (any case) that is a string, every string that is only a link (BARE_URL with JS's
+  `\s` and ASCII-only case folding), every `comfy*` key and every `workflow` that is not a string or is
+  JSON text, at any depth; an object whose `url` is a media reference goes whole, an array drops its
+  removed items. Each rebuilt object keeps the input's key order with array-index keys first, as
+  Object.fromEntries builds it, so the bytes match. `isComfy` is read before the strip (the process stays
+  `comfy`), and since Node never runs viewerCanSeeSourceMedia for a withheld meta, recorded source images
+  are answered (`remixOfIds`, getRemixSourceIds) instead of handed back. keepCrawlerAnswerOutOfEdgeCache
+  acts only on a signed-out verified crawler, which this route hands back, so nothing models it.
+  Goldens: `capped-session-stripped`, `capped-session-manager`, `capped-session-no-post`,
+  `key-full-capped-stripped`, `key-scoped-own-capped-comfy`; the Node golden test answers managesPostCollection's `$queryRaw` from the
+  fixture's `collection-manager` statement;
 - **Reads in parallel.** The visibility statement, the blocked-by list and the cache entry are read
   together; Node reads the cache after the visibility check. On a NOT_FOUND this port has read one cache
   entry Node would not have; nothing is answered from it;
@@ -9293,8 +9316,10 @@ of every public route) and image.getInfinite's key decision (`keyScopeViewer`):
      token) reads with `ownerOrModeratorViewer(ctx)` undefined (`generationdata.Request.KeyUser`): the
      visibility statement with no viewer (`{ userId: undefined, ownerSeesHeld: false, music }`: every
      viewer fragment in its signed-out shape, every `userId` bound NULL; `commentv3.ImageVisibleSignedOut`),
-     no owner block check (no blocked-by read), and the media rule without the owner's exemption (the
-     key's own image outside the domain cap is handed back, `generation-data-media-capped`). The user's
+     no owner block check (no blocked-by read), and the media rule without the owner's exemption or the
+     collection-manager read (the key's own image outside the domain cap is answered without its media
+     references with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED`, else handed back,
+     `generation-data-media-capped`). The user's
      own `music` flag still decides the songs clause; its browsing level still decides the faces.
 
 `FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (with the API-key switch and `FEED_GO_BEARER_KEY_MISS_FILL`) reads

@@ -406,7 +406,9 @@ func gdOwnRowReplica(g *gdReplica) *testkit.DB {
 // give the key media Node withholds), with the blocked-by list never read (no entry for user 42: a read
 // would be `generation-data-prefs-miss`). The control: the user's full-scope personal key, which reads as
 // the owner's session, passes the media rule and the block check (the fields statement then finds no
-// row: `generation-data-image-gone`).
+// row: `generation-data-image-gone`). This holds FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED off (the
+// default; generationDataServer, which gdKeyServer builds on, turns it on for the goldens); on, the key's
+// own capped image is answered without its media references (the `key-scoped-own-capped-comfy` golden).
 func TestGenerationDataKeyOwnImageAboveCap(t *testing.T) {
 	fresh := time.Now().Add(-10 * time.Minute)
 	for _, c := range []struct {
@@ -424,6 +426,7 @@ func TestGenerationDataKeyOwnImageAboveCap(t *testing.T) {
 			s, g, up := gdKeyServer(t, reg)
 			s.GenerationDataServeAPIKey = true
 			s.GenerationDataRoute.Replica = gdOwnRowReplica(g)
+			s.GenerationDataRoute.MediaCapped = false
 			if c.oauthRow != nil {
 				s.GenerationDataServeOAuthKey = true
 				s.Resolver.APIKeys.Primary = oauthRowDB(c.oauthRow)

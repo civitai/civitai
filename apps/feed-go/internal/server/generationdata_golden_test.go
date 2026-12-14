@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,6 +115,12 @@ var generationDataCacheOutcome = map[string]string{
 	"comfy-string-controlnet":      generationdata.CacheHit,
 	"comfy-workflow-undefined-nan": generationdata.CacheNotFound,
 	"comfy-object-engine":          generationdata.CacheNotFound,
+	// A rating outside the domain cap (FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED on).
+	"capped-session-stripped":     generationdata.CacheHit,
+	"capped-session-manager":      generationdata.CacheNotFound,
+	"capped-session-no-post":      generationdata.CacheNotFound,
+	"key-full-capped-stripped":    generationdata.CacheNotFound,
+	"key-scoped-own-capped-comfy": generationdata.CacheNotFound,
 }
 
 // generationDataGoResourcesSQL is the text feed-go sends for an image-resources miss: hydrate's copy of
@@ -383,8 +390,10 @@ func generationDataServer(t *testing.T, reg *prometheus.Registry, fx generationD
 				FromReplica: func() bool { return true },
 			},
 			// FEED_GO_GENERATION_DATA_COMFY on.
-			Comfy:   true,
-			Observe: m.ObserveGenerationDataResourcesCache,
+			Comfy: true,
+			// FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED on.
+			MediaCapped: true,
+			Observe:     m.ObserveGenerationDataResourcesCache,
 		},
 	}
 	return s, rdb, up, db
@@ -817,4 +826,94 @@ func TestGenerationDataPublicIgnoresSSRViewer(t *testing.T) {
 		return
 	}
 	t.Fatal("no offsite-a1111-cached fixture")
+}
+
+// generationDataCappedFixtures are the fixtures whose image is rated outside the domain cap for a viewer
+// who is not its owner on a session or a full-scope key: answered only with
+// FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED on.
+var generationDataCappedFixtures = []string{
+	"capped-session-stripped", "capped-session-manager", "capped-session-no-post",
+	"key-full-capped-stripped", "key-scoped-own-capped-comfy",
+}
+
+// With FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED off, every capped fixture TestGenerationDataGolden
+// answers is handed back `generation-data-media-capped` after the visibility statement alone (no
+// collection-manager read, no fields), and proxied; the other served fixtures are answered as before.
+func TestGenerationDataGoldenMediaCappedOff(t *testing.T) {
+	capped, other := 0, 0
+	for _, fx := range loadGenerationDataFixtures(t) {
+		if fx.Expect.Error != "" {
+			continue
+		}
+		isCapped := slices.Contains(generationDataCappedFixtures, fx.Name)
+		t.Run(fx.Name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			s, rdb, up, db := generationDataServer(t, reg, fx)
+			s.GenerationDataRoute.MediaCapped = false
+			var user *auth.SessionUser
+			headers := map[string]string{}
+			if fx.Credential != nil {
+				generationDataKeyServer(t, s, rdb, fx)
+				headers["Authorization"] = "Bearer " + generationDataKeyBearer
+			} else {
+				user = &auth.SessionUser{ID: fx.Viewer.ID, Username: "viewer", ShowNsfw: fx.Viewer.ShowNsfw, BrowsingLevel: fx.Viewer.BrowsingLevel}
+			}
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, user, headers))
+			s.WaitOAuthAudit()
+			if !isCapped {
+				if w.Code != http.StatusOK || w.Header().Get(ServedByHeader) != ServedByGo {
+					t.Errorf("status %d served by %q (reasons %v), want 200 go", w.Code, w.Header().Get(ServedByHeader), endpointFallbackReasons(t, reg, EndpointGenerationData))
+				}
+				return
+			}
+			if up.calls != 1 || w.Header().Get(ServedByHeader) == ServedByGo {
+				t.Errorf("proxied %d times, served by %q; want 1 and not go", up.calls, w.Header().Get(ServedByHeader))
+			}
+			if db.used["visibility"] != 1 || db.used["collection-manager"] != 0 || db.used["fields"] != 0 {
+				t.Errorf("statements %v; want the visibility statement once and nothing else", db.used)
+			}
+			l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": generationdata.ReasonMediaCapped}
+			if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 {
+				t.Errorf("fallback%v = %v, want 1 (reasons %v)", l, v, endpointFallbackReasons(t, reg, EndpointGenerationData))
+			}
+		})
+		if isCapped {
+			capped++
+		} else {
+			other++
+		}
+	}
+	// Positive control: every capped fixture ran, and served fixtures outside the cap too.
+	if capped != len(generationDataCappedFixtures) || other < 8 {
+		t.Fatalf("%d capped fixtures, %d others; want %d and at least 8", capped, other, len(generationDataCappedFixtures))
+	}
+}
+
+// A failed collection-manager read is the generation-data-media-capped-lookup hand-back, before the
+// generation fields are read.
+func TestGenerationDataMediaCappedLookupFailed(t *testing.T) {
+	for _, fx := range loadGenerationDataFixtures(t) {
+		if fx.Name != "capped-session-stripped" {
+			continue
+		}
+		reg := prometheus.NewRegistry()
+		s, _, up, db := generationDataServer(t, reg, fx)
+		s.GenerationDataRoute.Replica = &testkit.DB{Routes: []testkit.Route{
+			{Match: `"CollectionContributor"`, Rows: func([]any) (*testkit.Rows, error) { return nil, errors.New("replica down") }},
+			db.route(),
+		}}
+		user := &auth.SessionUser{ID: fx.Viewer.ID, Username: "viewer", ShowNsfw: fx.Viewer.ShowNsfw, BrowsingLevel: fx.Viewer.BrowsingLevel}
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, user, nil))
+		if up.calls != 1 || db.used["fields"] != 0 {
+			t.Errorf("proxied %d times, statements %v; want 1 and no fields read", up.calls, db.used)
+		}
+		l := map[string]string{"feed_endpoint": EndpointGenerationData, "mode": "serve", "reason": generationdata.ReasonMediaCappedLookup}
+		if v, _ := metricValue(t, reg, "feed_go_fallback_total", l); v != 1 {
+			t.Errorf("fallback%v = %v, want 1 (reasons %v)", l, v, endpointFallbackReasons(t, reg, EndpointGenerationData))
+		}
+		return
+	}
+	t.Fatal("no capped-session-stripped fixture")
 }
