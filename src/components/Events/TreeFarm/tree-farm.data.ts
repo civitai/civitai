@@ -156,7 +156,7 @@ const EMPTY_MINE: TreeFarmMine = {
   starterCosmeticId: null,
   ornaments: [],
   readyToday: 0,
-  nextResetAt: new Date(0),
+  nextReadyAt: null,
 };
 export function useTreeFarmMine(enabled = true) {
   const currentUser = useCurrentUser();

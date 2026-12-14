@@ -9,7 +9,6 @@ import type { EventStep } from '~/components/Events/ScoredEvent/EventHowItWorks'
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { ShowcaseHatButton } from '~/components/Events/ScoredEvent/ShowcaseHatPicker';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
-import { formatDate } from '~/utils/date-helpers';
 import styles from './TreeFarm.module.scss';
 import {
   useClaimStarter,
@@ -97,7 +96,6 @@ export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
               <TreeFarmOrnamentCard
                 key={o.cosmeticId}
                 ornament={o}
-                resetLabel={formatDate(mine.nextResetAt, 'MMM D, h:mm A')}
                 civchan={
                   autoHang?.on && autoHang.eligible
                     ? {

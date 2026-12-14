@@ -492,6 +492,27 @@ describe('what Civchan leaves alone, beside what she hangs in the same tick', ()
     expect(await slice(2)).toBeNull();
   });
 
+  // Due 24 hours after her last hang of it, not at 00:00 UTC: the read leaves it out until then, so
+  // placeOrnament never has to refuse it.
+  it('leaves an ornament out until 24 hours after its last hang', async () => {
+    await player(1, range(1));
+    fx.members.add(1);
+    await lineTree(1);
+    // No skip window, so the 23:59 tick that finds nothing due does not hold her off the next one.
+    await knobs({ perHourMax: 1000, skipUnhangableMs: 0 });
+    await at(T0.getTime());
+    expect(await tick()).toMatchObject({ hung: 1 });
+
+    // Left out by the read: a refusal here would mean the read offered it and placeOrnament said no.
+    await at(T0.getTime() + 24 * 60 * MINUTE - MINUTE);
+    const early = await tick();
+    expect(early.hung).toBe(0);
+    expect(early.refusedByCode).toEqual({});
+
+    await at(T0.getTime() + 24 * 60 * MINUTE);
+    expect(await tick()).toMatchObject({ hung: 1 });
+  });
+
   it('hangs nothing with the run flag off, then hangs with it on', async () => {
     await player(1, range(11));
     await lineTree(1);

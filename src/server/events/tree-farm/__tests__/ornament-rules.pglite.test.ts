@@ -6,6 +6,7 @@ import {
   ornamentOnImageSql,
   ornamentPlacementData,
   ornamentRefusal,
+  ORNAMENT_RECHARGE_MS,
 } from '~/server/events/tree-farm/ornament-row';
 import { TREE_CAPACITY } from '~/shared/constants/treefarm2026.constants';
 
@@ -23,6 +24,9 @@ const OTHER_ORNAMENT = 32;
 const TREE_IMAGE = 500;
 const pose = { x: 0.5, y: 0.5, scale: 0.2, rotation: 0 };
 
+const HOUR = 60 * 60 * 1000;
+
+/** A hang `ageMs` ago, as placeOrnament writes it; `legacy` leaves out `readyAt`, as hangs before it did. */
 async function hang(o: {
   placer: number;
   cosmeticId: number;
@@ -30,14 +34,25 @@ async function hang(o: {
   status?: string;
   removedBy?: string;
   daysAgo?: number;
+  ageMs?: number;
+  at?: Date;
+  legacy?: boolean;
+  readyAt?: Date;
 }) {
-  const data = ornamentPlacementData({ cosmeticId: o.cosmeticId, pose, treeId: 1 });
+  const at = o.at ?? new Date(Date.now() - (o.ageMs ?? (o.daysAgo ?? 0) * 24 * HOUR));
+  const { readyAt, ...rest } = ornamentPlacementData({
+    cosmeticId: o.cosmeticId,
+    pose,
+    treeId: 1,
+    readyAt: (o.readyAt ?? new Date(at.getTime() + ORNAMENT_RECHARGE_MS)).toISOString(),
+  });
+  const data = o.legacy ? rest : { ...rest, readyAt };
   await h.prisma.$executeRaw`
     INSERT INTO "Placement" (surface, "targetType", "targetId", "placerId", free, status, "removedBy", data, "createdAt")
     VALUES ('sticker', 'image', ${o.imageId}, ${o.placer}, true, ${o.status ?? 'approved'}, ${
     o.removedBy ?? null
   },
-      ${JSON.stringify(data)}::jsonb, now() - ${o.daysAgo ?? 0}::int * interval '1 day')
+      ${JSON.stringify(data)}::jsonb, ${at.toISOString()}::timestamptz AT TIME ZONE 'UTC')
   `;
 }
 
@@ -93,7 +108,7 @@ describe('once a day per ornament', () => {
     expect(await hungToday(PLACER, ORNAMENT)).toBe(true);
     expect(await hungToday(PLACER, OTHER_ORNAMENT)).toBe(false);
     expect(ornamentRefusal({ ornaments: 1, hungToday: await hungToday(PLACER, ORNAMENT) })).toBe(
-      "You've already hung that ornament today"
+      'That ornament is still recharging'
     );
     expect(
       ornamentRefusal({ ornaments: 1, hungToday: await hungToday(PLACER, OTHER_ORNAMENT) })
@@ -131,6 +146,67 @@ describe('once a day per ornament', () => {
   it("yesterday's hang does not count today", async () => {
     await hang({ placer: PLACER + 2, cosmeticId: ORNAMENT, imageId: 3, daysAgo: 1 });
     expect(await hungToday(PLACER + 2, ORNAMENT)).toBe(false);
+  });
+});
+
+// Justin (2026-12-14): an ornament comes back 24 h after it was hung, not at the 00:00 UTC reset.
+// The session runs off UTC so a comparison that leans on the session time zone shows up as an hour
+// shift; `createdAt` is a UTC timestamp without a zone, as Prisma writes it.
+describe('recharges 24 hours after the hang', () => {
+  beforeAll(async () => {
+    await h.prisma.$executeRawUnsafe(`SET TIME ZONE 'America/Denver'`);
+  });
+  afterAll(async () => {
+    await h.prisma.$executeRawUnsafe(`SET TIME ZONE 'UTC'`);
+  });
+  const todayStart = () => {
+    const d = new Date();
+    d.setUTCHours(0, 0, 0, 0);
+    return d;
+  };
+
+  it('is recharging at T+24h-1s and ready at T+24h', async () => {
+    await hang({ placer: PLACER + 10, cosmeticId: ORNAMENT, imageId: 10, ageMs: 24 * HOUR - 1000 });
+    expect(await hungToday(PLACER + 10, ORNAMENT)).toBe(true);
+    await hang({ placer: PLACER + 11, cosmeticId: ORNAMENT, imageId: 11, ageMs: 24 * HOUR });
+    expect(await hungToday(PLACER + 11, ORNAMENT)).toBe(false);
+  });
+
+  it('a hang an hour before 00:00 UTC is still recharging after it', async () => {
+    // Ready under the old daily reset, not under the rolling one (unless it is past 23:00 UTC now).
+    await hang({
+      placer: PLACER + 12,
+      cosmeticId: ORNAMENT,
+      imageId: 12,
+      at: new Date(todayStart().getTime() - HOUR),
+    });
+    expect(await hungToday(PLACER + 12, ORNAMENT)).toBe(
+      Date.now() < todayStart().getTime() + 23 * HOUR
+    );
+  });
+
+  it('a hang written before readyAt keeps the old 00:00 UTC reset', async () => {
+    await hang({
+      placer: PLACER + 13,
+      cosmeticId: ORNAMENT,
+      imageId: 13,
+      at: new Date(todayStart().getTime() - 1000),
+      legacy: true,
+    });
+    expect(await hungToday(PLACER + 13, ORNAMENT)).toBe(false);
+    await hang({
+      placer: PLACER + 14,
+      cosmeticId: ORNAMENT,
+      imageId: 14,
+      at: todayStart(),
+      legacy: true,
+    });
+    expect(await hungToday(PLACER + 14, ORNAMENT)).toBe(true);
+  });
+
+  it('a hang whose readyAt was moved to now is ready (the holiday magic reset)', async () => {
+    await hang({ placer: PLACER + 15, cosmeticId: ORNAMENT, imageId: 15, readyAt: new Date() });
+    expect(await hungToday(PLACER + 15, ORNAMENT)).toBe(false);
   });
 });
 

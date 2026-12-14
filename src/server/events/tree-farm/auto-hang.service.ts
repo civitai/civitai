@@ -8,6 +8,7 @@ import {
   AUTO_HUNG_KEY,
   ornamentOnImageSql,
   stickerOrnamentSql,
+  ORNAMENT_RECHARGE_MS,
   utcDayStartSql,
 } from '~/server/events/tree-farm/ornament-row';
 import { getOrnamentScale } from '~/server/events/tree-farm/ornament-scale';
@@ -411,10 +412,10 @@ function fairOrder(userIds: number[], stats: Map<number, BotStats>) {
 type DueOrnament = { cosmeticId: number; scale: number };
 
 /**
- * The ornaments of these players not yet hung today and not opted out, in id order. `lastHungAt` is
- * the cheap read; placeOrnament's once-a-day rule stays the authority.
+ * The ornaments of these players recharged (last hung at or before `lastHungBy`) and not opted out, in
+ * id order. `lastHungAt` is the cheap read; placeOrnament's recharge rule stays the authority.
  */
-async function readDueOrnaments(userIds: number[], dayStart: Date) {
+async function readDueOrnaments(userIds: number[], lastHungBy: Date) {
   const rows = await dbWrite.$queryRaw<{ userId: number; cosmeticId: number; data: unknown }[]>`
     SELECT uc."userId", c.id AS "cosmeticId", c.data
     FROM "UserCosmetic" uc
@@ -422,7 +423,7 @@ async function readDueOrnaments(userIds: number[], dayStart: Date) {
     WHERE uc."userId" = ANY(${userIds}::int[]) AND ${stickerOrnamentSql()}
     GROUP BY uc."userId", c.id
     HAVING bool_and(uc.data ->> ${AUTO_HANG_OPT_OUT_KEY} IS DISTINCT FROM 'false')
-      AND coalesce(max(uc.data ->> 'lastHungAt'), '') < ${dayStart.toISOString()}
+      AND coalesce(max(uc.data ->> 'lastHungAt'), '') <= ${lastHungBy.toISOString()}
     ORDER BY uc."userId", c.id
   `;
   const hidden = new Set(await hiddenOrnamentIds([...new Set(rows.map((r) => r.cosmeticId))]));
@@ -544,8 +545,7 @@ export async function runAutoHangTick({
   const base = { optedIn: optedIn.length, botHangsThisHour };
   if (budget <= 0) return result({ ...base, budget: Math.max(0, budget) });
 
-  const dayStart = new Date(start);
-  dayStart.setUTCHours(0, 0, 0, 0);
+  const lastHungBy = new Date(start.getTime() - ORNAMENT_RECHARGE_MS);
   const skips =
     knobs.skipUnhangableMs > 0 ? await readAutoHangSkips(start.getTime()) : new Set<number>();
   const queue = fairOrder(
@@ -576,7 +576,7 @@ export async function runAutoHangTick({
       cursor += batch.length;
       const eligibility = await getAutoHangEligibility(batch, isMember);
       const eligible = batch.filter((id) => eligibility.get(id)?.eligible);
-      const due = await readDueOrnaments(eligible, dayStart);
+      const due = await readDueOrnaments(eligible, lastHungBy);
       for (const userId of eligible) {
         const list = due.get(userId);
         if (list?.length) pending.push({ userId, due: list });

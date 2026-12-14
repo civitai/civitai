@@ -2,11 +2,10 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
 
 // The server's cache TTL (getMyReadyCount): sooner would read the same entry. The strip stays
-// mounted across navigation, so it re-reads on this interval to pick up new ornaments and the
-// UTC reset.
+// mounted across navigation, so it re-reads on this interval to pick up new and recharged ornaments.
 const READY_COUNT_STALE_MS = 5 * 60 * 1000;
 
-/** On the Tree Farm event strip: how many of the viewer's ornaments can still hang today. */
+/** On the Tree Farm event strip: how many of the viewer's ornaments can hang now. */
 export function TreeFarmReadyBadge() {
   const currentUser = useCurrentUser();
   const { data: ready = 0 } = trpc.treeFarm.getReadyCount.useQuery(undefined, {
