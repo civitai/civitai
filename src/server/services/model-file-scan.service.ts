@@ -35,10 +35,17 @@ import { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-o
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { NotificationCategory, SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { constants } from '~/server/common/constants';
+import { createReport } from '~/server/services/report.service';
+import { ReportEntity } from '~/shared/utils/report-helpers';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import type { ModelMeta } from '~/server/schema/model.schema';
 import type { ModelType } from '~/shared/utils/prisma/enums';
-import { ModelHashType, ModelStatus, ScanResultCode } from '~/shared/utils/prisma/enums';
+import {
+  ModelHashType,
+  ModelStatus,
+  ReportReason,
+  ScanResultCode,
+} from '~/shared/utils/prisma/enums';
 import { primaryModelFileTypes } from '~/utils/file-display-helpers';
 import type { ModelFileType } from '~/server/common/constants';
 import {
@@ -86,9 +93,9 @@ export type ScanOutcome = {
   virusScan?: { result: ScanResultCode; message: string | null };
   /** The virus scan came back unverified for a model file, so no virusScan is written. */
   virusUnverified?: boolean;
-  /** The file was too large for the virus scanner and its pickle scan cleared it
+  /** The file was too large for the virus scanner and its pickle scan cleared it, as this format
    *  (`clearedPastSizeLimit`). Settles a Pending virus verdict as Success; any other verdict stands. */
-  virusSizeLimited?: boolean;
+  virusSizeLimited?: 'safetensors' | 'gguf';
   pickleScan?: {
     result: ScanResultCode;
     message: string | null;
@@ -360,6 +367,8 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     if (count) {
       Object.assign(written, { virusScanResult: ScanResultCode.Success, scannedAt });
       ranScan = true;
+      if (outcome.virusSizeLimited === 'gguf' && file.name.toLowerCase().endsWith('.safetensors'))
+        await reportGgufNamedSafetensors(file);
     }
   }
   if (isTrainingData && outcome.trainingDataRating)
@@ -990,24 +999,68 @@ export function unverifiedVirusVerdict(
   return trainingData ? ScanResultCode.Pending : 'keep';
 }
 
+/** Asks a moderator to look at a file cleared as GGUF content under a safetensors name. It
+ *  blocks nothing, and a failure to file it leaves the verdict written. */
+async function reportGgufNamedSafetensors(file: {
+  id: number;
+  name: string;
+  modelVersionId: number;
+  modelVersion: { modelId: number } | null;
+}) {
+  const modelId = file.modelVersion?.modelId;
+  try {
+    if (!modelId) throw new Error('no model');
+    await createReport({
+      userId: constants.system.user.id,
+      isModerator: true,
+      id: modelId,
+      type: ReportEntity.Model,
+      reason: ReportReason.AdminAttention,
+      details: {
+        reason: 'Other',
+        comment: `GGUF content under a .safetensors name, cleared by the >2 GB clam rule: file ${file.id} ("${file.name}"), version ${file.modelVersionId}.`,
+        fileId: file.id,
+        modelVersionId: file.modelVersionId,
+      },
+      foldIntoPendingOnly: true,
+    });
+  } catch (e) {
+    logToAxiom(
+      {
+        type: 'error',
+        ...safeError(e),
+        name: 'model-file-scan-gguf-report',
+        fileId: file.id,
+        modelId,
+      },
+      'webhooks'
+    );
+  }
+}
+
 const SIZE_LIMIT_SIGNATURE = 'Heuristics.Limits.Exceeded.MaxFileSize';
 const SIZE_LIMIT_VIRUS_MESSAGE =
   'Not virus-scanned: the file is too large for the virus scanner. Its pickle scan found no code.';
 
 /**
- * Whether a safetensors model file the virus scanner reported only as over its file-size limit is
- * settled by its pickle scan. Not for a dataset.
+ * The format whose pickle skip settles a model file the virus scanner reported only as over its
+ * file-size limit, or null when nothing does. Not for a dataset. A GGUF counts only when the pickle
+ * scanner read its magic bytes and the file was hashed.
  */
 export function clearedPastSizeLimit(
   clam: ClamScanOutput,
-  pickle: PickleScanOutput | null | undefined
-): boolean {
-  if (unverifiedVirusVerdict(clam, { trainingData: false }) !== 'keep') return false;
-  if (clam.status?.toLowerCase() !== 'limitsexceeded') return false;
+  pickle: PickleScanOutput | null | undefined,
+  hash: ModelHashStep['output'] | null | undefined
+): 'safetensors' | 'gguf' | null {
+  if (unverifiedVirusVerdict(clam, { trainingData: false }) !== 'keep') return null;
+  if (clam.status?.toLowerCase() !== 'limitsexceeded') return null;
   const signatures = clamSignatures(clam.output);
-  if (!signatures.length || signatures.some((sig) => sig !== SIZE_LIMIT_SIGNATURE)) return false;
-  if (!pickle || pickleOutcomeFrom(pickle).result !== ScanResultCode.Success) return false;
-  return pickle.status?.toLowerCase() === 'skippedsafetensors';
+  if (!signatures.length || signatures.some((sig) => sig !== SIZE_LIMIT_SIGNATURE)) return null;
+  if (!pickle || pickleOutcomeFrom(pickle).result !== ScanResultCode.Success) return null;
+  const status = pickle.status?.toLowerCase();
+  if (status === 'skippedsafetensors') return 'safetensors';
+  if (status === 'skippedgguf' && pickle.skipReason === 'gguf-magic' && hash?.sha256) return 'gguf';
+  return null;
 }
 
 type StoredScanStep = { $type?: string; output?: unknown };
@@ -1019,7 +1072,14 @@ export function storedScanClearedPastSizeLimit(rawScanResult: unknown): boolean 
   const output = ($type: string) =>
     (steps as StoredScanStep[]).find((step) => step?.$type === $type)?.output;
   const clam = output('modelClamScan') as ClamScanOutput | undefined;
-  return !!clam && clearedPastSizeLimit(clam, output('modelPickleScan') as PickleScanOutput);
+  return (
+    !!clam &&
+    !!clearedPastSizeLimit(
+      clam,
+      output('modelPickleScan') as PickleScanOutput,
+      output('modelHash') as ModelHashStep['output']
+    )
+  );
 }
 
 // Orchestrator now reports scan outcomes via a `status` enum (and explicit
@@ -1361,12 +1421,9 @@ async function handleScanWorkflow(event: WorkflowEvent) {
 
   if (pickleScan?.output) outcome.pickleScan = pickleOutcomeFrom(pickleScan.output);
   // Never set for a dataset: its unverified scan is Pending, not 'keep'.
-  if (
-    outcome.virusUnverified &&
-    clamScan?.output &&
-    clearedPastSizeLimit(clamScan.output, pickleScan?.output)
-  )
-    outcome.virusSizeLimited = true;
+  if (outcome.virusUnverified && clamScan?.output)
+    outcome.virusSizeLimited =
+      clearedPastSizeLimit(clamScan.output, pickleScan?.output, hashStep?.output) ?? undefined;
 
   if (hashStep?.output) {
     const hashes: Partial<Record<ModelHashType, string>> = {};

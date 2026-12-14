@@ -1492,11 +1492,12 @@ describe('model-file-scan.service', () => {
       const scanned = (
         clam: Record<string, unknown>,
         pickle: boolean | Record<string, unknown> = true,
-        stored: ScanResultCode = ScanResultCode.Success
+        stored: ScanResultCode = ScanResultCode.Success,
+        { hash, name = 'a.safetensors' }: { hash?: Record<string, unknown>; name?: string } = {}
       ) => {
         mockDbWrite.modelFile.findUnique.mockResolvedValue({
           id: 1,
-          name: 'a.safetensors',
+          name,
           type: 'Model',
           pickleScanResult: ScanResultCode.Success,
           virusScanResult: stored,
@@ -1528,6 +1529,7 @@ describe('model-file-scan.service', () => {
                     },
                   ]
                 : []),
+              ...(hash ? [{ $type: 'modelHash', output: hash }] : []),
             ],
           },
         });
@@ -1681,6 +1683,107 @@ describe('model-file-scan.service', () => {
           expect(clamStep.output).toEqual(OVER_SIZE);
         });
 
+        describe('a GGUF file', () => {
+          const SKIPPED_GGUF = { status: 'skippedGguf', skipped: true, skipReason: 'gguf-magic' };
+          const HASH = { sha256: SHA256_FIXTURE };
+          const cleared = () => [
+            [
+              {
+                where: {
+                  id: 1,
+                  virusScanResult: ScanResultCode.Pending,
+                  pickleScanResult: ScanResultCode.Success,
+                },
+                data: {
+                  virusScanResult: ScanResultCode.Success,
+                  virusScanMessage:
+                    'Not virus-scanned: the file is too large for the virus scanner. Its pickle scan found no code.',
+                  scannedAt: expect.any(Date),
+                },
+              },
+            ],
+          ];
+
+          it('clears a Pending file the pickle scan read as GGUF and whose only alert is MaxFileSize', async () => {
+            await scanned(OVER_SIZE, SKIPPED_GGUF, ScanResultCode.Pending, { hash: HASH });
+
+            expect(settled()).toEqual(cleared());
+          });
+
+          it.each([
+            [
+              'MaxFileSize beside another alert',
+              found(
+                'Heuristics.Limits.Exceeded.MaxFileSize',
+                'Heuristics.Limits.Exceeded.MaxScanTime'
+              ),
+              SKIPPED_GGUF,
+              HASH,
+            ],
+            [
+              'an unknown pickle outcome',
+              OVER_SIZE,
+              { status: 'skippedUnknownFormat', skipped: true },
+              HASH,
+            ],
+            [
+              'a GGUF skip not proven from the file content',
+              OVER_SIZE,
+              { ...SKIPPED_GGUF, skipReason: 'gguf-extension' },
+              HASH,
+            ],
+            ['no sha256', OVER_SIZE, SKIPPED_GGUF, { sha256: '' }],
+            ['no hash step', OVER_SIZE, SKIPPED_GGUF, undefined],
+          ])('leaves it Pending for %s', async (_, clam, pickle, hash) => {
+            await scanned(clam, pickle, ScanResultCode.Pending, { hash });
+
+            expect(written()).not.toHaveProperty('virusScanResult');
+            expect(settled()).toEqual([]);
+          });
+
+          describe('a moderator report', () => {
+            beforeEach(() => {
+              mockDbWrite.$transaction.mockImplementation(((arg: unknown) =>
+                typeof arg === 'function' ? arg(mockDbWrite) : []) as never);
+            });
+            const filed = () => mockDbWrite.report.create.mock.calls;
+
+            it('is filed for a GGUF it clears under a .safetensors name', async () => {
+              await scanned(OVER_SIZE, SKIPPED_GGUF, ScanResultCode.Pending, { hash: HASH });
+
+              expect(settled()).toEqual(cleared());
+              expect(filed()).toEqual([
+                [
+                  {
+                    data: expect.objectContaining({
+                      userId: -1,
+                      reason: 'AdminAttention',
+                      status: 'Pending',
+                      details: expect.objectContaining({
+                        comment:
+                          'GGUF content under a .safetensors name, cleared by the >2 GB clam rule: file 1 ("a.safetensors"), version 100.',
+                        fileId: 1,
+                        modelVersionId: 100,
+                      }),
+                      model: { create: { modelId: 200 } },
+                    }),
+                  },
+                ],
+              ]);
+            });
+
+            it.each([
+              ['a GGUF under a .gguf name', SKIPPED_GGUF, 'a.gguf', ScanResultCode.Pending],
+              ['a safetensors file', SKIPPED_SAFETENSORS, 'a.safetensors', ScanResultCode.Pending],
+              ['a GGUF it does not clear', SKIPPED_GGUF, 'a.safetensors', ScanResultCode.Error],
+            ])('is not filed for %s', async (_, pickle, name, stored) => {
+              await scanned(OVER_SIZE, pickle, stored, { hash: HASH, name });
+
+              expect(filed()).toEqual([]);
+            });
+          });
+        });
+
         it.each([
           ['MaxScanTime only', found('Heuristics.Limits.Exceeded.MaxScanTime'), true],
           ['MaxScanSize only', found('Heuristics.Limits.Exceeded.MaxScanSize'), true],
@@ -1715,11 +1818,6 @@ describe('model-file-scan.service', () => {
           ],
           ['a pickle scan that read the file', OVER_SIZE, { status: 'clean', scannedFileCount: 1 }],
           ['no pickle scan', OVER_SIZE, false],
-          [
-            'a pickle scan that skipped a gguf file',
-            OVER_SIZE,
-            { status: 'skippedGguf', skipped: true, skipReason: 'gguf-magic' },
-          ],
           [
             'a pickle scan that skipped an unknown format',
             OVER_SIZE,
