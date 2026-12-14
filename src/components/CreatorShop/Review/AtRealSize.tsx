@@ -168,7 +168,7 @@ export function AtRealSize({
   });
 
   return (
-    <div className="flex w-[230px] shrink-0 flex-col gap-2 max-md:w-full">
+    <div className="mt-4 flex flex-col gap-2">
       <Text fw={700}>At real size</Text>
       {surfaces}
       <Text size="xs" c="dimmed">

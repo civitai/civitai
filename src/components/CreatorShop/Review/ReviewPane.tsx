@@ -308,6 +308,9 @@ export function ReviewPane({
               onReset={() => setModOffsets(storedOffsets ?? ZERO_OFFSETS)}
             />
           )}
+          {hasRealSize(kind) && !!artUrl && (
+            <AtRealSize kind={kind} artUrl={artUrl} offsets={liveOffsets} avatar={prefs.avatar} />
+          )}
         </Stack>
 
         <Stack gap="md" className="min-w-0 flex-[1_1_300px]">
@@ -383,10 +386,6 @@ export function ReviewPane({
             </Stack>
           )}
         </Stack>
-
-        {hasRealSize(kind) && !!artUrl && (
-          <AtRealSize kind={kind} artUrl={artUrl} offsets={liveOffsets} avatar={prefs.avatar} />
-        )}
       </div>
 
       <ReviewMoreDetails item={item} usernameOf={usernameOf} />
