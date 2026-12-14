@@ -21,6 +21,7 @@ import {
   getSpotlightCards,
   listSpotlightCards,
   reorderSpotlightCards,
+  spotlightCsamReview,
   updateSpotlightCard,
 } from '~/server/services/landing-spotlight-card.service';
 
@@ -281,6 +282,18 @@ describe('putting a card live', () => {
     expect(await getSpotlightCards({ surface: 'Models', music: true }, db)).toEqual([]);
   });
 
+  it('withholds a report-listed cover from a moderator without the CSAM grant', async () => {
+    const card = await create();
+    await sql(`INSERT INTO "CsamReport" ("userId", images) VALUES (${MOD}, '[${card.cover!.id}]')`);
+
+    const without = await listSpotlightCards({ surface: 'Models', csamReview: false }, db);
+    expect(without.find((view) => view.id === card.id)?.cover).toBeNull();
+    const granted = await listSpotlightCards({ surface: 'Models', csamReview: true }, db);
+    expect(granted.find((view) => view.id === card.id)?.cover).toMatchObject({
+      id: card.cover!.id,
+    });
+  });
+
   it('skips a row whose stored link was written past the service', async () => {
     const live = await enable(await create());
     await sql(`UPDATE "LandingSpotlightCard" SET href = '//evil.example' WHERE id = ${live.id}`);
@@ -463,6 +476,51 @@ describe('the song of a Music card', () => {
       live: false,
       skipReason: 'song post is private',
     });
+  });
+});
+
+describe('the CSAM grant', () => {
+  it('comes from the csamReports flag and nothing else', () => {
+    expect(spotlightCsamReview({ csamReports: true })).toEqual({ csamReview: true });
+    expect(spotlightCsamReview({ csamReports: false })).toEqual({ csamReview: false });
+    expect(spotlightCsamReview({})).toEqual({ csamReview: false });
+    expect(
+      spotlightCsamReview({ moderator: true, isModerator: true } as { csamReports?: boolean })
+    ).toEqual({ csamReview: false });
+  });
+});
+
+describe('a failed read', () => {
+  it('serves an empty hero when the cards cannot be read', async () => {
+    await enable(await create());
+    const findMany = vi
+      .spyOn(harness.prisma.landingSpotlightCard, 'findMany')
+      .mockRejectedValue(new Error('db down'));
+    try {
+      installFakeCacheRedis();
+      expect(await getSpotlightCards({ surface: 'Models', music: true }, db)).toEqual([]);
+    } finally {
+      findMany.mockRestore();
+    }
+  });
+
+  it('still serves the cards when the cache is down, reading them straight from the database', async () => {
+    await enable(await create());
+    (redisMock.redis.packed.get as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('down'));
+
+    expect(await shown()).toEqual(['Launch week']);
+  });
+});
+
+describe('each surface its own hero', () => {
+  it('caches Models and Music apart, and a Music write reaches Music readers', async () => {
+    await enable(await create({ title: 'Model card' }));
+    await vi.waitFor(async () => expect(await shown('Models')).toEqual(['Model card']));
+    expect(await shown('Music')).toEqual([]);
+
+    await enable(await create({ surface: 'Music', title: 'Song card' }));
+    await vi.waitFor(async () => expect(await shown('Music')).toEqual(['Song card']));
+    expect(await shown('Models')).toEqual(['Model card']);
   });
 });
 

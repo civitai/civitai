@@ -47,8 +47,9 @@ const isPublicCover = (image: Parameters<typeof isPublicCoverImage>[0]) =>
   isPublicCoverImage(image, NsfwLevel.PG) && isPublicOnlyBrowsingLevel(image.nsfwLevel);
 
 /**
- * A surface's hero. Fails open: a failed build logs and caches an empty hero for the TTL, so requests
- * do not queue on the refill lock; a failed cache read logs and serves an empty hero uncached.
+ * A surface's hero. A failed build logs and caches an empty hero for the TTL, so requests do not queue
+ * on the refill lock. With the cache down, fetchThroughCache reads the cards straight from the
+ * database; anything else it throws logs and serves an empty hero uncached.
  */
 async function readSpotlight<T>(surface: Surface, build: () => Promise<T[]>): Promise<T[]> {
   try {
