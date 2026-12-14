@@ -89,6 +89,11 @@ The spotlight cards of the Music surface (`landingSpotlight.getCards({ surface: 
 same cards, reads, writes and layout as the /models hero (`models-landing.md`, Spotlight), the full
 width of the sections below it. Hidden when no Music card is live.
 
+The page is as wide as /models and /images: it takes their container (the model card columns), and
+the song columns are fitted into it, as many as come closest to the 213px design width, each widened
+or narrowed to fill it (`musicFeedColumns`). Recently played and search results use that column
+width too. On a phone the songs keep their own width.
+
 A Music card may name a song (`songId`, an audio image; editor field "Song", `mod-actions`
 `--song`). The hero puts a play / pause button on that card's cover (`MusicSpotlightCards`), which
 plays the song in the site player from the "Featured" list. The songs load through the image feed,

@@ -204,6 +204,17 @@ afterEach(() => {
 });
 
 describe('the /music page', () => {
+  // /models width: the model card columns, with the song columns fitted into them.
+  test('at desktop width, lays out as wide as /models, with Recently played on the song columns', async () => {
+    await page.viewport(1440, 900);
+    useMusicPlayerStore.setState({ recentlyPlayed: [4, 5] });
+    await render();
+    await expect.element(page.getByRole('heading', { name: 'Recently played' })).toBeVisible();
+    const card = page.getByText('Song 4').element().closest<HTMLElement>('[style*="width"]')!;
+    // Four 320px model columns and gaps (1328) hold six song columns of 208.
+    expect(card.getBoundingClientRect().width).toBe(208);
+  });
+
   // /music keeps its own saved filters ("music-filters"), apart from /images ("image-filters").
   test('reads its own saved filters, never those saved on /images', async () => {
     localStorage.setItem(

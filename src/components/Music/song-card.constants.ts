@@ -14,6 +14,16 @@ export function songCardHeightForWidth(width: number) {
 }
 /** Pencil `xNZ0Z`. */
 export const MUSIC_FEED_COLUMN_WIDTH = 213;
+
+/**
+ * The /music song columns across `width` (the /models page's width, so the two pages line up): the
+ * count closest to the designed column, each column widened or narrowed to fill `width` exactly.
+ */
+export function musicFeedColumns(width: number, gap = 16) {
+  if (width <= 0) return { count: 1, width: MUSIC_FEED_COLUMN_WIDTH };
+  const count = Math.max(1, Math.round((width + gap) / (MUSIC_FEED_COLUMN_WIDTH + gap)));
+  return { count, width: Math.floor((width - (count - 1) * gap) / count) };
+}
 /** Pencil `CaAoU`: 256 there, four across in a body with 24px sides. */
 const PROFILE_SONG_MIN_COLUMN_WIDTH = 240;
 export const PROFILE_SONG_SIDE_PADDING = 12;
