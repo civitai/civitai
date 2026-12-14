@@ -6,7 +6,7 @@ import sharp from 'sharp';
 import { isEqual } from 'lodash-es';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { cosmeticCache, refreshOwnedStickerCache } from '~/server/redis/caches';
+import { cosmeticCache, refreshOwnedStickerCache, userBasicCache } from '~/server/redis/caches';
 import {
   recordShopTakedownArtwork,
   type ShopTakedownArtwork,
@@ -2381,8 +2381,8 @@ export const getCreatorReviewRecord = async ({ userId }: { userId: number }) => 
 };
 
 /** Usernames for the people named in items' histories, moderators included. */
-export const getReviewActors = ({ userIds }: { userIds: number[] }) =>
-  dbRead.user.findMany({ where: { id: { in: userIds } }, select: { id: true, username: true } });
+export const getReviewActors = async ({ userIds }: { userIds: number[] }) =>
+  Object.values(await userBasicCache.fetch(userIds)).map(({ id, username }) => ({ id, username }));
 
 export const reviewCreatorShopItem = async ({
   reviewerId,
