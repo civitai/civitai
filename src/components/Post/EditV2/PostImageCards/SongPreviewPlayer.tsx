@@ -11,19 +11,23 @@ const SEEK_STEP_SECONDS = 5;
 const WAVEFORM_BARS = 48;
 
 /**
- * Play/pause, a seekable waveform and the length of a stored song. The waveform is decoded once
- * the player nears the viewport; until then, or when decoding fails, a plain progress bar stands in.
+ * Play/pause, a seekable waveform and the length of a stored song. The waveform is the song's stored
+ * peaks, or the audio decoded, once the player nears the viewport; until then, or when neither is
+ * there, a plain progress bar stands in.
  */
 export function SongPreviewPlayer({
   src,
   duration: storedDuration,
+  loadStoredPeaks,
 }: {
   src: string;
   duration?: number;
+  /** The song's stored waveform peaks; without it the waveform decodes the audio. */
+  loadStoredPeaks?: () => Promise<number[]>;
 }) {
   const sliderRef = useRef<HTMLDivElement>(null);
   const { url } = useEdgeUrl(src, { type: 'audio' });
-  const peaks = useAudioPeaks(url, WAVEFORM_BARS, sliderRef);
+  const peaks = useAudioPeaks(url, WAVEFORM_BARS, sliderRef, { loadStored: loadStoredPeaks });
   const {
     mediaRef,
     playing,

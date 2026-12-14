@@ -22,7 +22,6 @@ import { krea3 } from './krea3.graph';
 import { minimaxH3Image } from './minimax-h3-image.graph';
 import { fibo2 } from './fibo2.graph';
 import { ponyV7 } from './pony-v7.graph';
-import { reve } from './reve.graph';
 import { ming } from './ming.graph';
 import { museImage } from './muse-image.graph';
 import { mai } from './mai.graph';
@@ -97,7 +96,6 @@ export const imageHub = defineGraph<RootCtx>()
       [['MiniMaxH3Image'], minimaxH3Image],
       [['Fibo2'], fibo2],
       [['PonyV7'], ponyV7],
-      [['Reve'], reve],
       [['MuseImage'], museImage],
       [['Ming'], ming],
       [['MAI'], mai],

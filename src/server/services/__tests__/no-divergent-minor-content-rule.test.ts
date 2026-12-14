@@ -36,6 +36,13 @@ const PERMIT_SITES = [
     snippet: ACCEPT_CASE,
     count: 1,
   },
+  // Refuses a plain accept exactly where ACCEPT_CASE would clear the owner's own flag, so it must
+  // match that CASE, not the content rule (which also restricts an unrated image).
+  {
+    file: 'packages/civitai-shared/src/minor-review-activity.ts',
+    snippet: '${imageAlias}."nsfwLevel" >= 4',
+    count: 1,
+  },
 ];
 
 /**

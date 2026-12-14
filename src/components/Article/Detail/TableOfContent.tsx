@@ -8,7 +8,7 @@ import {
   useComputedColorScheme,
   rgba,
 } from '@mantine/core';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { NestedHeading } from '~/hooks/useHeadingsData';
 import { useIntersectionObserver } from '~/hooks/useHeadingsData';
@@ -16,10 +16,25 @@ import { useIntersectionObserver } from '~/hooks/useHeadingsData';
 export function TableOfContent({ headings }: Props) {
   const [activeId, setActiveId] = useState('');
   useIntersectionObserver(setActiveId);
+  const viewportRef = useRef<HTMLDivElement>(null);
+
+  // Scroll only the list's own viewport; scrollIntoView would also move the page.
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    const active = activeId
+      ? viewport?.querySelector<HTMLElement>(`[data-heading-id="${CSS.escape(activeId)}"]`)
+      : null;
+    if (!viewport || !active) return;
+    const box = viewport.getBoundingClientRect();
+    const item = active.getBoundingClientRect();
+    if (item.top < box.top) viewport.scrollBy({ top: item.top - box.top, behavior: 'smooth' });
+    else if (item.bottom > box.bottom)
+      viewport.scrollBy({ top: item.bottom - box.bottom, behavior: 'smooth' });
+  }, [activeId]);
 
   return (
     <ul aria-label="Table of contents" style={{ paddingLeft: 0 }}>
-      <ScrollArea style={{ height: 300 }}>
+      <ScrollArea style={{ height: 'min(300px, 50dvh)' }} viewportRef={viewportRef}>
         {headings.map((heading, index) => (
           <Heading key={index} activeId={activeId} {...heading} />
         ))}
@@ -45,6 +60,7 @@ function Heading({
     <Stack gap={0}>
       <Anchor
         href={`#${heading.id}`}
+        data-heading-id={heading.id}
         underline="never"
         variant="text"
         style={{

@@ -1,4 +1,6 @@
 import { deletePostRows } from '@civitai/db-queries/content-deletion';
+import { keptHideTriggerOn } from '@civitai/db-queries/pending-deletes';
+import { sql } from 'kysely';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { Prisma } from '@prisma/client';
@@ -21,6 +23,9 @@ import { createJob } from './job';
 import { logToAxiom } from '~/server/logging/client';
 import { queueImageSearchIndexUpdate } from '~/server/services/image.service';
 import { queueArticlesAndComicsForImages } from '~/server/services/image-models-reindex.service';
+import { rerateArticleForImageChange } from '~/server/services/article.service';
+import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { isPrismaLockTimeout } from '~/server/utils/errorHandling';
 
 const jobQueueMap = {
   [EntityType.Image]: 'imageIds',
@@ -84,6 +89,107 @@ export async function deleteProcessedJobQueueItems(
 // Bounds how much of a backlog one run pulls in. The job runs every minute and
 // deletes only what it processed, so the remainder drains across later runs.
 const UPDATE_NSFW_LEVEL_BATCH_SIZE = 10000;
+
+/** Article re-rates one run takes from `UpdateArticleImages`; the rest wait, in order. */
+export const ARTICLE_RERATE_BATCH_SIZE = 200;
+export const ARTICLE_RERATE_MAX_ATTEMPTS = 3;
+
+/** What a failed re-rate does with its row: a lock miss waits for a later run; others retry, then drop. */
+function rerateFailureStep(error: unknown, attempts: number): 'redate' | 'retry' | 'drop' {
+  if (isPrismaLockTimeout(error)) return 'redate';
+  return attempts >= ARTICLE_RERATE_MAX_ATTEMPTS ? 'drop' : 'retry';
+}
+
+/**
+ * Re-rates the articles the "Image" triggers queued for an image deleted or blocked outside the
+ * editor (`queue_articles_for_image`). Never takes an article out of Blocked. Never throws.
+ */
+export async function rerateQueuedArticles() {
+  const type = JobQueueType.UpdateArticleImages;
+  try {
+    if (!(await isFlipt(FLIPT_FEATURE_FLAGS.ARTICLE_RERATE_ON_IMAGE_CHANGE))) return;
+    // Without it a kept delete's hide carries no marker and queues like a block.
+    const { rows } = await sql<{ on: boolean }>`SELECT ${keptHideTriggerOn} AS "on"`.execute(
+      kyselyOver(dbWrite)
+    );
+    if (!rows[0]?.on) {
+      logToAxiom({
+        type: 'error',
+        name: 'article-rerate-paused',
+        message: 'kept-hide trigger off',
+      });
+      return;
+    }
+
+    const queue = await dbRead.jobQueue.findMany({
+      where: { type },
+      orderBy: { createdAt: 'asc' },
+      take: ARTICLE_RERATE_BATCH_SIZE + 1,
+    });
+    if (queue.length > ARTICLE_RERATE_BATCH_SIZE)
+      logToAxiom({
+        type: 'error',
+        name: 'article-rerate-overflow',
+        payload: {
+          depth: await dbRead.jobQueue.count({ where: { type } }),
+          cap: ARTICLE_RERATE_BATCH_SIZE,
+        },
+      });
+
+    const done: typeof queue = [];
+    for (const row of queue.slice(0, ARTICLE_RERATE_BATCH_SIZE)) {
+      const key = Prisma.sql`type = ${type}::"JobQueueType" AND "entityType" = 'Article'::"EntityType"
+        AND "entityId" = ${row.entityId}`;
+      try {
+        const result = await rerateArticleForImageChange(row.entityId);
+        if (
+          result &&
+          (result.before.nsfwLevel !== result.after.nsfwLevel ||
+            result.before.ingestion !== result.after.ingestion)
+        )
+          logToAxiom({
+            type: 'info',
+            name: 'article-rerate',
+            articleId: row.entityId,
+            payload: { before: result.before, after: result.after },
+          });
+        done.push(row);
+      } catch (e) {
+        const attempts = ((row.data as { attempts?: number } | null)?.attempts ?? 0) + 1;
+        const step = rerateFailureStep(e, attempts);
+        if (step === 'redate') {
+          await dbWrite.$executeRaw`UPDATE "JobQueue" SET "createdAt" = clock_timestamp() WHERE ${key}`;
+          continue;
+        }
+        const message = (e as Error).message;
+        if (step === 'drop') {
+          logToAxiom({
+            type: 'error',
+            name: 'article-rerate-dropped',
+            articleId: row.entityId,
+            message,
+          });
+          done.push(row);
+        } else {
+          logToAxiom({
+            type: 'warning',
+            name: 'article-rerate-failed',
+            articleId: row.entityId,
+            attempts,
+            message,
+          });
+          // Skipped for a row re-dated since the read: its new queueing cleared the count.
+          await dbWrite.$executeRaw`UPDATE "JobQueue" SET data = ${JSON.stringify({
+            attempts,
+          })}::jsonb WHERE ${key} AND "createdAt" <= ${row.createdAt}`;
+        }
+      }
+    }
+    await deleteProcessedJobQueueItems(done, type);
+  } catch (e) {
+    logToAxiom({ type: 'error', name: 'article-rerate', message: (e as Error).message });
+  }
+}
 
 const updateNsfwLevelJob = createJob('update-nsfw-levels', '*/1 * * * *', async (e) => {
   // const [lastRun, setLastRun] = await getJobDate('update-nsfw-levels');
@@ -167,6 +273,8 @@ const updateNsfwLevelJob = createJob('update-nsfw-levels', '*/1 * * * *', async 
     console.log(e);
     logToAxiom({ type: 'error', name: 'update-nsfw-levels', message: e.message });
     throw e;
+  } finally {
+    await rerateQueuedArticles();
   }
 
   // await dbWrite.jobQueue.deleteMany({
@@ -189,7 +297,7 @@ const updateNsfwLevelsCollectionsJob = createJob(
           type: JobQueueType.UpdateNsfwLevel,
           entityType: EntityType.Collection,
         },
-        take: 500, // Limit total items per run
+        take: 2000,
         orderBy: { createdAt: 'asc' }, // Process oldest items first
       });
 

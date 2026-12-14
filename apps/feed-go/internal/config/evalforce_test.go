@@ -22,6 +22,10 @@ var evalGatedSwitches = []string{
 	// Same need, the images routes' own switches.
 	"FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS",
 	"FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY",
+	// Same need, site search's own switch.
+	"FEED_GO_SEARCH_SERVE_OAUTH_KEY",
+	// Same need, model.getAll's own username switch.
+	"FEED_GO_GETALL_SERVE_USERNAME_MISS",
 }
 
 func evalForceBaseEnv(t *testing.T) {
@@ -59,18 +63,20 @@ func TestEvalModeForcesPrimaryAndFillSwitchesOff(t *testing.T) {
 		t.Errorf("forced = %v, want exactly %v", forced, evalGatedSwitches)
 	}
 	if cfg.V1ImagesServeGallerySettingsMiss || cfg.BearerKeyMissFill || cfg.GetAllServePersonalLeadHiddenMiss ||
-		cfg.InfiniteServeUsernameMiss || cfg.V1ImagesServeUsernameMiss ||
-		mc.ServeUsernameMiss || mc.ServeOAuthKey || mc.ImagesServeOAuthKey {
+		cfg.InfiniteServeUsernameMiss || cfg.V1ImagesServeUsernameMiss || cfg.GetAllServeUsernameMiss ||
+		mc.ServeUsernameMiss || mc.ServeOAuthKey || mc.ImagesServeOAuthKey || mc.SearchServeOAuthKey {
 		t.Fatalf("a gated switch is still on: config %+v, v1 models %+v", cfg, mc)
 	}
 	// run()'s validators, with the arguments run() passes in eval mode, all pass.
 	for name, err := range map[string]error{
 		"ValidateBearerKeyMissFill":            cfg.ValidateBearerKeyMissFill(),
 		"ValidateInfiniteUsernameMiss":         cfg.ValidateInfiniteUsernameMiss(cfg.OpensPrimary()),
+		"ValidateGetAllUsernameMiss":           cfg.ValidateGetAllUsernameMiss(cfg.OpensPrimary()),
 		"ValidateV1ImagesUsernameMiss":         cfg.ValidateV1ImagesUsernameMiss(cfg.OpensPrimary()),
 		"ValidateUsernameMiss":                 mc.ValidateUsernameMiss(cfg.OpensPrimary()),
 		"ValidateOAuthKey":                     mc.ValidateOAuthKey(false),
 		"ValidateImagesOAuthKey":               mc.ValidateImagesOAuthKey(false),
+		"ValidateSearchOAuthKey":               mc.ValidateSearchOAuthKey(false),
 		"ValidateGetAllPersonalLeadHiddenMiss": cfg.ValidateGetAllPersonalLeadHiddenMiss(),
 		"ValidateV1ImagesGallerySettingsMiss":  cfg.ValidateV1ImagesGallerySettingsMiss(),
 	} {
@@ -138,7 +144,7 @@ func TestNonEvalModeStillRefusesEachSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.InfiniteServeUsernameMiss, cfg.V1ImagesServeUsernameMiss = true, true
-	mc := V1Models{ServeUsernameMiss: true, ServeOAuthKey: true, ImagesServeOAuthKey: true}
+	mc := V1Models{ServeUsernameMiss: true, ServeOAuthKey: true, ImagesServeOAuthKey: true, SearchServeOAuthKey: true}
 	if forced, err := cfg.ForceEvalOffV1Models(&mc); err != nil || len(forced) != 0 {
 		t.Fatalf("outside eval mode forced %v, %v", forced, err)
 	}
@@ -148,6 +154,7 @@ func TestNonEvalModeStillRefusesEachSwitch(t *testing.T) {
 		"FEED_GO_V1_MODELS_SERVE_USERNAME_MISS": mc.ValidateUsernameMiss(false),
 		"FEED_GO_V1_MODELS_SERVE_OAUTH_KEY":     mc.ValidateOAuthKey(false),
 		"FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY":     mc.ValidateImagesOAuthKey(false),
+		"FEED_GO_SEARCH_SERVE_OAUTH_KEY":        mc.ValidateSearchOAuthKey(false),
 	} {
 		if err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: %v, want a refusal naming it", name, err)

@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { replacedByOf, type ReplacedBy } from '~/shared/utils/publish-request-replaced';
 
 import { dbRead } from '~/server/db/client';
 import {
@@ -10,6 +11,11 @@ import { reviewUserChipSelect } from '~/server/selectors/review-user-chip.select
 import { latestBuildAttemptSignals } from '~/server/services/blocks/build-attempts.service';
 import type { BuildAttemptSignals } from '~/shared/constants/app-block-build.constants';
 import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
+import {
+  reviewBuildAuthorView,
+  withoutBuildExcerpt,
+  type ReviewBuildAuthorView,
+} from '~/shared/utils/review-build-author-view';
 import { staffSubmissionOf, type StaffSubmission } from '~/shared/utils/publish-request-on-behalf';
 import { isDecidedReviewStatus } from '~/shared/utils/app-review-thread';
 import {
@@ -109,6 +115,14 @@ export type ListingHistoryEntry = {
    */
   buildSignals: BuildAttemptSignals | null;
   /**
+   * A PENDING `version` entry's build check (the build gate), as its author is told it
+   * (`reviewBuildAuthorView`): checking, passed, or the app's own build failure with the
+   * redacted excerpt. `null` on every other entry. The excerpt goes only to the app's own team
+   * (owner or accepted seat); any other reader (a moderator) gets the state and step with
+   * `excerpt: null`.
+   */
+  reviewBuild: ReviewBuildAuthorView | null;
+  /**
    * May THIS caller withdraw this request?
    *
    * 🔴 A SERVER-COMPUTED VERDICT, not a raw `submittedByUserId` for the client to compare.
@@ -136,6 +150,11 @@ export type ListingHistoryEntry = {
    * offered a link that can only answer "not found". Decided requests only.
    */
   canConverse: boolean;
+  /**
+   * A `version` entry its submitter REPLACED by sending a newer version while it waited for review
+   * (status `withdrawn`): the version that replaced it. `null` on every other entry.
+   */
+  replacedBy: ReplacedBy | null;
 };
 
 /** Hard cap. An app with more history than this is pathological, not paginated. */
@@ -297,6 +316,8 @@ export async function listListingHistory(opts: {
   if (!listingEditorRole(access.role, opts.isModerator)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'You do not have access to this app' });
   }
+  // The build-log excerpt is the author's alone (operator decision): only the app's own team.
+  const onAppTeam = access.role === 'owner' || access.role === 'editor';
   // `resolveListingAccess` walks a shadow id to its parent, so this is always the PARENT.
   const listingId = access.seatListingId;
   const blockWhere = blockRequestWhereForListing(access);
@@ -380,10 +401,12 @@ export async function listListingHistory(opts: {
         deployState: null,
         deployDetail: null,
         buildSignals: null,
+        reviewBuild: null,
         deployUpdatedAt: null,
         canWithdraw: canWithdrawRequest(r.status, r.submittedByUserId, opts.userId),
         staffSubmission: null,
         canConverse: canConverseOnHistoryEntry(r.status, access.role),
+        replacedBy: null,
       })
     ),
     ...blockRequests.map(
@@ -415,10 +438,16 @@ export async function listListingHistory(opts: {
         deployState: r.deployState,
         deployDetail: authorFailureDetail(r),
         buildSignals: isAuthorFailure(r) ? signalsById.get(r.id) ?? null : null,
+        // The excerpt only for the app's own team (owner or accepted seat); a moderator reading
+        // this history with no seat gets the state and step, never the build log.
+        reviewBuild: onAppTeam
+          ? reviewBuildAuthorView(r)
+          : withoutBuildExcerpt(reviewBuildAuthorView(r)),
         deployUpdatedAt: r.deployUpdatedAt,
         canWithdraw: canWithdrawRequest(r.status, r.submittedByUserId, opts.userId),
         staffSubmission: staffSubmissionOf(r.fileSummary),
         canConverse: canConverseOnHistoryEntry(r.status, access.role),
+        replacedBy: r.status === 'withdrawn' ? replacedByOf(r.fileSummary) : null,
       })
     ),
   ];

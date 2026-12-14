@@ -66,11 +66,17 @@ const getImageDeliveryMetadataCacheKey = (url: string) =>
 const BUST_ATTEMPTS = 2;
 const BUST_DEADLINE_MS = 1_000;
 
+// The `hideMeta` the delivery path is told. A song reports its metadata shown even when its owner
+// hid the prompt: the image-cacher cannot strip metadata from audio and refuses a hidden one, so the
+// song would not play. The app and API still hide the prompt; the file keeps it until the cacher can
+// strip audio metadata.
+const deliveryHideMeta = Prisma.sql`("hideMeta" AND type <> 'audio'::"MediaType")`;
+
 // Omit rows whose source is known gone (ingestion NotFound) so the caller checks the original
 // itself instead of converting it. Rows with hideMeta stay: "no row" makes the caller serve
 // with metadata visible.
 const deliverableSource = Prisma.sql`NOT (
-  ingestion = ${ImageIngestionStatus.NotFound}::"ImageIngestionStatus" AND NOT "hideMeta"
+  ingestion = ${ImageIngestionStatus.NotFound}::"ImageIngestionStatus" AND NOT ${deliveryHideMeta}
 )`;
 
 // The origin statement. Several rows can share a url (a copied image keeps its source's url);
@@ -80,7 +86,7 @@ export const imageDeliveryStatement = (url: string) => Prisma.sql`
   SELECT
     id,
     url,
-    "hideMeta",
+    ${deliveryHideMeta} AS "hideMeta",
     type,
     "mimeType"
   FROM "Image"

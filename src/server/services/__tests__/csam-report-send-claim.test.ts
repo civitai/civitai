@@ -24,10 +24,10 @@ const {
   cancelReport,
   getObject,
   generatedFile,
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
 } = vi.hoisted(() => ({
   getStatus: vi.fn(),
-  getFileForModelVersion: vi.fn(),
+  getReportPackTrainingDataFile: vi.fn(),
   submitReport: vi.fn(),
   uploadFile: vi.fn(),
   finishReport: vi.fn(),
@@ -69,7 +69,7 @@ vi.mock('~/utils/s3-utils', async (importOriginal) => ({
 
 vi.mock('~/server/services/file.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
 }));
 
 import type { CsamReportProps } from '~/server/services/csam.service-new';
@@ -125,7 +125,7 @@ beforeEach(() => {
   vi.mocked(logToAxiom).mockClear();
   primaryRow = report;
   getStatus.mockReset().mockResolvedValue({ data: { responseCode: 0 } });
-  getFileForModelVersion.mockReset().mockResolvedValue({ status: 'not-found' });
+  getReportPackTrainingDataFile.mockReset().mockResolvedValue({ status: 'not-found' });
   submitReport.mockReset().mockResolvedValue({ data: { reportId: 99 } });
   uploadFile.mockReset().mockResolvedValue({ data: { fileId: 'file-1', hash: 'ncmec-md5' } });
   finishReport.mockReset().mockResolvedValue({});
@@ -381,7 +381,9 @@ describe('a report the send cannot file', () => {
 
       expect(dbMock.dbWrite.csamReport.deleteMany).not.toHaveBeenCalled();
       // Past the delete branch: the CyberTip was opened, or (training data) the download was tried.
-      expect(submitReport.mock.calls.length + getFileForModelVersion.mock.calls.length).toBe(1);
+      expect(submitReport.mock.calls.length + getReportPackTrainingDataFile.mock.calls.length).toBe(
+        1
+      );
     }
   );
 
@@ -783,7 +785,7 @@ describe('sending each type of report', () => {
     }
     async function serveZip(names: string[]) {
       const zip = await zipOf(names);
-      getFileForModelVersion.mockResolvedValue({
+      getReportPackTrainingDataFile.mockResolvedValue({
         status: 'success',
         url: 'https://example.invalid/td.zip',
       });
@@ -813,7 +815,7 @@ describe('sending each type of report', () => {
 
       await processCsamReport(trainingReport);
 
-      expect(getFileForModelVersion).toHaveBeenCalledTimes(1);
+      expect(getReportPackTrainingDataFile).toHaveBeenCalledTimes(1);
       expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     });
 
@@ -861,7 +863,7 @@ describe('sending each type of report', () => {
 
     it('opens no CyberTip when the training data cannot be downloaded', async () => {
       await serveZip(['a.png']);
-      getFileForModelVersion.mockResolvedValue({ status: 'not-found' });
+      getReportPackTrainingDataFile.mockResolvedValue({ status: 'not-found' });
       primaryRow = trainingReport;
 
       await processCsamReport(trainingReport);
@@ -879,7 +881,7 @@ describe('sending each type of report', () => {
       primaryRow = trainingReport;
       const made = vi.spyOn(fs, 'mkdirSync');
       let scratch: string | undefined;
-      getFileForModelVersion.mockImplementation(async () => {
+      getReportPackTrainingDataFile.mockImplementation(async () => {
         scratch = made.mock.calls
           .map(([dir]) => String(dir))
           .find((dir) => /training-data\/1-/.test(dir));

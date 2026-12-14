@@ -8,7 +8,8 @@ import * as z from 'zod';
 
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { isProd } from '~/env/other';
-import { getDownloadFilename } from '~/server/services/file.service';
+import { servedModelFileName } from '~/utils/model-file-naming';
+import { getServedModelNamesForResponse } from '~/server/services/model-sfw-face.service';
 import {
   createModelFileDownloadUrl,
   createSerializedFileDownloadUrl,
@@ -35,21 +36,25 @@ import { reduceToBasicFileMetadata } from '~/server/services/model-file.service'
 import type { Session } from '~/types/session';
 import { modelVersionToAir } from '~/server/utils/resource-air';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
-import { apiBrowsingLevel } from '~/server/utils/browsing-level';
-import { getBrowsingSettingAddons } from '~/server/services/system-cache';
-import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
+import {
+  resolveModelFace,
+  type ServedModelNames,
+  showsSfwFace,
+} from '~/shared/utils/model-sfw-face';
+import { apiBrowsingLevel, downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import {
   hasCuratedShowcase,
   withCuratedShowcases,
 } from '~/server/services/version-showcase.service';
 import { showcaseSiteForBrowsingLevel } from '~/shared/constants/version-showcase.constants';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import {
-  getShowcaseImageFilter,
+  getShowcaseImageFilterByImageLevel,
   resolveShowcaseExclusions,
 } from '~/server/services/blocked-browsing-tags.service';
 import {
   allBrowsingLevelsFlag,
+  isAboveSfwLevel,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import { logToAxiom } from '~/server/logging/client';
@@ -111,6 +116,7 @@ async function handler(
         mv."uploadType",
         mv."usageControl",
         mv."availability",
+        mv.flags,
         COALESCE(
           (
             SELECT json_agg(
@@ -162,6 +168,7 @@ async function handler(
             )
             FROM "ModelFile" mf
             WHERE mf."modelVersionId" = mv.id
+              AND mf."deletedAt" IS NULL
           ),
           '[]'::json
         ) as files,
@@ -239,26 +246,6 @@ export async function getVersionShowcaseImages(modelVersionIds: number[], browsi
   return images.map((image) => ({ ...image, tags: image.tags ?? [] }));
 }
 
-const aboveSfw = (nsfwLevel: number) => (nsfwLevel & ~sfwBrowsingLevelsFlag) !== 0;
-
-/**
- * `getShowcaseImageFilter` at `browsingLevel`, except that the minor exclusion applies to an SFW image
- * only if it is set for some SFW level: it is for mature images. Tag and poi rules still apply at
- * `browsingLevel`.
- */
-async function getVersionImageFilter(browsingLevel: number) {
-  const [shows, addonData] = await Promise.all([
-    getShowcaseImageFilter({ browsingLevel }),
-    getBrowsingSettingAddons(),
-  ]);
-  const { disableMinor: minorExcludedWithinSfw } = resolveStrictestAddons(
-    addonData,
-    sfwBrowsingLevelsFlag
-  );
-  return (image: Parameters<typeof shows>[0] & { nsfwLevel: number }) =>
-    shows(aboveSfw(image.nsfwLevel) || minorExcludedWithinSfw ? image : { ...image, minor: false });
-}
-
 /**
  * Whether a caller in a region served only SFW levels could get a different body than one served
  * every level: the version or a showcase image is above SFW, or the exclusions resolved at the two
@@ -268,10 +255,11 @@ export async function showcaseVariesByRegion(
   versionNsfwLevel: number,
   images: AsyncReturnType<typeof getImagesForModelVersion>
 ) {
-  if (aboveSfw(versionNsfwLevel) || images.some((image) => aboveSfw(image.nsfwLevel))) return true;
+  if (isAboveSfwLevel(versionNsfwLevel) || images.some((image) => isAboveSfwLevel(image.nsfwLevel)))
+    return true;
   const [withinSfw, withinAll] = await Promise.all([
-    getVersionImageFilter(sfwBrowsingLevelsFlag),
-    getVersionImageFilter(allBrowsingLevelsFlag),
+    getShowcaseImageFilterByImageLevel({ browsingLevel: sfwBrowsingLevelsFlag }),
+    getShowcaseImageFilterByImageLevel({ browsingLevel: allBrowsingLevelsFlag }),
   ]);
   return images.some((image) => withinSfw(image) !== withinAll(image));
 }
@@ -282,16 +270,29 @@ export async function prepareModelVersionResponse(
   images?: AsyncReturnType<typeof getImagesForModelVersion>,
   // `null` means known-ungated; only `undefined` self-fetches.
   paidAccess?: PublicPaidAccessDto | null,
-  // The .com face, as the API v1 model list resolves it: for a caller served only safe levels.
+  // Whether the caller is served only safe levels, which gives it .com's model face.
   showSfwFace = false,
   // `isRedCapableHost` of the request: decides which training datasets are offered.
   redCapable = false,
   // `apiBrowsingLevel` of the request: the showcase's levels, and the level its exclusions resolve at.
   browsingLevel = sfwBrowsingLevelsFlag,
-  curate: typeof withCuratedShowcases = withCuratedShowcases
+  curate: typeof withCuratedShowcases = withCuratedShowcases,
+  // `downloadNameShowsSfwFace` of the request: files carry the name the download route serves.
+  fileShowSfwFace = showSfwFace,
+  // `getServedModelNames` for both faces, read once by a caller shaping many versions.
+  servedNames?: { served: ServedModelNames; fileServed: ServedModelNames }
 ) {
-  // `availability` and the owner only decide visibility; they are not part of the response.
-  const { files, model: modelRow, metrics, vaeId, availability, ...storedVersion } = modelVersion;
+  // `availability` and the owner only decide visibility, and `flags` (mod-only, as on the site)
+  // only the weights lock; none of them is part of the response.
+  const {
+    files,
+    model: modelRow,
+    metrics,
+    vaeId,
+    availability,
+    flags,
+    ...storedVersion
+  } = modelVersion;
   const {
     availability: modelAvailability,
     userId: ownerId,
@@ -299,10 +300,16 @@ export async function prepareModelVersionResponse(
     sfwOnly,
     ...storedModel
   } = modelRow;
-  const withSfwFace = showSfwFace && storedModel.sfwName != null;
-  const model = resolveModelFace(storedModel, withSfwFace);
+  const modelId = storedVersion.modelId;
+  const { served, fileServed } =
+    servedNames ?? (await getServedModelNamesForResponse([modelId], showSfwFace, fileShowSfwFace));
+  const servedName = served.models.get(modelId);
+  const model = {
+    ...resolveModelFace(storedModel, false),
+    ...(servedName != null && { name: servedName }),
+  };
   // A .com face has no per-version description; the .red one is not shown in its place.
-  const version = withSfwFace ? { ...storedVersion, description: null } : storedVersion;
+  const version = servedName != null ? { ...storedVersion, description: null } : storedVersion;
   const vae = !!vaeId ? await getVaeFiles({ vaeIds: [vaeId] }) : [];
   files.push(...vae);
   const castedFiles = files as Array<
@@ -315,7 +322,7 @@ export async function prepareModelVersionResponse(
   images = (
     await curate({ [version.id]: { images } }, showcaseSiteForBrowsingLevel(browsingLevel))
   )[version.id].images;
-  const shows = await getVersionImageFilter(browsingLevel);
+  const shows = await getShowcaseImageFilterByImageLevel({ browsingLevel });
   images = images.filter((image) => (image.nsfwLevel & browsingLevel) !== 0 && shows(image));
   images = (
     await holdShowcaseImages(
@@ -327,12 +334,12 @@ export async function prepareModelVersionResponse(
     paidAccess = toPublicPaidAccessDto(
       (await getPaidAccess('ModelVersion', [version.id]))[version.id]
     );
-  const includeDownloadUrl = model.mode !== ModelModifier.Archived;
+  const includeDownloadUrl = model.mode !== ModelModifier.Archived && !isWeightsLocked(flags);
   const includeImages = !isModelWithheld(model);
   const listed = await trainingDataListing(dbRead, [{ id: version.id, files }], { redCapable });
 
   // Creator Controls: gate the version download count (public API — no owner/mod
-  // bypass wired here, matching buildPublicModelResponse). The base query doesn't
+  // bypass wired here, matching the public model API). The base query doesn't
   // carry meta/owner, so fetch the privacy inputs directly.
   const { kyselyRead } = await loadKyselyDb();
   let privacy = await readModelVersionPrivacyViaKysely(kyselyRead, version.id);
@@ -378,16 +385,22 @@ export async function prepareModelVersionResponse(
           .filter((file) => file.visibility === ModelFileVisibility.Public && listed(file))
           .map(({ hashes, url, visibility, metadata, modelVersionId, ...file }) => ({
             ...file,
+            // Under a served face, `name` is the file's only name.
+            ...(fileServed.models.has(modelId) ? { overrideName: null } : {}),
             metadata: reduceToBasicFileMetadata(metadata),
             hashes: hashesAsObject(hashes),
             name: safeDecodeURIComponent(
-              // The stored name, so the advertised name matches the file the download route serves.
-              getDownloadFilename({
-                model: storedModel,
-                modelVersion: version,
-                file,
-                versionFiles: castedFiles,
-              })
+              // Named as the download route names it, so the advertised name is the one served.
+              servedModelFileName(
+                {
+                  modelId,
+                  model: storedModel,
+                  modelVersion: storedVersion,
+                  file,
+                  versionFiles: castedFiles,
+                },
+                fileServed
+              )
             ),
             primary: primaryFile.id === file.id,
             // Pin the URL to THIS file — see the matching note in
@@ -463,7 +476,9 @@ export async function resModelVersionDetails(
     undefined,
     showSfwFace,
     isRedCapableHost(req.headers.host),
-    browsingLevel
+    browsingLevel,
+    undefined,
+    downloadNameShowsSfwFace(req)
   );
   if (!body) return res.status(404).json({ error: 'Missing model file' });
   // Only its owner or a moderator gets here with a Private version: never let a cache keep it.
@@ -473,6 +488,7 @@ export async function resModelVersionDetails(
     isPrivateModelVersion(modelVersion) ||
     browsingLevel !== allBrowsingLevelsFlag ||
     modelVersion.model.sfwName != null ||
+    modelVersion.model.nsfw ||
     (await showcaseVariesByRegion(modelVersion.nsfwLevel, images)) ||
     (await hasCuratedShowcase([modelVersion.id]))
   )

@@ -82,7 +82,6 @@ vi.mock('~/server/services/model-moderation.adapter', () => ({
 }));
 vi.mock('~/server/services/model-version.service', () => ({
   bustMvCache: vi.fn(),
-  bustPublicModelResponseCache: vi.fn(),
   createModelVersionPostFromTraining: vi.fn(),
   publishModelVersionsWithEarlyAccess: vi.fn(),
 }));

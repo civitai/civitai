@@ -208,10 +208,12 @@ async function call(route: Route, host: string) {
 function serve(
   versionNsfwLevel: number,
   images: ReturnType<typeof image>[],
-  sfwName: string | null = null
+  sfwName: string | null = null,
+  nsfw = false
 ) {
   showcase = images;
-  const version = modelVersion(versionNsfwLevel, sfwName);
+  const stored = modelVersion(versionNsfwLevel, sfwName);
+  const version = { ...stored, model: { ...stored.model, nsfw } };
   // The version row, and the version showcase's rows: a hidden owner image when the test curates it.
   dbMock.dbRead.$queryRaw.mockImplementation((async (query: string[]) =>
     !query.join('').includes('FROM "ModelVersionShowcaseItem" s')
@@ -296,6 +298,14 @@ describe.each(ROUTES)('%s, anonymous', (route) => {
       serve(NsfwLevel.PG, [UNTAGGED_PG], 'Safe name');
       const { res, version } = await call(route, 'civitai.com');
       expect(version.model.name).toBe('M');
+      expect(noStore(res)).toBe(true);
+    });
+
+    // Until the version's level is restamped after the model is marked mature.
+    it('keeps out an SFW version of a mature model with no civitai.com face', async () => {
+      region.restricted = false;
+      serve(NsfwLevel.PG, [UNTAGGED_PG], null, true);
+      const { res } = await call(route, 'civitai.com');
       expect(noStore(res)).toBe(true);
     });
 

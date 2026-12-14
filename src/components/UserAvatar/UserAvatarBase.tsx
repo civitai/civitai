@@ -24,16 +24,20 @@ import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 import { getInitials } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { EdgeMedia } from '../EdgeMedia/EdgeMedia';
-import type { ContentDecorationCosmetic } from '~/server/selectors/cosmetic.selector';
 import {
   hasPublicBrowsingLevel,
   hasSafeBrowsingLevel,
 } from '~/shared/constants/browsingLevel.constants';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
+import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
+import { modPictureIdOf } from '~/components/UserAvatar/mod-picture-link';
 import { useViewerBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { decorationFrameStyle } from '~/components/UserAvatar/decoration-frame.util';
+import {
+  decorationFrameStyle,
+  shownDecorationFrame,
+} from '~/components/UserAvatar/decoration-frame.util';
 import { isBlobUrl } from '~/utils/type-guards';
 import { Flags } from '~/shared/utils/flags';
 import type { AvatarShowcaseHat } from '~/components/Cosmetics/EventDecoration/AvatarHat';
@@ -96,6 +100,7 @@ export function UserAvatarBase({
   withOverlay = false,
   renderHoverCard,
   withShowcaseHat = false,
+  modPictureLink = false,
   className,
 }: UserAvatarBaseProps) {
   const theme = useMantineTheme();
@@ -155,11 +160,8 @@ export function UserAvatarBase({
   // A stored `blob:` url is a dead client-only handle (legacy upload bug); treat it
   // as no picture so we fall back to user.image below instead of rendering a broken img.
   const hasValidProfilePicture = !!image?.id && !isBlobUrl(image?.url);
-  const decoration =
-    withDecorations && avatarUser && !avatarUser.deletedAt
-      ? (avatarUser.cosmetics?.find((c) => c.cosmetic?.type === 'ProfileDecoration')
-          ?.cosmetic as Omit<ContentDecorationCosmetic, 'description' | 'obtainedAt' | 'name'>)
-      : undefined;
+  const decoration = withDecorations ? shownDecorationFrame(avatarUser) : undefined;
+  const modPictureId = modPictureIdOf({ modPictureLink, viewer: currentUser, user: avatarUser });
 
   const showcaseHat =
     withShowcaseHat && !userDeleted ? (avatarUser as ShowcaseUser).showcaseHat : undefined;
@@ -181,7 +183,7 @@ export function UserAvatarBase({
       wrap="nowrap"
     >
       {includeAvatar && (
-        <UserProfileLink user={avatarUser} linkToProfile={linkToProfile}>
+        <AvatarLink user={avatarUser} linkToProfile={linkToProfile} modPictureId={modPictureId}>
           <Indicator
             {...indicatorProps}
             position="bottom-end"
@@ -190,15 +192,15 @@ export function UserAvatarBase({
             disabled={!indicatorProps}
             withBorder
           >
-            {decoration && decoration.data.url && (
+            {decoration && (
               <EdgeMedia
-                src={decoration.data.url}
+                src={decoration.url}
                 type="image"
                 name="user avatar decoration"
                 alt=""
                 width={imageSize * 2}
                 original={false}
-                style={{ ...decorationFrameStyle(decoration.data), zIndex: 1 }}
+                style={{ ...decorationFrameStyle(decoration), zIndex: 1 }}
                 optimized
               />
             )}
@@ -251,7 +253,7 @@ export function UserAvatarBase({
               </Avatar>
             )}
           </Indicator>
-        </UserProfileLink>
+        </AvatarLink>
       )}
       {withUsername || subText ? (
         <Stack gap={0} align="flex-start">
@@ -318,8 +320,27 @@ export type UserAvatarBaseProps = {
    * feed bylines stay clean. Not a size rule: comment avatars are smaller than some bylines.
    */
   withShowcaseHat?: boolean;
+  /** Moderators only: the avatar opens the profile picture in image detail instead of the profile. */
+  modPictureLink?: boolean;
   className?: string;
 };
+
+function AvatarLink({
+  modPictureId,
+  ...props
+}: React.ComponentProps<typeof UserProfileLink> & { modPictureId?: number }) {
+  if (!modPictureId) return <UserProfileLink {...props} />;
+  return (
+    <RoutedDialogLink
+      name="imageDetail"
+      state={{ imageId: modPictureId }}
+      onClick={(e) => e.stopPropagation()}
+      aria-label="Open profile picture"
+    >
+      {props.children}
+    </RoutedDialogLink>
+  );
+}
 
 export const UserProfileLink = ({
   children,

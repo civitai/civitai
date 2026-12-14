@@ -8,6 +8,9 @@ import { describe, expect, it } from 'vitest';
  */
 const APP_EXECUTABLE = new Set([
   'attach_bytes',
+  // The V3 shadow sweep and producers; granted by the apply package of 20280103120000_label_store_v3_shadow.
+  'delete_expired_v3_predictions',
+  'delete_v3_subject_predictions',
   'exclude',
   // Knights records why a label write failed. Granted to the Knights role with its table rights.
   'note_failure',
@@ -15,6 +18,10 @@ const APP_EXECUTABLE = new Set([
   'record_label',
   'submit_predictions',
   'text_hash',
+  'v3_erased_page',
+  // Also the moderator app's V3 Lab; granted to its role by the same apply package.
+  'v3_route',
+  'v3_subject_page',
 ]);
 
 /**

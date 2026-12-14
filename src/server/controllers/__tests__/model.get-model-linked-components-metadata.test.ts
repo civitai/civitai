@@ -5,6 +5,7 @@ import type * as CoverageSource from '~/server/services/generation/coverage-sour
 import type * as GenerationService from '~/server/services/generation/generation.service';
 import type * as ModelService from '~/server/services/model.service';
 import type * as SystemCache from '~/server/services/system-cache';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType, ModelStatus } from '~/shared/utils/prisma/enums';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -40,9 +41,10 @@ vi.mock('~/server/services/generation/generation.service', async (importOriginal
   resolveCanGenerateForVersions: vi.fn(async () => new Map()),
 }));
 
+const { hasEntityAccess } = vi.hoisted(() => ({ hasEntityAccess: vi.fn() }));
 vi.mock('~/server/services/common.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  hasEntityAccess: vi.fn(async () => []),
+  hasEntityAccess,
 }));
 
 const { getModelHandler } = await import('~/server/controllers/model.controller');
@@ -57,6 +59,7 @@ const LINKED_FILE = 55;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  hasEntityAccess.mockResolvedValue([]);
   installUserCosmeticCacheFake({ userCosmetics: [], cosmetics: [], profilePictures: [] });
   getModel.mockResolvedValue({
     id: 1,
@@ -171,5 +174,132 @@ describe('model.getById linked components', () => {
       fp: 'fp16',
       quantType: 'Q4_K_M',
     });
+  });
+});
+
+describe('model.getById tells the owner a version is weights-locked', () => {
+  // Any other flag bit: it carries state that is not public.
+  const OTHER_BIT = 1;
+
+  async function ownerView(flags: number) {
+    const stored = await getModel();
+    getModel.mockResolvedValue({
+      ...stored,
+      modelVersions: [
+        { ...stored.modelVersions[0], flags, usageControl: 'Download', recommendedResources: [] },
+      ],
+    });
+    hasEntityAccess.mockResolvedValue([{ entityId: 10, hasAccess: true, permissions: 0 }]);
+    const model = await getModelHandler({
+      input: { id: 1 },
+      ctx: { user: { id: 10, isModerator: false }, features: {} },
+    } as never);
+    const { canDownload, flags: served } = model.modelVersions[0];
+    return { canDownload, flags: served };
+  }
+
+  it('with the lock bit alone, and no download', async () => {
+    expect(await ownerView(OTHER_BIT)).toEqual({ canDownload: true, flags: 0 });
+    expect(await ownerView(OTHER_BIT | ModelVersionFlag.WeightsLocked)).toEqual({
+      canDownload: false,
+      flags: ModelVersionFlag.WeightsLocked,
+    });
+  });
+});
+
+/**
+ * A version switched to Generation-only after people bought download access. On an ungated version
+ * hasEntityAccess grants every viewer, so the page must decide from the viewer's own grant row.
+ * Policy: civitai/civitai#11653.
+ */
+
+const GEN_ONLY_OWNER_ID = 10;
+const VIEWER = { id: 42, isModerator: false };
+const GEN_ONLY_FILE = {
+  id: 1,
+  name: 'model.safetensors',
+  type: 'Model',
+  visibility: 'Public',
+  metadata: {},
+  hashes: [],
+};
+
+function arrangeGenerationOnly() {
+  getModel.mockResolvedValue({
+    id: 1,
+    name: 'm',
+    description: null,
+    sfwName: null,
+    sfwDescription: null,
+    poi: false,
+    minor: false,
+    nsfw: false,
+    nsfwLevel: 1,
+    status: ModelStatus.Published,
+    meta: null,
+    metrics: [],
+    user: { id: GEN_ONLY_OWNER_ID, image: null, username: 'owner', deletedAt: null },
+    modelVersions: [
+      {
+        id: 10,
+        status: ModelStatus.Published,
+        publishedAt: new Date(0),
+        usageControl: 'Generation',
+        files: [GEN_ONLY_FILE],
+        metrics: [],
+        meta: null,
+        recommendedResources: [],
+      },
+    ],
+  });
+  vi.mocked(hasEntityAccess).mockResolvedValue([
+    { entityId: 10, entityType: 'ModelVersion', hasAccess: true, permissions: 3 },
+  ] as never);
+}
+
+async function versionFor(user: { id: number; isModerator: boolean }) {
+  const model = await getModelHandler({
+    input: { id: 1 },
+    ctx: { user, features: {} },
+  } as never);
+  return model.modelVersions[0];
+}
+
+describe('model.getById on a Generation-only version', () => {
+  beforeEach(arrangeGenerationOnly);
+
+  it("gives a past buyer the download: the flag, canDownload and the version's files", async () => {
+    dbMock.dbRead.entityAccess.findMany.mockResolvedValue([
+      { accessToId: 10, permissions: 3 },
+    ] as never);
+
+    const version = await versionFor(VIEWER);
+
+    expect(version).toMatchObject({ viewerHoldsDownload: true, canDownload: true });
+    expect(version.files.map((f: { id: number }) => f.id)).toEqual([GEN_ONLY_FILE.id]);
+    expect(dbMock.dbRead.entityAccess.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ accessorId: VIEWER.id, accessToId: { in: [10] } }),
+      })
+    );
+  });
+
+  it.each([
+    ['no grant row', []],
+    ['a generation-only grant', [{ accessToId: 10, permissions: 1 }]],
+  ])('refuses a viewer with %s', async (_label, rows) => {
+    dbMock.dbRead.entityAccess.findMany.mockResolvedValue(rows as never);
+
+    const version = await versionFor(VIEWER);
+
+    expect(version).toMatchObject({ viewerHoldsDownload: false, canDownload: false });
+    expect(version.files).toEqual([]);
+  });
+
+  it('keeps the owner as before, without reading grants', async () => {
+    const version = await versionFor({ id: GEN_ONLY_OWNER_ID, isModerator: false });
+
+    expect(version.files.map((f: { id: number }) => f.id)).toEqual([GEN_ONLY_FILE.id]);
+    expect(dbMock.dbRead.entityAccess.findMany).not.toHaveBeenCalled();
   });
 });

@@ -33,6 +33,7 @@ export const ProfileSectionTypeDef = {
   OnSale: 'onSale',
   CreatorJourney: 'creatorJourney',
   Recent: 'recent',
+  Music: 'music',
 } as const;
 
 export type ProfileSectionType = (typeof ProfileSectionTypeDef)[keyof typeof ProfileSectionTypeDef];
@@ -184,6 +185,38 @@ const profilePageThemeKeys = Object.keys(
 export function pageThemeOrNull(theme: ProfilePageTheme) {
   return profilePageThemeKeys.some((key) => theme[key]) ? theme : null;
 }
+/** civitai.com's override holds colours only; the reaction boxes opacity is set for every site. */
+export function pageThemeColors(theme: ProfilePageTheme): Omit<ProfilePageTheme, 'reactions'> {
+  const { reactions: _reactions, ...colors } = theme;
+  return colors;
+}
+/** The theme a domain shows: civitai.com's own colours replace them all, keeping the reactions setting. */
+export function pageThemeForDomain(
+  pageTheme: ProfilePageTheme | null,
+  sfwPageTheme: ProfilePageTheme | null,
+  green: boolean
+): ProfilePageTheme | null {
+  if (!green || !sfwPageTheme) return pageTheme;
+  return {
+    ...pageThemeColors(sfwPageTheme),
+    ...(pageTheme?.reactions && { reactions: pageTheme.reactions }),
+  };
+}
+/** The theme a profile shows: members only, then the domain's. */
+export function visiblePageTheme({
+  isMember,
+  green,
+  pageTheme,
+  sfwPageTheme,
+}: {
+  isMember: boolean;
+  green: boolean;
+  pageTheme: ProfilePageTheme | null | undefined;
+  sfwPageTheme: ProfilePageTheme | null | undefined;
+}): ProfilePageTheme | null {
+  if (!isMember) return null;
+  return pageThemeForDomain(pageTheme ?? null, sfwPageTheme ?? null, green);
+}
 /** Whether `next` sets any theme key to something other than what `prev` stores for it. */
 export function pageThemeSetsChange(
   next: ProfilePageTheme | null | undefined,
@@ -223,6 +256,7 @@ export const profileHideableTabs = [
   'posts',
   'images',
   'videos',
+  'music',
   '3d-models',
   'articles',
   'comics',

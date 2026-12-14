@@ -1,4 +1,6 @@
 import { getResourceData } from '~/server/services/generation/generation.service';
+import { modelFaceSite } from '~/shared/utils/model-sfw-face';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { handleEndpointError, PublicEndpoint } from '~/server/utils/endpoint-helpers';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
@@ -42,6 +44,7 @@ export default PublicEndpoint(
           user,
           req,
         }),
+        site: modelFaceSite(getRequestBoardDomainColor(req)),
       });
       return res
         .status(200)

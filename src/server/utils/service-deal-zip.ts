@@ -18,6 +18,7 @@ import {
   SERVICE_FINAL_VIDEO_IN_ZIP,
 } from '~/shared/constants/creator-services.constants';
 import type { getS3Client } from '~/utils/s3-utils';
+import { id3TagLength } from '~/shared/utils/mp3-magic-bytes';
 
 /**
  * Reads a zip Final without ever holding more than one entry: the central directory is read with
@@ -77,6 +78,32 @@ export const s3ZipSource = (
     return out;
   },
 });
+
+/** Ranged reads through `read`, which returns bytes [start, end): for an archive behind a URL. */
+export const rangeZipSource = (
+  size: number,
+  read: (start: number, end: number) => Promise<Uint8Array>
+): ZipSource => ({
+  size,
+  readRange: (start, end) =>
+    Readable.from(
+      (async function* () {
+        if (end > start) yield Buffer.from(await read(start, end));
+      })()
+    ),
+});
+
+/** Entries torch.save and torch.jit.save write, all under one root folder. */
+const TORCH_ENTRY =
+  /^[^/]+\/(data\.pkl|constants\.pkl|attributes\.pkl|version|byteorder|\.format_version|\.storage_alignment|serialization_id|\.data\/(serialization_id|version)|(data|constants)\/\d+|code\/__torch__(\/.+)?\.(py|pkl|py\.debug_pkl)|extra\/.+)$/;
+
+/** `<root>/data.pkl` when the paths are a torch archive's (one root, only torch's entries), or null. */
+export function torchArchiveDataPkl(paths: string[]) {
+  const roots = new Set(paths.map((path) => path.split('/')[0]));
+  const dataPkl = paths.find((path) => /^[^/]+\/data\.pkl$/.test(path));
+  if (roots.size !== 1 || !dataPkl) return null;
+  return paths.every((path) => path.endsWith('/') || TORCH_ENTRY.test(path)) ? dataPkl : null;
+}
 
 class SourceReader extends yauzl.RandomAccessReader {
   constructor(private readonly source: ZipSource) {
@@ -208,19 +235,6 @@ const PDF_HEADER = Buffer.from('%PDF-');
 export const PDF_HEADER_WINDOW = 1024;
 export const holdsPdfHeader = (bytes: Buffer) =>
   bytes.subarray(0, PDF_HEADER_WINDOW).includes(PDF_HEADER);
-
-/**
- * The length of the ID3v2 tag `head` opens with (header, body and footer), or 0 if it opens with
- * none. A player skips the tag and plays whatever follows it, whatever that is.
- */
-export function id3TagLength(head: Buffer) {
-  if (head.length < 10 || head.subarray(0, 3).toString('latin1') !== 'ID3') return 0;
-  if (head[3] === 0xff || head[4] === 0xff) return 0;
-  const size = head.subarray(6, 10);
-  if (size.some((byte) => byte >= 0x80)) return 0;
-  const body = (size[0] << 21) | (size[1] << 14) | (size[2] << 7) | size[3];
-  return 10 + body + (head[5] & 0x10 ? 10 : 0);
-}
 
 /**
  * Collects a stream's first `SNIFF_BYTES` past its leading ID3v2 tags, as a player would read it,
@@ -387,7 +401,7 @@ function yauzlRefusal(error: Error) {
   return new ZipRejectedError('This is not a valid .zip file.');
 }
 
-const openArchive = (source: ZipSource) =>
+export const openArchive = (source: ZipSource) =>
   new Promise<yauzl.ZipFile>((resolve, reject) => {
     yauzl.fromRandomAccessReader(
       new SourceReader(source),
@@ -407,7 +421,7 @@ const openArchive = (source: ZipSource) =>
   });
 
 /** Every entry in an archive's directory, refusing one of more than `max`. */
-function directoryOf(zipfile: yauzl.ZipFile, max: number) {
+export function directoryOf(zipfile: yauzl.ZipFile, max: number) {
   const entries: yauzl.Entry[] = [];
   return new Promise<yauzl.Entry[]>((resolve, reject) => {
     zipfile.on('error', (error) => reject(yauzlRefusal(error)));

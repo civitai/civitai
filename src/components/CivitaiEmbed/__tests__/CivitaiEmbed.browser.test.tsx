@@ -1,6 +1,6 @@
 import { generateJSON } from '@tiptap/html';
 import { useQuery } from '@tanstack/react-query';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
@@ -29,11 +29,31 @@ const mocks = vi.hoisted(() => {
       { id: 1, name: 'Safe model', nsfwLevel: 1, images: [{ id: 101, url: 'safe-cover.jpg' }] },
       { id: 2, name: 'Spicy model', nsfwLevel: 16, images: [{ id: 102, url: 'mature-cover.jpg' }] },
       { id: 4, name: 'Other model', nsfwLevel: 1, images: [{ id: 104, url: 'other-cover.jpg' }] },
+      {
+        id: 5,
+        name: 'Versioned model',
+        nsfwLevel: 1,
+        images: [{ id: 105, url: 'latest-cover.jpg' }],
+        // What the feed returns when narrowed to one version with `modelVersionIds`.
+        asVersion: {
+          50: { name: 'Versioned model (old)', images: [{ id: 150, url: 'old-cover.jpg' }] },
+        } as Record<number, { name: string; images: { id: number; url: string }[] }>,
+      },
     ],
     image: [
       { id: 7, name: 'Safe image', nsfwLevel: 1, url: 'safe-image.jpg' },
       { id: 8, name: 'Spicy image', nsfwLevel: 16, url: 'mature-image.jpg' },
       { id: 9, name: 'Safe video', nsfwLevel: 1, url: 'safe-video.mp4', type: 'video' },
+      {
+        id: 12,
+        name: 'Portrait video',
+        nsfwLevel: 1,
+        url: 'portrait.mp4',
+        type: 'video',
+        width: 1080,
+        height: 1920,
+      },
+      { id: 13, name: 'Landscape image', nsfwLevel: 1, url: 'wide.jpg', width: 1920, height: 1080 },
     ],
   };
   const state = {
@@ -52,7 +72,7 @@ const mocks = vi.hoisted(() => {
 
 function fakeFeed(type: 'model' | 'image') {
   return function useInfiniteQuery(
-    input: { ids: number[]; browsingLevel: number },
+    input: { ids: number[]; browsingLevel: number; modelVersionIds?: number[] },
     opts?: { enabled?: boolean }
   ) {
     return useQuery({
@@ -61,10 +81,16 @@ function fakeFeed(type: 'model' | 'image') {
       queryFn: async () => {
         mocks.requests.push({ type, ids: input.ids, browsingLevel: input.browsingLevel });
         if (mocks.state.server === 'fail') throw new Error('feed down');
-        const items = mocks.rows[type].filter(
-          (row) =>
-            input.ids.includes(row.id) && Flags.intersects(row.nsfwLevel, input.browsingLevel)
-        );
+        const items = mocks.rows[type]
+          .filter(
+            (row) =>
+              input.ids.includes(row.id) && Flags.intersects(row.nsfwLevel, input.browsingLevel)
+          )
+          .map((row) => {
+            const asVersion = (row as { asVersion?: Record<number, object> }).asVersion;
+            const version = input.modelVersionIds?.map((v) => asVersion?.[v]).find(Boolean);
+            return version ? { ...row, ...version } : row;
+          });
         return { pages: [{ items, nextCursor: undefined }], pageParams: [undefined] };
       },
     });
@@ -235,8 +261,10 @@ vi.mock('~/components/ImageGuard/ImageGuard2', async () => {
 
 const { RenderRichText } = await import('~/components/RichTextEditor/RenderRichText');
 
-const link = (type: 'model' | 'image', id: number) =>
-  `<a href="/${type}s/${id}" data-entity="${type}" data-id="${id}">x</a>`;
+const link = (type: 'model' | 'image', id: number, versionId?: number) =>
+  `<a href="/${type}s/${id}" data-entity="${type}" data-id="${id}"${
+    versionId ? ` data-version-id="${versionId}"` : ''
+  }>x</a>`;
 const article = (...blocks: string[][]) =>
   generateJSON(
     blocks.map((links) => `<div data-type="civitaiEmbed">${links.join('')}</div>`).join(''),
@@ -287,6 +315,19 @@ describe('Civitai cards in an article', () => {
       { type: 'model', ids: [1, 4], browsingLevel: NsfwLevel.PG },
       { type: 'image', ids: [7], browsingLevel: NsfwLevel.PG },
     ]);
+  });
+
+  test('a card that links an older version shows that version, not the latest', async () => {
+    renderArticle(article([link('model', 5, 50), link('model', 5)]));
+
+    // The block is a dynamic import: on a cold run the first card outlasts vi.waitFor's 1 s, so
+    // wait on it with the matcher that polls to the test's own budget.
+    await expect.element(page.getByTestId('model-card').first()).toBeInTheDocument();
+    await vi.waitFor(() => expect(page.getByTestId('model-card').elements()).toHaveLength(2));
+    await vi.waitFor(() => expect(host().textContent).toContain('Versioned model (old)'));
+    const cards = page.getByTestId('model-card').elements();
+    expect(cards[0].querySelector('img')?.getAttribute('src')).toBe('old-cover.jpg');
+    expect(cards[1].querySelector('img')?.getAttribute('src')).toBe('latest-cover.jpg');
   });
 
   test('an image card in an article is asked to play its video in place', async () => {
@@ -425,6 +466,43 @@ const fullEmbed = (...ids: number[]) => ({
       attrs: { items: ids.map((id) => ({ type: 'image', id })), display: 'full' },
     },
   ],
+});
+
+// The article column caps at 46rem (ArticleDetailLayout); 736px stands in for it.
+const COLUMN = 736;
+// The size the runner starts at, put back after each tall-screen test so later tests keep it.
+const startViewport = [window.innerWidth, window.innerHeight] as const;
+async function fullBox(id: number, viewport: [number, number]) {
+  await page.viewport(...viewport);
+  renderWithProviders(
+    <BrowsingLevelProvider>
+      <div data-testid="host" style={{ width: COLUMN }}>
+        <RenderRichText content={fullEmbed(id)} />
+      </div>
+    </BrowsingLevelProvider>
+  );
+  await expect.element(page.getByTestId('civitai-embed-full')).toBeInTheDocument();
+  return page.getByTestId('civitai-embed-full').element().getBoundingClientRect();
+}
+
+describe('a full-width embed on a tall screen', () => {
+  afterEach(() => page.viewport(...startViewport));
+
+  test('a portrait video is no taller than 4/3 of the column', async () => {
+    const box = await fullBox(12, [1400, 2160]);
+    expect(box.height).toBeLessThanOrEqual((COLUMN * 4) / 3 + 1);
+    expect(box.width / box.height).toBeCloseTo(1080 / 1920, 2);
+  });
+
+  test('at 1080p the screen height still bounds a portrait video', async () => {
+    const box = await fullBox(12, [1920, 1080]);
+    expect(box.height).toBeCloseTo(1080 * 0.8, 0);
+  });
+
+  test('a landscape image fills the column', async () => {
+    const box = await fullBox(13, [1920, 1080]);
+    expect(box.width).toBeCloseTo(COLUMN, 0);
+  });
 });
 
 describe('a full-width image in an article', () => {

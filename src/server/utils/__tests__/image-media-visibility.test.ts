@@ -6,6 +6,7 @@ import { VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 import {
   canViewImageMedia,
   keepCrawlerAnswerOutOfEdgeCache,
+  ownerBlockedNotice,
   viewerCanSeeImageMedia,
   withoutMedia,
   withoutMediaReferences,
@@ -243,6 +244,27 @@ describe('keepCrawlerAnswerOutOfEdgeCache', () => {
   it('does nothing for a crawler on a route with no cache context', () => {
     const { req } = signedOut('googlebot');
     expect(() => keepCrawlerAnswerOutOfEdgeCache({ req } as never)).not.toThrow();
+  });
+});
+
+describe('ownerBlockedNotice', () => {
+  it('gives the owner the non-moderator view of every moderation field, not only blockedFor', () => {
+    const notice = ownerBlockedNotice({
+      url: 'media-key',
+      hash: 'blur-hash',
+      meta: null,
+      blockedFor: 'CSAM',
+      needsReview: 'csam',
+      metadata: { width: 512, ruleReason: 'rule text' },
+    });
+    expect(notice).toEqual({
+      url: null,
+      hash: null,
+      meta: null,
+      blockedFor: null,
+      needsReview: 'review',
+      metadata: { width: 512 },
+    });
   });
 });
 

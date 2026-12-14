@@ -431,6 +431,18 @@ describe('"KnightsImageGate" on a file another image row shares', () => {
     }
   });
 
+  it('keeps an image out of the skill checks when its file has the pHash of an image listed on a CsamReport', async () => {
+    await seedImage(pg, 2);
+    await seedImage(pg, 4);
+    await pg.query(`UPDATE "Image" SET "pHash"=55 WHERE id IN (2, 4)`);
+    await pg.query(
+      `INSERT INTO "CsamReport" ("images") VALUES (jsonb_build_array(jsonb_build_object('id',4)))`
+    );
+    const view = await fromView([2]);
+    expect(view.get(2)).toMatchObject({ skillCheckEligible: false, skillCheckLasting: false });
+    expect(view).toEqual(await fromTables([2]));
+  });
+
   it('keeps serving an image whose file a clean row shares, or whose held neighbour is on another file', async () => {
     await seedSharedFile(async () => undefined);
     await seedImage(pg, 4);

@@ -21,8 +21,11 @@ const COLOR = 'var(--mantine-color-violet-5)';
  */
 export function MysteryBoxCatalogCard({
   box,
+  signedInNote = 'Join a team to open boxes in your color.',
 }: {
   box: MysteryBoxCatalogView & { seller?: { id: number; username: string | null } };
+  /** What a signed-in viewer is told when they have no way to open the box yet; null for nothing. */
+  signedInNote?: string | null;
 }) {
   const currentUser = useCurrentUser();
   const odds = sharedBaseTierOdds(box);
@@ -36,7 +39,7 @@ export function MysteryBoxCatalogCard({
       }}
       data-testid="mystery-box-catalog-card"
     >
-      <MysteryBoxArt color={COLOR} size={120} className="mx-auto" />
+      <MysteryBoxArt art={box.art} color={COLOR} size={120} className="mx-auto" />
       <Stack gap={6}>
         <Group gap="xs">
           <Badge variant="filled" style={{ background: COLOR }}>
@@ -84,9 +87,11 @@ export function MysteryBoxCatalogCard({
             Visit shop to buy
           </Button>
         ) : currentUser ? (
-          <Text size="sm" ta="center" maw={200} data-testid="box-catalog-join">
-            Join a team to open boxes in your color.
-          </Text>
+          signedInNote && (
+            <Text size="sm" ta="center" maw={200} data-testid="box-catalog-join">
+              {signedInNote}
+            </Text>
+          )
         ) : (
           <LoginRedirect reason="perform-action">
             <Button data-testid="box-catalog-sign-in">Sign in to open</Button>

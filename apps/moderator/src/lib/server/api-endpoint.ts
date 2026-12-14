@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { requireAccess } from './access';
-import { SEND_A_TOKEN } from './webhook-endpoint';
+import { SEND_A_TOKEN, tokenMay } from './webhook-endpoint';
 import type { EndpointDoc } from './api-guard';
 
 // ENDPOINT DEFINITIONS — one declaration per HTTP method, replacing a hand-written `_doc` beside a
@@ -16,19 +16,29 @@ import type { EndpointDoc } from './api-guard';
 // The schema IS the documentation — /xguard/docs reads `spec` off the handler, so a param cannot be
 // documented and not validated, or validated and not documented.
 //
-// Two builders rather than one with an `auth` option, because who may call is not a detail of an
-// endpoint, it is the first thing about it — and because the two need different things:
+// One builder per caller rather than one with an `auth` option, because who may call is not a detail
+// of an endpoint, it is the first thing about it — and because each needs different things:
 //
-//   defineWebhookEndpoint — a service holding an accepted service token. A moderator's browser
-//     session is REFUSED,
-//     matching the main app's WebhookEndpoint. Nobody is behind the call, so it can attribute nothing,
-//     which is what keeps `human_judgement` out of reach.
+//   defineWebhookEndpoint — a service holding a general service token. A moderator's browser session
+//     is REFUSED, matching the main app's WebhookEndpoint. Nobody is behind the call, so it can
+//     attribute nothing, which is what keeps `human_judgement` out of reach.
+//   defineCasesReadEndpoint — the case feed's read credential, GET only. Every other token and a
+//     session are refused. No user.
+//   defineCaseDetailEndpoint — the main app, reading one case for a moderator it names, POST only.
+//     No user is attached, so the handler re-checks that moderator's grants.
+//   defineCaseActEndpoint — the main app, deciding or reopening a case for a moderator it names, POST
+//     only. As above, the handler re-checks that moderator's grants.
 //   defineEndpoint — a signed-in moderator holding the `page` grant. A token is refused.
 //
 // There is no separate guard to remember: defining an endpoint is what authenticates it.
 
 /** Set by the builder, never by the author — the catalog reports how an endpoint authenticates. */
-export type EndpointAuth = { kind: 'webhook' } | { kind: 'session'; page: string };
+export type EndpointAuth =
+  | { kind: 'webhook' }
+  | { kind: 'cases-read' }
+  | { kind: 'case-detail' }
+  | { kind: 'case-act' }
+  | { kind: 'session'; page: string };
 
 export type EndpointSpec = {
   auth: EndpointAuth;
@@ -100,12 +110,39 @@ function build<S extends z.ZodType, E extends RequestEvent>(
   return Object.assign(handle, { spec });
 }
 
-/** Service-authenticated: any accepted service token, verified in hooks.server.ts. No user. */
+/** A service token whose scope covers this request; no user. */
 export function defineWebhookEndpoint<S extends z.ZodType, E extends RequestEvent>(
   def: Definition<S, E>
 ) {
   return build(def, { kind: 'webhook' }, (event) => {
-    if (event.locals.tokenClient !== 'webhook') error(401, SEND_A_TOKEN);
+    if (event.locals.tokenClient !== 'webhook' || !tokenMay(event)) error(401, SEND_A_TOKEN);
+  });
+}
+
+/** The case feed's read credential, GET only. No user. */
+export function defineCasesReadEndpoint<S extends z.ZodType, E extends RequestEvent>(
+  def: Definition<S, E>
+) {
+  return build(def, { kind: 'cases-read' }, (event) => {
+    if (event.locals.tokenClient !== 'cases-read' || !tokenMay(event)) error(401, SEND_A_TOKEN);
+  });
+}
+
+/** The main app's case-detail credential, POST only (the moderator id travels in the body). */
+export function defineCaseDetailEndpoint<S extends z.ZodType, E extends RequestEvent>(
+  def: Definition<S, E>
+) {
+  return build(def, { kind: 'case-detail' }, (event) => {
+    if (event.locals.tokenClient !== 'case-detail' || !tokenMay(event)) error(401, SEND_A_TOKEN);
+  });
+}
+
+/** The main app's case-act credential, POST only (the moderator id travels in the body). */
+export function defineCaseActEndpoint<S extends z.ZodType, E extends RequestEvent>(
+  def: Definition<S, E>
+) {
+  return build(def, { kind: 'case-act' }, (event) => {
+    if (event.locals.tokenClient !== 'case-act' || !tokenMay(event)) error(401, SEND_A_TOKEN);
   });
 }
 

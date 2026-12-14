@@ -221,6 +221,9 @@ describe('flag on: Postgres decides', () => {
     const first = await claimIdempotencyKey('headless-post', '7:k5', { db });
     await pg.exec(`UPDATE "IdempotencyKey" SET "expiresAt" = now() - interval '1 second'`);
     sys.clear();
+    // The fence is the claim's createdAt, and PGlite's now() ticks in whole milliseconds: let it
+    // tick, or both claims can share one. Real Postgres cannot: a takeover is pendingSeconds later.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     const second = await claimIdempotencyKey('headless-post', '7:k5', { db });
 
     await first.release().catch(() => undefined);

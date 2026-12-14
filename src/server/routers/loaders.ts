@@ -72,6 +72,7 @@ export const routers = {
     import('./semantic-image-search.router').then((m) => m.semanticImageSearchRouter),
   imageSearchUpload: () =>
     import('./image-search-upload.router').then((m) => m.imageSearchUploadRouter),
+  isThisAi: () => import('./is-this-ai.router').then((m) => m.isThisAiRouter),
   semanticArticleSearch: () =>
     import('./semantic-article-search.router').then((m) => m.semanticArticleSearchRouter),
   semanticComicSearch: () =>

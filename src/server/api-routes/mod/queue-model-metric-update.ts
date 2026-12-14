@@ -37,5 +37,5 @@ export default ModEndpoint(
       return res.status(500).json({ error: err.message });
     }
   },
-  ['GET']
+  ['POST']
 );

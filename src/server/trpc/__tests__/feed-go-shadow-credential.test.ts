@@ -1,16 +1,14 @@
 /**
- * The credential description a credentialed `/api/v1/models` shadow sample carries in place of its
- * key (`~/server/trpc/feed-go-shadow-credential`): the bearer the block-scope middleware takes from
- * the Authorization header (`slice('bearer '.length).trim()`), described without the key. feed-go reads these
- * descriptions (apps/feed-go/internal/auth/rest.go, `SampleCredential*`).
+ * The credential description a credentialed `/api/v1/images` shadow sample carries in place of its
+ * key (`~/server/trpc/feed-go-shadow-credential`): the token `readRequestBearerToken` takes from the
+ * Authorization header, described without the key. feed-go reads these descriptions
+ * (apps/feed-go/internal/auth, `SampleCredential*`). (`/api/v1/models/[id]`'s own reading is deleted
+ * with that route's Node implementation.)
  */
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setEnv } from '~/__tests__/mocks/env.mock';
-import {
-  apiCredentialDescriptor,
-  blockCredentialDescriptor,
-} from '~/server/trpc/feed-go-shadow-credential';
+import { apiCredentialDescriptor } from '~/server/trpc/feed-go-shadow-credential';
 
 vi.hoisted(() => {
   // generateSecretHash salts with the package env's NEXTAUTH_SECRET.
@@ -30,30 +28,6 @@ const req = (authorization?: string) => ({
 });
 
 beforeEach(() => setEnv({ ORCHESTRATOR_SERVICE_TOKEN: SERVICE }));
-
-describe('blockCredentialDescriptor (withBlockScope)', () => {
-  it.each([
-    ['no header', undefined, undefined],
-    ['not a Bearer header', 'Basic eDp5', 'none'],
-    ['Bearer without a space', 'Bearer', 'none'],
-    ['an empty bearer', 'Bearer    ', 'none'],
-    ['a key: its hash', 'Bearer k-123', keyOf('k-123')],
-    ['any case of the scheme', 'bEaReR k-123', keyOf('k-123')],
-    ['trimmed, not split', 'Bearer   k-123  ', keyOf('k-123')],
-    ['a block JWT shape', 'Bearer eyJhbGciOiJSUzI1NiJ9.e30.sig', 'dotted'],
-    ['a provider download token', 'Bearer github:secret', 'provider'],
-    ['the orchestrator service token', `Bearer ${SERVICE}`, 'service'],
-  ])('%s', (_name, header, want) => {
-    expect(blockCredentialDescriptor(req(header))).toBe(want);
-  });
-
-  it('never carries the key itself', () => {
-    const key = 'k-secret-value-123';
-    const got = blockCredentialDescriptor(req(`Bearer ${key}`));
-    expect(got).toMatch(/^key:[0-9a-f]{128}$/);
-    expect(got).not.toContain(key);
-  });
-});
 
 describe('apiCredentialDescriptor (readRequestBearerToken, /api/v1/images)', () => {
   it.each([

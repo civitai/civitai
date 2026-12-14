@@ -69,9 +69,7 @@ vi.mock('~/server/db/pgDb', async (importOriginal) => ({
   },
 }));
 vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: vi.fn() }));
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/services/moderator.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModeratorService>()),
   trackModActivity: vi.fn(async () => undefined),
@@ -86,6 +84,9 @@ const {
   revertPoiHashAutoFlag,
   sweepPoiHashMatches,
 } = await import('~/server/services/poi-hash.service');
+const { minorRevertRefusal, moderatorSetMinorSinceTextScanFlag } = await import(
+  '~/server/services/minor-hash.service'
+);
 
 const MOD_SEED = 10; // owner 1, set by a moderator: no text-scan entry, no setPoi row
 const SCAN_SEED = 20; // owner 2, an unruled text-scan verdict
@@ -249,9 +250,45 @@ describe('findPoiHashSeeds', () => {
     ]);
   });
 
+  it('a moderator set at the same instant as the text-scan verdict makes it human', async () => {
+    await pg.exec(`
+      UPDATE "Model" SET meta = '{"textScanFlags":{"poi":{"workflowId":"w","at":"2026-06-01T00:00:00Z"}}}'
+      WHERE id = ${SCAN_SEED};
+      INSERT INTO "ModActivity" (activity, "entityType", "entityId", "createdAt")
+      VALUES ('setPoi', 'model', ${SCAN_SEED}, '2026-06-01T00:00:00Z');
+    `);
+    expect(await findPoiHashSeeds('SCAN')).toEqual([
+      { modelId: SCAN_SEED, userId: 2, human: true },
+    ]);
+  });
+
   it('a self-declared flag and an unconfirmed hash flag never seed', async () => {
     expect(await findPoiHashSeeds('SELF')).toEqual([]);
     expect(await findPoiHashSeeds('AUTO')).toEqual([]);
+  });
+});
+
+// One model flagged poi and minor at the same instant, with a moderator ruling on each label at the
+// same time: the poi seed and the minor lift must agree on whether that ruling counts.
+describe('poi and minor read a ruling against the text-scan flag the same way', () => {
+  const FLAGGED_AT = '2026-06-01T00:00:00Z';
+  it.each([
+    ['before the flag', '2026-05-31T23:59:59Z', false],
+    ["at the flag's exact time", FLAGGED_AT, true],
+    ['after the flag', '2026-06-01T00:00:01Z', true],
+  ])('a moderator set %s', async (_, ruledAt, counts) => {
+    await pg.exec(`
+      UPDATE "Model" SET meta = '{"textScanFlags":{"poi":{"workflowId":"w","at":"${FLAGGED_AT}"},
+        "minor":{"workflowId":"w","at":"${FLAGGED_AT}"}}}'
+      WHERE id = ${SCAN_SEED};
+      INSERT INTO "ModActivity" (activity, "entityType", "entityId", "createdAt")
+      VALUES ('setPoi', 'model', ${SCAN_SEED}, '${ruledAt}'),
+             ('setMinor', 'model', ${SCAN_SEED}, '${ruledAt}');
+    `);
+    expect(await findPoiHashSeeds('SCAN')).toEqual([
+      { modelId: SCAN_SEED, userId: 2, human: counts },
+    ]);
+    expect(await moderatorSetMinorSinceTextScanFlag(SCAN_SEED)).toBe(counts);
   });
 });
 
@@ -545,6 +582,29 @@ describe('the moderator queue rules only a flag still as the hash match applied 
     });
     expect(await confirmPoiHashAutoFlag({ modelId: MODEL, userId: 99 })).toEqual({
       confirmed: 0,
+    });
+  });
+
+  // On the snapshot clock a ruling counts only strictly after the flag, for poi and minor alike: a
+  // set at the flag's own instant leaves the queue free to rule it.
+  it.each([
+    ["at the flag's exact time", '2026-10-01T00:00:00Z', false],
+    ['after the flag', '2026-10-01T00:00:01Z', true],
+  ])('a moderator set %s, on poi and minor snapshots alike', async (_, ruledAt, counts) => {
+    await flagged({ source: 'auto' });
+    await pg.query(
+      `UPDATE "Model" SET meta = meta || '{"minorFlagSnapshot":{"source":"auto","at":"2026-10-01T00:00:00Z"}}'
+       WHERE id = $1`,
+      [MODEL]
+    );
+    await pg.query(
+      `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", "createdAt")
+       VALUES (5, 'setPoi', 'model', $1, $2), (5, 'setMinor', 'model', $1, $2)`,
+      [MODEL, ruledAt]
+    );
+    expect(!!(await minorRevertRefusal(MODEL))).toBe(counts);
+    expect(await confirmPoiHashAutoFlag({ modelId: MODEL, userId: 99 })).toEqual({
+      confirmed: counts ? 0 : 1,
     });
   });
 

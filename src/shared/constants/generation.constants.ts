@@ -9,8 +9,6 @@ import { Scheduler } from '@civitai/orchestration-client';
 import type { MantineColor } from '@mantine/core';
 import type { Sampler } from '~/server/common/constants';
 import { maxUpscaleSize, minDownscaleSize, maxRandomSeed } from '~/server/common/constants';
-import type { TextToImageParams } from '~/server/schema/orchestrator/textToImage.schema';
-import type { WorkflowDefinition } from '~/server/services/orchestrator/types';
 import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
   getBaseModelGroup,
@@ -31,6 +29,9 @@ export const GENERATION_UPDATE_HEADER = 'x-generation-update-required';
 
 /** Maximum seed value that can be input (unsigned 32-bit integer max) */
 export const MAX_SEED = 4294967295;
+
+/** Max blob ids per `orchestrator.getPostedOutputs` call. */
+export const POSTED_OUTPUTS_MAX_IDS = 500;
 
 /** Maximum seed value for random generation (signed 32-bit integer max) */
 export { maxRandomSeed as MAX_RANDOM_SEED };
@@ -241,6 +242,18 @@ export const samplersToSchedulers = {
 
 export const generationSamplers = Object.keys(samplersToSchedulers) as Sampler[];
 
+/** stable-diffusion.cpp sampler names the ZImage and Flux.2 Klein forms send as-is. */
+export const sdCppSampleMethods = [
+  'euler',
+  'heun',
+  'dpm++2s_a',
+  'dpm++2m',
+  'dpm++2mv2',
+  'ipndm',
+  'ipndm_v',
+  'lcm',
+] as const satisfies SdCppSampleMethod[];
+
 // !important - undefined maps to the same values as 'DPM++ 2M Karras'
 export const samplersToComfySamplers: Record<
   Sampler | 'undefined',
@@ -420,30 +433,6 @@ export function getResourceGenerationType(
   return getBaseModelMediaType(baseModel);
 }
 
-export function getWorkflowDefinitionFeatures(workflow?: {
-  features?: WorkflowDefinition['features'];
-}) {
-  return {
-    draft: workflow?.features?.includes('draft') ?? false,
-    denoise: workflow?.features?.includes('denoise') ?? false,
-    upscaleWidth: workflow?.features?.includes('upscale') ?? false,
-    upscaleHeight: workflow?.features?.includes('upscale') ?? false,
-    image: workflow?.features?.includes('image') ?? false,
-  };
-}
-
-export function sanitizeParamsByWorkflowDefinition(
-  params: TextToImageParams,
-  workflow?: {
-    features?: WorkflowDefinition['features'];
-  }
-) {
-  const features = getWorkflowDefinitionFeatures(workflow);
-  for (const key in features) {
-    if (!features[key as keyof typeof features]) delete (params as any)[key];
-  }
-}
-
 // #endregion
 
 // #region [config]
@@ -548,10 +537,10 @@ export const fluxModeOptions = [
 
 /**
  * Resolution tiers used across generation ecosystems.
- * - 480p / 720p / 1080p: video tiers (short side ≈ named pixels)
+ * - 480p / 720p / 1080p / 1440p / 2160p: video tiers (short side ≈ named pixels)
  * - 2K / 4K: image tiers (long side ≈ 2560 / 4096)
  */
-export type GenerationResolution = '480p' | '720p' | '1080p' | '2K' | '4K';
+export type GenerationResolution = '480p' | '720p' | '1080p' | '1440p' | '2160p' | '2K' | '4K';
 
 export type GenerationAspectRatio =
   | '21:9'
@@ -614,6 +603,22 @@ export const aspectRatioDimensions: Record<
     '4:5': { width: 864, height: 1080 },
     '2:3': { width: 1080, height: 1620 },
     '9:16': { width: 1080, height: 1920 },
+  },
+  '1440p': {
+    '21:9': { width: 3360, height: 1440 },
+    '16:9': { width: 2560, height: 1440 },
+    '4:3': { width: 1920, height: 1440 },
+    '1:1': { width: 1440, height: 1440 },
+    '3:4': { width: 1440, height: 1920 },
+    '9:16': { width: 1440, height: 2560 },
+  },
+  '2160p': {
+    '21:9': { width: 5040, height: 2160 },
+    '16:9': { width: 3840, height: 2160 },
+    '4:3': { width: 2880, height: 2160 },
+    '1:1': { width: 2160, height: 2160 },
+    '3:4': { width: 2160, height: 2880 },
+    '9:16': { width: 2160, height: 3840 },
   },
   '2K': {
     '21:9': { width: 3360, height: 1440 },

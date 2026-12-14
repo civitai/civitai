@@ -212,6 +212,14 @@ const stripTags = (html: string) =>
     .replace(/\s+/g, ' ')
     .trim();
 
+/**
+ * Writes every non-ASCII character as a numeric entity. Some inbox services store mail as 3-byte
+ * UTF-8 and cut the message at the first 4-byte character (an emoji), so the shell never emits one
+ * raw.
+ */
+export const encodeNonAscii = (html: string) =>
+  html.replace(/[^\x00-\x7F]/gu, (ch) => `&#x${ch.codePointAt(0)!.toString(16).toUpperCase()};`);
+
 /** Where the logo is served from when a caller does not pass `baseUrl`: the main site, which hosts it. */
 export const EMAIL_ASSET_ORIGIN = 'https://civitai.com';
 
@@ -374,7 +382,7 @@ export const renderEmailShell = ({
   const pageLink = (href: string, label: string) =>
     `<a href="${href}" target="_blank" style="color: ${t.footer}; text-decoration: underline;">${label}</a>`;
 
-  return `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+  return encodeNonAscii(`<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html lang="en" dir="ltr" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
   <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
@@ -463,5 +471,5 @@ export const renderEmailShell = ({
     </tr>
   </table>
 </body>
-</html>`;
+</html>`);
 };

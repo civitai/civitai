@@ -3,6 +3,7 @@ import {
   COVER_NOT_SET_UP,
   GENERATE_APP_COVER,
   createCoverArt,
+  listingMediaFrom,
   priceCover,
   type AppCoverWorkflow,
   type CoverEstimator,
@@ -73,10 +74,14 @@ export class CivitaiCovers {
           (listing.blockedReason !== null && typeof listing.blockedReason !== 'string')
         )
           throw new CoverRefusedError(COVER_LISTING_UNREADABLE, 503, 'unavailable');
+        // Its media, re-read field by field: absent from an older civitai, which the media tools
+        // then say they cannot read.
+        const media = listingMediaFrom(listing.media);
         return {
           listingId: listing.listingId,
           status: listing.status,
           blockedReason: listing.blockedReason ?? null,
+          ...(media ? { media } : {}),
         };
       },
     };

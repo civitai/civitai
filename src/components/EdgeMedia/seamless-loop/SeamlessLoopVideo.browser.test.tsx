@@ -11,6 +11,7 @@ import { afterEach, beforeAll, describe, expect, onTestFinished, test, vi } from
 import { userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
+import { claimPlayback } from '~/components/Audio/exclusive-playback';
 import { EdgeVideo } from '~/components/EdgeMedia/EdgeVideo';
 import { SeamlessLoopEngine } from '~/components/EdgeMedia/seamless-loop/seamless-loop-engine';
 import { SequentialReader } from '~/components/EdgeMedia/seamless-loop/sequential-reader';
@@ -317,6 +318,32 @@ describe('the seamless loop player in EdgeVideo', () => {
     expect(proxy.matches(':popover-open')).toBe(false);
     expect(proxy.getBoundingClientRect().toJSON()).toEqual(before);
     expect(changes).toEqual([]);
+  });
+
+  test('one sound at a time: unmuting the player pauses a song, and a song pauses the player', async () => {
+    serve(clip);
+    const song = { isConnected: true, paused: false, pause: vi.fn() };
+    claimPlayback(song);
+    renderWithProviders(player());
+    const unmute = await vi.waitFor(
+      () => {
+        const button = document.querySelector<HTMLButtonElement>('button[aria-label="Unmute"]');
+        if (!button || !document.querySelector('button[aria-label="Pause"]'))
+          throw new Error('not playing yet');
+        return button;
+      },
+      { timeout: 10_000 }
+    );
+    expect(song.pause).not.toHaveBeenCalled();
+
+    // Not a pointer click: the bar stops taking them once it hides during playback.
+    unmute.click();
+    await vi.waitFor(() => expect(song.pause).toHaveBeenCalled());
+
+    claimPlayback({ isConnected: true, paused: false, pause: vi.fn() });
+    await vi.waitFor(() =>
+      expect(document.querySelector('button[aria-label="Play"]')).not.toBeNull()
+    );
   });
 
   test('falls back to today’s <video loop> when the file can’t be decoded', async () => {

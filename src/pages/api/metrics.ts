@@ -59,7 +59,10 @@ import { ensureRegisterCsamArchiveMetrics } from '~/server/metrics/csam-archive.
 // Same reason: search_upload_embed_total stays at 0 until search-by-upload is used, and its
 // cap alert needs the series to exist.
 import { ensureRegisterSearchUploadMetrics } from '~/server/metrics/search-upload.metrics';
-// Same reason as the three neighbours above, for the App Blocks KV storage counters: two of
+// Same reason: the scan's minor-review inflow and reindex fan-out are compared across the
+// scan-age-verdict flip.
+import { ensureRegisterScanMinorMetrics } from '~/server/metrics/scan-minor.metrics';
+// Same reason as the neighbours above, for the App Blocks KV storage counters: two of
 // the four were absent in production purely because nothing had ever incremented them, and one
 // of those exists to be alerted on. Called from the handler rather than here because it must
 // await a read of the latency histogram's existing children before zeroing any of them.
@@ -87,6 +90,8 @@ import { seedAppBlockSourceMetrics } from '~/server/prom/app-block-source.metric
 import { ensureRegisterAppBlockBuildMetrics } from '~/server/prom/app-block-build.metrics';
 // Seeds civitai_app_block_review_boot_checks_total's series at 0 (same reason).
 import { ensureRegisterAppBlockBootCheckMetrics } from '~/server/prom/app-block-boot-check.metrics';
+// Seeds app_blocks_artifact_digest_compare_total's three results at 0 (same reason).
+import { ensureRegisterAppBlockArtifactDigestMetrics } from '~/server/prom/app-block-artifact-digest.metrics';
 import { ensureRegisterAppReviewAutodeployMetrics } from '~/server/prom/app-review-autodeploy.metrics';
 import { ensureRegisterFeedbackHqSyncMetrics } from '~/server/prom/feedback-hq-sync.metrics';
 // Side-effect import: installs the fleet-shared store the image-ingestion gauges refresh through.
@@ -104,8 +109,10 @@ seedGenerationValidationMetrics();
 ensureRegisterImageUploadRelayMetrics();
 ensureRegisterCsamArchiveMetrics();
 ensureRegisterSearchUploadMetrics();
+ensureRegisterScanMinorMetrics();
 ensureRegisterAppBlockBuildMetrics();
 ensureRegisterAppBlockBootCheckMetrics();
+ensureRegisterAppBlockArtifactDigestMetrics();
 ensureRegisterAppReviewAutodeployMetrics();
 ensureRegisterFeedbackHqSyncMetrics();
 ensureRegisterThreadCpuMetrics();

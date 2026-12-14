@@ -246,4 +246,15 @@ describe('getHiddenImagesForUser', () => {
     expect(items).toHaveLength(1);
     expect(hasMore).toBe(false);
   });
+
+  it('🔴 names only that a hidden image is held for review, never the review reason', async () => {
+    dbMock.dbRead.imageEngagement.findMany.mockResolvedValue([
+      posted(300, { needsReview: 'minor' }),
+      posted(301, { needsReview: 'appeal' }),
+    ] as never);
+
+    const { items } = await getHiddenImagesForUser({ userId: viewerId, targetUserId });
+
+    expect(items.map((x) => x.needsReview)).toEqual(['review', 'appeal']);
+  });
 });

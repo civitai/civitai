@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { decide, decideJob, suitesToSkip } from '../ci/lint-dispatch-passed.mjs';
+import { SUITES, decide, decideJob, suitesToSkip } from '../ci/lint-dispatch-passed.mjs';
 
 // scripts/ci/lint-dispatch-passed.mjs decides which suites a full-ci Lint dispatch skips because
 // the pull_request Lint run on the same commit already passed them. A wrong `skip` hides a red
@@ -14,6 +14,7 @@ const going = (name: string, status = 'in_progress'): J => ({ name, status, conc
 
 const TT = 'Typecheck test files (ratchet)';
 const PKG = 'Package unit tests';
+// The component shards: a PR run never runs them (lint.yml), so no suite reads them.
 const COMPONENT = [
   'Component + geometry tests (1/3)',
   'Component + geometry tests (2/3)',
@@ -57,27 +58,17 @@ describe('decide', () => {
     expect(decide([finished(allGreen)])).toEqual({
       typecheck_tests: 'skip',
       packages: 'skip',
-      component: 'skip',
     });
   });
 
-  it('runs the component suite when one shard failed, and skips the rest', () => {
-    const jobs = allGreen.map((j) =>
-      j.name === 'Component + geometry tests (2/3)' ? done(j.name, 'failure') : j
-    );
-    expect(decide([finished(jobs)])).toEqual({
-      typecheck_tests: 'skip',
-      packages: 'skip',
-      component: 'run',
+  // The component suite is not one of these suites (no PR run runs it): green component jobs on
+  // a PR run must not skip anything in the dispatch.
+  it('has no component suite, so a green component run skips nothing', () => {
+    expect(Object.keys(SUITES).sort()).toEqual(['packages', 'typecheck_tests']);
+    expect(decide([finished(COMPONENT.map((n) => done(n, 'success')))])).toEqual({
+      typecheck_tests: 'run',
+      packages: 'run',
     });
-  });
-
-  it('waits for the ledger after the shards passed', () => {
-    const jobs = [
-      ...allGreen.filter((j) => j.name !== 'Component + geometry tests'),
-      going('Component + geometry tests', 'queued'),
-    ];
-    expect(decide([{ status: 'in_progress', jobs }]).component).toBe('wait');
   });
 
   // A draft PR run: the matrix job is skipped under its unexpanded name, so no shard is listed.
@@ -92,37 +83,22 @@ describe('decide', () => {
     expect(decide([finished(jobs)])).toEqual({
       typecheck_tests: 'run',
       packages: 'run',
-      component: 'run',
     });
   });
 
-  // A draft run, then a ready_for_review run on the same commit whose shards are still going: the
-  // ledger is not listed in the ready run yet, and the draft run's skipped ledger is no reason to
-  // give up on it.
-  it('waits for a running run that does not list the ledger yet, despite a skipped one elsewhere', () => {
-    const draft = finished([
-      done(TT, 'skipped'),
-      done(PKG, 'skipped'),
-      done('Component + geometry tests (${{ matrix.shard }}/3)', 'skipped'),
-      done('Component + geometry tests', 'skipped'),
-    ]);
-    const ready = {
-      status: 'in_progress',
-      jobs: [
-        done(TT, 'success'),
-        done(PKG, 'success'),
-        ...COMPONENT.slice(0, 3).map((n) => going(n)),
-      ],
-    };
+  // A draft run, then a ready_for_review run on the same commit still going: a job it does not
+  // list yet is waited for, despite the draft run's skipped one.
+  it('waits for a running run that does not list a job yet, despite a skipped one elsewhere', () => {
+    const draft = finished([done(TT, 'skipped'), done(PKG, 'skipped')]);
+    const ready = { status: 'in_progress', jobs: [done(TT, 'success')] };
     expect(decide([draft, ready])).toEqual({
       typecheck_tests: 'skip',
-      packages: 'skip',
-      component: 'wait',
+      packages: 'wait',
     });
   });
 
   it('runs everything when there is no PR run', () => {
-    expect(decide([])).toEqual({ typecheck_tests: 'run', packages: 'run', component: 'run' });
+    expect(decide([])).toEqual({ typecheck_tests: 'run', packages: 'run' });
   });
 
   it('does not count a job with a similar name', () => {
@@ -174,7 +150,7 @@ describe('suitesToSkip', () => {
     ]);
     const r = await suitesToSkip(a.opts);
     expect(r.skip).toEqual(['typecheck_tests']);
-    expect(r.decisions).toEqual({ typecheck_tests: 'skip', packages: 'run', component: 'run' });
+    expect(r.decisions).toEqual({ typecheck_tests: 'skip', packages: 'run' });
     // Three polls, each one runs list plus one jobs list: it stopped as soon as nothing waited.
     expect(a.calls).toHaveLength(6);
   });

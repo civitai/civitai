@@ -34,6 +34,8 @@ function safetensorsDtypeToFp(dtype: string): string | null {
  * Read a .safetensors file's header (client-side) and infer the dominant weight
  * precision. Returns null when it can't be determined.
  * Only the JSON header is read — never the tensor data — so this is cheap.
+ * Not the stored `ModelFile.tensorSummary` precision, which follows generation pricing's rule
+ * (`getWeightPrecision` in model-tensor-metadata.ts); the two can disagree on the same file.
  */
 export async function inferSafetensorsPrecision(file: File): Promise<ModelFileFp | null> {
   try {

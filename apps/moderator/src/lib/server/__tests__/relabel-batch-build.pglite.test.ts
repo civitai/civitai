@@ -19,6 +19,7 @@ import {
 } from '../relabel-batch-build';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 import { INQUISITOR_IMAGE_SCHEMA } from '../knights/__tests__/inquisitor-schema';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MODERATOR_SCHEMA = readFileSync(
@@ -28,7 +29,8 @@ const MODERATOR_SCHEMA = readFileSync(
 
 // The main-database tables the build reads, cut to the columns it touches.
 // The shared withhold rule's tables (the CSAM exclusion reads it), each image on its own url.
-const MAIN_TABLES = `${INQUISITOR_IMAGE_SCHEMA}
+const MAIN_TABLES =
+  `${INQUISITOR_IMAGE_SCHEMA}
 CREATE SEQUENCE image_url;
 ALTER TABLE "Image" ALTER COLUMN url SET DEFAULT ('key-' || nextval('image_url')),
   ALTER COLUMN "nsfwLevel" SET DEFAULT 1;
@@ -40,7 +42,7 @@ CREATE TABLE "Appeal" (
   id serial PRIMARY KEY, "entityId" int NOT NULL, "entityType" text NOT NULL, status text NOT NULL,
   "resolvedAt" timestamp, "createdAt" timestamp NOT NULL DEFAULT now()
 );
-`;
+` + csamReportListingSql();
 
 type Logged = { conn: number; sql: string; params: readonly unknown[] };
 
@@ -227,7 +229,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await mainPg.exec(
-    'TRUNCATE "Image", "Report", "ImageReport", "UserReport", "CsamReport", "Appeal"'
+    'TRUNCATE "Image", "Report", "ImageReport", "UserReport", "CsamReport", "CsamReportListedImage", "Appeal"'
   );
   await modPg.exec('TRUNCATE relabel_item RESTART IDENTITY CASCADE');
   removals = [];

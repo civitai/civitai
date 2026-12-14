@@ -10,6 +10,8 @@ import {
   type BlockScopedNextApiRequest,
 } from '~/server/middleware/block-scope.middleware';
 import { runImageSearch, withoutHeldImages } from '~/server/services/image-search.service';
+import { getFeatureFlags } from '~/server/services/feature-flags.service';
+import { withHotSortGate } from '~/server/utils/image-hot-sort';
 import { reactTicketForImage } from '~/server/services/blocks/react-ticket.service';
 import { resolveCatalogViewerBrowsingLevel } from '~/server/utils/block-catalog-viewer-level';
 import { checkBlockCatalogRateLimit } from '~/server/utils/block-catalog-rate-limit';
@@ -258,7 +260,17 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
     }
 
     const { items: found, nextCursor } = await runImageSearch(
-      { limit, skip, cursor, type, withMeta, flatMeta, withTags, data },
+      {
+        limit,
+        skip,
+        cursor,
+        type,
+        withMeta,
+        flatMeta,
+        withTags,
+        // No session user here, so the flag is read as an anonymous request would read it.
+        data: withHotSortGate(data, getFeatureFlags({ req })),
+      },
       {
         // CLAMPED browsing level — never the client's. The per-image filter is
         // driven solely by this; a SFW ceiling can never surface a mature image.

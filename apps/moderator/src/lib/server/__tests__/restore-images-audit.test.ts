@@ -82,6 +82,26 @@ describe('setImageFlag', () => {
     expect(logged()).toEqual([1, 3]);
   });
 
+  // Decision: the main app writes the flag and its ModActivity row in one statement, so an owner's
+  // newer flag is never read as released by a row that landed after it. Mod Studio writes the row
+  // itself only against a main app that does not say `logged`.
+  it('leaves the rows to the main app when it logged them with the flag, and tells it who ruled', async () => {
+    answer({ message: 'ok', updated: [1, 3], skipped: [2], logged: true });
+
+    expect(
+      await setImageFlag({
+        imageIds: [1, 2, 3],
+        flag: 'minor',
+        value: false,
+        moderatorId: 9,
+        csamReview: false,
+      })
+    ).toEqual({ ok: true, count: 2 });
+    expect(logged()).toEqual([]);
+    const [url] = vi.mocked(fetch).mock.calls[0] as [string | URL];
+    expect(new URL(String(url)).searchParams.get('moderatorId')).toBe('9');
+  });
+
   it('records the chunks applied before a later chunk is refused', async () => {
     const ids = Array.from({ length: 150 }, (_, i) => i + 1);
     vi.stubGlobal(

@@ -18,8 +18,8 @@ var trackedReasons = []string{"image-gen", "train-model", "blur-toggle"}
 // USER_MENU_ITEM_IDS (src/shared/constants/user-menu.constants.ts).
 var userMenuItemIDs = []string{
 	"profile", "inventory", "prizes", "my-shop", "service-requests", "browse-services", "placements",
-	"training", "collections", "liked-models", "bookmarked-articles", "bounties", "challenges",
-	"browse-challenges", "crucibles", "buzz-dashboard", "creator-studio", "creator-journey", "vault",
+	"training", "collections", "liked-models", "bookmarked-articles", "liked-songs", "bounties",
+	"challenges", "browse-challenges", "crucibles", "buzz-dashboard", "creator-studio", "creator-journey", "vault",
 	"referrals", "apps", "leaderboard", "auctions", "knights-of-new", "link-app", "following",
 	"downloads", "getting-started", "civitai-link", "sign-in", "support-report-bug",
 	"support-education", "support-faq", "support-discord", "support-assistant", "support-portal",

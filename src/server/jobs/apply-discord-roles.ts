@@ -10,10 +10,8 @@ import {
   creatorJourneyAudienceAmong,
   isCreatorJourneyFlagReadable,
 } from '~/server/services/creator-journey-flag.service';
-import {
-  milestoneShowableUserSql,
-  toUtcTimestamp,
-} from '~/server/services/creator-milestone-exclusions';
+import { toUtcTimestamp } from '@civitai/db/kysely';
+import { milestoneShowableUserSql } from '~/server/services/creator-milestone-exclusions';
 import { getCreatorJourneyConfig } from '~/server/services/creator-journey-config.service';
 import {
   getMetricExcludedUserIds,

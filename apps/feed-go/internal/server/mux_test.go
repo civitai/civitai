@@ -81,11 +81,16 @@ func TestV1ImagesShadowRouteOnInternalMux(t *testing.T) {
 	}
 }
 
-// The model.getAll shadow is routed on the internal listener (a GET reaches the handler: 405).
-func TestModelGetAllShadowRouteOnInternalMux(t *testing.T) {
+// The model.getAll shadow is not routed on the internal listener (the mux's 404): the Node app's
+// implementation is deleted, so nothing posts to it. Its model.getAssociatedResourcesCardData
+// neighbour is (a GET reaches the handler: 405), the control.
+func TestModelGetAllShadowRouteNotOnInternalMux(t *testing.T) {
 	internal := InternalMux(muxServer(), okHandler(), false)
-	if code := statusOf(internal, "/internal/shadow/model.getAll"); code != http.StatusMethodNotAllowed {
-		t.Fatalf("GET /internal/shadow/model.getAll: %d, want 405", code)
+	if code := statusOf(internal, "/internal/shadow/model.getAll"); code != http.StatusNotFound {
+		t.Fatalf("GET /internal/shadow/model.getAll: %d, want 404", code)
+	}
+	if code := statusOf(internal, "/internal/shadow/"+ProcedureAssociated); code != http.StatusMethodNotAllowed {
+		t.Fatalf("control: GET /internal/shadow/%s: %d, want 405", ProcedureAssociated, code)
 	}
 }
 

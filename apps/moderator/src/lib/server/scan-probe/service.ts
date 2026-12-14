@@ -102,8 +102,9 @@ export type RunProbeResult =
     };
 
 /**
- * Settles earlier runs, refuses what may not be scanned, records a `pending` row per remaining
- * image, and only then submits. A failed record throws before anything reaches the orchestrator.
+ * Settles earlier runs, refuses what may not be scanned, records a row per requested image
+ * (`refused` or `pending`), and only then submits. A failed record throws before anything reaches
+ * the orchestrator.
  */
 export async function runProbe(moderatorId: number, imageIds: number[]): Promise<RunProbeResult> {
   if (!scanningEnabled()) return { ok: false, reason: 'disabled', refused: [] };
@@ -111,14 +112,15 @@ export async function runProbe(moderatorId: number, imageIds: number[]): Promise
   await reconcile(db);
   // After reconcile, which can take a while: eligibility is read as close to the submit as it can be.
   const { eligible, refused } = await resolveProbeCandidates(imageIds);
-  if (!eligible.length) return { ok: false, reason: 'nothing-eligible', refused };
-
+  const refusedIds = new Set(refused);
   const reserved = await reserveRuns(
     db,
     moderatorId,
-    eligible.map((c) => c.imageId)
+    imageIds.map((imageId) => ({ imageId, refused: refusedIds.has(imageId) }))
   );
-  if (!reserved.ok) return { ok: false, reason: reserved.reason, refused };
+  // Nothing was recorded, so the refusal list stays unanswered.
+  if (!reserved.ok) return { ok: false, reason: reserved.reason, refused: [] };
+  if (!eligible.length) return { ok: false, reason: 'nothing-eligible', refused };
 
   const urlByImage = new Map(eligible.map((c) => [c.imageId, c.mediaUrl]));
   let submitted = 0;

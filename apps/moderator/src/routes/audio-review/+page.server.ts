@@ -34,15 +34,14 @@ import {
 } from '$lib/server/audio-review.service';
 import {
   AppealRestoreRefusedError,
-  APPEAL_RESTORE_REFUSED,
   resolveImageAppeal,
 } from '$lib/server/image-moderation.service';
 import {
   acceptImagesWithReports,
   parseResolutionReason,
-  rateImages,
   removeImagesWithReports,
 } from '$lib/server/image-queue';
+import { rateImages } from '$lib/server/image-rate';
 import { logAxiomError } from '$lib/server/axiom';
 import { resolveRatingReviewAction } from '$lib/server/rating-review-actions';
 import { getSongLinks } from '$lib/server/song-links.service';
@@ -442,7 +441,7 @@ async function decideAppeal(event: RequestEvent, status: 'Approved' | 'Rejected'
       });
   } catch (e) {
     if (e instanceof AppealRestoreRefusedError)
-      return fail(409, { error: APPEAL_RESTORE_REFUSED, key: imageId });
+      return fail(409, { error: e.refusal, key: imageId });
     throw e;
   }
   return { success: true, key: imageId };

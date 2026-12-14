@@ -76,7 +76,11 @@ export function getSoleRemixOption(image: RemixSourceImage): RemixOptionKey | un
  * off, which only a payload carrying the song's `metadata` can show.
  */
 export function canReusePrompt(image: RemixSourceImage & { metadata?: unknown }): boolean {
-  if (image.type === 'audio' && !songAllowsRemix(image.metadata)) return false;
+  if (image.type === 'audio') {
+    if (!songAllowsRemix(image.metadata)) return false;
+    // A song's recipe can be a style and lyrics with no prompt.
+    return !!(image.hasPositivePrompt || image.hasMeta);
+  }
   return !!(image.hasPositivePrompt ?? image.hasMeta);
 }
 

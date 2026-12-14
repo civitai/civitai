@@ -2,6 +2,7 @@ import { Badge } from '@mantine/core';
 import { IconClock2 } from '@tabler/icons-react';
 import { memo } from 'react';
 import cardClasses from '~/components/Cards/Cards.module.css';
+import { guardLabelFor, SongCardArt } from '~/components/Cards/SongCardArt';
 import { AddArtFrameMenuItem } from '~/components/Decorations/AddArtFrameMenuItem';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import { getSkipValue } from '~/components/EdgeMedia/EdgeMedia.util';
@@ -11,11 +12,13 @@ import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
 import { PostReactions } from '~/components/Reaction/Reactions';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { PostsInfiniteModel } from '~/server/services/post.service';
 import { CosmeticEntity } from '~/shared/utils/prisma/enums';
 import classes from './PostsCard.module.css';
+import { isPublished } from '~/components/Storyline/storyline.utils';
 import { TwCard } from '~/components/TwCard/TwCard';
 import { TwCosmeticWrapper } from '~/components/TwCosmeticWrapper/TwCosmeticWrapper';
 import { useTrackImpression } from '~/components/TrackView/useTrackImpression';
@@ -42,7 +45,12 @@ export function PostsCard({
         className="border shadow"
         style={!cosmetic?.data ? { height } : undefined}
       >
-        <ImageGuard2 image={image} connectType="post" connectId={id}>
+        <ImageGuard2
+          image={image}
+          connectType="post"
+          connectId={id}
+          explainLabel={guardLabelFor(image.type)}
+        >
           {(safe) => (
             <>
               {image.onSite && <OnsiteIndicator isRemix={!!image.remixOfId} />}
@@ -58,12 +66,17 @@ export function PostsCard({
                       className=""
                       additionalMenuItems={
                         isOwner ? (
-                          <AddArtFrameMenuItem
-                            entityType={CosmeticEntity.Post}
-                            entityId={id}
-                            image={image}
-                            currentCosmetic={cosmetic}
-                          />
+                          <>
+                            <AddArtFrameMenuItem
+                              entityType={CosmeticEntity.Post}
+                              entityId={id}
+                              image={image}
+                              currentCosmetic={cosmetic}
+                            />
+                            {isPublished({ publishedAt }) && (
+                              <AddToFolderMenuItem type="Post" id={id} />
+                            )}
+                          </>
                         ) : null
                       }
                     />
@@ -74,7 +87,16 @@ export function PostsCard({
               {/* The grid sizes the card, so the media has to fill it: without flex-1 this link is
                   content-height and `.image`'s height: 100% resolves against auto. */}
               <NextLink href={`/posts/${id}`} className="min-h-0 flex-1">
-                {!safe ? (
+                {image.type === 'audio' ? (
+                  <SongCardArt
+                    songId={image.id}
+                    showCover={safe}
+                    width={225}
+                    iconSize={48}
+                    className="size-full"
+                    gradient
+                  />
+                ) : !safe ? (
                   <div style={{ aspectRatio: (image?.width ?? 1) / (image?.height ?? 1) }}>
                     <MediaHash {...image} />
                   </div>

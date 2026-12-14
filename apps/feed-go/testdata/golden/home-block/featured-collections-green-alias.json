@@ -1,0 +1,98 @@
+{
+  "name": "featured-collections-green-alias",
+  "description": "A FeaturedCollections block on a green alias, written mixed-case in the config: domain green. Its metadata holds an integer-like key that Postgres prints after a shorter one and JSON.parse moves first.",
+  "request": {
+    "host": "alias.green.example.test",
+    "input": "{\"json\":{\"id\":104}}"
+  },
+  "db": {
+    "homeBlock": {
+      "id": 104,
+      "metadata": "{\"title\": \"Featured collections\", \"featuredCollections\": {\"renderCount\": 2, \"collectionIds\": [11, 12], \"nameSnapshots\": {\"b\": \"Bees\", \"10\": \"Ten\"}}}",
+      "type": "FeaturedCollections",
+      "userId": -1,
+      "sourceId": null
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:FeaturedCollections:104:green",
+    "packed": "3gAGomlkaKhtZXRhZGF0Yd4AAaV0aXRsZbRGZWF0dXJlZCBjb2xsZWN0aW9uc6R0eXBls0ZlYXR1cmVkQ29sbGVjdGlvbnOmdXNlcklk/6hzb3VyY2VJZMCxcGlja2VkQ29sbGVjdGlvbnOR3gAFqmNvbGxlY3Rpb27eAAeiaWQLpG5hbWWnU3Vuc2V0c6tkZXNjcmlwdGlvbsCkcmVhZKZQdWJsaWOpY3JlYXRlZEF01v9oTrSUpHVzZXLeAAaiaWTNA+yodXNlcm5hbWWlZGVsdGGpZGVsZXRlZEF0wKVpbWFnZcCucHJvZmlsZVBpY3R1cmXUAACpY29zbWV0aWNzkKVpbWFnZd4AA6JpZM0gCaN1cmzZJDAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDIwMaljcmVhdGVkQXTX/wJiWgBoTrTQpWl0ZW1zkt4ABKJpZAGkdHlwZaVpbWFnZaljcmVhdGVkQXTX/wA9CQBrDLyApGRhdGHeAAKiaWTNIAqqcG9zdGVkVG9JZNQAAN4ABKJpZAKkdHlwZaVpbWFnZaljcmVhdGVkQXTW/2sMvIGkZGF0Yd4AAqJpZM0gC6pwb3N0ZWRUb0lkTaRyb3dzAqVsaW1pdGSqbWF4UGVyVXNlcgI=",
+    "value": {
+      "id": 104,
+      "metadata": {
+        "title": "Featured collections"
+      },
+      "type": "FeaturedCollections",
+      "userId": -1,
+      "sourceId": null,
+      "pickedCollections": [
+        {
+          "collection": {
+            "id": 11,
+            "name": "Sunsets",
+            "description": null,
+            "read": "Public",
+            "createdAt": {
+              "$date": "2025-06-15T11:55:00.000Z"
+            },
+            "user": {
+              "id": 1004,
+              "username": "delta",
+              "deletedAt": null,
+              "image": null,
+              "profilePicture": {
+                "$undefined": true
+              },
+              "cosmetics": []
+            },
+            "image": {
+              "id": 8201,
+              "url": "00000000-0000-4000-8000-000000000201",
+              "createdAt": {
+                "$date": "2025-06-15T11:56:00.010Z"
+              }
+            }
+          },
+          "items": [
+            {
+              "id": 1,
+              "type": "image",
+              "createdAt": {
+                "$date": "2026-11-30T00:00:00.001Z"
+              },
+              "data": {
+                "id": 8202,
+                "postedToId": {
+                  "$undefined": true
+                }
+              }
+            },
+            {
+              "id": 2,
+              "type": "image",
+              "createdAt": {
+                "$date": "2026-11-30T00:00:01.000Z"
+              },
+              "data": {
+                "id": 8203,
+                "postedToId": 77
+              }
+            }
+          ],
+          "rows": 2,
+          "limit": 100,
+          "maxPerUser": 2
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":{\"json\":{\"id\":104,\"metadata\":{\"title\":\"Featured collections\",\"featuredCollections\":{\"renderCount\":2,\"collectionIds\":[11,12],\"nameSnapshots\":{\"10\":\"Ten\",\"b\":\"Bees\"}}},\"type\":\"FeaturedCollections\",\"userId\":-1,\"sourceId\":null,\"pickedCollections\":[{\"collection\":{\"id\":11,\"name\":\"Sunsets\",\"description\":null,\"read\":\"Public\",\"createdAt\":\"2025-06-15T11:55:00.000Z\",\"user\":{\"id\":1004,\"username\":\"delta\",\"deletedAt\":null,\"image\":null,\"profilePicture\":null,\"cosmetics\":[]},\"image\":{\"id\":8201,\"url\":\"00000000-0000-4000-8000-000000000201\",\"createdAt\":\"2025-06-15T11:56:00.010Z\"}},\"items\":[{\"id\":1,\"type\":\"image\",\"createdAt\":\"2026-11-30T00:00:00.001Z\",\"data\":{\"id\":8202,\"postedToId\":null}},{\"id\":2,\"type\":\"image\",\"createdAt\":\"2026-11-30T00:00:01.000Z\",\"data\":{\"id\":8203,\"postedToId\":77}}],\"rows\":2,\"limit\":100,\"maxPerUser\":2}]},\"meta\":{\"values\":{\"pickedCollections.0.collection.createdAt\":[\"Date\"],\"pickedCollections.0.collection.user.profilePicture\":[\"undefined\"],\"pickedCollections.0.collection.image.createdAt\":[\"Date\"],\"pickedCollections.0.items.0.createdAt\":[\"Date\"],\"pickedCollections.0.items.0.data.postedToId\":[\"undefined\"],\"pickedCollections.0.items.1.createdAt\":[\"Date\"]},\"v\":1}}}}"
+  }
+}

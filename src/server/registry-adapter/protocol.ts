@@ -38,7 +38,16 @@ export interface Entity {
   version?: number;
   createdAt?: string;
   updatedAt?: string;
+  /**
+   * The spec's `Entity.meta`: a JSON object; absent is none. Only signing sets it, its `signing`
+   * (`signing.ts`), on the entities this source signs; sent by both bindings. An entity that is not
+   * signed has none, and is sent exactly as it was before signing existed.
+   */
+  meta?: EntityMeta;
 }
+
+/** An entity's `meta` (the spec's `Entity.meta`): a JSON object. */
+export type EntityMeta = Record<string, unknown>;
 
 /**
  * What a `live`, `progress` or `end` event tells its consumer beside the cursor (the spec's

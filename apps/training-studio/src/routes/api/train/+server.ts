@@ -75,7 +75,7 @@ async function submit({ locals, request }: Parameters<RequestHandler>[0]) {
   } catch (err) {
     if (err instanceof TrainingBatchValidationError) error(400, err.message);
     if (err instanceof MatureRepriceError)
-      error(409, { message: err.message, matureCount: err.matureCount });
+      error(409, { message: err.message, matureCount: err.matureCount, ...err.ratings });
     if (err instanceof DatasetUnreadableError) {
       void logToAxiom({
         name: 'training-studio-dataset-unreadable',

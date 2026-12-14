@@ -75,6 +75,9 @@ export interface HostContext {
     /** Where auto-labeling does work, linked from the line that replaces its actions when
      *  `canAutoLabel` is false (`hostLink` URL semantics). Absent => the line renders without a link. */
     autoLabelUrl?: string;
+    /** The dev-login preview, whose stand-in samples are plain fetchable URLs. Only here are samples
+     *  fetched directly; anywhere else a direct fetch would skip a mature run's placeholder. */
+    devPreview?: boolean;
     /** Whether this user holds a paid membership — without one, a mature run's samples are blurred
      *  when Blue paid any of it, and Review says so. Absent = unknown. */
     isPaidMember?: boolean;

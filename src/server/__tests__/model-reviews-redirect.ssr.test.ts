@@ -12,7 +12,8 @@ import { getServerSideProps } from '~/pages/models/[id]/reviews';
 vi.mock('~/server/utils/get-server-auth-session', () => ({
   getServerAuthSession: vi.fn(async () => null),
 }));
-vi.mock('~/server/flipt/client', () => ({
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   isFliptSync: () => null,
   ensureFliptInitialized: async () => undefined,
 }));

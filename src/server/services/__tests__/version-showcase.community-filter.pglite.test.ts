@@ -8,7 +8,6 @@ import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { REDIS_KEYS } from '~/server/redis/client';
-import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
 /**
  * The version showcase's community images, run through the cache's real lookup SQL against PGlite.
@@ -44,7 +43,6 @@ const {
 const { dropInvalidCommunityCovers, removeMyImageFromVersionShowcase, sweepCommunityCovers } =
   await import('../version-showcase-curation.service');
 const { getImagesForModelVersion } = await import('../image.service');
-const { publicModelResponseKey } = await import('../model-version.service');
 const { resetFeatureFlagsStateVersionCacheForTests } = await import('../feature-flags.service');
 
 const CREATOR = 1;
@@ -189,11 +187,6 @@ const tagImage = async (imageId: number, tagIds: number[]) => {
     ]);
 };
 
-/** The redis deletes of the model's cached public API response. */
-const publicResponseBusts = () =>
-  redisMock.redis.del.mock.calls.filter(([keys]) =>
-    [keys].flat().includes(publicModelResponseKey(MODEL, allBrowsingLevelsFlag) as never)
-  );
 afterAll(() => db.close());
 
 beforeEach(async () => {
@@ -400,8 +393,6 @@ describe('when a featured image stops qualifying', () => {
     await bustVersionShowcasesForUser(fine);
 
     expect(await redCover()).toBe(fine);
-    // The showcase was refreshed all the same, and so is the public model response carrying it.
-    expect(publicResponseBusts()).toHaveLength(1);
   });
 
   it('a deleted image stops counting as a cover at once', async () => {
@@ -477,7 +468,6 @@ describe('when a featured image stops qualifying', () => {
     await db.query(`DELETE FROM "Image" WHERE id = $1`, [id]);
 
     await bustVersionShowcasesForImages([id]);
-    expect(publicResponseBusts().length).toBeGreaterThan(0);
 
     await sweepCommunityCovers();
     expect(await redCover()).toBeNull();
@@ -531,8 +521,6 @@ describe("an author's removal", () => {
     );
     expect(inserted.affectedRows).toBe(0);
     expect(await served('com')).not.toContain(id);
-    // The public model response carries the showcase, so it is dropped too.
-    expect(publicResponseBusts()).toHaveLength(1);
   });
 });
 

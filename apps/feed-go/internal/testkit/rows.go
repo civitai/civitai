@@ -2,6 +2,8 @@ package testkit
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"reflect"
@@ -15,7 +17,9 @@ import (
 
 // Rows is a pgx.Rows over literal values. Scan assigns each column to its destination by reflection,
 // converting between Go numeric kinds and from string to []byte (a jsonb column as its text); a nil
-// value scans into a pointer destination as nil and fails for a non-pointer one, as pgx does.
+// value scans into a pointer destination as nil and fails for a non-pointer one, as pgx does. A nil
+// destination skips its column, and a sql.Scanner destination (pgtype.Int8, pgtype.Text, …) is handed
+// the value as database/sql's driver value (integers as int64, float32 as float64), as pgx does.
 // Values returns the stored values as they are (what rowsToMaps reads).
 type Rows struct {
 	Cols []string
@@ -89,6 +93,16 @@ func (r *Rows) colName(i int) string {
 }
 
 func assign(dest, val any) error {
+	if dest == nil {
+		return nil
+	}
+	if sc, ok := dest.(sql.Scanner); ok {
+		v, err := driver.DefaultParameterConverter.ConvertValue(val)
+		if err != nil {
+			return err
+		}
+		return sc.Scan(v)
+	}
 	dv := reflect.ValueOf(dest)
 	if dv.Kind() != reflect.Pointer || dv.IsNil() {
 		return fmt.Errorf("destination %T is not a non-nil pointer", dest)

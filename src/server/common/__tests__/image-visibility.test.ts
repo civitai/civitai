@@ -4,6 +4,7 @@ import {
   isImageReviewed,
   isImageShownToViewer,
   isLevelShownOnDomain,
+  isImageServable,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
   minorMatureHidden,
   withServableImage,
@@ -130,6 +131,7 @@ describe('withServableImage', () => {
     nsfwLevel,
     modelRestricted,
     userId: UPLOADER,
+    needsReview: null,
   });
   const row = (cover: ReturnType<typeof image> | null, hero = image(4)) => ({
     id: 9,
@@ -198,6 +200,7 @@ describe('isImageShownToViewer', () => {
     nsfwLevel,
     modelRestricted,
     userId: UPLOADER,
+    needsReview: null,
   });
 
   it('shows the uploader their own unrated image on green, and nobody else', () => {
@@ -232,5 +235,67 @@ describe('isLevelShownOnDomain', () => {
     expect(isLevelShownOnDomain(NsfwLevel.PG, true)).toBe(true);
     expect(isLevelShownOnDomain(null, true)).toBe(false);
     expect(isLevelShownOnDomain(NsfwLevel.PG | NsfwLevel.R, false)).toBe(true);
+  });
+});
+
+// The review-hold policy by viewer and credential (civitai/civitai#11411).
+describe('isImageServable', () => {
+  const UPLOADER = 5;
+  const row = (over: Partial<Parameters<typeof isImageServable>[0]> = {}) => ({
+    nsfwLevel: 1,
+    modelRestricted: false,
+    userId: UPLOADER,
+    needsReview: null as string | null,
+    ...over,
+  });
+  const B = 32;
+  // Who is served: [uploader on a session or full key, uploader on a scoped key or app token,
+  // stranger on a session, signed-out, moderator, moderator with moderatorHoldsVisible; and with
+  // everyReviewHolds (civitai/civitai#11442): stranger on a session, moderator with moderatorHoldsVisible]
+  const cases: [string, ReturnType<typeof row>, boolean[]][] = [
+    ['clean', row(), [true, true, true, true, true, true, true, true]],
+    [
+      'Blocked level',
+      row({ nsfwLevel: B }),
+      [true, true, false, false, false, false, false, false],
+    ],
+    [
+      'csam review',
+      row({ needsReview: 'csam' }),
+      [true, false, false, false, false, false, false, false],
+    ],
+    ...(['appeal', 'poi'] as const).map((needsReview): (typeof cases)[number] => [
+      `${needsReview} review, a hold only with everyReviewHolds`,
+      row({ needsReview }),
+      [true, true, true, true, true, true, false, true],
+    ]),
+    [
+      'minor review',
+      row({ needsReview: 'minor' }),
+      [true, false, false, false, false, true, false, true],
+    ],
+    [
+      'Blocked level, minor review',
+      row({ nsfwLevel: B, needsReview: 'minor' }),
+      [true, false, false, false, false, false, false, false],
+    ],
+    [
+      'restricted mature, minor review',
+      row({ nsfwLevel: 4, modelRestricted: true, needsReview: 'minor' }),
+      [true, false, false, false, false, false, false, false],
+    ],
+  ];
+
+  it.each(cases)('%s', (_, image, expected) => {
+    expect([
+      isImageServable(image, UPLOADER, { ownerSeesHeld: true }),
+      isImageServable(image, UPLOADER),
+      isImageServable(image, 6, { ownerSeesHeld: true }),
+      isImageServable(image, undefined),
+      isImageServable(image, 7),
+      isImageServable(image, 7, { moderatorHoldsVisible: true }),
+      isImageServable(image, 6, { ownerSeesHeld: true, everyReviewHolds: true }),
+      isImageServable(image, 7, { moderatorHoldsVisible: true, everyReviewHolds: true }),
+    ]).toEqual(expected);
   });
 });

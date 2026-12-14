@@ -152,9 +152,10 @@ describe('new-article webhook payload', () => {
       rowless: '55555555-aaaa-4bbb-8ccc-555555555555',
     };
     const src = (uuid: string) => `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${uuid}/w`;
-    const body = Object.values(uuids)
-      .map((uuid) => `<img src="${src(uuid)}">`)
-      .join('');
+    const body =
+      Object.values(uuids)
+        .map((uuid) => `<img src="${src(uuid)}">`)
+        .join('') + '<img src="https://example.com/pic.png">';
     const row = (id: number, url: string, extra: Record<string, unknown> = {}) => ({
       entityId: 1,
       image: { ...image(id), url, minor: false, tosViolation: false, ...extra },
@@ -177,7 +178,9 @@ describe('new-article webhook payload', () => {
     expect(payload[0].content).not.toContain(uuids.unlinkedRow);
     expect(payload[0].content).not.toContain(uuids.othersLinked);
     expect(payload[0].content).toContain(uuids.shown);
-    expect(payload[0].content).toContain(uuids.rowless);
+    // Changed in civitai/civitai#11366.
+    expect(payload[0].content).not.toContain(uuids.rowless);
+    expect(payload[0].content).toContain('example.com/pic.png');
   });
 
   it('🔴 withholds a row from an article that only names it, not from the one it is linked to', async () => {

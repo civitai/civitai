@@ -15,7 +15,6 @@ export const createSeedAudioInput = defineHandler<EcosystemData<'SeedAudio'>, St
     const input: SeedAudioGenerateInput = {
       operation: 'generate',
       prompt: data.prompt,
-      referenceImage: data.images?.[0]?.url ?? null,
     };
     return [{ $type: 'seedAudioGen', input } as unknown as StepInput];
   }

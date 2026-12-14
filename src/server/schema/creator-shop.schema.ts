@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import * as z from 'zod';
 import { CosmeticShopSort } from '~/server/common/enums';
 import {
@@ -133,6 +134,7 @@ export const creatorCosmeticTypes = [
 ] as const;
 
 const SUBMISSION_FEE_DEFAULT = 10000;
+const SIDEBAR_BACKGROUND_SUBMISSION_FEE_DEFAULT = 5000;
 /**
  * Packs list for less. The fee prices the review a submission costs, and a pack
  * has no artwork to validate — every member was reviewed and paid for when it
@@ -145,6 +147,8 @@ const MYSTERY_PACK_SUBMISSION_FEE_DEFAULT = 1000;
 /** What a creator pays to submit this cosmetic type for review. */
 export const submissionFeeDefault = (type: CosmeticType): number => {
   switch (type) {
+    case CosmeticType.SidebarBackground:
+      return SIDEBAR_BACKGROUND_SUBMISSION_FEE_DEFAULT;
     case CosmeticType.Sticker:
     case CosmeticType.Badge:
     case CosmeticType.ProfileDecoration:
@@ -248,6 +252,25 @@ export const isPackShopItem = (item: {
 
 /** `isPackShopItem` as a `CosmeticShopItem` where clause. */
 export const PACK_SHOP_ITEM_WHERE = { cosmeticId: null, itemDefinitionId: null } as const;
+
+/**
+ * Leaves out shop items whose seller deleted their account: a creator item's creator, or a pack's
+ * lister or the creator of any of its members (each is paid from the sale). An official item (a cosmetic with no creator) has no seller to check; its addedById is the
+ * moderator who listed it. Read at query time, so an account brought back by restoreUser sells again.
+ */
+export const LIVE_SELLER_SHOP_ITEM_WHERE: Prisma.CosmeticShopItemWhereInput = {
+  OR: [
+    {
+      cosmeticId: null,
+      OR: [{ addedById: null }, { addedBy: { deletedAt: null } }],
+      members: { none: { cosmetic: { creator: { deletedAt: { not: null } } } } },
+    },
+    {
+      cosmeticId: { not: null },
+      cosmetic: { OR: [{ createdById: null }, { creator: { deletedAt: null } }] },
+    },
+  ],
+};
 
 export type PackMemberPricing = {
   cosmeticId: number;
@@ -800,6 +823,8 @@ export type RefundShopPurchasesInput = z.infer<typeof refundShopPurchasesSchema>
 export const refundShopPurchasesSchema = z.object({
   buzzTransactionIds: z.array(z.string().min(1)).min(1).max(50),
   clawback: z.boolean(),
+  /** Also refund each buyer's unspent sticker top-up uses, on the same terms. */
+  includeTopUps: z.boolean().default(false),
   reason: z.string().min(1).max(1000),
   dryRun: z.boolean().default(true),
 });

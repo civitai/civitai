@@ -12,7 +12,7 @@ import { AuthedEndpoint, handleEndpointError } from '~/server/utils/endpoint-hel
 import { resolveUsageLimitRules } from '~/server/services/usage-limit-config.service';
 import { checkFixedWindow } from '~/server/utils/public-api-rate-limit';
 import { claimRateLimitAttempt, peekRateLimit } from '~/server/utils/rate-limit-bucket';
-import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
+import { rateLimitMetaFor, rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 import { allowTrainingStudio } from '~/server/utils/training-studio-access';
 import type { NextApiRequest } from 'next';
 import type { SessionUser } from '~/types/session';
@@ -49,8 +49,15 @@ export default AuthedEndpoint(
       const { key, max, windowSeconds } = STUDIO_DATASET_RATING_GLOBAL_LIMIT;
       const global = await checkFixedWindow(key, max, windowSeconds, { failOpen: false });
       if (!global.allowed) {
+        // The claim already took this user's slot: a refusal for everyone must not use it up.
+        await record.refund();
+        await reportGlobalCap(global.retryAfterSeconds);
         res.setHeader('Retry-After', String(global.retryAfterSeconds));
-        return res.status(429).json({ error: 'Dataset rating is unavailable until tomorrow.' });
+        return res.status(429).json({
+          error: 'Dataset rating is unavailable until tomorrow.',
+          global: true,
+          rateLimit: rateLimitMetaFor(global.retryAfterSeconds),
+        });
       }
       return res.json(
         await rateStudioDatasetImages({ items: input.data.items, userId: user.id, matureLevel })
@@ -98,6 +105,33 @@ async function reportDailyCap(user: SessionUser, req: NextApiRequest) {
       message: 'user reached the dataset rating daily cap',
       userId: user.id,
       payload: { count: usage?.used ?? null },
+    });
+  } catch {
+    // The refusal stands whether or not the signal is recorded.
+  }
+}
+
+const GLOBAL_CAP_ALERT_THROTTLE_MS = 5 * 60_000;
+let lastGlobalCapAlertAt = 0;
+
+/** Every user's rating is off until the window resets: one alert per window. The Redis dedupe fails
+ *  open, unlike the cap, because with Redis down the cap refuses everyone and that must alert too;
+ *  the per-process throttle keeps that case to one alert every few minutes, not one per request. */
+async function reportGlobalCap(retryAfterSeconds: number) {
+  try {
+    if (Date.now() - lastGlobalCapAlertAt < GLOBAL_CAP_ALERT_THROTTLE_MS) return;
+    lastGlobalCapAlertAt = Date.now();
+    const first = await checkFixedWindow(
+      `${STUDIO_DATASET_RATING_GLOBAL_LIMIT.key}:exhausted`,
+      1,
+      Math.max(1, retryAfterSeconds)
+    );
+    if (!first.allowed) return;
+    logToAxiom({
+      name: 'training-studio-dataset-rating-global-cap',
+      type: 'error',
+      message: 'dataset rating refused for every user: site-wide daily limit reached or Redis down',
+      payload: { max: STUDIO_DATASET_RATING_GLOBAL_LIMIT.max, retryAfterSeconds },
     });
   } catch {
     // The refusal stands whether or not the signal is recorded.

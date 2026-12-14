@@ -1,3 +1,7 @@
+import type { ModelType } from '~/shared/utils/prisma/enums';
+import type { UpscalerArchitecture } from '~/utils/upscaler-architecture';
+import { detectUpscalerArchitecture } from '~/utils/upscaler-architecture';
+
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
 
@@ -8,9 +12,10 @@ const COMFY_INFERENCE_RESERVE_BYTES = Math.floor(0.8 * GiB);
 const COMFY_EXTRA_RESERVED_BYTES = 400 * MiB;
 const COMFY_DYNAMIC_VRAM_PAGE_BYTES = 32 * MiB;
 
-type FetchLike = typeof fetch;
+export type FetchLike = typeof fetch;
 
-export type ModelTensorFormat = 'SafeTensor' | 'GGUF';
+/** PickleTensor is a torch zip upscaler, read only by the fill job (`readTorchPickleTensors`). */
+export type ModelTensorFormat = 'SafeTensor' | 'GGUF' | 'PickleTensor';
 export type ModelTensorVramSupport = {
   modelType?: string | null;
   fileType?: string | null;
@@ -59,12 +64,18 @@ export type ModelTensorAnalysis = {
   dtypeCounts: ModelTensorDtypeSummary[];
   largestTensor: ModelTensorInfo | null;
   vramEstimate: ModelVramEstimate | null;
+  /** fp8, bf16, int8 and so on, for safetensors; null for GGUF. See getWeightPrecision. */
+  precision: string | null;
+  /** Set when the file holds a known upscaler network (detectUpscalerArchitecture). */
+  upscalerArchitecture?: UpscalerArchitecture;
   tensors: ModelTensorInfo[];
 };
 
+export type ModelTensorSummary = Omit<ModelTensorAnalysis, 'tensors'>;
+
 type ParseModelTensorMetadataOptions = {
   url: string;
-  format: ModelTensorFormat;
+  format: Exclude<ModelTensorFormat, 'PickleTensor'>;
   fileSizeBytes?: number;
   estimateVram?: boolean;
   signal?: AbortSignal;
@@ -110,6 +121,8 @@ export function analyzeModelTensors(
     dtypeCounts.set(tensor.dtype, summary);
   }
 
+  const upscalerArchitecture = detectUpscalerArchitecture(tensors.map(({ name }) => name));
+
   return {
     format,
     tensorCount: tensors.length,
@@ -117,12 +130,125 @@ export function analyzeModelTensors(
     dtypeCounts: [...dtypeCounts.values()].sort((a, b) => b.bytes - a.bytes),
     largestTensor,
     vramEstimate: estimateVram ? estimateComfyDynamicOffloadVram(tensors) : null,
+    // A GGUF quantisation names no precision. A pickle's integer buffers (Swin's
+    // relative_position_index) are not weights.
+    precision:
+      format === 'SafeTensor'
+        ? getWeightPrecision(tensors)
+        : format === 'PickleTensor'
+        ? getWeightPrecision(tensors.filter(({ dtype }) => FLOAT_DTYPES.has(dtype)))
+        : null,
+    ...(upscalerArchitecture ? { upscalerArchitecture } : {}),
     tensors,
   };
 }
 
+const DIFFUSION_MODEL_PREFIX = 'model.diffusion_model.';
+const FLOAT_DTYPES = new Set(['F64', 'F32', 'F16', 'BF16']);
+const PRECISION_BY_DTYPE: Record<string, string> = {
+  BF16: 'bf16',
+  F16: 'fp16',
+  F32: 'fp32',
+  F64: 'fp32',
+  F8_E4M3: 'fp8',
+  F8_E5M2: 'fp8',
+  I8: 'int8',
+};
+
+/**
+ * The precision of the safetensors dtype holding most of the weight bytes, judging an all-in-one
+ * checkpoint by its diffusion model alone. Null when that dtype states none, as with 4-bit formats
+ * packed into U8. Generation pricing reads the same rule in the orchestrator's
+ * `SafetensorsPrecision`, so the two must change together.
+ *
+ * Deliberately not `inferSafetensorsPrecision` in file-helpers: that one suggests the editable
+ * `metadata.fp` at upload, skips dtypes it can't name rather than answering null, and reports MXFP8.
+ */
+export function getWeightPrecision(tensors: ModelTensorInfo[]): string | null {
+  const diffusionModel = tensors.filter((tensor) => tensor.name.startsWith(DIFFUSION_MODEL_PREFIX));
+  const weights = diffusionModel.length ? diffusionModel : tensors;
+
+  const bytesByDtype = new Map<string, number>();
+  for (const { dtype, sizeBytes } of weights)
+    bytesByDtype.set(dtype, (bytesByDtype.get(dtype) ?? 0) + sizeBytes);
+
+  let dominant: string | undefined;
+  let dominantBytes = -1;
+  for (const [dtype, bytes] of bytesByDtype)
+    if (bytes > dominantBytes) [dominant, dominantBytes] = [dtype, bytes];
+
+  return dominant ? PRECISION_BY_DTYPE[dominant] ?? null : null;
+}
+
+/** The model host did not hand over the bytes asked for, which says nothing about the file. */
+export class ModelFileFetchError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+    this.name = 'ModelFileFetchError';
+  }
+}
+
+/**
+ * Whether a failed header read is worth trying again because the host or the network failed, not
+ * the file. A 404 or 410 means the bytes are gone; anything else thrown is about the header itself.
+ */
+export function isTransientTensorReadError(error: unknown) {
+  if (error instanceof ModelFileFetchError) return error.status !== 404 && error.status !== 410;
+  // fetch rejects with a TypeError when the network fails, and with an AbortError or TimeoutError
+  // when its signal fires.
+  return (
+    error instanceof TypeError ||
+    (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+  );
+}
+
 export function supportsTensorVramEstimate({ modelType, fileType }: ModelTensorVramSupport) {
   return modelType === 'Checkpoint' && CHECKPOINT_WEIGHT_FILE_TYPES.has(fileType ?? '');
+}
+
+/** File types whose AIR names the file kind whatever the model's type (see `stringifyAIR`). */
+export const STANDALONE_WEIGHT_FILE_TYPES = ['UNet', 'Diffusion Model'];
+
+/** Model types whose weight files (`CHECKPOINT_WEIGHT_FILE_TYPES`) get a stored summary. */
+export const SUMMARISED_MODEL_TYPES: ModelType[] = ['Checkpoint', 'Upscaler'];
+
+/**
+ * The files generation pricing reads from: safetensors with a checkpoint, diffusionmodel or unet
+ * AIR (precision) or an upscaler AIR (architecture), and an upscaler's torch pickle (the mini
+ * route hands that one to pricing only while `upscaler-pickle-architecture` is on). Only these get
+ * a stored summary.
+ */
+export function storesTensorSummary({
+  modelType,
+  fileType,
+  format,
+}: ModelTensorVramSupport & { format: ModelTensorFormat | null }) {
+  const weightFile = CHECKPOINT_WEIGHT_FILE_TYPES.has(fileType ?? '');
+  if (format === 'PickleTensor') return modelType === 'Upscaler' && weightFile;
+  return (
+    format === 'SafeTensor' &&
+    (STANDALONE_WEIGHT_FILE_TYPES.includes(fileType ?? '') ||
+      (SUMMARISED_MODEL_TYPES.some((type) => type === modelType) && weightFile))
+  );
+}
+
+/**
+ * The format a file's stored summary is read in, or null when it has none. Unlike
+ * `inferTensorMetadataFormat`, which decides what the tensor viewer shows, it takes an upscaler's
+ * torch pickle.
+ */
+export function summaryFormat({
+  modelType,
+  name,
+  metadata,
+}: {
+  modelType: string | null;
+  name: string;
+  metadata: BasicFileMetadata | null;
+}): ModelTensorFormat | null {
+  const format = inferTensorMetadataFormat({ name, metadata });
+  if (format) return format;
+  return modelType === 'Upscaler' && metadata?.format === 'PickleTensor' ? 'PickleTensor' : null;
 }
 
 export function buildTensorDisplayRows(tensors: ModelTensorInfo[]): ModelTensorDisplayRow[] {
@@ -168,7 +294,7 @@ export function buildTensorDisplayRows(tensors: ModelTensorInfo[]): ModelTensorD
 export function inferTensorMetadataFormat(file: {
   name?: string | null;
   metadata?: BasicFileMetadata | null;
-}): ModelTensorFormat | null {
+}): Exclude<ModelTensorFormat, 'PickleTensor'> | null {
   const format = file.metadata?.format;
   if (format === 'SafeTensor' || format === 'GGUF') return format;
 
@@ -445,7 +571,7 @@ function getElementCount(shape: number[]) {
   return shape.reduce((product, dimension) => product * dimension, 1);
 }
 
-async function fetchByteRange(
+export async function fetchByteRange(
   url: string,
   start: number,
   end: number,
@@ -460,7 +586,16 @@ async function fetchByteRange(
     signal,
   });
 
-  if (!response.ok) throw new Error(`Failed to fetch model metadata range: ${response.status}`);
+  if (!response.ok) {
+    throw new ModelFileFetchError(
+      `Failed to fetch model metadata range: ${response.status}`,
+      response.status
+    );
+  }
+  // A host that answers with an error or maintenance page is down, and says nothing about the file.
+  if (response.status !== 206 && response.headers.get('content-type')?.startsWith('text/')) {
+    throw new ModelFileFetchError('Model host answered with a page, not the file', response.status);
+  }
 
   const bytes =
     response.status === 206
@@ -469,7 +604,7 @@ async function fetchByteRange(
 
   const expectedLength = end - start + 1;
   if (!allowShort && bytes.length < expectedLength) {
-    throw new Error('Model metadata range response was shorter than expected');
+    throw new ModelFileFetchError('Model metadata range response was shorter than expected');
   }
 
   return bytes;
@@ -481,7 +616,9 @@ async function fetchByteRange(
  * never buffer the body, these files run to 24 GB.
  */
 async function readRangeFromFullBody(response: Response, start: number, end: number) {
-  if (!response.body) throw new Error('Model host does not support byte-range requests');
+  if (!response.body) {
+    throw new ModelFileFetchError('Model host does not support byte-range requests');
+  }
 
   const wanted = end - start + 1;
   const reader = response.body.getReader();
@@ -602,7 +739,12 @@ const SAFETENSORS_DTYPE_BYTES: Record<string, number> = {
   BOOL: 1,
 };
 
-const CHECKPOINT_WEIGHT_FILE_TYPES = new Set(['Model', 'Pruned Model', 'UNet', 'Diffusion Model']);
+export const CHECKPOINT_WEIGHT_FILE_TYPES = new Set([
+  'Model',
+  'Pruned Model',
+  'UNet',
+  'Diffusion Model',
+]);
 
 // Mirrors llama.cpp's current ggml_type enum and block sizes for GGUF tensor-info parsing.
 const GGML_TYPES: Record<number, { name: string; blockSize: number; typeSize: number }> = {

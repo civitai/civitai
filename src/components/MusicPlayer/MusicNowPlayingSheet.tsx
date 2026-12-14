@@ -1,13 +1,5 @@
 import { Drawer } from '@mantine/core';
-import {
-  IconChevronDown,
-  IconHeart,
-  IconHeartFilled,
-  IconMessage,
-  IconPlaylist,
-  IconWand,
-  IconX,
-} from '@tabler/icons-react';
+import { IconChevronDown, IconMessage, IconPlaylist, IconWand, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { CSSProperties } from 'react';
 import { useMemo, useState } from 'react';
@@ -34,8 +26,11 @@ import {
 import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { Timeline, Transport } from '~/components/MusicPlayer/MusicPlayerTransport';
 import { MusicUpNextSheet } from '~/components/MusicPlayer/MusicUpNextSheet';
-import { ReactionButton } from '~/components/Reaction/ReactionButton';
-import { useCurrentUser } from '~/hooks/useCurrentUser';
+import {
+  SaveSongToggle,
+  saveSongLabel,
+  SongHeartIcon,
+} from '~/components/MusicPlayer/SaveSongToggle';
 import { useHistoryLayer } from '~/hooks/useHistoryLayer';
 import { useSwipeToClose } from '~/components/MusicPlayer/useSwipeToClose';
 import type { MusicTrack } from '~/store/music-player.store';
@@ -177,7 +172,20 @@ export function MusicNowPlayingSheet({
                     {track.creator.username}
                   </NextLink>
                 </div>
-                <SongActions track={track} part="like" onLeave={onClose} />
+                <SaveSongToggle songId={track.id}>
+                  {({ saved, toggle }) => (
+                    <button
+                      type="button"
+                      aria-label={saveSongLabel(saved)}
+                      aria-pressed={saved}
+                      onClick={toggle}
+                      className="flex size-9 shrink-0 items-center justify-center rounded-full text-white"
+                      style={saved ? { color: ACCENT_TEXT } : undefined}
+                    >
+                      <SongHeartIcon saved={saved} size={24} />
+                    </button>
+                  )}
+                </SaveSongToggle>
               </div>
               <NowPlayingLyrics songId={track.id} />
               <div className="shrink-0">
@@ -219,7 +227,7 @@ export function MusicNowPlayingSheet({
 }
 
 /**
- * The parts of the sheet that need the song's image row: the like, the comment count and Remix.
+ * The parts of the sheet that need the song's image row: the comment count and Remix.
  * The same read as the song's detail view, so opening one after the other reads it once.
  * `onLeave` collapses the sheet for what opens elsewhere (the detail view, the generator).
  */
@@ -229,14 +237,14 @@ function SongActions({
   onLeave,
 }: {
   track: MusicTrack;
-  part: 'like' | 'comments' | 'remix';
+  part: 'comments' | 'remix';
   onLeave: () => void;
 }) {
-  const currentUser = useCurrentUser();
   const { data: image } = trpc.image.get.useQuery({ id: track.id });
 
   if (part === 'comments') {
-    const count = image?.stats?.commentCountAllTime;
+    // Unknown counts read as zero: draw no count rather than "0 comments".
+    const count = image?.stats?.statsUnknown ? undefined : image?.stats?.commentCountAllTime;
     return (
       <RoutedDialogLink
         name="imageDetail"
@@ -252,48 +260,20 @@ function SongActions({
     );
   }
 
-  if (part === 'remix') {
-    // A row whose media the viewer may not see has no url, and nothing to remix.
-    if (!image || image.url === null || !isRemixMenuVisible(image)) return null;
-    return (
-      <RemixMenu
-        image={image}
-        source="remix:music-player"
-        zIndex={MUSIC_UP_NEXT_SHEET_Z_INDEX}
-        onAction={onLeave}
-      >
-        <button type="button" className={clsx(pill, 'bg-blue-6 font-bold')}>
-          <IconWand size={16} />
-          Remix this
-        </button>
-      </RemixMenu>
-    );
-  }
-
-  if (!image) return <span className="size-9 shrink-0" />;
+  // A row whose media the viewer may not see has no url, and nothing to remix.
+  if (!image || image.url === null || !isRemixMenuVisible(image)) return null;
   return (
-    <ReactionButton
-      entityType="image"
-      entityId={track.id}
-      reaction="Heart"
-      userReaction={image.reactions?.find(
-        (r) => r.userId === currentUser?.id && r.reaction === 'Heart'
-      )}
-      readonly={!currentUser || currentUser.muted}
+    <RemixMenu
+      image={image}
+      source="remix:music-player"
+      zIndex={MUSIC_UP_NEXT_SHEET_Z_INDEX}
+      onAction={onLeave}
     >
-      {({ hasReacted, canClick }) => (
-        <button
-          type="button"
-          aria-label={hasReacted ? 'Unlike' : 'Like'}
-          aria-pressed={hasReacted}
-          disabled={!canClick}
-          className="flex size-9 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-60"
-          style={hasReacted ? { color: ACCENT_TEXT } : undefined}
-        >
-          {hasReacted ? <IconHeartFilled size={24} /> : <IconHeart size={24} />}
-        </button>
-      )}
-    </ReactionButton>
+      <button type="button" className={clsx(pill, 'bg-blue-6 font-bold')}>
+        <IconWand size={16} />
+        Remix this
+      </button>
+    </RemixMenu>
   );
 }
 

@@ -167,6 +167,16 @@ describe('/api/requests/case/[publicRef]', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]!.body))).toMatchObject({ token: TOKEN });
   });
 
+  it("passes a moderator's decision through, and parses a moderator app that sends none", async () => {
+    const decided = { decision: 'removed', at: '2026-11-21T10:00:00.000Z' };
+    moderatorAnswers(200, { ...view, decided });
+    expect((await call({ method: 'GET', cookie: TOKEN })).json).toMatchObject({ decided });
+    moderatorAnswers(200, view);
+    const old = await call({ method: 'GET', cookie: TOKEN });
+    expect(old.status).toBe(200);
+    expect(old.json).not.toHaveProperty('decided');
+  });
+
   it('shows a moderator-app fault as unavailable, not as an expired link, and passes none of its text', async () => {
     moderatorAnswers(403, { message: 'This credential cannot call this action.' });
     const out = await call({ method: 'GET', cookie: TOKEN });

@@ -23,7 +23,7 @@ describe('codex copy', () => {
       'pending',
       'inconclusive',
       'set aside',
-      'forfeited',
+      'a career restart starts the list over',
       'vigil',
       'shield',
       'buzz',

@@ -13,6 +13,7 @@ import {
   IconShieldHalf,
   IconPlaylistX,
   IconPin,
+  IconLock,
   IconCloudComputing,
   IconCoinOff,
   IconDatabaseShare,
@@ -50,6 +51,7 @@ export function ModelVersionMenu({
   canGenerate,
   generationDisabled,
   evictable,
+  weightsLocked,
   additionalResourceFeeWaived,
   partnerDisclosure,
   showToggleCoverage,
@@ -63,6 +65,7 @@ export function ModelVersionMenu({
   canGenerate: boolean;
   generationDisabled: boolean;
   evictable: boolean;
+  weightsLocked: boolean;
   additionalResourceFeeWaived: boolean;
   partnerDisclosure: PartnerDisclosure;
   showToggleCoverage: boolean;
@@ -136,6 +139,32 @@ export function ModelVersionMenu({
           .mutateAsync({ id: modelVersionId, evictable: evictableAction.next })
           .catch(() => null),
       id: 'toggle-evictable',
+    });
+  };
+
+  const setWeightsLockedMutation = trpc.generation.setWeightsLocked.useMutation({
+    onSuccess: () => queryUtils.model.getById.invalidate({ id: modelId }),
+    onError: (error) =>
+      showErrorNotification({
+        title: 'Error updating weights lock',
+        error: new Error(error.message),
+      }),
+  });
+
+  const weightsLockLabel = weightsLocked ? 'Unlock weights' : 'Lock weights';
+  const handleToggleWeightsLocked = () => {
+    openConfirm({
+      title: weightsLockLabel,
+      message: weightsLocked
+        ? 'Moderators and the owner can download this version again, under its usual download settings.'
+        : "Only Civitai's generation service will be able to fetch this version's files. Moderators and the owner are refused at every download, and the version still generates.",
+      labels: { cancel: 'Cancel', confirm: weightsLockLabel },
+      confirmProps: { color: weightsLocked ? 'blue' : 'red' },
+      onConfirm: () =>
+        setWeightsLockedMutation
+          .mutateAsync({ id: modelVersionId, locked: !weightsLocked })
+          .catch(() => null),
+      id: 'toggle-weights-locked',
     });
   };
 
@@ -514,6 +543,24 @@ export function ModelVersionMenu({
               }}
             >
               {evictableAction.label}
+            </Menu.Item>
+            <Menu.Item
+              disabled={setWeightsLockedMutation.isPending}
+              leftSection={
+                setWeightsLockedMutation.isPending ? (
+                  <Loader size="xs" />
+                ) : (
+                  <IconLock size={14} stroke={1.5} />
+                )
+              }
+              color="yellow"
+              onClick={(e: React.MouseEvent) => {
+                e.stopPropagation();
+                e.preventDefault();
+                handleToggleWeightsLocked();
+              }}
+            >
+              {weightsLockLabel}
             </Menu.Item>
             <Menu.Item
               disabled={setFeeWaivedMutation.isPending}

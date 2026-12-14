@@ -22,6 +22,7 @@ import {
   servableImage,
   servableImageForSweeps,
 } from './knights';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 let pg: PGlite;
 let db: Kysely<DB>;
@@ -110,6 +111,7 @@ describe('servableImage', () => {
         (4, now() - interval '1 day', 'EarlyAccess');
       INSERT INTO "Image" (id, "postId") VALUES (990000205, 2), (990000206, 3), (990000207, 4);
     `);
+    await applyCsamReportListing((sql) => pg.exec(sql));
   });
 
   const servedBy = async (rule: typeof servableImage) =>

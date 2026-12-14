@@ -14,10 +14,12 @@ import {
   model3dThumbnailLevelText,
 } from '~/server/services/semantic-model3d-eligibility';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 // Users: 1 clean, 2 banned, 3 deleted, 4 a CsamReport's subject, 5 its secondary user, 7 another
 // clean owner, 8 a reported image owner.
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TYPE "Model3DStatus" AS ENUM ('Draft', 'Published', 'Unpublished');
   CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
@@ -35,7 +37,7 @@ const SCHEMA = `
     id int PRIMARY KEY, "userId" int NOT NULL, ingestion "ImageIngestionStatus" NOT NULL,
     "needsReview" text, "tosViolation" boolean NOT NULL, "blockedFor" text,
     "nsfwLevel" int NOT NULL DEFAULT 1, minor boolean NOT NULL DEFAULT false,
-    poi boolean NOT NULL DEFAULT false
+    poi boolean NOT NULL DEFAULT false, "acceptableMinor" boolean NOT NULL DEFAULT false
   );
   CREATE TABLE "Model3D" (
     id int PRIMARY KEY,
@@ -50,7 +52,7 @@ const SCHEMA = `
     poi boolean NOT NULL,
     availability "Availability" NOT NULL
   );
-`;
+` + csamReportListingSql();
 
 const eligible = {
   userId: '1',
@@ -65,8 +67,8 @@ const eligible = {
   /** The thumbnail's (userId, ingestion, needsReview, tosViolation, blockedFor), or false for none. */
   thumbnail: `1, 'Scanned', NULL, false, NULL` as string | false,
   thumbnailLevel: '1',
-  /** The thumbnail's (minor, poi). */
-  thumbnailFlags: 'false, false',
+  /** The thumbnail's (minor, poi, acceptableMinor). */
+  thumbnailFlags: 'false, false, false',
 };
 
 const model = (id: number, name: string, over: Partial<typeof eligible> = {}): ParityRow => {
@@ -136,8 +138,9 @@ const spec: ParitySpec = {
     model(32, 'thumbnailBlockedFor', { thumbnail: `1, 'Scanned', NULL, false, 'TOS'` }),
     // The thumbnail must be the model owner's own image.
     model(35, 'thumbnailOtherOwner', { thumbnail: `7, 'Scanned', NULL, false, NULL` }),
-    model(36, 'thumbnailMinor', { thumbnailFlags: 'true, false' }),
-    model(37, 'thumbnailPoi', { thumbnailFlags: 'false, true' }),
+    model(36, 'thumbnailMinor', { thumbnailFlags: 'true, false, false' }),
+    model(37, 'thumbnailPoi', { thumbnailFlags: 'false, true, false' }),
+    model(38, 'thumbnailAcceptableMinor', { thumbnailFlags: 'false, false, true' }),
   ],
   clauses: [
     'thumbnailListedAsText',
@@ -164,6 +167,7 @@ const spec: ParitySpec = {
     'thumbnailOtherOwner',
     'thumbnailMinor',
     'thumbnailPoi',
+    'thumbnailAcceptableMinor',
   ],
   site: async (prisma) =>
     (

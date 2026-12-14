@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * STEP-4 sysRedis soft-dependency sweep — the full-file sweep of
@@ -102,12 +102,21 @@ vi.mock('~/server/services/user.service', () => ({ updateLeaderboardRank: vi.fn(
 
 import { eventEngine } from '~/server/events/index';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { TREE_FARM_2026_STARTS_AT } from '~/shared/constants/treefarm2026.constants';
 
 beforeEach(() => {
+  // Before treefarm2026, the one registered event not mocked above, opens, so `test-event` is the
+  // only active event and each queue is read once.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(TREE_FARM_2026_STARTS_AT.getTime() - 60_000));
   vi.clearAllMocks();
   mockWithSysReadDeadline.mockImplementation((p) => p); // transparent by default
   mockGetDiscordRoles.mockResolvedValue({ Team1: 'role-1' });
   mockGetDiscordIds.mockResolvedValue(new Map<number, string>());
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('getPartners — lRange READ soft-dependency', () => {

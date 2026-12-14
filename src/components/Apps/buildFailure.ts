@@ -2,6 +2,7 @@ import {
   BUILD_STEP_LABELS,
   isBuildFailureClassSignal,
   isBuildPipelineStep,
+  isBuildPrecheckErrorExcerpt,
   type BuildAttemptSignals,
   type BuildFailureClassSignal,
   type BuildPipelineStep,
@@ -90,9 +91,6 @@ const BUILD_STATUS_PREFIX = 'Build ';
 
 /** The scan step's own marker line for a blocking finding. */
 const SCAN_BLOCKED_LINE = /^SCAN-BLOCKED\b/m;
-
-/** The build pre-checks' author-facing message shape. */
-const AUTHOR_ERROR_LINE = /^ERROR:/;
 
 const DEPLOY_HEADLINES: Record<string, string> = {
   [DEPLOY_FAILURE_DETAIL.failed]: 'Your app built, but the deploy failed',
@@ -254,8 +252,8 @@ function describeFromText(
 
   if (SCAN_BLOCKED_LINE.test(rest)) return securityScan(rest, null);
 
-  const firstLine = rest.split('\n', 1)[0];
-  if (AUTHOR_ERROR_LINE.test(firstLine)) {
+  // The build pre-checks' author-facing message (the one shared rule).
+  if (isBuildPrecheckErrorExcerpt(rest)) {
     return {
       failureClass: 'author',
       badge: 'build failed',

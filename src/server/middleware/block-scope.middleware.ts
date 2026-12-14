@@ -3,6 +3,8 @@ import { isBrowsingLevelClaim } from '@civitai/auth/browsing-level-claim';
 import type { NextApiHandler, NextApiRequest, NextApiResponse } from 'next';
 import { env } from '~/env/server';
 import type { BearerCredential } from '~/server/auth/full-user-credential';
+import { isImpersonationCut } from '~/server/auth/impersonation-cut';
+import { APP_STORAGE_BASE_SCOPE } from '~/shared/constants/block-storage.constants';
 import {
   blockClaimsAppLabel,
   blockRequestResult,
@@ -39,6 +41,7 @@ import {
   BLOCK_TOKEN_ISSUER,
   DEV_TOKEN_LIFETIME_SECONDS,
   RUNNER_TOKEN_LIFETIME_SECONDS,
+  DELEGATE_TOKEN_LIFETIME_SECONDS,
   getBlockTokenVerificationKeysByKid,
 } from '~/server/services/block-token.service';
 import {
@@ -49,10 +52,13 @@ import {
   USER_SUB_RE,
 } from '~/server/services/block-token-subject';
 import { effectiveBlockScopes } from '~/shared/constants/block-effective-scopes';
+import { isBlockMountId } from '~/shared/utils/block-mount-id';
 import {
   resolvePerCallBuzzBudget,
   isKnownBlockScope,
   isPrivateRunAudience,
+  impersonatedScopeAllowed,
+  IMPERSONATION_DOC_READ_OPS,
   type PrivateRunAudience,
 } from '~/shared/constants/block-scope.constants';
 import {
@@ -224,14 +230,70 @@ export interface BlockTokenClaims {
    * `'runner'` on a token minted for a recipe runner acting on a user's offline grant.
    * Such a token may only submit a workflow: `verifyBlockToken` refuses it unless the
    * caller opts in with `admitRunner`, and only `submitWorkflow` does.
+   *
+   * `'delegate'` on a token minted for an agent client acting on a user's delegated grant for
+   * one app. Refused unless the caller opts in with `admitDelegate`; each admitting seam then
+   * re-checks the grant per request (`checkDelegateGrantLive`).
    */
-  mintOrigin?: 'runner';
+  mintOrigin?: 'runner' | 'delegate';
+  /** The OAuth client a delegate token was minted for; present exactly when `mintOrigin` is `'delegate'`. */
+  delegateClientId?: string;
+  /**
+   * The app version (commit sha) the run page's frame loaded, `null` for an app without one. Set
+   * only on a page token whose mint request named it (the run page does; the dev-tunnel host and
+   * an OAuth mint do not). A publish without asking requires it to be the app's current version.
+   */
+  runningVersionSha?: string | null;
+  /**
+   * The run page's load this token was minted for: the same value on every re-mint of one page
+   * load, so a publish without asking can tell the outputs that page made (`allSubmittedOnMount`)
+   * across token refreshes. Set only on a page token whose mint request named it.
+   */
+  mountId?: string;
   /** The recipe run a runner token was minted for; present exactly when `mintOrigin` is. */
   runId?: string;
   /** The run authorization a runner token spends under; present exactly when `mintOrigin` is. */
   authorizationId?: string;
   /** The single run id or standing trigger id the mint derived `runId` from; likewise. */
   runKey?: string;
+  /**
+   * The moderator whose impersonation of `sub` minted this token. `impExp` (epoch ms, the end of that
+   * impersonation) and `impId` (that impersonation start) travel with it: all three or none.
+   */
+  impersonatedBy?: number;
+  impExp?: number;
+  impId?: string;
+  /** With `impersonatedBy` only: signed at mint when server config admits the pair. */
+  staffActAs?: true;
+}
+
+/**
+ * The impersonation claims are all present or all absent, well-formed, end no later than the
+ * impersonation, sit on no other token kind, and carry only read scopes (plus the staff act-as
+ * scopes on a `staffActAs` token).
+ */
+function impersonationClaimsValid(claims: BlockTokenClaims): boolean {
+  const { impersonatedBy, impExp, impId, staffActAs } = claims;
+  if (impersonatedBy === undefined && impExp === undefined && impId === undefined) {
+    return staffActAs === undefined;
+  }
+  if (!Number.isSafeInteger(impersonatedBy) || (impersonatedBy as number) <= 0) return false;
+  if (typeof impExp !== 'number' || !Number.isFinite(impExp)) return false;
+  if (typeof impId !== 'string' || impId === '') return false;
+  if (staffActAs !== undefined && staffActAs !== true) return false;
+  if (claims.exp * 1000 > impExp) return false;
+  if (claims.sub === ANON_SUBJECT) return false;
+  if (
+    claims.dev !== undefined ||
+    claims.mintOrigin !== undefined ||
+    claims.reviewRunForReal !== undefined
+  ) {
+    return false;
+  }
+  if (claims.privateRunAudience !== undefined && claims.privateRunAudience !== 'owner') {
+    return false;
+  }
+  return claims.scopes.every((s) => impersonatedScopeAllowed(s, claims.staffActAs === true));
 }
 
 /**
@@ -310,7 +372,10 @@ export interface BlockTokenClaims {
  * `typeof claims.buzzBudget !== 'number'` pre-check still fails CLOSED.
  */
 export function blockPerCallBudget(
-  claims: Pick<BlockTokenClaims, 'buzzBudget' | 'privateRunAudience'>,
+  claims: Pick<
+    BlockTokenClaims,
+    'buzzBudget' | 'privateRunAudience' | 'impersonatedBy' | 'staffActAs'
+  >,
   // Classification only, read by no branch today — see the note above. Kept in
   // the signature so each gate declares its population and the ledger can pin
   // that declaration against the fee call sites. The directive must stay on the
@@ -348,6 +413,7 @@ export function blockPerCallBudget(
   // `PRIVATE_RUN_AUDIENCES` set — so this equality test runs over three known values and
   // an unrecognised audience can never slip past it as an owner.
   if (claims.privateRunAudience === 'editor') return 0;
+  if (claims.impersonatedBy !== undefined && claims.staffActAs !== true) return 0;
   if (typeof claims.buzzBudget !== 'number') return 0;
   return claims.buzzBudget;
 }
@@ -411,7 +477,12 @@ export type BlockQuoteGrantRefusal =
 export function blockQuoteGrantRefusal(
   claims: Pick<
     BlockTokenClaims,
-    'buzzBudget' | 'privateRunAudience' | 'appBlockId' | 'blockInstanceId'
+    | 'buzzBudget'
+    | 'privateRunAudience'
+    | 'impersonatedBy'
+    | 'staffActAs'
+    | 'appBlockId'
+    | 'blockInstanceId'
   >,
   quote: BlockQuoteGrant,
   subjectUserId: number
@@ -452,7 +523,12 @@ export function blockQuoteGrantRefusal(
 export function blockTrainingRunCeiling(
   claims: Pick<
     BlockTokenClaims,
-    'buzzBudget' | 'privateRunAudience' | 'appBlockId' | 'blockInstanceId'
+    | 'buzzBudget'
+    | 'privateRunAudience'
+    | 'impersonatedBy'
+    | 'staffActAs'
+    | 'appBlockId'
+    | 'blockInstanceId'
   >,
   quote: BlockTrainingQuoteGrant,
   subjectUserId: number
@@ -484,7 +560,12 @@ export function blockTrainingRunCeiling(
 export function blockConfirmedStepCeiling(
   claims: Pick<
     BlockTokenClaims,
-    'buzzBudget' | 'privateRunAudience' | 'appBlockId' | 'blockInstanceId'
+    | 'buzzBudget'
+    | 'privateRunAudience'
+    | 'impersonatedBy'
+    | 'staffActAs'
+    | 'appBlockId'
+    | 'blockInstanceId'
   >,
   quote: BlockQuoteGrant,
   subjectUserId: number
@@ -541,6 +622,12 @@ export function readBlockActionDetail(res: NextApiResponse): BlockActionDetail |
 }
 
 export interface WithBlockScopeOpts {
+  /**
+   * Accept a delegate agent's token (`mintOrigin: 'delegate'`), whose grant is then re-checked on
+   * this request. Only the routes an agent driving one app needs set it; ledgered in
+   * `no-delegate-token-admit-outside-allowlist.test.ts`.
+   */
+  admitDelegate?: boolean;
   /**
    * Low-cardinality LOGICAL name for this endpoint (e.g. 'tip', 'me',
    * 'model_detail', 'collections', 'shared_storage_top'). Used as the `endpoint` label on the
@@ -602,6 +689,11 @@ export interface WithBlockScopeOpts {
    * surface; the scope gate would add nothing.
    */
   requiredScope?: string;
+  /**
+   * With `requiredScope: 'apps:storage'`: names the document-store operation a request performs.
+   * An impersonated token may run only the read operations; a route without it runs none.
+   */
+  docOp?: (req: NextApiRequest, claims: Pick<BlockTokenClaims, 'blockId'>) => string | undefined;
 
   /**
    * WHAT THIS ROUTE DOES WHEN THE APPROVED-STATUS READ **FAILS** (verdict
@@ -710,7 +802,64 @@ export type BlockScopeRefusalKind =
   | 'app_not_approved'
   | 'approval_unavailable'
   | 'insufficient_scope'
-  | 'context_binding';
+  | 'context_binding'
+  | 'delegate_refused';
+
+/** Document-store writes a staff act-as token may also run. */
+export const STAFF_ACT_AS_DOC_WRITE_OPS: ReadonlySet<string> = new Set([
+  'create',
+  'put',
+  'putMine',
+  'delete',
+  'deleteMine',
+]);
+
+export function refuseImpersonatedDocOp(
+  claims: Pick<BlockTokenClaims, 'impersonatedBy' | 'staffActAs'>,
+  op: string | undefined
+): BlockScopeRefusal | null {
+  if (claims.impersonatedBy === undefined) return null;
+  if (op !== undefined && IMPERSONATION_DOC_READ_OPS.has(op)) return null;
+  if (claims.staffActAs === true && op !== undefined && STAFF_ACT_AS_DOC_WRITE_OPS.has(op)) {
+    return null;
+  }
+  return {
+    kind: 'context_binding',
+    status: 403,
+    error: 'impersonation_refused',
+    code: 'impersonation_refused',
+  };
+}
+
+/**
+ * Admitted on its signed claim, then re-checked at use: pair still allowlisted and brake still on.
+ */
+async function refuseRevokedStaffActAsDocWrite(
+  claims: Pick<BlockTokenClaims, 'impersonatedBy' | 'staffActAs' | 'sub'>,
+  op: string | undefined
+): Promise<BlockScopeRefusal | null> {
+  if (op === undefined || !STAFF_ACT_AS_DOC_WRITE_OPS.has(op)) return null;
+  return refuseRevokedStaffActAsWrite(claims);
+}
+
+/** A staff act-as write re-checks the pair and the brake at use; unreadable refuses. */
+async function refuseRevokedStaffActAsWrite(
+  claims: Pick<BlockTokenClaims, 'impersonatedBy' | 'staffActAs' | 'sub'>
+): Promise<BlockScopeRefusal | null> {
+  if (claims.impersonatedBy === undefined || claims.staffActAs !== true) return null;
+  const { isStaffActAsStillAllowed } = await import(
+    '~/server/services/blocks/staff-act-as.service'
+  );
+  const userId = parseSubjectUserId(claims.sub);
+  if (userId !== null && (await isStaffActAsStillAllowed(claims.impersonatedBy, userId)) === true)
+    return null;
+  return {
+    kind: 'context_binding',
+    status: 403,
+    error: 'impersonation_refused',
+    code: 'impersonation_refused',
+  };
+}
 
 export type BlockScopeRefusal = {
   kind: BlockScopeRefusalKind;
@@ -1031,11 +1180,14 @@ const MAX_TOKEN_AGE_DEFAULT_SECONDS = 15 * 60; // 15min — production/all non-d
 // never silently desync from the lifetime the signer actually stamps.
 const MAX_TOKEN_AGE_DEV_SECONDS = DEV_TOKEN_LIFETIME_SECONDS;
 const MAX_TOKEN_AGE_RUNNER_SECONDS = RUNNER_TOKEN_LIFETIME_SECONDS;
+const MAX_TOKEN_AGE_DELEGATE_SECONDS = DELEGATE_TOKEN_LIFETIME_SECONDS;
 const MAX_TOKEN_AGE_CLOCK_TOLERANCE_SECONDS = 30;
 
 export interface VerifyBlockTokenOptions {
   /** Accept a `mintOrigin: 'runner'` token. Only `submitWorkflow` passes it. */
   admitRunner?: boolean;
+  /** Accept a `mintOrigin: 'delegate'` token. Only the seams an agent's app driver needs pass it. */
+  admitDelegate?: boolean;
 }
 
 export async function verifyBlockToken(
@@ -1131,6 +1283,16 @@ export async function verifyBlockToken(
       if (claims.domain !== undefined && typeof claims.domain !== 'string') {
         return null;
       }
+      if (
+        claims.runningVersionSha !== undefined &&
+        claims.runningVersionSha !== null &&
+        typeof claims.runningVersionSha !== 'string'
+      ) {
+        return null;
+      }
+      if (claims.mountId !== undefined && !isBlockMountId(claims.mountId)) {
+        return null;
+      }
       // DEV-marker shape guard. The claim is optional (absent on every
       // non-dev token), but if PRESENT it MUST be a boolean — a forged/garbage
       // `dev` (string, number, object) is rejected outright so the max-age cap
@@ -1191,6 +1353,7 @@ export async function verifyBlockToken(
         // (b) Must be a member of the closed set.
         if (!isPrivateRunAudience(claims.privateRunAudience)) return null;
       }
+      if (!impersonationClaimsValid(claims)) return null;
       if (
         claims.mintOrigin === undefined &&
         (claims.runId !== undefined ||
@@ -1199,7 +1362,23 @@ export async function verifyBlockToken(
       ) {
         return null;
       }
-      if (claims.mintOrigin !== undefined) {
+      if (claims.mintOrigin !== 'delegate' && claims.delegateClientId !== undefined) return null;
+      if (claims.mintOrigin === 'delegate') {
+        if (options.admitDelegate !== true) return null;
+        if (claims.sub === ANON_SUBJECT) return null;
+        if (typeof claims.delegateClientId !== 'string' || claims.delegateClientId === '')
+          return null;
+        if (
+          claims.runId !== undefined ||
+          claims.authorizationId !== undefined ||
+          claims.runKey !== undefined ||
+          claims.dev !== undefined ||
+          claims.reviewRunForReal !== undefined ||
+          claims.privateRun !== undefined
+        ) {
+          return null;
+        }
+      } else if (claims.mintOrigin !== undefined) {
         // Runner tokens carry none of the dev/review/private-run/anonymous markers.
         if (claims.mintOrigin !== 'runner') return null;
         if (options.admitRunner !== true) return null;
@@ -1230,8 +1409,20 @@ export async function verifyBlockToken(
           ? MAX_TOKEN_AGE_DEV_SECONDS
           : claims.mintOrigin === 'runner'
           ? MAX_TOKEN_AGE_RUNNER_SECONDS
+          : claims.mintOrigin === 'delegate'
+          ? MAX_TOKEN_AGE_DELEGATE_SECONDS
           : MAX_TOKEN_AGE_DEFAULT_SECONDS;
       if (ageSeconds > ageCapSeconds + MAX_TOKEN_AGE_CLOCK_TOLERANCE_SECONDS) {
+        return null;
+      }
+      if (
+        claims.impersonatedBy !== undefined &&
+        (await isImpersonationCut({
+          moderatorId: claims.impersonatedBy,
+          userId: parseSubjectUserId(claims.sub) as number,
+          iat: claims.iat,
+        }))
+      ) {
         return null;
       }
       return claims;
@@ -1329,6 +1520,13 @@ export function enforceContextBinding(
   req: NextApiRequest,
   requiredScope: string
 ): void {
+  if (
+    claims.impersonatedBy !== undefined &&
+    !impersonatedScopeAllowed(requiredScope, claims.staffActAs === true)
+  ) {
+    throw forbidden('impersonation_refused');
+  }
+
   // Deny-by-default, TOKEN-WIDE: tokens carrying scopes we don't know about are
   // rejected here. The manifest validator is the registration-time gate;
   // this is the runtime gate. Together they bound the trust surface even
@@ -1612,8 +1810,12 @@ async function resolveHubTokenClaims(
   bearer: string,
   req: NextApiRequest
 ): Promise<BlockTokenClaims | typeof HUB_TOKEN_REFUSED | null> {
-  const { getSessionFromBearerToken } = await import('~/server/auth/bearer-token');
-  const session = await getSessionFromBearerToken(bearer);
+  const { authenticateRequestBearer } = await import('~/server/auth/api-key-auth-throttle');
+  const session = await authenticateRequestBearer(req, bearer);
+  const { recordPersonalApiKeyAuthentication } = await import(
+    '~/server/auth/api-key-client-signals'
+  );
+  recordPersonalApiKeyAuthentication(req, session, { token: bearer, transport: 'header' });
   if (!session || session.subject.type !== 'oauth') return null;
   const userId = session.user?.id;
   if (typeof userId !== 'number') return null;
@@ -1674,10 +1876,12 @@ async function resolveHubTokenClaims(
   );
   const host = req.headers.host ?? '';
   const domainColor = getRequestDomainColor(req);
-  const maxBrowsingLevel =
-    host !== '' && isHostForColor(host, 'red')
-      ? allBrowsingLevelsFlag
-      : domainBrowsingCeiling(domainColor);
+  const redCapableHost = host !== '' && isHostForColor(host, 'red');
+  const maxBrowsingLevel = redCapableHost
+    ? allBrowsingLevelsFlag
+    : domainBrowsingCeiling(domainColor);
+  // Same red test as the ceiling: `getRequestDomainColor` reads civitai.red as blue.
+  const tokenDomain = redCapableHost ? 'red' : domainColor;
 
   const iat = Math.floor(Date.now() / 1000);
   return {
@@ -1696,7 +1900,7 @@ async function resolveHubTokenClaims(
     ...(scopes.includes('ai:write:budgeted')
       ? { buzzBudget: resolvePerCallBuzzBudget(manifest.page?.buzzBudgetPerGen) }
       : {}),
-    ...(typeof domainColor === 'string' ? { domain: domainColor } : {}),
+    ...(typeof tokenDomain === 'string' ? { domain: tokenDomain } : {}),
     maxBrowsingLevel,
     viewerBrowsingLevel: viewerEffectiveBrowsingLevel({
       req,
@@ -1756,7 +1960,7 @@ export function withBlockScope(handler: NextApiHandler, opts: WithBlockScopeOpts
     // handler and the invocation audit row — must see the narrowed set, which is the whole
     // reason the strip happens here rather than at each gate.
     const resolved = isJwt
-      ? await verifyBlockToken(bearer)
+      ? await verifyBlockToken(bearer, { admitDelegate: opts.admitDelegate === true })
       : env.APP_BLOCK_OAUTH_TOKENS_ENABLED
       ? await resolveHubTokenClaims(bearer, req)
       : null;
@@ -1769,6 +1973,21 @@ export function withBlockScope(handler: NextApiHandler, opts: WithBlockScopeOpts
         error: 'invalid block token',
       });
       return;
+    }
+    if (claims.mintOrigin === 'delegate') {
+      const { checkDelegateGrantLive } = await import(
+        '~/server/services/blocks/delegate-grant.service'
+      );
+      const refusal = await checkDelegateGrantLive(claims);
+      if (refusal) {
+        sendRefusal(req, res, opts, {
+          kind: 'delegate_refused',
+          status: 403,
+          error: 'delegated access is not active',
+          code: `delegate_${refusal}`,
+        });
+        return;
+      }
     }
 
     // Runtime observability (additive + dark — no behavior change): per-app REST
@@ -2274,6 +2493,23 @@ export function withBlockScope(handler: NextApiHandler, opts: WithBlockScopeOpts
       }
     }
 
+    if (opts.requiredScope === APP_STORAGE_BASE_SCOPE) {
+      const op = opts.docOp?.(req, claims);
+      const refusal =
+        refuseImpersonatedDocOp(claims, op) ?? (await refuseRevokedStaffActAsDocWrite(claims, op));
+      if (refusal) {
+        sendRefusal(req, res, opts, refusal);
+        return;
+      }
+    }
+    if (opts.requiredScope === 'apps:storage:write') {
+      const refusal = await refuseRevokedStaffActAsWrite(claims);
+      if (refusal) {
+        sendRefusal(req, res, opts, refusal);
+        return;
+      }
+    }
+
     (req as BlockScopedNextApiRequest).blockClaims = claims;
 
     // Audit B3 + B4: when a block JWT is in use, the wrapped handler (which
@@ -2460,6 +2696,8 @@ export const KNOWN_STATIC_ENDPOINT_SEGMENTS = new Set([
   // could fragment the `endpoint` column.
   'gated-images',
   'generation-resources',
+  // `/api/v1/blocks/generation-sources/persist` — a delegate agent keeping an output. Static.
+  'generation-sources',
   // `/api/v1/blocks/generation-samplers` — the per-family sampler catalog. Static: it takes no
   // parameters at all, so there is no `:seg` position on this route.
   'generation-samplers',
@@ -2475,6 +2713,7 @@ export const KNOWN_STATIC_ENDPOINT_SEGMENTS = new Set([
   // (`doc-store-report-api.ts`). Both segments static: the collection, key and import
   // source ride the POST body.
   'moderation',
+  'persist',
   'poll',
   // `/api/v1/blocks/resource-intent` — the Jev resource-intent primitive. Static:
   // the prompt and every parameter ride the POST body, so there is no `:seg`

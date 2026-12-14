@@ -134,7 +134,7 @@ CREATE TABLE "Appeal" (
   "entityRemovedAt" TIMESTAMP(3)
 );
 CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "email" TEXT, "username" TEXT, "bannedAt" TIMESTAMP(3), "deletedAt" TIMESTAMP(3));
-CREATE TABLE "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
+CREATE TABLE "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
 CREATE TABLE "ModerationRuleVersion" ("id" SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, "action" TEXT NOT NULL);
 -- 7 was a Block rule, since edited to Hold; 5 blocks; 6 only ever held.
 INSERT INTO "ModerationRule" ("id", "action") VALUES (5, 'Block'), (6, 'Hold'), (7, 'Hold');

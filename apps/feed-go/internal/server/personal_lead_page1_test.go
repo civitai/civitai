@@ -63,7 +63,7 @@ func (f failingLeadSources) Stake(context.Context, int) ([]modelfeed.PersonalLea
 	return nil, errors.New("unexpected")
 }
 
-func (f failingLeadSources) Follows(context.Context, int) ([]int, error) {
+func (f failingLeadSources) Follows(context.Context, int, int64) ([]modelfeed.PersonalLeadFollow, error) {
 	f.t.Error("follows read on a shadow sample")
 	return nil, errors.New("unexpected")
 }

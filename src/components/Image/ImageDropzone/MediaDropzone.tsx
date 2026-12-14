@@ -16,6 +16,7 @@ import { fetchBlob } from '~/utils/file-utils';
 import { formatBytes } from '~/utils/number-helpers';
 import { isAndroidDevice } from '~/utils/device-helpers';
 import { markInMemory, reportUnreadablePick, splitUnreadablePicks } from '~/utils/unreadable-pick';
+import type { GeneratedOutputRef } from '~/server/schema/post.schema';
 
 export function MediaDropzone({
   label,
@@ -34,7 +35,9 @@ export function MediaDropzone({
   error?: Error;
   /** Called after the rejection message is shown. */
   onReject?: DropzoneProps['onReject'];
-  onDrop: (args: { file: File; meta?: Record<string, unknown> }[]) => void;
+  onDrop: (
+    args: { file: File; meta?: Record<string, unknown>; generatedOutput?: GeneratedOutputRef }[]
+  ) => void;
   /** Dropped files the consumer could not read later on; offered the same fallback. */
   unreadablePicks?: number;
   /**
@@ -62,9 +65,9 @@ export function MediaDropzone({
     const url = e.dataTransfer.getData('text/uri-list');
     const result = await mediaDropzoneData.getData(url);
     if (!result) return;
-    const { file, data } = result;
+    const { file, data, generatedOutput } = result;
     // Built in memory from the url, so a failed read of it is not the picker's doing.
-    onDrop([{ file: markInMemory(file), meta: data }]);
+    onDrop([{ file: markInMemory(file), meta: data, generatedOutput }]);
   };
   // #endregion
 

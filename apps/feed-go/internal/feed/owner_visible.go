@@ -3,6 +3,8 @@ package feed
 import (
 	"bytes"
 	"encoding/json"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 )
 
 // What getAllImagesUncaptured (src/server/services/image.service.ts) leaves a non-moderator of an
@@ -39,28 +41,10 @@ func ownerVisibleBlockedFor(blockedFor *string) any {
 	return nil
 }
 
-// serverOwnedMetadataKeys is the key set stripBlockProvenanceMetadata
-// (src/shared/utils/block-provenance-metadata.ts) drops: BLOCK_PROVENANCE_METADATA_KEYS, then
-// OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS (FEEDBACK_CAPTURE_METADATA_KEY, JUDGE_RATING_METADATA_KEY,
-// ruleId, ruleReason, GRACE_PRIOR_KEYS, STORED_OBJECT_ETAG_META_KEY, STORED_OBJECT_ANIMATED_META_KEY).
+// serverOwnedMetadataKeys is the key set stripBlockProvenanceMetadata drops
+// (hydrate.ServerOwnedMetadataKeys, which the commentv3 route's profile pictures strip too).
 // TestServerOwnedMetadataKeysMatchNode pins it to that source.
-var serverOwnedMetadataKeys = map[string]bool{
-	"blockPublishedAppId":                 true,
-	"blockUploadedAppId":                  true,
-	"blockGenerationSourceAppId":          true,
-	"blockSharedUploadAppId":              true,
-	"feedbackCapture":                     true,
-	"judgeRating":                         true,
-	"ruleId":                              true,
-	"ruleReason":                          true,
-	"accountDeletionPriorIngestion":       true,
-	"accountDeletionPriorBlockedFor":      true,
-	"accountDeletionPriorNeedsReview":     true,
-	"accountDeletionPriorNsfwLevel":       true,
-	"accountDeletionPriorNsfwLevelLocked": true,
-	"storedEtag":                          true,
-	"storedAnimated":                      true,
-}
+var serverOwnedMetadataKeys = hydrate.ServerOwnedMetadataKeys
 
 // stripServerOwnedMetadata is stripBlockProvenanceMetadata on an image's metadata column: a value that
 // is not a JSON object, or an object with no server-owned top-level key, is returned as it is; else

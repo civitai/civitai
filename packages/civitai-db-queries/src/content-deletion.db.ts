@@ -3,7 +3,7 @@ import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { GRACE_PRIOR_KEYS } from '@civitai/shared/account-deletion-grace';
 import { csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
-import { isSongsOwnCover } from './profile-picture-clear.db';
+import { isSongsOwnCover, UPLOAD_KEY_PATTERN } from './profile-picture-clear.db';
 import {
   IMAGE_REVIEW_PRECEDENCE,
   REVIEWS_KEPT_WHEN_LIFTED,
@@ -390,8 +390,9 @@ const POST_RECOUNT_UPSERT = sql`
 /**
  * Deletes image rows and, in the same statement, queues what can wait: each stored file for the main
  * app's `image-storage-deletes` job (unless `files` is absent, when the files stay); with
- * `recountPosts`, each post's rating recount for `update-nsfw-levels`; and with `cdnTakedown`, a
- * moderator's takedown of each url for `cdn-access-sync`. So a deleted row always leaves its
+ * `recountPosts`, each post's rating recount for `update-nsfw-levels`; with `cdnTakedown`, a
+ * moderator's takedown of each url for `cdn-access-sync`; otherwise, when `files` is set, each url in
+ * `ImageCdnHardDelete` for that job to retract its derived public copies. So a deleted row always leaves its
  * follow-ups queued by the same statement. A delete that hides an image no moderator decided on runs a
  * second statement, so run that one in a transaction. Returns what became of each listed id.
  */
@@ -449,7 +450,20 @@ export async function deleteImageRows(
       FROM deleted WHERE url IS NOT NULL AND ${cdnTakedown}
       ON CONFLICT ("entityType", "entityId", "type") DO UPDATE
         SET "data" = COALESCE("JobQueue"."data", '{}'::jsonb) || EXCLUDED."data"
-    )
+    )${
+      files && !cdnTakedown
+        ? sql`,
+    hard AS (
+      -- For cdn-access-sync to retract the url's derived public copies once no live row uses it. A
+      -- takedown goes through the takedown path above instead. Only keys as the image server stores
+      -- them: lowercase uuids, so the url compares exactly with the live rows it is checked against.
+      INSERT INTO "ImageCdnHardDelete" ("imageId", url)
+      SELECT id, url FROM deleted
+      WHERE url ~ ${sql.lit(`^${UPLOAD_KEY_PATTERN}$`)}
+      ON CONFLICT ("imageId") DO NOTHING
+    )`
+        : sql``
+    }
     SELECT id, url, "userId", "postId", "nsfwLevel", ingestion::text AS ingestion, "needsReview",
       "blockedFor", "parentId", "allVersions", NULL AS outcome
     FROM deleted
@@ -608,6 +622,7 @@ export const IMAGE_USES = {
   storylineSparks: ['Storyline', 'sparkImageId'],
   storylineCoverUploads: ['StorylineCoverUpload', 'imageId'],
   trackCover: ['Track', 'coverImageId'],
+  landingSpotlights: ['LandingSpotlight', 'coverImageId'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 /**

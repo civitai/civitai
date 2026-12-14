@@ -440,3 +440,26 @@ describe('updateUserProfile — removing the legacy profile announcement', () =>
     expect(written().sfwMessageAddedAt).toBeUndefined();
   });
 });
+
+describe("updateUserProfile — civitai.com's own colours", () => {
+  const written = () => (tx.userProfile.update.mock.calls[0] as any[])[0].data;
+
+  it('stores colours only, dropping a reaction boxes opacity a pre-fix row round-trips', async () => {
+    const sfwPageTheme = { dark: { color: '#445566' }, reactions: { opacity: 90 } };
+    mockDb.userProfile.findUnique.mockResolvedValue({
+      backgroundImageId: null,
+      sfwBackgroundImageId: null,
+      pageTheme: null,
+      sfwPageTheme,
+    });
+
+    await updateUserProfile({
+      userId: USER_ID,
+      sessionUserId: USER_ID,
+      profileRedesign: true,
+      sfwPageTheme,
+    } as never);
+
+    expect(written().sfwPageTheme).toEqual({ dark: { color: '#445566' } });
+  });
+});

@@ -1,0 +1,239 @@
+{
+  "name": "cached-wd-filter",
+  "now": "2026-12-04T12:00:00.000Z",
+  "viewer": {
+    "id": 7001
+  },
+  "music": true,
+  "request": {
+    "input": "{\"json\":{\"id\":4310001,\"type\":\"image\",\"authed\":true}}"
+  },
+  "redis": {
+    "packed": {
+      "packed:caches:image-tags:4310001": {
+        "value": {
+          "imageId": 4310001,
+          "tags": [
+            {
+              "tagId": 101,
+              "tagName": "portrait",
+              "tagType": "UserGenerated",
+              "score": 12.5,
+              "upVotes": 3,
+              "downVotes": 0,
+              "tagNsfwLevel": 1,
+              "automated": true,
+              "needsReview": false,
+              "concrete": true,
+              "lastUpvote": null,
+              "source": "WD14"
+            },
+            {
+              "tagId": 102,
+              "tagName": "outdoors",
+              "tagType": "Label",
+              "score": 5,
+              "upVotes": 1,
+              "downVotes": 0,
+              "tagNsfwLevel": 1,
+              "automated": true,
+              "needsReview": false,
+              "concrete": true,
+              "lastUpvote": null,
+              "source": "Rekognition"
+            },
+            {
+              "tagId": 103,
+              "tagName": "suggestive",
+              "tagType": "Moderation",
+              "score": 5,
+              "upVotes": 1,
+              "downVotes": 0,
+              "tagNsfwLevel": 4,
+              "automated": true,
+              "needsReview": false,
+              "concrete": true,
+              "lastUpvote": null,
+              "source": "Rekognition"
+            },
+            {
+              "tagId": 104,
+              "tagName": "woman",
+              "tagType": "Label",
+              "score": 5,
+              "upVotes": 1,
+              "downVotes": 0,
+              "tagNsfwLevel": 1,
+              "automated": true,
+              "needsReview": false,
+              "concrete": true,
+              "lastUpvote": null,
+              "source": "Rekognition"
+            },
+            {
+              "tagId": 105,
+              "tagName": "sunset",
+              "tagType": "UserGenerated",
+              "score": 5,
+              "upVotes": 1,
+              "downVotes": 0,
+              "tagNsfwLevel": 1,
+              "automated": false,
+              "needsReview": false,
+              "concrete": false,
+              "lastUpvote": {
+                "$date": "2026-12-06T00:00:00.000Z"
+              },
+              "source": "User"
+            },
+            {
+              "tagId": 106,
+              "tagName": "blurry",
+              "tagType": "UserGenerated",
+              "score": 5,
+              "upVotes": 1,
+              "downVotes": 0,
+              "tagNsfwLevel": 1,
+              "automated": true,
+              "needsReview": false,
+              "concrete": false,
+              "lastUpvote": {
+                "$date": "2026-12-04T11:00:00.000Z"
+              },
+              "source": "User"
+            },
+            {
+              "tagId": 107,
+              "tagName": "cat",
+              "tagType": "UserGenerated",
+              "score": 0,
+              "upVotes": 1,
+              "downVotes": 0,
+              "tagNsfwLevel": 1,
+              "automated": true,
+              "needsReview": false,
+              "concrete": false,
+              "lastUpvote": null,
+              "source": "User"
+            },
+            {
+              "tagId": 108,
+              "tagName": "dog",
+              "tagType": "UserGenerated",
+              "score": -1.5,
+              "upVotes": 1,
+              "downVotes": 2,
+              "tagNsfwLevel": 1,
+              "automated": true,
+              "needsReview": false,
+              "concrete": true,
+              "lastUpvote": null,
+              "source": "WD14"
+            }
+          ],
+          "cachedAt": {
+            "$date": "2026-12-04T11:30:00.000Z"
+          }
+        },
+        "packed": "3gADp2ltYWdlSWTOAEHD8aR0YWdzmN4ADKV0YWdJZGWndGFnTmFtZahwb3J0cmFpdKd0YWdUeXBlrVVzZXJHZW5lcmF0ZWSlc2NvcmXLQCkAAAAAAACndXBWb3RlcwOpZG93blZvdGVzAKx0YWdOc2Z3TGV2ZWwBqWF1dG9tYXRlZMOrbmVlZHNSZXZpZXfCqGNvbmNyZXRlw6psYXN0VXB2b3RlwKZzb3VyY2WkV0QxNN4ADKV0YWdJZGandGFnTmFtZahvdXRkb29yc6d0YWdUeXBlpUxhYmVspXNjb3JlBad1cFZvdGVzAalkb3duVm90ZXMArHRhZ05zZndMZXZlbAGpYXV0b21hdGVkw6tuZWVkc1Jldmlld8KoY29uY3JldGXDqmxhc3RVcHZvdGXApnNvdXJjZatSZWtvZ25pdGlvbt4ADKV0YWdJZGendGFnTmFtZapzdWdnZXN0aXZlp3RhZ1R5cGWqTW9kZXJhdGlvbqVzY29yZQWndXBWb3RlcwGpZG93blZvdGVzAKx0YWdOc2Z3TGV2ZWwEqWF1dG9tYXRlZMOrbmVlZHNSZXZpZXfCqGNvbmNyZXRlw6psYXN0VXB2b3RlwKZzb3VyY2WrUmVrb2duaXRpb27eAAyldGFnSWRop3RhZ05hbWWld29tYW6ndGFnVHlwZaVMYWJlbKVzY29yZQWndXBWb3RlcwGpZG93blZvdGVzAKx0YWdOc2Z3TGV2ZWwBqWF1dG9tYXRlZMOrbmVlZHNSZXZpZXfCqGNvbmNyZXRlw6psYXN0VXB2b3RlwKZzb3VyY2WrUmVrb2duaXRpb27eAAyldGFnSWRpp3RhZ05hbWWmc3Vuc2V0p3RhZ1R5cGWtVXNlckdlbmVyYXRlZKVzY29yZQWndXBWb3RlcwGpZG93blZvdGVzAKx0YWdOc2Z3TGV2ZWwBqWF1dG9tYXRlZMKrbmVlZHNSZXZpZXfCqGNvbmNyZXRlwqpsYXN0VXB2b3Rl1v9rFKWApnNvdXJjZaRVc2Vy3gAMpXRhZ0lkaqd0YWdOYW1lpmJsdXJyead0YWdUeXBlrVVzZXJHZW5lcmF0ZWSlc2NvcmUFp3VwVm90ZXMBqWRvd25Wb3RlcwCsdGFnTnNmd0xldmVsAalhdXRvbWF0ZWTDq25lZWRzUmV2aWV3wqhjb25jcmV0ZcKqbGFzdFVwdm90Zdb/axKdMKZzb3VyY2WkVXNlct4ADKV0YWdJZGundGFnTmFtZaNjYXSndGFnVHlwZa1Vc2VyR2VuZXJhdGVkpXNjb3JlAKd1cFZvdGVzAalkb3duVm90ZXMArHRhZ05zZndMZXZlbAGpYXV0b21hdGVkw6tuZWVkc1Jldmlld8KoY29uY3JldGXCqmxhc3RVcHZvdGXApnNvdXJjZaRVc2Vy3gAMpXRhZ0lkbKd0YWdOYW1lo2RvZ6d0YWdUeXBlrVVzZXJHZW5lcmF0ZWSlc2NvcmXLv/gAAAAAAACndXBWb3RlcwGpZG93blZvdGVzAqx0YWdOc2Z3TGV2ZWwBqWF1dG9tYXRlZMOrbmVlZHNSZXZpZXfCqGNvbmNyZXRlw6psYXN0VXB2b3RlwKZzb3VyY2WkV0QxNKhjYWNoZWRBdNb/axKkOA=="
+      }
+    },
+    "hiddenPrefs": {
+      "key": "packed:user:7001:hidden-prefs",
+      "fields": {
+        "blocked-by-users-2": "kd4AAqJpZM0jKqh1c2VybmFtZah1c2VyOTAwMg=="
+      }
+    }
+  },
+  "blockedBy": [
+    9002
+  ],
+  "statements": [
+    {
+      "name": "visibility",
+      "sql": "\n    SELECT i.id, i.\"userId\", i.\"nsfwLevel\", i.\"postId\", i.ingestion::text AS ingestion,\n      i.\"blockedFor\", NULL::boolean AS \"visibleSignedOut\"\n    FROM \"Image\" i\n    LEFT JOIN \"Post\" p ON p.id = i.\"postId\"\n    WHERE i.id = $1 AND (NOT EXISTS (SELECT 1 FROM \"CsamReportListedImage\" nl_li WHERE nl_li.\"imageIdNum\" = i.id) OR i.\"userId\" = $2) AND (i.\"needsReview\" IS NULL AND (\n    \"i\".\"ingestion\" = $3::\"ImageIngestionStatus\"\n    OR (\n      \"i\".\"nsfwLevelLocked\" = TRUE\n      AND \"i\".\"ingestion\" NOT IN ($4::\"ImageIngestionStatus\",$5::\"ImageIngestionStatus\")\n      AND NOT (\n        \"i\".\"ingestion\" = $6::\"ImageIngestionStatus\"\n        AND (\n          COALESCE(\"i\".\"metadata\"->>'nsfwLevelReason', '') = $7\n          OR (\n  COALESCE(\"i\".\"scanJobs\"->'error'->>'failureClass', '') = $8\n  OR COALESCE(\"i\".\"scanJobs\"->'lastFailure'->>'failureClass', '') = $9\n  OR COALESCE(\"i\".\"scanJobs\"->'permanentFailure' = 'true'::jsonb, FALSE)\n)\n        )\n      )\n    )\n  ) OR i.\"userId\" = $10) AND (\n      p.\"publishedAt\" < now()\n      OR p.\"userId\" = $11\n      \n      OR (i.\"postId\" IS NULL AND i.\"userId\" = $12)\n      OR (i.\"postId\" IS NULL AND EXISTS (\n        SELECT 1 FROM \"Article\" a\n        WHERE (a.\"coverId\" = i.id OR a.\"bannerId\" = i.id)\n          AND a.status = 'Published'\n          AND a.\"publishedAt\" IS NOT NULL\n          AND a.ingestion = 'Scanned'\n          AND (a.availability != 'Private' OR a.\"userId\" = $13)\n      ))\n      OR (i.\"postId\" IS NULL AND (\n        EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"Bounty\" b ON b.id = ic.\"entityId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'Bounty'\n            AND (b.availability != 'Private' OR b.\"userId\" = $14)\n        )\n        OR EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"BountyEntry\" be ON be.id = ic.\"entityId\"\n          JOIN \"Bounty\" b ON b.id = be.\"bountyId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'BountyEntry'\n            AND (b.availability != 'Private' OR b.\"userId\" = $15)\n        )\n      ))\n      \n    ) AND (i.\"postId\" IS NULL OR p.\"availability\" != 'Private' OR p.\"userId\" = $16) AND (\"p\".\"userId\" = $17 OR NOT EXISTS (\n    SELECT 1 FROM \"ModelVersion\" pmv\n    JOIN \"Model\" pm ON pm.id = pmv.\"modelId\"\n    WHERE pmv.id = \"p\".\"modelVersionId\" AND NOT (\"pm\".poi IS NOT TRUE OR \"pm\".\"userId\" = $18)\n  )) AND (i.\"nsfwLevel\" != $19 OR i.\"userId\" = $20) AND (i.\"nsfwLevel\" != 0 OR i.\"userId\" = $21) AND (i.\"acceptableMinor\" = FALSE OR i.\"userId\" = $22) AND (i.\"needsReview\" IS NULL OR i.\"needsReview\" NOT IN ($23,$24) OR i.\"userId\" = $25) AND (NOT ((COALESCE(i.\"minor\", FALSE)) AND (i.\"nsfwLevel\" IS NULL OR i.\"nsfwLevel\" = 0 OR i.\"nsfwLevel\" >= $26)) OR i.\"userId\" = $27) AND (i.\"blockedFor\" IS NULL OR i.\"userId\" = $28) AND ((i.\"nsfwLevel\" & $29) = 0 OR NOT i.\"modelRestricted\" OR i.\"userId\" = $30) AND NOT ((EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"Image\" si WHERE si.id = \"i\".\"id\" AND (EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"scanKey\" = si.url) OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"scanKey\" = si.url)))) OR EXISTS (SELECT 1 FROM \"ServiceDealReviewImage\" ri WHERE ri.\"imageId\" = \"i\".\"id\"))\n  ",
+      "args": [
+        4310001,
+        7001,
+        "Scanned",
+        "Blocked",
+        "NotFound",
+        "Error",
+        "Knights Vote",
+        "permanent",
+        "permanent",
+        7001,
+        7001,
+        7001,
+        7001,
+        7001,
+        7001,
+        7001,
+        7001,
+        7001,
+        32,
+        7001,
+        7001,
+        7001,
+        "csam",
+        "minor",
+        7001,
+        4,
+        7001,
+        7001,
+        60,
+        7001
+      ],
+      "columns": [
+        "id",
+        "userId",
+        "nsfwLevel",
+        "postId",
+        "ingestion",
+        "blockedFor",
+        "visibleSignedOut"
+      ],
+      "rows": [
+        [
+          4310001,
+          9001,
+          1,
+          4319000,
+          "Scanned",
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "name": "votes",
+      "sql": "select \"tagId\", \"vote\" from \"TagsOnImageVote\" where \"imageId\" = $1 and \"userId\" = $2",
+      "args": [
+        4310001,
+        7001
+      ],
+      "columns": [
+        "tagId",
+        "vote"
+      ],
+      "rows": [
+        [
+          107,
+          2
+        ],
+        [
+          108,
+          -1
+        ],
+        [
+          999,
+          1
+        ]
+      ]
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[{\"score\":12.5,\"upVotes\":3,\"downVotes\":0,\"automated\":true,\"needsReview\":false,\"concrete\":true,\"lastUpvote\":null,\"id\":101,\"type\":\"UserGenerated\",\"nsfwLevel\":1,\"name\":\"portrait\"},{\"score\":5,\"upVotes\":1,\"downVotes\":0,\"automated\":true,\"needsReview\":false,\"concrete\":true,\"lastUpvote\":null,\"id\":103,\"type\":\"Moderation\",\"nsfwLevel\":4,\"name\":\"suggestive\"},{\"score\":5,\"upVotes\":1,\"downVotes\":0,\"automated\":true,\"needsReview\":false,\"concrete\":true,\"lastUpvote\":null,\"id\":104,\"type\":\"Label\",\"nsfwLevel\":1,\"name\":\"woman\"},{\"score\":5,\"upVotes\":1,\"downVotes\":0,\"automated\":false,\"needsReview\":false,\"concrete\":false,\"lastUpvote\":\"2026-12-06T00:00:00.000Z\",\"id\":105,\"type\":\"UserGenerated\",\"nsfwLevel\":1,\"name\":\"sunset\"},{\"score\":0,\"upVotes\":1,\"downVotes\":0,\"automated\":true,\"needsReview\":false,\"concrete\":false,\"lastUpvote\":null,\"id\":107,\"type\":\"UserGenerated\",\"nsfwLevel\":1,\"name\":\"cat\",\"vote\":1},{\"score\":-1.5,\"upVotes\":1,\"downVotes\":2,\"automated\":true,\"needsReview\":false,\"concrete\":true,\"lastUpvote\":null,\"id\":108,\"type\":\"UserGenerated\",\"nsfwLevel\":1,\"name\":\"dog\",\"vote\":-1}],\"meta\":{\"values\":{\"3.lastUpvote\":[\"Date\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[1,12,18,22,26,29],{\\\"score\\\":2,\\\"upVotes\\\":3,\\\"downVotes\\\":4,\\\"automated\\\":5,\\\"needsReview\\\":6,\\\"concrete\\\":5,\\\"lastUpvote\\\":7,\\\"id\\\":8,\\\"type\\\":9,\\\"nsfwLevel\\\":10,\\\"name\\\":11},12.5,3,0,true,false,null,101,\\\"UserGenerated\\\",1,\\\"portrait\\\",{\\\"score\\\":13,\\\"upVotes\\\":10,\\\"downVotes\\\":4,\\\"automated\\\":5,\\\"needsReview\\\":6,\\\"concrete\\\":5,\\\"lastUpvote\\\":7,\\\"id\\\":14,\\\"type\\\":15,\\\"nsfwLevel\\\":16,\\\"name\\\":17},5,103,\\\"Moderation\\\",4,\\\"suggestive\\\",{\\\"score\\\":13,\\\"upVotes\\\":10,\\\"downVotes\\\":4,\\\"automated\\\":5,\\\"needsReview\\\":6,\\\"concrete\\\":5,\\\"lastUpvote\\\":7,\\\"id\\\":19,\\\"type\\\":20,\\\"nsfwLevel\\\":10,\\\"name\\\":21},104,\\\"Label\\\",\\\"woman\\\",{\\\"score\\\":13,\\\"upVotes\\\":10,\\\"downVotes\\\":4,\\\"automated\\\":6,\\\"needsReview\\\":6,\\\"concrete\\\":6,\\\"lastUpvote\\\":23,\\\"id\\\":24,\\\"type\\\":9,\\\"nsfwLevel\\\":10,\\\"name\\\":25},[\\\"Date\\\",\\\"2026-12-06T00:00:00.000Z\\\"],105,\\\"sunset\\\",{\\\"score\\\":4,\\\"upVotes\\\":10,\\\"downVotes\\\":4,\\\"automated\\\":5,\\\"needsReview\\\":6,\\\"concrete\\\":6,\\\"lastUpvote\\\":7,\\\"id\\\":27,\\\"type\\\":9,\\\"nsfwLevel\\\":10,\\\"name\\\":28,\\\"vote\\\":10},107,\\\"cat\\\",{\\\"score\\\":30,\\\"upVotes\\\":10,\\\"downVotes\\\":31,\\\"automated\\\":5,\\\"needsReview\\\":6,\\\"concrete\\\":5,\\\"lastUpvote\\\":7,\\\"id\\\":32,\\\"type\\\":9,\\\"nsfwLevel\\\":10,\\\"name\\\":33,\\\"vote\\\":34},-1.5,2,108,\\\"dog\\\",-1]\"}}"
+  }
+}

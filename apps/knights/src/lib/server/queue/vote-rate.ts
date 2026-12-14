@@ -1,4 +1,5 @@
 import type { Kysely, Transaction } from 'kysely';
+import { NEW_ORDER_VOTE_LIMIT_DEFAULTS } from '@civitai/shared/new-order-config';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { dayStart, nextDayStart, utcDay } from '../daily/days';
@@ -39,9 +40,9 @@ export function windowSpan(windowSeconds: number, now: Date) {
 
 /** A player may cast at most `max` votes in any trailing `windowSeconds` (the day window: in the UTC day); the tightest window decides. */
 export const VOTE_LIMITS: readonly VoteLimit[] = [
-  { windowSeconds: 60, max: 40 },
-  { windowSeconds: 3600, max: 600 },
-  { windowSeconds: 86400, max: 3000 },
+  { windowSeconds: 60, max: NEW_ORDER_VOTE_LIMIT_DEFAULTS.perMinute },
+  { windowSeconds: 3600, max: NEW_ORDER_VOTE_LIMIT_DEFAULTS.perHour },
+  { windowSeconds: 86400, max: NEW_ORDER_VOTE_LIMIT_DEFAULTS.perDay },
 ];
 
 /** When the player may vote again, or null if they may now. Derived from the vote ledger, so it needs no state and survives a restart. */

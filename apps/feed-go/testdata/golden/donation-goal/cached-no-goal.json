@@ -1,0 +1,53 @@
+{
+  "name": "cached-no-goal",
+  "now": "2026-12-04T10:00:00.000Z",
+  "viewer": {
+    "id": 7001
+  },
+  "request": {
+    "input": "{\"json\":{\"id\":502}}"
+  },
+  "redis": {
+    "packed:caches:model-version-public-donation-goals:502": {
+      "value": {
+        "modelVersionId": 502,
+        "goal": null,
+        "cachedAt": {
+          "$date": "2026-12-04T09:30:00.000Z"
+        }
+      },
+      "packed": "3gADrm1vZGVsVmVyc2lvbklkzQH2pGdvYWzAqGNhY2hlZEF01v9rEogY"
+    },
+    "packed:caches:paid-access:ModelVersion:502": {
+      "value": {
+        "entityId": 502,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-12-04T09:30:00.000Z"
+        }
+      },
+      "packed": "3gADqGVudGl0eUlkzQH2qG5vdEZvdW5kw6hjYWNoZWRBdNb/axKIGA=="
+    }
+  },
+  "rows": {
+    "visibility": {
+      "id": 502,
+      "status": "Published",
+      "publishedAt": null,
+      "availability": "Public",
+      "model": {
+        "userId": 9102,
+        "status": "Published",
+        "availability": "Public",
+        "poi": false
+      }
+    },
+    "paidAccess": [],
+    "users": []
+  },
+  "expect": {
+    "statements": [],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":null}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[null]\"}}"
+  }
+}

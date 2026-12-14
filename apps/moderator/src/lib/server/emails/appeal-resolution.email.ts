@@ -2,14 +2,24 @@ import { createEmail, renderEmailShell } from '@civitai/email';
 import { escapeHtml } from '@civitai/shared/html-escape';
 import { env } from '$env/dynamic/private';
 import { siteAppealDecisionText, type SiteAppealCategory } from '@civitai/shared/site-appeal';
+import { appealKeptForReviewIntro } from '@civitai/shared/rule-hold-review';
 
 export type AppealResolutionEmailData = {
   to: string;
   username: string;
   approved: boolean;
+  /** Whether all or some of `items` get one more review before they show. */
+  keptForReview?: 'all' | 'some';
   // Affected content, each linked when a public URL is available.
   items: { url?: string; label: string }[];
 };
+
+function appealIntro(approved: boolean, keptForReview?: 'all' | 'some'): string {
+  if (approved && keptForReview) return appealKeptForReviewIntro(keptForReview === 'all');
+  return approved
+    ? 'We have reviewed your appeal and approved it. Any affected content and your account standing have been restored.'
+    : 'We have reviewed your appeal. After careful consideration, the original moderation decision stands.';
+}
 
 const tosFooter =
   'For more information, see our <a href="https://civitai.com/content/tos">Terms of Service</a>.';
@@ -27,11 +37,9 @@ export const appealResolutionEmail = createEmail<AppealResolutionEmailData, neve
     from: env.EMAIL_FROM,
     subject: approved ? 'Civitai - Appeal approved' : 'Civitai - Appeal decision',
   }),
-  html: ({ username, approved, items }) => {
+  html: ({ username, approved, keptForReview, items }) => {
     const heading = approved ? 'Appeal Approved' : 'Appeal Decision';
-    const intro = approved
-      ? 'We have reviewed your appeal and approved it. Any affected content and your account standing have been restored.'
-      : 'We have reviewed your appeal. After careful consideration, the original moderation decision stands.';
+    const intro = appealIntro(approved, keptForReview);
     const list = items
       .map(
         (i) =>
@@ -55,10 +63,8 @@ export const appealResolutionEmail = createEmail<AppealResolutionEmailData, neve
       footer: tosFooter,
     });
   },
-  text: ({ username, approved, items }) => {
-    const intro = approved
-      ? 'We have reviewed your appeal and approved it. Any affected content and your account standing have been restored.'
-      : 'We have reviewed your appeal. After careful consideration, the original moderation decision stands.';
+  text: ({ username, approved, keptForReview, items }) => {
+    const intro = appealIntro(approved, keptForReview);
     const lines = items.map((i) => `- ${i.label}${i.url ? ` (${i.url})` : ''}`).join('\n');
     return `Hi ${username},\n\n${intro}\n\n${
       items.length ? `Affected content:\n${lines}\n\n` : ''

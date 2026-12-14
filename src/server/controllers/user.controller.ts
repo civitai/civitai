@@ -1,7 +1,10 @@
 import { showcaseOptOutChanged } from '~/shared/constants/version-showcase.constants';
 import { assertCollectionItemsVisibleToViewer } from '~/server/services/collection-item-visibility';
 import { TRPCError } from '@trpc/server';
-import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
+import {
+  credentialViews,
+  isSessionOrFullUserKey,
+} from '~/server/services/oauth/enforce-token-scope';
 import { orderBy } from 'lodash-es';
 import { env } from '~/env/server';
 import { clickhouse } from '~/server/clickhouse/client';
@@ -352,12 +355,14 @@ export const checkUserNotificationsHandler = async ({ ctx }: { ctx: ProtectedCon
       // getUserNotificationCount: an under-reported badge for one session beats
       // taking the notification bell down with it.
       getPendingPlacementCounts({ ownerId: id }).catch(() => ({ sticker: 0, remix: 0 })),
-      getPendingCollectionReviewCounts({ userId: id, levels: requestServableLevels(ctx) }).catch(
-        () => ({
-          total: 0,
-          byCollection: {},
-        })
-      ),
+      getPendingCollectionReviewCounts({
+        userId: id,
+        levels: requestServableLevels(ctx),
+        views: credentialViews(ctx),
+      }).catch(() => ({
+        total: 0,
+        byCollection: {},
+      })),
     ]);
 
     // `pendingPlacements` rides along here rather than getting its own query:
@@ -1881,6 +1886,7 @@ export const restoreAlertHandler = async ({
 export const getUserBookmarkCollectionsHandler = async ({ ctx }: { ctx: ProtectedContext }) => {
   return getUserBookmarkCollections({
     userId: ctx.user.id,
+    canUseMusic: !!ctx.features.music || !!ctx.user.isModerator,
   });
 };
 

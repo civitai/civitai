@@ -14,8 +14,15 @@ import {
 } from '~/server/services/provider-download/provider-token';
 import { getLiveProviderTokens } from '~/server/services/provider-download/provider-token.store';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
+import { rateLimitMetaUntil } from '~/server/utils/rate-limit-error';
+import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 
-export type ProviderRefusal = { status: number; body: { error: string } };
+const HOUR_MS = 60 * 60 * 1000;
+
+export type ProviderRefusal = {
+  status: number;
+  body: { error: string; rateLimit?: RateLimitMeta };
+};
 
 /**
  * Resolves a provider token to its provider and takes one download from its hourly ceiling. A
@@ -42,7 +49,13 @@ export async function authorizeProviderToken(
   }
   if (!(await takeProviderDownload(match.provider, match.hourlyCeiling))) {
     countProviderDownload(match.provider, 'refused_429', 'unknown');
-    return { ok: false, status: 429, body: { error: 'provider download limit reached' } };
+    // The ceiling counts per clock hour, so it clears at the next one.
+    const nextHour = (Math.floor(Date.now() / HOUR_MS) + 1) * HOUR_MS;
+    return {
+      ok: false,
+      status: 429,
+      body: { error: 'provider download limit reached', rateLimit: rateLimitMetaUntil(nextHour) },
+    };
   }
   return { ok: true, provider: match.provider };
 }
@@ -58,6 +71,7 @@ const REFUSAL_STATUS: Record<GenerationFetchRefusal, number> = {
   unauthorized: 403,
   'in-review': 403,
   'unsupported-file': 400,
+  'weights-locked': 403,
 };
 
 export type ProviderServed = { ok: true; url: string } | ({ ok: false } & ProviderRefusal);

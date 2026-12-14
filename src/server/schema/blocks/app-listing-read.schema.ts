@@ -793,6 +793,28 @@ export const startForkSchema = z.object({ listingId: z.string().min(1).max(64) }
 /** `appListings.getForkSession` — the fork slug the App Assistant page was sent to. */
 export const getForkSessionSchema = z.object({ forkSlug: z.string().min(3).max(40) });
 
+/**
+ * `appListings.getWorkTarget` — the listing whose "Work on this app" target to read: by id (the
+ * entry points) or by slug (the App Assistant page's `?work=<slug>`), exactly one.
+ */
+export const workListingRefSchema = z
+  .object({
+    listingId: z.string().min(1).max(64).optional(),
+    slug: z.string().min(1).max(64).optional(),
+  })
+  .refine((v) => (v.listingId === undefined) !== (v.slug === undefined), {
+    message: 'Give exactly one of listingId or slug',
+  });
+
+/** A parsed {@link workListingRefSchema}, as `resolveWorkTarget` takes it. */
+export function toWorkListingRef(v: {
+  listingId?: string;
+  slug?: string;
+}): { listingId: string } | { slug: string } {
+  return v.listingId !== undefined ? { listingId: v.listingId } : { slug: v.slug as string };
+}
+export const getWorkTargetSchema = workListingRefSchema;
+
 /** One fork in a parent's fork list — only what the list renders. */
 export type ListingForkItem = { id: string; slug: string; name: string };
 

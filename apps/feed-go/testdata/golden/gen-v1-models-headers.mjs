@@ -94,16 +94,20 @@ const cases = [
     expect: { ...BASE, vary: 'Authorization, Cookie', 'cache-control': NO_STORE },
   },
   {
-    name: 'detail-origin-cache-hit',
-    fixture: 'detail-origin-cache-hit.json',
-    headers: {},
-    expect: { ...BASE, 'cache-control': NO_STORE },
-  },
-  {
     // The not-found 404: PublicEndpoint's headers and the handler's no-store are set before the
     // handler finds nothing, and res.json sets the ETag of the 404 body as of any other.
     name: 'detail-not-found',
     fixture: 'detail-not-found.json',
+    headers: {},
+    expect: { ...BASE, 'cache-control': NO_STORE },
+  },
+  {
+    // The same 404 for a model the statement finds but getModelsWithVersions drops (its only version
+    // a Draft): the handler answers every empty result alike, so the headers are detail-not-found's
+    // over this body. Added after the [id] handler's deletion, so it was never run against that
+    // handler: the headers are the wrapper path detail-not-found pins, the ETag Next's generateETag.
+    name: 'detail-not-found-no-published-version',
+    fixture: 'detail-not-found-no-published-version.json',
     headers: {},
     expect: { ...BASE, 'cache-control': NO_STORE },
   },

@@ -1,9 +1,15 @@
 import { CREATE_APP, USE_OPEN_APP, WAKE_APP } from './app-tools';
 import { letStepCallsReachGate, type AssistantTool, type ToolGate, type ToolResult } from './tool';
 import type { SandboxFeatures } from './sandbox-tools';
-import { SUBMIT_FOR_REVIEW, createSubmitTool } from './submit';
+import { SUBMIT_FOR_REVIEW, createSubmitTool, type ResubmitSource } from './submit';
 import { themeAdvisoriesFrom, type Advisory, type ThemeEvidence } from './theme-evidence';
 import { nativeDialogRefusal, type NativeDialogFinding } from './native-dialogs';
+import {
+  BUILD_CHECK_TIMEOUT_MS,
+  buildCheckRefusal,
+  buildCheckSkippedNote,
+  type BuildCheckOutcome,
+} from './build-check';
 
 /** The sandbox MCP server's id; the chat offers each of its tools as `sandbox__<tool>`. */
 export const SANDBOX_SERVER_ID = 'sandbox';
@@ -298,6 +304,57 @@ export interface GateCoreOptions {
    * nothing. The runner sets it; the page does not.
    */
   nativeDialogs?: () => Promise<readonly NativeDialogFinding[]>;
+  /**
+   * The pre-submit build check (`build-check.ts`): the platform build's own strict install and
+   * build of the open app, in a clean copy in its sandbox. Set, submit_for_review runs it once
+   * every other refusal has passed, and is refused (`buildCheckRefusal`, quoting the failing tool)
+   * when the platform build would fail. A check that could not run (`skipped`), throws, or
+   * outlasts `BUILD_CHECK_GATE_TIMEOUT_MS` refuses nothing: the offer's note says it did not run.
+   * The runner sets it; the page does not.
+   */
+  buildCheck?: () => Promise<BuildCheckOutcome>;
+  /**
+   * The user's own version of the open app waiting for review, and the open app's
+   * block.manifest.json version (`ResubmitSource`). Set, a submit_for_review that passed says it
+   * replaces that version, bumping the manifest's patch first when it declares the same one (a
+   * bump is told to `onAppChanged`, as any change to the app). Both the runner and the page set it.
+   */
+  resubmit?: ResubmitSource;
+}
+
+/** The longest submit_for_review waits for the build check: the sandbox's own bound, plus slack. */
+export const BUILD_CHECK_GATE_TIMEOUT_MS = BUILD_CHECK_TIMEOUT_MS + 20_000;
+
+/** The build check's answer for the submit tool, never throwing and never waiting past the bound. */
+async function readBuildCheck(
+  buildCheck: (() => Promise<BuildCheckOutcome>) | undefined,
+  app: string,
+  tool: string,
+  timeoutMs = BUILD_CHECK_GATE_TIMEOUT_MS
+): Promise<{ refusal: string } | { note: string } | null> {
+  if (!buildCheck) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const run = (async () => buildCheck())();
+  let outcome: BuildCheckOutcome;
+  try {
+    outcome = await Promise.race([
+      run,
+      new Promise<BuildCheckOutcome>((resolve) => {
+        timer = setTimeout(
+          () => resolve({ kind: 'skipped', reason: 'it did not finish in time' }),
+          timeoutMs
+        );
+      }),
+    ]);
+  } catch {
+    outcome = { kind: 'skipped', reason: 'the sandbox did not answer' };
+  } finally {
+    clearTimeout(timer);
+    run.catch(() => undefined);
+  }
+  if (outcome.kind === 'failed') return { refusal: buildCheckRefusal(outcome, app, tool) };
+  if (outcome.kind === 'skipped') return { note: buildCheckSkippedNote(outcome.reason) };
+  return null;
 }
 
 /** The longest report_ready waits for the native dialog read before it answers without it. */
@@ -401,10 +458,12 @@ export function createGateCore({
   checklistApp,
   openApp,
   unjustifiedScopes,
+  buildCheck,
   sandboxFeatures,
   onAppChanged,
   themeEvidence,
   nativeDialogs,
+  resubmit,
 }: GateCoreOptions = {}): GateCore {
   const runChecks = () => sandboxFeatures?.()?.runChecks === true;
   let conversationId: string | null = null;
@@ -741,6 +800,19 @@ export function createGateCore({
       (await manifestRefusal(SUBMIT_FOR_REVIEW)) ??
       (await dialogRefusal(SUBMIT_FOR_REVIEW)),
     nextId: () => `${checklistPrefix}-submit-${++submitOffers}`,
+    buildCheck: buildCheck
+      ? () => readBuildCheck(buildCheck, openApp?.() ?? '<blockId>', SUBMIT_FOR_REVIEW)
+      : undefined,
+    resubmit: resubmit && {
+      inReview: () => resubmit.inReview(),
+      manifestVersion: () => resubmit.manifestVersion(),
+      // The bump changed the app's files: its source repo saves it, as after any change.
+      setManifestVersion: async (to) => {
+        await resubmit.setManifestVersion(to);
+        const app = openApp?.() ?? null;
+        if (app) onAppChanged?.(app);
+      },
+    },
   });
 
   return {

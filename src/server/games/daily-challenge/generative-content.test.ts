@@ -161,7 +161,9 @@ describe('buildFallbackMessages — default-rubric fallback for the sentinel (Ta
       const injected = `Judge the image below.\n\n${defaultBlock}\n\nBe strict.`;
       expect(
         text.startsWith(
-          `${config.prompts.systemMessage}\n\n${stripLeadingWhitespace(injected)}\n\nReply with json\n\n`
+          `${config.prompts.systemMessage}\n\n${stripLeadingWhitespace(
+            injected
+          )}\n\nReply with json\n\n`
         )
       ).toBe(true);
 
@@ -238,5 +240,23 @@ describe('buildFallbackMessages — recent winners (anti-sameness)', () => {
 
     expect(empty).toEqual(without);
     expect(systemText(without)).not.toContain('FRESHNESS');
+  });
+});
+
+describe('buildFallbackMessages — the creator line', () => {
+  const userText = (creator?: string) => {
+    const content = buildFallbackMessages(
+      { ...makeInput(makeConfig('Score it.'), undefined), creator },
+      DEFAULT_BLOCK
+    ).at(-1)!.content;
+    return typeof content === 'string' ? content : JSON.stringify(content);
+  };
+
+  it('names the creator when one is given', () => {
+    expect(userText('alice')).toContain('Creator: alice');
+  });
+
+  it('leaves the line out when judging is blind', () => {
+    expect(userText(undefined)).not.toMatch(/Creator|undefined/);
   });
 });

@@ -2,13 +2,16 @@ import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ImageService from '~/server/services/image.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import {
   CSAM_LINK_TABLES_SQL,
   WITHHELD_TABLES_SQL,
 } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
-// A Knights level is written by Kysely SQL (`writeKnightsLevel`), run here on PGlite.
+vi.setConfig({ hookTimeout: 60_000 });
+
+// The Knights level (`writeKnightsLevel`) and the resolving UPDATE run on PGlite, one per block.
 const holder = vi.hoisted(() => ({ pg: null as unknown as PGlite }));
 vi.mock('~/server/db/kyselyDb', () => {
   const db = pgliteKysely(() => holder.pg);
@@ -40,6 +43,7 @@ import {
 } from '~/server/services/image.service';
 import { queueDocumentsForImageMinorChanges } from '~/server/services/image-models-reindex.service';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
+import { scanMinorCounts } from '~/server/metrics/__tests__/scan-minor-counts';
 
 const IMAGE_ID = 88;
 
@@ -73,10 +77,36 @@ describe('applyIngestionSideEffects: models index', () => {
 
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledWith({ levelImageIds: [IMAGE_ID] });
   });
+
+  it('counts a scan sent to minor review, and only that', async () => {
+    const before = await scanMinorCounts();
+    await applyIngestionSideEffects({
+      image: image(10),
+      outcome: { ...scanned, reviewKey: 'minor' },
+    });
+    await applyIngestionSideEffects({
+      image: image(10),
+      outcome: { ...scanned, reviewKey: 'tag' },
+    });
+    await applyIngestionSideEffects({ image: image(10), outcome: scanned });
+    expect(await scanMinorCounts()).toEqual({ ...before, reviews: before.reviews + 1 });
+  });
 });
 
 describe('resolveIngestionError: models index', () => {
-  const arm = (postId: number | null) => {
+  beforeAll(async () => {
+    holder.pg = new PGlite();
+    await holder.pg.exec(IMAGE_WRITE_TABLES_SQL);
+    await holder.pg.exec(`INSERT INTO "User" (id) VALUES (99)`);
+  });
+  afterAll(() => holder.pg.close());
+
+  const arm = async (postId: number | null) => {
+    await holder.pg.exec(`DELETE FROM "Image"`);
+    await holder.pg.query(
+      `INSERT INTO "Image" (id, url, ingestion, "userId", "postId") VALUES ($1, $2, 'Error', 99, $3)`,
+      [IMAGE_ID, 'https://example.com/legacy.jpeg', postId]
+    );
     dbMock.dbRead.image.findUnique.mockResolvedValue({
       ingestion: 'Error',
       postId,
@@ -87,11 +117,10 @@ describe('resolveIngestionError: models index', () => {
       needsReview: null,
       user: { bannedAt: null, deletedAt: null },
     } as never);
-    dbMock.dbWrite.image.updateMany.mockResolvedValue({ count: 1 } as never);
   };
 
   it('hands the re-rated post image over', async () => {
-    arm(10);
+    await arm(10);
 
     await resolveIngestionError({ csamReview: true, id: IMAGE_ID, nsfwLevel: 8, userId: 7 });
 
@@ -99,7 +128,7 @@ describe('resolveIngestionError: models index', () => {
   });
 
   it('hands over an image on no post too', async () => {
-    arm(null);
+    await arm(null);
 
     await resolveIngestionError({ csamReview: true, id: IMAGE_ID, nsfwLevel: 8, userId: 7 });
 

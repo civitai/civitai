@@ -379,6 +379,17 @@ describe("a moderator's hide and unhide of a Feature Pages comment", () => {
     expect(deciding(piped)).toMatchObject({ source: 'pipeline', verdict: 'hidden' });
   });
 
+  it('waits for the clean scan to be recorded as cleared, as the platform does', async () => {
+    const id = await hiddenByModerator('clean but not yet cleared');
+    await q(
+      `UPDATE "FeaturePageCommentMirror" SET "scanClearVersion" = NULL WHERE "commentId" = $1`,
+      [id]
+    );
+    expect(await unhide(id)).toEqual({ held: 'scanning' });
+    await mirror.clearFpScanAfterVerdict(id);
+    expect(await unhide(id)).toMatchObject({ lifted: { commentId: id } });
+  });
+
   it('only over a finished clean scan of the text now: never pending, failed or flagged', async () => {
     // Hidden before its scan came back, then unhidden: the pending scan is not waived.
     const pending = await hiddenByModerator('scanned later');

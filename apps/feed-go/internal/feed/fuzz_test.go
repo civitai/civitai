@@ -16,7 +16,7 @@ func FuzzParse(f *testing.F) {
 	f.Add([]byte(`{"json":{"modelId":5001,"modelVersionId":6001,"sort":"Newest","period":"AllTime","browsingLevel":31,"limit":10}}`))
 	f.Add([]byte(`{"json":{"cursor":"feed:1:2","include":["cosmetics","meta"],"excludedTagIds":[1,2]}}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		m, err := trpc.DecodeEnvelope(raw)
+		m, err := trpc.DecodeEnvelope(raw, trpc.DecodeOptions{})
 		if err != nil {
 			return
 		}
@@ -55,7 +55,7 @@ func FuzzParseInfinite(f *testing.F) {
 	f.Add([]byte(`{"json":{"username":"a_b","include":["cosmetics","profilePictures"],"cursor":"feed:1:2"}}`))
 	f.Add([]byte(`{"json":{"hatSort":"most","hatTeams":["x"]}}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		m, err := trpc.DecodeEnvelope(raw)
+		m, err := trpc.DecodeEnvelope(raw, trpc.DecodeOptions{})
 		if err != nil {
 			return
 		}

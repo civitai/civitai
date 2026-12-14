@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import JSZip from 'jszip';
 import type { Readable } from 'stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -15,15 +16,19 @@ const uploads = vi.hoisted(() => ({ stored: [] as Buffer[], aborted: 0 }));
 vi.mock('@aws-sdk/lib-storage', () => {
   const Upload = class {
     private body: Readable;
+    private aborted = false;
     constructor({ params }: { params: { Body: Readable } }) {
       this.body = params.Body;
     }
     async done() {
       const chunks: Buffer[] = [];
       for await (const chunk of this.body) chunks.push(chunk as Buffer);
+      // As lib-storage does: an aborted upload's done() rejects with its own message.
+      if (this.aborted) throw new Error('Upload aborted.');
       uploads.stored.push(Buffer.concat(chunks));
     }
     async abort() {
+      this.aborted = true;
       uploads.aborted += 1;
     }
   };
@@ -45,10 +50,15 @@ vi.mock('~/server/services/orchestrator/client', () => ({
 const getWorkflow = vi.hoisted(() => vi.fn());
 vi.mock('~/server/services/orchestrator/workflows', () => ({ getWorkflow }));
 const submitTrainingDataScanSafe = vi.hoisted(() => vi.fn(async () => true));
-vi.mock('~/server/services/training-data-scan.service', () => ({ submitTrainingDataScanSafe }));
+const resolveTrainingDataSource = vi.hoisted(() => vi.fn());
+vi.mock('~/server/services/training-data-scan.service', () => ({
+  submitTrainingDataScanSafe,
+  resolveTrainingDataSource,
+}));
+const deleteFilesForModelVersionCache = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('~/server/services/model-file.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModelFileService>()),
-  deleteFilesForModelVersionCache: async () => undefined,
+  deleteFilesForModelVersionCache,
 }));
 
 const { archiveStudioDataset, serviceRetryDelayMs } = await import(
@@ -122,6 +132,7 @@ beforeEach(() => {
   uploads.stored = [];
   uploads.aborted = 0;
   registerFileLocation.mockReset().mockResolvedValue(undefined);
+  deleteFilesForModelVersionCache.mockClear();
   getWorkflow.mockReset();
   getOrchestratorToken.mockReset().mockResolvedValue('owner-token');
   envMock.set({ ORCHESTRATOR_ACCESS_TOKEN: 'service-token' });
@@ -199,9 +210,12 @@ describe('archiveStudioDataset', () => {
 
     expect(uploads.stored).toHaveLength(0);
     expect(swaps()).toHaveLength(0);
-    expect(dbMock.dbWrite.modelFile.update.mock.calls[0][0].data.metadata).toMatchObject({
-      datasetArchive: { status: 'unavailable' },
+    expect(dbMock.dbWrite.modelFile.update.mock.calls[0][0].data).toMatchObject({
+      visibility: 'Private',
+      metadata: { datasetArchive: { status: 'unavailable' } },
     });
+    // The cached file list carries visibility too.
+    expect(deleteFilesForModelVersionCache).toHaveBeenCalledWith(70);
   });
 
   it('reads the run of a version added to a model that never came from the Studio', async () => {
@@ -240,7 +254,11 @@ describe('archiveStudioDataset', () => {
     dbMock.dbWrite.modelFile.findUnique.mockResolvedValue(
       placeholder({ datasetArchiveAttempts: 2 })
     );
-    await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'unavailable' });
+    // The cause, not the "Upload aborted." of the upload this run abandons.
+    await expect(archiveStudioDataset(7)).resolves.toMatchObject({
+      outcome: 'unavailable',
+      reason: 'failed: none of the dataset blobs could be fetched',
+    });
 
     expect(uploads.stored).toHaveLength(0);
     expect(swaps()).toHaveLength(0);
@@ -657,5 +675,265 @@ describe('archiveStudioDataset types and rates every entry', () => {
     expect(await zipNames()).toEqual(['01.png', '01.txt', '02.png', '02.txt']);
     expect(swaps()[0].data.metadata).toMatchObject({ numImages: 2, fullyRated: false });
     expect(swaps()[0].data.visibility).toBe('Private');
+  });
+});
+
+// A run trained by the in-app trainer and then published through the Studio: its dataset is the zip
+// the trainer stored, named by the step's `modelFileId`.
+describe('archiveStudioDataset for an in-app trainer run', () => {
+  const SOURCE_URL = 'https://b2.example/civitai-modelfiles/training-images/5/60TrainingData.zip';
+  const zipRun = {
+    id: 'wf-1',
+    steps: [
+      {
+        $type: 'training',
+        metadata: { modelFileId: 33 },
+        input: { trainingData: { type: 'zip', sourceUrl: 'urn:air:other:zip', count: 35 } },
+        output: { moderationStatus: 'approved' },
+      },
+    ],
+  };
+  const sourceFile = (overrides: Record<string, unknown> = {}) => ({
+    id: 33,
+    url: SOURCE_URL,
+    sizeKB: 21171,
+    type: 'Training Data',
+    dataPurged: false,
+    metadata: { numImages: 35, numCaptions: 35, trainingResults: { workflowId: 'wf-1' } },
+    modelVersion: { model: { userId: 5 } },
+    ...overrides,
+  });
+  const withSource = (source: ReturnType<typeof sourceFile>) =>
+    dbMock.dbWrite.modelFile.findUnique.mockImplementation((async ({
+      where,
+    }: {
+      where: { id: number };
+    }) => (where.id === 33 ? source : placeholder())) as never);
+
+  beforeEach(() => {
+    getWorkflow.mockResolvedValue(zipRun);
+    resolveTrainingDataSource.mockReset().mockResolvedValue('https://signed.example/zip?sig=1');
+    fetchMock.mockResolvedValue(
+      new Response('zip-bytes', { status: 200, headers: { 'content-length': '9' } })
+    );
+  });
+
+  it('stores a copy of the zip the run trained on, under the version’s own key', async () => {
+    withSource(sourceFile());
+
+    await expect(archiveStudioDataset(7)).resolves.toMatchObject({
+      outcome: 'archived',
+      items: 35,
+      skipped: 0,
+    });
+
+    expect(resolveTrainingDataSource).toHaveBeenCalledWith(33, SOURCE_URL);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://signed.example/zip?sig=1');
+    expect(uploads.stored.map(String)).toEqual(['zip-bytes']);
+    const [{ data }] = swaps();
+    expect(data.url).toMatch(/^https:\/\/storage\.example\/bucket\/training-images\/5\/.+\.zip$/);
+    expect(data.url).not.toBe(SOURCE_URL);
+    expect(data).toMatchObject({
+      exists: true,
+      virusScanResult: 'Pending',
+      metadata: {
+        numImages: 35,
+        numCaptions: 35,
+        fullyRated: false,
+        datasetArchive: {
+          status: 'archived',
+          items: 35,
+          skipped: 0,
+          sourceFileId: 33,
+          complete: false,
+        },
+      },
+    });
+  });
+
+  it.each([
+    ['another user’s', sourceFile({ modelVersion: { model: { userId: 6 } } })],
+    ['another run’s', sourceFile({ metadata: { trainingResults: { workflowId: 'wf-2' } } })],
+    ['a purged', sourceFile({ dataPurged: true })],
+    ['an owner-deleted', sourceFile({ deletedAt: new Date() })],
+    ['an empty', sourceFile({ sizeKB: 0 })],
+    ['a non-dataset', sourceFile({ type: 'Model' })],
+    [
+      'a weights-locked version’s',
+      sourceFile({
+        modelVersion: { flags: ModelVersionFlag.WeightsLocked, model: { userId: 5 } },
+      }),
+    ],
+  ])('copies nothing from %s file', async (_, source) => {
+    withSource(source);
+
+    await expect(archiveStudioDataset(7)).resolves.toMatchObject({
+      outcome: 'unavailable',
+      reason: 'run has no blob dataset',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(uploads.stored).toHaveLength(0);
+    expect(swaps()).toHaveLength(0);
+  });
+
+  describe('with a fully rated source zip, shared by the owner', () => {
+    const rated = () =>
+      sourceFile({
+        metadata: {
+          numImages: 35,
+          numCaptions: 35,
+          nsfwLevel: 28,
+          fullyRated: true,
+          trainingResults: { workflowId: 'wf-1' },
+        },
+      });
+    beforeEach(() => {
+      lockedRow({ ownRights: true, shareDataset: true });
+    });
+
+    it('carries the source rating and is shareable', async () => {
+      withSource(rated());
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      const [{ data }] = swaps();
+      expect(data.visibility).toBe('Public');
+      expect(data.metadata).toMatchObject({
+        nsfwLevel: 28,
+        fullyRated: true,
+        datasetArchive: { complete: true },
+      });
+    });
+
+    it('is never shareable when the source version is restricted', async () => {
+      restriction.on = true;
+      withSource(rated());
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      const [{ data }] = swaps();
+      expect(data.visibility).toBe('Private');
+      expect(data.metadata).toMatchObject({ datasetArchive: { complete: false } });
+    });
+
+    it('is not shareable when the run is not approved', async () => {
+      withSource(rated());
+      getWorkflow.mockResolvedValue({
+        ...zipRun,
+        steps: [{ ...zipRun.steps[0], output: { moderationStatus: 'underReview' } }],
+      });
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      expect(swaps()[0].data.visibility).toBe('Private');
+    });
+  });
+
+  describe('found by the run it records', () => {
+    const byRun = (source: ReturnType<typeof sourceFile>) => {
+      withSource(source);
+      dbMock.dbRead.modelVersion.findMany.mockResolvedValue([{ id: 60 }, { id: 80 }]);
+      dbMock.dbWrite.modelFile.findMany.mockResolvedValue([source]);
+    };
+    beforeEach(() => {
+      dbMock.dbRead.modelVersion.findMany.mockReset();
+      dbMock.dbWrite.modelFile.findMany.mockReset();
+    });
+
+    it('copies the zip once the workflow is gone, never shareable', async () => {
+      byRun(
+        sourceFile({
+          metadata: { numImages: 35, fullyRated: true, trainingResults: { workflowId: 'wf-1' } },
+        })
+      );
+      lockedRow({ ownRights: true, shareDataset: true });
+      getWorkflow.mockRejectedValue(new TRPCError({ code: 'NOT_FOUND' }));
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      expect(dbMock.dbRead.modelVersion.findMany.mock.calls[0][0]).toMatchObject({
+        where: { model: { userId: 5 } },
+      });
+      expect(dbMock.dbWrite.modelFile.findMany.mock.calls[0][0]).toMatchObject({
+        where: {
+          modelVersionId: { in: [60, 80] },
+          type: 'Training Data',
+          deletedAt: null,
+          metadata: { path: ['trainingResults', 'workflowId'], equals: 'wf-1' },
+        },
+      });
+      expect(uploads.stored.map(String)).toEqual(['zip-bytes']);
+      const [{ data }] = swaps();
+      expect(data.visibility).toBe('Private');
+      expect(data.metadata).toMatchObject({
+        datasetArchive: { status: 'archived', sourceFileId: 33, complete: false },
+      });
+    });
+
+    it('copies it for a closed owner whose run the service token cannot find', async () => {
+      byRun(sourceFile());
+      dbMock.dbWrite.modelFile.findUnique.mockImplementation((async ({
+        where,
+      }: {
+        where: { id: number };
+      }) =>
+        where.id === 33
+          ? sourceFile()
+          : placeholder({}, { bannedAt: new Date(), deletedAt: null })) as never);
+      getWorkflow.mockRejectedValue(new TRPCError({ code: 'NOT_FOUND' }));
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+    });
+
+    it('copies it when the live run’s step names a file that records another run', async () => {
+      byRun(sourceFile());
+      dbMock.dbWrite.modelFile.findUnique.mockImplementation((async ({
+        where,
+      }: {
+        where: { id: number };
+      }) =>
+        where.id === 33
+          ? sourceFile({ metadata: { trainingResults: { workflowId: 'wf-2' } } })
+          : placeholder()) as never);
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      expect(swaps()[0].data.metadata).toMatchObject({ datasetArchive: { sourceFileId: 33 } });
+    });
+
+    it('skips another version’s Studio dataset row that records the same run', async () => {
+      byRun(sourceFile());
+      dbMock.dbWrite.modelFile.findMany.mockResolvedValue([
+        sourceFile({
+          id: 20,
+          metadata: {
+            selectedEpochUrl: 'https://orch.example/v2/consumer/blobs/E.safetensors',
+            trainingResults: { workflowId: 'wf-1' },
+          },
+        }),
+        sourceFile(),
+      ]);
+      getWorkflow.mockRejectedValue(new TRPCError({ code: 'NOT_FOUND' }));
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'archived' });
+      expect(swaps()[0].data.metadata).toMatchObject({ datasetArchive: { sourceFileId: 33 } });
+    });
+
+    it.each([
+      ['the run does not own', sourceFile({ modelVersion: { model: { userId: 6 } } })],
+      ['the owner deleted', sourceFile({ deletedAt: new Date() })],
+    ])('still copies nothing %s', async (_, source) => {
+      byRun(source);
+      getWorkflow.mockRejectedValue(new TRPCError({ code: 'NOT_FOUND' }));
+
+      await expect(archiveStudioDataset(7)).resolves.toMatchObject({
+        outcome: 'unavailable',
+        reason: 'workflow no longer exists',
+      });
+      expect(uploads.stored).toHaveLength(0);
+    });
+  });
+
+  it('retries, rather than giving up, when the zip cannot be read', async () => {
+    withSource(sourceFile());
+    fetchMock.mockResolvedValue(new Response('', { status: 503 }));
+
+    await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'retry', attempts: 1 });
+    expect(swaps()).toHaveLength(0);
   });
 });

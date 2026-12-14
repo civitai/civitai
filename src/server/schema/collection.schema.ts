@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { constants } from '~/server/common/constants';
-import { CollectionReviewSort, CollectionSort } from '~/server/common/enums';
+import { CollectionItemSort, CollectionReviewSort, CollectionSort } from '~/server/common/enums';
 import {
   baseQuerySchema,
   infiniteQuerySchema,
@@ -321,6 +321,7 @@ export const getAllCollectionItemsSchema = baseQuerySchema.extend({
   // the job will not pick them up again.
   awaitingHumanReview: z.boolean().optional(),
   reviewSort: z.enum(CollectionReviewSort).optional(),
+  sort: z.enum(CollectionItemSort).optional(),
   collectionTagId: z.number().optional(),
 });
 
@@ -380,7 +381,7 @@ export const removeCollectionItemInput = z
     collectionId: z.coerce.number(),
     itemId: z.coerce.number().optional(),
     // Several items of one type at once (a folder's "move"). Each is checked as a single remove.
-    itemIds: z.array(z.coerce.number()).min(1).max(100).optional(),
+    itemIds: z.array(z.coerce.number()).min(1).max(BULK_SAVE_MAX_ITEMS).optional(),
     // Names the entity `itemId` refers to; read only when the collection itself has no type.
     type: z.enum(CollectionType).optional(),
   })

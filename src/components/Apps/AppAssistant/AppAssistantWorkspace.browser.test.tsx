@@ -2504,16 +2504,20 @@ describe('AppAssistantWorkspace tool gate', () => {
     await mount();
     expect(Object.keys(m.chat!.tools).sort()).toEqual([
       'app_activity',
+      'capture_app_screenshots',
       'create_app',
       'generate_app_cover',
       'get_review_feedback',
       'get_user_feedback',
+      'publish_app_source',
       'report_ready',
+      'set_app_icon',
       'set_checklist',
       'set_feedback_status',
       'start_preview',
       'stop_preview',
       'submit_for_review',
+      'update_listing_text',
       'use_open_app',
     ]);
     expect(m.chat!.beforeToolCall!('report_ready', {}, conv)).toHaveProperty('refuse');
@@ -3163,16 +3167,20 @@ describe('AppAssistantWorkspace preview on the server runner', () => {
     // The runner's host tools (its `RUNNER_PAGE_TOOLS`), the feedback tools' cards included.
     expect(Object.keys(m.chat!.tools).sort()).toEqual([
       'app_activity',
+      'capture_app_screenshots',
       'create_app',
       'generate_app_cover',
       'get_review_feedback',
       'get_user_feedback',
+      'publish_app_source',
       'report_ready',
+      'set_app_icon',
       'set_checklist',
       'set_feedback_status',
       'start_preview',
       'stop_preview',
       'submit_for_review',
+      'update_listing_text',
       'use_open_app',
     ]);
   });

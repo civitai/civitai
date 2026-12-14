@@ -1,0 +1,77 @@
+{
+  "name": "cached-goal-shown",
+  "now": "2026-12-04T10:00:00.000Z",
+  "viewer": {
+    "id": 7001
+  },
+  "request": {
+    "input": "{\"json\":{\"id\":501,\"authed\":true}}"
+  },
+  "redis": {
+    "packed:caches:model-version-public-donation-goals:501": {
+      "value": {
+        "modelVersionId": 501,
+        "goal": {
+          "id": 801,
+          "goalAmount": 5000,
+          "title": "Train the next version",
+          "active": true,
+          "userId": 9101,
+          "createdAt": {
+            "$date": "2026-11-21T08:30:00.000Z"
+          },
+          "description": "GPU hours",
+          "total": 1250
+        },
+        "cachedAt": {
+          "$date": "2026-12-04T09:30:00.000Z"
+        }
+      },
+      "packed": "3gADrm1vZGVsVmVyc2lvbklkzQH1pGdvYWzeAAiiaWTNAyGqZ29hbEFtb3VudM0TiKV0aXRsZbZUcmFpbiB0aGUgbmV4dCB2ZXJzaW9upmFjdGl2ZcOmdXNlcklkzSONqWNyZWF0ZWRBdNb/awFWiKtkZXNjcmlwdGlvbqlHUFUgaG91cnOldG90YWzNBOKoY2FjaGVkQXTW/2sSiBg="
+    },
+    "packed:caches:paid-access:ModelVersion:501": {
+      "value": {
+        "entityId": 501,
+        "ownerId": 9101,
+        "endsAtMs": 1796860800000,
+        "timeframeDays": 14,
+        "terms": {
+          "download": {
+            "price": 500
+          }
+        },
+        "sales": [],
+        "cachedAt": {
+          "$date": "2026-12-04T09:30:00.000Z"
+        }
+      },
+      "packed": "3gAHqGVudGl0eUlkzQH1p293bmVySWTNI42oZW5kc0F0TXPLQnol0/7AAACtdGltZWZyYW1lRGF5cw6ldGVybXPeAAGoZG93bmxvYWTeAAGlcHJpY2XNAfSlc2FsZXOQqGNhY2hlZEF01v9rEogY"
+    }
+  },
+  "rows": {
+    "visibility": {
+      "id": 501,
+      "status": "Published",
+      "publishedAt": "2026-11-20T00:00:00.000Z",
+      "availability": "EarlyAccess",
+      "model": {
+        "userId": 9101,
+        "status": "Published",
+        "availability": "Public",
+        "poi": false
+      }
+    },
+    "paidAccess": [],
+    "users": [
+      {
+        "id": 9101,
+        "settings": null
+      }
+    ]
+  },
+  "expect": {
+    "statements": [],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"id\":801,\"goalAmount\":5000,\"title\":\"Train the next version\",\"active\":true,\"userId\":9101,\"createdAt\":\"2026-11-21T08:30:00.000Z\",\"description\":\"GPU hours\",\"total\":1250},\"meta\":{\"values\":{\"createdAt\":[\"Date\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"id\\\":1,\\\"goalAmount\\\":2,\\\"title\\\":3,\\\"active\\\":4,\\\"userId\\\":5,\\\"createdAt\\\":6,\\\"description\\\":7,\\\"total\\\":8},801,5000,\\\"Train the next version\\\",true,9101,[\\\"Date\\\",\\\"2026-11-21T08:30:00.000Z\\\"],\\\"GPU hours\\\",1250]\"}}"
+  }
+}

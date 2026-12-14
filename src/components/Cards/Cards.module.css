@@ -132,6 +132,12 @@
   box-shadow: 0 -2px 6px 1px rgba(0, 0, 0, 0.16);
 }
 
+/* The 28px badge overhangs the 24px pill instead of growing the row: a name with a badge sits
+   level with one without. */
+.creatorBadge {
+  margin-block: -2px;
+}
+
 .reactions {
   border-radius: var(--mantine-radius-sm);
   height: 28px;

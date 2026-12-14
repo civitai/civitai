@@ -13,7 +13,8 @@
   } from '@tabler/icons-svelte';
   import { kohyaBound, KOHYA_BOUNDS, KOHYA_OPTIMIZERS, KOHYA_SCHEDULERS, kohyaFieldSupported } from '$lib/data/kohya';
   import { buzzMode } from '$lib/buzz-mode.svelte';
-  import { nonBlueSpend } from '$lib/buzz-balance.svelte';
+  import { nonBlueSpend, priceSplit, runSplits } from '$lib/buzz-balance.svelte';
+  import BuzzAmount from '$lib/components/BuzzAmount.svelte';
   import { FILES_PROCESSING_MESSAGE, FilesProcessingError } from '$lib/files-processing';
   import { holdsStart, readinessMessage, type ReadinessView } from './uploadReadiness';
   import { MatureRepriceError } from '$lib/mature-charge';
@@ -25,6 +26,7 @@
   import HelpTip, { TAP_TARGET } from '$lib/components/HelpTip.svelte';
   import { etaRangeLabel, trainingEtaRange } from '$lib/eta';
   import { backend, hostConfig, hostLink, portalProps } from '$lib/host';
+  import { datasetSizeProblem, untrainableTypesProblem } from '$lib/submit-limits';
   import {
     AI_TOOLKIT_OPTION_FIELDS,
     parseAiToolkitOptions,
@@ -103,6 +105,7 @@
     imageCount,
     repeated,
     trainsPairs = false,
+    untrainableFiles = [],
     matureCount: scannedMature,
     matureRatings = [],
     readiness = { kind: 'off' },
@@ -133,6 +136,8 @@
     repeated?: { images: number; extra: number; max: number };
     /** An edit LoRA: `imageCount` counts before/after pairs, which the copy names as such. */
     trainsPairs?: boolean;
+    /** Dataset blobs of a file type the orchestrator refuses to train on. */
+    untrainableFiles?: string[];
     /** Trainable images whose upload scan rated them mature (R and up). */
     matureCount: number;
     /** `matureCount` by rating, when the upload scan's ratings account for it. */
@@ -171,6 +176,10 @@
   const trainingDisabled = $derived(serviceStatus.value?.available === false);
   // A run on a model that went down after it was picked (a stale tab, a restored draft).
   const blockedMessage = $derived(blockedSelectionMessage(selection.runs, serviceStatus.value));
+  const sizeProblem = $derived(
+    datasetSizeProblem(imageCount, { pairs: trainsPairs, repeats: !!repeated })
+  );
+  const typeProblem = $derived(untrainableTypesProblem(untrainableFiles));
 
   // Green (membership) Buzz can't pay for NSFW training, so spending it requires an explicit attestation.
   let attestSfw = $state(false);
@@ -323,6 +332,14 @@
   });
   const total = $derived(runTotal);
   const spend = $derived(nonBlueSpend(total, buzzMode.value, { mature }));
+  const totalSplit = $derived(total == null ? null : priceSplit(total, buzzMode.value, { mature }));
+  const runSplitList = $derived(
+    runSplits(
+      selection.runs.map((_, i) => runCostAt(i)),
+      buzzMode.value,
+      { mature }
+    )
+  );
   const runCostLabel = (i: number) => {
     const cost = runCostAt(i);
     return cost == null ? null : cost.toLocaleString();
@@ -579,6 +596,8 @@
     starting ||
       trainingDisabled ||
       !!blockedMessage ||
+      !!sizeProblem ||
+      !!typeProblem ||
       total == null ||
       (needsAttestation && !attestSfw) ||
       !!imagesProblem ||
@@ -1107,7 +1126,12 @@
       <div class="flex justify-between gap-2.5 border-b border-dark-4 py-2 text-sm">
         <span class="truncate text-dark-2">{multi ? `Run ${i + 1} · ` : ''}{runCard(run).name}</span>
         <span class="font-semibold text-dark-0">
-          {#if costLabel}<IconBoltFilled size={13} stroke={2} class="mb-px inline" /> {costLabel}
+          {#if costLabel && totalSplit?.blue}<BuzzAmount
+              amount={runCostAt(i) ?? 0}
+              split={runSplitList[i]}
+              size={13}
+            />
+          {:else if costLabel}<IconBoltFilled size={13} stroke={2} class="mb-px inline" /> {costLabel}
           {:else if quoting}<span class="font-mono text-xs text-dark-2">pricing…</span>
           {:else if quoteFailed(i)}
             <button
@@ -1124,7 +1148,7 @@
     <div class="mt-2 flex items-baseline justify-between border-t border-dark-4 pt-3.5">
       <span class="text-sm text-dark-2">Total</span>
       <span class="font-mono text-2xl font-bold text-buzz">
-        {#if total == null}—{:else}<IconBoltFilled size={20} stroke={2} class="mb-0.5 inline" /> {total.toLocaleString()}{/if}
+        {#if total == null}—{:else if totalSplit?.blue}<BuzzAmount amount={total} split={totalSplit} size={20} />{:else}<IconBoltFilled size={20} stroke={2} class="mb-0.5 inline" /> {total.toLocaleString()}{/if}
       </span>
     </div>
     <div class="mt-1 text-right font-mono text-xs text-dark-2">
@@ -1221,7 +1245,11 @@
       {#if starting}
         <IconBoltFilled size={16} stroke={2} class="mr-1 inline" /> Starting…
       {:else}
-        <IconBoltFilled size={16} stroke={2} class="mr-1 inline" />
+        <IconBoltFilled
+          size={16}
+          stroke={2}
+          class="mr-1 inline {totalSplit?.blue && !totalSplit.rest ? 'text-blue-400' : ''}"
+        />
         {multi ? `Start ${selection.runs.length} runs` : 'Start training'}
       {/if}
     </Button>
@@ -1231,6 +1259,15 @@
       </p>
     {:else if blockedMessage}
       <p class="mt-2 text-center font-mono text-xs text-buzz">{blockedMessage}</p>
+    {:else if sizeProblem}
+      <p class="mt-2 text-center font-mono text-xs text-buzz">{sizeProblem}</p>
+    {:else if typeProblem}
+      <div class="mt-2 flex flex-col items-center gap-2">
+        <p class="text-center font-mono text-xs text-buzz">{typeProblem}</p>
+        <Button variant="outline" size="sm" onclick={() => onRemoveFiles(untrainableFiles)}>
+          Remove {untrainableFiles.length === 1 ? 'it' : 'them'}
+        </Button>
+      </div>
     {:else if readinessNote}
       <div class="mt-2 flex flex-col items-center gap-2">
         <p class="text-center font-mono text-xs text-dark-2">{readinessNote}</p>

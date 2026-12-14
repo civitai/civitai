@@ -5,7 +5,11 @@ import * as z from 'zod';
 import { constants } from '~/server/common/constants';
 import { runImageSearch } from '~/server/services/image-search.service';
 import { getPostDetail } from '~/server/services/post.service';
-import { MixedAuthEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
+import {
+  MixedAuthEndpoint,
+  handleEndpointError,
+  sendRestRateLimited,
+} from '~/server/utils/endpoint-helpers';
 import { checkPublicApiRateLimit } from '~/server/utils/public-api-rate-limit';
 import { isStatementTimeout } from '~/server/utils/statement-timeout';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
@@ -52,11 +56,12 @@ async function handler(
   user: Session['user'] | undefined
 ) {
   const rateLimit = await checkPublicApiRateLimit({ req, family: 'posts', userId: user?.id });
-  if (!rateLimit.allowed) {
-    res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
-    res.setHeader('Cache-Control', 'no-store');
-    return res.status(429).json({ error: 'Rate limit exceeded, please retry shortly.' });
-  }
+  if (!rateLimit.allowed)
+    return sendRestRateLimited(
+      res,
+      'Rate limit exceeded, please retry shortly.',
+      rateLimit.rateLimit
+    );
 
   const parsedParams = schema.safeParse(req.query);
   if (!parsedParams.success)

@@ -1,13 +1,15 @@
 import type {
-  ComfyMingDesignCreateImageGenInput,
-  ComfyMingDesignEditImageGenInput,
+  ComfyMingDesignCreateImageGenInputWritable,
+  ComfyMingDesignEditImageGenInputWritable,
   ComfyImageGenInput,
-  ImageGenStepTemplate,
+  ImageGenStepTemplateWritable,
 } from '@civitai/orchestration-client';
 import type { MingResolution } from '~/shared/constants/ming.constants';
 import { removeEmpty } from '~/utils/object-helpers';
 
-type MingInput = ComfyMingDesignCreateImageGenInput | ComfyMingDesignEditImageGenInput;
+type MingInput =
+  | ComfyMingDesignCreateImageGenInputWritable
+  | ComfyMingDesignEditImageGenInputWritable;
 
 export type MingRequestData = {
   workflow?: string;
@@ -26,7 +28,7 @@ export type MingRequestData = {
 export function buildMingStep(
   data: MingRequestData,
   options?: { loras?: Record<string, number>; diffusionModel?: string }
-): ImageGenStepTemplate {
+): ImageGenStepTemplateWritable {
   const common = {
     engine: 'comfy',
     ecosystem: 'ming',
@@ -56,9 +58,7 @@ export function buildMingStep(
       sampler: 'lcm',
       images: data.images.map((image) => image.url),
       resolution: data.resolution === '2K' ? 2048 : 1024,
-      // `width`/`height` are `readonly` on the edit input: the route derives them from the first
-      // reference image's aspect ratio, so the cast is asserting we deliberately send neither.
-    } as ComfyMingDesignEditImageGenInput;
+    };
   } else {
     if (data.workflow !== 'txt2img') throw new Error('Unsupported Ming Image workflow.');
     if (!data.aspectRatio) throw new Error('Aspect ratio is required for Ming Image generation.');

@@ -111,7 +111,9 @@ import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
 import { SmartCreatorCard } from '~/components/CreatorCard/CreatorCard';
 import { ListingForkAttribution } from '~/components/Apps/ListingForkAttribution';
 import { ListingForksSection } from '~/components/Apps/ListingForksSection';
+import { ListingReleaseNotesSection } from '~/components/Apps/ListingReleaseNotesSection';
 import { ListingForkButton } from '~/components/Apps/ForkAppAction';
+import { WorkOnAppButton, useWorkGate, useWorkTarget } from '~/components/Apps/WorkOnAppAction';
 import { IconBadge } from '~/components/IconBadge/IconBadge';
 import { StatHoverCard } from '~/components/Stats/StatHoverCard';
 import {
@@ -1149,7 +1151,7 @@ export function AppListingDetailBody({
       : null;
   // One `detail_view` per mount (acquisition funnel). Never in the moderator preview.
   useAppStoreDetailView(detail.id, !preview);
-  const visibilityBadge = visibilityBadgeFor(detail.restrictedAudience);
+  const visibilityBadge = visibilityBadgeFor(detail.restrictedAudience, detail.kind);
   const categoryHref = appsStoreCategoryHref(detail.category);
 
   // REVIEW ENTRY POINTS: the `⋮` item, the Reviews-heading button and the empty-state
@@ -1390,9 +1392,10 @@ export function AppListingDetailBody({
                       detail.kind === 'offsite' ? appVisitHref(detail.id, 'detail') : null
                     }
                   />
-                  {/* FORKABLE APPS — "Fork", for a viewer with App Assistant and the rollout
-                      flag, on a forkable, publicly visible on-site app. Renders nothing else. */}
-                  <ListingForkButton listing={detail} />
+                  {/* "Work on this app" for the app's team, in place of Fork; "Fork" for
+                      everyone else with App Assistant and its flag, on a forkable, publicly
+                      visible on-site app. */}
+                  <ListingTeamOrForkButton listing={detail} />
                 </Card.Section>
               </Card>
             )}
@@ -1484,6 +1487,10 @@ export function AppListingDetailBody({
             )}
 
             <ScreenshotGallery screenshots={detail.screenshots} name={detail.name} />
+
+            {/* "What's new": approved versions' release notes. Live surface only; renders nothing
+                while the server's `app-release-notes` flag is off. */}
+            {!preview && <ListingReleaseNotesSection slug={detail.slug} />}
 
             {/* "N forks" + the published forks. Live surface only (a preview's `detail.id` is not
                 guaranteed to be a listing id), and the section gates itself on the fork rollout
@@ -1698,4 +1705,21 @@ export function AppListingDetailBody({
       )}
     </Stack>
   );
+}
+
+/**
+ * The action card's second button: "Work on this app" when the viewer is on the app's team (the
+ * server's `getWorkTarget` answers them), otherwise Fork. The target is read only for a viewer
+ * with App Assistant and the `app-blocks-work-on-app` flag, and only for an on-site listing.
+ */
+function ListingTeamOrForkButton({ listing }: { listing: ListingDetail }) {
+  const workOffered = useWorkGate() && listing.kind === 'onsite';
+  if (!workOffered) return <ListingForkButton listing={listing} />;
+  return <ListingTeamOrForkButtonBody listing={listing} />;
+}
+
+function ListingTeamOrForkButtonBody({ listing }: { listing: ListingDetail }) {
+  const target = useWorkTarget({ listingId: listing.id }, true);
+  if (target) return <WorkOnAppButton slug={listing.slug} />;
+  return <ListingForkButton listing={listing} />;
 }

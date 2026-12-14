@@ -1,5 +1,5 @@
 import { Parser } from 'htmlparser2';
-import { namesBodyMedia } from '~/server/utils/article-body-media';
+import { namesBodyMedia, servedMediumKey } from '~/server/utils/article-body-media';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import {
   WITHHELD_HREF_ATTRIBUTE,
@@ -15,7 +15,7 @@ const placeholder = (ref: number) =>
   `<span data-type="${WITHHELD_MEDIA_TYPE}" data-id="${ref}"></span>`;
 
 type Slice = { start: number; end: number };
-type MediaSlice = Slice & { src: string };
+type MediaSlice = Slice & { src: string; tag: string };
 
 type LinkSlice = Slice & { href: string | undefined; ref: string | undefined };
 
@@ -67,7 +67,13 @@ function mediaSlices(html: string): MediaSlice[] {
       onclosetag(name) {
         if (name !== 'img' && name !== 'edge-media') return;
         const node = open.pop();
-        if (node) slices.push({ start: node.start, end: parser.endIndex + 1, src: node.src });
+        if (node)
+          slices.push({
+            start: node.start,
+            end: parser.endIndex + 1,
+            src: node.src,
+            tag: node.tag,
+          });
       },
     },
     { lowerCaseTags: true, recognizeSelfClosing: true }
@@ -187,8 +193,9 @@ export function restoreWithheldMedia(
 }
 
 /**
- * The saved body, with each stored medium in `hiddenKeys` that it no longer names put back at the
- * end: a save from anywhere but the edit form cannot remove an image its saver may not see.
+ * The saved body, with each stored medium naming one of `hiddenKeys` put back at the end unless the
+ * body still holds it: a save from anywhere but the edit form cannot remove an image its saver may
+ * not see.
  */
 export function keepWithheldMedia(
   html: string,
@@ -197,8 +204,27 @@ export function keepWithheldMedia(
 ) {
   const keys = [...hiddenKeys].filter(Boolean).map((key) => key.toLowerCase());
   if (!storedHtml || !keys.length) return html;
-  const saved = mediaSlices(html);
-  const gone = keys.filter((key) => !saved.some((medium) => namesBodyMedia(medium.src, [key])));
-  const missing = mediaSlices(storedHtml).filter((medium) => namesBodyMedia(medium.src, gone));
+  return appendStoredMedia(html, storedHtml, (src) => namesBodyMedia(src, keys));
+}
+
+/**
+ * The saved body with each stored medium (`img` or `edge-media`) `put` picks put back at the end,
+ * unless the saved body already holds one of the same tag showing the same image
+ * (`servedMediumKey`), or with the same source when that names none.
+ */
+export function appendStoredMedia(
+  html: string,
+  storedHtml: string | null | undefined,
+  put: (src: string, tag: string) => boolean
+) {
+  if (!storedHtml) return html;
+  const identity = ({ tag, src }: MediaSlice) => {
+    const key = servedMediumKey(tag, src);
+    return `${tag} ${key ?? `src:${src}`}`;
+  };
+  const present = new Set(mediaSlices(html).map(identity));
+  const missing = mediaSlices(storedHtml).filter(
+    (medium) => !present.has(identity(medium)) && put(medium.src, medium.tag)
+  );
   return html + missing.map((medium) => storedHtml.slice(medium.start, medium.end)).join('');
 }

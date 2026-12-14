@@ -393,3 +393,39 @@ describe.each(FLOAT_VIEWS)('a floated article image in %s', (_label, image, view
     expect(firstTextChar(NEXT).top).toBeGreaterThanOrEqual(img.bottom);
   });
 });
+
+describe('a hidden image with no known size', () => {
+  it('keeps the guard overlay inside a sized box instead of over the text', async () => {
+    await renderAtViewport(
+      <div data-column style={{ width: COLUMN }}>
+        <RenderRichText
+          content={{
+            type: 'doc',
+            content: [media('11111111-1111-4111-8111-111111111111'), paragraph('2nd place winner')],
+          }}
+          // An unlinked image under a level the signed-out viewer is not shown (R).
+          imageGuard={{ images: [], nsfwLevel: 4 }}
+        />
+      </div>,
+      DESKTOP
+    );
+    const label = await expect
+      .poll(() =>
+        [...document.querySelectorAll('p')].find((e) => /rated/.test(e.textContent ?? ''))
+      )
+      .toBeTruthy()
+      .then(
+        () => [...document.querySelectorAll('p')].find((e) => /rated/.test(e.textContent ?? ''))!
+      );
+
+    const frame = document.querySelector('[class*="placeholder"]')!.parentElement as HTMLElement;
+    const frameBox = box(frame);
+    expect(frameBox.width).toBeGreaterThan(100);
+    expect(frameBox.height).toBeGreaterThan(50);
+    // The overlay sits within the image box, and the text after it starts below the box.
+    const labelBox = box(label);
+    expect(labelBox.top).toBeGreaterThanOrEqual(frameBox.top);
+    expect(labelBox.bottom).toBeLessThanOrEqual(frameBox.bottom);
+    expect(firstCharBox('2nd place winner').top).toBeGreaterThanOrEqual(frameBox.bottom - 1);
+  });
+});

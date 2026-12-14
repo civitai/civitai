@@ -55,10 +55,8 @@ vi.mock('~/server/services/resourceReview.visibility', async (importOriginal) =>
 import { deletePost } from '../post.service';
 import { userImageVideoCountCaches } from '~/server/redis/caches';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
-import { REDIS_SYS_KEYS } from '~/server/redis/client';
 import { imagesMetricsSearchIndex } from '~/server/search-index';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 const POST_ID = 500;
 const POSTER_ID = 3307;
@@ -114,14 +112,6 @@ const deindexed = () =>
         .map((item) => item.id)
     ),
   ].sort((a, b) => a - b);
-
-/** The images whose existence cache was set to gone. */
-const existenceBusted = () =>
-  vi
-    .mocked(redisMock.sysRedis.packed.set)
-    .mock.calls.map(([key]) => String(key))
-    .filter((key) => key.startsWith(`${REDIS_SYS_KEYS.CACHES.IMAGE_EXISTS}:`))
-    .map((key) => Number(key.split(':').pop()));
 
 const callContaining = (needle: string) =>
   dbMock.dbWrite.$queryRaw.mock.calls.find(([strings]: [string[]]) =>
@@ -195,7 +185,6 @@ describe('deletePost orphan de-indexing', () => {
     // Removals only, not just the ids: `Update` never revisits an orphan (the index build requires
     // `postId IS NOT NULL`), so that slip reproduces the original bug verbatim.
     expect(deindexed()).toEqual([OWNER_IMAGE.id, FOREIGN_IMAGE.id, KEPT.id]);
-    expect(existenceBusted()).toEqual([OWNER_IMAGE.id]);
   });
 
   // Orphaned images leave the count too: a NULL `postId` fails the count query's `NOT IN`.

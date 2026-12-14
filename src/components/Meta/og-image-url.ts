@@ -30,7 +30,8 @@ export function modelOgEndpoint(model: {
   const version = model.modelVersions.find((v) => v.status === ModelStatus.Published);
   // Saving the .com face or a cover changes what the card draws, and bumps `updatedAt`.
   const edited = model.updatedAt ? `&u=${new Date(model.updatedAt).getTime()}` : '';
-  // Mature cards vary by host (`servedModelFace`); `m` keeps them off URLs cached before that.
-  const mature = model.nsfw ? '&m=1' : '';
+  // Mature cards vary by host (`servedModelFace`). Bump `m` whenever the title a mature card draws
+  // changes, so a card cached under the old title is not reused.
+  const mature = model.nsfw ? '&m=2' : '';
   return `/api/og?type=model&id=${model.id}${version ? `&mv=${version.id}` : ''}${edited}${mature}`;
 }

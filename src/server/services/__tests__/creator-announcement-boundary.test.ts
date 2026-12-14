@@ -199,6 +199,50 @@ describe('creator announcement service pins the author and the surface', () => {
   });
 });
 
+// banned-profile policy: see hideForBannedOwner in src/shared/utils/banned-profile.ts (#11725).
+describe("a banned author's announcements", () => {
+  const whereFor = async (viewer: { viewerId?: number; asModerator?: boolean }) => {
+    await getCreatorAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: AUTHOR,
+      ...viewer,
+    });
+    return dbMock.dbRead.announcement.findMany.mock.calls.at(-1)![0]!.where as {
+      user?: unknown;
+    };
+  };
+
+  it('are withheld from a visitor', async () => {
+    expect((await whereFor({})).user).toEqual({ bannedAt: null });
+    expect((await whereFor({ viewerId: AUTHOR + 1 })).user).toEqual({ bannedAt: null });
+  });
+
+  it("are left out of a follower's feed", async () => {
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: AUTHOR + 1 });
+    const where = dbMock.dbRead.announcement.findMany.mock.calls.at(-1)![0]!.where as {
+      user: { bannedAt?: unknown };
+    };
+    expect(where.user.bannedAt).toBeNull();
+  });
+
+  it("narrow a visitor's read by the author's ban and nothing else, so an unbanned author's show", async () => {
+    // Each read stamps `startsAt.lte` with its own now; freeze it so the two compare equal.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { user, ...visitor } = await whereFor({ viewerId: AUTHOR + 1 });
+      expect(user).toEqual({ bannedAt: null });
+      expect(visitor).toEqual(await whereFor({ viewerId: AUTHOR + 1, asModerator: true }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still reach the author and a moderator', async () => {
+    expect((await whereFor({ viewerId: AUTHOR })).user).toBeUndefined();
+    expect((await whereFor({ viewerId: AUTHOR + 1, asModerator: true })).user).toBeUndefined();
+  });
+});
+
 describe('the allowance gates a notifying announcement and not a profile-only one', () => {
   it('rejects a new announcement when the score floor is not met', async () => {
     vi.mocked(getAnnouncementAllowance).mockResolvedValueOnce({
@@ -1357,5 +1401,60 @@ describe('announcement cover fields and scan state', () => {
       expect(cover).not.toHaveProperty('ingestion');
       expect(cover).not.toHaveProperty('blockedFor');
     }
+  });
+});
+
+// civitai/civitai#11411: a save hands the cover back as the read DTO does.
+describe("a saved announcement's cover", () => {
+  const MODERATOR = 7;
+  const saved = async (
+    needsReview: string,
+    viewer: { userId: number; asOwner?: boolean; asModerator?: boolean }
+  ) => {
+    tx.announcement.create.mockResolvedValue({
+      id: 55,
+      cover: { id: 3, url: 'c', userId: AUTHOR, nsfwLevel: 1, blockedFor: null, needsReview },
+    });
+    return (await upsertCreatorAnnouncement({ ...validInput, ...viewer })).cover;
+  };
+
+  it('reaches its author on a session only as the owner-visible state', async () => {
+    expect(await saved('csam', { userId: AUTHOR, asOwner: true })).toMatchObject({
+      url: 'c',
+      needsReview: 'review',
+    });
+  });
+
+  it('is withheld from its author on a scoped key or app token while held', async () => {
+    expect(await saved('csam', { userId: AUTHOR })).toBeNull();
+  });
+
+  it('reaches a moderator under a minor hold, raw, and never under a csam hold', async () => {
+    const asModerator = { userId: MODERATOR, asModerator: true };
+    expect(await saved('minor', asModerator)).toMatchObject({ url: 'c', needsReview: 'minor' });
+    expect(await saved('csam', asModerator)).toBeNull();
+  });
+
+  it("refuses a moderator another user's image under a csam hold as their cover", async () => {
+    vi.mocked(resolveCoverImageId).mockImplementationOnce(
+      async ({ coverImage, assertOwnership }) => {
+        await assertOwnership!((coverImage as { id: number }).id);
+        return (coverImage as { id: number }).id;
+      }
+    );
+    dbMock.dbRead.image.findUnique.mockResolvedValue({
+      userId: AUTHOR,
+      needsReview: 'csam',
+    } as never);
+    await expect(
+      upsertCreatorAnnouncement({
+        ...validInput,
+        coverImage: { id: 3 } as never,
+        userId: MODERATOR,
+        isModerator: true,
+        asModerator: true,
+      })
+    ).rejects.toThrow('Invalid cover image');
+    expect(tx.announcement.create).not.toHaveBeenCalled();
   });
 });

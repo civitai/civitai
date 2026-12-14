@@ -1,6 +1,6 @@
 import { act, useState } from 'react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import type * as InstantSearch from 'react-instantsearch';
 
@@ -11,12 +11,18 @@ const mocks = vi.hoisted(() => ({
   remoteResult: [] as Array<{ label: string; value: string; isRefined: boolean; count: number }>,
   searchForItems: vi.fn(),
   refine: vi.fn(),
+  refined: [] as string[],
   swapItems: null as null | ((items: Array<Item>) => void),
 }));
 
 // Mirrors instantsearch: a non-empty searchForItems replaces items with the facet result.
 vi.mock('react-instantsearch', async (importOriginal) => ({
   ...(await importOriginal<typeof InstantSearch>()),
+  useCurrentRefinements: () => ({
+    items: mocks.refined.length
+      ? [{ refinements: mocks.refined.map((value) => ({ value, label: value })) }]
+      : [],
+  }),
   useRefinementList: () => {
     const [items, setItems] = useState(mocks.loaded);
     mocks.swapItems = setItems;
@@ -41,6 +47,7 @@ beforeEach(() => {
   mocks.remoteResult = [];
   mocks.searchForItems.mockClear();
   mocks.refine.mockClear();
+  mocks.refined = [];
 });
 
 describe('SearchableMultiSelectRefinementList', () => {
@@ -73,6 +80,70 @@ describe('SearchableMultiSelectRefinementList', () => {
     await page.getByPlaceholder('Search Filter by User').fill('ali');
     await vi.waitFor(() => expect(mocks.searchForItems).toHaveBeenCalledWith('ali'));
     await expect.element(page.getByRole('option', { name: 'alice_art' })).toBeInTheDocument();
+  });
+
+  describe('lookupItems', () => {
+    test('offers a user with no results for the query and refines on pick', async () => {
+      mocks.loaded = toItems(['alexds9']);
+      const lookupItems = vi.fn(async (query: string) => (query === 'quiet' ? ['quietuser'] : []));
+      renderWithProviders(
+        <SearchableMultiSelectRefinementList
+          title="Users"
+          attribute="user.username"
+          searchable
+          lookupItems={lookupItems}
+        />
+      );
+      await page.getByPlaceholder('Search Users').fill('quiet');
+      await vi.waitFor(() => expect(lookupItems).toHaveBeenCalledWith('quiet'));
+      await expect.element(page.getByRole('option', { name: 'quietuser' })).toBeInTheDocument();
+      await page.getByRole('option', { name: 'quietuser' }).click();
+      expect(mocks.refine).toHaveBeenCalledWith('quietuser');
+    });
+
+    test('a failed lookup drops the earlier lookup hits and keeps the facet values', async () => {
+      mocks.loaded = toItems(['alexa_facet']);
+      const lookupItems = vi.fn(async (query: string) => {
+        if (query === 'alexa') throw new Error('down');
+        return query === 'alex' ? ['alexander'] : [];
+      });
+      renderWithProviders(
+        <SearchableMultiSelectRefinementList
+          title="Users"
+          attribute="user.username"
+          searchable
+          lookupItems={lookupItems}
+        />
+      );
+      const input = page.getByPlaceholder('Search Users');
+      await input.fill('alex');
+      await vi.waitFor(() => expect(lookupItems).toHaveBeenCalledWith('alex'));
+      await expect.element(page.getByRole('option', { name: 'alexander' })).toBeInTheDocument();
+      await input.fill('alexa');
+      await vi.waitFor(() => expect(lookupItems).toHaveBeenCalledWith('alexa'));
+      await expect.element(page.getByRole('option', { name: 'alexa_facet' })).toBeInTheDocument();
+      await expect.element(page.getByRole('option', { name: 'alexander' })).not.toBeInTheDocument();
+    });
+
+    test('removing a selected user refines on that value', async () => {
+      mocks.loaded = [];
+      mocks.refined = ['quietuser'];
+      renderWithProviders(
+        <SearchableMultiSelectRefinementList title="Users" attribute="user.username" searchable />
+      );
+      await page.getByPlaceholder('Search Users').click();
+      await userEvent.keyboard('{Backspace}');
+      expect(mocks.refine).toHaveBeenCalledWith('quietuser');
+    });
+  });
+
+  test('a selected user stays selected when the facet list no longer has it', async () => {
+    mocks.loaded = [];
+    mocks.refined = ['quietuser'];
+    renderWithProviders(
+      <SearchableMultiSelectRefinementList title="Users" attribute="user.username" searchable />
+    );
+    await expect.element(page.getByText('quietuser').first()).toBeInTheDocument();
   });
 
   describe('remote search on', () => {

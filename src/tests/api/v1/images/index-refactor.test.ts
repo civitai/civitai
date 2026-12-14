@@ -157,6 +157,11 @@ describe('/api/v1/images refactor — public contract preserved', () => {
     expect(res.body.metadata.nextCursor).toBe('cursor-42');
   });
 
+  it('serves sort=Hot as Most Reactions while imageHotSort is off', async () => {
+    await invoke({ sort: 'Hot' });
+    expect(mockRunImageSearch.mock.calls[0][0].data.sort).toBe('Most Reactions');
+  });
+
   it('429s when paging past the offset cap (guard preserved)', async () => {
     const res = await invoke({ page: '11', limit: '100' });
     expect(res.statusCode).toBe(429);

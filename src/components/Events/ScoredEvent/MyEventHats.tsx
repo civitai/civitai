@@ -1,8 +1,9 @@
-import { Button, Center, Group, Paper, SimpleGrid, Stack, Text } from '@mantine/core';
+import { Button, Center, Group, Paper, Stack, Text } from '@mantine/core';
 import { IconHanger, IconPlus, IconX } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { EventItemGrid } from '~/components/Events/ScoredEvent/EventItemCard';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import type { MyHat } from '~/components/Events/ScoredEvent/MyHatCard';
 import { MyHatCard } from '~/components/Events/ScoredEvent/MyHatCard';
@@ -125,12 +126,9 @@ export function MyEventHats({
         <MysteryBoxCard key={box.boxDefinitionId} source={{ event }} view={box} color={teamColor} />
       ))}
 
-      {/* Equal rows, so the "Get another hat" card is a hat card's size even alone on its row. */}
-      <SimpleGrid
-        cols={{ base: 2, md: 3, lg: 4 }}
-        spacing="md"
-        style={{ gridAutoRows: '1fr', '--event-decoration-allowance': HAT_ROOM } as CSSProperties}
-        data-testid="my-hats-grid"
+      <EventItemGrid
+        testId="my-hats-grid"
+        style={{ '--event-decoration-allowance': HAT_ROOM } as CSSProperties}
       >
         {hats.slice(0, shown).map((hat) => (
           <MyHatCard
@@ -162,7 +160,7 @@ export function MyEventHats({
             )}
           </a>
         )}
-      </SimpleGrid>
+      </EventItemGrid>
       {hats.length > shown && (
         <Center>
           <Button variant="subtle" size="sm" onClick={() => setShown((n) => n + HATS_PAGE_SIZE)}>

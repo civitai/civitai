@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CommonService from '~/server/services/common.service';
 import type * as DeliveryWorker from '~/utils/delivery-worker';
 import type * as UserService from '~/server/services/user.service';
@@ -24,6 +24,7 @@ vi.mock('~/server/services/user.service', async (importOriginal) => ({
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { getDownloadCommandHandler } from '~/server/controllers/model.controller';
 import { hasEntityAccess } from '~/server/services/common.service';
 import { EntityAccessPermission } from '~/server/common/enums';
@@ -93,8 +94,15 @@ function givenModel(
   } as never);
 }
 
+// The storage urls of every weights-locked version's files, as the locked-key read returns them.
+let lockedUrls: string[] = [];
+
 beforeEach(() => {
   vi.clearAllMocks();
+  installFakeCacheRedis();
+  lockedUrls = [];
+  dbMock.dbRead.$queryRaw.mockImplementation((async () =>
+    lockedUrls.map((url) => ({ url }))) as never);
   vi.mocked(hasEntityAccess).mockResolvedValue([
     {
       entityId: 123,
@@ -295,5 +303,97 @@ describe('model.getDownloadCommand on a POI-flagged model', () => {
     givenModel({}, 'Generation');
 
     expect((await call(OWNER, {}, SCOPED_KEY))?.commands).toHaveLength(1);
+  });
+});
+
+describe('model.getDownloadCommand on a weights-locked version', () => {
+  it.each([
+    ['a moderator', MODERATOR],
+    ['its owner', OWNER],
+    ['another user', OTHER_USER],
+  ])('is refused to %s', async (_who, user) => {
+    givenModel({}, 'Download');
+    const version = await dbMock.dbRead.modelVersion.findFirst();
+    dbMock.dbRead.modelVersion.findFirst.mockResolvedValue({ ...version, flags: 128 } as never);
+
+    await expect(call(user)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  // docs/features/weights-lock.md: the lock protects the bytes, not the row.
+  it.each([
+    ['a moderator', MODERATOR],
+    ['its owner', OWNER],
+  ])(
+    "refuses %s an unlocked version's file that shares a locked version's url",
+    async (_who, user) => {
+      givenModel({}, 'Download');
+      lockedUrls = [MODEL_FILE.url];
+
+      await expect(call(user)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(resolveDownloadUrl).not.toHaveBeenCalled();
+    }
+  );
+
+  // A caller who can't see the version must not learn that it exists and is locked.
+  it("answers a caller who can't see a locked version exactly as for a missing one", async () => {
+    const errorFor = (user: typeof OWNER) =>
+      call(user).then(
+        () => null,
+        (e: { code: string; message: string }) => ({ code: e.code, message: e.message })
+      );
+    dbMock.dbRead.modelVersion.findFirst.mockResolvedValue(null as never);
+    const missing = await errorFor(OTHER_USER);
+    expect(missing).toMatchObject({ code: 'NOT_FOUND' });
+
+    const lock = async (model: { status?: string; poi?: boolean }, versionStatus?: string) => {
+      givenModel(model, 'Download', undefined, versionStatus);
+      const version = await dbMock.dbRead.modelVersion.findFirst();
+      dbMock.dbRead.modelVersion.findFirst.mockResolvedValue({ ...version, flags: 128 } as never);
+    };
+    await lock({ status: 'Deleted' });
+    expect(await errorFor(OTHER_USER)).toEqual(missing);
+    expect(await errorFor(OWNER)).toEqual(missing);
+    expect(await errorFor(MODERATOR)).toMatchObject({ code: 'UNAUTHORIZED' });
+
+    await lock({ poi: true });
+    expect(await errorFor(OTHER_USER)).toEqual(missing);
+    expect(await errorFor(OWNER)).toMatchObject({ code: 'UNAUTHORIZED' });
+
+    await lock({}, 'Unpublished');
+    expect(await errorFor(OTHER_USER)).toEqual(missing);
+    expect(await errorFor(OWNER)).toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(await errorFor(MODERATOR)).toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  it('control: a moderator still gets an unlocked Generation-Only version', async () => {
+    givenModel({}, 'Generation');
+
+    expect((await call(MODERATOR))?.commands).toHaveLength(1);
+  });
+});
+
+// With no paid gate, hasEntityAccess grants everyone, so the viewer's own grant row decides.
+// Policy: civitai/civitai#11653.
+describe('model.getDownloadCommand on a Generation-only version', () => {
+  const grantRow = dbMock.dbWrite.entityAccess.findUnique;
+  afterEach(() => grantRow.mockReset());
+
+  it('gives a past buyer whose grant carries the download bit the command', async () => {
+    givenModel({}, 'Generation');
+    grantRow.mockResolvedValue({ permissions: 3 } as never);
+
+    expect((await call(OTHER_USER))?.commands).toHaveLength(1);
+  });
+
+  it.each([
+    ['no grant', null],
+    ['a generation-only grant', { permissions: 1 }],
+  ])('refuses a signed-in non-owner with %s', async (_label, row) => {
+    givenModel({}, 'Generation');
+    grantRow.mockResolvedValue(row as never);
+
+    await expect(call(OTHER_USER)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(resolveDownloadUrl).not.toHaveBeenCalled();
   });
 });

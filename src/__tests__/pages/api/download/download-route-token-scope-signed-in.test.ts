@@ -53,11 +53,15 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 }));
 vi.mock('~/server/services/vault.service', () => ({ getVaultWithStorage: h.getVaultWithStorage }));
 vi.mock('~/server/services/common.service', () => ({ hasEntityAccess: h.hasEntityAccess }));
-vi.mock('~/utils/delivery-worker', () => ({
+vi.mock('~/utils/delivery-worker', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   resolveDownloadUrl: h.resolveDownloadUrl,
   getDownloadUrl: h.getDownloadUrl,
 }));
-vi.mock('~/utils/s3-utils', () => ({ getGetUrlByKey: vi.fn() }));
+vi.mock('~/utils/s3-utils', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getGetUrlByKey: vi.fn(),
+}));
 vi.mock('~/server/services/file.service', () => ({
   getFileWithPermission: h.getFileWithPermission,
 }));
@@ -77,6 +81,7 @@ vi.mock('~/server/orchestrator/get-orchestrator-token', async (importOriginal) =
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import vaultRoute from '~/pages/api/download/vault/[vaultItemId]';
 import attachmentRoute from '~/pages/api/download/attachments/[fileId]';
@@ -130,6 +135,9 @@ async function call(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // No version is weights-locked here.
+  installFakeCacheRedis();
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
   h.variant = 'enforce';
   setEnv({ S3_VAULT_BUCKET: 'vault-bucket' });
   dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);

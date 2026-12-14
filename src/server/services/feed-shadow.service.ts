@@ -1,5 +1,10 @@
 import { traceContextHeaders } from '~/server/utils/otel-helpers';
-import { encodeFeedCursor, parseFeedCursor } from '~/server/common/feed-cursor';
+import {
+  encodeFeedCursor,
+  HOT_FEED_SORT,
+  isFeedCursor,
+  parseFeedCursor,
+} from '~/server/common/feed-cursor';
 import { HUB_COLLECTION_SOURCES_ENABLED } from '~/server/schema/user-hub.schema';
 import { resolveJumpTo } from '~/shared/utils/jump-to-month';
 import type { CapturableSearchInput } from '~/server/services/feed-request-capture.service';
@@ -9,6 +14,7 @@ export const DEEP_OFFSET = `offset>${MAX_OFFSET}`;
 export const CURSOR_UNPARSED = 'cursor:unparsed';
 const SORTS: Record<string, string> = {
   'Most Reactions': 'reactions',
+  Hot: HOT_FEED_SORT,
   'Most Collected': 'collected',
   'Most Comments': 'comments',
   Newest: 'newest',
@@ -169,8 +175,10 @@ export function mapSearchInputToFeedQuery(
   let offset = 0;
   let before: number | undefined;
   const cursor = input.cursor;
-  const feedCursor = parseFeedCursor(cursor);
-  if (feedCursor) {
+  // A Hot cursor under another sort (or the reverse) is not a place in this one: start from the
+  // first page.
+  const feedCursor = parseFeedCursor(cursor, sort);
+  if (isFeedCursor(cursor)) {
     if (mode !== 'primary') return skip('cursor:feed');
   } else if (typeof cursor === 'string' && cursor) {
     const m = /^(\d{1,12})(?:\|(\d{1,15}))?$/.exec(cursor);
@@ -232,7 +240,8 @@ export function mapSearchInputToFeedQuery(
   if (visibility) params.set('visibility', visibility);
   params.set('sort', sort);
   const days = PERIOD_DAYS[period];
-  if (days) params.set('periodDays', String(days));
+  // Hot is always all time: its score already decays with age.
+  if (days && sort !== HOT_FEED_SORT) params.set('periodDays', String(days));
   const limit =
     typeof input.limit === 'number' && input.limit > 0 ? Math.min(input.limit, 200) : 100;
   params.set('limit', String(limit));

@@ -86,7 +86,7 @@ vi.mock('~/components/Consent/consent.context', async (importOriginal) => ({
 }));
 vi.mock('~/components/Consent/privacy-ui', async (importOriginal) => {
   const actual = await importOriginal<typeof PrivacyUiModule>();
-  actual.usePrivacyUiStore.setState({ visible: true });
+  actual.usePrivacyUiStore.setState({ gdpr: true, usStates: false });
   return actual;
 });
 vi.mock('~/utils/trpc', async (importOriginal) => {
@@ -139,6 +139,7 @@ vi.mock('~/components/Assistant/FloatingHelpMenu', () => ({ FloatingHelpMenu: ()
 
 const { AppHeader } = await import('~/components/AppLayout/AppHeader/AppHeader');
 const { AppFooter } = await import('~/components/AppLayout/AppFooter');
+const { AdsContext } = await import('~/components/Ads/AdsProvider');
 const { HomeTabs } = await import('~/components/HomeContentToggle/HomeContentToggle');
 const { theme } = await import('~/providers/ThemeProvider');
 
@@ -175,7 +176,11 @@ function Shell() {
             <HomeTabs />
           </div>
           <div className="flex-1" />
-          <AppFooter />
+          <AdsContext.Provider
+            value={{ adsEnabled: false, adTagAllowed: false, useDirectAds: false }}
+          >
+            <AppFooter />
+          </AdsContext.Provider>
         </div>
       </MantineProvider>
       {/* Where the pointer is parked before anything is measured, so no control is left
@@ -563,7 +568,6 @@ describe('shell design-system markup: the literal contract', () => {
     const expected: Array<[string, string, string | null, string | null]> = [
       ['Terms of Service', '/content/tos', null, null],
       ['Privacy', '/content/privacy', null, null],
-      ['Remove Intimate Images', '/content/take-it-down', null, null],
       ['Safety', '/safety', null, null],
       ['API', 'https://developer.civitai.com/', '_blank', 'nofollow noreferrer'],
       ['Status', 'https://status.civitai.com', '_blank', 'nofollow noreferrer'],

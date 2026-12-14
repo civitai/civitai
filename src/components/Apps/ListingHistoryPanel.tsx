@@ -5,6 +5,11 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import { DeployFailureDetail } from '~/components/Apps/DeployFailureDetail';
 import {
+  ReviewBuildCheckNotice,
+  reviewBuildCheckChip,
+} from '~/components/Apps/ReviewBuildCheckNotice';
+import type { ReviewBuildAuthorView } from '~/shared/utils/review-build-author-view';
+import {
   deployElapsedMs,
   deployRefetchInterval,
   formatElapsed,
@@ -109,6 +114,11 @@ export type ListingHistoryEntry = {
    */
   buildSignals?: BuildAttemptSignals | null;
   /**
+   * A PENDING version's build check (`reviewBuildAuthorView`, server-computed). Optional because
+   * the moderator projection never carries it; absent reads as nothing to show.
+   */
+  reviewBuild?: ReviewBuildAuthorView | null;
+  /**
    * The SERVER's verdict on whether this caller may withdraw this request. Both withdraw
    * procs are submitter-scoped, so a collaborator / transfer recipient / mod-claimed owner
    * offered the button gets a guaranteed red toast. Optional on the type only so a fixture
@@ -125,7 +135,19 @@ export type ListingHistoryEntry = {
    * current owner, on a decided request. An editor sees this history but not the thread.
    */
   canConverse?: boolean;
+  /**
+   * The newer version its submitter sent while this one waited for review, which replaced it
+   * (status `withdrawn`). Optional: absent reads as not replaced.
+   */
+  replacedBy?: { publishRequestId: string; version: string } | null;
 };
+
+/** The status badge's text: a replaced version says so, rather than a bare `withdrawn`. */
+export function historyStatusLabel(e: Pick<ListingHistoryEntry, 'status' | 'replacedBy'>): string {
+  return e.status === 'withdrawn' && e.replacedBy
+    ? `replaced by v${e.replacedBy.version}`
+    : e.status;
+}
 
 function formatWhen(value: string | Date | null | undefined): string {
   if (!value) return '—';
@@ -202,6 +224,16 @@ function useTickingNow(active: boolean): number {
  * building), and below the row the failure detail or the stranded notice.
  */
 function versionBuildStatus(e: ListingHistoryEntry, isCurrentlyPublished: boolean, now: number) {
+  // A PENDING version: its build check (the build gate) — a chip, and the app's own build failure
+  // with its excerpt below the row.
+  if (e.source === 'version' && e.status === 'pending' && e.reviewBuild) {
+    return {
+      chip: reviewBuildCheckChip(e.reviewBuild, `apps-history-build-check-${e.id}`) ?? undefined,
+      below: (
+        <ReviewBuildCheckNotice view={e.reviewBuild} testId={`apps-history-build-failed-${e.id}`} />
+      ),
+    };
+  }
   if (!isApprovedVersion(e)) return { chip: undefined, below: null };
   const row = asLifecycleRow(e);
   const badge = deployStatusBadge(row, { isCurrentlyPublished, now });
@@ -360,7 +392,7 @@ export function ListingHistoryEntryRow({
         color={historyStatusColor(e.status)}
         data-testid={`apps-history-status-${e.id}`}
       >
-        {e.status}
+        {historyStatusLabel(e)}
       </Badge>
       <Text size="xs" c="dimmed">
         {formatWhen(e.submittedAt)}
@@ -449,6 +481,14 @@ export function ListingHistoryEntryRow({
   );
 }
 
+/** How often the history re-reads while a pending version's build is being checked. */
+export const REVIEW_BUILD_CHECK_POLL_MS = 15_000;
+
+/** Is a pending version's build check still running (the author is waiting on its result)? */
+export function hasBuildCheckInProgress(entries: ListingHistoryEntry[] | undefined): boolean {
+  return (entries ?? []).some((e) => e.reviewBuild?.state === 'checking');
+}
+
 /** The approved-version lifecycle rows a history payload carries, for the poll cadence. */
 export function historyLifecycleRows(entries: ListingHistoryEntry[] | undefined) {
   return (entries ?? []).filter(isApprovedVersion).map(asLifecycleRow);
@@ -462,8 +502,11 @@ export function ListingHistoryPanel({ appListingId }: { appListingId: string }) 
     {
       retry: false,
       // Poll while any approved version is in flight (`deployRefetchInterval`) so its
-      // chip and failure detail arrive without a reload.
-      refetchInterval: (q) => deployRefetchInterval(historyLifecycleRows(q.state.data)),
+      // chip and failure detail arrive without a reload — and, more slowly, while a pending
+      // version's build is being checked, so its result does too.
+      refetchInterval: (q) =>
+        deployRefetchInterval(historyLifecycleRows(q.state.data)) ||
+        (hasBuildCheckInProgress(q.state.data) ? REVIEW_BUILD_CHECK_POLL_MS : false),
     }
   );
   const utils = trpc.useUtils();

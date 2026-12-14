@@ -84,6 +84,9 @@ export default function Safety({
                 How we keep generation and sharing safe
               </Link>
             </Text>
+            <Text ta="center" className={classes.heroText}>
+              <Link href="/content/take-it-down">Remove intimate images of you</Link>
+            </Text>
           </Stack>
         </Container>
       </div>
@@ -202,6 +205,11 @@ export default function Safety({
                     attributes to reference or imply a real individual is also disallowed.
                   </li>
                 </ul>
+                <p>
+                  If someone has shared intimate images of you without your consent, real or
+                  AI-generated, you can{' '}
+                  <Link href="/content/take-it-down">ask us to remove them</Link>.
+                </p>
                 {/* <AdditionalContent content={content['real-people']} /> */}
 
                 <Title order={3}>Disturbing Imagery and Hate Speech</Title>
@@ -365,6 +373,10 @@ export default function Safety({
                   If you find content that {`doesn't`} adhere to our guidelines, especially
                   concerning minors, please {`don't`} hesitate to report it. A {`"Report"`} button
                   is available on most images and models throughout the site.
+                </p>
+                <p>
+                  To have intimate images of you removed, use our{' '}
+                  <Link href="/content/take-it-down">removal request process</Link>.
                 </p>
                 <p>
                   If you need additional help, you can always reach out to our moderators on our

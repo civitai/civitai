@@ -118,4 +118,30 @@ describe('mediaDropzoneData.getData', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('hands a dragged output its generator ref once, and never to a later drag of the same url', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Blob(['x'], { type: 'image/jpeg' })))
+    );
+    try {
+      const url = 'https://orchestration.civitai.com/v2/blobs/b.jpeg?sig=x';
+      const ref = { workflowId: 'wf-1', blobId: 'blob-1' };
+      const drop = async () => {
+        const result = await mediaDropzoneData.getData(url);
+        expect(result?.file).toBeInstanceOf(File);
+        return result?.generatedOutput;
+      };
+
+      mediaDropzoneData.setData(url, {}, ref);
+      expect(await drop()).toEqual(ref);
+      expect(await drop()).toBeUndefined();
+
+      mediaDropzoneData.setData(url, {}, ref);
+      mediaDropzoneData.setData(url, {});
+      expect(await drop()).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

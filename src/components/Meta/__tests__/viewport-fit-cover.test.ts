@@ -1177,7 +1177,7 @@ describe('the AppFooter / AdhesiveAd bottom-edge handover', () => {
   /**
    * The THIRD site of the same handover, and the one on the highest-traffic
    * mobile surface: tapping a gallery image opens `ImageDetailModal`, a
-   * `fullScreen` `PageModal` whose own last in-flow child is an `<AdhesiveAd>`.
+   * `fullScreen` `PageModal` whose own last in-flow child, on a mobile device, is an `<AdhesiveAd>`.
    * Both the modal-content rule and the ad bar pay the bottom inset, so
    * unhandled the bar floats ~34px off the physical edge over bare modal
    * background.
@@ -1334,5 +1334,44 @@ describe('the AppFooter slide-out handover', () => {
     expect(rail, '`BatchSummaryRail` no longer follows the footer.').toContain(
       'var(--app-footer-offset,0px)'
     );
+  });
+
+  /**
+   * The embedded Training Studio renders in this page's light DOM, so its mobile sticky bars share
+   * the ScrollArea with the footer. The host page and the SvelteKit app can't import one definition
+   * of the inset; a name drift falls back to `0px` silently on both sides.
+   */
+  it('the Training Studio embed and its sticky bars agree on the bottom inset', () => {
+    const host = stripComments(read(path.join(REPO_ROOT, 'src/pages/training-studio/index.tsx')));
+    const footer = stripComments(read(APP_FOOTER));
+    const bug = "the Studio's mobile Continue bar sits under the main app's footer";
+
+    expect(host, bug).toContain(
+      '[--training-studio-bottom-inset:calc(var(--app-footer-offset,0px)+2.75rem)]'
+    );
+    // 2.75rem is the floating cluster's 36px button plus its `mb-2`.
+    expect(footer, `${bug}: the floating cluster's margin changed; update 2.75rem`).toMatch(
+      /relative mb-2\s/
+    );
+    // The cluster's `group-[.no-scroll]:mb-3` would need 3rem; it only applies off the scrollable layout.
+    const pageOptions = host.match(/export default Page\(TrainingStudioEmbed, (\{[^]*?\})\);/)?.[1];
+    expect(pageOptions, `${bug}: can't find the page's Page() options`).toBeDefined();
+    expect(
+      pageOptions,
+      `${bug}: the page may leave the scrollable layout; the inset needs 3rem`
+    ).not.toMatch(/\bscrollable\b|\bgetLayout\b|\.\.\./);
+    for (const file of [
+      'SelectStep.svelte',
+      'SelectStepElements.svelte',
+      'DataStep.svelte',
+      'DataStepElements.svelte',
+      'EditDataStep.svelte',
+      'EditDataStepElements.svelte',
+    ]) {
+      const step = read(path.join(REPO_ROOT, 'apps/training-studio/src/routes', file));
+      expect(step, `${bug} (${file})`).toContain(
+        'bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))]'
+      );
+    }
   });
 });

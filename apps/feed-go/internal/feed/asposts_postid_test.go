@@ -183,7 +183,7 @@ func postGallery(t *testing.T, input string, viewer *Viewer) (*Result, []string,
 	for _, m := range []int{2113701, 2113702} {
 		cache.SetString(hydrate.GallerySettingsKey("", m), []byte(`{"sfwHeld":false,"pinnedPosts":{}}`))
 	}
-	d := &Deps{DB: db, Gallery: &GalleryStore{Cache: cache, DB: db}, Hydrator: &recordingHydrator{page: &hydrate.Page{}},
+	d := &Deps{DB: db, Gallery: &GalleryStore{Cache: cache, DB: db}, Hydrator: &resourceHydrator{recordingHydrator: &recordingHydrator{page: &hydrate.Page{}}},
 		Models: fakeModels{posts: map[int]int{2113501: 2113601, 2113502: 2113602}, versions: map[int]int{2113601: 2113701, 2113602: 2113702}},
 		Config: Config{CreatorPromotions: PromotionsOff}, Now: func() time.Time { return time.Unix(0, 0) }}
 	in, err := ParseGallery(parseObj(t, input), postIDOn)

@@ -152,6 +152,7 @@ beforeEach(() => {
 
 const PUBKEY = 'ssh-ed25519 AAAAExampleKey dev@laptop';
 const input = { blockId: 'my-app', sshPublicKey: PUBKEY };
+type Caller = ReturnType<typeof blocksRouter.createCaller>;
 
 describe('startDevTunnel — authz matrix', () => {
   it('non-author (plain non-mod, capability off) → FORBIDDEN, never mints', async () => {
@@ -298,6 +299,28 @@ describe('stopDevTunnel / devTunnelStatus', () => {
     expect(mockStop).toHaveBeenCalledWith(100, 'bki_s');
   });
 
+  it('stopDevTunnel under an impersonation → FORBIDDEN, never stops', async () => {
+    const caller = blocksRouter.createCaller({
+      ...authedCtx(100, true),
+      impersonatedBy: 7,
+    } as never);
+    await expect(caller.stopDevTunnel({ sessionId: 'bki_s' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Apps are paused while impersonating',
+    });
+    await expect(caller.stopDevTunnel({ blockId: 'my-app' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Apps are paused while impersonating',
+    });
+    expect(mockStop).not.toHaveBeenCalled();
+    expect(mockStopForUserBlock).not.toHaveBeenCalled();
+    // Control: the same caller without the impersonation stops.
+    await blocksRouter.createCaller(authedCtx(100, true) as never).stopDevTunnel({
+      sessionId: 'bki_s',
+    });
+    expect(mockStop).toHaveBeenCalledTimes(1);
+  });
+
   it('stopDevTunnel flag OFF → FORBIDDEN', async () => {
     mockIsDevTunnelEnabled.mockResolvedValue(false);
     const caller = blocksRouter.createCaller(authedCtx(100, true) as never);
@@ -370,7 +393,8 @@ describe('devTunnelDnsReady', () => {
  * FORBIDDEN). Bitmask values are hard-coded so a drift in the enum trips the test.
  *
  *   - Full personal API key (33554431)           → passes gate (no regression;
- *                                                    enforceTokenScope early-returns on Full).
+ *                                                    enforceTokenScope skips the check for it).
+ *   - Full OAuth token (33554431, no opt-in bits)  → FORBIDDEN at the scope gate.
  *   - New CLI OAuth token (UserRead|AppBlocksSubmit|AppBlocksDevTunnel = 100663297)
  *                                                 → passes gate.
  *   - Old CLI OAuth token (UserRead|AppBlocksSubmit = 33554433, NO DevTunnel bit)
@@ -386,6 +410,31 @@ describe('dev-tunnel procs — AppBlocksDevTunnel scope gate', () => {
   function tokenCtx(userId: number, scope: bigint) {
     return { ...authedCtx(userId, true), apiKeyId: 999, tokenScope: scope };
   }
+  // The `civitai login` token: an `Access` key issued to the first-party `civitai-cli` client.
+  function cliCtx(userId: number, scope: bigint) {
+    return {
+      ...tokenCtx(userId, scope),
+      apiKeyType: 'Access',
+      subject: { type: 'oauth', id: 'civitai-cli' },
+    };
+  }
+  // A Full personal API key, as bearer-token resolves it: refused, it is no App Blocks author
+  // credential.
+  const PERSONAL_KEY_REFUSED = {
+    code: 'FORBIDDEN',
+    message: expect.stringContaining('Personal API keys'),
+  };
+  function fullKeyCtx(userId: number) {
+    return { ...tokenCtx(userId, FULL), apiKeyType: 'User', subject: { type: 'apiKey', id: 999 } };
+  }
+  // A third-party app's Full OAuth token: Full holds neither opt-in bit.
+  function fullOauthCtx(userId: number) {
+    return {
+      ...tokenCtx(userId, FULL),
+      apiKeyType: 'Access',
+      subject: { type: 'oauth', id: 'third-party-app' },
+    };
+  }
 
   it('sanity: the hard-coded bitmasks match the enum', () => {
     expect(TokenScope.Full).toBe(FULL);
@@ -396,15 +445,14 @@ describe('dev-tunnel procs — AppBlocksDevTunnel scope gate', () => {
   });
 
   describe('startDevTunnel', () => {
-    it('Full personal key passes the scope gate and mints (no regression)', async () => {
-      const caller = blocksRouter.createCaller(tokenCtx(100, FULL) as never);
-      const res = await caller.startDevTunnel(input);
-      expect(res.host).toMatch(/^dev-[a-f0-9]{16}\.civit\.ai$/);
-      expect(mockStart).toHaveBeenCalledTimes(1);
+    it('Full personal key is refused, never mints', async () => {
+      const caller = blocksRouter.createCaller(fullKeyCtx(100) as never);
+      await expect(caller.startDevTunnel(input)).rejects.toMatchObject(PERSONAL_KEY_REFUSED);
+      expect(mockStart).not.toHaveBeenCalled();
     });
 
     it('new CLI OAuth token (with DevTunnel bit) passes the scope gate and mints', async () => {
-      const caller = blocksRouter.createCaller(tokenCtx(100, NEW_CLI) as never);
+      const caller = blocksRouter.createCaller(cliCtx(100, NEW_CLI) as never);
       const res = await caller.startDevTunnel(input);
       expect(res.host).toMatch(/^dev-[a-f0-9]{16}\.civit\.ai$/);
       expect(mockStart).toHaveBeenCalledWith({
@@ -415,7 +463,7 @@ describe('dev-tunnel procs — AppBlocksDevTunnel scope gate', () => {
     });
 
     it('old CLI OAuth token (no DevTunnel bit) → FORBIDDEN at the scope gate, never mints', async () => {
-      const caller = blocksRouter.createCaller(tokenCtx(100, OLD_CLI) as never);
+      const caller = blocksRouter.createCaller(cliCtx(100, OLD_CLI) as never);
       await expect(caller.startDevTunnel(input)).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message: expect.stringContaining('scope'),
@@ -425,16 +473,17 @@ describe('dev-tunnel procs — AppBlocksDevTunnel scope gate', () => {
   });
 
   describe('stopDevTunnel', () => {
-    it('Full personal key passes the scope gate (no regression)', async () => {
-      const caller = blocksRouter.createCaller(tokenCtx(100, FULL) as never);
-      expect(await caller.stopDevTunnel({ sessionId: 'bki_s' })).toEqual({
-        ok: true,
-        stopped: true,
-      });
+    it('Full personal key is refused', async () => {
+      mockStop.mockClear();
+      const caller = blocksRouter.createCaller(fullKeyCtx(100) as never);
+      await expect(caller.stopDevTunnel({ sessionId: 'bki_s' })).rejects.toMatchObject(
+        PERSONAL_KEY_REFUSED
+      );
+      expect(mockStop).not.toHaveBeenCalled();
     });
 
     it('new CLI OAuth token (with DevTunnel bit) passes the scope gate', async () => {
-      const caller = blocksRouter.createCaller(tokenCtx(100, NEW_CLI) as never);
+      const caller = blocksRouter.createCaller(cliCtx(100, NEW_CLI) as never);
       expect(await caller.stopDevTunnel({ sessionId: 'bki_s' })).toEqual({
         ok: true,
         stopped: true,
@@ -443,7 +492,7 @@ describe('dev-tunnel procs — AppBlocksDevTunnel scope gate', () => {
     });
 
     it('old CLI OAuth token (no DevTunnel bit) → FORBIDDEN at the scope gate', async () => {
-      const caller = blocksRouter.createCaller(tokenCtx(100, OLD_CLI) as never);
+      const caller = blocksRouter.createCaller(cliCtx(100, OLD_CLI) as never);
       await expect(caller.stopDevTunnel({ sessionId: 'bki_s' })).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message: expect.stringContaining('scope'),
@@ -453,21 +502,24 @@ describe('dev-tunnel procs — AppBlocksDevTunnel scope gate', () => {
   });
 
   describe('devTunnelStatus', () => {
-    it('Full personal key passes the scope gate (no regression)', async () => {
-      mockGetActive.mockResolvedValue(null);
-      const caller = blocksRouter.createCaller(tokenCtx(100, FULL) as never);
-      expect(await caller.devTunnelStatus({ blockId: 'my-app' })).toEqual({ active: false });
+    it('Full personal key is refused', async () => {
+      mockGetActive.mockClear();
+      const caller = blocksRouter.createCaller(fullKeyCtx(100) as never);
+      await expect(caller.devTunnelStatus({ blockId: 'my-app' })).rejects.toMatchObject(
+        PERSONAL_KEY_REFUSED
+      );
+      expect(mockGetActive).not.toHaveBeenCalled();
     });
 
     it('new CLI OAuth token (with DevTunnel bit) passes the scope gate', async () => {
       mockGetActive.mockResolvedValue(null);
-      const caller = blocksRouter.createCaller(tokenCtx(100, NEW_CLI) as never);
+      const caller = blocksRouter.createCaller(cliCtx(100, NEW_CLI) as never);
       expect(await caller.devTunnelStatus({ blockId: 'my-app' })).toEqual({ active: false });
       expect(mockGetActive).toHaveBeenCalledWith(100, 'my-app');
     });
 
     it('old CLI OAuth token (no DevTunnel bit) → FORBIDDEN at the scope gate', async () => {
-      const caller = blocksRouter.createCaller(tokenCtx(100, OLD_CLI) as never);
+      const caller = blocksRouter.createCaller(cliCtx(100, OLD_CLI) as never);
       await expect(caller.devTunnelStatus({ blockId: 'my-app' })).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message: expect.stringContaining('scope'),
@@ -477,23 +529,70 @@ describe('dev-tunnel procs — AppBlocksDevTunnel scope gate', () => {
   });
 
   describe('devTunnelDnsReady', () => {
-    it.each([
-      ['Full personal key', FULL],
-      ['new CLI OAuth token (with DevTunnel bit)', NEW_CLI],
-    ])('%s passes the scope gate', async (_label, scope) => {
-      mockDnsReadiness.mockResolvedValue({ active: false });
-      const caller = blocksRouter.createCaller(tokenCtx(100, scope) as never);
-      expect(await caller.devTunnelDnsReady({ blockId: 'my-app' })).toEqual({ active: false });
-      expect(mockDnsReadiness).toHaveBeenCalledExactlyOnceWith(100, 'my-app');
+    it('Full personal key is refused', async () => {
+      mockDnsReadiness.mockClear();
+      const caller = blocksRouter.createCaller(fullKeyCtx(100) as never);
+      await expect(caller.devTunnelDnsReady({ blockId: 'my-app' })).rejects.toMatchObject(
+        PERSONAL_KEY_REFUSED
+      );
+      expect(mockDnsReadiness).not.toHaveBeenCalled();
     });
 
+    it.each([['new CLI OAuth token (with DevTunnel bit)', cliCtx(100, NEW_CLI)]])(
+      '%s passes the scope gate',
+      async (_label, ctx) => {
+        mockDnsReadiness.mockResolvedValue({ active: false });
+        const caller = blocksRouter.createCaller(ctx as never);
+        expect(await caller.devTunnelDnsReady({ blockId: 'my-app' })).toEqual({ active: false });
+        expect(mockDnsReadiness).toHaveBeenCalledExactlyOnceWith(100, 'my-app');
+      }
+    );
+
     it('old CLI OAuth token (no DevTunnel bit) → FORBIDDEN at the scope gate', async () => {
-      const caller = blocksRouter.createCaller(tokenCtx(100, OLD_CLI) as never);
+      const caller = blocksRouter.createCaller(cliCtx(100, OLD_CLI) as never);
       await expect(caller.devTunnelDnsReady({ blockId: 'my-app' })).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message: expect.stringContaining('scope'),
       });
       expect(mockDnsReadiness).not.toHaveBeenCalled();
     });
+  });
+
+  describe('a Full OAuth token without the DevTunnel bit', () => {
+    it.each([
+      ['startDevTunnel', (c: Caller) => c.startDevTunnel(input), mockStart],
+      ['stopDevTunnel', (c: Caller) => c.stopDevTunnel({ sessionId: 'bki_s' }), mockStop],
+      ['devTunnelStatus', (c: Caller) => c.devTunnelStatus({ blockId: 'my-app' }), mockGetActive],
+      [
+        'devTunnelDnsReady',
+        (c: Caller) => c.devTunnelDnsReady({ blockId: 'my-app' }),
+        mockDnsReadiness,
+      ],
+    ] as const)('%s → FORBIDDEN at the scope gate', async (_name, call, mock) => {
+      mock.mockClear();
+      const caller = blocksRouter.createCaller(fullOauthCtx(100) as never);
+      await expect(call(caller)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: expect.stringContaining('scope'),
+      });
+      expect(mock).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('app repository credentials refuse an impersonated session', () => {
+  const REPO_REFUSED = "App repository access can't be granted while impersonating";
+  it.each([
+    ['getMyAppRepo', (c: Caller) => c.getMyAppRepo({ appBlockId: 'apb_dev' })],
+    ['getMyForgejoCloneInfo', (c: Caller) => c.getMyForgejoCloneInfo({ appBlockId: 'apb_dev' })],
+  ] as const)('%s: refused, while the user’s own session goes on', async (_name, call) => {
+    await expect(
+      call(blocksRouter.createCaller({ ...authedCtx(100, true), impersonatedBy: 7 } as never))
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: REPO_REFUSED });
+    // Control: without the impersonation the call reaches the next gate (Apps off in this ctx).
+    const error = await call(blocksRouter.createCaller(authedCtx(100, true) as never)).catch(
+      (e: unknown) => e
+    );
+    expect((error as { message?: string } | undefined)?.message).not.toBe(REPO_REFUSED);
   });
 });

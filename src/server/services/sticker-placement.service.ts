@@ -20,7 +20,10 @@ import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { onPlacementsTakenDown } from '~/server/events/points/hooks';
 import { resolvePlacementSpaceFor } from '~/server/services/placement-space.service';
 import { spendStickerUsesFor } from '~/server/services/sticker.service';
+import { sendOrnamentHung } from '~/server/events/tree-farm/live';
+import type { OrnamentHang } from '~/server/events/tree-farm/tree-farm.service';
 import { findEventTreeByImage, placeOrnament } from '~/server/events/tree-farm/tree-farm.service';
+import type { StickerPlacementRow } from '~/server/selectors/sticker-placement-row.selector';
 import { isOrnamentData } from '~/shared/utils/ornament';
 import {
   placementImageSelect,
@@ -71,6 +74,10 @@ import {
   stickerTrackMaxScale,
   stickerTrackRefusal,
 } from '~/shared/utils/sticker-track';
+
+// The router's sticker routes call it through here, so their tests stub it with the rest of
+// this module.
+export { assertImageMediaVisible } from '~/server/utils/image-media-visibility';
 
 const SURFACE = 'sticker' as const;
 const TARGET_TYPE = 'image' as const;
@@ -288,6 +295,7 @@ export async function createStickerPlacement({
       imageId,
       data: requested,
       hasTrack: !!track,
+      onHung: (hang) => sendHungOrnament(hang),
     });
 
   // `data` stays the pose every reader draws, so a moving sticker is drawn where it starts by
@@ -793,25 +801,17 @@ export async function keptOffPlacementIds(
   );
 }
 
-const stickerPlacementRowSelect = {
-  id: true,
-  targetId: true,
-  placerId: true,
-  ownerId: true,
-  status: true,
-  amount: true,
-  // Beside `amount` rather than derived from it. Zero is what a free row
-  // carries, but it is not what makes it free — and the owner controls the
-  // copy that depends on the answer, so an inference is a wrong sentence
-  // about money rather than a missing one.
-  free: true,
-  data: true,
-  createdAt: true,
-} satisfies Prisma.PlacementSelect;
-
-type StickerPlacementRow = Prisma.PlacementGetPayload<{
-  select: typeof stickerPlacementRowSelect;
-}>;
+/**
+ * Everyone on the line sees a hung ornament: its row as the listing shows it to a non-party (no note
+ * text, `hasComment` only).
+ */
+export function sendHungOrnament(
+  { row, ...hang }: OrnamentHang,
+  send: typeof sendOrnamentHung = sendOrnamentHung
+) {
+  const [placement] = toStickerPlacementViews(parseRows([row]), new Set());
+  if (placement) send({ ...hang, placement });
+}
 
 /**
  * The rows behind the listing: approved placements on these images, plus the

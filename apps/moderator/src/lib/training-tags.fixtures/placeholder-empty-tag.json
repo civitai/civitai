@@ -1,0 +1,20 @@
+{
+  "description": "a trainer that writes a placeholder with only the empty tag: not real counts",
+  "input": {
+    "ss_tag_frequency": "{\"1_\": {\"\": 1}}"
+  },
+  "expected": {
+    "status": "placeholder",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "1_",
+        "imageCount": null,
+        "tagCount": 0
+      }
+    ],
+    "tags": [],
+    "distinctTags": 0,
+    "truncated": false
+  }
+}

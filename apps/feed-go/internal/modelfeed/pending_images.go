@@ -25,6 +25,9 @@ const pendingImagesPerVersion = 20
 // ownerHiddenReviews is OWNER_HIDDEN_REVIEWS (packages/civitai-shared/src/owner-hidden-reviews.ts).
 var ownerHiddenReviews = []string{"csam", "minor"}
 
+// csamReviewFlag is CSAM_REVIEW_FLAG (packages/civitai-shared/src/image-review-types.ts).
+const csamReviewFlag = "csam"
+
 // pendingImageQuery is getImagesForModelVersion (src/server/services/image.service.ts:5000) as
 // getModelsWithImagesAndModelVersions calls it for a `pending` request (model.service.ts:2065-2071):
 // `{ modelVersionIds, imagesPerVersion: 20, pending: input.pending, browsingLevel:
@@ -37,6 +40,68 @@ type pendingImageQuery struct {
 	IsModerator bool
 	// Level is the request's resolved browsingLevel (getModelsInfiniteHandler's input.browsingLevel).
 	Level int
+	// Held is Config.ServePendingHeld: the read applies the review-hold rule civitai#11443 gave it.
+	Held bool
+	// OwnerSeesHeld is `ownerSeesHeld: !!heldViewer` (isSessionOrFullUserKey): a viewer on a session or
+	// a full-scope key, never a key user. Read only with Held.
+	OwnerSeesHeld bool
+}
+
+// ReasonPendingHeld is the hand-back of a `pending` page whose image read the review-hold rule
+// changes, with Config.HandBackPendingHeld on and Config.ServePendingHeld off.
+const ReasonPendingHeld = "model-getall-pending-held"
+
+// The branches of the read's level and review clauses (`if (pending && (isModerator || userId) &&
+// browsingLevel)`, then `if (isModerator)`).
+const (
+	pendingReviewed = iota
+	pendingModerator
+	pendingViewer
+)
+
+// branch is the read's branch, at its selectable level (`if (browsingLevel) browsingLevel =
+// onlySelectableLevels(browsingLevel)`; 0 when it has none).
+func (q pendingImageQuery) branch() (int, int) {
+	level := q.Level
+	if level != 0 {
+		level = browsing.OnlySelectable(level)
+	}
+	switch {
+	case q.IsModerator && level != 0:
+		return pendingModerator, level
+	case q.ViewerID != 0 && level != 0:
+		return pendingViewer, level
+	}
+	return pendingReviewed, level
+}
+
+// heldDiffers is whether the review-hold rule (Held) changes this read's statement: a moderator's read
+// (the rule adds its hold clause, with or without the owner's view), and a signed-in viewer's read
+// with the owner's view (the carve-out of notHeldForReviewSql). The reviewed branch and a key user's
+// read are the same statement either way.
+func (q pendingImageQuery) heldDiffers() bool {
+	switch b, _ := q.branch(); b {
+	case pendingModerator:
+		return true
+	case pendingViewer:
+		return q.OwnerSeesHeld && q.ViewerID > 0
+	}
+	return false
+}
+
+// notHeldForReviewSQL is notHeldForReviewSql(ownerID, { moderatorHoldsVisible })
+// (src/server/common/image-visibility.ts): not under an owner-hidden hold, or (moderatorHoldsVisible)
+// under any hold but csam, or uploaded by ownerID (isUploaderId: a positive id only), bound in that
+// order.
+func notHeldForReviewSQL(ownerID int, moderatorHoldsVisible bool, bind func(any) string) string {
+	s := `(i."needsReview" IS NULL OR i."needsReview" NOT IN (` + bind(ownerHiddenReviews[0]) + `,` + bind(ownerHiddenReviews[1]) + `)`
+	if moderatorHoldsVisible {
+		s += ` OR i."needsReview" <> ` + bind(csamReviewFlag)
+	}
+	if ownerID > 0 {
+		s += ` OR i."userId" = ` + bind(ownerID)
+	}
+	return s + `)`
 }
 
 // build is the statement: Node's imageWhere clauses in the order it pushes them, then
@@ -51,25 +116,32 @@ func (q pendingImageQuery) build() (string, []any) {
 	and := []string{`p."publishedAt" IS NOT NULL`, `i."tosViolation" = FALSE`}
 	// imageBlockedForConditions({ userId, isModerator }).
 	and = append(and, hydrate.ImageBlockedForSQL(q.ViewerID, q.IsModerator, bind)...)
-	// `if (browsingLevel) browsingLevel = onlySelectableLevels(browsingLevel)`.
-	level := q.Level
-	if level != 0 {
-		level = browsing.OnlySelectable(level)
+	// The owner whose own held images the rule lifts the hold for (`ownerSeesHeld ? userId :
+	// undefined`): nobody without Held, as before civitai#11443.
+	heldOwner := 0
+	if q.Held && q.OwnerSeesHeld {
+		heldOwner = q.ViewerID
 	}
 	// `if (pending && (isModerator || userId) && browsingLevel)`: a moderator, else a signed-in viewer.
-	switch {
-	case q.IsModerator && level != 0:
+	branch, level := q.branch()
+	switch branch {
+	case pendingModerator:
 		and = append(and, `((i."nsfwLevel" & `+bind(level)+`) != 0 OR i."nsfwLevel" = 0)`)
-	case q.ViewerID != 0 && level != 0:
-		// pendingOthersImageConditions(userId) (src/server/common/image-visibility.ts:447): each
-		// interpolation of userId is its own bound value, as Prisma binds them.
+		if q.Held {
+			// notHeldForReviewSql(ownerSeesHeld ? userId : undefined, { moderatorHoldsVisible:
+			// asModerator }), asModerator being `!!heldViewer && !!user?.isModerator`.
+			and = append(and, notHeldForReviewSQL(heldOwner, q.OwnerSeesHeld, bind))
+		}
+	case pendingViewer:
+		// pendingOthersImageConditions(userId, { ownerSeesHeld }) (src/server/common/
+		// image-visibility.ts): each interpolation of userId is its own bound value, as Prisma binds
+		// them.
 		own := func() string { return `i."userId" = ` + bind(q.ViewerID) }
 		and = append(and,
 			`(i."needsReview" IS NULL OR `+own()+`)`,
 			`(i."acceptableMinor" = FALSE OR `+own()+`)`,
 			`(`+own()+` OR i."nsfwLevel" = 0 OR `+hydrate.ImageReviewedSQL("i")+`)`,
-			// notHeldForReviewSql(undefined): no owner carve-out.
-			`(i."needsReview" IS NULL OR i."needsReview" NOT IN (`+bind(ownerHiddenReviews[0])+`,`+bind(ownerHiddenReviews[1])+`))`,
+			notHeldForReviewSQL(heldOwner, false, bind),
 		)
 		// pendingLevelImageSql(userId, browsingLevel) (image-visibility.ts:471).
 		lv := bind(level)

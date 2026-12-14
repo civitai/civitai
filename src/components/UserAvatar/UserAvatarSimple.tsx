@@ -47,7 +47,7 @@ export function UserAvatarSimple({
    * `avatar` goes on the avatar wrapper; `namePill` wraps the name in a backing element, and
    * `namePillPlate` is added to it when the user wears a nameplate.
    */
-  classNames?: { avatar?: string; namePill?: string; namePillPlate?: string };
+  classNames?: { avatar?: string; namePill?: string; namePillPlate?: string; badge?: string };
 }) {
   const features = useFeatureFlags();
   const currentUser = useCurrentUser();
@@ -147,7 +147,10 @@ export function UserAvatarSimple({
             )}
             {badge?.data.url && (
               <Tooltip label={badge.name} withArrow withinPortal>
-                <div className="shrink-0" style={{ display: 'flex', width: 28 }}>
+                <div
+                  className={clsx('shrink-0', classNames?.badge)}
+                  style={{ display: 'flex', width: 28 }}
+                >
                   <EdgeMedia
                     src={badge.data.url}
                     anim={badge.data.animated && anim}

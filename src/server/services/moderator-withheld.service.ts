@@ -73,6 +73,14 @@ export async function assertMayLoosenImages(
   });
 }
 
+/** A loosening write's in-statement fence left these images out after the caller's check passed. */
+export function withheldWriteRefusedError(imageIds: number[]) {
+  return new TRPCError({
+    code: 'FORBIDDEN',
+    message: `${WITHHELD_LOOSENING_REFUSED} Not written: ${imageIds.join(', ')}.`,
+  });
+}
+
 /** A moderator goes through `assertMayLoosenImages`. Anyone else is refused, without a reason,
  *  only for an image withheld from a moderator without the grant. */
 export async function assertMayLoosenImagesAs(

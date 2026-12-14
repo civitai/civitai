@@ -38,7 +38,7 @@ import (
 const (
 	goldenDir = "../../testdata/golden/v1-models"
 	// The fixture count gen-v1-models.mjs writes: fewer found means the glob matched the wrong place.
-	goldenMin = 42
+	goldenMin = 49
 )
 
 type goldenEntry struct {
@@ -272,7 +272,7 @@ func filterRows(maps []map[string]any, col string, ids map[int]bool) []map[strin
 var modelColumns = []string{
 	"id", "name", "sfwName", "coverImageId", "sfwCoverImageId", "description", "sfwDescription",
 	"allowNoCredit", "allowCommercialUse", "allowDerivatives", "allowDifferentLicense", "type", "minor",
-	"sfwOnly", "poi", "nsfw", "nsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked",
+	"sfwOnly", "poi", "nsfw", "nsfwLevel", "modelNsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked",
 	"meta", "mode", "availability", "rank", "userId", "cursorId",
 }
 
@@ -307,6 +307,10 @@ type goldenEnv struct {
 
 // trainingDataColumns are the training data statement's columns.
 var trainingDataColumns = []string{"id", "virusScanResult", "nsfwLevel", "fullyRated", "restricted"}
+
+// descriptionImageColumns are descriptionImagesSQL's columns, in its order.
+var descriptionImageColumns = []string{"entityId", "entityType", "id", "url", "userId", "ingestion", "nsfwLevel",
+	"needsReview", "blockedFor", "tosViolation", "modelRestricted", "minor", "visible", "modelMinor"}
 
 func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 	t.Helper()
@@ -351,6 +355,10 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 	}
 	var tagIDs map[string]int
 	fx.world(t, "tagIdsByName", &tagIDs)
+	var descriptionImages []map[string]any
+	if _, ok := fx.World["descriptionImages"]; ok {
+		descriptionImages = fx.rows(t, "descriptionImages")
+	}
 
 	env.db = &testkit.DB{Routes: []testkit.Route{
 		{Match: `as "cursorId"`, SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
@@ -448,6 +456,10 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 			}
 			return toRows([]string{"id"}, nil), nil
 		}},
+		// The description filter's statement (Node: servedModelDescriptions over the same rows).
+		{Match: `FROM "ImageConnection" ic`, Rows: func(args []any) (*testkit.Rows, error) {
+			return toRows(descriptionImageColumns, filterRows(descriptionImages, "entityId", argIDs(args))), nil
+		}},
 	}}
 
 	if fx.Config.ServeDataMiss {
@@ -475,8 +487,7 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 			BaseModelFeedMetrics: fx.Config.BaseModelFeedMetrics,
 			ServeDataMiss:        fx.Config.ServeDataMiss,
 			// ServeDataMiss needs ComputeMisses (ValidateMisses).
-			ComputeMisses:    fx.Config.ServeDataMiss,
-			ResponseCacheTTL: 180 * time.Second,
+			ComputeMisses: fx.Config.ServeDataMiss,
 			// The Node golden test runs the non-production build (isProd false): localhost origins.
 			Production: false,
 			// isRedCapableHost's list from the env the Node golden test sets (config.Hosts["red"] order).

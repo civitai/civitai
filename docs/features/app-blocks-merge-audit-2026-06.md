@@ -105,12 +105,12 @@ the role list is only a Flipt-down fallback. The flag description itself documen
   `storage.set` is capped at 64KB).
 - Dead deps: `@civitai/app-sdk`, `@civitai/blocks-react` declared but never imported
   (comment references only) — no bundle impact; confirm intentional.
-- Smaller: `git-push` `sha` lacks hex-shape validation; `workflow-completed` returns 200
-  on a Redis error (drops a completion; scaffold); Paddle attribution path unvalidated
-  (dead today); provider fee defaults to 0 (publisher marginally overpaid); webhooks lack
-  replay/timestamp protection (idempotency-mitigated); `internalAppOwnerUserIds` empty +
-  rate-card percentages are placeholders — **do not wire the payout job until sign-off**;
-  `getBlockTokenVerificationKeys()` (all-keys verifier) dead but still exported.
+- Smaller: `workflow-completed` returns 200 on a Redis error (drops a completion;
+  scaffold); provider fee defaults to 0 (publisher marginally overpaid);
+  `internalAppOwnerUserIds` empty + rate-card percentages are placeholders — **do not wire
+  the payout job until sign-off**; `getBlockTokenVerificationKeys()` (all-keys verifier)
+  dead but still exported.
+- Open security follow-ups from this audit are tracked privately.
 
 ### Confirmed safe
 - Security substrate hardened: same-origin exact-match token mint, RS256 JWT with
@@ -118,8 +118,7 @@ the role list is only a Flipt-down fallback. The flag description itself documen
   origin **and** source-window pinning, CORS never `*`, strong lexical SSRF gate, webhook
   HMAC with `timingSafeEqual`, parameterized KV isolation, OAuth account-takeover vectors
   closed.
-- No real money moves (disbursement stubbed); attribution server-validated against the
-  authenticated buyer; idempotency via unique constraints; share conservation enforced by
+- No real money moves (disbursement stubbed); idempotency via unique constraints; share conservation enforced by
   DB CHECK; self-purchase voided; revenue dashboard scoped to owner.
 - Hot path cheap when dark: per-model-page SSR prefetch hits an in-process cached Flipt
   eval and early-returns `[]` before any DB/Redis I/O.
@@ -173,8 +172,8 @@ HMAC) is genuinely well-built and the dark boundary holds across routers/JWKS/mi
   catch clears on a Job-creation failure (a 2nd-pass audit HIGH). TTL is only the backstop
   for the can't-clear cases (apply `timeout` where the Job may still run; watcher-crash /
   pod-restart). 15 handler-level tests cover the gate, replay, fail-open, trigger-throw-clear,
-  and clear-on-failure/timeout/success. Durable cross-window replay protection still needs a
-  caller-supplied signed timestamp/nonce from the Tekton finally task — **infra follow-up**.
+  and clear-on-failure/timeout/success. Durable cross-window replay protection has since been added:
+  the callback must carry a signed timestamp, and one outside a fixed window is rejected.
   **Follow-up:** sibling `workflow-completed.ts` still uses the non-atomic `incrBy`+`expire`
   dedup this PR replaced — same wedge risk; align it for convention consistency.
 - **INFO — H2 gate divergence confirmed** (fails safe; mod canary can't exercise the flow
@@ -199,11 +198,9 @@ HMAC) is genuinely well-built and the dark boundary holds across routers/JWKS/mi
      the already-`applyDomainFeature`-capped `input.browsingLevel` — two gates to keep in
      sync. Consider passing the capped input through, keeping the `userId`-null force as
      defense-in-depth.
-2. **MEDIUM — `submit-version` CSRF (confirmed).** Prod session cookie is `sameSite:'none'`
-   (`next-auth-options.ts`) and `ModEndpoint` does no Origin/CSRF check; Next.js parses
-   `application/x-www-form-urlencoded`, so a cross-site form POST with a tricked mod's cookie
-   can submit a bundle. Pre-existing, app-wide `ModEndpoint` posture (not unique to this
-   route); dark-gated today. Fix: explicit same-origin/Origin check (ideally on `ModEndpoint`).
+2. **MEDIUM — `submit-version` CSRF — ✅ FIXED (PR #2529).** The route now applies the
+   shared same-origin allowlist (`isAllowedOriginRequest`) and rejects cross-origin POSTs in
+   prod.
 3. **MEDIUM — Bundle ZIP zip-bomb.** `publish-request.service.ts` fully decompresses each
    entry before size-checking; 2000 × 10 MiB ⇒ ~20 GiB from a 50 MiB upload → pod OOM.
    (Zip-slip is NOT exploitable — jszip normalizes `..`, files go to Forgejo content API.)

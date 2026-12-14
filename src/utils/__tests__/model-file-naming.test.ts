@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ModelType } from '~/shared/utils/prisma/enums';
 import {
+  servedModelFileName,
   editorFileName,
   GENERIC_FILE_BASENAMES,
   isGenericFileName,
@@ -634,5 +635,30 @@ describe('editorFileName', () => {
     expect(
       editorFileName({ name: 'model.safetensors', downloadName: 'realisticVision_v1.safetensors' })
     ).toBe('model.safetensors');
+  });
+});
+
+describe('servedModelFileName', () => {
+  const naming = {
+    modelId: 9,
+    model: { name: 'Red title', type: ModelType.LORA },
+    modelVersion: { name: 'Red v1' },
+    file: { name: 'red_title_v1.safetensors', overrideName: 'Red title', type: 'Model' },
+  };
+  const served = (over: { name?: string }) => ({
+    models: new Map(over.name ? [[9, over.name]] : []),
+  });
+
+  it("serves a .com-face model's file without the creator's override", () => {
+    const overridden = { ...naming, file: { ...naming.file, overrideName: 'Creator Pick' } };
+    // Keeps the uploaded name today; changes with a follow-up that names the file under the face.
+    expect(servedModelFileName(overridden, served({ name: 'Safe title' }))).toBe(
+      'red_title_v1.safetensors'
+    );
+    expect(servedModelFileName(overridden, served({}))).toBe('Creator Pick');
+  });
+
+  it('control: a model served under its stored names keeps the stored file name', () => {
+    expect(servedModelFileName(naming, served({}))).toBe('Red title');
   });
 });

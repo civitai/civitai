@@ -8,6 +8,7 @@ import {
 } from '@civitai/moderation/process-definition';
 import type { DB } from '@civitai/db-schema/kysely';
 import { resolveAccessToken } from '@civitai/db-queries/access-token';
+import { decisionAtSql } from './case-decide';
 import { casesDb, type CasesDb } from './cases.db';
 import { publicDefinition } from './definitions';
 import { IntakeRefusedError, submitterRole } from './intake';
@@ -48,6 +49,9 @@ async function openParty(input: CasePartyViewInput, deps: CasePartyDeps) {
       'c.state',
       'c.received_at',
       'c.due_at',
+      'c.decision',
+      'c.decided_at',
+      decisionAtSql(sql.ref('c.id')).as('decision_at'),
       'v.definition',
     ])
     .where('p.id', '=', token.resourceId)
@@ -105,6 +109,10 @@ export async function casePartyView(input: CasePartyViewInput, deps: CasePartyDe
     receivedAt: new Date(party.received_at as unknown as string).toISOString(),
     items: await partyTargets(deps.db, party),
     actions: partyActions(party.def, party.role, party.state),
+    decided:
+      party.decision && party.decision_at
+        ? { decision: party.decision, at: new Date(party.decision_at).toISOString() }
+        : null,
   };
 }
 
@@ -134,7 +142,7 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
     // the action is recorded against.
     const current = await tx
       .selectFrom('case_record')
-      .select('state')
+      .select(['state', 'decision'])
       .where('id', '=', party.caseId)
       .forUpdate()
       .executeTakeFirstOrThrow();
@@ -157,7 +165,8 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
           .execute()
       ).map((t) => t.url)
     );
-    for (const t of added.filter((t) => !existing.has(t.url)))
+    const fresh = added.filter((t) => !existing.has(t.url));
+    for (const t of fresh)
       await tx
         .insertInto('case_target')
         .values({
@@ -166,6 +175,13 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
           entity_type: t.entityType,
           entity_id: t.entityId,
         })
+        .execute();
+    // /api/cases/feed pages on updated_at, so a new target is a change even without a state move.
+    if (fresh.length)
+      await tx
+        .updateTable('case_record')
+        .set({ updated_at: sql`now()` })
+        .where('id', '=', party.caseId)
         .execute();
     await tx
       .insertInto('case_event')
@@ -182,16 +198,20 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
       })
       .execute();
     if (action.moveTo) {
-      // case-tick stops the clocks of a case once decided_at is set.
+      // case-tick stops the clocks of a case once decided_at is set. While a moderator's decision is
+      // set it owns decided_at, and a party action leaves it alone.
       const terminal = isTerminalState(def, action.moveTo);
       const reopened = !terminal && isTerminalState(def, current.state);
+      const decidedAt = current.decision
+        ? {}
+        : terminal
+        ? { decided_at: at.toISOString() }
+        : reopened
+        ? { decided_at: null }
+        : {};
       await tx
         .updateTable('case_record')
-        .set({
-          state: action.moveTo,
-          updated_at: sql`now()`,
-          ...(terminal ? { decided_at: at.toISOString() } : reopened ? { decided_at: null } : {}),
-        })
+        .set({ state: action.moveTo, updated_at: sql`now()`, ...decidedAt })
         .where('id', '=', party.caseId)
         .execute();
     }

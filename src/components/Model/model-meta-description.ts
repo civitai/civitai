@@ -42,20 +42,18 @@ export function buildModelMetaDescription({
   return truncate(parts.join(' '), { length: MAX_LENGTH, separator: ' ' });
 }
 
-/** The model page's `<title>`. A neutral listing names no version: its name is creator text too. */
+/** The model page's `<title>`. */
 export function buildModelPageTitle({
   name,
   versionName,
   ecosystemName,
   typeName,
-  neutral,
 }: {
   name: string;
   versionName?: string | null;
   ecosystemName: string;
   typeName: string;
-  neutral?: boolean;
 }) {
-  const version = versionName && !neutral ? ` - ${versionName}` : '';
+  const version = versionName ? ` - ${versionName}` : '';
   return `${name}${version} | ${ecosystemName} ${typeName} | Civitai`;
 }

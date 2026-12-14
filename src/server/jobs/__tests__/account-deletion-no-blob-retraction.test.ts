@@ -36,6 +36,8 @@ import { PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
  * `blob-retraction-writer-reachability.test.ts`. This file's job is the ACCOUNT-DELETION half of
  * it, end to end across the two jobs that hand off to each other.
  *
+ * Hard-delete retraction expected here, pinned in cdn-access.behavior.test.ts "hard deletes".
+ *
  * The contrast case in the same run is what stops the trivial "fix" of never retracting at all:
  * a genuinely moderator-blocked image, in the same batch, MUST still be retracted.
  */
@@ -93,7 +95,6 @@ vi.mock('~/env/other', async (importOriginal) => ({
 vi.mock('~/server/services/image.service', () => ({
   deleteImages: mockDeleteImages,
   ingestImage: vi.fn(async () => true),
-  invalidateManyImageExistence: vi.fn(async () => undefined),
   queueImageSearchIndexUpdate: vi.fn(async () => undefined),
 }));
 

@@ -6,6 +6,7 @@ const { guardCheck } = vi.hoisted(() => ({
 }));
 vi.mock('$lib/server/page-access', () => ({ loadPageAccessGrants: async () => ({}) }));
 vi.mock('$lib/server/auth', () => ({ guard: { check: guardCheck } }));
+vi.mock('$app/environment', () => ({ building: false, dev: false }));
 vi.mock('$lib/server/axiom', () => ({
   logToAxiom: async () => undefined,
   logAxiomError: async () => undefined,
@@ -68,5 +69,35 @@ describe('moderator sign-in wiring', () => {
     expect(response.headers.getSetCookie()).toEqual([
       '__Host-civ-token=fresh; Path=/; HttpOnly; SameSite=Lax; Secure',
     ]);
+  });
+});
+
+describe("a signed-in account that can't use Moderator", () => {
+  const forbidden = { status: 'forbidden', user: { id: 9, username: 'alt_account' } };
+
+  it('a page load gets the wrong-account page with a switch-account link back to the page', async () => {
+    guardCheck.mockResolvedValue(forbidden);
+    const { response, resolve } = await run('/reports?tab=1', {
+      headers: { 'sec-fetch-mode': 'navigate' },
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(response.status).toBe(403);
+    expect(response.headers.get('location')).toBeNull();
+    const html = await response.text();
+    expect(html).toContain("alt_account can't use Moderator");
+    expect(html).toContain(
+      'href="https://moderator.civitai.com/api/auth/authorize?returnUrl=%2Freports%3Ftab%3D1&amp;prompt=select_account"'
+    );
+    expect(html).toContain('Back to Civitai');
+  });
+
+  it.each([
+    ['a fetch', { headers: { 'sec-fetch-mode': 'cors' } }],
+    ['a form post', { method: 'POST', headers: { 'sec-fetch-mode': 'navigate' } }],
+  ])('%s keeps its 303 to civitai.com', async (_name, init) => {
+    guardCheck.mockResolvedValue(forbidden);
+    const { response } = await run('/reports', init);
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toMatch(/^https:\/\/civitai\.com/);
   });
 });

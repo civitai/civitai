@@ -12,8 +12,8 @@
  *                                              polyfillFiles ) )
  *   Shared by all pages       = brotli( pages["/_app"] + polyfillFiles )
  *
- * It runs inside the Dockerfile builder stage (where `.next` exists), so there
- * is no extra build. Report-only by default; pass `--gate` to exit non-zero on
+ * It runs in the Dockerfile's bundle-budget stage, built FROM the builder (where
+ * `.next` exists), so there is no extra build. Report-only by default; pass `--gate` to exit non-zero on
  * a budget breach (for when we promote this to a hard gate).
  *
  * Budgets live in `.bundle-budget.json`:

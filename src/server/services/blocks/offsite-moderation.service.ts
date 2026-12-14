@@ -19,6 +19,7 @@ import {
 import {
   APP_LISTING_REPORT_REASONS,
   OFFSITE_MOD_REASON_MIN,
+  OFFSITE_REPORT_DETAILS_MAX,
   type ClaimListingInput,
   type DelistListingInput,
   type DismissReportInput,
@@ -68,6 +69,7 @@ import {
   newAppListingReportId,
   newUlid,
 } from '~/server/utils/app-block-ids';
+import { composeReportDetails } from '~/shared/utils/app-report-route';
 import { ownerCopyOf } from '~/shared/utils/publish-request-on-behalf';
 
 /**
@@ -181,6 +183,8 @@ export type ReportListingResult = { reportId: string };
 export async function reportListing(opts: {
   input: ReportListingInput;
   userId: number;
+  /** The host's app route, from a report filed in the running app's chrome (already validated). */
+  appRoute?: string;
 }): Promise<ReportListingResult> {
   const { input, userId } = opts;
 
@@ -210,7 +214,10 @@ export async function reportListing(opts: {
     throw new OffsiteModerationError('NOT_REPORTABLE', REPORT_UNAVAILABLE_MESSAGE, { cause });
   }
 
-  const details = input.details?.trim() ? input.details.trim() : null;
+  // On both paths: the reporter's own lines that read as `App route:` are dropped, so only a host
+  // route (the chrome's, appended last) ever appears as one.
+  const details =
+    composeReportDetails(input.details, opts.appRoute, OFFSITE_REPORT_DETAILS_MAX) ?? null;
   const reportId = newAppListingReportId();
 
   try {
@@ -1537,6 +1544,7 @@ const OWNER_HIDDEN_MODERATION_ACTIONS = [
   'storage-doc-unhide',
   'storage-doc-delete',
   'storage-doc-dismiss',
+  'storage-doc-release',
   // A data migration over every user's documents of one collection: its reason and counts are
   // the moderators' record, not the owner's.
   'storage-mark-migration',
@@ -1706,6 +1714,11 @@ export async function resetListingToPending(opts: {
     details: { slug, name, listingId: input.appListingId, reason },
   });
 
+  // The re-review is the same listing, so it keeps the approved version's release notes.
+  await (
+    await import('./app-release-notes.service')
+  ).carryListingReleaseNotes(dbWrite, input.appListingId, publishRequestId);
+
   // Catalog bust: reset-to-pending drops the row out of the approved-only catalog.
   await bustAppListingCatalogCache().catch(() => undefined);
 
@@ -1787,6 +1800,7 @@ export async function resetOnsiteListingToPending(opts: {
     where: { slug: listing.slug, status: 'approved' },
     orderBy: [{ submittedAt: 'desc' }],
     select: {
+      id: true,
       appBlockId: true,
       version: true,
       manifest: true,
@@ -1799,6 +1813,8 @@ export async function resetOnsiteListingToPending(opts: {
       // #4059 — selected so the clone below can CARRY them. See the create.
       sourceCommit: true,
       sourceDirty: true,
+      // The build gate: whether these exact bytes already built and went live (see the create).
+      deployState: true,
     },
   });
   if (!lastApproved) {
@@ -1870,7 +1886,11 @@ export async function resetOnsiteListingToPending(opts: {
           // The clone is the OWNER's request: a staff on-behalf label on the approved one
           // (`fileSummary.onBehalf`) does not carry over, but its bytes are still the staff
           // build, so `stagedFromOnBehalf` keeps its re-approve from shipping the update.
-          fileSummary: ownerCopyOf(lastApproved.fileSummary) as Prisma.InputJsonValue,
+          // `resetClone`: a re-pended copy of a live version is never approved unattended.
+          fileSummary: {
+            ...((ownerCopyOf(lastApproved.fileSummary) as object | null) ?? {}),
+            resetClone: true,
+          } as Prisma.InputJsonValue,
           manifestDiffSummary: lastApproved.manifestDiffSummary as Prisma.InputJsonValue,
           forgejoCommitSha: lastApproved.forgejoCommitSha,
           // #4059 — carry the client's provenance CLAIM forward, verbatim.
@@ -1897,6 +1917,11 @@ export async function resetOnsiteListingToPending(opts: {
           sourceCommit: lastApproved.sourceCommit,
           sourceDirty: lastApproved.sourceDirty,
           status: 'pending',
+          // THE BUILD GATE (`~/shared/constants/app-review-build-gate`): these are the approved
+          // version's exact bytes, and when its production build of that commit went live they
+          // have already passed a build, so the re-review is approvable without a rebuild. A
+          // version whose build never went live gets no such record and needs a build first.
+          ...reviewBuildVerifiedByProductionBuild(lastApproved),
         },
       });
 
@@ -1931,6 +1956,11 @@ export async function resetOnsiteListingToPending(opts: {
     key: `app-listing-reset-to-pending:${eventId}`,
     details: { slug: listing.slug, name: listing.name, listingId: input.appListingId, reason },
   });
+
+  // The clone is the same version, so it keeps the approved one's release notes.
+  await (
+    await import('./app-release-notes.service')
+  ).copyReleaseNotes(dbWrite, lastApproved.id, publishRequestId);
 
   // Catalog bust: onsite reset-to-pending — same membership change as the offsite path.
   await bustAppListingCatalogCache().catch(() => undefined);
@@ -2210,6 +2240,7 @@ export async function republishOwnListing(opts: {
   let liveRestore: { slug: string; appBlockId: string } | null = null;
   // Set by the REVIEW arm; `null` means the republish went live immediately.
   let reviewReason: RepublishReviewReason | null = null;
+  let republishRequestId: string | null = null;
 
   const rating = await dbWrite.$transaction(async (tx) => {
     const listing = await loadOwnedListingInTx(tx, input.appListingId, userId);
@@ -2329,7 +2360,7 @@ export async function republishOwnListing(opts: {
     );
 
     if (reviewReason) {
-      await routeRepublishToReviewInTx(tx, {
+      republishRequestId = await routeRepublishToReviewInTx(tx, {
         appListingId: input.appListingId,
         listing,
         userId,
@@ -2408,6 +2439,13 @@ export async function republishOwnListing(opts: {
         )
       )
       .catch(() => undefined);
+  }
+
+  // A republish sent to review keeps the listing's approved release notes.
+  if (republishRequestId) {
+    await (
+      await import('./app-release-notes.service')
+    ).carryListingReleaseNotes(dbWrite, input.appListingId, republishRequestId);
   }
 
   // Catalog bust: owner-republish restores the listing to the catalog (or moves it to pending).
@@ -2503,7 +2541,7 @@ async function routeRepublishToReviewInTx(
     reviewReason: RepublishReviewReason;
     flooredRating: string | null;
   }
-): Promise<void> {
+): Promise<string> {
   const { appListingId, listing, reviewReason, flooredRating } = args;
 
   // Publish-floor pre-check — see the 🔴 note above. `screenshotCount` is not part of the
@@ -2542,9 +2580,10 @@ async function routeRepublishToReviewInTx(
     );
   }
 
+  const publishRequestId = newAppListingPublishRequestId();
   await tx.appListingPublishRequest.create({
     data: {
-      id: newAppListingPublishRequestId(),
+      id: publishRequestId,
       appListingId,
       kind: listing.kind,
       slug: listing.slug,
@@ -2567,6 +2606,7 @@ async function routeRepublishToReviewInTx(
       after: { status: 'pending' },
     },
   });
+  return publishRequestId;
 }
 
 /**
@@ -2598,4 +2638,24 @@ export async function listMyListingModerationEvents(opts: {
   // 🔴 Owner read → the privacy-minimal projection (no acting-mod identity / reportId /
   // detail / before-after). The mod read (`listModerationEvents`) keeps the full one.
   return queryModerationEvents({ ...input, ownerScoped: true });
+}
+
+/**
+ * The build gate's record for a reset-to-pending clone: verified by the approved version's own
+ * production build when that build went live at a full commit sha, otherwise nothing (the clone
+ * then waits for a moderator's build). Exported for its test.
+ */
+export function reviewBuildVerifiedByProductionBuild(approved: {
+  deployState: string | null;
+  forgejoCommitSha: string | null;
+}): { deployDetail?: string } {
+  if (approved.deployState !== 'live') return {};
+  if (!approved.forgejoCommitSha || !/^[0-9a-f]{40}$/.test(approved.forgejoCommitSha)) return {};
+  return {
+    deployDetail: JSON.stringify({
+      verifiedSha: approved.forgejoCommitSha,
+      verifiedAt: new Date().toISOString(),
+      verifiedBy: 'production-build',
+    }),
+  };
 }

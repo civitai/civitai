@@ -200,8 +200,12 @@ describe('run-page SSR — play recording', () => {
 
   it('records NOTHING when the feature gate 404s the launch', async () => {
     const resolver = await loadResolver();
+    // Store access (`appListings`) without the runtime flag: the 404, not the Request access
+    // redirect a viewer with no store access gets.
     const result = await resolver(
-      makeCtx('civitai.com', { features: { appBlocks: false, appBlocksPages: true } })
+      makeCtx('civitai.com', {
+        features: { appListings: true, appBlocks: false, appBlocksPages: true },
+      })
     );
 
     expect(result).toEqual({ notFound: true });

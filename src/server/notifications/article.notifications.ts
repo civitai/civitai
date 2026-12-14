@@ -4,6 +4,7 @@ import {
   createNotificationProcessor,
   notBlockedBetween,
 } from '~/server/notifications/base.notifications';
+import { Flags } from '~/shared/utils/flags';
 
 const articleViewMilestones = [100, 500, 1000, 10000, 50000, 100000, 500000, 1000000] as const;
 const articleLikeMilestones = [100, 500, 1000, 10000, 50000] as const;
@@ -23,12 +24,34 @@ const PUBLISHED_LOOKBACK = '5 minutes';
  */
 const SCANNED_AFTER_PUBLISH_WINDOW = '7 days';
 
+/** Unknown on either side is not visible. */
+export const isArticleVisibleAtLevel = (nsfwLevel: unknown, browsingLevel: number | undefined) =>
+  typeof nsfwLevel === 'number' &&
+  typeof browsingLevel === 'number' &&
+  Flags.intersects(nsfwLevel, browsingLevel);
+
+/** In the app: hides the title at the viewer's current level, so a level change re-renders it. */
+export function withArticleVisibility(
+  notification: { type: string; details: MixedObject },
+  browsingLevel: number
+) {
+  if (notification.type !== NEW_ARTICLE_FROM_FOLLOWING_TYPE) return notification.details;
+  const { articleNsfwLevel } = notification.details;
+  return isArticleVisibleAtLevel(articleNsfwLevel, browsingLevel)
+    ? notification.details
+    : { ...notification.details, articleHidden: true };
+}
+
 export function newArticleFromFollowingMessage(details: {
   username?: string;
   articleCategory?: string | null;
   articleTitle?: string;
+  articleHidden?: boolean;
 }) {
   const kind = details.articleCategory ? `new ${details.articleCategory} article` : 'new article';
+  if (details.articleHidden)
+    return `${details.username} published a ${kind}. It's hidden at your current browsing level.`;
+  if (!details.articleTitle) return `${details.username} published a ${kind}.`;
   return `${details.username} published a ${kind}: "${details.articleTitle}"`;
 }
 
@@ -39,9 +62,11 @@ export function newArticleFromFollowingQuery({ lastSent }: { lastSent: string })
           ue."userId" "ownerId",
           JSONB_BUILD_OBJECT(
             'articleId', a.id,
-            'articleTitle', a.title,
+            -- No title: the row's details reach the client raw (the realtime signal), and a
+            -- follower whose level excludes the article must not get it.
             'username', u.username,
-            'articleCategory', ac.name
+            'articleCategory', ac.name,
+            'articleNsfwLevel', a."nsfwLevel"
           ) "details"
         FROM "Article" a
         -- LEFT: an article published before its author picks a category still reaches followers,
@@ -62,7 +87,6 @@ export function newArticleFromFollowingQuery({ lastSent }: { lastSent: string })
         ) ac ON true
         JOIN "User" u ON u.id = a."userId"
         JOIN "UserEngagement" ue ON ue."targetUserId" = a."userId" AND a."publishedAt" >= ue."createdAt" AND ue.type = 'Follow'
-        JOIN "User" fu ON fu.id = ue."userId"
         WHERE GREATEST(a."publishedAt", a."contentScannedAt") > '${lastSent}'::timestamp - INTERVAL '${PUBLISHED_LOOKBACK}'
           AND a."publishedAt" > now() - INTERVAL '${SCANNED_AFTER_PUBLISH_WINDOW}'
           AND a."publishedAt" <= now()
@@ -71,7 +95,6 @@ export function newArticleFromFollowingQuery({ lastSent }: { lastSent: string })
           AND a.ingestion = 'Scanned'
           AND NOT a.unlisted
           AND a.availability <> 'Private'
-          AND (a."nsfwLevel" & fu."browsingLevel") <> 0
           AND NOT a."tosViolation"
           AND u."bannedAt" IS NULL
           AND NOT u.muted

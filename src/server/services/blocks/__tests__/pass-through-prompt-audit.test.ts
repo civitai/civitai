@@ -111,6 +111,7 @@ describe('collectPassThroughAuditText', () => {
         'aceStepAudio',
         'comfy',
         'customComfy',
+        'imageFaceFix',
         'imageGen',
         'imageToSvg',
         'liveTextToSpeech',

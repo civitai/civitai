@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as HotReads3 from '@civitai/db-queries/hot-reads-3';
 import type * as Caches from '~/server/redis/caches';
 import type * as CoverageSource from '~/server/services/generation/coverage-source';
@@ -76,6 +77,16 @@ const RED = { canViewNsfw: true };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  dbMock.dbRead.modelFile.findMany.mockResolvedValue([
+    {
+      id: 77,
+      modelVersionId: 900,
+      name: 'red-linked-file.safetensors',
+      sizeKB: 1,
+      type: 'VAE',
+      metadata: null,
+    },
+  ] as never);
   installUserCosmeticCacheFake({ userCosmetics: [], cosmetics: [], profilePictures: [] });
   getModel.mockResolvedValue({
     id: 1,
@@ -180,16 +191,13 @@ describe('model.getById .com face', () => {
 });
 
 /**
- * The model page's title and description by host (docs/features/model-com-face.md). On .com a
- * mature model shows only its .com pair while that pair lists it there, else a neutral name, never
- * the .red text. On .red a viewer with no mature levels (signed out included) gets the .com pair,
- * while the page's link-preview tags keep the .red pair.
+ * The model page's title and description by host (docs/features/model-com-face.md). A mature
+ * model shows its .com pair while that pair lists it there, else its own title and description.
  */
 
 const RED_TITLE = 'Red title';
 const RED_DESCRIPTION = '<p>Red description</p>';
 const COM_TITLE = 'Com title';
-const NEUTRAL = 'LoRA on Civitai';
 
 const base = {
   id: 1,
@@ -242,7 +250,6 @@ describe('model.getById face by host, signed out', () => {
   it.each([
     ['without a .com cover', matureNoCover],
     ['with a .com cover', matureListed],
-    ['taken off .com by the re-check', matureRemoved],
   ])(
     'civitai.red shows a mature model %s its .com pair, and its .red pair to link previews',
     async (_, model) => {
@@ -262,23 +269,61 @@ describe('model.getById face by host, signed out', () => {
   it('civitai.red cuts a long .red description to meta length, with no HTML', async () => {
     const long = `<p>${'<b>word</b> '.repeat(80)}</p>`;
     const shown = await getByHost({ ...matureNoCover, description: long }, 'civitai.red', RED);
-    const description = shown.linkPreview?.description ?? '';
-    expect(description.length).toBeGreaterThan(100);
-    expect(description.length).toBeLessThanOrEqual(155);
-    expect(description).not.toMatch(/[<>]/);
+    expect(shown.linkPreview?.description).toBe(`${Array(30).fill('word').join(' ')}...`);
     expect(JSON.stringify(shown)).not.toContain('<b>word</b>');
   });
 
-  it('civitai.red gives a signed-in viewer with mature content off the .com pair', async () => {
+  it('civitai.red gives a signed-in viewer with mature content off the .com pair, with no .red preview', async () => {
     const sfwViewer = { ...stranger, showNsfw: false, browsingLevel: 1 };
     const shown = await getByHost(matureListed, 'civitai.red', RED, sfwViewer);
     expect(shown.name).toBe(COM_TITLE);
     expect(shown.description).toBe('<p>Com description</p>');
-    expect(shown.linkPreview?.name).toBe(RED_TITLE);
+    expect(shown.linkPreview).toBeNull();
+    expect(JSON.stringify(shown)).not.toContain(RED_TITLE);
+  });
+
+  it.each([
+    ['signed out', undefined],
+    ['signed in with mature content off', { ...stranger, showNsfw: false, browsingLevel: 1 }],
+  ])(
+    'civitai.red shows a mature model the re-check took off .com its own title to a viewer %s',
+    async (_, user) => {
+      const shown = await getByHost(matureRemoved, 'civitai.red', RED, user);
+      expect(shown.name).toBe(RED_TITLE);
+      expect(shown.description).toBe(RED_DESCRIPTION);
+      expect(shown.servedFace).toBe('own');
+    }
+  );
+
+  it('civitai.red shows a mature model the re-check took off .com its .red pair to a viewer browsing mature content', async () => {
+    const shown = await getByHost(matureRemoved, 'civitai.red', RED, matureViewer);
+    expect(shown.name).toBe(RED_TITLE);
+    expect(shown.servedFace).toBe('own');
   });
 
   it('civitai.red shows a mature model its .red pair to a viewer browsing mature content', async () => {
     const shown = await getByHost(matureListed, 'civitai.red', RED, matureViewer);
+    expect(shown.name).toBe(RED_TITLE);
+    expect(shown.description).toBe(RED_DESCRIPTION);
+    expect(shown.linkPreview).toBeNull();
+  });
+
+  it.each([
+    ['signed out', undefined],
+    ['signed in with mature content off', { ...stranger, showNsfw: false, browsingLevel: 1 }],
+  ])(
+    'civitai.red shows a mature model without .com text its own title to a viewer %s',
+    async (_, user) => {
+      const shown = await getByHost(matureNoComText, 'civitai.red', RED, user);
+      expect(shown.name).toBe(RED_TITLE);
+      expect(shown.description).toBe(RED_DESCRIPTION);
+      expect(shown.servedFace).toBe('own');
+      expect(shown.linkPreview).toBeNull();
+    }
+  );
+
+  it('civitai.red shows a mature model without .com text its .red pair to a viewer browsing mature content', async () => {
+    const shown = await getByHost(matureNoComText, 'civitai.red', RED, matureViewer);
     expect(shown.name).toBe(RED_TITLE);
     expect(shown.description).toBe(RED_DESCRIPTION);
     expect(shown.linkPreview).toBeNull();
@@ -289,11 +334,10 @@ describe('model.getById face by host, signed out', () => {
     expect(shown.name).toBe(RED_TITLE);
   });
 
-  it('civitai.com link previews never get the .red pair', async () => {
+  it('civitai.com carries no separate link-preview pair', async () => {
     for (const model of [matureNoCover, matureListed, matureRemoved, matureNoComText]) {
       const shown = await getByHost(model, 'civitai.com', COM);
       expect(shown.linkPreview).toBeNull();
-      expect(JSON.stringify(shown)).not.toContain(RED_TITLE);
     }
   });
 
@@ -301,12 +345,11 @@ describe('model.getById face by host, signed out', () => {
     ['without a .com cover', matureNoCover],
     ['taken off .com by the re-check', matureRemoved],
     ['without any .com text', matureNoComText],
-  ])('civitai.com shows a mature model %s a neutral name only', async (_, model) => {
+  ])('civitai.com shows a mature model %s its own title', async (_, model) => {
     const shown = await getByHost(model, 'civitai.com', COM);
-    expect(shown.name).toBe(NEUTRAL);
-    expect(shown.description).toBeNull();
-    expect(JSON.stringify(shown)).not.toContain(RED_TITLE);
-    expect(JSON.stringify(shown)).not.toContain('Red description');
+    expect(shown.name).toBe(RED_TITLE);
+    expect(shown.description).toBe(RED_DESCRIPTION);
+    expect(shown.servedFace).toBe('own');
   });
 
   it('civitai.com shows a mature model listed there its .com pair', async () => {
@@ -316,8 +359,8 @@ describe('model.getById face by host, signed out', () => {
   });
 
   it('an unknown host gets the .com answer for a mature model', async () => {
-    const shown = await getByHost(matureNoCover, 'example.test', RED);
-    expect(shown.name).toBe(NEUTRAL);
+    const shown = await getByHost(matureListed, 'example.test', RED);
+    expect(shown.name).toBe(COM_TITLE);
   });
 
   it.each([
@@ -369,11 +412,153 @@ describe('model.getById face by host, signed out', () => {
     });
 
     it('are dropped on civitai.red for a signed-out viewer, who gets the .com pair', async () => {
-      expect(await notes(matureNoCover, 'civitai.red', RED)).toBeNull();
+      expect(await notes(matureListed, 'civitai.red', RED)).toBeNull();
     });
 
-    it('are dropped on civitai.com for a mature model named neutrally', async () => {
-      expect(await notes(matureNoCover, 'civitai.com', COM)).toBeNull();
+    it('are kept on civitai.com for a mature model with no .com face', async () => {
+      expect(await notes(matureNoCover, 'civitai.com', COM)).toBe(VERSION_NOTES);
     });
+  });
+
+  describe('version text of a mature model', () => {
+    const version = (id: number, name: string) => ({
+      id,
+      name,
+      description: null,
+      trainedWords: ['red trigger word'],
+      trainingDetails: {
+        type: 'Character',
+        samplePrompts: ['red sample prompt'],
+        samplesOverrides: [{ lyrics: 'red sample lyrics', duration: 30 }],
+        negativePrompt: 'red negative prompt',
+        continueFromEpoch: {
+          air: 'urn:air:x',
+          epochNumber: 2,
+          sourceModelVersionId: 1,
+          sourceVersionName: 'red source version',
+        },
+      },
+      status: ModelStatus.Published,
+      availability: 'Public',
+      usageControl: 'Download',
+      publishedAt: new Date('2026-01-01'),
+      files: [
+        {
+          id: id * 10,
+          name: 'red-file-name.safetensors',
+          overrideName: 'red-override-name.safetensors',
+          type: 'Model',
+          visibility: 'Public',
+          metadata: {},
+          hashes: [],
+        },
+        {
+          id: id * 10 + 1,
+          name: 'red-vae-file.pt',
+          overrideName: null,
+          type: 'VAE',
+          visibility: 'Public',
+          metadata: {},
+          hashes: [],
+        },
+        {
+          id: id * 10 + 2,
+          name: 'red-config-file',
+          overrideName: null,
+          type: 'Config',
+          visibility: 'Public',
+          metadata: {},
+          hashes: [],
+        },
+      ],
+      recommendedResources: [
+        {
+          id: id * 100,
+          resource: { id: 900 },
+          settings: {
+            isLinkedComponent: true,
+            componentType: 'VAE',
+            modelId: 900,
+            modelName: 'Red other model',
+            versionName: 'Red other version',
+            fileId: 77,
+            fileName: 'red-settings-file.safetensors',
+            isRequired: false,
+          },
+        },
+      ],
+      metrics: [],
+      meta: null,
+    });
+    // In display order, as the model select orders them.
+    const withVersions = (model: typeof base | typeof matureNoComText) => ({
+      ...model,
+      modelVersions: [version(3, 'Red newest version'), version(2, 'Red oldest version')],
+    });
+    const versionsOf = async (model: typeof base, host: string, features: object, user?: object) =>
+      (await getByHost(withVersions(model), host, features, user)).modelVersions;
+
+    it('names a linked component as its own model is served, under any face of this one', async () => {
+      // The linked model is mature, with a .com face.
+      dbMock.dbRead.model.findMany.mockResolvedValueOnce([
+        {
+          id: 900,
+          name: 'Red other model',
+          type: 'VAE',
+          nsfw: true,
+          nsfwLevel: 29,
+          sfwName: 'Com other model',
+          sfwCoverImageId: 5,
+          meta: null,
+        },
+      ] as never);
+      const [version] = await versionsOf(matureListed, 'civitai.com', COM);
+      expect(version.name).toBe('Red newest version');
+      expect(version.linkedComponents).toEqual([
+        expect.objectContaining({
+          modelId: 900,
+          modelName: 'Com other model',
+        }),
+      ]);
+    });
+
+    it.each([
+      ['the .com pair on civitai.com', matureListed, 'civitai.com', COM, undefined, null],
+      ['the .com pair on civitai.red', matureListed, 'civitai.red', RED, undefined, null],
+      [
+        'the .red pair',
+        matureNoCover,
+        'civitai.red',
+        RED,
+        matureViewer,
+        'red-override-name.safetensors',
+      ],
+    ])(
+      'keeps every stored version field for a viewer shown %s, and the custom file name with the .red pair only',
+      async (_, model, host, features, user, overrideName) => {
+        const versions = await versionsOf(model, host, features, user);
+        expect(versions.map((v) => v.name)).toEqual(['Red newest version', 'Red oldest version']);
+        expect(versions[0].trainedWords).toEqual(['red trigger word']);
+        expect(versions[0].files[0].name).toBe('red-file-name.safetensors');
+        expect(versions.flatMap((v) => v.files.map((file) => file.overrideName))).toEqual([
+          overrideName,
+          null,
+          null,
+          overrideName,
+          null,
+          null,
+        ]);
+        expect(versions[0].trainingDetails).toMatchObject({
+          samplePrompts: ['red sample prompt'],
+          samplesOverrides: [{ lyrics: 'red sample lyrics', duration: 30 }],
+          negativePrompt: 'red negative prompt',
+        });
+        expect(versions[0].linkedComponents[0]).toMatchObject({
+          modelName: 'Red other model',
+          versionName: 'Red other version',
+          fileName: 'red-linked-file.safetensors',
+        });
+      }
+    );
   });
 });

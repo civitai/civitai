@@ -19,6 +19,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/integtest"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
 // integSeedModels resets the fixture:
@@ -217,7 +218,7 @@ func TestIntegrationModelPageFilters(t *testing.T) {
 		set  func(*PageQuery)
 		want []int
 	}{
-		{"tag", func(q *PageQuery) { q.TagID = 3101801 }, []int{3101001}},
+		{"tag", func(q *PageQuery) { q.TagIDs = []int{3101801} }, []int{3101001}},
 		{"creator", func(q *PageQuery) { q.TargetUserID = 3101902 }, []int{3101002}},
 		{"types", func(q *PageQuery) { q.Types = []string{"LORA"} }, []int{3101002}},
 		{"excluded tag, signed out", func(q *PageQuery) { q.ExcludedTagIDs = []int{3101801} }, []int{3101002}},
@@ -240,6 +241,42 @@ func TestIntegrationModelPageFilters(t *testing.T) {
 		c.set(&q)
 		integWant(t, c.name, integIDs(integPage(t, pool, q)), c.want)
 	}
+	// getEffectiveCommercialUse: once the latest published version is on a non-commercial base, the
+	// stored {Image,Sell} of 3101001 reads as {None}.
+	commercial := func(uses ...string) []int {
+		q := base()
+		q.AllowCommercialUse = uses
+		return integIDs(integPage(t, pool, q))
+	}
+	// Only the latest Published version's base counts: a newer Draft and an older Published version
+	// on a non-commercial base change nothing.
+	nc := table.NonCommercial[0]
+	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET index = 1 WHERE id = 3101601;
+		INSERT INTO "ModelVersion" (id, "modelId", "baseModel", status, index) VALUES
+		  (3101611, 3101001, '`+nc+`', 'Draft', 0), (3101612, 3101001, '`+nc+`', 'Published', 2)`)
+	integWant(t, "commercial use, a commercial base", commercial("Image"), []int{3101001})
+	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = '`+nc+`' WHERE id = 3101601`)
+	integWant(t, "commercial use, a non-commercial base", commercial("Image"), []int{})
+	integWant(t, "no commercial use, a non-commercial base", commercial("None"), []int{3101001, 3101002})
+	// Under a base-model filter the card shows the latest published version on those bases, so that
+	// version's base counts.
+	integtest.Exec(t, pool, `INSERT INTO "ModelVersion" (id, "modelId", "baseModel", status, index) VALUES
+		  (3101621, 3101001, 'SDXL 1.0', 'Published', 3)`)
+	onSDXL := base()
+	onSDXL.AllowCommercialUse, onSDXL.BaseModels = []string{"Image"}, []string{"SDXL 1.0"}
+	integWant(t, "commercial use, a commercial version on the filtered base", integIDs(integPage(t, pool, onSDXL)), []int{3101001})
+	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET "baseModel" = 'Pony', index = 1 WHERE id = 3101601;
+		DELETE FROM "ModelVersion" WHERE id IN (3101611, 3101612, 3101621)`)
+	// A feed that hides Private versions shows the first Public one, so a newer Private version on a
+	// non-commercial base counts only where Private versions show.
+	integtest.Exec(t, pool, `INSERT INTO "ModelVersion" (id, "modelId", "baseModel", status, index, availability) VALUES
+		  (3101622, 3101001, '`+nc+`', 'Published', 0, 'Private')`)
+	hidden := base()
+	hidden.AllowCommercialUse, hidden.HidePrivate = []string{"Image"}, true
+	integWant(t, "commercial use, a Private non-commercial version hidden", integIDs(integPage(t, pool, hidden)), []int{3101001})
+	integWant(t, "commercial use, a Private non-commercial version shown", commercial("Image"), []int{})
+	integtest.Exec(t, pool, `UPDATE "ModelVersion" SET index = NULL WHERE id = 3101601;
+		DELETE FROM "ModelVersion" WHERE id = 3101622`)
 	// The poi and minor switches, with the owner's carve-out.
 	integtest.Exec(t, pool, `UPDATE "ModelMetric" SET poi = true, minor = true WHERE "modelId" = 3101001`)
 	integWant(t, "poi", integIDs(integPage(t, pool, PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1, DisablePoi: true})), []int{3101002})
@@ -458,7 +495,7 @@ func TestIntegrationModelPagePublishedRangeAndNewCreators(t *testing.T) {
 	integSeedModels(t, pool)
 	day := func(d int) time.Time { return time.Date(2026, 6, d, 0, 0, 0, 0, time.UTC) }
 	ranged := func(q PageQuery, from, to int) []int {
-		q.PublishedGte, q.PublishedLt = day(from), day(to+1)
+		q.PublishedGte, q.PublishedLt, q.HasPublishedGte, q.HasPublishedLt = day(from), day(to+1), true, true
 		return integIDs(integPage(t, pool, q))
 	}
 	base := PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1}
@@ -478,4 +515,69 @@ func TestIntegrationModelPagePublishedRangeAndNewCreators(t *testing.T) {
 		NewCreators: true, NewCreatorUserIDs: []int{3101902, 3101999}})), []int{3101002})
 	integWant(t, "an empty board", integIDs(integPage(t, pool, PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1,
 		NewCreators: true})), []int{})
+}
+
+// The earliest published days against Postgres (DESIGN.md §15.2.9). A year-1 range is bound and run
+// as any other: no seeded model is published then, an empty page. A year-0 gte, or the year-10000 lt
+// after 9999-12-31, is why the page query is never sent for one (publishedBoundRefused): as Node binds
+// it (the Date's toISOString, a text parameter Postgres reads as timestamp(3)) Postgres refuses it,
+// while the same statement with Go's time.Time runs.
+func TestIntegrationModelPagePublishedEarliestDays(t *testing.T) {
+	pool := integtest.Postgres(t)
+	integSeedModels(t, pool)
+	d := func(y int, m time.Month, dd int) time.Time { return time.Date(y, m, dd, 0, 0, 0, 0, time.UTC) }
+	base := PageQuery{Take: 10, Sort: SortHighestRated, BrowsingLevel: 1}
+	q := base
+	q.PublishedGte, q.PublishedLt, q.HasPublishedGte, q.HasPublishedLt = d(1, 1, 1), d(1, 1, 6), true, true
+	if err := publishedBoundRefused(q); err != nil {
+		t.Fatalf("year 1: %v, want it computed", err)
+	}
+	integWant(t, "year 1", integIDs(integPage(t, pool, q)), []int{})
+	// Positive control: the same statement shape returns the seed's models for their own day.
+	q.PublishedGte, q.PublishedLt = d(2026, 6, 2), d(2026, 6, 3)
+	integWant(t, "the publish day", integIDs(integPage(t, pool, q)), []int{3101001, 3101002})
+
+	// Each bound Postgres refuses as Node binds it: a year-0 gte (22008) and the year-10000 lt after
+	// 9999-12-31 (22009). Bound as Go times (pgx: 1 BC, binary year 10000) the same statement runs.
+	ctx := integtest.Ctx(t)
+	for _, c := range []struct {
+		name    string
+		gte, lt time.Time
+		msg     string
+		state   string
+	}{
+		{"year 0", d(0, 12, 31), d(1, 1, 3), `date/time field value out of range: "0000-12-31T00:00:00.000Z"`, "22008"},
+		{"year 10000", d(9999, 12, 31), d(10000, 1, 1), `time zone displacement out of range: "+010000-01-01T00:00:00.000Z"`, "22009"},
+	} {
+		rq := base
+		rq.PublishedGte, rq.PublishedLt, rq.HasPublishedGte, rq.HasPublishedLt = c.gte, c.lt, true, true
+		stmt, err := rq.Build()
+		if err != nil {
+			t.Fatalf("%s: Build: %v", c.name, err)
+		}
+		rows, err := pool.Query(ctx, stmt.Text, stmt.Args...)
+		if err == nil {
+			_, err = scanModelRows(rows)
+		}
+		if err != nil {
+			t.Fatalf("%s bound as a Go time: %v, want it run", c.name, err)
+		}
+		nodeArgs := make([]any, len(stmt.Args))
+		for i, a := range stmt.Args {
+			nodeArgs[i] = a
+			if tm, ok := a.(time.Time); ok {
+				nodeArgs[i] = jsISOString(tm)
+			}
+		}
+		rows, err = pool.Query(ctx, stmt.Text, nodeArgs...)
+		if err == nil {
+			_, err = scanModelRows(rows)
+		}
+		if want := "ERROR: " + c.msg + " (SQLSTATE " + c.state + ")"; err == nil || err.Error() != want {
+			t.Fatalf("%s bound as Node binds it: %v, want %s", c.name, err, want)
+		}
+		if a, ok := nodeanswer.From(publishedBoundRefused(rq)); !ok || a.TRPCMessage != c.msg {
+			t.Fatalf("%s: publishedBoundRefused %+v %v, want %s", c.name, a, ok, c.msg)
+		}
+	}
 }

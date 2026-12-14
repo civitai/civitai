@@ -10,10 +10,12 @@ import {
 import clsx from 'clsx';
 import type { PointerEvent } from 'react';
 import { useRef } from 'react';
-import { useAudioPeaks } from '~/components/Audio/useAudioPeaks';
 import type { MusicAccent } from '~/components/MusicPlayer/music-accent';
 import { seekMusicPlayer } from '~/components/MusicPlayer/MusicPlayerAudio';
-import { SONG_WAVEFORM_PEAKS, SongWaveform } from '~/components/MusicPlayer/SongWaveform';
+import { useAudioPeaks } from '~/components/Audio/useAudioPeaks';
+import { SongWaveform } from '~/components/MusicPlayer/SongWaveform';
+import { SONG_WAVEFORM_PEAKS } from '~/shared/constants/song-waveform.constants';
+import { useStoredSongPeaks } from '~/components/MusicPlayer/useStoredSongPeaks';
 import { PlayerTooltip } from '~/components/MusicPlayer/MusicPlayerLayers';
 import { ACCENT_FILL, ACCENT_TEXT } from '~/components/MusicPlayer/music-accent';
 import { accentAt, dimmed } from '~/components/MusicPlayer/MusicPlayerParts';
@@ -27,8 +29,8 @@ import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player
 import { formatPlaybackTime, playbackProgress, timeFromPointer } from '~/utils/audio-player';
 
 const SEEK_STEP_SECONDS = 5;
-// The waveform decode downloads the whole song: wait until it has played this long, so skipping
-// through songs costs nothing.
+// A song with no stored peaks is decoded from the whole file: wait until it has played this long,
+// so skipping through songs costs nothing.
 const WAVEFORM_AFTER_LISTENED_SEC = 1;
 
 export const hoverSurface = 'transition-colors hover:bg-gray-1 dark:hover:bg-dark-5';
@@ -42,6 +44,8 @@ const sheetIconButton =
   'flex size-11 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10';
 
 const store = useMusicPlayerStore.getState;
+// Dropped below 900px so the waveform keeps a usable width.
+const BAR_NARROW_HIDDEN = 'max-[899px]:hidden';
 
 /**
  * Shuffle, previous, play/pause, next and repeat. `sheet` is the phone's now-playing sheet: the
@@ -51,10 +55,11 @@ export function Transport({ playing, sheet = false }: { playing: boolean; sheet?
   const shuffle = useMusicPlayerStore((s) => s.shuffle);
   const repeat = useMusicPlayerStore((s) => s.repeat);
   const toggleColour = (on: boolean) => (on && !sheet ? { color: ACCENT_TEXT } : undefined);
+  // Shuffle and repeat stay reachable in the Up next panel.
   const toggleClass = (on: boolean) =>
     sheet
       ? clsx(sheetIconButton, on ? 'bg-white/15' : 'text-white/70')
-      : clsx(smallIconButton, !on && dimmed);
+      : clsx(smallIconButton, !on && dimmed, BAR_NARROW_HIDDEN);
   const skipClass = sheet ? sheetIconButton : clsx(smallIconButton, 'text-gray-9 dark:text-dark-0');
   const toggleSize = sheet ? 22 : 18;
   const skipSize = sheet ? 28 : 20;
@@ -62,7 +67,7 @@ export function Transport({ playing, sheet = false }: { playing: boolean; sheet?
     <div
       className={clsx(
         'flex shrink-0 items-center',
-        sheet ? 'w-full justify-between px-2' : 'w-[200px] justify-center gap-2.5'
+        sheet ? 'w-full justify-between px-2' : 'justify-center gap-1 lg:w-[200px] lg:gap-2.5'
       )}
     >
       <PlayerTooltip label="Shuffle">
@@ -158,7 +163,11 @@ export function Timeline({
       (s.playback?.listenedSec ?? 0) >= WAVEFORM_AFTER_LISTENED_SEC ||
       (s.playback?.startAtSec ?? 0) > 0
   );
-  const peaks = useAudioPeaks(url, SONG_WAVEFORM_PEAKS, sliderRef, { enabled: listened });
+  const loadStored = useStoredSongPeaks(track.id);
+  const peaks = useAudioPeaks(url, SONG_WAVEFORM_PEAKS, sliderRef, {
+    enabled: listened,
+    loadStored,
+  });
   const progress = playbackProgress(currentTime, duration);
   const played = playing ? ACCENT_FILL : accentAt(50);
   const timedComments = usePlayerTimedComments(track.id);
@@ -169,12 +178,15 @@ export function Timeline({
     seekMusicPlayer(timeFromPointer(e.clientX, e.currentTarget.getBoundingClientRect(), duration));
 
   const elapsed = (
-    <span className={clsx('shrink-0', !sheet && 'w-[34px]', timeClass)}>
+    <span className={clsx('shrink-0', !sheet && ['w-[34px]', BAR_NARROW_HIDDEN], timeClass)}>
       {formatPlaybackTime(currentTime)}
     </span>
   );
+  // Hidden times stay available through the slider's aria-valuetext.
   const length = (
-    <span className={clsx('shrink-0', timeClass)}>{formatPlaybackTime(duration)}</span>
+    <span className={clsx('shrink-0', !sheet && BAR_NARROW_HIDDEN, timeClass)}>
+      {formatPlaybackTime(duration)}
+    </span>
   );
   const waveform = (
     // The waveform alone sets this column's height, centred in the bar like the controls; the

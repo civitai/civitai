@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Workflows from '~/server/services/orchestrator/workflows';
 import type * as WorkflowSteps from '~/server/services/orchestrator/workflowSteps';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 
 // 🔴 Do NOT mock `~/env/server` here — see `deprecated-rewards.gate.test.ts` for why importing
 // `orchestrator.router` relies on the canonical env mock.
@@ -45,6 +47,13 @@ const caller = (isModerator = false) =>
     tokenScope: TokenScope.Full,
     apiKeyId: null,
   } as never);
+
+beforeEach(() => {
+  installFakeCacheRedis();
+  // No run is withheld: none trained a weights-locked version or a taken-down model.
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
+  dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
+});
 
 const WEIGHTS = 'https://orchestration.civitai.com/v2/consumer/blobs/EPOCH1.safetensors?sig=x';
 const LEGACY_WEIGHTS = 'https://orchestration.civitai.com/v2/consumer/blobs/EPOCH1-legacy?sig=y';

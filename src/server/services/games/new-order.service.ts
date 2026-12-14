@@ -1,3 +1,4 @@
+import { rateLimitMetaFor, throwRateLimited } from '~/server/utils/rate-limit-error';
 import dayjs from '~/shared/utils/dayjs';
 import type { Prisma } from '@prisma/client';
 import type { Tracker } from '~/server/clickhouse/client';
@@ -65,7 +66,6 @@ import {
   throwBadRequestError,
   throwInternalServerError,
   throwNotFoundError,
-  throwRateLimitError,
 } from '~/server/utils/errorHandling';
 import { getLevelProgression } from '~/server/utils/game-helpers';
 import { withSpan } from '~/server/utils/otel-helpers';
@@ -508,7 +508,10 @@ async function processImageRating({
       const waitSeconds = rateLimitResult.cooldownUntil
         ? Math.max(1, Math.ceil((rateLimitResult.cooldownUntil - Date.now()) / 1000))
         : 60;
-      throw throwRateLimitError(`Voting cooldown active. Try again in ${waitSeconds}s.`);
+      throwRateLimited(
+        rateLimitMetaFor(waitSeconds),
+        `Voting cooldown active. Try again in ${waitSeconds}s.`
+      );
     }
   }
 

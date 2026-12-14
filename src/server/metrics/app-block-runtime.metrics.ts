@@ -126,6 +126,9 @@ export type AppBlockEndpoint =
   | 'workflows_estimate'
   | 'workflows_poll'
   | 'workflows_cancel'
+  // A delegate agent keeping a finished output as a private generation source
+  // (`/api/v1/blocks/generation-sources/persist`).
+  | 'generation_source_persist'
   // The app-generator SUBQUEUE read (`/api/v1/blocks/workflows/query`) — the REST
   // twin of QUERY_APP_WORKFLOWS. Its own label for the same reason the four above
   // are split: it is a paged orchestrator LIST returning up to 50 projections per

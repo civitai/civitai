@@ -127,6 +127,64 @@ beforeEach(() => {
   mockDb.appBlockPublishRequest.findMany.mockImplementation(async () => []);
 });
 
+// Operator decision: a failed review build's log excerpt is the AUTHOR's. The app's own team (owner
+// or accepted seat) sees it in this history; a moderator reading the same history does not.
+describe("a pending version's build check: the excerpt is the app team's only", () => {
+  const MARKER = 'zq-history-excerpt-9c2e';
+  const failedPending = () =>
+    blockReq({
+      id: 'pubreq_failed',
+      status: 'pending',
+      deployState: 'preview-build-failed',
+      deployDetail: JSON.stringify({
+        buildFailure: {
+          cause: 'app',
+          failedStep: 'build',
+          excerpt: `npm error Missing: ${MARKER} from lock file`,
+        },
+      }),
+    });
+  beforeEach(() => {
+    mockDb.appListing.findUnique.mockImplementation(async () => onsiteListing());
+    mockDb.appBlockPublishRequest.findMany.mockImplementation(async () => [failedPending()]);
+  });
+
+  it('the owner gets the failed build with its excerpt', async () => {
+    const out = await listListingHistory({ appListingId: 'apl_main', userId: OWNER });
+    expect(out[0].reviewBuild).toMatchObject({ state: 'failed', failedStepLabel: 'build' });
+    expect(out[0].reviewBuild?.excerpt).toContain(MARKER);
+  });
+
+  it('an accepted seat gets it too', async () => {
+    mockDb.appCollaborator.findFirst.mockImplementation(async () => ({ userId: SEAT }));
+    const out = await listListingHistory({ appListingId: 'apl_main', userId: SEAT });
+    expect(out[0].reviewBuild?.excerpt).toContain(MARKER);
+  });
+
+  it('a moderator who IS the owner still gets it (the team rule, not the moderator flag, decides)', async () => {
+    const out = await listListingHistory({
+      appListingId: 'apl_main',
+      userId: OWNER,
+      isModerator: true,
+    });
+    expect(out[0].reviewBuild?.excerpt).toContain(MARKER);
+  });
+
+  it('a moderator with no seat gets the state and step, and the excerpt nowhere', async () => {
+    const out = await listListingHistory({
+      appListingId: 'apl_main',
+      userId: STRANGER,
+      isModerator: true,
+    });
+    expect(out[0].reviewBuild).toMatchObject({
+      state: 'failed',
+      failedStepLabel: 'build',
+      excerpt: null,
+    });
+    expect(JSON.stringify(out)).not.toContain(MARKER);
+  });
+});
+
 describe('🔴 the two streams are UNIONED, not deduplicated', () => {
   it('an on-site app returns BOTH its version history and its listing revisions', async () => {
     mockDb.appListing.findUnique.mockImplementation(async () => onsiteListing());

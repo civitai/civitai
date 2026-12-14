@@ -27,6 +27,7 @@ function makeAnalysis(tensorCount: number, marker: string): ModelTensorAnalysis 
     dtypeCounts: [],
     largestTensor: null,
     vramEstimate: null,
+    precision: null,
     tensors: Array.from({ length: tensorCount }, (_, i) => ({
       name: `${marker}.tensor.${i}`,
       shape: [1, 2, 3],

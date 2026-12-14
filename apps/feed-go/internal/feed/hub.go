@@ -121,8 +121,9 @@ type hubDeps struct {
 	holds  V1Gallery
 }
 
-// resolveHubSources is resolveHubSources (user-hub.service.ts) for a viewer of a session or a
-// full-access key (asOwner, the only credentials this service answers): the hub's enabled sources,
+// resolveHubSources is resolveHubSources (user-hub.service.ts) for the owner view (resolveHubForFeed's
+// `userId: asOwner ? currentUserId : undefined`): viewer is a session's or a full-access key's user, and
+// zero for a key without the owner view (InfiniteRequest.KeyUser), which opens Public hubs only. The hub's enabled sources,
 // minus what the viewer switched off for the session, with Model sources expanded to versions under
 // the per-model budget, a taken-down model's versions removed (except for its owner) and the held
 // level of the models it serves; nil when the hub does not exist or the viewer may not open it.

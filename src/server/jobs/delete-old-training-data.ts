@@ -9,6 +9,7 @@ import {
 import { createJob } from './job';
 import { Prisma } from '@prisma/client';
 import { trainingDataOnOpenReportSql } from '~/server/services/training-data-restricted.service';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 
 const logJob = (data: MixedObject) => {
   logToAxiom({ name: 'delete-old-training-data', type: 'error', ...data }, 'webhooks');
@@ -234,6 +235,8 @@ export const deleteOldTrainingData = createJob(
     // Resolved once, beside the switch, so a pass cannot change mode halfway through.
     const dryRun = await isFlipt(FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_DRY_RUN);
     const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('mv.id'));
+    // A weights-locked version's training data is kept, like one on an open report.
+    const notWeightsLocked = Prisma.sql`(mv.flags & ${ModelVersionFlag.WeightsLocked}) = 0`;
 
     const [{ total }] = await dbWrite.$queryRaw<{ total: bigint }[]>`
       SELECT count(*) as total
@@ -246,6 +249,7 @@ export const deleteOldTrainingData = createJob(
         AND mf."dataPurged" is not true
         AND mf.visibility != 'Public'
         AND NOT ${onOpenReport}
+        AND ${notWeightsLocked}
     `;
 
     const oldTraining = await dbWrite.$queryRaw<OldTrainingRow[]>`
@@ -262,6 +266,7 @@ export const deleteOldTrainingData = createJob(
         AND mf."dataPurged" is not true
         AND mf.visibility != 'Public'
         AND NOT ${onOpenReport}
+        AND ${notWeightsLocked}
       -- 🔴 RANDOM, AND A DETERMINISTIC ORDER WOULD BE A BUG HERE. Several outcomes leave a row
       -- eligible forever by design: a non-allowlisted bucket and an unparseable url can never
       -- succeed, and a still-referenced object must not. Under any stable order those rows hold

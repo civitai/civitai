@@ -107,7 +107,7 @@
       : card.kind === 'membership'
       ? 'One week of membership perks added to your Civitai account.'
       : card.kind === 'shield'
-      ? 'A shield is added. It is used up automatically to keep your streak through one missed day, or to block the smite of a failed skill check.'
+      ? 'A shield is added. It is used up automatically to keep your streak through one missed day, and it can sometimes absorb a penalty from a ruling that goes against you.'
       : `${count(card.buzz ?? 0)} Buzz sent to your Civitai wallet.`;
     if (!reducedMotion() && from !== to) floater = { amount: from - to, key: Date.now() };
     skipped = false;

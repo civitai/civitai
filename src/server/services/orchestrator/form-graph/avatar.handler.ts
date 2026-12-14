@@ -1,4 +1,4 @@
-import type { ImageGenStepTemplate } from '@civitai/orchestration-client';
+import type { ImageGenInputWritable } from '@civitai/orchestration-client';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { ORCHESTRATOR_PROXY_HOST } from '~/server/orchestrator/region-proxy';
 import { isTrustedOrchestratorUrl } from '~/server/services/orchestrator/trusted-blob-url';
@@ -178,5 +178,5 @@ export function createAvatarSteps(
     }),
   };
   const input = inputs[model.key]();
-  return [{ $type: 'imageGen', input: removeEmpty(input) } as ImageGenStepTemplate as StepInput];
+  return [{ $type: 'imageGen', input: removeEmpty(input) as ImageGenInputWritable }];
 }

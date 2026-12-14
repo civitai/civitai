@@ -89,6 +89,11 @@ vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
 import { TRPCError } from '@trpc/server';
 import handler from '~/pages/api/v1/images/index';
 import { ImagesFeed } from '../../../../../event-engine-common/feeds';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { prefixCacheKey } from '@civitai/redis';
+import { generateETag } from 'next/dist/server/lib/etag';
 
 // 3. Helper to mock NextApiRequest/Response
 function createMocks({ query = {} }: { query?: Record<string, string | string[]> }) {
@@ -850,5 +855,178 @@ describe('/api/v1/images feed-path offset cursor', () => {
 
     await feed.query({ ...(feedInput as object), cursor: first.nextCursor } as never);
     expect(searchOffsets).toEqual([0, 2147483645, 4, 2]);
+  });
+});
+
+// `generationDataRequiresLogin`: `withMeta` stays part of this API, but while the flag is on each
+// `withMeta=true` request is counted against the `images-meta` limit (per IP signed out, per user
+// signed in or keyed), and a caller over it gets a 429 no cache keeps. Without `withMeta`, or with
+// the flag off, nothing is counted. Access policy: generationDataRequiresLogin
+// (civitai/civitai#11617).
+describe('/api/v1/images?withMeta=true and generationDataRequiresLogin', () => {
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+  const incrBy = redisMock.redis.incrBy as unknown as ReturnType<typeof vi.fn>;
+  const metaKeys = () =>
+    incrBy.mock.calls.map(([key]) => String(key)).filter((key) => key.includes(':images-meta:'));
+  const flags = (on: boolean) =>
+    mockGetFeatureFlags.mockReturnValue({
+      datapacketRead: false,
+      ...(on ? { generationDataRequiresLogin: true } : {}),
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetServerAuthSession.mockResolvedValue(null);
+    const found = {
+      items: [{ id: 100, url: 'u', nsfwLevel: 1, type: 'image', user: { username: 'a' } }],
+      nextCursor: undefined,
+    };
+    mockGetImagesFromFeed.mockResolvedValue(found);
+    mockGetAllImages.mockResolvedValue(found);
+    mockImageMetaCacheFetch.mockResolvedValue({ 100: { id: 100, meta: META } });
+    incrBy.mockResolvedValue(1);
+    (redisMock.redis.ttl as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(17);
+  });
+
+  it.each([
+    ['signed out, per IP', null, ':images-meta:ip:'],
+    ['signed in, per user', { user: { id: 9 } }, ':images-meta:user:9'],
+  ])('ON (%s): counted, and served with meta', async (_l, session, bucket) => {
+    flags(true);
+    mockGetServerAuthSession.mockResolvedValue(session);
+    const { req, res } = createMocks({ query: { limit: '10', withMeta: 'true' } });
+    await handler(req, res);
+    expect(metaKeys()).toHaveLength(1);
+    expect(metaKeys()[0]).toContain(bucket);
+    expect(res._getStatusCode()).toBe(200);
+    expect(res._getJSONData().items[0].meta).toEqual(META);
+  });
+
+  it('ON, the 31st signed-out request in a minute: 429, Retry-After, no-store, nothing read', async () => {
+    flags(true);
+    incrBy.mockResolvedValue(31);
+    const { req, res } = createMocks({ query: { limit: '10', withMeta: 'true' } });
+    await handler(req, res);
+    expect(res._getStatusCode()).toBe(429);
+    expect(res._getHeader('retry-after')).toBe('17');
+    expect(res._getHeader('cache-control')).toBe('no-store, max-age=0');
+    expect(res._getJSONData()).toMatchObject({
+      error: 'Rate limit exceeded, please retry shortly.',
+      rateLimit: { retryAfterSeconds: 17 },
+    });
+    expect(res._getJSONData().rateLimit).not.toHaveProperty('id');
+    expect(mockGetImagesFromFeed).not.toHaveBeenCalled();
+    expect(mockImageMetaCacheFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['OFF, withMeta', false, { limit: '10', withMeta: 'true' }],
+    ['ON, without withMeta', true, { limit: '10' }],
+  ])('%s: nothing is counted', async (_l, on, query) => {
+    flags(on);
+    const { req, res } = createMocks({ query });
+    await handler(req, res);
+    expect(metaKeys()).toEqual([]);
+    expect(res._getStatusCode()).toBe(200);
+  });
+});
+
+// The feed-go port's goldens (apps/feed-go/testdata/golden/v1-images-meta/cases.json): this handler,
+// with the real limiter on the mocked cache client, must answer each case exactly as recorded there,
+// so feed-go's copy of the images-meta limit and its 429 (internal/server/gendata_golden_test.go) is
+// held to what Node does. A case names the viewer, the flag as evaluated for that viewer, the window's
+// count after this request's INCR and the TTL the store reports, at a frozen instant.
+describe('/api/v1/images?withMeta=true: the feed-go images-meta goldens', () => {
+  type MetaCase = {
+    name: string;
+    viewer: { id: number; credential: 'session' | 'key' } | null;
+    flag: boolean;
+    query?: Record<string, string>;
+    count: number;
+    ttl: number;
+    expect: {
+      status: number;
+      counted: string | null;
+      headers?: Record<string, string>;
+      body?: string;
+      etag?: string;
+    };
+  };
+  const golden = JSON.parse(
+    readFileSync(join(process.cwd(), 'apps/feed-go/testdata/golden/v1-images-meta/cases.json'), 'utf8')
+  ) as { now: string; ip: string; cases: MetaCase[] };
+  const incrBy = redisMock.redis.incrBy as unknown as ReturnType<typeof vi.fn>;
+  const ttl = redisMock.redis.ttl as unknown as ReturnType<typeof vi.fn>;
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(golden.now));
+    const found = {
+      items: [{ id: 100, url: 'u', nsfwLevel: 1, type: 'image', user: { username: 'a' } }],
+      nextCursor: undefined,
+    };
+    mockGetImagesFromFeed.mockResolvedValue(found);
+    mockGetAllImages.mockResolvedValue(found);
+    mockImageMetaCacheFetch.mockResolvedValue({ 100: { id: 100, meta: META } });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('covers every outcome (control)', () => {
+    const names = golden.cases.map((c) => c.name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const viewer of [null, 'session', 'key'])
+      for (const [flag, status] of [
+        [true, 200],
+        [true, 429],
+        [false, 200],
+      ] as const)
+        expect(
+          golden.cases.some(
+            (c) =>
+              (c.viewer?.credential ?? null) === viewer &&
+              c.flag === flag &&
+              c.expect.status === status
+          ),
+          `${viewer} flag=${flag} ${status}`
+        ).toBe(true);
+  });
+
+  it.each(golden.cases.map((c) => [c.name, c] as const))('%s', async (_name, c) => {
+    const user = c.viewer ? { id: c.viewer.id } : null;
+    mockGetServerAuthSession.mockResolvedValue(user ? { user } : null);
+    mockGetFeatureFlags.mockReturnValue({
+      datapacketRead: false,
+      ...(c.flag ? { generationDataRequiresLogin: true } : {}),
+    });
+    incrBy.mockResolvedValue(c.count);
+    ttl.mockResolvedValue(c.ttl);
+    const { req, res } = createMocks({ query: c.query ?? { limit: '10', withMeta: 'true' } });
+    (req.headers as Record<string, string>)['cf-connecting-ip'] = golden.ip;
+    if (c.viewer?.credential === 'key')
+      (req.headers as Record<string, string>).authorization = 'Bearer golden-key';
+
+    await handler(req, res);
+
+    // Node evaluates the flag as the request's user (signed out: none).
+    expect(mockGetFeatureFlags).toHaveBeenCalledWith(
+      expect.objectContaining({ user: user ? expect.objectContaining(user) : undefined })
+    );
+    const counted = incrBy.mock.calls
+      .map(([key]) => String(key))
+      .filter((key) => key.includes(':images-meta:'));
+    expect(counted).toEqual(c.expect.counted ? [prefixCacheKey(c.expect.counted)] : []);
+    expect(res._getStatusCode()).toBe(c.expect.status);
+    if (c.expect.status === 200) {
+      expect(res._getJSONData().items[0].meta).toEqual(META);
+      return;
+    }
+    for (const [name, value] of Object.entries(c.expect.headers ?? {}))
+      expect(res._getHeader(name), name).toBe(value);
+    const body = JSON.stringify(res._getJSONData());
+    expect(body).toBe(c.expect.body);
+    expect(generateETag(body)).toBe(c.expect.etag);
+    expect(mockGetImagesFromFeed).not.toHaveBeenCalled();
   });
 });

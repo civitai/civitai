@@ -22,7 +22,6 @@ import {
 } from '~/components/Events/ScoredEvent/TeamStandings';
 import { RosterOptIn, useSetRosterOptIn } from '~/components/Events/ScoredEvent/roster/RosterOptIn';
 import { EventPointPopsSetting } from '~/components/HatTurf/EventPointPopsSetting';
-import { ShowEventHomeBlock } from '~/components/HomeBlocks/ShowEventHomeBlock';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useInView } from '~/hooks/useInView';
 import type { RouterOutput } from '~/types/router';
@@ -184,9 +183,6 @@ export function ScoredEventSections({ event, data }: { event: string; data: Even
         />
         <div className="mt-2 flex flex-wrap items-end justify-between gap-3 empty:hidden">
           {joined && !ended && <EventPointPopsSetting size="sm" />}
-          <div className="ml-auto">
-            <ShowEventHomeBlock event={event} title={data.title} />
-          </div>
         </div>
       </div>
       {scoredSectionOrder({ joined, ended }).map((key) => (

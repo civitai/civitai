@@ -232,6 +232,7 @@ export function PostEditSidebar({ post }: { post: PostDetailEditable }) {
             else router.push({ pathname: `/posts/${post.id}`, query: removeEmpty({ returnUrl }) });
           }
           await queryUtils.image.getImagesAsPostsInfinite.invalidate();
+          queryUtils.orchestrator.getPostedOutputs.invalidate();
         },
         onError: async (error) => {
           if (await storylinePublish.handleError(error)) return;

@@ -150,6 +150,11 @@ vi.mock('~/server/routers/apps-shared.router', async () => {
  */
 const ENDPOINTS: Array<{ module: string; requiredScope: string; allowOpaqueOrigin: boolean }> = [
   {
+    module: '~/pages/api/v1/blocks/generation-sources/persist',
+    requiredScope: 'ai:write:budgeted',
+    allowOpaqueOrigin: true,
+  },
+  {
     module: '~/pages/api/v1/blocks/collections/index',
     requiredScope: 'collections:read:self',
     allowOpaqueOrigin: true,

@@ -1,3 +1,5 @@
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -71,11 +73,13 @@ let order: string[];
 // A tx distinct from dbWrite, so a write that skips the transaction client is visible.
 let tx: {
   $executeRaw: ReturnType<typeof vi.fn>;
-  modActivity: { count: ReturnType<typeof vi.fn> };
+  modActivity: { count: ReturnType<typeof vi.fn>; findFirst: ReturnType<typeof vi.fn> };
   membershipGift: { create: ReturnType<typeof vi.fn> };
 };
 
 beforeEach(() => {
+  dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
+  resetUsageLimitConfigCache();
   vi.clearAllMocks();
   order = [];
   grantRow.roles = [ROLE];
@@ -95,6 +99,7 @@ beforeEach(() => {
         order.push('count');
         return 0;
       }),
+      findFirst: vi.fn(async () => null),
     },
     membershipGift: {
       create: vi.fn(async () => {
@@ -222,7 +227,7 @@ describe('compMembershipGift', () => {
 
   it('a dry run reports and writes nothing', async () => {
     const result = await compMembershipGift(valid({ execute: false }));
-    expect(result).toMatchObject({ outcome: 'would-comp', compsInLast24h: 0 });
+    expect(result).toMatchObject({ outcome: 'would-comp', compsInLast24h: 0, compLimit: 10 });
     expect(db.$transaction).not.toHaveBeenCalled();
     expect(deps.trackModActivity).not.toHaveBeenCalled();
     expect(deps.fulfillMembershipGift).not.toHaveBeenCalled();
@@ -265,6 +270,21 @@ describe('compMembershipGift', () => {
     await expect(compMembershipGift(valid({ months: 13 }))).rejects.toThrow(/1 to 12/);
     expect(tx.membershipGift.create).not.toHaveBeenCalled();
     await expect(compMembershipGift(valid({ months: 12 }))).resolves.toMatchObject({ months: 12 });
+  });
+
+  // Decided in civitai/civitai#11485: moderator caps are tunable; the panel shows the
+  // dry run's compLimit, so it must be the enforced number, not a code copy.
+  it('a usage-limits override moves the cap, and the dry run reports it', async () => {
+    dbMock.dbRead.keyValue.findUnique.mockResolvedValue({
+      value: { version: 1, limits: { 'moderation.comp-gifts': { base: 12 } } },
+    });
+    resetUsageLimitConfigCache();
+    expect(await compMembershipGift(valid({ execute: false }))).toMatchObject({ compLimit: 12 });
+    tx.modActivity.count.mockResolvedValue(11);
+    await expect(compMembershipGift(valid())).resolves.toMatchObject({ outcome: 'comped' });
+    tx.modActivity.count.mockResolvedValue(12);
+    const error = await compMembershipGift(valid()).catch((e: unknown) => e);
+    expect(rateLimitMetaOf(error)).toMatchObject({ id: 'moderation.comp-gifts', limit: 12 });
   });
 
   it('stops at the daily cap, inside the lock', async () => {

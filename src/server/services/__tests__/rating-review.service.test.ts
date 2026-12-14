@@ -1,3 +1,4 @@
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -258,8 +259,14 @@ describe('createRatingReview', () => {
 
   it('shares one 3-per-day budget across entity types, and moderators bypass it', async () => {
     redisMock.redis.incr.mockResolvedValue(4);
-    await expect(file({ entityType: 'Model', suggestedLevel: 1 })).rejects.toMatchObject({
-      code: 'TOO_MANY_REQUESTS',
+    const refused = await file({ entityType: 'Model', suggestedLevel: 1 }).catch((e: unknown) => e);
+    expect(refused).toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    // The key's TTL is unknown to the mock, so the retry is the whole window.
+    expect(rateLimitMetaOf(refused)).toMatchObject({
+      id: 'rating-disputes.daily',
+      retryAfterSeconds: 86400,
+      limit: 3,
+      used: 3,
     });
     expect(redisMock.redis.incr).toHaveBeenCalledWith(
       expect.stringMatching(new RegExp(`rating-review:rate:${OWNER}$`))

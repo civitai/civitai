@@ -5,6 +5,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { ArticleSort } from '~/server/common/enums';
 import { getArticles } from '~/server/services/article.service';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The "Most ..." article sorts for a period shorter than AllTime must order by the article's
@@ -73,6 +74,7 @@ beforeAll(async () => {
       "reactionCountAllTimeRank") VALUES
       (3, 1, 1, 1), (1, 2, 2, 2), (2, 3, 3, 3);
   `);
+  await applyCsamReportListing((sql) => pg.exec(sql));
 });
 afterAll(() => pg.close());
 

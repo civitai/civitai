@@ -5,6 +5,7 @@ import { Kysely } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 import { HELD_TAB_TABLE_SQL } from '../../../test/held-image-tables';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 // PGlite boots a WASM Postgres; under a full parallel run that alone can pass the default hook budget.
 vi.setConfig({ hookTimeout: 60_000 });
@@ -22,7 +23,8 @@ const { getCsamQueueByUser, getImageReviewCounts, getImageReviewQueue } = await 
   '../image-review.service'
 );
 
-const SCHEMA = `
+const SCHEMA =
+  `
 CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'PendingManualAssignment');
 CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "username" TEXT, "image" TEXT, "bannedAt" TIMESTAMP(3), "meta" JSONB);
 CREATE TABLE "Post" ("id" INTEGER PRIMARY KEY, "title" TEXT);
@@ -55,7 +57,7 @@ CREATE TABLE "CsamReport" (
   "images" JSONB NOT NULL DEFAULT '[]', "type" TEXT NOT NULL DEFAULT 'Image', "reportId" INTEGER
 );
 ${HELD_TAB_TABLE_SQL}
-`;
+` + csamReportListingSql();
 
 // The migration itself, so the trigger it installs is the one under test.
 const SET_ASIDE_MIGRATION = readFileSync(

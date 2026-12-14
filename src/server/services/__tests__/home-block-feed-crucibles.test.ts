@@ -31,6 +31,10 @@ type Row = {
     needsReview?: string | null;
     tosViolation?: boolean;
     modelRestricted?: boolean;
+    blockedFor?: string | null;
+    minor?: boolean;
+    acceptableMinor?: boolean;
+    poi?: boolean;
   };
   takenDownAt: Date | null;
 };
@@ -52,6 +56,10 @@ const row = (id: number, overrides: Partial<Row> = {}): Row => ({
     needsReview: null,
     tosViolation: false,
     modelRestricted: false,
+    blockedFor: null,
+    minor: false,
+    acceptableMinor: false,
+    poi: false,
     ...(overrides.image ?? { ingestion: ImageIngestionStatus.Scanned, nsfwLevel: NsfwLevel.PG }),
   },
 });
@@ -71,6 +79,12 @@ const matches = (value: Record<string, unknown>, where: Record<string, unknown>)
       if ('in' in op) return (op.in as unknown[]).includes(actual);
       if ('notIn' in op) return !(op.notIn as unknown[]).includes(actual);
       if ('has' in op) return (actual as unknown[]).includes(op.has);
+      if ('not' in op) return actual !== op.not;
+      if ('gt' in op || 'lt' in op)
+        return (
+          (op.gt === undefined || (actual as number) > (op.gt as number)) &&
+          (op.lt === undefined || (actual as number) < (op.lt as number))
+        );
       return matches(actual as Record<string, unknown>, op);
     }
     return actual === cond;

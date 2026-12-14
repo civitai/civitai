@@ -1,0 +1,71 @@
+{
+  "name": "signed-in-green-storylines-off",
+  "request": {
+    "host": "green.example.test",
+    "input": "{\"json\":{\"imageIds\":[700],\"browsingLevel\":31}}",
+    "viewerId": 1002
+  },
+  "storylines": "none",
+  "redis": {
+    "hosts": {
+      "packed:caches:remix-gallery-hosts:700": {
+        "value": {
+          "hostId": 700,
+          "cachedAt": {
+            "$date": "2026-12-03T10:00:00.000Z"
+          }
+        },
+        "packed": "3gACpmhvc3RJZM0CvKhjYWNoZWRBdNb/axE9oA=="
+      }
+    },
+    "hiddenPrefs": {
+      "key": "packed:user:1002:hidden-prefs",
+      "fields": {
+        "hidden-users-5": "kA==",
+        "blocked-by-users-2": "kA==",
+        "blocked-users-2": "kA=="
+      },
+      "lists": {
+        "hidden": [],
+        "blockedBy": [],
+        "blocked": []
+      }
+    }
+  },
+  "expect": {
+    "level": 3,
+    "statements": [
+      {
+        "name": "entries",
+        "sql": "\n    WITH visible AS (\n      SELECT\n        pl.\"targetId\" AS \"hostId\",\n        i.id AS \"imageId\",\n        i.url,\n        i.type,\n        i.\"nsfwLevel\",\n        u.username,\n        row_number() OVER (\n          PARTITION BY pl.\"targetId\"\n          ORDER BY\n            (pl.data ->> 'pinnedAt' IS NOT NULL) DESC,\n            COALESCE((pl.data ->> 'position')::int, 2147483647) ASC,\n            pl.id DESC\n        ) AS rn,\n        count(*) OVER (PARTITION BY pl.\"targetId\") AS total\n      FROM \"Placement\" pl\n      JOIN \"Image\" i ON i.id = (pl.data ->> 'imageId')::int\n      LEFT JOIN \"Post\" p ON p.id = i.\"postId\"\n      LEFT JOIN \"User\" u ON u.id = i.\"userId\"\n      WHERE pl.surface = $1\n        AND pl.\"targetType\" = $2\n        AND pl.\"targetId\" IN ($3)\n        AND pl.status = 'approved'\n        AND p.\"publishedAt\" IS NOT NULL\n        AND p.\"publishedAt\" < now()\n        AND p.\"availability\" != $4::\"Availability\"\n        AND i.ingestion = 'Scanned'\n        AND i.\"needsReview\" IS NULL\n        AND NOT i.\"tosViolation\"\n        AND NOT i.minor\n        AND NOT i.\"acceptableMinor\"\n        AND NOT i.poi\n        AND (i.\"nsfwLevel\" & $5) != 0\n        AND i.\"nsfwLevel\" != 0\n        AND ((i.\"nsfwLevel\" & $6) = 0 OR NOT i.\"modelRestricted\")\n        AND (\n          i.\"nsfwLevel\" <= $7\n          OR NOT EXISTS (\n            SELECT 1 FROM \"Image\" h WHERE h.id = pl.\"targetId\" AND ((\"h\".minor OR \"h\".\"acceptableMinor\" OR \"h\".\"needsReview\" = 'minor') IS TRUE)\n          )\n        )\n        AND (\n          COALESCE(\n            (SELECT s.settings ->> 'contentRule' FROM \"PlacementSpace\" s\n              WHERE s.surface = $8 AND s.\"entityType\" = 'image'\n                AND s.\"entityId\" = pl.\"targetId\"),\n            (SELECT s.settings ->> 'contentRule' FROM \"PlacementSpace\" s\n              JOIN \"Image\" hp ON hp.id = pl.\"targetId\"\n              WHERE s.surface = $9 AND s.\"entityType\" = 'post'\n                AND s.\"entityId\" = hp.\"postId\"),\n            (SELECT s.settings ->> 'contentRule' FROM \"PlacementSpace\" s\n              JOIN \"Image\" hu ON hu.id = pl.\"targetId\"\n              WHERE s.surface = $10 AND s.\"entityType\" = 'user'\n                AND s.\"entityId\" = hu.\"userId\"),\n            $11\n          ) = 'any'\n          OR i.\"nsfwLevel\" <= (SELECT h.\"nsfwLevel\" FROM \"Image\" h WHERE h.id = pl.\"targetId\")\n        )\n    )\n    SELECT \"hostId\", \"imageId\", url, type, \"nsfwLevel\", username, total\n    FROM visible\n    WHERE rn <= $12\n    ORDER BY \"hostId\", rn\n  ",
+        "args": [
+          "remixGallery",
+          "image",
+          700,
+          "Private",
+          3,
+          60,
+          2,
+          "remixGallery",
+          "remixGallery",
+          "remixGallery",
+          "atOrBelow",
+          4
+        ],
+        "rows": [
+          {
+            "hostId": 700,
+            "imageId": 9401,
+            "url": "00000000-0000-4000-8000-000000009401",
+            "type": "image",
+            "nsfwLevel": 2,
+            "username": "theta",
+            "total": 1
+          }
+        ]
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"700\":{\"count\":1,\"entries\":[{\"imageId\":9401,\"url\":\"00000000-0000-4000-8000-000000009401\",\"type\":\"image\",\"username\":\"theta\",\"nsfwLevel\":2}]}}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"700\\\":1},{\\\"count\\\":2,\\\"entries\\\":3},1,[4],{\\\"imageId\\\":5,\\\"url\\\":6,\\\"type\\\":7,\\\"username\\\":8,\\\"nsfwLevel\\\":9},9401,\\\"00000000-0000-4000-8000-000000009401\\\",\\\"image\\\",\\\"theta\\\",2]\"}}"
+  }
+}

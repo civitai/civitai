@@ -466,3 +466,36 @@ describe('searchWithSignal', () => {
     expect(isTransientMeiliError(err)).toBe(true);
   });
 });
+
+describe('createSearchClient', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('takes SEARCH_API_KEY and SEARCH_API_KEY_NEXT from env: a refused key is resent with the next one', async () => {
+    const { env } = await import('~/env/server');
+    const { createSearchClient } = await import('~/server/meilisearch/client');
+    Object.assign(env, {
+      SEARCH_API_KEY: 'wire-old',
+      SEARCH_API_KEY_NEXT: 'wire-new',
+      SEARCH_CLIENT_INTERNAL_HOST: undefined,
+    });
+    const sent: (string | null)[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const auth = new Headers(init.headers).get('Authorization');
+        sent.push(auth);
+        return auth === 'Bearer wire-new'
+          ? Response.json({ hits: [] })
+          : Response.json({ message: 'refused', code: 'invalid_api_key' }, { status: 403 });
+      })
+    );
+    try {
+      await expect(createSearchClient()!.index('models').search('cat')).resolves.toEqual({
+        hits: [],
+      });
+      expect(sent).toEqual(['Bearer wire-old', 'Bearer wire-new']);
+    } finally {
+      Object.assign(env, { SEARCH_API_KEY: 'test-search-key', SEARCH_API_KEY_NEXT: undefined });
+    }
+  });
+});

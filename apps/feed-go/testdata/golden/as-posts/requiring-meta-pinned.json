@@ -52,7 +52,17 @@
       },
       "packed": "3gADrGVxdWlwcGVkVG9JZM0faqhub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
     },
-    "packed:caches:profile-pictures:v4:1002": {
+    "packed:caches:image-resources:8042": {
+      "value": {
+        "imageId": 8042,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH2qobm90Rm91bmTDqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:profile-pictures:v5:1002": {
       "value": {
         "userId": 1002,
         "notFound": true,

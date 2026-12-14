@@ -1,9 +1,13 @@
+import { createHash } from 'crypto';
 import {
   AppDeveloperTermsNotAcceptedError,
   appDeveloperTermsRefusalMessage,
 } from '~/shared/constants/app-developer-terms.constants';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import type { NextApiRequest, NextApiResponse } from 'next';
+import type * as SubmitRateLimit from '~/server/services/blocks/submit-rate-limit';
+import { APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED } from '~/server/auth/full-user-credential';
 
 /**
  * Handler-level coverage for POST /api/blocks/submit-version — the dedicated
@@ -30,14 +34,28 @@ const {
   mockIsAppBlocksAuthorEnabled,
   mockTakeSubmitSlot,
   mockSubmitVersion,
+  mockBrake,
 } = vi.hoisted(() => ({
   mockSession: {
-    value: null as { user: { id: number; isModerator?: boolean; bannedAt: Date | null } } | null,
+    value: null as {
+      user: { id: number; isModerator?: boolean; bannedAt: Date | null };
+      impersonatedBy?: number;
+      impExp?: number;
+      impId?: string;
+    } | null,
   },
-  mockEnv: { BUNDLE_S3_ENDPOINT: 'https://s3.example', BUNDLE_S3_BUCKET: 'bundles' } as {
+  mockEnv: {
+    BUNDLE_S3_ENDPOINT: 'https://s3.example',
+    BUNDLE_S3_BUCKET: 'bundles',
+    STAFF_ACT_AS_MODERATORS: [],
+    STAFF_ACT_AS_ACCOUNTS: [],
+  } as {
     BUNDLE_S3_ENDPOINT?: string;
     BUNDLE_S3_BUCKET?: string;
+    STAFF_ACT_AS_MODERATORS: number[];
+    STAFF_ACT_AS_ACCOUNTS: number[];
   },
+  mockBrake: vi.fn(async (): Promise<boolean | null> => true),
   // Toggle the isProd branch of the CSRF guard per-test.
   mockOther: { isProd: false },
   mockIsAllowedOrigin: vi.fn<(req: unknown) => boolean>(() => true),
@@ -52,6 +70,10 @@ const {
 }));
 
 vi.mock('~/env/server', () => ({ env: mockEnv }));
+vi.mock('~/server/flipt/client', async (orig) => ({
+  ...(await orig<object>()),
+  readFliptBoolean: mockBrake,
+}));
 vi.mock('~/env/other', () => ({
   get isProd() {
     return mockOther.isProd;
@@ -65,9 +87,7 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksAuthorEnabled: mockIsAppBlocksAuthorEnabled,
 }));
 vi.mock('~/server/services/blocks/submit-rate-limit', async (importOriginal) => {
-  const actual = await importOriginal<
-    typeof import('~/server/services/blocks/submit-rate-limit')
-  >();
+  const actual = await importOriginal<typeof SubmitRateLimit>();
   return {
     SUBMIT_RATE_LIMIT: actual.SUBMIT_RATE_LIMIT,
     takeSubmitSlot: mockTakeSubmitSlot,
@@ -85,7 +105,12 @@ vi.mock('~/server/services/blocks/publish-request.service', () => ({
 vi.mock('~/server/utils/endpoint-helpers', () => ({
   AuthedEndpoint:
     (
-      handler: (req: NextApiRequest, res: NextApiResponse, user: { id: number }) => Promise<void>,
+      handler: (
+        req: NextApiRequest,
+        res: NextApiResponse,
+        user: { id: number },
+        session: unknown
+      ) => Promise<void>,
       allowedMethods: string[] = ['GET']
     ) =>
     async (req: NextApiRequest, res: NextApiResponse) => {
@@ -98,7 +123,7 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
-      await handler(req, res, session.user);
+      await handler(req, res, session.user, session);
     },
 }));
 
@@ -201,6 +226,8 @@ describe('POST /api/blocks/submit-version', () => {
     expect(mockSubmitVersion.mock.calls[0][0].submittedByUserId).toBe(7);
     // Not a moderator: the service's owner gate applies to them.
     expect(mockSubmitVersion.mock.calls[0][0].submitterIsModerator).toBe(false);
+    // An accepted editor may ship too: only a staff-account session is held to owner-only.
+    expect(mockSubmitVersion.mock.calls[0][0].ownerOnly).toBe(false);
   });
 
   it('403s a signed-in user without the authoring capability, and submits nothing', async () => {
@@ -213,6 +240,91 @@ describe('POST /api/blocks/submit-version', () => {
     expect(res._body).toEqual({ message: 'Apps are restricted to the Civitai team' });
     expect(mockSubmitVersion).not.toHaveBeenCalled();
     expect(mockTakeSubmitSlot).not.toHaveBeenCalled();
+  });
+
+  it('403s an impersonated session before the author check, and submits nothing', async () => {
+    mockSession.value = { ...AUTHOR, impersonatedBy: 5 };
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64 } }), res);
+    expect(res._status).toBe(403);
+    expect(res._body).toEqual({
+      error: 'impersonation_refused',
+      message: "App versions can't be submitted while impersonating",
+    });
+    expect(mockIsAppBlocksAuthorEnabled).not.toHaveBeenCalled();
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  describe('a moderator acting as a staff account', () => {
+    const STAFF = {
+      ...AUTHOR,
+      impersonatedBy: 5,
+      impExp: Date.now() + 30 * 60_000,
+      impId: 'imp-1',
+    };
+    const audited = () =>
+      dbMock.dbWrite.$executeRaw.mock.calls.flatMap((c) => c.slice(1).map(String));
+    beforeEach(() => {
+      mockEnv.STAFF_ACT_AS_MODERATORS = [5];
+      mockEnv.STAFF_ACT_AS_ACCOUNTS = [7];
+      mockBrake.mockResolvedValue(true);
+      dbMock.dbWrite.$executeRaw.mockReset();
+      dbMock.dbWrite.$executeRaw.mockResolvedValue(1 as never);
+      mockSession.value = STAFF;
+    });
+    afterEach(() => {
+      mockEnv.STAFF_ACT_AS_MODERATORS = [];
+      mockEnv.STAFF_ACT_AS_ACCOUNTS = [];
+    });
+
+    it('submits for the account, audited first, with no moderator override', async () => {
+      const res = makeRes();
+      await invoke(makeReq({ body: { bundleBase64 } }), res);
+      expect(res._status).toBe(200);
+      expect(audited()).toContain('impersonated-owner-action:submit-version');
+      // The hash joins the row to the PublishRequest, and so to the app and version.
+      const sha = createHash('sha256').update(Buffer.from(bundleBase64, 'base64')).digest('hex');
+      expect(audited().join(' ')).toContain(`"bundleSha256":"${sha}"`);
+      expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
+      expect(mockSubmitVersion.mock.calls[0][0]).toMatchObject({
+        submittedByUserId: 7,
+        submitterIsModerator: false,
+        ownerOnly: true,
+      });
+    });
+
+    it('a staff account that is itself a moderator still submits with no moderator override', async () => {
+      mockSession.value = { ...STAFF, user: { ...STAFF.user, isModerator: true } };
+      const res = makeRes();
+      await invoke(makeReq({ body: { bundleBase64 } }), res);
+      expect(res._status).toBe(200);
+      expect(mockSubmitVersion.mock.calls[0][0]).toMatchObject({
+        submitterIsModerator: false,
+        ownerOnly: true,
+      });
+    });
+
+    it('an audit row that does not land submits nothing', async () => {
+      dbMock.dbWrite.$executeRaw.mockResolvedValue(0 as never);
+      const res = makeRes();
+      await invoke(makeReq({ body: { bundleBase64 } }), res);
+      expect(res._status).toBe(503);
+      expect(mockSubmitVersion).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a moderator off the list', () => (mockEnv.STAFF_ACT_AS_MODERATORS = [])],
+      ['an account off the list', () => (mockEnv.STAFF_ACT_AS_ACCOUNTS = [])],
+      ['the brake off', () => mockBrake.mockResolvedValue(false)],
+    ])('%s: refused, nothing audited or submitted', async (_n, arrange) => {
+      arrange();
+      const res = makeRes();
+      await invoke(makeReq({ body: { bundleBase64 } }), res);
+      expect(res._status).toBe(403);
+      expect(res._body.error).toBe('impersonation_refused');
+      expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+      expect(mockSubmitVersion).not.toHaveBeenCalled();
+    });
   });
 
   it('403s a banned moderator, whatever the capability says', async () => {
@@ -236,6 +348,66 @@ describe('POST /api/blocks/submit-version', () => {
     );
     expect(res._status).toBe(403);
     expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  // Personal API keys can't submit apps: any scope, Full included, is refused 403 with a message
+  // pointing at `civitai login`, before the author gate and the service.
+  it.each([
+    ['Full', 33554431n],
+    ['Full plus AppBlocksSubmit', 33554431n | (1n << 25n)],
+  ])('403s a personal API key holding %s, and submits nothing', async (_, tokenScope) => {
+    const res = makeRes();
+    await invoke(
+      makeReq({
+        body: { bundleBase64 },
+        headers: { authorization: 'Bearer personal-key' },
+        context: {
+          apiKeyType: 'User',
+          subject: { type: 'apiKey', id: 3 },
+          tokenScope,
+          apiKeyId: 3,
+        },
+      }),
+      res
+    );
+    expect(res._status).toBe(403);
+    expect(res._body).toEqual({
+      message: APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
+    });
+    expect(mockIsAppBlocksAuthorEnabled).not.toHaveBeenCalled();
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  // A bearer header whose credential left no fields on the request is never read as a session.
+  it('403s a bearer request whose credential is not recorded on the request', async () => {
+    const res = makeRes();
+    await invoke(
+      makeReq({ body: { bundleBase64 }, headers: { authorization: 'Bearer some-key' } }),
+      res
+    );
+    expect(res._status).toBe(403);
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
+  });
+
+  it('lets the `civitai login` token submit', async () => {
+    const res = makeRes();
+    await invoke(
+      makeReq({
+        body: { bundleBase64 },
+        headers: { authorization: 'Bearer cli-token' },
+        context: {
+          apiKeyType: 'Access',
+          subject: { type: 'oauth', id: 'civitai-cli' },
+          tokenScope: 1n | (1n << 25n),
+          apiKeyId: 4,
+        },
+      }),
+      res
+    );
+    expect(res._status).toBe(200);
+    expect(mockSubmitVersion).toHaveBeenCalledTimes(1);
+    // A moderator on the token carries no moderator override, as on the CLI route.
+    expect(mockSubmitVersion.mock.calls[0][0].submitterIsModerator).toBe(false);
   });
 
   it('counts the submit against the user, and 429s past the limit without submitting', async () => {
@@ -465,7 +637,9 @@ describe('POST /api/blocks/submit-version', () => {
     expect(res._body).toEqual({
       message:
         'Invalid manifest: storage.collections.notes.extends: at most 4 collections may declare extends',
-      manifestErrors: ['storage.collections.notes.extends: at most 4 collections may declare extends'],
+      manifestErrors: [
+        'storage.collections.notes.extends: at most 4 collections may declare extends',
+      ],
       storageExtendsErrors: [{ collection: 'notes', reason: 'extends_limit' }],
     });
   });
@@ -652,6 +826,39 @@ describe('POST /api/blocks/submit-version — staff platform updates', () => {
     expect(mockSubmitVersion.mock.calls[0][0].allowUnmergedPlatformUpdate).toBe(true);
     await invoke(makeReq({ body: { bundleBase64 } }), makeRes());
     expect(mockSubmitVersion.mock.calls[1][0].allowUnmergedPlatformUpdate).toBeUndefined();
+  });
+
+  // Release notes: an optional `changelog` reaches the service, which screens and stores it.
+  it("passes the developer's changelog through to the service; absent stays absent", async () => {
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64, changelog: 'Adds a gallery view.' } }), res);
+    expect(res._status).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].changelog).toBe('Adds a gallery view.');
+    const second = makeRes();
+    await invoke(makeReq({ body: { bundleBase64 } }), second);
+    expect(second._status).toBe(200);
+    expect(mockSubmitVersion.mock.calls[1][0].changelog).toBeUndefined();
+  });
+
+  // A notes file saved as UTF-16 sends NULs, which a Postgres text column refuses (a 500).
+  it('strips NUL characters from the changelog before it reaches the service', async () => {
+    const res = makeRes();
+    await invoke(
+      makeReq({ body: { bundleBase64, changelog: 'F\u0000i\u0000x\u0000e\u0000s' } }),
+      res
+    );
+    expect(res._status).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].changelog).toBe('Fixes');
+  });
+
+  it('400s a changelog over 2000 characters with a message naming the field, and never submits', async () => {
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64, changelog: 'y'.repeat(2001) } }), res);
+    expect(res._status).toBe(400);
+    expect(res._body).toEqual({
+      message: 'Invalid submit payload: changelog must be a string of at most 2000 characters',
+    });
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
   });
 
   it('400s a non-boolean allowUnmergedPlatformUpdate with a message naming the field', async () => {

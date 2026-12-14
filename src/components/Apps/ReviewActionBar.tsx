@@ -1,3 +1,4 @@
+import { reviewBuildApproveRefusal } from '~/shared/constants/app-review-build-gate';
 import { Alert, Box, Button, Chip, Group, Stack, Text, Textarea } from '@mantine/core';
 import {
   IconArrowRight,
@@ -49,6 +50,10 @@ import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { trpcKeepalive } from '~/utils/trpc-keepalive';
 import type { OnsiteReviewSelection } from '~/components/Apps/OnsiteReviewModal';
+import {
+  AgentReviewApproveNotice,
+  useAgentReviewApproveGate,
+} from '~/components/Apps/AgentReviewApproveGate';
 import {
   holdOverrideSatisfied,
   PublishRequestHoldsPanel,
@@ -176,11 +181,20 @@ export function ReviewActionBar({
   // reason shown, rather than offered and refused.
   const floorMissing = request.approveFloorMissing ?? [];
   const floorBlocked = floorMissing.length > 0;
-  // The review boot check: unavailable or not run only add a notice; a failure gates Approve via
-  // holdBlocked / bootOverrideMissing below.
-  const bootFailed = bootCheckFailed(request.previewBootCheck);
-  const bootUnavailable = !bootFailed && bootCheckUnavailable(request.previewBootCheck);
-  const bootNotRun = !bootFailed && !bootUnavailable && request.previewBootCheckUnverified === true;
+  // THE BUILD GATE: a pending version whose review build has not passed cannot be approved (the
+  // server refuses it too: `assertReviewBuildVerified`). A payload without the field (an older
+  // server) leaves it to the server.
+  const buildGate = mode === 'pending' ? request.buildGate ?? null : null;
+  const buildBlocked = buildGate != null && buildGate !== 'verified';
+  // The review boot check speaks only about a build the gate passed: an enforced failure is the
+  // gate's `build-failed` (its refusal says why), and an unverified build has nothing to boot.
+  // Unavailable or not run only add a notice; a failure recorded before the gate took it over
+  // gates Approve via holdBlocked / bootOverrideMissing below.
+  const bootFailed = !buildBlocked && bootCheckFailed(request.previewBootCheck);
+  const bootUnavailable =
+    !buildBlocked && !bootFailed && bootCheckUnavailable(request.previewBootCheck);
+  const bootNotRun =
+    !buildBlocked && !bootFailed && !bootUnavailable && request.previewBootCheckUnverified === true;
   const mediaSplitDecision =
     request.approveRating && mediaSplit && mediaSplit !== MEDIA_SPLIT_NO_DECISION
       ? mediaSplit
@@ -190,11 +204,16 @@ export function ReviewActionBar({
   const holdBlocked = !holdOverrideSatisfied(openHolds.length, holdOverrideReason);
   // The recorded enforced failure: the SAME predicate the server refuses on. One written override
   // reason passes both this and the holds (never a hard block).
-  const bootOverrideMissing = bootCheckOverrideMissing(
-    request.previewBootCheck,
-    holdOverrideReason
-  );
-  const approveGated = splitStateUnknown || floorBlocked || holdBlocked || bootOverrideMissing;
+  const bootOverrideMissing =
+    !buildBlocked && bootCheckOverrideMissing(request.previewBootCheck, holdOverrideReason);
+  const agentGate = useAgentReviewApproveGate(request, mode === 'pending');
+  const approveGated =
+    splitStateUnknown ||
+    floorBlocked ||
+    holdBlocked ||
+    bootOverrideMissing ||
+    buildBlocked ||
+    agentGate.blocked;
 
   const approveMut = trpc.blocks.approveRequest.useMutation({
     onSuccess: async (result) => {
@@ -259,6 +278,7 @@ export function ReviewActionBar({
           holdOverrideIds: openHolds.map((h) => h.id),
         }
       : {}),
+    ...agentGate.approveInput,
   });
 
   const approveLater = () => {
@@ -380,6 +400,11 @@ export function ReviewActionBar({
             {listingFloorApproveRefusal(floorMissing)}
           </Alert>
         )}
+        {buildBlocked && buildGate && (
+          <Alert color="red" variant="light" data-testid="apps-review-approve-build-gate">
+            {reviewBuildApproveRefusal(buildGate)}
+          </Alert>
+        )}
         {bootFailed && (
           <Alert color="red" variant="light" data-testid="apps-review-approve-boot-check">
             {BOOT_CHECK_APPROVE_REFUSAL}
@@ -401,6 +426,7 @@ export function ReviewActionBar({
             maxRows={6}
           />
         )}
+        <AgentReviewApproveNotice publishRequestId={request.id} state={agentGate} disabled={busy} />
         {bootUnavailable && (
           <Alert color="yellow" variant="light" data-testid="apps-review-boot-check-unavailable">
             {BOOT_CHECK_UNAVAILABLE_NOTICE}

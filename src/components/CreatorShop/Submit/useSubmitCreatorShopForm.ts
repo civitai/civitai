@@ -12,6 +12,7 @@ import {
   buildData,
   editNotice,
   existingArtUrl,
+  previewArtUrl,
   type PreviewCosmetic,
 } from '~/components/CreatorShop/Submit/submit.util';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
@@ -125,6 +126,7 @@ export function useSubmitCreatorShopForm({
     type === CosmeticType.Badge ||
     type === CosmeticType.ProfileDecoration ||
     type === CosmeticType.ProfileBackground ||
+    type === CosmeticType.SidebarBackground ||
     type === CosmeticType.Sticker;
 
   // Mirrors the server's authoritative floor so a creator sees it before submit.
@@ -410,13 +412,14 @@ export function useSubmitCreatorShopForm({
     }
   };
 
+  const previewArt = previewArtUrl({ type, artOk, imageId, localUrl });
   const previewCosmetic = {
     id: item?.cosmetic?.id ?? 0,
     name: name || 'Preview',
     type,
     source: CosmeticSource.Purchase,
     description: description || null,
-    data: imageId ? buildData(type, imageId, animated, normalizedOffsets, slug) : {},
+    data: previewArt ? buildData(type, previewArt, animated, normalizedOffsets, slug) : {},
   } as unknown as PreviewCosmetic;
 
   const earn = Math.floor(price * CREATOR_SHOP_CREATOR_SHARE);
@@ -496,6 +499,7 @@ export function useSubmitCreatorShopForm({
     earn,
     notice,
     pending,
+    showPreview: !!previewArt,
     previewCosmetic,
     handleDrop,
     handleReplace,

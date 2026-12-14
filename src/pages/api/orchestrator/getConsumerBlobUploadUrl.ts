@@ -1,7 +1,8 @@
 import { TRPCError } from '@trpc/server';
 import { logToAxiom } from '~/server/logging/client';
 import { getConsumerBlobUploadUrlService } from '~/server/services/orchestrator/consumerBlobUpload';
-import { OrchestratorEndpoint } from '~/server/utils/endpoint-helpers';
+import { OrchestratorEndpoint, sendRestRateLimited } from '~/server/utils/endpoint-helpers';
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // The client retries only 429/5xx, so an upstream outage must not arrive as a 403 denial.
@@ -82,6 +83,8 @@ export default OrchestratorEndpoint(
       return res.status(200).json(result);
     } catch (e) {
       const status = presignErrorStatus(e);
+      const rateLimit = status === 429 ? rateLimitMetaOf(e) : undefined;
+      if (rateLimit) return sendRestRateLimited(res, (e as Error).message, rateLimit);
       // 4xx are expected (signed out, denied, throttled); only an upstream failure is logged.
       if (status === 502) logPresignFailure(e, user.id);
       // Only the 4xx texts are written for the user; an upstream failure's may not be.

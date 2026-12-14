@@ -8,6 +8,7 @@ import {
   nonImageIds,
   parseExcludedTagIds,
 } from '~/server/services/curation-gate';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -62,6 +63,7 @@ beforeAll(async () => {
       (${CHILD_TAGGED}, ${child}, false), (${PRIVATE_TAGGED}, ${PRIVATE_TAG}, false),
       (${DISABLED_TAG}, ${child}, true);
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 
 afterAll(async () => {
@@ -113,5 +115,12 @@ describe('parseExcludedTagIds', () => {
   it('reads a comma list and refuses anything else', () => {
     expect(parseExcludedTagIds(' 3, 4,')).toEqual([3, 4]);
     expect(() => parseExcludedTagIds('3,x')).toThrow();
+    expect(() => parseExcludedTagIds('none,3')).toThrow();
+  });
+
+  it("tells unset from an explicit 'none'", () => {
+    expect(parseExcludedTagIds(undefined)).toBeNull();
+    expect(parseExcludedTagIds(' , ')).toBeNull();
+    expect(parseExcludedTagIds(' none ')).toEqual([]);
   });
 });

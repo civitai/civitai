@@ -6,6 +6,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '../trpc';
 import {
   awardBountyEntryHandler,
@@ -70,6 +71,7 @@ export const bountyEntryRouter = router({
     .use(isFlagProtected('bounties'))
     .mutation(submitBountyEntryHandler),
   award: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesWrite })
     .input(getByIdSchema)
     .use(isFlagProtected('bounties'))

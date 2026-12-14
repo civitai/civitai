@@ -107,4 +107,16 @@ describe('RemixAppPicker', () => {
     (row.element() as HTMLElement).click();
     expect(h.openModal).toHaveBeenCalledTimes(1);
   });
+
+  test('a user app the quote leaves out opens unpriced, for its modal to price', async () => {
+    const userApp = app('u1-style-borrow', 'Borrow a style');
+    await renderWithProviders(<RemixAppPicker apps={[...apps, userApp]} imageId={5} />);
+    const row = page.getByRole('button', { name: /Borrow a style does a thing/ });
+    await expect.element(row).toBeEnabled();
+    await expect.element(row).not.toHaveTextContent(/BUZZ|\d/);
+    await row.click();
+    expect(h.openModal).toHaveBeenCalledWith(
+      expect.objectContaining({ app: expect.objectContaining({ slug: 'u1-style-borrow' }) })
+    );
+  });
 });

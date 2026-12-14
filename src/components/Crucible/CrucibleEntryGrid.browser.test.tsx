@@ -19,14 +19,15 @@ vi.mock('~/components/UserAvatar/UserAvatar', async (importOriginal) => ({
 
 const { CrucibleEntryGrid } = await import('~/components/Crucible/CrucibleEntryGrid');
 
+const entrantOf = (entryId: number) => 100 + entryId;
 const entry = (id: number): CrucibleEntryData => ({
   id,
-  userId: 100 + id,
+  userId: entrantOf(id),
   imageId: id * 10,
   score: null,
   position: null,
   createdAt: new Date('2026-10-01T00:00:00Z'),
-  user: { id: 100 + id, username: `entrant${id}`, deletedAt: null, image: null },
+  user: { id: entrantOf(id), username: `entrant${id}`, deletedAt: null, image: null },
   image: {
     id: id * 10,
     name: null,
@@ -95,7 +96,7 @@ describe('CrucibleEntryGrid — an entry across a block', () => {
         entries={[entry(1), entry(2)]}
         onEntryClick={onEntryClick}
         status={CrucibleStatus.Completed}
-        blockRelations={new Map([[entry(2).userId, true]])}
+        blockRelations={new Map([[entrantOf(2), true]])}
       />,
       { user: { id: 1 } }
     );
@@ -112,7 +113,7 @@ describe('CrucibleEntryGrid — an entry across a block', () => {
         entries={[entry(1), entry(2)]}
         onEntryClick={onEntryClick}
         status={CrucibleStatus.Completed}
-        blockRelations={new Map([[entry(2).userId, true]])}
+        blockRelations={new Map([[entrantOf(2), true]])}
       />,
       { user: { id: 1 } }
     );

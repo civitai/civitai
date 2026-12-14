@@ -1,13 +1,33 @@
 import { getPathMatch } from 'next/dist/shared/lib/router/utils/path-match';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { NEVER_BATCH_PROCEDURES, setTrpcBatchingEnabled, trpcVanilla } from '~/utils/trpc';
+import {
+  NEVER_BATCH_PROCEDURES,
+  setTrpcBatchingEnabled,
+  shouldBatch,
+  trpcVanilla,
+} from '~/utils/trpc';
 import {
   GO_TRANSPORT_PROCEDURES,
   GO_TRANSPORT_URL,
   setFeedGoTransportEnabled,
+  setFeedGoTransportHomeBlockEnabled,
   setFeedGoTransportInfiniteEnabled,
   setFeedGoTransportModelGetAllEnabled,
+  setFeedGoTransportRemixCardsEnabled,
+  setFeedGoTransportResourceSelectEnabled,
+  setFeedGoTransportCommentSectionEnabled,
+  setFeedGoTransportRemixVisibilityEnabled,
+  setFeedGoTransportUserCreatorEnabled,
+  setFeedGoTransportActiveSalesEnabled,
+  setFeedGoTransportDonationGoalEnabled,
+  setFeedGoTransportGenerationDataEnabled,
+  setFeedGoTransportStorylinePostsEnabled,
+  setFeedGoTransportStickerPlacementsEnabled,
+  setFeedGoTransportVotableTagsEnabled,
+  setFeedGoTransportCheckNotificationsEnabled,
+  setFeedGoTransportEngagedModelsEnabled,
+  setFeedGoTransportPlacementSpaceEnabled,
 } from '~/utils/trpc-go-transport';
 
 /**
@@ -28,11 +48,78 @@ const MODELS = 'model.getAll';
 const MODELS_INPUT = { sort: 'Newest', limit: 20, browsingLevel: 1 };
 const IMAGES = 'image.getInfinite';
 const IMAGES_INPUT = { limit: 50, browsingLevel: 1, period: 'Week' };
+const HOME_BLOCK = 'homeBlock.getHomeBlock';
+const HOME_BLOCK_INPUT = { id: 101 };
+const REMIX_CARDS = 'placement.getRemixGalleryCardSummaries';
+const REMIX_CARDS_INPUT = { imageIds: [1, 2, 3], browsingLevel: 1 };
+const RESOURCE_SELECT = 'model.getResourceSelect';
+const RESOURCE_SELECT_INPUT = { tab: 'all', selectSource: 'generation', limit: 20 };
+const COMMENT_SECTION = 'commentv3.getSection';
+const COMMENT_SECTION_INPUT = { entityType: 'image', entityId: 12, sort: 'Oldest' };
+const REMIX_VISIBILITY = 'placement.getRemixGalleryVisibility';
+const REMIX_VISIBILITY_INPUT = { imageId: 42 };
+const USER_CREATOR = 'user.getCreator';
+const USER_CREATOR_INPUT = { id: 101 };
+const ACTIVE_SALES = 'model.getActiveSales';
+const ACTIVE_SALES_INPUT = { ids: [7, 8, 9] };
+const DONATION_GOAL = 'modelVersion.donationGoal';
+const DONATION_GOAL_INPUT = { id: 501 };
+const GENERATION_DATA = 'image.getGenerationData';
+const GENERATION_DATA_INPUT = { id: 601 };
+const STORYLINE_POSTS = 'storyline.getForPosts';
+const STORYLINE_POSTS_INPUT = { postIds: [7, 8, 9], browsingLevel: 1 };
+const STICKERS = 'placement.getStickerPlacementsAndCounts';
+const STICKERS_INPUT = { imageIds: [7, 8, 9] };
+const VOTABLE_TAGS = 'tag.getVotableTags';
+const VOTABLE_TAGS_INPUT = { id: 42, type: 'image' };
+// No input: the procedure takes none, and authedCacheBypassLink sends a signed-in browser's as
+// `{ authed: true }`.
+const CHECK_NOTIFICATIONS = 'user.checkNotifications';
+const ENGAGED_MODELS = 'user.getEngagedModelsByIds';
+const ENGAGED_MODELS_INPUT = { modelIds: [7, 8, 9] };
+const PLACEMENT_SPACE = 'placement.getSpace';
+const PLACEMENT_SPACE_INPUT = { surface: 'sticker', targetType: 'image', targetId: 42 };
+/**
+ * The Go-transport procedures outside NEVER_BATCH_PROCEDURES: their callers decide batching while the
+ * flag is off (the card summaries, the gallery visibility, the comment section, the sale badges, the
+ * storyline pills, the sticker overlays, the image tags, the notification counts, the engaged-model
+ * membership, the donation goal and the sticker space batch in the cohort; the resource picker's callers
+ * pass skipBatch).
+ */
+const CALLER_BATCHED = new Set([
+  REMIX_CARDS,
+  RESOURCE_SELECT,
+  COMMENT_SECTION,
+  REMIX_VISIBILITY,
+  ACTIVE_SALES,
+  DONATION_GOAL,
+  STORYLINE_POSTS,
+  STICKERS,
+  VOTABLE_TAGS,
+  CHECK_NOTIFICATIONS,
+  ENGAGED_MODELS,
+  PLACEMENT_SPACE,
+]);
 
 const allTransport = (enabled: boolean) => {
   setFeedGoTransportEnabled(enabled);
   setFeedGoTransportModelGetAllEnabled(enabled);
   setFeedGoTransportInfiniteEnabled(enabled);
+  setFeedGoTransportHomeBlockEnabled(enabled);
+  setFeedGoTransportRemixCardsEnabled(enabled);
+  setFeedGoTransportResourceSelectEnabled(enabled);
+  setFeedGoTransportCommentSectionEnabled(enabled);
+  setFeedGoTransportRemixVisibilityEnabled(enabled);
+  setFeedGoTransportUserCreatorEnabled(enabled);
+  setFeedGoTransportActiveSalesEnabled(enabled);
+  setFeedGoTransportDonationGoalEnabled(enabled);
+  setFeedGoTransportGenerationDataEnabled(enabled);
+  setFeedGoTransportStorylinePostsEnabled(enabled);
+  setFeedGoTransportStickerPlacementsEnabled(enabled);
+  setFeedGoTransportVotableTagsEnabled(enabled);
+  setFeedGoTransportCheckNotificationsEnabled(enabled);
+  setFeedGoTransportEngagedModelsEnabled(enabled);
+  setFeedGoTransportPlacementSpaceEnabled(enabled);
 };
 
 beforeEach(() => {
@@ -41,6 +128,21 @@ beforeEach(() => {
   setFeedGoTransportEnabled(false);
   setFeedGoTransportModelGetAllEnabled(false);
   setFeedGoTransportInfiniteEnabled(false);
+  setFeedGoTransportHomeBlockEnabled(false);
+  setFeedGoTransportRemixCardsEnabled(false);
+  setFeedGoTransportResourceSelectEnabled(false);
+  setFeedGoTransportCommentSectionEnabled(false);
+  setFeedGoTransportRemixVisibilityEnabled(false);
+  setFeedGoTransportUserCreatorEnabled(false);
+  setFeedGoTransportActiveSalesEnabled(false);
+  setFeedGoTransportDonationGoalEnabled(false);
+  setFeedGoTransportGenerationDataEnabled(false);
+  setFeedGoTransportStorylinePostsEnabled(false);
+  setFeedGoTransportStickerPlacementsEnabled(false);
+  setFeedGoTransportVotableTagsEnabled(false);
+  setFeedGoTransportCheckNotificationsEnabled(false);
+  setFeedGoTransportEngagedModelsEnabled(false);
+  setFeedGoTransportPlacementSpaceEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.stubGlobal(
     'fetch',
@@ -59,11 +161,26 @@ afterEach(() => {
   setFeedGoTransportEnabled(false);
   setFeedGoTransportModelGetAllEnabled(false);
   setFeedGoTransportInfiniteEnabled(false);
+  setFeedGoTransportHomeBlockEnabled(false);
+  setFeedGoTransportRemixCardsEnabled(false);
+  setFeedGoTransportResourceSelectEnabled(false);
+  setFeedGoTransportCommentSectionEnabled(false);
+  setFeedGoTransportRemixVisibilityEnabled(false);
+  setFeedGoTransportUserCreatorEnabled(false);
+  setFeedGoTransportActiveSalesEnabled(false);
+  setFeedGoTransportDonationGoalEnabled(false);
+  setFeedGoTransportGenerationDataEnabled(false);
+  setFeedGoTransportStorylinePostsEnabled(false);
+  setFeedGoTransportStickerPlacementsEnabled(false);
+  setFeedGoTransportVotableTagsEnabled(false);
+  setFeedGoTransportCheckNotificationsEnabled(false);
+  setFeedGoTransportEngagedModelsEnabled(false);
+  setFeedGoTransportPlacementSpaceEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.unstubAllGlobals();
 });
 
-async function callQuery(path: string, input: Record<string, unknown>): Promise<void> {
+async function callQuery(path: string, input?: Record<string, unknown>): Promise<void> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let node: any = trpcVanilla;
   for (const segment of path.split('.')) node = node[segment];
@@ -86,17 +203,51 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these three', () => {
+it('the Go-transport procedures are exactly these eighteen', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
+    'commentv3.getSection',
+    'homeBlock.getHomeBlock',
+    'image.getGenerationData',
     'image.getImagesAsPostsInfinite',
     'image.getInfinite',
+    'model.getActiveSales',
     'model.getAll',
+    'model.getResourceSelect',
+    'modelVersion.donationGoal',
+    'placement.getRemixGalleryCardSummaries',
+    'placement.getRemixGalleryVisibility',
+    'placement.getSpace',
+    'placement.getStickerPlacementsAndCounts',
+    'storyline.getForPosts',
+    'tag.getVotableTags',
+    'user.checkNotifications',
+    'user.getCreator',
+    'user.getEngagedModelsByIds',
   ]);
 });
 
-it('every Go-transport procedure is also never batched (a batched path cannot be routed)', () => {
+// A batched request names several procedures in one path and cannot be routed by path, so no
+// Go-transport procedure is batched while its own flag is on. The feed procedures are never batched
+// at all (NEVER_BATCH_PROCEDURES, for their own reasons); homeBlock.getHomeBlock is never batched by
+// being edge-cacheable (CACHEABLE_PROCEDURES, kept disjoint from NEVER_BATCH_PROCEDURES by
+// trpc-batching.test.ts), and so is user.getCreator; the card summaries and the resource picker batch as their callers ask while
+// their flag is off, so turning a flag on changes nothing for anyone outside its cohort.
+it('no Go-transport procedure is batched while its flag is on', () => {
+  (globalThis as { window?: unknown }).window = { isAuthed: true };
+  setTrpcBatchingEnabled(true);
+  const op = (path: string) => ({ type: 'query', path, input: { a: 1 }, context: {} });
+  // Positive control: an ordinary procedure is batched in this cohort.
+  expect(shouldBatch(op(ORDINARY))).toBe(true);
   expect(GO_TRANSPORT_PROCEDURES.size).toBeGreaterThan(0);
-  for (const path of GO_TRANSPORT_PROCEDURES) expect(NEVER_BATCH_PROCEDURES.has(path)).toBe(true);
+  allTransport(true);
+  for (const path of GO_TRANSPORT_PROCEDURES) expect(shouldBatch(op(path)), path).toBe(false);
+  allTransport(false);
+  for (const path of CALLER_BATCHED) expect(shouldBatch(op(path)), path).toBe(true);
+  expect(shouldBatch(op(HOME_BLOCK)), HOME_BLOCK).toBe(false);
+  expect(shouldBatch(op(USER_CREATOR)), USER_CREATOR).toBe(false);
+  for (const path of GO_TRANSPORT_PROCEDURES)
+    if (!CALLER_BATCHED.has(path) && path !== HOME_BLOCK && path !== USER_CREATOR)
+      expect(NEVER_BATCH_PROCEDURES.has(path), path).toBe(true);
 });
 
 /**
@@ -145,6 +296,166 @@ describe('the /api/trpc-go rewrite', () => {
     expect(rewriteFor(rewrites, '/api/trpc-go/image.getInfinite')?.destination).toBe(
       '/api/trpc/image.getInfinite'
     );
+  });
+
+  it('sends the remix card summaries back to /api/trpc (literal paths), and aliases nothing near them', async () => {
+    const rewrites = await loadRewrites();
+    expect(
+      rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGalleryCardSummaries')?.destination
+    ).toBe('/api/trpc/placement.getRemixGalleryCardSummaries');
+    expect(rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGallery')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/placement.getRemixGalleryCardSummaries,${ORDINARY}`)
+    ).toBeUndefined();
+  });
+
+  it('sends the remix gallery visibility back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(
+      rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGalleryVisibility')?.destination
+    ).toBe('/api/trpc/placement.getRemixGalleryVisibility');
+    expect(rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGallery')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, '/api/trpc-go/placement.getRemixGalleryFreeEligibility')
+    ).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/placement.getRemixGalleryVisibility,${ORDINARY}`)
+    ).toBeUndefined();
+  });
+
+  it('sends the resource picker back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/model.getResourceSelect')?.destination).toBe(
+      '/api/trpc/model.getResourceSelect'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/model.getResourceSelectModels')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/model.getResourceSelect,${ORDINARY}`)
+    ).toBeUndefined();
+  });
+
+  it('sends the creator card back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getCreator')?.destination).toBe(
+      '/api/trpc/user.getCreator'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getCreators')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getCreatorShopFees')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getById')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/user.getCreator,${ORDINARY}`)).toBeUndefined();
+  });
+
+  it('sends the notification counts back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.checkNotifications')?.destination).toBe(
+      '/api/trpc/user.checkNotifications'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.checkNotificationsX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getNotificationSettings')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/user.checkNotifications,${ORDINARY}`)
+    ).toBeUndefined();
+  });
+
+  it('sends the image tags back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/tag.getVotableTags')?.destination).toBe(
+      '/api/trpc/tag.getVotableTags'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/tag.getVotableTagsX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/tag.getTrending')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/tag.getVotableTags,${ORDINARY}`)).toBeUndefined();
+  });
+
+  it('sends the engaged-model membership back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getEngagedModelsByIds')?.destination).toBe(
+      '/api/trpc/user.getEngagedModelsByIds'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getEngagedModelsByIdsX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/user.getEngagedModelVersions')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/user.getEngagedModelsByIds,${ORDINARY}`)
+    ).toBeUndefined();
+  });
+
+  it('sends the generation data back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/image.getGenerationData')?.destination).toBe(
+      '/api/trpc/image.getGenerationData'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/image.getGenerationDataX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/image.getPublicProcessData')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/generation.getGenerationData')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/image.getGenerationData,${ORDINARY}`)
+    ).toBeUndefined();
+  });
+
+  it('sends the donation goal back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/modelVersion.donationGoal')?.destination).toBe(
+      '/api/trpc/modelVersion.donationGoal'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/modelVersion.donationGoalX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/modelVersion.getById')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/modelVersion.donationGoal,${ORDINARY}`)
+    ).toBeUndefined();
+  });
+
+  it('sends the sticker space back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/placement.getSpace')?.destination).toBe(
+      '/api/trpc/placement.getSpace'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/placement.getSpaceRow')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/placement.getSpaceX')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/placement.getSpace,${ORDINARY}`)).toBeUndefined();
+  });
+
+  it('sends the sale badges back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/model.getActiveSales')?.destination).toBe(
+      '/api/trpc/model.getActiveSales'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/model.getActiveSalesX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/model.getById')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/model.getActiveSales,${ORDINARY}`)).toBeUndefined();
+  });
+
+  it('sends the sticker overlays back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(
+      rewriteFor(rewrites, '/api/trpc-go/placement.getStickerPlacementsAndCounts')?.destination
+    ).toBe('/api/trpc/placement.getStickerPlacementsAndCounts');
+    expect(rewriteFor(rewrites, '/api/trpc-go/placement.getStickerPlacements')).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, '/api/trpc-go/placement.getStickerPlacementCounts')
+    ).toBeUndefined();
+    expect(
+      rewriteFor(rewrites, `/api/trpc-go/placement.getStickerPlacementsAndCounts,${ORDINARY}`)
+    ).toBeUndefined();
+  });
+
+  it('sends the storyline pills back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/storyline.getForPosts')?.destination).toBe(
+      '/api/trpc/storyline.getForPosts'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/storyline.getForPostsX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/storyline.getById')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/storyline.getForPosts,${ORDINARY}`)).toBeUndefined();
+  });
+
+  it('sends the comment section back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    expect(rewriteFor(rewrites, '/api/trpc-go/commentv3.getSection')?.destination).toBe(
+      '/api/trpc/commentv3.getSection'
+    );
+    expect(rewriteFor(rewrites, '/api/trpc-go/commentv3.getSectionLock')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/commentv3.getReplies')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/commentv3.getSection,${ORDINARY}`)).toBeUndefined();
   });
 
   it('sends /api/trpc-go/model.getAll back to /api/trpc/model.getAll (literal paths)', async () => {
@@ -460,6 +771,74 @@ describe('feedGoTransportInfinite', () => {
 });
 
 /**
+ * `feedGoTransportHomeBlock`: the same transport for `homeBlock.getHomeBlock`, behind its OWN flag.
+ * Literal paths.
+ */
+describe('feedGoTransportHomeBlock', () => {
+  it('OFF (the default): homeBlock.getHomeBlock goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/homeBlock.getHomeBlock?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: homeBlock.getHomeBlock goes to /api/trpc-go/homeBlock.getHomeBlock as a GET', async () => {
+    signIn();
+    setFeedGoTransportHomeBlockEnabled(true);
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/homeBlock.getHomeBlock?');
+    expect(sent[0].url).toContain('input=');
+    expect(sent[0].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed in, in the batch cohort: still unbatched on the Go path', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc-go/homeBlock.getHomeBlock?');
+    expect(sent[0].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: homeBlock.getHomeBlock stays on /api/trpc (edge-cacheable path)', async () => {
+    setFeedGoTransportHomeBlockEnabled(true);
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/homeBlock.getHomeBlock?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: the three feed procedures are not moved, and their flags ON do not move it', async () => {
+    signIn();
+    setFeedGoTransportHomeBlockEnabled(true);
+    await callQuery(MODELS, MODELS_INPUT);
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+    setFeedGoTransportHomeBlockEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    await callQuery(HOME_BLOCK, HOME_BLOCK_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
+
+    expect(sent).toHaveLength(4);
+    expect(sent[0].url).toContain('/api/trpc/model.getAll?');
+    expect(sent[1].url).toContain('/api/trpc-go/homeBlock.getHomeBlock?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/homeBlock.getHomeBlock?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+    expect(sent[3].url).toContain('/api/trpc-go/model.getAll?'); // positive control
+  });
+});
+
+/**
  * A browser rendered as signed out (`window.isAuthed === false`) always uses `/api/trpc`: no flag
  * moves its feed queries, and neither do the signed-in flags. Literal paths.
  */
@@ -492,5 +871,1111 @@ describe('a signed-out browser', () => {
 
     expect(sent).toHaveLength(1);
     expect(sent[0].url).toContain('/api/trpc/image.getInfinite?');
+  });
+});
+
+/**
+ * `feedGoTransportRemixCards`: the same transport for `placement.getRemixGalleryCardSummaries`, behind
+ * its OWN flag. Unlike the feed procedures it is batched while its flag is off. Literal paths.
+ */
+describe('feedGoTransportRemixCards', () => {
+  it('OFF (the default): the card summaries go to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(REMIX_CARDS, REMIX_CARDS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryCardSummaries?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('OFF, in the batch cohort: batched on /api/trpc as before', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(REMIX_CARDS, REMIX_CARDS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryCardSummaries?');
+    expect(sent[0].url).toContain('batch=1');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: they go to /api/trpc-go/placement.getRemixGalleryCardSummaries as a GET', async () => {
+    signIn();
+    setFeedGoTransportRemixCardsEnabled(true);
+    await callQuery(REMIX_CARDS, REMIX_CARDS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/placement.getRemixGalleryCardSummaries?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('ON, signed in, in the batch cohort: unbatched on the Go path', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    await callQuery(REMIX_CARDS, REMIX_CARDS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc-go/placement.getRemixGalleryCardSummaries?');
+    expect(sent[0].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: they stay on /api/trpc (edge-cacheable path)', async () => {
+    setFeedGoTransportRemixCardsEnabled(true);
+    await callQuery(REMIX_CARDS, REMIX_CARDS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryCardSummaries?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: the feed procedures are not moved, and their flags do not move the card summaries', async () => {
+    signIn();
+    setFeedGoTransportRemixCardsEnabled(true);
+    await callQuery(IMAGES, IMAGES_INPUT);
+    await callQuery(REMIX_CARDS, REMIX_CARDS_INPUT);
+    setFeedGoTransportRemixCardsEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    await callQuery(REMIX_CARDS, REMIX_CARDS_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/image.getInfinite?');
+    expect(sent[1].url).toContain('/api/trpc-go/placement.getRemixGalleryCardSummaries?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/placement.getRemixGalleryCardSummaries?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportResourceSelect`: the same transport for `model.getResourceSelect`, behind its OWN
+ * flag. Its callers pass skipBatch, so it is unbatched with the flag on or off. Literal paths.
+ */
+describe('feedGoTransportResourceSelect', () => {
+  it('OFF (the default): the picker goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/model.getResourceSelect?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/model.getResourceSelect as a GET', async () => {
+    signIn();
+    setFeedGoTransportResourceSelectEnabled(true);
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/model.getResourceSelect?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('ON, signed in, in the batch cohort: unbatched on the Go path', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc-go/model.getResourceSelect?');
+    expect(sent[0].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportResourceSelectEnabled(true);
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/model.getResourceSelect?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the picker', async () => {
+    signIn();
+    setFeedGoTransportResourceSelectEnabled(true);
+    await callQuery(MODELS, MODELS_INPUT);
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+    setFeedGoTransportResourceSelectEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    await callQuery(RESOURCE_SELECT, RESOURCE_SELECT_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getAll?');
+    expect(sent[1].url).toContain('/api/trpc-go/model.getResourceSelect?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/model.getResourceSelect?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportCommentSection`: the same transport for `commentv3.getSection`, behind its OWN flag.
+ * Its callers do not skip batching, so in the batch cohort it batches while the flag is off and goes
+ * unbatched on the Go path while it is on. Literal paths.
+ */
+describe('feedGoTransportCommentSection', () => {
+  it('OFF (the default): the section goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/commentv3.getSection?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/commentv3.getSection as a GET', async () => {
+    signIn();
+    setFeedGoTransportCommentSectionEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/commentv3.getSection?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+    setFeedGoTransportCommentSectionEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/commentv3.getSection?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/commentv3.getSection?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportCommentSectionEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/commentv3.getSection?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the section', async () => {
+    signIn();
+    setFeedGoTransportCommentSectionEnabled(true);
+    await callQuery(MODELS, MODELS_INPUT);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+    setFeedGoTransportCommentSectionEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getAll?');
+    expect(sent[1].url).toContain('/api/trpc-go/commentv3.getSection?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/commentv3.getSection?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportRemixVisibility`: the same transport for `placement.getRemixGalleryVisibility`,
+ * behind its OWN flag. Its callers do not skip batching, so in the batch cohort it batches while the
+ * flag is off and goes unbatched on the Go path while it is on. Literal paths.
+ */
+describe('feedGoTransportRemixVisibility', () => {
+  it('OFF (the default): the visibility goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryVisibility?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/placement.getRemixGalleryVisibility as a GET', async () => {
+    signIn();
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/placement.getRemixGalleryVisibility?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryVisibility?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/placement.getRemixGalleryVisibility?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryVisibility?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the visibility', async () => {
+    signIn();
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    await callQuery(REMIX_CARDS, REMIX_CARDS_INPUT);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+    setFeedGoTransportRemixVisibilityEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/placement.getRemixGalleryCardSummaries?');
+    expect(sent[1].url).toContain('/api/trpc-go/placement.getRemixGalleryVisibility?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/placement.getRemixGalleryVisibility?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportUserCreator`: the same transport for `user.getCreator`, behind its OWN flag. The
+ * creator card is edge-cacheable (CACHEABLE_PROCEDURES), so it is never batched, flag on or off.
+ * Literal paths.
+ */
+describe('feedGoTransportUserCreator', () => {
+  it('OFF (the default): the card goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/user.getCreator?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/user.getCreator as a GET', async () => {
+    signIn();
+    setFeedGoTransportUserCreatorEnabled(true);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/user.getCreator?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: unbatched whether the flag is OFF or ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+    setFeedGoTransportUserCreatorEnabled(true);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/user.getCreator?');
+    expect(sent[0].url).not.toContain('batch=1');
+    expect(sent[1].url).toContain('/api/trpc-go/user.getCreator?');
+    expect(sent[1].url).not.toContain('batch=1');
+    expect(sent[2].url).toContain('batch=1'); // positive control: the cohort does batch
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportUserCreatorEnabled(true);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/user.getCreator?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the card', async () => {
+    signIn();
+    setFeedGoTransportUserCreatorEnabled(true);
+    await callQuery(COMMENT_SECTION, COMMENT_SECTION_INPUT);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+    setFeedGoTransportUserCreatorEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    await callQuery(USER_CREATOR, USER_CREATOR_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/commentv3.getSection?');
+    expect(sent[1].url).toContain('/api/trpc-go/user.getCreator?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/user.getCreator?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportActiveSales`: the same transport for `model.getActiveSales` (the model cards' sale
+ * badges), behind its OWN flag. Its callers batch it in the cohort while the flag is off; on the Go
+ * path it is a single unbatched GET. Literal paths.
+ */
+describe('feedGoTransportActiveSales', () => {
+  it('OFF (the default): the badges go to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(ACTIVE_SALES, ACTIVE_SALES_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/model.getActiveSales?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/model.getActiveSales as a GET', async () => {
+    signIn();
+    setFeedGoTransportActiveSalesEnabled(true);
+    await callQuery(ACTIVE_SALES, ACTIVE_SALES_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/model.getActiveSales?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(ACTIVE_SALES, ACTIVE_SALES_INPUT);
+    setFeedGoTransportActiveSalesEnabled(true);
+    await callQuery(ACTIVE_SALES, ACTIVE_SALES_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/model.getActiveSales?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/model.getActiveSales?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportActiveSalesEnabled(true);
+    await callQuery(ACTIVE_SALES, ACTIVE_SALES_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/model.getActiveSales?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the badges', async () => {
+    signIn();
+    setFeedGoTransportActiveSalesEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(ACTIVE_SALES, ACTIVE_SALES_INPUT);
+    setFeedGoTransportActiveSalesEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    setFeedGoTransportUserCreatorEnabled(true);
+    setFeedGoTransportStorylinePostsEnabled(true);
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    setFeedGoTransportVotableTagsEnabled(true);
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    setFeedGoTransportEngagedModelsEnabled(true);
+    setFeedGoTransportDonationGoalEnabled(true);
+    setFeedGoTransportGenerationDataEnabled(true);
+    await callQuery(ACTIVE_SALES, ACTIVE_SALES_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc-go/model.getActiveSales?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/model.getActiveSales?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportDonationGoal`: the same transport for `modelVersion.donationGoal` (the model page's
+ * donation goal), behind its OWN flag. Its caller batches it in the cohort while the flag is off; on the
+ * Go path it is a single unbatched GET. Literal paths.
+ */
+describe('feedGoTransportDonationGoal', () => {
+  it('OFF (the default): the goal goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(DONATION_GOAL, DONATION_GOAL_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/modelVersion.donationGoal?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/modelVersion.donationGoal as a GET', async () => {
+    signIn();
+    setFeedGoTransportDonationGoalEnabled(true);
+    await callQuery(DONATION_GOAL, DONATION_GOAL_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/modelVersion.donationGoal?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(DONATION_GOAL, DONATION_GOAL_INPUT);
+    setFeedGoTransportDonationGoalEnabled(true);
+    await callQuery(DONATION_GOAL, DONATION_GOAL_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/modelVersion.donationGoal?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/modelVersion.donationGoal?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportDonationGoalEnabled(true);
+    await callQuery(DONATION_GOAL, DONATION_GOAL_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/modelVersion.donationGoal?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the goal', async () => {
+    signIn();
+    setFeedGoTransportDonationGoalEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(DONATION_GOAL, DONATION_GOAL_INPUT);
+    setFeedGoTransportDonationGoalEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    setFeedGoTransportUserCreatorEnabled(true);
+    setFeedGoTransportActiveSalesEnabled(true);
+    setFeedGoTransportStorylinePostsEnabled(true);
+    await callQuery(DONATION_GOAL, DONATION_GOAL_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc-go/modelVersion.donationGoal?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/modelVersion.donationGoal?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportGenerationData`: the same transport for `image.getGenerationData` (an image's
+ * generation data), behind its OWN flag. It is in NEVER_BATCH_PROCEDURES, so it is never batched, flag
+ * on or off. Literal paths. Isolation is checked against every other Go-transport procedure and flag,
+ * both ways.
+ */
+describe('feedGoTransportGenerationData', () => {
+  // Every other Go-transport procedure with its input (none for user.checkNotifications), so the
+  // isolation cases cover each.
+  const OTHERS: [string, Record<string, unknown> | undefined][] = [
+    [FEED, FEED_INPUT],
+    [MODELS, MODELS_INPUT],
+    [IMAGES, IMAGES_INPUT],
+    [HOME_BLOCK, HOME_BLOCK_INPUT],
+    [REMIX_CARDS, REMIX_CARDS_INPUT],
+    [RESOURCE_SELECT, RESOURCE_SELECT_INPUT],
+    [COMMENT_SECTION, COMMENT_SECTION_INPUT],
+    [REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT],
+    [USER_CREATOR, USER_CREATOR_INPUT],
+    [ACTIVE_SALES, ACTIVE_SALES_INPUT],
+    [DONATION_GOAL, DONATION_GOAL_INPUT],
+    [STORYLINE_POSTS, STORYLINE_POSTS_INPUT],
+    [STICKERS, STICKERS_INPUT],
+    [VOTABLE_TAGS, VOTABLE_TAGS_INPUT],
+    [ENGAGED_MODELS, ENGAGED_MODELS_INPUT],
+    [PLACEMENT_SPACE, PLACEMENT_SPACE_INPUT],
+    [CHECK_NOTIFICATIONS, undefined],
+  ];
+
+  it('the isolation cases name every other Go-transport procedure', () => {
+    expect(OTHERS.map(([p]) => p).sort()).toEqual(
+      [...GO_TRANSPORT_PROCEDURES].filter((p) => p !== GENERATION_DATA).sort()
+    );
+  });
+
+  it('OFF (the default): the generation data goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(GENERATION_DATA, GENERATION_DATA_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/image.getGenerationData?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/image.getGenerationData as a GET', async () => {
+    signIn();
+    setFeedGoTransportGenerationDataEnabled(true);
+    await callQuery(GENERATION_DATA, GENERATION_DATA_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/image.getGenerationData?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: unbatched whether the flag is OFF or ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(GENERATION_DATA, GENERATION_DATA_INPUT);
+    setFeedGoTransportGenerationDataEnabled(true);
+    await callQuery(GENERATION_DATA, GENERATION_DATA_INPUT);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/image.getGenerationData?');
+    expect(sent[0].url).not.toContain('batch=1');
+    expect(sent[1].url).toContain('/api/trpc-go/image.getGenerationData?');
+    expect(sent[1].url).not.toContain('batch=1');
+    expect(sent[2].url).toContain('batch=1'); // positive control: the cohort does batch
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportGenerationDataEnabled(true);
+    await callQuery(GENERATION_DATA, GENERATION_DATA_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/image.getGenerationData?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: no other Go-transport procedure is moved', async () => {
+    signIn();
+    setFeedGoTransportGenerationDataEnabled(true);
+    await callQuery(GENERATION_DATA, GENERATION_DATA_INPUT);
+    for (const [path, input] of OTHERS) await callQuery(path, input);
+
+    expect(sent).toHaveLength(1 + OTHERS.length);
+    expect(sent[0].url).toContain('/api/trpc-go/image.getGenerationData?'); // positive control
+    OTHERS.forEach(([path], i) => {
+      expect(sent[i + 1].url, path).toContain(`/api/trpc/${path}?`);
+      expect(sent[i + 1].url, path).not.toContain('/api/trpc-go');
+    });
+  });
+
+  it('every other flag ON does not move it', async () => {
+    signIn();
+    allTransport(true);
+    setFeedGoTransportGenerationDataEnabled(false);
+    for (const [path, input] of OTHERS) await callQuery(path, input);
+    await callQuery(GENERATION_DATA, GENERATION_DATA_INPUT);
+
+    expect(sent).toHaveLength(OTHERS.length + 1);
+    // Positive control: each other flag is on, so its own procedure went to the Go path.
+    OTHERS.forEach(([path], i) => expect(sent[i].url, path).toContain(`/api/trpc-go/${path}?`));
+    expect(sent[OTHERS.length].url).toContain('/api/trpc/image.getGenerationData?');
+    expect(sent[OTHERS.length].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportStorylinePosts`: the same transport for `storyline.getForPosts` (the storyline pill
+ * on post cards), behind its OWN flag. Its callers batch it in the cohort while the flag is off; on
+ * the Go path it is a single unbatched GET. Literal paths.
+ */
+describe('feedGoTransportStorylinePosts', () => {
+  it('OFF (the default): the pills go to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/storyline.getForPosts?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/storyline.getForPosts as a GET', async () => {
+    signIn();
+    setFeedGoTransportStorylinePostsEnabled(true);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/storyline.getForPosts?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+    setFeedGoTransportStorylinePostsEnabled(true);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/storyline.getForPosts?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/storyline.getForPosts?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportStorylinePostsEnabled(true);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/storyline.getForPosts?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the pills', async () => {
+    signIn();
+    setFeedGoTransportStorylinePostsEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+    setFeedGoTransportStorylinePostsEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    setFeedGoTransportUserCreatorEnabled(true);
+    setFeedGoTransportActiveSalesEnabled(true);
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    setFeedGoTransportVotableTagsEnabled(true);
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    setFeedGoTransportEngagedModelsEnabled(true);
+    setFeedGoTransportDonationGoalEnabled(true);
+    setFeedGoTransportGenerationDataEnabled(true);
+    await callQuery(STORYLINE_POSTS, STORYLINE_POSTS_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc-go/storyline.getForPosts?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/storyline.getForPosts?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportStickerPlacements`: the same transport for `placement.getStickerPlacementsAndCounts`
+ * (the sticker overlays and counts on image cards), behind its OWN flag. Its callers batch it in the
+ * cohort while the flag is off; on the Go path it is a single unbatched GET. Literal paths.
+ */
+describe('feedGoTransportStickerPlacements', () => {
+  it('OFF (the default): the overlays go to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(STICKERS, STICKERS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/placement.getStickerPlacementsAndCounts?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/placement.getStickerPlacementsAndCounts as a GET', async () => {
+    signIn();
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    await callQuery(STICKERS, STICKERS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/placement.getStickerPlacementsAndCounts?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(STICKERS, STICKERS_INPUT);
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    await callQuery(STICKERS, STICKERS_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/placement.getStickerPlacementsAndCounts?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/placement.getStickerPlacementsAndCounts?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    await callQuery(STICKERS, STICKERS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/placement.getStickerPlacementsAndCounts?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the overlays', async () => {
+    signIn();
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(STICKERS, STICKERS_INPUT);
+    setFeedGoTransportStickerPlacementsEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    setFeedGoTransportUserCreatorEnabled(true);
+    setFeedGoTransportActiveSalesEnabled(true);
+    setFeedGoTransportStorylinePostsEnabled(true);
+    setFeedGoTransportVotableTagsEnabled(true);
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    await callQuery(STICKERS, STICKERS_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc-go/placement.getStickerPlacementsAndCounts?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/placement.getStickerPlacementsAndCounts?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportVotableTags`: the same transport for `tag.getVotableTags` (an image's tags), behind
+ * its OWN flag. Its callers batch it in the cohort while the flag is off; on the Go path it is a single
+ * unbatched GET. Literal paths.
+ */
+describe('feedGoTransportVotableTags', () => {
+  it('OFF (the default): the tags go to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/tag.getVotableTags?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/tag.getVotableTags as a GET', async () => {
+    signIn();
+    setFeedGoTransportVotableTagsEnabled(true);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/tag.getVotableTags?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+    setFeedGoTransportVotableTagsEnabled(true);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/tag.getVotableTags?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/tag.getVotableTags?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportVotableTagsEnabled(true);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/tag.getVotableTags?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the tags', async () => {
+    signIn();
+    setFeedGoTransportVotableTagsEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+    setFeedGoTransportVotableTagsEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    setFeedGoTransportUserCreatorEnabled(true);
+    setFeedGoTransportActiveSalesEnabled(true);
+    setFeedGoTransportStorylinePostsEnabled(true);
+    setFeedGoTransportStickerPlacementsEnabled(true);
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    await callQuery(VOTABLE_TAGS, VOTABLE_TAGS_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc-go/tag.getVotableTags?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/tag.getVotableTags?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/** The `input` query parameter a request carried, decoded (null when it carried none). */
+const inputOf = (url: string) => {
+  const raw = new URL(url, 'http://localhost').searchParams.get('input');
+  return raw === null ? null : JSON.parse(raw);
+};
+
+/**
+ * `feedGoTransportCheckNotifications`: the same transport for `user.checkNotifications` (the bell,
+ * menu and placement badges), behind its OWN flag. The procedure takes no input; a signed-in browser
+ * still sends `{ authed: true }` (authedCacheBypassLink), so the Go path is a GET carrying exactly
+ * that. Its callers batch it in the cohort while the flag is off; on the Go path it is a single
+ * unbatched GET. Literal paths.
+ */
+describe('feedGoTransportCheckNotifications', () => {
+  it('OFF (the default): the counts go to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(CHECK_NOTIFICATIONS);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/user.checkNotifications?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/user.checkNotifications as a GET with the authed input', async () => {
+    signIn();
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    await callQuery(CHECK_NOTIFICATIONS);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/user.checkNotifications?');
+    expect(inputOf(sent[0].url)).toEqual({ json: { authed: true } });
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(CHECK_NOTIFICATIONS);
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    await callQuery(CHECK_NOTIFICATIONS);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/user.checkNotifications?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/user.checkNotifications?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    await callQuery(CHECK_NOTIFICATIONS);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/user.checkNotifications');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the counts', async () => {
+    signIn();
+    setFeedGoTransportCheckNotificationsEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(CHECK_NOTIFICATIONS);
+    // Every other procedure's flag on, this one's off.
+    allTransport(true);
+    setFeedGoTransportCheckNotificationsEnabled(false);
+    await callQuery(CHECK_NOTIFICATIONS);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc-go/user.checkNotifications?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/user.checkNotifications?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportEngagedModels`: the same transport for `user.getEngagedModelsByIds` (the engaged-model
+ * membership behind model cards), behind its OWN flag. Its callers batch it in the cohort while the flag
+ * is off; on the Go path it is a single unbatched GET. Literal paths.
+ */
+describe('feedGoTransportEngagedModels', () => {
+  it('OFF (the default): the membership goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(ENGAGED_MODELS, ENGAGED_MODELS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/user.getEngagedModelsByIds?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/user.getEngagedModelsByIds as a GET', async () => {
+    signIn();
+    setFeedGoTransportEngagedModelsEnabled(true);
+    await callQuery(ENGAGED_MODELS, ENGAGED_MODELS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/user.getEngagedModelsByIds?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(ENGAGED_MODELS, ENGAGED_MODELS_INPUT);
+    setFeedGoTransportEngagedModelsEnabled(true);
+    await callQuery(ENGAGED_MODELS, ENGAGED_MODELS_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/user.getEngagedModelsByIds?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/user.getEngagedModelsByIds?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportEngagedModelsEnabled(true);
+    await callQuery(ENGAGED_MODELS, ENGAGED_MODELS_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/user.getEngagedModelsByIds?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the membership', async () => {
+    signIn();
+    setFeedGoTransportEngagedModelsEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(ENGAGED_MODELS, ENGAGED_MODELS_INPUT);
+    // Every other procedure's flag on, this one's off.
+    allTransport(true);
+    setFeedGoTransportEngagedModelsEnabled(false);
+    await callQuery(ENGAGED_MODELS, ENGAGED_MODELS_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc-go/user.getEngagedModelsByIds?'); // positive control
+    expect(sent[2].url).toContain('/api/trpc/user.getEngagedModelsByIds?');
+    expect(sent[2].url).not.toContain('/api/trpc-go');
+  });
+
+  it('its flag moves no other Go-transport procedure', async () => {
+    signIn();
+    setFeedGoTransportEngagedModelsEnabled(true);
+    const others = [...GO_TRANSPORT_PROCEDURES].filter((p) => p !== ENGAGED_MODELS);
+    // Positive control: there are others to check.
+    expect(others.length).toBeGreaterThanOrEqual(11);
+    for (const path of others) await callQuery(path, { a: 1 });
+
+    expect(sent).toHaveLength(others.length);
+    for (const s of sent) expect(s.url).not.toContain('/api/trpc-go');
+  });
+});
+
+/**
+ * `feedGoTransportPlacementSpace`: the same transport for `placement.getSpace` (an image's sticker
+ * space), behind its OWN flag. Its caller batches it in the cohort while the flag is off; on the Go path
+ * it is a single unbatched GET. Literal paths.
+ */
+describe('feedGoTransportPlacementSpace', () => {
+  it('OFF (the default): the space goes to /api/trpc as before', async () => {
+    signIn();
+    await callQuery(PLACEMENT_SPACE, PLACEMENT_SPACE_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc/placement.getSpace?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON, signed in: it goes to /api/trpc-go/placement.getSpace as a GET', async () => {
+    signIn();
+    setFeedGoTransportPlacementSpaceEnabled(true);
+    await callQuery(PLACEMENT_SPACE, PLACEMENT_SPACE_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url).toContain('/api/trpc-go/placement.getSpace?');
+    expect(sent[0].url).toContain('input=');
+  });
+
+  it('in the batch cohort: batched while OFF, unbatched on the Go path while ON', async () => {
+    signIn();
+    setTrpcBatchingEnabled(true);
+    await callQuery(PLACEMENT_SPACE, PLACEMENT_SPACE_INPUT);
+    setFeedGoTransportPlacementSpaceEnabled(true);
+    await callQuery(PLACEMENT_SPACE, PLACEMENT_SPACE_INPUT);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].url).toContain('/api/trpc/placement.getSpace?');
+    expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+    expect(sent[1].url).toContain('/api/trpc-go/placement.getSpace?');
+    expect(sent[1].url).not.toContain('batch=1');
+  });
+
+  it('ON, signed out: it stays on /api/trpc', async () => {
+    setFeedGoTransportPlacementSpaceEnabled(true);
+    await callQuery(PLACEMENT_SPACE, PLACEMENT_SPACE_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/placement.getSpace?');
+    expect(sent[0].url).not.toContain('/api/trpc-go');
+  });
+
+  it('ON: other procedures are not moved, and their flags do not move the space', async () => {
+    signIn();
+    setFeedGoTransportPlacementSpaceEnabled(true);
+    await callQuery(ORDINARY, ORDINARY_INPUT);
+    await callQuery(REMIX_VISIBILITY, REMIX_VISIBILITY_INPUT);
+    await callQuery(PLACEMENT_SPACE, PLACEMENT_SPACE_INPUT);
+    setFeedGoTransportPlacementSpaceEnabled(false);
+    setFeedGoTransportEnabled(true);
+    setFeedGoTransportModelGetAllEnabled(true);
+    setFeedGoTransportInfiniteEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportResourceSelectEnabled(true);
+    setFeedGoTransportHomeBlockEnabled(true);
+    setFeedGoTransportCommentSectionEnabled(true);
+    setFeedGoTransportRemixVisibilityEnabled(true);
+    setFeedGoTransportUserCreatorEnabled(true);
+    setFeedGoTransportActiveSalesEnabled(true);
+    await callQuery(PLACEMENT_SPACE, PLACEMENT_SPACE_INPUT);
+
+    expect(sent).toHaveLength(4);
+    expect(sent[0].url).toContain('/api/trpc/model.getById?');
+    expect(sent[1].url).toContain('/api/trpc/placement.getRemixGalleryVisibility?');
+    expect(sent[2].url).toContain('/api/trpc-go/placement.getSpace?'); // positive control
+    expect(sent[3].url).toContain('/api/trpc/placement.getSpace?');
+    expect(sent[3].url).not.toContain('/api/trpc-go');
   });
 });

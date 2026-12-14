@@ -164,6 +164,38 @@ describe('describeUsageLimit: a fixed free-tier window', () => {
   });
 });
 
+describe('describeUsageLimit: a standing limit (running at once)', () => {
+  const standing = (used: number) =>
+    row({
+      window: 'standing',
+      windowSeconds: null,
+      limit: 2,
+      used,
+      remaining: 2 - used,
+      nextAt: null,
+      resetAt: null,
+    });
+
+  it('at the limit says it frees when one ends, with no time and no reset', () => {
+    expect(describeUsageLimit(standing(2), { now: NOW, timeZone: DENVER })).toMatchObject({
+      usedText: '2 of 2 used',
+      when: 'frees when one ends',
+      whenDetail: null,
+    });
+  });
+
+  it('below the limit names no time', () => {
+    expect(describeUsageLimit(standing(1), { now: NOW, timeZone: DENVER })).toMatchObject({
+      when: null,
+      whenDetail: null,
+    });
+  });
+
+  it('labels the card "at once", not a window it does not have', () => {
+    expect(windowCaption([standing(1)])).toBe('at once');
+  });
+});
+
 describe('formatWhen', () => {
   it('names a weekday within the week and a date beyond it', () => {
     expect(formatWhen(Date.parse('2026-11-05T16:00:00Z'), NOW, DENVER)).toBe('Thu 9:00 AM');

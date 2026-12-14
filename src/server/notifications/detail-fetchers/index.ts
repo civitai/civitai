@@ -1,5 +1,7 @@
 import { dbRead } from '~/server/db/client';
+import { getServerBrowsingLevel } from '~/server/utils/browsing-level';
 import type { BareNotification } from '~/server/notifications/base.notifications';
+import type { DetailFetcherContext } from '~/server/notifications/detail-fetchers/base.detail-fetcher';
 import { appReviewDetailFetcher } from '~/server/notifications/detail-fetchers/app-review.detail-fetcher';
 import { appReviewReplyDetailFetcher } from '~/server/notifications/detail-fetchers/app-review-reply.detail-fetcher';
 import { articleDetailFetcher } from '~/server/notifications/detail-fetchers/article.detail-fetcher';
@@ -24,16 +26,36 @@ const detailFetchers = [
   appReviewReplyDetailFetcher,
 ];
 
+export type OffSiteRecipient = {
+  browsingLevel?: number | null;
+  showNsfw?: boolean | null;
+  isModerator?: boolean | null;
+};
+
 /**
- * `showSfwFace` is the reader's: from their browsing level in the app, and `true` for email and push,
- * which have no site and are shown off-site, as link previews are.
+ * Email, push and digest: read off-site, where a host with no known site gets .com's answer, at the
+ * level the recipient's saved settings give where mature content is allowed. No saved level is 0.
+ */
+export const offSiteReader = (recipient: OffSiteRecipient | null | undefined) =>
+  ({
+    site: 'com',
+    showSfwFace: true,
+    offSite: true,
+    browsingLevel: recipient?.browsingLevel
+      ? getServerBrowsingLevel({ canViewNsfw: true, user: recipient })
+      : 0,
+  } as const);
+
+/**
+ * What is shown is the reader's: from their host and browsing level in the app; email, push and
+ * digest have no site and are shown off-site, so they get `offSiteReader`.
  */
 export async function populateNotificationDetails(
   notifications: BareNotification[],
-  { showSfwFace }: { showSfwFace: boolean }
+  reader: Omit<DetailFetcherContext, 'db'>
 ) {
   for (const { types, fetcher } of detailFetchers) {
     const targetNotifications = notifications.filter((n) => types.includes(n.type));
-    await fetcher(targetNotifications, { db: dbRead, showSfwFace });
+    await fetcher(targetNotifications, { db: dbRead, ...reader });
   }
 }

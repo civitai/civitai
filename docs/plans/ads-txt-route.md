@@ -1,8 +1,6 @@
 # Serving civitai.com/ads.txt from a merging route
 
-**Status:** built in the PR that adds this note (`src/server/services/ads-txt.service.ts`, `src/pages/ads.txt`). Live only once the edge redirect is removed (see Cutover).
-
-**Open:** DevOps may instead 301 `/ads.txt` to Sparteo's hosted file at the edge, as Sparteo's hosted ads.txt guide shows. If so, this route is unreachable and this note is superseded; decide before Dec 1.
+**Status:** retired. civitai.com/ads.txt is served at the edge, not by the app, and the route and service this note describes have been removed. Kept for the design history.
 
 ## Today
 

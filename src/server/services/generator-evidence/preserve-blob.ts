@@ -48,6 +48,8 @@ export type StoredEvidenceBlob = {
   derivedOutputIds?: string[];
   /** For an output: the orchestrator job that produced it. */
   orchestratorJobId?: string;
+  /** Only a preserve run's manifest names this file for the workflow, so it is never fetched. */
+  fromManifest?: true;
 };
 
 export type EvidenceStore = {

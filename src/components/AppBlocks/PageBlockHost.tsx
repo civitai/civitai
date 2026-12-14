@@ -54,6 +54,10 @@ import {
   resolveNavigateRequest,
   resolvePersistGenerationSourceRequest,
   resolvePublishGenerationOutputsRequest,
+  describePublishConfirm,
+  learnPublishOutputKinds,
+  rememberOutputKinds,
+  type PublishOutputKinds,
   resolveResourcePickerMultiple,
   resolveResourcePickerRequest,
   resolveReviewConsentNotice,
@@ -69,6 +73,16 @@ import {
   SHARE_LINK_RATE_LIMITED_ERROR,
 } from './deepLinkLogic';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
+import {
+  isPublishBodyRefusal,
+  mayTryPublishStanding,
+  publishedImageIds,
+  readFrameActivation,
+} from '~/components/AppBlocks/publishStandingConsent';
+import {
+  PublishConfirmBody,
+  PublishStandingNoticeBody,
+} from '~/components/AppBlocks/PublishStandingConsentParts';
 import {
   buildCollectionFollowConsentCopy,
   createCollectionFollowSettlement,
@@ -119,7 +133,10 @@ import {
 } from './ConfirmedStepConsentBody';
 import { openAlert } from '~/components/Dialog/Common/AlertDialog';
 import GuardedConfirmDialog from './GuardedConfirmDialog';
-import { CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE } from '~/shared/constants/block-scope.constants';
+import {
+  BLOCK_SPEND_SCOPE,
+  CONFIRMED_STEP_DAILY_LIMIT_ERROR_CODE,
+} from '~/shared/constants/block-scope.constants';
 import { projectSafeGenerationResource } from '~/server/schema/blocks/generation-resource-projection';
 import type { GenerationResource } from '~/shared/types/generation.types';
 import type { BlockUploadedImageInfo } from './BlockImageUploadModal';
@@ -483,7 +500,8 @@ const RESOURCE_FILE_REVIEW_NACK_CODE: ResourceFileErrorCode = 'forbidden';
  * THE ARITHMETIC, which decides who lands in the band:
  *
  *   available = innerHeight − 60 (header) − 57 (AppFooter 45 + its mt-3 12)
- *                           − AdhesiveAd (.red only: 90 desktop / 50 mobile / 0 for paid)
+ *                           − bottom ad (up to 90 desktop, inside AppFooter / 50 mobile,
+ *                             below it / 0 for paid)
  *                           − nav announcement slot (Buzz Bonus ~32 when active,
  *                             plus 44 per event strip)
  *
@@ -2556,13 +2574,12 @@ export function PageBlockHost({
         return;
       }
       const nav = typeof navigator !== 'undefined' ? navigator : undefined;
-      const activation = (nav as { userActivation?: { isActive?: boolean } } | undefined)
-        ?.userActivation;
+      // Activation is page-wide (a click on host chrome counts); focus on THIS frame is
+      // what ties it to a click inside the app. See `performShareLink`.
+      const { userActivation, frameHasFocus } = readFrameActivation(iframeRef.current);
       void performShareLink(decision.url, {
-        userActivation: activation ? activation.isActive === true : null,
-        // Activation is page-wide (a click on host chrome counts); focus on THIS frame is
-        // what ties it to a click inside the app. See `performShareLink`.
-        frameHasFocus: iframeRef.current != null && document.activeElement === iframeRef.current,
+        userActivation,
+        frameHasFocus,
         coarsePointer:
           typeof window.matchMedia === 'function' &&
           window.matchMedia(COARSE_POINTER_QUERY).matches,
@@ -2670,6 +2687,8 @@ export function PageBlockHost({
   // guard. MUTATIONS for the same bearer-token-in-URL reason as the other
   // block-token bridges (a .query would leak the JWT into the ?input= URL).
   const queryAppWorkflowsMutation = trpc.blocks.queryAppWorkflows.useMutation();
+  // Confirm wording only; never gate the publish on these.
+  const publishOutputKindsRef = useRef<PublishOutputKinds>(new Map());
   const cancelAppWorkflowMutation = trpc.blocks.cancelAppWorkflow.useMutation();
   // Model-Benchmarking shared-grid bridges. publishGenerationOutputs turns the
   // app's OWN workflow outputs into bare, real-scanned public images (FAIL-CLOSED
@@ -2678,6 +2697,12 @@ export function PageBlockHost({
   // level clamp (the server never returns an unclamped url). MUTATIONS for the
   // same bearer-token-in-URL reason as the other block-token bridges.
   const publishGenerationOutputsMutation = trpc.blocks.publishGenerationOutputs.useMutation();
+  // Publishing without asking (`publishStandingConsent.ts`): a one-at-a-time latch.
+  const publishStandingFlagOn = useOptionalFeatureFlags()?.appPublishStandingConsent === true;
+  // The opt-in is stored on the viewer's spend grant, so it can only save where spending is granted.
+  const publishStandingSpendGranted = grantedScopes.includes(BLOCK_SPEND_SCOPE);
+  const standingPublishInFlightRef = useRef(false);
+  const publishStandingUtils = trpc.useUtils();
   const getImagesByIdsMutation = trpc.blocks.getImagesByIds.useMutation();
   const getWorkflowMediaMutation = trpc.blocks.getWorkflowMedia.useMutation();
   // CREATE_POST_FROM_APP is TWO calls: a read-only preview that resolves the
@@ -2990,6 +3015,7 @@ export function PageBlockHost({
             ...((raw.params as Record<string, unknown>) ?? {}),
             blockToken: token,
           } as never);
+          rememberOutputKinds(publishOutputKindsRef.current, result);
           send('APP_WORKFLOWS_RESULT', { requestId, result });
         } catch (err) {
           send('APP_WORKFLOWS_RESULT', {
@@ -3050,6 +3076,30 @@ export function PageBlockHost({
     return off;
   }, [onMessage, send, token, cancelAppWorkflowMutation, reviewNack, reportNoToken]);
 
+  // The notice after a publish without asking: what was published, and a way to turn it off.
+  const showPublishStandingNotice = useCallback(
+    (requestId: string, imageIds: number[]) => {
+      const id = `block-publish-standing-${requestId}`;
+      showNotification({
+        id,
+        color: 'blue',
+        autoClose: 15000,
+        message: (
+          <PublishStandingNoticeBody
+            imageIds={imageIds}
+            appName={appName ?? null}
+            onTurnOff={() => {
+              void publishStandingUtils.client.blocks.optOutPublishStanding
+                .mutate({ appBlockId })
+                .catch(() => undefined);
+            }}
+          />
+        ),
+      });
+    },
+    [appName, appBlockId, publishStandingUtils]
+  );
+
   // PUBLISH_GENERATION_OUTPUTS → blocks.publishGenerationOutputs → PUBLISH_RESULT.
   // Turn the app's OWN workflow outputs into bare, real-scanned public images.
   // 🔴 HOST-CHROME CONSENT: publishing is user content shown to OTHER viewers, so
@@ -3066,50 +3116,140 @@ export function PageBlockHost({
       (raw) => {
         const req = resolvePublishGenerationOutputsRequest(raw);
         if (!req) return; // missing requestId / workflowId — drop, nothing to publish
-        const { requestId, workflowId, imageIndexes } = req;
+        const { requestId } = req;
+        if ('error' in req) {
+          send('PUBLISH_RESULT', { requestId, error: req.error });
+          return;
+        }
+        const items = 'items' in req ? req.items : [req];
         if (!token) {
           reportNoToken('PUBLISH_GENERATION_OUTPUTS');
           send('PUBLISH_RESULT', { requestId, error: 'no block token' });
           return;
         }
+        // 🔴 FIRST, SYNCHRONOUSLY, BEFORE ANY AWAIT: the gesture is transient.
+        const activation = readFrameActivation(iframeRef.current);
         let settled = false;
         const reply = (payload: Record<string, unknown>) => {
           if (settled) return;
           settled = true;
           send('PUBLISH_RESULT', { requestId, ...payload });
         };
-        const count = imageIndexes?.length;
-        const noun = count == null ? 'these results' : `${count} result${count === 1 ? '' : 's'}`;
-        openConfirm({
-          title: 'Publish to the shared grid?',
-          message: `Publish ${noun} to ${
-            appName ? `“${appName}”` : 'this app'
-          }’s shared grid? Published images are scanned and become visible to other viewers of this app.`,
-          labels: { confirm: 'Publish', cancel: 'Cancel' },
-          confirmProps: { color: 'blue' },
-          onConfirm: async () => {
-            try {
-              const result = await publishGenerationOutputsMutation.mutateAsync({
+        const payload =
+          'items' in req
+            ? { blockToken: token, items: req.items }
+            : {
                 blockToken: token,
-                workflowId,
-                ...(imageIndexes ? { imageIndexes } : {}),
-              });
-              reply({ result });
-            } catch (err) {
+                workflowId: req.workflowId,
+                ...(req.imageIndexes ? { imageIndexes: req.imageIndexes } : {}),
+              };
+        const openPublishConfirm = async () => {
+          await learnPublishOutputKinds(items, publishOutputKindsRef.current, (workflowId) =>
+            pollWorkflowMutation
+              .mutateAsync({ blockToken: token, workflowId, waitSeconds: 0 })
+              .then(({ snapshot }) => snapshot)
+          );
+          let remember = false;
+          const text = describePublishConfirm(items, publishOutputKindsRef.current, appName);
+          openConfirm({
+            title: 'Publish to the shared grid?',
+            // The opt-in, unchecked, only where it may be offered and can save: it binds to the
+            // version this tab runs, so a surface without one does not show it.
+            message:
+              publishStandingFlagOn &&
+              !reviewMode &&
+              versionSha != null &&
+              publishStandingSpendGranted ? (
+                <PublishConfirmBody
+                  message={text}
+                  appName={appName ?? null}
+                  onStandingChange={(checked) => {
+                    remember = checked;
+                  }}
+                />
+              ) : (
+                text
+              ),
+            labels: { confirm: 'Publish', cancel: 'Cancel' },
+            confirmProps: { color: 'blue' },
+            onConfirm: async () => {
+              try {
+                const result = await publishGenerationOutputsMutation.mutateAsync({
+                  ...payload,
+                  ...(remember
+                    ? { rememberConsent: true as const, runningVersionSha: versionSha }
+                    : {}),
+                });
+                reply({ result });
+              } catch (err) {
+                reply({
+                  error: err instanceof Error ? err.message : 'unknown',
+                  ...rateLimitReplyFields(err),
+                });
+              }
+            },
+            // Dismiss (Cancel / X / escape) = consent declined → settle the
+            // block's promise with an explicit signal rather than leaving it to time out.
+            onCancel: () => reply({ error: 'publish canceled' }),
+          });
+        };
+        if (
+          !mayTryPublishStanding({
+            flagOn: publishStandingFlagOn,
+            reviewMode,
+            activation,
+            workflowIds: items.map((item) => item.workflowId),
+            inFlight: standingPublishInFlightRef.current,
+          })
+        ) {
+          void openPublishConfirm();
+          return;
+        }
+        // The viewer opted in for this app: publish on the click they just made in it. A
+        // BAD_REQUEST (`isPublishBodyRefusal`) goes back to the block as-is; any other refusal
+        // asks instead, for this same request.
+        standingPublishInFlightRef.current = true;
+        void (async () => {
+          let result: unknown;
+          try {
+            result =
+              await publishStandingUtils.client.blocks.publishGenerationOutputsStanding.mutate(
+                payload
+              );
+          } catch (err) {
+            standingPublishInFlightRef.current = false;
+            if (isPublishBodyRefusal(err)) {
               reply({
                 error: err instanceof Error ? err.message : 'unknown',
                 ...rateLimitReplyFields(err),
               });
+            } else {
+              void openPublishConfirm();
             }
-          },
-          // Dismiss (Cancel / X / escape) = consent declined → settle the
-          // block's promise with an explicit signal rather than leaving it to time out.
-          onCancel: () => reply({ error: 'publish canceled' }),
-        });
+            return;
+          }
+          standingPublishInFlightRef.current = false;
+          reply({ result });
+          showPublishStandingNotice(requestId, publishedImageIds(result));
+        })();
       }
     );
     return off;
-  }, [onMessage, send, token, appName, publishGenerationOutputsMutation, reportNoToken]);
+  }, [
+    onMessage,
+    send,
+    token,
+    appName,
+    publishGenerationOutputsMutation,
+    pollWorkflowMutation,
+    reportNoToken,
+    publishStandingFlagOn,
+    publishStandingSpendGranted,
+    reviewMode,
+    publishStandingUtils,
+    showPublishStandingNotice,
+    versionSha,
+  ]);
 
   // GET_IMAGES_BY_IDS → blocks.getImagesByIds → IMAGES_RESULT. Per-viewer gated
   // read of the shared-grid image ids. The SERVER self-binds the viewer + applies

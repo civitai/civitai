@@ -1,0 +1,47 @@
+{
+  "description": "an image-count sum past 2^53-1 is clamped and sets truncated",
+  "input": {
+    "ss_tag_frequency": {
+      "d": {
+        "a": 1
+      },
+      "e": {
+        "a": 1
+      }
+    },
+    "ss_dataset_dirs": {
+      "d": {
+        "n_repeats": 1,
+        "img_count": 9007199254740991
+      },
+      "e": {
+        "n_repeats": 1,
+        "img_count": 1
+      }
+    }
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": 9007199254740991,
+    "datasets": [
+      {
+        "name": "d",
+        "imageCount": 9007199254740991,
+        "tagCount": 1
+      },
+      {
+        "name": "e",
+        "imageCount": 1,
+        "tagCount": 1
+      }
+    ],
+    "tags": [
+      {
+        "tag": "a",
+        "count": 2
+      }
+    ],
+    "distinctTags": 1,
+    "truncated": true
+  }
+}

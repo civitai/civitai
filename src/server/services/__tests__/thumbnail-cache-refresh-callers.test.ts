@@ -1,6 +1,9 @@
+import { PGlite } from '@electric-sql/pglite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Caches from '~/server/redis/caches';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 
 // `thumbnailCache` is keyed by the VIDEO id. Every write that changes a thumbnail image's rating
@@ -11,6 +14,15 @@ const refreshThumbnailCache = vi.fn<(ids: number | number[]) => Promise<void>>((
   Promise.resolve()
 );
 const thumbnailRefresh = vi.fn(() => Promise.resolve());
+
+vi.setConfig({ testTimeout: 60_000 });
+
+// A moderator's rating is written in SQL, run here on PGlite.
+const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
 vi.mock('~/server/redis/caches', async (importOriginal) => {
   const actual = await importOriginal<typeof Caches>();
@@ -88,12 +100,15 @@ describe('thumbnail-cache refresh call sites', () => {
       metadata: { parentId: 500 },
       postId: null,
     });
-    dbMock.dbWrite.image.update.mockResolvedValue({});
+    holder.db = new PGlite();
+    await holder.db.exec(`${IMAGE_WRITE_TABLES_SQL}
+      INSERT INTO "Image" (id, "nsfwLevel") VALUES (77, 1);`);
 
     await updateImageNsfwLevel({ id: 77, nsfwLevel: 4, userId: 1, isModerator: true } as never);
 
     expect(refreshThumbnailCache).toHaveBeenCalledWith(77);
     expect(thumbnailRefresh).not.toHaveBeenCalled();
+    await holder.db.close();
   });
 
   it('an owner raising their own rating refreshes through the parent-aware helper', async () => {

@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { useEffect, useMemo } from 'react';
 import { blockPreconnectHint } from '~/components/AppBlocks/blockPreconnect';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { ImpersonationRunNotice } from '~/components/Apps/ImpersonationRunNotice';
 import { recordRecentlyOpenedApp } from '~/components/Apps/recentlyOpenedAppsStore';
 import type { RecentApp } from '~/components/Apps/recentlyOpenedAppsStore';
 import { Meta } from '~/components/Meta/Meta';
@@ -32,6 +33,7 @@ import {
 import { isAppSubListingId } from '~/shared/constants/app-sub-listing.constants';
 import { APP_SURFACE_PARAM, resolveAppOpenSurface } from '~/shared/utils/app-store-telemetry';
 import { canOpenAppRunPages } from '~/shared/utils/app-blocks-access';
+import { resolveStorePageGate } from '~/components/Apps/resolveStorePageGate';
 import { Page } from '~/components/AppLayout/Page';
 import {
   APPS_RUN_FROM_PARAM,
@@ -195,10 +197,18 @@ export const getServerSideProps = createServerSideProps<PageProps>({
         ? { props: { hiddenByBrowsingLevel: { contentRating: hidden, signedIn: !!session?.user } } }
         : null;
     };
-    // GATE FIRST, fail-closed. Both flags required. A viewer without them gets
-    // a 404 — the page is invisible/un-enumerable until W10 launch widens the
-    // `app-blocks-pages-enabled` segment. The approved-app notification asks the
-    // submitter the same question at send time, so it never links here for them.
+    // GATE FIRST, fail-closed. A viewer without STORE access is sent to Request access (signed
+    // in) or sign-in (signed out) by `resolveStorePageGate`, which reads no slug — so the redirect
+    // is the same for a public app, a restricted one and a slug that does not exist. Banned: 404.
+    const storeGate = resolveStorePageGate({
+      features,
+      user: session?.user,
+      resolvedUrl: ctx.resolvedUrl,
+    });
+    if (!('props' in storeGate)) return storeGate;
+    // Then both runtime flags. A viewer WITH store access but without them gets a 404, as
+    // before. The approved-app notification asks the submitter the same question at send time,
+    // so it never links here for them.
     if (!canOpenAppRunPages(features)) {
       return { notFound: true };
     }
@@ -787,7 +797,7 @@ function AppPage(props: AppRunProps) {
     // still under way — so the mid-session escalation keys on this instead.
     terminal,
     refresh,
-  } = useBlockToken(install, context);
+  } = useBlockToken(install, context, { runningVersionSha: versionSha });
 
   const viewer = currentUser
     ? { id: currentUser.id, username: currentUser.username ?? null }
@@ -826,6 +836,7 @@ function AppPage(props: AppRunProps) {
           unreviewed author copy, so it is rendered as a text node and never as markdown.
           A dropdown-only notice (`useChromeListingDetail`) would have been cheaper, but it
           only mounts once a user opens a menu — this has to be visible on arrival. */}
+      <ImpersonationRunNotice />
       {/* PRIVATE RUN NOTICE — the chrome that tells the viewer this app is NOT publicly
           runnable and why they can see it. Rendered FIRST, above the beta notice: a
           delisted app's status is the more urgent fact, and in practice the two are

@@ -1,14 +1,13 @@
 import { TRPCError } from '@trpc/server';
 
 import type { PersistListingAssetImageInput } from '~/server/schema/blocks/offsite-listing.schema';
-import type { LISTING_COVER_VIDEO_ALLOWED_MIME } from '~/server/schema/blocks/app-listing.schema';
 import {
   listingAssetTooLargeReason,
   listingCoverVideoReason,
   MAX_LISTING_COVER_VIDEO_SIZE_BYTES,
 } from '~/server/schema/blocks/app-listing.schema';
 import type { VideoDimensions } from '~/server/services/video-dimensions';
-import { sniffImageFormat } from '~/shared/utils/image-magic-bytes';
+import { sniffVideoMimeType } from '~/shared/utils/image-magic-bytes';
 
 /**
  * How much of the stored object is read to identify its container. An MP4's `ftyp` box and a
@@ -16,11 +15,6 @@ import { sniffImageFormat } from '~/shared/utils/image-magic-bytes';
  * the ranged response's `Content-Range` total, never from the client.
  */
 const CONTAINER_SNIFF_BYTES = 64 * 1024;
-
-const VIDEO_FORMAT_TO_MIME = {
-  mp4: 'video/mp4',
-  webm: 'video/webm',
-} as const satisfies Record<string, (typeof LISTING_COVER_VIDEO_ALLOWED_MIME)[number]>;
 
 const UNREADABLE = "That video couldn't be read. Try a different MP4 or WebM.";
 
@@ -88,12 +82,8 @@ export async function persistListingCoverVideo(opts: {
       } MiB limit for a cover video`,
     });
   }
-  const format = sniffImageFormat(prefix.bytes, {
-    formats: ['mp4', 'webm'] as const,
-    pngSignature: 'full',
-  });
-  if (!format) throw new TRPCError({ code: 'BAD_REQUEST', message: UNREADABLE });
-  const mimeType = VIDEO_FORMAT_TO_MIME[format];
+  const mimeType = sniffVideoMimeType(prefix.bytes);
+  if (!mimeType) throw new TRPCError({ code: 'BAD_REQUEST', message: UNREADABLE });
 
   const probeVideo =
     opts.probeVideo ?? (await import('~/server/services/video-dimensions')).probeVideoDimensions;

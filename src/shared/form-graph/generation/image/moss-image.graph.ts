@@ -24,8 +24,18 @@ const mossImageVersionOptions = [
 export const mossImageModelOf = versionModeOf(mossImageVersionIds, 'sft');
 
 // Comfy names. The defaults are the orchestrator's own, so an untouched form runs as before.
-const mossImageSamplers = ['er_sde', 'euler', 'euler_ancestral', 'heun', 'dpm_2', 'dpmpp_2m'];
-const mossImageSchedules = ['simple', 'sgm_uniform'];
+const mossImageSamplers = [
+  'er_sde',
+  'euler',
+  'euler_ancestral',
+  'heun',
+  'heunpp2',
+  'dpm_2',
+  'dpmpp_2m',
+  'dpmpp_sde',
+  'dpmpp_2m_sde',
+];
+const mossImageSchedules = ['simple', 'sgm_uniform', 'normal', 'beta'];
 
 export const mossImage = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
@@ -39,7 +49,7 @@ export const mossImage = defineGraph<FamilyExt>({ scope: familyScope })
   .use(
     comfyResourceBlock({
       cfgScale: { min: 1, max: 10, step: 0.5, default: 3 },
-      steps: { min: 4, max: 60, default: 25 },
+      steps: { min: 4, max: 60, default: 40 },
       // SFT 8-step LoRA
       turbo: { lora: 3411385 },
     })

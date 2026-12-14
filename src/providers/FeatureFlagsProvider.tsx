@@ -1,13 +1,28 @@
 import { useSession } from '~/providers/SessionProvider';
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { type FeatureAccess } from '~/server/services/feature-flags.service';
 import { setTrpcBatchingEnabled, trpc } from '~/utils/trpc';
 import { setFeedEventsEnabled } from '~/utils/feed-events';
 import { impressionTelemetryOn } from '~/components/TrackView/impressionBuffer';
 import {
   setFeedGoTransportEnabled,
+  setFeedGoTransportHomeBlockEnabled,
   setFeedGoTransportInfiniteEnabled,
   setFeedGoTransportModelGetAllEnabled,
+  setFeedGoTransportRemixCardsEnabled,
+  setFeedGoTransportResourceSelectEnabled,
+  setFeedGoTransportCommentSectionEnabled,
+  setFeedGoTransportRemixVisibilityEnabled,
+  setFeedGoTransportUserCreatorEnabled,
+  setFeedGoTransportActiveSalesEnabled,
+  setFeedGoTransportDonationGoalEnabled,
+  setFeedGoTransportGenerationDataEnabled,
+  setFeedGoTransportStorylinePostsEnabled,
+  setFeedGoTransportStickerPlacementsEnabled,
+  setFeedGoTransportVotableTagsEnabled,
+  setFeedGoTransportCheckNotificationsEnabled,
+  setFeedGoTransportEngagedModelsEnabled,
+  setFeedGoTransportPlacementSpaceEnabled,
 } from '~/utils/trpc-go-transport';
 import { setTrpcUnifiedBatchWindowEnabled } from '~/utils/trpc-batch-window';
 import { setClientShadowCompareEnabled } from '~/utils/trpc-shadow-compare';
@@ -15,38 +30,16 @@ import { setSiteSearchProxyEnabled } from '~/components/Search/site-search-trans
 import { setSemanticArticleSearchEnabled } from '~/components/Search/semanticArticleSearchFlag';
 import { setSemanticComicSearchEnabled } from '~/components/Search/semanticComicSearchFlag';
 import { OverlayFastPathContext } from '~/components/MantineOverlays/overlayFastPathContext';
+import { setGenerationDataRequiresLogin } from '~/store/generation-data-login-flag';
+import { FeatureFlagsCtx, FeatureFlagsReadyCtx } from '~/providers/FeatureFlagsContext';
 
-const FeatureFlagsCtx = createContext<FeatureAccess | null>(null);
-// Whether the per-user `getFeatureFlags` overlay has resolved. SSR seeds
-// host-level flags synchronously, but user-specific flags arrive via the
-// client query — consumers that would flash if they rendered against the
-// anon SSR flags (chat icon, migration alerts) gate on this instead of
-// forcing their own `getSettings` refetch.
-const FeatureFlagsReadyCtx = createContext<boolean>(true);
-
-export type UseFeatureFlagsReturn = ReturnType<typeof useFeatureFlags>;
-export const useFeatureFlags = () => {
-  const context = useContext(FeatureFlagsCtx);
-  if (!context) throw new Error('useFeatureFlags can only be used inside FeatureFlagsCtx');
-  return context;
-};
-/**
- * The resolved flags, or `null` outside the provider.
- *
- * `useFeatureFlags` throws there, which is right for a component that cannot do
- * its job without flags. It is wrong for shared machinery that merely wants to
- * ASK — `useFeatureNotice` runs at every notice call site, and making it throw
- * would turn "this notice has no audience, so flags are irrelevant" into a
- * crash. Callers must decide what a `null` means for them; the notice hook
- * fails closed (see `isNoticeAudienceMatched`).
- */
-export const useOptionalFeatureFlags = () => useContext(FeatureFlagsCtx);
-/**
- * True once the per-user feature-flag overlay is known (or there is no logged-in
- * user). Use to defer rendering UI whose visibility depends on user flags, so it
- * doesn't flash against the anonymous SSR snapshot.
- */
-export const useFeatureFlagsReady = () => useContext(FeatureFlagsReadyCtx);
+export {
+  FixedFeatureFlagsProvider,
+  useFeatureFlags,
+  useFeatureFlagsReady,
+  useOptionalFeatureFlags,
+} from '~/providers/FeatureFlagsContext';
+export type { UseFeatureFlagsReturn } from '~/providers/FeatureFlagsContext';
 
 /** The viewer's flags when they arrive after mount (a shell page's page data). */
 export type FeatureFlagsSeed = { flags: FeatureAccess };
@@ -112,7 +105,13 @@ export const FeatureFlagsProvider = ({
   );
 
   // Bridge `siteSearchProxy` to the module-scope search clients, and `feedGoTransport` /
-  // `feedGoTransportModelGetAll` / `feedGoTransportInfinite` / `clientShadowCompare` to the tRPC
+  // `feedGoTransportModelGetAll` / `feedGoTransportInfinite` / `feedGoTransportHomeBlock` /
+  // `feedGoTransportRemixCards` / `feedGoTransportResourceSelect` / `feedGoTransportCommentSection` /
+  // `feedGoTransportRemixVisibility` / `feedGoTransportUserCreator` / `feedGoTransportActiveSales` /
+  // `feedGoTransportStorylinePosts` / `feedGoTransportStickerPlacements` / `feedGoTransportVotableTags` /
+  // `feedGoTransportCheckNotifications` /
+  // `feedGoTransportEngagedModels` / `feedGoTransportDonationGoal` / `feedGoTransportPlacementSpace` /
+  // `feedGoTransportGenerationData` / `clientShadowCompare` to the tRPC
   // link. Written while rendering, so the searches InstantSearch starts from the first commit's
   // effects already go the right way. Browser only: on the server this module flag would be shared
   // across concurrent requests.
@@ -123,8 +122,24 @@ export const FeatureFlagsProvider = ({
     setFeedGoTransportEnabled(!!featureFlags.feedGoTransport);
     setFeedGoTransportModelGetAllEnabled(!!featureFlags.feedGoTransportModelGetAll);
     setFeedGoTransportInfiniteEnabled(!!featureFlags.feedGoTransportInfinite);
+    setFeedGoTransportHomeBlockEnabled(!!featureFlags.feedGoTransportHomeBlock);
+    setFeedGoTransportRemixCardsEnabled(!!featureFlags.feedGoTransportRemixCards);
+    setFeedGoTransportResourceSelectEnabled(!!featureFlags.feedGoTransportResourceSelect);
+    setFeedGoTransportCommentSectionEnabled(!!featureFlags.feedGoTransportCommentSection);
+    setFeedGoTransportRemixVisibilityEnabled(!!featureFlags.feedGoTransportRemixVisibility);
+    setFeedGoTransportUserCreatorEnabled(!!featureFlags.feedGoTransportUserCreator);
+    setFeedGoTransportActiveSalesEnabled(!!featureFlags.feedGoTransportActiveSales);
+    setFeedGoTransportDonationGoalEnabled(!!featureFlags.feedGoTransportDonationGoal);
+    setFeedGoTransportGenerationDataEnabled(!!featureFlags.feedGoTransportGenerationData);
+    setFeedGoTransportStorylinePostsEnabled(!!featureFlags.feedGoTransportStorylinePosts);
+    setFeedGoTransportStickerPlacementsEnabled(!!featureFlags.feedGoTransportStickerPlacements);
+    setFeedGoTransportVotableTagsEnabled(!!featureFlags.feedGoTransportVotableTags);
+    setFeedGoTransportCheckNotificationsEnabled(!!featureFlags.feedGoTransportCheckNotifications);
+    setFeedGoTransportEngagedModelsEnabled(!!featureFlags.feedGoTransportEngagedModels);
+    setFeedGoTransportPlacementSpaceEnabled(!!featureFlags.feedGoTransportPlacementSpace);
     setClientShadowCompareEnabled(!!featureFlags.clientShadowCompare);
     setFeedEventsEnabled(impressionTelemetryOn(featureFlags));
+    setGenerationDataRequiresLogin(!!featureFlags.generationDataRequiresLogin);
   }
 
   // Bridge `trpcBatching` to the module-scope tRPC link (see `shouldBatch` in

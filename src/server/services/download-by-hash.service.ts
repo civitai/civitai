@@ -96,6 +96,7 @@ export async function findHashCandidates({
       JOIN "Model" m ON m.id = mv."modelId"
       LEFT JOIN "PaidAccess" pa ON pa."entityType" = 'ModelVersion' AND pa."entityId" = mv.id
       WHERE mfh.hash = ${hash} AND mfh.type = ${DOWNLOAD_HASH_TYPES[kind]}
+        AND mf."deletedAt" IS NULL
     ),
     viewed AS (
       SELECT c.*, COALESCE(c."ownerId" = ${userId}::int, false) AS owner FROM copies c
@@ -176,6 +177,7 @@ const REFUSAL_PRECEDENCE: GateStatus[] = [
   'downloads-disabled',
   'failed-scan',
   'archived',
+  'data-removed',
   'resolve-failed',
   'error',
   'not-found',
@@ -191,12 +193,15 @@ const PROVIDER_REFUSAL_PRECEDENCE: GenerationFetchRefusal[] = [
   'unauthorized',
   'no-access',
   'no-generation',
+  'weights-locked',
   'unsupported-file',
   'not-found',
 ];
 
+// Axiom can drop top-level field names a capped dataset has not seen; `payload` is one object
+// column, so fields nested in it survive ingest.
 function log(message: string, data: Record<string, unknown>) {
-  logToAxiom({ name: 'download-by-hash', type: 'info', message, ...data });
+  logToAxiom({ name: 'download-by-hash', type: 'info', message, payload: data });
 }
 
 /**

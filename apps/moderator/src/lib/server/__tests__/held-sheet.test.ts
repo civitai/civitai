@@ -70,6 +70,7 @@ vi.mock('$lib/server/db', async () => {
 // and is caught by the test that asserts it is never called.
 const getSysRedis = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/redis', () => ({ getRedis: () => redis, getSysRedis }));
+vi.mock('$app/environment', () => ({ building: false, dev: false }));
 vi.mock('$lib/server/auth', () => ({
   guard: { check: guardCheck },
   isRevoked,
@@ -562,14 +563,14 @@ describe('hook: the sheet cookie', () => {
       expect(redis.get).not.toHaveBeenCalled();
     });
 
-    it('treats a valid token as the token client, not the sheet', async () => {
+    it('refuses a service token outside its scope rather than falling back to the sheet', async () => {
       const token = await signIn();
       const { res, locals } = await run(
         '/api/held-media/7?token=sk-inbound-held-test',
         `__Secure-held_sheet=${token}`
       );
-      expect(res.status).toBe(299);
-      expect(locals.tokenClient).toBe('webhook');
+      expect(res.status).toBe(401);
+      expect(locals.tokenClient).toBeUndefined();
       expect(locals.heldCredential).toBeUndefined();
       expect(guardCheck).not.toHaveBeenCalled();
     });

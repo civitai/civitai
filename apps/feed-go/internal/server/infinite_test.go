@@ -138,11 +138,18 @@ func TestInfiniteShadowRouteOnInternalMux(t *testing.T) {
 	waitFor(t, "the sample to finish", func() bool { return len(s.ShadowQueue) == 0 })
 }
 
-// Every endpoint's dropped counter and deadline result start at 0, the new one included.
+// Every shadowed endpoint's dropped counter and deadline result start at 0, the new one included;
+// site search, no longer shadowed (its Node implementation is deleted), has neither.
 func TestEveryEndpointIsSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	NewMetrics(reg)
-	for _, e := range Endpoints {
+	if _, found := metricValue(t, reg, "feed_go_shadow_dropped_total", map[string]string{"feed_endpoint": EndpointSearch}); found {
+		t.Error("dropped{site-search} is seeded, but site search is not shadowed")
+	}
+	if len(ShadowEndpoints) != len(Endpoints)-1 {
+		t.Errorf("%d shadow endpoints, want every endpoint but site-search (%d)", len(ShadowEndpoints), len(Endpoints)-1)
+	}
+	for _, e := range ShadowEndpoints {
 		if v, found := metricValue(t, reg, "feed_go_shadow_dropped_total", map[string]string{"feed_endpoint": e}); !found || v != 0 {
 			t.Errorf("dropped{%s} = %v found=%v, want a 0 series", e, v, found)
 		}

@@ -400,6 +400,7 @@ describe('the per-moderator rate limit and the reply record', () => {
       retryAfterSeconds: 412,
       limit: 30,
       windowSeconds: 600,
+      rateLimit: { retryAfterSeconds: 412, retryAt: expect.any(String) },
     });
     expect(r.headers['retry-after']).toBe('412');
     expect(deps.isAppBlocksEnabled).not.toHaveBeenCalled();

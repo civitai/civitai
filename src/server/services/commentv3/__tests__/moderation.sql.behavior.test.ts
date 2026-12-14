@@ -189,6 +189,46 @@ describe('removing CommentV3 comments as ToS violations', () => {
     expect(paid()).toHaveLength(2);
   });
 
+  // The flag drops a comment from its section's count, and the clear adds it back.
+  it('queues the comment count of each section whose comments it removed, and of no other', async () => {
+    await pg.exec(`
+      INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('article', 2) ON CONFLICT DO NOTHING;
+      INSERT INTO "CommentV3"(id, "entityType", "entityId", "userId", content, "tosViolation") VALUES
+        (47, 'article', 2, 5, 'already removed', true);
+    `);
+    const article = { queueUpdate: vi.fn(async () => undefined) };
+    await bulkSetCommentV3TosViolation({
+      ids: [41, 42, 47],
+      actor: { id: 1 },
+      processors: { article },
+    });
+    expect(article.queueUpdate.mock.calls).toEqual([[[1]]]);
+  });
+
+  it('queues the comment count of each section whose comments it restored', async () => {
+    // 48 is asked for but was never removed, so its section is not queued.
+    await pg.exec(`
+      INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('article', 2) ON CONFLICT DO NOTHING;
+      INSERT INTO "CommentV3"(id, "entityType", "entityId", "userId", content) VALUES
+        (48, 'article', 2, 5, 'never removed');
+    `);
+    await bulkSetCommentV3TosViolation({ ids: [41], actor: { id: 1 }, processors: {} });
+    const article = { queueUpdate: vi.fn(async () => undefined) };
+    await bulkClearCommentV3TosViolation({ ids: [41, 48], processors: { article } });
+    expect(article.queueUpdate.mock.calls).toEqual([[[1]]]);
+  });
+
+  it('keeps a removal and a restore when queueing the count fails', async () => {
+    const article = { queueUpdate: vi.fn(async () => Promise.reject(new Error('redis down'))) };
+    await expect(
+      bulkSetCommentV3TosViolation({ ids: [41], actor: { id: 1 }, processors: { article } })
+    ).resolves.toMatchObject({ count: 1 });
+    await expect(
+      bulkClearCommentV3TosViolation({ ids: [41], processors: { article } })
+    ).resolves.toMatchObject({ count: 1, failed: 0 });
+    expect(article.queueUpdate).toHaveBeenCalledTimes(2);
+  });
+
   it('restores them and reopens their actioned ToS reports, and no other', async () => {
     await bulkSetCommentV3TosViolation({ ids: [41, 42], actor: { id: 1 } });
     // 7: a ToS report on 41 a moderator dismissed after the removal.
@@ -256,7 +296,9 @@ describe('removing CommentV3 comments as ToS violations', () => {
         (43, 'article', 1, 5, 'live', NULL), (44, 'article', 1, 5, '', now()), (45, 'model3dReview', 1, 5, '3D model review', NULL),
         (46, 'article', 1, 6, 'someone else', NULL);
     `);
-      await setUserCommentsV3Tos(5);
+      const article = { queueUpdate: vi.fn(async () => undefined) };
+      await setUserCommentsV3Tos(5, { article });
+      expect(article.queueUpdate.mock.calls).toEqual([[[1]]]);
       expect(await tos()).toEqual({
         41: true,
         42: false,

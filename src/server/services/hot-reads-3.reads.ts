@@ -85,7 +85,12 @@ export async function readOwnerSettingsViaKysely(db: Kysely<DB>, userId: number)
   return (owner?.settings ?? null) as Prisma.JsonValue | null;
 }
 
-export type ModelPagePostsInput = { modelVersionIds: number[]; userId: number };
+export type ModelPagePostsInput = {
+  modelVersionIds: number[];
+  userId: number;
+  /** Only posts published now or earlier. */
+  publishedOnly?: boolean;
+};
 
 /** The owner's posts on the versions, in id order. */
 export function readModelPagePostsViaKysely(

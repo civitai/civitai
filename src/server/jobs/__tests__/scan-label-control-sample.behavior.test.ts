@@ -6,6 +6,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { isFlipt } from '~/server/flipt/client';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -58,6 +59,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "CsamReport" ("id" serial PRIMARY KEY, "userId" integer, "images" jsonb NOT NULL DEFAULT '[]');
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
   for (const file of MIGRATIONS) await holder.db.exec(readFileSync(file, 'utf8'));
 });
 

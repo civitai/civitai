@@ -2,7 +2,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MantineProvider } from '@mantine/core';
 import { describe, expect, it } from 'vitest';
-import { BaseModelLicense } from '~/components/Model/ModelVersions/BaseModelLicense';
+import {
+  BaseModelLicense,
+  LicenseUsageTerms,
+} from '~/components/Model/ModelVersions/BaseModelLicense';
 import { baseModelLicenses, getDisplayedBaseModelLicense } from '~/server/common/constants';
 
 const H3_PUBLIC = 'MiniMax H3 Community License Agreement';
@@ -78,5 +81,31 @@ describe('base-model license shown on the model page', () => {
     const html = render('Other');
     expect(html).toContain('License:');
     expect(inlineLicense(html)).toBeUndefined();
+  });
+
+  it.each(['Fibo 2.0', 'Fibo 2.0 Turbo'])(
+    'links the licence and ToS 8.10 that using %s binds the user to',
+    (baseModel) => {
+      const parts = getDisplayedBaseModelLicense(baseModel)?.usageTerms ?? [];
+      const html = renderToStaticMarkup(
+        createElement(MantineProvider, null, createElement(LicenseUsageTerms, { parts }))
+      );
+      const text = html.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, '');
+      expect(text).toBe(
+        'Using FIBO 2.0 means you agree to the FIBO 2.0 Platform License and Section 8.10 of our Terms.'
+      );
+      const links = [...html.matchAll(/<a[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m) => [
+        m[1],
+        m[2],
+      ]);
+      expect(links).toEqual([
+        ['/content/licenses/fibo-2-platform-license', 'FIBO 2.0 Platform License'],
+        ['/content/tos#tos-bria-fibo', 'Section 8.10 of our Terms'],
+      ]);
+    }
+  );
+
+  it('shows no usage terms for a base model whose licence has none', () => {
+    expect(getDisplayedBaseModelLicense('Flux.1 D')?.usageTerms).toBeUndefined();
   });
 });

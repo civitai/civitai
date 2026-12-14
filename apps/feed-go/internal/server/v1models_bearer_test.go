@@ -65,11 +65,13 @@ func v1BearerResolver(t *testing.T) (*auth.Resolver, *atomic.Int32) {
 	key("k-mod", 64, auth.ScopeReadOnly, fresh)
 	key("k-banned", 65, auth.ScopeFull, fresh)
 	key("k-due", 61, auth.ScopeFull, now.Add(-2*time.Hour))
+	key("k-delegate", 66, auth.ScopeDelegateOnly|1, fresh) // DELEGATE_ONLY_SCOPES | UserRead: no session
 	put("session:data2:61", map[string]any{"id": 61, "username": "full-a"})
 	put("session:data2:62", map[string]any{"id": 62, "username": "read-b"})
 	put("session:data2:63", map[string]any{"id": 63, "username": "images-c"})
 	put("session:data2:64", map[string]any{"id": 64, "username": "mod-d", "isModerator": true})
 	put("session:data2:65", map[string]any{"id": 65, "username": "banned-e", "bannedAt": now.Add(-time.Hour)})
+	put("session:data2:66", map[string]any{"id": 66, "username": "delegate-f"})
 	packed := &hydrate.PackedReader{Redis: cache}
 	return &auth.Resolver{
 		Sessions:    packed,

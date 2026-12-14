@@ -9,7 +9,12 @@ import type { RegionInfo } from '~/server/utils/region-blocking';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
 import { getDisplayName } from '~/utils/string-helpers';
 import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.constants';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
+import {
+  QUANT_STUDIO_FLIPT_FLAG,
+  QUANT_STUDIO_SHARE_FLIPT_FLAG,
+} from '~/shared/constants/quant-studio.constants';
 import { APP_LISTINGS_AGENTIC_REVIEW_FLAG } from '~/shared/constants/connect-agent-review.constants';
 import { OnboardingSteps } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
@@ -113,6 +118,116 @@ const featureFlags = createFeatureFlags({
   // gallery feed; its own flag, so each can be turned on or killed alone. Enable only once the edge
   // routes `/api/trpc-go/image.getInfinite`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
   feedGoTransportInfinite: { availability: [], fliptKey: 'feed-go-transport-infinite' },
+  // Off: the minor-flag review button stays hidden past the free daily requests. `[]` = DARK, fails
+  // CLOSED when absent or Flipt is down.
+  paidMinorReviewRequests: { availability: [], fliptKey: 'paid-minor-review-requests' },
+  // Sends `homeBlock.getHomeBlock` (signed in) to `/api/trpc-go`, as `feedGoTransport` does for the
+  // gallery feed; its own flag, so it can be turned on or killed alone. Enable only once the edge
+  // routes `/api/trpc-go/homeBlock.getHomeBlock`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportHomeBlock: { availability: [], fliptKey: 'feed-go-transport-home-block' },
+  // Sends `placement.getRemixGalleryCardSummaries` (signed in) to `/api/trpc-go`, as the feed flags
+  // do; its own flag. Enable only once the edge routes `/api/trpc-go/placement.getRemixGalleryCardSummaries`
+  // to the Go feed service and it serves the procedure. `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportRemixCards: { availability: [], fliptKey: 'feed-go-transport-remix-cards' },
+  // Sends `model.getResourceSelect` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/model.getResourceSelect` to the Go feed service and
+  // it serves the procedure. `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportResourceSelect: {
+    availability: [],
+    fliptKey: 'feed-go-transport-resource-select',
+  },
+  // Sends `commentv3.getSection` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/commentv3.getSection` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_COMMENT_SECTION). `[]` = DARK, fails CLOSED when absent or
+  // Flipt is down.
+  feedGoTransportCommentSection: {
+    availability: [],
+    fliptKey: 'feed-go-transport-comment-section',
+  },
+  // Sends `placement.getRemixGalleryVisibility` (signed in) to `/api/trpc-go`, as the flags above do;
+  // its own flag. Enable only once the edge routes `/api/trpc-go/placement.getRemixGalleryVisibility`
+  // to the Go feed service and it serves the procedure (FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY). `[]` =
+  // DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportRemixVisibility: {
+    availability: [],
+    fliptKey: 'feed-go-transport-remix-visibility',
+  },
+  // Sends `user.getCreator` (signed in) to `/api/trpc-go`, as the flags above do; its own flag. Enable
+  // only once the edge routes `/api/trpc-go/user.getCreator` to the Go feed service and it serves the
+  // procedure (FEED_GO_SERVE_USER_CREATOR). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportUserCreator: {
+    availability: [],
+    fliptKey: 'feed-go-transport-user-creator',
+  },
+  // Sends `model.getActiveSales` (signed in) to `/api/trpc-go`, as the flags above do; its own flag. Enable
+  // only once the edge routes `/api/trpc-go/model.getActiveSales` to the Go feed service and it serves the
+  // procedure (FEED_GO_SERVE_ACTIVE_SALES). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportActiveSales: {
+    availability: [],
+    fliptKey: 'feed-go-transport-active-sales',
+  },
+  // Sends `modelVersion.donationGoal` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/modelVersion.donationGoal` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_DONATION_GOAL). `[]` = DARK, fails CLOSED when absent or Flipt is
+  // down.
+  feedGoTransportDonationGoal: {
+    availability: [],
+    fliptKey: 'feed-go-transport-donation-goal',
+  },
+  // Sends `image.getGenerationData` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/image.getGenerationData` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_GENERATION_DATA). `[]` = DARK, fails CLOSED when absent or Flipt
+  // is down.
+  feedGoTransportGenerationData: {
+    availability: [],
+    fliptKey: 'feed-go-transport-generation-data',
+  },
+  // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_STORYLINE_POSTS). `[]` = DARK, fails CLOSED when absent or
+  // Flipt is down.
+  feedGoTransportStorylinePosts: {
+    availability: [],
+    fliptKey: 'feed-go-transport-storyline-posts',
+  },
+  // Sends `placement.getStickerPlacementsAndCounts` (signed in) to `/api/trpc-go`, as the flags above
+  // do; its own flag. Enable only once the edge routes
+  // `/api/trpc-go/placement.getStickerPlacementsAndCounts` to the Go feed service and it serves the
+  // procedure (FEED_GO_SERVE_STICKER_PLACEMENTS). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportStickerPlacements: {
+    availability: [],
+    fliptKey: 'feed-go-transport-sticker-placements',
+  },
+  // Sends `tag.getVotableTags` (signed in) to `/api/trpc-go`, as the flags above do; its own flag. Enable
+  // only once the edge routes `/api/trpc-go/tag.getVotableTags` to the Go feed service and it serves the
+  // procedure (FEED_GO_SERVE_VOTABLE_TAGS). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportVotableTags: {
+    availability: [],
+    fliptKey: 'feed-go-transport-votable-tags',
+  },
+  // Sends `user.checkNotifications` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/user.checkNotifications` to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_CHECK_NOTIFICATIONS). `[]` = DARK, fails CLOSED when absent or
+  // Flipt is down.
+  feedGoTransportCheckNotifications: {
+    availability: [],
+    fliptKey: 'feed-go-transport-check-notifications',
+  },
+  // Sends `user.getEngagedModelsByIds` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
+  // Enable only once the edge routes `/api/trpc-go/user.getEngagedModelsByIds` to the Go feed service and
+  // it serves the procedure (FEED_GO_SERVE_ENGAGED_MODELS). `[]` = DARK, fails CLOSED when absent or
+  // Flipt is down.
+  feedGoTransportEngagedModels: {
+    availability: [],
+    fliptKey: 'feed-go-transport-engaged-models',
+  },
+  // Sends `placement.getSpace` (signed in) to `/api/trpc-go`, as the flags above do; its own flag. Enable
+  // only once the edge routes `/api/trpc-go/placement.getSpace` to the Go feed service and it serves the
+  // procedure (FEED_GO_SERVE_PLACEMENT_SPACE). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportPlacementSpace: {
+    availability: [],
+    fliptKey: 'feed-go-transport-placement-space',
+  },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two
   // raw responses were byte-identical; the app uses the `/api/trpc` answer. Only for a procedure
@@ -181,6 +296,16 @@ const featureFlags = createFeatureFlags({
   // Opens `GET /api/page-data/images/[imageId]` (404 while off). `[]`: dark and fails CLOSED — the
   // moderator cohort is a Flipt rollout, never this static list.
   shellImages: { availability: [], fliptKey: 'shell-images' },
+  // The signed-in `/models/[id]` static shell (dark prototype): opens
+  // `GET /api/page-data/models/[id]/[[...slug]]` (404 while off) and, from a private response, sets
+  // the `civ-shell-models` route cookie that makes a request eligible for the shell. `[]`: dark and
+  // fails CLOSED — no static cohort, so nobody gets it until a Flipt rollout turns `shell-models` on.
+  shellModels: { availability: [], fliptKey: 'shell-models' },
+  // Kill switch for the `/models/[id]` static shell alone (`SHELL_ROUTES` `killSwitch`), on top of
+  // `shellMaster`: while off, no model request gets a shell whatever its cookie says, and the
+  // image shell is untouched. Read with no user (entity `anonymous`), so `enabled` IS the switch.
+  // `[]`: dark, and fails CLOSED when the key is absent or Flipt is down.
+  shellModelsMaster: { availability: [], fliptKey: 'shell-models-master' },
   // Kill switch for every static shell render (`~/server/shell/shell-mode`): while off, no request
   // gets a shell whatever its cookie says. Read with no user (entity `anonymous`), so it is one
   // switch for everyone, never a per-user rollout. `[]`: dark, and fails CLOSED when the key is
@@ -265,6 +390,12 @@ const featureFlags = createFeatureFlags({
   // Ramp it by percentage in Flipt. `[]`, not `['mod']`: nobody gets it until the Flipt flag
   // exists (see `reactionCountsUnknown`).
   siteSearchProxy: { availability: [], fliptKey: 'site-search-proxy' },
+  // Generation data (prompt, settings, resources) on images and videos is for signed-in users
+  // only. ON: a signed-out viewer is refused it and sees a sign-in prompt. Off, absent or Flipt
+  // unreachable: everyone reads it. Signed-out visitors evaluate as the one entity `anonymous`, so a
+  // percentage rollout is all-or-nothing for them; stage it by site with a `domain` segment
+  // (buildFliptContext).
+  generationDataRequiresLogin: { availability: [], fliptKey: 'generation-data-requires-login' },
   // Measurement switch: while ON, signed-in `/images/[imageId]` HTML renders write a capped log
   // line (imageId, Cloudflare colo, minute) — see `~/server/logging/image-render-sample`. Read with
   // no user (entity `anonymous`), so it is all-or-nothing, not a per-user rollout. `availability:
@@ -273,7 +404,7 @@ const featureFlags = createFeatureFlags({
   // Serialize-perf: LAZY per-post image load on `image.getImagesAsPostsInfinite` (the #2
   // producer of oversized/event-loop-freezing tRPC responses). Model galleries carry
   // multi-image showcase posts (17% have >12 images; p90/p99 ≈ 20). When ON the server
-  // returns only the first `GALLERY_POST_IMAGE_SLICE` (6) images per post PLUS the true
+  // (the Go feed service, `GalleryPostImageSlice`) returns only the first 6 images per post PLUS the true
   // `imageCount`; the card carousel lazy-loads the remainder on approach via
   // `trpc.image.getInfinite({ postId })`. So the gallery is NOT truncated — only the initial
   // payload shrinks (a large cut on the heavy tail). OFF = byte-identical to today (all
@@ -355,6 +486,12 @@ const featureFlags = createFeatureFlags({
   // refinement is useless until the gated documents carry `hasActivePaidAccess`, which is a backfill
   // and an index-settings change, not a deploy.
   paidModelSearchFilter: { availability: [], fliptKey: 'paid-model-search-filter' },
+  // Off until the live models index lists `permissions.*` as filterable: a checked term before then
+  // fails the whole search with `invalid_search_filter`.
+  modelSearchLicenseFilter: { availability: [], fliptKey: 'model-search-license-filter' },
+  // Off until the live models index lists `versions.price` as filterable and the gated models are
+  // reindexed with it: before then a price fails the search, then hides paid models.
+  modelSearchPriceFilter: { availability: [], fliptKey: 'model-search-price-filter' },
   articles: ['public'],
   articleCreate: ['public'],
   articleRatingDispute: { availability: ['user'], fliptKey: 'article-rating-dispute' },
@@ -406,6 +543,7 @@ const featureFlags = createFeatureFlags({
   ernieTraining: { availability: ['mod'], fliptKey: 'ernie-training' },
   hidreamO1Training: { availability: ['mod'], fliptKey: 'hidream-o1-training' },
   qwen21Training: { availability: ['mod'], fliptKey: 'qwen21-training' },
+  fibo2Training: { availability: ['mod'], fliptKey: 'fibo2-training' },
   mingTraining: { availability: ['mod'], fliptKey: 'ming-training' },
   yue2Training: { availability: ['mod'], fliptKey: 'yue2-training' },
   animaTraining: { availability: ['mod'], fliptKey: 'anima-training' },
@@ -516,11 +654,17 @@ const featureFlags = createFeatureFlags({
   // bar, and the images feed's ?similarTo=. Checked on top of `imageSearch` / `feedSearch`, so its
   // rollout is its own. Mods until the Flipt flag exists; once it does, keep mods in its rule.
   moreLikeThis: { availability: ['mod'], fliptKey: 'more-like-this' },
+  similarImagesHoverPreview: { availability: [], fliptKey: 'similar-images-hover-preview' },
   // "More like this" steering: Prefer a tag within the closest matches. Checked on top of `moreLikeThis`.
   moreLikeThisSteer: { availability: ['mod'], fliptKey: 'more-like-this-steer' },
+  // "More like this" steered by typed text (More of / Less of). Checked on top of `moreLikeThis`.
+  // Dark: Flipt is its only switch.
+  moreLikeThisText: { availability: [], fliptKey: 'more-like-this-text' },
   // Search by uploaded image: drop or pick a file in image search. Checked on top of `moreLikeThis`
   // and never wider than it. Dark for everyone, mods included, until Flipt turns it on.
   imageSearchUpload: { availability: [], fliptKey: 'image-search-upload' },
+  // Is this AI? watermark check. Not public until afterWatermarkCheck deletes the upload.
+  isThisAiWatermark: { availability: [], fliptKey: 'is-this-ai-watermark' },
   // Newest matches in the feed search's sort menu. Dark: Flipt is its only switch.
   imageSearchNewestSort: { availability: [], fliptKey: 'image-search-newest-sort' },
   // Article search (/search/articles, the header and the quick-search dropdown) answers from the
@@ -536,6 +680,20 @@ const featureFlags = createFeatureFlags({
   // Search v3 for models: the header bar filters the models feed (?query=) through the search
   // service. Dark: Flipt is its only switch, and off is today's in-feed Meilisearch search.
   modelFeedSearch: { availability: [], fliptKey: 'search-v3-models' },
+  // A saved "Preferred base models" setting used as the default Base model filter on /models and
+  // /images, and pre-ticked in model search. Keep Flipt's rule to mods until a multi-base-model
+  // feed is fast enough for everyone.
+  preferredBaseModels: { availability: ['mod'], fliptKey: 'preferred-base-models' },
+  // The /models landing shelves above the feed. Dark: Flipt decides who gets them, and off is
+  // today's page. A user Flipt grants can switch them off in account settings.
+  modelsLanding: {
+    toggleable: true,
+    default: true,
+    displayName: 'Models page shelves',
+    description: 'Show the Featured, Hot, For you and Recently viewed rows above the models feed.',
+    availability: [],
+    fliptKey: 'models-landing',
+  },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.
@@ -551,12 +709,13 @@ const featureFlags = createFeatureFlags({
   semanticCrucibleSearch: { availability: [], fliptKey: 'semantic-crucible-search' },
   buzz: ['public'],
   referralProgramV2: { availability: ['public'], fliptKey: 'referral-program-v2' },
+  // Off while the assistant provider is unavailable and being replaced. Not toggleable while off:
+  // a user's saved toggle would turn it back on. To restore: `toggleable: true, default: true`
+  // and `availability: ['user']`.
   assistant: {
-    toggleable: true,
-    default: true,
     displayName: 'CivBot Assistant',
     description: `A helpful chat assistant that can answer questions about Stable Diffusion, Civitai, and more! We're still training it, so please report any issues you find!`,
-    availability: ['user'],
+    availability: [],
   },
   assistantPersonality: ['bronze', 'silver', 'gold'],
   bounties: ['blue', 'red', 'public'],
@@ -707,6 +866,13 @@ const featureFlags = createFeatureFlags({
   // Placer notes on Tree Farm ornaments. Read with no user. `['public']`: ON when the key is absent or
   // Flipt is down; creating it disabled turns new notes off at once, without a deploy.
   treeFarm2026Notes: { availability: ['public'], fliptKey: 'tree-farm-2026-notes' },
+  // Tree Farm private trees: planting (a Buzz charge) and joining by invite. Hanging on, and
+  // shipping, a paid private tree are never gated.
+  treeFarm2026Private: { availability: [], fliptKey: 'tree-farm-2026-private' },
+  // Civchan auto-hang: the slice, the card toggle and turning it on. Turning it off is never gated.
+  treeFarm2026AutoHang: { availability: ['mod'], fliptKey: 'tree-farm-2026-auto-hang' },
+  // Civchan's job. Read with no user; `[]` = DARK. The brake: disabled with zero rollouts.
+  treeFarm2026AutoHangRun: { availability: [], fliptKey: 'tree-farm-2026-auto-hang-run' },
   // Read through useHatTurfFeed, which also checks the event is playable.
   hatTurfFeedCard: { availability: ['mod'], fliptKey: 'hat-turf-feed-card' },
   // The Hat Turf feed sorts and Show filters; checked TOGETHER with `hatTurfFeedCard`, so testers can
@@ -791,6 +957,7 @@ const featureFlags = createFeatureFlags({
   // fallback (on for every anonymous request), not the on-switch: the rollout is
   // `enabled: false` plus a segment rule.
   userHubs: { availability: [], fliptKey: 'user-hubs' },
+  imageHotSort: { availability: [], fliptKey: 'image-hot-sort' },
   // Rewrite orchestrator blob URLs to the Cloudflare-fronted proxy for RU users
   // (their ISPs DPI-block the bare orchestration origin). `availability: []` =
   // DARK by default and FAILS CLOSED (empty availability → static eval false when
@@ -807,7 +974,7 @@ const featureFlags = createFeatureFlags({
   textBlurbs: { availability: ['mod'], fliptKey: 'text-blurbs' },
   // Inserting cards only (paste and the Embed dialog). Stored cards and
   // content.getEmbedAvailability serve every reader, flag or not.
-  articleCivitaiCards: ['mod'],
+  articleCivitaiCards: ['public'],
   // #region [Domain Specific Features]
   isGreen: ['public', 'green'],
   isBlue: ['public', 'blue', 'red'],
@@ -833,6 +1000,10 @@ const featureFlags = createFeatureFlags({
   // Dark and owned by Flipt: the Knights app's own access flag, so the links to it follow who the app
   // admits (testers before launch, everyone after).
   knightsApp: { availability: [], fliptKey: KNIGHTS_APP_FLIPT_FLAG },
+  // Quant Studio access. Moderators when Flipt has no answer.
+  quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
+  // Whether the Studio offers Share.
+  quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],
   bugsPage: ['public'],
@@ -1066,6 +1237,16 @@ const featureFlags = createFeatureFlags({
   // fail-closed `isAppBlocksForkEnabled`, so the two agree while the flag is absent. "Forked from …"
   // attribution is not behind it.
   appBlocksFork: { availability: [], fliptKey: 'app-blocks-fork' },
+  // "Work on this app" — the button that opens an app's own code in App Assistant for its owner
+  // and accepted editors, and the `?work=` arrival on /apps/build. `[]`: dark for everyone, mods
+  // included, until the Flipt flag exists — the client twin of the server's fail-closed
+  // `isAppBlocksWorkEnabled`.
+  appBlocksWorkOnApp: { availability: [], fliptKey: 'app-blocks-work-on-app' },
+  // The Report item in a running app's chrome (a report by target, not by listing id). `[]`, not
+  // `['mod']`: dark for everyone, mods included, until the Flipt flag turns it on, and off again
+  // while Flipt cannot answer — the client twin of the server's fail-closed
+  // `isAppBlocksChromeReportEnabled`, so the two agree while the flag is absent.
+  appBlocksChromeReport: { availability: [], fliptKey: 'app-blocks-chrome-report' },
   // App Store sub-listings — RESPONSE-SHAPE flag for the store grid: when on for the viewer AND
   // the caller sets `includeSubListings`, `appListings.listAvailable` mixes approved sub-listing
   // cards into the page. `[]` so it is dark for everyone, mods included, until the Flipt flag
@@ -1085,6 +1266,10 @@ const featureFlags = createFeatureFlags({
   // The in-app raise of a viewer's own per-app daily Buzz limit. `[]`: dark for everyone until
   // the Flipt flag turns it on; the server twin `isAppDailyLimitRaiseEnabled` gates the procedures.
   appDailyLimitRaise: { availability: [], fliptKey: 'app-daily-limit-raise' },
+  // Publish an app's outputs to its shared grid without asking, per app, opt-in. `[]`: dark for
+  // everyone until the Flipt flag turns it on; the server twin `isAppPublishStandingConsentEnabled`
+  // gates the publish without asking and the opt-in write.
+  appPublishStandingConsent: { availability: [], fliptKey: 'app-publish-standing-consent' },
   // 🔴 THE PRIVATE-RUN SURFACE HAS NO ENTRY HERE, DELIBERATELY — do not "complete the
   // set" by adding one. Its gate is the server accessor `isAppBlocksPrivateRunEnabled`
   // (`app-blocks-flag.ts`), which reads the `app-blocks-private-run-enabled` Flipt key
@@ -1186,6 +1371,13 @@ const featureFlags = createFeatureFlags({
   featurePagesDiscussion: {
     availability: [],
     fliptKey: 'feature-pages-discussion',
+    fliptKeyRequired: true,
+  },
+  // Feature Pages comments read live from the data platform's connector (featurePages.comments).
+  // Same launch rule as featurePages.
+  featurePagesLiveRead: {
+    availability: [],
+    fliptKey: 'feature-pages-live-read',
     fliptKeyRequired: true,
   },
   // The header Buzz spend pop (rolling counter + "-N" pop-out) in place of the Buzz update toast,
@@ -1343,19 +1535,30 @@ if (typeof window === 'undefined') {
   loadFliptModule();
 }
 
-export function buildFliptContext(user?: SessionUser): Record<string, string> {
-  return buildSharedFliptContext(
-    user,
-    user
+/**
+ * `domain` is the site's color from getRequestBoardDomainColor (green|blue|red); omitted when the
+ * host resolves to no color.
+ */
+export function buildFliptContext(user?: SessionUser, host?: string): Record<string, string> {
+  const domain = host ? getRequestBoardDomainColor({ headers: { host } }) : undefined;
+  const extra: Record<string, string> = {
+    // Creator Program membership is recorded as an onboarding-step bit (set on join in
+    // creator-program.service, cleared on leave) — the bit lives in the app, not the package.
+    ...(user
       ? {
-          // Creator Program membership is recorded as an onboarding-step bit (set on join in
-          // creator-program.service, cleared on leave) — the bit lives in the app, not the package.
           isInCreatorProgram: String(
             Flags.hasFlag(user.onboarding, OnboardingSteps.CreatorProgram)
           ),
         }
-      : undefined
-  );
+      : {}),
+    ...(domain ? { domain } : {}),
+  };
+  return buildSharedFliptContext(user, Object.keys(extra).length ? extra : undefined);
+}
+
+/** `buildFliptContext` for a feature-flag request context: its user and its host. */
+function buildRequestFliptContext({ user, req, host = req?.headers.host }: FeatureAccessContext) {
+  return buildFliptContext(user, host);
 }
 
 const hasFeature = (
@@ -1487,15 +1690,19 @@ function computeFeatureFlags(
   ctx: FeatureAccessContext,
   // Build the Flipt context once and reuse for every flag (was rebuilt per flag). A caller that
   // already built it (the version-keyed cache, which keys on it) passes it in.
-  fliptContext: Record<string, string> = buildFliptContext(ctx.user)
+  fliptContext: Record<string, string> = buildRequestFliptContext(ctx)
 ): FeatureAccess {
   const keys = Object.keys(featureFlags) as FeatureFlagKey[];
-  return keys.reduce<FeatureAccess>((acc, key) => {
+  const present = keys.reduce<FeatureAccess>((acc, key) => {
     // Delegate the per-key decision to the shared evaluator so eager output is
     // byte-identical to the lazy per-flag path (same code, same order).
     if (isFeatureFlagKeyPresent(key, ctx, fliptContext)) acc[key] = true;
     return acc;
   }, {} as FeatureAccess);
+  // One keyed store per flag leaves V8 holding `present` as a dictionary, and both caches hand
+  // out a spread copy of what they store on every hit: copying a dictionary is the slow path.
+  // A spread copy is a fast-properties object with the same keys in the same order.
+  return { ...present };
 }
 
 // getFeatureFlags is PURE given (user identity, host, region, live Flipt config):
@@ -1683,7 +1890,7 @@ function getFeatureFlagsVersioned(ctx: FeatureAccessContext, version: number): F
     };
   }
 
-  const fliptContext = buildFliptContext(ctx.user);
+  const fliptContext = buildRequestFliptContext(ctx);
   const key = versionedFeatureAccessKey(ctx, fliptContext);
 
   const cached = state.entries.get(key, now);
@@ -1710,6 +1917,11 @@ export function resetFeatureFlagsStateVersionCacheForTests() {
   isStateVersionCacheEnabled = createCachedFlagGate(readStateVersionCacheSwitch);
   versionedFeatureAccess = null;
   featureAccessCache = createTwoGenerationCache(FEATURE_ACCESS_MAX);
+}
+
+/** Tests only: the whole-registry result both caches store. */
+export function computeFeatureFlagsForTests(ctx: FeatureAccessContext): FeatureAccess {
+  return computeFeatureFlags(ctx);
 }
 
 /**
@@ -1809,7 +2021,7 @@ class LazyFeatureAccess {
     let memo = obj.#memo;
     let present = memo?.get(key);
     if (present === undefined) {
-      obj.#fliptContext ??= buildFliptContext(obj.#ctx.user);
+      obj.#fliptContext ??= buildRequestFliptContext(obj.#ctx);
       present = isFeatureFlagKeyPresent(key, obj.#ctx, obj.#fliptContext);
       if (!memo) memo = obj.#memo = new Map();
       memo.set(key, present);
@@ -1849,7 +2061,7 @@ export function getFeatureFlagsLazyLegacy(ctx: FeatureAccessContext): FeatureAcc
       get() {
         let present = memo.get(key);
         if (present === undefined) {
-          if (!fliptContext) fliptContext = buildFliptContext(ctx.user);
+          if (!fliptContext) fliptContext = buildRequestFliptContext(ctx);
           present = isFeatureFlagKeyPresent(key as FeatureFlagKey, ctx, fliptContext);
           memo.set(key, present);
         }
@@ -1928,7 +2140,7 @@ export const fliptGatedToggleableKeys = new Set(
 export function getFliptGatedEligibility(
   ctx: FeatureAccessContext
 ): Partial<Record<FeatureFlagKey, boolean>> {
-  const fliptContext = buildFliptContext(ctx.user);
+  const fliptContext = buildRequestFliptContext(ctx);
   const out: Partial<Record<FeatureFlagKey, boolean>> = {};
   for (const key of fliptGatedToggleableKeys) {
     // Mods stay eligible for `availability: ['mod']` keys no matter what Flipt says.

@@ -5,8 +5,6 @@ export const COMP_GIFT_TIERS = ['bronze', 'silver', 'gold'] as const;
 export type CompGiftTier = (typeof COMP_GIFT_TIERS)[number];
 /** Mirrors `COMP_GIFT_LIMITS.maxMonths` in the main app; the endpoint enforces it again. */
 export const COMP_GIFT_MAX_MONTHS = 12;
-/** Mirrors `COMP_GIFT_LIMITS.dailyPerModerator`, for the panel's wording only. */
-export const COMP_GIFT_DAILY_LIMIT = 10;
 export const COMP_GIFT_REASON_MIN = 10;
 
 export type CompGiftability =
@@ -21,6 +19,8 @@ export type CompGiftPreview = {
   months: number;
   giftability: CompGiftability;
   compsInLast24h: number;
+  /** The daily cap the endpoint enforces now (a tunable usage limit). */
+  compLimit: number;
 };
 
 export type CompGiftResult = {

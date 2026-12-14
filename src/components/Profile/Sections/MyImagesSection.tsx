@@ -15,6 +15,7 @@ import {
   ProfileSectionPreview,
 } from '~/components/Profile/ProfileSection';
 import { ShowcaseGrid, useShowcaseViewAll } from '~/components/Profile/Sections/ShowcaseGrid';
+import { PROFILE_IMAGE_MEDIA_TYPES } from '~/components/Profile/profile.utils';
 import { ImageSort } from '~/server/common/enums';
 import classes from '~/components/Profile/ProfileSection.module.css';
 import clsx from 'clsx';
@@ -40,7 +41,7 @@ export const MyImagesSection = ({ user }: ProfileSectionProps) => {
       limit: 2 * MAX_IMAGES_DISPLAY,
       userId: user.id,
       withMeta: false,
-      types: undefined,
+      types: PROFILE_IMAGE_MEDIA_TYPES,
       include: ['profilePictures', 'cosmetics'],
       browsingLevel,
       notPublished: false,

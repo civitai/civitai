@@ -158,19 +158,14 @@ ORDER BY ir."imageId", ir."modelVersionId"`
 // (MissImageResources, "computed" or "error"). Under a Go-first probe (WithPresence) the misses are
 // recorded with their one lookup and answered as no entry, without a query.
 func (s *Sources) computeImageResources(ctx context.Context, miss []int, writable map[int]bool, out map[int][]ImageResource) error {
-	if !s.imageResourcesComputed() {
+	if !s.imageResourcesComputed() || !allWritable(miss, writable) {
 		return fallback.Safef("image-resources-miss", "%d ids", len(miss))
-	}
-	for _, id := range miss {
-		if !writable[id] {
-			return fallback.Safef("image-resources-miss", "%d ids", len(miss))
-		}
 	}
 	if p := presenceOf(ctx); p != nil {
 		p.recordComputed(MissImageResources, len(miss))
 		return nil
 	}
-	if flagged, err := s.lagFlagged(ctx, "imageResource", miss); flagged || err != nil {
+	if !s.imageResourcesLagFree(ctx, miss) {
 		return fallback.Safef("image-resources-miss", "%d ids", len(miss))
 	}
 	found, err := s.lookupImageResources(ctx, miss)
@@ -183,6 +178,29 @@ func (s *Sources) computeImageResources(ctx context.Context, miss []int, writabl
 		out[id] = list
 	}
 	return nil
+}
+
+// The image-resources lookup's gates past the use-write flag, shared by computeImageResources and
+// ImageResourceLookup.Records (the two callers of sqlImageResources on a miss).
+
+// allWritable reports whether every miss is one Node's fetch would write back (writable: no key, or an
+// undecodable value). A bust's debounce marker or a failed read follows a resource write, the case a
+// replica is most likely not to show yet.
+func allWritable(ids []int, writable map[int]bool) bool {
+	for _, id := range ids {
+		if !writable[id] {
+			return false
+		}
+	}
+	return true
+}
+
+// imageResourcesLagFree reports whether no missed image carries the `imageResource` lag flag and the
+// flag read succeeded: Node's lookup reads getDbWithoutLagBatch('imageResource', ids), the primary for
+// a flagged id.
+func (s *Sources) imageResourcesLagFree(ctx context.Context, ids []int) bool {
+	flagged, err := s.lagFlagged(ctx, "imageResource", ids)
+	return !flagged && err == nil
 }
 
 // lookupImageResources runs sqlImageResources over ids on the replica: per image with a row, its

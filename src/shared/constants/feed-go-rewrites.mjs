@@ -8,6 +8,21 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'image.getImagesAsPostsInfinite',
   'model.getAll',
   'image.getInfinite',
+  'homeBlock.getHomeBlock',
+  'placement.getRemixGalleryCardSummaries',
+  'model.getResourceSelect',
+  'commentv3.getSection',
+  'placement.getRemixGalleryVisibility',
+  'user.getCreator',
+  'model.getActiveSales',
+  'modelVersion.donationGoal',
+  'image.getGenerationData',
+  'storyline.getForPosts',
+  'placement.getStickerPlacementsAndCounts',
+  'tag.getVotableTags',
+  'user.checkNotifications',
+  'user.getEngagedModelsByIds',
+  'placement.getSpace',
 ];
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);

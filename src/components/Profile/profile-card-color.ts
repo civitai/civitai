@@ -32,6 +32,13 @@ export function profileSidebarBackground(color: string, fade = 0.45) {
   return `linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,${fade})),${color}`;
 }
 
+/** The redesign sidebar's surface for a member colour, or the theme's default without one. */
+export function profileSidebarSurface(color: string | null, scheme: keyof typeof themePanel) {
+  return color
+    ? profileSidebarBackground(color)
+    : profileSidebarBackground(themePanel[scheme], defaultSidebarFade[scheme]);
+}
+
 /** The profile tab bar's tint: the card colour, nearly opaque so the tabs stay readable. */
 export function profileBarBackground(color: string | null) {
   return color ? `${color}ed` : undefined;
@@ -94,3 +101,25 @@ export function profilePageCardBackground(
     opacity
   );
 }
+
+// Text that stays legible on the member's card colour: Mantine's text variables, re-pointed inside
+// the tinted areas. Panels read the same variables from ProfileSection.module.css.
+
+const inks = {
+  dark: { text: '#212529', dimmed: '#495057', bright: '#000000', anchor: '#1864ab' },
+  light: { text: '#c1c2c5', dimmed: '#909296', bright: '#ffffff', anchor: '#74c0fc' },
+};
+export type ProfileInk = keyof typeof inks;
+export const profileInkVars = (ink: ProfileInk) => ({
+  '--profile-ink-text': inks[ink].text,
+  '--profile-ink-dimmed': inks[ink].dimmed,
+  '--profile-ink-bright': inks[ink].bright,
+  '--profile-ink-anchor': inks[ink].anchor,
+});
+export const mantineInkVars = {
+  color: 'var(--profile-ink-text)',
+  '--mantine-color-text': 'var(--profile-ink-text)',
+  '--mantine-color-dimmed': 'var(--profile-ink-dimmed)',
+  '--mantine-color-bright': 'var(--profile-ink-bright)',
+  '--mantine-color-anchor': 'var(--profile-ink-anchor)',
+};

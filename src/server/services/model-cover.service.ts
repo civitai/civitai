@@ -402,16 +402,13 @@ async function afterCoverChange({
   systemReason?: string;
   tracker?: Tracker;
 }) {
-  const [{ queueComFaceRecheck }, { updateModelNsfwLevels }, { bustPublicModelResponseCache }] =
-    await Promise.all([
-      import('~/server/services/model-com-face-recheck.service'),
-      import('~/server/services/nsfwLevels.service'),
-      import('~/server/services/model-version.service'),
-    ]);
+  const [{ queueComFaceRecheck }, { updateModelNsfwLevels }] = await Promise.all([
+    import('~/server/services/model-com-face-recheck.service'),
+    import('~/server/services/nsfwLevels.service'),
+  ]);
   if (!isModerator && !systemReason && keepsFace) await queueComFaceRecheck(modelId);
   // The .com cover feeds a mature model's level, which decides whether .com lists it.
   await updateModelNsfwLevels([modelId]);
-  await bustPublicModelResponseCache(modelId);
   await modelsSearchIndex.queueUpdate([
     { id: modelId, action: SearchIndexUpdateQueueAction.Update },
   ]);

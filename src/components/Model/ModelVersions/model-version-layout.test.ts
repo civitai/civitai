@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { getModelVersionActionLayout, showRequestReviewFor } from './model-version-layout';
+import {
+  getDownloadAvailability,
+  getModelVersionActionLayout,
+  showRequestReviewFor,
+} from './model-version-layout';
 
 // A downloadable version with visible files — the inputs that decide the branch are varied per test.
 const downloadable = {
@@ -94,5 +98,91 @@ describe('showRequestReviewFor', () => {
     expect(showRequestReviewFor({ ...owner, isModerator: true })).toBe(false);
     expect(showRequestReviewFor({ ...owner, isOwner: false })).toBe(false);
     expect(showRequestReviewFor({ ...owner, violation: false })).toBe(false);
+  });
+});
+
+describe('getDownloadAvailability', () => {
+  const genOnly = { downloadsDisabled: true };
+
+  it('keeps the download section for a moderator on a Generation-Only version, with the moderator notice', () => {
+    expect(
+      getDownloadAvailability({
+        ...genOnly,
+        isDownloadable: true,
+        isOwner: false,
+        isModerator: true,
+      })
+    ).toEqual({
+      hideDownload: false,
+      notice: 'moderator',
+    });
+  });
+
+  it('keeps the download section for the owner, with the owner notice', () => {
+    expect(
+      getDownloadAvailability({
+        ...genOnly,
+        isDownloadable: true,
+        isOwner: true,
+        isModerator: false,
+      })
+    ).toEqual({
+      hideDownload: false,
+      notice: 'owner',
+    });
+  });
+
+  it('keeps the download section for a past buyer, with the viewer notice', () => {
+    expect(
+      getDownloadAvailability({
+        ...genOnly,
+        isDownloadable: true,
+        isOwner: false,
+        isModerator: false,
+      })
+    ).toEqual({ hideDownload: false, notice: 'viewer' });
+  });
+
+  it('still hides it from a viewer who is not owner, moderator or buyer', () => {
+    expect(
+      getDownloadAvailability({
+        ...genOnly,
+        isDownloadable: false,
+        isOwner: false,
+        isModerator: false,
+      })
+    ).toEqual({
+      hideDownload: true,
+      notice: 'viewer',
+    });
+  });
+
+  it('shows no notice on a downloadable version', () => {
+    expect(
+      getDownloadAvailability({
+        downloadsDisabled: false,
+        isDownloadable: true,
+        isOwner: false,
+        isModerator: false,
+      })
+    ).toEqual({ hideDownload: false, notice: null });
+  });
+});
+
+describe('getDownloadAvailability on a weights-locked version', () => {
+  it('hides the download from everyone and tells only the owner and moderators why', () => {
+    const locked = { weightsLocked: true, isDownloadable: true, downloadsDisabled: false };
+    expect(getDownloadAvailability({ ...locked, isOwner: true, isModerator: false })).toEqual({
+      hideDownload: true,
+      notice: 'locked',
+    });
+    expect(getDownloadAvailability({ ...locked, isOwner: false, isModerator: true })).toEqual({
+      hideDownload: true,
+      notice: 'locked',
+    });
+    expect(getDownloadAvailability({ ...locked, isOwner: false, isModerator: false })).toEqual({
+      hideDownload: true,
+      notice: null,
+    });
   });
 });

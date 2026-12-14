@@ -29,7 +29,12 @@ describe('api catch-alls', () => {
     expect(await statusFor(modCatchAll, 'cache-check')).toBe(404);
   });
 
-  // Without this, empty maps would also answer 404 and the two tests above would pass for the wrong reason.
+  it('no longer serves the removed reprocess-order route', async () => {
+    expect(Object.keys(modRoutes)).not.toContain('reprocess-order');
+    expect(await statusFor(modCatchAll, 'reprocess-order')).toBe(404);
+  });
+
+  // Without this, empty maps would also answer 404 and the tests above would pass for the wrong reason.
   it('has each probe key in its own tree', () => {
     expect(Object.keys(modRoutes)).toContain('whoami');
     expect(Object.keys(adminRoutes)).toContain('cache-check');

@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
     shadowId: null,
   })),
   isAppBlocksForkEnabled: vi.fn(async (..._a: unknown[]) => false),
+  isAppBlocksWorkEnabled: vi.fn(async (..._a: unknown[]) => false),
   getStoreVisibleListingSummary: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
   listListingForks: vi.fn(async (..._a: unknown[]) => ({
     totalCount: 2,
@@ -46,6 +47,7 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: vi.fn(async () => true),
   isAppBlocksAuthorEnabled: vi.fn(async () => true),
   isAppBlocksForkEnabled: mocks.isAppBlocksForkEnabled,
+  isAppBlocksWorkEnabled: mocks.isAppBlocksWorkEnabled,
   resolveStoreVisibilityScope: vi.fn(async () => 'full'),
   resolveViewerAudienceFloor: vi.fn(async () => 'public'),
 }));
@@ -66,6 +68,8 @@ vi.mock('~/server/services/feature-flags.service', async () => {
     getFeatureFlags: (ctx: { user?: { id?: number; isModerator?: boolean } }) => ({
       appBlocksAuthor: !!ctx.user && (!!ctx.user.isModerator || AUTHOR_IDS.has(ctx.user.id ?? -1)),
     }),
+    // App Assistant's feature gate (`getAppAssistantRefusal`), on for every caller here.
+    getFeatureFlagsAsync: async () => ({ appBlocks: true, appAssistant: true }),
   };
 });
 vi.mock('~/server/middleware.trpc', async () => {
@@ -106,6 +110,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.isAppBlocksForkEnabled.mockResolvedValue(false);
   mocks.getStoreVisibleListingSummary.mockResolvedValue(null);
+  mocks.isAppBlocksWorkEnabled.mockResolvedValue(false);
 });
 
 describe('updateListing — the fork opt-in', () => {
@@ -221,5 +226,53 @@ describe('listForks', () => {
       // 🔴 R/X forks are listed only to a viewer whose level includes that rating.
       viewerBrowsingLevel: 3,
     });
+  });
+});
+
+describe('getWorkTarget — "Work on this app"', () => {
+  // The resolver itself (who is on the team, which version) runs against Postgres in
+  // `app-work-target.service.pglite.test.ts`; here only the gates in front of it. The listing read
+  // is the resolver's first query, so "was it called" tells the gates apart.
+  const input = { listingId: 'apl_work_7020' };
+
+  it('flag ON → the resolver reads the listing for the caller', async () => {
+    mocks.isAppBlocksWorkEnabled.mockResolvedValue(true);
+    const caller = appListingsRouter.createCaller(fakeCtx(author) as never);
+    await expect(caller.getWorkTarget(input)).resolves.toBeNull();
+    expect(dbMock.dbRead.appListing.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'apl_work_7020' } })
+    );
+  });
+
+  it('by slug (the App Assistant page’s ?work=), the listing is looked up by its slug', async () => {
+    mocks.isAppBlocksWorkEnabled.mockResolvedValue(true);
+    const caller = appListingsRouter.createCaller(fakeCtx(author) as never);
+    await expect(caller.getWorkTarget({ slug: 'work-app-7021' })).resolves.toBeNull();
+    expect(dbMock.dbRead.appListing.findFirst).toHaveBeenCalledWith({
+      where: { slug: 'work-app-7021', revisionOfId: null },
+      select: { id: true },
+    });
+  });
+
+  it('neither or both of listingId and slug is a bad request', async () => {
+    mocks.isAppBlocksWorkEnabled.mockResolvedValue(true);
+    const caller = appListingsRouter.createCaller(fakeCtx(author) as never);
+    await expect(caller.getWorkTarget({})).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.getWorkTarget({ listingId: 'apl_work_7020', slug: 'work-app-7021' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('flag OFF → null, and not one row is read', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(author) as never);
+    await expect(caller.getWorkTarget(input)).resolves.toBeNull();
+    expect(dbMock.dbRead.appListing.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('flag ON but App Assistant refuses the caller → null, and not one row is read', async () => {
+    mocks.isAppBlocksWorkEnabled.mockResolvedValue(true);
+    const caller = appListingsRouter.createCaller(fakeCtx({ ...author, muted: true }) as never);
+    await expect(caller.getWorkTarget(input)).resolves.toBeNull();
+    expect(dbMock.dbRead.appListing.findUnique).not.toHaveBeenCalled();
   });
 });

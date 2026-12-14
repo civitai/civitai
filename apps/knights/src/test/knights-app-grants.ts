@@ -70,6 +70,8 @@ export const KNIGHTS_APP_FUNCTIONS: readonly string[] = [
   'label_store.person_hash',
   'label_store.record_label',
   'label_store.text_hash',
+  // Readiness (csam-report-listing-ready.ts); granted by migration 20280108130000.
+  'public.csam_report_listing_check',
 ];
 
 /** Sequences the role draws ids from when it inserts. */

@@ -1,4 +1,3 @@
-import { readFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 import { placementNotifications } from '~/server/notifications/placement.notifications';
 import {
@@ -138,10 +137,6 @@ describe('sticker auto-accepted notification', () => {
   });
 
   /**
-   * The settings pointer carries this type as a bare string -- the module that
-   * owns the type list drags 36 processors into any client bundle that imports
-   * it -- so the coupling has to live here instead.
-   *
    * 🔴 Pinned against the lists the COMPONENT actually reads, not against
    * `placementNotifications`. The alert's condition walks the rows of
    * `user.getNotificationSettings` and the checkbox is rendered from
@@ -152,9 +147,6 @@ describe('sticker auto-accepted notification', () => {
    * everyone, with `placementNotifications[TYPE]` still defined and nothing red.
    */
   it('is reachable through the lists the settings UI reads', () => {
-    const section = readFileSync('src/components/Account/PlacementSpaceSection.tsx', 'utf8');
-
-    expect(section).toContain(`const AUTO_ACCEPTED_NOTIFICATION = '${TYPE}';`);
     expect(optInNotificationTypes).toContain(TYPE);
     expect(notificationCategoryTypes[NotificationCategory.Creator].map((s) => s.type)).toContain(
       TYPE

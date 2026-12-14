@@ -15,12 +15,13 @@ func TestV1ImagesInputSwitches(t *testing.T) {
 		"FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS", "FEED_GO_V1_IMAGES_ANSWER_TAGS",
 		"FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR", "FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS",
 		"FEED_GO_V1_IMAGES_SERVE_CRAWLERS", "FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION",
-		"FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING",
+		"FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING", "FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING",
 	}
 	read := func(c *Config) []bool {
 		return []bool{c.V1ImagesAnswerInputNumber, c.V1ImagesAnswerInputUsername, c.V1ImagesAnswerInputPeriod,
 			c.V1ImagesAnswerInputType, c.V1ImagesAnswerInputIDs, c.V1ImagesAnswerTags, c.V1ImagesAnswerDateCursor,
-			c.V1ImagesServeOtherMethods, c.V1ImagesServeCrawlers, c.V1ImagesAnswerInputFraction, c.V1ImagesAnswerInputSpelling}
+			c.V1ImagesServeOtherMethods, c.V1ImagesServeCrawlers, c.V1ImagesAnswerInputFraction, c.V1ImagesAnswerInputSpelling,
+			c.V1ImagesAnswerInputRouting}
 	}
 	for _, n := range names {
 		t.Setenv(n, "")
@@ -68,6 +69,7 @@ func TestV1ImagesInputSwitches(t *testing.T) {
 		{"spelling beside fraction, neither base", Config{V1ImagesAnswerInputSpelling: true, V1ImagesAnswerInputFraction: true}, noFrac},
 		{"the rest need nothing", Config{V1ImagesAnswerInputNumber: true, V1ImagesAnswerInputUsername: true, V1ImagesAnswerInputPeriod: true,
 			V1ImagesAnswerInputType: true, V1ImagesAnswerInputIDs: true, V1ImagesServeCrawlers: true}, ""},
+		{"routing alone (answers nothing by itself)", Config{V1ImagesAnswerInputRouting: true}, ""},
 	} {
 		err := c.cfg.ValidateV1ImagesInput()
 		switch {

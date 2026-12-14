@@ -40,6 +40,7 @@ import type {
   GetGenerationDataSchema,
   ResolveImageMetaInput,
   SetEvictableInput,
+  SetWeightsLockedInput,
   SetAdditionalResourceFeeWaivedInput,
   SetPartnerDisclosureInput,
 } from '~/server/schema/generation.schema';
@@ -48,6 +49,7 @@ import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { canSeeSongs } from '~/server/services/song-visibility-sql';
 import {
+  actsAsModerator,
   type MediaViewer,
   viewerCanSeeImageMedia,
   viewerCanSeeSourceMedia,
@@ -57,12 +59,18 @@ import type { ModelFileCached } from '~/server/services/model-file.service';
 import { getFilesForModelVersionCache } from '~/server/services/model-file.service';
 import type { GenerationResourceDataModel } from '~/server/redis/resource-data.redis';
 import { resourceDataCache } from '~/server/redis/resource-data.redis';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  type ModelFaceSite,
+  type ServedModelNames,
+  showsSfwFace,
+} from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { applyPaidAccessGating } from '~/server/services/generation/paid-access-gating';
 import { getFeaturedModels } from '~/server/services/model.service';
 import { bustMvCache, getLinkedVaeIds } from '~/server/services/model-version.service';
 import type { GenerationAlias, ModelVersionMeta } from '~/server/schema/model-version.schema';
 import { imagesForModelVersionsCache } from '~/server/services/image.service';
+import { songAllowsRemix } from '~/shared/form-graph/generation/audio/song-metadata';
 import {
   throwAuthorizationError,
   throwBadRequestError,
@@ -97,12 +105,15 @@ import {
 } from '~/shared/generation/messages';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { removeNulls } from '~/utils/object-helpers';
+import { bustWeightsLockedStorageKeys } from '~/server/services/weights-lock.service';
+import { weightsLockedSql } from '~/server/utils/weights-locked-sql';
 import { parseAIR, stringifyAIR } from '~/shared/utils/air';
 import {
   ModelVersionFlag,
   getPartnerDisclosure,
   isAdditionalResourceFeeWaived,
   isEvictable,
+  isWeightsLocked,
   isGenerationDisabled,
 } from '~/shared/constants/model-version-flags.constants';
 import { pickPreviewImage } from '~/shared/utils/resource-preview';
@@ -349,17 +360,20 @@ export const getGenerationData = async ({
   query,
   user,
   browsingLevel,
+  site,
   mediaViewer,
 }: {
   query: GetGenerationDataSchema;
   user?: SessionUser;
   browsingLevel?: number;
+  site: ModelFaceSite;
   /** Who is asking, for whether a media item's own source media may be returned. */
   mediaViewer: MediaViewer;
 }): Promise<GenerationData> => {
   switch (query.type) {
     case 'image':
     case 'video':
+    case 'audio':
       return await getMediaGenerationData({
         id: query.id,
         user,
@@ -367,6 +381,7 @@ export const getGenerationData = async ({
         generation: query.generation,
         withPreview: query.withPreview,
         browsingLevel,
+        site,
       });
     case 'modelVersion':
       return await getModelVersionGenerationData({
@@ -375,6 +390,7 @@ export const getGenerationData = async ({
         generation: query.generation,
         withPreview: query.withPreview,
         browsingLevel,
+        site,
       });
     case 'modelVersions':
       return await getModelVersionGenerationData({
@@ -383,16 +399,9 @@ export const getGenerationData = async ({
         generation: query.generation,
         withPreview: query.withPreview,
         browsingLevel,
+        site,
       });
     default:
-      // 🔴 REACHABLE, and it is a CLIENT error: `getGenerationDataSchema` accepts
-      // `type: 'audio'` but this switch has no arm for it, so `?type=audio&id=1`
-      // lands here. `/api/generation/data` used to answer its whole catch with a
-      // 400, which made this a 400 by accident; now that the route delegates to
-      // `handleEndpointError`, a plain `Error` would be classified as a server
-      // fault and collapse into a generic 500. `throwBadRequestError` keeps BOTH
-      // the 400 and this exact text on the wire — the helper's 4xx arm passes a
-      // non-JSON message through as `{ message }`, byte-identical to before.
       throw throwBadRequestError('unsupported generation data type');
   }
 };
@@ -412,6 +421,7 @@ export async function swapGenerationAliases(
     generation?: boolean;
     withPreview?: boolean;
     browsingLevel?: number;
+    site?: ModelFaceSite;
   }
 ): Promise<(GenerationResourceValue & { air: string })[]> {
   const aliasIds = [...new Set(resources.map((r) => r.aliasId).filter(isDefined))];
@@ -530,6 +540,7 @@ async function getMediaGenerationData({
   generation,
   withPreview = false,
   browsingLevel,
+  site,
 }: {
   id: number;
   user?: SessionUser;
@@ -537,11 +548,12 @@ async function getMediaGenerationData({
   generation: boolean;
   withPreview?: boolean;
   browsingLevel?: number;
+  site: ModelFaceSite;
 }): Promise<GenerationData> {
   const visible = await assertImageVisibleToViewer({
     id,
     userId: ownerOrModeratorViewer(mediaViewer)?.id,
-    isModerator: user?.isModerator,
+    isModerator: actsAsModerator(mediaViewer),
     music: canSeeSongs(user),
   });
   const showMedia = await viewerCanSeeImageMedia(mediaViewer, visible);
@@ -553,6 +565,7 @@ async function getMediaGenerationData({
       type: true,
       url: true,
       meta: true,
+      metadata: true,
       hideMeta: true,
       userId: true,
       height: true,
@@ -561,6 +574,16 @@ async function getMediaGenerationData({
     },
   });
   if (!media) throw throwNotFoundError();
+
+  const promptViewer = ownerOrModeratorViewer(mediaViewer);
+  const ownerOrModerator =
+    !!promptViewer && (!!promptViewer.isModerator || promptViewer.id === media.userId);
+  if (media.type === 'audio' && !ownerOrModerator) {
+    // Hide prompt promises the owner it hides the seed and removes the remix, not just the prompt.
+    if (media.hideMeta) throw throwAuthorizationError('The owner of this song hides its recipe');
+    if (!songAllowsRemix(media.metadata))
+      throw throwAuthorizationError('The owner of this song does not allow remixes');
+  }
 
   const width = media.width ? media.width : 0;
   const height = media.height ? media.height : 0;
@@ -577,11 +600,8 @@ async function getMediaGenerationData({
     showMedia &&
     (await viewerCanSeeSourceMedia(mediaViewer, { id, userId: visible.userId }, rawMeta));
   const storedMeta = showSourceMedia ? rawMeta : withoutMediaReferences(rawMeta);
-  const promptViewer = ownerOrModeratorViewer(mediaViewer);
-  const canSeeHiddenPrompt =
-    !!promptViewer && (!!promptViewer.isModerator || promptViewer.id === media.userId);
   const initialMeta =
-    media.hideMeta && !canSeeHiddenPrompt ? stripHiddenPrompt(storedMeta) : storedMeta;
+    media.hideMeta && !ownerOrModerator ? stripHiddenPrompt(storedMeta) : storedMeta;
   const imageResources = getMetaResources(initialMeta);
 
   await dbRead.imageResourceNew
@@ -605,11 +625,14 @@ async function getMediaGenerationData({
     generation,
     withPreview,
     browsingLevel,
+    site,
   })
     .then((data) => weightImageResources(data, imageResources))
     // Redirect any cover resources to their alias target (carrying the image's
     // recorded strength) before the data is used for the remix.
-    .then((data) => swapGenerationAliases(data, { user, generation, withPreview, browsingLevel }));
+    .then((data) =>
+      swapGenerationAliases(data, { user, generation, withPreview, browsingLevel, site })
+    );
   const baseModel = getBaseModelFromResources(
     allResources.map((x) => ({ modelType: x.model.type, baseModel: x.baseModel }))
   );
@@ -617,21 +640,16 @@ async function getMediaGenerationData({
   const type = baseModel ? getBaseModelMediaType(baseModel) ?? media.type : media.type;
   const engine = initialMeta.engine ?? (baseModel ? getBaseModelEngine(baseModel) : undefined);
 
+  // A song's dimensions are its cover's, which the audio generator has no aspect ratio for.
+  const isAudio = type === 'audio';
   const { resources, params } = resolveGraphParamsFromImageMeta({
     initialMeta,
     baseModel,
     engine,
     allResources,
-    width,
-    height,
+    width: isAudio ? 0 : width,
+    height: isAudio ? 0 : height,
   });
-
-  // Same reclassification as the `default:` arm of `getGenerationData`: the caller
-  // asked for generation data derived from a media item we cannot derive it from.
-  // A plain `Error` here would now be genericized into a 500 by
-  // `handleEndpointError`; `throwBadRequestError` preserves the pre-fix 400 and
-  // this exact message.
-  if (type === 'audio') throw throwBadRequestError('not implemented');
 
   // Return flat resources array - clients use splitResourcesByType() to route to graph nodes
   return {
@@ -718,12 +736,14 @@ const getModelVersionGenerationData = async ({
   generation,
   withPreview = false,
   browsingLevel,
+  site,
 }: {
   versionIds: { id: number; epoch?: number }[] | number[];
   user?: SessionUser;
   generation: boolean;
   withPreview?: boolean;
   browsingLevel?: number;
+  site: ModelFaceSite;
 }): Promise<GenerationData> => {
   if (!versionIds.length) throw new Error('missing version ids');
 
@@ -748,14 +768,25 @@ const getModelVersionGenerationData = async ({
   });
 
   const resources = (
-    await getResourceData(resolvedVersionIds, { user, generation, withPreview, browsingLevel })
+    await getResourceData(resolvedVersionIds, {
+      user,
+      generation,
+      withPreview,
+      browsingLevel,
+      site,
+    })
   ).map((resource) => asResourceValue(resource, aliasStrengthByTarget.get(resource.id)));
   const checkpoint = resources.find((x) => x.model.type === 'Checkpoint');
   if (checkpoint) {
     const vaeMap = await getLinkedVaeIds([checkpoint.id]);
     const vaeVersionId = vaeMap.get(checkpoint.id);
     if (vaeVersionId) {
-      const [vae] = await getResourceData([vaeVersionId], { user, generation });
+      const [vae] = await getResourceData([vaeVersionId], {
+        user,
+        generation,
+        browsingLevel,
+        site,
+      });
       if (vae) resources.push(asResourceValue(vae));
     }
   }
@@ -856,6 +887,9 @@ type PerEntryMarkerKey =
 const hasStringId = (value: unknown): value is { id: string } =>
   !!value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string';
 
+// How long a process trusts a migration marker it has read set before reading it again.
+const PER_ENTRY_MARKER_RECHECK_MS = 60_000;
+
 /**
  * A config store kept as one sysRedis hash (field = entry id), migrated on first
  * use from an older single JSON array in the features hash. The array is left in
@@ -886,22 +920,40 @@ function perEntryStore<T extends { id: string }>({
   const ensureMigrated = async () => {
     if (!(await sysRedis.get(markerKey))) await migrate();
   };
+  const parse = (values: Record<string, string>) =>
+    parseEntries(
+      schema,
+      Object.values(values).map((value) => fromJson(value))
+    );
+  // The marker is never cleared, so for PER_ENTRY_MARKER_RECHECK_MS after this process read it set, a read
+  // needs only the hash; an empty hash reads the marker alone. A marker found missing is forgotten
+  // until it is read set again, so a store that lost it migrates, and retries a failed copy, as
+  // before. The recheck bounds how long a process that saw the marker can serve a hash another
+  // process half-copied after the marker was lost: it re-reads the marker and finishes the copy.
+  let markerSeenAt: number | null = null;
+  const markerFresh = () =>
+    markerSeenAt !== null && Date.now() - markerSeenAt < PER_ENTRY_MARKER_RECHECK_MS;
+  const migrateAndRead = async () => {
+    markerSeenAt = null;
+    await migrate();
+    return sysRedis.hGetAll(hashKey);
+  };
 
   return {
     async read(): Promise<T[]> {
+      if (markerFresh()) {
+        const stored = await sysRedis.hGetAll(hashKey);
+        if (Object.keys(stored).length > 0) return parse(stored);
+        if (await sysRedis.get(markerKey)) return [];
+        return parse(await migrateAndRead());
+      }
       const [migrated, stored] = await Promise.all([
         sysRedis.get(markerKey),
         sysRedis.hGetAll(hashKey),
       ]);
-      let values = stored;
-      if (!migrated) {
-        await migrate();
-        values = await sysRedis.hGetAll(hashKey);
-      }
-      return parseEntries(
-        schema,
-        Object.values(values).map((value) => fromJson(value))
-      );
+      if (!migrated) return parse(await migrateAndRead());
+      markerSeenAt = Date.now();
+      return parse(stored);
     },
     async save(entry: T) {
       await ensureMigrated();
@@ -1120,6 +1172,41 @@ export async function setEvictable({
       : Prisma.sql`flags | ${ModelVersionFlag.NotEvictable}`
   );
   return { id, evictable: isEvictable(flags) };
+}
+
+export async function setWeightsLocked({
+  id,
+  locked,
+  userId,
+  isModerator,
+}: SetWeightsLockedInput & { userId: number; isModerator?: boolean }) {
+  if (!isModerator) throw throwAuthorizationError();
+  const bit = ModelVersionFlag.WeightsLocked;
+  // One statement, so the flag and its ModActivity row commit together or not at all: no lock
+  // change goes unaudited. `prior` locks the row and reads the state the change starts from.
+  const [updated] = await dbWrite.$queryRaw<{ modelId: number; flags: number }[]>(Prisma.sql`
+    WITH prior AS (
+      SELECT flags AS "priorFlags" FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
+    ), updated AS (
+      UPDATE "ModelVersion"
+      SET flags = ${locked ? Prisma.sql`flags | ${bit}` : Prisma.sql`flags & ~(${bit}::int)`}
+      FROM prior
+      WHERE id = ${id}
+      RETURNING "modelId", flags, "priorFlags"
+    ), audit AS (
+      INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
+      SELECT ${userId}::int, 'modelVersion', 'setWeightsLocked', ${id}::int,
+        jsonb_build_object('from', ("priorFlags" & ${bit}::int) <> 0, 'to', (flags & ${bit}::int) <> 0)
+      FROM updated
+    )
+    SELECT "modelId", flags FROM updated
+  `);
+  if (!updated) throw throwNotFoundError(`No model version with id ${id}`);
+  // The locked key set first: the flag is committed, and a failing version-cache bust must not leave
+  // the old set in use.
+  await bustWeightsLockedStorageKeys();
+  await bustMvCache(id, updated.modelId);
+  return { id, weightsLocked: isWeightsLocked(updated.flags) };
 }
 
 export async function setAdditionalResourceFeeWaived({
@@ -1478,12 +1565,18 @@ export async function getResourceData(
     generation = false,
     withPreview = false,
     browsingLevel,
+    site,
     acceptBoostRequired = false,
   }: {
     user?: { id?: number; isModerator?: boolean; tier?: string };
     generation?: boolean;
     withPreview?: boolean;
     browsingLevel?: number;
+    /**
+     * The host a viewer reads these names on. Without it the stored names are kept: the submit
+     * paths name resources in what they store, not to a viewer.
+     */
+    site?: ModelFaceSite;
     /** See `coverageAudience`. Each admitted-by-boost resource comes back `boostRequired`. */
     acceptBoostRequired?: boolean;
   } = {}
@@ -1495,7 +1588,7 @@ export async function getResourceData(
 
   const { next, member, boostAdmits } = await coverageAudience(user, { acceptBoostRequired });
 
-  const showSfwFace = showsSfwFace(browsingLevel);
+  let servedNames: ServedModelNames | undefined;
 
   // Spans localize the gen-path park: getResourceData does these as SEQUENTIAL
   // awaits, so wrapping each shows which prelim lookup dominates.
@@ -1553,8 +1646,11 @@ export async function getResourceData(
     // handed us — and on the cache's fail-open path one origin lookup is single-flighted and its
     // record shared by every caller that joined that window. `canGenerate` is a PER-USER decision,
     // so mutating in place applies this user's gate outcome to a concurrent user's payload.
-    const { userFlags: ownerFlags, ...ownerModel } = item.model;
-    const ownerlessModel = resolveModelFace(ownerModel, showSfwFace);
+    const { userFlags: ownerFlags, sfwName: _sfwName, ...ownerModel } = item.model;
+    const ownerlessModel = {
+      ...ownerModel,
+      name: servedNames?.models.get(ownerModel.id) ?? ownerModel.name,
+    };
     let model = ownerlessModel;
     if (!canGenerate) {
       const { sfwOnly: _sfwOnly, minor: _minor, ...rest } = ownerlessModel;
@@ -1725,7 +1821,14 @@ export async function getResourceData(
   const resources = await withSpan('gen:getResourceData:fetch', () =>
     resourceDataCache
       .fetch(uniqueIds)
-      .then((cachedResources) => {
+      .then(async (cachedResources) => {
+        // The cache is per version, so a model's served face is looked up here rather than stored in it.
+        if (site)
+          servedNames = await getServedModelNames(
+            cachedResources.map((r) => r.model.id),
+            site,
+            showsSfwFace(browsingLevel)
+          );
         const resourceById = new Map(cachedResources.map((r) => [r.id, r]));
         return args
           .map((arg) => {
@@ -1993,14 +2096,48 @@ export function prefersHashMatch(candidate: HashMatch, existing: HashMatch | und
   return candidate.fileId < existing.fileId;
 }
 
+/** The files an image's meta hashes name, with what `prefersHashMatch` ranks them by. */
+export async function readImageMetaHashMatches(hashes: string[]) {
+  return dbRead.$queryRaw<
+    Array<{
+      hash: string;
+      modelVersionId: number;
+      fileId: number;
+      versionPublished: boolean;
+      isOfficial: boolean;
+      versionDate: Date;
+      excludeFromAutoDetection: boolean;
+    }>
+  >`
+    SELECT
+      LOWER(mfh.hash::text) AS hash,
+      mf."modelVersionId",
+      mf.id AS "fileId",
+      mv.status = 'Published' AS "versionPublished",
+      COALESCE(m."isOfficial", false) AS "isOfficial",
+      COALESCE(mv."publishedAt", mv."createdAt") AS "versionDate",
+      COALESCE(mv.meta->>'excludeFromAutoDetection', '') != '' AS "excludeFromAutoDetection"
+    FROM "ModelFileHash" mfh
+    JOIN "ModelFile" mf ON mf.id = mfh."fileId"
+    JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
+    JOIN "Model" m ON m.id = mv."modelId"
+    WHERE mfh.hash IN (${Prisma.join(hashes)})
+      AND m.status NOT IN ('Deleted', 'Unpublished', 'UnpublishedViolation')
+      AND mf.type NOT IN (${Prisma.join(NON_RESOURCE_FILE_TYPES)})
+      AND NOT ${weightsLockedSql('mv')}
+  `;
+}
+
 export async function resolveImageMeta({
   input,
   user,
   browsingLevel,
+  site,
 }: {
   input: ResolveImageMetaInput;
   user?: SessionUser;
   browsingLevel?: number;
+  site: ModelFaceSite;
 }): Promise<{ resources: GenerationResourceValue[]; params: Record<string, unknown> }> {
   const metadata = input.metadata;
   const resourceInput = extractResourceInputFromMeta(metadata);
@@ -2011,35 +2148,7 @@ export async function resolveImageMeta({
   const uniqueHashes = [...new Set(hashCandidates.map((c) => c.hash))];
 
   if (uniqueHashes.length > 0) {
-    // Batch query: hash → ModelFileHash → ModelFile → ModelVersion
-    // Same JOIN chain as get_image_resources.sql lines 98-104
-    const hashResults = await dbRead.$queryRaw<
-      Array<{
-        hash: string;
-        modelVersionId: number;
-        fileId: number;
-        versionPublished: boolean;
-        isOfficial: boolean;
-        versionDate: Date;
-        excludeFromAutoDetection: boolean;
-      }>
-    >`
-      SELECT
-        LOWER(mfh.hash::text) AS hash,
-        mf."modelVersionId",
-        mf.id AS "fileId",
-        mv.status = 'Published' AS "versionPublished",
-        COALESCE(m."isOfficial", false) AS "isOfficial",
-        COALESCE(mv."publishedAt", mv."createdAt") AS "versionDate",
-        COALESCE(mv.meta->>'excludeFromAutoDetection', '') != '' AS "excludeFromAutoDetection"
-      FROM "ModelFileHash" mfh
-      JOIN "ModelFile" mf ON mf.id = mfh."fileId"
-      JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
-      JOIN "Model" m ON m.id = mv."modelId"
-      WHERE mfh.hash IN (${Prisma.join(uniqueHashes)})
-        AND m.status NOT IN ('Deleted', 'Unpublished', 'UnpublishedViolation')
-        AND mf.type NOT IN (${Prisma.join(NON_RESOURCE_FILE_TYPES)})
-    `;
+    const hashResults = await readImageMetaHashMatches(uniqueHashes);
 
     // Build a map of hash → best matching modelVersionId
     const bestByHash = new Map<string, (typeof hashResults)[0]>();
@@ -2082,7 +2191,7 @@ export async function resolveImageMeta({
   if (resolved.size > 0) {
     const versionIds = [...resolved.keys()];
     allResources = (
-      await getResourceData(versionIds, { user, withPreview: true, browsingLevel })
+      await getResourceData(versionIds, { user, withPreview: true, browsingLevel, site })
     ).map((resource) => {
       const candidate = resolved.get(resource.id);
       return asResourceValue(

@@ -40,6 +40,11 @@ function text(el: Element) {
   return (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 
+function bankableNow(el: Element) {
+  const amount = el.querySelector('[aria-label="Bankable now"]');
+  return amount ? text(amount) : null;
+}
+
 function legend(el: Element) {
   return [...el.querySelectorAll('li')].map((li) => text(li));
 }
@@ -54,20 +59,16 @@ describe('BankableBuzzMeter', () => {
     const el = render({ balance: 250_000, bankableRemaining: 180_000, capRemaining: 100_000 });
 
     expect(el.querySelector('.mantine-Progress-root')).not.toBeNull();
-    expect(legend(el)).toEqual([
-      'Bankable this month100,000',
-      'Over your cap80,000',
-      'Not bankable70,000',
-    ]);
-    expect(text(el)).toContain(
-      'You can bank up to 100,000 this month, the lower of your bankable Buzz and what is left of your cap.'
-    );
+    expect(legend(el)).toEqual(['Bankable 100,000', 'Over cap 80,000', 'Not bankable 70,000']);
+    expect(bankableNow(el)).toBe('100,000');
+    expect(text(el)).toContain('Up to what is left of your cap this month.');
   });
 
   it('leaves out segments with nothing in them', () => {
     const el = render({ balance: 90_000, bankableRemaining: 300_000, capRemaining: 400_000 });
 
-    expect(legend(el)).toEqual(['Bankable this month90,000']);
+    expect(legend(el)).toEqual(['Bankable 90,000']);
+    expect(text(el)).toContain('All of your bankable Buzz, within your cap.');
   });
 
   it('shows no bar when the creator holds no Yellow or Green Buzz', () => {
@@ -93,9 +94,9 @@ describe('BankableBuzzMeter', () => {
   it('asks for a membership, and splits by bankable only, when there is no cap', () => {
     const el = render({ balance: 100_000, bankableRemaining: 60_000, capRemaining: null });
 
-    expect(legend(el)).toEqual(['Bankable60,000', 'Not bankable40,000']);
+    expect(legend(el)).toEqual(['Bankable 60,000', 'Not bankable 40,000']);
+    expect(el.querySelector('[aria-label="Bankable now"]')).toBeNull();
     expect(text(el)).toContain('An active membership is required to bank Buzz.');
-    expect(text(el)).not.toContain('You can bank up to');
   });
 
   function sumRows(el: Element) {
@@ -134,7 +135,7 @@ describe('BankableBuzzMeter', () => {
     expect(sumRows(on).at(-1)).toBe('Bankable before your cap50,000');
   });
 
-  it('shows the shortfall still to refill when more was paid out than the sum covers', () => {
+  it('shows a shortfall as a catch-up ahead of Not bankable, which stays what the creator holds', () => {
     const el = render({
       balance: 15,
       bankableRemaining: 0,
@@ -143,10 +144,11 @@ describe('BankableBuzzMeter', () => {
       sum: { snapshot: 0, earned: 50_000, bought: 0, paid: 110, banked: 50_000, shortfall: 110 },
     });
 
-    expect(sumRows(el).at(-1)).toBe('Shortfall to refill110');
-    expect(text(el)).toMatch(
-      /Your next 110 of bankable earnings refill this before any Buzz becomes bankable\./
-    );
+    expect(bankableNow(el)).toBe('0');
+    expect(legend(el)).toEqual(['Catch-up −110', 'Not bankable 15']);
+    expect(text(el)).toContain('Your next 110 bankable Buzz goes to catch-up.');
+    expect(sumRows(el).at(-1)).toBe('Catch-up110');
+    expect(text(el)).toMatch(/Your next 110 of bankable earnings go to catch-up/);
   });
 
   it('shows no sum when the ledger is unavailable', () => {

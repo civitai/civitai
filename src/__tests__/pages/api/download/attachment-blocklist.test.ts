@@ -25,7 +25,10 @@ vi.mock('~/server/services/file.service', () => ({
   getFileWithPermission: mockGetFileWithPermission,
 }));
 
-vi.mock('~/utils/delivery-worker', () => ({ getDownloadUrl: mockGetDownloadUrl }));
+vi.mock('~/utils/delivery-worker', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getDownloadUrl: mockGetDownloadUrl,
+}));
 
 vi.mock('~/server/clickhouse/client', () => ({
   clickhouse: undefined,
@@ -41,6 +44,7 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
 import handler from '~/pages/api/download/attachments/[fileId]';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 // The handler reads the blocklist from the REPLICA only (`dbRead.keyValue.findUnique` in
 // the route). The old fixture aliased dbRead and dbWrite to one spy, so a read routed to
 // the primary would have satisfied it silently; binding dbRead alone makes that
@@ -75,6 +79,12 @@ function run(headers: Record<string, string>, remoteAddress?: string) {
 function blocklist(...ips: string[]) {
   mockFindUnique.mockResolvedValue({ value: ips.join(',') });
 }
+
+// No version is weights-locked unless a test says so.
+beforeEach(() => {
+  installFakeCacheRedis();
+  dbMock.dbRead.$queryRaw.mockResolvedValue([]);
+});
 
 describe('/api/download/attachments/[fileId] — IP blocklist', () => {
   beforeEach(() => {
@@ -302,5 +312,38 @@ describe('/api/download/attachments/[fileId] — user blocklist', () => {
     } finally {
       errorLog.mockRestore();
     }
+  });
+});
+
+describe('/api/download/attachments/[fileId] — a weights-locked file', () => {
+  const LOCKED = 'https://bucket.example.invalid/model/99/locked.safetensors';
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setEnv({ UNAUTHENTICATED_DOWNLOAD: true });
+    blocklist();
+    mockGetServerAuthSession.mockResolvedValue(null);
+    dbMock.dbRead.$queryRaw.mockResolvedValue([{ url: LOCKED }]);
+    mockGetDownloadUrl.mockResolvedValue({ url: 'https://example.invalid/signed' });
+  });
+  const attachment = (url: string) =>
+    mockGetFileWithPermission.mockResolvedValue({
+      id: 77,
+      url,
+      name: 'file.bin',
+      entityId: 5,
+      entityType: 'Article',
+    });
+
+  it('refuses an attachment that names a locked file, and serves any other', async () => {
+    attachment(LOCKED);
+    const locked = run({});
+    await locked.promise;
+    expect(locked.res.status).toHaveBeenCalledWith(403);
+    expect(mockGetDownloadUrl).not.toHaveBeenCalled();
+
+    attachment('https://bucket.example.invalid/files/attachment.pdf');
+    const other = run({});
+    await other.promise;
+    expect(other.res.redirect).toHaveBeenCalledWith('https://example.invalid/signed');
   });
 });

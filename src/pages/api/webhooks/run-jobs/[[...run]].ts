@@ -4,7 +4,9 @@ import { env } from '~/env/server';
 import { acquireJobLock, NOOP_LOCK, type JobLock } from '~/server/jobs/job-lock';
 import { addOnDemandRunStrategiesJob } from '~/server/jobs/add-on-demand-run-strategies';
 import { announcementDismissalCleanupJob } from '~/server/jobs/announcement-dismissal-cleanup';
+import { fillModelFileTensorSummaryJob } from '~/server/jobs/fill-model-file-tensor-summary';
 import { voidOrphanedAppealsJob } from '~/server/jobs/void-orphaned-appeals';
+import { reviewVectorPurgeJob } from '~/server/jobs/review-vector-purge';
 import {
   appealDecisionRecordsJob,
   appealTrainingCopyJob,
@@ -20,6 +22,7 @@ import { botAccountDetection } from '~/server/jobs/bot-account-detection';
 import { linkedAccountReview } from '~/server/jobs/linked-account-review';
 import { relabelBuildBatchJob } from '~/server/jobs/relabel-build-batch';
 import { caseTickJob } from '~/server/jobs/case-tick';
+import { v3LabHashPurgeJob } from '~/server/jobs/v3-lab-hash-purge';
 import { feedbackHqSyncJob } from '~/server/jobs/feedback-hq-sync';
 import { pushSubscriptionCleanupJob } from '~/server/jobs/push-subscription-cleanup';
 import { reactionWithdrawalDetection } from '~/server/jobs/reaction-withdrawal-detection';
@@ -47,6 +50,10 @@ import { reconcileCollectionCollaboration } from '~/server/jobs/reconcile-collec
 import { contestCollectionVimeoUpload } from '~/server/jobs/collection-contest-vimeo-upload';
 import { contestCollectionYoutubeUpload } from '~/server/jobs/collection-contest-youtube-upload';
 import { collectionAiReview } from '~/server/jobs/collection-ai-review';
+import {
+  refundMinorReviewFeesCatchUpJob,
+  refundMinorReviewFeesJob,
+} from '~/server/jobs/refund-minor-review-fees';
 import { collectionGameProcessing } from '~/server/jobs/collection-game-processing';
 import { updateCollectionItemRandomId } from '~/server/jobs/collection-item-random-id';
 import { checkImageExistence } from '~/server/jobs/confirm-image-existence';
@@ -95,8 +102,13 @@ import { updateCreatorResourceCompensation } from '~/server/jobs/deliver-creator
 import { settleBlockAuthorFeesJob } from '~/server/jobs/settle-block-author-fees';
 import {
   reconcileRunnerAttemptsJob,
+  recipeRunnerLoopJob,
   sweepRunnerAttemptsJob,
 } from '~/server/jobs/recipe-runner-ledger';
+import {
+  reconcileDelegateAttemptsJob,
+  sweepDelegateAttemptsJob,
+} from '~/server/jobs/block-delegate-ledger';
 import { deliverLeaderboardCosmetics } from '~/server/jobs/deliver-leaderboard-cosmetics';
 import { deliverPurchasedCosmetics } from '~/server/jobs/deliver-purchased-cosmetics';
 import { dummyJob } from '~/server/jobs/dummy-job';
@@ -113,6 +125,7 @@ import { treeFarmBoardsJob } from '~/server/jobs/tree-farm-boards';
 import { handleAuctions } from '~/server/jobs/handle-auctions';
 // import { refreshImageGenerationCoverage } from '~/server/jobs/refresh-image-generation-coverage';
 import { cdnAccessReconcile, cdnAccessSync } from '~/server/jobs/cdn-access-sync';
+import { siteStatusPoll } from '~/server/jobs/site-status-poll';
 import {
   featurePagesMirror,
   featurePagesReconcile,
@@ -120,6 +133,8 @@ import {
 } from '~/server/jobs/feature-pages-mirror';
 import { missedNotificationDigest } from '~/server/jobs/missed-notification-digest';
 import { idempotencyKeyPurge } from '~/server/jobs/idempotency-key-purge';
+import { searchUploadAlertPurge } from '~/server/jobs/search-upload-alert-purge';
+import { searchUploadNoSourceSweep } from '~/server/jobs/search-upload-no-source-sweep';
 import { ingestImages, removeBlockedImages } from '~/server/jobs/image-ingestion';
 import { imagesCreatedEvents } from '~/server/jobs/images-created-events';
 import type { Job } from '~/server/jobs/job';
@@ -152,6 +167,7 @@ import { storageUsageMediaJob, storageUsageNightlyJob } from '~/server/jobs/stor
 import { processRewards, rewardsDailyReset } from '~/server/jobs/process-rewards';
 import { processScheduledPublishing } from '~/server/jobs/process-scheduled-publishing';
 import { knightsPublishSampling } from '~/server/jobs/knights-publish-sampling';
+import { knightsRestrictedReviewDrip } from '~/server/jobs/knights-restricted-review-drip';
 import { processVaultItems } from '~/server/jobs/process-vault-items';
 import { auditWildcardSetCategoriesJob } from '~/server/jobs/audit-wildcard-set-categories';
 import { clickhouseRefreshJobs } from '~/server/jobs/clickhouse-refresh-monitor';
@@ -173,6 +189,11 @@ import { resetToDraftWithoutRequirements } from '~/server/jobs/reset-to-draft-wi
 import { resourceGenerationAvailability } from '~/server/jobs/resource-generation-availability';
 import { minorHashSweep } from '~/server/jobs/minor-hash-sweep';
 import { csamBlocklistSelfHeal } from '~/server/jobs/csam-blocklist-self-heal';
+import { pushGatedBaseModelsJob } from '~/server/jobs/push-gated-base-models';
+import {
+  csamReportListingDiffHeartbeatJob,
+  csamReportListingDiffJob,
+} from '~/server/jobs/csam-report-listing-diff';
 import { poiHashSweep } from '~/server/jobs/poi-hash-sweep';
 import { retroactiveHashBlocking } from '~/server/jobs/retroactive-hash-blocking';
 import { scanFilesFallbackJob } from '~/server/jobs/scan-files';
@@ -214,12 +235,14 @@ import { restoreUserImages } from '~/server/jobs/restore-user-images';
 import { expireStrikesJob, processTimedUnmutesJob } from '~/server/jobs/process-strikes';
 import { processEnqueuedComicPanelsJob } from '~/server/jobs/process-enqueued-comic-panels';
 import { treeFarmLineJob } from '~/server/jobs/tree-farm-line';
+import { treeFarmAutoHangJob } from '~/server/jobs/tree-farm-auto-hang';
 import { crucibleJobs } from '~/server/jobs/finalize-crucibles';
 import { crucibleSyncJobs } from '~/server/jobs/sync-crucible-scores';
 import { crucibleEntryAcceptedJob } from '~/server/jobs/crucible-entry-accepted';
 import { crucibleThemeReviewJob } from '~/server/jobs/crucible-theme-review';
 import { crucibleStartingImageReviewJob } from '~/server/jobs/crucible-starting-image-review';
 import { prizeAutoPayJob } from '~/server/jobs/prize-autopay';
+import { quantShareSweepJob } from '~/server/jobs/quant-share-sweep';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { createLogger } from '~/utils/logging';
 import { booleanString } from '~/utils/zod-helpers';
@@ -255,17 +278,21 @@ export const jobs: Job[] = [
   removeBlockedImages,
   cdnAccessSync,
   cdnAccessReconcile,
+  siteStatusPoll,
   featurePagesMirror,
   featurePagesSweep,
   featurePagesReconcile,
   missedNotificationDigest,
   idempotencyKeyPurge,
+  searchUploadAlertPurge,
+  searchUploadNoSourceSweep,
   removeReplacedImages,
   purgeFeedbackCaptures,
   imageStorageDeletes,
   pendingDeletes,
   processScheduledPublishing,
   knightsPublishSampling,
+  knightsRestrictedReviewDrip,
   // refreshImageGenerationCoverage,
   cleanImageResources,
   deleteOldTrainingData,
@@ -335,11 +362,15 @@ export const jobs: Job[] = [
   settleBlockAuthorFeesJob,
   reconcileRunnerAttemptsJob,
   sweepRunnerAttemptsJob,
+  reconcileDelegateAttemptsJob,
+  sweepDelegateAttemptsJob,
+  recipeRunnerLoopJob,
   confirmMutes,
   botAccountDetection,
   linkedAccountReview,
   relabelBuildBatchJob,
   caseTickJob,
+  v3LabHashPurgeJob,
   feedbackHqSyncJob,
   reactionWithdrawalDetection,
   bluePaidAccessDetection,
@@ -364,6 +395,8 @@ export const jobs: Job[] = [
   sweepAppAssistantTracesJob,
   checkImageExistence,
   collectionAiReview,
+  refundMinorReviewFeesJob,
+  refundMinorReviewFeesCatchUpJob,
   collectionGameProcessing,
   sendCollectionNotifications,
   checkProcessingResourceTrainingV2,
@@ -381,6 +414,9 @@ export const jobs: Job[] = [
   minorHashSweep,
   poiHashSweep,
   csamBlocklistSelfHeal,
+  pushGatedBaseModelsJob,
+  csamReportListingDiffJob,
+  csamReportListingDiffHeartbeatJob,
   ...creatorProgramJobs,
   handleAuctions,
   refreshAuctionCache,
@@ -416,10 +452,13 @@ export const jobs: Job[] = [
   watchOpenNowpaymentsJob,
   processEnqueuedComicPanelsJob,
   treeFarmLineJob,
+  treeFarmAutoHangJob,
   auditRemixSourcesJob,
   dedupeOfficialUploadsJob,
   announcementDismissalCleanupJob,
+  fillModelFileTensorSummaryJob,
   voidOrphanedAppealsJob,
+  reviewVectorPurgeJob,
   appealDecisionRecordsJob,
   appealTrainingCopyJob,
   scanLabelCopyJob,
@@ -434,6 +473,7 @@ export const jobs: Job[] = [
   crucibleThemeReviewJob,
   crucibleStartingImageReviewJob,
   prizeAutoPayJob,
+  quantShareSweepJob,
   pushSubscriptionCleanupJob,
 ];
 

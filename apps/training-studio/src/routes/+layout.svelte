@@ -35,6 +35,9 @@
       // svelte-ignore state_referenced_locally — the session user's tier is fixed for the page's life
       isPaidMember: data.isPaidMember,
       // eslint-disable-next-line svelte/no-unused-svelte-ignore -- eslint-plugin-svelte 2 can't see <script> ignores
+      // svelte-ignore state_referenced_locally — fixed for the session
+      devPreview: data.devPreview,
+      // eslint-disable-next-line svelte/no-unused-svelte-ignore -- eslint-plugin-svelte 2 can't see <script> ignores
       // svelte-ignore state_referenced_locally — civitaiUrl is env-derived, constant for the session
       pricingUrl: `${data.civitaiUrl}/pricing`,
       // The main app redirects this to the ticket portal (next.config.mjs).

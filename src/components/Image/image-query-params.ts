@@ -8,7 +8,8 @@ import { booleanString, numericString, numericStringArray } from '~/utils/zod-he
 
 // React-free so a server module can read a page's query exactly as the page does.
 
-const imageSections = ['images', 'reactions'] as const;
+// The owner's own media is named after its tab; anything but `reactions` shows it.
+const imageSections = ['images', 'videos', 'songs', 'reactions'] as const;
 export type ImageSections = (typeof imageSections)[number];
 
 // output is input to getInfiniteImagesSchema

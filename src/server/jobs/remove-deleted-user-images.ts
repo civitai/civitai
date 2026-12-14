@@ -8,11 +8,7 @@ import { csamBlockedSql } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
-import {
-  deleteImages,
-  invalidateManyImageExistence,
-  queueImageSearchIndexUpdate,
-} from '~/server/services/image.service';
+import { deleteImages, queueImageSearchIndexUpdate } from '~/server/services/image.service';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
 import { ACCOUNT_DELETION_DRAIN } from '~/server/services/account-deletion-images';
 import { bustCachesForPosts } from '~/server/services/post.service';
@@ -228,10 +224,7 @@ async function propagateBlock(touched: TouchedImage[]) {
 
   // First: it never throws, and the steps after it can.
   await evictHomeBlocksForImages({ imageIds: ids });
-  await Promise.all([
-    queueImageSearchIndexUpdate({ ids, action: SearchIndexUpdateQueueAction.Delete }),
-    invalidateManyImageExistence(ids),
-  ]);
+  await queueImageSearchIndexUpdate({ ids, action: SearchIndexUpdateQueueAction.Delete });
   if (postIds.length) await bustCachesForPosts(postIds);
 }
 

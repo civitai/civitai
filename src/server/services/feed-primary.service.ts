@@ -1,4 +1,6 @@
 import { env } from '~/env/server';
+import { ImageSort } from '~/server/common/enums';
+import { HOT_FEED_SORT, parseFeedCursor } from '~/server/common/feed-cursor';
 import { logToAxiom } from '~/server/logging/client';
 import { registerCounterWithLabels, registerHistogram } from '~/server/prom/client';
 import {
@@ -127,6 +129,8 @@ export type FeedPrimaryPage<T> = {
   route?: string;
   /** The feed failed and this is the pod's last good copy of the page (feed-primary-degrade). */
   stale?: true;
+  /** Set when the feed refused Hot and this page is Most Reactions in its place. */
+  servedSort?: ImageSort.MostReactions;
 };
 export type FeedPrimaryResult<T> =
   | { ok: true; page: FeedPrimaryPage<T> }
@@ -226,7 +230,49 @@ export function feedHydrateQuery<
   return { ...rest, ids, limit: ids.length, period: 'AllTime', throwOnStatementTimeout: true };
 }
 
+/** What a refused Hot request was scoped to: a counter label, so keep it a fixed set. */
+function hotRequestShape(input: CapturableSearchInput) {
+  if (input.hubId) return 'hub';
+  if (input.followed) return 'followed';
+  if (input.newCreators) return 'newCreators';
+  if (Array.isArray(input.ids) && input.ids.length) return 'ids';
+  if (input.postId || input.postIds?.length) return 'post';
+  if (input.modelVersionId || input.modelId) return 'version';
+  if (input.userId) return 'creator';
+  if (input.tags?.length) return 'tag';
+  if (input.tools?.length || input.techniques?.length) return 'tool';
+  if (input.baseModels?.length) return 'baseModel';
+  if (input.types?.length === 1) return String(input.types[0]);
+  return 'home';
+}
+
+/**
+ * The re-ask keeps a sortless feed cursor: that is the scroll an earlier re-ask started, and
+ * restarting it would serve its first page on every load.
+ */
 export async function serveFromFeed<T extends { id: number }>(
+  input: CapturableSearchInput,
+  deps: FeedPrimaryDeps<T>
+): Promise<FeedPrimaryResult<T>> {
+  const first = await serveFromFeedOnce(input, deps);
+  if (first.ok || input.sort !== ImageSort.Hot || !/^status:4\d\d$/.test(first.reason))
+    return first;
+  countFeedPrimary('reasked', `hot-refused:${hotRequestShape(input)}`, deps.route);
+  const continues = parseFeedCursor(input.cursor) !== undefined;
+  const second = await serveFromFeedOnce(
+    {
+      ...input,
+      sort: ImageSort.MostReactions,
+      cursor: continues ? input.cursor : undefined,
+      offset: undefined,
+    },
+    deps
+  );
+  if (!second.ok) return second;
+  return { ok: true, page: { ...second.page, servedSort: ImageSort.MostReactions } };
+}
+
+async function serveFromFeedOnce<T extends { id: number }>(
   input: CapturableSearchInput,
   deps: FeedPrimaryDeps<T>
 ): Promise<FeedPrimaryResult<T>> {
@@ -317,9 +363,10 @@ export async function serveFromFeed<T extends { id: number }>(
     count('error', 'hub:route');
     return { ok: false, reason: 'hub:route' };
   }
-  const nextCursor = answer.nextCursor ? encodeFeedCursor(answer.nextCursor) : undefined;
+  const sentSort = new URLSearchParams(mapping.query).get('sort') ?? undefined;
+  const nextCursor = answer.nextCursor ? encodeFeedCursor(answer.nextCursor, sentSort) : undefined;
   const served = (data: T[]): FeedPrimaryResult<T> => {
-    if (!stale) count('served');
+    if (!stale) count('served', sentSort === HOT_FEED_SORT ? HOT_FEED_SORT : '');
     const page: FeedPrimaryPage<T> = { data, nextCursor, feedMs: answer.ms, route: answer.route };
     return { ok: true, page: stale ? { ...page, stale: true } : page };
   };

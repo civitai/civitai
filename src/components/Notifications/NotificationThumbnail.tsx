@@ -1,7 +1,9 @@
+import { SongCardArt } from '~/components/Cards/SongCardArt';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import type { NotificationThumbnailImage } from '~/components/Notifications/notification-thumbnails';
+import { MediaType } from '~/shared/utils/prisma/enums';
 
 /**
  * Hidden preferences decide whether the viewer may see this image at all, and
@@ -23,7 +25,15 @@ export function NotificationThumbnail({ image }: { image: NotificationThumbnailI
     <div className="relative size-12 shrink-0 overflow-hidden rounded-md">
       <ImageGuard2 image={image} explain={false}>
         {(safe) =>
-          safe ? (
+          image.type === MediaType.audio ? (
+            <SongCardArt
+              songId={image.id}
+              showCover={safe}
+              width={48}
+              iconSize={20}
+              className="size-full"
+            />
+          ) : safe ? (
             <EdgeMedia
               src={image.url}
               type={image.type}

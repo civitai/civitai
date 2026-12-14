@@ -820,6 +820,13 @@ export const playgroundGenerateContentSchema = z.object({
   aiModel: z.string().min(1).optional(),
 });
 
+/** OpenRouter provider routing pin; `dataCollection: 'deny'` excludes hosts that may log or train on prompts. */
+export const openRouterProviderPinSchema = z.object({
+  order: z.array(z.string()).min(1),
+  allowFallbacks: z.boolean(),
+  dataCollection: z.enum(['deny', 'allow']),
+});
+
 // Playground: Review an image
 export type PlaygroundReviewImageInput = z.infer<typeof playgroundReviewImageSchema>;
 export const playgroundReviewImageSchema = z.object({
@@ -836,6 +843,7 @@ export const playgroundReviewImageSchema = z.object({
     .optional(),
   reviewTemplate: z.string().optional(),
   aiModel: z.string().min(1).optional(),
+  provider: openRouterProviderPinSchema.optional(),
   judgingCategories: challengeJudgingCategoriesInputSchema.optional(),
   nsfw: z.boolean().optional(),
 });

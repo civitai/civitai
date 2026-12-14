@@ -1,4 +1,5 @@
 import { SONGS_SEARCH_INDEX } from '~/server/common/constants';
+import { dbRead } from '~/server/db/client';
 import { searchClient, withMeili } from '~/server/meilisearch/client';
 import type { SearchSongsInput } from '~/server/schema/song-search.schema';
 import { ownerViewerId } from '~/server/auth/full-user-credential';
@@ -17,6 +18,7 @@ import {
   type CandidateSource,
 } from '~/server/services/semantic-search-client';
 import type { SessionUser } from '~/types/session';
+import type { PlayerSongCover } from '~/server/services/post.service';
 
 /** The image feed's period bound (`date_trunc('day', now()) - interval '1 <period>'`). */
 function periodStart(period: Exclude<MetricTimeframe, 'AllTime'>) {
@@ -38,6 +40,29 @@ const TEXT_HEAD = 100;
 const BLEND_DEPTH = 500;
 
 const searchServiceSongs = searchServiceSource('songs');
+
+type SongDocument = {
+  id: number;
+  title: string | null;
+  user: { id: number; username: string | null };
+  duration: number | null;
+  nsfwLevel: number;
+  tagIds: number[];
+};
+const SONG_HIT_ATTRIBUTES: (keyof SongDocument)[] = [
+  'id',
+  'title',
+  'user',
+  'duration',
+  'nsfwLevel',
+  'tagIds',
+];
+
+export type SongSearchHit = SongDocument & {
+  poi: boolean;
+  minor: boolean;
+  cover?: Omit<PlayerSongCover, 'songId'>;
+};
 
 /**
  * Semantic matches for a relevance search, through the query guard every semantic search runs:
@@ -105,7 +130,8 @@ async function semanticSongIds({
 /**
  * Song ids matching a text search, in rank order. Per viewer: without the `music` flag (and not a
  * moderator) only the viewer's own songs, and nothing signed out. Ids only, narrowed to the songs
- * the viewer may open; the client hydrates them through the image feed, as Rising does.
+ * the viewer may open; the client hydrates them through the image feed, as Rising does. `textOnly`
+ * also returns those songs as `hits`, with their player covers, for the search bar.
  */
 export async function searchSongs({
   input,
@@ -117,6 +143,8 @@ export async function searchSongs({
   track,
   semanticSource = searchServiceSongs,
   semanticPrelude = semanticSearchPrelude,
+  textOnly = false,
+  songCovers,
 }: {
   input: SearchSongsInput;
   features: { music?: boolean; songSemanticSearch?: boolean };
@@ -128,7 +156,10 @@ export async function searchSongs({
   track?: QueryTracker;
   semanticSource?: CandidateSource;
   semanticPrelude?: typeof semanticSearchPrelude;
-}): Promise<{ ids: number[]; nextCursor?: number }> {
+  textOnly?: boolean;
+  /** `getSongCoversForPlayer` for this request; it throws without the `music` flag. */
+  songCovers?: (ids: number[]) => Promise<PlayerSongCover[]>;
+}): Promise<{ ids: number[]; nextCursor?: number; hits?: SongSearchHit[] }> {
   const isModerator = !!user?.isModerator;
   const ownerId = ownerViewerId(user?.id, ownerView);
   const music = !!features.music || isModerator;
@@ -153,7 +184,13 @@ export async function searchSongs({
   // matches, as model search does. The head comes from the songs text index, not the vectors'
   // search_text, because it also matches creator and genre with typo tolerance. Only for `music`
   // viewers; an owner-only search stays textual.
-  if (input.sort === 'relevance' && input.query && music && features.songSemanticSearch) {
+  if (
+    !textOnly &&
+    input.sort === 'relevance' &&
+    input.query &&
+    music &&
+    features.songSemanticSearch
+  ) {
     if (offset >= BLEND_DEPTH) return { ids: [] };
     const end = offset + input.limit + 1;
     const text = await withMeili('search', () =>
@@ -187,15 +224,48 @@ export async function searchSongs({
   }
 
   const result = await withMeili('search', () =>
-    client.index(SONGS_SEARCH_INDEX).search<{ id: number }>(input.query, {
+    client.index(SONGS_SEARCH_INDEX).search<SongDocument>(input.query, {
       offset,
       limit: input.limit + 1,
       filter,
       sort: SORTS[input.sort === 'relevance' && !input.query ? 'newest' : input.sort],
-      attributesToRetrieve: ['id'],
+      attributesToRetrieve: textOnly ? SONG_HIT_ATTRIBUTES : ['id'],
     })
   );
-  return visiblePage(result.hits.map((hit) => hit.id));
+  const page = await visiblePage(result.hits.map((hit) => hit.id));
+  if (!textOnly) return page;
+
+  if (!page.ids.length) return { ...page, hits: [] };
+  const [playerCovers, flagRows] = await Promise.all([
+    features.music && songCovers ? songCovers(page.ids) : [],
+    // The index carries neither flag, and its level can trail a re-rate until the next sync.
+    dbRead.image.findMany({
+      where: { id: { in: page.ids } },
+      select: { id: true, poi: true, minor: true, nsfwLevel: true },
+    }),
+  ]);
+  const covers = new Map(playerCovers.map(({ songId, ...cover }) => [songId, cover]));
+  const flags = new Map(flagRows.map((row) => [row.id, row]));
+  const documents = new Map(result.hits.map((hit) => [hit.id, hit]));
+  const ids = page.ids.filter((id) => {
+    const level = flags.get(id)?.nsfwLevel;
+    return level !== undefined && levels.includes(level);
+  });
+  const hits = ids.map((id): SongSearchHit => {
+    const { title, user, duration, tagIds } = documents.get(id) as SongDocument;
+    return {
+      id,
+      title,
+      user,
+      duration,
+      nsfwLevel: flags.get(id)?.nsfwLevel as number,
+      tagIds,
+      poi: !!flags.get(id)?.poi,
+      minor: !!flags.get(id)?.minor,
+      cover: covers.get(id),
+    };
+  });
+  return { ...page, ids, hits };
 
   /** `hits` is one page plus one: the extra only says whether another page follows. */
   async function visiblePage(hits: number[]) {

@@ -14,6 +14,6 @@ END;
 $$ LANGUAGE plpgsql;
 ---
 CREATE OR REPLACE TRIGGER trigger_update_version_availability
-AFTER UPDATE OF availability ON "Model"
+BEFORE UPDATE OF availability ON "Model"
 FOR EACH ROW
 EXECUTE FUNCTION update_version_availability();

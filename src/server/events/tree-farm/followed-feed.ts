@@ -1,0 +1,19 @@
+import { Prisma } from '@prisma/client';
+import { constants } from '~/server/common/constants';
+
+/**
+ * The Followed feed's filter against shipped trees, or undefined when the viewer does not follow
+ * CivitaiOfficial. Every shipped tree is a CivitaiOfficial post, and following that account is not
+ * asking for every tree; trees stay on the images feed, Fresh Trees and the event page. `image`
+ * filters rows aliased `i` (Image), `post` rows aliased `p` (Post).
+ */
+export function followedFeedTreeExclusion(
+  follows: number[],
+  feed: 'image' | 'post'
+): Prisma.Sql | undefined {
+  const official = constants.system.officialUserId;
+  if (!follows.includes(official)) return undefined;
+  return feed === 'image'
+    ? Prisma.sql`(i."userId" <> ${official} OR NOT EXISTS (SELECT 1 FROM "EventTree" et WHERE et."imageId" = i.id))`
+    : Prisma.sql`(p."userId" <> ${official} OR NOT EXISTS (SELECT 1 FROM "EventTree" et WHERE et."postId" = p.id))`;
+}

@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   isCanonicalShellPath,
+  MODEL_SHELL_PAGE_PATH,
+  SHELL_CANONICAL_ROUTES,
   SHELL_ORIGINAL_URL_HEADER,
   shellBounceLocation,
+  shellColorScheme,
   shellOriginalUrl,
 } from '~/server/shell/shell-canonical';
+import { SHELL_ROUTES } from '~/server/shell/shell-mode';
 
 /**
  * The original-URL header a canonical shell request carries, and where a declined one is sent.
@@ -114,5 +118,70 @@ describe('isCanonicalShellPath', () => {
     ['/_next/data/build/images/shell.json', false],
   ])('%s → %s', (url, expected) => {
     expect(isCanonicalShellPath('images', url)).toBe(expected);
+  });
+});
+
+/** The model page's canonical path, `/models/shell`: originals are an id plus one slug segment. */
+describe('the models canonical path', () => {
+  it.each([
+    '/models/1/a',
+    '/models/123/lantern-glow',
+    '/models/123/lantern-glow?modelVersionId=9',
+    '/models/123/lantern-glow?',
+  ])('accepts %s', (value) => {
+    expect(shellOriginalUrl('models', value)).toBe(value);
+  });
+
+  it.each([
+    '/models/123',
+    '/models/123?modelVersionId=9',
+    '/models/123/',
+    '/models/123/a/b',
+    '/models/123/Lantern',
+    '/models/123/lantern%20glow',
+    '/models/shell',
+    '/models/shell/x',
+    '/images/123',
+    'https://evil.example/models/1/a',
+    '//evil.example/models/1/a',
+  ])('rejects %s', (value) => {
+    expect(shellOriginalUrl('models', value)).toBeNull();
+  });
+
+  it('the shell eligibility and the accepted originals are ONE pattern', () => {
+    expect(SHELL_CANONICAL_ROUTES.models.originalPath).toBe(MODEL_SHELL_PAGE_PATH);
+    expect(SHELL_ROUTES['/models/[id]/[[...slug]]'].pagePath).toBe(MODEL_SHELL_PAGE_PATH);
+  });
+
+  it('bounces to the original URL with civ-shell=0, or to /models', () => {
+    const bounceModels = (value?: string) =>
+      shellBounceLocation('models', {
+        headers: value === undefined ? {} : { [SHELL_ORIGINAL_URL_HEADER]: value },
+      } as never);
+    expect(bounceModels('/models/123/lantern-glow?modelVersionId=9')).toBe(
+      '/models/123/lantern-glow?modelVersionId=9&civ-shell=0'
+    );
+    expect(bounceModels('/models/123')).toBe('/models');
+    expect(bounceModels(undefined)).toBe('/models');
+  });
+
+  it('is on /models/shell, which is not a model page', () => {
+    expect(isCanonicalShellPath('models', '/models/shell?cs=dark')).toBe(true);
+    expect(isCanonicalShellPath('models', '/models/123/lantern-glow')).toBe(false);
+  });
+});
+
+describe('shellColorScheme', () => {
+  it.each<[unknown, string]>([
+    ['light', 'light'],
+    ['dark', 'dark'],
+    ['auto', 'auto'],
+    [undefined, 'dark'],
+    ['', 'dark'],
+    ['Light', 'dark'],
+    ['purple', 'dark'],
+    [['light'], 'dark'],
+  ])('%j -> %s', (value, expected) => {
+    expect(shellColorScheme(value)).toBe(expected);
   });
 });

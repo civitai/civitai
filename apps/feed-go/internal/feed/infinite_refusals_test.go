@@ -101,7 +101,8 @@ func TestServeInfiniteUsernameMiss(t *testing.T) {
 func TestSortOutsideSchema(t *testing.T) {
 	for input, outside := range map[string]bool{
 		`{"sort":"Most%20Reactions"}`: true,
-		`{"sort":"Hot"}`:              true,
+		`{"sort":"Nope"}`:             true,
+		`{"sort":"Hot"}`:              false, // declared ahead of the app's enum: Node answers it
 		`{"sort":5}`:                  true,
 		`{"sort":["Newest"]}`:         true,
 		`{"sort":"Random"}`:           false,

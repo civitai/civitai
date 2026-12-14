@@ -2,8 +2,8 @@ import type { SeamlessLoopEngine } from '~/components/EdgeMedia/seamless-loop/se
 
 /**
  * The player as a media element, for the code that drives today's `<video>`: `EdgeVideo`'s
- * controls, play effect and resume store, and the sticker clock. It reads and sets the engine's
- * state; `element` is the canvas it draws on, for observers that need a node.
+ * controls, play effect and resume store, the sticker clock, and `claimPlayback`. It reads and
+ * sets the engine's state; `element` is the canvas it draws on, for observers that need a node.
  */
 export class SeamlessVideoHandle extends EventTarget {
   engine: SeamlessLoopEngine | null = null;
@@ -18,6 +18,10 @@ export class SeamlessVideoHandle extends EventTarget {
 
   get paused() {
     return this.engine?.paused ?? true;
+  }
+
+  get isConnected() {
+    return this.element.isConnected;
   }
 
   play(): Promise<void> {

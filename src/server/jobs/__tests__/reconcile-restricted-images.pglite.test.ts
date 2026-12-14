@@ -1,8 +1,8 @@
 import { PGlite } from '@electric-sql/pglite';
-import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { logToAxiom } from '~/server/logging/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
 /**
  * The job's chunk statement, run against PGlite: it counts only the rows it actually updated, and
@@ -46,19 +46,7 @@ beforeAll(async () => {
       (4, ${RESTRICTED_VERSION}), (5, ${OTHER_VERSION}),
       (99, ${RESTRICTED_VERSION}); -- names an image that no longer exists
   `);
-  // Integers typed as Prisma sends them: untyped, `"modelVersionId" IN ($1)` compares int to text.
-  const INT4_OID = 23;
-  dbMock.dbWrite.$queryRaw.mockImplementation((async (
-    strings: TemplateStringsArray | Prisma.Sql,
-    ...values: unknown[]
-  ) => {
-    const { Prisma: P } = await import('@prisma/client');
-    const sql = Array.isArray(strings)
-      ? P.sql(strings as TemplateStringsArray, ...values)
-      : (strings as Prisma.Sql);
-    const paramTypes = sql.values.map((v) => (Number.isInteger(v) ? INT4_OID : 0));
-    return (await db.query(sql.text, sql.values, { paramTypes })).rows;
-  }) as never);
+  dbMock.dbWrite.$queryRaw.mockImplementation(pgliteRaw(db, { intParams: true }).queryRaw as never);
 });
 afterAll(() => db.close());
 

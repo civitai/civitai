@@ -59,6 +59,12 @@ const SYSTEM_TAG_2 = 8;
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
 
+/** The entry upsert's call: the only raw dbWrite query that inserts into CollectionItem. */
+const upsertCall = () =>
+  mockDbWrite.$queryRaw.mock.calls.find((call) =>
+    (call[0] as string[]).join('').includes('INSERT INTO "CollectionItem"')
+  );
+
 const collectionRow = (metadata: Record<string, unknown> = {}) => ({
   id: COLLECTION_ID,
   name: 'Tagged collection',
@@ -102,8 +108,6 @@ beforeEach(() => {
       collaborationDisabledAt: null,
     },
   ]);
-  mockDbWrite.$executeRaw.mockReturnValue('insert' as never);
-  mockDbWrite.$transaction.mockResolvedValue([]);
 });
 
 const resave = (userId: number, tagId: number | undefined, isModerator?: boolean) =>
@@ -120,7 +124,7 @@ const resave = (userId: number, tagId: number | undefined, isModerator?: boolean
 
 /** The tag the upsert writes for the entry. */
 const writtenTag = () => {
-  const [, ...values] = mockDbWrite.$executeRaw.mock.calls[0] as unknown[];
+  const [, ...values] = upsertCall()! as unknown[];
   const json = values.find((v) => typeof v === 'string' && v.includes('"collectionId"'));
   const [row] = JSON.parse(json as string) as { tagId?: number | null }[];
   return row.tagId ?? null;
@@ -219,7 +223,7 @@ describe('a system tag on a new entry', () => {
     await expect(resave(OTHER_ID, SYSTEM_TAG)).rejects.toMatchObject({
       message: 'Provided tag is not part of this collection',
     });
-    expect(mockDbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(upsertCall()).toBeUndefined();
   });
 
   it('refuses it when the item holds that tag in another collection only', async () => {
@@ -298,7 +302,7 @@ describe('a system tag sent back for an entry that already exists', () => {
       } as never,
     });
   const writtenRows = () => {
-    const [, ...values] = mockDbWrite.$executeRaw.mock.calls[0] as unknown[];
+    const [, ...values] = upsertCall()! as unknown[];
     const json = values.find((v) => typeof v === 'string' && v.includes('"collectionId"'));
     return JSON.parse(json as string) as { collectionId: number; tagId?: number | null }[];
   };
@@ -345,7 +349,7 @@ describe('a system tag sent back for an entry that already exists', () => {
     ).rejects.toMatchObject({
       message: 'Provided tag is not part of this collection',
     });
-    expect(mockDbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(upsertCall()).toBeUndefined();
   });
 });
 
@@ -439,10 +443,7 @@ describe('the entry write itself, run on Postgres', () => {
         [COLLECTION_ID, AUTHOR_ID, 'ACCEPTED', IMAGE_ID, stored.tagId]
       );
     await resave(saverId, tagId);
-    const [strings, ...values] = mockDbWrite.$executeRaw.mock.calls[0] as [
-      TemplateStringsArray,
-      ...unknown[]
-    ];
+    const [strings, ...values] = upsertCall()! as [TemplateStringsArray, ...unknown[]];
     const query = Prisma.sql(strings, ...values);
     await pg.query(query.text, query.values as unknown[]);
     return (await pg.query<{ tagId: number | null }>('SELECT "tagId" FROM "CollectionItem"')).rows;
@@ -554,10 +555,7 @@ describe('the entry write itself, run on Postgres', () => {
         removeFromCollectionIds: [],
       } as never,
     });
-    const [strings, ...values] = mockDbWrite.$executeRaw.mock.calls[0] as [
-      TemplateStringsArray,
-      ...unknown[]
-    ];
+    const [strings, ...values] = upsertCall()! as [TemplateStringsArray, ...unknown[]];
     const sql = Prisma.sql(strings, ...values);
     await pg.query(sql.text, sql.values as unknown[]);
     const rows = (await pg.query<{ tagId: number }>('SELECT "tagId" FROM "CollectionItem"')).rows;

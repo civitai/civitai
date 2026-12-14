@@ -62,7 +62,7 @@
     goto(urlWith(page.url, { page: p === 1 ? null : p }), { keepFocus: true, noScroll: true });
   const empty = {
     core: 'The core set is empty. Add an image above, or promote one from the Fresh tab.',
-    fresh: 'No fresh images are in Trials right now. They arrive with the next harvest of moderator rulings.',
+    fresh: 'No fresh images are in Trials right now. Moderator rulings no longer add new ones.',
     'spot-check': 'Nothing is waiting for a spot-check.',
     'yes-no': 'No yes/no reference pairs yet. Add one above.',
     questions: 'No questions match these filters.',

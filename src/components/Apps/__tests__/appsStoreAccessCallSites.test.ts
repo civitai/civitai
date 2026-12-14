@@ -155,7 +155,7 @@ const STORE_GATE_SITES = [
   // page itself is runtime-gated; this ONE anchor points at a store-gated route.
   'pages/apps/activity.tsx',
   // `/apps` is the viewer's "My apps" home now; its body keeps the same store gate as its
-  // SSR resolver (`resolveAppsHomeAccess` → `resolveAppsPageAccess`).
+  // SSR resolver (`resolveAppsHomeAccess` → `resolveStorePageGate` → `resolveAppsPageAccess`).
   'pages/apps/index.tsx',
   // 🔴 THE STORE, MOVED HERE FROM `/apps`. Same page, same gate, new address.
   'pages/apps/store.tsx',

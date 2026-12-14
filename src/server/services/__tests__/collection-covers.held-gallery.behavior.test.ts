@@ -8,6 +8,7 @@ import {
   collectionItemCoversSql,
   getServableCoverCollectionIds,
 } from '~/server/services/collection-cover-visibility';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A collection's cover on a minor or SFW-only model's post is served within the model's gallery
@@ -162,6 +163,7 @@ beforeAll(async () => {
     ${serverCopyTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 
 const itemCovers = async (collectionId: number) => {

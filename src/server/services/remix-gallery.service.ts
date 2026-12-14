@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { TRPCError } from '@trpc/server';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { Availability, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { ImageSort, NsfwLevel } from '~/server/common/enums';
@@ -53,7 +54,15 @@ import {
   isPrismaUniqueViolation,
   throwAuthorizationError,
   throwBadRequestError,
+  throwNotFoundError,
 } from '~/server/utils/errorHandling';
+import type { MediaViewer } from '~/server/utils/image-media-visibility';
+import {
+  assertImageMediaVisible,
+  imageMediaVisibleColumn,
+  imageMediaVisibleFields,
+  mediaVisibleImageIds,
+} from '~/server/utils/image-media-visibility';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { onlySelectableLevels } from '~/shared/constants/browsingLevel.constants';
 import {
@@ -216,6 +225,8 @@ async function loadHostImage(hostImageId: number) {
 
 export type CreateRemixGallerySubmission = {
   placerId: number;
+  /** The request `placerId` comes from: the host must be an image it may open and see. */
+  viewer: MediaViewer;
   /** The image whose gallery is being submitted to. */
   hostImageId: number;
   /** The image being submitted into it. */
@@ -276,17 +287,29 @@ const TEAM_WAIVER_REFUSAL =
  * placed is content the submitter already owns. That is also why the free path
  * below has no unwind: there is no second write to fail after the row exists.
  */
-export async function createRemixGallerySubmission({
-  placerId,
-  hostImageId,
-  imageId,
-  expectedPrice,
-  free = false,
-  teamWaiver = false,
-  spendType,
-}: CreateRemixGallerySubmission) {
+export async function createRemixGallerySubmission(
+  {
+    placerId,
+    viewer,
+    hostImageId,
+    imageId,
+    expectedPrice,
+    free = false,
+    teamWaiver = false,
+    spendType,
+  }: CreateRemixGallerySubmission,
+  { assertHostVisible = assertImageMediaVisible } = {}
+) {
   if (hostImageId === imageId)
     throw throwBadRequestError('remix gallery: an image cannot be submitted to its own gallery');
+
+  // Before the space is read, so a host the submitter cannot open answers as a missing image
+  // rather than with its gallery settings. Its owner is refused below either way.
+  await assertHostVisible(viewer, hostImageId).catch((error: unknown) => {
+    if (error instanceof TRPCError && error.code === 'NOT_FOUND')
+      throw throwNotFoundError('remix gallery: that image no longer exists');
+    throw error;
+  });
 
   const space = await resolvePlacementSpaceFor({
     surface: SURFACE,
@@ -2133,10 +2156,16 @@ export async function getRemixSourcesForImage({
   placerId,
   domainLevels,
   viewerLevels,
+  viewer,
 }: {
   imageId: number;
   placerId: number;
-  /** Levels this domain may serve. A host above it comes back without its asset. */
+  /** The request: a source host it could not open on its page (`assertImageMediaVisible`) is left out. */
+  viewer: MediaViewer;
+  /**
+   * Levels this domain may serve. A host above it is left out, or for its owner and moderators
+   * comes back without its asset.
+   */
   domainLevels: number;
   /** The viewer's own band. Marked on the row, never filtered on. */
   viewerLevels: number;
@@ -2172,7 +2201,7 @@ export async function getRemixSourcesForImage({
   // paid submission only. That distinction is enforced below and again by the
   // mutation, which re-derives it rather than trusting this.
   const verifiedIds = new Set(image.sourceImageIds ?? []);
-  const hostIds = [
+  const candidateIds = [
     ...new Set([...verifiedIds, ...(image.remixOfId != null ? [image.remixOfId] : [])]),
   ]
     .filter((id) => id !== imageId && Number.isInteger(id))
@@ -2183,9 +2212,34 @@ export async function getRemixSourcesForImage({
     // runs once per image card in the post editor, so an unbounded array is a
     // fan-out multiplier on a per-card read.
     .slice(0, REMIX_SOURCE_LIMIT);
+  if (!candidateIds.length) return [];
+
+  // `hostIsShowable` rather than a bare select: a host under review or taken
+  // down cannot show a gallery, and offering it here would both fail on
+  // submit and disclose that state to someone who only remixed the image.
+  const hosts = await dbRead.$queryRaw<
+    (Parameters<typeof mediaVisibleImageIds>[1][number] & { url: string; showable: boolean })[]
+  >`
+    SELECT i.id, i.url, ${imageMediaVisibleFields}, ${hostIsShowable()} AS showable,
+      ${imageMediaVisibleColumn(viewer)} AS visible
+    FROM "Image" i
+    LEFT JOIN "Post" p ON p.id = i."postId"
+    WHERE i.id IN (${Prisma.join(candidateIds)})
+  `;
+  const visibleIds = await mediaVisibleImageIds(viewer, hosts);
+  const hostById = new Map(
+    hosts
+      .filter((host) => visibleIds.has(host.id))
+      .map(({ id, url, nsfwLevel, showable }) => [id, { id, url, nsfwLevel, showable }])
+  );
+  // A host the viewer could not open is left out rather than marked unavailable: its gallery's
+  // owner and price are not this viewer's to see. A deleted host has no row and stays, as
+  // `unavailable`.
+  const rowIds = new Set(hosts.map((host) => host.id));
+  const hostIds = candidateIds.filter((id) => hostById.has(id) || !rowIds.has(id));
   if (!hostIds.length) return [];
 
-  const [spaces, hosts, existing, allowance] = await Promise.all([
+  const [spaces, existing, allowance] = await Promise.all([
     // `allSettled`, not `all`: `resolvePlacementSpaceFor` THROWS when the image
     // behind a source is gone, and one rejection took the whole query with it —
     // so a single deleted source rendered the card empty, including for the
@@ -2199,14 +2253,6 @@ export async function getRemixSourcesForImage({
     ).then((results) =>
       results.map((result) => (result.status === 'fulfilled' ? result.value : null))
     ),
-    // `hostIsShowable` rather than a bare select: a host under review or taken
-    // down cannot show a gallery, and offering it here would both fail on
-    // submit and disclose that state to someone who only remixed the image.
-    dbRead.$queryRaw<{ id: number; url: string; nsfwLevel: number; showable: boolean }[]>`
-      SELECT i.id, i.url, i."nsfwLevel", ${hostIsShowable()} AS showable
-      FROM "Image" i
-      WHERE i.id IN (${Prisma.join(hostIds)})
-    `,
     dbRead.placement.findMany({
       where: {
         surface: SURFACE,
@@ -2220,7 +2266,6 @@ export async function getRemixSourcesForImage({
     getFreePlacementAllowance({ placerId }),
   ]);
 
-  const hostById = new Map(hosts.map((host) => [host.id, host]));
   const submittedByHost = new Map(existing.map((row) => [row.targetId, row.status]));
 
   const usedHere = await Promise.all(

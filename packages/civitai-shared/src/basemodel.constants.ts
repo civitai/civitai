@@ -108,12 +108,16 @@ export type SupportOverride = {
 // Other Types (unchanged from v1)
 // -----------------------------------------------------------------------------
 
+/** A sentence with links in it: plain text, or text that links to `href`. */
+export type LicenseTextPart = string | { text: string; href: string };
+
 export type LicenseRecord = {
   id: number;
   name: string;
   url?: string;
   notice?: string;
   poweredBy?: string;
+  usageTerms?: LicenseTextPart[];
   // Set only when the licence obliges us to name the model in the product's own
   // UI, and holds the exact string it demands. Distinct from `poweredBy`, which
   // several licences use for a liability disclaimer rather than an attribution.
@@ -159,6 +163,13 @@ export type MatureRestrictedSurface = 'generation' | 'models' | 'images';
 /** The upscaler used when none is picked: CivitaiOfficial's copy of Remacri, so it carries no creator fee. */
 export const DEFAULT_UPSCALER = { modelId: 3022421, versionId: 3432055 } as const;
 export const DEFAULT_UPSCALER_AIR = `urn:air:other:upscaler:civitai:${DEFAULT_UPSCALER.modelId}@${DEFAULT_UPSCALER.versionId}`;
+
+/** RelayVSR x4 (CivitaiOfficial): the standalone image upscaler's default and Hi-res Fix's upscaler. */
+export const RELAYVSR_UPSCALER = { modelId: 3076433, versionId: 3506190 } as const;
+/** The orchestrator runs RelayVSR by this name, and only on its comfy engine. */
+export const RELAYVSR_UPSCALER_MODEL = 'relayvsr';
+/** The orchestrator refuses a RelayVSR source larger than this many pixels. */
+export const RELAYVSR_MAX_SOURCE_PIXELS = 2048 * 2048;
 
 export const ECO = {
   // Root ecosystems - Image models
@@ -237,6 +248,7 @@ export const ECO = {
   Anima: 59,
   Grok: 61,
   HappyHorse: 52,
+  HappyWan: 104,
   // FLUX-3 ships as separate weight releases per modality (Video, Image, and
   // the open-weight Dev backbone later) off a shared multimodal architecture.
   // Shared architecture is not shared weights, so each gets its own ecosystem —
@@ -598,6 +610,14 @@ export const ecosystems: EcosystemRecord[] = [
     displayName: 'Wan Video 3.0',
     familyId: 5,
     sortOrder: 62,
+  },
+  {
+    // Also called Wan 4.0; Alibaba sells it as HappyWan.
+    id: ECO.HappyWan,
+    key: 'HappyWan',
+    displayName: 'HappyWan',
+    familyId: 5,
+    sortOrder: 63,
   },
 
   // PixArt Family (familyId: 6)
@@ -1304,11 +1324,17 @@ export const ecosystemSupport: EcosystemSupport[] = [
   { ecosystemId: ECO.Ernie, supportType: 'generation', modelTypes: checkpointAndLora },
   { ecosystemId: ECO.Ernie, supportType: 'training', modelTypes: loraOnly },
 
-  // Krea 2 - raw/turbo comfy variants support LoRA and community checkpoints (medium/large FAL tiers do not); LoRA training via AI-Toolkit
+  // Krea 2 - raw/turbo comfy variants support LoRA/LyCORIS and community checkpoints (medium/large FAL tiers do not); LoRA training via AI-Toolkit
   {
     ecosystemId: ECO.Krea2,
     supportType: 'generation',
-    modelTypes: [ModelType.Checkpoint, ModelType.LORA, ModelType.VAE],
+    modelTypes: [
+      ModelType.Checkpoint,
+      ModelType.LORA,
+      ModelType.LoCon,
+      ModelType.DoRA,
+      ModelType.VAE,
+    ],
   },
   { ecosystemId: ECO.Krea2, supportType: 'training', modelTypes: loraOnly },
 
@@ -1316,9 +1342,6 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // MAI - checkpoint only (Microsoft MAI Image, locked, no LoRA support)
   { ecosystemId: ECO.MAI, supportType: 'generation', modelTypes: checkpointOnly },
-
-  // Reve - checkpoint only (Reve 2.1, locked, FAL engine, no LoRA support)
-  { ecosystemId: ECO.Reve, supportType: 'generation', modelTypes: checkpointOnly },
 
   // Muse Image - checkpoint only (Meta Muse Image, locked, FAL engine, no LoRA support)
   { ecosystemId: ECO.MuseImage, supportType: 'generation', modelTypes: checkpointOnly },
@@ -1328,9 +1351,6 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // Lens - checkpoint and LORA (Civitai-internal, normal + turbo variants)
   { ecosystemId: ECO.Lens, supportType: 'generation', modelTypes: checkpointAndLora },
-
-  // Mochi - checkpoint only
-  // { ecosystemId: ECO.Mochi, supportType: 'generation', modelTypes: checkpointOnly },
 
   // Vidu - checkpoint only
   { ecosystemId: ECO.Vidu, supportType: 'generation', modelTypes: checkpointOnly },
@@ -1344,6 +1364,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
   { ecosystemId: ECO.MiniMaxH3Image, supportType: 'training', modelTypes: loraOnly },
   // Fibo 2.0 - fine-tunes and LoRAs of `dev` apply to create only; edit runs the official weights.
   { ecosystemId: ECO.Fibo2, supportType: 'generation', modelTypes: checkpointAndLora },
+  { ecosystemId: ECO.Fibo2, supportType: 'training', modelTypes: loraOnly },
 
   // Kling - checkpoint only
   { ecosystemId: ECO.Kling, supportType: 'generation', modelTypes: checkpointOnly },
@@ -1353,6 +1374,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // HappyHorse - checkpoint only
   { ecosystemId: ECO.HappyHorse, supportType: 'generation', modelTypes: checkpointOnly },
+  { ecosystemId: ECO.HappyWan, supportType: 'generation', modelTypes: checkpointOnly },
 
   // Flux.3 - checkpoint only (FLUX 3 Image, BFL via FAL, closed weights)
   { ecosystemId: ECO.Flux3, supportType: 'generation', modelTypes: checkpointOnly },
@@ -1737,13 +1759,6 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
-    ecosystemId: ECO.Mochi,
-    defaults: {
-      model: { id: 1034189 },
-      modelLocked: true,
-    },
-  },
-  {
     ecosystemId: ECO.LTXV,
     defaults: {
       model: { id: 1499827 },
@@ -1794,14 +1809,14 @@ export const ecosystemSettings: EcosystemSettings[] = [
   {
     ecosystemId: ECO.NanoBanana,
     defaults: {
-      model: { id: 2154472 },
+      model: { id: 2436219 },
       modelLocked: true,
     },
   },
   {
     ecosystemId: ECO.OpenAI,
     defaults: {
-      model: { id: 2880272 },
+      model: { id: 3311434 },
       modelLocked: true,
     },
   },
@@ -1943,6 +1958,13 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
+    ecosystemId: ECO.HappyWan,
+    defaults: {
+      model: { id: 3507254 },
+      modelLocked: true,
+    },
+  },
+  {
     ecosystemId: ECO.Other,
     defaults: {
       model: { id: DEFAULT_UPSCALER.versionId },
@@ -1980,13 +2002,6 @@ export const ecosystemSettings: EcosystemSettings[] = [
     ecosystemId: ECO.Lens,
     defaults: {
       model: { id: 2982236 },
-      modelLocked: true,
-    },
-  },
-  {
-    ecosystemId: ECO.Reve,
-    defaults: {
-      model: { id: 3133202 },
       modelLocked: true,
     },
   },
@@ -2490,6 +2505,7 @@ export const BM = {
   Ernie: 83,
   AceAudio: 84,
   HappyHorse: 85,
+  HappyWan: 124,
   Lens: 88,
   Krea2: 89,
   MAI: 90,
@@ -2557,6 +2573,15 @@ export const supportOverrides: SupportOverride[] = [
 // =============================================================================
 // Licenses (unchanged from v1)
 // =============================================================================
+
+// Relative hrefs so each domain links its own ToS; `#tos-bria-fibo` is added by rehypeTosSectionIds, not the file.
+export const fiboUsageTerms: LicenseTextPart[] = [
+  'Using FIBO 2.0 means you agree to the ',
+  { text: 'FIBO 2.0 Platform License', href: '/content/licenses/fibo-2-platform-license' },
+  ' and ',
+  { text: 'Section 8.10 of our Terms', href: '/content/tos#tos-bria-fibo' },
+  '.',
+];
 
 export const licenses: LicenseRecord[] = [
   {
@@ -2959,6 +2984,7 @@ export const licenses: LicenseRecord[] = [
     name: 'FIBO 2.0 Platform License',
     url: 'https://civitai.com/content/licenses/fibo-2-platform-license',
     poweredBy: 'Powered by Bria AI',
+    usageTerms: fiboUsageTerms,
     requiresSameLicense: true,
   },
 ];
@@ -3292,8 +3318,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Bria AI's Fibo 2.0 text-to-image and image editing model",
     type: 'image',
     ecosystemId: ECO.Fibo2,
-    // Remove at launch.
-    hidden: true,
     licenseId: 56,
     matureRestricted: ['generation', 'models', 'images'],
   },
@@ -3335,6 +3359,17 @@ export const baseModelRecords: BaseModelRecord[] = [
       "Alibaba's video generation model with synchronized audio, supporting text-to-video and image-to-video",
     type: 'video',
     ecosystemId: ECO.HappyHorse,
+    licenseId: 27,
+  },
+
+  // HappyWan
+  {
+    id: BM.HappyWan,
+    name: 'HappyWan',
+    description:
+      "Alibaba's video generation model with native audio: text, first/last frame and multi-reference to video, plus video editing and extension",
+    type: 'video',
+    ecosystemId: ECO.HappyWan,
     licenseId: 27,
   },
 
@@ -4238,7 +4273,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     type: 'audio',
     ecosystemId: ECO.YuE2,
     licenseId: 44,
-    hidden: true,
   },
 
   {
@@ -4808,7 +4842,7 @@ export function getEcosystemTurboSettings(ecosystemId: number): TurboSettings | 
  * Moderators see all base models; regular users see only non-hidden ones.
  */
 export function getActiveBaseModels(isModerator?: boolean): BaseModelRecord[] {
-  return isModerator ? baseModelRecords : baseModelRecords.filter((m) => !m.hidden);
+  return baseModelRecords.filter((m) => canUseBaseModel(m.name, isModerator));
 }
 
 /**
@@ -4821,9 +4855,13 @@ export function getGenerationBaseModelRecords(): BaseModelRecord[] {
   });
 }
 
-/** Only moderators may put a version on a hidden base model; see `getActiveBaseModels`. */
 export function isHiddenBaseModel(baseModel: string): boolean {
   return !!baseModelByName.get(baseModel)?.hidden;
+}
+
+/** Only moderators may put a version on a hidden base model; see `getActiveBaseModels`. */
+export function canUseBaseModel(baseModel: string, isModerator: boolean | undefined): boolean {
+  return !!isModerator || !isHiddenBaseModel(baseModel);
 }
 
 /** The levels a mature restriction covers. */

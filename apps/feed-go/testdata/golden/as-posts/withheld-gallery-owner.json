@@ -78,7 +78,31 @@
       },
       "packed": "3gADrGVxdWlwcGVkVG9JZM0g0ahub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
     },
-    "packed:caches:profile-pictures:v4:1001": {
+    "packed:caches:image-resources:8401": {
+      "value": {
+        "imageId": 8401,
+        "resources": [
+          {
+            "imageId": 8401,
+            "modelVersionId": 6201,
+            "strength": null,
+            "detected": true,
+            "modelId": 5003,
+            "modelName": "Golden model 5003",
+            "modelType": "Checkpoint",
+            "versionName": "v6201",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNINGpcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzSDRrm1vZGVsVmVyc2lvbklkzRg5qHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0Ti6ltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDOpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYyMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:profile-pictures:v5:1001": {
       "value": {
         "id": 8901,
         "name": null,
@@ -651,7 +675,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": null,
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6201
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1001,

@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import { dbRead } from './db';
 import { cappedText } from './html-to-text';
+import { getCurrentFiles, type ModelFile } from './model-files.service';
 import { getModel, getReports, getTags, getVersions } from './model-lookup.service';
 
 /**
@@ -35,21 +36,7 @@ export type ModelPreviewImage = {
   acceptableMinor: boolean;
 };
 
-export type ModelPreviewFile = {
-  id: number;
-  name: string;
-  /** `Model`, `Training Data`, `Pruned Model`, `Config`, … — what the file is FOR. */
-  type: string;
-  sizeKB: number;
-  /** `SafeTensor`, `PickleTensor`, `GGUF`, … from the file metadata, when the uploader gave one. */
-  format: string | null;
-  /** `Pending` / `Success` / `Danger` / `Error` — the two scanners, kept apart. */
-  pickleScan: string;
-  virusScan: string;
-  visibility: string;
-  /** Bytes deleted, row kept. */
-  purged: boolean;
-};
+export type ModelPreviewFile = ModelFile;
 
 export type ModelPreviewVersion = {
   id: number;
@@ -77,11 +64,6 @@ export type ModelPreview = {
   otherReports: { total: number; byStatus: Record<string, number> };
 };
 
-const metaString = (meta: unknown, key: string): string | null => {
-  const v = meta && typeof meta === 'object' ? (meta as Record<string, unknown>)[key] : undefined;
-  return typeof v === 'string' && v ? v : null;
-};
-
 export async function getModelPreview(
   modelId: number,
   reportId: number | null
@@ -89,7 +71,7 @@ export async function getModelPreview(
   const model = await getModel(modelId);
   if (!model) return null;
 
-  const [descriptionRow, versions, tags, reports, imageRows, fileRows] = await Promise.all([
+  const [descriptionRow, versions, tags, reports, imageRows, filesByVersion] = await Promise.all([
     dbRead.selectFrom('Model').select('description').where('id', '=', modelId).executeTakeFirst(),
     getVersions(modelId),
     getTags(modelId),
@@ -117,49 +99,12 @@ export async function getModelPreview(
       .orderBy(sql`i.index asc nulls last`)
       .limit(IMAGE_LIMIT + 1)
       .execute(),
-    // Current files only: a replaced file is history, and listing it beside its replacement reads as
-    // the version shipping both. Same filter as `getVersions`' counts.
-    dbRead
-      .selectFrom('ModelFile as mf')
-      .innerJoin('ModelVersion as mv', 'mv.id', 'mf.modelVersionId')
-      .select([
-        'mf.id',
-        'mf.modelVersionId',
-        'mf.name',
-        'mf.type',
-        'mf.sizeKB',
-        'mf.metadata',
-        'mf.pickleScanResult',
-        'mf.virusScanResult',
-        'mf.visibility',
-        'mf.dataPurged',
-      ])
-      .where('mv.modelId', '=', modelId)
-      .where('mf.replacedAt', 'is', null)
-      .orderBy('mf.id', 'asc')
-      .execute(),
+    getCurrentFiles(modelId),
   ]);
 
   const others = reports.rows.filter((r) => r.id !== reportId);
   const byStatus: Record<string, number> = {};
   for (const r of others) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
-
-  const filesByVersion = new Map<number, ModelPreviewFile[]>();
-  for (const f of fileRows) {
-    const list = filesByVersion.get(f.modelVersionId) ?? [];
-    list.push({
-      id: f.id,
-      name: f.name,
-      type: f.type,
-      sizeKB: Number(f.sizeKB ?? 0),
-      format: metaString(f.metadata, 'format'),
-      pickleScan: f.pickleScanResult,
-      virusScan: f.virusScanResult,
-      visibility: f.visibility,
-      purged: f.dataPurged,
-    });
-    filesByVersion.set(f.modelVersionId, list);
-  }
 
   return {
     id: model.id,

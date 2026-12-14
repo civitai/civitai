@@ -1,0 +1,44 @@
+{
+  "name": "no-ids",
+  "now": "2026-12-04T10:00:00.000Z",
+  "request": {
+    "host": "blue.example.test",
+    "input": "{\"json\":{\"postIds\":[],\"browsingLevel\":31}}",
+    "viewer": {
+      "id": 7001,
+      "browsingLevel": 31,
+      "showNsfw": true
+    }
+  },
+  "features": {
+    "canViewNsfw": true,
+    "isGreen": false
+  },
+  "redis": {
+    "hiddenPrefs": {
+      "key": "packed:user:7001:hidden-prefs",
+      "fields": {
+        "hidden-users-5": "kd4AAqJpZM0mSah1c2VybmFtZah1c2VyOTgwMQ==",
+        "blocked-by-users-2": "kd4AAqJpZM0mSqh1c2VybmFtZah1c2VyOTgwMg==",
+        "blocked-users-2": "kd4AAqJpZM0mS6h1c2VybmFtZah1c2VyOTgwMw=="
+      },
+      "lists": {
+        "hidden": [
+          9801
+        ],
+        "blockedBy": [
+          9802
+        ],
+        "blocked": [
+          9803
+        ]
+      }
+    }
+  },
+  "expect": {
+    "level": 31,
+    "statements": [],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{}]\"}}"
+  }
+}

@@ -1,6 +1,17 @@
-import { Alert, Anchor, Button, Chip, Pill, Text, Title } from '@mantine/core';
+import {
+  Alert,
+  Anchor,
+  Button,
+  Chip,
+  FileButton,
+  Pill,
+  Progress,
+  Text,
+  ThemeIcon,
+  Title,
+} from '@mantine/core';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { IconCloudOff } from '@tabler/icons-react';
+import { IconCloudOff, IconPhotoOff, IconUpload, IconX } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import type { ReactNode } from 'react';
 import { NextLink } from '~/components/NextLink/NextLink';
@@ -12,11 +23,33 @@ import {
   imageFeedFilterLabels,
 } from '~/components/Image/Infinite/image-feed-search';
 import useIsClient from '~/hooks/useIsClient';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 import { removeEmpty } from '~/utils/object-helpers';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { SEARCH_AS_TYPED_PARAM } from '~/components/Search/useSearchAsTyped';
 import { CorrectedQueryNote } from '~/components/Search/FeedSearchSummary';
+import type {
+  SearchUpload,
+  SearchUploadErrorKind,
+} from '~/components/Search/ImageSearchUpload/search-upload.store';
+import {
+  SEARCH_UPLOAD_ACCEPT,
+  clearSearchUpload,
+} from '~/components/Search/ImageSearchUpload/search-upload.store';
+import { startSearchWithFiles } from '~/components/Search/ImageSearchUpload/search-upload-drop';
+
+export const SEARCH_UPLOAD_REFUSED_MESSAGE = "This image can't be used for search.";
+/** Under the upload's chip, by what went wrong; `refused` has its own fixed line above. */
+export const SEARCH_UPLOAD_ERROR_MESSAGES: Record<
+  Exclude<SearchUploadErrorKind, 'refused'>,
+  string
+> = {
+  busy: 'A search is already running, or you have reached a limit. Try again shortly.',
+  expired: 'This upload has expired. Drop the image again to search with it.',
+  unavailable: 'Search by image isn’t answering right now. Try again later.',
+  'check-failed': 'We couldn’t check this image. Please try again.',
+};
 
 const isEmptyFilter = (value: unknown) =>
   value === undefined || (Array.isArray(value) && value.length === 0);
@@ -32,6 +65,9 @@ type Props = {
   failed: boolean;
   /** "More like this" from an image it can't search: told plainly, not as an outage. */
   unavailable?: boolean;
+  /** The image dropped to search with, in place of a query or `similarTo`. */
+  upload?: SearchUpload;
+  uploadError?: SearchUploadErrorKind;
   onRetry: () => void;
 };
 
@@ -43,9 +79,12 @@ export function ImageFeedSearchSummary({
   filters,
   failed,
   unavailable,
+  upload,
+  uploadError,
   onRetry,
 }: Props) {
   const currentUser = useCurrentUser();
+  const features = useFeatureFlags();
   const router = useRouter();
   // The saved feed filters load in the browser, so the server can't render their chips.
   const isClient = useIsClient();
@@ -75,8 +114,12 @@ export function ImageFeedSearchSummary({
             ...Object.fromEntries(inUrl.map((key) => [key, patch[key as keyof typeof patch]])),
             // A changed or cleared query is corrected again.
             ...('query' in patch && { [SEARCH_AS_TYPED_PARAM]: undefined }),
-            // A preference belongs to its anchor.
-            ...(('query' in patch || 'similarTo' in patch) && { prefer: undefined }),
+            // A preference and steer texts belong to their anchor.
+            ...(('query' in patch || 'similarTo' in patch) && {
+              prefer: undefined,
+              steer: undefined,
+              steerNot: undefined,
+            }),
           }),
         },
         undefined,
@@ -88,22 +131,31 @@ export function ImageFeedSearchSummary({
     if (Object.keys(inStore).length) setStoreFilters(inStore);
   };
 
-  const ignored = ignoredWhileSearching(filters);
+  const clearSearch = () => {
+    if (upload) clearSearchUpload();
+    if (query || similarTo) update({ query: undefined, similarTo: undefined });
+  };
+
+  const ignored = ignoredWhileSearching(filters, { resources: features.imageSearchResources });
 
   return (
     <div className="flex flex-col gap-2 pb-2">
-      <Title order={2} size="h3">
-        {similarTo ? (
-          <>
-            Images like{' '}
-            <Anchor component={NextLink} href={`/images/${similarTo}`} inherit>
-              this image
-            </Anchor>
-          </>
-        ) : (
-          <>Images matching &ldquo;{query}&rdquo;</>
-        )}
-      </Title>
+      {upload ? (
+        <SearchUploadHero upload={upload} error={uploadError} />
+      ) : (
+        <Title order={2} size="h3">
+          {similarTo ? (
+            <>
+              Images like{' '}
+              <Anchor component={NextLink} href={`/images/${similarTo}`} inherit>
+                this image
+              </Anchor>
+            </>
+          ) : (
+            <>Images matching &ldquo;{query}&rdquo;</>
+          )}
+        </Title>
+      )}
       <CorrectedQueryNote query={query} correctedQuery={correctedQuery} />
       {unavailable ? (
         <Alert color="gray" p="xs">
@@ -126,7 +178,7 @@ export function ImageFeedSearchSummary({
         )
       )}
       <div className="flex flex-wrap items-center gap-2">
-        {similarTo ? (
+        {upload ? null : similarTo ? (
           <>
             <Pill withRemoveButton onRemove={() => update({ similarTo: undefined })}>
               Similar to this image
@@ -190,11 +242,7 @@ export function ImageFeedSearchSummary({
             Metadata only
           </Pill>
         )}
-        <Anchor
-          component="button"
-          size="sm"
-          onClick={() => update({ query: undefined, similarTo: undefined })}
-        >
+        <Anchor component="button" size="sm" onClick={clearSearch}>
           Clear search
         </Anchor>
       </div>
@@ -208,5 +256,113 @@ export function ImageFeedSearchSummary({
         </Tooltip>
       )}
     </div>
+  );
+}
+
+/**
+ * The dropped image, large, with where its search stands. Fixed sizes: on a wide screen it keeps
+ * its size rather than growing with the page.
+ */
+export function SearchUploadHero({
+  upload,
+  error,
+}: {
+  upload: SearchUpload;
+  error?: SearchUploadErrorKind;
+}) {
+  const pending = upload.step === 'uploading' || upload.step === 'checking';
+
+  // A fixed line, never the server's text: a refusal must not give its reason. The image is not
+  // shown back either.
+  if (error === 'refused')
+    return (
+      <div className="flex max-w-xl flex-col items-center gap-2 rounded-xl border border-gray-3 bg-white p-6 text-center dark:border-dark-4 dark:bg-dark-6">
+        <ThemeIcon size={64} radius="xl" color="red" variant="light">
+          <IconPhotoOff size={32} />
+        </ThemeIcon>
+        <Title order={2} size="h4">
+          {SEARCH_UPLOAD_REFUSED_MESSAGE}
+        </Title>
+        <Text size="sm" c="dimmed">
+          Try a different image. You can still search by text in the box above.
+        </Text>
+        <div className="mt-1 flex flex-wrap justify-center gap-2">
+          <ChooseImageButton variant="filled">Choose another image</ChooseImageButton>
+          <Button size="compact-sm" variant="subtle" color="gray" onClick={clearSearchUpload}>
+            Cancel
+          </Button>
+        </div>
+      </div>
+    );
+
+  return (
+    <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+      <div className="relative size-40 shrink-0 overflow-hidden rounded-lg border border-gray-3 bg-gray-1 dark:border-dark-4 dark:bg-dark-6">
+        {/* eslint-disable-next-line @next/next/no-img-element -- a local object URL */}
+        <img src={upload.previewUrl} alt="Your image" className="size-full object-cover" />
+      </div>
+      <div className="flex min-w-0 max-w-xl flex-1 flex-col gap-1">
+        <Text size="xs" fw={600} tt="uppercase" c="blue.6" className="tracking-wide">
+          Searching by your image
+        </Text>
+        <Title order={2} size="h3">
+          {upload.step === 'uploading'
+            ? 'Uploading your image…'
+            : upload.step === 'checking'
+            ? 'Checking your image…'
+            : 'Images like your image'}
+        </Title>
+        <Text size="sm" c="dimmed">
+          {pending
+            ? 'This usually takes a few seconds.'
+            : 'Ranked by how alike they look. Your filters still apply.'}
+        </Text>
+        {pending && <Progress value={100} animated striped size="sm" className="mt-1 max-w-xs" />}
+        {error && (
+          <Alert color="yellow" p="xs" className="mt-1">
+            <Text size="sm">{SEARCH_UPLOAD_ERROR_MESSAGES[error]}</Text>
+          </Alert>
+        )}
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button
+            size="compact-sm"
+            variant="default"
+            leftSection={<IconX size={14} />}
+            onClick={clearSearchUpload}
+          >
+            Remove image
+          </Button>
+          {!pending && <ChooseImageButton variant="subtle">Replace image</ChooseImageButton>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChooseImageButton({
+  variant,
+  children,
+}: {
+  variant: 'filled' | 'subtle';
+  children: ReactNode;
+}) {
+  const userId = useCurrentUser()?.id;
+  if (!userId) return null;
+  return (
+    <FileButton
+      accept={SEARCH_UPLOAD_ACCEPT.join(',')}
+      onChange={(file) => file && startSearchWithFiles({ files: [file] }, userId)}
+    >
+      {(props) => (
+        <Button
+          {...props}
+          size="compact-sm"
+          variant={variant}
+          leftSection={<IconUpload size={14} />}
+        >
+          {children}
+        </Button>
+      )}
+    </FileButton>
   );
 }

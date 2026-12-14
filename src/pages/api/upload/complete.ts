@@ -14,6 +14,7 @@ import {
 import { logToAxiom } from '~/server/logging/client';
 import { env } from '~/env/server';
 import { UPLOAD_SCOPE } from '~/server/auth/route-scopes';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 /**
  * Timeout budget for the post-completion existence probe. The user has already waited
@@ -371,4 +372,4 @@ const upload = async (req: NextApiRequest, res: NextApiResponse) => {
   }
 };
 
-export default upload;
+export default withPreviewApiGate(upload);

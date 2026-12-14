@@ -1,3 +1,5 @@
+import { PGlite } from '@electric-sql/pglite';
+import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const pipeline = vi.hoisted(() => ({
@@ -13,7 +15,7 @@ vi.mock('~/server/services/image-scan-pipeline', async () => ({
   ...pipeline,
   extractFailedSteps: () => [],
 }));
-vi.mock('~/server/services/job-queue.service', () => ({ removeImageScanJobQueue: vi.fn() }));
+vi.mock('~/server/services/job-queue.service', () => ({ settleImageScanJobQueue: vi.fn() }));
 const lyricsScan = vi.hoisted(() => ({
   submit: vi.fn(),
   submitTitle: vi.fn(),
@@ -36,7 +38,7 @@ import {
   applySongLyricsVerdict,
   applySongScanResult,
 } from '~/server/services/audio-scan/apply-song-scan';
-import { removeImageScanJobQueue } from '~/server/services/job-queue.service';
+import { settleImageScanJobQueue } from '~/server/services/job-queue.service';
 import type { AudioScanParse } from '~/server/services/video-audio-scan.service';
 import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 
@@ -111,7 +113,11 @@ describe('a song the scan did not flag', () => {
         fixed: { nsfwLevel: NsfwLevel.PG },
       })
     );
-    expect(removeImageScanJobQueue).toHaveBeenCalledWith([7]);
+    // The caller's own outcome, whose `refused` decides park or drop.
+    expect(settleImageScanJobQueue).toHaveBeenCalledWith(
+      7,
+      await vi.mocked(pipeline.resolveScanOutcome).mock.results[0].value
+    );
     expect(pipeline.applyIngestionSideEffects).toHaveBeenCalledTimes(1);
   });
 
@@ -153,6 +159,68 @@ describe('a song with a title and no lyrics', () => {
     expect(lyricsScan.submitTitle).toHaveBeenCalledWith({ imageId: 7 });
   });
 
+  // The title scanned at the verdict is recorded on the song, so publishing it scans nothing more.
+  it('is not scanned again at publish after its title was scanned at the verdict', async () => {
+    const db = new PGlite();
+    try {
+      await db.exec(
+        `CREATE TABLE "Image" (id int PRIMARY KEY, type text NOT NULL, metadata jsonb)`
+      );
+      await db.query(`INSERT INTO "Image" VALUES (7, 'audio', '{"duration":30,"title":"Solo"}')`);
+      dbMock.dbWrite.$queryRaw.mockImplementation((async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ) => {
+        const sql = Prisma.sql(strings, ...values);
+        return (await db.query(sql.text, sql.values)).rows;
+      }) as never);
+      dbMock.dbWrite.image.findMany.mockResolvedValue([{ id: 7 }] as never);
+      const { afterPostsPublish } = await import('~/server/services/post.service');
+
+      await run(scanned(false), song({ metadata: { duration: 30, title: 'Solo' } }));
+      await afterPostsPublish([{ postId: 1, userId: 2 }]);
+
+      expect(lyricsScan.submitTitle).toHaveBeenCalledTimes(1);
+    } finally {
+      await db.close();
+    }
+  });
+
+  // A submit that throws wrote no pending scan for the retry job: the title is left for publish.
+  it('gives back its title claim when the title scan submit throws', async () => {
+    const db = new PGlite();
+    try {
+      await db.exec(
+        `CREATE TABLE "Image" (id int PRIMARY KEY, type text NOT NULL, metadata jsonb)`
+      );
+      await db.query(`INSERT INTO "Image" VALUES (7, 'audio', '{"duration":30,"title":"Solo"}')`);
+      const run_ = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const sql = Prisma.sql(strings, ...values);
+        return db.query(sql.text, sql.values);
+      };
+      dbMock.dbWrite.$queryRaw.mockImplementation(
+        (async (strings: TemplateStringsArray, ...values: unknown[]) =>
+          (await run_(strings, ...values)).rows) as never
+      );
+      dbMock.dbWrite.$executeRaw.mockImplementation(
+        (async (strings: TemplateStringsArray, ...values: unknown[]) =>
+          (await run_(strings, ...values)).affectedRows ?? 0) as never
+      );
+      lyricsScan.submitTitle.mockRejectedValue(new Error('connection reset'));
+
+      await run(scanned(false), song({ metadata: { duration: 30, title: 'Solo' } }));
+
+      await vi.waitFor(async () => {
+        const { rows } = await db.query<{ metadata: Record<string, unknown> }>(
+          `SELECT metadata FROM "Image" WHERE id = 7`
+        );
+        expect(rows[0].metadata).not.toHaveProperty('scannedTitle');
+      });
+    } finally {
+      await db.close();
+    }
+  });
+
   it('sends nothing for a song with neither, or one the scan blocked', async () => {
     await run(scanned(false));
     pipeline.resolveScanOutcome.mockResolvedValue({ ingestion: 'Blocked', blockedFor: 'tos' });
@@ -186,7 +254,7 @@ describe('a song with lyrics', () => {
     await run(scanned(false));
 
     expect(pipeline.resolveScanOutcome).not.toHaveBeenCalled();
-    expect(removeImageScanJobQueue).not.toHaveBeenCalled();
+    expect(settleImageScanJobQueue).not.toHaveBeenCalled();
     expect(lyricsScan.submit).toHaveBeenCalledWith(7);
   });
 
@@ -358,7 +426,7 @@ describe('a song whose scan did not produce a verdict', () => {
     expect(pipeline.sendIngestionSignal).toHaveBeenCalledWith(
       expect.objectContaining({ imageId: 7, ingestion: 'Error' })
     );
-    expect(removeImageScanJobQueue).not.toHaveBeenCalled();
+    expect(settleImageScanJobQueue).not.toHaveBeenCalled();
   });
 
   it('does the same when the scan found no audio in a song that has lyrics', async () => {

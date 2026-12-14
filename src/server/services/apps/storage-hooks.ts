@@ -25,7 +25,7 @@
  *      definition, so the insert is `ON CONFLICT DO NOTHING`.
  *
  * READ HOOKS (`readHook`, `kind: 'read'`) go through every step above exactly as permission hooks
- * (`hook`, `kind: 'write'`) do, under their own feature switch (`readHooks`, which ships off): the
+ * (`hook`, `kind: 'write'`) do, under their own feature switch (`readHooks`, on): the
  * same cohort, the same byte pin, the same file summary check and the same source table. A
  * collection may declare both; each is its own entry, so a write hook unchanged and a read hook
  * added is a CHANGED declaration (the read hook needs the cohort).

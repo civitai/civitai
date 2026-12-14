@@ -184,7 +184,7 @@ const list = (
   { fromId = MODEL, restricted = false, browsingLevel = 31 } = {}
 ) =>
   getAssociatedResourcesSimple(
-    { fromId, type: 'Suggested', browsingLevel },
+    { fromId, type: 'Suggested', browsingLevel, site: 'com' },
     {
       isRestricted: () => restricted,
       viewer: viewer ?? {},

@@ -10,6 +10,7 @@ import type { PoolClient } from 'pg';
 import format from 'pg-format';
 import { newNotificationSignal, type NotificationCategory } from '@civitai/notifications';
 import { notifDbWrite } from '../lib/server/clients/db';
+import { getOptedOutUserIds } from '../lib/server/create';
 import { logAxiomError, logToAxiom } from '../lib/server/clients/axiom';
 import { notificationCache, redisWithin } from '../lib/server/cache';
 import { health } from '../lib/server/health';
@@ -181,10 +182,11 @@ export const handleNormal = async (
   return retData;
 };
 
-// Exported for behavioral unit tests (fake PoolClient). Export-for-test only — logic unchanged.
+// Exported for behavioral unit tests.
 export const handleDebounce = async (
   row: PendingReturnRow,
-  client: PoolClient
+  client: PoolClient,
+  optedOut: ReadonlySet<number> = new Set()
 ): Promise<RetData[]> => {
   const { id, key, type, category, details, users, debounceSeconds, lastTriggered, nextSendAt } =
     row;
@@ -199,13 +201,18 @@ export const handleDebounce = async (
     return retData;
   }
 
-  // UPDATE-first to avoid burning a Notification.id sequence value on an existing key.
-  const updateRes = await client.query<{ id: number }>(
-    format(`UPDATE "Notification" SET "details" = %L WHERE "key" = %L RETURNING id`, details, key)
-  );
-  let respId = updateRes.rows[0]?.id;
+  const recipients = users.filter((u) => !optedOut.has(u));
 
-  if (!respId) {
+  let respId: number | undefined;
+  if (recipients.length > 0) {
+    // UPDATE-first to avoid burning a Notification.id sequence value on an existing key.
+    const updateRes = await client.query<{ id: number }>(
+      format(`UPDATE "Notification" SET "details" = %L WHERE "key" = %L RETURNING id`, details, key)
+    );
+    respId = updateRes.rows[0]?.id;
+  }
+
+  if (recipients.length > 0 && !respId) {
     const insertNotifQuery = format(
       `INSERT INTO "Notification" (type, key, category, details)
        VALUES %L ON CONFLICT ("key") DO UPDATE SET "details" = EXCLUDED."details" RETURNING id`,
@@ -224,7 +231,7 @@ export const handleDebounce = async (
   if (respId) {
     // Ascending userId, here and in the lock below: two transactions on the same recipients (a
     // claim re-taken after `tooOld` while the first still runs) then lock rows in the same order.
-    const userMappedData = [...users].sort((a, b) => a - b).map((u) => [respId, u]);
+    const userMappedData = [...recipients].sort((a, b) => a - b).map((u) => [respId, u]);
     for (const batch of chunk(userMappedData, insertBatchSize)) {
       // A recipient who still has this notification unread is already counted in the unread badge.
       // FOR UPDATE, as its own statement: it reads the latest committed row and holds it, so a
@@ -253,21 +260,36 @@ export const handleDebounce = async (
     }
   }
 
+  // Producers only ever add recipients, so the row keeps just those added since the claim: a recipient
+  // who unfollowed is not re-added by the next trigger. ARRAY[%L] because %L renders an array as a list.
   await client.query(
     format(
       `UPDATE "PendingNotification"
-       SET "claimedAt" = null, "nextSendAt" = now() + CONCAT("debounceSeconds", ' seconds')::interval
+       SET "claimedAt" = null, "nextSendAt" = now() + CONCAT("debounceSeconds", ' seconds')::interval,
+           "users" = ARRAY(SELECT unnest("users") EXCEPT SELECT unnest(ARRAY[%L]::int[]))
        WHERE id = %L`,
+      users,
       id
     )
   );
   return retData;
 };
 
-// Exported for behavioral unit tests. Export-for-test only — logic unchanged.
+// Exported for behavioral unit tests.
 export const create = async (row: PendingReturnRow): Promise<RetData[] | undefined> => {
   if (row.category === 'Other')
     logToAxiom({ type: 'warning', message: 'Missing category', data: { type: row.type } });
+
+  // Read before BEGIN so a slow main DB cannot hold a notif-DB transaction open. On failure the row stays claimed.
+  let optedOut: Set<number> | undefined;
+  if (row.debounceSeconds !== null) {
+    try {
+      optedOut = await getOptedOutUserIds(row.users, row.type);
+    } catch (e) {
+      logAxiomError(e as Error);
+      return undefined;
+    }
+  }
 
   const client = await notifDbWrite().connect();
   // pg drops its own error handler from a checked-out client — the consumer owns it. This connection is
@@ -284,7 +306,7 @@ export const create = async (row: PendingReturnRow): Promise<RetData[] | undefin
     await client.query('BEGIN');
     const ret =
       row.debounceSeconds !== null
-        ? await handleDebounce(row, client)
+        ? await handleDebounce(row, client, optedOut)
         : await handleNormal(row, client);
     await client.query('COMMIT');
     return ret;

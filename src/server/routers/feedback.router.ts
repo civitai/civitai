@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import { createFeedbackSchema, getFeedbackAreaSchema } from '~/server/schema/feedback.schema';
 import {
@@ -8,7 +9,6 @@ import {
 } from '~/server/services/feedback.service';
 import { captureFeedbackScreenshot } from '~/server/services/feedback-capture.service';
 import { fileFeedbackToHq } from '~/server/services/feedback-hq.service';
-import { FEEDBACK_RATE_LIMIT } from '~/shared/constants/feedback.constants';
 import { rateLimit } from '~/server/middleware.trpc';
 import { guardedProcedureAllowUnverifiedEmail, router } from '~/server/trpc';
 
@@ -26,13 +26,7 @@ export const feedbackRouter = router({
       return { enabled };
     }),
   create: guardedProcedureAllowUnverifiedEmail
-    .use(
-      rateLimit({
-        limit: FEEDBACK_RATE_LIMIT.max,
-        period: FEEDBACK_RATE_LIMIT.periodSeconds,
-        errorMessage: 'You have submitted a lot of feedback — give it a little while.',
-      })
-    )
+    .use(rateLimit(usageLimits('feedback.hourly')))
     .input(createFeedbackSchema)
     .mutation(async ({ input, ctx }) => {
       const enabled = await isFeedbackAreaEnabled({ area: input.area, user: ctx.user });

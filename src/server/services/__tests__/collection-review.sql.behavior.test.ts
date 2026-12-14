@@ -40,6 +40,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "postId" int, "userId" int DEFAULT ${UPLOADER}, "nsfwLevel" int DEFAULT 1, "needsReview" text,
+      minor boolean NOT NULL DEFAULT false,
       ingestion "ImageIngestionStatus" DEFAULT 'Scanned', "blockedFor" text,
       "modelRestricted" boolean DEFAULT false, "nsfwLevelLocked" boolean DEFAULT false,
       metadata jsonb DEFAULT '{}', "scanJobs" jsonb DEFAULT '{}', "acceptableMinor" boolean DEFAULT false
@@ -154,6 +155,15 @@ describe('the images a collection reviewer sees before they are rated', () => {
   });
 });
 
+// The viewer-dependent exclusions are covered against the real listing in
+// collection-review-count-parity.pglite.test.ts.
+const NO_EXCLUSIONS = {
+  isModerator: false,
+  disableMinor: false,
+  disablePoi: false,
+  excludedTagIds: [],
+};
+
 describe('the review queue count', () => {
   const counted = async (
     column: 'imageId' | 'postId' | 'articleId' | 'modelId',
@@ -164,7 +174,7 @@ describe('the review queue count', () => {
         Prisma.sql`SELECT ci.${Prisma.raw(`"${column}"`)} AS id FROM "CollectionItem" ci
           WHERE ci."collectionId" = 1 AND ci.status = 'REVIEW'
             AND ci.${Prisma.raw(`"${column}"`)} IS NOT NULL
-            AND ${reviewQueueVisibleTargetSql(levels)}
+            AND ${reviewQueueVisibleTargetSql(levels, NO_EXCLUSIONS)}
           ORDER BY 1`
       )
     ).map((r) => r.id);

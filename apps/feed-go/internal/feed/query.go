@@ -1,6 +1,7 @@
 package feed
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,9 @@ import (
 // challengeTagID is dailyChallengeConfig.challengeTagId (src/server/games/daily-challenge/daily-challenge.utils.ts),
 // excluded when `hideChallenges` is set (applyHideChallengesExclusion).
 const challengeTagID = 676575
+
+// officialUserID is constants.system.officialUserId (src/server/common/constants.ts).
+const officialUserID = 12042163
 
 // ImagesQuery is one getAllImages call for the supported subset, after the handler and the blocked-
 // browsing-tags enforcement have shaped it.
@@ -45,6 +49,9 @@ type ImagesQuery struct {
 	// own content there (credentialViews) but still makes a page of their own content theirs alone
 	// (`personalizedPage`). 0 = ViewerID.
 	SessionUserID int
+	// IncludeBaseModel is getAllImages' `includeBaseModel`, hydration only: each image's cached
+	// resources fill its `modelVersionIds` and `modelVersionIdsManual` (FetchImages).
+	IncludeBaseModel bool
 	// IDs is the feed-service hydrate (feedHydrateQuery): exactly these images, whatever their order.
 	IDs []int
 	// PostIDs is the gallery's post completion, or image.getInfinite's own `postIds`: only these
@@ -161,6 +168,15 @@ type ImagesQuery struct {
 	// a Newest / Oldest sort (feedsvc.ResolveJumpTo), the page starts at the creator's edge image of
 	// the month, after the period clause.
 	JumpTo string
+}
+
+// sessionUser is getAllImages' `userId` (`user?.id`): SessionUserID where set, else the owner view
+// ViewerID (a session or a full-scope personal key, whose user is the owner).
+func (q *ImagesQuery) sessionUser() int {
+	if q.SessionUserID != 0 {
+		return q.SessionUserID
+	}
+	return q.ViewerID
 }
 
 // canRequestUnpublished is getAllImagesUncaptured's canRequestUnpublished: a moderator about anyone,
@@ -353,6 +369,12 @@ func (q *ImagesQuery) Build() Built {
 	if len(q.FollowedUserIDs) > 0 {
 		// `userId && followed && prefetchedUserFollows?.length`, after the creator clause as there.
 		and = append(and, `i."userId" = ANY(`+a.add(q.FollowedUserIDs)+`::int[])`)
+		// followedFeedTreeExclusion (src/server/events/tree-farm/followed-feed.ts): shipped Tree Farm
+		// trees are CivitaiOfficial posts, kept out of Followed for viewers who follow that account.
+		if slices.Contains(q.FollowedUserIDs, officialUserID) {
+			official := a.add(officialUserID)
+			and = append(and, `(i."userId" <> `+official+` OR NOT EXISTS (SELECT 1 FROM "EventTree" et WHERE et."imageId" = i.id))`)
+		}
 	}
 	if q.NewCreators {
 		// After the follow clause and before the tag scope, as in getAllImagesUncaptured: an empty
@@ -390,7 +412,8 @@ func (q *ImagesQuery) Build() Built {
 	// The pending view of a moderator or a signed-in viewer (`effectivePending && (isModerator ||
 	// ownerId)`).
 	pendingView := q.Pending && (q.IsModerator || q.ViewerID != 0)
-	reactions := len(q.Reactions) > 0 && q.ViewerID != 0
+	// `userId && reactions?.length`: the session user (a key user's too: sessionUser), not the owner view.
+	reactions := len(q.Reactions) > 0 && q.sessionUser() != 0
 	if len(q.HiddenImageIDs) > 0 || q.TargetUserID != 0 || len(q.FollowedUserIDs) > 0 || len(q.TagIDs) > 0 || q.ImageID != 0 || prioritized || pendingView || reactions || q.random() {
 		// isPersonalized (the viewer's hidden images, the user-gallery path, a follow set, a tag combination, a single image,
 		// prioritizedUserIds, the pending view, the viewer's own reactions, a collection's Random
@@ -474,7 +497,7 @@ func (q *ImagesQuery) Build() Built {
 		// read first as an array (ARRAY(), as in Node, so the plan starts from them).
 		and = append(and, `i.id = ANY(ARRAY(
       SELECT ir."imageId" FROM "ImageReaction" ir
-      WHERE ir."userId" = `+a.add(q.ViewerID)+` AND ir.reaction = ANY(`+a.add(q.Reactions)+`::text[]::"ReviewReactions"[])
+      WHERE ir."userId" = `+a.add(q.sessionUser())+` AND ir.reaction = ANY(`+a.add(q.Reactions)+`::text[]::"ReviewReactions"[])
     ))`)
 	}
 	if len(q.Tools) > 0 {
@@ -646,10 +669,7 @@ func (q *ImagesQuery) Build() Built {
 	}
 
 	// personalizedPage: `!!userId && (reactions || targetUserId === userId)`, userId the session user.
-	sessionUser := q.ViewerID
-	if q.SessionUserID != 0 {
-		sessionUser = q.SessionUserID
-	}
+	sessionUser := q.sessionUser()
 	personalizedViewer := 0
 	if sessionUser != 0 && (reactions || q.TargetUserID == sessionUser) {
 		personalizedViewer = sessionUser

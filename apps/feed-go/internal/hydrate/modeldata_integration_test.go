@@ -146,3 +146,26 @@ func TestIntegrationOfficialModelsComputed(t *testing.T) {
 		t.Fatal("the lock was left behind")
 	}
 }
+
+// A weights-locked version's (flags & 128) hashes are left out of its model's record; an unlocked
+// sibling's stay, as Node's dataForModelsCache lists them.
+func TestIntegrationModelDataLeavesOutLockedHashes(t *testing.T) {
+	e := integModelDataSetup(t)
+	integtest.Exec(t, e.pool, `
+		INSERT INTO "ModelVersion" (id, "modelId", index, name, "earlyAccessTimeFrame", "baseModel", "baseModelType", "createdAt",
+		  "trainingStatus", "publishedAt", status, flags, availability, "nsfwLevel", description, "trainedWords") VALUES
+		  (1152031, 1152003, 0, 'open', 0, 'Flux.1 D', 'Standard', '2026-01-02 03:04:05', NULL, NULL, 'Published', 0, 'Public', 1, NULL, '{}'),
+		  (1152032, 1152003, 1, 'locked', 0, 'Flux.1 D', 'Standard', '2026-01-02 03:04:05', NULL, NULL, 'Draft', 130, 'Public', 1, NULL, '{}');
+		INSERT INTO "ModelHash" ("modelId", "modelVersionId", "hashType", "fileType", hash) VALUES
+		  (1152003, 1152031, 'SHA256', 'Model', 'OPEN'),
+		  (1152003, 1152032, 'SHA256', 'Model', 'LOCKED');`)
+	ctx := integtest.Ctx(t)
+	ids := []int{1152003}
+	got, writable := e.src.read(ctx, KeyDataForModel, ids, 0)
+	if err := e.src.fillModelData(ctx, ids, got, writable); err != nil {
+		t.Fatal(err)
+	}
+	if hashes := asList(ObjectField(got[1152003].Ordered(), "hashes")); !reflect.DeepEqual(hashes, []any{"OPEN"}) {
+		t.Fatalf("1152003 hashes = %v, want [OPEN]", hashes)
+	}
+}

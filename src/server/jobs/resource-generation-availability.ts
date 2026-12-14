@@ -2,7 +2,14 @@ import { toJson } from '~/utils/json-helpers';
 import { clickhouse } from '../clickhouse/client';
 import { REDIS_SYS_KEYS, sysRedis } from '../redis/client';
 import { createJob } from './job';
-import { getModelVersionUsesImageGen } from '~/shared/orchestrator/ImageGen/imageGen.config';
+
+// API-engine versions (OpenAI, Imagen, Flux Kontext/2, Gemini, Qwen, Seedream, Grok, ZImage,
+// Flux.2 Klein) never go on the unstable list: it describes hosted resources.
+const apiEngineVersionIds = new Set([
+  3311434, 3311436, 1889632, 1945998, 1892509, 1892523, 2439067, 2439442, 2439047, 2547175, 2612557,
+  2612552, 2612554, 2612548, 2154472, 2436219, 2110043, 2552908, 2133258, 2558804, 2208174, 2208278,
+  2470991, 2720141, 2738377, 3225510, 2442439, 2635223,
+]);
 
 export const resourceGenerationAvailability = createJob(
   'resource-gen-availability',
@@ -41,8 +48,7 @@ export const resourceGenerationAvailability = createJob(
       `
       )
         .map(({ modelVersionId }) => modelVersionId)
-        // ensure OpenAi id not included in list of affected resources
-        .filter((id) => !getModelVersionUsesImageGen(id));
+        .filter((id) => !apiEngineVersionIds.has(id));
 
       // Store new data
       await sysRedis.hSet(

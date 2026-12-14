@@ -10,6 +10,7 @@ import { setEnv } from '~/__tests__/mocks/env.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import type { Removal, RemovalLabelLookup } from '~/server/jobs/appeal-decision-records';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -113,6 +114,7 @@ beforeAll(async () => {
       url text, label text, "createdAt" timestamp, source text, reason text, old_label text
     );
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
   for (const file of MIGRATIONS) await holder.db.exec(readFileSync(file, 'utf8'));
 });
 
@@ -125,7 +127,7 @@ beforeEach(async () => {
   vi.mocked(loggingMock.logToAxiom).mockClear();
   noLabels.mockClear();
   await holder.db.exec(
-    `TRUNCATE "AppealDecisionRecord", "AppealTrainingObjectDeletion", "Image", "CsamReport",
+    `TRUNCATE "AppealDecisionRecord", "AppealTrainingObjectDeletion", "Image", "CsamReport", "CsamReportListedImage",
        training_labels, "Appeal", "ModActivity", "User", "Tag", "TagsOnImageNew", "TagsOnImageVote"
        RESTART IDENTITY`
   );

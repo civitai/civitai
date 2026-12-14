@@ -7,7 +7,7 @@ import { getRedis } from '../redis';
 
 // INCR, and set the window on the first hit or on a key that lost its expiry (which would otherwise lock
 // the identifier out for good). Returns {count, ttl seconds}.
-const CONSUME_SCRIPT = `local count = redis.call('INCR', KEYS[1])
+export const CONSUME_SCRIPT = `local count = redis.call('INCR', KEYS[1])
 local ttl = redis.call('TTL', KEYS[1])
 if count == 1 or ttl == -1 then
   redis.call('EXPIRE', KEYS[1], ARGV[1])

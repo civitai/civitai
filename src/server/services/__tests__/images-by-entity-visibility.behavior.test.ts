@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Runs `getImagesByEntity`'s real query, which backs the bounty and bounty-entry image reads,
@@ -27,8 +28,8 @@ const viewers = {
   stranger: { userId: 20 },
   owner: { userId: OWNER, ownerSeesHeld: true },
   ownerOnScopedKey: { userId: OWNER },
-  moderator: { userId: 30, isModerator: true },
-  moderatorWithGrant: { userId: 31, isModerator: true, seesReportListed: true },
+  moderator: { userId: 30, isModerator: true, asModerator: true },
+  moderatorWithGrant: { userId: 31, isModerator: true, asModerator: true, seesReportListed: true },
 };
 
 // One image per bounty entry, so each entry's result is that image or nothing.
@@ -79,6 +80,7 @@ beforeAll(async () => {
     INSERT INTO "ImageConnection" VALUES (${REPORT_LISTED}, 11, 'BountyEntry');
     INSERT INTO "CsamReport" ("userId", images) VALUES (${OWNER}, '[{"id": ${REPORT_LISTED}}]');
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(raw.queryRaw);
 });
@@ -141,12 +143,22 @@ describe('getImagesByEntity', () => {
   it.each([
     ['held for csam review', 6],
     ['held for minor review', 7],
-  ])('serves the owner their own image %s, and a moderator; nobody else', async (_l, entry) => {
+  ])('serves the owner their own image %s on a session; nobody else', async (_l, entry) => {
     expect(await imageOf(entry, viewers.owner)).toHaveLength(1);
     expect(await imageOf(entry, viewers.ownerOnScopedKey)).toEqual([]);
-    expect(await imageOf(entry, viewers.moderator)).toHaveLength(1);
     expect(await imageOf(entry, viewers.stranger)).toEqual([]);
     expect(await imageOf(entry, viewers.anonymous)).toEqual([]);
+  });
+
+  it('serves a moderator an image held for minor review, never one held for csam review', async () => {
+    expect(await imageOf(7, viewers.moderator)).toEqual([HELD_MINOR]);
+    expect(await imageOf(6, viewers.moderator)).toEqual([]);
+  });
+
+  it('serves a moderator on an app token no held image', async () => {
+    const appTokenModerator = { userId: 30, isModerator: false, asModerator: false };
+    expect(await imageOf(7, appTokenModerator)).toEqual([]);
+    expect(await imageOf(6, appTokenModerator)).toEqual([]);
   });
 
   it.each(['anonymous', 'stranger'] as const)(

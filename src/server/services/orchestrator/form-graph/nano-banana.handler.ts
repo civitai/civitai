@@ -2,16 +2,21 @@
 
 import type {
   Gemini25FlashCreateImageGenInput,
-  Gemini25FlashEditImageGenInput,
   ImageGenStepTemplate,
   NanoBanana2ImageGenInput,
   NanoBanana2LiteImageGenInput,
   NanoBananaProImageGenInput,
 } from '@civitai/orchestration-client';
-import type { NanoBanana21ImageGenInput } from '@civitai/orchestration-client';
+import type {
+  NanoBanana21ImageGenInput,
+  NanoBanana3ImageGenInput,
+} from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import type { EcosystemData } from './types';
+
+/** The orchestrator's `quantity` maximum for nano-banana-3. */
+const NANO_BANANA_3_MAX_IMAGES = 6;
 
 export const createNanoBananaInput = defineHandler<
   EcosystemData<'NanoBanana'>,
@@ -20,30 +25,18 @@ export const createNanoBananaInput = defineHandler<
   const quantity = data.quantity ?? 1;
 
   if (data.nanoBananaMode === 'standard') {
-    const hasImages = !!data.images?.length;
+    if (data.images?.length) throw new Error('Nano Banana Standard cannot edit images');
     return [
       {
         $type: 'imageGen',
-        input: removeEmpty(
-          hasImages
-            ? {
-                engine: 'gemini',
-                model: '2.5-flash',
-                operation: 'editImage',
-                prompt: data.prompt,
-                quantity,
-                images: data.images?.map((x) => x.url) ?? [],
-                seed: data.seed,
-              }
-            : {
-                engine: 'gemini',
-                model: '2.5-flash',
-                operation: 'createImage',
-                prompt: data.prompt,
-                quantity,
-                seed: data.seed,
-              }
-        ) as Gemini25FlashCreateImageGenInput | Gemini25FlashEditImageGenInput,
+        input: removeEmpty({
+          engine: 'gemini',
+          model: '2.5-flash',
+          operation: 'createImage',
+          prompt: data.prompt,
+          quantity,
+          seed: data.seed,
+        }) as Gemini25FlashCreateImageGenInput,
       },
     ];
   }
@@ -80,6 +73,26 @@ export const createNanoBananaInput = defineHandler<
           images: data.images?.map((x) => x.url),
           quantity,
         }) as NanoBanana21ImageGenInput,
+      },
+    ];
+  }
+
+  if (data.nanoBananaMode === 'v3') {
+    return [
+      {
+        $type: 'imageGen',
+        input: removeEmpty({
+          engine: 'google',
+          model: 'nano-banana-3',
+          prompt: data.prompt,
+          aspectRatio: data.aspectRatio?.value,
+          resolution: data.resolution,
+          images: data.images?.map((x) => x.url),
+          quantity: Math.min(quantity, NANO_BANANA_3_MAX_IMAGES),
+          thinkingLevel: data.thinkingMode,
+          outputFormat: data.outputFormat,
+          background: data.transparent ? 'transparent' : undefined,
+        }) as NanoBanana3ImageGenInput,
       },
     ];
   }

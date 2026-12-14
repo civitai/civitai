@@ -17,6 +17,7 @@ import clsx from 'clsx';
 import type { CSSProperties, ReactNode } from 'react';
 import { useEffect, useMemo, useRef } from 'react';
 import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
+import { useBuzzCurrencyConfig } from '~/components/Currency/useCurrencyConfig';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
@@ -38,12 +39,18 @@ import {
   formatChance,
   mysteryBoxOddsPageUrl,
   revealChance,
+  sortByRarity,
   tierColor,
   guaranteedTierSummaries,
+  packGuarantee,
   tierSummaries,
 } from '~/components/MysteryBox/mystery-box.utils';
 import type { OpenPhase } from '~/components/MysteryBox/useMysteryBoxOpen';
-import { useMysteryBoxOpen, useMysteryBoxViews } from '~/components/MysteryBox/useMysteryBoxOpen';
+import {
+  OPEN_ALL_MAX,
+  useMysteryBoxOpen,
+  useMysteryBoxViews,
+} from '~/components/MysteryBox/useMysteryBoxOpen';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import { edgeMediaOptions, resolveEdgeImageUrl } from '~/client-utils/edge-url';
 import { reportApplicationError } from '~/utils/application-error';
@@ -83,6 +90,7 @@ export default function MysteryBoxModal({
   const { views, isLoading } = useMysteryBoxViews(source);
   const view = views?.find((v) => v.boxDefinitionId === boxDefinitionId);
   const event = boxEventOf(source, view);
+  const noun = boxNoun(view ?? {}, event);
   const opener = useMysteryBoxOpen(source);
   // The shelf's own query, to say when a reward is also sold there.
   const { data: shelf } = trpc.cosmeticShop.getShop.useQuery(
@@ -105,11 +113,13 @@ export default function MysteryBoxModal({
   const actions = view && (
     <BoxActions
       view={view}
+      noun={noun}
       buzzType={buzzType}
       busy={opener.busy}
       onBuy={() => opener.buyAndOpen(view)}
       onBuyPack={() => opener.buyAndOpen(view, { pack: true })}
       onOpen={() => opener.openHeld(view)}
+      onOpenAll={() => opener.openAll(view)}
     />
   );
 
@@ -148,8 +158,19 @@ export default function MysteryBoxModal({
       ) : (
         <>
           <Grid classNames={{ inner: 'my-0' }}>
-            <Grid.Col span={{ base: 12, md: 5 }} p="lg">
-              <BoxSummary view={view} tiers={tiers} color={color} onClose={dialog.onClose}>
+            {/* The contents are the long column: the summary stays put while they scroll. */}
+            <Grid.Col
+              span={{ base: 12, md: 5 }}
+              p="lg"
+              className="md:sticky md:top-0 md:self-start"
+            >
+              <BoxSummary
+                view={view}
+                noun={noun}
+                tiers={tiers}
+                color={color}
+                onClose={dialog.onClose}
+              >
                 <div className="hidden md:block">{actions}</div>
               </BoxSummary>
             </Grid.Col>
@@ -164,14 +185,18 @@ export default function MysteryBoxModal({
           {opener.phase !== 'idle' && (
             <OpenStage
               view={view}
+              noun={noun}
               color={color}
               phase={opener.phase}
               result={opener.result}
+              results={opener.results}
               shelfPrices={shelfPrices}
               busy={opener.busy}
-              onPlace={event ? placeReward : undefined}
+              onPlace={event && noun === 'hat' ? placeReward : undefined}
               onAgain={() => opener.buyAndOpen(view)}
               onOpenNext={() => opener.openHeld(view)}
+              onOpenAll={() => opener.openAll(view)}
+              onBuyPack={() => opener.buyAndOpen(view, { pack: true })}
               onDone={opener.reset}
             />
           )}
@@ -183,19 +208,20 @@ export default function MysteryBoxModal({
 
 function BoxSummary({
   view,
+  noun,
   tiers,
   color,
   onClose,
   children,
 }: {
   view: MysteryBoxView;
+  noun: string;
   tiers: TierSummary[];
   color: string;
   onClose: () => void;
   /** The buy and open buttons, where the layout puts them. */
   children: ReactNode;
 }) {
-  const noun = boxNoun(view);
   return (
     <Stack gap="md" className="md:sticky md:top-0">
       <Group justify="space-between" align="flex-start" wrap="nowrap">
@@ -217,7 +243,7 @@ function BoxSummary({
         {`The rarity is rolled first, then every ${noun} you don't own in that rarity is equally likely.`}
       </Text>
       <MysteryBoxOddsBar tiers={tiers} legend={false} />
-      {view.packListing && <PackOdds view={view} pack={view.packListing} />}
+      {view.packListing && <PackOdds noun={noun} pack={view.packListing} view={view} />}
       <Stack gap={4} data-testid="box-tier-odds">
         {tiers.map((t) => (
           <Group key={t.tier.id} justify="space-between" wrap="nowrap">
@@ -249,64 +275,101 @@ function BoxSummary({
   );
 }
 
-/** The odds of a pack's guaranteed box, which draws only from the pack's guaranteed tiers. */
+/**
+ * The odds of a pack's guaranteed box: the pack's guaranteed tiers, or once the viewer owns all of
+ * those, the rarest tier they have left.
+ */
 function PackOdds({
   view,
+  noun,
   pack,
 }: {
   view: MysteryBoxView;
+  noun: string;
   pack: NonNullable<MysteryBoxView['packListing']>;
 }) {
-  const noun = boxNoun(view);
-  const guaranteed = guaranteedTierSummaries(view, pack.guaranteedTierIds);
-  const names = guaranteed.map((t) => t.tier.name).join(' or ');
-  const anyLeft = guaranteed.some((t) => t.left > 0);
+  const names = guaranteedTierSummaries(view, pack.guaranteedTierIds)
+    .map((t) => t.tier.name)
+    .join(' or ');
+  const guarantee = packGuarantee(view, pack);
+  const nothingLeft = collectedCount(view).left === 0;
   return (
     <Stack gap={4} data-testid="box-pack-odds">
       <Text size="sm">
         <b>{pack.size}-pack</b> · {numberWithCommas(pack.unitAmount)} Buzz. You get {pack.size}{' '}
-        boxes. The first is guaranteed {names}; the other {pack.size - 1} use the odds above.
-      </Text>
-      {anyLeft ? (
-        guaranteed.map((t) => (
-          <Group key={t.tier.id} justify="space-between" wrap="nowrap">
-            <Text size="xs" c="dimmed">
-              Guaranteed box: {t.tier.name} (nothing owned)
-            </Text>
-            <Text size="xs">
-              <b>{formatChance(t.probability, 1)}</b>
-            </Text>
-          </Group>
-        ))
-      ) : (
-        <Text size="xs" c="dimmed">
-          You own every {names} {noun}, so the pack isn&apos;t offered.
-        </Text>
-      )}
-      <Text size="xs" c="dimmed">
-        If you own every {names} {noun} by the time you open the guaranteed box, it uses the odds
+        boxes. The first is guaranteed {guarantee.promise}; the other {pack.size - 1} use the odds
         above.
       </Text>
+      {nothingLeft ? (
+        <Text size="xs" c="dimmed" data-testid="box-pack-nothing-left">
+          You own everything in this box, so the pack isn&apos;t offered.
+        </Text>
+      ) : (
+        <PackGuaranteeOdds guarantee={guarantee} names={names} noun={noun} />
+      )}
     </Stack>
+  );
+}
+
+function PackGuaranteeOdds({
+  guarantee,
+  names,
+  noun,
+}: {
+  guarantee: ReturnType<typeof packGuarantee>;
+  names: string;
+  noun: string;
+}) {
+  return (
+    <>
+      {guarantee.contested && (
+        <Text size="xs" c="dimmed" data-testid="box-pack-contested">
+          Your unopened packs could take the last {names} {noun}: whichever guaranteed box opens
+          first gets it, and the others draw from the rarest you have left.
+        </Text>
+      )}
+      {guarantee.fellBack && (
+        <Text size="xs" c="dimmed" data-testid="box-pack-fell-back">
+          You own every {names} {noun}, so the guaranteed box draws from the rarest you have left.
+        </Text>
+      )}
+      {guarantee.tiers.map((t) => (
+        <Group key={t.tier.id} justify="space-between" wrap="nowrap">
+          <Text size="xs" c="dimmed">
+            Guaranteed box: {t.tier.name} (nothing owned)
+          </Text>
+          <Text size="xs">
+            <b>{formatChance(t.probability, 1)}</b>
+          </Text>
+        </Group>
+      ))}
+      <Text size="xs" c="dimmed">
+        If you own every {names} {noun} by the time you open the guaranteed box, it draws from the
+        rarest you have left.
+      </Text>
+    </>
   );
 }
 
 function BoxActions({
   view,
+  noun,
   buzzType,
   busy,
   onBuy,
   onBuyPack,
   onOpen,
+  onOpenAll,
 }: {
   view: MysteryBoxView;
+  noun: string;
   buzzType: ReturnType<typeof useAvailableBuzz>[number];
   busy: boolean;
   onBuy: () => void;
   onBuyPack: () => void;
   onOpen: () => void;
+  onOpenAll: () => void;
 }) {
-  const noun = boxNoun(view);
   const { left, total } = collectedCount(view);
   const actions = boxActions(view);
   const held = view.heldBoxItemIds.length;
@@ -319,9 +382,20 @@ function BoxActions({
         </Badge>
       ) : (
         <>
+          {actions.canOpen && held > 1 && (
+            <Button radius="xl" onClick={onOpenAll} loading={busy} data-testid="box-open-all">
+              Open {held > OPEN_ALL_MAX ? OPEN_ALL_MAX : 'all'} ({held} held)
+            </Button>
+          )}
           {actions.canOpen && (
-            <Button radius="xl" onClick={onOpen} loading={busy} data-testid="box-open-held">
-              Open your box{held > 1 ? ` (${held})` : ''}
+            <Button
+              radius="xl"
+              variant={held > 1 ? 'light' : 'filled'}
+              onClick={onOpen}
+              loading={busy}
+              data-testid="box-open-held"
+            >
+              {held > 1 ? 'Open one' : 'Open your box'}
             </Button>
           )}
           {actions.canBuy && view.listing && (
@@ -338,7 +412,7 @@ function BoxActions({
           {actions.canBuyPack && view.packListing && (
             <BuzzTransactionButton
               radius="xl"
-              color="yellow"
+              colorType={buzzType}
               buzzAmount={view.packListing.unitAmount}
               accountTypes={[buzzType]}
               label={`Buy ${view.packListing.size} and open`}
@@ -423,50 +497,73 @@ function BoxContents({
   );
 }
 
-const REWARD_ART_WIDTH = 256;
+// The shelf tile's width, so an ornament also sold there reveals from the browser's cache.
+const REWARD_ART_WIDTH = 192;
 
 function OpenStage({
   view,
+  noun,
   color,
   phase,
   result,
+  results,
   shelfPrices,
   busy,
   onPlace,
   onAgain,
   onOpenNext,
+  onOpenAll,
+  onBuyPack,
   onDone,
 }: {
   view: MysteryBoxView;
+  noun: string;
   color: string;
   phase: OpenPhase;
-  result: ReturnType<typeof useMysteryBoxOpen>['result'];
+  result: OpenResult | undefined;
+  results: OpenResult[];
   shelfPrices: Record<number, number>;
   busy: boolean;
-  /** Absent for a reward with no event: only event hats are placed on posts. */
+  /** Absent unless the reward is an event hat: only those are placed on posts. */
   onPlace?: () => void;
   onAgain: () => void;
   onOpenNext: () => void;
+  onOpenAll: () => void;
+  onBuyPack: () => void;
   onDone: () => void;
 }) {
-  const noun = boxNoun(view);
-  const tier = result ? view.tiers.find((t) => t.id === result.tierId) : undefined;
+  const many = results.length > 1;
+  // The rarest pull sets the glow of an "Open all".
+  const sorted = useMemo(() => sortByRarity(view, results), [view, results]);
+  const lead = many ? sorted[0] : result;
+  const tier = lead ? view.tiers.find((t) => t.id === lead.tierId) : undefined;
   const reward = result ? view.contents.find((c) => c.contentId === result.contentId) : undefined;
   const glow = tier ? tierColor(tier) : color;
   const { collected, total } = collectedCount(view);
   const shelfPrice = reward ? shelfPrices[reward.cosmeticId] : undefined;
   const actions = boxActions(view);
   const revealed = phase === 'revealed';
+  const held = view.heldBoxItemIds.length;
+  const [buzzType] = useAvailableBuzz();
+  const buzz = useBuzzCurrencyConfig(buzzType);
 
-  // Warm the cache while the lid is still on, so the reveal's <img> doesn't start cold mid-pop.
+  // Warm the cache from the moment the result is known, the whole show (~2s) ahead of the reveal:
+  // a variant the image CDN has not made yet can take most of a second.
   const rewardUrl = reward?.url;
   useEffect(() => {
-    if (phase !== 'glowing' || !rewardUrl) return;
+    if (!rewardUrl) return;
     new Image().src = resolveEdgeImageUrl(
       rewardUrl,
       edgeMediaOptions({ width: REWARD_ART_WIDTH })
     ).url;
-  }, [phase, rewardUrl]);
+  }, [rewardUrl]);
+  const gridUrls = sorted
+    .map((r) => view.contents.find((c) => c.contentId === r.contentId)?.url)
+    .join(' ');
+  useEffect(() => {
+    for (const url of gridUrls.split(' ').filter(Boolean))
+      new Image().src = resolveEdgeImageUrl(url, edgeMediaOptions({ width: GRID_ART_WIDTH })).url;
+  }, [gridUrls]);
 
   return (
     <div
@@ -500,7 +597,54 @@ function OpenStage({
             </Text>
           </>
         )}
-        {revealed && result && (
+        {revealed && many && (
+          <Stack
+            align="center"
+            gap="md"
+            className="relative w-full max-w-2xl"
+            data-testid="box-grid"
+          >
+            <Text c="white" fw={800} size="lg" ta="center">
+              Your {sorted.length} {noun}s
+            </Text>
+            <div className={styles.grid}>
+              {sorted.map((r, i) => (
+                <GridTile key={r.boxItemId} view={view} result={r} color={color} index={i} />
+              ))}
+            </div>
+            <Group gap="xs" justify="center">
+              {actions.canOpen && (
+                <Button
+                  color={buzz.color}
+                  onClick={onOpenAll}
+                  loading={busy}
+                  data-testid="box-grid-open-all"
+                >
+                  Open {held > OPEN_ALL_MAX ? OPEN_ALL_MAX : 'all'} ({held} left)
+                </Button>
+              )}
+              {!actions.canOpen && actions.canBuyPack && view.packListing && (
+                <Button
+                  color={buzz.color}
+                  onClick={onBuyPack}
+                  loading={busy}
+                  data-testid="box-grid-again"
+                >
+                  Open another {view.packListing.size} ·{' '}
+                  {numberWithCommas(view.packListing.unitAmount)}
+                </Button>
+              )}
+              <Button variant="default" onClick={onDone}>
+                Done
+              </Button>
+            </Group>
+            <Text size="sm" c="white">
+              <b>{collected}</b> / {total} {view.team ? `Team ${view.team} ` : ''}
+              {noun}s collected
+            </Text>
+          </Stack>
+        )}
+        {revealed && !many && result && (
           <Stack align="center" gap="sm" className={clsx('relative', styles.reveal)}>
             {tier && (
               <Badge
@@ -551,12 +695,28 @@ function OpenStage({
                 </Button>
               )}
               {actions.canOpen && (
-                <Button color="yellow" onClick={onOpenNext} loading={busy} data-testid="box-next">
-                  Open next ({view.heldBoxItemIds.length} left)
+                <Button
+                  color={buzz.color}
+                  onClick={onOpenNext}
+                  loading={busy}
+                  data-testid="box-next"
+                >
+                  Open next ({held} left)
+                </Button>
+              )}
+              {actions.canOpen && held > 1 && (
+                <Button
+                  color={buzz.color}
+                  variant="light"
+                  onClick={onOpenAll}
+                  loading={busy}
+                  data-testid="box-next-all"
+                >
+                  Open {held > OPEN_ALL_MAX ? OPEN_ALL_MAX : 'all'}
                 </Button>
               )}
               {actions.canBuy && view.listing && (
-                <Button color="yellow" onClick={onAgain} loading={busy} data-testid="box-again">
+                <Button color={buzz.color} onClick={onAgain} loading={busy} data-testid="box-again">
                   Open another · {numberWithCommas(view.listing.unitAmount)}
                 </Button>
               )}
@@ -570,7 +730,64 @@ function OpenStage({
             </Text>
           </Stack>
         )}
-        {revealed && result && <Confetti color={glow} />}
+        {revealed && lead && <Confetti color={glow} />}
+      </div>
+    </div>
+  );
+}
+
+type OpenResult = NonNullable<ReturnType<typeof useMysteryBoxOpen>['result']>;
+
+const GRID_ART_WIDTH = 128;
+// The gap between two tiles popping open, in seconds.
+const GRID_STAGGER = 0.12;
+
+/** One box of an "Open all": the closed box pops, and its reward lands in a rarity frame. */
+function GridTile({
+  view,
+  result,
+  color,
+  index,
+}: {
+  view: MysteryBoxView;
+  result: OpenResult;
+  color: string;
+  index: number;
+}) {
+  const tier = view.tiers.find((t) => t.id === result.tierId);
+  const reward = view.contents.find((c) => c.contentId === result.contentId);
+  const frame = tier ? tierColor(tier) : color;
+  return (
+    <div
+      className={styles.gridTile}
+      style={{ '--frame': frame, '--delay': `${index * GRID_STAGGER}s` } as CSSProperties}
+      title={`${reward?.name ?? 'A new reward'} · ${tier?.name ?? ''} · ${formatChance(
+        revealChance(result.odds)
+      )} chance`}
+      data-testid="box-grid-tile"
+      data-tier={tier?.name}
+    >
+      <div className={styles.gridBox} aria-hidden>
+        <MysteryBoxArt art={view.art} color={color} size={GRID_ART_WIDTH / 2} />
+      </div>
+      <div className={styles.gridReward}>
+        {reward?.url && (
+          <HatArt
+            url={reward.url}
+            fit={reward.fit as EventDecorationFit | undefined}
+            color={frame}
+            width={GRID_ART_WIDTH}
+            loading="eager"
+            className="!bg-transparent"
+          />
+        )}
+        <Text size="xs" c="white" fw={700} lineClamp={1} ta="center">
+          {reward?.name ?? 'A new reward'}
+        </Text>
+        <Text size="10px" fw={700} ta="center" style={{ color: frame }}>
+          {tier?.name}
+          {result.guaranteed ? ' · Guaranteed' : ''}
+        </Text>
       </div>
     </div>
   );

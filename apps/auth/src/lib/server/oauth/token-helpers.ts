@@ -79,9 +79,9 @@ export function accountRefusesScope(
 }
 
 /** A restricted account gets no AI Services token from any grant, issue or refresh; other scopes still issue. */
-async function assertScopeAllowedForAccount(userId: number, scope: bigint) {
+async function assertScopeAllowedForAccount(userId: number, scope: bigint, executor?: Kysely<DB>) {
   if ((scope & AI_SERVICES_SCOPES) === 0n) return;
-  const user = await db
+  const user = await (executor ?? db)
     .selectFrom('User')
     .select(['muted', 'bannedAt'])
     .where('id', '=', userId)
@@ -186,12 +186,17 @@ export async function createAppAccessToken(
     refuseSuspendedAppBlock?: boolean;
     /** Recorded on the row only when set, i.e. with the offline-grant flag on. */
     mintOrigin?: MintOrigin;
+    /**
+     * Run the account checks and the insert through this executor (the caller's transaction), so the mint
+     * takes no second pool connection. Not with `refuseSuspendedAppBlock`.
+     */
+    executor?: Kysely<DB>;
   } = {}
 ): Promise<{ accessToken: string; expiresAt: Date }> {
   // Refuses only the moderation account and memorialized accounts; a banned, deleted or absent owner
   // (the system clients' -1) still mints.
-  await refuseAccountToken(userId, 'app-token');
-  await assertScopeAllowedForAccount(userId, scope);
+  await refuseAccountToken(userId, 'app-token', opts.executor);
+  await assertScopeAllowedForAccount(userId, scope, opts.executor);
   const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
   const insert = (executor?: Kysely<DB>) =>
     insertToken({
@@ -204,7 +209,7 @@ export async function createAppAccessToken(
       clientCredentials: opts.clientCredentials,
       offline: opts.mintOrigin ? { mintOrigin: opts.mintOrigin } : undefined,
     });
-  if (!opts.refuseSuspendedAppBlock) return { accessToken: await insert(), expiresAt };
+  if (!opts.refuseSuspendedAppBlock) return { accessToken: await insert(opts.executor), expiresAt };
 
   const accessToken = await db.transaction().execute(async (trx) => {
     if (await lockAppBlockSuspended(trx, clientId)) throw new AppBlockSuspendedError();

@@ -1,35 +1,26 @@
-import { Button } from '@mantine/core';
-import { openGoogleCmpSettings } from '~/components/Ads/google-cmp';
-import { ShellButton } from '~/components/AppLayout/ShellDs/ShellDs';
+import { openGoogleCmpSettings, openGoogleUsStatesOptOut } from '~/components/Ads/google-cmp';
+import { ConsentFooterButton } from '~/components/Consent/ConsentFooterButton';
+import { useThirdPartyConsent } from '~/components/Consent/consent.context';
 import { usePrivacyUiStore } from '~/components/Consent/privacy-ui';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 export function PrivacyPreferencesFooterLink() {
-  const visible = usePrivacyUiStore((state) => state.visible);
-  const features = useFeatureFlags();
-  if (!visible) return null;
-
-  if (features.shellDesignSystemMarkup)
-    return (
-      <ShellButton
-        onClick={openGoogleCmpSettings}
-        className="px-2.5 @max-sm:px-1"
-        size="xs"
-        variant="subtle-gray"
-      >
-        Privacy Preferences
-      </ShellButton>
-    );
+  const { gdpr, usStates } = usePrivacyUiStore();
+  // Where our banner asks for consent (California), its "Manage cookies" link is the one privacy item:
+  // rejecting there stops every ad and analytics script, which covers the opt-out.
+  const { required: bannerRegion } = useThirdPartyConsent();
 
   return (
-    <Button
-      onClick={openGoogleCmpSettings}
-      className="px-2.5 @max-sm:px-1"
-      size="xs"
-      variant="subtle"
-      color="gray"
-    >
-      Privacy Preferences
-    </Button>
+    <>
+      {gdpr && (
+        <ConsentFooterButton onClick={openGoogleCmpSettings}>
+          Privacy Preferences
+        </ConsentFooterButton>
+      )}
+      {usStates && !bannerRegion && (
+        <ConsentFooterButton onClick={openGoogleUsStatesOptOut}>
+          Do Not Sell or Share My Personal Information
+        </ConsentFooterButton>
+      )}
+    </>
   );
 }

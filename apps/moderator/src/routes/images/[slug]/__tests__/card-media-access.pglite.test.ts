@@ -5,6 +5,7 @@ import { freshPglite } from '../../../../test/pglite';
 import { pgliteDialect } from '$lib/server/__tests__/abuse-detection-pglite.harness';
 import { APPEAL_MEDIA_SCHEMA as SCHEMA } from '$lib/server/__tests__/appeal-media-schema';
 import { HELD_TAB_TABLE_SQL } from '../../../../test/held-image-tables';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * What the card load sends for an image withheld from a moderator without the restricted-review
@@ -83,6 +84,7 @@ beforeEach(async () => {
   scanner.down = false;
   db = await freshPglite();
   await db.exec(SCHEMA);
+  await applyCsamReportListing((sql) => db.exec(sql));
   // The queues leave out what Audio review's Held tab decides, which reads songs' covers and holds.
   await db.exec(HELD_TAB_TABLE_SQL);
   await db.exec(`
@@ -283,7 +285,7 @@ describe('card load, without the grant', () => {
 
   it('refuses a ruling, rather than failing the request, when the access read fails', async () => {
     // A table the media access rule reads; without it every read of the rule errors.
-    await db.exec(`DROP TABLE "CsamReport"`);
+    await db.exec(`DROP TABLE "CsamReportListedImage", "CsamReport"`);
     const data = new FormData();
     data.append('imageId', String(CONTROL));
     data.append('status', 'Approved');

@@ -1,0 +1,43 @@
+{
+  "name": "recommended-only",
+  "userId": 7001,
+  "request": {
+    "input": "{\"json\":{\"modelIds\":[21,22],\"authed\":true}}"
+  },
+  "expect": {
+    "statements": [
+      {
+        "name": "engagements",
+        "sql": "select \"modelId\", \"type\" from \"ModelEngagement\" where \"userId\" = $1 and \"modelId\" in ($2, $3)",
+        "args": [
+          7001,
+          21,
+          22
+        ],
+        "rows": []
+      },
+      {
+        "name": "reviews",
+        "sql": "select \"ResourceReview\".\"modelId\", \"ResourceReview\".\"modelVersionId\" from \"ResourceReview\" where \"ResourceReview\".\"userId\" = $1 and \"ResourceReview\".\"recommended\" = $2 and \"ResourceReview\".\"modelId\" in ($3, $4)",
+        "args": [
+          7001,
+          true,
+          21,
+          22
+        ],
+        "rows": [
+          {
+            "modelId": 22,
+            "modelVersionId": 221
+          },
+          {
+            "modelId": 21,
+            "modelVersionId": 211
+          }
+        ]
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"Recommended\":[22,21]}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"Recommended\\\":1},[2,3],22,21]\"}}"
+  }
+}

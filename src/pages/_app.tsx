@@ -20,6 +20,7 @@ import {
   SHELL_REQ_KEY,
 } from '~/shared/constants/shell.constants';
 import type { ShellRender } from '~/server/shell/shell-render';
+import { SHELL_COLOR_SCHEME_COOKIE, shellColorScheme } from '~/server/shell/shell-canonical';
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
 import type { BotCacheRouteName } from '~/server/bot-cache/bot-cache';
 import type { AppContext, AppProps } from 'next/app';
@@ -33,6 +34,7 @@ import { AdsProvider } from '~/components/Ads/AdsProvider';
 import { AppLayout } from '~/components/AppLayout/AppLayout';
 import { BaseLayout } from '~/components/AppLayout/BaseLayout';
 import { FeatureLayout } from '~/components/AppLayout/FeatureLayout';
+import { isModeratorOnlyRoute } from '~/components/AppLayout/moderator-only-routes';
 import type { CustomNextPage } from '~/components/AppLayout/Page';
 import { AuctionContextProvider } from '~/components/Auction/AuctionProvider';
 import { BrowserRouterProvider } from '~/components/BrowserRouter/BrowserRouterProvider';
@@ -276,7 +278,7 @@ function MyApp(props: CustomAppProps) {
                 pageNav={Component.pageNav}
                 scrollable={Component.scrollable}
                 header={Component.header}
-                footer={Component.footer}
+                footer={isModeratorOnlyRoute(props.router.pathname) ? null : Component.footer}
                 announcements={Component.announcements}
               >
                 {Component.InnerLayout ? (
@@ -613,9 +615,8 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       pageProps: {
         ...pageProps,
         shell: true,
-        colorScheme: (['light', 'dark', 'auto'] as const).includes(colorScheme as 'dark')
-          ? colorScheme
-          : 'dark',
+        // The `getCookies` jar, as `shellRefusal` reads it: `getCookie` decodes once more.
+        colorScheme: shellColorScheme(cookies[SHELL_COLOR_SCHEME_COOKIE]),
         cookies: parseCookies({}),
         canIndex,
         flags: shellRender.flags,
@@ -848,8 +849,12 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     guardTo = guard.redirect;
   } else if (guard && 'needsPreviewCheck' in guard && session?.user) {
     // Logged-in non-moderator on a preview deploy → resolve the allowlist via Flipt (async, kept out of the guard).
-    const { checkPreviewAccess } = await import('~/server/auth/preview-access');
-    if (!(await checkPreviewAccess(session.user))) guardTo = '/preview-restricted';
+    // The `typeof window` block keeps the check's Flipt client out of the client bundle (see the
+    // settings bootstrap above); this path runs on a server render only.
+    if (typeof window === 'undefined') {
+      const { checkPreviewAccess } = await import('~/server/auth/preview-access');
+      if (!(await checkPreviewAccess(session.user))) guardTo = '/preview-restricted';
+    }
   }
   let guardCookies: string[] = [];
   if (!guardTo && typeof window === 'undefined') {

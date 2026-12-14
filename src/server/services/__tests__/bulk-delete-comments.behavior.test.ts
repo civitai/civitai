@@ -185,6 +185,27 @@ describe('flagging comments in batches', () => {
     );
     expect(flagged.rows[0].n).toBe(2_500);
   });
+
+  it('hands each committed batch on, so one failing later leaves the earlier ones handed on', async () => {
+    await holder.db.exec(`
+      INSERT INTO "CommentV3" (id, "entityType", "entityId", path, "userId", content)
+      SELECT g, 'article', 2, g::text::ltree, ${B}, 'zzfixture' FROM generate_series(1000, 3499) g;
+    `);
+    const ids = Array.from({ length: 2_500 }, (_, i) => 1000 + i);
+    const commit = vi.mocked(dbMock.dbWrite.$transaction).getMockImplementation() as unknown as (
+      fn: never
+    ) => Promise<unknown>;
+    let n = 0;
+    vi.mocked(dbMock.dbWrite.$transaction).mockImplementation(((fn: never) =>
+      ++n === 3 ? Promise.reject(new Error('connection lost')) : commit(fn)) as never);
+    const handedOn: number[] = [];
+
+    await expect(
+      setFlagsInBatches(ids, { tosViolation: true }, async (rows) => handedOn.push(rows.length))
+    ).rejects.toThrow('connection lost');
+
+    expect(handedOn).toEqual([1_000, 1_000]);
+  });
 });
 
 describe('restoring comments from a ToS flag', () => {

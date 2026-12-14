@@ -22,7 +22,9 @@
     IconMusic,
     IconChevronRight,
     IconLogout,
+    IconSwitchHorizontal,
   } from '@tabler/icons-svelte';
+  import { spokeSwitchAccountPath } from '@civitai/auth/client';
   import {
     Sidebar,
     SidebarProvider,
@@ -328,6 +330,15 @@
         </Avatar>
         <span class="min-w-0 flex-1 truncate text-sm" title={who}>{who}</span>
         {#if data.logoutUrl}
+          <a
+            href={spokeSwitchAccountPath(page.url.pathname + page.url.search)}
+            data-sveltekit-reload
+            aria-label="Switch account"
+            title="Switch account"
+            class="rounded-md p-1.5 text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+          >
+            <IconSwitchHorizontal size={18} stroke={1.5} />
+          </a>
           <a
             href={data.logoutUrl}
             data-sveltekit-reload

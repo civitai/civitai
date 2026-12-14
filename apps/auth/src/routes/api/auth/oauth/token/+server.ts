@@ -20,6 +20,7 @@ import {
   ACCESS_TOKEN_TYPE,
   BLOCK_TOKEN_TYPE,
   DEVICE_CODE_GRANT,
+  SESSION_TOKEN_TYPE,
   TOKEN_EXCHANGE_GRANT,
   WORKER_TOKEN_TTL,
 } from '$lib/server/oauth/constants';
@@ -33,7 +34,9 @@ import { deviceTokenGrant } from '$lib/server/oauth/device-token';
 import { handleUserTokenExchange } from '$lib/server/oauth/user-exchange';
 import { handleClientTokenExchange } from '$lib/server/oauth/client-exchange';
 import { handleBlockTokenExchange } from '$lib/server/oauth/block-exchange';
+import { handleSessionTokenExchange } from '$lib/server/oauth/session-exchange';
 import { handleServiceToken, serviceTokenClient } from '$lib/server/oauth/service-token';
+import { handleRunnerGrant, RUNNER_GRANT } from '$lib/server/oauth/runner-grant';
 import {
   parseBody,
   toOAuthRequest,
@@ -50,8 +53,9 @@ import {
 
 // POST /api/auth/oauth/token — authorization_code + refresh_token (+ client_credentials) grants, the
 // worker token-exchange grant (lib/server/oauth/worker-grant.ts), the user token exchange
-// (lib/server/oauth/user-exchange.ts), the block token exchange (lib/server/oauth/block-exchange.ts) and
-// service tokens (lib/server/oauth/service-token.ts).
+// (lib/server/oauth/user-exchange.ts), the block token exchange (lib/server/oauth/block-exchange.ts), the
+// session token exchange (lib/server/oauth/session-exchange.ts), service tokens
+// (lib/server/oauth/service-token.ts) and the recipe runner grant (lib/server/oauth/runner-grant.ts).
 // Ported from src/pages/api/auth/oauth/token.ts.
 //
 // OIDC id_token signer: undefined unless the hub ES256 keys are set (they always are when sessions
@@ -93,18 +97,20 @@ async function tokenOverflowAllowed(
 }
 
 export const POST: RequestHandler = async ({ request }) => {
-  // A form can repeat `resource`, which parseBody collapses; the user token exchange and service tokens
-  // must see every value.
+  // A form can repeat `resource` (and `image_id`), which parseBody collapses; the token exchanges and
+  // service tokens must see every value.
   const formEncoded = (request.headers.get('content-type') ?? '').includes(
     'application/x-www-form-urlencoded'
   );
   const rawForm = formEncoded ? request.clone() : null;
-  const formResources = async () =>
+  let form: Promise<FormData | null> | undefined;
+  const formValues = async (name: string) =>
     rawForm
-      ? (await rawForm.formData().catch(() => null))
-          ?.getAll('resource')
+      ? (await (form ??= rawForm.formData().catch(() => null)))
+          ?.getAll(name)
           .map((v) => (typeof v === 'string' ? v : '')) ?? []
       : [];
+  const formResources = () => formValues('resource');
   const body = await parseBody(request);
   const clientId =
     typeof body.client_id === 'string' && body.client_id ? body.client_id : 'unknown';
@@ -116,6 +122,11 @@ export const POST: RequestHandler = async ({ request }) => {
   // RFC 8628 §3.4: a device polls the token endpoint. The poll has its own limits (per device_code,
   // behind a per-IP ceiling), so it goes before the `token` bucket a poll loop would otherwise drain.
   if (body.grant_type === DEVICE_CODE_GRANT) return deviceTokenGrant(request, body);
+
+  // A recipe runner's token from a run authorization and its handle (runner-grant.ts): its own client auth
+  // and limits, and it answers every outcome itself. The library has no such grant, so a request that
+  // reached it would be refused as an unsupported grant.
+  if (body.grant_type === RUNNER_GRANT) return handleRunnerGrant({ request, body, clientIp });
 
   // A user's access token exchanged for a resource JWT has its own client auth and limits (user-exchange.ts).
   // A subject that is one of this hub's at+jwt access tokens is a service's own token passed on by a relay
@@ -134,6 +145,20 @@ export const POST: RequestHandler = async ({ request }) => {
   if (body.grant_type === TOKEN_EXCHANGE_GRANT && body.subject_token_type === BLOCK_TOKEN_TYPE) {
     const resources = await formResources();
     return handleBlockTokenExchange({ request, body, resources, clientIp, formEncoded });
+  }
+  // A hub session exchanged for a short at+jwt for one session resource (session-exchange.ts); never the
+  // worker grant.
+  if (body.grant_type === TOKEN_EXCHANGE_GRANT && body.subject_token_type === SESSION_TOKEN_TYPE) {
+    const resources = await formResources();
+    const imageIds = await formValues('image_id');
+    return handleSessionTokenExchange({
+      request,
+      body,
+      resources,
+      imageIds,
+      clientIp,
+      formEncoded,
+    });
   }
 
   // client_credentials with a `resource` from an authenticated service client is a service token under its

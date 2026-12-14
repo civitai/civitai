@@ -2,6 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as Revocation from '~/server/services/user-token-revocation.service';
 import type * as ApiKeyService from '~/server/services/api-key.service';
+import type * as RecipeRunner from '@civitai/db-queries/recipe-runner';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
+
+// The account path revokes run authorizations through Kysely; this suite has no runner table.
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<typeof RecipeRunner>()),
+  revokeRunnerAuthorizations: vi.fn(async () => 0),
+}));
 
 vi.mock('~/server/db/kyselyDb', async () =>
   (await import('~/__tests__/mocks/no-ledger-kysely')).noLedgerKyselyDb()
@@ -201,5 +209,60 @@ describe('a ban disables OAuth apps and app access', () => {
     expect(dbMock.dbWrite.oauthClient.findMany).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.oauthConsent.deleteMany).not.toHaveBeenCalled();
     expect(appAccessDeclines()).toHaveLength(0);
+  });
+});
+
+describe('banning unpublishes the account’s published app sources', () => {
+  // The real `unpublishSourcesForUser` runs; only its database read is answered here. It lists the
+  // account's on-site listings by owner (`FROM "app_listings" al … oc."userId" = <id>`).
+  let ownerReads: unknown[];
+  let failRead: Error | null;
+  beforeEach(() => {
+    ownerReads = [];
+    failRead = null;
+    const prior = dbMock.dbWrite.$queryRaw.getMockImplementation();
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (strings.join('?').includes('FROM "app_listings" al')) {
+        ownerReads.push(values[0]);
+        if (failRead) throw failRead;
+        return [];
+      }
+      return prior ? prior(strings, ...values) : [];
+    }) as never);
+  });
+
+  it('a ban runs the unpublish for that account', async () => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue(account(null) as never);
+    dbMock.dbWrite.user.findUnique.mockResolvedValue(account(null) as never);
+    await toggleBan({ id: USER, userId: 1, isModerator: true } as never);
+    await vi.waitFor(() => expect(ownerReads).toEqual([USER]));
+  });
+
+  it('when it fails, the ban still completes and the failure is logged', async () => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue(account(null) as never);
+    dbMock.dbWrite.user.findUnique.mockResolvedValue(account(null) as never);
+    failRead = new Error('listing read failed');
+    await expect(
+      toggleBan({ id: USER, userId: 1, isModerator: true } as never)
+    ).resolves.toBeDefined();
+    await vi.waitFor(() =>
+      expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'error',
+          name: 'ban-user-unpublish-sources',
+          message: 'listing read failed',
+        })
+      )
+    );
+  });
+
+  it('an unban does not', async () => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue(account(new Date()) as never);
+    dbMock.dbWrite.user.findUnique.mockResolvedValue(account(new Date()) as never);
+    await toggleBan({ id: USER, userId: 1, isModerator: true } as never);
+    expect(ownerReads).toEqual([]);
   });
 });

@@ -41,6 +41,11 @@ export type DatasetRatingCount =
       enabled: true;
       matureCount: number | null;
       unrated: number;
+      /** Nothing is rating the `unrated` images for now (a rating limit ran out): they stay on their
+       *  upload rating, and polling again won't change that soon. */
+      paused: boolean;
       /** Mature or not by blob id: the v2 verdict alone, never a level or why. */
       verdicts: Record<string, boolean>;
+      /** The upload rating (X-NSFW-Level) by blob id, which counted the `unrated` images. */
+      levels: Record<string, string>;
     };

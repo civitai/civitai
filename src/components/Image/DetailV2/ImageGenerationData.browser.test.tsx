@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import type { ReactElement } from 'react';
 import type * as Trpc from '~/utils/trpc';
 
 // Every measurement here is of padding and gaps, so both sheets have to be
@@ -13,22 +14,40 @@ const generationData = {
   onSite: false,
 };
 
-vi.mock('~/utils/trpc', async (importOriginal) => ({
-  ...(await importOriginal<typeof Trpc>()),
-  trpc: {
-    image: {
-      getGenerationData: { useQuery: () => ({ data: generationData, isLoading: false }) },
-      removeResource: { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },
-    },
-    useUtils: () => ({ image: { getGenerationData: { setData: vi.fn() } } }),
-  },
+// Both reads honour `enabled`, as React Query does, so a test can see which one a viewer sends.
+const { fullQuery, publicQuery } = vi.hoisted(() => ({
+  fullQuery: vi.fn(),
+  publicQuery: vi.fn(),
 }));
+const answer = (data: unknown) => (_input: unknown, opts?: { enabled?: boolean }) =>
+  opts?.enabled === false ? { data: undefined, isLoading: false } : { data, isLoading: false };
+
+vi.mock('~/utils/trpc', async (importOriginal) => {
+  const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
+  return {
+    ...(await importOriginal<typeof Trpc>()),
+    trpc: makeTrpcProxy(
+      {
+        'image.getGenerationData': { useQuery: fullQuery },
+        'image.getPublicProcessData': { useQuery: publicQuery },
+        'image.removeResource': { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },
+      },
+      { useUtils: () => ({ image: { getGenerationData: { setData: vi.fn() } } }) }
+    ),
+  };
+});
 
 import { ImageGenerationData } from './ImageGenerationData';
+import { ImageProcess } from './ImageProcess';
+import { ImageExternalMeta } from './ImageExternalMeta';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { renderWithProviders } from '../../../../test/component-setup';
 
 beforeEach(() => {
   localStorage.removeItem('image-detail-section:generation-data');
+  fullQuery.mockReset().mockImplementation(answer(generationData));
+  publicQuery.mockReset().mockImplementation(answer(undefined));
 });
 
 async function renderPanel() {
@@ -128,5 +147,103 @@ describe('COPY ALL in the collapsible Generation data header', () => {
     await settle();
 
     expect(isOpen()).toBe(false);
+  });
+});
+
+// `generationDataRequiresLogin`, given to the real provider as `_app` does. While it is on, the
+// full read refuses a signed-out caller, so the panel sends no request for one and shows a
+// sign-in prompt in its place; the tools/techniques and external-source cards render from the
+// public read instead. Off, or signed in, nothing changes and no second request is sent.
+const PROCESS = {
+  tools: [{ id: 1, name: 'Upscaler', priority: 1, notes: null }],
+  techniques: [{ id: 2, name: 'Inpainting', notes: null }],
+  external: { source: { name: 'Studio' } },
+  remixOfIds: [],
+};
+const LOGIN_ON = { generationDataRequiresLogin: true } as unknown as FeatureAccess;
+const LOGIN_OFF = {} as FeatureAccess;
+const enabledOf = (query: typeof fullQuery) => query.mock.calls.map(([, opts]) => opts?.enabled);
+
+async function renderGated(
+  ui: ReactElement,
+  flags: FeatureAccess,
+  user?: { id: number; isModerator: boolean }
+) {
+  return renderWithProviders(
+    <FeatureFlagsProvider flags={flags}>{ui}</FeatureFlagsProvider>,
+    user ? { user } : {}
+  );
+}
+
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+describe('Generation data with generationDataRequiresLogin', () => {
+  beforeEach(() => {
+    fullQuery.mockImplementation(
+      answer({ ...PROCESS, meta: { prompt: 'a lighthouse at dusk' }, resources: [] })
+    );
+    publicQuery.mockImplementation(answer(PROCESS));
+  });
+
+  test('ON, signed out: no full request, a sign-in prompt instead of the prompt text', async () => {
+    const { container } = await renderGated(<ImageGenerationData imageId={1} />, LOGIN_ON);
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="generation-data-sign-in"]')).toBeTruthy();
+    });
+    expect(container.textContent).toContain('Sign in to see generation data');
+    expect(container.textContent).not.toContain('a lighthouse at dusk');
+    expect(enabledOf(fullQuery).length).toBeGreaterThan(0);
+    expect(enabledOf(fullQuery).every((enabled) => enabled === false)).toBe(true);
+  });
+
+  test.each([
+    ['OFF, signed out', LOGIN_OFF, undefined],
+    ['ON, signed in', LOGIN_ON, { id: 1, isModerator: false }],
+  ])('%s: the full request is sent and the prompt shows', async (_l, flags, user) => {
+    const { container } = await renderGated(<ImageGenerationData imageId={1} />, flags, user);
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('a lighthouse at dusk');
+    });
+    expect(container.querySelector('[data-testid="generation-data-sign-in"]')).toBeNull();
+    expect(enabledOf(fullQuery).length).toBeGreaterThan(0);
+    expect(enabledOf(fullQuery).every((enabled) => enabled === true)).toBe(true);
+  });
+
+  const cards = (
+    <div>
+      <ImageProcess imageId={1} />
+      <ImageExternalMeta imageId={1} />
+    </div>
+  );
+
+  test('ON, signed out: process and external cards render from the public read', async () => {
+    const { container } = await renderGated(cards, LOGIN_ON);
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Upscaler');
+    });
+    expect(container.textContent).toContain('Inpainting');
+    expect(container.textContent).toContain('Studio');
+    expect(enabledOf(fullQuery).length).toBeGreaterThan(0);
+    expect(enabledOf(fullQuery).every((enabled) => enabled === false)).toBe(true);
+    expect(enabledOf(publicQuery).length).toBeGreaterThan(0);
+    expect(enabledOf(publicQuery).every((enabled) => enabled === true)).toBe(true);
+  });
+
+  test.each([
+    ['OFF, signed out', LOGIN_OFF, undefined],
+    ['ON, signed in', LOGIN_ON, { id: 7, isModerator: false }],
+  ])('%s: process cards render from the full read; no public request', async (_l, flags, user) => {
+    const { container } = await renderGated(cards, flags, user);
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Upscaler');
+    });
+    expect(container.textContent).toContain('Studio');
+    expect(enabledOf(fullQuery).length).toBeGreaterThan(0);
+    expect(enabledOf(fullQuery).every((enabled) => enabled === true)).toBe(true);
+    expect(enabledOf(publicQuery).length).toBeGreaterThan(0);
+    expect(enabledOf(publicQuery).every((enabled) => enabled === false)).toBe(true);
   });
 });

@@ -231,6 +231,7 @@ func TestLoadAccountsRefusesABadHostMap(t *testing.T) {
 // TestRunReplaysEachCaseWithItsHostsToken is the seam: two cases differing only in their stored
 // Host reach the arms with that host's session cookie.
 func TestRunReplaysEachCaseWithItsHostsToken(t *testing.T) {
+	liftNodeDeleted(t) // the corpus's REST cases are `[id]`'s (request_test.go)
 	def := fakeJWTSub(t, "ZGVm", farExpiry)
 	red := fakeJWTSub(t, "cmVk", farExpiry)
 	accounts, err := LoadAccounts(hostAccounts(t, def, map[string]string{"red.example": red}), time.Now(), &bytes.Buffer{})

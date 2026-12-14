@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'crypto';
 import {
-  SIMPLE_BUZZ_LIMIT_PERIODS,
   budgetsToSimpleBuzzLimit,
+  isSimpleBuzzLimitPeriod,
   simpleBuzzLimitToBudgets,
   type SimpleBuzzLimit,
 } from '@civitai/auth/buzz-limit';
+import { toUtcTimestamp } from '@civitai/db/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import { getRedis } from '$lib/server/redis';
 import { isGlobalFlagOn } from '$lib/server/flipt';
@@ -28,7 +29,7 @@ import {
 import { offlineAllowedForClient } from './listing-offline';
 import { offlineDb, type ChainOrigin, type MintOrigin } from './offline-columns';
 import { scopeToColumn } from './scope';
-import { readRunnerAdmission } from './runner-client';
+import { readDelegateAdmission, readRunnerAdmission } from './runner-client';
 
 // Offline access as a separate grant, behind the `oauth-offline-grant` Flipt flag. With the flag OFF
 // none of this runs and the hub issues exactly what it did before: a refresh token on every
@@ -57,8 +58,8 @@ import { readRunnerAdmission } from './runner-client';
 //      type; no user or client in the metric). Within REFRESH_REUSE_GRACE of the rotation the old
 //      token is plain invalid_grant instead: a client that sent the same refresh twice (a retry, two
 //      tabs) has not been robbed.
-//   4. Every OAuth access token records how it was minted (`ApiKey.mintOrigin`). Nothing reads it yet
-//      except the main app's offline Buzz cap.
+//   4. Every OAuth access token records how it was minted (`ApiKey.mintOrigin`). Only the refresh
+//      grant reads it, for a chain's root origin (`readRefreshChainColumns`).
 //
 // Tombstones live on the cache redis, one key per rotated token with a TTL, not in Postgres: they are
 // write-once, read only on a refresh that misses its row, and expire on their own, which is what a
@@ -111,8 +112,8 @@ export function parseOfflineBuzzCap(
   if (!Number.isSafeInteger(value) || value <= 0 || value > OFFLINE_BUZZ_LIMIT_MAX)
     return 'invalid';
   const p = period === undefined || period === '' ? 'day' : period;
-  if (!(SIMPLE_BUZZ_LIMIT_PERIODS as readonly unknown[]).includes(p)) return 'invalid';
-  return { limit: value, period: p as SimpleBuzzLimit['period'] };
+  if (!isSimpleBuzzLimitPeriod(p)) return 'invalid';
+  return { limit: value, period: p };
 }
 
 /**
@@ -154,8 +155,13 @@ export function offlineCapAfterApproval(opts: {
   return { change: true, budgets };
 }
 
-/** A bound runner, suspended or not, keeps its cap in the offline cap columns. */
-const isRunnerForCap = async (clientId: string) => (await readRunnerAdmission(clientId)) !== null;
+/**
+ * A bound runner or delegate agent, suspended or not, keeps its cap in the offline cap columns (the
+ * delegate ledger reads them, as the runner ledger does).
+ */
+const isOfflineAgentClient = async (clientId: string) =>
+  (await readRunnerAdmission(clientId)) !== null ||
+  (await readDelegateAdmission(clientId)) !== null;
 
 /**
  * A consent's columns the authorize flow reads with the flag on. `offlineCap` is the cap the offline
@@ -176,15 +182,14 @@ export async function readConsentForOffline(
       .where('userId', '=', userId)
       .where('clientId', '=', clientId)
       .executeTakeFirst(),
-    runner ?? isRunnerForCap(clientId),
+    runner ?? isOfflineAgentClient(clientId),
   ]);
   if (!row) return undefined;
   const runnerCap =
-    row.offlineBuzzLimit != null &&
-    (SIMPLE_BUZZ_LIMIT_PERIODS as readonly unknown[]).includes(row.offlineBuzzPeriod)
+    row.offlineBuzzLimit != null && isSimpleBuzzLimitPeriod(row.offlineBuzzPeriod)
       ? simpleBuzzLimitToBudgets({
           limit: row.offlineBuzzLimit,
-          period: row.offlineBuzzPeriod as SimpleBuzzLimit['period'],
+          period: row.offlineBuzzPeriod,
         })
       : null;
   return {
@@ -213,7 +218,7 @@ export async function grantOffline(opts: {
   now?: Date;
 }): Promise<void> {
   const now = opts.now ?? new Date();
-  const runner = await isRunnerForCap(opts.clientId);
+  const runner = await isOfflineAgentClient(opts.clientId);
   const existing = await readConsentForOffline(opts.userId, opts.clientId, runner);
   const current = existing?.offlineCap ?? null;
   const cap = offlineCapAfterApproval({
@@ -234,7 +239,7 @@ export async function grantOffline(opts: {
       userId: opts.userId,
       clientId: opts.clientId,
       scope: scopeToColumn(opts.scope),
-      offlineGrantedAt: now,
+      offlineGrantedAt: toUtcTimestamp(now),
       ...capColumn,
     })
     .onConflict((oc) =>
@@ -242,9 +247,12 @@ export async function grantOffline(opts: {
         // An unbroken grant keeps its start: the runner mint refuses authorizations made before it,
         // so a re-approval must not read as a new grant. In the statement, so a decline that lands
         // after the read above is not undone. Only a decline clears it.
-        offlineGrantedAt: eb.fn.coalesce('OauthConsent.offlineGrantedAt', eb.val(now)),
+        offlineGrantedAt: eb.fn.coalesce(
+          'OauthConsent.offlineGrantedAt',
+          eb.val(toUtcTimestamp(now))
+        ),
         ...capColumn,
-        updatedAt: now,
+        updatedAt: toUtcTimestamp(now),
         ...(opts.rememberScope && { scope: scopeToColumn(opts.scope) }),
       }))
     )
@@ -274,9 +282,11 @@ export async function grantOfflineImplied(opts: {
       userId: opts.userId,
       clientId: opts.clientId,
       scope: scopeToColumn(opts.scope),
-      offlineGrantedAt: now,
+      offlineGrantedAt: toUtcTimestamp(now),
     })
-    .onConflict((oc) => oc.columns(['userId', 'clientId']).doUpdateSet({ offlineGrantedAt: now }))
+    .onConflict((oc) =>
+      oc.columns(['userId', 'clientId']).doUpdateSet({ offlineGrantedAt: toUtcTimestamp(now) })
+    )
     .execute();
 }
 

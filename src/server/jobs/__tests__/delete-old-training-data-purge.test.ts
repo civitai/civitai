@@ -1,5 +1,3 @@
-import { readFileSync } from 'fs';
-import path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -244,7 +242,7 @@ describe('the purge is OFF unless someone turns it on', () => {
 });
 
 describe('a pass is capped', () => {
-  it('binds the cap into the query rather than selecting the whole backlog', async () => {
+  it('binds the cap into a randomly ordered query rather than selecting the whole backlog', async () => {
     selects([]);
 
     await deleteOldTrainingData.run({}).result;
@@ -259,6 +257,8 @@ describe('a pass is capped', () => {
     expect(dbWrite.$queryRaw).toHaveBeenCalledTimes(2);
     const args = dbWrite.$queryRaw.mock.calls[1];
     expect(args).toContain(DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS);
+    // Random, so rows that stay eligible for ever (skips) cannot hold the capped slice every night.
+    expect(args[0].join('?')).toMatch(/ORDER BY random\(\)\s*LIMIT/);
     // ...and the COUNT query must NOT carry it, or the "uncapped total" is capped too.
     expect(dbWrite.$queryRaw.mock.calls[0]).not.toContain(
       DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS
@@ -443,17 +443,5 @@ describe('the uncapped backlog total is reported', () => {
     // The slice and the total are DIFFERENT numbers here on purpose: reporting the slice twice
     // would satisfy any assertion that only checked the field exists.
     expect(found?.data?.count).toBe(2);
-  });
-});
-
-describe('a capped pass cannot starve the rest of the backlog', () => {
-  it('🔴 orders randomly, so a permanently-skipping head cannot hold the slice forever', () => {
-    // Several outcomes leave a row eligible for ever by design (non-allowlisted bucket,
-    // unparseable url, still-referenced). Under ANY stable order those rows occupy the first
-    // LIMIT slots every night and the pass never reaches the rest — a starvation the uncapped
-    // loop could not have. This is a source read because the ordering lives in raw SQL; it
-    // cannot tell you the plan, only that the clause was not dropped.
-    const sql = readFileSync(path.resolve(__dirname, '../delete-old-training-data.ts'), 'utf8');
-    expect(sql).toMatch(/ORDER BY random\(\)\s*\n\s*LIMIT/);
   });
 });

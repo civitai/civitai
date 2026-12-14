@@ -49,6 +49,7 @@ export const USER_MENU_LAYOUT: UserMenuNode[] = [
     item('collections'),
     item('liked-models'),
     item('bookmarked-articles'),
+    item('liked-songs'),
     item('following'),
     item('downloads'),
     item('service-requests'),

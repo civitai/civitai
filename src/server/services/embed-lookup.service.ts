@@ -1,5 +1,5 @@
-import type { SafeFetchOptions } from '~/server/utils/safe-fetch';
-import { safeFetch } from '~/server/utils/safe-fetch';
+import type { SafeFetchOptions } from '@civitai/shared/safe-fetch';
+import { safeFetch } from '@civitai/shared/safe-fetch';
 import { bandcampPlayerUrl, parseBandcampPageUrl } from '~/shared/utils/embed-providers';
 
 export type BandcampLookupResult =

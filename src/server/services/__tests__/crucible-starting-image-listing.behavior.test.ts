@@ -27,7 +27,9 @@ beforeAll(async () => {
     CREATE TABLE "Image" (
       id int PRIMARY KEY, url text, ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
       "nsfwLevel" int DEFAULT 1, "needsReview" text, "tosViolation" boolean DEFAULT false,
-      "modelRestricted" boolean NOT NULL DEFAULT false
+      "modelRestricted" boolean NOT NULL DEFAULT false, "blockedFor" text,
+      minor boolean NOT NULL DEFAULT false, "acceptableMinor" boolean NOT NULL DEFAULT false,
+      poi boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "Crucible" (
       id int PRIMARY KEY, name text, description text, "userId" int, "imageId" int,

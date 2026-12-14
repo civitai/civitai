@@ -80,6 +80,11 @@ export function getUploadBucket(backend: UploadBackend = 'default') {
   return env.S3_UPLOAD_BUCKET;
 }
 
+/** Where model and training files are stored: B2 when it is configured. */
+export function getModelUploadBackend(): UploadBackend {
+  return env.S3_UPLOAD_B2_ENDPOINT ? 'b2' : 'default';
+}
+
 export type ImageUploadBackend = 'backblaze';
 
 let _b2ImageS3Client: S3Client | null = null;

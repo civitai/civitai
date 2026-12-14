@@ -16,7 +16,9 @@ import {
   getImageReviewQueue,
   getReportedImageQueue,
   getAppealImageQueue,
+  getModelName,
   getModerationRuleDefinitions,
+  getReviewQueueByModel,
   getReviewQueueTags,
 } from '$lib/server/image-review.service';
 import {
@@ -25,14 +27,15 @@ import {
   blockImage,
   closedAppellants,
   dismissFromCsamQueue,
+  dismissFromPoiQueue,
   dismissUserFromCsamQueue,
   RemovedImageNotRestorableError,
   ImageChangedError,
+  OwnerSelfFlaggedMinorError,
   ModeratorRemovedImageError,
   CsamReviewImageError,
   ConfirmedSongHoldError,
   AppealRestoreRefusedError,
-  APPEAL_RESTORE_REFUSED,
   resolveImageAppeal,
   sendBulkAppealEmails,
 } from '$lib/server/image-moderation.service';
@@ -56,13 +59,8 @@ import {
 } from '$lib/image-review';
 import { violationInputSchema } from '$lib/violations';
 import { parseImageFlagValue } from '$lib/image-flags';
-import { isRatingLevel } from '$lib/nsfw-levels';
-import {
-  BlockedImageRatingError,
-  SongRatingRefusedError,
-  updateImageNsfwLevel,
-} from '$lib/server/image-nsfw-level';
 import { setImageFlag } from '$lib/server/user-actions.service';
+import { rateImages } from '$lib/server/image-rate';
 import { checkedResolutionReason, resolutionReasonFields } from '$lib/server/resolution-reason';
 import type { ResolutionVerdict } from '@civitai/shared/resolution-reasons';
 import { allBrowsingLevelsWithBlockedFlag } from '@civitai/shared';
@@ -73,6 +71,10 @@ const querySchema = z.object({
   limit: z.coerce.number().int().min(10).max(200).catch(100),
   level: z.coerce.number().int().min(0).catch(allBrowsingLevelsWithBlockedFlag),
   userId: int4Id.optional().catch(undefined),
+  modelId: z
+    .union([z.literal('none'), int4Id])
+    .optional()
+    .catch(undefined),
   captures: z
     .literal('1')
     .transform(() => true)
@@ -147,7 +149,14 @@ async function withheldCards<T extends { id: number }>(items: T[], user?: App.Lo
  * `/reports/image` (the reported-image queue, which moved there from `/images/reported`).
  */
 export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.Locals['user']) {
-  const { cursor, limit, level, userId, captures } = parseQuery(url, querySchema);
+  const {
+    cursor,
+    limit,
+    level,
+    userId,
+    modelId: modelParam,
+    captures,
+  } = parseQuery(url, querySchema);
   const capturesOnly = captures ?? false;
   const tagIds = parseIds(url.searchParams.get('tags'));
   const excludedTagIds = parseIds(url.searchParams.get('notags'));
@@ -242,12 +251,14 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
   }
 
   const csamUserId = view === FLAG_KEPT_THROUGH_BLOCK ? userId : undefined;
+  const modelId = view === 'poi' ? modelParam : undefined;
   const { items, nextCursor } = await getImageReviewQueue({
     needsReview: view,
     browsingLevel: level,
     tagIds,
     excludedTagIds,
     userId: csamUserId,
+    modelId,
     capturesOnly,
     cursor,
     limit,
@@ -277,11 +288,25 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
     ),
     nextCursor,
     userId: csamUserId ?? null,
+    model:
+      modelId == null
+        ? null
+        : { id: modelId, name: modelId === 'none' ? null : await getModelName(modelId) },
     capturesOnly,
   };
 }
 
 export type ImageQueueData = Awaited<ReturnType<typeof loadImageQueue>>;
+
+/** `/images/poi?by=model`: the PoI queue as one row per model its images were made with. */
+export async function loadPoiQueueByModel(url: URL) {
+  const { level } = parseQuery(url, querySchema);
+  return {
+    kind: 'poi-models' as const,
+    level,
+    ...(await getReviewQueueByModel({ needsReview: 'poi', browsingLevel: level })),
+  };
+}
 
 /** `/images/csam?by=user`: the CSAM queue as one row per owning user. */
 export async function loadCsamQueueByUser(url: URL) {
@@ -338,6 +363,8 @@ export function parseResolutionReason(form: FormData, status: ResolutionVerdict<
 }
 
 const IMAGE_CHANGED = 'This image changed since this page loaded. Reload and try again.';
+const OWNER_SELF_FLAGGED =
+  'Its owner flagged this image as showing a minor. Clear the flag explicitly ("Accept + clear minor" on the minor queue), or remove it.';
 
 /** The review flag a card showed, posted with its accept: '' is no flag; absent, nothing to check. */
 function shownFlag(value: FormDataEntryValue | null): string | null | undefined {
@@ -367,67 +394,6 @@ const acceptFrom = (params: { slug?: string } | undefined, user: App.Locals['use
     ? acceptCsamReviewedImage
     : acceptImage;
 
-/** `setRating`: the posted `imageIds` rated `nsfwLevel`, one at a time, each failure named. Also
- *  Audio review's Set rating. */
-export async function rateImages(form: FormData, locals: App.Locals) {
-  const imageIds = parseIds(form.get('imageIds'));
-  const nsfwLevel = Number(form.get('nsfwLevel'));
-  if (!imageIds.length) return fail(400, { error: 'Missing image id.' });
-  if (!isRatingLevel(nsfwLevel)) return fail(400, { error: 'Invalid rating level.' });
-  const withheldRating = await withheldRefusal(locals.user, imageIds);
-  if (withheldRating) return fail(403, { error: withheldRating });
-
-  // `updateImageNsfwLevel` throws bare Errors (missing image, Redis down). Uncaught, a form action
-  // error replaces the queue with an error page, taking the record of what was already actioned
-  // with it — and sometimes AFTER the rating committed. Same guard as Front Page Audit's.
-  //
-  // Sequential, and the failures are named: a partial batch the moderator cannot see is worse than
-  // a refusal, because the images it did rate are indistinguishable from the ones it did not.
-  const failed: number[] = [];
-  // Refused, not failed: a song its scans have not reviewed, or a blocked image. Each says why.
-  const refused: number[] = [];
-  const reasons = new Set<string>();
-  for (const id of imageIds) {
-    try {
-      await updateImageNsfwLevel({
-        id,
-        nsfwLevel,
-        reason: 'Moderator queue rating',
-        userId: locals.user.id,
-        csamReview: holdsCsamReview(locals.user),
-      });
-    } catch (e) {
-      if (e instanceof SongRatingRefusedError || e instanceof BlockedImageRatingError) {
-        refused.push(id);
-        reasons.add(e.message);
-        continue;
-      }
-      console.error('[images] setRating failed', { id, error: e });
-      failed.push(id);
-    }
-  }
-  // One card's refusal is that card's to show (`ratedImageId`); a batch's is the page's.
-  const refusal = [...reasons].join(' ');
-  if (refused.length === imageIds.length)
-    return fail(409, {
-      error: refusal,
-      ...(imageIds.length === 1 ? { ratedImageId: imageIds[0] } : {}),
-    });
-  if (failed.length || refused.length)
-    return fail(400, {
-      error: [
-        failed.length === imageIds.length
-          ? 'Could not set that rating — reload the queue.'
-          : `Rated ${imageIds.length - failed.length - refused.length} of ${imageIds.length}.`,
-        failed.length && failed.length < imageIds.length ? `Failed: ${failed.join(', ')}.` : '',
-        refused.length ? `Not rated: ${refused.join(', ')}. ${refusal}` : '',
-      ]
-        .filter(Boolean)
-        .join(' '),
-    });
-  return { success: true, nsfwLevel };
-}
-
 /** `bulkAccept`: the posted `imageIds` accepted, closing the posted `reportIds` filed on them as
  *  Unactioned. Also Audio review's Dismiss reports. */
 export async function acceptImagesWithReports(
@@ -444,6 +410,7 @@ export async function acceptImagesWithReports(
   const shown = shownFlags(form.get('needsReviewByImage'));
   const refused: number[] = [];
   const changed: number[] = [];
+  const selfFlagged: number[] = [];
   const removed: number[] = [];
   const underCsamReview: number[] = [];
   const confirmedSongs: number[] = [];
@@ -463,6 +430,10 @@ export async function acceptImagesWithReports(
       }).catch((e) => {
         if (e instanceof ImageChangedError) {
           changed.push(imageId);
+          return undefined;
+        }
+        if (e instanceof OwnerSelfFlaggedMinorError) {
+          selfFlagged.push(imageId);
           return undefined;
         }
         if (e instanceof ModeratorRemovedImageError) {
@@ -506,7 +477,13 @@ export async function acceptImagesWithReports(
     ...(notMoved && { notMoved }),
   };
   // A partial batch moves no other report: the refused images' reports stay open.
-  if (refused.length || underCsamReview.length || confirmedSongs.length || changed.length)
+  if (
+    refused.length ||
+    underCsamReview.length ||
+    confirmedSongs.length ||
+    changed.length ||
+    selfFlagged.length
+  )
     return fail(409, {
       ...notice,
       error: [
@@ -516,7 +493,8 @@ export async function acceptImagesWithReports(
           underCsamReview.length -
           confirmedSongs.length -
           removed.length -
-          changed.length
+          changed.length -
+          selfFlagged.length
         } of ${imageIds.length} accepted.`,
         reportIds.length ? `No ${closedReportIds.length ? 'other ' : ''}report was moved.` : '',
         refused.length ? `Not accepted (${REMOVED_REASON}): ${refused.join(', ')}.` : '',
@@ -529,6 +507,11 @@ export async function acceptImagesWithReports(
           : '',
         changed.length
           ? `Not accepted (changed since this page loaded; reload): ${changed.join(', ')}.`
+          : '',
+        selfFlagged.length
+          ? `Not accepted (flagged minor by their owner; clear the flag explicitly on the minor queue, or remove): ${selfFlagged.join(
+              ', '
+            )}.`
           : '',
       ]
         .filter(Boolean)
@@ -669,6 +652,8 @@ export const imageQueueActions = {
           imageId,
         });
       if (e instanceof ImageChangedError) return fail(409, { error: IMAGE_CHANGED, imageId });
+      if (e instanceof OwnerSelfFlaggedMinorError)
+        return fail(409, { error: OWNER_SELF_FLAGGED, imageId });
       throw e;
     }
     if (reportId)
@@ -752,6 +737,31 @@ export const imageQueueActions = {
     return { success: true, imageId };
   },
 
+  // The PoI queue's own verb, gated like `dismissFlag`.
+  dismissFromQueue: async ({ request, locals, params }) => {
+    if (params.slug !== 'poi') return fail(403, { error: 'Not available here.' });
+    const input = parseForm(
+      z.object({ imageId: int4Id, version: z.string().min(1) }),
+      await request.formData()
+    );
+    if (typeof input === 'string') return fail(400, { error: input });
+    const { imageId } = input;
+    const withheld = await withheldRefusal(locals.user, [imageId]);
+    if (withheld) return fail(403, { error: withheld, imageId });
+    const result = await dismissFromPoiQueue({
+      ...input,
+      userId: locals.user.id,
+      csamReview: holdsCsamReview(locals.user),
+    });
+    if (!result.ok)
+      return fail(409, {
+        error:
+          'This image changed or left this queue since it was shown. Nothing was dismissed. Reload.',
+        imageId,
+      });
+    return { success: true, imageId };
+  },
+
   // `dismissFlag` for every one of one user's removed images, from the by-user view of the same queue.
   dismissUserFlags: async ({ request, locals, params }) => {
     if (params.slug !== FLAG_KEPT_THROUGH_BLOCK) return fail(403, { error: 'Not available here.' });
@@ -810,8 +820,7 @@ export const imageQueueActions = {
         csamReview: holdsCsamReview(locals.user),
       });
     } catch (e) {
-      if (e instanceof AppealRestoreRefusedError)
-        return fail(409, { error: APPEAL_RESTORE_REFUSED, imageId });
+      if (e instanceof AppealRestoreRefusedError) return fail(409, { error: e.refusal, imageId });
       throw e;
     }
     if (!closed)
@@ -867,7 +876,7 @@ export const imageQueueActions = {
     if (typeof reason === 'string') return fail(400, { error: reason });
     const withheld = await withheldRefusal(locals.user, imageIds);
     if (withheld) return fail(403, { error: withheld });
-    const refused: number[] = [];
+    const refused: AppealRestoreRefusedError[] = [];
     const closed = await Promise.all(
       imageIds.map((imageId) =>
         resolveImageAppeal({
@@ -879,7 +888,7 @@ export const imageQueueActions = {
           csamReview: holdsCsamReview(locals.user),
         }).catch((e) => {
           if (!(e instanceof AppealRestoreRefusedError)) throw e;
-          refused.push(imageId);
+          refused.push(e);
           return undefined;
         })
       )
@@ -887,7 +896,9 @@ export const imageQueueActions = {
     await sendBulkAppealEmails(closedAppellants(imageIds, closed), status === 'Approved');
     if (refused.length)
       return fail(409, {
-        error: `${APPEAL_RESTORE_REFUSED} Not approved: ${refused.join(', ')}.`,
+        error: `${[...new Set(refused.map((r) => r.refusal))].join(' ')} Not approved: ${refused
+          .map((r) => r.imageId)
+          .join(', ')}.`,
       });
     return { success: true };
   },

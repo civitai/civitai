@@ -14,6 +14,7 @@ import { openReportModal } from '~/components/Dialog/triggers/report';
 
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { DeletePostButton } from '~/components/Post/DeletePostButton';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
 import { GalleryPromotionModal } from '~/components/Promotion/GalleryPromotionModal';
 import type { StorylineSourcePost } from '~/components/Storyline/storyline.utils';
 import { StartStorylineMenuItem } from '~/components/Storyline/StartStorylineMenuItem';
@@ -100,6 +101,10 @@ export function PostControls({
           >
             Promote in a gallery
           </Menu.Item>
+        )}
+        {/* A draft in a folder would count and show for no one, its owner included. */}
+        {isOwner && storylinePost && isPublished(storylinePost) && (
+          <AddToFolderMenuItem type="Post" id={postId} />
         )}
         {isOwner && features.storylines && storylinePost && isPublished(storylinePost) && (
           <StartStorylineMenuItem post={storylinePost} />

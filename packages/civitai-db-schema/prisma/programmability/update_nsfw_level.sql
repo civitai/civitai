@@ -73,7 +73,86 @@ BEGIN
     JOIN "Image" i ON i.id = il."imageId"
   )
   UPDATE "Image" i SET
-    "nsfwLevel" = f."nsfwLevel",
+    "nsfwLevel" = CASE WHEN f."nsfwLevel" > i."nsfwLevel" OR NOT COALESCE((
+    (
+    COALESCE((i."needsReview" = 'csam' OR EXISTS (
+      SELECT 1 FROM unnest(string_to_array(i."blockedFor", ',')) AS mw_reason(value)
+      WHERE lower(btrim(mw_reason.value)) = 'csam'
+    )), false)
+    OR EXISTS (
+      SELECT 1 FROM unnest(string_to_array(i."blockedFor", ',')) AS mw_reason(value)
+      WHERE lower(btrim(mw_reason.value)) = 'csam'
+    )
+    OR (
+    EXISTS (
+      SELECT 1 FROM "BlockedImage" sb WHERE sb.hash = i."pHash" AND sb.reason = 'CSAM'
+    )
+    OR EXISTS (
+      SELECT 1 FROM "ScanLabelItem" si
+      WHERE si."imageId" = i.id AND (
+        false
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelVote" sv WHERE sv."itemId" = si.id AND sv.reason = 'csam-realistic'
+        )
+      )
+    )
+  )
+  )
+    OR EXISTS (
+      SELECT 1 FROM "Image" mw WHERE mw.url = i."url" AND mw.id <> i.id AND (
+    COALESCE((mw."needsReview" = 'csam' OR EXISTS (
+      SELECT 1 FROM unnest(string_to_array(mw."blockedFor", ',')) AS mw_reason(value)
+      WHERE lower(btrim(mw_reason.value)) = 'csam'
+    )), false)
+    OR EXISTS (
+      SELECT 1 FROM unnest(string_to_array(mw."blockedFor", ',')) AS mw_reason(value)
+      WHERE lower(btrim(mw_reason.value)) = 'csam'
+    )
+    OR (
+    EXISTS (
+      SELECT 1 FROM "BlockedImage" sb WHERE sb.hash = mw."pHash" AND sb.reason = 'CSAM'
+    )
+    OR EXISTS (
+      SELECT 1 FROM "ScanLabelItem" si
+      WHERE si."imageId" = mw.id AND (
+        false
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelVote" sv WHERE sv."itemId" = si.id AND sv.reason = 'csam-realistic'
+        )
+      )
+    )
+  )
+  )
+    )
+    OR (
+    EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = i."url" AND rl_i.id = ANY(ARRAY(SELECT CASE WHEN rl_ids."imageId" ~ '^[0-9]{1,18}$' THEN (rl_ids."imageId")::bigint END
+  FROM "CsamReportListedImage" rl_ids)))
+    OR EXISTS (
+      SELECT 1 FROM "ImageCdnModeratorDelete" rl_d
+      WHERE rl_d.url = i."url" AND rl_d."imageId" = ANY(ARRAY(SELECT CASE WHEN rl_ids."imageId" ~ '^[0-9]{1,18}$' THEN (rl_ids."imageId")::bigint END
+  FROM "CsamReportListedImage" rl_ids))
+    )
+    OR EXISTS (
+      SELECT 1 FROM "Image" rl_p
+      -- ARRAY(...) is uncorrelated, so it is computed once per statement, not per outer row.
+      WHERE rl_p.url = i."url" AND rl_p."pHash" = ANY(ARRAY(
+        SELECT rl_x."pHash" FROM "Image" rl_x
+        WHERE rl_x.id IN (SELECT CASE WHEN rl_ids."imageId" ~ '^[0-9]{1,18}$' THEN (rl_ids."imageId")::bigint END
+  FROM "CsamReportListedImage" rl_ids) AND rl_x."pHash" IS NOT NULL
+      ))
+    )
+  )
+    OR EXISTS (
+    SELECT 1 FROM "ImageCdnModeratorDelete" hd
+    WHERE hd.url = i."url" AND hd."csamReview"
+      AND NOT EXISTS (
+    SELECT 1 FROM "CsamReport" cc
+    WHERE (cc."userId" = hd."userId" OR cc.details ->> 'secondaryUserId' = (hd."userId")::text)
+      AND cc."reportSentAt" IS NOT NULL AND COALESCE((cc.details ->> 'evidenceVerifiedAt') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T', false)
+      AND cc.images @> jsonb_build_array(jsonb_build_object('id', hd."imageId"))
+  )
+  )
+  ), true) THEN f."nsfwLevel" ELSE i."nsfwLevel" END,
     "needsReview" = CASE
       WHEN i."needsReview" IN ('csam', 'appeal') THEN i."needsReview"
       WHEN (i."scanJobs"->'hasMinor')::boolean AND f."nsfwLevel" > 1 AND f."nsfwLevel" < 32

@@ -48,6 +48,8 @@ import { isDefined } from '~/utils/type-guards';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { ToolSearchItem } from '~/components/AutocompleteSearch/renderItems/tools';
 import { ComicsSearchItem } from '~/components/AutocompleteSearch/renderItems/comics';
+import { SongsSearchItem } from '~/components/AutocompleteSearch/renderItems/songs';
+import { Model3DSearchItem } from '~/components/AutocompleteSearch/renderItems/model3d';
 import { resolveSearchTarget } from '~/components/Search/search-target';
 import classes from './QuickSearchDropdown.module.scss';
 import { truncate } from 'lodash-es';
@@ -198,7 +200,8 @@ export type QuickSearchDropdownProps = Omit<AutocompleteProps, 'data'> & {
       | SearchIndexDataMap['collections'][number]
       | SearchIndexDataMap['bounties'][number]
   ) => void;
-  filters?: string;
+  /** One filter for whichever index is active, or one per index (an index with no entry gets none). */
+  filters?: string | Partial<Record<SearchIndexKey, string>>;
   dropdownItemLimit?: number;
   clearable?: boolean;
   startingIndex?: SearchIndexKey;
@@ -274,7 +277,7 @@ const QuickSearchDropdownInner = ({
 
   const indexName = searchIndexMap[targetIndex];
   const indexFilters = [
-    filters,
+    typeof filters === 'string' ? filters : filters?.[targetIndex],
     buildMinorExclusionFilter({ targetIndex, addons, currentUser }),
   ].filter(isDefined);
   const ownerScopedImages = !!imageOwner && indexName === IMAGES_SEARCH_INDEX;
@@ -620,4 +623,6 @@ const IndexRenderItem: Record<SearchIndexKey, React.ComponentType<any>> = {
   bounties: BountiesSearchItem,
   tools: ToolSearchItem,
   comics: ComicsSearchItem,
+  songs: SongsSearchItem,
+  model3d: Model3DSearchItem,
 };

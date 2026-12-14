@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { studioWithheldWorkflowIdsSql } from '~/server/services/orchestrator/training/studio-withheld';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 
 const OWNER = 1;
 const OTHER = 2;
@@ -14,7 +15,10 @@ beforeAll(async () => {
       id int PRIMARY KEY, "userId" int NOT NULL, status text NOT NULL, mode text,
       "deletedBy" int, meta jsonb NOT NULL DEFAULT '{}'
     );
-    CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, meta jsonb NOT NULL DEFAULT '{}');
+    CREATE TABLE "ModelVersion" (
+      id int PRIMARY KEY, "modelId" int NOT NULL, meta jsonb NOT NULL DEFAULT '{}',
+      flags int NOT NULL DEFAULT 0
+    );
     CREATE TABLE "ModelFile" (
       id serial PRIMARY KEY, "modelVersionId" int NOT NULL, type text NOT NULL, metadata jsonb
     );
@@ -61,6 +65,15 @@ const trainerModel = async (
   await db.query(
     `INSERT INTO "ModelFile" ("modelVersionId", type, metadata) VALUES ($1, 'Training Data', $2)`,
     [m.id, link === 'file' ? { trainingResults: { workflowId } } : {}]
+  );
+};
+
+/** Locks a version of model `modelId`, adding one unlinked to any run if it has none. */
+const lock = async (modelId: number, versionId = modelId) => {
+  await db.query(
+    `INSERT INTO "ModelVersion" (id, "modelId", flags) VALUES ($1, $2, $3)
+     ON CONFLICT (id) DO UPDATE SET flags = "ModelVersion".flags | $3`,
+    [versionId, modelId, ModelVersionFlag.WeightsLocked]
   );
 };
 
@@ -112,6 +125,23 @@ describe('studioWithheldWorkflowIds', () => {
     await studioModel('wf-1', { id: 1, userId: OTHER, mode: 'TakenDown' });
     expect(await withheld(['wf-1'])).toEqual([]);
   });
+
+  it('withholds a Studio-published run once a version of its model is weights-locked', async () => {
+    await studioModel('wf-1', { id: 1 });
+    await studioModel('wf-2', { id: 2 });
+    await lock(1, 100);
+    expect(await withheld(['wf-1', 'wf-2'])).toEqual(['wf-1']);
+  });
+
+  it.each(['file', 'version', 'studio-version'] as const)(
+    'withholds a run linked through its %s once that version is weights-locked',
+    async (link) => {
+      await trainerModel('wf-t', { id: 5 }, link);
+      await trainerModel('wf-live', { id: 6 }, link);
+      await lock(5);
+      expect(await withheld(['wf-t', 'wf-live'])).toEqual(['wf-t']);
+    }
+  );
 
   it('answers each run of a batch on its own', async () => {
     await studioModel('wf-1', { id: 1, mode: 'TakenDown' });

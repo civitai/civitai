@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -57,6 +58,10 @@ export const isListed = (s: RosterMemberState, event: RosterEvent) =>
 // The opt-in lives in User.settings, the durable record the sets are rebuilt from.
 export const ROSTER_SETTING = 'eventRosterOptIn';
 
+/** Whether User row `u` opted in to `event`'s roster; false, not null, when the setting is absent. */
+export const rosterOptedInSql = (event: string, u: Prisma.Sql = Prisma.raw('u')) =>
+  Prisma.sql`coalesce((${u}.settings -> ${ROSTER_SETTING} ->> ${event}) = 'true', false)`;
+
 export async function loadRosterMemberStates(
   event: RosterEvent,
   userIds: number[],
@@ -80,7 +85,7 @@ export async function loadRosterMemberStates(
       WHERE type = 'ContentDecoration' AND data ->> 'event' = ${event.name}
     )
     SELECT u.id AS "userId",
-      (u.settings -> ${ROSTER_SETTING} ->> ${event.name}) = 'true' AS "optedIn",
+      ${rosterOptedInSql(event.name)} AS "optedIn",
       (${eventInGoodStandingSql()}) AS eligible,
       j.team, j."obtainedAt" AS "joinedAt", h.hats
     FROM "User" u
@@ -504,7 +509,7 @@ export async function rebuildEventRoster(
     optedInUserIds: async (name) =>
       (
         await dbRead.$queryRaw<{ id: number }[]>`
-          SELECT id FROM "User" WHERE (settings -> ${ROSTER_SETTING} ->> ${name}) = 'true'
+          SELECT u.id FROM "User" u WHERE ${rosterOptedInSql(name)}
         `
       ).map((r) => r.id),
   }

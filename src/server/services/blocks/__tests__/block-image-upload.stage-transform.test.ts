@@ -81,3 +81,46 @@ describe('stageGenerationOutputImage signal', () => {
     expect(h.stored).toHaveLength(0);
   });
 });
+
+// An ID3v2 tag with a 4-byte body, then an MPEG-1 Layer III frame header.
+const mp3 = Buffer.from([
+  0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0x64,
+]);
+
+describe('stageGenerationOutputImage audio', () => {
+  const stage = (bytes: Buffer, mode: { audio?: boolean } = { audio: true }) => {
+    vi.mocked(fetch).mockImplementation(
+      async () => new Response(new Uint8Array(bytes), { status: 200 })
+    );
+    return stageGenerationOutputImage({
+      imageUrl: 'https://orchestration-new.civitai.com/v2/consumer/blobs/X.mp3',
+      width: null,
+      height: null,
+      source: 'test',
+      ...mode,
+    });
+  };
+
+  it('stores an MP3 as audio/mpeg with its size and no dimensions', async () => {
+    const staged = await stage(mp3);
+    expect(staged).toEqual({
+      url: '00000000-0000-4000-8000-000000000000',
+      mimeType: 'audio/mpeg',
+      hash: undefined,
+      width: undefined,
+      height: undefined,
+      metadata: { size: mp3.byteLength },
+    });
+    expect(h.stored[0]).toEqual(mp3);
+  });
+
+  it('refuses bytes that are not an MP3, and stores nothing', async () => {
+    await expect(stage(await png(10, 10))).rejects.toThrow('not a supported audio');
+    expect(h.stored).toHaveLength(0);
+  });
+
+  it('still refuses an MP3 where an image is expected', async () => {
+    await expect(stage(mp3, {})).rejects.toThrow('not a supported image');
+    expect(h.stored).toHaveLength(0);
+  });
+});

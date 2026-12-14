@@ -45,6 +45,8 @@ vi.mock('~/server/utils/region-blocking', () => ({
 vi.mock('~/server/utils/server-domain', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   isRedCapableHost: (host?: string | null) => host === 'civitai.red',
+  getRequestBoardDomainColor: (req: { headers: { host?: string } }) =>
+    req.headers.host === 'civitai.red' ? 'red' : 'green',
 }));
 vi.mock('~/server/utils/endpoint-helpers', () => ({
   // Passthrough: invoke handler as the request's `testUser` (anonymous when unset).
@@ -158,6 +160,12 @@ describe('/api/v1/models refactor — public maturity contract preserved', () =>
       const res = await invoke({});
       expect(res.headers['Cache-Control']).toBeUndefined();
     }
+  });
+
+  it('keeps a red board answer out of the shared cache: its file names follow the region', async () => {
+    const res = await invoke({}, 'civitai.red');
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['Cache-Control']).toBe('private, no-store');
   });
 
   it('query path uses the same browsingLevel for the Meili pre-step', async () => {
@@ -298,6 +306,16 @@ describe('/api/v1/models moderator view follows the credential', () => {
         ...moderator,
         isModerator: false,
       });
+      // ...and without the owner view of their own POI and taken-down models.
+      expect(mockRunModelSearch.mock.calls[0][1].ownerView).toBe(false);
     }
   );
+
+  it.each([
+    ['a session', undefined],
+    ['a full-scope personal key', personalKey(FULL)],
+  ])('keeps the owner view for an own list on %s', async (_label, context) => {
+    await searchedAs(context, { favorites: 'true' });
+    expect(mockRunModelSearch.mock.calls[0][1].ownerView).toBe(true);
+  });
 });

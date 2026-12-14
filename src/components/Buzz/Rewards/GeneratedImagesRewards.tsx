@@ -56,7 +56,7 @@ export const GeneratedImagesReward = () => {
 
   const options = useMemo<ChartOptions<'line'>>(
     () => ({
-      aspectRatio: mobile ? 1.4 : 3,
+      maintainAspectRatio: false,
       responsive: true,
       scales: {
         y: {
@@ -201,14 +201,25 @@ export const GeneratedImagesReward = () => {
       {/* Chart / Loading / Empty */}
       {!isLoading && modelVersions.length > 0 ? (
         <div style={{ padding: 'var(--mantine-spacing-md)' }}>
-          <Line
-            key={filteredVersionIds.join('-')}
-            options={options}
-            data={{
-              labels,
-              datasets,
+          {/* Height comes from CSS, not the canvas: against an auto-height wrapper Chart.js only
+              ever shrinks on resize/zoom. */}
+          <div
+            style={{
+              position: 'relative',
+              width: '100%',
+              aspectRatio: mobile ? 1.4 : 3,
+              overflow: 'hidden',
             }}
-          />
+          >
+            <Line
+              key={filteredVersionIds.join('-')}
+              options={options}
+              data={{
+                labels,
+                datasets,
+              }}
+            />
+          </div>
         </div>
       ) : isLoading ? (
         <Center py="xl">

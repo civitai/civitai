@@ -7,6 +7,7 @@ import { freshPglite } from '../../../../test/pglite';
 import { pgliteDialect } from '../../__tests__/abuse-detection-pglite.harness';
 import { CSAM_RESTRICTION_CASES } from '../../../../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { INQUISITOR_IMAGE_SCHEMA } from './inquisitor-schema';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * How the Inquisitor page may show each item's image. A blocked image the public CDN will not serve
@@ -88,6 +89,7 @@ let db: PGlite;
 beforeAll(async () => {
   db = await freshPglite();
   await db.exec(INQUISITOR_IMAGE_SCHEMA);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(
     readFileSync(path.join(MIGRATIONS, '20261210120000_knights_v2_tables', 'migration.sql'), 'utf8')
   );
@@ -339,11 +341,15 @@ describe('getInquisitorQueue media', () => {
 
   it('restricts every blocked image, and still lists the queue, when the access read fails', async () => {
     await queued({});
-    await db.exec(`ALTER TABLE "CsamReport" RENAME TO "CsamReportAway"`);
+    await db.exec(
+      `ALTER TABLE "CsamReport" RENAME TO "CsamReportAway"; ALTER TABLE "CsamReportListedImage" RENAME TO "CsamReportListedImageAway"`
+    );
     try {
       expect((await getInquisitorQueue()).map((item) => item.media)).toEqual(['restricted']);
     } finally {
-      await db.exec(`ALTER TABLE "CsamReportAway" RENAME TO "CsamReport"`);
+      await db.exec(
+        `ALTER TABLE "CsamReportAway" RENAME TO "CsamReport"; ALTER TABLE "CsamReportListedImageAway" RENAME TO "CsamReportListedImage"`
+      );
     }
   });
 });

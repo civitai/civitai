@@ -14,9 +14,8 @@ import { Popover, Tooltip } from '~/components/MantineOverlays';
 import { CustomColor } from '~/components/Profile/CardColorPicker';
 import {
   darkenHex,
-  defaultSidebarFade,
   profileCardInk,
-  profileSidebarBackground,
+  profileSidebarSurface,
   suggestedCardColor,
   themePanel,
 } from '~/components/Profile/profile-card-color';
@@ -70,10 +69,7 @@ export function SidebarColorPicker({
           aria-hidden
           className="flex h-24 w-20 shrink-0 flex-col items-center gap-1.5 rounded-md border border-dark-4 pt-3"
           style={{
-            background: profileSidebarBackground(
-              shown,
-              value ? undefined : defaultSidebarFade[scheme]
-            ),
+            background: profileSidebarSurface(value, scheme),
             color: ink,
           }}
         >

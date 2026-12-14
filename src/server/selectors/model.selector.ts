@@ -127,7 +127,7 @@ export const modelWithDetailsSelect = Prisma.validator<Prisma.ModelSelect>()({
       },
       files: {
         select: modelFileSelect,
-        where: { dataPurged: false, replacedAt: null },
+        where: { dataPurged: false, replacedAt: null, deletedAt: null },
       },
       generationCoverage: { select: { covered: true, coveredNext: true } },
       recommendedResources: {
@@ -214,7 +214,8 @@ export const modelSearchIndexSelect = Prisma.validator<Prisma.ModelSelect>()({
     },
   },
   hashes: {
-    select: modelHashSelect,
+    // `flags`: a weights-locked version's hashes are not indexed.
+    select: { ...modelHashSelect, modelVersion: { select: { flags: true } } },
     where: {
       fileType: { in: primaryModelFileTypes as ModelFileType[] },
       hashType: { notIn: ['AutoV1'] as ModelHashType[] },

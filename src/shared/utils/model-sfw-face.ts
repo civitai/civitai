@@ -134,19 +134,47 @@ export function resolveModelFace<T extends ModelSfwFaceSource>(
   };
 }
 
-/**
- * Swaps the model name on rows that name a model by id (image resources, version lists,
- * notification details) for its .com title. `sfwNames` holds only models with a face on, and is
- * empty for a viewer who gets the .red face.
- */
-export function withSfwModelNames<T extends { modelId: number; modelName: string }>(
+/** What `servedModelFace` names models by for one viewer, where that differs from the stored names: `models` by model id. */
+export type ServedModelNames = {
+  models: ReadonlyMap<number, string>;
+};
+
+/** The face `served` names this model by. */
+export function servedFaceOf(served: ServedModelNames, modelId: number): ServedModelFace {
+  return served.models.has(modelId) ? 'face' : 'own';
+}
+
+/** Swaps the model name on rows that name a model by id (image resources, version lists, notification details) for the served one. */
+export function withServedModelNames<T extends { modelId: number; modelName: string }>(
   rows: T[],
-  sfwNames: ReadonlyMap<number, string>
+  served: ServedModelNames
 ): T[] {
-  if (!sfwNames.size) return rows;
+  if (!served.models.size) return rows;
   return rows.map((row) => {
-    const sfwName = sfwNames.get(row.modelId);
-    return sfwName ? { ...row, modelName: sfwName } : row;
+    const name = served.models.get(row.modelId);
+    return name ? { ...row, modelName: name } : row;
+  });
+}
+
+/**
+ * Image and post resource rows, which also carry the stored `Model - Version` string in `name`:
+ * a renamed model gets it rebuilt from the served pair. Rows with no model pass through.
+ */
+export function withServedResourceNames<
+  T extends {
+    modelId: number | null;
+    modelName: string | null;
+    modelVersionId: number;
+    modelVersionName: string | null;
+    name?: string | null;
+  }
+>(rows: T[], served: ServedModelNames): T[] {
+  if (!served.models.size) return rows;
+  return rows.map((row) => {
+    if (row.modelId == null || !served.models.has(row.modelId)) return row;
+    const modelName = served.models.get(row.modelId) ?? row.modelName;
+    const name = [modelName, row.modelVersionName].filter(Boolean).join(' - ');
+    return { ...row, modelName, ...('name' in row ? { name } : {}) } as T;
   });
 }
 
@@ -186,8 +214,16 @@ export function hasCompleteSfwFace(model: {
 }
 
 export type ModelFaceSite = 'com' | 'red';
-/** `face`: the .com pair. `own`: the stored .red pair. `neutral`: neither (`neutralModelName`). */
-export type ServedModelFace = 'face' | 'own' | 'neutral';
+/** `face`: the .com pair. `own`: the stored pair. */
+export type ServedModelFace = 'face' | 'own';
+
+/**
+ * The public API serves by its caller's levels, not by host: .com's rules for a caller held to
+ * safe levels, the stored names otherwise.
+ */
+export function apiModelFaceSite(showSfwFace: boolean): ModelFaceSite {
+  return showSfwFace ? 'com' : 'red';
+}
 
 /** Only a host resolved as red-capable is .red; an unknown host gets .com's answer. */
 export function modelFaceSite(color: string | undefined): ModelFaceSite {
@@ -203,11 +239,12 @@ export type ModelFaceAudience =
   | { kind: 'linkPreview' };
 
 /**
- * Which title and description a host serves a model with. On .com a mature model never shows its
- * .red text: it shows its .com pair only while that pair lists it there, else a neutral name. On
- * .red a viewer with no mature levels (anyone signed out included) gets the .com pair, while a link
- * preview of a mature model shows its .red pair. A link preview is otherwise drawn as for a
- * signed-out viewer.
+ * Which title and description a host serves a model with. A model shows its own title and
+ * description, except where its creator set a .com pair and that pair still lists it on .com: a
+ * viewer with no mature levels, on either host, gets that pair. A link preview has no viewer and
+ * is drawn as one who gets the pair: a model that is not mature shows it on either host, a mature
+ * model only on .com and only when .com lists it, and a mature model on .red keeps its own text.
+ * The owner's or a moderator's editor read keeps the stored pair on either host.
  */
 export function servedModelFace(
   model: {
@@ -224,9 +261,10 @@ export function servedModelFace(
   const showSfwFace = audience.kind === 'linkPreview' || audience.showSfwFace;
   const viewer = audience.kind === 'viewer';
   if (!model.nsfw) return showSfwFace && model.sfwName != null ? 'face' : 'own';
-  if (site === 'red') return viewer && showSfwFace && model.sfwName != null ? 'face' : 'own';
   const removed = !!(model.meta as { comFaceRemoved?: unknown } | null)?.comFaceRemoved;
-  return showSfwFace && !removed && hasCompleteSfwFace(model) ? 'face' : 'neutral';
+  if (site === 'red')
+    return viewer && showSfwFace && model.sfwName != null && !removed ? 'face' : 'own';
+  return showSfwFace && !removed && hasCompleteSfwFace(model) ? 'face' : 'own';
 }
 
 /** The title and description a served face shows, for a model read with its stored pairs. */
@@ -237,18 +275,18 @@ export function servedModelText(
     sfwName?: string | null;
     sfwDescription?: string | null;
   },
-  face: ServedModelFace,
-  typeName: string
+  face: ServedModelFace
 ) {
-  if (face === 'neutral') return { name: neutralModelName(typeName), description: null };
   if (face === 'face' && model.sfwName != null)
     return { name: model.sfwName, description: model.sfwDescription ?? null };
   return { name: model.name, description: model.description ?? null };
 }
 
-/** The title a mature model gets on .com when it has no .com pair to show there. */
-export function neutralModelName(typeName: string) {
-  return `${typeName} on Civitai`;
+/** The stored name comes from a client too, so an extension that is not plain is not kept. */
+export function plainFileExtension(fileName: string) {
+  const dot = fileName.lastIndexOf('.');
+  const ext = dot > 0 ? fileName.slice(dot) : '';
+  return /^\.[A-Za-z0-9]{1,16}$/.test(ext) ? ext : '';
 }
 
 /**

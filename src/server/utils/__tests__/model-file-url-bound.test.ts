@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   assertBountyEntryFileUrlAllowed,
   assertClientFileUrlAllowed,
@@ -64,6 +66,9 @@ beforeEach(() => {
     S3_UPLOAD_B2_BUCKET: B2_BUCKET,
   });
   files = [];
+  // No version is weights-locked unless a test says so.
+  installFakeCacheRedis();
+  dbMock.dbRead.$queryRaw.mockResolvedValue([]);
   // Filters apply only when the query states them, so a query that drops one matches more rows.
   dbMock.dbWrite.modelFile.findFirst.mockImplementation(async ({ where }: { where: FileWhere }) => {
     const owner = where.modelVersion?.model?.userId;
@@ -301,6 +306,43 @@ describe('assertClientFileUrlAllowed', () => {
     expect(error).toMatchObject({ code: 'BAD_REQUEST' });
     expect((error as Error).message).toMatch(/upload the file again/i);
     expect((error as Error).message).not.toContain(OTHER.toString());
+  });
+});
+
+describe('assertClientFileUrlAllowed — a weights-locked file', () => {
+  // A file of SIBLING, a version of ME's model whose weights are locked.
+  const lockedUrl = r2Path(`modelVersion/${SIBLING}/locked.safetensors`);
+  const call = ({ isModerator = false, url = lockedUrl, modelVersionId = VERSION } = {}) =>
+    assertClientFileUrlAllowed({ url, userId: ME, isModerator, modelVersionId, op: 'create' });
+
+  beforeEach(() => {
+    files = [{ url: lockedUrl, ownerId: ME, replacedAt: null }];
+    // Stored in the other url form: the lock names the object, whichever form a url takes.
+    dbMock.dbRead.$queryRaw.mockResolvedValue([
+      { url: r2Virtual(`modelVersion/${SIBLING}/locked.safetensors`) },
+    ]);
+    dbMock.dbWrite.modelVersion.findUnique.mockImplementation((async ({
+      where,
+    }: {
+      where: { id: number };
+    }) => ({ flags: where.id === SIBLING ? ModelVersionFlag.WeightsLocked : 0 })) as never);
+  });
+
+  it('refuses its url on an unlocked version, to its owner and to a moderator', async () => {
+    await expect(call()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(call({ isModerator: true })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      call({ url: r2Virtual(`modelVersion/${SIBLING}/locked.safetensors`) })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+  });
+
+  it('allows its url on a locked version, and any other url', async () => {
+    await expect(call({ modelVersionId: SIBLING })).resolves.toBeUndefined();
+    await expect(
+      call({ isModerator: true, url: r2Path(`default/${OTHER}/x.bin`) })
+    ).resolves.toBeUndefined();
   });
 });
 

@@ -17,6 +17,8 @@ export const BLOCK_TOKEN_LIFETIMES_SECONDS = {
   dev: 4 * 60 * 60,
   /** a recipe runner's token: one submit */
   runner: 180,
+  /** an agent's token for one app under a user's delegated grant */
+  delegate: 15 * 60,
 } as const;
 
 export const MAX_BLOCK_TOKEN_LIFETIME_SECONDS = Math.max(

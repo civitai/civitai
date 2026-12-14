@@ -187,16 +187,36 @@ describe('reorderPostImages around images the editor does not list', () => {
     expect(await versionLevel()).toBe(XXX | PG);
   });
 
-  it('a moderator moves a held image it lists: the hold does not pin it for them', async () => {
-    const pgIds = await seedPost();
-    await harness.pg.exec(`UPDATE "Image" SET "needsReview" = 'csam' WHERE id = 1`);
-    await reorderPostImages({
+  const moderatorReorder = (pgIds: number[], asModerator = true) =>
+    reorderPostImages({
       user: { id: 99, isModerator: true } as SessionUser,
       servableLevels: allBrowsingLevelsFlag,
+      asModerator,
       id: POST,
       imageIds: [...pgIds, 1],
     });
+
+  it('a moderator moves a minor-held image it lists: that hold does not pin it for them', async () => {
+    const pgIds = await seedPost();
+    await harness.pg.exec(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id = 1`);
+    await moderatorReorder(pgIds);
     expect((await indexes())[1]).toBe(21);
+  });
+
+  it("a moderator's save keeps a csam-held image they are not served, at its index", async () => {
+    const pgIds = await seedPost();
+    await harness.pg.exec(`UPDATE "Image" SET "needsReview" = 'csam' WHERE id = 1`);
+    await moderatorReorder(pgIds);
+    const after = await indexes();
+    expect(after[1]).toBe(0);
+    expect(Object.keys(after)).toHaveLength(22);
+  });
+
+  it('a moderator on an app token moves no held image', async () => {
+    const pgIds = await seedPost();
+    await harness.pg.exec(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id = 1`);
+    await moderatorReorder(pgIds, false);
+    expect((await indexes())[1]).toBe(0);
   });
 
   it("with the owner's view, the owner moves their own held image it lists, as a moderator does", async () => {

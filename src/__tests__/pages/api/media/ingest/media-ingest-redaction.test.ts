@@ -240,3 +240,20 @@ describe('GET /api/media/ingest/[mediaId] shared token', () => {
     expect(await call(TOKEN, TOKEN)).toBe(404);
   });
 });
+
+describe('moderator manual ingest', () => {
+  // The unmeasured-video resubmit stop exempts operator-initiated submits only.
+  it('submits as operator-initiated', async () => {
+    mockIngest.mockResolvedValue({ data: { id: 'wf-1' } });
+    const { req, res } = harness({
+      id: 4242,
+      url: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/x.mp4',
+      type: 'video',
+    });
+    await handler(req, res);
+
+    expect(mockIngest).toHaveBeenCalledWith(
+      expect.objectContaining({ imageId: 4242, operatorInitiated: true })
+    );
+  });
+});

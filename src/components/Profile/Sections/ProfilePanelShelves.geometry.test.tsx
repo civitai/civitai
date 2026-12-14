@@ -15,6 +15,8 @@ const SIDEBAR = 320;
 // A feed card is 320px on desktop and up to 450px as a phone's single column.
 const CARD_MIN = 230;
 const CARD_MAX = 410;
+// `$carousel-peek` in ShowcaseGrid.module.scss.
+const CAROUSEL_PEEK = 24;
 
 function Shelf({ testId }: { testId: string }) {
   return (
@@ -83,4 +85,29 @@ describe('overview shelves in the redesign panels', () => {
       expect(left.top === right.top).toBe(viewport >= 1920);
     }
   );
+
+  // A card that shows only a few px is all frame: a content decoration reads as a stray edge.
+  it('on a phone, shows each card beside the centred one by at least a clear peek', async () => {
+    await renderAtViewport(<Overview width={320} />, { width: 430, height: 900 });
+    const overview = document.querySelector<HTMLElement>('[data-overview]')!;
+    const slivers: string[] = [];
+    for (let width = 320; width <= 430; width += 2) {
+      overview.style.width = `${width}px`;
+      await nextLayout();
+      const cards = [...document.querySelectorAll('[data-card="full"]')];
+      const grid = cards[0].parentElement!;
+      for (const centred of [null, cards[1]]) {
+        if (centred) centred.scrollIntoView({ inline: 'center', block: 'nearest' });
+        else grid.scrollLeft = 0;
+        await nextLayout();
+        const clip = grid.getBoundingClientRect();
+        for (const card of cards) {
+          const box = card.getBoundingClientRect();
+          const shown = Math.min(box.right, clip.right) - Math.max(box.left, clip.left);
+          if (shown > 0 && shown < CAROUSEL_PEEK) slivers.push(`${width}: ${Math.round(shown)}px`);
+        }
+      }
+    }
+    expect(slivers).toEqual([]);
+  });
 });

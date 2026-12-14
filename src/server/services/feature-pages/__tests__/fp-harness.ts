@@ -497,6 +497,7 @@ export async function bootFpDatabase(holder: { kysely: unknown }) {
     await pg.db.exec(value);
     await pg.db.exec(`-- 2.${rest}`);
     await pg.db.exec(migration('20271129120000_feature_page_mirror_lift'));
+    await pg.db.exec(migration('20280104120000_feature_page_author_erasure'));
   }
   holder.kysely = new Kysely({ dialect: dialect(pg.db) });
   vi.stubEnv('AUTH_JWT_ISSUER', HUB);
@@ -623,6 +624,11 @@ export async function scanClean(id: number) {
        SET status = 'Succeeded', "contentHash" = EXCLUDED."contentHash", "triggeredLabels" = '{}'`,
     [id, hash]
   );
+  // As the verdict's apply would: the clean text is recorded as cleared.
+  const { clearFpScanAfterVerdict } = await import(
+    '~/server/services/feature-pages/mirror.service'
+  );
+  await clearFpScanAfterVerdict(id);
 }
 
 /**

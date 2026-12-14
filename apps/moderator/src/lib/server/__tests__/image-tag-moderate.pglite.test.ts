@@ -6,6 +6,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshPglite } from '../../../test/pglite';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000 });
 
@@ -86,6 +87,7 @@ beforeAll(async () => {
       "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now()
     );
   `);
+  await applyCsamReportListing((sql) => pg.exec(sql));
   // The real tag-row functions and view, and the real rating recompute.
   await pg.exec(migration('20250303170613_tags_on_image_new'));
   await pg.exec(migration('20270105120000_update_nsfw_levels_new_judge_rating_floor'));
@@ -100,7 +102,7 @@ beforeEach(async () => {
   h.tagRules = '[]';
   h.reindexFails = false;
   await pg.exec(`
-    TRUNCATE "TagsOnImageNew", "Image", "Post", "Tag", "CsamReport", "Report",
+    TRUNCATE "TagsOnImageNew", "Image", "Post", "Tag", "CsamReport", "CsamReportListedImage", "Report",
       "ImageReport", "ModActivity", "ImageTagForReview", "BlockedImage", "ScanLabelItem", "ScanLabelVote";
     INSERT INTO "Post" VALUES (1, now() - interval '1 day');
     INSERT INTO "Tag" VALUES (10, 'flagged', 'Moderation', ${X}), (11, 'other', 'Moderation', ${R}),

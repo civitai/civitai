@@ -89,6 +89,26 @@
  *                                  is served on REGISTRY_ADAPTER_METRICS_PORT (default 7132).
  *                                  REGISTRY_ADAPTER_POLICY_TIMEOUT_MS bounds one comparison
  *                                  (default 250). Unset: no comparison and no metrics port
+ *   REGISTRY_ADAPTER_SIGNING_KEY   a base64url 32-byte Ed25519 seed; when set, the `service`
+ *                                  stream's entities are signed (`signing.ts`) and the keys are
+ *                                  served at /.well-known/jwks.json, named by the protected
+ *                                  resource metadata when that is served. Unset: nothing is signed.
+ *                                  A malformed key, or a seq store that cannot be reached, sends
+ *                                  entities unsigned and is logged; it never stops the adapter
+ *   REGISTRY_ADAPTER_REGISTRANTS   JSON `{ "<clientId>": { "urnPrefixes": [...], "endpointHosts": [...] } }`:
+ *                                  the clients that may register their own service entities over
+ *                                  the registration API on the HTTP port (`registrations.ts`), with
+ *                                  a hub service token for this source carrying the
+ *                                  ServiceRegistrant role. Separate from the service clients that
+ *                                  may read. Registrations are kept on the system Redis. Unset: off,
+ *                                  and every /registrations path answers 404; invalid: off too,
+ *                                  logged, never fatal
+ *   REGISTRY_ADAPTER_REGISTRATION_URL
+ *                                  the registration API's public endpoint (an https: URL, e.g.
+ *                                  {origin}/registrations/v1); when set, with registration on, the
+ *                                  registration service entity is published on the `service`
+ *                                  stream. Leave it unset until a public route to the API exists.
+ *                                  Any other value refuses to start (`parseRegistrationUrl`)
  *   REGISTRY_ADAPTER_POLICY_ENFORCE "1" (with REGISTRY_ADAPTER_POLICY_URL): a signed-in user's
  *                                  subscription streams the service's audience instead, waiting
  *                                  at most the timeout above, and this source's own on any
@@ -149,7 +169,9 @@ import {
   APP_DATA_URN,
   APP_SEARCH_URN,
   BLOCK_TOKEN_EXCHANGE_URN,
+  REGISTRATION_URN,
   buildEntitiesPerRead,
+  parseRegistrationUrl,
   entityOptionsFromEnv,
   servedSchemas,
 } from '~/server/registry-adapter/entities';
@@ -179,7 +201,22 @@ import { DEFAULT_METRICS_PORT, createMetricsServer } from '~/server/registry-ada
 import { createRegistryServer, keepAliveTimeoutFromEnv } from '~/server/registry-adapter/serve';
 import { describeRegionConfig } from '~/server/registry-adapter/request-origin';
 import { createRedisSnapshotStore } from '~/server/registry-adapter/snapshot-store.redis';
+import {
+  createEntitySigner,
+  parseSigningConfig,
+  signingPublication,
+} from '~/server/registry-adapter/signing';
+import { createRedisSigningSeqStore } from '~/server/registry-adapter/signing-seq.redis';
 import { REGISTRY_NAMESPACE } from '~/server/registry-adapter/urn';
+import {
+  createRegistrationRoutes,
+  createRegistrations,
+  isReservedUrn,
+  parseRegistrants,
+} from '~/server/registry-adapter/registrations';
+import { createRedisRegistrationStore } from '~/server/registry-adapter/registrations.redis';
+import { DEFAULT_HUB_ISSUER, createRegistrantVerifier } from '~/server/registry-adapter/auth.jwt';
+import { resourceMetadataUrl } from '~/server/registry-adapter/auth';
 
 function positiveNumber(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -219,6 +256,23 @@ function main() {
     resourceUrl && issuer
       ? { resource: resourceUrl, issuers: [issuer.replace(/\/+$/, '')] }
       : undefined;
+  // Signing never stops the adapter: an unset or malformed key signs nothing (`signing.ts`).
+  const signingConfig = parseSigningConfig(process.env);
+  for (const line of signingConfig.warnings) console.warn('registry-adapter: WARNING:', line);
+  const signingKey = signingConfig.key;
+  const signing = signingKey ? signingPublication(signingKey) : undefined;
+  console.log(
+    signingKey
+      ? `registry-adapter: signing ON, key ${signingKey.kid}`
+      : 'registry-adapter: signing off (no usable REGISTRY_ADAPTER_SIGNING_KEY)'
+  );
+  const signer = signingKey
+    ? createEntitySigner({
+        key: signingKey,
+        store: createRedisSigningSeqStore(),
+        log: (line) => console.warn('registry-adapter: WARNING:', line),
+      })
+    : undefined;
   // The region lists in force, so a missing configuration shows in the log; never fatal.
   const regions = describeRegionConfig();
   for (const line of regions.info) console.log('registry-adapter:', line);
@@ -330,15 +384,57 @@ function main() {
     readDocStreamApps: readDocApps,
     docLevelsOn: isSharedDocLevelsOn,
   });
+  // Service self-registration (`registrations.ts`): off unless REGISTRY_ADAPTER_REGISTRANTS lists
+  // a client. A malformed list is off as well, and logged; it never stops the adapter.
+  const { registrants, warning: registrantsWarning } = parseRegistrants(
+    process.env.REGISTRY_ADAPTER_REGISTRANTS
+  );
+  if (registrantsWarning) console.warn('registry-adapter: WARNING:', registrantsWarning);
+  const registrations = registrants
+    ? createRegistrations({
+        store: createRedisRegistrationStore(),
+        registrants,
+        log: (line) => console.warn('registry-adapter:', line),
+      })
+    : undefined;
+  // Expired registrations are collected on every read of them, and on this timer while nobody reads.
+  if (registrations) {
+    setInterval(() => {
+      registrations.sweep().catch(onError);
+    }, pollMs).unref();
+  }
+  const registrationUrl = registrants
+    ? parseRegistrationUrl(process.env.REGISTRY_ADAPTER_REGISTRATION_URL)
+    : undefined;
+  console.log(
+    registrants
+      ? `registry-adapter: service registration ON for clients: ${[...registrants.keys()].join(
+          ', '
+        )}${registrationUrl ? `; ${REGISTRATION_URN} at ${registrationUrl}` : ''}`
+      : 'registry-adapter: service registration off (REGISTRY_ADAPTER_REGISTRANTS unset or invalid)'
+  );
   const store = createRedisSnapshotStore();
   const polling = createPollingAdapter({
     namespace: REGISTRY_NAMESPACE,
     serves: served,
-    read: buildEntitiesPerRead(readApps, {
-      ...entityOptions,
-      listings,
-      onSkip: (reason) => console.warn('registry-adapter:', reason),
-    }),
+    read: buildEntitiesPerRead(
+      readApps,
+      {
+        ...entityOptions,
+        registrationUrl,
+        listings,
+        onSkip: (reason) => console.warn('registry-adapter:', reason),
+      },
+      signer?.signSets,
+      registrations
+        ? {
+            // One store read per half poll interval, shared like the catalog read.
+            read: sharedRead(() => registrations.published(), pollMs / 2),
+            isReserved: isReservedUrn,
+            onError,
+          }
+        : undefined
+    ),
     store,
     pollMs,
     sleep: abortableSleep,
@@ -453,11 +549,27 @@ function main() {
       : undefined;
   const adapter = composeAdapter(entities, docs, privateDocs, levelDocs, viewerDocs);
 
+  const hubIssuer = (issuer || DEFAULT_HUB_ISSUER).replace(/\/+$/, '');
   const server = createRegistryServer(adapter, {
     onError,
     ...auth,
     onNeverServed,
+    signing,
     keepAliveTimeoutMs: keepAliveTimeoutFromEnv(process.env),
+    registrations: registrations
+      ? createRegistrationRoutes({
+          registrations,
+          // The same issuer, keys and audience the read path's hub verifier uses (`auth.live.ts`).
+          verify: createRegistrantVerifier({
+            issuer: hubIssuer,
+            jwksUri: process.env.AUTH_JWKS_URI || `${hubIssuer}/.well-known/jwks.json`,
+            audience: resourceUrl || undefined,
+            registrants: registrants ?? new Map(),
+          }),
+          resourceMetadataUrl: resourceMetadataUrl(resource),
+          onError,
+        })
+      : undefined,
   });
   server.listen(port, () =>
     console.log(`registry-adapter: ${REGISTRY_NAMESPACE} serving ${served.join(', ')} on :${port}`)

@@ -22,7 +22,7 @@ import {
 } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import { useEffect, useMemo, useState } from 'react';
-import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { useFeedBrowsingLevel } from '~/components/BrowsingLevel/useFeedBrowsingLevel';
 import { ButtonTooltip } from '~/components/CivitaiWrapped/ButtonTooltip';
 import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
 import { dialogStore } from '~/components/Dialog/dialogStore';
@@ -49,8 +49,6 @@ import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useCurrentUserSettings } from '~/components/UserSettings/hooks';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useDomainColor } from '~/hooks/useDomainColor';
-import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
 import { removeEmpty } from '~/utils/object-helpers';
 import { QS } from '~/utils/qs';
@@ -115,16 +113,7 @@ export function ImagesAsPostsInfinite({
     });
   }, [imageFilters, source, selectedVersionId, username, showHidden]);
 
-  const rawBrowsingLevel = useBrowsingLevelDebounced();
-  const domainColor = useDomainColor();
-  // On the green (SFW) domain we default to PG only for model galleries.
-  // Users opt in to PG-13 via the feed filter; otherwise narrow the forced
-  // domain cap (sfwBrowsingLevelsFlag = PG | PG-13) down to PG. Mirrors the
-  // logic in ImagesInfinite.tsx so behavior is consistent across feeds.
-  const capToPublic = domainColor === 'green' && !filters.includePG13;
-  const browsingLevel = capToPublic
-    ? Flags.intersection(rawBrowsingLevel, publicBrowsingLevelsFlag)
-    : rawBrowsingLevel;
+  const browsingLevel = useFeedBrowsingLevel(filters.includePG13);
   // model.getGallerySettings is Model-only; pass undefined on other sources
   // so the underlying query is disabled cleanly. The parallel Model3D hook
   // covers `source.kind === 'model3d'` with a flat hidden-image list.

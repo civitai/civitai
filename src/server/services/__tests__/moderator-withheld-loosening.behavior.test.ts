@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { TRPCError } from '@trpc/server';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
@@ -59,7 +60,7 @@ beforeAll(async () => {
         "questionKey" text NOT NULL DEFAULT 'knights.image.nsfwLevel');
     CREATE TABLE "KnightsVote" ("itemId" int, stage text, answer text, weight float, "blockReason" text);
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, activity text, "entityType" text,
-      "entityId" int, details jsonb);
+      "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());
     INSERT INTO "Image" (id, url, "needsReview", "userId") VALUES (${WITHHELD}, 'key-a', 'csam', ${OWNER});
     INSERT INTO "Image" (id, url, "userId") VALUES (${SIBLING}, 'key-b', ${OWNER});
     INSERT INTO "Image" (id, url, ingestion, "blockedFor", "userId") VALUES (104, 'key-b', 'Blocked', 'CSAM', 8);
@@ -67,10 +68,24 @@ beforeAll(async () => {
   `);
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
+  // The fenced writes land here, so each case starts from the seeded rows.
+  await holder.db
+    .exec(`UPDATE "Image" SET "nsfwLevel" = 4, "nsfwLevelLocked" = false, metadata = NULL,
+    minor = false, "acceptableMinor" = false WHERE id IN (${WITHHELD}, ${SIBLING}, ${CLEAN})`);
 });
 
+/** The row as the write left it. */
+const row = async (id: number) =>
+  (
+    await holder.db.query<{ nsfwLevel: number; minor: boolean; acceptableMinor: boolean }>(
+      `SELECT "nsfwLevel", minor, "acceptableMinor" FROM "Image" WHERE id = ${id}`
+    )
+  ).rows[0];
+
+// Before the service imports: the OpenRouter client connects at load, so its requests reach `fetch`.
+envMock.set({ OPENROUTER_API_KEY: 'test-key' });
 const { assertMayLoosenImages, withheldImageIds } = await import(
   '~/server/services/moderator-withheld.service'
 );
@@ -141,7 +156,7 @@ describe('updateImageNsfwLevel', () => {
   it('refuses lowering a withheld image', async () => {
     current(WITHHELD);
     await forbidden(set(WITHHELD, 1));
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
+    expect((await row(WITHHELD)).nsfwLevel).toBe(4);
   });
 
   it('lowers it for a moderator with the grant, and a clean image for any moderator', async () => {
@@ -149,7 +164,8 @@ describe('updateImageNsfwLevel', () => {
     await settle(set(WITHHELD, 1, true));
     current(CLEAN);
     await settle(set(CLEAN, 1));
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(2);
+    expect((await row(WITHHELD)).nsfwLevel).toBe(1);
+    expect((await row(CLEAN)).nsfwLevel).toBe(1);
   });
 
   it('refuses a first rating of an unrated withheld image, and passes it with the grant', async () => {
@@ -160,9 +176,9 @@ describe('updateImageNsfwLevel', () => {
       nsfwLevel: 0,
     } as never);
     await forbidden(set(WITHHELD, 16));
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
+    expect((await row(WITHHELD)).nsfwLevel).toBe(4);
     await settle(set(WITHHELD, 16, true));
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
+    expect((await row(WITHHELD)).nsfwLevel).toBe(16);
   });
 
   it('blocks a withheld image for any moderator, rated or not', async () => {
@@ -173,9 +189,10 @@ describe('updateImageNsfwLevel', () => {
         postId: null,
         nsfwLevel,
       } as never);
+      await holder.db.exec(`UPDATE "Image" SET "nsfwLevel" = ${nsfwLevel} WHERE id = ${WITHHELD}`);
       await settle(set(WITHHELD, 32));
+      expect((await row(WITHHELD)).nsfwLevel).toBe(32);
     }
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(2);
   });
 
   // A Knights consensus is checked by its caller (new-order), not here; any other activity is.
@@ -304,13 +321,13 @@ describe('updateImageNsfwLevel', () => {
     await forbidden(
       updateImageNsfwLevel({ id: WITHHELD, nsfwLevel: 1, userId: 1, isModerator: true })
     );
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
+    expect((await row(WITHHELD)).nsfwLevel).toBe(4);
   });
 
   it('raises a withheld image for any moderator', async () => {
     current(WITHHELD);
     await settle(set(WITHHELD, 16));
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
+    expect((await row(WITHHELD)).nsfwLevel).toBe(16);
   });
 });
 
@@ -338,28 +355,38 @@ describe('setImagesNsfwLevel (the moderator image.setNsfwLevel endpoint)', () =>
 
   it('writes nothing when a later item would lower a withheld image', async () => {
     await forbidden(rate(1));
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
+    expect((await row(CLEAN)).nsfwLevel).toBe(4);
   });
 
   it('writes every item when the withheld one is raised', async () => {
     await settle(rate(16));
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(2);
+    expect((await row(CLEAN)).nsfwLevel).toBe(1);
+    expect((await row(WITHHELD)).nsfwLevel).toBe(16);
   });
 });
 
 describe('toggleImageFlag', () => {
   it('refuses clearing minor on a withheld image', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
-    await forbidden(toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false }));
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
+    await holder.db.exec(`UPDATE "Image" SET minor = true WHERE id = ${WITHHELD}`);
+    await forbidden(
+      toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false, moderatorId: 1 })
+    );
+    expect((await row(WITHHELD)).minor).toBe(true);
   });
 
   it('sets it on a withheld image, and clears it with the grant', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
-    await settle(toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false }));
+    expect(
+      await toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false, moderatorId: 1 })
+    ).toBe(true);
+    expect((await row(WITHHELD)).minor).toBe(true);
+    await holder.db.exec(`UPDATE "Image" SET minor = true WHERE id = ${WITHHELD}`);
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
-    await settle(toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: true }));
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(2);
+    await settle(
+      toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: true, moderatorId: 1 })
+    );
+    expect((await row(WITHHELD)).minor).toBe(false);
   });
 });
 
@@ -374,7 +401,7 @@ describe('updateImageAcceptableMinor', () => {
         isModerator: true,
       })
     );
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
+    expect((await row(WITHHELD)).acceptableMinor).toBe(false);
   });
 
   it('refuses a non-moderator a withheld image with the generic refusal', async () => {
@@ -386,11 +413,14 @@ describe('updateImageAcceptableMinor', () => {
       isModerator: false,
     }).catch((e: unknown) => e);
     expect(refused).toMatchObject({ code: 'UNAUTHORIZED' });
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
+    expect((await row(WITHHELD)).acceptableMinor).toBe(false);
   });
 
   it('accepts a clean image and revokes acceptance on a withheld one', async () => {
-    dbMock.dbWrite.image.update.mockResolvedValue({ id: CLEAN, acceptableMinor: true } as never);
+    dbMock.dbWrite.image.update.mockResolvedValue({
+      id: WITHHELD,
+      acceptableMinor: false,
+    } as never);
     await settle(
       updateImageAcceptableMinor({
         id: CLEAN,
@@ -409,7 +439,9 @@ describe('updateImageAcceptableMinor', () => {
         isModerator: true,
       })
     );
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(2);
+    // Accepting is the fenced write; revoking tightens and stays on Prisma.
+    expect((await row(CLEAN)).acceptableMinor).toBe(true);
+    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -486,6 +518,27 @@ describe('challenge.playgroundReviewImage', () => {
   it('sends a clean image to the judge', async () => {
     await notForbidden(playgroundReviewImage({ imageId: CLEAN, csamReview: false } as never));
     expect(judge).toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ order: ['wafer/us'], allowFallbacks: false, dataCollection: 'deny' as const }],
+    [undefined],
+  ])('sends an OpenRouter model with the provider pin it was given: %o', async (provider) => {
+    judge.mockImplementation(async () => new Response('{}', { status: 400 }));
+    await playgroundReviewImage({
+      imageId: CLEAN,
+      theme: 't',
+      aiModel: 'deepseek/deepseek-v4.1-flash-1017',
+      provider,
+      csamReview: false,
+    }).catch(() => undefined);
+    const [req, init] = judge.mock.calls[0] as unknown as [Request | string, RequestInit?];
+    const body = JSON.parse(req instanceof Request ? await req.text() : String(init?.body));
+    expect(body.provider).toEqual(
+      provider
+        ? { order: ['wafer/us'], allow_fallbacks: false, data_collection: 'deny' }
+        : { allow_fallbacks: true }
+    );
   });
 });
 
@@ -644,17 +697,21 @@ describe('updateCollectionItemsStatus accepting contest entries', () => {
       userId: MANAGER,
       ...who,
     });
+  const updateCall = () =>
+    dbMock.dbWrite.$queryRaw.mock.calls.find((call) =>
+      (call[0] as unknown as string[]).join('?').includes('UPDATE "CollectionItem"')
+    );
   // The UPDATE's one bound list: the item ids it accepts.
   const acceptedItemIds = () =>
     (
-      dbMock.dbWrite.$executeRaw.mock.calls[0]?.find((arg) =>
-        Array.isArray((arg as { values?: unknown })?.values)
-      ) as { values: number[] } | undefined
+      updateCall()?.find((arg) => Array.isArray((arg as { values?: unknown })?.values)) as
+        | { values: number[] }
+        | undefined
     )?.values;
 
   it('refuses a moderator without the grant, and writes nothing', async () => {
     await forbidden(accept([CLEAN, WITHHELD], { isModerator: true }));
-    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(updateCall()).toBeUndefined();
   });
 
   it('accepts it for a moderator with the grant, and a clean entry for any moderator', async () => {
@@ -669,7 +726,7 @@ describe('updateCollectionItemsStatus accepting contest entries', () => {
     judgeRatedCollection();
     await forbidden(accept([CLEAN, WITHHELD], { isModerator: true }));
     expect(ranJudgeRatingCheck()).toBe(false);
-    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(updateCall()).toBeUndefined();
     vi.clearAllMocks();
     judgeRatedCollection();
     await settle(accept([CLEAN], { isModerator: true }));
@@ -679,7 +736,7 @@ describe('updateCollectionItemsStatus accepting contest entries', () => {
   it('refuses a contest manager with the generic refusal', async () => {
     const refused = await settle(accept([WITHHELD], {}));
     expect(refused).toMatchObject({ code: 'UNAUTHORIZED' });
-    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(updateCall()).toBeUndefined();
   });
 
   it('lets the AI review accept the clean entries and leave the withheld one', async () => {
@@ -773,6 +830,7 @@ describe('a moderator adding an image to a collection as accepted', () => {
   const bulk = (imageIds: number[], csamReview = false) =>
     bulkSaveItems({
       input: {
+        impersonatedBy: null,
         collectionId: COLLECTION,
         imageIds,
         userId: 1,

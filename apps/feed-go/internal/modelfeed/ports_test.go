@@ -13,7 +13,7 @@ import (
 
 func parseWith(t *testing.T, raw string, p Ports) (*Input, error) {
 	t.Helper()
-	m, err := trpc.DecodeEnvelope([]byte(raw))
+	m, err := trpc.DecodeEnvelope([]byte(raw), trpc.DecodeOptions{})
 	if err != nil {
 		t.Fatalf("decode %s: %v", raw, err)
 	}

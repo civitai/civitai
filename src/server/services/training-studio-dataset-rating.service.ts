@@ -8,11 +8,10 @@ export const STUDIO_DATASET_RATING_RATE_LIMIT = {
   key: 'training:studioDatasetRating',
   rules: usageLimits('dataset-rating.submit', 'dataset-rating.daily'),
 };
-/** Across all users, per fixed 24h window: bounds the system-paid GPU spend, and with it the Studio's
- *  live sent markers in the system Redis. */
+/** Across all users, per fixed 24h window: bounds the system-paid GPU spend. */
 export const STUDIO_DATASET_RATING_GLOBAL_LIMIT = {
   key: 'training-studio:dataset-rating:global',
-  max: 50_000,
+  max: 100_000,
   windowSeconds: 24 * 60 * 60,
 };
 export async function rateStudioDatasetImages({

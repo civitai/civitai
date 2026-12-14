@@ -30,7 +30,6 @@ type fixtureRow struct {
 
 type fixtureCase struct {
 	Name    string                `json:"name"`
-	Flag    string                `json:"flag"`
 	Rows    map[string]fixtureRow `json:"rows"`
 	Queries []string              `json:"queries"`
 	Node    *string               `json:"node"`
@@ -196,11 +195,6 @@ func TestCorpusParity(t *testing.T) {
 	}
 }
 
-type fakeFlag struct{ on, off bool }
-
-func (f fakeFlag) On() bool  { return f.on }
-func (f fakeFlag) Off() bool { return f.off }
-
 type fakeCache map[string]string
 
 func (c fakeCache) Get(ctx context.Context, key string) *redis.StringCmd {
@@ -226,7 +220,7 @@ func rowValue(t *testing.T, typ string, r fixtureRow) string {
 	return string(b)
 }
 
-// TestCaseParity runs Check over each literal case with its flag state and cached rows, with
+// TestCaseParity runs Check over each literal case with its cached rows, with
 // Checker.Unicode off and on. The safety invariant first: Go never answers clean where Node answers
 // profane. Then each case's own Go verdict (`go`, and `goUnicode` where the switch changes it), which
 // is Node's wherever the port claims an answer, and a hand-back where it does not.

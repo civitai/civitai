@@ -136,6 +136,12 @@ const KNOWN_REACHABLE: { file: string; reason: string }[] = [
 const SERVER_ONLY_EDGES: { file: string; spec: string; reason: string }[] = [
   {
     file: 'src/pages/_app.tsx',
+    spec: '~/server/auth/preview-access',
+    reason:
+      'the preview access check, which reads the shared Flipt client; runs on a server render only.',
+  },
+  {
+    file: 'src/pages/_app.tsx',
     spec: '~/server/bot-cache/bot-cache',
     reason: 'server-only: reads the server env and Flipt.',
   },

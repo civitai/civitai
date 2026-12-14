@@ -30,6 +30,7 @@ import {
 export const PROMPT_AUDITED_STEP_TYPES = [
   'textToImage',
   'imageGen',
+  'imageFaceFix',
   'videoGen',
   'polyGen',
   'imageToSvg',

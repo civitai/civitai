@@ -46,6 +46,56 @@ export function dedupeBadgesByImage<T>(items: T[], getImageUrl: (item: T) => str
   });
 }
 
+/** Hiding a badge hides every badge with its image: the image URLs of the badges `isHidden` picks. */
+export function getHiddenBadgeImageUrls<T extends { id: number }>(
+  badges: T[],
+  isHidden: (id: number) => boolean,
+  getImageUrl: (badge: T) => string
+) {
+  return new Set(badges.filter((b) => isHidden(b.id)).map(getImageUrl));
+}
+
+export const badgeConflictReasons = {
+  hidden: 'That badge is hidden. Unhide it first.',
+  highlighted: 'That badge is highlighted. Unpin it first.',
+  featured: 'That is your featured badge. Feature another badge or None first.',
+};
+
+/**
+ * Why the profile editor won't let a badge be picked in each badge list: a hidden badge can't be
+ * featured or pinned, and the featured or a pinned badge can't be hidden. Each takes the ids sharing
+ * one image (hiding works per image). `showBadges` is not a conflict: it hides the whole list.
+ */
+export function getBadgeConflicts<T extends { id: number }>({
+  badges,
+  hiddenIds,
+  highlightedIds,
+  featuredId,
+  getImageUrl,
+}: {
+  badges: T[];
+  hiddenIds: number[];
+  highlightedIds: number[];
+  featuredId: number | null | undefined;
+  getImageUrl: (badge: T) => string;
+}) {
+  const hiddenUrls = getHiddenBadgeImageUrls(badges, (id) => hiddenIds.includes(id), getImageUrl);
+  return {
+    featured: (id: number) => {
+      const badge = badges.find((b) => b.id === id);
+      return badge && hiddenUrls.has(getImageUrl(badge)) ? badgeConflictReasons.hidden : undefined;
+    },
+    highlight: (ids: number[]) =>
+      ids.some((id) => hiddenIds.includes(id)) ? badgeConflictReasons.hidden : undefined,
+    hide: (ids: number[]) =>
+      featuredId != null && ids.includes(featuredId)
+        ? badgeConflictReasons.featured
+        : ids.some((id) => highlightedIds.includes(id))
+        ? badgeConflictReasons.highlighted
+        : undefined,
+  };
+}
+
 /**
  * Splits a user's owned badges into their highlighted picks (in pick order) and the rest.
  * Badges that share an image show once in the rest, and not at all if a highlighted badge has it —
@@ -58,8 +108,10 @@ export function splitProfileBadges<T extends { id: number }>(
   privacy: PrivacySettingsSchema | null | undefined,
   getImageUrl: (badge: T) => string
 ) {
-  const hiddenUrls = new Set(
-    badges.filter((b) => !isBadgeShownOnProfile(privacy, b.id)).map(getImageUrl)
+  const hiddenUrls = getHiddenBadgeImageUrls(
+    badges,
+    (id) => !isBadgeShownOnProfile(privacy, id),
+    getImageUrl
   );
   const visibleBadges = badges.filter((b) => !hiddenUrls.has(getImageUrl(b)));
   const highlightedBadgeIds = privacy?.highlightedBadgeIds ?? [];

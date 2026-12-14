@@ -33,7 +33,7 @@ const {
   getObject,
   csamBucketObject,
   generatedFile,
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
 } = vi.hoisted(() => ({
   submitReport: vi.fn(),
   uploadFile: vi.fn(),
@@ -43,7 +43,7 @@ const {
   getObject: vi.fn(),
   csamBucketObject: vi.fn(),
   generatedFile: vi.fn(),
-  getFileForModelVersion: vi.fn(),
+  getReportPackTrainingDataFile: vi.fn(),
 }));
 
 vi.mock('@civitai/cybertipline-tools', async (importOriginal) => ({
@@ -87,7 +87,7 @@ vi.mock('~/utils/s3-utils', async (importOriginal) => ({
 
 vi.mock('~/server/services/file.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
 }));
 
 import type { CsamReportProps } from '~/server/services/csam.service-new';
@@ -688,7 +688,7 @@ describe('zip and generated files: fileViewedByEsp is false', () => {
 
   it('sends every training data file as not viewed', async () => {
     const zip = await zipOf(['a.png', 'b.png']);
-    getFileForModelVersion.mockResolvedValue({
+    getReportPackTrainingDataFile.mockResolvedValue({
       status: 'success',
       url: 'https://example.invalid/td.zip',
     });

@@ -253,9 +253,6 @@ async function finishRemoval(modelId: number) {
     });
     throw error;
   }
-  // Imported here: model-version.service imports this module.
-  const { bustPublicModelResponseCache } = await import('~/server/services/model-version.service');
-  await bustPublicModelResponseCache(modelId);
   await rescanTextAfterFaceLoss(modelId);
 }
 
@@ -385,8 +382,6 @@ export async function restoreComFace(modelId: number, armed: ArmedRow): Promise<
     return updated > 0;
   });
   if (!restored) return 'skipped';
-  const { bustPublicModelResponseCache } = await import('~/server/services/model-version.service');
-  await bustPublicModelResponseCache(modelId);
   return 'restored';
 }
 

@@ -3,6 +3,7 @@ import { toPostableMedia } from '~/components/ImageGeneration/utils/toPostableMe
 
 const output = (over: Record<string, unknown>) =>
   ({
+    id: 'blob-1',
     url: 'https://orchestrator/blob',
     workflowId: 'wf-1',
     mediaType: 'image',
@@ -13,12 +14,13 @@ const output = (over: Record<string, unknown>) =>
   } as never);
 
 describe('toPostableMedia', () => {
-  it('posts an image with its step meta and workflow id, nothing audio', () => {
+  it('posts an image with its step meta, workflow id and output id, nothing audio', () => {
     const media = toPostableMedia(output({ step: { params: { prompt: 'a cat', seed: 7 } } }));
     expect(media).toEqual({
       url: 'https://orchestrator/blob',
       meta: { prompt: 'a cat', seed: 7 },
       generationWorkflowId: 'wf-1',
+      generatedOutput: { workflowId: 'wf-1', blobId: 'blob-1' },
     });
   });
 

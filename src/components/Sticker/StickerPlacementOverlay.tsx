@@ -1,4 +1,8 @@
-import { stickerPoseStyle } from '~/components/Sticker/sticker-pose-style';
+import {
+  DECORATION_HIT_ATTR,
+  VIDEO_CONTROL_STRIP_PX,
+} from '~/components/EdgeMedia/video-control-strip';
+import { stickerAnchorVars, stickerPoseStyle } from '~/components/Sticker/sticker-pose-style';
 import { Button } from '@mantine/core';
 import { IconEye, IconEyeOff } from '@tabler/icons-react';
 import clsx from 'clsx';
@@ -53,9 +57,6 @@ const CONTROL_GAP_PX = 14;
 /** Height reserved for the crowded-image bar, which wraps to two rows on a phone. */
 const PENDING_BAR_STRIP_PX = 96;
 
-/** Clearance above a video's own controls, which run along the bottom edge. */
-const VIDEO_CONTROLS_CLEARANCE_PX = 64;
-
 /** Shared so the two in-box marks cannot drift apart in size or weight. */
 const PLACEMENT_MARK_CLASS =
   'truncate rounded px-1.5 py-0.5 text-[10px] font-semibold leading-tight';
@@ -96,6 +97,7 @@ export function StickerPlacementOverlay({
   artworkWidth = 512,
   treatment = STILL_STICKER_TREATMENT,
   surface = 'detail',
+  liftOnLayer = false,
   stagger = false,
   armed = false,
   paced = true,
@@ -165,6 +167,12 @@ export function StickerPlacementOverlay({
    * detail treatment.
    */
   surface?: StickerSurface;
+  /**
+   * Draw the Lift shadow once on the whole layer instead of on each sticker:
+   * a drop-shadow is a filter pass per element, which a sticker-heavy card pays
+   * on every scroll frame. It differs only where stickers overlap.
+   */
+  liftOnLayer?: boolean;
   /**
    * Reveal the stickers one at a time, oldest first, instead of all at once.
    *
@@ -254,7 +262,11 @@ export function StickerPlacementOverlay({
   >({});
 
   const measureBox = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
+    if (!node) {
+      boxObserver.current?.disconnect();
+      boxObserver.current = null;
+      return;
+    }
     const read = () =>
       setControlBox((current) =>
         current.width === node.offsetWidth && current.height === node.offsetHeight
@@ -379,6 +391,15 @@ export function StickerPlacementOverlay({
     if (!armed) setReplayed(false);
   }, [armed]);
 
+  const anyPending = placements.some((placement) => placement.isPending);
+  const lift = resolveTreatment({ treatment, surface, isPending: false });
+  // Not while anything is pending: a pending sticker draws with no treatment, and a shadow on the
+  // whole layer would lift it, its outline and its mark with everything else.
+  const layerFilter =
+    liftOnLayer && lift.key === 'lift' && !anyPending
+      ? lift.imageStyle?.[surface]?.filter
+      : undefined;
+
   const answering =
     interactive &&
     viewerId != null &&
@@ -435,7 +456,7 @@ export function StickerPlacementOverlay({
         const centre = data.y * controlBox.height;
         return edge === 'bottom'
           ? centre + half >
-              controlBox.height - PENDING_BAR_STRIP_PX - (isVideo ? VIDEO_CONTROLS_CLEARANCE_PX : 0)
+              controlBox.height - PENDING_BAR_STRIP_PX - (isVideo ? VIDEO_CONTROL_STRIP_PX : 0)
           : centre - half < PENDING_BAR_STRIP_PX;
       });
     if (isVideo) return reaches('top') ? ('bottom' as const) : ('top' as const);
@@ -454,20 +475,27 @@ export function StickerPlacementOverlay({
   // every placed sticker and not just the one they belong to; isolation would cap
   // them at the layer's own z-index.
   const pendingControls: ReactElement[] = [];
+  // On a video the bottom corners are the player's controls, so the pill keeps the top and the
+  // bar makes room for it. If a hat and the stickers leave no top corner free, the pill sits over
+  // one of them rather than over the controls.
+  const bottomCorners = ['bottom-left', 'bottom-right'] as const;
+  const crowdedTaken: PeekToggleCorner[] = [
+    ...(takenCorners ?? []),
+    ...(barEdge === 'top' && !isVideo ? (['top-left', 'top-right'] as const) : bottomCorners),
+  ];
+  const videoTaken: PeekToggleCorner[] = [...(takenCorners ?? []), ...bottomCorners];
+  const toggleTakenCorners = crowded
+    ? crowdedTaken
+    : isVideo
+    ? videoTaken.includes('top-left') && videoTaken.includes('top-right')
+      ? [...bottomCorners]
+      : videoTaken
+    : takenCorners;
   const toggleCorner = peekToggleCorner(
     visible
       .filter((placement) => placement.isPending && placement.ownerId === viewerId)
       .map(({ data }) => data),
-    crowded
-      ? [
-          ...(takenCorners ?? []),
-          // On a video the bottom corners are the player's controls, so the pill
-          // keeps the top and the bar makes room for it.
-          ...(barEdge === 'top' && !isVideo
-            ? (['top-left', 'top-right'] as const)
-            : (['bottom-left', 'bottom-right'] as const)),
-        ]
-      : takenCorners
+    toggleTakenCorners
   );
 
   return (
@@ -480,8 +508,11 @@ export function StickerPlacementOverlay({
           the z-index it had before this change, and the ordering inside it is
           purely internal. */}
       <div
-        ref={measureBox}
+        // Only a pending placement draws anything against the box (marks, the owner's
+        // controls, the bar). The read forces a layout mid-commit, once per card on a feed.
+        ref={anyPending ? measureBox : undefined}
         className={clsx('pointer-events-none absolute inset-0 isolate overflow-hidden', className)}
+        style={layerFilter ? { filter: layerFilter } : undefined}
       >
         {visible.map((placement, index) => {
           const art = artwork.get(placement.data.cosmeticId);
@@ -583,11 +614,13 @@ export function StickerPlacementOverlay({
               // A fixed request width rather than a measured one: a sticker has
               // a natural size and the element scales it down in layout.
               options={{ width: artworkWidth, anim: art.animated, optimized: true }}
+              loading={surface === 'card' ? 'lazy' : undefined}
+              decoding={surface === 'card' ? 'async' : undefined}
               style={{
                 width: '100%',
                 height: 'auto',
                 display: 'block',
-                ...dressed.imageStyle?.[surface],
+                ...(layerFilter ? null : dressed.imageStyle?.[surface]),
                 ...appearance,
               }}
             />
@@ -611,6 +644,7 @@ export function StickerPlacementOverlay({
                     },
                   }
                 : null)}
+              {...(interactive ? { [DECORATION_HIT_ATTR]: '' } : null)}
               className={clsx(
                 'absolute',
                 interactive && 'pointer-events-auto',
@@ -621,6 +655,7 @@ export function StickerPlacementOverlay({
               )}
               style={{
                 ...stickerPoseStyle(placement.data),
+                ...stickerAnchorVars(art.anchor, placement.data.flip),
                 zIndex: layer,
                 ...delayStyle,
               }}
@@ -750,6 +785,7 @@ export function StickerPlacementOverlay({
             gap: CONTROL_GAP_PX,
             control: controlSizes[placement.id] ?? { width: 0, height: 0 },
             box: controlBox,
+            bottomReserve: isVideo ? VIDEO_CONTROL_STRIP_PX : 0,
           });
 
           if (isOwner && stickerExtent > 0 && !crowded)

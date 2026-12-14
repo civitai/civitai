@@ -43,6 +43,9 @@ import { createImage } from '~/server/services/image.service';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { publishModel3D, upsertModel3DFromWorkflow } from '~/server/services/model3d.service';
 import { normalizeModel3DFormat } from '~/shared/orchestrator/model3d-output';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
+import { handleEndpointError } from '~/server/utils/endpoint-helpers';
 
 const fileSchema = z.object({
   format: z.string().min(1).max(16).transform(normalizeModel3DFormat),
@@ -98,7 +101,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   let sessionUserId: number | null = null;
 
   if (!tokenOk) {
-    const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse' });
+    // The preview gate applies to the session path only: a service token carries no user.
+    if (await refusePreviewApiRequest(req, res)) return;
+    // `defer`: the moderator flag as the credential's user holds it, so a moderator's scoped key gets
+    // the full-session 403 below rather than a 401. Only a full credential gets past it.
+    const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse', scope: 'defer' });
     if (session === false) return;
     if (!session?.user?.isModerator) {
       return res
@@ -126,6 +133,19 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(400).json({
       error: 'Missing owner — pass `userId` in body when authenticating with WEBHOOK_TOKEN.',
     });
+  }
+
+  // `upsertModel3DFromWorkflow` trusts its image ids, so the ones named by the caller are checked here.
+  try {
+    await assertNotDealFileImages(
+      [
+        ...('imageId' in body.thumbnail ? [body.thumbnail.imageId] : []),
+        ...(body.sourceImageId ? [body.sourceImageId] : []),
+      ],
+      'used here'
+    );
+  } catch (e) {
+    return handleEndpointError(res, e);
   }
 
   // Resolve / create thumbnail Image. Inline-upload shape goes through the

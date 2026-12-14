@@ -1,28 +1,24 @@
 import { Center, Loader, LoadingOverlay, Stack } from '@mantine/core';
-import { keepPreviousData } from '@tanstack/react-query';
 import { useRouter } from 'next/router';
 import { useMemo } from 'react';
 import { Announcements } from '~/components/Announcements/Announcements';
-import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { Model3DCard } from '~/components/Cards/Model3DCard';
 import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { InViewLoader } from '~/components/InView/InViewLoader';
+import { useQueryModel3Ds } from '~/components/Model3D/Infinite/model3d-feed';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { MasonryGridVirtual } from '~/components/MasonryColumns/MasonryGridVirtual';
 import { Meta } from '~/components/Meta/Meta';
 import { ActiveTagFilter } from '~/components/Tags/ActiveTagFilter';
 import { NoContent } from '~/components/NoContent/NoContent';
-import { useDomainColor } from '~/hooks/useDomainColor';
+import { SearchRefusalNotice } from '~/components/Search/SearchRefusalNotice';
 import { Model3DSort } from '~/server/schema/model3d.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
-import { Flags } from '~/shared/utils/flags';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { parseNumericStringArray } from '~/utils/query-string-helpers';
-import { trpc } from '~/utils/trpc';
 import { Model3DFeedFilters } from '~/components/Filters/FeedFilters/Model3DFeedFilters';
 import { SubNav2 } from '~/components/AppLayout/SubNav';
 
@@ -43,6 +39,8 @@ import { SubNav2 } from '~/components/AppLayout/SubNav';
  *     `enableRigging = enableAnimation`.
  *   - Include PG-13 toggle — green-domain, logged-in viewers only; opts the
  *     feed out of the PG-only cap the domain otherwise forces.
+ *   - Search — the header bar's `?query=` (flag `semanticModel3DSearch`) swaps
+ *     the feed for `semanticModel3DSearch.search`, ranked by match.
  *
  * State lives on the URL (sort / period / tags / animated) so deep links +
  * back/forward retain filter context. Switching any filter resets the
@@ -85,40 +83,18 @@ function Model3DsPage() {
   // Mod/owner-only "unrated" filter — the server ignores it for other viewers.
   const unrated = query.unrated === 'true';
   const includePG13 = query.includePG13 === 'true';
-
-  // ---- Feed -------------------------------------------------------------------
-  // The server-side `getModel3DsInfinite` SQL filter clamps Model3D.nsfwLevel
-  // to bits inside `browsingLevel` (see `model3d.service.ts`), so passing the
-  // current browsing level here gives us paging-correct counts. The client-
-  // side `useApplyHiddenPreferences` below applies the per-user hidden-image /
-  // hidden-user / hidden-tag overlay that lives only in the browser session.
-  const rawBrowsingLevel = useBrowsingLevelDebounced();
-  const domainColor = useDomainColor();
-  // On the green (SFW) domain we default to PG only; users opt in to PG-13 via
-  // the feed filter, which narrows the forced domain cap
-  // (sfwBrowsingLevelsFlag = PG | PG-13) down to PG. Mirrors `ImagesInfinite`.
-  const browsingLevel =
-    domainColor === 'green' && !includePG13
-      ? Flags.intersection(rawBrowsingLevel, publicBrowsingLevelsFlag)
-      : rawBrowsingLevel;
-  const { data, isLoading, isFetching, isRefetching, hasNextPage, fetchNextPage } =
-    trpc.model3d.getInfinite.useInfiniteQuery(
-      {
-        limit: 50,
-        sort,
-        period,
-        tagIds: tagIds.length ? tagIds : undefined,
-        animated: animated || undefined,
-        unrated: unrated || undefined,
-        browsingLevel,
-      },
-      {
-        getNextPageParam: (last) => last.nextCursor,
-        placeholderData: keepPreviousData,
-      }
-    );
-
-  const rawItems = useMemo(() => data?.pages.flatMap((p) => p.items) ?? [], [data?.pages]);
+  // `getModel3DsInfinite` clamps Model3D.nsfwLevel to `browsingLevel`, so paging counts are
+  // correct; `useApplyHiddenPreferences` adds the viewer's hidden images, users and tags.
+  const {
+    items: rawItems,
+    isLoading,
+    isFetching,
+    isRefetching,
+    hasNextPage,
+    fetchNextPage,
+    searchFailed,
+    serverRefusal,
+  } = useQueryModel3Ds({ sort, period, tagIds, animated, unrated, includePG13 });
   const { items, loadingPreferences } = useApplyHiddenPreferences({
     type: 'model3d',
     data: rawItems,
@@ -163,6 +139,10 @@ function Model3DsPage() {
               )}
               {!hasNextPage && <EndOfFeed />}
             </div>
+          ) : serverRefusal ? (
+            <SearchRefusalNotice refusal="policy" refusedBy={serverRefusal.refusedBy} />
+          ) : searchFailed ? (
+            <NoContent py="lg" message="Search isn't available right now. Try again in a moment." />
           ) : (
             <NoContent py="lg" />
           )}

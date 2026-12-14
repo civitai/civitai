@@ -607,7 +607,7 @@ export function ModelWizard() {
         ) : modelError ? (
           <NotFound />
         ) : (
-          <Stack pb="xl">
+          <Stack pb="xl" gap={4}>
             <Group justify="space-between" wrap="nowrap">
               <Group gap={8} wrap="nowrap">
                 <Title order={2}>{isTraining ? 'Review your Model' : 'Publish a Model'}</Title>
@@ -620,6 +620,22 @@ export function ModelWizard() {
                 <TemplatePicker username={currentUser.username} hasTemplate={!!templateId} />
               )}
             </Group>
+            {model && (
+              <Text size="sm" c="dimmed" lineClamp={2}>
+                Model:{' '}
+                <Text span inherit fw={600} c="var(--mantine-color-text)">
+                  {model.name}
+                </Text>
+                {modelVersion && (
+                  <>
+                    {' · '}Version:{' '}
+                    <Text span inherit fw={600} c="var(--mantine-color-text)">
+                      {modelVersion.name}
+                    </Text>
+                  </>
+                )}
+              </Text>
+            )}
           </Stack>
         )}
       </div>

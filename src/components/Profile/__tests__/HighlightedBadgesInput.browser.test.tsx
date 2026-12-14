@@ -249,4 +249,74 @@ describe('HighlightedBadgesInput', () => {
       expect(onChange).toHaveBeenCalledWith([1, 2]);
     });
   });
+
+  // Blocked tiles are aria-disabled, which Playwright won't click without force; a mouse still can.
+  describe('blocked badges', () => {
+    const blockTwo = (ids: number[]) => (ids.includes(2) ? 'That badge is hidden.' : undefined);
+
+    test('clicking a blocked tile changes nothing and shows the reason', async () => {
+      const onChange = vi.fn();
+      await renderWithProviders(
+        <HighlightedBadgesInput
+          badges={badges}
+          value={[1]}
+          getBlockedReason={blockTwo}
+          onChange={onChange}
+        />
+      );
+      const tile = page.getByRole('button', { name: 'Two' });
+      await expect.element(tile).toHaveAttribute('aria-disabled', 'true');
+      await tile.click({ force: true });
+      expect(onChange).not.toHaveBeenCalled();
+      await expect.element(page.getByRole('status')).toHaveTextContent('That badge is hidden.');
+      await page.getByRole('button', { name: 'Three' }).click();
+      expect(onChange).toHaveBeenCalledWith([1, 3]);
+      await expect.element(page.getByRole('status')).not.toBeInTheDocument();
+    });
+
+    test('a blocked tile that is already selected can still be cleared', async () => {
+      const onChange = vi.fn();
+      await renderWithProviders(
+        <HighlightedBadgesInput
+          variant="hide"
+          badges={badges}
+          value={[2]}
+          getBlockedReason={blockTwo}
+          onChange={onChange}
+        />
+      );
+      await page.getByRole('button', { name: 'Two' }).click();
+      expect(onChange).toHaveBeenCalledWith([]);
+    });
+
+    test('the message goes once the conflict is resolved elsewhere', async () => {
+      const picker = (blocked: boolean) => (
+        <HighlightedBadgesInput
+          badges={badges}
+          value={[]}
+          getBlockedReason={(ids) => (blocked && ids.includes(2) ? 'Hidden.' : undefined)}
+          onChange={vi.fn()}
+        />
+      );
+      const view = await renderWithProviders(picker(true));
+      await page.getByRole('button', { name: 'Two' }).click({ force: true });
+      await expect.element(page.getByRole('status')).toHaveTextContent('Hidden.');
+      await view.rerender(picker(false));
+      await expect.element(page.getByRole('status')).not.toBeInTheDocument();
+    });
+
+    test('the reason covers every sibling sharing the image', async () => {
+      const onChange = vi.fn();
+      await renderWithProviders(
+        <HighlightedBadgesInput
+          badges={siblings}
+          value={[]}
+          getBlockedReason={(ids) => (ids.includes(11) ? 'Blocked.' : undefined)}
+          onChange={onChange}
+        />
+      );
+      await page.getByRole('button', { name: 'Placer' }).click({ force: true });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+  });
 });

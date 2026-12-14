@@ -35,7 +35,8 @@ describe('TokenScope constants', () => {
     expect(hasScope(ALL_SCOPES, TokenScope.AppDataRead)).toBe(true);
     // ALL_SCOPES = Full | the opt-in bits NOT folded into Full: AppBlocksSubmit (25),
     // AppBlocksDevTunnel (26), LinkConnect (27), AppStoreCatalogWrite (28), WorkerRegister (29),
-    // DownloadLink (30), AppsRead (31) and AppDataRead (32).
+    // DownloadLink (30), AppsRead (31), AppDataRead (32) and ModerationImageRating (34).
+    expect(hasScope(ALL_SCOPES, TokenScope.ModerationImageRating)).toBe(true);
     expect(ALL_SCOPES).toBe(
       TokenScope.Full |
         TokenScope.AppBlocksSubmit |
@@ -45,9 +46,10 @@ describe('TokenScope constants', () => {
         TokenScope.WorkerRegister |
         TokenScope.DownloadLink |
         TokenScope.AppsRead |
-        TokenScope.AppDataRead
+        TokenScope.AppDataRead |
+        TokenScope.ModerationImageRating
     );
-    expect(ALL_SCOPES).toBe(8589934591n); // 2 ** 33 - 1, positive: no sign bit to overflow into
+    expect(ALL_SCOPES).toBe(25769803775n); // 2 ** 33 - 1 plus bit 34, positive: no sign bit to overflow into
   });
 
   it('the Civitai Link desktop grant is UserRead|VaultRead|VaultWrite|LinkConnect = 159383553', () => {

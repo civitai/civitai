@@ -158,6 +158,10 @@ export const cosmeticShopNotifications = createNotificationProcessor({
         AND si."archivedAt" IS NULL
         AND si."itemDefinitionId" IS NULL
         AND (c.id IS NULL OR (c."createdById" IS NULL AND c.type <> 'Sticker'))
+        -- A pack whose lister deleted their account is off sale (LIVE_SELLER_SHOP_ITEM_WHERE).
+        AND (c.id IS NOT NULL OR NOT EXISTS (
+          SELECT 1 FROM "User" lister WHERE lister.id = si."addedById" AND lister."deletedAt" IS NOT NULL
+        ))
         -- Event items (team hats) sit in a published section but are sold only on the event page.
         AND jsonb_typeof(c."data"->'event') IS DISTINCT FROM 'string'
         ORDER BY si."availableFrom" DESC, ssi."createdAt" DESC

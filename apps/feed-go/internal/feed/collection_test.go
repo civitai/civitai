@@ -50,6 +50,8 @@ func TestParseInfiniteCollection(t *testing.T) {
 		`{"collectionTagId":31}`:                           {"input-collectionTagId", ""},
 		`{"sort":"Recently Added"}`:                        {"input-sort", "Recently?Added"},
 		`{"collectionId":5,"sort":"Random"}`:               {"input-sort", "Random"},
+		`{"sort":"Hot"}`:                                   {"input-sort", "Hot"},
+		`{"collectionId":5,"sort":"Hot"}`:                  {"input-sort", "Hot"},
 		`{"collectionId":5,"hubId":3}`:                     {"input-hubId", ""},
 		`{"collectionId":5,"pendingReviewOnly":true}`:      {"input-pendingReviewOnly", ""},
 		`{"collectionId":5,"sort":"Recently Added","x":1}`: {"input-unknown-key", "x"},

@@ -9,8 +9,8 @@ import type { ModelPreviewFile } from '$lib/server/model-preview.service';
 
 /**
  * A file row in the moderator's model preview, server-rendered. This config has no Svelte plugin, so
- * the component is compiled here with its UI imports pointed at stand-ins; `previewFileControl` is
- * the real one, so the row is tested with the decision it actually makes.
+ * the component is compiled here with its UI imports pointed at stand-ins; `previewFileControl` and
+ * `fileScanFlag` are the real ones, so the row is tested with the decisions it actually makes.
  */
 const require = createRequire(import.meta.url);
 const SVELTE = path.dirname(require.resolve('svelte/package.json'));
@@ -36,8 +36,8 @@ const IMPORTS: [RegExp, string][] = [
   [/import \{ IconDownload \} from '[^']+';/, "import IconDownload from './IconDownload.js';"],
   [/import \{ bytes \} from '\$lib\/format';/, 'const bytes = (kb) => `${kb} KB`;'],
   [
-    /import \{ previewFileControl \} from '\$lib\/model-preview-file';/,
-    "import { previewFileControl } from './model-preview-file.js';",
+    /import \{ fileScanFlag, previewFileControl \} from '\$lib\/model-preview-file';/,
+    "import { fileScanFlag, previewFileControl } from './model-preview-file.js';",
   ],
   [/import type \{ ModelPreviewFile \} from '[^']+';/, ''],
 ];

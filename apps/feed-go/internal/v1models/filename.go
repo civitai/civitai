@@ -7,6 +7,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
+	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
 // The download filename (resolveModelFileName in src/utils/model-file-naming.ts, through
@@ -446,4 +447,17 @@ func headerSafeName(s string) string {
 
 func isHexDigit(c byte) bool {
 	return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+// versionNaming is a version's name and trigger words, as the file name reads them.
+func versionNaming(version superjson.Object) nameVersion {
+	ver := nameVersion{}
+	ver.name, _ = getVal(version, "name").(string)
+	if tw, ok := getVal(version, "trainedWords").([]any); ok {
+		for _, w := range tw {
+			s, _ := w.(string)
+			ver.trainedWords = append(ver.trainedWords, s)
+		}
+	}
+	return ver
 }

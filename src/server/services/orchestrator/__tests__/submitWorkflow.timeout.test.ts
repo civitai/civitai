@@ -202,6 +202,32 @@ describe('submitWorkflow — per-attempt timeout → 503', () => {
   });
 });
 
+describe('submitWorkflow — maxAttempts', () => {
+  const serverError = () => ({
+    data: undefined,
+    error: { title: 'boom' },
+    response: { status: 500 },
+  });
+  const run = async (opts: { maxAttempts?: number }) => {
+    vi.useFakeTimers();
+    const p = submitWorkflow({ token: 'tok', body: {} as any, ...opts }).catch((e) => e);
+    await vi.runAllTimersAsync();
+    return p;
+  };
+
+  it('a caller that passes maxAttempts: 1 makes one call on a 5xx', async () => {
+    mockSubmitWorkflow.mockResolvedValue(serverError());
+    await run({ maxAttempts: 1 });
+    expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
+  });
+
+  it('CONTROL: without it the same 5xx is retried to the default 3', async () => {
+    mockSubmitWorkflow.mockResolvedValue(serverError());
+    await run({});
+    expect(mockSubmitWorkflow).toHaveBeenCalledTimes(3);
+  });
+});
+
 /**
  * The contract the App Blocks server-minted `externalId` rests on (audit 🔴-1).
  *

@@ -351,12 +351,15 @@ func (p *versionParts) item(r *rawItem, coverageNext bool) *item {
 		tagNames[i] = t.name
 	}
 	return &item{
-		base:     baseObject(r, supportsGeneration, stats),
-		versions: versions,
-		tagNames: tagNames,
-		creator:  r.creator,
-		typ:      r.row.Type,
-		mode:     r.row.Mode,
+		base:       baseObject(r, supportsGeneration, stats),
+		versions:   versions,
+		tagNames:   tagNames,
+		creator:    r.creator,
+		typ:        r.row.Type,
+		mode:       r.row.Mode,
+		files:      r.files,
+		storedName: r.row.Name,
+		sfwName:    r.row.SfwName,
 	}
 }
 

@@ -175,6 +175,7 @@ export const upsertBountyEntry = async ({
           entityType: 'BountyEntry',
           files,
           ownRights: !!ownRights,
+          userId,
         });
       }
 
@@ -213,6 +214,7 @@ export const upsertBountyEntry = async ({
           entityType: 'BountyEntry',
           files,
           ownRights: !!ownRights,
+          userId,
         });
       }
 

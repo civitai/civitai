@@ -41,6 +41,10 @@ describe('verificationEmail', () => {
     expect(msg.to).toBe('someone@example.test');
     expect(msg.html).toContain(BAND);
     expect(msg.html).toContain(LOGO);
+    // The key badge is written as an entity: a 4-byte character in the HTML cuts the message off
+    // on inbox services that store mail as 3-byte UTF-8.
+    expect(msg.html).not.toMatch(/[^\x00-\x7F]/);
+    expect(msg.html).toContain('&#x1F511;');
     expect(msg.html).toMatch(/<h1 class="em-h1"[^>]*>Sign in to Civitai<\/h1>/);
     expect(button(msg.html)?.slice(1)).toEqual([url, 'Sign in']);
     expect(msg.html).toContain('This link expires in 24 hours and can be used once.');

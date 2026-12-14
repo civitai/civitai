@@ -1,16 +1,15 @@
 import * as z from 'zod';
-import { CacheTTL, constants } from '~/server/common/constants';
+import { constants } from '~/server/common/constants';
 import { ThreadSort } from '~/server/common/enums';
-import type { RateLimit } from '~/server/middleware.trpc';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
 import { surfaceMayContainStickers } from '~/shared/utils/sticker-token';
 import { CommentEntityType } from '~/shared/utils/prisma/enums';
 import { COMMENT_ALLOWED_TAGS } from '~/utils/html-sanitize-helpers';
-import { usageLimits } from '~/shared/constants/usage-limits';
+import { COMMENTS_BUCKET, usageLimits } from '~/shared/constants/usage-limits';
 
 export const commentRateLimits = usageLimits('comments.hourly', 'comments.daily');
 /** Shared by every comment write surface and the usage-limits read. */
-export const COMMENT_V3_RATE_LIMIT_KEY = 'commentv3:write';
+export const COMMENT_V3_RATE_LIMIT_KEY = COMMENTS_BUCKET;
 
 /** What a comment can be written against: a section's entity, or the comment it replies to. */
 export type CommentTargetType = CommentEntityType | 'comment';
@@ -85,8 +84,4 @@ export const commentSectionSchema = z.object({
 export type CommentMuteInput = z.infer<typeof commentMuteSchema>;
 export const commentMuteSchema = z.object({ commentId: z.number().int().positive() });
 
-/** Generous: bounds enumeration, not muting. Shared by both mutes. */
-export const muteRateLimits: RateLimit[] = [
-  { limit: 60, period: CacheTTL.hour },
-  { limit: 300, period: CacheTTL.day },
-];
+export const muteRateLimits = usageLimits('comments.mutes-hourly', 'comments.mutes-daily');

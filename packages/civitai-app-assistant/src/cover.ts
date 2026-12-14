@@ -1,4 +1,5 @@
 import { isAppBlockId } from './app-key';
+import { listingMediaOf, type ListingMedia } from './listing-media-read';
 import type { AssistantTool, ToolResult } from './tool';
 
 /**
@@ -77,6 +78,11 @@ export interface CoverListing {
   blockedReason: string | null;
   /** The listing's lifecycle status (`draft|pending|approved|…`): where an attached cover lands. */
   status: string;
+  /**
+   * Its icon, cover and screenshot count, for the listing media tools (`listing-media.ts`); absent
+   * when the read gave none (an older civitai's runner endpoint).
+   */
+  media?: ListingMedia;
 }
 
 /** What a `generate_app_cover` call that passed returns: the page shows the card for it. */
@@ -219,7 +225,7 @@ export function createCoverArt(deps: CoverArtDeps): Record<string, AssistantTool
 
   const tool: AssistantTool = {
     description:
-      "Offer the user a store cover image for the open app's published listing. It spends nothing itself: it checks the listing and the price, and the user sees a card with the price and a button; only their press generates the cover (on their Buzz) and sets it as the listing's cover. Use it only when the user asks for a cover.",
+      "Offer the user a store cover image for the open app's published listing. It spends nothing itself: it checks the listing and the price, and the user sees a card with the price and a button; only their press generates the cover (on their Buzz) and sets it as the listing's cover. Use it when the user asks for a cover, or to offer one when the listing has no cover.",
     activity: 'Pricing your cover…',
     inputSchema: {
       properties: {
@@ -294,6 +300,8 @@ export interface ListingForCover {
   appListingId: string;
   status: string;
   editBlockedReason: string | null;
+  /** The listing's media as its editor shows it (`icon`, `cover`, `screenshots`). */
+  assets?: unknown;
 }
 
 /** The listing editor's procedures the cover goes through; the runner reaches only the read. */
@@ -334,10 +342,12 @@ export async function readCoverListing(
     if (isNoListingError(error)) return null;
     throw new Error(COVER_LISTING_UNREADABLE);
   }
+  const media = listingMediaOf(listing.assets);
   return {
     listingId: listing.appListingId,
     blockedReason: listing.editBlockedReason,
     status: listing.status,
+    ...(media ? { media } : {}),
   };
 }
 

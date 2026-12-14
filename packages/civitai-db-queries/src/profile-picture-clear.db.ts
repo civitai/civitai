@@ -243,14 +243,26 @@ export const NSFW_BROWSING_LEVELS_FLAG = 60;
 export const PERMANENT_SCAN_FAILURE = 'permanent';
 
 /**
- * The main app's `servableProfilePictureSql` over `Image` aliased `i`, plus no block marker, with
- * $2 the owner-hidden reviews, $3 the Knights vote reason, $4 the permanent scan-failure class and $5
- * the mature-level flag (`servablePictureParameters`). Main's tests pin it to the Prisma original.
+ * Who a picture is served to. Its `owner` still sees it under a hold other than the owner-hidden ones
+ * (owners see their own media); any `other` viewer sees no held picture.
  */
-export const servablePictureText = `
+export type PictureViewer = 'owner' | 'other';
+
+const notHeldText: Record<PictureViewer, string> = {
+  owner: `(i."needsReview" IS NULL OR NOT (i."needsReview" = ANY($2::text[])))`,
+  other: `i."needsReview" IS NULL`,
+};
+
+/**
+ * The main app's `servableProfilePictureSqlFor(viewer)` over `Image` aliased `i`, plus no block
+ * marker, with $2 the owner-hidden reviews (the owner form only), $3 the Knights vote reason, $4 the
+ * permanent scan-failure class and $5 the mature-level flag (`servablePictureParameters`). Main's
+ * tests pin each form to the Prisma original.
+ */
+export const servablePictureTextFor = (viewer: PictureViewer) => `
   i.ingestion::text <> 'Blocked'
   AND i."nsfwLevel" != 0
-  AND (i."needsReview" IS NULL OR NOT (i."needsReview" = ANY($2::text[])))
+  AND ${notHeldText[viewer]}
   AND (
     i.ingestion::text = 'Scanned'
     OR (
@@ -271,6 +283,13 @@ export const servablePictureText = `
   AND NOT ${blockMarkerText('i')}
 `;
 
+/**
+ * The owner form, for the `User.image` key move below. A hold other than the owner-hidden ones may be
+ * lifted, and a picture the move skipped loses its `User.image` link for good, so the writer must not
+ * treat such a hold as unservable.
+ */
+export const servablePictureText = servablePictureTextFor('owner');
+
 export const servablePictureParameters = [
   OWNER_HIDDEN_REVIEWS,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
@@ -279,12 +298,13 @@ export const servablePictureParameters = [
 ] as unknown[];
 
 /**
- * `servablePictureText` as a Kysely fragment over `Image` aliased `i`, each `$n` bound to
+ * `servablePictureTextFor(viewer)` as a Kysely fragment over `Image` aliased `i`, each `$n` bound to
  * `parameters[n - 2]`. A placeholder with no parameter throws, so the text and its parameters cannot
  * drift apart silently.
  */
 export const servablePictureSql = (
-  text = servablePictureText,
+  viewer: PictureViewer,
+  text = servablePictureTextFor(viewer),
   parameters = servablePictureParameters
 ): RawBuilder<boolean> => {
   const fragments = text.split(/\$(\d+)/).map((part, index) => {
@@ -296,6 +316,13 @@ export const servablePictureSql = (
   });
   return sql<boolean>`(${sql.join(fragments, sql.raw(''))})`;
 };
+
+/**
+ * Whether `Image` aliased `alias` is held from an `other` viewer (any hold) or carries a block marker:
+ * an image a `User.image` fallback shown to others must not name.
+ */
+export const heldFromOthersText = (alias: string) =>
+  `(${alias}."needsReview" IS NOT NULL OR ${blockMarkerText(alias)})`;
 
 const queuedImageText = (alias: string) =>
   `EXISTS (SELECT 1 FROM "JobQueue" jq WHERE jq."entityType" = 'Image' AND jq."entityId" = ${alias}.id)`;

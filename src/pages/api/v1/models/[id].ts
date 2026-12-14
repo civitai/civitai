@@ -1,325 +1,101 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { isRedCapableHost } from '~/server/utils/server-domain';
 import * as z from 'zod';
-import type { ModelHashType } from '~/shared/utils/prisma/enums';
-import { ModelFileVisibility, ModelModifier } from '~/shared/utils/prisma/enums';
 
-import { getEdgeUrl } from '~/client-utils/edge-url';
-import { dbRead } from '~/server/db/client';
-import { trainingDataListing } from '~/server/services/training-data-restricted.service';
-import { ModelSort } from '~/server/common/enums';
-import {
-  createModelFileDownloadUrl,
-  createSerializedFileDownloadUrl,
-} from '~/server/common/model-helpers';
-import { getDownloadFilename } from '~/server/services/file.service';
-import { publicFileMetadata } from '~/server/utils/public-file-metadata';
-import { getModelsWithVersions } from '~/server/services/model.service';
-import { publicModelResponseKey } from '~/server/services/model-version.service';
-import { PublicEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { serveFeedGoForwardRest } from '~/server/trpc/feed-go-forwarder';
+import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
 import type { BlockScopedNextApiRequest } from '~/server/middleware/block-scope.middleware';
 import { withBlockScope } from '~/server/middleware/block-scope.middleware';
-import { getPrimaryFile } from '~/server/utils/model-helpers';
-import { getBaseUrl } from '~/server/utils/url-helpers';
-import { removeEmpty } from '~/utils/object-helpers';
-import { safeDecodeURIComponent } from '~/utils/string-helpers';
-import { apiBrowsingLevel } from '~/server/utils/browsing-level';
-import { publicAvatarUrl } from '~/server/utils/public-avatar';
-import { Flags } from '~/shared/utils/flags';
-import { env } from '~/env/server';
-import { CacheTTL } from '~/server/common/constants';
-import { fetchThroughCache } from '~/server/utils/cache-helpers';
-import { redis } from '~/server/redis/client';
-import {
-  beginFeedGoShadowV1Models,
-  captureFeedGoShadowRest,
-  finishFeedGoShadow,
-} from '~/server/trpc/feed-go-shadow';
-import { blockCredentialDescriptor } from '~/server/trpc/feed-go-shadow-credential';
-
-const hashesAsObject = (hashes: { type: ModelHashType; hash: string }[]) =>
-  hashes.reduce((acc, { type, hash }) => ({ ...acc, [type]: hash }), {});
+import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 
 // Bound the coerced id to Postgres int4 (the `Model.id` column type, max
 // 2147483647). `z.coerce.number()` alone accepts arbitrarily large numeric
-// strings (bot/scraper garbage like `853267723675816615`), which then bind to
-// the int4 model id in Prisma and throw a PG "value out of range for type
-// integer" → a raw 500. Rejecting them here fails safeParse → the existing 400
-// path fires. `.int().gt(0)` also rejects non-integer / non-positive ids. A
-// valid-but-nonexistent in-range id still passes and reaches the handler's 404.
+// strings (bot/scraper garbage like `853267723675816615`), which would bind to
+// the int4 model id and throw a PG "value out of range for type integer" → a raw
+// 500. Rejecting them here fails safeParse → the 400 below. `.int().gt(0)` also
+// rejects non-integer / non-positive ids.
 export const schema = z.object({ id: z.coerce.number().int().gt(0).lte(2147483647) });
 
-const baseUrl = getBaseUrl();
-
-// Origin-side response cache for the PUBLIC path. The response is not shared-cached at the
-// edge (its body depends on the caller's region, which the edge does not key on), so every
-// request reaches here, and each build runs the full getModelsWithVersions pipeline — whose tail
-// cost is a cold getImagesForModelVersion CROSS JOIN LATERAL (p99 ~1.7s). This cache spares that
-// work. TTL CacheTTL.sm (180s). Keyed by (modelId, browsingLevel) — browsingLevel is binary here
-// (sfwBrowsingLevelsFlag when region-restricted, else allBrowsingLevelsFlag), so
-// including its numeric flag value in the key is exact and self-documenting.
-const PUBLIC_MODEL_RESPONSE_TTL = env.IS_DATAPACKET ? CacheTTL.sm : 0;
-
-// The shaped 200 body for a public GET /api/v1/models/[id]. `null` means the
-// model was not found → the handler returns a 404. The not-found case is NEVER
-// cached (see the handler / fetchModelResponseCached) — only positive bodies are
-// stored — so a just-published model can't be pinned to a stale 404.
-async function buildPublicModelResponse(
-  id: number,
-  browsingLevel: number
-): Promise<Record<string, unknown> | null> {
-  const { items } = await getModelsWithVersions({
-    input: {
-      ids: [id],
-      sort: ModelSort.HighestRated,
-      favorites: false,
-      hidden: false,
-      archived: true,
-      period: 'AllTime',
-      periodMode: 'published',
-      browsingLevel,
-    },
-    // `browsingLevel` here is the ceiling this endpoint is allowed to serve, not
-    // a request for mature content, so the addon discovery rules must not fire —
-    // they 404 minor-flagged and child-tagged models that /models/{id} serves at
-    // the same id. POI still applies, matching the model page.
-    ignoreBrowsingAddons: true,
-  });
-  if (items.length === 0) return null;
-
-  const { modelVersions, tagsOnModels, user, ...model } = items[0];
-
-  return {
-    ...model,
-    mode: model.mode == null ? undefined : model.mode,
-    creator: user
-      ? {
-          username: user.username,
-          image: publicAvatarUrl(user, browsingLevel),
-        }
-      : undefined,
-    tags: tagsOnModels.map(({ name }) => name),
-    modelVersions: modelVersions
-      .filter((x) => x.status === 'Published')
-      .map(({ images, files, ...version }) => {
-        const castedFiles = files as Array<
-          Omit<(typeof files)[number], 'metadata'> & { metadata: BasicFileMetadata }
-        >;
-        const primaryFile = getPrimaryFile(castedFiles);
-        if (!primaryFile) return null;
-
-        const includeDownloadUrl = model.mode !== ModelModifier.Archived;
-        const includeImages = model.mode !== ModelModifier.TakenDown;
-
-        const shaped = removeEmpty({
-          ...version,
-          files: includeDownloadUrl
-            ? castedFiles
-                .filter((file) => file.visibility === ModelFileVisibility.Public)
-                .map(({ hashes, metadata, modelVersionId, ...file }) => ({
-                  ...file,
-                  metadata: removeEmpty(publicFileMetadata(file.type, metadata)),
-                  name: safeDecodeURIComponent(
-                    getDownloadFilename({
-                      model,
-                      modelVersion: version,
-                      file,
-                      versionFiles: castedFiles,
-                    })
-                  ),
-                  hashes: hashesAsObject(hashes),
-                  // Pin the URL to THIS file. Passing `type`/`meta`/`primary`
-                  // instead makes the download route re-resolve the file on its
-                  // own (caller's filePreferences + its own scoring) — and for
-                  // the elected primary it emits a bare, entirely unqualified
-                  // URL — so on a multi-file version the URL could serve a file
-                  // other than the one whose `hashes`/`sizeKB`/`name` are
-                  // serialized right here. `fileId` suppresses every soft
-                  // discriminator in createModelFileDownloadUrl, and the
-                  // download route skips its metadata-misalignment check
-                  // because the file is already exact.
-                  //
-                  // `version.files` is NOT all this version's own files:
-                  // getModelsWithVersions splices in the linked VAE version's
-                  // files (`files.push(...vaeFile)`), which keep their own
-                  // `modelVersionId`. createSerializedFileDownloadUrl pins ONLY
-                  // a file this version owns — see the invariant note there.
-                  downloadUrl: `${baseUrl}${createSerializedFileDownloadUrl({
-                    file: { id: file.id, modelVersionId, type: file.type, metadata },
-                    hostVersionId: version.id,
-                    primary: primaryFile.id === file.id,
-                  })}`,
-                  primary: primaryFile.id === file.id ? true : undefined,
-                  url: undefined,
-                  visibility: undefined,
-                }))
-            : [],
-          // Only images within the level this response is served at (SFW in a restricted region).
-          images: includeImages
-            ? images
-                .filter((image) => Flags.intersects(image.nsfwLevel, browsingLevel))
-                .map(({ url, id, ...image }) => ({
-                  url: getEdgeUrl(url, {
-                    original: true,
-                    name: id.toString(),
-                    type: image.type,
-                  }),
-                  ...image,
-                }))
-            : [],
-          downloadUrl: includeDownloadUrl
-            ? `${baseUrl}${createModelFileDownloadUrl({
-                versionId: version.id,
-                primary: true,
-              })}`
-            : undefined,
-        });
-        // removeEmpty drops empty arrays, but the docs promise `images` is [] when every image is
-        // left out, never missing.
-        return { ...shaped, images: shaped.images ?? [] };
-      })
-      .filter((x) => x),
-  };
-}
-
-const baseHandler = PublicEndpoint(async function handler(
-  req: NextApiRequest,
-  res: NextApiResponse
-) {
+/**
+ * One public model. The Go feed service computes it (apps/feed-go DESIGN.md §16): the model
+ * statement, the per-model caches, the shaping, the Training Data listing, the not-found 404 it
+ * can decide, the block-app Origin's CORS header for an uncredentialed request (§16.8), the
+ * conditional 304 and the response headers. Node's implementation is deleted (§20.7), and with it the
+ * origin response cache (neither side reads or writes it now).
+ *
+ * What reaches this app (a caller that reaches it directly, or a request the Go service hands back
+ * before `v1-models-id` is in its `FEED_GO_HANDBACK_OFF`) is forwarded to the Go service's public
+ * route with the no-hand-back header (feed-go-forwarder.ts): the same method, path, query and
+ * headers. A request carrying a credential is forwarded WITHOUT it (below): no Authorization header,
+ * no non-empty `token` pair, no Origin; only an empty `token=` (no credential to the app) passes
+ * through as received. So this route is not in FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES: no `?token=`
+ * is ever converted to a bearer. The Go service's status, headers and body are written back as they
+ * are, but for the headers the app keeps (below). A Go service that cannot be reached, a timeout, an
+ * answer that is not the route's, or `FEED_GO_PUBLIC_URL` unset is a 503, never a 404.
+ *
+ * Node still answers, before forwarding, what runs ahead of the forward: the app's middleware for
+ * `/api/v1/*` (the region policy's 451, the cache headers), `withBlockScope` (the block-app CORS, a
+ * block token's 401/403s), `PublicEndpoint` (the route's request metrics, the CORS preflight, Vary)
+ * and the id's 400 (this schema), which reads no database.
+ *
+ * A block-scoped call (`withBlockScope` verified a block JWT or a block's hub OAuth token and bound
+ * its claims: approval, scope and rate limits are Node's, as before) is forwarded as the anonymous
+ * public request (operator decision 2026-12-01, "Node checks, Go serves"): no Authorization header,
+ * no `token` query pair, no Origin. Its body was always the public one: the deleted handler built
+ * both with the same builder call (same id, same level), the level read from the region
+ * alone; the block branch only skipped the origin cache. So the Go service never sees the block's
+ * credential and never needs it. The headers the block path set win over the Go answer's
+ * (BLOCK_KEPT_HEADERS; `withBlockScope` also drops any later write of the CORS, Vary and
+ * Cache-Control headers it owns).
+ *
+ * Every other call carrying a credential (an Authorization header of any value, or a non-empty
+ * `token` query value: a personal, system, revoked or uncacheable key, a non-block hub OAuth token,
+ * a malformed bearer) is forwarded anonymously too, as the coordinator extended the same decision.
+ * The deleted handler never used such a credential: `PublicEndpoint` reads no session, and the body
+ * was the anonymous one. Only `Vary` followed the credential (`requestCarriesCallerCredentials`), and
+ * `PublicEndpoint` has already written it from the original request, so that value is kept over the
+ * Go answer's (CREDENTIALED_KEPT_HEADERS). `Cache-Control` is the Go answer's `private, no-store`,
+ * which the deleted handler wrote over `PublicEndpoint`'s on every request. Whatever Node does with the
+ * credential still runs before the forward: `withBlockScope`'s hub-token read (its `lastUsedAt` write,
+ * a suspended app's 401). The route has no per-key rate limit.
+ */
+async function forwardModel(req: NextApiRequest, res: NextApiResponse) {
   const parsedParams = schema.safeParse(req.query);
   if (!parsedParams.success)
     return res.status(400).json({
       error: z.prettifyError(parsedParams.error) ?? `Invalid id`,
     });
-
-  const browsingLevel = apiBrowsingLevel(req);
-  // The body depends on the caller's region (the level above), which the shared cache does not key
-  // on. The origin cache below is keyed by level.
-  res.setHeader('Cache-Control', 'private, no-store');
-  const { id } = parsedParams.data;
-
-  // Bypass the origin cache when this request is taking the block-scoped path
-  // (a valid block JWT was verified and bound by withBlockScope, which sets
-  // req.blockClaims and marks the response `private, no-store`). Never serve a
-  // block call a cached public body, and never populate the public cache from
-  // one. Only the anonymous PublicEndpoint path is cached.
-  //
-  // 🔴 WHY, PRECISELY — this comment used to say block-scoped responses "may be
-  // identity-bearing / differ from the pure-public body", which reads as a claim that
-  // they DO differ today and contradicts the `onApprovalLookupFailure` rationale at the
-  // export below. They do NOT differ today: `browsingLevel` above is derived from the
-  // REGION alone, `isBlockScoped` is read at exactly one place (the `shouldCache`
-  // condition), and both branches call `buildPublicModelResponse(id, browsingLevel)` with
-  // the same arguments. The bypass is a STANDING invariant, not a description of a
-  // current divergence — it keeps a token-bearing call and the shared public cache
-  // decoupled so that a future change making this branch identity-bearing cannot
-  // retroactively poison entries already written by anonymous callers.
-  //
-  // 🔴 SO THE TWO ARE COUPLED, AND THE COUPLING IS THE THING TO REMEMBER: the opt-out at
-  // the export below rests on the bodies being identical. The day this branch is made to
-  // differ from the anonymous one — an identity-bearing field, a claims-derived
-  // browsingLevel, anything — that rationale dies with it, and
-  // `onApprovalLookupFailure: 'serve'` must be removed in the SAME change. The exposure
-  // ledger's classification of this route as READ_PUBLIC goes with it.
-  const isBlockScoped = !!(req as BlockScopedNextApiRequest).blockClaims;
-
-  // feed-go shadow (flag `feed-go-shadow-v1-models`, default off): a sampled 200 body is POSTed to
-  // feed-go's internal compare endpoint after the handler, never awaited. Never throws. A request
-  // with an API credential (a block token included) is mirrored only with
-  // FEED_GO_SHADOW_V1_MODELS_CREDENTIALS on and only for an Authorization credential, described
-  // rather than forwarded. See `~/server/trpc/feed-go-shadow`.
-  const shadow = beginFeedGoShadowV1Models(req, 'id', {
-    credential: () => blockCredentialDescriptor(req),
-  });
-  try {
-    // Cache only when enabled (IS_DATAPACKET) AND this is the pure-public path.
-    const shouldCache = PUBLIC_MODEL_RESPONSE_TTL > 0 && !isBlockScoped;
-    const body = shouldCache
-      ? await fetchModelResponseCached(id, browsingLevel)
-      : await buildPublicModelResponse(id, browsingLevel);
-
-    // A not-found (null) is NEVER written to the cache (fetchModelResponseCached
-    // only stores positive bodies). The 404 path is not the p99 cost this cache
-    // targets, and not caching it is the simplest correct option: it prevents a
-    // just-published/created model from being pinned to a stale 404 for up to the
-    // full TTL when the build reads a lagging replica. 400 (bad id) is rejected
-    // above the cache; 5xx throws out of buildPublicModelResponse and is never
-    // stored.
-    if (body === null) return res.status(404).json({ error: `No model with id ${id}` });
-
-    const out = await withListableTrainingData(body, isRedCapableHost(req.headers.host));
-    if (shadow) captureFeedGoShadowRest(shadow, out);
-    return res.status(200).json(out);
-  } catch (error) {
-    return handleEndpointError(res, error);
-  } finally {
-    if (shadow) finishFeedGoShadow(shadow, res.statusCode, res);
-  }
-});
-
-type BodyFile = { id: number; type: string; visibility: string };
-
-/** Applied after the origin cache, which keys on neither the host nor a restriction placed since. */
-async function withListableTrainingData(body: Record<string, unknown>, redCapable: boolean) {
-  const versions = (body.modelVersions ?? []) as { id: number; files?: BodyFile[] }[];
-  const listed = await trainingDataListing(
-    dbRead,
-    versions.map((v) => ({ id: v.id, files: v.files ?? [] })),
-    { redCapable }
-  );
-  return {
-    ...body,
-    modelVersions: versions.map((v) => (v.files ? { ...v, files: v.files.filter(listed) } : v)),
-  };
-}
-
-// Positive-only origin cache for the public body.
-//
-// fetchThroughCache UNCONDITIONALLY caches whatever its fetchFn returns, so it
-// can't be told "build, but don't store a null". To keep the not-found case out
-// of the cache (see FIX 1 / the handler comment) we wrap fetchThroughCache so the
-// fetchFn only ever runs / stores when there is a real body: we read the cache
-// directly first; on a hit return it; on a miss build once — a null short-circuits
-// to a 404 WITHOUT a write, and a positive body is written through
-// fetchThroughCache (reusing its `{ data, cachedAt }` wrapper + best-effort,
-// fail-open Redis set, and matching the key scheme bustPublicModelResponseCache
-// busts). This deliberately forgoes fetchThroughCache's distributed cold-miss
-// single-flight lock; acceptable here because this is a low-volume endpoint
-// (~0.5 req/s at the time), so a cold-key thundering herd is small. (See FIX 3 in the PR description for the
-// pre-existing ~15s lock-retry 500 on fetchThroughCache itself.)
-async function fetchModelResponseCached(
-  id: number,
-  browsingLevel: number
-): Promise<Record<string, unknown> | null> {
-  const key = publicModelResponseKey(id, browsingLevel);
-
-  // Cache READ. Fail OPEN: a Redis stall degrades to a direct origin build rather
-  // than a 500 (mirrors fetchThroughCache's read-fail-open).
-  try {
-    const cached = await redis.packed.get<{ data: Record<string, unknown>; cachedAt: number }>(key);
-    // Honor the LOGICAL ttl. fetchThroughCache stores with EX = ttl*2 (the physical
-    // key lives 360s) and normally gates freshness on `cachedAt`, serving older
-    // entries only as stampede-protection stale. A bare presence check here would
-    // serve entries up to 2×ttl (360s) old. Re-apply the same cachedAt gate so
-    // a logically-expired-but-physically-present entry falls through to a rebuild.
-    if (cached && Date.now() - cached.cachedAt <= PUBLIC_MODEL_RESPONSE_TTL * 1000)
-      return cached.data;
-  } catch {
-    return buildPublicModelResponse(id, browsingLevel);
-  }
-
-  // MISS: build once. Only a positive body is cached.
-  const body = await buildPublicModelResponse(id, browsingLevel);
-  if (body === null) return null;
-
-  // Write-through via fetchThroughCache so the stored wrapper shape + key match
-  // exactly what bustPublicModelResponseCache reads. The cache was just confirmed
-  // empty above, so fetchThroughCache takes its build-and-store branch and the
-  // fetchFn returns the already-built body (no second buildPublicModelResponse).
-  return fetchThroughCache<Record<string, unknown>>(key, async () => body, {
-    ttl: PUBLIC_MODEL_RESPONSE_TTL,
+  const blockScoped = !!(req as BlockScopedNextApiRequest).blockClaims;
+  const credentialed = req.headers.authorization !== undefined || requestCarriesQueryToken(req);
+  await serveFeedGoForwardRest({
+    route: 'v1-models-id',
+    req,
+    res,
+    ...(blockScoped
+      ? { anonymous: true, keepResponseHeaders: BLOCK_KEPT_HEADERS }
+      : credentialed
+      ? { anonymous: true, keepResponseHeaders: CREDENTIALED_KEPT_HEADERS }
+      : {}),
   });
 }
+
+/** What a credentialed, non-block call keeps from the app: the Vary `PublicEndpoint` wrote. */
+export const CREDENTIALED_KEPT_HEADERS = ['vary'] as const;
+
+/**
+ * The response headers a block-scoped call keeps from the app when the Go answer carries them too:
+ * `withBlockScope`'s Cache-Control and block-app CORS (`setBlockCors`, the Expose-Headers included),
+ * and the Vary it fixed.
+ */
+export const BLOCK_KEPT_HEADERS = [
+  'cache-control',
+  'vary',
+  'access-control-allow-origin',
+  'access-control-allow-headers',
+  'access-control-allow-methods',
+  'access-control-expose-headers',
+] as const;
+
+const baseHandler = PublicEndpoint(forwardModel);
 
 // App Blocks: allow this route to be called with an RS256 block JWT carrying
 // the `models:read:self` scope. When no block JWT is present the call falls
@@ -332,10 +108,9 @@ async function fetchModelResponseCached(
 export default withBlockScope(baseHandler, {
   endpoint: 'model_detail',
   requiredScope: 'models:read:self',
-  // DUAL-AUTH: with no block JWT this is a plain PublicEndpoint, and the block-JWT branch
-  // differs only in skipping the origin cache — same builder, same arguments, same body.
-  // So the body a block receives here is byte-for-byte what an anonymous caller already
-  // gets at 200, and refusing on an unreachable replica would turn that into a 503 while
-  // removing no exposure at all. The clearest no-exposure entry in the ledger.
+  // DUAL-AUTH: with no block JWT this is a plain PublicEndpoint. A block-scoped call is forwarded as
+  // the anonymous request (its bearer, any `token` and its Origin removed), so the body a block
+  // receives is the public one any caller gets, whatever the approval row says: refusing on an
+  // unreachable replica would turn that answer into a 503 while removing no exposure at all.
   onApprovalLookupFailure: 'serve',
 });

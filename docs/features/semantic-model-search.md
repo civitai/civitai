@@ -50,14 +50,17 @@ after a full backfill, `catalogBuiltAt` and `catalogPointsAtBuild`.
 
 ```
 node dist/vector-sync/models/backfill.js --to <id> [--from <id>] [--limit N] [--page 500] \
-  [--dry-run] [--confirm] [--stamp-catalog]
+  [--max-rate <writes/s>] [--dry-run] [--confirm] [--no-embed] [--stamp-catalog]
 ```
 
 Walks model ids downward from `--to`, newest first, and logs `next` per page (the `--to` that
 resumes). Each page also takes the collection's ids in its range, so the point of a hard-deleted
 model is removed. `--limit N` stops after the first page by which N eligible models were synced,
-for a first slice. Writing needs `--confirm` and `VECTOR_SYNC_EMBED_ENABLED`; embedding is a paid
-orchestrator call. The embedder's config checks apply, including `VECTOR_IMAGE_LOCATION`.
+for a first slice. An unknown argument is refused. Writing needs `--confirm` and
+`VECTOR_SYNC_EMBED_ENABLED`, since embedding is a paid orchestrator call, unless `--no-embed` is
+passed: that run embeds nothing, still deletes ineligible points and rewrites payloads, and refuses
+a collection that does not exist yet. A write without `--no-embed` also runs the embedder's config
+checks, including `VECTOR_IMAGE_LOCATION`.
 
 A model whose document changed keeps its old vector until the re-embed lands, but its payload is
 rewritten at once.

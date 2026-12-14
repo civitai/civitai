@@ -360,7 +360,7 @@ export type RecordSpendAttributionInput = {
    * numbers — so the distinction has to be made by the CALLER, which reads
    * `cost.base` off the raw orchestrator submit response. It is not reachable
    * from the block-facing snapshot: `BlockWorkflowSnapshot.cost` is
-   * `{ total, authorFee? }`, which itemises only the author's own fee and never
+   * `{ total, authorFee?, quoted? }`, which itemises only the author's own fee and never
    * the base; no further breakdown field without a new decision (see the
    * disclosure boundary on its `authorFee`).
    *
@@ -382,7 +382,7 @@ export type RecordSpendAttributionInput = {
    *
    * Like `baseGenerationBuzz` this is read off the RAW orchestrator submit
    * response, never off `BlockWorkflowSnapshot` (whose `cost` is
-   * `{ total, authorFee? }` and never carries it). Omit it, or pass
+   * `{ total, authorFee?, quoted? }` and never carries it). Omit it, or pass
    * null/false, and the price is treated as final. Never persisted.
    */
   generationPriceIsCap?: boolean | null;

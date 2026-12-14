@@ -18,3 +18,4 @@ introspection answers with it. A uid names one service everywhere, so every allo
 | -1106 | image-cacher on the orchestration resource                       | by 2026-11-30 |
 | -1107 | civitai-site on the orchestration resource                       | by 2026-11-30 |
 | -1108 | recipe runner service client on the data.civitai.com resource    | 2026-12-02    |
+| -1113 | desk service runner on the orchestration resource                | 2026-12-04    |

@@ -3,13 +3,14 @@ import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { lookupQuerySchema, parseForm, parseQuery } from '$lib/server/query';
 import { MAX_INT4 } from '$lib/server/users.service';
+import { canViewTrainingData } from '$lib/server/access';
 import { getModelLookup, resolveModelRefLive } from '$lib/server/model-lookup.service';
 import { addModelNote, updateModelNote } from '$lib/server/model-notes.service';
 import { NOTE_MAX } from './model-notes';
 
 // Model ACTIONS live on the main-app model page and Bulk Image Manager, and a copy here would be a
 // second write path per action. `ModelNotes` is the exception — nothing else writes it.
-export const load: PageServerLoad = async ({ url }) => {
+export const load: PageServerLoad = async ({ url, locals }) => {
   const { q } = parseQuery(url, lookupQuerySchema);
 
   // `?mv=` is the UNAMBIGUOUS version entry point, and it exists because `q` cannot be: a bare number is
@@ -28,6 +29,7 @@ export const load: PageServerLoad = async ({ url }) => {
       resolvedFromVersion: null,
       alsoAVersion: null,
       notFound: false,
+      canViewTrainingData: false,
     };
 
   const ref = await resolveModelRefLive(term);
@@ -43,6 +45,7 @@ export const load: PageServerLoad = async ({ url }) => {
     resolvedFromVersion: ref?.resolvedFromVersion ?? null,
     alsoAVersion: ref?.alsoAVersion ?? null,
     notFound: !result,
+    canViewTrainingData: canViewTrainingData(locals.user),
   };
 };
 

@@ -1,0 +1,204 @@
+{
+  "name": "resources-miss-lookup",
+  "now": "2026-12-05T12:00:00.000Z",
+  "viewer": {
+    "id": 7101,
+    "showNsfw": false,
+    "browsingLevel": 1
+  },
+  "host": "blue.example",
+  "canViewNsfw": true,
+  "music": false,
+  "request": {
+    "input": "{\"json\":{\"id\":5310009,\"authed\":true}}"
+  },
+  "redis": {
+    "packed": {},
+    "hiddenPrefs": {
+      "key": "packed:user:7101:hidden-prefs",
+      "fields": {
+        "blocked-by-users-2": "kd4AAqJpZM0jmKh1c2VybmFtZah1c2VyOTExMg=="
+      }
+    }
+  },
+  "blockedBy": [
+    9112
+  ],
+  "statements": [
+    {
+      "name": "visibility",
+      "sql": "\n    SELECT i.id, i.\"userId\", i.\"nsfwLevel\", i.\"postId\", i.ingestion::text AS ingestion,\n      i.\"blockedFor\", NULL::boolean AS \"visibleSignedOut\"\n    FROM \"Image\" i\n    LEFT JOIN \"Post\" p ON p.id = i.\"postId\"\n    WHERE i.id = $1 AND (NOT EXISTS (SELECT 1 FROM \"CsamReportListedImage\" nl_li WHERE nl_li.\"imageIdNum\" = i.id) OR i.\"userId\" = $2) AND (i.\"needsReview\" IS NULL AND (\n    \"i\".\"ingestion\" = $3::\"ImageIngestionStatus\"\n    OR (\n      \"i\".\"nsfwLevelLocked\" = TRUE\n      AND \"i\".\"ingestion\" NOT IN ($4::\"ImageIngestionStatus\",$5::\"ImageIngestionStatus\")\n      AND NOT (\n        \"i\".\"ingestion\" = $6::\"ImageIngestionStatus\"\n        AND (\n          COALESCE(\"i\".\"metadata\"->>'nsfwLevelReason', '') = $7\n          OR (\n  COALESCE(\"i\".\"scanJobs\"->'error'->>'failureClass', '') = $8\n  OR COALESCE(\"i\".\"scanJobs\"->'lastFailure'->>'failureClass', '') = $9\n  OR COALESCE(\"i\".\"scanJobs\"->'permanentFailure' = 'true'::jsonb, FALSE)\n)\n        )\n      )\n    )\n  ) OR i.\"userId\" = $10) AND (\n      p.\"publishedAt\" < now()\n      OR p.\"userId\" = $11\n      \n      OR (i.\"postId\" IS NULL AND i.\"userId\" = $12)\n      OR (i.\"postId\" IS NULL AND EXISTS (\n        SELECT 1 FROM \"Article\" a\n        WHERE (a.\"coverId\" = i.id OR a.\"bannerId\" = i.id)\n          AND a.status = 'Published'\n          AND a.\"publishedAt\" IS NOT NULL\n          AND a.ingestion = 'Scanned'\n          AND (a.availability != 'Private' OR a.\"userId\" = $13)\n      ))\n      OR (i.\"postId\" IS NULL AND (\n        EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"Bounty\" b ON b.id = ic.\"entityId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'Bounty'\n            AND (b.availability != 'Private' OR b.\"userId\" = $14)\n        )\n        OR EXISTS (\n          SELECT 1 FROM \"ImageConnection\" ic\n          JOIN \"BountyEntry\" be ON be.id = ic.\"entityId\"\n          JOIN \"Bounty\" b ON b.id = be.\"bountyId\"\n          WHERE ic.\"imageId\" = i.id\n            AND ic.\"entityType\" = 'BountyEntry'\n            AND (b.availability != 'Private' OR b.\"userId\" = $15)\n        )\n      ))\n      \n    ) AND (i.\"postId\" IS NULL OR p.\"availability\" != 'Private' OR p.\"userId\" = $16) AND (\"p\".\"userId\" = $17 OR NOT EXISTS (\n    SELECT 1 FROM \"ModelVersion\" pmv\n    JOIN \"Model\" pm ON pm.id = pmv.\"modelId\"\n    WHERE pmv.id = \"p\".\"modelVersionId\" AND NOT (\"pm\".poi IS NOT TRUE OR \"pm\".\"userId\" = $18)\n  )) AND (i.\"nsfwLevel\" != $19 OR i.\"userId\" = $20) AND (i.\"nsfwLevel\" != 0 OR i.\"userId\" = $21) AND (i.\"acceptableMinor\" = FALSE OR i.\"userId\" = $22) AND (i.\"needsReview\" IS NULL OR i.\"needsReview\" NOT IN ($23,$24) OR i.\"userId\" = $25) AND (NOT ((COALESCE(i.\"minor\", FALSE)) AND (i.\"nsfwLevel\" IS NULL OR i.\"nsfwLevel\" = 0 OR i.\"nsfwLevel\" >= $26)) OR i.\"userId\" = $27) AND (i.\"blockedFor\" IS NULL OR i.\"userId\" = $28) AND ((i.\"nsfwLevel\" & $29) = 0 OR NOT i.\"modelRestricted\" OR i.\"userId\" = $30) AND NOT ((EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"imageId\" = \"i\".\"id\") OR EXISTS (SELECT 1 FROM \"Image\" si WHERE si.id = \"i\".\"id\" AND (EXISTS (SELECT 1 FROM \"ServiceDealFileEntry\" d WHERE d.\"scanKey\" = si.url) OR EXISTS (SELECT 1 FROM \"ServiceDealFile\" d WHERE d.\"scanKey\" = si.url)))) OR EXISTS (SELECT 1 FROM \"ServiceDealReviewImage\" ri WHERE ri.\"imageId\" = \"i\".\"id\")) AND (i.\"type\" != 'audio' OR i.\"userId\" = $31)\n  ",
+      "args": [
+        5310009,
+        7101,
+        "Scanned",
+        "Blocked",
+        "NotFound",
+        "Error",
+        "Knights Vote",
+        "permanent",
+        "permanent",
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        7101,
+        32,
+        7101,
+        7101,
+        7101,
+        "csam",
+        "minor",
+        7101,
+        4,
+        7101,
+        7101,
+        60,
+        7101,
+        7101
+      ],
+      "columns": [
+        "id",
+        "userId",
+        "nsfwLevel",
+        "postId",
+        "ingestion",
+        "blockedFor",
+        "visibleSignedOut"
+      ],
+      "json": [],
+      "rows": [
+        [
+          5310009,
+          9111,
+          1,
+          5319000,
+          "Scanned",
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "name": "fields",
+      "sql": "select \"Image\".\"hideMeta\", \"Image\".\"generationProcess\", \"Image\".\"meta\", \"Image\".\"type\", (select coalesce(json_agg(json_build_object('notes', \"ImageTool\".\"notes\", 'tool', json_build_object('id', \"Tool\".\"id\", 'name', \"Tool\".\"name\", 'icon', \"Tool\".\"icon\", 'domain', \"Tool\".\"domain\", 'priority', \"Tool\".\"priority\")) order by \"Tool\".\"priority\" asc), '[]') as \"tools\" from \"ImageTool\" inner join \"Tool\" on \"Tool\".\"id\" = \"ImageTool\".\"toolId\" where \"ImageTool\".\"imageId\" = \"Image\".\"id\") as \"tools\", (select coalesce(json_agg(agg), '[]') from (select \"ImageTechnique\".\"notes\", json_build_object('id', \"Technique\".\"id\", 'name', \"Technique\".\"name\") as \"technique\" from \"ImageTechnique\" inner join \"Technique\" on \"Technique\".\"id\" = \"ImageTechnique\".\"techniqueId\" where \"ImageTechnique\".\"imageId\" = \"Image\".\"id\") as agg) as \"techniques\" from \"Image\" where \"Image\".\"id\" = $1",
+      "args": [
+        5310009
+      ],
+      "columns": [
+        "hideMeta",
+        "generationProcess",
+        "meta",
+        "type",
+        "tools",
+        "techniques"
+      ],
+      "json": [
+        "meta",
+        "tools",
+        "techniques"
+      ],
+      "rows": [
+        [
+          false,
+          "txt2img",
+          "{\"steps\": 25, \"prompt\": \"a red fox in snow\", \"sampler\": \"Euler a\", \"cfgScale\": 5}",
+          "image",
+          "[]",
+          "[{\"notes\":\"base pass\",\"technique\":{\"id\":403,\"name\":\"txt2img\"}}]"
+        ]
+      ]
+    },
+    {
+      "name": "resources",
+      "sql": "\n    SELECT\n      ir.\"imageId\",\n      ir.\"modelVersionId\",\n      ir.strength,\n      ir.detected,\n      m.id as \"modelId\",\n      m.name as \"modelName\",\n      m.type as \"modelType\",\n      mv.name as \"versionName\",\n      mv.\"baseModel\",\n      m.poi,\n      m.minor\n    FROM \"ImageResourceNew\" ir\n    JOIN \"ModelVersion\" mv ON ir.\"modelVersionId\" = mv.id\n    JOIN \"Model\" m ON mv.\"modelId\" = m.id\n    WHERE ir.\"imageId\" IN ($1)\n    ORDER BY ir.\"imageId\", ir.\"modelVersionId\"\n  ",
+      "args": [
+        5310009
+      ],
+      "columns": [
+        "imageId",
+        "modelVersionId",
+        "strength",
+        "detected",
+        "modelId",
+        "modelName",
+        "modelType",
+        "versionName",
+        "baseModel",
+        "poi",
+        "minor"
+      ],
+      "json": [],
+      "rows": [
+        [
+          5310009,
+          61031,
+          45,
+          true,
+          51031,
+          "Fox Style",
+          "LORA",
+          "v4",
+          "SDXL 1.0",
+          false,
+          false
+        ],
+        [
+          5310009,
+          61032,
+          null,
+          false,
+          51032,
+          "Base Real",
+          "Checkpoint",
+          "v2",
+          "Pony",
+          false,
+          false
+        ]
+      ]
+    },
+    {
+      "name": "faces",
+      "sql": "select \"Model\".\"id\", \"Model\".\"name\", \"Model\".\"type\", \"Model\".\"nsfw\", \"Model\".\"nsfwLevel\", \"Model\".\"sfwName\", \"Model\".\"sfwCoverImageId\", \"Model\".\"meta\" from \"Model\" where \"Model\".\"id\" in ($1, $2) and (\"Model\".\"sfwName\" is not null or \"Model\".\"nsfw\" = $3)",
+      "args": [
+        51031,
+        51032,
+        true
+      ],
+      "columns": [
+        "id",
+        "name",
+        "type",
+        "nsfw",
+        "nsfwLevel",
+        "sfwName",
+        "sfwCoverImageId",
+        "meta"
+      ],
+      "json": [
+        "meta"
+      ],
+      "rows": [
+        [
+          51032,
+          "Base Real",
+          "Checkpoint",
+          false,
+          1,
+          "Base Real .com",
+          null,
+          null
+        ]
+      ]
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"type\":\"image\",\"onSite\":false,\"process\":\"txt2img\",\"meta\":{\"prompt\":\"a red fox in snow\",\"cfgScale\":5,\"steps\":25,\"sampler\":\"Euler a\"},\"displayKeys\":null,\"resources\":[{\"imageId\":5310009,\"modelVersionId\":61031,\"strength\":0.45,\"modelId\":51031,\"modelName\":\"Fox Style\",\"modelType\":\"LORA\",\"versionId\":61031,\"versionName\":\"v4\",\"baseModel\":\"SDXL 1.0\"},{\"imageId\":5310009,\"modelVersionId\":61032,\"strength\":null,\"modelId\":51032,\"modelName\":\"Base Real .com\",\"modelType\":\"Checkpoint\",\"versionId\":61032,\"versionName\":\"v2\",\"baseModel\":\"Pony\"}],\"tools\":[],\"techniques\":[{\"id\":403,\"name\":\"txt2img\",\"notes\":\"base pass\"}],\"external\":null,\"canRemix\":true,\"remixOfId\":null,\"remixOfIds\":[]},\"meta\":{\"values\":{\"displayKeys\":[\"undefined\"],\"resources.1.strength\":[\"undefined\"],\"external\":[\"undefined\"],\"remixOfId\":[\"undefined\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"type\\\":1,\\\"onSite\\\":2,\\\"process\\\":3,\\\"meta\\\":4,\\\"displayKeys\\\":-1,\\\"resources\\\":9,\\\"tools\\\":26,\\\"techniques\\\":27,\\\"external\\\":-1,\\\"canRemix\\\":31,\\\"remixOfId\\\":-1,\\\"remixOfIds\\\":32},\\\"image\\\",false,\\\"txt2img\\\",{\\\"prompt\\\":5,\\\"cfgScale\\\":6,\\\"steps\\\":7,\\\"sampler\\\":8},\\\"a red fox in snow\\\",5,25,\\\"Euler a\\\",[10,19],{\\\"imageId\\\":11,\\\"modelVersionId\\\":12,\\\"strength\\\":13,\\\"modelId\\\":14,\\\"modelName\\\":15,\\\"modelType\\\":16,\\\"versionId\\\":12,\\\"versionName\\\":17,\\\"baseModel\\\":18},5310009,61031,0.45,51031,\\\"Fox Style\\\",\\\"LORA\\\",\\\"v4\\\",\\\"SDXL 1.0\\\",{\\\"imageId\\\":11,\\\"modelVersionId\\\":20,\\\"strength\\\":-1,\\\"modelId\\\":21,\\\"modelName\\\":22,\\\"modelType\\\":23,\\\"versionId\\\":20,\\\"versionName\\\":24,\\\"baseModel\\\":25},61032,51032,\\\"Base Real .com\\\",\\\"Checkpoint\\\",\\\"v2\\\",\\\"Pony\\\",[],[28],{\\\"id\\\":29,\\\"name\\\":3,\\\"notes\\\":30},403,\\\"base pass\\\",true,[]]\"}}"
+  }
+}

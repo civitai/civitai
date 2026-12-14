@@ -23,7 +23,8 @@ const SHA = 'a'.repeat(40);
 
 function fakeTx() {
   return {
-    appBlockPublishRequest: { update: vi.fn(async () => ({})) },
+    // The request's approved flip is compare-and-set on `pending` (count 0: no longer pending).
+    appBlockPublishRequest: { updateMany: vi.fn(async () => ({ count: 1 })) },
     appBlock: {
       update: vi.fn(async () => ({})),
       findUnique: vi.fn(async () => ({ appId: 'appblk-app-a', status: 'suspended' })),
@@ -101,7 +102,7 @@ describe('finaliseOnsiteApprove', () => {
       data: { status: 'suspended' },
     });
     // 🔴 The held request stays pending, so the next version is reviewed against the live one.
-    expect(tx.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(tx.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
   });
 
   it('🔴 a late hold revokes the app tokens in the same transaction; no late hold revokes none', async () => {
@@ -290,8 +291,62 @@ describe('finaliseOnsiteApprove', () => {
     const [{ data }] = tx.appBlock.update.mock.calls[0] as unknown as [{ data: object }];
     expect(data).not.toHaveProperty('status');
     expect(data).toMatchObject({ currentVersionSha: SHA });
-    expect(tx.appBlockPublishRequest.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'approved' }) })
+    expect(tx.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'pubreq_a', status: 'pending' },
+        data: expect.objectContaining({ status: 'approved' }),
+      })
     );
+  });
+
+  // RESUBMIT REPLACES: its author's newer submission replaced the version (or they withdrew it)
+  // after this approve's claim lapsed. It must never be marked approved, nor its sha made current.
+  it('🔴 a version no longer pending (replaced meanwhile) is not approved: the transaction fails and the block is untouched', async () => {
+    resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
+    const tx = fakeTx();
+    tx.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
+    await expect(finaliseOnsiteApprove(tx as never, input)).rejects.toThrow(
+      /no longer waiting for review/
+    );
+    expect(tx.appBlock.update).not.toHaveBeenCalled();
+  });
+  // First-party auto-approve: the audit row commits with the approve or not at all.
+  describe('first-party auto-approve audit row', () => {
+    const auto = { ...input, firstPartyAutoship: { impersonatedBy: 1, version: '1.3.0' } };
+    const auditWrites = (tx: ReturnType<typeof fakeTx>) =>
+      tx.$executeRaw.mock.calls.filter((c) =>
+        (c as unknown[]).includes('publishRequestFirstPartyAutoApprove')
+      );
+
+    // Its contents are read back from SQL in first-party-autoship.audit.pglite.test.ts.
+    it('is written in the approve transaction', async () => {
+      resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
+      const tx = fakeTx();
+      await finaliseOnsiteApprove(tx as never, auto);
+      expect(auditWrites(tx)).toHaveLength(1);
+    });
+
+    it('🔴 a moderator approve writes no audit row', async () => {
+      resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
+      const tx = fakeTx();
+      await finaliseOnsiteApprove(tx as never, input);
+      expect(tx.appBlock.update).toHaveBeenCalled();
+      expect(auditWrites(tx)).toHaveLength(0);
+    });
+
+    it('🔴 an audit insert that fails fails the approve, before the block is touched', async () => {
+      resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
+      const tx = fakeTx();
+      tx.$executeRaw.mockRejectedValue(new Error('insert failed'));
+      await expect(finaliseOnsiteApprove(tx as never, auto)).rejects.toThrow('insert failed');
+      expect(tx.appBlock.update).not.toHaveBeenCalled();
+    });
+
+    it('🔴 a late hold (no approve) writes no audit row', async () => {
+      resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [{ id: 'h1' }] });
+      const tx = fakeTx();
+      await finaliseOnsiteApprove(tx as never, auto).catch(() => undefined);
+      expect(auditWrites(tx)).toHaveLength(0);
+    });
   });
 });

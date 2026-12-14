@@ -16,6 +16,7 @@ import { IconBrush, IconCheck, IconCopy } from '@tabler/icons-react';
 import { cloneElement, useMemo, useState } from 'react';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useGenerationDataSignInRequired } from '~/hooks/useGenerationDataSignInRequired';
 import type { ComfyMetaSchema, ImageMetaProps } from '~/server/schema/image.schema';
 import { isImageMetaOnSite } from '~/server/utils/image-onsite';
 import type { ImageGenerationProcess } from '~/shared/utils/prisma/enums';
@@ -100,9 +101,13 @@ export function ImageMeta({
   }, [meta]);
 
   // TODO.optimize - can we get this data higher up?
+  const signInRequired = useGenerationDataSignInRequired();
   const { data = [] } = trpc.image.getResources.useQuery(
     { id: imageId as number },
-    { enabled: flags.imageGeneration && !!imageId, trpc: { context: { skipBatch: true } } }
+    {
+      enabled: flags.imageGeneration && !!imageId && !signInRequired,
+      trpc: { context: { skipBatch: true } },
+    }
   );
   const resourceId =
     mainResourceId ?? data.find((x) => x.modelType === ModelType.Checkpoint)?.modelVersionId;

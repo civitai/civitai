@@ -553,3 +553,49 @@ describe('home_block_get_total for a collection block', () => {
     expect(getHomeBlockCached).not.toHaveBeenCalled();
   });
 });
+
+// A block's cover and items carry no image `meta` (prompt, settings) for any viewer, its owner
+// included: the same render fills the entry every viewer shares, and `generationDataRequiresLogin`
+// withholds `meta` from a signed-out one. Access policy: generationDataRequiresLogin
+// (civitai/civitai#11617).
+describe('image meta on a Collection block', () => {
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+
+  it('is on neither the cover nor the items, whatever else they carry', async () => {
+    seed({ read: 'Private', userId: COLLECTION_OWNER, type: 'Image' });
+    vi.mocked(getCollectionById).mockImplementation((async ({
+      input,
+    }: {
+      input: { id: number };
+    }) => ({
+      id: input.id,
+      image: { id: 1, url: 'cover-url', meta: { ...META } },
+    })) as never);
+    getCollectionItems.mockResolvedValueOnce({
+      items: [
+        { id: 11, type: 'image', data: { id: 2, url: 'image-url', meta: { ...META } } },
+        { id: 12, type: 'article', data: { id: 3, coverImage: { id: 4, url: 'a', meta: META } } },
+        { id: 13, type: 'model', data: { id: 5, name: 'A model' } },
+      ],
+      nextCursor: undefined,
+    });
+    try {
+      const result = await loadAs({ id: COLLECTION_OWNER });
+      const { collection: block } = result as unknown as {
+        collection: { image: unknown; items: unknown[] };
+      };
+      expect(block.image).toEqual({ id: 1, url: 'cover-url', meta: null });
+      expect(block.items).toEqual([
+        { id: 11, type: 'image', data: { id: 2, url: 'image-url', meta: null } },
+        { id: 12, type: 'article', data: { id: 3, coverImage: { id: 4, url: 'a', meta: null } } },
+        { id: 13, type: 'model', data: { id: 5, name: 'A model' } },
+      ]);
+    } finally {
+      vi.mocked(getCollectionById).mockImplementation((async ({
+        input,
+      }: {
+        input: { id: number };
+      }) => ({ id: input.id })) as never);
+    }
+  });
+});

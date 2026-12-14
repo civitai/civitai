@@ -24,6 +24,7 @@ vi.mock('~/server/services/user-preferences.service', () => ({
 import { CosmeticShopSort } from '~/server/common/enums';
 import { getCommunityCosmetics } from '../creator-shop.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { LIVE_SELLER_SHOP_ITEM_WHERE } from '~/server/schema/creator-shop.schema';
 import { soldCountsFake } from '~/test-utils/soldCountsFake';
 dbMock.dbRead.cosmeticShopItem.findMany.mockImplementation((...args: unknown[]) =>
   (mocks.shopItemFindMany as (...a: unknown[]) => unknown)(...args)
@@ -135,9 +136,13 @@ describe('getCommunityCosmetics', () => {
     expect(cosmeticBranch(where).type).toEqual({ in: ['Badge'] });
     // A type filter names cosmetic types, so it excludes packs.
     expect(packBranch(where)).toBeUndefined();
+    // A deleted owner's items are off sale (hq:creator_shop_keeps_t91v).
     expect(where.addedBy).toEqual({
       settings: { path: ['creatorShop', 'enabled'], equals: true },
+      deletedAt: null,
     });
+    // Including a live owner's pack that pays a deleted member creator, which purchase refuses.
+    expect(andClauses(where)).toContainEqual(LIVE_SELLER_SHOP_ITEM_WHERE);
   });
 
   it('searches title, description, cosmetic name and sticker slug without displacing the creator/pack branch', async () => {

@@ -2,7 +2,9 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { casePartyActionInput, casePublicRef } from '@civitai/moderation';
 import { resolveClientIp } from '~/server/utils/client-ip';
+import { sendRestRateLimited } from '~/server/utils/endpoint-helpers';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 import { appendSetCookie } from '~/server/utils/set-cookie';
 
 // A party's private case link. The email link carries the token in the URL fragment, which no server,
@@ -55,8 +57,11 @@ export const createCaseRoute = ({ formsOpen, claimAttempt = claimCaseAttempt }: 
 
     try {
       await claimAttempt(req);
-    } catch {
-      return res.status(429).json({ message: 'Too many requests. Try again later.' });
+    } catch (error) {
+      const rateLimit = rateLimitMetaOf(error);
+      return rateLimit
+        ? sendRestRateLimited(res, 'Too many requests. Try again later.', rateLimit)
+        : res.status(429).json({ message: 'Too many requests. Try again later.' });
     }
 
     const svc = await import('~/server/services/takedown-requests.service');

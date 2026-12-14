@@ -8,6 +8,7 @@ import { ShopSection } from '~/components/Profile/Sections/ShopSection';
 import { ShowcaseSection } from '~/components/Profile/Sections/ShowcaseSection';
 import { CreatorJourneySection } from '~/components/Profile/Sections/CreatorJourneySection';
 import { RecentSection } from '~/components/Profile/Sections/RecentSection';
+import { MusicSection } from '~/components/Profile/Sections/MusicSection';
 import type { ProfileSectionProps } from '~/components/Profile/ProfileSection';
 import type { ProfileSectionType } from '~/server/schema/user-profile.schema';
 
@@ -27,4 +28,5 @@ export const ProfileSectionComponent: Record<
   onSale: OnSaleSection,
   creatorJourney: CreatorJourneySection,
   recent: RecentSection,
+  music: MusicSection,
 } as const;

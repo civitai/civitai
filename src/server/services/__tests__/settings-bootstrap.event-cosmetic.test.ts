@@ -72,9 +72,12 @@ vi.mock('~/server/services/system-cache', async (importOriginal) => ({
   getLiveNow: vi.fn(async () => false),
 }));
 
-const { resolveSettingsBootstrap, resolveSettingsBootstrapSeeds } = await import(
-  '~/server/services/settings-bootstrap.service'
-);
+const {
+  resolveSettingsBootstrap,
+  resolveSettingsBootstrapSeeds,
+  settingsBootstrapRequest,
+  SETTINGS_BOOTSTRAP_PATH,
+} = await import('~/server/services/settings-bootstrap.service');
 
 type Session = Parameters<typeof resolveSettingsBootstrapSeeds>[1];
 const USER_ID = 42;
@@ -217,5 +220,44 @@ describe('settings bootstrap: the credential comes from the session lookup', () 
     });
     expect(seeds.navBanners?.some((b) => b.id === `event:${BIRTHDAY_2026_EVENT}`)).toBe(true);
     expect(viewers()).toContainEqual(expect.objectContaining({ isModerator: true }));
+  });
+});
+
+describe('settings bootstrap: the bootstrap host', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  const bootstrapHost = () => settingsBootstrapRequest(req as never).headers.host;
+
+  it('is parsed from the base URL once, not once per render', () => {
+    // A base URL no other test uses, so nothing was parsed for it before this test.
+    vi.stubEnv('NEXTAUTH_URL_INTERNAL', 'http://parse-once.internal:3000');
+    let parses = 0;
+    const RealURL = URL;
+    vi.stubGlobal(
+      'URL',
+      class extends RealURL {
+        constructor(url: string | URL, base?: string | URL) {
+          super(url, base);
+          if (url === SETTINGS_BOOTSTRAP_PATH) parses++;
+        }
+      }
+    );
+
+    const hosts = Array.from({ length: 5 }, bootstrapHost);
+
+    expect(hosts).toEqual(Array(5).fill('parse-once.internal:3000'));
+    expect(parses).toBe(1);
+  });
+
+  it('follows the base URL when it changes', () => {
+    vi.stubEnv('NEXTAUTH_URL_INTERNAL', 'http://first.internal:3000');
+    expect(bootstrapHost()).toBe('first.internal:3000');
+    vi.stubEnv('NEXTAUTH_URL_INTERNAL', 'http://second.internal:4000');
+    expect(bootstrapHost()).toBe('second.internal:4000');
+    vi.stubEnv('NEXTAUTH_URL_INTERNAL', 'http://first.internal:3000');
+    expect(bootstrapHost()).toBe('first.internal:3000');
   });
 });

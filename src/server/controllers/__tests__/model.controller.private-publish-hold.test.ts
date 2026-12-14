@@ -174,4 +174,27 @@ describe('publishModelHandler — Model rules', () => {
       expect.objectContaining({ enforceModelRules: enforce })
     );
   });
+
+  // The publish clears the model's unpublish record, so the republish row's details are its last copy.
+  it('logs a moderator republish with the unpublish record from before the publish', async () => {
+    dbMock.dbRead.model.findUnique.mockResolvedValue({
+      status: 'Unpublished',
+      meta: { unpublishedReason: 'other', unpublishedBy: 5 },
+      nsfw: false,
+      userId: OWNER_ID,
+    } as never);
+    mockPublishModelById.mockResolvedValue({
+      id: MODEL_ID,
+      userId: OWNER_ID,
+      status: 'Published',
+      meta: {},
+      modelVersions: [],
+    });
+
+    await publish(true);
+
+    const values = dbMock.dbWrite.$executeRaw.mock.calls.flatMap((call) => call.slice(1));
+    expect(values).toContain('republish');
+    expect(values).toContain(JSON.stringify({ priorReason: 'other', priorUnpublishedBy: '5' }));
+  });
 });

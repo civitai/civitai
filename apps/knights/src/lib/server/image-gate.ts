@@ -1,6 +1,11 @@
 import { sql, type Expression, type ExpressionBuilder, type SqlBool } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { heldPHashTwinSql, ownerHeldImageSql } from '@civitai/shared/held-media';
+import {
+  heldPHashTwinProbeSql,
+  heldPHashTwinSql,
+  openRealisticFlagSql,
+  ownerHeldImageSql,
+} from '@civitai/shared/held-media';
 import { minorSafetyBannedOwnerSql, postHeldImageSql } from '@civitai/shared/held-url';
 import { GRACE_PRIOR_NEEDS_REVIEW_KEY } from '@civitai/shared/account-deletion-grace';
 import { PERSON_REVIEW_FLAGS } from '@civitai/shared/image-review-types';
@@ -58,13 +63,7 @@ const narrowed =
  * An open scan label item, in any lane, with a scan flag that reads the image as photographic. Knights columns only:
  * `sweepServable` and `modReviewContent` leave it out, so the sweeps do not close a question for it.
  */
-export const OPEN_REALISTIC_FLAG_SQL = `EXISTS (
-    SELECT 1 FROM "ScanLabelItem" rf_si
-    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open'
-      AND EXISTS (
-        SELECT 1 FROM "ScanLabelFlag" rf_sf
-        WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'
-      ))`;
+export const OPEN_REALISTIC_FLAG_SQL = openRealisticFlagSql('img.id');
 const servedToKnights =
   (column: (eb: Builder) => Expression<SqlBool>) =>
   (eb: Builder): Expression<SqlBool> =>
@@ -144,20 +143,24 @@ export function labelStoreImageFlagsSql(): string {
 /**
  * What `training_examples` reads: the gate's CSAM and minor legs and its post/owner hold legs, plus three it does not
  * read (the owner leg for any block, `minorSignalLevel`, a pHash twin of a held image). True when none holds the image.
- * Written into the label store migration like `labelStoreImageFlagsSql`.
+ * Written into the label store migration like `labelStoreImageFlagsSql`. With `probe`, every leg that reads the CSAM
+ * report listings or the pHash twins probes them per image (`labelStoreV3HeldSql`).
  */
-export function labelStoreHeldSql(): string {
+export function labelStoreHeldSql({ probe = false } = {}): string {
   return imagePredicateSql((eb) => [
-    ...imageNotCsamHeld(),
+    ...imageNotCsamHeld({ probe }),
     // The gate's owner leg skips an AiNotVerified block, which the gate refuses on its own; this view does not.
     sql<SqlBool>`NOT ${sql.raw(ownerHeldImageSql('img'))}`,
-    ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb)),
+    ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb, { probe })),
     minorSignalScan(eb),
     minorSignalLevel(eb),
-    sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`,
+    sql<SqlBool>`NOT ${sql.raw((probe ? heldPHashTwinProbeSql : heldPHashTwinSql)('img'))}`,
     ...notHeldByPostOrOwner(),
   ]);
 }
+
+/** `labelStoreHeldSql` for V3's one-image router (`label_store.v3_image_held`), probing per image. */
+export const labelStoreV3HeldSql = () => labelStoreHeldSql({ probe: true });
 
 export const LABEL_STORE_EXCLUSIONS = [
   'csam-signal',

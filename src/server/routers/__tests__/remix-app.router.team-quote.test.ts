@@ -4,9 +4,9 @@ import type * as RemixAppService from '~/server/services/remix-app.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const h = vi.hoisted(() => ({
-  quoteTeamRemix: vi.fn<(args: { getToken: () => Promise<string> }) => Promise<null>>(
-    async () => null
-  ),
+  quoteTeamRemix: vi.fn<
+    (args: { getToken: () => Promise<string>; caller: { moderatorView: boolean } }) => Promise<null>
+  >(async () => null),
   getToken: vi.fn(async () => 'orch-token'),
   startRemixRun: vi.fn(async () => ({ status: 'running' })),
   advanceRemixRun: vi.fn(async () => ({ status: 'running' })),
@@ -67,6 +67,27 @@ describe('remixApp.teamQuote', () => {
 
     await expect(args.getToken()).resolves.toBe('orch-token');
     expect(h.getToken).toHaveBeenCalledWith(42, expect.anything());
+  });
+});
+
+describe("remixApp's caller", () => {
+  it('carries the moderator view on a session, and not on a scoped key', async () => {
+    const quoteOn = async (credential: object) => {
+      h.quoteTeamRemix.mockClear();
+      await remixAppRouter
+        .createCaller({ ...(ctx(true) as object), ...credential } as never)
+        .teamQuote({ imageId: 5 });
+      return h.quoteTeamRemix.mock.calls[0][0].caller.moderatorView;
+    };
+    expect(await quoteOn({})).toBe(true);
+    expect(
+      await quoteOn({
+        apiKeyId: 7,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: 7 },
+        tokenScope: TokenScope.AIServicesRead,
+      })
+    ).toBe(false);
   });
 });
 

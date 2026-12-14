@@ -27,6 +27,9 @@ type baseModelTable struct {
 	GateEcosystems map[string][]string `json:"gateEcosystems"`
 	// ModelLocked is the names isModelLockedBaseModel answers true for.
 	ModelLocked []string `json:"modelLocked"`
+	// NonCommercial is nonCommercialBaseModels (src/server/common/constants): base models whose
+	// license forbids commercial use, which getEffectiveCommercialUse turns into [None].
+	NonCommercial []string `json:"nonCommercial"`
 	// GenerationDisabled is the names isBaseModelGenerationDisabled answers true for (a disabled base
 	// model, or any disabled generation override on it).
 	GenerationDisabled []string `json:"generationDisabled"`

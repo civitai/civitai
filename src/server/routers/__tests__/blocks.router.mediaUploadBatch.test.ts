@@ -188,6 +188,11 @@ describe('blocks.*MediaUploadBatch*', () => {
         { code: 'FORBIDDEN', message: 'batch media upload is available to page apps only' },
       ],
       [
+        'a token minted while a moderator views as the user',
+        () => h.authorize.mockResolvedValue(claims({ impersonatedBy: 5 })),
+        { code: 'FORBIDDEN', message: "media can't be uploaded while viewing as another user" },
+      ],
+      [
         // The runtime gate hydrates the subject first, so a subject that never resolves is
         // refused there, before this ladder's own read.
         'a subject that does not hydrate at all',

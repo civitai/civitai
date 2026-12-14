@@ -6,6 +6,8 @@ import { orchestratorClient } from './orchestrator';
 import { workflowSignalCallbacks } from './signals';
 import { requestTextCheck } from './text-check';
 import { getTrainingServiceStatus } from './service-status';
+import { logSubmitMatureCount } from './dataset-rating';
+import { mainAppCustomModelTrainable } from './model-status';
 import * as core from '$lib/train-core';
 import type { ContinueOpts, SubmittedBatch, TrainingRunInput } from '$lib/train-core';
 import type { DatasetRating } from '$lib/dataset-rating';
@@ -36,29 +38,9 @@ export async function submitTrainingBatch(
     status: await getTrainingServiceStatus(),
     kohyaAllowed,
     checkText: requestTextCheck(cookie, userId),
+    customModelTrainable: cookie ? mainAppCustomModelTrainable(cookie) : undefined,
     datasetRating,
-    onMatureCount: datasetRating
-      ? ({
-          images,
-          mature,
-          failed,
-          rated,
-          unratedKeys,
-          v2NotMatureUploadMature,
-          v2MatureUploadNotMature,
-        }) =>
-          void logToAxiom({
-            name: 'training-studio-dataset-rating',
-            type: 'info',
-            message: 'submit mature count',
-            userId,
-            images,
-            failed,
-            unrated: unratedKeys.length,
-            // Not Axiom fields on this dataset, so they ride in payload.
-            payload: { mature, rated, v2NotMatureUploadMature, v2MatureUploadNotMature },
-          })
-      : undefined,
+    onMatureCount: datasetRating ? (count) => logSubmitMatureCount(userId, count) : undefined,
     callbacks: workflowSignalCallbacks(userId),
     traceMode: TRACE_MODE,
     onRunError: (err, runIndex) =>

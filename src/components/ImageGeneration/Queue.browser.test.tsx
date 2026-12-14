@@ -17,6 +17,7 @@ vi.mock('~/components/ImageGeneration/GeneratedRequestsProvider', () => ({
     hasNextPage: h.hasNextPage,
     fetchNextPage: h.fetchNextPage,
   }),
+  useIsOutputPosted: () => false,
 }));
 vi.mock('~/providers/FiltersProvider', () => ({
   useFiltersContext: <T,>(selector: (state: { generation: object }) => T) =>

@@ -2,6 +2,8 @@ import { readFileSync, readdirSync, statSync } from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import {
+  freeModelsSearchFilterClause,
+  HIDE_FREE_MODELS_FILTER,
   HIDE_PAID_MODELS_FILTER,
   paidModelsSearchFilterClause,
 } from '~/components/Search/paid-model-search-filter';
@@ -71,6 +73,18 @@ describe('paidModelsSearchFilterClause', () => {
   });
 });
 
+describe('freeModelsSearchFilterClause', () => {
+  it('keeps only gated documents — the attribute is absent on free ones', () => {
+    expect(freeModelsSearchFilterClause(true, true)).toBe(HIDE_FREE_MODELS_FILTER);
+    expect(joinFilterClauses([HIDE_FREE_MODELS_FILTER])).toBe('(hasActivePaidAccess = true)');
+  });
+
+  it('emits nothing when the flag is off or the box is unticked', () => {
+    expect(freeModelsSearchFilterClause(false, true)).toBeNull();
+    expect(freeModelsSearchFilterClause(true, false)).toBeNull();
+  });
+});
+
 function walk(dir: string, out: string[] = []) {
   for (const entry of readdirSync(dir)) {
     if (entry === 'node_modules' || entry.startsWith('.')) continue;
@@ -109,14 +123,19 @@ describe('no equality-on-present-only spelling anywhere', () => {
     expect(source).toContain(
       'paidModelsSearchFilterClause(features.paidModelSearchFilter, hidePaid)'
     );
+    expect(source).toContain(
+      'freeModelsSearchFilterClause(features.paidModelSearchFilter, hideFree)'
+    );
     expect(source).not.toMatch(/['"`]NOT hasActivePaidAccess/);
   });
 
-  it('shows paid models by DEFAULT — the box starts unticked', () => {
-    // The helper test covers "unticked emits nothing", but nothing read the initial value, so
-    // useState(true) — every user's model search silently losing paid models — was invisible.
+  it('shows paid AND free models by DEFAULT — both boxes start unticked', () => {
+    // The helper test covers "unticked emits nothing", but nothing read the initial value, so a
+    // non-null default — every user's model search silently losing paid or free models — was invisible.
     const source = readFileSync(path.join(repoRoot, CALL_SITE), 'utf8');
 
-    expect(source).toContain('const [hidePaid, setHidePaid] = useState(false)');
+    expect(source).toContain("useState<'hidePaid' | 'hideFree' | null>(null)");
+    expect(source).toContain("const hidePaid = paidFilter === 'hidePaid'");
+    expect(source).toContain("const hideFree = paidFilter === 'hideFree'");
   });
 });

@@ -4,6 +4,7 @@ import {
   TEXT_MODERATION_PENDING_TIMEOUT_MINUTES,
   TEXT_MODERATION_RETRY_LIMIT,
   TEXT_MODERATION_RETRY_STATUSES,
+  TEXT_MODERATION_UNSENT_PENDING_TIMEOUT_MINUTES,
 } from '~/server/jobs/text-moderation-retry.constants';
 import { logToAxiom } from '~/server/logging/client';
 import {
@@ -47,6 +48,11 @@ export const retryFailedTextModeration = createJob(
       TEXT_MODERATION_PENDING_TIMEOUT_MINUTES,
       'minutes'
     );
+    const unsentPendingBefore = decreaseDate(
+      now,
+      TEXT_MODERATION_UNSENT_PENDING_TIMEOUT_MINUTES,
+      'minutes'
+    );
 
     // Review text is left out while its scan cannot ask every label: a refused submit spends a
     // retry, and the row would drop out for good. Left out of the query, not dropped after it, or
@@ -75,7 +81,13 @@ export const retryFailedTextModeration = createJob(
           {
             // Pending rows whose callback never arrived (stuck in flight)
             status: EntityModerationStatus.Pending,
+            workflowId: { not: null },
             updatedAt: { lte: pendingTimeoutBefore },
+          },
+          {
+            status: EntityModerationStatus.Pending,
+            workflowId: null,
+            updatedAt: { lte: unsentPendingBefore },
           },
         ],
       },

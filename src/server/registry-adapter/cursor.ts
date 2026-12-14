@@ -1,7 +1,8 @@
 /**
  * Snapshot-and-diff over a durable record of what each cursor named.
  *
- * A cursor is the digest of one served set (the `(urn, rev)` pairs of one schema's stream).
+ * A cursor is the digest of one served set (the `(urn, rev)` pairs of one schema's stream; a
+ * signed entity's `rev` carries its `meta`'s digest, {@link servedRev}).
  * The set itself is written to a {@link SnapshotStore} before its cursor is handed out, so a
  * resume — in this process or one started later — diffs the current state against exactly what
  * that consumer was last told. That is what makes deletes correct: a listing that left the
@@ -63,13 +64,24 @@ type ServedSet = {
   entries: Array<[urn: string, rev: string]>;
 };
 
+/**
+ * What a served set records of an entity, and a resume compares: its `rev`, and for an entity with
+ * `meta` (a signed one, `signing.ts`) a digest of that `meta` beside it. A `meta` change with no
+ * `rev` change (the entity signed for the first time, re-signed with a new key, or sent unsigned
+ * again) is then an upsert to every consumer resuming from a set that held the other version. An
+ * entity with no `meta` records its `rev` alone, so its sets, and their cursors, are what they were
+ * before signing existed.
+ */
+export const servedRev = (e: Entity): string =>
+  e.meta === undefined ? e.rev : `${e.rev}~${sha256Hex(JSON.stringify(e.meta)).slice(0, 16)}`;
+
 export function servedSet(
   schema: string,
   entities: readonly Entity[],
   audience?: string
 ): ServedSet {
   const byUrn = new Map<string, string>();
-  for (const e of entities) if (!byUrn.has(e.urn)) byUrn.set(e.urn, e.rev);
+  for (const e of entities) if (!byUrn.has(e.urn)) byUrn.set(e.urn, servedRev(e));
   const entries = [...byUrn].sort(([a], [b]) => compareCodeUnits(a, b));
   return audience === undefined ? { schema, entries } : { schema, audience, entries };
 }
@@ -101,7 +113,7 @@ export function diffServed(
   for (const e of after) if (!now.has(e.urn)) now.set(e.urn, e);
   const deletes = [...before.keys()].filter((urn) => !now.has(urn)).sort();
   const upserts = [...now.values()]
-    .filter((e) => before.get(e.urn) !== e.rev)
+    .filter((e) => before.get(e.urn) !== servedRev(e))
     .sort((a, b) => compareCodeUnits(a.urn, b.urn));
   return [...deletes.map((urn) => ({ delete: urn })), ...upserts.map((upsert) => ({ upsert }))];
 }
