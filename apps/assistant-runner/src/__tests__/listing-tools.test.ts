@@ -69,6 +69,7 @@ const listing = (over: Partial<AssistantListing> = {}): AssistantListing => ({
   iconImage: 'icon-key',
   coverImage: 'cover-key',
   problems: [],
+  approvedBefore: false,
   ...over,
 });
 
@@ -167,12 +168,29 @@ describe('the listing gate on the runner', () => {
     expect(read.mock.calls[0]![1].ensure).toBe(true);
     expect(await call(tools.tools, 'submit_for_review')).toMatchObject({
       error:
-        "Not ready yet: the app's store listing still needs a cover image [generate_app_cover]. Offer the first one with ask_choice now, then each next one after the user's answer, in this order. Once none is missing, call submit_for_review again.",
+        "Not ready yet: the app's store listing still needs a cover image [generate_app_cover]. Call show_listing: its card offers the user each missing piece in turn with its Next button, so do not offer them with ask_choice yourself. Once none is missing, call submit_for_review again.",
     });
     current = listing({ listingId: 'apl_runner_done' });
     expect(await call(tools.tools, 'submit_for_review')).toMatchObject({
       awaitsUser: true,
       listing: { listingId: 'apl_runner_done' },
+    });
+  });
+
+  it('an app with an approved version is offered the submit with a piece missing (#12500 Q2)', async () => {
+    fake.add('my-app');
+    manifestFile();
+    const update = listing({
+      listingId: 'apl_runner_update',
+      approvedBefore: true,
+      problems: [{ code: 'missing-cover', blocking: true }],
+    });
+    const tools = await open({ covers: covers(async () => update) });
+    await passChecks(tools.tools);
+    await call(tools.tools, 'report_ready', { data: 'civitai' });
+    expect(await call(tools.tools, 'submit_for_review')).toMatchObject({
+      awaitsUser: true,
+      listing: { listingId: 'apl_runner_update' },
     });
   });
 

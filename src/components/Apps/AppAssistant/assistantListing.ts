@@ -11,7 +11,6 @@ import {
 import type { ListingProblemCode } from '@civitai/app-assistant';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { getListingDetailHref } from '~/components/Apps/appListingCardView';
-import { listingEditHref } from '~/components/Apps/appListingEditorTabs';
 import {
   BUTTON_STYLE,
   CARD_STYLE,
@@ -40,20 +39,15 @@ export const LISTING_STATUS_LABEL: Readonly<Record<AssistantListingStatus, strin
 };
 
 /**
- * Where the card's link goes: the public store page once approved; otherwise the owner's listing
- * page. A listing that is not approved is not served on the store page (`getListingDetail` is
- * approved-only and 404s a draft), so its owner sees it, and edits its media, on the listing page.
+ * Where the card's link goes: the public store page, once approved; before that, nowhere. The card
+ * itself is the preview of a listing not yet approved (operator decision on #12500): the store page
+ * serves only approved listings, and a pre-approval draft's edit page has no Media tab.
  */
-export function listingCardHref(listing: Pick<AssistantListing, 'app' | 'listingId' | 'status'>) {
-  return listing.status === 'approved'
-    ? getListingDetailHref(listing.app)
-    : listingEditHref(listing.listingId);
+export function listingCardHref(listing: Pick<AssistantListing, 'app' | 'status'>): string | null {
+  return listing.status === 'approved' ? getListingDetailHref(listing.app) : null;
 }
 
-export const LISTING_LINK_TEXT: Readonly<Record<'approved' | 'other', string>> = {
-  approved: 'Open in the App Store',
-  other: 'Open your listing',
-};
+export const LISTING_LINK_TEXT = 'Open in the App Store';
 
 /** What a press on "Next" asks App Assistant, as the user, for each missing piece. */
 export const NEXT_PIECE_MESSAGE: Readonly<Record<ListingPieceKey, string>> = {
@@ -76,8 +70,9 @@ const PIECE_OF_CODE = new Map<ListingProblemCode, ListingPieceKey>([
   ['no-issue-tracker', 'issueTracker'],
 ]);
 
+/** A blocked image is replaced through App Assistant's own media cards, never a page to visit. */
 export const BLOCKED_MEDIA_LINE =
-  '✗ An image on your listing was blocked by the scan: replace it on your listing page.';
+  '✗ An image on your listing was blocked by the scan: ask App Assistant for a new icon, cover or screenshots to replace it.';
 
 /** The next piece the user can ask App Assistant for, in the listing's order; null when none. */
 export function nextListingPiece(listing: AssistantListing): ListingPieceKey | null {
@@ -173,13 +168,15 @@ export function createListingCards({ refresh, openApp, tell }: ListingCardDeps):
     children.push(head);
     if (listing.tagline) children.push(line(listing.tagline));
     children.push(listingChecklist(listing));
-    const link = document.createElement('a');
-    link.setAttribute('data-testid', 'app-assistant-listing-link');
-    link.href = listingCardHref(listing);
-    link.textContent =
-      listing.status === 'approved' ? LISTING_LINK_TEXT.approved : LISTING_LINK_TEXT.other;
-    link.style.cssText = 'display:inline-block;margin-top:6px';
-    children.push(link);
+    const href = listingCardHref(listing);
+    if (href) {
+      const link = document.createElement('a');
+      link.setAttribute('data-testid', 'app-assistant-listing-link');
+      link.href = href;
+      link.textContent = LISTING_LINK_TEXT;
+      link.style.cssText = 'display:inline-block;margin-top:6px';
+      children.push(link);
+    }
     // The next piece, in order, as one press: never while it waits for a moderator.
     const next = nextListingPiece(listing);
     if (next && tell && listing.status !== 'in_review' && openApp() === listing.app) {

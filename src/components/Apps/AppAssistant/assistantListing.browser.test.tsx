@@ -26,6 +26,7 @@ const listing = (over: Partial<AssistantListing> = {}): AssistantListing => ({
   iconImage: null,
   coverImage: null,
   problems: [],
+  approvedBefore: false,
   ...over,
 });
 
@@ -104,16 +105,30 @@ describe('the listing card shows each piece as civitai read it', () => {
 });
 
 describe('status and click target', () => {
+  // The card is the preview until approval: it links only to the public store page, once approved
+  // (operator decision on #12500 Q1). A draft's edit page has no Media tab to send anyone to.
   test.each([
-    ['draft', 'Draft', '/apps/listing/apl_card/edit'],
-    ['in_review', 'In review', '/apps/listing/apl_card/edit'],
-    ['rejected', 'Rejected', '/apps/listing/apl_card/edit'],
+    ['draft', 'Draft', null],
+    ['in_review', 'In review', null],
+    ['rejected', 'Rejected', null],
+    ['removed', 'Unpublished', null],
     ['approved', 'Approved', `/apps/store-preview/${APP}`],
   ] as const)('%s reads %s and links to %s', (state, label, target) => {
     const { cards: c } = cards();
     const card = c.render(showCall(listing({ status: state })))!;
     expect(status(card)).toBe(label);
-    expect(href(card)).toBe(target);
+    expect(href(card) ?? null).toBe(target);
+    expect(card.querySelectorAll('a').length).toBe(target ? 1 : 0);
+  });
+
+  test('a blocked image is replaced through App Assistant, not a page to visit', () => {
+    const { cards: c } = cards();
+    const card = c.render(
+      showCall(listing({ problems: [{ code: 'blocked-media', blocking: true }] }))
+    )!;
+    expect(card.querySelector('[role="alert"]')?.textContent).toBe(
+      '✗ An image on your listing was blocked by the scan: ask App Assistant for a new icon, cover or screenshots to replace it.'
+    );
   });
 });
 
@@ -169,11 +184,28 @@ describe('the Submit for review card shows the listing that goes in', () => {
     let current = listing({ listingId: 'apl_submit' });
     const read = vi.fn(async () => current);
     const refresh = vi.fn(async () => current);
-    const send = vi.fn(async () => ({ publishRequestId: 'pubreq_1', slug: APP, version: '0.1.0' }));
+    // The route also answers what the listing lacks, as it always has.
+    const send = vi.fn(async () => ({
+      publishRequestId: 'pubreq_1',
+      slug: APP,
+      version: '0.1.0',
+      listing: {
+        approvalBlocked: false,
+        nextStep: null,
+        required: [],
+        recommended: ['No screenshots (recommended, optional)'],
+        problems: [{ code: 'no-screenshots' as const, blocking: false }],
+      },
+    }));
+    const followUp = vi.fn(async () => true);
     const gate = createAssistantGate({
       currentApp: () => SANDBOX,
       openApp: () => null,
-      submit: { prepare: async () => submitBundleFromExport(await exported(), APP), send },
+      submit: {
+        prepare: async () => submitBundleFromExport(await exported(), APP),
+        send,
+        followUp,
+      },
       listing: { deps: { currentApp: () => APP, read, manifest: async () => null }, refresh },
     });
     const allow = (name: string, input: unknown = {}) => gate.beforeToolCall(name, input, conv);
@@ -239,5 +271,12 @@ describe('the Submit for review card shows the listing that goes in', () => {
       const sent = card.querySelector('[data-testid="app-assistant-listing-card"]') as HTMLElement;
       expect(status(sent)).toBe('In review');
     });
+    // The listing card replaces the old post-submit follow-up, which said the same thing
+    // differently while the listing waits for review (#12500 D1).
+    expect(card.querySelector('[data-testid="app-assistant-submit-listing-follow-up"]')).toBeNull();
+    expect(
+      card.querySelector('[data-testid="app-assistant-submit-listing-recommended"]')
+    ).toBeNull();
+    expect(card.textContent).not.toContain('Help me finish the listing');
   });
 });

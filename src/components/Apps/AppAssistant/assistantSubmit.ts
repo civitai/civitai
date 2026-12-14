@@ -601,12 +601,14 @@ export function createSubmitCards({
       card.phase = 'sent';
       // The bundle's blockId is the app's key (`submitBundleFromExport` refuses any other).
       sent?.(receipt, prepared.manifest.blockId);
-      // The listing went in with it: its card, read now, says it is in review.
+      // The listing went in with it: its card, read now, says it is in review. With it, the route's listing notes and "Help me finish the listing"
+      // are not shown: they would say the same thing differently while the listing is in review.
       show(
         card,
         line(submittedText(prepared.manifest, receipt?.replaced), 'status'),
-        ...(sentListingCard ? [sentListingCard(prepared.manifest.blockId)] : []),
-        ...listingLines(receipt?.listing)
+        ...(sentListingCard
+          ? [sentListingCard(prepared.manifest.blockId)]
+          : listingLines(receipt?.listing))
       );
     } catch (error) {
       const message = error instanceof SubmitError ? error.message : SUBMIT_UNREACHABLE;

@@ -46,6 +46,12 @@ export interface AssistantListing {
    * (`computeListingProblems`), by code. A piece is present exactly when its code is absent.
    */
   problems: { code: ListingProblemCode; blocking: boolean }[];
+  /**
+   * The app already has an approved version (its listing is linked to a live app). Its next
+   * submission is an UPDATE: the missing pieces are shown and offered, but never hold the submit
+   * back. Only a FIRST submission is held to the required pieces (operator decision on #12500).
+   */
+  approvedBefore: boolean;
 }
 
 const MAX_TEXT = 300;
@@ -79,6 +85,8 @@ export function assistantListingOf(value: unknown): AssistantListing | null {
     iconImage: text(v.iconImage, MAX_IMAGE),
     coverImage: text(v.coverImage, MAX_IMAGE),
     problems,
+    // Absent reads as a first submission: the gate then holds it to the required pieces.
+    approvedBefore: v.approvedBefore === true,
   };
 }
 
@@ -96,7 +104,10 @@ export interface ListingPiece {
   label: string;
   /** The listing problem civitai reports while this piece is missing. */
   code: ListingProblemCode;
-  /** `submit_for_review` is refused while it is missing; the others may be skipped. */
+  /**
+   * A first submission is refused while it is missing; the others may be skipped. An app with an
+   * approved version is never refused for a piece (`approvedBefore`).
+   */
   required: boolean;
 }
 
@@ -134,14 +145,29 @@ export interface ListingPieceState extends ListingPiece {
 const has = (listing: AssistantListing, code: ListingProblemCode) =>
   listing.problems.some((p) => p.code === code);
 
-/** Each piece of `listing`, present or missing, as civitai's read says. */
+/**
+ * Each piece of `listing`, present or missing, as civitai's read says; `required` only where it
+ * holds this listing's submit back (a first submission).
+ */
 export function listingPieces(listing: AssistantListing): ListingPieceState[] {
-  return LISTING_PIECES.map((piece) => ({ ...piece, present: !has(listing, piece.code) }));
+  return LISTING_PIECES.map((piece) => ({
+    ...piece,
+    required: piece.required && !listing.approvedBefore,
+    present: !has(listing, piece.code),
+  }));
 }
 
-/** The codes that refuse a submit now, in {@link SUBMIT_BLOCKING_CODES} order; empty when none. */
-export function listingSubmitBlockers(listing: AssistantListing): ListingProblemCode[] {
+/** The {@link SUBMIT_BLOCKING_CODES} the listing has, in order, whether or not they refuse. */
+function missingRequired(listing: AssistantListing): ListingProblemCode[] {
   return SUBMIT_BLOCKING_CODES.filter((code) => has(listing, code));
+}
+
+/**
+ * The codes that refuse a submit now, in {@link SUBMIT_BLOCKING_CODES} order; empty when none, and
+ * always empty for an app that already has an approved version.
+ */
+export function listingSubmitBlockers(listing: AssistantListing): ListingProblemCode[] {
+  return listing.approvedBefore ? [] : missingRequired(listing);
 }
 
 /** How a refusal and the assistant's notes name each piece. */
@@ -156,8 +182,15 @@ const PIECE_PHRASE: Partial<Record<ListingProblemCode, string>> = {
   'blocked-media': 'a replacement for the image a scan blocked',
 };
 
+/**
+ * A blocked image is replaced with the tool for its kind. Not the listing page: a pre-approval
+ * draft's edit page has no Media tab.
+ */
+const BLOCKED_MEDIA_FIX = 'set_app_icon, generate_app_cover or capture_app_screenshots';
+
 /** A piece's fix as the assistant reads it: the tool, or who acts. */
 function fixOf(code: ListingProblemCode): string {
+  if (code === 'blocked-media') return BLOCKED_MEDIA_FIX;
   const fix = LISTING_FIXES[code];
   return fix.by === 'tool' ? fix.tool : fix.by;
 }
@@ -167,7 +200,7 @@ function fixOf(code: ListingProblemCode): string {
  * {@link SUBMIT_BLOCKING_CODES} order), then the optional pieces in {@link LISTING_PIECES} order.
  */
 export function listingStillNeeds(listing: AssistantListing): ListingProblemCode[] {
-  const required = listingSubmitBlockers(listing);
+  const required = missingRequired(listing);
   const optional = LISTING_PIECES.filter((p) => !p.required && has(listing, p.code)).map(
     (p) => p.code
   );
@@ -176,7 +209,7 @@ export function listingStillNeeds(listing: AssistantListing): ListingProblemCode
 
 /** One line per piece: `- an icon (required) [set_app_icon]`. */
 function neededLines(listing: AssistantListing): string[] {
-  const blocking = new Set(SUBMIT_BLOCKING_CODES);
+  const blocking = new Set(listingSubmitBlockers(listing));
   return listingStillNeeds(listing).map(
     (code) =>
       `- ${PIECE_PHRASE[code] ?? code} (${blocking.has(code) ? 'required' : 'optional'}) [${fixOf(
@@ -194,7 +227,7 @@ export function listingSubmitRefusal(listing: AssistantListing): string {
   const named = blockers.map((code) => `${PIECE_PHRASE[code] ?? code} [${fixOf(code)}]`);
   return `Not ready yet: the app's store listing still needs ${named.join(
     ', '
-  )}. Offer the first one with ask_choice now, then each next one after the user's answer, in this order. Once none is missing, call submit_for_review again.`;
+  )}. Call show_listing: its card offers the user each missing piece in turn with its Next button, so do not offer them with ask_choice yourself. Once none is missing, call submit_for_review again.`;
 }
 
 /** What the assistant is told about the listing after report_ready and show_listing. */
@@ -205,7 +238,11 @@ export function listingNeedsNote(listing: AssistantListing): string {
   return [
     "The user sees a card with each piece of the app's store listing, as Civitai has it now. Still needed, in this order (each with its fix):",
     ...lines,
-    'Offer the first one with ask_choice now, and each next one after the user’s answer, in this order; an optional one may be skipped, a required one may not. Offer submit_for_review only once no required piece is missing. Tell the user what the card shows, never from memory.',
+    `The card offers the user the first missing piece with its Next button, then each next one in this order: do not offer these pieces with ask_choice yourself. You may explain what is missing, and when the user asks for a piece, do it with its fix. ${
+      listing.approvedBefore
+        ? 'This app already has an approved version: these pieces are recommended, and they do not hold a submit back.'
+        : 'Offer submit_for_review only once no required piece is missing.'
+    } Tell the user what the card shows, never from memory.`,
   ].join('\n');
 }
 

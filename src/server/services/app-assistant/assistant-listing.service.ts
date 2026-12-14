@@ -23,9 +23,8 @@ import { dbWrite } from '~/server/db/client';
  * TEXT. An on-site listing's name, tagline, description and category are manifest-governed: the
  * approve writes them from the approved version's block.manifest.json (`buildListingScalarSync`).
  * So the text pieces are judged on the manifest the next submission carries (`manifest`, read
- * from the open app's sandbox by the page or the runner, never from the model), and while the
- * listing is a draft not yet sent, the draft's own copy is kept in step with it, so what the user
- * sees of the draft is what will be published.
+ * from the open app's sandbox by the page or the runner, never from the model). A read never
+ * writes the listing's text: the approve does, from the version it approves.
  */
 
 /** What deciding access to the app and its listing needs, passed in so each rule is tested on its own. */
@@ -83,32 +82,23 @@ export async function readAssistantListing(args: {
 }): Promise<AssistantListing | null> {
   const { userId, app, ensure, manifest, access } = args;
   if (!isAppBlockId(app)) return null;
-  let row = await readRow(app);
-  if (!row && ensure) row = await makeDraft({ userId, app, manifest, access });
+  const row =
+    (await readRow(app)) ?? (ensure ? await makeDraft({ userId, app, manifest, access }) : null);
   if (!row || row.kind !== 'onsite') return null;
   if (!(await access.mayEdit(row.id))) return null;
-
   const status = await statusOf(row);
-  // A draft not yet sent keeps the manifest's text, as the submission will carry it. One in review
-  // keeps what was sent; an approved listing takes the next version's text only on its approve.
-  if (
-    manifest &&
-    status === 'draft' &&
-    row.status === 'draft' &&
-    row.appBlockId === null &&
-    row.userId === userId
-  )
-    row = (await syncDraftText(row, manifest)) ?? row;
-
   return {
     app,
     listingId: row.id,
-    name: row.name,
+    // As the next submission would publish it.
+    name: textOf(manifest?.name) ?? row.name,
     tagline: textOf(manifest ? manifest.tagline : row.tagline),
     status,
     iconImage: row.icon?.url ?? null,
     coverImage: row.cover?.url ?? null,
     problems: await problemsOf(row, app, manifest),
+    // Linked to a live app: it has an approved version, so its next submit is an update.
+    approvedBefore: row.appBlockId !== null,
   };
 }
 
@@ -187,45 +177,6 @@ async function makeDraft(args: {
     if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;
   }
   return readRow(app);
-}
-
-/** Writes the manifest's text onto a draft never sent, when it differs; the row as written. */
-async function syncDraftText(
-  row: ListingRow,
-  manifest: ListingManifestText
-): Promise<ListingRow | null> {
-  const { buildListingScalarSync } = await import('~/server/services/blocks/app-listing-mapper');
-  const scalars = buildListingScalarSync({
-    manifest: manifestObject(manifest),
-    blockId: row.slug,
-    category: textOf(manifest.category),
-  });
-  if (
-    scalars.name === row.name &&
-    scalars.tagline === row.tagline &&
-    scalars.description === row.description &&
-    scalars.category === row.category
-  )
-    return row;
-  // Guarded: a draft that was sent, approved or deleted meanwhile is left as it is.
-  const updated = await dbWrite.appListing.updateMany({
-    where: { id: row.id, status: 'draft', appBlockId: null },
-    data: {
-      name: scalars.name,
-      tagline: scalars.tagline,
-      description: scalars.description,
-      category: scalars.category,
-    },
-  });
-  return updated.count > 0
-    ? {
-        ...row,
-        name: scalars.name,
-        tagline: scalars.tagline,
-        description: scalars.description,
-        category: scalars.category,
-      }
-    : null;
 }
 
 /**

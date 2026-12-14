@@ -198,6 +198,26 @@ describe('the listing status, for the card', () => {
   });
 });
 
+describe('a first submission or an update (#12500 Q2)', () => {
+  it('a draft with no app yet is a first submission; a listing linked to a live app is not', async () => {
+    const read = () =>
+      readAssistantListing({
+        userId: USER,
+        app: APP,
+        ensure: false,
+        manifest: null,
+        access: access(),
+      });
+    listingFind().mockResolvedValue(row());
+    expect((await read())?.approvedBefore).toBe(false);
+    listingFind().mockResolvedValue(row({ status: 'approved', appBlockId: 'ab_live' }));
+    expect((await read())?.approvedBefore).toBe(true);
+    // An update waiting for review is still an app with an approved version.
+    listingFind().mockResolvedValue(row({ status: 'pending', appBlockId: 'ab_live' }));
+    expect((await read())?.approvedBefore).toBe(true);
+  });
+});
+
 describe('each piece, as the next submission would publish it', () => {
   const codes = async (
     listingRow: Record<string, unknown>,
@@ -236,33 +256,19 @@ describe('each piece, as the next submission would publish it', () => {
     expect(dbMock.dbWrite.appListing.updateMany).not.toHaveBeenCalled();
   });
 
-  it('a draft never sent takes the manifest’s text; one in review keeps what was sent', async () => {
-    listingFind().mockResolvedValue(row({ description: 'old words' }));
-    await readAssistantListing({
+  it('a read never writes the listing, even when the manifest’s text differs (#12500 D2)', async () => {
+    listingFind().mockResolvedValue(row({ description: 'old words', name: 'Old name' }));
+    const listing = await readAssistantListing({
       userId: USER,
       app: APP,
-      ensure: false,
-      manifest: MANIFEST,
-      access: access(),
-    });
-    expect(dbMock.dbWrite.appListing.updateMany).toHaveBeenCalledWith({
-      where: { id: 'apl_draft', status: 'draft', appBlockId: null },
-      data: {
-        name: 'Trending Ecosystems',
-        tagline: 'Rising this week',
-        description: 'Ecosystems trending on Civitai',
-        category: 'tools',
-      },
-    });
-    dbMock.dbWrite.appListing.updateMany.mockClear();
-    latestRequest().mockResolvedValue({ status: 'pending' });
-    await readAssistantListing({
-      userId: USER,
-      app: APP,
-      ensure: false,
+      ensure: true,
       manifest: MANIFEST,
       access: access(),
     });
     expect(dbMock.dbWrite.appListing.updateMany).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.appListing.update).not.toHaveBeenCalled();
+    expect(create()).not.toHaveBeenCalled();
+    // Judged and shown as the submission would publish it.
+    expect(listing).toMatchObject({ name: 'Trending Ecosystems', problems: [] });
   });
 });

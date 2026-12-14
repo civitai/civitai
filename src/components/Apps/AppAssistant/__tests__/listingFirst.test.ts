@@ -36,6 +36,7 @@ const complete = (over: Partial<AssistantListing> = {}): AssistantListing => ({
   iconImage: 'icon-key',
   coverImage: 'cover-key',
   problems: [],
+  approvedBefore: false,
   ...over,
 });
 
@@ -103,7 +104,7 @@ describe('report_ready makes the listing draft, before any submit', () => {
       [
         "The user sees a card with each piece of the app's store listing, as Civitai has it now. Still needed, in this order (each with its fix):",
         '- an icon (required) [set_app_icon]',
-        'Offer the first one with ask_choice now, and each next one after the user’s answer, in this order; an optional one may be skipped, a required one may not. Offer submit_for_review only once no required piece is missing. Tell the user what the card shows, never from memory.',
+        'The card offers the user the first missing piece with its Next button, then each next one in this order: do not offer these pieces with ask_choice yourself. You may explain what is missing, and when the user asks for a piece, do it with its fix. Offer submit_for_review only once no required piece is missing. Tell the user what the card shows, never from memory.',
       ].join('\n')
     );
   });
@@ -126,7 +127,11 @@ describe('submit_for_review is refused while a required listing piece is missing
     ['missing-icon', 'apl_no_icon', 'an icon [set_app_icon]'],
     ['missing-cover', 'apl_no_cover', 'a cover image [generate_app_cover]'],
     ['empty-description', 'apl_no_description', 'a description [update_listing_text]'],
-    ['blocked-media', 'apl_blocked', 'a replacement for the image a scan blocked [needs_user]'],
+    [
+      'blocked-media',
+      'apl_blocked',
+      'a replacement for the image a scan blocked [set_app_icon, generate_app_cover or capture_app_screenshots]',
+    ],
   ];
 
   it.each(cases)('%s: refused, naming exactly that piece', async (code, listingId, named) => {
@@ -139,7 +144,7 @@ describe('submit_for_review is refused while a required listing piece is missing
     const { gate } = await readyGate(deps);
     const { refused } = await submit(gate);
     expect(refused).toBe(
-      `Not ready yet: the app's store listing still needs ${named}. Offer the first one with ask_choice now, then each next one after the user's answer, in this order. Once none is missing, call submit_for_review again.`
+      `Not ready yet: the app's store listing still needs ${named}. Call show_listing: its card offers the user each missing piece in turn with its Next button, so do not offer them with ask_choice yourself. Once none is missing, call submit_for_review again.`
     );
     for (const [other, , otherNamed] of cases)
       if (other !== code) expect(refused).not.toContain(otherNamed);
@@ -159,7 +164,7 @@ describe('submit_for_review is refused while a required listing piece is missing
     );
     const { gate } = await readyGate(deps);
     expect((await submit(gate)).refused).toBe(
-      "Not ready yet: the app's store listing still needs an icon [set_app_icon], a cover image [generate_app_cover], a description [update_listing_text]. Offer the first one with ask_choice now, then each next one after the user's answer, in this order. Once none is missing, call submit_for_review again."
+      "Not ready yet: the app's store listing still needs an icon [set_app_icon], a cover image [generate_app_cover], a description [update_listing_text]. Call show_listing: its card offers the user each missing piece in turn with its Next button, so do not offer them with ask_choice yourself. Once none is missing, call submit_for_review again."
     );
   });
 
@@ -221,6 +226,46 @@ describe('submit_for_review is refused while a required listing piece is missing
     // ...and once the server has the cover, the same chat is offered the button.
     state.listing = complete({ listingId: 'apl_cover_back' });
     expect((await submit(gate)).offer).toMatchObject({ listing: { listingId: 'apl_cover_back' } });
+  });
+
+  it('an app with an approved version is offered the submit, missing pieces and all (#12500 Q2)', async () => {
+    // An update: the listing's missing pieces are shown and offered, but never hold it back.
+    const listing = complete({
+      listingId: 'apl_live_update',
+      name: 'Live and missing art',
+      approvedBefore: true,
+      problems: [
+        { code: 'missing-icon', blocking: true },
+        { code: 'empty-description', blocking: false },
+      ],
+    });
+    const { deps } = server(listing);
+    const { gate, ready } = await readyGate(deps);
+    const { offer, refused } = await submit(gate);
+    expect(refused).toBeUndefined();
+    expect(offer).toMatchObject({ awaitsUser: true, listing: { listingId: 'apl_live_update' } });
+    // Still shown and offered, as recommended rather than required.
+    expect(ready.listingNote).toBe(
+      [
+        "The user sees a card with each piece of the app's store listing, as Civitai has it now. Still needed, in this order (each with its fix):",
+        '- an icon (optional) [set_app_icon]',
+        '- a description (optional) [update_listing_text]',
+        'The card offers the user the first missing piece with its Next button, then each next one in this order: do not offer these pieces with ask_choice yourself. You may explain what is missing, and when the user asks for a piece, do it with its fix. This app already has an approved version: these pieces are recommended, and they do not hold a submit back. Tell the user what the card shows, never from memory.',
+      ].join('\n')
+    );
+    expect(listingPieces(listing).filter((p) => p.required)).toEqual([]);
+  });
+
+  it('the same missing piece holds back a FIRST submission (#12500 Q2)', async () => {
+    const { deps } = server(
+      complete({
+        listingId: 'apl_first_no_icon',
+        approvedBefore: false,
+        problems: [{ code: 'missing-icon', blocking: true }],
+      })
+    );
+    const { gate } = await readyGate(deps);
+    expect((await submit(gate)).refused).toContain('an icon [set_app_icon]');
   });
 
   it('a listing that cannot be read offers nothing', async () => {
