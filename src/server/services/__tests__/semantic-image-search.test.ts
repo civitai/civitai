@@ -791,6 +791,44 @@ describe('filters', () => {
     });
     expect(calls[0].filter.gate.nsfwLevels.length).toBeGreaterThan(0);
   });
+
+  // Hydration serves no Blocked image to anyone, so a Blocked candidate only costs a page slot.
+  const BLOCKED_LEVEL = 32;
+  const MOD = { id: 501, isModerator: true } as SessionUser;
+
+  it("keeps Blocked out of a moderator's image gate", async () => {
+    const { source, calls } = rankedSource([]);
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: textQuery({ browsingLevel: PG | BLOCKED_LEVEL }),
+      user: MOD,
+      candidateSource: source,
+    });
+    expect(calls[0].filter.gate.nsfwLevels).toEqual([PG]);
+  });
+
+  it('still gives a moderator every other level they asked for', async () => {
+    const { source, calls } = rankedSource([]);
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: textQuery({ browsingLevel: 1 | 2 | 4 | 8 | 16 | BLOCKED_LEVEL }),
+      user: MOD,
+      candidateSource: source,
+    });
+    expect(calls[0].filter.gate.nsfwLevels).toEqual([1, 2, 4, 8, 16]);
+  });
+
+  it('answers a request for Blocked alone with an empty page, without asking the index', async () => {
+    const { source, calls } = rankedSource([5]);
+    const page = await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: textQuery({ browsingLevel: BLOCKED_LEVEL }),
+      user: MOD,
+      candidateSource: source,
+    });
+    expect(page.items).toEqual([]);
+    expect(calls).toEqual([]);
+  });
 });
 
 describe('"more like this" never rates above its anchor', () => {

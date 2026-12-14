@@ -3,6 +3,7 @@ package feed
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 )
@@ -23,6 +24,8 @@ func TestServeInfiniteFollowedTopUp(t *testing.T) {
 		f := newInfFixture(t)
 		f.deps.Sources.(*fakeV1Sources).follows = map[int][]int{9: follows}
 		f.deps.ServeFeedHydrateEmpty = true
+		// After the event: until then CivitaiOfficial is not asked of the feed (feedFollowList).
+		f.deps.Now = func() time.Time { return treeFarmEndsAt }
 		f.feed.answers = answers
 		f.rows = rows
 		j, _, _, err := serveInf(t, f, map[string]any{"followed": true, "sort": "Newest", "limit": num("2")},
@@ -104,6 +107,50 @@ func TestServeInfiniteFollowedTopUp(t *testing.T) {
 		}
 		if got := itemIDs(j); !reflect.DeepEqual(got, []float64{12}) || j["nextCursor"] != "feed:1700000000000:32" {
 			t.Fatalf("ids %v next %v, want [12] on feed:1700000000000:32", got, j["nextCursor"])
+		}
+	})
+}
+
+// Decision (hq:feed_service_exclude_19zf): while Tree Farm runs, CivitaiOfficial posts almost nothing but
+// trees, so it is left out of the follow list the feed is asked with, and no top-up runs. If you are
+// removing this, that account's followers go back to Followed pages the hydrate empties.
+func TestServeInfiniteFollowedDropsOfficialDuringEvent(t *testing.T) {
+	serve := func(t *testing.T, follows []int, answers map[string]feedsvc.Answer, rows ...RawImage) (*infFixture, map[string]any) {
+		t.Helper()
+		f := newInfFixture(t)
+		f.deps.Sources.(*fakeV1Sources).follows = map[int][]int{9: follows}
+		f.deps.ServeFeedHydrateEmpty = true
+		f.deps.Now = func() time.Time { return treeFarmEndsAt.Add(-time.Minute) }
+		f.feed.answers = answers
+		f.rows = rows
+		j, _, _, err := serveInf(t, f, map[string]any{"followed": true, "sort": "Newest", "limit": num("2")},
+			InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 9}, ViewerUsername: "nine"})
+		if err != nil {
+			t.Fatalf("serve: %v (queries %v)", err, f.feed.queries)
+		}
+		return f, j
+	}
+
+	t.Run("the feed is asked without CivitaiOfficial, in one call", func(t *testing.T) {
+		const q = "levels=1&excludedTags=9901&userIds=5&excludePoi=1&viewerId=9&sort=newest&limit=2"
+		f, j := serve(t, []int{officialUserID, 5}, map[string]feedsvc.Answer{
+			q: {Status: 200, IDs: []int{12}, NextCursor: "1700000000000|12"},
+		}, infRow(12, 100))
+		if !reflect.DeepEqual(f.feed.queries, []string{q}) {
+			t.Fatalf("feed queries = %v, want [%s]", f.feed.queries, q)
+		}
+		if got := itemIDs(j); !reflect.DeepEqual(got, []float64{12}) {
+			t.Fatalf("ids %v, want [12]", got)
+		}
+	})
+
+	t.Run("following only CivitaiOfficial is an empty page", func(t *testing.T) {
+		f, j := serve(t, []int{officialUserID}, map[string]feedsvc.Answer{})
+		if len(f.feed.queries) != 0 {
+			t.Fatalf("feed queries = %v, want none", f.feed.queries)
+		}
+		if got := itemIDs(j); len(got) != 0 {
+			t.Fatalf("ids %v, want an empty page", got)
 		}
 	})
 }
