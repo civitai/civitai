@@ -1137,12 +1137,9 @@ div[data-youtube-video] > iframe {
   flex-direction: column;
 }
 
-/* The page scroller (`MainContent`'s scroll area) keeps the scrollbar's room reserved before its
-   content overflows. Without it, where scrollbars take up space (not overlay scrollbars), a page
-   that first paints shorter than the window narrows by the scrollbar's width once its feed loads,
-   and every centered block in it (the masonry grid above all) moves sideways in the same frame:
-   one layout shift covering the whole grid. Only the page scroller: a modal, sidebar or panel
-   whose content does not overflow would otherwise carry a permanent empty gutter. */
+/* Reserves the scrollbar's room so a page that first paints shorter than the window does not shift
+   its centered content (the masonry grid above all) when the feed loads. Page scroller only: other
+   ScrollAreas would carry a permanent empty gutter in non-overflowing modals, sidebars and panels. */
 .page-scroller {
   scrollbar-gutter: stable;
 }

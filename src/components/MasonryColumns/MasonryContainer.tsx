@@ -34,11 +34,9 @@ export function MasonryContainer({ children, ...boxProps }: MasonryContainerProp
 }
 
 /**
- * Sized from the INNER provider: it measures the padded `@container` box, the same box the
- * stylesheet's container queries read, so once measured the inline width is the width the server
- * render already had (for the stylesheet's 320px columns and 16px gap). The surrounding provider measures the box outside that padding, which is
- * wider by the padding; at widths where those two boxes fit a different number of columns, the
- * grid rendered at one width and then jumped to another after hydration.
+ * Sized from the INNER provider, which measures the padded `@container` box the stylesheet's
+ * container queries read. The outer provider measures the box outside that padding; sizing from it
+ * moves the grid after hydration at widths where the two fit different column counts.
  */
 function MasonryContainerQueries({ children }: { children: React.ReactNode }) {
   const { columnCount, combinedWidth } = useMasonryContext();

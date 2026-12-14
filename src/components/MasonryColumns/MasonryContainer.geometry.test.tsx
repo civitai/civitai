@@ -23,9 +23,17 @@ async function renderFeed(width: number) {
     { width: width + 100, height: 900 }
   );
   // The provider's first measurement lands in a layout effect, later ones through a 100ms-debounced
-  // ResizeObserver: wait until the inline width is on, then past any debounced follow-up.
-  await vi.waitFor(() => expect(queries().style.width).not.toBe(''));
-  await new Promise((r) => setTimeout(r, 250));
+  // ResizeObserver: wait until the inline width is on AND unchanged across a full debounce period,
+  // so a late follow-up cannot be read as the settled state (no fixed sleep).
+  await vi.waitFor(
+    async () => {
+      const first = queries().style.width;
+      expect(first).not.toBe('');
+      await new Promise((r) => setTimeout(r, 150));
+      expect(queries().style.width).toBe(first);
+    },
+    { timeout: 5000, interval: 0 }
+  );
   await nextLayout();
 }
 
