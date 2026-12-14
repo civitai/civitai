@@ -137,6 +137,8 @@ describe('SpotlightCards (the Stage)', () => {
   test('where no upcoming card fits, a thumbnail strip jumps to its card', async () => {
     await page.viewport(820, 900);
     await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
+    // The upcoming cards are decided after the section is measured: let that land first.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     expect(tiles()).toEqual([]);
 
     await page.getByRole('button', { name: 'Show Card 3' }).click();
@@ -262,6 +264,40 @@ describe('SpotlightCards (the Stage)', () => {
 
     await tick(SPOTLIGHT_ADVANCE_MS * 2);
     expect(heroTitle()).toBe('Card 1');
+  });
+
+  test('titles and hooks render as text, never HTML', async () => {
+    await renderWithProviders(
+      withSettings(
+        <SpotlightCards
+          items={[card(1, { title: '<b>Bold</b>', hook: '<img src=x onerror=alert(1)>' })]}
+        />
+      )
+    );
+    await expect.poll(heroTitle).toBe('<b>Bold</b>');
+    expect(hero().querySelector('b')).toBeNull();
+    expect(hero().textContent).toContain('<img src=x onerror=alert(1)>');
+  });
+
+  test('a video cover fills the cover frame', async () => {
+    const video = card(1, {
+      cover: {
+        ...card(1).cover,
+        type: 'video',
+        width: 1920,
+        height: 1080,
+        metadata: { duration: 5 },
+      },
+    });
+    await renderWithProviders(withSettings(<SpotlightCards items={[video, card(2)]} />));
+    await expect.poll(() => document.querySelector('section video')).not.toBeNull();
+
+    const element = document.querySelector<HTMLVideoElement>('section video')!;
+    const frame = element.closest<HTMLElement>('.aspect-square')!.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    expect(Math.round(box.width)).toBe(Math.round(frame.width));
+    expect(Math.round(box.height)).toBe(Math.round(frame.height));
+    expect(getComputedStyle(element).objectFit).toBe('cover');
   });
 
   test('on a phone the stage stacks, with no arrows, and the strip still jumps', async () => {

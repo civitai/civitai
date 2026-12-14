@@ -48,8 +48,7 @@ const isPublicCover = (image: Parameters<typeof isPublicCoverImage>[0]) =>
 
 /**
  * A surface's hero. A failed build logs and caches an empty hero for the TTL, so requests do not queue
- * on the refill lock. With the cache down, fetchThroughCache reads the cards straight from the
- * database; anything else it throws logs and serves an empty hero uncached.
+ * on the refill lock.
  */
 async function readSpotlight<T>(surface: Surface, build: () => Promise<T[]>): Promise<T[]> {
   try {
@@ -101,7 +100,6 @@ function spotlightOrder(currentIds: number[], orderedIds: number[]) {
   return [...first, ...currentIds.filter((id) => !placed.has(id))];
 }
 
-/** Routes set `csamReview` only through here, so no other flag can grant it. */
 export function spotlightCsamReview(flags: { csamReports?: boolean }) {
   return { csamReview: !!flags.csamReports };
 }
