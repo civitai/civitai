@@ -706,6 +706,8 @@ describe('the hung-today list', () => {
     await player(1, range(11));
     await player(2, range(11));
     const tree = await lineTree(1);
+    await h.pg.exec(`UPDATE "EventTree" SET "stagedAt" = now() WHERE "imageId" = ${tree};
+      UPDATE "Image" SET url = 'tree-art' WHERE id = ${tree}`);
     for (let i = 0; i < 3; i++) {
       await at(T0.getTime() + i * MINUTE);
       await tick();
@@ -729,6 +731,19 @@ describe('the hung-today list', () => {
       gone.cosmeticId,
     ]);
     expect(new Set(list.map((hang) => hang.imageId))).toEqual(new Set([tree]));
-    expect(list.every((hang) => typeof hang.treeNumber === 'number')).toBe(true);
+    expect(list.every((hang) => (hang.treeNumber ?? 0) > 0 && hang.treeStatus === 'line')).toBe(
+      true
+    );
+    // The tree passes the line's image rule (she hung on it), so its picture is listed.
+    expect(list.every((hang) => hang.imageUrl !== null)).toBe(true);
+    const order = list.map((hang) => hang.placementId);
+    expect(order).toEqual([...order].sort((a, b) => b - a));
+
+    // Pulled for moderation since: every row stays, so the count still agrees, but not its picture.
+    await h.pg.exec(`UPDATE "Image" SET "tosViolation" = true WHERE id = ${tree}`);
+    const pulled = await getMyCivchanHangsToday(1);
+    expect(pulled.map((hang) => [hang.placementId, hang.imageUrl])).toEqual(
+      list.map((hang) => [hang.placementId, null])
+    );
   });
 });

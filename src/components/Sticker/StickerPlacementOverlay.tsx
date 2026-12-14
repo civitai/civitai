@@ -34,7 +34,7 @@ import {
 } from '~/components/Sticker/treatments/sticker-treatments';
 import styles from '~/components/Sticker/placement-reveal.module.scss';
 import { useRevealSpeed } from '~/store/sticker-reveal-speed.store';
-import { useStickerHighlightStore } from '~/store/sticker-highlight.store';
+import { isStickerHighlighted, useStickerHighlightStore } from '~/store/sticker-highlight.store';
 import {
   useCallback,
   useEffect,
@@ -224,7 +224,7 @@ export function StickerPlacementOverlay({
   // Only for the moderator flag. Who the viewer is comes from `viewerId`, which
   // the surfaces already pass and the server-side render has.
   const currentUser = useCurrentUser();
-  const highlighted = useStickerHighlightStore((state) => state.ids);
+  const highlighted = useStickerHighlightStore((state) => state.held);
   const ordered = useMemo(() => orderPlacements(placements), [placements]);
   // Off the full history, not off the visible slice: stepping through a replay
   // must not re-pace the stickers already on screen.
@@ -713,7 +713,7 @@ export function StickerPlacementOverlay({
               )}
 
               {/* The sticker a link came to show (`?placements=`), e.g. Civchan's list of where she hung an ornament. */}
-              {surface === 'detail' && highlighted.has(placement.id) && (
+              {surface === 'detail' && isStickerHighlighted(highlighted, placement.id) && (
                 <span
                   aria-hidden
                   data-testid="sticker-highlight"

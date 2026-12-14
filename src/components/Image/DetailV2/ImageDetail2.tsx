@@ -56,7 +56,7 @@ import {
   stickerHighlightRequested,
   stickerRevealRequested,
 } from '~/components/Placement/queue-routes';
-import { useStickerHighlightParam } from '~/store/sticker-highlight.store';
+import { useStickerHighlight } from '~/store/sticker-highlight.store';
 import { useStickerRevealParam } from '~/store/sticker-reveal.store';
 import { env } from '~/env/client';
 import { AdhesiveAd, ImageDetailFooterAd, useBottomAdHidden } from '~/components/Ads/AdhesiveAd';
@@ -325,7 +325,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   // inside the effect.
   const { query: routerQuery } = useRouter();
   useStickerRevealParam(stickerRevealRequested(routerQuery[STICKER_REVEAL_PARAM]));
-  useStickerHighlightParam(stickerHighlightRequested(routerQuery[STICKER_HIGHLIGHT_PARAM]));
+  useStickerHighlight(stickerHighlightRequested(routerQuery[STICKER_HIGHLIGHT_PARAM]));
 
   const videoRef = useRef<EdgeVideoRef | null>(null);
   const adContainerRef = useRef<HTMLDivElement | null>(null);

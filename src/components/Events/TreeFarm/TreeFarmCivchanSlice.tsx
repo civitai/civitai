@@ -70,7 +70,11 @@ export function TreeFarmCivchanSlice({
           </Text>
           {state === 'on' &&
             (autoHang.hungByCivchanToday > 0 ? (
-              <TreeFarmCivchanHangs label={hungLine(autoHang)} ornaments={ornaments} />
+              <TreeFarmCivchanHangs
+                label={hungLine(autoHang)}
+                total={autoHang.hungByCivchanToday}
+                ornaments={ornaments}
+              />
             ) : (
               <Text size="xs" className="text-white/70" data-testid="civchan-hung-today">
                 {hungLine(autoHang)}

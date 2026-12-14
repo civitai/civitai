@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { Tracker } from '~/server/clickhouse/tracker';
-import { dbRead, dbWrite } from '~/server/db/client';
+import { dbWrite } from '~/server/db/client';
 import { hiddenOrnamentIds } from '~/server/events/tree-farm/boards.service';
 import { treeImagePasses, treeNumberSql } from '~/server/events/tree-farm/line.service';
 import {
@@ -203,7 +203,11 @@ export type CivchanHang = {
   placementId: number;
   cosmeticId: number;
   imageId: number;
+  /** Null when the tree is no longer on the line or shipped, or its image fails the tree rule. */
   imageUrl: string | null;
+  treeId: number | null;
+  /** `line`/`full` trees are drafts, seen only on the event page; `shipped` ones have an image page. */
+  treeStatus: string | null;
   treeNumber: number | null;
   removed: boolean;
 };
@@ -214,7 +218,8 @@ export type CivchanHang = {
  * so it is listed with `removed`.
  */
 export async function getMyCivchanHangsToday(userId: number): Promise<CivchanHang[]> {
-  return dbRead.$queryRaw<CivchanHang[]>`
+  // primary: must agree with getMyAutoHang's count, which reads the primary.
+  const rows = await dbWrite.$queryRaw<CivchanHang[]>`
     WITH h AS (
       SELECT p.id, p."targetId", p."createdAt", p.status, (p.data ->> 'cosmeticId')::int AS "cosmeticId"
       FROM "Placement" p
@@ -225,17 +230,26 @@ export async function getMyCivchanHangsToday(userId: number): Promise<CivchanHan
     ),
     -- Numbered once per tree, not per hang: treeNumberSql counts the event's trees each time.
     n AS (
-      SELECT t."imageId", ${treeNumberSql()} AS number FROM "EventTree" t
+      SELECT t.id, t.status, t."imageId", ${treeNumberSql()} AS number FROM "EventTree" t
       WHERE t.event = ${EVENT} AND t."imageId" IN (SELECT DISTINCT "targetId" FROM h)
     )
     SELECT h.id AS "placementId", h."cosmeticId", h."targetId" AS "imageId", i.url AS "imageUrl",
-      n.number AS "treeNumber", h.status <> 'approved' AS removed
+      n.id AS "treeId", n.status AS "treeStatus", n.number AS "treeNumber",
+      h.status <> 'approved' AS removed
     FROM h
-    -- A tree is PG (treeImagePasses); one rated anything else since keeps its row but not its picture.
-    LEFT JOIN "Image" i ON i.id = h."targetId" AND i."nsfwLevel" = 1
+    LEFT JOIN "Image" i ON i.id = h."targetId"
     LEFT JOIN n ON n."imageId" = h."targetId"
     ORDER BY h."createdAt" DESC, h.id DESC
   `;
+  // The same rule the line drops a moderated tree by; a tree that fails keeps its rows, not its picture.
+  const shown = new Map<number, boolean>();
+  for (const imageId of new Set(rows.map((r) => r.imageId)))
+    shown.set(imageId, await treeImagePasses(imageId));
+  return rows.map((r) =>
+    shown.get(r.imageId) && ['line', 'full', 'shipped'].includes(r.treeStatus ?? '')
+      ? r
+      : { ...r, imageUrl: null }
+  );
 }
 
 /**

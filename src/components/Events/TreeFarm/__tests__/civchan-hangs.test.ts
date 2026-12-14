@@ -4,13 +4,15 @@ import {
   STICKER_HIGHLIGHT_PARAM,
   stickerHighlightRequested,
 } from '~/components/Placement/queue-routes';
-import { groupCivchanHangs } from '../TreeFarmCivchanHangs';
+import { civchanTreeTarget, groupCivchanHangs } from '../TreeFarmCivchanHangs';
 
-const hang = (placementId: number, imageId: number, removed = false) => ({
+const hang = (placementId: number, imageId: number, removed = false, treeStatus = 'line') => ({
   placementId,
   cosmeticId: 1,
   imageId,
-  imageUrl: 'u',
+  imageUrl: 'u' as string | null,
+  treeId: imageId + 1,
+  treeStatus,
   treeNumber: 7,
   removed,
 });
@@ -22,6 +24,31 @@ describe('groupCivchanHangs', () => {
       [20, 2, [5, 3]],
       [10, 2, [2]],
     ]);
+  });
+});
+
+describe('civchanTreeTarget', () => {
+  // A line tree is a draft post: its image page 404s for a player, so it must never get an image link.
+  it('sends a line tree to its place on the event page and a shipped one to its image page', () => {
+    const [line] = groupCivchanHangs([hang(5, 20)]);
+    expect(civchanTreeTarget(line)).toEqual({ kind: 'line', anchor: 'tree-farm-tree-21' });
+    const [full] = groupCivchanHangs([hang(5, 20, false, 'full')]);
+    expect(civchanTreeTarget(full)).toEqual({ kind: 'line', anchor: 'tree-farm-tree-21' });
+    const [shipped] = groupCivchanHangs([
+      hang(5, 20, false, 'shipped'),
+      hang(4, 20, true, 'shipped'),
+    ]);
+    expect(civchanTreeTarget(shipped)).toEqual({
+      kind: 'image',
+      href: '/images/20?stickers=1&placements=5',
+    });
+  });
+
+  it('gives no target to a tree whose hangs are all gone, or whose picture the server withheld', () => {
+    expect(civchanTreeTarget(groupCivchanHangs([hang(5, 20, true)])[0])).toBeNull();
+    expect(
+      civchanTreeTarget(groupCivchanHangs([{ ...hang(5, 20), imageUrl: null }])[0])
+    ).toBeNull();
   });
 });
 
