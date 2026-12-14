@@ -1,6 +1,6 @@
 import { Loader, Text, UnstyledButton } from '@mantine/core';
 import clsx from 'clsx';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { Popover } from '~/components/MantineOverlays';
 import { NextLink } from '~/components/NextLink/NextLink';
@@ -58,6 +58,9 @@ export function groupCivchanHangs(hangs: CivchanHang[]): CivchanHangTree[] {
   return [...trees.values()];
 }
 
+/** How long a tree reached from the list keeps its ornaments ringed. */
+const RING_MS = 8000;
+
 /** "I hung N of your M today", opening the list of where each went. */
 export function TreeFarmCivchanHangs({
   label,
@@ -73,6 +76,11 @@ export function TreeFarmCivchanHangs({
   // Held here, not in the list: the ring outlives the popover closing on the way to the tree.
   const [ringed, setRinged] = useState<number[]>([]);
   useStickerHighlight(ringed);
+  useEffect(() => {
+    if (!ringed.length) return;
+    const timer = setTimeout(() => setRinged([]), RING_MS);
+    return () => clearTimeout(timer);
+  }, [ringed]);
   return (
     <Popover
       opened={opened}
@@ -100,9 +108,13 @@ export function TreeFarmCivchanHangs({
             onGoToLineTree={(anchor, ids) => {
               setRinged(ids);
               setOpened(false);
-              document
-                .getElementById(anchor)
-                ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              // The line on screen can be older than the list: a tree that moved on is not there.
+              (
+                document.getElementById(anchor) ?? document.getElementById('the-line')
+              )?.scrollIntoView({
+                behavior: 'smooth',
+                block: 'center',
+              });
             }}
           />
         )}
@@ -124,6 +136,12 @@ function CivchanHangList({
   const { data, isLoading, isError } = trpc.treeFarm.getMyCivchanHangs.useQuery(undefined, {
     staleTime: 0,
   });
+  // The N comes from getMine, which her ticks do not refresh; a list that disagrees re-reads it.
+  const utils = trpc.useUtils();
+  const listed = data?.length;
+  useEffect(() => {
+    if (listed !== undefined && listed !== total) void utils.treeFarm.getMine.invalidate();
+  }, [listed, total, utils]);
   if (isLoading) return <Loader size="sm" className="mx-auto block" />;
   if (isError)
     return <Text size="sm">I couldn&apos;t load where I hung them. Try again soon.</Text>;

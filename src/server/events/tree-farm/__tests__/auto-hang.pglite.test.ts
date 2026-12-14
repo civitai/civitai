@@ -186,6 +186,7 @@ beforeEach(async () => {
   w.$transaction.mockImplementation(((fn: never, opts: never) =>
     h.prisma.$transaction(fn, opts)) as never);
   w.image.findFirst.mockImplementation(((a: never) => h.prisma.image.findFirst(a)) as never);
+  w.image.findMany.mockImplementation(((a: never) => h.prisma.image.findMany(a)) as never);
   w.placementSuspension.findUnique.mockImplementation(((a: never) =>
     h.prisma.placementSuspension.findUnique(a)) as never);
   w.keyValue.findUnique.mockImplementation(((a: never) =>
@@ -738,6 +739,22 @@ describe('the hung-today list', () => {
     expect(list.every((hang) => hang.imageUrl !== null)).toBe(true);
     const order = list.map((hang) => hang.placementId);
     expect(order).toEqual([...order].sort((a, b) => b - a));
+
+    // Shipped, but its post not yet published: its image page would 404, so no picture or link yet.
+    await h.pg.exec(
+      `UPDATE "EventTree" SET status = 'shipped', slot = NULL, "shippedAt" = now() WHERE "imageId" = ${tree}`
+    );
+    const shipping = await getMyCivchanHangsToday(1);
+    expect(shipping.map((hang) => [hang.treeStatus, hang.imageUrl])).toEqual(
+      list.map(() => ['shipping', null])
+    );
+    await h.pg.exec(
+      `UPDATE "Post" SET "publishedAt" = now() - interval '1 minute' WHERE id = ${tree}`
+    );
+    const shipped = await getMyCivchanHangsToday(1);
+    expect(shipped.map((hang) => [hang.treeStatus, hang.imageUrl])).toEqual(
+      list.map(() => ['shipped', 'tree-art'])
+    );
 
     // Pulled for moderation since: every row stays, so the count still agrees, but not its picture.
     await h.pg.exec(`UPDATE "Image" SET "tosViolation" = true WHERE id = ${tree}`);
