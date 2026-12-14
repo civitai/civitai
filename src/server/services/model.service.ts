@@ -1,4 +1,5 @@
 import { getLockedVersionIds } from '~/server/services/weights-lock.service';
+import { moveOwnerStatements } from '~/server/services/content-owner';
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
 import {
   MINOR_FLAG_SNAPSHOT_KEY,
@@ -417,6 +418,7 @@ import {
   updateModelVersionNsfwLevels,
 } from '~/server/services/nsfwLevels.service';
 import {
+  descriptionImagesMovingWith,
   linkModelDescriptionImages,
   linkModelDescriptionInTx,
   prepareModelDescriptionSave,
@@ -1168,8 +1170,11 @@ export const getModelsRaw = async ({
 
   if (allowDerivatives !== undefined)
     AND.push(Prisma.sql`m."allowDerivatives" = ${allowDerivatives}`);
+  // Same rule as allowsDifferentLicenseOnMerges: the term means nothing while merges are off.
   if (allowDifferentLicense !== undefined)
-    AND.push(Prisma.sql`m."allowDifferentLicense" = ${allowDifferentLicense}`);
+    AND.push(
+      Prisma.sql`(m."allowDifferentLicense" AND m."allowDerivatives") = ${allowDifferentLicense}`
+    );
   if (allowNoCredit !== undefined) AND.push(Prisma.sql`m."allowNoCredit" = ${allowNoCredit}`);
 
   if (!!ids?.length) AND.push(Prisma.sql`mm."modelId" IN (${Prisma.join(ids, ',')})`);
@@ -1898,7 +1903,10 @@ export const getModels = async <TSelect extends Prisma.ModelSelect>({
     AND.push({ allowCommercialUse: { hasSome: allowCommercialUse } });
   }
   if (allowDerivatives !== undefined) AND.push({ allowDerivatives });
-  if (allowDifferentLicense !== undefined) AND.push({ allowDifferentLicense });
+  if (allowDifferentLicense !== undefined) {
+    const differentOnMerges = { allowDifferentLicense: true, allowDerivatives: true };
+    AND.push(allowDifferentLicense ? differentOnMerges : { NOT: differentOnMerges });
+  }
   if (allowNoCredit !== undefined) AND.push({ allowNoCredit });
 
   if (query) {
@@ -9580,7 +9588,10 @@ export async function transferModelOwnership({
         AND "userId" = ANY(${sourceUserIds}::int[])
       `
     : [];
-  const affectedImageIds = affectedImages.map((i) => i.id);
+  const affectedImageIds = [
+    ...affectedImages.map((i) => i.id),
+    ...(await descriptionImagesMovingWith(modelIds)),
+  ];
 
   // A model becomes official by arriving at the official account — which is how every mirrored
   // model gets there, since `model.upsert` makes the caller the owner and the transfer follows.
@@ -9643,16 +9654,11 @@ export async function transferModelOwnership({
       where: { modelId: { in: modelIds } },
       data: { userId: targetUserId },
     }),
-    dbWrite.$executeRaw`
-      UPDATE "Post"
-      SET "userId" = ${targetUserId}
-      WHERE id = ANY(${affectedPostIds}::int[])
-    `,
-    dbWrite.$executeRaw`
-      UPDATE "Image"
-      SET "userId" = ${targetUserId}
-      WHERE id = ANY(${affectedImageIds}::int[])
-    `,
+    ...moveOwnerStatements(dbWrite, {
+      postIds: affectedPostIds,
+      imageIds: affectedImageIds,
+      userId: targetUserId,
+    }),
     // DELETED, not moved: ownerId records who spent an allowance, so moving it charges the recipient
     // for a pricing they never made. Leaving it is worse — the key is the entity alone, so the row is
     // both unreleasable (owner mismatch) and un-insertable, letting the recipient re-price that version

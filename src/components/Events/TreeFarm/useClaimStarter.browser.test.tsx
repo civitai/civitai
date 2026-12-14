@@ -12,14 +12,16 @@ const answer = (path: string): unknown => {
   if (path === 'treeFarm.getMine')
     return { starterCosmeticId: null, ornaments: [], readyToday: 0, nextResetAt: null };
   if (path === 'user.getCosmetics') return { sticker: [] };
+  if (path === 'treeFarm.getReadyCount') return 0;
   return undefined;
 };
 const reads = (path: string) => sent.filter((p) => p === path).length;
 
-// The two reads a claim must refresh, mounted as the event page mounts them.
+// The reads a claim must refresh, mounted as the event page and the site strip mount them.
 function ClaimStarter() {
   trpc.treeFarm.getMine.useQuery();
   trpc.user.getCosmetics.useQuery();
+  trpc.treeFarm.getReadyCount.useQuery();
   const { claim } = useClaimStarter();
   return (
     <button type="button" onClick={() => claim(1)}>
@@ -29,7 +31,7 @@ function ClaimStarter() {
 }
 
 describe('claiming a starter', () => {
-  test("re-reads the owned cosmetics as well as the event's list", async () => {
+  test("re-reads the owned cosmetics, the event's list and the strip's ready count", async () => {
     renderWithProviders(
       <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
         <ClaimStarter />
@@ -38,11 +40,13 @@ describe('claiming a starter', () => {
     );
     await expect.poll(() => reads('user.getCosmetics')).toBe(1);
     await expect.poll(() => reads('treeFarm.getMine')).toBe(1);
+    await expect.poll(() => reads('treeFarm.getReadyCount')).toBe(1);
 
     await page.getByRole('button', { name: 'Keep' }).click();
 
     await expect.poll(() => reads('treeFarm.claimStarter')).toBe(1);
     await expect.poll(() => reads('treeFarm.getMine')).toBe(2);
     await expect.poll(() => reads('user.getCosmetics')).toBe(2);
+    await expect.poll(() => reads('treeFarm.getReadyCount')).toBe(2);
   });
 });

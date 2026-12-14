@@ -60,27 +60,36 @@ func TestServeVisibilityHostCheck(t *testing.T) {
 		cap     int
 		blocked BlockedBy
 		reason  string // "" : the check passed (the next statement's error)
+		owner   bool   // Deps.ServeOwnerView
 	}{
-		{"no row, signed out", nil, 0, 1, nil, "remix-visibility-host-not-visible"},
-		{"no row, signed in", nil, 1201, 0, clean, "remix-visibility-host-not-visible"},
-		{"visible, signed out, within PG", hostRow(1, "Scanned", nil), 0, 1, nil, ""},
-		{"visible, signed in, no cap, XXX", hostRow(16, "Scanned", nil), 1201, 0, clean, ""},
-		{"above the cap", hostRow(4, "Scanned", nil), 0, 1, nil, "remix-visibility-host-not-visible"},
-		{"mixed rating reaching above the cap", hostRow(3, "Scanned", nil), 1201, 1, clean, "remix-visibility-host-not-visible"},
-		{"mixed rating within the cap", hostRow(3, "Scanned", nil), 1201, 3, clean, ""},
-		{"unrated under a cap", hostRow(0, "Scanned", nil), 0, 1, nil, "remix-visibility-host-not-visible"},
-		{"a blockedFor", hostRow(1, "Scanned", "tos"), 1201, 0, clean, "remix-visibility-host-not-visible"},
-		{"a Blocked scan", hostRow(1, "Blocked", nil), 0, 0, nil, "remix-visibility-host-not-visible"},
-		{"the owner blocked the viewer", hostRow(1, "Scanned", nil), 1201, 0, stubBlockedBy{ids: []int{5, 610}, ok: true}, "remix-visibility-host-not-visible"},
-		{"another user blocked the viewer", hostRow(1, "Scanned", nil), 1201, 0, stubBlockedBy{ids: []int{5}, ok: true}, ""},
-		{"blocked-by list not cached", hostRow(1, "Scanned", nil), 1201, 0, notCached, "remix-visibility-prefs-miss"},
-		{"no blocked-by reader", hostRow(1, "Scanned", nil), 1201, 0, nil, "remix-visibility-prefs-miss"},
-		{"blocked-by list unreadable", hostRow(1, "Scanned", nil), 1201, 0, stubBlockedBy{err: errors.New("redis down")}, "remix-visibility-prefs-unread"},
-		{"the owner", hostRow(1, "Scanned", nil), 610, 0, notCached, "remix-visibility-owner"},
+		{"no row, signed out", nil, 0, 1, nil, "remix-visibility-host-not-visible", false},
+		{"no row, signed in", nil, 1201, 0, clean, "remix-visibility-host-not-visible", false},
+		{"visible, signed out, within PG", hostRow(1, "Scanned", nil), 0, 1, nil, "", false},
+		{"visible, signed in, no cap, XXX", hostRow(16, "Scanned", nil), 1201, 0, clean, "", false},
+		{"above the cap", hostRow(4, "Scanned", nil), 0, 1, nil, "remix-visibility-host-not-visible", false},
+		{"mixed rating reaching above the cap", hostRow(3, "Scanned", nil), 1201, 1, clean, "remix-visibility-host-not-visible", false},
+		{"mixed rating within the cap", hostRow(3, "Scanned", nil), 1201, 3, clean, "", false},
+		{"unrated under a cap", hostRow(0, "Scanned", nil), 0, 1, nil, "remix-visibility-host-not-visible", false},
+		{"a blockedFor", hostRow(1, "Scanned", "tos"), 1201, 0, clean, "remix-visibility-host-not-visible", false},
+		{"a Blocked scan", hostRow(1, "Blocked", nil), 0, 0, nil, "remix-visibility-host-not-visible", false},
+		{"the owner blocked the viewer", hostRow(1, "Scanned", nil), 1201, 0, stubBlockedBy{ids: []int{5, 610}, ok: true}, "remix-visibility-host-not-visible", false},
+		{"another user blocked the viewer", hostRow(1, "Scanned", nil), 1201, 0, stubBlockedBy{ids: []int{5}, ok: true}, "", false},
+		{"blocked-by list not cached", hostRow(1, "Scanned", nil), 1201, 0, notCached, "remix-visibility-prefs-miss", false},
+		{"no blocked-by reader", hostRow(1, "Scanned", nil), 1201, 0, nil, "remix-visibility-prefs-miss", false},
+		{"blocked-by list unreadable", hostRow(1, "Scanned", nil), 1201, 0, stubBlockedBy{err: errors.New("redis down")}, "remix-visibility-prefs-unread", false},
+		{"the owner", hostRow(1, "Scanned", nil), 610, 0, notCached, "remix-visibility-owner", false},
+		// With the owner's view on: the owner passes whatever the domain's cap and with no blocked-by list
+		// (canViewImageMedia's own-image rule; amIBlockedByUser is not asked), but not over a block marker.
+		{"the owner, served", hostRow(1, "Scanned", nil), 610, 0, notCached, "", true},
+		{"the owner, above the cap", hostRow(16, "Scanned", nil), 610, 1, nil, "", true},
+		{"the owner, unrated under a cap", hostRow(0, "Scanned", nil), 610, 1, nil, "", true},
+		{"the owner, a blockedFor", hostRow(1, "Scanned", "tos"), 610, 0, clean, "remix-visibility-owner-blocked-host", true},
+		{"the owner, a Blocked scan", hostRow(1, "Blocked", nil), 610, 0, clean, "remix-visibility-owner-blocked-host", true},
+		{"another viewer, the owner's view on", hostRow(4, "Scanned", nil), 1201, 1, clean, "remix-visibility-host-not-visible", true},
 	} {
 		var args []any
 		db := hostCheckDB(c.row, &args)
-		d := &Deps{Replica: db, Primary: db, Hosts: &hydrate.PackedReader{Redis: testkit.NewRedis()}, BlockedBy: c.blocked}
+		d := &Deps{Replica: db, Primary: db, Hosts: &hydrate.PackedReader{Redis: testkit.NewRedis()}, BlockedBy: c.blocked, ServeOwnerView: c.owner}
 		_, err := ServeVisibility(context.Background(), d, VisibilityRequest{
 			Input: VisibilityInput{ImageID: hostCheckID}, Level: 31, ViewerID: c.viewer, Cap: c.cap,
 		})

@@ -22,6 +22,7 @@ const DRAFT_ON_RESTRICTED = 4; // unpublished, in a managed collection
 const DRAFT_ON_PLAIN = 5;
 const POST_ON_MISSING_VERSION = 6; // its version row is gone
 const POST_ON_MISSING_MODEL = 7; // its version's model row is gone
+const POST_REMOVED = 8; // removed for a ToS violation
 
 beforeAll(async () => {
   h = await startPglitePrisma(`
@@ -35,7 +36,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, nsfw boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL DEFAULT 1,
       title text, detail text, "modelVersionId" int, "userId" int NOT NULL,
       "publishedAt" timestamp(3), availability text NOT NULL DEFAULT 'Public',
-      "collectionId" int REFERENCES "Collection"(id)
+      "collectionId" int REFERENCES "Collection"(id), "tosViolation" boolean NOT NULL DEFAULT false
     );
     INSERT INTO "Collection" VALUES (1);
     INSERT INTO "CollectionContributor" VALUES (1, ${MANAGER}, ARRAY['MANAGE']);
@@ -51,6 +52,8 @@ beforeAll(async () => {
     INSERT INTO "Post" (id, "modelVersionId", "userId", "publishedAt") VALUES
       (${POST_ON_MISSING_VERSION}, 999, ${AUTHOR}, now() - interval '1 day'),
       (${POST_ON_MISSING_MODEL}, 301, ${AUTHOR}, now() - interval '1 day');
+    INSERT INTO "Post" (id, "userId", "publishedAt", "tosViolation") VALUES
+      (${POST_REMOVED}, ${AUTHOR}, now() - interval '1 day', true);
   `);
 });
 
@@ -123,5 +126,20 @@ describe.each(Object.entries(readers))('a post read by id (%s)', (_name, read) =
   ])('control: a post %s is found for a stranger and anonymously', async (_l, id) => {
     expect(await read(id, { id: STRANGER })).toBe(true);
     expect(await read(id, undefined)).toBe(true);
+  });
+});
+
+// `getPostDetail` refuses a ToS-removed post to all but its owner and moderators from this column, so
+// the statement must select it (the row rule itself ignores it). Runs in the unit tier, unlike the
+// DB-gated parity suite.
+describe("the Kysely detail row's tosViolation", () => {
+  it('is read from the post', async () => {
+    const row = (id: number) =>
+      getPostDetailRow(
+        pgliteKysely(() => h.pg),
+        { id, viewer: undefined, now: new Date() }
+      );
+    expect((await row(POST_REMOVED))?.tosViolation).toBe(true);
+    expect((await row(POST_WITHOUT_MODEL))?.tosViolation).toBe(false);
   });
 });

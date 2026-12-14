@@ -13,8 +13,8 @@ import {
 import { env } from '~/env/server';
 import { isDevDatabasePreview, isPreviewApiAllowed } from './preview-access';
 import { isPageRenderAuthContext } from './page-render-auth-context';
-import { readRequestBearerToken } from './request-bearer-token';
-import { getSessionFromBearerToken } from './bearer-token';
+import { readRequestBearerCredential } from './request-bearer-token';
+import { authenticateRequestBearer } from './api-key-auth-throttle';
 import { recordPersonalApiKeyAuthentication } from './api-key-client-signals';
 import { applySessionScope, type SessionScope } from './session-scope';
 import { refuseModerationAccountSession } from './moderation-account';
@@ -107,22 +107,26 @@ async function previewGatedSession(req: AuthRequest, session: Session | null) {
 async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Session | null> {
   if (req.context?.session) return req.context.session as Session | null;
 
-  const token = readRequestBearerToken(req);
+  const credential = readRequestBearerCredential(req);
+  const token = credential.token;
 
   if (!req.context) req.context = {};
   if (token) {
     if (!req.context?.session) {
-      const result = await getSessionFromBearerToken(token);
+      // Through the failed-key throttle: a throttled source's key is not looked up (enforce), and an
+      // unknown key is counted against its source (api-key-auth-throttle.ts).
+      const result = await authenticateRequestBearer(req, token);
       // The session can reach page props, so it carries the scope as a number. Scope checks must read
       // the bigint `req.context.tokenScope`: a bitwise op on the number is 32-bit and drops bits 31-32.
       req.context.session = result && { ...result, tokenScope: Number(result.tokenScope) };
       if (result && 'tokenScope' in result) {
         req.context.tokenScope = result.tokenScope;
         req.context.buzzLimit = (result as any).buzzLimit ?? null;
+        req.context.buzzLimitSource = (result as any).buzzLimitSource ?? null;
         req.context.apiKeyId = (result as any).apiKeyId ?? null;
         req.context.apiKeyType = (result as any).apiKeyType ?? null;
         req.context.subject = (result as any).subject ?? null;
-        recordPersonalApiKeyAuthentication(req, result);
+        recordPersonalApiKeyAuthentication(req, result, credential);
       }
     }
     return req.context.session as Session | null;

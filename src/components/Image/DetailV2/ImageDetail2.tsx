@@ -575,8 +575,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
       {!text && !withStoryline && narrowStage && takesHats(image) && (
         <HatTurfDetailControls imageId={image.id} large />
       )}
-      {/* Off the reaction row on a phone: beside the reactions it squeezed their counts. */}
-      {!text && !withStoryline && narrowStage && (
+      {/* Off the reaction row on a phone: beside the reactions it squeezed their counts. Not on a
+          song: a sticker can't be placed on one yet. */}
+      {!text && !withStoryline && narrowStage && !isSong && (
         <ReactionSettingsProvider settings={{ buttonStyling: pillStyling(36) }}>
           <StickerPlacementBar imageId={image.id} imageNsfwLevel={image.nsfwLevel} />
         </ReactionSettingsProvider>
@@ -897,7 +898,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           >
                             <ImageDetailReactions image={image} />
                             {/* On a phone it is in the bottom bar. */}
-                            {!narrowStage && (
+                            {!narrowStage && !isSong && (
                               <StickerPlacementBar
                                 imageId={image.id}
                                 imageNsfwLevel={image.nsfwLevel}

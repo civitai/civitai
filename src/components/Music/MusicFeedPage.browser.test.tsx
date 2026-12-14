@@ -1,4 +1,5 @@
 import '@mantine/core/styles.layer.css';
+import '~/styles/globals.css';
 import Router from 'next/router';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
@@ -85,11 +86,13 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
     filterType,
     listItem,
     songListName,
+    emptyState,
   }: {
     filters: { types?: string[]; tags?: number[]; period?: string; baseModels?: string[] };
     filterType?: string;
     listItem?: unknown;
     songListName?: string;
+    emptyState?: React.ReactNode;
   }) => (
     <div
       data-testid="feed"
@@ -100,7 +103,9 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
       data-tags={filters.tags?.join(',') ?? ''}
       data-view={listItem ? 'list' : 'card'}
       data-list-name={songListName}
-    />
+    >
+      <div data-testid="feed-empty">{emptyState}</div>
+    </div>
   ),
 }));
 // The landing sections' songs, read by id through the image feed.
@@ -147,6 +152,8 @@ vi.mock('~/components/Filters/useSortAvailability', () => ({
 import { MusicFeedPage } from '~/components/Music/MusicFeedPage';
 import { RecentlyPlayedTracking } from '~/components/Music/RecentlyPlayedTracking';
 import { FiltersProvider, getInitialLocalStorageValues } from '~/providers/FiltersProvider';
+import { useGenerationGraphStore } from '~/store/generation-graph.store';
+import { useGenerationPanelStore } from '~/store/generation-panel.store';
 import { useMusicPlayerStore } from '~/store/music-player.store';
 import { SEARCH_POLICY_MESSAGE } from '~/shared/constants/search-refusal.constants';
 
@@ -207,9 +214,12 @@ describe('the /music page', () => {
     expect(getInitialLocalStorageValues({ isRed: false }).music.types).toEqual(['audio']);
   });
 
-  test('shows the title, the genre chips and the audio feed named "All music"', async () => {
+  test('names the page for screen readers only, then the genre chips and the audio feed named "All music"', async () => {
     await render();
-    await expect.element(page.getByRole('heading', { name: 'Music', level: 1 })).toBeVisible();
+    const heading = page.getByRole('heading', { name: 'Music', level: 1 });
+    await expect.element(heading).toBeInTheDocument();
+    // Named for screen readers, drawn as nothing.
+    expect(heading.element().getBoundingClientRect().height).toBeLessThanOrEqual(1);
     await expect.element(chip('Pop')).toBeInTheDocument();
     await expect.element(page.getByRole('heading', { name: 'All music' })).toBeVisible();
     await expect.element(page.getByTestId('feed')).toHaveAttribute('data-types', 'audio');
@@ -335,6 +345,39 @@ describe('the genre chips', () => {
     await expect.element(chip('Synthwave')).toHaveAttribute('data-active', 'true');
     await expect.element(page.getByTestId('feed')).toHaveAttribute('data-list-name', 'Synthwave');
     await expect.element(page.getByTestId('feed')).toHaveAttribute('data-tags', '29');
+  });
+
+  test('an empty genre asks for a song in it and opens the music generator', async () => {
+    Router.query = { tags: '29' };
+    await render();
+    const empty = page.getByTestId('feed-empty');
+    await expect
+      .element(
+        empty.getByText(
+          'Be the first to make one. A song shows up here once its genre is Synthwave.'
+        )
+      )
+      .toBeVisible();
+    await expect.element(empty.getByText('No Synthwave songs in this period')).toBeVisible();
+    await empty.getByRole('button', { name: 'Generate music' }).click();
+    expect(useGenerationPanelStore.getState().opened).toBe(true);
+    expect(useGenerationGraphStore.getState().data).toMatchObject({
+      params: { workflow: 'txt2music' },
+    });
+  });
+
+  test('over all time, an empty genre says it has no songs yet', async () => {
+    Router.query = { tags: '29' };
+    localStorage.setItem('music-filters', JSON.stringify({ period: 'AllTime' }));
+    await render();
+    await expect
+      .element(page.getByTestId('feed-empty').getByText('No Synthwave songs yet'))
+      .toBeVisible();
+  });
+
+  test("All music keeps the feed's own empty state", async () => {
+    await render();
+    await expect.element(page.getByTestId('feed-empty')).toBeEmptyDOMElement();
   });
 
   test('a ?tags= link that is not a genre lights no chip and can still be cleared', async () => {

@@ -13,6 +13,7 @@ import {
 import { DATASET_TOO_LARGE_MESSAGE } from '$lib/submit-limits';
 import { textCheckCookie, throwTextCheckHttpError } from '$lib/server/text-check';
 import { datasetRatingFor } from '$lib/server/dataset-rating';
+import { parseSubmitRating } from '$lib/dataset-rating';
 import { isKohyaAllowed } from '$lib/server/flipt';
 import { FILES_PROCESSING_CODE, FilesProcessingError } from '$lib/files-processing';
 
@@ -49,9 +50,9 @@ async function submit({ locals, request }: Parameters<RequestHandler>[0]) {
     'Training is unavailable right now — no orchestrator token.'
   );
 
-  let body: { runs?: TrainingRunInput[] } | null = null;
+  let body: { runs?: TrainingRunInput[]; rating?: unknown } | null = null;
   try {
-    body = (await request.json()) as { runs?: TrainingRunInput[] } | null;
+    body = (await request.json()) as { runs?: TrainingRunInput[]; rating?: unknown } | null;
   } catch (err) {
     // Over BODY_SIZE_LIMIT the server errors the body, and an empty batch would be the wrong reason.
     if ((err as { status?: number } | null)?.status === 413) error(413, DATASET_TOO_LARGE_MESSAGE);
@@ -70,7 +71,8 @@ async function submit({ locals, request }: Parameters<RequestHandler>[0]) {
       locals.user.id,
       textCheckCookie(locals, request),
       await datasetRatingFor(locals.user),
-      await isKohyaAllowed(locals)
+      await isKohyaAllowed(locals),
+      parseSubmitRating(body?.rating)
     );
   } catch (err) {
     if (err instanceof TrainingBatchValidationError) error(400, err.message);

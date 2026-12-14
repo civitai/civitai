@@ -73,7 +73,9 @@ Parameters:
   - `login` — not supported yet for a user who is already signed in: you get `error=login_required`
     (OIDC Core §3.1.2.1). A signed-out user signs in as usual
   - `consent` — show the consent screen even if the user approved your app before
-  - `select_account` — open the account picker, so the user can choose which Civitai account to use
+  - `select_account` — let the user choose which Civitai account to use. The consent screen's account
+    picker is shown even when the user approved your app before, and the code is issued for the account
+    the user picked
 
 The user will see a consent screen listing the requested permissions. If they approve, they'll be redirected to your `redirect_uri` with an authorization code.
 
@@ -516,6 +518,8 @@ Hitting `/api/v1/me` with a Bearer token returns the user's identity plus token-
 - For OAuth-issued tokens, `id` is the `clientId` — stable across access-token refresh rotations, so spend tracking persists when the access token rotates.
 
 `buzzLimit` is `null` (or omitted) when the user has not configured a limit on this token. Otherwise it's an array of budgets that cap how much buzz this token may spend in the orchestrator.
+
+For an OAuth access token whose app has no Buzz limit set, Civitai can apply a default daily limit: the user's plan limit for apps (one sliding one-day budget). Where it applies, `buzzLimit` returns that default rather than `null`. This is being rolled out gradually, so an app that needs a predictable limit should ask the user to set one. A user can set a lower limit for an app in Connected apps; a block's daily budget above the plan limit is stored as the plan limit.
 
 ## Buzz spend limits — `BuzzBudget[]`
 

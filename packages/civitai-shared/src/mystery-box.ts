@@ -55,7 +55,8 @@ export const isForTeam = (cosmeticTeam: string | undefined, team: string | undef
 
 /**
  * A box listing that sells several boxes for one charge (`CosmeticShopItem.meta.pack`). The first box
- * of each pack draws only from `guaranteedTierIds` while any of them has something left for its holder.
+ * of each pack draws only from `guaranteedTierIds` while any of them has something left for its holder,
+ * then from the rarest tier left (`packGuaranteeTierIds`).
  */
 export type BoxPackTerms = { size: number; guaranteedTierIds: number[] };
 

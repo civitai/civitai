@@ -694,12 +694,23 @@ export const storedKeySql = (column: string) =>
 
 const key = (column: string) => sql.raw(storedKeySql(column));
 
-/** In no post, used nowhere in `IMAGE_USES` (or without a relation) and its stored object not shop artwork. */
-export function imageNotUsed() {
+/**
+ * In no post, used nowhere in `IMAGE_USES` (or without a relation) and its stored object not shop
+ * artwork. A connection `exceptConnections` names (its entity types and ids) is not a use.
+ */
+export function imageNotUsed(exceptConnections?: {
+  entityTypes: readonly string[];
+  entityIds: number[];
+}) {
   const id = sql.ref('Image.id');
   const uses = [...Object.values(IMAGE_USES), ...Object.values(IMAGE_USES_WITHOUT_RELATION)].map(
     ([table, column]) =>
-      sql`NOT EXISTS (SELECT 1 FROM ${sql.table(table)} u WHERE u.${sql.id(column)} = ${id})`
+      sql`NOT EXISTS (SELECT 1 FROM ${sql.table(table)} u WHERE u.${sql.id(column)} = ${id}${
+        table === IMAGE_USES.connections[0] && exceptConnections
+          ? sql` AND NOT (u."entityType" = ANY(${[...exceptConnections.entityTypes]}::text[])
+              AND u."entityId" = ANY(${exceptConnections.entityIds}::int[]))`
+          : sql``
+      })`
   );
   // A stored "Image".url is the bare key, so its first key is the one.
   const imageKey = key('"Image".url');

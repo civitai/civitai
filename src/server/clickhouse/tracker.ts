@@ -1253,6 +1253,27 @@ export class Tracker {
     );
   }
 
+  /** Civchan's hangs, refusals and the switches that steer her (tree-farm/auto-hang.service.ts). */
+  public treeFarmAutoHang(
+    rows: {
+      tick: string;
+      userId: number;
+      cosmeticId: number;
+      kind: 'hang' | 'refused' | 'toggle';
+      code: string;
+      treeId: number;
+      placementId: number;
+    }[]
+  ) {
+    if (!rows.length) return Promise.resolve();
+    const ts = new Date();
+    return this.trackMany(
+      'treeFarmAutoHangEvents',
+      rows.map((row) => ({ ...row, ts })),
+      { skipActorMeta: true }
+    );
+  }
+
   public collectionAiReviewMany(rows: Parameters<Tracker['collectionAiReview']>[0][]) {
     const createdAt = new Date();
     return this.trackMany(

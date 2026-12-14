@@ -37,6 +37,9 @@ var idCredentialReasonsWant = []string{
 	"bearer-key-cache-shape",
 	"bearer-last-used",
 	"bearer-last-used-busy",
+	"v1-models-block-oauth-dev",
+	"v1-models-block-oauth-app",
+	"v1-models-block-oauth-read",
 }
 
 // A block JWT on a public `[id]` request (FEED_GO_V1_BEARER_AUTH on): the route ends in
@@ -170,10 +173,14 @@ func TestHandBackOffHandsBackModelIDOriginReasonsWithACredential(t *testing.T) {
 	}
 }
 
-// The reason sets, as literals: only `[id]`, exactly these reasons.
+// The reason sets, as literals: `[id]`, image.getInfinite and image.getGenerationData, exactly these
+// reasons.
 func TestNodeOwnedReasonsLedger(t *testing.T) {
-	if len(nodeOwnedReasons) != 1 || !slices.Equal(nodeOwnedReasons[EndpointV1ModelsID], idCredentialReasonsWant) {
-		t.Errorf("nodeOwnedReasons = %v, want only %s: %v", nodeOwnedReasons, EndpointV1ModelsID, idCredentialReasonsWant)
+	if len(nodeOwnedReasons) != 3 || !slices.Equal(nodeOwnedReasons[EndpointV1ModelsID], idCredentialReasonsWant) ||
+		!slices.Equal(nodeOwnedReasons[EndpointInfinite], []string{"infinite-oauth-audit"}) ||
+		!slices.Equal(nodeOwnedReasons[EndpointGenerationData], []string{"generation-data-oauth-audit"}) {
+		t.Errorf("nodeOwnedReasons = %v, want %s: %v, %s: [infinite-oauth-audit] and %s: [generation-data-oauth-audit]",
+			nodeOwnedReasons, EndpointV1ModelsID, idCredentialReasonsWant, EndpointInfinite, EndpointGenerationData)
 	}
 	if len(nodeOwnedCredentialedReasons) != 1 || !slices.Equal(nodeOwnedCredentialedReasons[EndpointV1ModelsID], idCredentialedReasonsWant) {
 		t.Errorf("nodeOwnedCredentialedReasons = %v, want only %s: %v", nodeOwnedCredentialedReasons, EndpointV1ModelsID, idCredentialedReasonsWant)

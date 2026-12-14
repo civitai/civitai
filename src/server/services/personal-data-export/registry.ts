@@ -150,6 +150,9 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   EventTurfSticker: { subject: ['userId'] },
   EventTurfFlagSticker: { subject: ['userId'] },
   EventTurfStock: { subject: ['userId'] },
+  EventTreeMember: { subject: ['userId'] },
+  // A private tree's planter; line trees have no sponsor.
+  EventTree: { subject: ['sponsorId'] },
   CreatorScoreGrant: { subject: ['userId'] },
   UserCreatorMilestone: { subject: ['userId'] },
   UserCosmeticShopItemResale: { subject: ['userId'] },
@@ -222,6 +225,7 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   GenerationSizePreset: { subject: ['userId'] },
   WildcardSet: { subject: ['ownerUserId'] },
   Model3D: { subject: ['userId'], staff: ['deletedBy'] },
+  QuantShare: { subject: ['userId'], staff: ['removedBy'] },
   Model3DEngagement: { subject: ['userId'] },
   Model3DReview: { subject: ['userId'] },
   Model3DMetric: { subject: ['userId'] },

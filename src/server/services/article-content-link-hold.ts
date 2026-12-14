@@ -245,33 +245,3 @@ export async function writeContentLinkHold(
       `;
   return written > 0;
 }
-
-/** Adds `urls` to the article's deferred urls, keeping what its hold already holds. */
-export async function deferContentUrls({
-  articleId,
-  content,
-  urls,
-  editorId,
-  now,
-}: {
-  articleId: number;
-  content: string;
-  urls: string[];
-  editorId: number;
-  now: Date;
-}) {
-  const previous = await getContentLinkHold(dbWrite, articleId);
-  return writeContentLinkHold(dbWrite, {
-    articleId,
-    content,
-    hold: nextContentLinkHold(
-      previous,
-      {
-        refused: previous?.refused ?? [],
-        deferred: [...new Set([...(previous?.deferred ?? []), ...urls])],
-        editorId,
-      },
-      now
-    ),
-  });
-}

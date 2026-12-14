@@ -1,8 +1,8 @@
 import { Button, Center, Loader, Title } from '@mantine/core';
+import { IconMusic, IconSparkles } from '@tabler/icons-react';
 import { useMemo, type ReactNode } from 'react';
 import clsx from 'clsx';
-import { SortFilter } from '~/components/Filters/SortFilter';
-import { MediaFiltersDropdown } from '~/components/Image/Filters/MediaFiltersDropdown';
+import { FeedControlsAnchor } from '~/components/Landing/FeedControlsDock';
 import { useImageFilters, useImageQueryParams } from '~/components/Image/image.utils';
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
 import { IsClient } from '~/components/IsClient/IsClient';
@@ -18,7 +18,9 @@ import {
   useSongsInOrder,
 } from '~/components/Music/MusicLandingSections';
 import { SongListProviders } from '~/components/Music/FeedSongList';
+import { MusicFeedFilters } from '~/components/Music/MusicFeedFilters';
 import { MusicSpotlight } from '~/components/Music/MusicSpotlight';
+import { openMusicGenerator } from '~/components/Music/open-music-generator';
 import { SongCard } from '~/components/Music/SongCard';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { SemanticSearchError } from '~/components/SemanticSearch/SemanticSearchError';
@@ -34,7 +36,7 @@ import {
 import { TagChipRow } from '~/components/Tags/TagChipRow';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { SONG_GENRES } from '~/shared/constants/song-genres';
-import { MediaType } from '~/shared/utils/prisma/enums';
+import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 
 const ALL_MUSIC = 'All music';
@@ -91,12 +93,7 @@ export function MusicFeedPage() {
         <MasonryContainer columnWidth={MUSIC_FEED_COLUMN_WIDTH}>
           {/* Pencil `JzhET` (1440) and `hiEzh` (390): sections 48px apart, 22px on a phone. */}
           <div className="flex flex-col gap-[22px] sm:gap-12">
-            <Title
-              order={1}
-              className={clsx('text-4xl font-extrabold sm:text-5xl sm:font-bold', songTextBright)}
-            >
-              Music
-            </Title>
+            <h1 className="sr-only">Music</h1>
             {searchText ? (
               <IsClient>
                 <SongSearchResults
@@ -153,11 +150,10 @@ function AllMusicSection({
           {listName}
         </Title>
         {/* Pencil `ZYWeT`: one row, also on a phone. */}
-        <div className="flex flex-nowrap items-center gap-2">
+        <FeedControlsAnchor className="flex flex-nowrap items-center gap-2">
           <SongViewToggle value={view} onChange={onViewChange} />
-          <SortFilter type="music" />
-          <MediaFiltersDropdown filterType="music" hideMediaTypes isFeed />
-        </div>
+          <MusicFeedFilters />
+        </FeedControlsAnchor>
       </div>
       <IsClient>
         <ImagesInfinite
@@ -165,10 +161,31 @@ function AllMusicSection({
           filters={{ ...filters, types: [MediaType.audio] }}
           listItem={view === 'list' ? SONG_ROWS : undefined}
           songListName={listName}
+          emptyState={
+            listName !== ALL_MUSIC ? (
+              <EmptyGenre genre={listName} allTime={filters.period === MetricTimeframe.AllTime} />
+            ) : undefined
+          }
           showEof
         />
       </IsClient>
     </section>
+  );
+}
+
+// A shorter period can empty a genre that has older songs, so only all time says "yet".
+function EmptyGenre({ genre, allTime }: { genre: string; allTime: boolean }) {
+  return (
+    <NoContent
+      py="lg"
+      icon={<IconMusic size={80} />}
+      title={allTime ? `No ${genre} songs yet` : `No ${genre} songs in this period`}
+      message={`Be the first to make one. A song shows up here once its genre is ${genre}.`}
+    >
+      <Button radius="xl" leftSection={<IconSparkles size={16} />} onClick={openMusicGenerator}>
+        Generate music
+      </Button>
+    </NoContent>
   );
 }
 

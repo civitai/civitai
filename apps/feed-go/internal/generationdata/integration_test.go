@@ -65,14 +65,14 @@ func TestIntegrationFieldsVisibilityAndFaces(t *testing.T) {
 	if got := plain(t, f.tools); got != `[{"notes":null,"tool":{"id":5320013,"name":"Gimp","icon":"gimp.png","domain":"gimp.example","priority":1}},{"notes":"final pass","tool":{"id":5320012,"name":"Photoshop","icon":"ps.png","domain":null,"priority":2}},{"notes":null,"tool":{"id":5320011,"name":"Krita","icon":null,"domain":"krita.example","priority":null}}]` {
 		t.Errorf("tools %s", got)
 	}
-	m, err := readMeta(f, false)
+	m, err := readMeta(f, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := plain(t, m.value); got != `{"2":"y","10":"x","prompt":"p","cfgScale":7,"steps":20,"ControlNet 0":"canny"}` {
 		t.Errorf("meta %s", got)
 	}
-	out, err := answer(f, m, nil)
+	out, err := answer(5320901, f, m, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,5 +113,42 @@ func TestIntegrationFieldsVisibilityAndFaces(t *testing.T) {
 	}
 	if got := plain(t, names); got != `["Glow .com","Smooth","Plain","Glow .com"]` {
 		t.Errorf("served names %s", got)
+	}
+}
+
+// managesPostCollection's statement (ManagesPostCollectionSQL, through collectionManager) against a real
+// Postgres: true only for a contributor holding MANAGE on the collection of a post that belongs to the
+// image's owner; a VIEW-only contributor, another owner's post and a post with no collection are false.
+func TestIntegrationCollectionManager(t *testing.T) {
+	pool := integtest.Postgres(t)
+	integtest.Exec(t, pool, `
+		DELETE FROM "CollectionContributor" WHERE "collectionId" BETWEEN 5320000 AND 5320999;
+		DELETE FROM "Post" WHERE id BETWEEN 5320710 AND 5320719;
+		DELETE FROM "Collection" WHERE id BETWEEN 5320000 AND 5320999;
+		INSERT INTO "Collection" (id, "userId") VALUES (5320401, 5320821);
+		INSERT INTO "Post" (id, "userId", "collectionId") VALUES
+		  (5320711, 5320801, 5320401), (5320712, 5320802, 5320401), (5320713, 5320801, NULL);
+		INSERT INTO "CollectionContributor" ("userId", "collectionId", permissions) VALUES
+		  (5320811, 5320401, ARRAY['ADD', 'MANAGE']::"CollectionContributorPermission"[]),
+		  (5320812, 5320401, ARRAY['VIEW', 'ADD']::"CollectionContributorPermission"[]);
+	`)
+	ctx := integtest.Ctx(t)
+	post := func(id int) *int { return &id }
+	for _, c := range []struct {
+		name          string
+		postID, owner int
+		viewer        int
+		want          bool
+	}{
+		{"a manager of the owner's post's collection", 5320711, 5320801, 5320811, true},
+		{"a VIEW and ADD contributor", 5320711, 5320801, 5320812, false},
+		{"a manager, the post another owner's", 5320712, 5320801, 5320811, false},
+		{"a manager, the post in no collection", 5320713, 5320801, 5320811, false},
+		{"no contributor row", 5320711, 5320801, 5320813, false},
+	} {
+		got, err := collectionManager(ctx, pool, &commentv3.ImageVisibleRow{UserID: c.owner, PostID: post(c.postID)}, Request{ViewerID: c.viewer})
+		if err != nil || got != c.want {
+			t.Errorf("%s: %v, %v; want %v", c.name, got, err, c.want)
+		}
 	}
 }

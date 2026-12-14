@@ -44,11 +44,17 @@ beforeEach(async () => {
   );
 });
 
+/**
+ * When a check entered the pool. Pinned before every vote fixture below: left to the column's `CURRENT_TIMESTAMP`
+ * default it follows the real clock, and once that passes the fixtures' dates the tallies stop counting their votes.
+ */
+const HARVESTED_AT = '2026-12-13 00:00:00';
+
 async function reference(imageId: number, answer = '4') {
   await seedImage(pg, imageId, { nsfwLevel: Number(answer) });
   const row = await pg.query<{ id: number }>(
-    `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source","questionKey") VALUES ($1,'hiddenCheck',$2,'harvested',$3) RETURNING id`,
-    [imageId, answer, Q]
+    `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source","questionKey","harvestedAt") VALUES ($1,'hiddenCheck',$2,'harvested',$3,$4) RETURNING id`,
+    [imageId, answer, Q, HARVESTED_AT]
   );
   return row.rows[0].id;
 }

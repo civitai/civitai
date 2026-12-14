@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   canShowTreeImage,
-  defaultSpot,
   formatCountdown,
   formatEtaDuration,
   goalEta,
@@ -78,23 +77,6 @@ describe('canShowTreeImage', () => {
     expect(canShowTreeImage({ viewable: true, withinViewerLevel: false })).toBe(false);
     // A url outside the domain ceiling is never drawn, whatever the viewer's own level says.
     expect(canShowTreeImage({ viewable: false, withinViewerLevel: true })).toBe(false);
-  });
-});
-
-describe('defaultSpot', () => {
-  it('starts near the top and lands lower as the tree fills, never leaving the tree', () => {
-    const first = defaultSpot(0);
-    const later = defaultSpot(12);
-    expect(later.y).toBeGreaterThan(first.y);
-    for (let n = 0; n <= 25; n++) {
-      const spot = defaultSpot(n);
-      expect(spot.x).toBeGreaterThan(0.1);
-      expect(spot.x).toBeLessThan(0.9);
-      expect(spot.y).toBeLessThan(0.85);
-    }
-  });
-  it('alternates sides so neighbours do not stack', () => {
-    expect(defaultSpot(0).x).not.toBeCloseTo(defaultSpot(1).x, 2);
   });
 });
 

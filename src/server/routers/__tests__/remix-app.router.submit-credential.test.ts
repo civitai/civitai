@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { OnboardingSteps } from '~/server/common/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED } from '~/server/auth/full-user-credential';
 
 /**
  * `remixApp.submit` files user-written app code for moderator review, so it takes the App Blocks
@@ -49,8 +50,7 @@ describe('remixApp.submit credential', () => {
   it('refuses a Full personal API key before anything is parsed or filed', async () => {
     await expect(caller(fullPersonalKey).submit({} as never)).rejects.toMatchObject({
       code: 'FORBIDDEN',
-      message:
-        "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.",
+      message: APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
     });
   });
 

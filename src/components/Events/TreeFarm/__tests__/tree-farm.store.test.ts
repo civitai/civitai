@@ -25,4 +25,12 @@ describe('syncLine', () => {
     expect(state().open.has(1)).toBe(false);
     expect(state().open.has(3)).toBe(true);
   });
+
+  it('keeps the line open when the private trees on the same page sync', () => {
+    syncLine([{ imageId: 10, status: 'line' }]);
+    syncLine([{ imageId: 20, status: 'line' }], 'private');
+    expect([...state().open].sort((a, b) => a - b)).toEqual([10, 20]);
+    syncLine([], 'private');
+    expect([...state().open]).toEqual([10]);
+  });
 });

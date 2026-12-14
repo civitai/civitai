@@ -5,7 +5,10 @@ import type { CasesDb } from '../cases.db';
 import { casesPglite } from './cases-pglite.harness';
 
 vi.mock('../../redis', () => ({ getSysRedis: () => ({}) }));
-const { fileIntakeCase, IntakeRefusedError, addBusinessDays } = await import('../intake');
+const { fileIntakeCase, IntakeRefusedError, addBusinessDays, RELATED_SCAN_LIMIT } = await import(
+  '../intake'
+);
+const { importBatch, undoImport } = await import('../backlog-import');
 
 const def = (
   key = 'dmca-notice',
@@ -96,6 +99,121 @@ describe('fileIntakeCase', () => {
     expect((await pg.query('SELECT count(*)::int AS n FROM case_record')).rows[0]).toEqual({
       n: 0,
     });
+  });
+});
+
+describe('possible duplicate', () => {
+  const file = (over: Partial<Parameters<typeof fileIntakeCase>[0]> = {}) =>
+    fileIntakeCase({ definition: def(), versionId, values, ...over }, { db });
+  const related = async (ref: string) =>
+    (
+      await pg.query<{ related: string | null; event: { related?: string } }>(
+        `SELECT r.public_ref AS related, e.data AS event FROM case_record c
+         LEFT JOIN case_record r ON r.id = c.related_case_id
+         JOIN case_event e ON e.case_id = c.id WHERE c.public_ref = $1`,
+        [ref]
+      )
+    ).rows[0];
+
+  it('links a case to the newest one from the same address about the same item', async () => {
+    await file({ receivedAt: new Date('2026-11-01T00:00:00Z') });
+    const newer = await file({ receivedAt: new Date('2026-11-02T00:00:00Z') });
+    const out = await file({
+      values: { ...values, email: 'A@Example.com', urls: ['https://civitai.com/images/7'] },
+    });
+    expect(await related(out.publicRef)).toEqual({
+      related: newer.publicRef,
+      event: expect.objectContaining({ related: newer.publicRef }),
+    });
+  });
+
+  it('does not link the same address on another item, or a test case', async () => {
+    await file({ values: { ...values, urls: ['https://civitai.com/images/8'] } });
+    await file({ isTest: true });
+    const out = await file();
+    const row = await related(out.publicRef);
+    expect(row.related).toBeNull();
+    expect(row.event).not.toHaveProperty('related');
+  });
+
+  it('does not link another address on the same item', async () => {
+    await file({ values: { ...values, email: 'b@example.com' } });
+    expect((await related((await file()).publicRef)).related).toBeNull();
+  });
+
+  it('reads only the newest RELATED_SCAN_LIMIT rows, and the newest match still wins', async () => {
+    await file({ receivedAt: new Date('2026-01-01T00:00:00Z') });
+    const newest = await file({ receivedAt: new Date('2026-11-30T00:00:00Z') });
+    // Other submitters' cases about the same item, between the two matches.
+    await pg.query(
+      `WITH c AS (
+         INSERT INTO case_record (public_ref, process_key, state, source, received_at, submitter)
+         SELECT 'TD-26-N' || g, 'dmca-notice', 'received', 'import',
+                timestamptz '2026-06-01' + g * interval '1 minute', jsonb_build_object('email', 'o' || g || '@example.com')
+         FROM generate_series(1, $1) g RETURNING id)
+       INSERT INTO case_target (case_id, url, entity_type, entity_id)
+       SELECT id, 'https://civitai.com/images/7', 'Image', 7 FROM c`,
+      [RELATED_SCAN_LIMIT]
+    );
+    // Probes are test cases, so they never become a match themselves.
+    const probe = async () => (await related((await file({ isTest: true })).publicRef)).related;
+    expect(await probe()).toBe(newest.publicRef);
+    await pg.query('UPDATE case_record SET is_test = true WHERE public_ref = $1', [
+      newest.publicRef,
+    ]);
+    // The only remaining match is past the cap.
+    expect(await probe()).toBeNull();
+  });
+
+  it('links an imported notice to a form case, and a form case to an import', async () => {
+    const formed = await file({ receivedAt: new Date('2026-11-01T00:00:00Z') });
+    const batch = {
+      batchId: 'dup-test',
+      processKey: 'dmca-notice',
+      expected: { T1: 1 },
+      cases: [
+        {
+          receivedAt: '2026-11-03T00:00:00Z',
+          state: 'Actioned',
+          submitter: { email: 'A@EXAMPLE.com' },
+          targets: [
+            {
+              key: 1,
+              url: 'https://civitai.com/images/7',
+              entityType: 'Image',
+              entityId: 7,
+              state: 'Removed' as const,
+            },
+          ],
+          notices: [
+            {
+              target: 1,
+              noticeId: 'T1',
+              recipientRole: 'uploader' as const,
+              to: 'up@example.test',
+              subject: 'S',
+              body: 'B',
+            },
+          ],
+        },
+      ],
+    };
+    await importBatch(batch, { actorId: 1, db });
+    const imported = (
+      await pg.query<{ public_ref: string }>(
+        "SELECT public_ref FROM case_record WHERE source = 'import'"
+      )
+    ).rows[0].public_ref;
+    expect(await related(imported)).toEqual({
+      related: formed.publicRef,
+      event: expect.objectContaining({ related: formed.publicRef }),
+    });
+    const out = await file({ values: { ...values, email: ' a@example.com ' } });
+    expect((await related(out.publicRef)).related).toBe(imported);
+
+    await undoImport('dup-test', { actorId: 1, db });
+    expect((await related(out.publicRef)).related).toBeNull();
+    expect((await related(imported)).related).toBeNull();
   });
 });
 

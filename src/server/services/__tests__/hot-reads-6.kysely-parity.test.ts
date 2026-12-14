@@ -225,6 +225,9 @@ describe.skipIf(!parityUrl)('hot reads 6: Kysely returns exactly what Prisma ret
         (${P_MV_GONE}, false, 2, 'Version gone', NULL, ${MV_GONE}, ${VIEWER},
           '2020-01-05 00:00:00.000', 'EarlyAccess', NULL)
     `);
+    // One post removed for a ToS violation, so each twin's `tosViolation` reads a value its default
+    // cannot equal.
+    await exec(`UPDATE ${t('Post')} SET "tosViolation" = true WHERE id = ${P_MV_GONE}`);
     await exec(`
       INSERT INTO ${t('Tag')} (id, name, "isCategory") VALUES
         (${T_ONE}, 'one', false), (${T_CATEGORY}, 'category', true)
@@ -456,6 +459,7 @@ describe.skipIf(!parityUrl)('hot reads 6: Kysely returns exactly what Prisma ret
         user: OWNER,
         publishedAt: new Date('2020-01-01T00:00:00.123Z'),
         availability: 'Public',
+        tosViolation: false,
         tags: [
           { tag: { id: T_ONE, name: 'one', isCategory: false } },
           { tag: { id: T_CATEGORY, name: 'category', isCategory: true } },
@@ -477,6 +481,12 @@ describe.skipIf(!parityUrl)('hot reads 6: Kysely returns exactly what Prisma ret
       expect(unpublishedVersion?.modelVersionId).toBe(MV_POI);
       expect(unpublishedVersion?.modelVersion).toBeNull();
       expect(unpublishedVersion?.availability).toBe('Private');
+      const removed = await readPostDetailViaKysely(kysely, {
+        id: P_MV_GONE,
+        viewer: undefined,
+        now: new Date(),
+      });
+      expect(removed?.tosViolation).toBe(true);
     });
   });
 

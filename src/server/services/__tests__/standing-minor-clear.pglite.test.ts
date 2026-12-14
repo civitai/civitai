@@ -1,6 +1,10 @@
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { standingMinorClearSql } from '@civitai/shared/minor-review-activity';
+import {
+  minorFlagHeldOnLiftSql,
+  ownerSelfFlagHeldSql,
+  standingMinorClearSql,
+} from '@civitai/shared/minor-review-activity';
 
 // PR #12002: only a moderator's ruling counts; a later kept ruling or the owner's own flag ends it.
 
@@ -14,6 +18,8 @@ beforeAll(async () => {
   await db.exec(`
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
       activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL);
+    CREATE TABLE "Image" (id int PRIMARY KEY, minor boolean NOT NULL);
+    INSERT INTO "Image" VALUES (${IMAGE}, TRUE);
   `);
 });
 
@@ -93,5 +99,50 @@ describe('a standing not-a-minor ruling', () => {
     await log('minor:true', 10);
     await log('clearMinor', 5);
     expect(await stands()).toBe(true);
+  });
+});
+
+// Decision: a same-timestamp release does not end a hold, failing closed like the standing clear
+// above (civitai/civitai#12225). "createdAt" keeps milliseconds, so an owner's flag and a release can
+// tie; no writer logs both in one transaction, so none relies on the release winning. Keep it `>`.
+describe('a held minor flag against a release with the same timestamp', () => {
+  async function held() {
+    const { rows } = await db.query<{ owner: boolean; lift: boolean }>(
+      `SELECT ${ownerSelfFlagHeldSql('i')} AS owner, ${minorFlagHeldOnLiftSql('i')} AS lift
+       FROM "Image" i WHERE i.id = $1`,
+      [IMAGE]
+    );
+    return rows[0];
+  }
+  async function logAt(activity: string, at: string, details: object | null = null) {
+    await db.query(
+      `INSERT INTO "ModActivity" ("entityType", "entityId", activity, details, "createdAt")
+       VALUES ('image', $1, $2, $3, $4)`,
+      [IMAGE, activity, details, at]
+    );
+  }
+  const AT = '2026-01-01T00:00:00Z';
+  const LATER = '2026-01-01T00:00:01Z';
+
+  it.each([
+    ['the minor queue clear', 'clearMinor', null],
+    ["a moderator's own unflag", 'minor:false', null],
+  ])("keeps the owner's flag held at %s", async (_, release, details) => {
+    await logAt('minor:true', AT, { by: 'owner' });
+    await logAt(release, AT, details);
+    expect(await held()).toEqual({ owner: true, lift: true });
+  });
+
+  it("keeps a moderator's kept ruling held on a lift", async () => {
+    await logAt('minorQueueAccept', AT, { minor: true });
+    await logAt('clearMinor', AT);
+    expect(await held()).toEqual({ owner: false, lift: true });
+  });
+
+  it('releases both once the release is strictly later (control)', async () => {
+    await logAt('minor:true', AT, { by: 'owner' });
+    await logAt('minorQueueAccept', AT, { minor: true });
+    await logAt('clearMinor', LATER);
+    expect(await held()).toEqual({ owner: false, lift: false });
   });
 });

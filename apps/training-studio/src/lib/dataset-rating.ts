@@ -49,3 +49,32 @@ export type DatasetRatingCount =
       /** The upload rating (X-NSFW-Level) by blob id, which counted the `unrated` images. */
       levels: Record<string, string>;
     };
+
+/** Shown while nothing is rating the dataset's unrated images for now. */
+export const RATING_PAUSED_NOTE =
+  'Rating is paused for now, so images not rated yet are counted from their upload rating. You can still train.';
+/** Shown when Review starts without waiting for every image to be rated. */
+export const UPLOAD_RATING_NOTE = 'Images not rated yet are counted from their upload rating.';
+
+/** Where Review's rating stood when Start was pressed. */
+export const SUBMIT_RATING_STATES = ['off', 'rating', 'paused', 'stalled', 'rated'] as const;
+export type SubmitRatingState = (typeof SUBMIT_RATING_STATES)[number];
+
+/** Sent with a submit for the log only: whether "Start now" skipped the wait for rating, and how many
+ *  images were not rated yet when Start was pressed. Never changes what the submit does. */
+export interface SubmitRating {
+  state: SubmitRatingState;
+  startNow: boolean;
+  unrated: number;
+}
+
+/** A submit's `rating` field, or undefined when it is missing or malformed. */
+export function parseSubmitRating(value: unknown): SubmitRating | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { state, startNow, unrated } = value as Record<string, unknown>;
+  if (!SUBMIT_RATING_STATES.includes(state as SubmitRatingState)) return undefined;
+  if (typeof startNow !== 'boolean') return undefined;
+  if (typeof unrated !== 'number' || !Number.isSafeInteger(unrated) || unrated < 0)
+    return undefined;
+  return { state: state as SubmitRatingState, startNow, unrated };
+}

@@ -837,9 +837,7 @@ function CancelOrDeleteWorkflow({
   };
 
   const handleCancel = () => {
-    cancelMutation.mutateAsync({ workflowId }).then(() => {
-      setCancelling(true);
-    });
+    cancelMutation.mutate({ workflowId }, { onSuccess: () => setCancelling(true) });
   };
 
   useEffect(() => {

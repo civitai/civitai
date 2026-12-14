@@ -712,8 +712,8 @@ func TestServeV1ImagesGolden(t *testing.T) {
 		})
 	}
 	// Positive control: each arm was reached, the no-store arm on every fixture that names it.
-	if served < 25 || handed != 4 || fellBack < 5 || noStore != len(goldenV1NoStore) {
-		t.Fatalf("served %d, handed back %d, fell back %d, no-store %d; want >= 25, 4, >= 5, %d", served, handed, fellBack, noStore, len(goldenV1NoStore))
+	if served < 25 || handed != 5 || fellBack < 5 || noStore != len(goldenV1NoStore) {
+		t.Fatalf("served %d, handed back %d, fell back %d, no-store %d; want >= 25, 5, >= 5, %d", served, handed, fellBack, noStore, len(goldenV1NoStore))
 	}
 }
 

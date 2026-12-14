@@ -1,11 +1,10 @@
 import { initTRPC, TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
+import type { StaffOwnerVerb } from '~/server/services/blocks/staff-act-as.service';
 import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
 import {
-  clampRequestBrowsingLevels,
-  requestDomainBrowsingLevelCap,
+  applyDomainBrowsingLevels,
   type RequestBrowsingLevels,
-  stripBlockedForNonModerator,
 } from '~/server/utils/browsing-level';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
@@ -172,9 +171,24 @@ const t = initTRPC
 
 export const { router, middleware, createCallerFactory } = t;
 
-/** Refuses an impersonated session. Put it ahead of a rate limit so a refusal is not counted. */
-export const rejectImpersonation = (message: string) =>
-  t.middleware(({ ctx, next }) => {
+/**
+ * Put it ahead of a rate limit so a refusal is not counted. With `staffOwnerVerb`, an audited staff
+ * act-as owner action passes.
+ */
+export const rejectImpersonation = (message: string, staffOwnerVerb?: StaffOwnerVerb) =>
+  t.middleware(async ({ ctx, next, getRawInput }) => {
+    if (staffOwnerVerb !== undefined && ctx.impersonatedBy != null && ctx.user) {
+      const { admitStaffOwnerAction } = await import(
+        '~/server/services/blocks/staff-act-as.service'
+      );
+      await admitStaffOwnerAction(
+        { ...ctx, user: ctx.user },
+        staffOwnerVerb,
+        await getRawInput(),
+        message
+      );
+      return next();
+    }
     assertNotImpersonating(ctx, message);
     return next();
   });
@@ -245,10 +259,7 @@ const applyDomainFeature = t.middleware(async (options) => {
   // v11: `rawInput` became the async `getRawInput()`.
   const input = ((await options.getRawInput()) ?? {}) as RequestBrowsingLevels;
 
-  stripBlockedForNonModerator(input, ctx.user?.isModerator);
-  const maxAllowed = requestDomainBrowsingLevelCap(ctx);
-
-  if (maxAllowed !== undefined) clampRequestBrowsingLevels(input, maxAllowed);
+  applyDomainBrowsingLevels(input, ctx);
 
   return next();
 });

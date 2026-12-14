@@ -89,6 +89,8 @@ export function TwCosmeticWrapper({
         ...style,
       }}
       data-event-decoration={eventDecoration?.type}
+      // A padded frame paints its background behind the card: a see-through card shows the frame.
+      data-padded-frame={padded || undefined}
       className={clsx(
         // Without a frame the wrapper only positions the decoration: the frame layout's
         // `flex: 1` on the card would override the card's own height and collapse it.

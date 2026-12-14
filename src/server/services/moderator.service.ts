@@ -104,7 +104,7 @@ type ReportModActivity = {
 
 type ImpersonateModActivity = {
   entityType: 'impersonate';
-  activity: 'on' | 'off'; // off is currently not used
+  activity: 'on' | 'off' | 'app-token' | `impersonated-owner-action:${string}`; // 'off' is written by the auth hub, not here
 };
 
 type UserModActivity = {
@@ -126,6 +126,8 @@ type UserModActivity = {
     | 'revokeTimedMute'
     | 'createSystemAccount'
     | 'mintSystemAccountApiKey'
+    // `userId` is the impersonating moderator; `details` is { apiKeyId, name }.
+    | 'mintApiKeyWhileImpersonating'
     // An admin minted, retired, unretired or re-ceilinged a per-provider download token
     // (`providerDownloadToken:<action>:<provider>`). `userId` is the asserted actor.
     | `providerDownloadToken:${string}`
@@ -266,7 +268,10 @@ type PublishRequestHoldModActivity = {
 
 type PublishRequestModActivity = {
   entityType: 'publishRequest';
-  activity: 'publishRequestAgentReviewOverride';
+  activity:
+    | 'publishRequestAgentReviewOverride'
+    | 'publishRequestFirstPartyAutoApprove'
+    | 'publishRequestFirstPartyAutoshipClaim';
 };
 
 type CommentV3ModActivity = {
@@ -289,6 +294,11 @@ type CsamReportModActivity = {
   activity: `generatorEvidence:view:${string}` | 'csamReport:clearUnconfirmedOpen';
 };
 
+type TrainingDataModActivity = {
+  entityType: 'modelVersion';
+  activity: 'trainingData:resolveRestricted';
+};
+
 type ModActivity = {
   entityId?: number | number[];
   details?: Record<string, string>;
@@ -298,6 +308,7 @@ type ModActivity = {
   | ServiceDealReviewModActivity
   | ProfanityListModActivity
   | CsamReportModActivity
+  | TrainingDataModActivity
   | ModelModActivity
   | ModelVersionModActivity
   | ImageTagModActivity
@@ -337,28 +348,26 @@ export async function trackModActivity(
   userId: number,
   input: ModActivity,
   client: Pick<typeof dbWrite, '$executeRaw'> = dbWrite
-) {
+): Promise<number> {
   if (!input.entityId) {
-    await client.$executeRaw`
+    return client.$executeRaw`
       INSERT INTO "ModActivity" ("userId", "entityType", activity, details)
       VALUES (${userId}, ${input.entityType}, ${input.activity},
         ${input.details ? JSON.stringify(input.details) : null}::jsonb)
       ON CONFLICT DO NOTHING
     `;
-    return;
   }
 
   if (input.entityId && !Array.isArray(input.entityId)) input.entityId = [input.entityId];
   if (input.details) {
-    await client.$executeRaw`
+    return client.$executeRaw`
       INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details)
       SELECT ${userId}, ${input.entityType}, ${input.activity}, UNNEST(${input.entityId}::int[]),
         ${JSON.stringify(input.details)}::jsonb
       ON CONFLICT DO NOTHING
     `;
-    return;
   }
-  await client.$executeRaw`
+  return client.$executeRaw`
     INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId")
     SELECT ${userId}, ${input.entityType}, ${input.activity}, UNNEST(${input.entityId}::int[])
     ON CONFLICT DO NOTHING

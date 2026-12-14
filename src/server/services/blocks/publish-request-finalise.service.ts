@@ -89,6 +89,8 @@ export async function finaliseOnsiteApprove(
     priorVersion?: PriorRuntime;
     /** Unset when the app had no on-site listing before this approve. */
     priorListing?: PriorListing;
+    /** Set only by the first-party auto-approve: its audit row commits with the approve. */
+    firstPartyAutoship?: { impersonatedBy: number; version: string };
   }
 ) {
   const { resolveHoldsAtApprove } = await import('./publish-request-holds.service');
@@ -128,6 +130,23 @@ export async function finaliseOnsiteApprove(
           entityType: 'publishRequest',
           activity: 'publishRequestAgentReviewOverride',
           details: { publishRequestId: input.publishRequestId, slug: input.holdDecision.slug },
+        },
+        tx
+      );
+    if (input.firstPartyAutoship)
+      await (
+        await import('~/server/services/moderator.service')
+      ).trackModActivity(
+        input.reviewerUserId,
+        {
+          entityType: 'publishRequest',
+          activity: 'publishRequestFirstPartyAutoApprove',
+          details: {
+            publishRequestId: input.publishRequestId,
+            slug: input.holdDecision.slug,
+            version: input.firstPartyAutoship.version,
+            impersonatedBy: String(input.firstPartyAutoship.impersonatedBy),
+          },
         },
         tx
       );

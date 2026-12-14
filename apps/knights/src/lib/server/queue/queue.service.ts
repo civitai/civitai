@@ -85,6 +85,8 @@ export type QueueDeps = {
   voteLimits?: VoteLimits;
   /** Whether the in-game inquisitor queue is on (`inquisitorQueue`); absent means off, so no review opens. */
   inquisitorQueue?: () => boolean | Promise<boolean>;
+  /** Whether a consensus more than one level below the image goes to the Inquisitors (`restrictDownRating`); absent means it does. */
+  restrictDownRating?: () => boolean | Promise<boolean>;
 };
 
 /** A write-back that keeps failing is handed to the Inquisitors after this many tries. */
@@ -698,6 +700,7 @@ export async function castVote(
   const now = deps.now();
   await ensureMonthPartition(db, { year: now.getUTCFullYear(), month: now.getUTCMonth() + 1 });
   const limits = await paceLimits(input, deps);
+  const restrictDownRating = (await deps.restrictDownRating?.()) ?? true;
 
   const { result, settledItemId, xp } = await db
     .transaction()
@@ -786,7 +789,10 @@ export async function castVote(
 
         if (writesBack) {
           const winner = Number(decision.value);
-          if (isBlockedLevel(winner) || isExcessiveDownRating(item.imageLevel, winner)) {
+          if (
+            isBlockedLevel(winner) ||
+            (restrictDownRating && isExcessiveDownRating(item.imageLevel, winner))
+          ) {
             await toInquisitor(
               trx,
               item.id,

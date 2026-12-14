@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { hubLoginUrl, hubLogoutUrl } from '../providers';
+import { hubLoginUrl, hubLogoutUrl, switchAccountUrl } from '../providers';
 
 const HUB = 'https://auth.civitai.com';
 
@@ -69,5 +69,14 @@ describe('hubLoginUrl', () => {
   it('does not set link when false', () => {
     const url = new URL(hubLoginUrl(HUB, { provider: 'reddit', link: false }));
     expect(url.searchParams.has('link')).toBe(false);
+  });
+});
+
+describe('switchAccountUrl', () => {
+  it('opens the hub sign-in in choose-an-account mode, returning to the caller', () => {
+    const u = new URL(switchAccountUrl('https://auth.civitai.com', 'https://civitai.com/models/1'));
+    expect(u.origin + u.pathname).toBe('https://auth.civitai.com/login');
+    expect(u.searchParams.get('prompt')).toBe('select_account');
+    expect(u.searchParams.get('returnUrl')).toBe('https://civitai.com/models/1');
   });
 });

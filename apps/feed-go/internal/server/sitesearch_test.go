@@ -344,11 +344,6 @@ func TestSearchProfanityHandsBackUnprovenTextOnTheSFWSite(t *testing.T) {
 	}
 }
 
-type searchFlag struct{ on, off bool }
-
-func (f searchFlag) On() bool  { return f.on }
-func (f searchFlag) Off() bool { return f.off }
-
 type searchRows map[string]string
 
 func (c searchRows) Get(_ context.Context, key string) *redis.StringCmd {
@@ -366,27 +361,28 @@ func TestServeSearchProfanityCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	noRow := searchRows{profanity.KeyPrefix + profanity.TypeBenign: `{"type":"ProfanityBenignWord","data":[]}`}
+	noRow := searchRows{
+		profanity.KeyPrefix + profanity.TypeBenign:  `{"type":"ProfanityBenignWord","data":[]}`,
+		profanity.KeyPrefix + profanity.TypeBlocked: `{"type":"ProfanityWord","data":[]}`,
+	}
 	for _, c := range []struct {
 		name, body, reason string // reason "": served
 		rows               searchRows
-		flag               searchFlag
 		nilChecker         bool
 		unicode            bool // FEED_GO_SEARCH_PROFANITY_UNICODE
 		verdict, why       string
 	}{
-		{name: "clean", body: `{"q":"cat"}`, rows: noRow, flag: searchFlag{off: true}, verdict: "clean"},
-		{name: "clean, multi-search", body: `{"queries":[{"indexUid":"tools_v2","q":"cat"},{"indexUid":"tools_v2","q":"dog"}]}`, rows: noRow, flag: searchFlag{off: true}, verdict: "clean"},
-		{name: "profane", body: `{"q":"ass"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, verdict: "profane"},
-		{name: "profane in one query of two", body: `{"queries":[{"indexUid":"tools_v2","q":"cat"},{"indexUid":"tools_v2","q":"ass"}]}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, verdict: "profane"},
-		{name: "non-ASCII", body: `{"q":"café"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, verdict: "unproven", why: profanity.ReasonText},
-		{name: "non-ASCII, unicode: clean", body: `{"q":"café"}`, rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "clean"},
-		{name: "full-width, unicode: profane", body: `{"q":"\uff50\uff4f\uff52\uff4e"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "profane"},
-		{name: "Unicode spaces only, unicode: no text", body: `{"q":"\u3000\u00a0"}`, rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "clean"},
-		{name: "U+FFFD, unicode: unproven", body: `{"q":"p\ufffdrn"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "unproven", why: profanity.ReasonTextInvalid},
-		{name: "lone surrogate escape, unicode: unproven", body: `{"q":"p\ud800rn"}`, reason: "search-profanity", rows: noRow, flag: searchFlag{off: true}, unicode: true, verdict: "unproven", why: profanity.ReasonTextInvalid},
-		{name: "list not cached", body: `{"q":"cat"}`, reason: "search-profanity", rows: searchRows{}, flag: searchFlag{off: true}, verdict: "unproven", why: profanity.ReasonListMiss},
-		{name: "flag unknown", body: `{"q":"cat"}`, reason: "search-profanity", rows: noRow, verdict: "unproven", why: profanity.ReasonFlag},
+		{name: "clean", body: `{"q":"cat"}`, rows: noRow, verdict: "clean"},
+		{name: "clean, multi-search", body: `{"queries":[{"indexUid":"tools_v2","q":"cat"},{"indexUid":"tools_v2","q":"dog"}]}`, rows: noRow, verdict: "clean"},
+		{name: "profane", body: `{"q":"ass"}`, reason: "search-profanity", rows: noRow, verdict: "profane"},
+		{name: "profane in one query of two", body: `{"queries":[{"indexUid":"tools_v2","q":"cat"},{"indexUid":"tools_v2","q":"ass"}]}`, reason: "search-profanity", rows: noRow, verdict: "profane"},
+		{name: "non-ASCII", body: `{"q":"café"}`, reason: "search-profanity", rows: noRow, verdict: "unproven", why: profanity.ReasonText},
+		{name: "non-ASCII, unicode: clean", body: `{"q":"café"}`, rows: noRow, unicode: true, verdict: "clean"},
+		{name: "full-width, unicode: profane", body: `{"q":"\uff50\uff4f\uff52\uff4e"}`, reason: "search-profanity", rows: noRow, unicode: true, verdict: "profane"},
+		{name: "Unicode spaces only, unicode: no text", body: `{"q":"\u3000\u00a0"}`, rows: noRow, unicode: true, verdict: "clean"},
+		{name: "U+FFFD, unicode: unproven", body: `{"q":"p\ufffdrn"}`, reason: "search-profanity", rows: noRow, unicode: true, verdict: "unproven", why: profanity.ReasonTextInvalid},
+		{name: "lone surrogate escape, unicode: unproven", body: `{"q":"p\ud800rn"}`, reason: "search-profanity", rows: noRow, unicode: true, verdict: "unproven", why: profanity.ReasonTextInvalid},
+		{name: "list not cached", body: `{"q":"cat"}`, reason: "search-profanity", rows: searchRows{}, verdict: "unproven", why: profanity.ReasonListMiss},
 		{name: "whitespace only, no checker", body: `{"q":" \t"}`, nilChecker: true, verdict: "clean"},
 		{name: "text, no checker", body: `{"q":"cat"}`, reason: "search-profanity", nilChecker: true, verdict: "unproven", why: profanity.ReasonUnconfigured},
 	} {
@@ -396,7 +392,7 @@ func TestServeSearchProfanityCheck(t *testing.T) {
 		if c.nilChecker {
 			s.SearchProfanity = nil
 		} else {
-			s.SearchProfanity = &profanity.Checker{Data: data, Redis: c.rows, Flag: c.flag, Verdicts: counts, Unicode: c.unicode}
+			s.SearchProfanity = &profanity.Checker{Data: data, Redis: c.rows, Verdicts: counts, Unicode: c.unicode}
 		}
 		r := searchRequest(searchToolsPath, c.body, nil)
 		if strings.Contains(c.body, "queries") {

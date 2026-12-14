@@ -786,6 +786,7 @@ export interface User {
   gameFrameGames?: GameFrameGame[];
   giftLinksCreated?: ModelVersionGiftLink[];
   giftRedemptions?: ModelVersionGiftRedemption[];
+  quantShares?: QuantShare[];
 }
 
 export interface CustomerSubscription {
@@ -1206,6 +1207,7 @@ export interface ModelVersion {
   monetization?: ModelVersionMonetization | null;
   metrics?: ModelVersionMetric[];
   files?: ModelFile[];
+  quantShares?: QuantShare[];
   runStrategies?: RunStrategy[];
   engagements?: ModelVersionEngagement[];
   downloads?: DownloadHistory[];
@@ -1295,6 +1297,7 @@ export interface ModelFile {
   scanRequestedAt: Date | null;
   rawScanResult: JsonValue | null;
   hashes?: ModelFileHash[];
+  quantShares?: QuantShare[];
   metadata: JsonValue | null;
   headerData: JsonValue | null;
   tensorSummary: JsonValue | null;
@@ -1302,6 +1305,26 @@ export interface ModelFile {
   dataPurged: boolean;
   replacedAt: Date | null;
   deletedAt: Date | null;
+}
+
+export interface QuantShare {
+  id: number;
+  modelVersionId: number;
+  modelVersion?: ModelVersion;
+  sourceFileId: number;
+  sourceFile?: ModelFile;
+  format: string;
+  userId: number;
+  user?: User;
+  workflowId: string;
+  blobKey: string;
+  sizeKB: number;
+  status: string;
+  expiresAt: Date | null;
+  checkedAt: Date | null;
+  createdAt: Date;
+  removedAt: Date | null;
+  removedBy: number | null;
 }
 
 export interface File {
@@ -3045,6 +3068,7 @@ export interface AppUserScopeGrant {
   revokedScopesAt: Date | null;
   buzzBudgetPerDay: number | null;
   confirmWithinLimitMaxJob: number | null;
+  publishStandingVersion: string | null;
 }
 
 export interface AppBlockUploadBatch {
@@ -3653,6 +3677,12 @@ export interface EventTree {
   id: number;
   event: string;
   status: string;
+  kind: string;
+  sponsorId: number | null;
+  inviteCode: string | null;
+  plantKey: string | null;
+  plantedAt: Date | null;
+  refundedAt: Date | null;
   recipe: string;
   band: string | null;
   workflowId: string | null;
@@ -3666,6 +3696,15 @@ export interface EventTree {
   fullAt: Date | null;
   shippedAt: Date | null;
   shipDoneAt: Date | null;
+  members?: EventTreeMember[];
+}
+
+export interface EventTreeMember {
+  treeId: number;
+  tree?: EventTree;
+  userId: number;
+  joinedAt: Date;
+  removedAt: Date | null;
 }
 
 export interface CreatorMilestone {
@@ -4834,6 +4873,16 @@ export interface ImageCdnHardDelete {
   attempts: number;
 }
 
+export interface RetractedEdgePurgeRetry {
+  id: number;
+  imageKey: string;
+  urls: string[];
+  by: string;
+  attempts: number;
+  nextAttemptAt: Date;
+  createdAt: Date;
+}
+
 export interface ShopArtworkKeyOwner {
   key: string;
   userId: number;
@@ -5199,6 +5248,7 @@ export interface Track {
   coverImage?: Image | null;
   genre: string | null;
   peaks: number[];
+  musicTags: JsonValue | null;
 }
 
 export interface ScanLabelVote {

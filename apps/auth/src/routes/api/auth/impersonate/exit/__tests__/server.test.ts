@@ -8,6 +8,8 @@ const h = vi.hoisted(() => ({
   setSessionCookie: vi.fn(),
   trackImpersonation: vi.fn(),
   invalidateUserSessions: vi.fn(),
+  invalidateImpersonationsBy: vi.fn<(moderatorId: number) => Promise<void>>(async () => undefined),
+  logToAxiom: vi.fn(),
 }));
 
 vi.mock('$lib/server/auth/session', () => ({
@@ -19,8 +21,12 @@ vi.mock('$lib/server/auth/session-producer', () => ({
 }));
 vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: h.trackImpersonation }));
 vi.mock('$lib/server/auth/registry', () => ({
-  sessions: { invalidateUserSessions: h.invalidateUserSessions },
+  sessions: {
+    invalidateUserSessions: h.invalidateUserSessions,
+    invalidateImpersonationsBy: h.invalidateImpersonationsBy,
+  },
 }));
+vi.mock('$lib/server/axiom', () => ({ logToAxiom: h.logToAxiom }));
 
 import { POST } from '../+server';
 
@@ -62,5 +68,39 @@ describe('POST /api/auth/impersonate/exit', () => {
     expect(status).toBe(410);
     expect(h.mintUserSession).not.toHaveBeenCalled();
     expect(h.invalidateUserSessions).toHaveBeenCalledWith(100);
+  });
+
+  it("ends every credential minted under the moderator's impersonations before handing back their session", async () => {
+    h.mintUserSession.mockClear();
+    h.invalidateImpersonationsBy.mockClear();
+    const order: string[] = [];
+    h.invalidateImpersonationsBy.mockImplementationOnce(async () => void order.push('cut'));
+    h.mintUserSession.mockImplementationOnce(async () => (order.push('mint'), 'mod-token'));
+    const session = { sub: '200', jti: 'j', sid: 'family-m', impersonatedBy: 100 };
+    const res = await POST({
+      cookies: {},
+      locals: { user: { id: 200 }, impersonatedBy: 100, session },
+    } as never);
+    expect(res.status).toBe(200);
+    expect(h.invalidateImpersonationsBy).toHaveBeenCalledWith(100);
+    expect(order).toEqual(['cut', 'mint']);
+  });
+
+  it('fails loudly, minting nothing, when the cut cannot be written', async () => {
+    h.mintUserSession.mockClear();
+    h.logToAxiom.mockClear();
+    h.invalidateImpersonationsBy.mockRejectedValueOnce(new Error('sys redis down'));
+    const session = { sub: '200', jti: 'j', sid: 'family-m', impersonatedBy: 100 };
+    const status = await Promise.resolve(
+      POST({ cookies: {}, locals: { user: { id: 200 }, impersonatedBy: 100, session } } as never)
+    ).then(
+      (r) => r.status,
+      (e: { status: number }) => e.status
+    );
+    expect(status).toBe(503);
+    expect(h.mintUserSession).not.toHaveBeenCalled();
+    expect(h.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error', name: 'impersonation-exit-cut-failed' })
+    );
   });
 });

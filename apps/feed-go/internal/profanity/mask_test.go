@@ -212,8 +212,7 @@ func TestCleanRefusals(t *testing.T) {
 	}
 }
 
-// Masking: on builds the rows' filter; off is reported off (Node computes no mask); an unknown flag,
-// a missing row and no tables are unproven.
+// Masking builds the rows' filter; a missing row and no tables are unproven.
 func TestMasking(t *testing.T) {
 	d, err := Shipped()
 	if err != nil {
@@ -224,25 +223,19 @@ func TestMasking(t *testing.T) {
 		KeyPrefix + TypeBlocked: `{"type":"ProfanityWord","data":[]}`,
 	}
 	now := func() time.Time { return time.Unix(1_700_000_000, 0) }
-	c := &Checker{Data: d, Redis: rows, Flag: fakeFlag{on: true}, Now: now}
-	f, off, reason := c.Masking(context.Background())
-	if f == nil || off || reason != "" {
-		t.Fatalf("on: %v %v %q", f, off, reason)
+	c := &Checker{Data: d, Redis: rows, Now: now}
+	f, reason := c.Masking(context.Background())
+	if f == nil || reason != "" {
+		t.Fatalf("masking: %v %q", f, reason)
 	}
 	if got, err := f.Clean("fuck"); err != nil || got != "****" {
-		t.Fatalf("on, no rows (the shipped lists): %q %v", got, err)
+		t.Fatalf("no managed entries (the shipped lists): %q %v", got, err)
 	}
-	if f, off, reason := (&Checker{Data: d, Redis: rows, Flag: fakeFlag{off: true}, Now: now}).Masking(context.Background()); f != nil || !off || reason != "" {
-		t.Errorf("off: %v %v %q", f, off, reason)
-	}
-	if f, off, reason := (&Checker{Data: d, Redis: rows, Flag: fakeFlag{}, Now: now}).Masking(context.Background()); f != nil || off || reason != ReasonFlag {
-		t.Errorf("unknown flag: %v %v %q", f, off, reason)
-	}
-	if f, off, reason := (&Checker{Data: d, Redis: fakeCache{}, Flag: fakeFlag{on: true}, Now: now}).Masking(context.Background()); f != nil || off || reason != ReasonListMiss {
-		t.Errorf("missing rows: %v %v %q", f, off, reason)
+	if f, reason := (&Checker{Data: d, Redis: fakeCache{}, Now: now}).Masking(context.Background()); f != nil || reason != ReasonListMiss {
+		t.Errorf("missing rows: %v %q", f, reason)
 	}
 	var nilChecker *Checker
-	if _, _, reason := nilChecker.Masking(context.Background()); reason != ReasonUnconfigured {
+	if _, reason := nilChecker.Masking(context.Background()); reason != ReasonUnconfigured {
 		t.Errorf("nil checker: %q", reason)
 	}
 }

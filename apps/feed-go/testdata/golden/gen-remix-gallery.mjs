@@ -238,6 +238,53 @@ function storylinesStatement(ids, levels, excluded) {
   return { sql, args: b.args };
 }
 
+// ---- the hidden-preferences fills (createUserCache callbacks, user-preferences.service.ts) ---------
+// A field of the viewer's hash that is missing is read by its callback's $queryRaw, as Prisma.sql
+// flattens it (`$n` placeholders, the enum value bound), then written back (`redis.packed.hSet`).
+
+const FILLS = {
+  hidden: {
+    field: 'hidden-users-5',
+    db: 'read',
+    sql: `
+        SELECT
+          ue."targetUserId" "id",
+          u."username"
+        FROM "UserEngagement" ue
+        JOIN "User" u ON u."id" = ue."targetUserId"
+        WHERE ue."userId" = $1 AND ue.type = $2::"UserEngagementType"
+        ORDER BY ue."createdAt" DESC
+      `,
+    type: 'Hide',
+  },
+  blockedBy: {
+    field: 'blocked-by-users-2',
+    db: 'write',
+    sql: `
+        SELECT
+          ue."userId" "id",
+          u."username"
+        FROM "UserEngagement" ue
+        JOIN "User" u ON u."id" = ue."userId"
+        WHERE ue."targetUserId" = $1 AND ue.type = $2::"UserEngagementType"
+      `,
+    type: 'Block',
+  },
+  blocked: {
+    field: 'blocked-users-2',
+    db: 'write',
+    sql: `
+        SELECT
+          ue."targetUserId" "id",
+          u."username"
+        FROM "UserEngagement" ue
+        JOIN "User" u ON u."id" = ue."targetUserId"
+        WHERE ue."userId" = $1 AND ue.type = $2::"UserEngagementType"
+      `,
+    type: 'Block',
+  },
+};
+
 // ---- the service's row assembly (getRemixEntrySummaries, getSparkStorylineSummaries,
 // getRemixGalleryCardSummaries) ----------------------------------------------------------------------
 
@@ -368,6 +415,65 @@ const specs = [
   },
 ];
 
+// A signed-in viewer whose hidden-preferences hash does not hold every list Node reads: each missing
+// field is read from the database by its createUserCache callback (the hidden users from the replica, the
+// block lists from the primary) and written back, and the excluded ids are built from what was read.
+// feed-go answers these only with FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS (remix-gallery-hidden-prefs-miss
+// without; remixgallery_golden_test.go holds both). `fills` are the database's rows for each missing
+// list; `extraFields` are other fields of the hash, which neither reads nor fills.
+{
+  const base = specs.find((s) => s.name === 'signed-in-blue');
+  specs.push(
+    {
+      // The hidden users missing (the block lists and an unrelated hidden-tags field cached; the hidden
+      // images field missing too, and never filled: these procedures do not read it).
+      ...base,
+      name: 'signed-in-hidden-users-miss',
+      viewer: {
+        id: 1011,
+        hidden: null,
+        blockedBy: [6, 7],
+        blocked: [8, 5],
+        fills: { hidden: [{ id: 5, username: 'user5' }, { id: 13, username: null }] },
+        extraFields: { 'hidden-tags-4': [{ id: 301, name: 'anime' }] },
+      },
+    },
+    {
+      // Both block lists missing (the hidden users cached): read from the primary, a user who blocked
+      // the viewer and one the viewer blocked both excluded.
+      ...base,
+      name: 'signed-in-block-lists-miss',
+      viewer: {
+        id: 1012,
+        hidden: [5],
+        blockedBy: null,
+        blocked: null,
+        fills: {
+          blockedBy: [{ id: 9, username: 'user9' }, { id: 6, username: 'user6' }],
+          blocked: [{ id: 8, username: null }],
+        },
+      },
+    },
+    {
+      // No hash at all: every list read, one of them empty (written back as an empty list).
+      ...base,
+      name: 'signed-in-prefs-hash-absent',
+      viewer: {
+        id: 1013,
+        hidden: null,
+        blockedBy: null,
+        blocked: null,
+        fills: {
+          hidden: [{ id: 21, username: 'user21' }],
+          blockedBy: [],
+          blocked: [{ id: 22, username: 'user22' }, { id: 21, username: 'user21' }],
+        },
+        noHash: true,
+      },
+    }
+  );
+}
+
 // The site's tRPC client adds `authed: true` to every signed-in browser's object input
 // (authedCacheBypassLink, src/utils/trpc.ts); the schema strips it. `signed-in-blue-authed` is signed-in-blue asked with
 // it, the input the Go transport's signed-in cohort sends: the same statements and the same answer.
@@ -392,8 +498,10 @@ for (const spec of specs) {
   ]);
   const hostIds = ids.filter((id) => withEntries.has(id));
   if (hostIds.length) statements.push({ name: 'entries', ...entriesStatement(hostIds, spec.level), rows: spec.entries });
+  // Each list as getCached answers it: the cached one, else the fill's rows.
+  const listOf = (k) => spec.viewer[k] ?? (spec.viewer.fills?.[k] ?? []).map((row) => row.id);
   const excluded = spec.viewer
-    ? [...new Set([...spec.viewer.hidden, ...new Set([...spec.viewer.blockedBy, ...spec.viewer.blocked])])]
+    ? [...new Set([...listOf('hidden'), ...new Set([...listOf('blockedBy'), ...listOf('blocked')])])]
     : [];
   if (spec.storylines === 'everyone' && int4.length) {
     statements.push({
@@ -416,14 +524,24 @@ for (const spec of specs) {
   let hiddenPrefs = null;
   if (spec.viewer) {
     const list = (ids) => ids.map((id) => ({ id, username: `user${id}` }));
+    const v = spec.viewer;
+    const fields = {};
+    if (!v.noHash) {
+      for (const [k, f] of Object.entries(FILLS)) if (v[k]) fields[f.field] = packMarked(list(v[k]));
+      for (const [f, value] of Object.entries(v.extraFields ?? {})) fields[f] = packMarked(value);
+    }
+    // The fills Node runs (each missing list): its statement, its pool, its rows, what it writes back.
+    const fills = Object.entries(FILLS)
+      .filter(([k]) => !v[k])
+      .map(([k, f]) => {
+        const rows = v.fills?.[k] ?? [];
+        return { list: k, field: f.field, db: f.db, sql: f.sql, args: [v.id, f.type], rows, written: { value: rows, packed: packMarked(rows) } };
+      });
     hiddenPrefs = {
-      key: `packed:user:${spec.viewer.id}:hidden-prefs`,
-      fields: {
-        'hidden-users-5': packMarked(list(spec.viewer.hidden)),
-        'blocked-by-users-2': packMarked(list(spec.viewer.blockedBy)),
-        'blocked-users-2': packMarked(list(spec.viewer.blocked)),
-      },
-      lists: { hidden: spec.viewer.hidden, blockedBy: spec.viewer.blockedBy, blocked: spec.viewer.blocked },
+      key: `packed:user:${v.id}:hidden-prefs`,
+      fields,
+      lists: { hidden: v.hidden, blockedBy: v.blockedBy, blocked: v.blocked },
+      fills,
     };
   }
   const fixture = {

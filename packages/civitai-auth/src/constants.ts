@@ -38,6 +38,15 @@ export const SYNC_PARAM = 'sync-account';
 // re-exports this file; it does not re-export first-party.ts).
 export const SPOKE_AUTHORIZE_PATH = '/api/auth/authorize';
 
+/** The one `prompt` a first-party sign-in forwards to the hub: let the user choose the account. */
+export const SELECT_ACCOUNT_PROMPT = 'select_account';
+
+/** This app's sign-in with the hub's account chooser, returning to `returnPath` (a same-origin path) after. */
+export const spokeSwitchAccountPath = (returnPath: string): string =>
+  `${SPOKE_AUTHORIZE_PATH}?returnUrl=${encodeURIComponent(
+    returnPath
+  )}&prompt=${SELECT_ACCOUNT_PROMPT}`;
+
 // The registrable domains (eTLD+1) the Civitai family owns. The single source of truth for "is this one of
 // our hosts" — the post-login redirect guard (isCivitaiOrigin) and any other family-host check reference THIS
 // list so they can't drift. `civitaic.com` is the auto-deploy PREVIEW domain (ephemeral per-PR hosts like

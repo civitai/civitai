@@ -39,9 +39,7 @@ const BASELINE: Counts = {
   'src/components/Article/ArticleShareDraftModal.tsx': 1,
   'src/components/Article/ArticleUpsertForm.tsx': 1,
   'src/components/AvatarGen/AvatarStylePicker.tsx': 1,
-  'src/components/Buzz/BuzzPurchase.tsx': 1,
-  'src/components/Buzz/BuzzPurchase/Buttons/BuzzPaddlePaymentButton.tsx': 1,
-  'src/components/Buzz/BuzzPurchase/BuzzPurchaseImproved.tsx': 2,
+  'src/components/Buzz/BuzzPurchase/BuzzPurchaseImproved.tsx': 1,
   'src/components/Buzz/BuzzTopUpCard.tsx': 1,
   'src/components/Buzz/CreatorProgramV2/CreatorProgramV2.tsx': 3,
   'src/components/Buzz/FeatureCards/FeatureCards.tsx': 1,
@@ -145,7 +143,6 @@ const BASELINE: Counts = {
   'src/pages/moderator/rewards-bonus-events.tsx': 1,
   'src/pages/services/[id]/[[...slug]].tsx': 1,
   'src/pages/user/vault.tsx': 3,
-  'src/utils/comic-image-picker.ts': 1,
   'src/components/Account/UserPaymentConfigurationCard.tsx': 1,
 };
 

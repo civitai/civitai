@@ -494,7 +494,7 @@
         </div>
         {#if !item.restricted}
           {#each reportDetailEntries(item.report.details) as [k, v] (k)}
-            <p class="mt-1 text-muted-foreground/90">
+            <p class="mt-1 wrap-anywhere text-muted-foreground/90">
               <span class="font-semibold">{formatEnum(k)}:</span>
               {v}
             </p>
@@ -541,7 +541,7 @@
         {#if !item.restricted}
           <div>
             <span class="font-semibold text-sky-400">Appeal:</span>
-            <span class="text-muted-foreground/90">{item.appeal.message}</span>
+            <span class="wrap-anywhere text-muted-foreground/90">{item.appeal.message}</span>
           </div>
         {/if}
         <div class="text-muted-foreground">
@@ -562,7 +562,7 @@
               <div class="flex flex-col gap-0.5">
                 <Badge class="w-fit bg-orange-500/15 text-orange-400">{report.reason}</Badge>
                 {#each reportDetailEntries(report.details) as [k, v] (k)}
-                  <p class="ml-1 text-muted-foreground/90">
+                  <p class="ml-1 wrap-anywhere text-muted-foreground/90">
                     <span class="font-semibold">{formatEnum(k)}:</span>
                     {v}
                   </p>

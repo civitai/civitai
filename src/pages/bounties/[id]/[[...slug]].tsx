@@ -325,7 +325,7 @@ function BountyDetailsPage({ id }: InferGetServerSidePropsType<typeof getServerS
           <Group gap={8}>
             <Text c="dimmed" size="xs">
               {isFutureDate(bounty.startsAt) ? 'Starts at' : 'Started'}:{' '}
-              {formatDate(bounty.startsAt, undefined, true)}
+              {formatDate(bounty.startsAt, 'MMM D, YYYY h:mm A')}
             </Text>
             {bounty.tags.length > 0 && (
               <>
@@ -554,11 +554,11 @@ const BountySidebar = ({ bounty }: { bounty: BountyGetById }) => {
     },
     {
       label: isFutureDate(bounty.startsAt) ? 'Starts at' : 'Started',
-      value: <Text>{formatDate(bounty.startsAt, undefined, true)}</Text>,
+      value: <Text>{formatDate(bounty.startsAt, 'MMM D, YYYY h:mm A')}</Text>,
     },
     {
       label: 'Deadline',
-      value: <Text>{formatDate(bounty.expiresAt, undefined, true)}</Text>,
+      value: <Text>{formatDate(bounty.expiresAt, 'MMM D, YYYY h:mm A')}</Text>,
     },
   ];
 

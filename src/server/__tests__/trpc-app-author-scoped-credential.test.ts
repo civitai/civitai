@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import { OnboardingSteps } from '~/server/common/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED } from '~/server/auth/full-user-credential';
 
 /**
  * A moderator on a scoped API key or an app token has no moderator rights on tRPC (#9627), and
@@ -121,8 +122,7 @@ async function callerAs(user: Record<string, unknown>, credential?: Record<strin
 const AUTHOR_REFUSAL = { code: 'FORBIDDEN', message: 'You do not have access to Apps authoring' };
 const PERSONAL_KEY_REFUSAL = {
   code: 'FORBIDDEN',
-  message:
-    "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.",
+  message: APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
 };
 const CREDENTIAL_REFUSAL = {
   code: 'FORBIDDEN',

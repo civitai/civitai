@@ -25,6 +25,10 @@ const {
       getMerchantCoins: vi.fn(),
       getFullCurrencies: vi.fn(),
       getMinimumPaymentAmount: vi.fn(),
+      // NowPayments' /estimate at $10 a unit: no fixture here comes near the outcome guard.
+      getPriceEstimate: vi.fn(async ({ amount }: { amount: number }) => ({
+        estimated_amount: amount * 10,
+      })),
     },
     mockGrantBuzzPurchase: vi.fn().mockResolvedValue('tx_123'),
     mockGetTransactionByExternalId: vi.fn().mockResolvedValue(null),

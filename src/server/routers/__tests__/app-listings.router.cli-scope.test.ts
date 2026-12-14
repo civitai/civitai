@@ -159,6 +159,7 @@ vi.mock('~/server/middleware.trpc', async () => {
 
 import { appListingsRouter } from '../app-listings.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED } from '~/server/auth/full-user-credential';
 
 function authedCtx(userId: number, isModerator = true) {
   return {
@@ -198,8 +199,7 @@ function cliCtx(userId: number, scope: bigint = CLI) {
   };
 }
 
-const PERSONAL_KEY_REFUSAL =
-  "Personal API keys can't submit or manage apps or request App Blocks access. Run `civitai login` (or use the website) and try again.";
+const PERSONAL_KEY_REFUSAL = APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED;
 
 // A third-party app's OAuth token carrying `scope`.
 function oauthCtx(userId: number, scope: bigint) {

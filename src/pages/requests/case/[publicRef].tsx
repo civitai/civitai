@@ -1,6 +1,6 @@
 import { Container, Text } from '@mantine/core';
 import Head from 'next/head';
-import { casePublicRef } from '@civitai/moderation';
+import { casePublicRef } from '@civitai/moderation/schema';
 import { Meta } from '~/components/Meta/Meta';
 import { CaseView } from '~/components/TakedownRequests/CaseView';
 import { casePageProps, stripLinkTokenScript } from '~/components/TakedownRequests/case-link-token';
