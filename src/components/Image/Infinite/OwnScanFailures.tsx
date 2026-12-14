@@ -50,7 +50,8 @@ export function ScanFailedAlert({
       radius={0}
       className={clsx(
         'absolute left-0 z-[3] max-h-[50%] w-full overflow-hidden p-2',
-        placement === 'top' ? 'top-0' : 'bottom-0'
+        // On top, the text keeps clear of the card's top-right menu.
+        placement === 'top' ? 'top-0 pr-10' : 'bottom-0'
       )}
       classNames={{ body: 'gap-1' }}
       title={
