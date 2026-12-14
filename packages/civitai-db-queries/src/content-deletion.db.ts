@@ -3,6 +3,7 @@ import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { GRACE_PRIOR_KEYS } from '@civitai/shared/account-deletion-grace';
 import { csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
+import { csamReportListsImageSql } from '@civitai/shared/held-media';
 import { isSongsOwnCover, UPLOAD_KEY_PATTERN } from './profile-picture-clear.db';
 import {
   IMAGE_REVIEW_PRECEDENCE,
@@ -727,6 +728,15 @@ export function imageNotUsed(exceptConnections?: {
     -- A taken-down listing's art, after the listing is gone: a label still points at it.
     AND NOT EXISTS (SELECT 1 FROM "ImageCdnShopTakedown" t WHERE t.url = ${imageKey})`;
 }
+
+/**
+ * The `"Image"` row is held: blocked, awaiting review, in a child-safety case or listed on a CSAM
+ * report. `Image.userId` is who answers for a held row, so an owner change leaves it where it is.
+ */
+export const imageHeld = () => sql<boolean>`("Image".ingestion::text = 'Blocked'
+  OR "Image"."needsReview" IS NOT NULL
+  OR ${childSafetyImageCase('Image')}
+  OR ${sql.raw(csamReportListsImageSql('"Image".id'))})`;
 
 /**
  * Of `imageIds`, records `ownerId`'s own that the parent no longer needs (`imageNotUsed`) as

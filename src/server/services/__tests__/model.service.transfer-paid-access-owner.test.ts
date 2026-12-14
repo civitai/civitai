@@ -470,7 +470,7 @@ describe('transferModelOwnership moves the PaidAccess owner', () => {
   });
 
   it("moves the models' description image rows with their post images", async () => {
-    // Posts, post images, then the description rows (`descriptionImagesMovingWith`).
+    // Posts, post images, then the description rows (`imagesMovingWith`).
     dbMock.dbWrite.$queryRaw
       .mockReset()
       .mockResolvedValue([])
@@ -485,7 +485,9 @@ describe('transferModelOwnership moves the PaidAccess owner', () => {
     });
 
     const imageUpdate = statementsFor('Image').find((s) => s.sql.includes('UPDATE "Image"'));
-    expect(imageUpdate?.values).toEqual([TARGET_USER_ID, [601, 701]]);
+    expect(imageUpdate?.values.slice(0, 2)).toEqual([TARGET_USER_ID, [601, 701]]);
+    // The owner write re-checks the rule against the previous owner.
+    expect((imageUpdate?.values[2] as Prisma.Sql).sql).toMatch(/"Image"\."userId" = ANY/);
   });
 
   it('does not fail a COMMITTED transfer when an invalidation throws', async () => {

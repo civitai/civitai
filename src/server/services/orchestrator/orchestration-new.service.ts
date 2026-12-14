@@ -54,6 +54,8 @@ import {
   isWorkflowAvailable,
   workflowConfigByKey,
 } from '~/shared/generation/config/workflows';
+import { audioAuditTextOf } from '~/shared/generation/audio-creative-text';
+import { WHAT_IF_CONTENT_DEFAULTS } from '~/shared/generation/whatif-content';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { resourceSchema, type ResourceData } from '~/shared/generation/values';
 import {
@@ -2035,22 +2037,16 @@ export async function generateFromGraph({
     }
   }
 
-  // Audit ACE Audio creative fields (musicDescription + lyrics). Routed through
-  // the same auditor as image/video prompts so regex + external moderation apply.
-  const musicDescription =
-    'musicDescription' in data && typeof data.musicDescription === 'string'
-      ? data.musicDescription
-      : undefined;
-  const lyrics = 'lyrics' in data && typeof data.lyrics === 'string' ? data.lyrics : undefined;
-  if ((musicDescription && musicDescription.trim()) || (lyrics && lyrics.trim())) {
+  const audioAuditText = audioAuditTextOf(data);
+  if (audioAuditText) {
     await auditPromptServer({
-      prompt: [musicDescription, lyrics].filter((v) => v && v.trim()).join('\n'),
+      prompt: audioAuditText,
       userId,
       isGreen: !!isGreen,
       isModerator,
       track,
       acknowledgedSoftBlock,
-      // Same population as the prompt audit above — the ACE Audio creative fields go through the
+      // Same population as the prompt audit above — the audio creative fields go through the
       // same auditor on the same submission, so they must carry the same label or the `generate`
       // count would undercount its own calls.
       moderationSource: clampExternalModerationSource(
@@ -2285,17 +2281,7 @@ export async function whatIfFromGraph({
   civitaiTip,
   creatorTip,
 }: WhatIfOptions) {
-  // Provide fallback for fields that don't affect cost estimation.
-  // The client excludes content fields (prompt/negativePrompt for image/video,
-  // musicDescription/lyrics for ACE audio) from whatIf queries for optimization,
-  // so we default them to pass validation when not provided.
-  const whatIfInput = {
-    prompt: 'cost-estimation',
-    negativePrompt: '',
-    musicDescription: 'cost-estimation',
-    lyrics: 'cost-estimation',
-    ...input,
-  };
+  const whatIfInput = { ...WHAT_IF_CONTENT_DEFAULTS, ...input };
   const { data, computedKeys } = validateInput(whatIfInput, externalCtx);
   await assertGraphInputsUsable(data, userId, inputGate);
   const { steps, boostRequired, hasTipEligibleResource } = await createWorkflowStepsFromGraph({

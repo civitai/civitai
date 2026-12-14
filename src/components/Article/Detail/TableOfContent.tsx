@@ -34,11 +34,17 @@ export function TableOfContent({ headings }: Props) {
 
   return (
     <ul aria-label="Table of contents" style={{ paddingLeft: 0 }}>
-      <ScrollArea style={{ height: 'min(300px, 50dvh)' }} viewportRef={viewportRef}>
+      <ScrollArea.Autosize
+        mah="max(120px, min(300px, 50dvh, var(--toc-room, 300px)))"
+        data-toc-list
+        type="auto"
+        viewportRef={viewportRef}
+        styles={{ viewport: { overscrollBehavior: 'contain' } }}
+      >
         {headings.map((heading, index) => (
           <Heading key={index} activeId={activeId} {...heading} />
         ))}
-      </ScrollArea>
+      </ScrollArea.Autosize>
     </ul>
   );
 }

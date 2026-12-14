@@ -72,8 +72,11 @@ export const SONG_STEP_TYPES: readonly string[] = ['aceStepAudio', 'miniMaxMusic
 export function readWorkflowLyrics(
   steps: readonly { $type?: string; input?: unknown; output?: unknown }[] | null | undefined
 ): string | undefined {
-  const fromAudioStep = steps
-    ?.filter((s) => s.$type && SONG_STEP_TYPES.includes(s.$type))
+  const songSteps = steps?.filter((s) => s.$type && SONG_STEP_TYPES.includes(s.$type));
+  // No lyrics input to read (Seed Audio sings from its one prompt): the song keeps the transcript of
+  // its audio as its lyrics, which is what gets scanned.
+  if (!songSteps?.length) return undefined;
+  const fromAudioStep = songSteps
     .map((s) => (s.input as { lyrics?: unknown } | null | undefined)?.lyrics)
     .find((lyrics): lyrics is string => typeof lyrics === 'string' && !!lyrics.trim());
   if (fromAudioStep) return fromAudioStep;
