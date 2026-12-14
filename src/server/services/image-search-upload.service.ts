@@ -41,7 +41,10 @@ export const SEARCH_UPLOAD_BUSY_MESSAGE =
   'Your last image is still being checked. Try again shortly.';
 export { SEARCH_UPLOAD_CAPACITY_MESSAGE };
 
-/** An upload can be searched from this long after it was prepared; the orchestrator expires the blob. */
+/**
+ * An upload can be searched from this long after it was prepared. Only our record expires then: the
+ * blob's retention is the orchestrator's, not set here.
+ */
 export const SEARCH_UPLOAD_TTL_MS = 60 * 60 * 1000;
 /** A scan with no answer by now is refused, never left pending. */
 export const SEARCH_UPLOAD_SCAN_TIMEOUT_MS = 10 * 60 * 1000;
@@ -218,7 +221,7 @@ export async function withSearchUploadSearch<T>(userId: number, run: () => Promi
 
 /**
  * Scans the uploaded consumer blob with the imageScanning step. Nothing is written to the database:
- * the upload is a cache record for an hour, and the orchestrator expires the blob. Returns at once;
+ * the upload is a cache record for an hour; the blob's retention is the orchestrator's. Returns at once;
  * the client polls {@link getSearchUploadStatus}.
  */
 export async function prepareSearchUpload({

@@ -2,6 +2,10 @@ import type { SearchUploadDropProblem } from '~/components/Search/ImageSearchUpl
 import { SEARCH_UPLOAD_MAX_BYTES } from '~/components/Search/ImageSearchUpload/search-upload.store';
 import { showWarningNotification } from '~/utils/notifications';
 
+/** Shown wherever an image is dropped or chosen to search with. */
+export const SEARCH_UPLOAD_RETENTION_NOTICE =
+  'Your image is kept for about 30 days, and longer if it’s searched again.';
+
 export const SEARCH_UPLOAD_DROP_NOTICES: Record<SearchUploadDropProblem | 'busy', string> = {
   type: 'Drop a JPEG, PNG or WebP image to search with it.',
   size: `That image is too large to search with. The limit is ${

@@ -1778,6 +1778,37 @@ describe('search by uploaded image', () => {
     );
   });
 
+  it("names the upload's level when the viewer's filters alone refused it", async () => {
+    const { page } = await run(R, PG | 2);
+    expect(page).toMatchObject({
+      refused: true,
+      uploadRefusal: { code: 'refused_upload_level', nsfwLevel: R },
+    });
+  });
+
+  it('names no level that adding to the filters would not serve', async () => {
+    const capped = await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: { browsingLevel: PG | 2, limit: 50 } as SemanticImageSearchInput,
+      user: VIEWER,
+      candidateSource: rankedSource([101]).source,
+      uploadAnchor: { nsfwLevel: R, imageUrl: IMAGE_URL },
+      domainBrowsingLevelCap: PG | 2,
+    });
+    expect(capped).toMatchObject({ refused: true });
+    expect(capped).not.toHaveProperty('uploadRefusal');
+
+    h.evalBoolean.mockReturnValue({ enabled: true });
+    const { page: clamped } = await run(R, PG | 2);
+    expect(clamped).toMatchObject({ refused: true });
+    expect(clamped).not.toHaveProperty('uploadRefusal');
+  });
+
+  it('gives no reason on a served upload', async () => {
+    const { page } = await run(R, ALL_LEVELS);
+    expect(page).not.toHaveProperty('uploadRefusal');
+  });
+
   it('serves the same upload to a viewer who may see its level', async () => {
     const { page, calls } = await run(R, ALL_LEVELS);
     expect(calls[0].filter.gate.nsfwLevels).toEqual([1, 2, 4]);

@@ -27,6 +27,7 @@ import {
   protectedProcedure,
   router,
 } from '~/server/trpc';
+import { requestDomainBrowsingLevelCap } from '~/server/utils/browsing-level';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 
 const asModeratorOnly = middleware(({ ctx, next }) => {
@@ -100,6 +101,7 @@ export const imageSearchUploadRouter = router({
           domain: getRequestBoardDomainColor(ctx.req),
           track: ctx.track,
           uploadAnchor,
+          domainBrowsingLevelCap: requestDomainBrowsingLevelCap(ctx),
         });
         if (!input.cursor) countSearchUpload('embedded');
         return { ...result, latencyMs: Date.now() - started };
