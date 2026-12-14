@@ -1,6 +1,5 @@
-import { describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type * as Trpc from '~/utils/trpc';
 import {
   OwnScanFailuresSummary,
   useOwnScanFailures,
@@ -8,48 +7,37 @@ import {
 import { MediaType } from '~/shared/utils/prisma/enums';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 
 const PINNED_IDS = [20, 19, 18, 17, 16, 15, 14, 13];
 const REST_IDS = [12, 11];
 const PINNED_CURSOR = 13;
 
-const calls = vi.hoisted(() => ({
-  first: [] as { input: Record<string, unknown>; enabled?: boolean }[],
-  rest: [] as { input: Record<string, unknown>; options: Record<string, unknown> }[],
-}));
+type PageInput = { limit?: number; cursor?: number };
+let requests: PageInput[] = [];
+beforeEach(() => {
+  requests = [];
+});
 
 // The network boundary: what the server answers for the pinned page and for the rest.
-vi.mock('~/utils/trpc', async (importOriginal) => ({
-  ...(await importOriginal<typeof Trpc>()),
-  trpc: (await import('../../../../test/trpcProxyStub')).makeTrpcProxy({
-    'image.getOwnScanFailures': {
-      useQuery: (input: Record<string, unknown>, options: { enabled?: boolean }) => {
-        calls.first.push({ input, enabled: options.enabled });
-        return {
-          data: {
-            items: [20, 19, 18, 17, 16, 15, 14, 13].map((id) => ({ id })),
-            nextCursor: 13,
-            count: 10,
-          },
-        };
-      },
-      useInfiniteQuery: (
-        input: Record<string, unknown>,
-        options: { enabled?: boolean; initialCursor?: number }
-      ) => {
-        calls.rest.push({ input, options });
-        return {
-          data: options.enabled
-            ? { pages: [{ items: [12, 11].map((id) => ({ id })), nextCursor: undefined }] }
-            : undefined,
-          hasNextPage: false,
-          isFetchingNextPage: false,
-          fetchNextPage: vi.fn(),
-        };
-      },
-    },
-  }),
-}));
+function answer(path: string, input: unknown) {
+  if (path !== 'image.getOwnScanFailures') return undefined;
+  const { cursor } = input as PageInput;
+  requests.push(input as PageInput);
+  if (cursor === undefined)
+    return { items: PINNED_IDS.map((id) => ({ id })), nextCursor: PINNED_CURSOR, count: 10 };
+  if (cursor === PINNED_CURSOR)
+    return { items: REST_IDS.map((id) => ({ id })), nextCursor: undefined };
+  return undefined;
+}
+
+const renderPinned = () =>
+  renderWithProviders(
+    // The app's global staleTime, so a remount or toggle refetches only what the app would.
+    <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
+      <Pinned />
+    </ScriptedTrpcNetwork>
+  );
 
 function Pinned() {
   const { images, count, expanded, onToggle } = useOwnScanFailures({
@@ -74,7 +62,7 @@ const shownIds = () => [...document.querySelectorAll('li')].map((li) => Number(l
 
 describe('useOwnScanFailures', () => {
   test('Show all appends the rest after the pinned page, fetched from its cursor', async () => {
-    renderWithProviders(<Pinned />);
+    renderPinned();
 
     await expect.element(page.getByText('Showing 8 of 10 uploads')).toBeVisible();
     expect(shownIds()).toEqual(PINNED_IDS);
@@ -85,18 +73,16 @@ describe('useOwnScanFailures', () => {
     expect(new Set(shownIds()).size).toBe(shownIds().length);
     await expect.element(page.getByText('Showing all 10 uploads')).toBeVisible();
 
-    const restRequests = calls.rest.filter((call) => call.options.enabled);
-    expect(restRequests.length).toBeGreaterThan(0);
-    // From the pinned cursor, so the server never runs the first page (and its count) again.
-    expect(restRequests.every((call) => call.options.initialCursor === PINNED_CURSOR)).toBe(true);
-    expect(restRequests.every((call) => call.input.cursor === undefined)).toBe(true);
-    expect(calls.first.every((call) => call.input.limit === 8 && !('cursor' in call.input))).toBe(
-      true
-    );
+    // The pinned page once without a cursor (the only request that counts), then the rest from
+    // the pinned cursor, so the server never runs the first page and its count again.
+    expect(requests.map((request) => [request.limit, request.cursor])).toEqual([
+      [8, undefined],
+      [50, PINNED_CURSOR],
+    ]);
   });
 
-  test('Show fewer goes back to the pinned page', async () => {
-    renderWithProviders(<Pinned />);
+  test('Show fewer goes back to the pinned page, and Show all again refetches nothing', async () => {
+    renderPinned();
     await page.getByRole('button', { name: 'Show all' }).click();
     await vi.waitFor(() => expect(shownIds()).toEqual([...PINNED_IDS, ...REST_IDS]));
 
@@ -104,7 +90,10 @@ describe('useOwnScanFailures', () => {
 
     await vi.waitFor(() => expect(shownIds()).toEqual(PINNED_IDS));
     await expect.element(page.getByText('Showing 8 of 10 uploads')).toBeVisible();
-    // The loaded pages stay cached; collapsing switches the rest query off rather than refetching.
-    expect(calls.rest.at(-1)?.options.enabled).toBe(false);
+
+    await page.getByRole('button', { name: 'Show all' }).click();
+    await vi.waitFor(() => expect(shownIds()).toEqual([...PINNED_IDS, ...REST_IDS]));
+    // The loaded pages stay cached across the collapse.
+    expect(requests).toHaveLength(2);
   });
 });
