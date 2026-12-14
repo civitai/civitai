@@ -571,8 +571,8 @@ describe('tree choice', () => {
     expect(await onTree(low)).toBe(2);
   });
 
-  // Justin chose spreading over stacking (hq:civchan_spread_one_paa5): a player with few ornaments
-  // helps more trees ship. Stacking fills trees faster; do not restore it without asking him.
+  // Spreading over stacking is a product decision (civitai/civitai#12505): a player with few ornaments
+  // helps more trees ship. Stacking fills trees faster; ask the event owner before restoring it.
   it("spreads one player's ornaments over trees without theirs, then stacks once every tree has one", async () => {
     await player(1, range(11));
     const [low, mid, high] = [await lineTree(1, 5), await lineTree(2, 10), await lineTree(3, 5)];
@@ -583,9 +583,28 @@ describe('tree choice', () => {
       await tick();
     }
 
-    // Her tree (fullest, mid) first, then the nearest without theirs (higher on a tie), then the last.
-    // With one on every tree she stays on her own tree, as before.
+    // Civchan's tree (fullest, mid) first, then the nearest without the player's (higher on a tie),
+    // then the last. With one of theirs on every tree, the hang goes on Civchan's tree.
     expect(await placed()).toEqual([mid, high, low, mid]);
+  });
+
+  it('keeps her tree when a spread-to tree fills', async () => {
+    await player(1, range(11));
+    await player(2, range(11));
+    const [a, b] = [await lineTree(1, 2), await lineTree(2, 19)];
+    await lineTree(3, 5);
+    await h.pg.exec(
+      `INSERT INTO "Placement" (surface, "targetType", "targetId", "ownerId", "placerId", status, amount, free, data)
+       VALUES ('sticker', 'image', ${a}, 0, 1, 'approved', 0, true,
+         '{"event": "${EVENT}", "cosmeticId": ${ORNAMENT_BASE + 10}}')`
+    );
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1, treeOrder: 'most-room' });
+
+    await tick();
+
+    // Player 1 spreads from a (emptiest) to b and fills it; player 2 still hangs on a, not on the
+    // tree nearest b.
+    expect(await placed()).toEqual([b, a]);
   });
 
   it('spreads past a tree the player hung on themself, not only her hangs', async () => {
