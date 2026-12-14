@@ -4778,9 +4778,10 @@ export const blocksRouter = router({
   /**
    * Developer-facing list: every publish request submitted by the current
    * viewer, plus every staff submit made on their behalf for an app they own
-   * (labelled by `staffSubmission`), newest first. The /apps/my-submissions page renders this.
-   * Returns the rejection reason inline so the dev sees mod feedback
-   * without a second round-trip.
+   * (labelled by `staffSubmission`), newest first. No in-repo client calls this procedure since
+   * /apps/my-submissions merged into the My apps list (it now redirects); the REST mirror
+   * `/api/v1/blocks/submissions` serves the list. Returns the rejection reason inline so the dev
+   * sees mod feedback without a second round-trip.
    */
   listMyPublishRequests: appDeveloperProcedure.use(enforceAppBlocksFlag).query(async ({ ctx }) => {
     if (!ctx.user) return [];
