@@ -238,3 +238,29 @@ func TestServeMultiBaseMergeLegsLabel(t *testing.T) {
 		t.Fatalf("served: outcomes %v legs %v, want [served] [2-3]", obs.got, obs.legs)
 	}
 }
+
+// Every way shape 5 is classed a timeout writes a line: the timeout count and the lines agree.
+func TestServeMultiBaseMergeEveryTimeoutLogs(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+	}{
+		{"statement_timeout", timeout57014},
+		{"backstop deadline", context.DeadlineExceeded},
+		{"wrapped deadline", fmt.Errorf("scan: %w", context.DeadlineExceeded)},
+	} {
+		e, obs, _ := mergeEnv([]any{c.err})
+		lines := &mergeLines{}
+		e.deps.LogMultiBaseMerge = lines.log
+		_, _ = Serve(t.Context(), e.deps, Request{Input: mergeInput("s5:99|3")})
+		timeouts := 0
+		for _, o := range obs.got {
+			if o == "timeout" {
+				timeouts++
+			}
+		}
+		if timeouts != 1 || len(lines.got) != 1 || lines.got[0].outcome != "timeout" {
+			t.Errorf("%s: %d timeout(s) observed, lines %+v; want 1 and one timeout line", c.name, timeouts, lines.got)
+		}
+	}
+}
