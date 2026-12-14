@@ -606,8 +606,7 @@ export function createSubmitCards({
       card.phase = 'sent';
       // The bundle's blockId is the app's key (`submitBundleFromExport` refuses any other).
       sent?.(receipt, prepared.manifest.blockId);
-      // The listing went in with it: its card, read now, says it is in review. With it, the route's listing notes and "Help me finish the listing"
-      // are not shown: they would say the same thing differently while the listing is in review.
+      // A sent submit's listing is in review; its card says so.
       show(
         card,
         line(submittedText(prepared.manifest, receipt?.replaced), 'status'),

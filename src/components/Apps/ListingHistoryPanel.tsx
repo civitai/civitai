@@ -67,7 +67,7 @@ import { reviewThreadDeveloperUrl } from '~/shared/utils/app-review-thread';
  *   - a submission whose LISTING WAS DELETED (a mod purge, or an expired draft another user
  *     superseded; a reject or a withdraw keeps the draft). That population has no listing and
  *     therefore no authoring page at all; it is served by the "Submissions without a listing"
- *     group, which STAYS on `/apps/mine` untouched. Moving it here would have been the strand.
+ *     group, which STAYS on `/apps/mine` untouched.
  *
  * 🔴 BOTH ROLES, EVERY STATUS. `appListings.listingHistory` authorizes through
  * `resolveListingAccess` — the owner OR an accepted seat — and reads no status at all, so

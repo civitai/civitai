@@ -1110,16 +1110,8 @@ export const appListingsRouter = router({
     }),
 
   /**
-   * APP ASSISTANT: the caller's own store listing for the app open in App Assistant, as its
-   * listing checklist, `show_listing` card and Submit for review gate judge it
-   * (`readAssistantListing`). With `ensure`, the app's pre-approval DRAFT listing is made first when
-   * it has none: only for a key that is one of the caller's own App Assistant apps, never while
-   * impersonating, and within the draft limit and expiry of `draft-listing-reservation.ts` (an
-   * expired request-less draft of another user may be superseded). A MUTATION because of those
-   * writes. Answers the listing; `{ refused }` when none can be made (its reasons are
-   * `AssistantListingRefusal` in `listing-state.ts`); `{ unlisted: 'approved' }` for an approved app
-   * of theirs with no listing row; or `null` (no listing of theirs, none asked for, or a key that
-   * is not one of their apps). Rate-limited as `getMyListingForApp`, the read it stands beside.
+   * APP ASSISTANT: the caller's own listing for the open app (`readAssistantListing`). A mutation
+   * because `ensure` may create the draft. Rate-limited as `getMyListingForApp`.
    */
   getMyAssistantListing: appDeveloperProcedure
     .meta({ blockApiKeys: true })

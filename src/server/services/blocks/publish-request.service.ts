@@ -2463,12 +2463,9 @@ export async function withdrawRequest(opts: {
     // owner self-restore — a mod must `relistListing` (which also un-suspends the
     // block). A first-time submission withdraw has no `pending` onsite listing → no-op.
     await closeOnsiteResetListingOnWithdraw({ slug: row.slug, actorUserId: userId });
-    // The draft made at a first submit — a FIRST-version pre-approval DRAFT listing is KEPT on withdraw (owner
-    // unchanged), as a request-less draft: it holds media the user made, a cover they may have paid
-    // Buzz for, and App Assistant builds it before the submit. Its slug is bounded by the draft
-    // expiry (`draft-listing-reservation.ts`), which counts from its last ACTIVITY: a withdraw
-    // records no time on its request, so it touches the draft's `updatedAt` here. Best-effort: the
-    // withdraw has committed.
+    // Keep the first-version draft on withdraw: it holds media the user made (maybe paid for). A
+    // withdraw records no time on its request, so touch updatedAt to restart the draft expiry
+    // (draft-listing-reservation.ts). Best-effort: the withdraw has committed.
     try {
       await dbWrite.appListing.updateMany({
         where: {
@@ -8631,8 +8628,8 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
   // ("this app is not welcome") purges it deliberately, with a required reason and an
   // audit event — instead of it happening as an invisible side-effect of every reject.
   //
-  // `withdrawRequest` KEEPS its delete: that is the developer's own act of abandoning the
-  // submission, so releasing their slug is what they asked for.
+  // `withdrawRequest` keeps the first-version draft too, and only touches its `updatedAt`; its
+  // slug is bounded by the draft expiry (`draft-listing-reservation.ts`).
   //
   // ⚠ KNOWN AND NOT FIXED HERE: the OFF-SITE reject still deletes its draft
   // (`offsite-listing.service.ts` → `closeTerminalListing`'s `draft` branch). Every word of
