@@ -37,7 +37,9 @@ vi.mock('~/components/UserSettings/hooks', async (importOriginal) => ({
 vi.mock('~/components/EdgeMedia/EdgeMedia', () => ({ EdgeMedia: () => <div /> }));
 vi.mock('~/components/ImageGuard/ImageGuard2', () => {
   const ImageGuard2 = ({ children }: any) => <>{children(true)}</>;
-  ImageGuard2.BlurToggle = () => null;
+  ImageGuard2.BlurToggle = function BlurToggle() {
+    return null;
+  };
   const ImageGuardContent = ({ children }: any) => <>{children(true)}</>;
   return { ImageGuard2, ImageGuardContent };
 });
