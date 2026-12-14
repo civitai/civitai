@@ -1,4 +1,6 @@
+import { childSafetyImageCase } from '@civitai/db-queries/child-safety-case';
 import { imageNotUsed } from '@civitai/db-queries/content-deletion';
+import { csamReportListsImageSql } from '@civitai/shared/held-media';
 import { Prisma } from '@prisma/client';
 import { ImageConnectionType, MODEL_DESCRIPTION_CONNECTION_TYPES } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -60,13 +62,18 @@ const connectedImageSelect = {
 
 /**
  * True in SQL for an `"Image"` row that goes with `modelIds` to their new owner: used by nothing but
- * their descriptions (`imageNotUsed`), and not a server copy. A reader is served only the owner's
- * rows (`servedBody`), so a row left with the previous owner is withheld; one used elsewhere stays.
+ * their descriptions (`imageNotUsed`), not a server copy, and not held. A reader is served only the
+ * owner's rows (`servedBody`), so a row left with the previous owner is withheld; one used elsewhere
+ * stays. A held row (blocked, awaiting review, in a child-safety case or on a CSAM report) stays
+ * with the owner it was held under, who is the one answerable for it.
  */
 export const movesWithModelsSql = (modelIds: number[]) =>
   Prisma.sql`(${toPrismaSql(
     imageNotUsed({ entityTypes: MODEL_DESCRIPTION_CONNECTION_TYPES, entityIds: modelIds })
-  )} AND NOT ${serverCopySql('Image')})`;
+  )} AND NOT ${serverCopySql('Image')}
+    AND "Image".ingestion::text <> 'Blocked' AND "Image"."needsReview" IS NULL
+    AND NOT ${toPrismaSql(childSafetyImageCase('Image'))}
+    AND NOT ${Prisma.raw(csamReportListsImageSql('"Image".id'))})`;
 
 /**
  * The description image rows of `modelIds` a transfer moves to the new owner: each linked to a model

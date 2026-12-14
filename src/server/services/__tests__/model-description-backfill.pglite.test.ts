@@ -216,7 +216,15 @@ describe('model description backfill', () => {
 
   it('resumes from start: models below it are not touched', async () => {
     await runBackfill(
-      { dryRun: false, rollback: false, batchSize: 250, concurrency: 1, start: 2, end: undefined },
+      {
+        dryRun: false,
+        rollback: false,
+        batchSize: 250,
+        concurrency: 1,
+        start: 2,
+        end: undefined,
+        reown: false,
+      },
       map(),
       { on: () => undefined }
     );
@@ -454,6 +462,29 @@ describe("a transferred model's description images", () => {
       const { descriptionImagesMovingWith } = await import(
         '~/server/services/model-description-images.service'
       );
+      expect(await descriptionImagesMovingWith([MODEL])).toEqual([31]);
+    });
+
+    // A row the previous owner is held to account for stays theirs; the clean row 31 still moves.
+    it.each([
+      [
+        'blocked',
+        `INSERT INTO "Image" (id, url, "userId", ingestion) VALUES (941, 'held', ${OWNER}, 'Blocked')`,
+      ],
+      [
+        'awaiting review',
+        `INSERT INTO "Image" (id, url, "userId", ingestion, "needsReview") VALUES (941, 'held', ${OWNER}, 'Scanned', 'minor')`,
+      ],
+      [
+        'on a CSAM report',
+        `INSERT INTO "Image" (id, url, "userId", ingestion) VALUES (941, 'held', ${OWNER}, 'Scanned');
+         INSERT INTO "CsamReport" (images) VALUES ('[{"id": 941}]')`,
+      ],
+    ])('leaves a description row that is %s with the previous owner', async (_, insert) => {
+      const { descriptionImagesMovingWith } = await import(
+        '~/server/services/model-description-images.service'
+      );
+      await h.pg.exec(`${insert}; INSERT INTO "ImageConnection" VALUES (941, ${MODEL}, 'Model');`);
       expect(await descriptionImagesMovingWith([MODEL])).toEqual([31]);
     });
 
