@@ -22,6 +22,12 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ensureFliptInitialized: async () => undefined,
   getFliptClientSync: () => ({ evaluateBoolean: () => ({ enabled: flipt.isPublic }) }),
 }));
+// getLine reads the ornament-scale KeyValue row through Kysely; no row means the compiled sizes.
+vi.mock('~/server/db/kyselyDb.lazy', async () => {
+  const { pgliteKysely } = await import('~/__tests__/pglite-kysely');
+  const kyselyRead = pgliteKysely(() => ({ query: async () => ({ rows: [] }) } as never));
+  return { loadKyselyDb: async () => ({ kyselyRead, kyselyWrite: kyselyRead }) };
+});
 
 const { createCallerFactory, router } = await import('~/server/trpc');
 const { assertLiveReadable, treeFarmBoardProcedures } = await import(
