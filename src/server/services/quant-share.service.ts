@@ -76,7 +76,15 @@ export async function shareQuant({
   user: SessionUser;
   req: NextApiRequest;
 }) {
-  const flags = await getFeatureFlagsAsync({ user });
+  // The Studio calls with a minted System key, which reads a moderator as a non-moderator
+  // (withholdsModerator). The flags pick a rollout cohort, not a moderator right, so they are read for
+  // the stored account, as the Quantize answer on /api/v1/permissions/check reads them.
+  const stored = await dbRead.user.findUnique({
+    where: { id: user.id },
+    select: { isModerator: true },
+  });
+  const account = stored ? { ...user, isModerator: !!stored.isModerator } : user;
+  const flags = await getFeatureFlagsAsync({ user: account });
   if (!flags.quantStudio || !flags.quantStudioShare)
     throw forbidden('Sharing quants is not available');
 
