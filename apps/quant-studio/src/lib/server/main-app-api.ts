@@ -1,11 +1,11 @@
-import { mainAppOrigin } from './main-app';
+import { mainAppServerOrigin } from './main-app';
 import type { VersionResponse } from '$lib/quant-core';
 
 const TIMEOUT_MS = 10_000;
 
 // Calls to the main app's public API as the user, with their orchestrator token (a user API key).
 async function call(token: string, path: string, init: RequestInit = {}): Promise<Response> {
-  return fetch(`${mainAppOrigin()}${path}`, {
+  return fetch(`${mainAppServerOrigin()}${path}`, {
     ...init,
     headers: { ...init.headers, authorization: `Bearer ${token}` },
     redirect: 'error',
