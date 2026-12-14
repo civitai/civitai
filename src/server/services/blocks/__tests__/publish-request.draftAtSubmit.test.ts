@@ -107,11 +107,9 @@ function draftDeleteCalls() {
  * These tests are RED on the pre-change code: it deleted, so every "no delete" assertion
  * below fails there.
  *
- * The invariant is a RELATIONSHIP, not a property of one function — reject and withdraw
- * must DISAGREE. Withdraw is the developer abandoning their own submission (releasing the
- * slug is what they asked for); reject is a moderator verdict on a submission the developer
- * still wants. The `withdrawRequest` block below is the other half of this guard, and a
- * mutant that restores the delete in `rejectRequest` is caught here while leaving it green.
+ * Withdraw now keeps the draft too (#12500): App Assistant builds the listing BEFORE the
+ * submit, so a withdraw would otherwise destroy media the user made (a cover can cost Buzz).
+ * The slug is bounded by the draft expiry instead (`draft-listing-reservation.ts`).
  */
 describe('rejectRequest — KEEPS the pre-approval draft (clawgate #302)', () => {
   beforeEach(() => {
@@ -175,7 +173,7 @@ describe('rejectRequest — KEEPS the pre-approval draft (clawgate #302)', () =>
   });
 });
 
-describe('withdrawRequest — deletes the pre-approval draft (first-version)', () => {
+describe('withdrawRequest — KEEPS the pre-approval draft (first-version, #12500 Y1)', () => {
   beforeEach(() => {
     db.read.appBlockPublishRequest.findUnique.mockResolvedValue({
       id: 'req_1',
@@ -186,7 +184,7 @@ describe('withdrawRequest — deletes the pre-approval draft (first-version)', (
     });
   });
 
-  it('flips the request → withdrawn AND deletes the on-site draft for the slug', async () => {
+  it('flips the request → withdrawn and leaves the draft, its media and its owner as they are', async () => {
     await withdrawRequest({ publishRequestId: 'req_1', userId: SUBMITTER });
 
     expect(db.write.appBlockPublishRequest.updateMany).toHaveBeenCalledWith(
@@ -195,19 +193,8 @@ describe('withdrawRequest — deletes the pre-approval draft (first-version)', (
         data: { status: 'withdrawn' },
       })
     );
-    const deletes = draftDeleteCalls();
-    expect(deletes).toHaveLength(1);
-    expect(deletes[0][0]).toEqual({
-      where: { slug: SLUG, kind: 'onsite', appBlockId: null, status: 'draft' },
-    });
-  });
-
-  it('withdraw STANDS even if the draft cleanup throws (best-effort)', async () => {
-    db.write.appListing.deleteMany.mockRejectedValueOnce(new Error('db blip'));
-    await expect(
-      withdrawRequest({ publishRequestId: 'req_1', userId: SUBMITTER })
-    ).resolves.toBeUndefined();
-    expect(db.write.appBlockPublishRequest.updateMany).toHaveBeenCalled();
+    expect(draftDeleteCalls()).toHaveLength(0);
+    expect(db.write.appListing.deleteMany).not.toHaveBeenCalled();
   });
 
   it('an already-withdrawn request is an idempotent no-op — no draft delete', async () => {

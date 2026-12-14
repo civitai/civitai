@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { listingOfAnswer } from '@civitai/app-assistant';
 import { readAssistantListing } from '~/server/services/app-assistant/assistant-listing.service';
 
 /**
@@ -46,6 +47,7 @@ function access({ owns = true, mayEdit = true } = {}) {
   return {
     ownsApp: vi.fn(async () => owns),
     mayEdit: vi.fn(async () => mayEdit),
+    mayShipApp: vi.fn(async () => false),
   };
 }
 
@@ -68,7 +70,11 @@ beforeEach(() => {
 
 describe('the draft listing is made before submit, outside the review queue', () => {
   it('ensure on an app with no listing mints the on-site pre-approval draft', async () => {
-    listingFind().mockResolvedValueOnce(null).mockResolvedValueOnce(row());
+    // The app's read, the slug claim's read, then the read of the draft just made.
+    listingFind()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(row());
     const rules = access();
     const listing = await readAssistantListing({
       userId: USER,
@@ -109,7 +115,7 @@ describe('the draft listing is made before submit, outside the review queue', ()
     expect(create()).not.toHaveBeenCalled();
   });
 
-  it('makes nothing for an app that already exists (its approve makes its listing)', async () => {
+  it('makes nothing for another user’s live app under the key: the name is taken', async () => {
     listingFind().mockResolvedValue(null);
     dbMock.dbWrite.appBlock.findFirst.mockResolvedValue({ id: 'ab_1' });
     const rules = access();
@@ -121,9 +127,18 @@ describe('the draft listing is made before submit, outside the review queue', ()
         manifest: null,
         access: rules,
       })
-    ).toBeNull();
+    ).toEqual({ refused: 'name_taken' });
     expect(create()).not.toHaveBeenCalled();
-    expect(rules.ownsApp).not.toHaveBeenCalled();
+    // Not one of the user's apps: nothing is said about the name at all.
+    expect(
+      await readAssistantListing({
+        userId: USER,
+        app: APP,
+        ensure: true,
+        manifest: null,
+        access: access({ owns: false }),
+      })
+    ).toBeNull();
   });
 
   it('only reads, without ensure (a card read again on load makes no draft)', async () => {
@@ -140,8 +155,8 @@ describe('the draft listing is made before submit, outside the review queue', ()
     expect(create()).not.toHaveBeenCalled();
   });
 
-  it('someone else’s listing on the key reads as none', async () => {
-    listingFind().mockResolvedValue(row({ userId: 99 }));
+  it('someone else’s live listing on the key: the name is taken, and nothing is made', async () => {
+    listingFind().mockResolvedValue({ ...row({ userId: 99 }), updatedAt: new Date() });
     expect(
       await readAssistantListing({
         userId: USER,
@@ -150,7 +165,7 @@ describe('the draft listing is made before submit, outside the review queue', ()
         manifest: MANIFEST,
         access: access({ mayEdit: false }),
       })
-    ).toBeNull();
+    ).toEqual({ refused: 'name_taken' });
     expect(create()).not.toHaveBeenCalled();
   });
 });
@@ -177,7 +192,7 @@ describe('the listing status, for the card', () => {
       manifest: null,
       access: access(),
     });
-    expect(listing?.status).toBe(status);
+    expect(listingOfAnswer(listing)?.status).toBe(status);
   });
 
   it('a submit moves the draft to review', async () => {
@@ -190,10 +205,10 @@ describe('the listing status, for the card', () => {
         manifest: null,
         access: access(),
       });
-    expect((await read())?.status).toBe('draft');
+    expect(listingOfAnswer(await read())?.status).toBe('draft');
     // The user's press made the pending publish request.
     latestRequest().mockResolvedValue({ status: 'pending' });
-    expect((await read())?.status).toBe('in_review');
+    expect(listingOfAnswer(await read())?.status).toBe('in_review');
     expect(create()).not.toHaveBeenCalled();
   });
 });
@@ -209,12 +224,12 @@ describe('a first submission or an update (#12500 Q2)', () => {
         access: access(),
       });
     listingFind().mockResolvedValue(row());
-    expect((await read())?.approvedBefore).toBe(false);
+    expect(listingOfAnswer(await read())?.approvedBefore).toBe(false);
     listingFind().mockResolvedValue(row({ status: 'approved', appBlockId: 'ab_live' }));
-    expect((await read())?.approvedBefore).toBe(true);
+    expect(listingOfAnswer(await read())?.approvedBefore).toBe(true);
     // An update waiting for review is still an app with an approved version.
     listingFind().mockResolvedValue(row({ status: 'pending', appBlockId: 'ab_live' }));
-    expect((await read())?.approvedBefore).toBe(true);
+    expect(listingOfAnswer(await read())?.approvedBefore).toBe(true);
   });
 });
 
@@ -231,7 +246,7 @@ describe('each piece, as the next submission would publish it', () => {
       manifest,
       access: access(),
     });
-    return listing?.problems.map((p) => p.code);
+    return listingOfAnswer(listing)?.problems.map((p) => p.code);
   };
 
   it('media come from the listing row', async () => {
@@ -270,5 +285,201 @@ describe('each piece, as the next submission would publish it', () => {
     expect(create()).not.toHaveBeenCalled();
     // Judged and shown as the submission would publish it.
     expect(listing).toMatchObject({ name: 'Trending Ecosystems', problems: [] });
+  });
+});
+
+/**
+ * A store slug is global, App Assistant keys are per user (#12500 R1): two users can both have
+ * `todo-list`. A draft made early must neither block the other user for good nor be a free way to
+ * squat names. Driven over a small in-memory stand-in for the two tables these rules read.
+ */
+describe('a draft listing holds its name only while it is live (#12500 R1)', () => {
+  const A = 101;
+  const B = 202;
+  const DAY = 24 * 60 * 60 * 1000;
+  type Listing = ReturnType<typeof row> & { updatedAt: Date; revisionOfId: null };
+  type Request = { slug: string; submittedByUserId: number; status: string };
+  let listings: Listing[];
+  let requests: Request[];
+
+  const draftOf = (userId: number, daysOld: number, over: Record<string, unknown> = {}) =>
+    ({
+      ...row({ id: `apl_${userId}_${daysOld}`, userId }),
+      updatedAt: new Date(Date.now() - daysOld * DAY),
+      revisionOfId: null,
+      ...over,
+    } as Listing);
+
+  const matches = (r: Request, where: Record<string, unknown>) =>
+    (where.slug === undefined ||
+      (typeof where.slug === 'object'
+        ? (where.slug as { in: string[] }).in.includes(r.slug)
+        : r.slug === where.slug)) &&
+    (where.status === undefined ||
+      (typeof where.status === 'object'
+        ? (where.status as { in: string[] }).in.includes(r.status)
+        : r.status === where.status)) &&
+    (where.submittedByUserId === undefined ||
+      (typeof where.submittedByUserId === 'object'
+        ? r.submittedByUserId !== (where.submittedByUserId as { not: number }).not
+        : r.submittedByUserId === where.submittedByUserId));
+
+  beforeEach(() => {
+    listings = [];
+    requests = [];
+    listingFind().mockImplementation(
+      (async ({ where }: { where: { slug: string } }) =>
+        listings.find((l) => l.slug === where.slug) ?? null) as never
+    );
+    dbMock.dbWrite.appListing.findMany.mockReset();
+    dbMock.dbWrite.appListing.findMany.mockImplementation((async ({
+      where,
+    }: {
+      where: { userId: number; updatedAt: { gte: Date } };
+    }) =>
+      listings.filter(
+        (l) =>
+          l.userId === where.userId &&
+          l.status === 'draft' &&
+          l.appBlockId === null &&
+          l.updatedAt >= where.updatedAt.gte
+      )) as never);
+    create().mockImplementation((async ({ data }: { data: Record<string, unknown> }) => {
+      listings.push({ ...row(data), updatedAt: new Date(), revisionOfId: null } as Listing);
+      return data;
+    }) as never);
+    dbMock.dbWrite.appListing.deleteMany.mockReset();
+    dbMock.dbWrite.appListing.deleteMany.mockImplementation((async ({
+      where,
+    }: {
+      where: { id: string; userId: number; updatedAt: { lt: Date } };
+    }) => {
+      const before = listings.length;
+      listings = listings.filter(
+        (l) =>
+          !(
+            l.id === where.id &&
+            l.userId === where.userId &&
+            l.status === 'draft' &&
+            l.appBlockId === null &&
+            l.updatedAt < where.updatedAt.lt
+          )
+      );
+      return { count: before - listings.length };
+    }) as never);
+    latestRequest().mockImplementation(
+      (async ({ where }: { where: Record<string, unknown> }) =>
+        requests.find((r) => matches(r, where)) ?? null) as never
+    );
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockReset();
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation((async ({
+      where,
+    }: {
+      where: Record<string, unknown>;
+    }) => requests.filter((r) => matches(r, where))) as never);
+  });
+
+  /** `userId`'s App Assistant reading its `APP` listing, making the draft if it has none. */
+  const ensure = (userId: number) =>
+    readAssistantListing({
+      userId,
+      app: APP,
+      ensure: true,
+      manifest: MANIFEST,
+      access: {
+        ...access(),
+        mayEdit: vi.fn(async (id: string) => listings.find((l) => l.id === id)?.userId === userId),
+      },
+    });
+
+  it('B is told to rename while A’s draft is live, and gets the name once it has expired', async () => {
+    listings.push(draftOf(A, 13));
+    expect(await ensure(B)).toEqual({ refused: 'name_taken' });
+    expect(listings.map((l) => l.userId)).toEqual([A]);
+
+    listings = [draftOf(A, 15)];
+    const mine = await ensure(B);
+    expect(mine).toMatchObject({ status: 'draft', approvedBefore: false });
+    expect(listings.map((l) => l.userId)).toEqual([B]);
+  });
+
+  it('a draft whose owner has a pending or approved request is never superseded', async () => {
+    for (const status of ['pending', 'approved']) {
+      listings = [draftOf(A, 400)];
+      requests = [{ slug: APP, submittedByUserId: A, status }];
+      expect(await ensure(B)).toEqual({ refused: 'name_taken' });
+      expect(dbMock.dbWrite.appListing.deleteMany).not.toHaveBeenCalled();
+      expect(listings.map((l) => l.userId)).toEqual([A]);
+    }
+  });
+
+  it('a withdrawn or rejected draft is request-less: it expires like a draft never sent', async () => {
+    listings = [draftOf(A, 30)];
+    requests = [{ slug: APP, submittedByUserId: A, status: 'withdrawn' }];
+    expect(await ensure(B)).toMatchObject({ status: 'draft' });
+    expect(listings.map((l) => l.userId)).toEqual([B]);
+  });
+
+  it('the caller’s own draft is never superseded, however old', async () => {
+    listings = [draftOf(B, 400)];
+    expect(await ensure(B)).toMatchObject({ listingId: 'apl_202_400' });
+    expect(dbMock.dbWrite.appListing.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('another user’s pending first submission holds the name before any draft exists (Y2)', async () => {
+    requests = [{ slug: APP, submittedByUserId: A, status: 'pending' }];
+    expect(await ensure(B)).toEqual({ refused: 'name_taken' });
+    expect(create()).not.toHaveBeenCalled();
+  });
+
+  it('a listing’s status is its OWNER’s request, never another user’s (Y2)', async () => {
+    listings = [draftOf(B, 1, { slug: APP })];
+    requests = [{ slug: APP, submittedByUserId: A, status: 'pending' }];
+    expect(await ensure(B)).toMatchObject({ status: 'draft' });
+  });
+
+  it('caps a user at five live request-less drafts', async () => {
+    const others = (n: number) =>
+      Array.from({ length: n }, (_, i) =>
+        draftOf(B, 1, { id: `apl_other_${i}`, slug: `other-app-${i}` })
+      );
+    listings = others(5);
+    expect(await ensure(B)).toEqual({ refused: 'draft_limit' });
+    expect(create()).not.toHaveBeenCalled();
+    // A draft that is submitted, or one left to expire, does not count.
+    requests = [{ slug: 'other-app-0', submittedByUserId: B, status: 'pending' }];
+    expect(await ensure(B)).toMatchObject({ status: 'draft' });
+    listings = [...others(4), draftOf(B, 20, { id: 'apl_old', slug: 'old-app' })];
+    requests = [];
+    expect(await ensure(B)).toMatchObject({ status: 'draft' });
+  });
+});
+
+describe('an approved app with no listing row (#12500 G1)', () => {
+  it('is an update, never refused: `unlisted`, when the app is theirs', async () => {
+    listingFind().mockResolvedValue(null);
+    dbMock.dbWrite.appBlock.findFirst.mockResolvedValue({ id: 'ab_live' });
+    const rules = { ...access(), mayShipApp: vi.fn(async () => true) };
+    expect(
+      await readAssistantListing({
+        userId: USER,
+        app: APP,
+        ensure: true,
+        manifest: MANIFEST,
+        access: rules,
+      })
+    ).toEqual({ unlisted: 'approved' });
+    expect(create()).not.toHaveBeenCalled();
+    // Someone else's live app under the key: the name is taken.
+    rules.mayShipApp.mockResolvedValue(false);
+    expect(
+      await readAssistantListing({
+        userId: USER,
+        app: APP,
+        ensure: true,
+        manifest: MANIFEST,
+        access: rules,
+      })
+    ).toEqual({ refused: 'name_taken' });
   });
 });

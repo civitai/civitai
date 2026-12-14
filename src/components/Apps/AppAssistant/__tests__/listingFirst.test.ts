@@ -10,6 +10,7 @@ import {
   listingManifestTextOf,
   listingPieces,
   type AssistantListing,
+  type AssistantListingAnswer,
   type AssistantListingDeps,
   type ListingManifestText,
   type ListingProblemCode,
@@ -41,14 +42,16 @@ const complete = (over: Partial<AssistantListing> = {}): AssistantListing => ({
 });
 
 /** The listing civitai reads now; a test changes it between calls, as a user's press would. */
-function server(initial: AssistantListing | null) {
-  const state = { listing: initial };
+function server(initial: AssistantListingAnswer) {
+  const state: { listing: AssistantListingAnswer; manifest: ListingManifestText | null } = {
+    listing: initial,
+    manifest: { name: 'Trending Ecosystems', description: 'x' },
+  };
   const read = vi.fn<AssistantListingDeps['read']>(async () => state.listing);
-  const manifest: ListingManifestText = { name: 'Trending Ecosystems', description: 'x' };
   const deps: AssistantListingDeps = {
     currentApp: () => APP,
     read,
-    manifest: async () => manifest,
+    manifest: async () => state.manifest,
   };
   return { state, read, deps };
 }
@@ -275,6 +278,53 @@ describe('submit_for_review is refused while a required listing piece is missing
     expect((await submit(gate)).refused).toBe(
       'Not offered: Your app’s store listing could not be read right now. The store listing is checked before every submit, so call submit_for_review again in a moment.'
     );
+  });
+});
+
+describe('when civitai makes the app no listing (#12500 R1, G1, G4)', () => {
+  const NAME_TAKEN_TEXT =
+    'The name "trending-ecosystems" is already used by another developer\'s app in the store, so this app cannot be listed under it. Tell the user, and offer with ask_choice to make the app again under a different name: on their pick, call create_app with that name, rebuild the app there with the new key as the blockId in its block.manifest.json, then complete its listing.';
+
+  it('a name another user holds: report_ready says so, and submit is refused with the way out', async () => {
+    const { deps } = server({ refused: 'name_taken' });
+    const { gate, ready } = await readyGate(deps);
+    expect(ready.listingNote).toBe(NAME_TAKEN_TEXT);
+    // Not "could not be read, try again": the rename is the refusal, as it is.
+    expect((await submit(gate)).refused).toBe(NAME_TAKEN_TEXT);
+    await expect(createShowListingTool(deps)[SHOW_LISTING]!.execute({})).rejects.toThrow(
+      NAME_TAKEN_TEXT
+    );
+  });
+
+  it('the draft limit: refused with what to do', async () => {
+    const { deps } = server({ refused: 'draft_limit' });
+    const { gate } = await readyGate(deps);
+    expect((await submit(gate)).refused).toBe(
+      'You already have the most store listing drafts you may keep for apps you have not submitted, so no draft was made for this one. Submit one of those apps first; a draft left unchanged for two weeks stops counting.'
+    );
+  });
+
+  it('an approved app with no listing row is an update: offered, with no listing (G1)', async () => {
+    const { deps } = server({ unlisted: 'approved' });
+    const { gate, ready } = await readyGate(deps);
+    expect(ready.listingNote).toBe(
+      'This app is live, but it has no store listing to show yet, so its pieces cannot be checked here. An update to it can still be submitted.'
+    );
+    const { offer, refused } = await submit(gate);
+    expect(refused).toBeUndefined();
+    expect(offer).toMatchObject({ awaitsUser: true });
+    expect(offer).not.toHaveProperty('listing');
+  });
+
+  it('a manifest that cannot be read: refused as unreadable, never judged on the row (G4)', async () => {
+    const { state, read, deps } = server(complete());
+    const { gate } = await readyGate(deps);
+    state.manifest = null;
+    const before = read.mock.calls.length;
+    expect((await submit(gate)).refused).toBe(
+      'Not offered: Your app’s block.manifest.json could not be read, so its listing text could not be checked. The store listing is checked before every submit, so call submit_for_review again in a moment.'
+    );
+    expect(read.mock.calls.length).toBe(before);
   });
 });
 

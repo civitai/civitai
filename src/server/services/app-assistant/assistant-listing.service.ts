@@ -1,11 +1,17 @@
 import { Prisma } from '@prisma/client';
 import {
   isAppBlockId,
+  type AssistantListingAnswer,
   type AssistantListing,
   type AssistantListingStatus,
   type ListingManifestText,
 } from '@civitai/app-assistant';
 import { dbWrite } from '~/server/db/client';
+import {
+  DRAFT_LISTING_LIMIT,
+  claimDraftSlug,
+  liveRequestlessDraftCount,
+} from '~/server/services/blocks/draft-listing-reservation';
 
 /**
  * App Assistant's read of the user's own store listing for the app open in it (`listing-state.ts`
@@ -19,6 +25,10 @@ import { dbWrite } from '~/server/db/client';
  * screenshots and text go on it BEFORE the app is sent. It is in no moderator queue: the review
  * queue is the pending `AppBlockPublishRequest`, which only the user's Submit for review press
  * makes, and that submit REUSES this draft (its owner-scoped reuse rule). No schema change.
+ * The store slug is global while App Assistant keys are per user, so a draft made early is
+ * bounded (`draft-listing-reservation.ts`): a per-user limit on live request-less drafts, and an
+ * expiry after which another user who needs the slug supersedes it. A name another user holds is
+ * answered `name_taken`, so App Assistant offers the same app under a new name.
  *
  * TEXT. An on-site listing's name, tagline, description and category are manifest-governed: the
  * approve writes them from the approved version's block.manifest.json (`buildListingScalarSync`).
@@ -33,6 +43,8 @@ export interface AssistantListingAccess {
   ownsApp(): Promise<boolean>;
   /** Whether the user may edit listing `listingId` (its owner or an accepted editor). */
   mayEdit(listingId: string): Promise<boolean>;
+  /** Whether the user may ship a new version of the approved app `appBlockId`. */
+  mayShipApp(appBlockId: string): Promise<boolean>;
 }
 
 const listingSelect = {
@@ -79,13 +91,24 @@ export async function readAssistantListing(args: {
   ensure: boolean;
   manifest: ListingManifestText | null;
   access: AssistantListingAccess;
-}): Promise<AssistantListing | null> {
+}): Promise<AssistantListingAnswer> {
   const { userId, app, ensure, manifest, access } = args;
   if (!isAppBlockId(app)) return null;
-  const row =
-    (await readRow(app)) ?? (ensure ? await makeDraft({ userId, app, manifest, access }) : null);
-  if (!row || row.kind !== 'onsite') return null;
-  if (!(await access.mayEdit(row.id))) return null;
+  let row = await readRow(app);
+  const mine = row && row.kind === 'onsite' && (await access.mayEdit(row.id));
+  if (!row || !mine) {
+    // An approved app with no listing row (or someone else's): its listing is the approve's.
+    const block = await dbWrite.appBlock.findFirst({
+      where: { blockId: app },
+      select: { id: true },
+    });
+    if (block && !row && (await access.mayShipApp(block.id))) return { unlisted: 'approved' };
+    if (!ensure) return null;
+    if (block) return (await access.ownsApp()) ? { refused: 'name_taken' } : null;
+    const made = await makeDraft({ userId, app, manifest, access });
+    if (!made || 'refused' in made) return made;
+    row = made;
+  }
   const status = await statusOf(row);
   return {
     app,
@@ -117,8 +140,10 @@ async function statusOf(row: ListingRow): Promise<AssistantListingStatus> {
   if (row.status === 'pending') return 'in_review';
   if (row.status === 'rejected') return 'rejected';
   if (row.status === 'removed') return 'removed';
+  // The listing owner's own requests only: another user's submission of the same name is not
+  // this listing's review.
   const latest = await dbWrite.appBlockPublishRequest.findFirst({
-    where: { slug: row.slug },
+    where: { slug: row.slug, submittedByUserId: row.userId },
     orderBy: { submittedAt: 'desc' },
     select: { status: true },
   });
@@ -137,18 +162,25 @@ async function makeDraft(args: {
   app: string;
   manifest: ListingManifestText | null;
   access: AssistantListingAccess;
-}): Promise<ListingRow | null> {
+}): Promise<ListingRow | { refused: 'name_taken' | 'draft_limit' } | null> {
   const { userId, app, manifest, access } = args;
   const [{ newBlockIdError }, { newAppListingId }, { buildListingScalarSync }] = await Promise.all([
     import('~/server/utils/apps-slug'),
     import('~/server/utils/app-block-ids'),
     import('~/server/services/blocks/app-listing-mapper'),
   ]);
-  if (newBlockIdError(app)) return null;
-  // An app that already exists has its listing made by its approve (or has one already).
-  const block = await dbWrite.appBlock.findFirst({ where: { blockId: app }, select: { id: true } });
-  if (block) return null;
+  // Only for a key that is one of the user's own App Assistant apps: no one else's slug is
+  // claimed, superseded or answered about.
   if (!(await access.ownsApp())) return null;
+  // A name civitai would never take as a new blockId: the app needs a new name either way.
+  if (newBlockIdError(app)) return { refused: 'name_taken' };
+  // Another user's live draft, listing or pending first submission holds the name; an EXPIRED
+  // request-less draft of theirs is superseded here, and the caller's own draft is reused.
+  const claim = await claimDraftSlug({ read: dbWrite, write: dbWrite }, { slug: app, userId });
+  if (claim === 'taken') return { refused: 'name_taken' };
+  if (claim === 'own') return readRow(app);
+  if ((await liveRequestlessDraftCount(dbWrite, { userId })) >= DRAFT_LISTING_LIMIT)
+    return { refused: 'draft_limit' };
   const object = manifestObject(manifest);
   const scalars = buildListingScalarSync({
     manifest: object,
@@ -176,7 +208,8 @@ async function makeDraft(args: {
     // Another call made it first (the slug is unique): read what is there.
     if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;
   }
-  return readRow(app);
+  const made = await readRow(app);
+  return made && made.userId === userId ? made : { refused: 'name_taken' };
 }
 
 /**
@@ -283,6 +316,10 @@ export function assistantListingAccess(args: {
         '~/server/services/blocks/listing-revision.service'
       );
       return (await resolveListingRole(listingId, args.userId, false)) !== null;
+    },
+    async mayShipApp(appBlockId) {
+      const { mayShipAppVersion } = await import('~/server/services/blocks/app-access.service');
+      return mayShipAppVersion(appBlockId, args.userId);
     },
   };
 }

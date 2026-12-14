@@ -1535,26 +1535,20 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     const blockIdError = newBlockIdError(slug);
     if (blockIdError) throw new Error(blockIdError);
 
-    const existingSlugListing = await dbRead.appListing.findFirst({
-      where: { slug },
-      select: { id: true, kind: true, status: true, appBlockId: true, userId: true },
-    });
-    if (!existingSlugListing) {
-      createDraftListing = true;
-    } else if (
-      !(
-        existingSlugListing.kind === 'onsite' &&
-        existingSlugListing.status === 'draft' &&
-        existingSlugListing.appBlockId == null &&
-        existingSlugListing.userId === submittedByUserId
-      )
-    ) {
-      throw new Error(
-        `store slug "${slug}" is already taken by another store listing; choose a different blockId`
-      );
-    }
-    // else: a reusable on-site pre-approval draft owned by THIS submitter already exists
-    // for this slug → reuse it (idempotent re-submit), so createDraftListing stays false.
+    // The same claim App Assistant makes before it drafts a listing (`draft-listing-reservation`):
+    // free, the submitter's own draft (reuse it), or taken. An EXPIRED request-less draft of
+    // ANOTHER user is superseded (deleted) here, so a name left in an abandoned draft does not
+    // block this submit; a live one, or one with a pending or approved request, never is.
+    const { claimDraftSlug, slugTakenMessage } = await import('./draft-listing-reservation');
+    const claim = await claimDraftSlug(
+      { read: dbRead, write: dbWrite },
+      // Another user's pending submission of this slug was refused above (`conflicting`).
+      { slug, userId: submittedByUserId, pendingChecked: true }
+    );
+    if (claim === 'taken') throw new Error(slugTakenMessage(slug));
+    // `own`: a reusable on-site pre-approval draft owned by THIS submitter already exists for
+    // this slug → reuse it (idempotent re-submit), so createDraftListing stays false.
+    createDraftListing = claim === 'free';
   }
 
   // Deep manifest validation (contentRating / scopes / iframe.sandbox / targets / scope subset /
@@ -2422,43 +2416,6 @@ async function closeOnsiteResetListingOnWithdraw(opts: {
 }
 
 /**
- * W13 draft-at-submit cleanup — on WITHDRAW of a first-version on-site publish request,
- * delete the pre-approval DRAFT `AppListing` minted at submit so the store slug is
- * released and the unreviewed media is discarded.
- *
- * 🔴 WITHDRAW ONLY. A REJECT no longer calls this — see the 🔴 block in `rejectRequest`
- * (clawgate #302). Withdraw is the DEVELOPER abandoning their own submission, so
- * releasing their slug is what they asked for; a reject is a MODERATOR verdict on a
- * submission the developer still wants, and destroying their listing as a side-effect of
- * "please fix your screenshot" is the harm that change removed. The deliberate,
- * mod-initiated version of this delete is `purgeListing`'s on-site orphan-draft branch.
- *
- * Mirrors the off-site `closeTerminalListing` draft branch: a status-guarded
- * `deleteMany` (`status:'draft'`)
- * can never remove an approved/removed row; `AppListingScreenshot` is
- * `onDelete: Cascade` so screenshots go with it, and the underlying `Image` rows are
- * `onDelete: SetNull` (DETACHED, not hard-deleted — same as off-site). Resolved BY SLUG
- * (no request→listing FK). No-op for a subsequent-version request (no such draft), an
- * already-cleaned draft, or a legacy pre-ship pending request.
- *
- * 🔴 DO NOT "CONSOLIDATE" THIS CLAUSE WITH `getMyListingForApp`'s. They look identical —
- * this one still spells the exact pre-approval-draft shape that one used to — and
- * civitai/civitai#3984 WIDENED that one to `{ slug, revisionOfId: null }` (any top-level
- * listing, either kind, any status) because it is a READ whose access is enforced by the
- * owner gate downstream. THIS is a `deleteMany` with no gate after it and no owner
- * predicate: the same widening here would hard-delete whatever top-level row holds that
- * slug — an off-site listing, an APPROVED listing, another user's listing — and there is
- * nothing downstream to refuse it. The narrowness IS the authorization.
- */
-async function deleteOnsiteDraftListingForSlug(opts: { slug: string }): Promise<void> {
-  const { dbWrite } = await import('~/server/db/client');
-  await dbWrite.appListing.deleteMany({
-    // 🔴 NARROW ON PURPOSE — see the 🔴 note above (civitai/civitai#3984). Destructive.
-    where: { slug: opts.slug, kind: 'onsite', appBlockId: null, status: 'draft' },
-  });
-}
-
-/**
  * Close a decided-against request's App Storage migration runs (reserved at a refused or failed
  * approve) at once, so they stop gating the app's next approve. Fire-and-forget and never rejects,
  * like the review teardowns beside its calls; the resume job closes them anyway.
@@ -2561,21 +2518,11 @@ export async function withdrawRequest(opts: {
     // owner self-restore — a mod must `relistListing` (which also un-suspends the
     // block). A first-time submission withdraw has no `pending` onsite listing → no-op.
     await closeOnsiteResetListingOnWithdraw({ slug: row.slug, actorUserId: userId });
-    // W13 draft-at-submit — also delete a FIRST-version pre-approval DRAFT listing
-    // (disjoint from the reset case above, which targets a `pending` on-site listing;
-    // a first-time draft is `status='draft'`). Release the slug + drop unreviewed
-    // media. Best-effort: the withdraw has already committed, so a cleanup failure must
-    // never fail the outcome (the slug stays reserved until a later cleanup / mod
-    // delete — recoverable).
-    try {
-      await deleteOnsiteDraftListingForSlug({ slug: row.slug });
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.warn(
-        `[withdrawRequest] pre-approval draft cleanup failed (id=${publishRequestId}, slug=${row.slug}); ` +
-          `withdraw STANDS: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
+    // W13 draft-at-submit — a FIRST-version pre-approval DRAFT listing is KEPT on withdraw (owner
+    // unchanged), as a request-less draft: it holds media the user made, a cover they may have paid
+    // Buzz for, and App Assistant builds it before the submit. Its slug is bounded by the draft
+    // expiry (`draft-listing-reservation.ts`): left unchanged past it, another user who needs the
+    // name supersedes it. It used to be deleted here (`deleteOnsiteDraftListingForSlug`).
     // MOD REVIEW SANDBOX (#2831) — tear down any review env spun up for this
     // request. Best-effort + non-blocking (mirrors approveRequest/rejectRequest):
     // the withdraw has already committed, so a teardown failure must never affect
@@ -3281,8 +3228,8 @@ type JoinedListing = {
  * first-version row survives in the Rejected tab forever (that queue filters
  * `status: 'rejected'`, so a later withdrawn row hides while the earlier rejected one
  * stays). The slug is released either by the author withdrawing a LATER submission —
- * `withdrawRequest` → `deleteOnsiteDraftListingForSlug`, which carries no owner predicate —
- * or by a mod `purgeListing` of the orphan draft. A second developer can then claim it, and a slug-only join prints THEIR
+ * a draft left unchanged past the draft expiry being superseded by another user's
+ * (`draft-listing-reservation.ts`), or a mod `purgeListing` of the orphan draft. A second developer can then claim it, and a slug-only join prints THEIR
  * icon, cover and play count on the first developer's row, under the first developer's
  * name.
  *

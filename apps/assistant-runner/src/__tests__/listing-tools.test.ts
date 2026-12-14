@@ -212,7 +212,7 @@ describe('the listing gate on the runner', () => {
     const deps: AssistantListingDeps = {
       currentApp: () => 'my-app',
       read: async () => missing,
-      manifest: async () => null,
+      manifest: async () => ({ description: 'Makes portraits' }),
     };
     const page = createGateCore({ listing: deps });
     const ctx = { conversationId: 'c', reply: 1 };
@@ -275,6 +275,20 @@ describe('civitai’s listing read for a run', () => {
         },
       },
     ]);
+  });
+
+  it('passes civitai’s refusal through, so the gate can say what to do (#12500 R1)', async () => {
+    const covers = new CivitaiCovers({
+      civitaiUrl: 'https://civitai.test',
+      secret: 'runner-secret-for-tests',
+      log: quiet,
+      fetch: async () =>
+        new Response(JSON.stringify({ listing: { refused: 'name_taken' } }), { status: 200 }),
+    });
+    const read = covers.forRun(async () => 'grant-for-tests').assistantListing!;
+    expect(await read('my-app', { ensure: true, manifest: null })).toEqual({
+      refused: 'name_taken',
+    });
   });
 
   it('a listing for another app, or a malformed one, is unreadable, never shown', async () => {

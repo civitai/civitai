@@ -5,6 +5,8 @@ import { SUBMIT_FOR_REVIEW, createSubmitTool, type ResubmitSource } from './subm
 import { themeAdvisoriesFrom, type Advisory, type ThemeEvidence } from './theme-evidence';
 import { nativeDialogRefusal, type NativeDialogFinding } from './native-dialogs';
 import {
+  LISTING_UNLISTED,
+  ListingRefusedError,
   listingNeedsNote,
   listingSubmitBlockers,
   listingSubmitRefusal,
@@ -806,11 +808,15 @@ export function createGateCore({
       return {
         ready: true,
         data,
-        ...(drafted && 'listing' in drafted
+        ...(!drafted
+          ? {}
+          : 'listing' in drafted
           ? { listing: drafted.listing, listingNote: listingNeedsNote(drafted.listing) }
-          : drafted
-          ? { listingNote: `The app's store listing could not be read: ${drafted.error}` }
-          : {}),
+          : 'unlisted' in drafted
+          ? { listingNote: LISTING_UNLISTED }
+          : drafted.refused
+          ? { listingNote: drafted.error }
+          : { listingNote: `The app's store listing could not be read: ${drafted.error}` }),
         ...(advisories.length
           ? {
               advisories,
@@ -832,9 +838,13 @@ export function createGateCore({
 
   // Read fresh at the gate, every time: the listing changes by the user's presses on cards.
   const listingCheck = listing
-    ? async (): Promise<{ refusal: string } | { listing: AssistantListing }> => {
-        const read = await readListingFor(listing);
-        if ('error' in read) return { refusal: listingUnreadableRefusal(read.error) };
+    ? async (): Promise<{ refusal: string } | { listing: AssistantListing | null }> => {
+        // The text pieces are judged on the manifest the submission carries, never the row.
+        const read = await readListingFor(listing, { requireManifest: true });
+        if ('error' in read)
+          return { refusal: read.refused ? read.error : listingUnreadableRefusal(read.error) };
+        // An approved app with no listing row: an update, which no listing piece holds back.
+        if ('unlisted' in read) return { listing: null };
         return listingSubmitBlockers(read.listing).length
           ? { refusal: listingSubmitRefusal(read.listing) }
           : read;
@@ -910,15 +920,23 @@ function readyNext(withListing: boolean): string {
     : 'If they want it in the App Store, call submit_for_review when they ask.';
 }
 
-/** The open app's listing, or why it could not be read; never throws. */
+/**
+ * The open app's listing, or why there is none; never throws. `refused`: civitai would make it no
+ * listing (its name is taken, or the draft limit), and `error` says what to do, as it is.
+ */
 async function readListingFor(
-  deps: AssistantListingDeps
-): Promise<{ listing: AssistantListing } | { error: string }> {
+  deps: AssistantListingDeps,
+  opts: { requireManifest?: boolean } = {}
+): Promise<
+  { listing: AssistantListing } | { unlisted: 'approved' } | { error: string; refused: boolean }
+> {
   try {
-    return { listing: await readOpenAppListing(deps) };
+    const read = await readOpenAppListing(deps, undefined, opts);
+    return 'listingId' in read ? { listing: read } : read;
   } catch (error) {
     return {
       error: error instanceof Error && error.message ? error.message : 'it could not be read',
+      refused: error instanceof ListingRefusedError,
     };
   }
 }

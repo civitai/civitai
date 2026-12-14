@@ -182,7 +182,7 @@ export function createSubmitTool({
    * check: a `refusal` (a required piece missing, or the listing unreadable) refuses the call; a
    * `listing` goes on the offer, for its card.
    */
-  listing?: () => Promise<{ refusal: string } | { listing: AssistantListing }>;
+  listing?: () => Promise<{ refusal: string } | { listing: AssistantListing | null }>;
   nextId: () => string;
   /**
    * The pre-submit build check (`build-check.ts`), run only once `refusal` passed: a `refusal`
@@ -215,11 +215,11 @@ export function createSubmitTool({
         note:
           (checked ? `${checked.note} ` : '') +
           (replaces ? `${replacesNote(replaces)} ` : '') +
-          (listed
+          (listed?.listing
             ? 'The user now sees the app’s name and version, the store listing that goes with it (each piece ticked, as Civitai has it now) and a Submit for review button. Tell them in one short sentence to press it to send the app and its listing to moderator review; nothing is sent until they do, and it goes live only once a moderator approves it. Your reply ends here.'
             : 'The user now sees the app’s name and version with a Submit for review button. Tell them in one short sentence to press it to send the app to moderator review; nothing is sent until they do, and it goes live only once a moderator approves it. Your reply ends here: once they press it, your next reply is told what the app’s store listing still needs, and offers to fix it.'),
         ...(replaces ? { replaces } : {}),
-        ...(listed ? { listing: listed.listing } : {}),
+        ...(listed?.listing ? { listing: listed.listing } : {}),
       };
       return offer;
     },

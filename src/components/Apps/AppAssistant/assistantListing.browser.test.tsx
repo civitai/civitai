@@ -6,7 +6,11 @@ import {
   NEXT_PIECE_MESSAGE,
   createListingCards,
 } from '~/components/Apps/AppAssistant/assistantListing';
-import { submitBundleFromExport } from '~/components/Apps/AppAssistant/assistantSubmit';
+import {
+  NAME_TAKEN,
+  sendForReview,
+  submitBundleFromExport,
+} from '~/components/Apps/AppAssistant/assistantSubmit';
 
 /**
  * The store listing card in App Assistant's chat, drawn by the page from civitai's read of the
@@ -206,7 +210,14 @@ describe('the Submit for review card shows the listing that goes in', () => {
         send,
         followUp,
       },
-      listing: { deps: { currentApp: () => APP, read, manifest: async () => null }, refresh },
+      listing: {
+        deps: {
+          currentApp: () => APP,
+          read,
+          manifest: async () => ({ description: 'Trending this week' }),
+        },
+        refresh,
+      },
     });
     const allow = (name: string, input: unknown = {}) => gate.beforeToolCall(name, input, conv);
     const items = [{ label: 'Trending list', done: true }];
@@ -278,5 +289,25 @@ describe('the Submit for review card shows the listing that goes in', () => {
       card.querySelector('[data-testid="app-assistant-submit-listing-recommended"]')
     ).toBeNull();
     expect(card.textContent).not.toContain('Help me finish the listing');
+  });
+});
+
+describe('a submit refused for a name another user’s listing holds (#12500 R1)', () => {
+  test('reads as the same way out as an app owned by another account: a new name', async () => {
+    const zip = new JSZip();
+    zip.file(
+      `${APP}/block.manifest.json`,
+      JSON.stringify({ blockId: APP, name: 'T', version: '0.1.0' })
+    );
+    const prepared = await submitBundleFromExport(await zip.generateAsync({ type: 'blob' }), APP);
+    const refused = await sendForReview(prepared, async () =>
+      Response.json(
+        {
+          message: `store slug "${APP}" is already taken by another store listing; choose a different blockId`,
+        },
+        { status: 400 }
+      )
+    ).catch((error: Error) => error.message);
+    expect(refused).toBe(NAME_TAKEN);
   });
 });

@@ -302,7 +302,62 @@ export type ReadAssistantListing = (
   app: string,
   opts: { ensure: boolean; manifest: ListingManifestText | null },
   signal?: AbortSignal
-) => Promise<AssistantListing | null>;
+) => Promise<AssistantListingAnswer>;
+
+/**
+ * Why civitai made no listing for the app: its name (the store slug) is held by another user's
+ * app or listing, or the user already holds the most drafts of apps never submitted.
+ */
+export type AssistantListingRefusal = 'name_taken' | 'draft_limit';
+
+/**
+ * civitai's whole answer to a listing read: the listing; a refusal to make one; `unlisted` for an
+ * approved app of the user's that has no listing row (an update, never held back); or null (no
+ * listing of theirs, and none was asked for).
+ */
+export type AssistantListingAnswer =
+  | AssistantListing
+  | { refused: AssistantListingRefusal }
+  | { unlisted: 'approved' }
+  | null;
+
+/** `value` (civitai's answer over the wire) as an {@link AssistantListingAnswer}; undefined when malformed. */
+export function assistantListingAnswerOf(value: unknown): AssistantListingAnswer | undefined {
+  if (value === null) return null;
+  const v = value as { refused?: unknown; unlisted?: unknown } | undefined;
+  if (v?.refused === 'name_taken' || v?.refused === 'draft_limit') return { refused: v.refused };
+  if (v?.unlisted === 'approved') return { unlisted: 'approved' };
+  return assistantListingOf(value) ?? undefined;
+}
+
+/** The listing an answer carries, or null. */
+export function listingOfAnswer(
+  answer: AssistantListingAnswer | undefined
+): AssistantListing | null {
+  return answer && 'listingId' in answer ? answer : null;
+}
+
+/**
+ * What App Assistant is told when the app's name is held by another user's app or listing. The
+ * key cannot change in place (block.manifest.json's blockId must be the app's key), so the way
+ * out is the same app made again under a new name. Read by the model and shown to the user.
+ */
+export const listingNameTaken = (app: string) =>
+  `The name "${app}" is already used by another developer's app in the store, so this app cannot be listed under it. Tell the user, and offer with ask_choice to make the app again under a different name: on their pick, call create_app with that name, rebuild the app there with the new key as the blockId in its block.manifest.json, then complete its listing.`;
+export const LISTING_DRAFT_LIMIT =
+  'You already have the most store listing drafts you may keep for apps you have not submitted, so no draft was made for this one. Submit one of those apps first; a draft left unchanged for two weeks stops counting.';
+export const LISTING_UNLISTED =
+  'This app is live, but it has no store listing to show yet, so its pieces cannot be checked here. An update to it can still be submitted.';
+export const LISTING_MANIFEST_UNREADABLE =
+  'Your app’s block.manifest.json could not be read, so its listing text could not be checked.';
+
+/** civitai refused to make the app a listing: the message is for the model and the user both. */
+export class ListingRefusedError extends Error {
+  override name = 'ListingRefusedError';
+  constructor(readonly code: AssistantListingRefusal, app: string) {
+    super(code === 'name_taken' ? listingNameTaken(app) : LISTING_DRAFT_LIMIT);
+  }
+}
 
 // The chat shows the user every thrown error: written for them.
 export const LISTING_NO_APP = 'There is no app open, so there is no store listing to show.';
@@ -348,20 +403,31 @@ export interface AssistantListingDeps {
  */
 export async function readOpenAppListing(
   deps: AssistantListingDeps,
-  signal?: AbortSignal
-): Promise<AssistantListing> {
+  signal?: AbortSignal,
+  {
+    requireManifest = false,
+  }: {
+    /**
+     * The text pieces must be judged on the manifest the submission carries: without it, throw
+     * {@link LISTING_MANIFEST_UNREADABLE} rather than judge them on the listing row (the gate).
+     */
+    requireManifest?: boolean;
+  } = {}
+): Promise<AssistantListing | { unlisted: 'approved' }> {
   const app = deps.currentApp();
   if (!app || !isAppBlockId(app)) throw new Error(LISTING_NO_APP);
   const manifest = await deps.manifest().catch(() => null);
-  let listing: AssistantListing | null;
+  if (!manifest && requireManifest) throw new Error(LISTING_MANIFEST_UNREADABLE);
+  let answer: AssistantListingAnswer;
   try {
-    listing = await deps.read(app, { ensure: true, manifest }, signal);
+    answer = await deps.read(app, { ensure: true, manifest }, signal);
   } catch (error) {
     if (signal?.aborted) throw error;
     throw new Error(error instanceof Error && error.message ? error.message : LISTING_UNREADABLE);
   }
-  if (!listing) throw new Error(LISTING_NONE);
-  return listing;
+  if (!answer) throw new Error(LISTING_NONE);
+  if ('refused' in answer) throw new ListingRefusedError(answer.refused, app);
+  return answer;
 }
 
 /** `show_listing`: reads the open app's listing now and shows it as a card. */
@@ -374,6 +440,7 @@ export function createShowListingTool(deps: AssistantListingDeps): Record<string
     // The chat passes its call context second (`ChatTool`); only its abort signal is read.
     async execute(_input, context?: { signal?: AbortSignal }) {
       const listing = await readOpenAppListing(deps, context?.signal);
+      if (!('listingId' in listing)) throw new Error(LISTING_UNLISTED);
       const result: ListingCardResult = { listing, note: listingNeedsNote(listing) };
       return result;
     },

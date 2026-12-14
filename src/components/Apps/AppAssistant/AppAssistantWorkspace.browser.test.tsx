@@ -4189,6 +4189,34 @@ describe('AppAssistantWorkspace Submit for review', () => {
         zip.file('app-aaaa/src/main.ts', 'export {};');
         return new Response(await zip.generateAsync({ type: 'blob' }), { status: 200 });
       }
+      // The listing gate reads the open app's block.manifest.json through its sandbox (#12500 G4).
+      const call = (() => {
+        try {
+          return JSON.parse(String(init?.body)) as {
+            method?: string;
+            params?: { name?: string; arguments?: { path?: string } };
+          };
+        } catch {
+          return null;
+        }
+      })();
+      if (
+        call?.method === 'tools/call' &&
+        call.params?.name === 'read_file' &&
+        call.params.arguments?.path === 'app-aaaa/block.manifest.json'
+      ) {
+        const content = JSON.stringify({
+          blockId: 'app-aaaa',
+          name: 'Avatar Maker',
+          version: '0.2.0',
+          description: 'Makes avatars',
+        });
+        return Response.json({
+          jsonrpc: '2.0',
+          id: 'read_file',
+          result: { content: [{ type: 'text', text: JSON.stringify({ content }) }], isError: false },
+        });
+      }
       throw new Error(`unexpected fetch ${href}`);
     });
     onTestFinished(() => fetchSpy.mockRestore());

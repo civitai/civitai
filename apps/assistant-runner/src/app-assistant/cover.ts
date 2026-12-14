@@ -3,7 +3,7 @@ import {
   COVER_NOT_SET_UP,
   GENERATE_APP_COVER,
   LISTING_UNREADABLE,
-  assistantListingOf,
+  assistantListingAnswerOf,
   createCoverArt,
   listingMediaFrom,
   priceCover,
@@ -103,12 +103,11 @@ export class CivitaiCovers {
           signal,
           ASSISTANT_LISTING_ENDPOINT
         )) as { listing?: unknown } | null;
-        if (answer?.listing === null) return null;
         // Re-read field by field: the page draws its card from it.
-        const listing = assistantListingOf(answer?.listing);
-        if (!listing || listing.app !== app)
+        const read = assistantListingAnswerOf(answer?.listing);
+        if (read === undefined || (read && 'listingId' in read && read.app !== app))
           throw new CoverRefusedError(LISTING_UNREADABLE, 503, 'unavailable');
-        return listing;
+        return read;
       },
     };
   }

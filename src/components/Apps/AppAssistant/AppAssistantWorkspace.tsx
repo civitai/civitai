@@ -57,7 +57,9 @@ import {
   SANDBOX_SERVER_LABEL,
   WAKE_APP,
   WakeSeedError,
-  assistantListingOf,
+  LISTING_UNREADABLE,
+  assistantListingAnswerOf,
+  listingOfAnswer,
   chosenAppOf,
   createAppFeedbackSource,
   createSourceSaveScheduler,
@@ -807,10 +809,13 @@ export function AppAssistantWorkspace({
     const readListing = async (
       app: string,
       opts: { ensure: boolean; manifest: ListingManifestText | null }
-    ) =>
-      assistantListingOf(
+    ) => {
+      const answer = assistantListingAnswerOf(
         await trpcVanilla.appListings.getMyAssistantListing.mutate({ app, ...opts })
       );
+      if (answer === undefined) throw new Error(LISTING_UNREADABLE);
+      return answer;
+    };
     const openAppListingText = async (app: string) => {
       const files = manifestFilesRef.current;
       if (!files || live.current.active?.app !== app) return null;
@@ -828,7 +833,9 @@ export function AppAssistantWorkspace({
         },
         // A card read again as it is first drawn: no draft is made by just looking.
         refresh: async (app) =>
-          readListing(app, { ensure: false, manifest: await openAppListingText(app) }),
+          listingOfAnswer(
+            await readListing(app, { ensure: false, manifest: await openAppListingText(app) })
+          ),
       },
       refuse: (name) =>
         // Features are planned for an app, so not before one exists.
