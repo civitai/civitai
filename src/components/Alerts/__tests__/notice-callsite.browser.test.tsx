@@ -176,6 +176,7 @@ import { RemixGalleryExplainer } from '~/components/RemixGallery/RemixGalleryExp
 import { FirstPublishCard } from '~/components/CreatorJourney/FirstPublishCard';
 import { ReferralDashboard } from '~/components/Referrals/ReferralDashboard';
 import { ReferralDashboardFull } from '~/components/Referrals/ReferralDashboardFull';
+import { TreeFarmCivchanSlice } from '~/components/Events/TreeFarm/TreeFarmCivchanSlice';
 
 beforeEach(() => {
   mocks.state.settings = { dismissedAlerts: [] };
@@ -466,6 +467,47 @@ const referralProps = {
   isRedeeming: false,
   pendingOffer: null,
 };
+
+describe('Tree Farm / TreeFarmCivchanSlice explainer', () => {
+  const offAutoHang = {
+    on: false,
+    eligible: true,
+    member: true,
+    ornaments: 12,
+    hungByCivchanToday: 0,
+    optedOut: [],
+  };
+  const renderSlice = (onChange: (on: boolean) => void = () => undefined) =>
+    renderWithProviders(
+      <TreeFarmCivchanSlice autoHang={offAutoHang} pending={false} onChange={onChange} />
+    );
+  const turnOn = () =>
+    userEvent.click(page.getByRole('switch', { name: 'Civchan hangs my ornaments' }));
+
+  test('turning her on opens it, and "Got it" persists `tree-farm-civchan-explainer`', async () => {
+    const calls: boolean[] = [];
+    renderSlice((on) => calls.push(on));
+    await turnOn();
+
+    await expect.element(page.getByText('How I hang your ornaments')).toBeVisible();
+    expect(calls).toEqual([true]);
+    await userEvent.click(page.getByRole('button', { name: 'Got it' }));
+
+    await expectPersisted('Tree Farm / TreeFarmCivchanSlice', [
+      { alertId: 'tree-farm-civchan-explainer' },
+    ]);
+  });
+
+  test('does not open once `tree-farm-civchan-explainer` is already dismissed', async () => {
+    mocks.state.settings = { dismissedAlerts: ['tree-farm-civchan-explainer'] };
+    const calls: boolean[] = [];
+    renderSlice((on) => calls.push(on));
+    await turnOn();
+
+    await expect.poll(() => calls).toEqual([true]);
+    expect(document.querySelector('[data-testid="civchan-explainer"]')).toBeNull();
+  });
+});
 
 describe('Referrals / ReferralDashboard (lite)', () => {
   const KICKBACK_COPY = 'Tickets come from friends paying for a Membership with your code';

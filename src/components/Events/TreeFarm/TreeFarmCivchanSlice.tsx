@@ -1,7 +1,11 @@
 import { Switch, Text } from '@mantine/core';
 import clsx from 'clsx';
+import { useState } from 'react';
+import { FEATURE_NOTICES } from '~/components/Alerts/notice-registry';
+import { useFeatureNotice } from '~/components/Alerts/useFeatureNotice';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import styles from './TreeFarm.module.scss';
+import { TreeFarmCivchanExplainer } from './TreeFarmCivchanExplainer';
 import type { TreeFarmAutoHang } from './tree-farm.types';
 import { TREE_FARM_ART } from './tree-farm.types';
 
@@ -41,8 +45,18 @@ export function TreeFarmCivchanSlice({
   pending: boolean;
   onChange: (on: boolean) => void;
 }) {
+  const explainer = useFeatureNotice(FEATURE_NOTICES.civchanExplainer);
+  const [explaining, setExplaining] = useState(false);
   const state = civchanState(autoHang);
   if (!state) return null;
+  const change = (on: boolean) => {
+    onChange(on);
+    if (on && explainer.hasSettings && !explainer.isDismissed) setExplaining(true);
+  };
+  const closeExplainer = () => {
+    setExplaining(false);
+    explainer.dismiss();
+  };
   return (
     <div
       data-testid="civchan-slice"
@@ -71,13 +85,14 @@ export function TreeFarmCivchanSlice({
           aria-label="Civchan hangs my ornaments"
           checked={autoHang.on}
           disabled={pending}
-          onChange={(e) => onChange(e.currentTarget.checked)}
+          onChange={(e) => change(e.currentTarget.checked)}
           color="pink"
           size="lg"
           onLabel="On"
           offLabel="Off"
         />
       </div>
+      <TreeFarmCivchanExplainer opened={explaining} onClose={closeExplainer} />
     </div>
   );
 }
