@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
  * settings" naming the field (`getMissingFieldMessage`, added 2026-09-25) — so the failure is
  * not silent. What makes it unactionable is that only a few inputs render `error={error?.message}`
  * at the control itself (prompt, images, controlNets, styleReferences, controlVideo, lyrics,
- * musicDescription, yue2Abc). For every other field the user is told WHICH
+ * speechText, yue2Abc). For every other field the user is told WHICH
  * field is wrong and shown nothing at it — and when the stored value is not among the
  * control's options, there is no way to clear it. In prod this blocked
  * media-carrying remixes far more often than the lane that preceded it. Persisted state is NOT affected — storage rehydrates through `input` and falls back

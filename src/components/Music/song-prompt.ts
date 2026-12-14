@@ -1,7 +1,4 @@
-/**
- * What a song was made from: a style (with written lyrics), or a single prompt for the simple
- * modes, Seed Audio and Sonilo, which store no style.
- */
+/** Songs made before custom modes took `prompt` store their description as `musicDescription`; show it as a style. */
 export function songPromptOf(meta: Record<string, unknown> | null | undefined) {
   if (typeof meta?.musicDescription === 'string')
     return { label: 'Style', text: meta.musicDescription } as const;
