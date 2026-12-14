@@ -1,4 +1,5 @@
 import React from 'react';
+import { useMutation } from '@tanstack/react-query';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type * as TrpcUtils from '~/utils/trpc';
@@ -54,6 +55,9 @@ const mocks = vi.hoisted(() => {
     features: {} as Record<string, any>,
     /** Every `user.dismissAlert` payload, in call order. The assertion target. */
     mutateCalls: [] as Array<{ alertId: string; dismiss?: boolean }>,
+    /** What the server answers `treeFarm.setAutoHang`, and how many answers have settled. */
+    setAutoHang: 'ok' as 'ok' | 'refused',
+    setAutoHangSettled: 0,
   };
 
   // Same reactive-store shim as the characterization file: `setData` has to
@@ -76,6 +80,14 @@ const mocks = vi.hoisted(() => {
           state.settings = typeof updater === 'function' ? updater(state.settings) : updater;
           emit();
         },
+        invalidate: () => undefined,
+      },
+    },
+    treeFarm: {
+      getMine: {
+        cancel: async () => undefined,
+        getData: () => undefined,
+        setData: () => undefined,
         invalidate: () => undefined,
       },
     },
@@ -106,6 +118,21 @@ function useSettingsQuery(_input?: unknown, opts?: { enabled?: boolean }) {
   return { data: enabled ? data : undefined, isLoading: false, isError: false };
 }
 
+// The real react-query mutation, so success and refusal fire exactly the callbacks production's do;
+// only the server's answer is faked.
+function useSetAutoHangMutation(opts: Record<string, unknown>) {
+  return useMutation({
+    ...opts,
+    mutationFn: () => {
+      const answer =
+        mocks.state.setAutoHang === 'ok'
+          ? Promise.resolve({ on: true })
+          : Promise.reject(new Error("Civchan can't hang for you right now"));
+      return answer.finally(() => void (mocks.state.setAutoHangSettled += 1));
+    },
+  });
+}
+
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
   return {
@@ -117,6 +144,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
             useSettingsQuery(input, opts),
         },
         'user.dismissAlert': { useMutation: mocks.useDismissMutation },
+        'treeFarm.setAutoHang': {
+          useMutation: (opts: Record<string, unknown>) => useSetAutoHangMutation(opts),
+        },
         'referral.getTierBonuses': { useQuery: () => ({ data: undefined }) },
         'subscriptions.getPlans': { useQuery: () => ({ data: [] }) },
         'creatorJourney.getFirstPublishCard': { useQuery: () => ({ data: { show: true } }) },
@@ -177,9 +207,12 @@ import { FirstPublishCard } from '~/components/CreatorJourney/FirstPublishCard';
 import { ReferralDashboard } from '~/components/Referrals/ReferralDashboard';
 import { ReferralDashboardFull } from '~/components/Referrals/ReferralDashboardFull';
 import { TreeFarmCivchanSlice } from '~/components/Events/TreeFarm/TreeFarmCivchanSlice';
+import { useTreeFarmAutoHangToggles } from '~/components/Events/TreeFarm/tree-farm.data';
 
 beforeEach(() => {
   mocks.state.settings = { dismissedAlerts: [] };
+  mocks.state.setAutoHang = 'ok';
+  mocks.state.setAutoHangSettled = 0;
   mocks.state.currentUser = { id: 1 };
   // `remixGallery` on by default: `remixGalleryExplainer` declares it as its
   // `audience`, so a user without it is — correctly — not shown the notice at
@@ -512,14 +545,46 @@ describe('Tree Farm / TreeFarmCivchanSlice explainer', () => {
   });
 
   test('does not open, or persist, until the turn-on is saved', async () => {
-    // The slice half only: it hands over onSaved and waits. useTreeFarmAutoHangToggles is what calls
-    // it, from setAutoHang's onSuccess, so a refusal never does.
+    // The slice half only: it hands over onSaved and waits. The wired tests below cover who calls it.
     const saved: Array<(() => void) | undefined> = [];
     renderSlice((_on, onSaved) => saved.push(onSaved));
     await turnOn();
 
     await expect.poll(() => saved.length).toBe(1);
     expect(saved[0]).toBeTypeOf('function');
+    expect(document.querySelector('[data-testid="civchan-explainer"]')).toBeNull();
+    expect(mocks.state.mutateCalls).toEqual([]);
+  });
+
+  // The other half: the page's real toggle hook, so a setOn that drops onSuccess, or runs it on a
+  // refusal, fails here.
+  function WiredSlice() {
+    const civchan = useTreeFarmAutoHangToggles();
+    return (
+      <TreeFarmCivchanSlice
+        autoHang={offAutoHang}
+        pending={civchan.pending}
+        onChange={civchan.setOn}
+      />
+    );
+  }
+
+  test('opens through the page toggle once setAutoHang succeeds', async () => {
+    renderWithProviders(<WiredSlice />);
+    await turnOn();
+
+    await expect.element(page.getByText('How I hang your ornaments')).toBeVisible();
+    expect(mocks.state.setAutoHangSettled).toBe(1);
+  });
+
+  test('stays shut, and is not used up, when setAutoHang is refused', async () => {
+    mocks.state.setAutoHang = 'refused';
+    renderWithProviders(<WiredSlice />);
+    await turnOn();
+
+    await expect.poll(() => mocks.state.setAutoHangSettled).toBe(1);
+    // Give a wrongly fired callback time to render the modal before looking for it.
+    await new Promise((r) => setTimeout(r, 300));
     expect(document.querySelector('[data-testid="civchan-explainer"]')).toBeNull();
     expect(mocks.state.mutateCalls).toEqual([]);
   });
