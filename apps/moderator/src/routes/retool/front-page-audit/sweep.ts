@@ -51,6 +51,6 @@ export const SWEEP_LEVELS = [
     label: 'R',
     description: 'Adult themes and situations, partial nudity, graphic violence and death.',
   },
-  { value: NsfwLevel.X, label: 'X', description: 'Graphic nudity, Adult objects and settings' },
+  { value: NsfwLevel.X, label: 'X', description: 'Visible genitalia and explicit adult settings' },
   { value: NsfwLevel.XXX, label: 'XXX', description: 'Sexual content and activity' },
 ];

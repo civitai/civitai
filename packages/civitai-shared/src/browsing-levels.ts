@@ -50,10 +50,10 @@ export const browsingLevelLabels = {
 export const browsingLevelDescriptions = {
   [NsfwLevel.PG]: 'Safe for work. No naughty stuff',
   [NsfwLevel.PG13]:
-    'Revealing clothing, small bulges, subtle nipple outline, posing/sexualized bare chested men, light gore, violence',
+    'Revealing clothing, tame swimwear or leotards, underwear straps, small bulges, subtle nipple outline, posing/sexualized bare chested men, light gore, violence',
   [NsfwLevel.R]:
-    'Adult themes and situations, partial nudity, bikinis, big bulges, sexual situations, graphic violence, vore or inflation with no nudity or sex shown',
-  [NsfwLevel.X]: 'Graphic nudity, genitalia, adult objects, or settings',
+    'Adult themes and situations, nudity with no genitals visible, bikinis, underwear as the outfit, big bulges, adult toys not in use, sexual situations, graphic violence, vore or inflation with no nudity or sex shown',
+  [NsfwLevel.X]: 'Visible genitalia, explicit genital focus, or explicit adult settings',
   [NsfwLevel.XXX]:
     'Sexual Acts, masturbation, ejaculation, cum, anal gape, extremely disturbing content',
   [NsfwLevel.Blocked]: 'Violates our terms of service',

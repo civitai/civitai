@@ -43,10 +43,10 @@ export const browsingLevelLabels = {
 export const browsingLevelDescriptions = {
   [NsfwLevel.PG]: 'Safe for work. No naughty stuff',
   [NsfwLevel.PG13]:
-    'Revealing clothing, small bulges, subtle nipple outline, posing/sexualized bare chested men, light gore, violence',
+    'Revealing clothing, tame swimwear or leotards, underwear straps, small bulges, subtle nipple outline, posing/sexualized bare chested men, light gore, violence',
   [NsfwLevel.R]:
-    'Adult themes and situations, partial nudity, bikinis, big bulges, sexual situations, graphic violence, vore or inflation with no nudity or sex shown',
-  [NsfwLevel.X]: 'Graphic nudity, genitalia, adult objects, or settings',
+    'Adult themes and situations, nudity with no genitals visible, bikinis, underwear as the outfit, big bulges, adult toys not in use, sexual situations, graphic violence, vore or inflation with no nudity or sex shown',
+  [NsfwLevel.X]: 'Visible genitalia, explicit genital focus, or explicit adult settings',
   [NsfwLevel.XXX]:
     'Sexual Acts, masturbation, ejaculation, cum, anal gape, extremely disturbing content',
   [NsfwLevel.Blocked]: 'Violates our terms of service',
@@ -563,7 +563,7 @@ export const browsingLevelReasons = {
     'Explicit breast/genital interaction',
     'Visible masturbation',
     'Visible ejaculation or bodily fluids',
-    'BDSM or bondage content',
+    'BDSM or bondage content (a captive in an action scene is not bondage)',
     'Tentacle-related sexual content',
     'Extreme close-ups of stretched orifices',
     'Inflation with insertion',
@@ -578,8 +578,11 @@ export const browsingLevelReasons = {
   [NsfwLevel.R]: [
     'Visible uncovered female nipples or areolas',
     'Full exposed buttocks',
-    'Adult toys or paraphernalia',
-    'Suggestive lingerie without outer clothing',
+    'Full nudity with no genitals visible',
+    'Adult toys or paraphernalia, not in use',
+    'Suggestive lingerie or underwear worn as the outfit',
+    'Very sexual one-piece swimwear or leotards',
+    'Upskirt framing with no genitals visible',
     'Prominent genital outline through clothing',
     'See-through wet clothing revealing anatomy',
     'Sexually suggestive poses with clothing',
@@ -594,7 +597,8 @@ export const browsingLevelReasons = {
     'Exaggerated sexual body proportions',
     'Sexualized topless / bare-chested male',
     'Revealing or minimal clothing coverage',
-    'One-piece swimwear, trunks, or undergarments',
+    'Tame one-piece swimwear or leotards',
+    'Male trunks or undergarments; female underwear straps or a brief glimpse',
     'Excessively tight clothing',
     'Visible subtle bulges',
     'Visible nipple outlines',
