@@ -45,5 +45,11 @@ export const moderatorApp = createModeratorClient({
   // No datastream argument: these land in the default dataset (civitai-prod). There is no
   // 'moderator-app' dataset in Axiom, so naming it made these lines log-store-only.
   onFailure: (failure) =>
-    logToAxiom({ type: 'error', name: 'moderator-app-request-failed', ...failure }),
+    logToAxiom({
+      type: 'error',
+      name: 'moderator-app-request-failed',
+      action: failure.action,
+      status: failure.status,
+      message: failure.message,
+    }),
 });
