@@ -424,9 +424,6 @@ export class AppAssistantTools implements ToolProvider {
       // learns from it which version of theirs a submit replaces.
       const feedbackSource =
         this.#options.appFeedback?.(runId, signal) ?? unconfiguredFeedbackSource;
-      // The store cover's listing read, and the store listing as App Assistant judges it: civitai's
-      // reads as the run's user. The listing feeds the gate (report_ready makes its draft,
-      // submit_for_review is refused while it lacks a required piece) and show_listing.
       const covers = this.#options.covers?.(runId);
       const readListing = covers?.listings.assistantListing;
       const listingDeps = readListing ? openAppListingDeps(sandbox, readListing, signal) : null;

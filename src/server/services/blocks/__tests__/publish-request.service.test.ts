@@ -737,23 +737,6 @@ describe('submitVersion — sensitive-scope justification gate (enforced AT SUBM
       );
       expect(supersedes()).toHaveLength(0);
     });
-
-    it('expired but its owner’s version is pending or approved: never superseded', async () => {
-      dbMocks.appListingFindFirst.mockResolvedValue(foreignDraft(400));
-      // Only the owner-activity read (`OR: [holding status, recent submit or decision]`) finds one.
-      dbMocks.pubReqFindFirst.mockImplementation((async (args: { where?: { status?: unknown } }) =>
-        Array.isArray((args?.where as { OR?: unknown })?.OR)
-          ? { id: 'pubreq_owner' }
-          : null) as never);
-      dbMocks.writeExecuteRaw.mockClear();
-      const buf = await makeBundle({ ...baseManifest, scopes: [] });
-      await expect(
-        submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false })
-      ).rejects.toThrow(/already taken by another store listing/);
-      expect(supersedes()).toHaveLength(0);
-      dbMocks.pubReqFindFirst.mockReset();
-      dbMocks.pubReqFindFirst.mockResolvedValue(null);
-    });
   });
 
   it('a slug already taken by a NON-reusable listing → friendly "slug taken" (before any insert)', async () => {

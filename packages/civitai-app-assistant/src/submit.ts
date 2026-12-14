@@ -113,11 +113,23 @@ export function manifestResubmitSource(deps: {
   };
 }
 
+/** `text` (block.manifest.json) as a JSON object, or null when it is not one. Never throws. */
+export function manifestObjectOf(text: string): Record<string, unknown> | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
 function parseManifestObject(text: string): Record<string, unknown> {
-  const value: unknown = JSON.parse(text);
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new Error('block.manifest.json is not a JSON object');
-  return value as Record<string, unknown>;
+  const manifest = manifestObjectOf(text);
+  if (!manifest) throw new Error('block.manifest.json is not a JSON object');
+  return manifest;
 }
 
 /** `text` (block.manifest.json) with `version` set to `to`, every other key and the indent kept. */

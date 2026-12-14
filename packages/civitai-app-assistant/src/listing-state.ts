@@ -1,5 +1,6 @@
 import { isAppBlockId } from './app-key';
 import { LISTING_FIXES, listingProblemCodeOf, type ListingProblemCode } from './listing-fixes';
+import { manifestObjectOf } from './submit';
 import type { AssistantTool, ToolResult } from './tool';
 
 /**
@@ -272,13 +273,8 @@ export const LISTING_MANIFEST_TEXT_MAX: Readonly<Record<keyof ListingManifestTex
 
 /** The listing text keys of a block.manifest.json's text; null when it is not a JSON object. */
 export function listingManifestTextOf(text: string): ListingManifestText | null {
-  let manifest: unknown;
-  try {
-    manifest = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return null;
+  const manifest = manifestObjectOf(text);
+  if (!manifest) return null;
   const out: ListingManifestText = {};
   for (const [key, max] of Object.entries(LISTING_MANIFEST_TEXT_MAX) as [
     keyof ListingManifestText,

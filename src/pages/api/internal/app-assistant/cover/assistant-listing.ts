@@ -20,8 +20,8 @@ import { assistantListingReadSchema } from '~/server/schema/blocks/assistant-lis
  *   { grant, app, ensure, manifest }
  *
  * 200 `{ listing }`, civitai's whole answer (`AssistantListingAnswer`): the listing; `{ refused }`
- * when no draft can be made (`name_taken`, `name_reserved`, `own_listing`, `draft_limit`, bounded by
- * `draft-listing-reservation.ts`); `{ unlisted: 'approved' }` for an approved app of theirs with no
+ * when none can be made (its reasons are `AssistantListingRefusal` in `listing-state.ts`);
+ * `{ unlisted: 'approved' }` for an approved app of theirs with no
  * listing row; or null (no listing of theirs, and none was made).
  * Every refusal is `openRunnerCover`'s (secret, method, body, grant, user gates), or 503 `unavailable`.
  */

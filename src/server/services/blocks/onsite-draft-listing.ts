@@ -6,7 +6,8 @@ import type {
 } from '~/server/services/blocks/app-listing-issue-tracker.service';
 
 /**
- * THE ONE create of an on-site pre-approval DRAFT store listing (W13 draft-at-submit): kind
+ * THE ONE create of an on-site pre-approval DRAFT store listing (the draft made at a first
+ * submit, or by App Assistant before it): kind
  * `onsite`, status `draft`, no backing AppBlock until approve, owned by `userId`, its text,
  * category and links taken from the app's block.manifest.json (manifest-governed: approve
  * re-syncs all of them) and its rating seeded from it (SFW when it declares none). Both the

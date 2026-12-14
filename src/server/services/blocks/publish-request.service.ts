@@ -2453,7 +2453,7 @@ export async function withdrawRequest(opts: {
     // owner self-restore — a mod must `relistListing` (which also un-suspends the
     // block). A first-time submission withdraw has no `pending` onsite listing → no-op.
     await closeOnsiteResetListingOnWithdraw({ slug: row.slug, actorUserId: userId });
-    // W13 draft-at-submit — a FIRST-version pre-approval DRAFT listing is KEPT on withdraw (owner
+    // The draft made at a first submit — a FIRST-version pre-approval DRAFT listing is KEPT on withdraw (owner
     // unchanged), as a request-less draft: it holds media the user made, a cover they may have paid
     // Buzz for, and App Assistant builds it before the submit. Its slug is bounded by the draft
     // expiry (`draft-listing-reservation.ts`), which counts from its last ACTIVITY: a withdraw

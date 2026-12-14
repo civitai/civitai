@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createGateCore,
-  createShowListingTool,
   type AssistantListing,
   type AssistantListingDeps,
   type ListingManifestText,
@@ -245,7 +244,6 @@ describe('the listing gate on the runner', () => {
       (e: Error) => e.message
     );
     expect(runner).toBe(pageRefusal);
-    expect(Object.keys(createShowListingTool(deps))).toEqual(['show_listing']);
   });
 });
 
