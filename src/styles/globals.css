@@ -1129,10 +1129,16 @@ div[data-youtube-video] > iframe {
   min-width: 200px;
 }
 
+/* `scrollbar-gutter: stable` keeps the scrollbar's room reserved before the content overflows.
+   Without it, where scrollbars take up space (not overlay scrollbars), a page that first paints
+   shorter than the window narrows by the scrollbar's width once its feed loads, and every centered
+   block in it (the masonry grid above all) moves sideways in the same frame: one layout shift
+   covering the whole grid. */
 .scroll-area {
   overflow-x: hidden;
   position: relative;
   scrollbar-width: thin;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
 }
