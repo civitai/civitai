@@ -196,6 +196,8 @@ function CivchanHangRow({
 }) {
   const note = !tree.liveIds.length
     ? 'Taken off the tree'
+    : tree.treeStatus === 'shipping'
+    ? 'Shipping…'
     : !reachable
     ? 'This tree is not shown'
     : tree.treeStatus === 'shipped'

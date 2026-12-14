@@ -236,7 +236,8 @@ export async function getMyCivchanHangsToday(userId: number): Promise<CivchanHan
     n AS (
       SELECT t.id, t.status, t."imageId", ${treeNumberSql()} AS number,
         -- A shipped tree's image page opens only once its post is published, a step after the ship.
-        EXISTS (SELECT 1 FROM "Post" po WHERE po.id = t."postId" AND po."publishedAt" <= now()) AS published
+        EXISTS (SELECT 1 FROM "Post" po WHERE po.id = t."postId" AND po."publishedAt" <= now()
+          AND po.availability <> 'Private') AS published
       FROM "EventTree" t
       WHERE t.event = ${EVENT} AND t."imageId" IN (SELECT DISTINCT "targetId" FROM h)
     )
