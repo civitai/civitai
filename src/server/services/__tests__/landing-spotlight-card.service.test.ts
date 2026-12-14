@@ -73,6 +73,7 @@ const SCHEMA = `
   ${migration('20280107120000_landing_spotlight')}
   ${migration('20280117120000_landing_spotlight_card')}
   ${migration('20280121120000_landing_spotlight_card_color')}
+  ${migration('20280121120050_landing_spotlight_card_song')}
 `;
 
 const OFFICIAL = constants.system.officialUserId;
@@ -97,14 +98,16 @@ afterAll(async () => {
 let nextImageId = 1;
 /** A scanned PG image uploaded by `userId` (a moderator by default): a cover a card accepts. */
 async function seedImage(
-  overrides: { userId?: number; nsfwLevel?: number; ingestion?: string } = {}
+  overrides: { userId?: number; nsfwLevel?: number; ingestion?: string; type?: string } = {}
 ) {
   const id = nextImageId++;
   const url = randomUUID();
   await sql(
-    `INSERT INTO "Image" (id, url, "nsfwLevel", "userId", ingestion) VALUES (${id}, '${url}', ${
+    `INSERT INTO "Image" (id, url, "nsfwLevel", "userId", ingestion, type) VALUES (${id}, '${url}', ${
       overrides.nsfwLevel ?? 1
-    }, ${overrides.userId ?? MOD}, '${overrides.ingestion ?? 'Scanned'}')`
+    }, ${overrides.userId ?? MOD}, '${overrides.ingestion ?? 'Scanned'}', '${
+      overrides.type ?? 'image'
+    }')`
   );
   return { id, url };
 }
@@ -366,6 +369,86 @@ describe('the cover', () => {
     expect(await create({ cover: await seedImage({ userId: OFFICIAL }) })).toMatchObject({
       live: false,
     });
+  });
+});
+
+describe('the song of a Music card', () => {
+  /** Any member's public song in a published post, as v1 featured them. */
+  const seedSong = async () => {
+    const song = await seedImage({ userId: CREATOR, type: 'audio' });
+    await sql(
+      `INSERT INTO "Post" (id, "userId", "publishedAt") VALUES (${song.id}, ${CREATOR}, NOW() - interval '1 day')`
+    );
+    await sql(`UPDATE "Image" SET "postId" = ${song.id} WHERE id = ${song.id}`);
+    return song;
+  };
+  const status = async (id: number) =>
+    (await listSpotlightCards({ surface: 'Music', csamReview: false }, db)).find(
+      (c) => c.id === id
+    );
+
+  it('gives the hero the song to play, and drops it when the card clears it', async () => {
+    const song = await seedSong();
+    const card = await enable(await create({ surface: 'Music', songId: song.id }));
+    expect(card.songId).toBe(song.id);
+    expect(await getSpotlightCards({ surface: 'Music', music: true }, db)).toMatchObject([
+      { id: card.id, songId: song.id },
+    ]);
+
+    const cleared = await enable(
+      await updateSpotlightCard({ id: card.id, songId: null }, AS_MOD, { db })
+    );
+    expect(cleared.songId).toBeNull();
+    expect(await getSpotlightCards({ surface: 'Music', music: true }, db)).toMatchObject([
+      { id: card.id, songId: null },
+    ]);
+  });
+
+  it('takes a song only on a Music card, and only an audio image that exists', async () => {
+    const song = await seedSong();
+    await expect(create({ songId: song.id })).rejects.toThrow(/only on a Music card/);
+    const picture = await seedImage({ userId: CREATOR });
+    await expect(create({ surface: 'Music', songId: picture.id })).rejects.toThrow(/not a song/);
+    await expect(create({ surface: 'Music', songId: 999999 })).rejects.toThrow(/not found/);
+    const unposted = await seedImage({ userId: CREATOR, type: 'audio' });
+    await expect(create({ surface: 'Music', songId: unposted.id })).rejects.toThrow(/in no post/);
+    const models = await create();
+    await expect(
+      updateSpotlightCard({ id: models.id, songId: song.id }, AS_MOD, { db })
+    ).rejects.toThrow(/only on a Music card/);
+  });
+
+  it('keeps a card off the hero, and refuses to put it live, while its song is not public', async () => {
+    const song = await seedSong();
+    const card = await enable(await create({ surface: 'Music', songId: song.id }));
+    expect(await status(card.id)).toMatchObject({ live: true, skipReason: null });
+
+    await sql(`UPDATE "Image" SET "nsfwLevel" = 4 WHERE id = ${song.id}`);
+    expect(await status(card.id)).toMatchObject({
+      live: false,
+      skipReason: 'song hidden or not rated PG',
+    });
+    await sql(`UPDATE "Image" SET "nsfwLevel" = 1 WHERE id = ${song.id}`);
+
+    await sql(`INSERT INTO "CsamReport" ("userId", images) VALUES (${MOD}, '[${song.id}]')`);
+    expect(await status(card.id)).toMatchObject({
+      live: false,
+      skipReason: 'song hidden or not rated PG',
+    });
+    await sql(`DELETE FROM "CsamReport"`);
+
+    await sql(`UPDATE "Post" SET "publishedAt" = NULL WHERE id = ${song.id}`);
+    expect(await status(card.id)).toMatchObject({
+      live: false,
+      skipReason: 'song post not published',
+    });
+    const edited = await updateSpotlightCard({ id: card.id, title: 'Edited' }, AS_MOD, { db });
+    await expect(enable(edited)).rejects.toThrow(/song post not published/);
+
+    await sql(
+      `UPDATE "Post" SET "publishedAt" = NOW() - interval '1 day', availability = 'Private' WHERE id = ${song.id}`
+    );
+    expect(await status(card.id)).toMatchObject({ skipReason: 'song post is private' });
   });
 });
 

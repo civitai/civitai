@@ -28,6 +28,7 @@ const row = (id: number): SpotlightCardRow => ({
   enabled: false,
   title: `Card ${id}`,
   color: 'indigo',
+  songId: null,
   hook: null,
   href: null,
   buttons: [],

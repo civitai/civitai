@@ -4414,6 +4414,10 @@ export type LandingSpotlightCard = {
   hook: string | null;
   coverImageId: number | null;
   /**
+   * Music cards only: the song (an audio image) the hero's play button plays; null for none.
+   */
+  songImageId: number | null;
+  /**
    * A site path or an https URL; null when only the buttons link.
    */
   href: string | null;

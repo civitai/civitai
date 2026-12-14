@@ -6,6 +6,7 @@ import { SimpleImageUpload } from '~/libs/form/components/SimpleImageUpload';
 import type {
   SpotlightCardContent,
   SpotlightCardRow,
+  SpotlightSurface,
 } from '~/components/Moderation/Spotlight/spotlight-card.api';
 import type {
   SpotlightCardBadge,
@@ -28,6 +29,7 @@ import { maxVideoFileSize } from '~/server/common/constants';
 import type { ImageReferenceInput } from '~/server/schema/image.schema';
 
 type Props = {
+  surface: SpotlightSurface;
   card?: SpotlightCardRow;
   submitLabel: string;
   /** Resolves true when the write took. */
@@ -46,7 +48,15 @@ const VARIANT_OPTIONS = SPOTLIGHT_BUTTON_VARIANTS.map((variant) => ({
   label: variant,
 }));
 
-export function SpotlightCardForm({ card, submitLabel, onSubmit, onCancel }: Props) {
+/** A song as a moderator gives it: its id, or a link ending in `/images/<id>`. Null when empty, NaN when neither. */
+function parseSongId(value: string): number | null {
+  const text = value.trim();
+  if (!text) return null;
+  const match = /^(?:\d+|(?:https?:\/\/[^/]+)?\/images\/(\d+)\/?(?:[?#].*)?)$/.exec(text);
+  return match ? Number(match[1] ?? text) : NaN;
+}
+
+export function SpotlightCardForm({ surface, card, submitLabel, onSubmit, onCancel }: Props) {
   const [title, setTitle] = useState(card?.title ?? '');
   const [hook, setHook] = useState(card?.hook ?? '');
   const [href, setHref] = useState(card?.href ?? '');
@@ -54,12 +64,16 @@ export function SpotlightCardForm({ card, submitLabel, onSubmit, onCancel }: Pro
   const [badges, setBadges] = useState<SpotlightCardBadge[]>(card?.badges ?? []);
   const [cover, setCover] = useState<Cover | null>(card?.cover ?? null);
   const [color, setColor] = useState<SpotlightColor>(card?.color ?? SPOTLIGHT_DEFAULT_COLOR);
+  const [song, setSong] = useState(card?.songId ? String(card.songId) : '');
   const [uploading, setUploading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async () => {
+    const songId = surface === 'Music' ? parseSongId(song) : undefined;
+    const badSong = Number.isNaN(songId);
     const parsed = contentSchema.safeParse({
+      songId: badSong ? undefined : songId,
       title,
       hook: hook.trim() || null,
       href: href.trim() || null,
@@ -68,11 +82,12 @@ export function SpotlightCardForm({ card, submitLabel, onSubmit, onCancel }: Pro
       color,
       cover: cover ?? undefined,
     });
-    if (!parsed.success) {
+    if (!parsed.success || badSong) {
       // The first message per field, keyed by its path (`buttons.0.href`).
       const next: Record<string, string> = {};
-      for (const issue of parsed.error.issues) next[issue.path.join('.')] ??= issue.message;
+      for (const issue of parsed.error?.issues ?? []) next[issue.path.join('.')] ??= issue.message;
       if (!cover) next.cover = 'Upload a cover.';
+      if (badSong) next.songId = "Enter the song's id or its /images/ link.";
       return setErrors(next);
     }
     setErrors({});
@@ -128,6 +143,15 @@ export function SpotlightCardForm({ card, submitLabel, onSubmit, onCancel }: Pro
         error={errors.cover}
         withAsterisk
       />
+      {surface === 'Music' && (
+        <TextInput
+          label="Song"
+          description="Puts a play button on the cover: the song's id or its /images/ link. Leave empty for none."
+          value={song}
+          onChange={(e) => setSong(e.currentTarget.value)}
+          error={errors.songId}
+        />
+      )}
       <TextInput
         label="Card link"
         description="Where the whole card goes: a site path (/models/123) or an https:// link. Leave empty when only the buttons link."

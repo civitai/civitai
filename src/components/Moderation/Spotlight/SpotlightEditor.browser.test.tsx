@@ -10,6 +10,7 @@ const card = (id: number, extra: Partial<SpotlightCardRow> = {}): SpotlightCardR
   enabled: false,
   title: `Card ${id}`,
   color: 'indigo',
+  songId: null,
   hook: null,
   href: null,
   buttons: [],

@@ -45,6 +45,7 @@ export function SpotlightCardsEditor({ surface }: { surface: SpotlightSurface })
       size: 'lg',
       children: ({ close }) => (
         <SpotlightCardForm
+          surface={surface}
           submitLabel="Add"
           onSubmit={async (content) => {
             const ok = await add(
@@ -93,6 +94,7 @@ export function SpotlightCardsEditor({ surface }: { surface: SpotlightSurface })
           {cards.map((card, index) => (
             <SpotlightCardRowCard
               key={card.id}
+              surface={surface}
               card={card}
               isFirst={index === 0}
               isLast={index === cards.length - 1}
@@ -133,6 +135,7 @@ export function SpotlightCardsEditor({ surface }: { surface: SpotlightSurface })
 }
 
 type RowProps = {
+  surface: SpotlightSurface;
   card: SpotlightCardRow;
   isFirst: boolean;
   isLast: boolean;
@@ -146,6 +149,7 @@ type RowProps = {
 };
 
 function SpotlightCardRowCard({
+  surface,
   card,
   isFirst,
   isLast,
@@ -224,6 +228,7 @@ function SpotlightCardRowCard({
 
         {editing ? (
           <SpotlightCardForm
+            surface={surface}
             card={card}
             submitLabel="Save"
             onSubmit={async (content) => {

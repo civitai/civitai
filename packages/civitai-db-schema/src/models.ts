@@ -1718,6 +1718,7 @@ export interface Image {
   id: number;
   landingSpotlights?: LandingSpotlight[];
   landingSpotlightCards?: LandingSpotlightCard[];
+  landingSpotlightCardSongs?: LandingSpotlightCard[];
   pHash: bigint | null;
   name: string | null;
   url: string;
@@ -8019,6 +8020,8 @@ export interface LandingSpotlightCard {
   hook: string | null;
   coverImageId: number | null;
   coverImage?: Image | null;
+  songImageId: number | null;
+  songImage?: Image | null;
   href: string | null;
   buttons: JsonValue;
   badges: JsonValue;

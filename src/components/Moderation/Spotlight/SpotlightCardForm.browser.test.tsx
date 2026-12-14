@@ -14,6 +14,7 @@ const card: SpotlightCardRow = {
   buttons: [],
   badges: [],
   color: 'indigo',
+  songId: null,
   cover: { id: 42, url: '0b9f4c3e-8d2a-4b6e-9f1a-2c3d4e5f6a7b', type: 'image' },
   updatedAt: '2026-12-08T10:00:00.000Z',
   skipReason: null,
@@ -25,7 +26,7 @@ describe('SpotlightCardForm', () => {
   test('sends the panel colour picked, with the card and its cover', async () => {
     const onSubmit = vi.fn(async () => true);
     await renderWithProviders(
-      <SpotlightCardForm card={card} submitLabel="Save" onSubmit={onSubmit} />
+      <SpotlightCardForm surface="Models" card={card} submitLabel="Save" onSubmit={onSubmit} />
     );
 
     await page.getByRole('textbox', { name: 'Panel colour' }).click();
@@ -46,12 +47,60 @@ describe('SpotlightCardForm', () => {
   test('asks for a cover and sends nothing without one', async () => {
     const onSubmit = vi.fn(async () => true);
     await renderWithProviders(
-      <SpotlightCardForm card={{ ...card, cover: null }} submitLabel="Save" onSubmit={onSubmit} />
+      <SpotlightCardForm
+        surface="Models"
+        card={{ ...card, cover: null }}
+        submitLabel="Save"
+        onSubmit={onSubmit}
+      />
     );
 
     await page.getByRole('button', { name: 'Save' }).click();
 
     await expect.element(page.getByText('Upload a cover.')).toBeVisible();
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  test('a Music card takes its song as an id or an /images/ link, and clears it when emptied', async () => {
+    const onSubmit = vi.fn(async () => true);
+    await renderWithProviders(
+      <SpotlightCardForm
+        surface="Music"
+        card={{ ...card, songId: 11 }}
+        submitLabel="Save"
+        onSubmit={onSubmit}
+      />
+    );
+    const song = page.getByRole('textbox', { name: 'Song' });
+    await expect.element(song).toHaveValue('11');
+
+    await song.fill('https://civitai.com/images/123?postId=4');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await vi.waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]).toEqual([expect.objectContaining({ songId: 123 })]);
+
+    await song.fill('');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await vi.waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+    expect(onSubmit.mock.calls[1]).toEqual([expect.objectContaining({ songId: null })]);
+  });
+
+  test('refuses a song that is neither an id nor an /images/ link', async () => {
+    const onSubmit = vi.fn(async () => true);
+    await renderWithProviders(
+      <SpotlightCardForm surface="Music" card={card} submitLabel="Save" onSubmit={onSubmit} />
+    );
+    await page.getByRole('textbox', { name: 'Song' }).fill('/models/5');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect.element(page.getByText("Enter the song's id or its /images/ link.")).toBeVisible();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  test('a Models card offers no song', async () => {
+    await renderWithProviders(
+      <SpotlightCardForm surface="Models" card={card} submitLabel="Save" onSubmit={vi.fn()} />
+    );
+    await expect.element(page.getByRole('textbox', { name: 'Title' })).toBeVisible();
+    expect(page.getByRole('textbox', { name: 'Song' }).elements()).toHaveLength(0);
   });
 });

@@ -1,8 +1,9 @@
 -- Spotlight v2: plain hero cards (title, hook, own cover, optional link and buttons, colour badges),
 -- the Featured hero on /models and /music.
 --
--- MANUAL APPLY, before the code that reads it deploys, then 20280121120000_landing_spotlight_card_color.
--- Until both are applied the card read fails open and the landing shows no hero.
+-- MANUAL APPLY, before the code that reads it deploys, then 20280121120000_landing_spotlight_card_color
+-- and 20280121120050_landing_spotlight_card_song. Until all three are applied the card read fails open
+-- and the landing shows no hero.
 -- Reuses the "LandingSpotlightSurface" enum from 20280107120000_landing_spotlight.
 CREATE TABLE IF NOT EXISTS "LandingSpotlightCard" (
   "id"           SERIAL NOT NULL,

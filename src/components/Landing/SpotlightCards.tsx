@@ -21,16 +21,25 @@ export function SpotlightCardsSection({ surface }: { surface: Surface }) {
   return <SpotlightCardsView cards={data} />;
 }
 
-export function SpotlightCardsView({ cards }: { cards: SpotlightCardItem[] | undefined }) {
+export function SpotlightCardsView({
+  cards,
+  play,
+}: {
+  cards: SpotlightCardItem[] | undefined;
+  play?: PlayRender;
+}) {
   if (!cards?.length) return null;
-  return <SpotlightCards items={cards} />;
+  return <SpotlightCards items={cards} play={play} />;
 }
 
-export function SpotlightCards({ items }: { items: SpotlightCardItem[] }) {
+/** What sits over the active card's cover, e.g. a Music card's play button; nothing when it returns null. */
+type PlayRender = (card: SpotlightCardItem) => ReactNode;
+
+export function SpotlightCards({ items, play }: { items: SpotlightCardItem[]; play?: PlayRender }) {
   return (
     <SpotlightLayout
       items={items}
-      cover={(card, size) => <StageCover card={card} preload={size === 'preload'} />}
+      cover={(card, size) => <StageCover card={card} preload={size === 'preload'} play={play} />}
       words={(card) => <StageWords card={card} />}
       thumb={(card) => <SpotlightCover cover={card.cover} alt="" width={96} />}
     />
@@ -59,17 +68,35 @@ const buttonVariant = (button: SpotlightCardButton, index: number) =>
   button.variant ?? DEFAULT_VARIANTS[index] ?? 'light';
 
 /** The active card's cover; it links to the card's `href` when it has one. */
-function StageCover({ card, preload }: { card: SpotlightCardItem; preload?: boolean }) {
+function StageCover({
+  card,
+  preload,
+  play,
+}: {
+  card: SpotlightCardItem;
+  preload?: boolean;
+  play?: PlayRender;
+}) {
   const cover = <SpotlightCover cover={card.cover} alt={card.title} width={450} />;
-  if (preload || !card.href) return cover;
+  if (preload) return cover;
+  const control = play?.(card);
   return (
-    <CardLink
-      href={card.href}
-      aria-label={card.title}
-      className="absolute inset-0 [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300 hover:[&_:is(img,video)]:scale-105"
-    >
-      {cover}
-    </CardLink>
+    <>
+      {card.href ? (
+        <CardLink
+          href={card.href}
+          aria-label={card.title}
+          className="absolute inset-0 [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300 hover:[&_:is(img,video)]:scale-105"
+        >
+          {cover}
+        </CardLink>
+      ) : (
+        cover
+      )}
+      {control && (
+        <div className="absolute bottom-4 left-4 z-10 max-md:bottom-3 max-md:left-3">{control}</div>
+      )}
+    </>
   );
 }
 

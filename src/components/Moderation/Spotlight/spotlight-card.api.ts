@@ -21,6 +21,8 @@ export type SpotlightCardRow = {
   buttons: SpotlightCardButton[];
   badges: SpotlightCardBadge[];
   color: SpotlightColor;
+  /** Music cards: the song the hero's play button plays. */
+  songId: number | null;
   cover: { id: number; url: string; type: MediaType } | null;
   /** Kept as the string the API sent, so `enable` gets back exactly the version the moderator saw. */
   updatedAt: string;

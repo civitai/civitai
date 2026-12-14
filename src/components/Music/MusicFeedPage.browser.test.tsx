@@ -284,6 +284,7 @@ describe('the Featured hero', () => {
     href: '/music',
     buttons: [{ label: 'Make a song', href: '/generate' }],
     badges: [{ label: 'Beta', color: 'orange' }],
+    songId: null,
     cover: {
       id: 9,
       url: 'cover',
@@ -316,6 +317,28 @@ describe('the Featured hero', () => {
     await expect
       .element(page.getByRole('link', { name: 'Make a song' }))
       .toHaveAttribute('href', '/generate');
+  });
+
+  test('a card that names a song plays it from a button on its cover', async () => {
+    landing.cards = [{ ...card, songId: 11 }];
+    await renderWithSettings();
+    await page.getByRole('button', { name: 'Play Music is live' }).click();
+    await expect.poll(() => useMusicPlayerStore.getState().current?.id).toBe(11);
+  });
+
+  test('a card with no song shows no play button', async () => {
+    landing.cards = [card];
+    await renderWithSettings();
+    await expect.element(page.getByRole('heading', { name: 'Music is live' })).toBeVisible();
+    expect(page.getByRole('button', { name: /^Play / }).elements()).toHaveLength(0);
+  });
+
+  test('a card whose song the viewer may not see shows no play button', async () => {
+    landing.cards = [{ ...card, songId: 11 }];
+    landing.hydrationFails = true;
+    await renderWithSettings();
+    await expect.element(page.getByRole('heading', { name: 'Music is live' })).toBeVisible();
+    expect(page.getByRole('button', { name: 'Play Music is live' }).elements()).toHaveLength(0);
   });
 
   test('with no live card, shows no hero', async () => {

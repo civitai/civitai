@@ -2222,7 +2222,8 @@ enum MediaType {
 model Image {
   id                Int                     @id @default(autoincrement())
   landingSpotlights LandingSpotlight[]
-  landingSpotlightCards LandingSpotlightCard[]
+  landingSpotlightCards LandingSpotlightCard[] @relation("LandingSpotlightCardCover")
+  landingSpotlightCardSongs LandingSpotlightCard[] @relation("LandingSpotlightCardSong")
   pHash             BigInt?
   name              String?
   url               String
@@ -13366,7 +13367,10 @@ model LandingSpotlightCard {
   title        String
   hook         String?
   coverImageId Int?
-  coverImage   Image?                  @relation(fields: [coverImageId], references: [id], onDelete: SetNull)
+  coverImage   Image?                  @relation("LandingSpotlightCardCover", fields: [coverImageId], references: [id], onDelete: SetNull)
+  /// Music cards only: the song (an audio image) the hero's play button plays; null for none.
+  songImageId  Int?
+  songImage    Image?                  @relation("LandingSpotlightCardSong", fields: [songImageId], references: [id], onDelete: SetNull)
   /// A site path or an https URL; null when only the buttons link.
   href         String?
   /// [{ label, href }], at most 2: the first renders primary.

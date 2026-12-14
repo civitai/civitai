@@ -6,7 +6,7 @@
 --   "New launch" badge when the row was a launch. v1's "Open in generator" button has no link form,
 --   so it is not carried over.
 --   Music rows: the song's own cover (Track."coverImageId") becomes the card cover; the card links to
---   the song page.
+--   the song page and names the song, so the hero shows its play button.
 -- A cover that is not public at PG keeps the card off the hero, as for any card; the moderator
 -- editor shows the reason.
 -- A row goes live only if it passes v1's read-time checks now. Models: the model, its version and
@@ -15,10 +15,10 @@
 -- re-check the entity they link to, so an enabled row v1 was holding back (a launch staged before its
 -- model went public) ports disabled; a moderator enables it once it is public.
 --
--- MANUAL APPLY, after 20280121120000_landing_spotlight_card_color. Run it once: a row whose surface,
+-- MANUAL APPLY, after 20280121120050_landing_spotlight_card_song. Run it once: a row whose surface,
 -- title and link already exist as a card is skipped, so a second run copies nothing new.
 INSERT INTO "LandingSpotlightCard"
-  ("surface", "position", "title", "hook", "coverImageId", "href", "buttons", "badges", "enabled",
+  ("surface", "position", "title", "hook", "coverImageId", "songImageId", "href", "buttons", "badges", "enabled",
    "createdById", "createdAt", "updatedAt")
 SELECT
   s."surface",
@@ -27,6 +27,7 @@ SELECT
   s."title",
   s."hook",
   CASE WHEN s."surface" = 'Music' THEN t."coverImageId" ELSE s."coverImageId" END,
+  CASE WHEN s."surface" = 'Music' THEN s."entityId" END,
   l.href,
   CASE WHEN s."surface" = 'Models' THEN
     jsonb_build_array(jsonb_build_object('label', 'View model', 'href', l.href))

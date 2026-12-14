@@ -385,6 +385,9 @@ node .claude/skills/mod-actions/spotlight.mjs card delete <id> [--writable]
   violet indigo blue cyan teal green lime yellow orange). Labels ≤ 24 characters. Each replaces the whole list.
 - `--color <name>`: the hero panel's colour while this card is on stage (one of the badge colours,
   default indigo); the panel fades between cards' colours.
+- `--song <id>` (Music cards only): the song's image id, the number in `/images/<id>`; the hero puts a
+  play button on the cover. `--song null` clears it. The song must be public and rated PG like the
+  cover, or the card stays off the hero (`song hidden or not rated PG`).
 - Every write prints the card with `live` and `skipReason` (`--json` for all of it). A new cover reads
   `cover not scanned yet` until the scanner rates it; it can go live once it is rated PG.
 - Your key may create, edit and enable cards (`card enable` sends the version you reviewed; a card

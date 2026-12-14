@@ -16,6 +16,7 @@ const card = (id: number, overrides: Partial<SpotlightCardItem> = {}): Spotlight
   buttons: [],
   badges: [],
   color: 'indigo',
+  songId: null,
   cover: {
     id: 300 + id,
     url: `cover-${id}`,

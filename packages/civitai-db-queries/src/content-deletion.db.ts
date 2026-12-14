@@ -624,6 +624,7 @@ export const IMAGE_USES = {
   trackCover: ['Track', 'coverImageId'],
   landingSpotlights: ['LandingSpotlight', 'coverImageId'],
   landingSpotlightCards: ['LandingSpotlightCard', 'coverImageId'],
+  landingSpotlightCardSongs: ['LandingSpotlightCard', 'songImageId'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 /**

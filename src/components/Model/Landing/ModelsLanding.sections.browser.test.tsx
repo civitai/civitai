@@ -23,6 +23,7 @@ const FEATURED: SpotlightCardItem = {
   id: 1,
   title: 'Spotlight 1',
   color: 'indigo',
+  songId: null,
   hook: 'Hook 1',
   href: '/models/101',
   buttons: [],

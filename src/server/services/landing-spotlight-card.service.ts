@@ -32,7 +32,7 @@ import { CommittedRetryableError, isSessionCaller } from '~/server/utils/moderat
 import { isPublicCoverImage, publicCoverImageSelect } from '~/server/utils/public-cover-image';
 import { isPublicOnlyBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import type { LandingSpotlightSurface } from '~/shared/utils/prisma/enums';
-import { Availability, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
+import { Availability, ImageIngestionStatus, MediaType } from '~/shared/utils/prisma/enums';
 
 type Db = typeof dbWrite;
 type Surface = LandingSpotlightSurface;
@@ -105,6 +105,12 @@ export function spotlightCsamReview(flags: { csamReports?: boolean }) {
   return { csamReview: !!flags.csamReports };
 }
 
+/** A cover or song image: the public-cover fields and the post it may sit in. */
+const shownImageSelect = {
+  ...publicCoverImageSelect,
+  post: { select: { publishedAt: true, availability: true } },
+} as const;
+
 const cardSelect = {
   id: true,
   surface: true,
@@ -118,14 +124,9 @@ const cardSelect = {
   enabled: true,
   createdById: true,
   updatedAt: true,
-  coverImage: {
-    select: {
-      ...publicCoverImageSelect,
-      hash: true,
-      metadata: true,
-      post: { select: { publishedAt: true, availability: true } },
-    },
-  },
+  coverImage: { select: { ...shownImageSelect, hash: true, metadata: true } },
+  songImageId: true,
+  songImage: { select: shownImageSelect },
 } as const;
 
 type StoredCard = Awaited<
@@ -147,33 +148,49 @@ const storedContentSchema = z.object({
   color: z.enum(SPOTLIGHT_COLORS).catch(SPOTLIGHT_DEFAULT_COLOR),
 });
 
-/** A stored card with whether a signed-out viewer may see its cover under the report-listed rule. */
-type CheckedCard = StoredCard & { coverListed: boolean };
+/** A stored card with which of its images a signed-out viewer may not see under the report-listed rule. */
+type CheckedCard = StoredCard & { coverListed: boolean; songListed: boolean };
 
-async function withCoverListing(cards: StoredCard[], db: Db): Promise<CheckedCard[]> {
+async function withImageListing(cards: StoredCard[], db: Db): Promise<CheckedCard[]> {
   const listed = await getReportListedHiddenImageIds(
-    cards.flatMap((card) => (card.coverImage ? [card.coverImage.id] : [])),
+    cards.flatMap((card) => [card.coverImage, card.songImage].flatMap((image) => image?.id ?? [])),
     SIGNED_OUT_REPORT_LISTED,
     db
   );
   return cards.map((card) => ({
     ...card,
     coverListed: !!card.coverImage && listed.has(card.coverImage.id),
+    songListed: !!card.songImage && listed.has(card.songImage.id),
   }));
+}
+
+type ShownImage = NonNullable<StoredCard['songImage']>;
+
+/** Why `image` may not show on the hero, or null. A listed image reads as any hidden one: the editor withholds it without the grant. */
+function imageSkipReason(name: 'cover' | 'song', image: ShownImage, listed: boolean) {
+  if (image.ingestion !== ImageIngestionStatus.Scanned) return `${name} not scanned yet`;
+  // The cover rule takes only pictures and videos; a song is held to it as audio.
+  const publicImage =
+    name === 'song'
+      ? image.type === MediaType.audio && isPublicCover({ ...image, type: MediaType.image })
+      : isPublicCover(image);
+  if (!publicImage || listed) return `${name} hidden or not rated PG`;
+  // A cover uploaded for the card has no post; a song always has one. An image from a post shows while
+  // the post is out and public.
+  if (name === 'song' && !image.post) return 'song post not published';
+  if (image.post && !(image.post.publishedAt && image.post.publishedAt <= new Date()))
+    return `${name} post not published`;
+  if (image.post?.availability === Availability.Private) return `${name} post is private`;
+  return null;
 }
 
 /** Why an enabled card would not show right now, or null when it would. */
 function cardSkipReason(card: CheckedCard): string | null {
-  const cover = card.coverImage;
-  if (!cover) return 'cover removed';
-  if (cover.ingestion !== ImageIngestionStatus.Scanned) return 'cover not scanned yet';
-  // A listed cover gives the same reason as any hidden one: the editor withholds it without the grant.
-  if (!isPublicCover(cover) || card.coverListed) return 'cover hidden or not rated PG';
-  // A cover uploaded for the card has no post; one taken from a post shows while the post is out
-  // and public.
-  if (cover.post && !(cover.post.publishedAt && cover.post.publishedAt <= new Date()))
-    return 'cover post not published';
-  if (cover.post?.availability === Availability.Private) return 'cover post is private';
+  if (!card.coverImage) return 'cover removed';
+  const reason =
+    imageSkipReason('cover', card.coverImage, card.coverListed) ??
+    (card.songImage && imageSkipReason('song', card.songImage, card.songListed));
+  if (reason) return reason;
   if (!storedContentSchema.safeParse(card).success) return 'stored links or badges are invalid';
   return null;
 }
@@ -190,6 +207,7 @@ function toItem(card: LiveCard): SpotlightCardItem {
     title: card.title,
     hook: card.hook,
     ...content,
+    songId: card.songImageId,
     cover: {
       id: cover.id,
       url: cover.url,
@@ -223,7 +241,7 @@ export async function getSpotlightCards(
       take: LIVE_SCAN_LIMIT,
       select: cardSelect,
     });
-    return heroCards(await withCoverListing(cards, db)).map(toItem);
+    return heroCards(await withImageListing(cards, db)).map(toItem);
   });
 }
 
@@ -249,7 +267,7 @@ export async function listSpotlightCards(
   { surface, csamReview }: { surface: Surface; csamReview: boolean },
   db: Db = dbRead
 ) {
-  const cards = await withCoverListing(
+  const cards = await withImageListing(
     await db.landingSpotlightCard.findMany({
       where: { surface },
       orderBy: [...byPosition],
@@ -275,6 +293,7 @@ export async function listSpotlightCards(
       buttons: card.buttons as unknown as SpotlightCardItem['buttons'],
       badges: card.badges as unknown as SpotlightCardItem['badges'],
       color: card.color,
+      songId: card.songImageId,
       cover:
         cover && !withheld.has(cover.id)
           ? { id: cover.id, url: cover.url, type: cover.type }
@@ -331,6 +350,29 @@ function resolveCover(
   });
 }
 
+type CardWriter = Pick<Db, 'image' | 'landingSpotlightCard'>;
+
+/**
+ * Sets the song a Music card's play button plays, or clears it with null. Any member's song may be
+ * featured, as v1 did, but only one posted: an audio image in no post is not a published song.
+ */
+async function setCardSong(db: CardWriter, id: number, surface: Surface, songId: number | null) {
+  if (songId !== null) {
+    if (surface !== 'Music')
+      throw throwBadRequestError('A song can go only on a Music card; leave songId out.');
+    const song = await db.image.findUnique({
+      where: { id: songId },
+      select: { type: true, postId: true },
+    });
+    if (!song) throw throwBadRequestError(`Song ${songId} not found.`);
+    if (song.type !== MediaType.audio)
+      throw throwBadRequestError(`Image ${songId} is not a song; give the id of an audio image.`);
+    if (song.postId === null)
+      throw throwBadRequestError(`Song ${songId} is in no post; give a posted song.`);
+  }
+  await db.landingSpotlightCard.update({ where: { id }, data: { songImageId: songId } });
+}
+
 type WriteContext = { caller: SessionCaller; userId: number; csamReview: boolean };
 
 /** Adds a card first in its surface's order, disabled: a person enables it from the moderator screen. */
@@ -345,7 +387,7 @@ export async function createSpotlightCard(
       where: { surface },
       data: { position: { increment: 1 } },
     });
-    return tx.landingSpotlightCard.create({
+    const created = await tx.landingSpotlightCard.create({
       data: {
         surface,
         position: 0,
@@ -361,6 +403,8 @@ export async function createSpotlightCard(
       },
       select: { id: true },
     });
+    if (content.songId != null) await setCardSong(tx, created.id, surface, content.songId);
+    return created;
   });
   await bustCards(
     surface,
@@ -390,18 +434,21 @@ export async function updateSpotlightCard(
   const coverImageId = cover
     ? await resolveCover(db, { cover, userId, currentCoverId: card.coverImageId })
     : undefined;
-  await db.landingSpotlightCard.update({
-    where: { id },
-    data: {
-      ...(changes.title !== undefined && { title: changes.title }),
-      ...(changes.hook !== undefined && { hook: changes.hook }),
-      ...(changes.href !== undefined && { href: changes.href }),
-      ...(changes.buttons !== undefined && { buttons: changes.buttons }),
-      ...(changes.badges !== undefined && { badges: changes.badges }),
-      ...(changes.color !== undefined && { color: changes.color }),
-      ...(coverImageId !== undefined && { coverImageId }),
-      enabled: false,
-    },
+  await db.$transaction(async (tx) => {
+    if (changes.songId !== undefined) await setCardSong(tx, id, card.surface, changes.songId);
+    await tx.landingSpotlightCard.update({
+      where: { id },
+      data: {
+        ...(changes.title !== undefined && { title: changes.title }),
+        ...(changes.hook !== undefined && { hook: changes.hook }),
+        ...(changes.href !== undefined && { href: changes.href }),
+        ...(changes.buttons !== undefined && { buttons: changes.buttons }),
+        ...(changes.badges !== undefined && { badges: changes.badges }),
+        ...(changes.color !== undefined && { color: changes.color }),
+        ...(coverImageId !== undefined && { coverImageId }),
+        enabled: false,
+      },
+    });
   });
   await bustCards(card.surface, [id], REPEAT);
   return viewCard({ id, surface: card.surface, csamReview }, db);
@@ -429,7 +476,7 @@ export async function enableSpotlightCard(
 ) {
   const found = await db.landingSpotlightCard.findUnique({ where: { id }, select: cardSelect });
   if (!found) throw throwNotFoundError(`Spotlight card ${id} not found.`);
-  const [stored] = await withCoverListing([found], db);
+  const [stored] = await withImageListing([found], db);
   const reason = cardSkipReason(stored);
   if (reason) throw throwBadRequestError(`Spotlight card ${id} cannot go live: ${reason}.`);
   const { count } = await db.landingSpotlightCard.updateMany({

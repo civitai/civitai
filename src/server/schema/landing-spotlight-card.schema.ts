@@ -118,6 +118,14 @@ const contentShape = {
   color: z
     .enum(SPOTLIGHT_COLORS)
     .describe("The hero panel's colour, a theme colour name; omitted on create, `indigo`."),
+  songId: z.coerce
+    .number()
+    .int()
+    .positive()
+    .nullish()
+    .describe(
+      'Music cards only: the song to play, its image id (the number in `/images/<id>`); the hero shows a play button for it. Null clears it.'
+    ),
 };
 
 /** The fields a write may set. `enabled` and `position` are not among them: see enable and reorder. */
@@ -145,6 +153,7 @@ export const updateSpotlightCardSchema = z
     buttons: contentShape.buttons.optional(),
     badges: contentShape.badges.optional(),
     color: contentShape.color.optional(),
+    songId: contentShape.songId,
   })
   .strict();
 export type UpdateSpotlightCardInput = z.infer<typeof updateSpotlightCardSchema>;
@@ -190,4 +199,6 @@ export type SpotlightCardItem = {
   badges: SpotlightCardBadge[];
   color: SpotlightColor;
   cover: SpotlightCardCover;
+  /** The song the play button plays (Music cards), or null. */
+  songId: number | null;
 };
