@@ -355,7 +355,7 @@ type CardWriter = Pick<Db, 'image' | 'landingSpotlightCard'>;
 
 /**
  * Sets the song a Music card's play button plays, or clears it with null. Any member's song may be
- * featured, as v1 did, but only one posted: an audio image in no post is not a published song.
+ * featured, but only one posted: an audio image in no post is not a published song.
  */
 async function setCardSong(db: CardWriter, id: number, surface: Surface, songId: number | null) {
   if (songId !== null) {

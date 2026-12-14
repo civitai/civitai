@@ -782,7 +782,7 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['coverImageId'],
     decision: 'resolver',
   },
-  // A Music card's song: any member's song is featured by design (as v1 did), and setCardSong checks
+  // A Music card's song: any member's song is featured by design, and setCardSong checks
   // before the write that it is an audio image in a post, which a deal file's copy never is; the
   // hero read re-checks that it is public and rated PG, as for the cover.
   'src/server/services/landing-spotlight-card.service.ts#setCardSong': {

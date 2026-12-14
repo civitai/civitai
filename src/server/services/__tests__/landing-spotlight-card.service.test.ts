@@ -387,7 +387,7 @@ describe('the cover', () => {
 
 // The song rules: docs/features/music.md, Featured.
 describe('the song of a Music card', () => {
-  /** Any member's public song in a published post, as v1 featured them. */
+  /** Any member's public song in a published post. */
   const seedSong = async () => {
     const song = await seedImage({ userId: CREATOR, type: 'audio' });
     await sql(
