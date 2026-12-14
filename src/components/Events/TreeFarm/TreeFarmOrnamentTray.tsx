@@ -70,8 +70,14 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
       <div className="flex justify-center">
         <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/35 px-3.5 py-1.5 text-sm text-gray-2">
           <IconCheck size={14} aria-hidden className="text-gray-4" />
-          All recharging · next back
-          <b className="text-yellow-3">{formatDate(mine.nextReadyAt, 'MMM D, h:mm A')}</b>
+          All recharging
+          {mine.nextReadyAt && (
+            <>
+              {' '}
+              · next back
+              <b className="text-yellow-3">{formatDate(mine.nextReadyAt, 'MMM D, h:mm A')}</b>
+            </>
+          )}
         </span>
       </div>
     );

@@ -529,7 +529,7 @@ export function StickerPlacementTray({
                       draggable={false}
                     />
                     <Text size="10px">
-                      {spentToday ? 'Used today' : remaining === null ? '∞' : remaining ?? '…'}
+                      {spentToday ? 'Recharging' : remaining === null ? '∞' : remaining ?? '…'}
                     </Text>
                   </button>
                 );

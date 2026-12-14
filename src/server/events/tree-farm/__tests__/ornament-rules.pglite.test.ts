@@ -165,24 +165,12 @@ describe('recharges 24 hours after the hang', () => {
     return d;
   };
 
+  // T+24h-1s is always on the UTC day before now, where the old daily reset said ready.
   it('is recharging at T+24h-1s and ready at T+24h', async () => {
     await hang({ placer: PLACER + 10, cosmeticId: ORNAMENT, imageId: 10, ageMs: 24 * HOUR - 1000 });
     expect(await hungToday(PLACER + 10, ORNAMENT)).toBe(true);
     await hang({ placer: PLACER + 11, cosmeticId: ORNAMENT, imageId: 11, ageMs: 24 * HOUR });
     expect(await hungToday(PLACER + 11, ORNAMENT)).toBe(false);
-  });
-
-  it('a hang an hour before 00:00 UTC is still recharging after it', async () => {
-    // Ready under the old daily reset, not under the rolling one (unless it is past 23:00 UTC now).
-    await hang({
-      placer: PLACER + 12,
-      cosmeticId: ORNAMENT,
-      imageId: 12,
-      at: new Date(todayStart().getTime() - HOUR),
-    });
-    expect(await hungToday(PLACER + 12, ORNAMENT)).toBe(
-      Date.now() < todayStart().getTime() + 23 * HOUR
-    );
   });
 
   it('a hang written before readyAt keeps the old 00:00 UTC reset', async () => {

@@ -45,9 +45,11 @@ export function TreeFarmOrnamentCard({
       )}
       <Tooltip
         label={
-          hungToday
+          !hungToday
+            ? 'Ready to hang'
+            : ornament.readyAt
             ? `Recharging, ready again ${formatDate(ornament.readyAt, 'MMM D, h:mm A')}`
-            : 'Ready to hang'
+            : 'Recharging'
         }
       >
         <span

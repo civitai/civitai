@@ -161,6 +161,14 @@ const EMPTY_MINE: TreeFarmMine = {
 export function useTreeFarmMine(enabled = true) {
   const currentUser = useCurrentUser();
   const query = trpc.treeFarm.getMine.useQuery(undefined, { enabled: enabled && !!currentUser });
+  // Queries never go stale here, so re-read when the soonest recharging ornament is ready.
+  const nextReadyAt = query.data?.nextReadyAt?.getTime();
+  const { refetch } = query;
+  useEffect(() => {
+    if (!nextReadyAt) return;
+    const timer = setTimeout(() => void refetch(), Math.max(0, nextReadyAt - Date.now()) + 1000);
+    return () => clearTimeout(timer);
+  }, [nextReadyAt, refetch]);
   return { data: query.data ?? EMPTY_MINE, isLoading: query.isLoading };
 }
 export function useTreeFarmAutoHangToggles() {
