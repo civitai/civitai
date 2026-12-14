@@ -94,7 +94,8 @@ export type ScanOutcome = {
   /** The virus scan came back unverified for a model file, so no virusScan is written. */
   virusUnverified?: boolean;
   /** The file was too large for the virus scanner and its pickle scan cleared it, as this format
-   *  (`clearedPastSizeLimit`). Settles a Pending virus verdict as Success; any other verdict stands. */
+   *  (`clearedPastSizeLimit`). Settles a Pending virus verdict as Success, a GGUF only under a .gguf
+   *  or .safetensors name; any other verdict stands. */
   virusSizeLimited?: 'safetensors' | 'gguf';
   pickleScan?: {
     result: ScanResultCode;
@@ -1049,7 +1050,7 @@ const SIZE_LIMIT_VIRUS_MESSAGE =
 /**
  * The format whose pickle skip settles a model file the virus scanner reported only as over its
  * file-size limit, or null when nothing does. Not for a dataset. A GGUF counts only when the pickle
- * scanner read its magic bytes and the file was hashed, and settles only a .gguf or .safetensors name.
+ * scanner read its magic bytes and the file was hashed.
  */
 export function clearedPastSizeLimit(
   clam: ClamScanOutput,
