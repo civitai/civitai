@@ -279,6 +279,7 @@ describe('the Featured hero', () => {
   const card: SpotlightCardItem = {
     id: 3,
     title: 'Music is live',
+    color: 'indigo',
     hook: 'Make a song in the generator',
     href: '/music',
     buttons: [{ label: 'Make a song', href: '/generate' }],

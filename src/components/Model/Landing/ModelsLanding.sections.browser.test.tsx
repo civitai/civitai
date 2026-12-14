@@ -22,6 +22,7 @@ import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 const FEATURED: SpotlightCardItem = {
   id: 1,
   title: 'Spotlight 1',
+  color: 'indigo',
   hook: 'Hook 1',
   href: '/models/101',
   buttons: [],
