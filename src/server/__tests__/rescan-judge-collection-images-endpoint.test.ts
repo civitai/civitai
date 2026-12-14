@@ -209,10 +209,11 @@ describe('rescan-judge-collection-images: dry run', () => {
     const reads = dbMock.dbRead.$queryRaw.mock.calls.map(
       ([strings, ...values]) => Prisma.sql(strings as TemplateStringsArray, ...values).text
     );
-    const imageReads = reads.filter((sql) => sql.includes('FROM "Image"'));
-    expect(imageReads.length).toBeGreaterThanOrEqual(6);
+    // One entry per Image scan, so a read with two subqueries is checked twice.
+    const imageScans = reads.flatMap((sql) => sql.split('FROM "Image"').slice(1));
+    expect(imageScans.length).toBeGreaterThanOrEqual(10);
     expect(
-      imageReads.filter(
+      imageScans.filter(
         (sql) => sql.includes('judgesApplyBrowsingLevel') || !sql.includes('i."postId" = ANY(')
       )
     ).toEqual([]);
@@ -511,6 +512,26 @@ describe('rescan-judge-collection-images: a run', () => {
     expect((await snapshot()).find((r) => r.id === 101)?.metadata).toEqual({
       judgeRating: existing,
     });
+  });
+
+  // The post ids are read once, from the replica. Whoever passes them to the write in place of
+  // `runScope`: this is the run that would then write a collection whose flag was turned off.
+  it('skips the rows of a collection unflagged after the read', async () => {
+    dbMock.dbRead.$queryRaw.mockImplementation((async (
+      ...args: Parameters<typeof raw.queryRaw>
+    ) => {
+      const rows = await raw.queryRaw(...args);
+      const text = Array.isArray(args[0]) ? (args[0] as string[]).join('') : '';
+      if (text.includes('ORDER BY i.id'))
+        await db.exec(`UPDATE "Collection" SET metadata = '{}' WHERE id = ${JUDGE_COLLECTION}`);
+      return rows;
+    }) as never);
+    const before = await snapshot();
+
+    const { body } = await call({ dryRun: 'false' });
+
+    expect(body).toMatchObject({ queued: 0, markedError: 0 });
+    expect(await snapshot()).toEqual(before);
   });
 
   it('skips a row that left the scope after it was read', async () => {
