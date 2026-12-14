@@ -512,7 +512,12 @@ describe('Tree Farm / TreeFarmCivchanSlice explainer', () => {
   };
   const renderSlice = (onChange: (on: boolean, onSaved?: () => void) => void) =>
     renderWithProviders(
-      <TreeFarmCivchanSlice autoHang={offAutoHang} pending={false} onChange={onChange} />
+      <TreeFarmCivchanSlice
+        autoHang={offAutoHang}
+        ornaments={[]}
+        pending={false}
+        onChange={onChange}
+      />
     );
   const turnOn = () =>
     userEvent.click(page.getByRole('switch', { name: 'Civchan hangs my ornaments' }));
@@ -563,6 +568,7 @@ describe('Tree Farm / TreeFarmCivchanSlice explainer', () => {
     return (
       <TreeFarmCivchanSlice
         autoHang={offAutoHang}
+        ornaments={[]}
         pending={civchan.pending}
         onChange={civchan.setOn}
       />
