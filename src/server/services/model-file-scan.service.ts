@@ -348,7 +348,11 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     data,
     select: { pickleScanResult: true, virusScanResult: true, scannedAt: true },
   });
-  if (outcome.virusSizeLimited && file.virusScanResult === ScanResultCode.Pending) {
+  const sizeLimited =
+    outcome.virusSizeLimited === 'gguf'
+      ? /\.(gguf|safetensors)$/i.test(file.name)
+      : !!outcome.virusSizeLimited;
+  if (sizeLimited && file.virusScanResult === ScanResultCode.Pending) {
     // Only over the Pending verdict and Success pickle verdict judged: a reset, a rescan or another
     // verdict written since stands.
     const scannedAt = new Date();
@@ -1045,7 +1049,7 @@ const SIZE_LIMIT_VIRUS_MESSAGE =
 /**
  * The format whose pickle skip settles a model file the virus scanner reported only as over its
  * file-size limit, or null when nothing does. Not for a dataset. A GGUF counts only when the pickle
- * scanner read its magic bytes and the file was hashed.
+ * scanner read its magic bytes and the file was hashed, and settles only a .gguf or .safetensors name.
  */
 export function clearedPastSizeLimit(
   clam: ClamScanOutput,

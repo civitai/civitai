@@ -1741,6 +1741,24 @@ describe('model-file-scan.service', () => {
             expect(settled()).toEqual([]);
           });
 
+          it('clears one under a .gguf name', async () => {
+            await scanned(OVER_SIZE, SKIPPED_GGUF, ScanResultCode.Pending, {
+              hash: HASH,
+              name: 'a.gguf',
+            });
+
+            expect(settled()).toEqual(cleared());
+          });
+
+          it.each(['a.ckpt', 'a.pt', 'a.bin', 'a.zip'])(
+            'leaves one Pending under the name %s',
+            async (name) => {
+              await scanned(OVER_SIZE, SKIPPED_GGUF, ScanResultCode.Pending, { hash: HASH, name });
+
+              expect(settled()).toEqual([]);
+            }
+          );
+
           describe('a moderator report', () => {
             beforeEach(() => {
               mockDbWrite.$transaction.mockImplementation(((arg: unknown) =>
