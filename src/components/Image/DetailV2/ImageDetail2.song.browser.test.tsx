@@ -250,7 +250,9 @@ vi.mock('~/components/Reaction/Reactions', async (o) => ({
   Reactions: stub,
 }));
 vi.mock('~/components/TrackView/TrackView', () => ({ TrackView: () => null }));
-vi.mock('~/components/Sticker/StickerPlacementBar', () => ({ StickerPlacementBar: () => null }));
+vi.mock('~/components/Sticker/StickerPlacementBar', () => ({
+  StickerPlacementBar: () => <div data-testid="sticker-bar" />,
+}));
 vi.mock('~/components/CreatorCard/CreatorCard', async (o) => ({
   ...(await o<object>()),
   SmartCreatorCard: () => <div data-testid="creator-card" />,
@@ -441,10 +443,30 @@ describe('a song in the image detail view', () => {
     expect(page.getByTestId('download').first().element().hasAttribute('data-title')).toBe(false);
   });
 
+  test('has no Stickers on a desktop: a sticker cannot be placed on a song yet', async () => {
+    await renderDetail();
+    await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
+    expect(document.querySelector('[data-testid="sticker-bar"]')).toBeNull();
+  });
+
+  test('has no Stickers on a phone either', async () => {
+    await page.viewport(390, 844);
+    await renderDetail({ width: 390, height: 844 });
+    await expect.element(page.getByTestId('reactions').first()).toBeInTheDocument();
+    expect(document.querySelector('[data-testid="sticker-bar"]')).toBeNull();
+  });
+
+  test('an image keeps its Stickers', async () => {
+    state.image = { ...song({}), type: 'image' };
+    await renderDetail();
+    await expect.element(page.getByTestId('sticker-bar')).toBeInTheDocument();
+  });
+
   test('is today’s image page while the music flag is off', async () => {
     state.music = false;
     await renderDetail();
     await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
+    await expect.element(page.getByTestId('sticker-bar')).toBeInTheDocument();
     expect(document.querySelector('[data-testid="song-backdrop"]')).toBeNull();
     expect(document.querySelector('[data-testid="song-up-next"]')).toBeNull();
     expect(document.querySelector('[data-testid="song-more-from"]')).toBeNull();
