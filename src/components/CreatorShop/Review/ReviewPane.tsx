@@ -124,8 +124,12 @@ export function ReviewPane({
   const liveOffsets = Object.values(modOffsets).some((v) => v !== 0) ? modOffsets : null;
   const fitChanged =
     kind === 'frame' && JSON.stringify(liveOffsets) !== JSON.stringify(storedOffsets);
-  // Mods may adjust fit at any point, even post-publish; only archived items are locked server-side.
-  const fitEditable = kind === 'frame' && item.status !== CosmeticShopItemStatus.Archived;
+  // Mods may adjust fit at any point, even post-publish; the server refuses edits to archived and
+  // rejected items.
+  const fitEditable =
+    kind === 'frame' &&
+    item.status !== CosmeticShopItemStatus.Archived &&
+    item.status !== CosmeticShopItemStatus.Rejected;
 
   const previewCosmetic = useMemo(() => {
     if (!item.cosmetic) return null;

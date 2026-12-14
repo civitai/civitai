@@ -2159,7 +2159,7 @@ export const reviewQueueOrder = (
   status: GetReviewQueueInput['status']
 ): Prisma.CosmeticShopItemOrderByWithRelationInput[] => {
   const dir = sort === 'newest' ? 'desc' : 'asc';
-  return status === CosmeticShopItemStatus.PendingReview || status === 'all'
+  return !status || status === CosmeticShopItemStatus.PendingReview
     ? [{ createdAt: dir }, { id: dir }]
     : [{ reviewedAt: { sort: dir, nulls: 'last' } }, { createdAt: dir }, { id: dir }];
 };

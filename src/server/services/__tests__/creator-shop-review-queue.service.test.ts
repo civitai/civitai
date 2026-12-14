@@ -294,7 +294,8 @@ describe('review queue search', () => {
 
 describe('reviewQueueOrder', () => {
   it('orders All by submission, so unreviewed items are not pushed behind reviewed ones', () => {
-    expect(reviewQueueOrder('oldest', 'all')[0]).toEqual({ createdAt: 'asc' });
+    // The All tab sends no status.
+    expect(reviewQueueOrder('oldest', undefined)[0]).toEqual({ createdAt: 'asc' });
     expect(reviewQueueOrder('oldest', 'PendingReview')[0]).toEqual({ createdAt: 'asc' });
   });
 
