@@ -20,7 +20,7 @@ const casesClient = createModeratorClient({
   endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
   token: env.MOD_CASES_TOKEN,
   onFailure: (failure) =>
-    logToAxiom({ type: 'error', name: 'takedown-request-failed', ...failure }, 'moderator-app'),
+    logToAxiom({ type: 'error', name: 'takedown-request-failed', ...failure }),
 });
 
 export const takedownRequestsConfigured = () => !!env.MOD_CASES_TOKEN;
@@ -30,7 +30,7 @@ const caseDetailClient = createModeratorClient({
   endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
   token: env.MOD_CASE_DETAIL_TOKEN,
   onFailure: (failure) =>
-    logToAxiom({ type: 'error', name: 'case-detail-failed', ...failure }, 'moderator-app'),
+    logToAxiom({ type: 'error', name: 'case-detail-failed', ...failure }),
 });
 
 type Actor = { id: number; roles?: string[] };
@@ -69,7 +69,7 @@ const caseActClient = createModeratorClient({
   endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
   token: env.MOD_CASE_ACT_TOKEN,
   onFailure: (failure) =>
-    logToAxiom({ type: 'error', name: 'case-act-failed', ...failure }, 'moderator-app'),
+    logToAxiom({ type: 'error', name: 'case-act-failed', ...failure }),
 });
 
 type CaseAct = CaseActInput extends infer T
@@ -168,8 +168,7 @@ export const getRequestForms = createTtlMemo(async (): Promise<RequestForm[]> =>
           type: 'error',
           name: 'takedown-request-form-skipped',
           processKey: (d as { key?: unknown } | null)?.key,
-        },
-        'moderator-app'
+        }
       );
   }
   return forms;
