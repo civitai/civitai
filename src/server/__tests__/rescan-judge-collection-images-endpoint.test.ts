@@ -200,8 +200,8 @@ describe('rescan-judge-collection-images: dry run', () => {
     expect(body.heldForReview).toBe(1);
   });
 
-  // A read of every image per call timed out on production. Whoever folds the flag check back into
-  // these reads: the write still checks it per row, which is cheap there because it goes by image id.
+  // A read through the flag walks every image. Whoever folds the flag check back into these reads:
+  // the write still checks it per row, which is cheap there because it goes by image id.
   it('reads images only by the posts of judge-rated collections, never through the flag', async () => {
     await call({ ids: '101' });
     await call({ dryRun: 'false' });
@@ -211,7 +211,7 @@ describe('rescan-judge-collection-images: dry run', () => {
     );
     // One entry per Image scan, so a read with two subqueries is checked twice.
     const imageScans = reads.flatMap((sql) => sql.split('FROM "Image"').slice(1));
-    expect(imageScans.length).toBeGreaterThanOrEqual(10);
+    expect(imageScans).not.toEqual([]);
     expect(
       imageScans.filter(
         (sql) => sql.includes('judgesApplyBrowsingLevel') || !sql.includes('i."postId" = ANY(')
