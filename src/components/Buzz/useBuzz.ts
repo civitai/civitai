@@ -40,16 +40,17 @@ export function useQueryBuzz(buzzTypes?: BuzzSpendType[]) {
   return { data, isLoading };
 }
 
+/**
+ * The signal's balance, not old + delta: the tip mutation also refetches the account, and when that
+ * refetch lands first the delta is already in `old`.
+ */
 export function applyBuzzUpdate<T extends Partial<Record<BuzzSpendType, number>>>(
   old: T | undefined,
   type: BuzzSpendType,
-  updated: Pick<BuzzUpdateSignalSchema, 'balance' | 'delta'>
+  updated: Pick<BuzzUpdateSignalSchema, 'balance'>
 ): T | undefined {
   if (!old) return undefined;
-  let balance = old[type];
-  if (typeof balance !== 'number') balance = updated.balance;
-  else balance += updated.delta;
-  return { ...old, [type]: balance };
+  return { ...old, [type]: updated.balance };
 }
 
 export const useBuzzSignalUpdate = () => {
