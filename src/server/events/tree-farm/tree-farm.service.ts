@@ -395,7 +395,7 @@ export const shipsAt = (fullAt: Date | null, loadInMs: number) =>
 
 const str = (v: unknown) => (typeof v === 'string' ? v : null);
 
-/** The viewer's ornaments of this event, with what a card draws, and which already hung today. */
+/** The viewer's ornaments of this event, newest obtained first, with what a card draws, and which already hung today. */
 async function readMyOrnaments(db: typeof dbRead, userId: number) {
   return db.$queryRaw<
     {
@@ -406,16 +406,22 @@ async function readMyOrnaments(db: typeof dbRead, userId: number) {
       hungToday: boolean;
     }[]
   >`
-    SELECT DISTINCT ON (c.id) c.id AS "cosmeticId", c.name, c.data,
-      uc."claimKey" = ${TREE_FARM_STARTER_CLAIM_KEY} AS starter,
-      EXISTS (
-        SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(Prisma.sql`${userId}`, Prisma.raw('c.id'))}
-      ) AS "hungToday"
-    FROM "UserCosmetic" uc
-    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
-    WHERE uc."userId" = ${userId}
-      AND ${stickerOrnamentSql()}
-    ORDER BY c.id, starter DESC
+    SELECT "cosmeticId", name, data, starter, "hungToday" FROM (
+      SELECT DISTINCT ON (c.id) c.id AS "cosmeticId", c.name, c.data, uc."obtainedAt",
+        uc."claimKey" = ${TREE_FARM_STARTER_CLAIM_KEY} AS starter,
+        EXISTS (
+          SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(
+            Prisma.sql`${userId}`,
+            Prisma.raw('c.id')
+          )}
+        ) AS "hungToday"
+      FROM "UserCosmetic" uc
+      JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+      WHERE uc."userId" = ${userId}
+        AND ${stickerOrnamentSql()}
+      ORDER BY c.id, starter DESC
+    ) mine
+    ORDER BY "obtainedAt" DESC, "cosmeticId" DESC
   `;
 }
 
