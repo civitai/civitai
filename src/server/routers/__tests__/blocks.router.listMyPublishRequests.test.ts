@@ -342,7 +342,7 @@ describe('listMyPublishRequests — a pending first version reports its pre-appr
     expect(args.select.slug).toBe(true);
   });
 
-  it('a REJECTED first version still reads its kept draft; a WITHDRAWN one does not', async () => {
+  it('🔴 a REJECTED and a WITHDRAWN first version read their kept drafts', async () => {
     mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
       firstVersionRow('req-r', 'rej-app', 'rejected'),
       firstVersionRow('req-w', 'wd-app', 'withdrawn'),
@@ -354,11 +354,38 @@ describe('listMyPublishRequests — a pending first version reports its pre-appr
     const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
 
     expect(byId['req-r'].problems.map((p) => p.code)).toEqual(INCOMPLETE_DRAFT_CODES);
-    expect(byId['req-w'].problems).toEqual([]);
+    expect(byId['req-w'].problems.map((p) => p.code)).toEqual(INCOMPLETE_DRAFT_CODES);
+    expect(byId['req-w']).toMatchObject({ appListingId: null, listingStatus: null });
     const args = mockDbRead.appListing.findMany.mock.calls[0][0] as {
       where: { OR: { slug: string }[] };
     };
-    expect(args.where.OR.map((w) => w.slug)).toEqual(['rej-app']);
+    expect(args.where.OR.map((w) => w.slug)).toEqual(['rej-app', 'wd-app']);
+  });
+
+  it('a WITHDRAWN first version whose draft is gone reports no listing problems', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      firstVersionRow('req-w', 'wd-app', 'withdrawn'),
+    ]);
+    routeListingQueries([]);
+
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+
+    expect(rows[0].problems).toEqual([]);
+    expect(rows[0]).toMatchObject({ appListingId: null, listingStatus: null });
+  });
+
+  it('an APPROVED unkeyed row never reads a draft', async () => {
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      firstVersionRow('req-a', 'appr-app', 'approved'),
+    ]);
+    routeListingQueries([draftListing('appr-app')]);
+
+    const caller = blocksRouter.createCaller(fakeCtx(owner) as never);
+    const rows = await caller.listMyPublishRequests();
+
+    expect(rows[0].problems).toEqual([]);
+    expect(mockDbRead.appListing.findMany).not.toHaveBeenCalled();
   });
 
   it('a KEYED row never reads a draft, even when a draft on its slug exists', async () => {
