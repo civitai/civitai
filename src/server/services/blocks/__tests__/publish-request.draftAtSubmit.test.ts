@@ -208,6 +208,7 @@ describe('withdrawRequest — KEEPS the pre-approval draft (first-version, #1250
       kind: 'onsite',
       status: 'draft',
       appBlockId: null,
+      revisionOfId: null,
       userId: SUBMITTER,
     });
     expect(touch!.data.updatedAt.getTime()).toBeGreaterThanOrEqual(before);

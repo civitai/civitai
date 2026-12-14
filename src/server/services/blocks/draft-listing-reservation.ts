@@ -88,6 +88,29 @@ async function ownerHoldsSlug(
 /** How often an owner's own read of their draft counts as activity: a timestamp write at most this often. */
 export const DRAFT_READ_TOUCH_HOURS = 24;
 
+/** The owner's pre-approval on-site draft: the only row a touch below ever writes. */
+const ownPreApprovalDraft = {
+  kind: 'onsite',
+  status: 'draft',
+  appBlockId: null,
+  revisionOfId: null,
+} as const;
+
+/**
+ * Restarts the expiry of `userId`'s pre-approval draft of `slug`: writes ONLY `updatedAt`. Returns
+ * how many rows it wrote (0 when there is no such draft).
+ */
+export async function touchDraft(
+  db: Pick<PrismaClient, 'appListing'>,
+  { slug, userId, now = new Date() }: { slug: string; userId: number; now?: Date }
+): Promise<number> {
+  const { count } = await db.appListing.updateMany({
+    where: { ...ownPreApprovalDraft, slug, userId },
+    data: { updatedAt: now },
+  });
+  return count;
+}
+
 /**
  * The owner's App Assistant read their own pre-approval draft: that is ongoing work, so it counts
  * as activity. Writes ONLY `updatedAt`, never text, and at most once per {@link
@@ -99,15 +122,7 @@ export async function touchDraftOnOwnerRead(
 ): Promise<boolean> {
   const since = new Date(now.getTime() - DRAFT_READ_TOUCH_HOURS * 60 * 60 * 1000);
   const { count } = await db.appListing.updateMany({
-    where: {
-      id,
-      userId,
-      kind: 'onsite',
-      status: 'draft',
-      appBlockId: null,
-      revisionOfId: null,
-      updatedAt: { lt: since },
-    },
+    where: { ...ownPreApprovalDraft, id, userId, updatedAt: { lt: since } },
     data: { updatedAt: now },
   });
   return count > 0;

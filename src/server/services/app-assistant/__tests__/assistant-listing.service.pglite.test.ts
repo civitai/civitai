@@ -396,6 +396,34 @@ describe('a draft listing holds its name only while it is live (R1)', () => {
     expect((await rows()).map((r) => r.user_id)).toEqual([A]);
   });
 
+  it('the owner’s read keeps a draft alive only while a live App Assistant app backs it', async () => {
+    const updatedAt = async () =>
+      (await h.pg.query<{ updated_at: Date }>(`SELECT "updated_at" FROM "app_listings"`)).rows[0]!
+        .updated_at;
+    const twentyDaysAgo = daysAgo(20);
+    // The app was deleted (or the draft came from a CLI submit and withdraw): no sandbox backs it.
+    await listing({ id: 'apl_a', user_id: A, updated_at: twentyDaysAgo });
+    const noApp = access({ owns: false });
+    await read(A, { rules: noApp });
+    expect((await updatedAt()).getTime()).toBe(twentyDaysAgo.getTime());
+    // So it expires: another user who needs the name gets it.
+    expect(await read(B)).toMatchObject({ status: 'draft' });
+    expect((await rows()).map((r) => r.user_id)).toEqual([B]);
+  });
+
+  it('with its live app, the owner’s read touches the draft', async () => {
+    const twentyDaysAgo = daysAgo(20);
+    await listing({ id: 'apl_a', user_id: A, updated_at: twentyDaysAgo });
+    const owns = access({ owns: true });
+    await read(A, { rules: owns });
+    expect(owns.ownsApp).toHaveBeenCalled();
+    expect(
+      (
+        await h.pg.query<{ updated_at: Date }>(`SELECT "updated_at" FROM "app_listings"`)
+      ).rows[0]!.updated_at.getTime()
+    ).toBeGreaterThan(Date.now() - 60_000);
+  });
+
   it('the owner’s read touches only the timestamp, at most once a day, and never on a card reload', async () => {
     const updatedAt = async () =>
       (await h.pg.query<{ updated_at: Date }>(`SELECT "updated_at" FROM "app_listings"`)).rows[0]!

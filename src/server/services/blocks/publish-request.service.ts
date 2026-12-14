@@ -1525,8 +1525,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // original owner, and the approve transition carries that `userId` FORWARD untouched —
   // so reusing ANOTHER user's orphan would hand them ownership of THIS submitter's
   // approved store listing (the listing-media procs gate on `AppListing.userId`, so they
-  // would control its media). A same-slug orphan owned by someone else is therefore
-  // treated as TAKEN, exactly like any other foreign listing on the slug.
+  // would control its media). A same-slug draft owned by someone else is TAKEN unless it
+  // has expired (see claimDraftSlug below).
   let createDraftListing = false;
   // The submitter's own pre-approval draft holds the slug: the submit reuses it.
   let reuseOwnDraft = false;
@@ -1547,8 +1547,6 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       { slug, userId: submittedByUserId, pendingChecked: true, dryRun: true }
     );
     if (claim === 'taken' || claim === 'own_listing') throw new Error(slugTakenMessage(slug));
-    // `own`: a reusable on-site pre-approval draft owned by THIS submitter already exists for
-    // this slug → reuse it (idempotent re-submit), so createDraftListing stays false.
     createDraftListing = claim === 'free';
     reuseOwnDraft = claim === 'own';
   }
@@ -1799,21 +1797,13 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     );
   }
 
-  // The real slug claim and the draft, last before the request exists: every check above has
-  // passed, so an EXPIRED request-less draft of another user is deleted only for a submit that
-  // goes ahead.
-  //  - The submitter's own draft (reused) is touched first, so no other user's claim can find it
-  //    expired while this submit runs (`deleteExpiredDraft` needs it unchanged for days). Gone
-  //    meanwhile, it is claimed afresh below.
-  //  - A free slug gets its draft now (`createOnsiteDraftListing`, the one draft create). Losing
-  //    the create to another user's listing (P2002) refuses this submit as a taken name; any other
-  //    failure is best-effort (the approve mints the listing the legacy way).
+  // Claim last, after every check that can refuse: an expired draft of another user is deleted
+  // only for a submit that goes ahead. Touch our own draft first so a concurrent claim cannot see
+  // it expired.
   if (reuseOwnDraft) {
-    const { count } = await dbWrite.appListing.updateMany({
-      where: { slug, kind: 'onsite', status: 'draft', appBlockId: null, userId: submittedByUserId },
-      data: { updatedAt: new Date() },
-    });
-    if (count === 0) createDraftListing = true;
+    const { touchDraft } = await import('./draft-listing-reservation');
+    if ((await touchDraft(dbWrite, { slug, userId: submittedByUserId })) === 0)
+      createDraftListing = true;
   }
   if (createDraftListing) {
     const { claimDraftSlug, slugTakenMessage } = await import('./draft-listing-reservation');
@@ -2468,16 +2458,8 @@ export async function withdrawRequest(opts: {
     // withdraw records no time on its request, so touch updatedAt to restart the draft expiry
     // (draft-listing-reservation.ts). Best-effort: the withdraw has committed.
     try {
-      await dbWrite.appListing.updateMany({
-        where: {
-          slug: row.slug,
-          kind: 'onsite',
-          status: 'draft',
-          appBlockId: null,
-          userId: row.submittedByUserId,
-        },
-        data: { updatedAt: new Date() },
-      });
+      const { touchDraft } = await import('./draft-listing-reservation');
+      await touchDraft(dbWrite, { slug: row.slug, userId: row.submittedByUserId });
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn(

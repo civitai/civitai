@@ -12,6 +12,7 @@ import type { SandboxClient } from '@civitai/app-assistant';
 import type { AccessDb } from '~/server/services/blocks/app-access.service';
 import {
   DRAFT_LISTING_LIMIT,
+  DRAFT_READ_TOUCH_HOURS,
   claimDraftSlug,
   liveRequestlessDraftCount,
   touchDraftOnOwnerRead,
@@ -119,14 +120,15 @@ export async function readAssistantListing(args: {
     if (!made || 'refused' in made) return made;
     row = made;
   }
-  // The owner's own App Assistant (report_ready, show_listing) working on their draft keeps its
-  // name. Not a card read again on load (no ensure).
+  // The owner's App Assistant working on a draft backed by their live app keeps it from expiring.
   if (
     ensure &&
     !impersonating &&
     row.userId === userId &&
     row.status === 'draft' &&
-    row.appBlockId === null
+    row.appBlockId === null &&
+    row.updatedAt.getTime() < Date.now() - DRAFT_READ_TOUCH_HOURS * 60 * 60 * 1000 &&
+    (await access.ownsApp())
   )
     await touchDraftOnOwnerRead(db, { id: row.id, userId });
   const status = await statusOf(db, row);

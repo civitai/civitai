@@ -745,6 +745,7 @@ describe('submitVersion — sensitive-scope justification gate (enforced AT SUBM
         kind: 'onsite',
         status: 'draft',
         appBlockId: null,
+        revisionOfId: null,
         userId: 1,
       });
       expect(Object.keys(args.data)).toEqual(['updatedAt']);
