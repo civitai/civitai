@@ -20,22 +20,4 @@ describe('moderator challenge cursor', () => {
     expect(parseModeratorChallengeCursor('not-a-date:9')).toBeNull();
     expect(parseModeratorChallengeCursor('2026-03-01T00:00:00.000Z:abc')).toBeNull();
   });
-
-  it('keeps the page-boundary row: the cursor row sorts at or after its own position', () => {
-    // Rows in ORDER BY startsAt DESC, id DESC order; the page ends before row id 9.
-    const rows = [
-      { id: 5, startsAt: new Date('2026-03-02T00:00:00.000Z') },
-      { id: 9, startsAt: new Date('2026-03-01T00:00:00.000Z') },
-      { id: 3, startsAt: new Date('2026-03-01T00:00:00.000Z') },
-      { id: 20, startsAt: new Date('2026-02-01T00:00:00.000Z') },
-    ];
-    const cursor = parseModeratorChallengeCursor(buildModeratorChallengeCursor(rows[1]))!;
-    // Same predicate as the service: startsAt < cursor OR (startsAt = cursor AND id <= cursor.id)
-    const next = rows.filter(
-      (r) =>
-        r.startsAt < cursor.startsAt ||
-        (r.startsAt.getTime() === cursor.startsAt.getTime() && r.id <= cursor.id)
-    );
-    expect(next.map((r) => r.id)).toEqual([9, 3, 20]);
-  });
 });

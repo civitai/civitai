@@ -1310,8 +1310,7 @@ export async function getModeratorChallenges(input: GetModeratorChallengesInput)
     conditions.push(Prisma.sql`(c.title ILIKE ${searchPattern} OR c.theme ILIKE ${searchPattern})`);
   }
 
-  // The "startsAt:id" cursor points to the first challenge on the next page. It must match the
-  // ORDER BY below (startsAt DESC, id DESC); filtering on id alone skips or repeats rows.
+  // "startsAt:id" cursor = first row of the next page (inclusive); must match the ORDER BY below (startsAt DESC, id DESC).
   const parsedCursor = parseModeratorChallengeCursor(cursor);
   if (parsedCursor) {
     const { startsAt, id } = parsedCursor;
