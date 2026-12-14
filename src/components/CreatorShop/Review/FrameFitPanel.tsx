@@ -38,7 +38,8 @@ function useAvatarVisiblePercent(artUrl: string | null, offsets: CosmeticOffsets
         setPercent(null);
       }
     };
-    img.src = getEdgeUrl(artUrl, { width: 320 });
+    // Without `optimized` the CDN serves a JPEG, which has no alpha: every frame would read 0%.
+    img.src = getEdgeUrl(artUrl, { width: 320, optimized: true });
     return () => {
       cancelled = true;
     };
