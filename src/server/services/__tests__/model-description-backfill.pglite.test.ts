@@ -488,6 +488,49 @@ describe("a transferred model's description images", () => {
       expect(await descriptionImagesMovingWith([MODEL])).toEqual([31]);
     });
 
+    describe('with its post images', () => {
+      const transfer = { modelIds: [MODEL], postIds: [70], sourceUserIds: [OWNER] };
+      const moveImages = async (imageIds: number[]) => {
+        const { moveOwnerStatements } = await import('~/server/services/content-owner');
+        const { imagesMovingWithSql } = await import('~/server/services/model-transfer-images');
+        const { dbWrite } = await import('~/server/db/client');
+        const [, images] = moveOwnerStatements(dbWrite, {
+          postIds: [],
+          imageIds,
+          userId: NEW_OWNER,
+          imagesWhere: imagesMovingWithSql(transfer),
+        });
+        await images;
+      };
+
+      it('moves a clean post image and leaves a blocked one with the previous owner', async () => {
+        const { imagesMovingWith } = await import('~/server/services/model-transfer-images');
+        await h.pg.exec(
+          `INSERT INTO "Image" (id, url, "userId", ingestion, "postId") VALUES (942, 'held-in-post', ${OWNER}, 'Blocked', 70)`
+        );
+        const ids = await imagesMovingWith(transfer);
+        expect(ids.sort()).toEqual([31, 33]);
+
+        await moveImages(ids);
+        expect(await owners()).toMatchObject({
+          'in-a-post': NEW_OWNER,
+          'held-in-post': OWNER,
+          [OWN_ROW]: NEW_OWNER,
+          [SHARED_ROW]: OWNER,
+        });
+      });
+
+      it('keeps a row held after the read, in the owner write', async () => {
+        const { imagesMovingWith } = await import('~/server/services/model-transfer-images');
+        const ids = await imagesMovingWith(transfer);
+        expect(ids.sort()).toEqual([31, 33]);
+        await h.pg.exec(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id IN (31, 33)`);
+
+        await moveImages(ids);
+        expect(await owners()).toMatchObject({ 'in-a-post': OWNER, [OWN_ROW]: OWNER });
+      });
+    });
+
     it('serves a reader the moved row after the owner write, and not before (control)', async () => {
       const { descriptionImagesMovingWith } = await import(
         '~/server/services/model-description-images.service'
