@@ -40,6 +40,18 @@ export function useQueryBuzz(buzzTypes?: BuzzSpendType[]) {
   return { data, isLoading };
 }
 
+export function applyBuzzUpdate<T extends Partial<Record<BuzzSpendType, number>>>(
+  old: T | undefined,
+  type: BuzzSpendType,
+  updated: Pick<BuzzUpdateSignalSchema, 'balance' | 'delta'>
+): T | undefined {
+  if (!old) return undefined;
+  let balance = old[type];
+  if (typeof balance !== 'number') balance = updated.balance;
+  else balance += updated.delta;
+  return { ...old, [type]: balance };
+}
+
 export const useBuzzSignalUpdate = () => {
   const queryUtils = trpc.useUtils();
   const currentUser = useCurrentUser();
@@ -48,13 +60,9 @@ export const useBuzzSignalUpdate = () => {
     (updated: BuzzUpdateSignalSchema) => {
       if (!currentUser) return;
       const type = BuzzTypes.toClientType(updated.accountType) as BuzzSpendType;
-      queryUtils.buzz.getBuzzAccount.setData(undefined, (old) => {
-        if (!old) return undefined;
-        let balance = old[type];
-        if (typeof balance !== 'number') balance = updated.balance;
-        else balance += updated.delta;
-        return { ...old, [type]: balance };
-      });
+      queryUtils.buzz.getBuzzAccount.setData(undefined, (old) =>
+        applyBuzzUpdate(old, type, updated)
+      );
     },
     [queryUtils, currentUser]
   );
