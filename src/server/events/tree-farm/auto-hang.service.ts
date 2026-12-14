@@ -671,7 +671,7 @@ export async function runAutoHangTick({
         refusedTrees.add(on.id);
         await reread();
       } else if (kind === 'lock') {
-        // A locked spread-to tree drops out for the tick, or the same player would pick it again.
+        // Drop a locked spread-to tree until the next reread, or the same player picks it again.
         if (on === tree) moveOn(on);
         else trees = trees.filter((t) => t.id !== on.id);
       } else {
