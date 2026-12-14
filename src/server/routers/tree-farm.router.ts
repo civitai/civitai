@@ -10,6 +10,7 @@ import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service
 import { getMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
 import {
   assertCanTurnOnAutoHang,
+  getMyCivchanHangsToday,
   getMyTreeFarmWithAutoHang,
   setAutoHang,
   setOrnamentAutoHang,
@@ -233,6 +234,13 @@ export const treeFarmRouter = router({
     .query(async ({ ctx }) => {
       await assertTreeFarmReadable(ctx);
       return getMyTreeFarmWithAutoHang(ctx.user.id, !!ctx.features.treeFarm2026AutoHang);
+    }),
+  getMyCivchanHangs: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .use(rateLimit(usageLimits('events.tree-farm-reads')))
+    .query(async ({ ctx }) => {
+      await assertTreeFarmReadable(ctx);
+      return getMyCivchanHangsToday(ctx.user.id);
     }),
   // getMine's readyToday alone, cached: the site-wide event strip reads it on every page.
   getReadyCount: protectedProcedure

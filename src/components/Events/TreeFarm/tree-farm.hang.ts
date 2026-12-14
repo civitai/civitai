@@ -28,7 +28,8 @@ export function startHang(tree: TreeFarmTree, cosmeticId: number, contentScale?:
   closeTray();
 }
 
-export const treeElementId = (tree: TreeFarmTree) => `tree-farm-tree-${tree.treeId}`;
+export const treeElementId = (tree: Pick<TreeFarmTree, 'treeId'>) =>
+  `tree-farm-tree-${tree.treeId}`;
 
 /** A finished sticker placement on one of these tree images. */
 export function isTreeHang(event: MutationCacheNotifyEvent, treeImageIds: ReadonlySet<number>) {

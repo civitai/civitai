@@ -41,6 +41,7 @@ const {
   autoHangOnSql,
   autoHangsPerHourKey,
   getMyAutoHangOptOuts,
+  getMyCivchanHangsToday,
   getMyTreeFarmWithAutoHang,
   runAutoHangTick,
   setAutoHang,
@@ -75,7 +76,8 @@ const PREREQUISITES = `
   SET search_path = public, pg_catalog;
   CREATE TYPE "CosmeticType" AS ENUM ('Sticker');
   CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
-  CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, "publishedAt" TIMESTAMP(3));
+  CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, "publishedAt" TIMESTAMP(3),
+    availability TEXT NOT NULL DEFAULT 'Public');
   CREATE TABLE "CollectionItem" (
     id SERIAL PRIMARY KEY, "collectionId" INTEGER NOT NULL, "imageId" INTEGER,
     "addedById" INTEGER, status "CollectionItemStatus" NOT NULL
@@ -185,6 +187,7 @@ beforeEach(async () => {
   w.$transaction.mockImplementation(((fn: never, opts: never) =>
     h.prisma.$transaction(fn, opts)) as never);
   w.image.findFirst.mockImplementation(((a: never) => h.prisma.image.findFirst(a)) as never);
+  w.image.findMany.mockImplementation(((a: never) => h.prisma.image.findMany(a)) as never);
   w.placementSuspension.findUnique.mockImplementation(((a: never) =>
     h.prisma.placementSuspension.findUnique(a)) as never);
   w.keyValue.findUnique.mockImplementation(((a: never) =>
@@ -763,5 +766,76 @@ describe('the switches', () => {
       `SELECT ${autoHangOnSql().sql} AS on FROM "User" u WHERE u.id = 1`
     );
     expect(on).toBe(true);
+  });
+});
+
+describe('the hung-today list', () => {
+  it('lists exactly the hangs "I hung N" counts, a removed one marked, nobody else\'s', async () => {
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1, maxPerTick: 1000 });
+    await player(1, range(11));
+    await player(2, range(11));
+    const tree = await lineTree(1);
+    await h.pg.exec(`UPDATE "EventTree" SET "stagedAt" = now() WHERE "imageId" = ${tree};
+      UPDATE "Image" SET url = 'tree-art' WHERE id = ${tree}`);
+    for (let i = 0; i < 3; i++) {
+      await at(T0.getTime() + i * MINUTE);
+      await tick();
+    }
+    const [gone] = await rows<{ cosmeticId: number }>(
+      `UPDATE "Placement" SET status = 'removed', "removedBy" = 'owner'
+       WHERE id = (SELECT min(id) FROM "Placement" WHERE "placerId" = 1 AND data ->> 'autoHung' = 'true')
+       RETURNING (data ->> 'cosmeticId')::int AS "cosmeticId"`
+    );
+    // A hang she did not make is not hers to list.
+    await h.pg
+      .exec(`INSERT INTO "Placement" (surface, "targetType", "targetId", "ownerId", "placerId", status, amount, free, data)
+      VALUES ('sticker', 'image', ${tree}, 0, 1, 'approved', 0, true,
+        jsonb_build_object('event', '${EVENT}', 'cosmeticId', ${ORNAMENT_BASE}, 'x', 0.5, 'y', 0.5))`);
+
+    const list = await getMyCivchanHangsToday(1);
+    const { hungByCivchanToday } = (await getMyTreeFarmWithAutoHang(1, true, isMember)).autoHang!;
+    expect(hungByCivchanToday).toBeGreaterThan(1);
+    expect(list).toHaveLength(hungByCivchanToday);
+    expect(list.filter((hang) => hang.removed).map((hang) => hang.cosmeticId)).toEqual([
+      gone.cosmeticId,
+    ]);
+    expect(new Set(list.map((hang) => hang.imageId))).toEqual(new Set([tree]));
+    expect(list.every((hang) => (hang.treeNumber ?? 0) > 0 && hang.treeStatus === 'line')).toBe(
+      true
+    );
+    // The tree passes the line's image rule (she hung on it), so its picture is listed.
+    expect(list.every((hang) => hang.imageUrl !== null)).toBe(true);
+    const order = list.map((hang) => hang.placementId);
+    expect(order).toEqual([...order].sort((a, b) => b - a));
+
+    // Shipped, but its post not yet published: its image page would 404, so no picture or link yet.
+    await h.pg.exec(
+      `UPDATE "EventTree" SET status = 'shipped', slot = NULL, "shippedAt" = now() WHERE "imageId" = ${tree}`
+    );
+    const shipping = await getMyCivchanHangsToday(1);
+    expect(shipping.map((hang) => [hang.treeStatus, hang.imageUrl])).toEqual(
+      list.map(() => ['shipping', null])
+    );
+    await h.pg.exec(
+      `UPDATE "Post" SET "publishedAt" = now() - interval '1 minute' WHERE id = ${tree}`
+    );
+    const shipped = await getMyCivchanHangsToday(1);
+    expect(shipped.map((hang) => [hang.treeStatus, hang.imageUrl])).toEqual(
+      list.map(() => ['shipped', 'tree-art'])
+    );
+    // A Private post's image page is closed to players, so it lists like an unpublished one.
+    await h.pg.exec(`UPDATE "Post" SET availability = 'Private' WHERE id = ${tree}`);
+    const hidden = await getMyCivchanHangsToday(1);
+    expect(hidden.map((hang) => [hang.treeStatus, hang.imageUrl])).toEqual(
+      list.map(() => ['shipping', null])
+    );
+    await h.pg.exec(`UPDATE "Post" SET availability = 'Public' WHERE id = ${tree}`);
+
+    // Pulled for moderation since: every row stays, so the count still agrees, but not its picture.
+    await h.pg.exec(`UPDATE "Image" SET "tosViolation" = true WHERE id = ${tree}`);
+    const pulled = await getMyCivchanHangsToday(1);
+    expect(pulled.map((hang) => [hang.placementId, hang.imageUrl])).toEqual(
+      list.map((hang) => [hang.placementId, null])
+    );
   });
 });
