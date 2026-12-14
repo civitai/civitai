@@ -223,9 +223,15 @@ describe('the draft listing is made before submit, outside the review queue', ()
   it('a moderator acting as the user gets told so, not "the name may be taken" (#12500)', async () => {
     expect(await read(USER, { impersonating: true })).toEqual({ refused: 'impersonating' });
     expect(await rows()).toEqual([]);
-    // An existing listing still reads as it is.
-    await listing();
+    // An existing listing still reads as it is, and nothing is written, not even the timestamp.
+    const old = daysAgo(3);
+    await listing({ updated_at: old });
     expect(await read(USER, { impersonating: true })).toMatchObject({ listingId: 'apl_draft' });
+    expect(
+      (
+        await h.pg.query<{ updated_at: Date }>(`SELECT "updated_at" FROM "app_listings"`)
+      ).rows[0]!.updated_at.getTime()
+    ).toBe(old.getTime());
   });
 
   it('a read never writes the listing’s text, even when the manifest’s text differs (#12500 D2)', async () => {

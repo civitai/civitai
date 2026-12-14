@@ -193,6 +193,21 @@ describe('the listing gate on the runner', () => {
     });
   });
 
+  it('refuses a first submission at the draft limit, and offers an approved app with no listing row', async () => {
+    fake.add('my-app');
+    manifestFile();
+    let answer: Awaited<ReturnType<ReadAssistantListing>> = { refused: 'draft_limit' };
+    const tools = await open({ covers: covers(async () => answer) });
+    await passChecks(tools.tools);
+    await call(tools.tools, 'report_ready', { data: 'civitai' });
+    expect(await call(tools.tools, 'submit_for_review')).toMatchObject({
+      error:
+        'You already have the most store listing drafts you may keep for apps you have not submitted, so this app’s store listing cannot be made or checked, and it cannot be submitted, until one of those other apps is submitted or finished.',
+    });
+    answer = { unlisted: 'approved' };
+    expect(await call(tools.tools, 'submit_for_review')).toMatchObject({ awaitsUser: true });
+  });
+
   it('decides exactly as the page’s gate does, on the same reads', async () => {
     // Parity: the runner's refusal for a listing is the page's, word for word.
     fake.add('my-app');
@@ -244,6 +259,23 @@ describe('the listing gate on the runner', () => {
       (e: Error) => e.message
     );
     expect(runner).toBe(pageRefusal);
+  });
+});
+
+describe('the runner without civitai’s listing read', () => {
+  it('fails closed: no submit is offered with no listing checked', async () => {
+    fake.add('my-app');
+    manifestFile();
+    const tools = await open();
+    await passChecks(tools.tools);
+    expect(await call(tools.tools, 'report_ready', { data: 'civitai' })).toMatchObject({
+      ready: true,
+      listingNote: "The app's store listing could not be read: Store listings cannot be read here.",
+    });
+    expect(await call(tools.tools, 'submit_for_review')).toMatchObject({
+      error:
+        'Not offered: Store listings cannot be read here. The store listing is checked before every submit, so call submit_for_review again in a moment.',
+    });
   });
 });
 

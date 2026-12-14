@@ -75,7 +75,12 @@ import { runnerCoverTools, unconfiguredCoverTools, type CoverListings } from './
 import { DevTunnelError, type DevTunnels } from './dev-tunnel';
 import { toolResultsOf } from './history';
 import { runnerListingMediaTools, unconfiguredListingMediaTools } from './listing-media';
-import { openAppListingDeps, runnerListingTools, unconfiguredListingTools } from './listing';
+import {
+  openAppListingDeps,
+  runnerListingTools,
+  unconfiguredListingDeps,
+  unconfiguredListingTools,
+} from './listing';
 import { openAppNativeDialogs } from './native-dialogs';
 import { openAppBuildCheck } from './build-check';
 import { RunnerPreview, type AutoPreview } from './preview';
@@ -449,7 +454,8 @@ export class AppAssistantTools implements ToolProvider {
         // A sandbox with run_checks is told to run it; the others, npm test and tsc.
         sandboxFeatures: () => sandbox.features,
         ...(sourceSaves ? { onAppChanged: (app: string) => sourceSaves.changed(app) } : {}),
-        ...(listingDeps ? { listing: listingDeps } : {}),
+        // Without civitai's listing read the gate fails closed: no submit is offered unchecked.
+        listing: listingDeps ?? unconfiguredListingDeps(sandbox, signal),
       });
       core.restore({
         conversationId,

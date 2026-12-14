@@ -296,16 +296,14 @@ describe('when civitai makes the app no listing (#12500 R1, G1, G4)', () => {
     );
   });
 
-  it('the draft limit never refuses the submit: the user is told why there is no card (#12500 Y4)', async () => {
+  it('the draft limit refuses a FIRST submission: its listing could not be made or checked', async () => {
     const LIMIT_TEXT =
-      'You already have the most store listing drafts you may keep for apps you have not submitted, so no listing draft was made for this app: there is no listing card to show yet. The app can still be submitted, and its listing is made then. To build its listing first, submit one of your other apps; a draft left unchanged for two weeks stops counting.';
+      'You already have the most store listing drafts you may keep for apps you have not submitted, so this app’s store listing cannot be made or checked, and it cannot be submitted, until one of those other apps is submitted or finished.';
     const { deps } = server({ refused: 'draft_limit' });
     const { gate, ready } = await readyGate(deps);
     expect(ready.listingNote).toBe(LIMIT_TEXT);
-    const { offer, refused } = await submit(gate);
-    expect(refused).toBeUndefined();
-    expect(offer).toMatchObject({ awaitsUser: true });
-    expect(offer).not.toHaveProperty('listing');
+    // The refusal as it is: no "try again in a moment".
+    expect((await submit(gate)).refused).toBe(LIMIT_TEXT);
     await expect(createShowListingTool(deps)[SHOW_LISTING]!.execute({})).rejects.toThrow(
       LIMIT_TEXT
     );

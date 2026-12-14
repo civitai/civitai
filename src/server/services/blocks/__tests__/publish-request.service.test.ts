@@ -47,6 +47,8 @@ const dbMocks = vi.hoisted(() => ({
   appListingCreate: vi.fn(),
   // An expired request-less draft of another user superseded at submit (#12500 R1).
   appListingDeleteMany: vi.fn(async (..._a: unknown[]) => ({ count: 1 })),
+  appListingUpdateMany: vi.fn(async (..._a: unknown[]) => ({ count: 1 })),
+  appListingWriteFindFirst: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
   // The cross-queue submit guard: `one_pending_per_slug` is partial-unique on
   // AppBlockPublishRequest only, so submitVersion also asks whether a NON-SHADOW
   // listing review is open for the slug. Null = no listing review, the shape every
@@ -79,6 +81,9 @@ vi.mock('~/server/db/client', () => ({
       create: dbMocks.appListingCreate,
       findUnique: dbMocks.appListingWriteFindUnique,
       deleteMany: dbMocks.appListingDeleteMany,
+      // The reused draft's timestamp touch, and the slug's holder after a lost draft create.
+      updateMany: dbMocks.appListingUpdateMany,
+      findFirst: dbMocks.appListingWriteFindFirst,
     },
     $queryRaw: dbMocks.writeQueryRaw,
     $executeRaw: dbMocks.writeExecuteRaw,
@@ -723,6 +728,55 @@ describe('submitVersion — sensitive-scope justification gate (enforced AT SUBM
       await submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false });
       expect(supersedes()).toHaveLength(0);
       expect(dbMocks.appListingCreate).not.toHaveBeenCalled();
+      expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('the submitter’s own reused draft is touched BEFORE the request exists, so no claim can take it mid-submit', async () => {
+      dbMocks.appListingFindFirst.mockResolvedValue({ ...foreignDraft(13), userId: 1 });
+      dbMocks.appListingUpdateMany.mockClear();
+      const buf = await makeBundle({ ...baseManifest, scopes: [] });
+      await submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false });
+      expect(dbMocks.appListingUpdateMany).toHaveBeenCalledTimes(1);
+      const [args] = dbMocks.appListingUpdateMany.mock.calls[0]! as [
+        { where: Record<string, unknown>; data: Record<string, unknown> }
+      ];
+      expect(args.where).toEqual({
+        slug: 'my-app',
+        kind: 'onsite',
+        status: 'draft',
+        appBlockId: null,
+        userId: 1,
+      });
+      expect(Object.keys(args.data)).toEqual(['updatedAt']);
+      expect(dbMocks.appListingUpdateMany.mock.invocationCallOrder[0]!).toBeLessThan(
+        dbMocks.createPublishRequest.mock.invocationCallOrder[0]!
+      );
+      expect(dbMocks.appListingCreate).not.toHaveBeenCalled();
+    });
+
+    it('a draft create lost to ANOTHER user’s listing refuses the submit as a taken name', async () => {
+      dbMocks.appListingFindFirst.mockResolvedValue(null);
+      dbMocks.appListingCreate.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed on slug'), { code: 'P2002' })
+      );
+      dbMocks.appListingWriteFindFirst.mockResolvedValueOnce({ userId: 999 });
+      const buf = await makeBundle({ ...baseManifest, scopes: [] });
+      await expect(
+        submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false })
+      ).rejects.toThrow(
+        'store slug "my-app" is already taken by another store listing; choose a different blockId'
+      );
+      expect(dbMocks.createPublishRequest).not.toHaveBeenCalled();
+    });
+
+    it('a draft create lost to the submitter’s OWN listing goes ahead', async () => {
+      dbMocks.appListingFindFirst.mockResolvedValue(null);
+      dbMocks.appListingCreate.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed on slug'), { code: 'P2002' })
+      );
+      dbMocks.appListingWriteFindFirst.mockResolvedValueOnce({ userId: 1 });
+      const buf = await makeBundle({ ...baseManifest, scopes: [] });
+      await submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false });
       expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
     });
 

@@ -33,6 +33,7 @@ import { PAUSED_BY_OTHER_APP, PAUSED_IDLE, SANDBOX_GONE } from '../app-assistant
 import type { OpenTools, ToolContext } from '../core/interfaces';
 import type { TokenPurpose } from '../minter';
 import { NEW_CHAT, chosenApp } from '../test-support/chosen-app';
+import { completeListingCovers } from '../test-support/complete-listing';
 import { FakeSandboxService } from '../test-support/fake-sandbox';
 import { scriptedModel, toolResults } from '../core/test-support/scripted-model';
 
@@ -51,6 +52,14 @@ beforeEach(async () => {
   providerOptions = {};
   fake = new FakeSandboxService();
   await fake.start();
+  // The open app's block.manifest.json, which the listing gate reads its text from; any other
+  // file reads as the fake's default.
+  fake.tools.set('read_file', (args) => {
+    const path = String(args.path);
+    if (!path.endsWith('/block.manifest.json')) return 'export {}';
+    const content = JSON.stringify({ blockId: 'my-app', name: 'My app', version: '0.1.0' });
+    return JSON.stringify({ path, size: Buffer.byteLength(content), truncated: false, content });
+  });
   purposes = [];
   seen = [];
   opened = [];
@@ -63,6 +72,8 @@ afterEach(async () => {
 
 function provider() {
   return new AppAssistantTools({
+    // A complete store listing: the gate refuses a submit without a listing read.
+    covers: completeListingCovers(),
     sandboxUrl: fake.url,
     tokens: () => async (purpose) => {
       purposes.push(purpose);

@@ -53,6 +53,24 @@ export function runnerListingTools(deps: AssistantListingDeps): Record<string, C
   return createShowListingTool(deps);
 }
 
+/**
+ * The listing deps where civitai's listing read is not set up: every read fails as unreadable, so
+ * the gate FAILS CLOSED (report_ready says the listing could not be read; submit_for_review is
+ * refused) rather than offering a submit no listing was checked for.
+ */
+export function unconfiguredListingDeps(
+  sandbox: SdkPinSandbox,
+  signal?: AbortSignal
+): AssistantListingDeps {
+  return {
+    currentApp: () => sandbox.active?.app ?? null,
+    read: async () => {
+      throw new Error(LISTING_NOT_SET_UP);
+    },
+    manifest: () => openAppListingText(sandbox, signal),
+  };
+}
+
 /** `show_listing` where civitai's listing read is not set up: it says so. */
 export function unconfiguredListingTools(): Record<string, ChatTool> {
   const tool = createShowListingTool({

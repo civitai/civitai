@@ -842,8 +842,6 @@ export function createGateCore({
     ? async (): Promise<{ refusal: string } | { listing: AssistantListing | null }> => {
         // The text pieces are judged on the manifest the submission carries, never the row.
         const read = await readListingFor(listing, { requireManifest: true });
-        // The draft limit holds back only the pre-submit draft: the submit makes its own listing.
-        if ('error' in read && read.refused === 'draft_limit') return { listing: null };
         if ('error' in read)
           return { refusal: read.refused ? read.error : listingUnreadableRefusal(read.error) };
         // An approved app with no listing row: an update, which no listing piece holds back.

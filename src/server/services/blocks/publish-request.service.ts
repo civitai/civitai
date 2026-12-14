@@ -1528,6 +1528,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // would control its media). A same-slug orphan owned by someone else is therefore
   // treated as TAKEN, exactly like any other foreign listing on the slug.
   let createDraftListing = false;
+  // The submitter's own pre-approval draft holds the slug: the submit reuses it.
+  let reuseOwnDraft = false;
   if (existingApp == null) {
     const blockIdError = newBlockIdError(slug);
     if (blockIdError) throw new Error(blockIdError);
@@ -1548,6 +1550,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     // `own`: a reusable on-site pre-approval draft owned by THIS submitter already exists for
     // this slug → reuse it (idempotent re-submit), so createDraftListing stays false.
     createDraftListing = claim === 'free';
+    reuseOwnDraft = claim === 'own';
   }
 
   // Deep manifest validation (contentRating / scopes / iframe.sandbox / targets / scope subset /
@@ -1796,9 +1799,22 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     );
   }
 
-  // The real slug claim, last before the request exists: every check above has passed, so an
-  // EXPIRED request-less draft of another user is deleted only for a submit that goes ahead. A
-  // draft that came back to life meanwhile (its owner submitted) refuses this submit instead.
+  // The real slug claim and the draft, last before the request exists: every check above has
+  // passed, so an EXPIRED request-less draft of another user is deleted only for a submit that
+  // goes ahead.
+  //  - The submitter's own draft (reused) is touched first, so no other user's claim can find it
+  //    expired while this submit runs (`deleteExpiredDraft` needs it unchanged for days). Gone
+  //    meanwhile, it is claimed afresh below.
+  //  - A free slug gets its draft now (`createOnsiteDraftListing`, the one draft create). Losing
+  //    the create to another user's listing (P2002) refuses this submit as a taken name; any other
+  //    failure is best-effort (the approve mints the listing the legacy way).
+  if (reuseOwnDraft) {
+    const { count } = await dbWrite.appListing.updateMany({
+      where: { slug, kind: 'onsite', status: 'draft', appBlockId: null, userId: submittedByUserId },
+      data: { updatedAt: new Date() },
+    });
+    if (count === 0) createDraftListing = true;
+  }
   if (createDraftListing) {
     const { claimDraftSlug, slugTakenMessage } = await import('./draft-listing-reservation');
     // The read may lag; the delete re-checks everything in its own WHERE (`deleteExpiredDraft`).
@@ -1807,7 +1823,35 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       { slug, userId: submittedByUserId, pendingChecked: true }
     );
     if (claim !== 'free' && claim !== 'own') throw new Error(slugTakenMessage(slug));
-    createDraftListing = claim === 'free';
+    if (claim === 'free') {
+      try {
+        const { createOnsiteDraftListing } = await import('./onsite-draft-listing');
+        await createOnsiteDraftListing(dbWrite, {
+          slug,
+          manifest,
+          userId: submittedByUserId,
+          logAs: 'submit draft',
+        });
+      } catch (err) {
+        // A unique-slug violation (Prisma's P2002): another create took the slug first.
+        if ((err as { code?: unknown } | null)?.code === 'P2002') {
+          const holder = await dbWrite.appListing.findFirst({
+            where: { slug },
+            select: { userId: true },
+          });
+          if (holder?.userId !== submittedByUserId) throw new Error(slugTakenMessage(slug));
+        } else {
+          // eslint-disable-next-line no-console
+          console.warn(
+            `[submitVersion] pre-approval draft AppListing create failed (slug=${slug}); submit STANDS — ` +
+              `its store listing is minted at approve the legacy way, so the author sets media ` +
+              `after approval instead of while pending: ${
+                err instanceof Error ? err.message : String(err)
+              }`
+          );
+        }
+      }
+    }
   }
 
   try {
@@ -1924,40 +1968,6 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       recordSubmissionTrace({ publishRequestId, slug, submittedByUserId, bundleBuffer })
     )
     .catch(() => undefined);
-
-  // (submit-draft) W13 draft-at-submit — mint the pre-approval on-site draft
-  // `AppListing` now that the pending request exists. Ordered AFTER the request create
-  // so there is never a draft orphaned without a request: a request without a draft
-  // simply falls back to the legacy approve-time create path (new-submits-only compat),
-  // while a draft can only exist alongside its request.
-  //
-  // BEST-EFFORT (log-and-continue, same posture as the approve-path listing writes):
-  // the store listing is a convenience and must NEVER fail the primary submit. If the
-  // draft create loses a rare slug race (P2002) the pre-check above missed, or hits a
-  // transient DB error, the submit still succeeds — the author just can't set media
-  // until approve mints the listing the legacy way. Only created for a first-version
-  // submit that didn't reuse an existing orphan draft.
-  if (createDraftListing) {
-    try {
-      // The one draft create (`createOnsiteDraftListing`), as App Assistant's before-submit draft.
-      const { createOnsiteDraftListing } = await import('./onsite-draft-listing');
-      await createOnsiteDraftListing(dbWrite, {
-        slug,
-        manifest,
-        userId: submittedByUserId,
-        logAs: 'submit draft',
-      });
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.warn(
-        `[submitVersion] pre-approval draft AppListing create failed (slug=${slug}); submit STANDS — ` +
-          `the app is still reviewable and its store listing is minted at approve the legacy way, so the ` +
-          `author sets media after approval instead of while pending: ${
-            err instanceof Error ? err.message : String(err)
-          }`
-      );
-    }
-  }
 
   // WARN, NEVER BLOCK: never throws; its bundle read is time-bounded (not its scan: `submitAdvisories`).
   const [listing, advisories] = await Promise.all([

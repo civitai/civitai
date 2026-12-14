@@ -68,7 +68,6 @@ export async function createOnsiteDraftListing(
       // Approve re-syncs the rating authoritatively from the AppBlock; SFW so an omitted rating
       // is never mature. Drives the asset NSFW-scan threshold while pending.
       contentRating: typeof manifest.contentRating === 'string' ? manifest.contentRating : 'g',
-      // No backing AppBlock until approve — the draft is tied to its app purely by the slug.
       appBlockId: null,
       userId,
     },

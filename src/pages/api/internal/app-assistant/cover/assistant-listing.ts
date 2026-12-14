@@ -27,6 +27,13 @@ import { assistantListingReadSchema } from '~/server/schema/blocks/assistant-lis
  */
 const body = assistantListingReadSchema.extend({ grant: z.string().min(1).max(4096) });
 
+/**
+ * The one failure answer: a fixed message, never anything from the error (which is logged), so no
+ * database text reaches the response. The runner reads `unavailable` as unreadable, never as a
+ * refusal (a refusal is a 200 `{ listing: { refused } }`).
+ */
+const UNAVAILABLE = { error: LISTING_UNREADABLE, code: 'unavailable' } as const;
+
 export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
   const opened = await openRunnerCover(req, res, body, 'Expected { grant, app, ensure, manifest }');
   if (!opened) return;
@@ -52,6 +59,6 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
       grantId: grant.grantId,
       error: safeError(err),
     });
-    return res.status(503).json({ error: LISTING_UNREADABLE, code: 'unavailable' });
+    return res.status(503).json(UNAVAILABLE);
   }
 });

@@ -1176,8 +1176,13 @@ describe('submitVersion', () => {
       const result = await submit();
       expect(result.replaced).toEqual({ publishRequestId: 'pubreq_old', version: '0.1.0' });
       expect(mockDbWrite.appListing.create).not.toHaveBeenCalled();
-      // No listing write of any kind (a withdraw would delete the draft).
-      expect(mockDbWrite.appListing.updateMany).not.toHaveBeenCalled();
+      // No listing write but the timestamp touch that keeps the reused draft from being
+      // superseded while the submit runs (a withdraw would have deleted it).
+      expect(
+        (mockDbWrite.appListing.updateMany.mock.calls as unknown[][]).map((c) =>
+          Object.keys((c[0] as { data: object }).data)
+        )
+      ).toEqual([['updatedAt']]);
     });
 
     it('🔴 a later version leaves the live listing as it is', async () => {

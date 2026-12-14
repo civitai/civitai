@@ -10,10 +10,9 @@ import type { AssistantTool, ToolResult } from './tool';
  * piece by. Never the model's account of what it did, and never the history of its tool calls.
  *
  * The listing exists before the app is submitted. As soon as report_ready passes (or show_listing
- * or submit_for_review is called), civitai makes the app's store listing as a DRAFT: the same
- * pre-approval draft a first submit made before (`submitVersion`'s draft-at-submit), which the
- * submit then reuses. It is in no review queue until the user's press on Submit for review sends
- * the app, so the icon, cover, screenshots and text all go on it first.
+ * or submit_for_review is called), civitai makes the app's store listing as a pre-approval DRAFT
+ * (`createOnsiteDraftListing`), which the submit reuses. It is in no review queue until the user's
+ * press on Submit for review sends the app, so the icon, cover, screenshots and text go on it first.
  */
 export const SHOW_LISTING = 'show_listing';
 
@@ -361,11 +360,12 @@ export const listingNameReserved = (app: string) =>
 export const listingNameOwnListing = (app: string) =>
   `The name "${app}" is already used by another store listing of the user's own (an external app's listing, for example), so this app cannot be listed under it. ${RENAME_WAY_OUT}`;
 /**
- * The draft limit holds back only a draft made BEFORE the submit: a submit makes the app's listing
- * itself, so the app can still be submitted, and the user is told why no listing card appeared.
+ * The draft limit. Only an app with no approved version reaches it (one with an approved version
+ * has its listing, or answers `unlisted`), so its first submission cannot have its listing made or
+ * checked: submit_for_review is refused until one of the user's other drafts is submitted or done.
  */
 export const LISTING_DRAFT_LIMIT =
-  'You already have the most store listing drafts you may keep for apps you have not submitted, so no listing draft was made for this app: there is no listing card to show yet. The app can still be submitted, and its listing is made then. To build its listing first, submit one of your other apps; a draft left unchanged for two weeks stops counting.';
+  'You already have the most store listing drafts you may keep for apps you have not submitted, so this app’s store listing cannot be made or checked, and it cannot be submitted, until one of those other apps is submitted or finished.';
 /** A moderator acting as the user: no listing is made for them, and there is nothing to retry. */
 export const LISTING_IMPERSONATING =
   'Store listings are not made while acting as another user, so this app has no listing draft to show.';
