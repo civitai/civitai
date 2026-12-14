@@ -26,11 +26,11 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
 
 ## Shelves
 
-| Shelf           | Procedure                                                                    | Shown when                                                                                          |
-| --------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Hot             | `model.getLanding({ browsingLevel })`, public (returns `{ hot }`)            | always (12 models, Hot sort)                                                                        |
-| For you         | `model.getForYouShelf({ browsingLevel })`, signed in                         | the viewer is in the personal Hot lead cohort and at least 4 of their lead models resolve (up to 6) |
-| Recently viewed | `model.getRecentShelf({ ids, browsingLevel })`, public                       | the viewer opened a model page; up to 12, latest first                                              |
+| Shelf           | Procedure                                                         | Shown when                                                                                          |
+| --------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Hot             | `model.getLanding({ browsingLevel })`, public (returns `{ hot }`) | always (12 models, Hot sort)                                                                        |
+| For you         | `model.getForYouShelf({ browsingLevel })`, signed in              | the viewer is in the personal Hot lead cohort and at least 4 of their lead models resolve (up to 6) |
+| Recently viewed | `model.getRecentShelf({ ids, browsingLevel })`, public            | the viewer opened a model page; up to 12, latest first                                              |
 
 - **Hot** is hydrated as a signed-out viewer and cached in Redis per domain and browsing level
   (`CacheTTL.sm`). It is edge-cached for signed-out callers only.
@@ -69,9 +69,9 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   180 s plus a 30 s stale window, and a browser may keep its copy up to 60 s more.
 - The hero is the **Stage** (`src/components/Landing/SpotlightLayout.tsx`, shared with /music): a
   panel tinted with the active card's `color`, fading to the next card's when it changes. At `md`
-  and up: the card's square cover, then its badges, title and hook with the buttons at the bottom,
-  then "Up next": the cards that come next, as many as fit beside the words (two at 1440px, more on
-  wider screens), each one fixed portrait shape smaller than the cover, under an "n / N" counter and
+  and up: the card's square cover, then its badges, title (two lines at most) and hook (four on desktop) with the buttons at the bottom,
+  then "Up next": the cards that come next, as many as fit beside the words (two at 1440px, at most four on
+  wider screens, which give the rest of their room to the words), each one fixed portrait shape smaller than the cover, under an "n / N" counter and
   previous/next arrows. The cards are a queue: next brings the first upcoming card on stage and sends
   the current one to the back, and an upcoming card jumps to itself. Where none fits, a thumbnail
   strip with the counter and arrows takes their place. It moves only on a click.

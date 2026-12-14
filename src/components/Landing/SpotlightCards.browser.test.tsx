@@ -153,12 +153,12 @@ describe('SpotlightCards (the Stage)', () => {
     await expect.poll(tiles).toEqual(['Card 4', 'Card 5', 'Card 1']);
   });
 
-  test('a wider screen shows more upcoming cards', async () => {
+  test('a wide screen shows at most four upcoming cards, leaving the rest to the words', async () => {
     await page.viewport(2560, 1200);
     await renderWithProviders(
       withSettings(<SpotlightCards items={[...five(), card(6), card(7)]} />)
     );
-    await expect.poll(() => tiles().length).toBeGreaterThan(3);
+    await expect.poll(tiles).toEqual(['Card 2', 'Card 3', 'Card 4', 'Card 5']);
   });
 
   test('with two cards, a landscape upcoming card stays smaller than the active cover', async () => {

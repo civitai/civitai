@@ -17,7 +17,8 @@ const TILE_SHARE = 0.62;
 const TILE_GAP = 14;
 /** The words column keeps at least this much room; past it, the upcoming cards take the space. */
 const WORDS_MIN = 400;
-const MAX_TILES = 5;
+/** Past four, a wider screen gives the room to the words rather than to more upcoming cards. */
+const MAX_TILES = 4;
 
 /** The panel behind the stage: the card's colour, darkened into the page's dark grey. */
 const panelBackground = (color: SpotlightColor) =>

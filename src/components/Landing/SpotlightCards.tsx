@@ -132,7 +132,7 @@ function StageWords({ card }: { card: SpotlightCardItem }) {
         )}
       </h3>
       {card.hook && (
-        <p className="line-clamp-2 text-[17px] leading-[1.45] text-dark-0 max-md:line-clamp-3 max-md:text-sm max-md:leading-[1.4] min-[2200px]:text-lg">
+        <p className="line-clamp-4 text-[17px] leading-[1.45] text-dark-0 max-md:line-clamp-3 max-md:text-sm max-md:leading-[1.4] min-[2200px]:text-lg">
           {card.hook}
         </p>
       )}
