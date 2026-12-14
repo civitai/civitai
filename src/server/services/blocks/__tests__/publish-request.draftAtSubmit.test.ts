@@ -197,6 +197,22 @@ describe('withdrawRequest — KEEPS the pre-approval draft (first-version, #1250
     expect(db.write.appListing.deleteMany).not.toHaveBeenCalled();
   });
 
+  it('touches the kept draft, so its expiry counts from the withdraw (#12500 Y1)', async () => {
+    const before = Date.now();
+    await withdrawRequest({ publishRequestId: 'req_1', userId: SUBMITTER });
+    const touch = (db.write.appListing.updateMany.mock.calls as unknown[][]).find(
+      (c) => (c[0] as { data?: { updatedAt?: unknown } })?.data?.updatedAt instanceof Date
+    )?.[0] as { where: Record<string, unknown>; data: { updatedAt: Date } } | undefined;
+    expect(touch?.where).toEqual({
+      slug: SLUG,
+      kind: 'onsite',
+      status: 'draft',
+      appBlockId: null,
+      userId: SUBMITTER,
+    });
+    expect(touch!.data.updatedAt.getTime()).toBeGreaterThanOrEqual(before);
+  });
+
   it('an already-withdrawn request is an idempotent no-op — no draft delete', async () => {
     db.read.appBlockPublishRequest.findUnique.mockResolvedValue({
       id: 'req_1',

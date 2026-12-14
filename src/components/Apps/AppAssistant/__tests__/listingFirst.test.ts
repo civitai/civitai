@@ -296,13 +296,42 @@ describe('when civitai makes the app no listing (#12500 R1, G1, G4)', () => {
     );
   });
 
-  it('the draft limit: refused with what to do', async () => {
+  it('the draft limit never refuses the submit: the user is told why there is no card (#12500 Y4)', async () => {
+    const LIMIT_TEXT =
+      'You already have the most store listing drafts you may keep for apps you have not submitted, so no listing draft was made for this app: there is no listing card to show yet. The app can still be submitted, and its listing is made then. To build its listing first, submit one of your other apps; a draft left unchanged for two weeks stops counting.';
     const { deps } = server({ refused: 'draft_limit' });
-    const { gate } = await readyGate(deps);
-    expect((await submit(gate)).refused).toBe(
-      'You already have the most store listing drafts you may keep for apps you have not submitted, so no draft was made for this one. Submit one of those apps first; a draft left unchanged for two weeks stops counting.'
+    const { gate, ready } = await readyGate(deps);
+    expect(ready.listingNote).toBe(LIMIT_TEXT);
+    const { offer, refused } = await submit(gate);
+    expect(refused).toBeUndefined();
+    expect(offer).toMatchObject({ awaitsUser: true });
+    expect(offer).not.toHaveProperty('listing');
+    await expect(createShowListingTool(deps)[SHOW_LISTING]!.execute({})).rejects.toThrow(
+      LIMIT_TEXT
     );
   });
+
+  it.each([
+    [
+      'name_reserved',
+      'The name "trending-ecosystems" cannot be used for an app in the store: it is reserved, or not a valid app id.',
+    ],
+    [
+      'own_listing',
+      'The name "trending-ecosystems" is already used by another store listing of the user\'s own (an external app\'s listing, for example), so this app cannot be listed under it.',
+    ],
+  ] as const)(
+    '%s: refused with its own reason, never "another developer\'s" (🟢)',
+    async (code, reason) => {
+      const { deps } = server({ refused: code });
+      const { gate } = await readyGate(deps);
+      const { refused } = await submit(gate);
+      expect(refused).toBe(
+        `${reason} Tell the user, and offer with ask_choice to make the app again under a different name: on their pick, call create_app with that name, rebuild the app there with the new key as the blockId in its block.manifest.json, then complete its listing.`
+      );
+      expect(refused).not.toContain('another developer');
+    }
+  );
 
   it('an approved app with no listing row is an update: offered, with no listing (G1)', async () => {
     const { deps } = server({ unlisted: 'approved' });

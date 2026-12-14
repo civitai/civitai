@@ -298,9 +298,18 @@ describe('a draft listing holds its name only while it is live (#12500 R1)', () 
   const B = 202;
   const DAY = 24 * 60 * 60 * 1000;
   type Listing = ReturnType<typeof row> & { updatedAt: Date; revisionOfId: null };
-  type Request = { slug: string; submittedByUserId: number; status: string };
+  type Request = {
+    slug: string;
+    submittedByUserId: number;
+    status: string;
+    submittedAt?: Date;
+    reviewedAt?: Date | null;
+  };
   let listings: Listing[];
   let requests: Request[];
+  /** Requests default to a submit and decision long ago: only a test that says so is recent. */
+  const LONG_AGO = new Date(Date.now() - 300 * 24 * 60 * 60 * 1000);
+  const at = (r: Request) => ({ submittedAt: LONG_AGO, reviewedAt: null, ...r });
 
   const draftOf = (userId: number, daysOld: number, over: Record<string, unknown> = {}) =>
     ({
@@ -310,19 +319,29 @@ describe('a draft listing holds its name only while it is live (#12500 R1)', () 
       ...over,
     } as Listing);
 
-  const matches = (r: Request, where: Record<string, unknown>) =>
-    (where.slug === undefined ||
-      (typeof where.slug === 'object'
-        ? (where.slug as { in: string[] }).in.includes(r.slug)
-        : r.slug === where.slug)) &&
-    (where.status === undefined ||
-      (typeof where.status === 'object'
-        ? (where.status as { in: string[] }).in.includes(r.status)
-        : r.status === where.status)) &&
-    (where.submittedByUserId === undefined ||
-      (typeof where.submittedByUserId === 'object'
-        ? r.submittedByUserId !== (where.submittedByUserId as { not: number }).not
-        : r.submittedByUserId === where.submittedByUserId));
+  const matchOne = (r: Request, where: Record<string, unknown>): boolean => {
+    const q = at(r);
+    if (Array.isArray(where.OR) && !where.OR.some((w) => matchOne(r, w))) return false;
+    const gte = (v: unknown, d: Date | null) =>
+      v === undefined || (d !== null && d >= (v as { gte: Date }).gte);
+    return (
+      (where.slug === undefined ||
+        (typeof where.slug === 'object'
+          ? (where.slug as { in: string[] }).in.includes(q.slug)
+          : q.slug === where.slug)) &&
+      (where.status === undefined ||
+        (typeof where.status === 'object'
+          ? (where.status as { in: string[] }).in.includes(q.status)
+          : q.status === where.status)) &&
+      (where.submittedByUserId === undefined ||
+        (typeof where.submittedByUserId === 'object'
+          ? q.submittedByUserId !== (where.submittedByUserId as { not: number }).not
+          : q.submittedByUserId === where.submittedByUserId)) &&
+      gte(where.submittedAt, q.submittedAt) &&
+      gte(where.reviewedAt, q.reviewedAt)
+    );
+  };
+  const matches = matchOne;
 
   beforeEach(() => {
     listings = [];
@@ -335,37 +354,41 @@ describe('a draft listing holds its name only while it is live (#12500 R1)', () 
     dbMock.dbWrite.appListing.findMany.mockImplementation((async ({
       where,
     }: {
-      where: { userId: number; updatedAt: { gte: Date } };
+      where: { userId: number };
     }) =>
       listings.filter(
-        (l) =>
-          l.userId === where.userId &&
-          l.status === 'draft' &&
-          l.appBlockId === null &&
-          l.updatedAt >= where.updatedAt.gte
+        (l) => l.userId === where.userId && l.status === 'draft' && l.appBlockId === null
       )) as never);
     create().mockImplementation((async ({ data }: { data: Record<string, unknown> }) => {
       listings.push({ ...row(data), updatedAt: new Date(), revisionOfId: null } as Listing);
       return data;
     }) as never);
-    dbMock.dbWrite.appListing.deleteMany.mockReset();
-    dbMock.dbWrite.appListing.deleteMany.mockImplementation((async ({
-      where,
-    }: {
-      where: { id: string; userId: number; updatedAt: { lt: Date } };
-    }) => {
+    // `deleteExpiredDraft`'s statement, as the SQL says: [id, userId, cutoff, ...statuses, cutoff, cutoff].
+    dbMock.dbWrite.$executeRaw.mockReset();
+    dbMock.dbWrite.$executeRaw.mockImplementation((async (sql: { values: unknown[] }) => {
+      const [id, userId, cutoff] = sql.values as [string, number, Date];
       const before = listings.length;
       listings = listings.filter(
         (l) =>
           !(
-            l.id === where.id &&
-            l.userId === where.userId &&
+            l.id === id &&
+            l.userId === userId &&
             l.status === 'draft' &&
             l.appBlockId === null &&
-            l.updatedAt < where.updatedAt.lt
+            l.updatedAt < cutoff &&
+            !requests.some((r) => {
+              const q = at(r);
+              return (
+                q.slug === l.slug &&
+                q.submittedByUserId === l.userId &&
+                (['pending', 'approved'].includes(q.status) ||
+                  q.submittedAt >= cutoff ||
+                  (q.reviewedAt !== null && q.reviewedAt >= cutoff))
+              );
+            })
           )
       );
-      return { count: before - listings.length };
+      return before - listings.length;
     }) as never);
     latestRequest().mockImplementation(
       (async ({ where }: { where: Record<string, unknown> }) =>
@@ -376,7 +399,7 @@ describe('a draft listing holds its name only while it is live (#12500 R1)', () 
       where,
     }: {
       where: Record<string, unknown>;
-    }) => requests.filter((r) => matches(r, where))) as never);
+    }) => requests.filter((r) => matches(r, where)).map(at)) as never);
   });
 
   /** `userId`'s App Assistant reading its `APP` listing, making the draft if it has none. */
@@ -408,7 +431,6 @@ describe('a draft listing holds its name only while it is live (#12500 R1)', () 
       listings = [draftOf(A, 400)];
       requests = [{ slug: APP, submittedByUserId: A, status }];
       expect(await ensure(B)).toEqual({ refused: 'name_taken' });
-      expect(dbMock.dbWrite.appListing.deleteMany).not.toHaveBeenCalled();
       expect(listings.map((l) => l.userId)).toEqual([A]);
     }
   });
@@ -423,7 +445,7 @@ describe('a draft listing holds its name only while it is live (#12500 R1)', () 
   it('the caller’s own draft is never superseded, however old', async () => {
     listings = [draftOf(B, 400)];
     expect(await ensure(B)).toMatchObject({ listingId: 'apl_202_400' });
-    expect(dbMock.dbWrite.appListing.deleteMany).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
   });
 
   it('another user’s pending first submission holds the name before any draft exists (Y2)', async () => {
@@ -436,6 +458,49 @@ describe('a draft listing holds its name only while it is live (#12500 R1)', () 
     listings = [draftOf(B, 1, { slug: APP })];
     requests = [{ slug: APP, submittedByUserId: A, status: 'pending' }];
     expect(await ensure(B)).toMatchObject({ status: 'draft' });
+  });
+
+  it('a draft rejected or withdrawn recently is live, however old its updatedAt (#12500 Y1)', async () => {
+    // Submitted on day 3, untouched since, decided yesterday after weeks in review.
+    listings = [draftOf(A, 30)];
+    const yesterday = new Date(Date.now() - DAY);
+    requests = [{ slug: APP, submittedByUserId: A, status: 'rejected', reviewedAt: yesterday }];
+    expect(await ensure(B)).toEqual({ refused: 'name_taken' });
+    expect(listings.map((l) => l.userId)).toEqual([A]);
+    // Submitted recently and withdrawn (a withdraw records no time; its submit does).
+    requests = [{ slug: APP, submittedByUserId: A, status: 'withdrawn', submittedAt: yesterday }];
+    expect(await ensure(B)).toEqual({ refused: 'name_taken' });
+    expect(listings.map((l) => l.userId)).toEqual([A]);
+    // And once that activity is past the expiry too, it may be superseded.
+    requests = [{ slug: APP, submittedByUserId: A, status: 'rejected', reviewedAt: LONG_AGO }];
+    expect(await ensure(B)).toMatchObject({ status: 'draft' });
+    expect(listings.map((l) => l.userId)).toEqual([B]);
+  });
+
+  it('a capped caller deletes nobody’s expired draft (#12500 Y2)', async () => {
+    listings = [
+      draftOf(A, 40),
+      ...Array.from({ length: 5 }, (_, i) =>
+        draftOf(B, 1, { id: `apl_b_${i}`, slug: `b-app-${i}` })
+      ),
+    ];
+    expect(await ensure(B)).toEqual({ refused: 'draft_limit' });
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(listings.filter((l) => l.slug === APP).map((l) => l.userId)).toEqual([A]);
+  });
+
+  it('a reserved name, and the user’s own other listing, are not "another developer’s" (🟢)', async () => {
+    const reserved = await readAssistantListing({
+      userId: B,
+      app: 'app-reserved--name',
+      ensure: true,
+      manifest: MANIFEST,
+      access: access(),
+    });
+    expect(reserved).toEqual({ refused: 'name_reserved' });
+    listings = [draftOf(B, 1, { kind: 'offsite', status: 'approved' })];
+    expect(await ensure(B)).toEqual({ refused: 'own_listing' });
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
   });
 
   it('caps a user at five live request-less drafts', async () => {

@@ -669,6 +669,11 @@ describe('submitVersion — sensitive-scope justification gate (enforced AT SUBM
   // that was never submitted (or only withdrawn) holds the name only until it expires.
   describe('another user’s request-less draft on the slug', () => {
     const DAY = 24 * 60 * 60 * 1000;
+    /** The supersede's DELETE statements (`deleteExpiredDraft`), among every raw write. */
+    const supersedes = () =>
+      dbMocks.writeExecuteRaw.mock.calls.filter((c) =>
+        String((c[0] as { sql?: string })?.sql ?? '').includes('DELETE FROM "app_listings"')
+      );
     const foreignDraft = (daysOld: number) => ({
       id: 'apl_abandoned',
       kind: 'onsite',
@@ -681,50 +686,69 @@ describe('submitVersion — sensitive-scope justification gate (enforced AT SUBM
 
     it('expired: superseded, and the submit goes through with a draft of its own', async () => {
       dbMocks.appListingFindFirst.mockResolvedValue(foreignDraft(15));
-      dbMocks.appListingDeleteMany.mockClear();
+      dbMocks.writeExecuteRaw.mockClear();
       const buf = await makeBundle({ ...baseManifest, scopes: [] });
       await submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false });
-      expect(dbMocks.appListingDeleteMany).toHaveBeenCalledTimes(1);
-      expect(dbMocks.appListingDeleteMany.mock.calls[0]![0]).toMatchObject({
-        where: { id: 'apl_abandoned', userId: 999, status: 'draft', appBlockId: null },
-      });
+      expect(supersedes()).toHaveLength(1);
+      expect((supersedes()[0]![0] as { values: unknown[] }).values.slice(0, 2)).toEqual([
+        'apl_abandoned',
+        999,
+      ]);
       expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
       expect(dbMocks.appListingCreate).toHaveBeenCalledTimes(1);
     });
 
+    it('a submit refused by its own checks deletes nobody’s draft (#12500 Y2)', async () => {
+      dbMocks.appListingFindFirst.mockResolvedValue(foreignDraft(40));
+      dbMocks.writeExecuteRaw.mockClear();
+      // The review-repo push fails: a check that runs after the slug's dry run.
+      const { commitFiles } = await import('~/server/services/blocks/forgejo.service');
+      vi.mocked(commitFiles).mockRejectedValueOnce(new Error('review repo unavailable'));
+      const buf = await makeBundle({ ...baseManifest, scopes: [] });
+      await expect(
+        submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false })
+      ).rejects.toThrow();
+      expect(supersedes()).toHaveLength(0);
+      // Nor any other shape of listing delete.
+      expect(dbMocks.appListingDeleteMany).not.toHaveBeenCalled();
+      expect(dbMocks.createPublishRequest).not.toHaveBeenCalled();
+    });
+
     it('the submitter’s own draft, however old, is reused and never superseded', async () => {
       dbMocks.appListingFindFirst.mockResolvedValue({ ...foreignDraft(400), userId: 1 });
-      dbMocks.appListingDeleteMany.mockClear();
+      dbMocks.writeExecuteRaw.mockClear();
       const buf = await makeBundle({ ...baseManifest, scopes: [] });
       await submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false });
-      expect(dbMocks.appListingDeleteMany).not.toHaveBeenCalled();
+      expect(supersedes()).toHaveLength(0);
       expect(dbMocks.appListingCreate).not.toHaveBeenCalled();
       expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
     });
 
     it('live: the name is taken, and nothing is deleted', async () => {
       dbMocks.appListingFindFirst.mockResolvedValue(foreignDraft(13));
-      dbMocks.appListingDeleteMany.mockClear();
+      dbMocks.writeExecuteRaw.mockClear();
       const buf = await makeBundle({ ...baseManifest, scopes: [] });
       await expect(
         submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false })
       ).rejects.toThrow(
         'store slug "my-app" is already taken by another store listing; choose a different blockId'
       );
-      expect(dbMocks.appListingDeleteMany).not.toHaveBeenCalled();
+      expect(supersedes()).toHaveLength(0);
     });
 
     it('expired but its owner’s version is pending or approved: never superseded', async () => {
       dbMocks.appListingFindFirst.mockResolvedValue(foreignDraft(400));
-      // Only the holding-request read (`status: { in: [...] }`) finds one.
+      // Only the owner-activity read (`OR: [holding status, recent submit or decision]`) finds one.
       dbMocks.pubReqFindFirst.mockImplementation((async (args: { where?: { status?: unknown } }) =>
-        typeof args?.where?.status === 'object' ? { id: 'pubreq_owner' } : null) as never);
-      dbMocks.appListingDeleteMany.mockClear();
+        Array.isArray((args?.where as { OR?: unknown })?.OR)
+          ? { id: 'pubreq_owner' }
+          : null) as never);
+      dbMocks.writeExecuteRaw.mockClear();
       const buf = await makeBundle({ ...baseManifest, scopes: [] });
       await expect(
         submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false })
       ).rejects.toThrow(/already taken by another store listing/);
-      expect(dbMocks.appListingDeleteMany).not.toHaveBeenCalled();
+      expect(supersedes()).toHaveLength(0);
       dbMocks.pubReqFindFirst.mockReset();
       dbMocks.pubReqFindFirst.mockResolvedValue(null);
     });

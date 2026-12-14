@@ -13,6 +13,7 @@ import {
   readOpenAppListing,
   type AssistantListing,
   type AssistantListingDeps,
+  type AssistantListingRefusal,
 } from './listing-state';
 import {
   BUILD_CHECK_TIMEOUT_MS,
@@ -841,6 +842,8 @@ export function createGateCore({
     ? async (): Promise<{ refusal: string } | { listing: AssistantListing | null }> => {
         // The text pieces are judged on the manifest the submission carries, never the row.
         const read = await readListingFor(listing, { requireManifest: true });
+        // The draft limit holds back only the pre-submit draft: the submit makes its own listing.
+        if ('error' in read && read.refused === 'draft_limit') return { listing: null };
         if ('error' in read)
           return { refusal: read.refused ? read.error : listingUnreadableRefusal(read.error) };
         // An approved app with no listing row: an update, which no listing piece holds back.
@@ -928,7 +931,9 @@ async function readListingFor(
   deps: AssistantListingDeps,
   opts: { requireManifest?: boolean } = {}
 ): Promise<
-  { listing: AssistantListing } | { unlisted: 'approved' } | { error: string; refused: boolean }
+  | { listing: AssistantListing }
+  | { unlisted: 'approved' }
+  | { error: string; refused: AssistantListingRefusal | null }
 > {
   try {
     const read = await readOpenAppListing(deps, undefined, opts);
@@ -936,7 +941,7 @@ async function readListingFor(
   } catch (error) {
     return {
       error: error instanceof Error && error.message ? error.message : 'it could not be read',
-      refused: error instanceof ListingRefusedError,
+      refused: error instanceof ListingRefusedError ? error.code : null,
     };
   }
 }

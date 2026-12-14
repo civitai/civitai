@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 
 /**
  * How long a pre-approval DRAFT store listing may hold its slug, and how many one user may hold.
@@ -10,14 +10,21 @@ import type { Prisma, PrismaClient } from '@prisma/client';
  * forever and block another user's app of the same name. Two bounds, with no job of their own:
  *
  *  - {@link DRAFT_LISTING_LIMIT}: a user holds at most this many LIVE request-less drafts; App
- *    Assistant makes no more past it.
- *  - {@link DRAFT_LISTING_EXPIRY_DAYS}: a request-less draft not changed for this long is EXPIRED,
- *    and another user who needs its slug (App Assistant making their draft, or their submit)
- *    supersedes it: it is deleted, then theirs is made. Never the caller's own draft, never a
- *    draft whose slug has a pending or approved publish request, never any other listing.
+ *    Assistant makes no more past it (a submit still mints its own).
+ *  - {@link DRAFT_LISTING_EXPIRY_DAYS}: a request-less draft with no ACTIVITY for this long is
+ *    EXPIRED, and another user who needs its slug (App Assistant making their draft, or their
+ *    submit) supersedes it: it is deleted, then theirs is made. Never the caller's own draft,
+ *    never a draft whose owner has a pending or approved request for the slug, never any other
+ *    listing.
  *
  * "Request-less" means no PENDING or APPROVED `AppBlockPublishRequest` for the slug by the draft's
  * owner: a draft never sent, or one whose submissions were all withdrawn or rejected.
+ *
+ * ACTIVITY is the LATEST of the draft's own `updatedAt` (its text, icon or cover changed) and its
+ * owner's newest request for the slug: submitted (`submittedAt`) or decided (`reviewedAt`). Time a
+ * draft spent waiting for review is never counted against it, so a draft rejected yesterday after
+ * a month in review is live. A withdraw records no time on its request, so the withdraw itself
+ * touches the draft's `updatedAt` (`withdrawRequest`).
  */
 export const DRAFT_LISTING_LIMIT = 5;
 export const DRAFT_LISTING_EXPIRY_DAYS = 14;
@@ -27,50 +34,98 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** Request statuses that keep a draft's slug for good: one waits for review, or went live. */
 const HOLDING_REQUEST_STATUSES = ['pending', 'approved'];
 
-/** The moment before which an unchanged request-less draft is expired. */
+/** The moment before which a request-less draft with no activity is expired. */
 export function draftExpiryCutoff(now: Date = new Date()): Date {
   return new Date(now.getTime() - DRAFT_LISTING_EXPIRY_DAYS * DAY_MS);
 }
 
-/** A pre-approval on-site draft: the only listing shape this module ever reads or deletes. */
-const preApprovalDraft = {
-  kind: 'onsite',
-  status: 'draft',
-  appBlockId: null,
-  revisionOfId: null,
-} satisfies Prisma.AppListingWhereInput;
-
-type Db = Pick<PrismaClient, 'appListing' | 'appBlockPublishRequest'>;
+type ReadDb = Pick<PrismaClient, 'appListing' | 'appBlockPublishRequest'>;
+type WriteDb = Pick<PrismaClient, '$executeRaw'>;
 
 /** What refuses a store slug to a user, in words a developer can act on (submit and App Assistant). */
 export const slugTakenMessage = (slug: string) =>
   `store slug "${slug}" is already taken by another store listing; choose a different blockId`;
 
 /**
+ * Deletes draft `id` only if, in the same statement, it is still `userId`'s pre-approval on-site
+ * draft with no activity since `cutoff` and no pending or approved request of theirs for its slug.
+ * The read before it may come from a lagging replica: this WHERE is what keeps a draft whose owner
+ * has just submitted, or was just reviewed, from being deleted. Returns the rows deleted (0 or 1).
+ */
+export function deleteExpiredDraft(
+  db: WriteDb,
+  { id, userId, cutoff }: { id: string; userId: number; cutoff: Date }
+): Promise<number> {
+  return db.$executeRaw(Prisma.sql`
+    DELETE FROM "app_listings" l
+    WHERE l."id" = ${id}
+      AND l."user_id" = ${userId}
+      AND l."kind" = 'onsite'
+      AND l."status" = 'draft'
+      AND l."app_block_id" IS NULL
+      AND l."revision_of_id" IS NULL
+      AND l."updated_at" < ${cutoff}
+      AND NOT EXISTS (
+        SELECT 1 FROM "app_block_publish_requests" r
+        WHERE r."slug" = l."slug"
+          AND r."submitted_by_user_id" = l."user_id"
+          AND (
+            r."status" IN (${Prisma.join(HOLDING_REQUEST_STATUSES)})
+            OR r."submitted_at" >= ${cutoff}
+            OR r."reviewed_at" >= ${cutoff}
+          )
+      )`);
+}
+
+/** Whether `userId` has a request for `slug` that holds it, or was submitted or decided since `cutoff`. */
+async function ownerHoldsSlug(
+  db: ReadDb,
+  { slug, userId, cutoff }: { slug: string; userId: number; cutoff: Date }
+): Promise<boolean> {
+  const request = await db.appBlockPublishRequest.findFirst({
+    where: {
+      slug,
+      submittedByUserId: userId,
+      OR: [
+        { status: { in: HOLDING_REQUEST_STATUSES } },
+        { submittedAt: { gte: cutoff } },
+        { reviewedAt: { gte: cutoff } },
+      ],
+    },
+    select: { id: true },
+  });
+  return !!request;
+}
+
+/**
  * Whether `userId` may put a draft on `slug` now. When an EXPIRED request-less draft of another
- * user holds it, that draft is deleted first (its status, owner, link and age re-checked in the
- * delete itself) and the slug is `free`.
+ * user holds it, that draft is deleted first ({@link deleteExpiredDraft}) and the slug is `free`;
+ * with `dryRun`, nothing is deleted and such a slug reads `free` (a fail-fast check before the
+ * caller's own refusals, which claims for real only once they all passed).
  *
- *  - `free`: no listing holds the slug (or an expired one was just superseded);
+ *  - `free`: no listing holds the slug (or an expired one was, or with `dryRun` may be, superseded);
  *  - `own`: the caller's own pre-approval draft holds it (reuse it);
- *  - `taken`: anything else holds it: a live draft of another user, one with a pending or
- *    approved request, any other listing, or another user's pending first submission.
+ *  - `own_listing`: another listing of the caller's holds it (an off-site one, say);
+ *  - `taken`: anything else holds it: a live draft of another user, one whose owner has a pending
+ *    or approved request, another user's listing, or another user's pending first submission.
  */
 export async function claimDraftSlug(
-  db: { read: Db; write: Pick<Db, 'appListing'> },
+  db: { read: ReadDb; write: WriteDb },
   {
     slug,
     userId,
     now = new Date(),
     pendingChecked = false,
+    dryRun = false,
   }: {
     slug: string;
     userId: number;
     now?: Date;
     /** The caller already refused another user's pending submission of `slug` (`submitVersion`). */
     pendingChecked?: boolean;
+    dryRun?: boolean;
   }
-): Promise<'free' | 'own' | 'taken'> {
+): Promise<'free' | 'own' | 'own_listing' | 'taken'> {
   // Another user's FIRST submission waiting for review holds the name even before its draft exists.
   if (!pendingChecked) {
     const foreignPending = await db.read.appBlockPublishRequest.findFirst({
@@ -97,43 +152,46 @@ export async function claimDraftSlug(
     holder.status === 'draft' &&
     holder.appBlockId == null &&
     holder.revisionOfId == null;
+  if (holder.userId === userId) return isDraft ? 'own' : 'own_listing';
   if (!isDraft) return 'taken';
-  if (holder.userId === userId) return 'own';
   const cutoff = draftExpiryCutoff(now);
   if (!(holder.updatedAt < cutoff)) return 'taken';
-  const holding = await db.read.appBlockPublishRequest.findFirst({
-    where: { slug, submittedByUserId: holder.userId, status: { in: HOLDING_REQUEST_STATUSES } },
-    select: { id: true },
+  if (await ownerHoldsSlug(db.read, { slug, userId: holder.userId, cutoff })) return 'taken';
+  if (dryRun) return 'free';
+  const deleted = await deleteExpiredDraft(db.write, {
+    id: holder.id,
+    userId: holder.userId,
+    cutoff,
   });
-  if (holding) return 'taken';
-  const deleted = await db.write.appListing.deleteMany({
-    where: { ...preApprovalDraft, id: holder.id, userId: holder.userId, updatedAt: { lt: cutoff } },
-  });
-  return deleted.count > 0 ? 'free' : 'taken';
+  return deleted > 0 ? 'free' : 'taken';
 }
 
 /**
- * How many LIVE request-less drafts `userId` holds (changed within the expiry window): what
- * {@link DRAFT_LISTING_LIMIT} counts. An expired draft no longer counts; another user may take
- * its slug.
+ * How many LIVE request-less drafts `userId` holds (activity within the expiry window, no pending
+ * or approved request): what {@link DRAFT_LISTING_LIMIT} counts. An expired draft no longer counts;
+ * another user may take its slug.
  */
 export async function liveRequestlessDraftCount(
-  db: Db,
+  db: ReadDb,
   { userId, now = new Date() }: { userId: number; now?: Date }
 ): Promise<number> {
+  const cutoff = draftExpiryCutoff(now);
   const drafts = await db.appListing.findMany({
-    where: { ...preApprovalDraft, userId, updatedAt: { gte: draftExpiryCutoff(now) } },
-    select: { slug: true },
+    where: { kind: 'onsite', status: 'draft', appBlockId: null, revisionOfId: null, userId },
+    select: { slug: true, updatedAt: true },
   });
   if (!drafts.length) return 0;
-  const held = await db.appBlockPublishRequest.findMany({
-    where: {
-      slug: { in: drafts.map((d) => d.slug) },
-      submittedByUserId: userId,
-      status: { in: HOLDING_REQUEST_STATUSES },
-    },
-    select: { slug: true },
+  const requests = await db.appBlockPublishRequest.findMany({
+    where: { slug: { in: drafts.map((d) => d.slug) }, submittedByUserId: userId },
+    select: { slug: true, status: true, submittedAt: true, reviewedAt: true },
   });
-  const heldSlugs = new Set(held.map((r) => r.slug));
-  return drafts.filter((d) => !heldSlugs.has(d.slug)).length;
+  return drafts.filter((d) => {
+    const mine = requests.filter((r) => r.slug === d.slug);
+    if (mine.some((r) => HOLDING_REQUEST_STATUSES.includes(r.status))) return false;
+    const latest = Math.max(
+      d.updatedAt.getTime(),
+      ...mine.map((r) => Math.max(r.submittedAt.getTime(), r.reviewedAt?.getTime() ?? 0))
+    );
+    return latest >= cutoff.getTime();
+  }).length;
 }

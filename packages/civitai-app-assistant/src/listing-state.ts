@@ -308,7 +308,18 @@ export type ReadAssistantListing = (
  * Why civitai made no listing for the app: its name (the store slug) is held by another user's
  * app or listing, or the user already holds the most drafts of apps never submitted.
  */
-export type AssistantListingRefusal = 'name_taken' | 'draft_limit';
+export type AssistantListingRefusal =
+  | 'name_taken'
+  | 'name_reserved'
+  | 'own_listing'
+  | 'draft_limit';
+
+const LISTING_REFUSALS: readonly AssistantListingRefusal[] = [
+  'name_taken',
+  'name_reserved',
+  'own_listing',
+  'draft_limit',
+];
 
 /**
  * civitai's whole answer to a listing read: the listing; a refusal to make one; `unlisted` for an
@@ -325,7 +336,8 @@ export type AssistantListingAnswer =
 export function assistantListingAnswerOf(value: unknown): AssistantListingAnswer | undefined {
   if (value === null) return null;
   const v = value as { refused?: unknown; unlisted?: unknown } | undefined;
-  if (v?.refused === 'name_taken' || v?.refused === 'draft_limit') return { refused: v.refused };
+  if (LISTING_REFUSALS.includes(v?.refused as AssistantListingRefusal))
+    return { refused: v!.refused as AssistantListingRefusal };
   if (v?.unlisted === 'approved') return { unlisted: 'approved' };
   return assistantListingOf(value) ?? undefined;
 }
@@ -342,10 +354,22 @@ export function listingOfAnswer(
  * key cannot change in place (block.manifest.json's blockId must be the app's key), so the way
  * out is the same app made again under a new name. Read by the model and shown to the user.
  */
+const RENAME_WAY_OUT =
+  'Tell the user, and offer with ask_choice to make the app again under a different name: on their pick, call create_app with that name, rebuild the app there with the new key as the blockId in its block.manifest.json, then complete its listing.';
 export const listingNameTaken = (app: string) =>
-  `The name "${app}" is already used by another developer's app in the store, so this app cannot be listed under it. Tell the user, and offer with ask_choice to make the app again under a different name: on their pick, call create_app with that name, rebuild the app there with the new key as the blockId in its block.manifest.json, then complete its listing.`;
+  `The name "${app}" is already used by another developer's app in the store, so this app cannot be listed under it. ${RENAME_WAY_OUT}`;
+/** A name civitai never takes as a new app id (reserved, or not a valid id): nobody else holds it. */
+export const listingNameReserved = (app: string) =>
+  `The name "${app}" cannot be used for an app in the store: it is reserved, or not a valid app id. ${RENAME_WAY_OUT}`;
+/** The user's own other listing (an external app's, say) holds the name. */
+export const listingNameOwnListing = (app: string) =>
+  `The name "${app}" is already used by another store listing of the user's own (an external app's listing, for example), so this app cannot be listed under it. ${RENAME_WAY_OUT}`;
+/**
+ * The draft limit holds back only a draft made BEFORE the submit: a submit makes the app's listing
+ * itself, so the app can still be submitted, and the user is told why no listing card appeared.
+ */
 export const LISTING_DRAFT_LIMIT =
-  'You already have the most store listing drafts you may keep for apps you have not submitted, so no draft was made for this one. Submit one of those apps first; a draft left unchanged for two weeks stops counting.';
+  'You already have the most store listing drafts you may keep for apps you have not submitted, so no listing draft was made for this app: there is no listing card to show yet. The app can still be submitted, and its listing is made then. To build its listing first, submit one of your other apps; a draft left unchanged for two weeks stops counting.';
 export const LISTING_UNLISTED =
   'This app is live, but it has no store listing to show yet, so its pieces cannot be checked here. An update to it can still be submitted.';
 export const LISTING_MANIFEST_UNREADABLE =
@@ -355,7 +379,15 @@ export const LISTING_MANIFEST_UNREADABLE =
 export class ListingRefusedError extends Error {
   override name = 'ListingRefusedError';
   constructor(readonly code: AssistantListingRefusal, app: string) {
-    super(code === 'name_taken' ? listingNameTaken(app) : LISTING_DRAFT_LIMIT);
+    super(
+      code === 'name_taken'
+        ? listingNameTaken(app)
+        : code === 'name_reserved'
+        ? listingNameReserved(app)
+        : code === 'own_listing'
+        ? listingNameOwnListing(app)
+        : LISTING_DRAFT_LIMIT
+    );
   }
 }
 

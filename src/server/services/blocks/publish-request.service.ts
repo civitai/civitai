@@ -1505,8 +1505,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // status='draft', appBlockId=NULL) so the author can set listing media
   // (icon/cover/screenshots) WHILE the app is still pending review (they carry
   // forward on approve). Mirrors the proven off-site `submitExternalListing` shape (a
-  // draft listing minted at submit, deleted on withdraw — NOT on reject, which keeps it
-  // so a rejected developer can fix and re-submit; see `rejectRequest`). Only a first-version
+  // draft listing minted at submit; neither a reject nor, since #12500, a withdraw deletes it,
+  // so the developer can fix and re-submit; its slug is bounded by `draft-listing-reservation`). Only a first-version
   // submit (`existingApp == null`) is meaningful: a subsequent version already has an
   // approved listing whose media edits go through the shadow-revision path.
   //
@@ -1542,10 +1542,12 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     const { claimDraftSlug, slugTakenMessage } = await import('./draft-listing-reservation');
     const claim = await claimDraftSlug(
       { read: dbRead, write: dbWrite },
-      // Another user's pending submission of this slug was refused above (`conflicting`).
-      { slug, userId: submittedByUserId, pendingChecked: true }
+      // Another user's pending submission of this slug was refused above (`conflicting`). A DRY
+      // RUN: an EXPIRED request-less draft of another user reads free but is deleted only by the
+      // real claim just before the request is created, once every other check has passed.
+      { slug, userId: submittedByUserId, pendingChecked: true, dryRun: true }
     );
-    if (claim === 'taken') throw new Error(slugTakenMessage(slug));
+    if (claim === 'taken' || claim === 'own_listing') throw new Error(slugTakenMessage(slug));
     // `own`: a reusable on-site pre-approval draft owned by THIS submitter already exists for
     // this slug → reuse it (idempotent re-submit), so createDraftListing stays false.
     createDraftListing = claim === 'free';
@@ -1795,6 +1797,20 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     throw new Error(
       `could not push bundle to review repo: ${(err as Error).message}${replacedNote}`
     );
+  }
+
+  // The real slug claim, last before the request exists: every check above has passed, so an
+  // EXPIRED request-less draft of another user is deleted only for a submit that goes ahead. A
+  // draft that came back to life meanwhile (its owner submitted) refuses this submit instead.
+  if (createDraftListing) {
+    const { claimDraftSlug, slugTakenMessage } = await import('./draft-listing-reservation');
+    // The read may lag; the delete re-checks everything in its own WHERE (`deleteExpiredDraft`).
+    const claim = await claimDraftSlug(
+      { read: dbRead, write: dbWrite },
+      { slug, userId: submittedByUserId, pendingChecked: true }
+    );
+    if (claim !== 'free' && claim !== 'own') throw new Error(slugTakenMessage(slug));
+    createDraftListing = claim === 'free';
   }
 
   try {
@@ -2521,8 +2537,27 @@ export async function withdrawRequest(opts: {
     // W13 draft-at-submit — a FIRST-version pre-approval DRAFT listing is KEPT on withdraw (owner
     // unchanged), as a request-less draft: it holds media the user made, a cover they may have paid
     // Buzz for, and App Assistant builds it before the submit. Its slug is bounded by the draft
-    // expiry (`draft-listing-reservation.ts`): left unchanged past it, another user who needs the
-    // name supersedes it. It used to be deleted here (`deleteOnsiteDraftListingForSlug`).
+    // expiry (`draft-listing-reservation.ts`), which counts from its last ACTIVITY: a withdraw
+    // records no time on its request, so it touches the draft's `updatedAt` here. Best-effort: the
+    // withdraw has committed. (It used to delete the draft.)
+    try {
+      await dbWrite.appListing.updateMany({
+        where: {
+          slug: row.slug,
+          kind: 'onsite',
+          status: 'draft',
+          appBlockId: null,
+          userId: row.submittedByUserId,
+        },
+        data: { updatedAt: new Date() },
+      });
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[withdrawRequest] draft activity touch failed (id=${publishRequestId}, slug=${row.slug}); ` +
+          `withdraw STANDS: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
     // MOD REVIEW SANDBOX (#2831) — tear down any review env spun up for this
     // request. Best-effort + non-blocking (mirrors approveRequest/rejectRequest):
     // the withdraw has already committed, so a teardown failure must never affect

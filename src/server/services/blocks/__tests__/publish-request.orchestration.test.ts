@@ -1792,7 +1792,13 @@ describe('withdrawRequest', () => {
 
     await withdrawRequest({ publishRequestId: 'pubreq_version', userId: 42 });
 
-    expect(mockDbWrite.appListing.updateMany).not.toHaveBeenCalled();
+    // No listing STATUS write (a close). The withdraw's draft-activity touch (#12500), which
+    // writes only `updatedAt`, is not a close.
+    expect(
+      mockDbWrite.appListing.updateMany.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { data?: { status?: unknown } })?.data?.status !== undefined
+      )
+    ).toEqual([]);
     expect(mockDbWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
     // The version withdraw itself still happened — only the listing close is refused.
     expect(mockDbWrite.appBlockPublishRequest.updateMany).toHaveBeenCalledWith({
@@ -1861,7 +1867,13 @@ describe('withdrawRequest', () => {
 
     await withdrawRequest({ publishRequestId: 'pubreq_first', userId: 42 });
 
-    expect(mockDbWrite.appListing.updateMany).not.toHaveBeenCalled();
+    // No listing STATUS write (a close). The withdraw's draft-activity touch (#12500), which
+    // writes only `updatedAt`, is not a close.
+    expect(
+      mockDbWrite.appListing.updateMany.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { data?: { status?: unknown } })?.data?.status !== undefined
+      )
+    ).toEqual([]);
     expect(mockDbWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
   });
 

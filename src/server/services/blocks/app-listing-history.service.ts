@@ -530,9 +530,10 @@ export const ORPHAN_SCAN_LIMIT = ORPHANED_SUBMISSIONS_LIMIT * 4;
  * strictly better home — it hangs off the listing they can now fix and re-submit.
  *
  * This function is NOT dead as a result, and must not be deleted on that reasoning: the 3
- * historically-rejected rows above have no listing to come back to, WITHDRAWN first versions
- * still delete their draft (27 of 33, the larger half), and a mod `purgeListing` on an orphan
- * draft creates a fresh one every time it is used.
+ * historically-rejected rows above have no listing to come back to, historically-WITHDRAWN first
+ * versions deleted their draft (27 of 33, the larger half; since #12500 a withdraw keeps it), and
+ * a mod `purgeListing` on an orphan draft, or an expired draft another user supersedes
+ * (`draft-listing-reservation.ts`), creates a fresh one every time.
  *
  * 🔴 THE DELETION IS DELIBERATELY LEFT ALONE. `app_listings_slug_key` is an UNCONDITIONAL
  * UNIQUE index, so deleting the draft is the cleanest slug release available; a partial

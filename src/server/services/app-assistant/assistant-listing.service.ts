@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import {
   isAppBlockId,
   type AssistantListingAnswer,
+  type AssistantListingRefusal,
   type AssistantListing,
   type AssistantListingStatus,
   type ListingManifestText,
@@ -162,7 +163,7 @@ async function makeDraft(args: {
   app: string;
   manifest: ListingManifestText | null;
   access: AssistantListingAccess;
-}): Promise<ListingRow | { refused: 'name_taken' | 'draft_limit' } | null> {
+}): Promise<ListingRow | { refused: AssistantListingRefusal } | null> {
   const { userId, app, manifest, access } = args;
   const [{ newBlockIdError }, { newAppListingId }, { buildListingScalarSync }] = await Promise.all([
     import('~/server/utils/apps-slug'),
@@ -172,15 +173,19 @@ async function makeDraft(args: {
   // Only for a key that is one of the user's own App Assistant apps: no one else's slug is
   // claimed, superseded or answered about.
   if (!(await access.ownsApp())) return null;
-  // A name civitai would never take as a new blockId: the app needs a new name either way.
-  if (newBlockIdError(app)) return { refused: 'name_taken' };
+  // A name civitai would never take as a new blockId (reserved, or not a valid id): the app needs
+  // a new name either way, but nobody else holds it.
+  if (newBlockIdError(app)) return { refused: 'name_reserved' };
+  // What would refuse the CALLER comes first: nobody's expired draft is deleted for a caller who
+  // could not then have one.
+  if ((await liveRequestlessDraftCount(dbWrite, { userId })) >= DRAFT_LISTING_LIMIT)
+    return { refused: 'draft_limit' };
   // Another user's live draft, listing or pending first submission holds the name; an EXPIRED
   // request-less draft of theirs is superseded here, and the caller's own draft is reused.
   const claim = await claimDraftSlug({ read: dbWrite, write: dbWrite }, { slug: app, userId });
   if (claim === 'taken') return { refused: 'name_taken' };
+  if (claim === 'own_listing') return { refused: 'own_listing' };
   if (claim === 'own') return readRow(app);
-  if ((await liveRequestlessDraftCount(dbWrite, { userId })) >= DRAFT_LISTING_LIMIT)
-    return { refused: 'draft_limit' };
   const object = manifestObject(manifest);
   const scalars = buildListingScalarSync({
     manifest: object,
