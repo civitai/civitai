@@ -14,9 +14,8 @@ import {
 
 /**
  * The store listing card in App Assistant's chat, drawn by the page from civitai's read of the
- * listing: never from what the assistant wrote (a user was told a cover was "offered, not made"
- * after it had been put on the listing). Read again once as a chat loads, so an old card never shows
- * a stale status; redrawn by every later read of the same app.
+ * listing, never from what the assistant wrote. Read again once as a chat loads, so an old card
+ * never shows a stale status; redrawn by every later read of the same app.
  */
 
 const APP = 'trending-ecosystems';

@@ -236,16 +236,12 @@ export const NEXT_STEP_RULE =
  * The listing comes first (`listing-state.ts`): once report_ready passes the app has a listing
  * draft, and its pieces are offered one at a time, in the order report_ready, show_listing and a
  * refused submit_for_review list them (`listingNeedsNote`), each with its fix (`listing-fixes.ts`).
- * A user who submitted an app was offered the cover and never the icon: the order is the page's,
- * not the model's.
+ * The order is the page's, not the model's.
  */
 export const LISTING_FIX_RULE =
   '- Complete the app’s store listing before you offer submit_for_review. Once report_ready passes, the app has a listing draft, and report_ready, show_listing and a refused submit_for_review list the pieces it still needs, required ones first, each with its fix. The user’s listing card offers those pieces one at a time with its Next button: never offer them with ask_choice yourself, though you may explain what is missing. When the user asks for a piece, do it with its fix. A required piece (icon, cover, description) holds back only a first submission; an app with an approved version may be submitted without it. Once no required piece is missing, offer submit_for_review. What get_review_feedback, or what you are told after a submit, says the listing still needs is handled the same way. A version of the user’s own still waiting for review does not stop a submit: the new submission replaces it (the store listing and its images are kept), so say that when you offer it.';
 
-/**
- * Whether the listing is done, and where it stands, only from civitai's read (`show_listing`): a
- * user was told a cover was "offered, not made" after it had been put on the listing.
- */
+/** Whether the listing is done, and where it stands, only from civitai's read (`show_listing`). */
 export const SHOW_LISTING_RULE =
   '- To answer whether the app’s store listing is done, what it still needs, or whether the app is in review, live or rejected, call show_listing: the user sees a card with each piece of the listing and its status, as Civitai has it now. Never tell the user a piece is set or missing, or what the status is, from memory or from an earlier card: only from what show_listing, report_ready or a refusal just read.';
 

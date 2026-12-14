@@ -273,14 +273,12 @@ const NEXT_STEP_RULE_TEXT =
   '- When you finish a step, end your reply by offering the most useful next step with ask_choice (2 to 4 options: the one you recommend first, then any other you can do, and "Not now"), not with a question typed at the end of your reply. Never leave the user a list of things to do that one of your tools can do: offer to do them. Not while a card you showed waits for the user’s press (Submit for review, a cover, an icon, screenshots, a status change, publishing the source, new listing text).';
 
 // The whole sentence: the listing is completed BEFORE submit (operator decision, 2026-12-14), one
-// piece at a time in the order the gate lists them (a user who submitted was offered the cover and
-// never the icon), optional ones skippable, required ones (icon, cover, description) not. A version
-// of the user's still in review is no reason not to offer a submit: it replaces it.
+// piece at a time in the page's order, optional ones skippable, required ones (icon, cover,
+// description) not. A version of the user's still in review is no reason not to offer a submit.
 const LISTING_FIX_RULE_TEXT =
   '- Complete the app’s store listing before you offer submit_for_review. Once report_ready passes, the app has a listing draft, and report_ready, show_listing and a refused submit_for_review list the pieces it still needs, required ones first, each with its fix. The user’s listing card offers those pieces one at a time with its Next button: never offer them with ask_choice yourself, though you may explain what is missing. When the user asks for a piece, do it with its fix. A required piece (icon, cover, description) holds back only a first submission; an app with an approved version may be submitted without it. Once no required piece is missing, offer submit_for_review. What get_review_feedback, or what you are told after a submit, says the listing still needs is handled the same way. A version of the user’s own still waiting for review does not stop a submit: the new submission replaces it (the store listing and its images are kept), so say that when you offer it.';
 
-// The whole sentence: whether the listing is done, and its status, only from civitai's read. A user
-// was told a cover was "offered, not made" after it had been put on the listing.
+// The whole sentence: whether the listing is done, and its status, only from civitai's read.
 const SHOW_LISTING_RULE_TEXT =
   '- To answer whether the app’s store listing is done, what it still needs, or whether the app is in review, live or rejected, call show_listing: the user sees a card with each piece of the listing and its status, as Civitai has it now. Never tell the user a piece is set or missing, or what the status is, from memory or from an earlier card: only from what show_listing, report_ready or a refusal just read.';
 

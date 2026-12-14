@@ -1134,7 +1134,8 @@ export const appListingsRouter = router({
       return readAssistantListing({
         userId: ctx.user.id,
         app: input.app,
-        ensure: input.ensure && impersonatedBy === null,
+        ensure: input.ensure,
+        impersonating: impersonatedBy !== null,
         manifest: input.manifest,
         access: assistantListingAccess({ userId: ctx.user.id, app: input.app, impersonatedBy }),
       });

@@ -333,6 +333,16 @@ describe('when civitai makes the app no listing (#12500 R1, G1, G4)', () => {
     }
   );
 
+  it('a moderator acting as the user is told listings are not made then, with no retry advice', async () => {
+    const TEXT =
+      'Store listings are not made while acting as another user, so this app has no listing draft to show.';
+    const { deps } = server({ refused: 'impersonating' });
+    const { gate, ready } = await readyGate(deps);
+    expect(ready.listingNote).toBe(TEXT);
+    expect((await submit(gate)).refused).toBe(TEXT);
+    await expect(createShowListingTool(deps)[SHOW_LISTING]!.execute({})).rejects.toThrow(TEXT);
+  });
+
   it('an approved app with no listing row is an update: offered, with no listing (G1)', async () => {
     const { deps } = server({ unlisted: 'approved' });
     const { gate, ready } = await readyGate(deps);

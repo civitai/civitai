@@ -6,9 +6,7 @@ import type { AssistantTool, ToolResult } from './tool';
  * The open app's store listing as App Assistant reads it: one read, made by civitai at the moment
  * it is asked (`readAssistantListing` in civitai's `assistant-listing.service.ts`), and the ONE
  * thing the listing checklist, `show_listing`'s card and `submit_for_review`'s gate judge each
- * piece by. Never the model's account of what it did, and never the history of its tool calls: an
- * offered cover may not have been made, a made one may have failed to attach, and a reload shows
- * old cards whose press may or may not have landed.
+ * piece by. Never the model's account of what it did, and never the history of its tool calls.
  *
  * The listing exists before the app is submitted. As soon as report_ready passes (or show_listing
  * or submit_for_review is called), civitai makes the app's store listing as a DRAFT: the same
@@ -312,13 +310,15 @@ export type AssistantListingRefusal =
   | 'name_taken'
   | 'name_reserved'
   | 'own_listing'
-  | 'draft_limit';
+  | 'draft_limit'
+  | 'impersonating';
 
 const LISTING_REFUSALS: readonly AssistantListingRefusal[] = [
   'name_taken',
   'name_reserved',
   'own_listing',
   'draft_limit',
+  'impersonating',
 ];
 
 /**
@@ -370,6 +370,9 @@ export const listingNameOwnListing = (app: string) =>
  */
 export const LISTING_DRAFT_LIMIT =
   'You already have the most store listing drafts you may keep for apps you have not submitted, so no listing draft was made for this app: there is no listing card to show yet. The app can still be submitted, and its listing is made then. To build its listing first, submit one of your other apps; a draft left unchanged for two weeks stops counting.';
+/** A moderator acting as the user: no listing is made for them, and there is nothing to retry. */
+export const LISTING_IMPERSONATING =
+  'Store listings are not made while acting as another user, so this app has no listing draft to show.';
 export const LISTING_UNLISTED =
   'This app is live, but it has no store listing to show yet, so its pieces cannot be checked here. An update to it can still be submitted.';
 export const LISTING_MANIFEST_UNREADABLE =
@@ -386,6 +389,8 @@ export class ListingRefusedError extends Error {
         ? listingNameReserved(app)
         : code === 'own_listing'
         ? listingNameOwnListing(app)
+        : code === 'impersonating'
+        ? LISTING_IMPERSONATING
         : LISTING_DRAFT_LIMIT
     );
   }

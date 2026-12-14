@@ -70,8 +70,11 @@ const listingSelect = {
 
 type ListingRow = Prisma.AppListingGetPayload<{ select: typeof listingSelect }>;
 
-const readRow = (app: string) =>
-  dbWrite.appListing.findFirst({
+/** The database the read runs on: the PRIMARY in production (`dbWrite`), passed in for tests. */
+export type AssistantListingDb = typeof dbWrite;
+
+const readRow = (db: AssistantListingDb, app: string) =>
+  db.appListing.findFirst({
     where: { slug: app, revisionOfId: null },
     select: listingSelect,
   });
@@ -92,25 +95,32 @@ export async function readAssistantListing(args: {
   ensure: boolean;
   manifest: ListingManifestText | null;
   access: AssistantListingAccess;
+  /**
+   * A moderator acting as the user: nothing is made for them. An app with no listing then
+   * answers `impersonating` rather than null, which would read as a name someone else holds.
+   */
+  impersonating?: boolean;
+  db?: AssistantListingDb;
 }): Promise<AssistantListingAnswer> {
-  const { userId, app, ensure, manifest, access } = args;
+  const { userId, app, ensure, manifest, access, impersonating = false, db = dbWrite } = args;
   if (!isAppBlockId(app)) return null;
-  let row = await readRow(app);
+  let row = await readRow(db, app);
   const mine = row && row.kind === 'onsite' && (await access.mayEdit(row.id));
   if (!row || !mine) {
     // An approved app with no listing row (or someone else's): its listing is the approve's.
-    const block = await dbWrite.appBlock.findFirst({
+    const block = await db.appBlock.findFirst({
       where: { blockId: app },
       select: { id: true },
     });
     if (block && !row && (await access.mayShipApp(block.id))) return { unlisted: 'approved' };
     if (!ensure) return null;
+    if (impersonating) return (await access.ownsApp()) ? { refused: 'impersonating' } : null;
     if (block) return (await access.ownsApp()) ? { refused: 'name_taken' } : null;
-    const made = await makeDraft({ userId, app, manifest, access });
+    const made = await makeDraft(db, { userId, app, manifest, access });
     if (!made || 'refused' in made) return made;
     row = made;
   }
-  const status = await statusOf(row);
+  const status = await statusOf(db, row);
   return {
     app,
     listingId: row.id,
@@ -120,7 +130,7 @@ export async function readAssistantListing(args: {
     status,
     iconImage: row.icon?.url ?? null,
     coverImage: row.cover?.url ?? null,
-    problems: await problemsOf(row, app, manifest),
+    problems: await problemsOf(db, row, app, manifest),
     // Linked to a live app: it has an approved version, so its next submit is an update.
     approvedBefore: row.appBlockId !== null,
   };
@@ -136,14 +146,14 @@ function textOf(value: string | null | undefined): string | null {
  * while that request waits, so its status is its newest request's: pending is in review, rejected
  * is rejected (the draft is kept for a resubmit), none is a draft never sent.
  */
-async function statusOf(row: ListingRow): Promise<AssistantListingStatus> {
+async function statusOf(db: AssistantListingDb, row: ListingRow): Promise<AssistantListingStatus> {
   if (row.status === 'approved') return 'approved';
   if (row.status === 'pending') return 'in_review';
   if (row.status === 'rejected') return 'rejected';
   if (row.status === 'removed') return 'removed';
   // The listing owner's own requests only: another user's submission of the same name is not
   // this listing's review.
-  const latest = await dbWrite.appBlockPublishRequest.findFirst({
+  const latest = await db.appBlockPublishRequest.findFirst({
     where: { slug: row.slug, submittedByUserId: row.userId },
     orderBy: { submittedAt: 'desc' },
     select: { status: true },
@@ -158,17 +168,19 @@ async function statusOf(row: ListingRow): Promise<AssistantListingStatus> {
  * which that submit then reuses. Only for a key that is the user's own App Assistant app, that no
  * approved app holds, and that civitai would take as a new blockId.
  */
-async function makeDraft(args: {
-  userId: number;
-  app: string;
-  manifest: ListingManifestText | null;
-  access: AssistantListingAccess;
-}): Promise<ListingRow | { refused: AssistantListingRefusal } | null> {
+async function makeDraft(
+  db: AssistantListingDb,
+  args: {
+    userId: number;
+    app: string;
+    manifest: ListingManifestText | null;
+    access: AssistantListingAccess;
+  }
+): Promise<ListingRow | { refused: AssistantListingRefusal } | null> {
   const { userId, app, manifest, access } = args;
-  const [{ newBlockIdError }, { newAppListingId }, { buildListingScalarSync }] = await Promise.all([
+  const [{ newBlockIdError }, { createOnsiteDraftListing }] = await Promise.all([
     import('~/server/utils/apps-slug'),
-    import('~/server/utils/app-block-ids'),
-    import('~/server/services/blocks/app-listing-mapper'),
+    import('~/server/services/blocks/onsite-draft-listing'),
   ]);
   // Only for a key that is one of the user's own App Assistant apps: no one else's slug is
   // claimed, superseded or answered about.
@@ -178,42 +190,27 @@ async function makeDraft(args: {
   if (newBlockIdError(app)) return { refused: 'name_reserved' };
   // What would refuse the CALLER comes first: nobody's expired draft is deleted for a caller who
   // could not then have one.
-  if ((await liveRequestlessDraftCount(dbWrite, { userId })) >= DRAFT_LISTING_LIMIT)
+  if ((await liveRequestlessDraftCount(db, { userId })) >= DRAFT_LISTING_LIMIT)
     return { refused: 'draft_limit' };
   // Another user's live draft, listing or pending first submission holds the name; an EXPIRED
   // request-less draft of theirs is superseded here, and the caller's own draft is reused.
-  const claim = await claimDraftSlug({ read: dbWrite, write: dbWrite }, { slug: app, userId });
+  const claim = await claimDraftSlug({ read: db, write: db }, { slug: app, userId });
   if (claim === 'taken') return { refused: 'name_taken' };
   if (claim === 'own_listing') return { refused: 'own_listing' };
-  if (claim === 'own') return readRow(app);
-  const object = manifestObject(manifest);
-  const scalars = buildListingScalarSync({
-    manifest: object,
-    blockId: app,
-    category: textOf(manifest?.category),
-  });
+  if (claim === 'own') return readRow(db, app);
   try {
-    await dbWrite.appListing.create({
-      data: {
-        id: newAppListingId(),
-        kind: 'onsite',
-        status: 'draft',
-        slug: app,
-        name: scalars.name,
-        tagline: scalars.tagline,
-        description: scalars.description,
-        category: scalars.category,
-        // As the submit's draft: approve re-rates it from the app; SFW until then.
-        contentRating: textOf(manifest?.contentRating) ?? 'g',
-        appBlockId: null,
-        userId,
-      },
+    // The one draft create, exactly the submit's (`createOnsiteDraftListing`): the submit reuses it.
+    await createOnsiteDraftListing(db, {
+      slug: app,
+      manifest: manifestObject(manifest),
+      userId,
+      logAs: 'assistant draft',
     });
   } catch (err) {
     // Another call made it first (the slug is unique): read what is there.
     if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;
   }
-  const made = await readRow(app);
+  const made = await readRow(db, app);
   return made && made.userId === userId ? made : { refused: 'name_taken' };
 }
 
@@ -223,6 +220,7 @@ async function makeDraft(args: {
  * `manifest` when there is one (an approve writes them from it), else from the row.
  */
 async function problemsOf(
+  db: AssistantListingDb,
   row: ListingRow,
   app: string,
   manifest: ListingManifestText | null
@@ -246,8 +244,8 @@ async function problemsOf(
     import('~/server/services/blocks/platform-source-link'),
   ]);
   const [scans, linkMaps] = await Promise.all([
-    loadListingAssetScansBatch([{ id: row.id, iconId: row.iconId, coverId: row.coverId }], dbWrite),
-    readListingProblemLinkMaps([row.id], dbWrite),
+    loadListingAssetScansBatch([{ id: row.id, iconId: row.iconId, coverId: row.coverId }], db),
+    readListingProblemLinkMaps([row.id], db),
   ]);
   const object = manifest ? manifestObject(manifest) : null;
   // A link whose column this database lacks is unknown (no nudge), never missing.
@@ -298,21 +296,11 @@ export function assistantListingAccess(args: {
 }): AssistantListingAccess {
   return {
     async ownsApp() {
-      const { env } = await import('~/env/server');
-      const baseUrl = env.APP_ASSISTANT_SANDBOX_URL;
-      if (!baseUrl) return false;
-      const [{ mintAppAssistantToken }, { createSandboxClient }] = await Promise.all([
-        import('~/server/services/app-assistant/app-assistant.service'),
-        import('@civitai/app-assistant'),
-      ]);
-      const client = createSandboxClient({
-        baseUrl,
-        getToken: async () => {
-          const minted = await mintAppAssistantToken(args.userId, 'sandbox', args.impersonatedBy);
-          if (!minted) throw new Error('no App Assistant consent');
-          return minted.token;
-        },
-      });
+      const { sandboxClientFor } = await import(
+        '~/server/services/app-assistant/sandbox-client-for'
+      );
+      const client = await sandboxClientFor(args);
+      if (!client) return false;
       const sandboxes = await client.list();
       return sandboxes.some((s) => s.app === args.app);
     },

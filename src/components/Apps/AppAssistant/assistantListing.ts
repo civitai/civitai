@@ -21,8 +21,7 @@ import {
 /**
  * The store listing card in App Assistant's chat: the listing's status, and each of its pieces
  * present or missing, DRAWN BY THE PAGE from civitai's read (`listing-state.ts`), never from what
- * the assistant wrote. A user was told a cover was "offered, not made" after it had been put on the
- * listing; the card shows what Civitai has, whatever the reply says.
+ * the assistant wrote: the card shows what Civitai has, whatever the reply says.
  *
  * One card per `show_listing` call (and the checklist on report_ready's card and Submit for
  * review's). Each card is read again ONCE as it is first drawn on this page load (a reopened chat
