@@ -418,6 +418,7 @@ import {
   updateModelVersionNsfwLevels,
 } from '~/server/services/nsfwLevels.service';
 import {
+  descriptionImagesMovingWith,
   linkModelDescriptionImages,
   linkModelDescriptionInTx,
   prepareModelDescriptionSave,
@@ -9587,7 +9588,10 @@ export async function transferModelOwnership({
         AND "userId" = ANY(${sourceUserIds}::int[])
       `
     : [];
-  const affectedImageIds = affectedImages.map((i) => i.id);
+  const affectedImageIds = [
+    ...affectedImages.map((i) => i.id),
+    ...(await descriptionImagesMovingWith(modelIds)),
+  ];
 
   // A model becomes official by arriving at the official account — which is how every mirrored
   // model gets there, since `model.upsert` makes the caller the owner and the transfer follows.

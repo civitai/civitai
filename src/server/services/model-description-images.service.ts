@@ -1,6 +1,10 @@
+import { childSafetyImageCase } from '@civitai/db-queries/child-safety-case';
+import { imageNotUsed } from '@civitai/db-queries/content-deletion';
+import { csamReportListsImageSql } from '@civitai/shared/held-media';
 import { Prisma } from '@prisma/client';
-import { ImageConnectionType } from '~/server/common/enums';
+import { ImageConnectionType, MODEL_DESCRIPTION_CONNECTION_TYPES } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { toPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { connectionImageExists } from '~/server/selectors/image.selector';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { handleLogError } from '~/server/utils/errorHandling';
@@ -11,7 +15,7 @@ import {
   MODEL_ADDED_KEY_LOOKUPS,
   orphanedConnectionImageIds,
 } from '~/server/services/content-images.service';
-import { keysInText, recordedKeys } from '~/server/services/image-url-ownership';
+import { keysInText, recordedKeys, serverCopySql } from '~/server/services/image-url-ownership';
 import {
   getReportListedHiddenImageIds,
   reportListedImageSql,
@@ -55,6 +59,40 @@ const connectedImageSelect = {
   modelRestricted: true,
   minor: true,
 } as const;
+
+/**
+ * True in SQL for an `"Image"` row that goes with `modelIds` to their new owner: used by nothing but
+ * their descriptions (`imageNotUsed`), not a server copy, and not held. A reader is served only the
+ * owner's rows (`servedBody`), so a row left with the previous owner is withheld; one used elsewhere
+ * stays. A held row (blocked, awaiting review, in a child-safety case or on a CSAM report) stays
+ * with the owner it was held under, who is the one answerable for it.
+ */
+export const movesWithModelsSql = (modelIds: number[]) =>
+  Prisma.sql`(${toPrismaSql(
+    imageNotUsed({ entityTypes: MODEL_DESCRIPTION_CONNECTION_TYPES, entityIds: modelIds })
+  )} AND NOT ${serverCopySql('Image')}
+    AND "Image".ingestion::text <> 'Blocked' AND "Image"."needsReview" IS NULL
+    AND NOT ${toPrismaSql(childSafetyImageCase('Image'))}
+    AND NOT ${Prisma.raw(csamReportListsImageSql('"Image".id'))})`;
+
+/**
+ * The description image rows of `modelIds` a transfer moves to the new owner: each linked to a model
+ * whose owner (read before the owner write) owns it, and `movesWithModelsSql`.
+ */
+export async function descriptionImagesMovingWith(modelIds: number[]) {
+  if (!modelIds.length) return [];
+  // primary: read inside the transfer's window, against the connections the last save wrote.
+  const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+    SELECT DISTINCT "Image".id
+    FROM "ImageConnection" ic
+    JOIN "Model" m ON m.id = ic."entityId"
+    JOIN "Image" ON "Image".id = ic."imageId" AND "Image"."userId" = m."userId"
+    WHERE ic."entityType" IN (${Prisma.join(MODEL_DESCRIPTION_CONNECTION_TYPES)})
+      AND ic."entityId" = ANY(${modelIds}::int[])
+      AND ${movesWithModelsSql(modelIds)}
+  `;
+  return rows.map((row) => row.id);
+}
 
 /**
  * Before a model description write: puts back the media the saver was not shown (`withheldOnSave`;
