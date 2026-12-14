@@ -922,6 +922,9 @@
     <div class="rounded-xl border border-red-500/20 bg-red-500/5 p-8 text-center">
       <IconAlertTriangle size={32} stroke={1.75} class="mx-auto text-red-400" />
       <h2 class="mt-3 text-base font-semibold text-white">This training didn't complete</h2>
+      {#each d.errors ?? [] as error (error)}
+        <p class="mx-auto mt-2 max-w-md text-sm text-white">{error}</p>
+      {/each}
       <p class="mx-auto mt-1 max-w-md text-sm text-dark-2">
         No weights were produced. If Buzz was charged for this run it's refunded automatically — nothing
         to publish or download here.
