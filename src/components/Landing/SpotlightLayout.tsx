@@ -17,7 +17,7 @@ const TILE_SHARE = 0.62;
 const TILE_GAP = 14;
 /** The words column keeps at least this much room; past it, the upcoming cards take the space. */
 const WORDS_MIN = 400;
-/** Past four, a wider screen gives the room to the words rather than to more upcoming cards. */
+/** Past this many upcoming cards, a wider screen gives the room to the words. */
 const MAX_TILES = 4;
 
 /** The panel behind the stage: the card's colour, darkened into the page's dark grey. */
@@ -34,13 +34,7 @@ function tilesThatFit(stageWidth: number, coverWidth: number, gap: number) {
 }
 
 /**
- * A landing page's Featured hero, the Stage: a tinted panel with the active card's cover, its words
- * with the buttons at the bottom, and, where there is room, the cards that come next standing to the
- * right ("Up next"), as many as fit. The cards are a queue: next brings the first upcoming card on
- * stage and sends the current one to the back, previous reverses it, and an upcoming card jumps to
- * itself. Where none fits (narrow screens, phones) a thumbnail strip steps through the cards instead.
- * Below `md` the stage stacks. On every screen it advances on its own until touched, hovered, focused
- * or stepped by hand. The panel's colour fades between cards.
+ * A landing page's Featured hero, the Stage (docs/features/models-landing.md).
  *
  * Render props return elements (not hook calls): `cover` fills a square (or, on phones, 16:9) frame,
  * `words` is the badges, title and hook, `actions` the buttons, `tile` an upcoming card's content,

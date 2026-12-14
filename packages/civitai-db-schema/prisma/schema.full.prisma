@@ -13328,7 +13328,7 @@ enum LandingSpotlightSurface {
   Music
 }
 
-/// Retired spotlight v1 table, no longer read or written; dropped by 20280121120200_landing_spotlight_drop.
+/// Retired spotlight v1 table, no longer read or written. Its drop migration ships with the change that removes this model.
 model LandingSpotlight {
   id             Int                     @id @default(autoincrement())
   surface        LandingSpotlightSurface @default(Models)
