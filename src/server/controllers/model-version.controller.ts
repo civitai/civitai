@@ -276,6 +276,8 @@ const loadModelVersion = async ({
             // ordinary.
             poi: true,
             uploadType: true,
+            // The Usage Control select follows the model's on-site generation permission (RentCivit).
+            allowCommercialUse: true,
             user: { select: { id: true } },
             availability: true,
             meta: true,
@@ -449,12 +451,7 @@ const loadModelVersion = async ({
 
     // The version editor shows what the model's hide/show settings make each metric. Only those
     // settings leave here, and only to the owner or a moderator: the rest of the meta is internal.
-    const {
-      meta: modelMeta,
-      nsfwLevel,
-      sfwCoverImageId,
-      ...model
-    } = version.model;
+    const { meta: modelMeta, nsfwLevel, sfwCoverImageId, ...model } = version.model;
     const editorModelMeta: ModelMeta | null = isOwnerOrMod
       ? { metricVisibility: getMetaMetricVisibility(modelMeta) }
       : null;
@@ -469,13 +466,13 @@ const loadModelVersion = async ({
     const servedLinkedComponents = isOwnerOrMod
       ? linkedComponents
       : withServedModelNames(
-            linkedComponents,
-            await getServedModelNames(
-              linkedComponents.map((c) => c.modelId),
-              modelFaceSite(getRequestBoardDomainColor(ctx.req)),
-              showsSfwFace(browsingLevel)
-            )
-          );
+          linkedComponents,
+          await getServedModelNames(
+            linkedComponents.map((c) => c.modelId),
+            modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+            showsSfwFace(browsingLevel)
+          )
+        );
 
     const served = {
       ...version,
