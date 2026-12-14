@@ -17,8 +17,8 @@
 // with a coercion, a default or a failure. With Deps.MediaCapped on, an image rated outside the cap is
 // answered as Node answers it: the post's collection managers keep the media, everyone else gets the
 // meta without its media references (withoutMediaReferences). The on-site generations stay handed
-// back for good: their displayKeys come from the generation form graph (src/shared/form-graph, about
-// 10.5k lines, and its engine), not a port.
+// back for good: their displayKeys come from the generation form graph (src/shared/form-graph and
+// its engine), not a port.
 package generationdata
 
 import (
@@ -70,8 +70,8 @@ const (
 	// does not; neither is modelled.
 	ReasonMediaBlocked = "generation-data-media-blocked"
 	// ReasonMediaCapped: another user's image (or a KeyUser's own) rated outside the request's domain
-	// cap, with Deps.MediaCapped off (FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED). Node checks the post's
-	// collection managers and otherwise withholds the media references; on, so does this port.
+	// cap; returned only with Deps.MediaCapped off (FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED). With it
+	// on, Serve answers as Node does: collection managers keep the media, others get it withheld.
 	ReasonMediaCapped = "generation-data-media-capped"
 	// ReasonMediaCappedLookup: with Deps.MediaCapped on, the collection-manager read
 	// (ManagesPostCollectionSQL) of a capped image failed.
