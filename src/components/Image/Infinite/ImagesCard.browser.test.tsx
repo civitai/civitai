@@ -488,3 +488,59 @@ describe('a shipped tree', () => {
     expect(card().querySelector('a[href="/events/treefarm2026"]')).toBeNull();
   });
 });
+
+describe('an upload whose scan failed', () => {
+  const renderFailed = (extra: Record<string, unknown>) =>
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <div data-testid="shot" style={{ width: 245 }}>
+          <ImagesCard
+            data={{
+              ...imageData(zero),
+              ingestion: 'Error',
+              nsfwLevel: 0,
+              postId: 55,
+              user: { id: 1, username: 'me' },
+              ...extra,
+            }}
+            height={300}
+            width={245}
+          />
+        </div>
+      </IntersectionObserverProvider>
+    );
+  const openPost = () => card().querySelector<HTMLAnchorElement>('a[href="/posts/55/edit"]');
+
+  test('tells its owner a permanent failure cannot be fixed by waiting', async () => {
+    renderFailed({ scanFailure: 'permanent' });
+    await vi.waitFor(() =>
+      expect(card().textContent).toContain(
+        "This file can't be scanned, so only you can see it. Delete it and upload a different version."
+      )
+    );
+    expect(openPost()?.textContent).toBe('Open post');
+  });
+
+  test('tells its owner a retrying failure may still clear', async () => {
+    renderFailed({ scanFailure: 'retrying' });
+    await vi.waitFor(() =>
+      expect(card().textContent).toContain(
+        "We couldn't finish scanning this, so only you can see it. We'll keep retrying for a while; if it stays, delete it and upload it again."
+      )
+    );
+    expect(openPost()?.textContent).toBe('Open post');
+  });
+
+  test('reads a failure with no kind as retrying', async () => {
+    renderFailed({});
+    await vi.waitFor(() => expect(card().textContent).toContain("We'll keep retrying"));
+  });
+
+  test('says nothing to anyone else', async () => {
+    renderFailed({ scanFailure: 'permanent', user: { id: 2, username: 'someone' } });
+    await vi.waitFor(() => expect(card()).not.toBeNull());
+    await act(async () => undefined);
+    expect(card().textContent).not.toContain('Scan failed');
+    expect(openPost()).toBeNull();
+  });
+});

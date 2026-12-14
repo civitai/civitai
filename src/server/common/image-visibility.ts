@@ -92,6 +92,12 @@ export const hasPermanentScanFailure = (scanJobs: unknown) => {
   );
 };
 
+/** What an owner is told about a failed scan: the raw `scanJobs` stays on the server. */
+export type ScanFailureKind = 'permanent' | 'retrying';
+
+export const scanFailureKind = (scanJobs: unknown): ScanFailureKind =>
+  hasPermanentScanFailure(scanJobs) ? 'permanent' : 'retrying';
+
 /** SQL twin of `hasBlockMarker`: the two encodings of one rule move together. */
 export const hasBlockMarkerSql = (alias = 'i') => {
   const t = Prisma.raw(`"${alias}"`);

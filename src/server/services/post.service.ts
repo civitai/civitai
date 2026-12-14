@@ -18,6 +18,8 @@ import {
   isClearOfReviewHold,
   isServableLevelOrOwnUnrated,
   notHeldForReviewWhere,
+  scanFailureKind,
+  type ScanFailureKind,
   servableLevelOrOwnUnratedWhere,
   servableView,
 } from '~/server/common/image-visibility';
@@ -177,6 +179,7 @@ import {
   CollectionMode,
   CollectionType,
   EntityType,
+  ImageIngestionStatus,
   JobQueueType,
   MediaType,
   ModelModifier,
@@ -1236,6 +1239,10 @@ async function combinePostEditImageData(
     images.filter((x) => x.type === MediaType.audio).map((x) => x.id),
     db
   );
+  const scanFailures = await getScanFailureKinds(
+    images.filter((x) => x.ingestion === ImageIngestionStatus.Error).map((x) => x.id),
+    db
+  );
 
   return _images
     .map((image) => {
@@ -1261,11 +1268,22 @@ async function combinePostEditImageData(
           songTags.get(image.id) ?? [],
           toSongGenre(tracks.get(image.id)?.genre)
         ),
+        ...(scanFailures.has(image.id) && { scanFailure: scanFailures.get(image.id) }),
       };
       if (asModerator || ownerMediaAllowed(image)) return row;
       return { ...ownerBlockedNotice(row), thumbnailUrl: null };
     })
     .sort((a, b) => (a.index ?? 0) - (b.index ?? 0) || a.id - b.id);
+}
+
+/** What the editor tells the owner about each failed scan, without sending `scanJobs`. */
+async function getScanFailureKinds(imageIds: number[], db: typeof dbRead | typeof dbWrite) {
+  if (!imageIds.length) return new Map<number, ScanFailureKind>();
+  const rows = await db.image.findMany({
+    where: { id: { in: imageIds } },
+    select: { id: true, scanJobs: true },
+  });
+  return new Map(rows.map((row) => [row.id, scanFailureKind(row.scanJobs)]));
 }
 
 export type PostImageEditable = AsyncReturnType<typeof getPostEditImages>[number];

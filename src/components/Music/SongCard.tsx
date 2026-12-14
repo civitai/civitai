@@ -9,6 +9,8 @@ import {
 } from '~/components/Music/FeedSongList';
 import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
 import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { isOwnScanFailure, ScanFailedAlert } from '~/components/Image/Infinite/OwnScanFailures';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
@@ -46,6 +48,8 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
   const genre = useFeedSongGenre(data);
   const plays = useFeedSongPlays(data.id);
   const playing = useMusicPlayerStore((s) => s.current?.id === data.id && s.playing);
+  const currentUser = useCurrentUser();
+  const scanFailed = isOwnScanFailure(data, currentUser?.id);
   return (
     // Pencil `AECSM`: the text sits on the card surface other cards use, under the cover.
     <div
@@ -97,6 +101,7 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
             className="rounded-full bg-black/60 hover:bg-black/70 [&_svg]:size-4"
           />
         </div>
+        {scanFailed && <ScanFailedAlert image={data} />}
       </div>
       <div className="flex shrink-0 flex-col gap-1.5 p-3">
         <RoutedDialogLink

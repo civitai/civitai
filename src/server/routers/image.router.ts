@@ -94,6 +94,7 @@ import {
   getImageResourcesHandler,
   getImageStatsHandler,
   getInfiniteImagesHandler,
+  getOwnScanFailuresHandler,
 } from './../controllers/image.controller';
 import type { ImagesAsPostsInfiniteOutput } from '~/server/controllers/image.controller';
 import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
@@ -119,6 +120,7 @@ import {
   getImageSchema,
   getInfiniteImagesSchema,
   getMyImagesInput,
+  getOwnScanFailuresSchema,
   isViewerScopedImageFeed,
   isViewerScopedInfiniteFeed,
   imageModerationSchema,
@@ -222,6 +224,11 @@ export const imageRouter = router({
     // One `user` object per creator on the wire (`image-feed-shared-users`, dark). Here rather
     // than in the handler, which `civitai-embed` also calls directly.
     .query(async (opts) => withSharedFeedUsers(await getInfiniteImagesHandler(opts))),
+  /** The caller's own media whose scan failed, pinned atop their profile's media tabs. */
+  getOwnScanFailures: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getOwnScanFailuresSchema)
+    .query(getOwnScanFailuresHandler),
   getImagesForModelVersion: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)

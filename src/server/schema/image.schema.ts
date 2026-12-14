@@ -766,7 +766,10 @@ export const ownerFlagMinorRateLimits = usageLimits('images.owner-minor-flags');
 export const requestMinorReviewRateLimits = usageLimits('images.minor-review-requests');
 
 /** The client's key is minted once per paid request and resent on its retries: one charge per request. */
-export const requestPaidMinorReviewSchema = z.object({ id: z.number(), idempotencyKey: z.string().uuid() });
+export const requestPaidMinorReviewSchema = z.object({
+  id: z.number(),
+  idempotencyKey: z.string().uuid(),
+});
 
 export type SetTosViolationSchema = z.infer<typeof setTosViolationSchema>;
 export const setTosViolationSchema = z.object({
@@ -779,6 +782,14 @@ export type ToggleImageFlagInput = z.infer<typeof toggleImageFlagSchema>;
 export const toggleImageFlagSchema = z.object({
   id: z.number(),
   flag: z.enum(['minor', 'poi']),
+});
+
+export type GetOwnScanFailuresInput = z.infer<typeof getOwnScanFailuresSchema>;
+export const getOwnScanFailuresSchema = z.object({
+  type: z.enum(MediaType),
+  notPublished: z.boolean().optional(),
+  cursor: z.number().int().optional(),
+  limit: z.number().int().min(1).max(50).default(50),
 });
 
 export type GetMyImagesInput = z.infer<typeof getMyImagesInput>;

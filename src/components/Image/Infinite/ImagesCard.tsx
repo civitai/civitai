@@ -50,6 +50,7 @@ import { useTourContext } from '~/components/Tours/ToursProvider';
 import { BlockedReason } from '~/server/common/enums';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { RetractedMedia } from '~/components/RetractedMedia/RetractedMedia';
+import { isOwnScanFailure, ScanFailedAlert } from '~/components/Image/Infinite/OwnScanFailures';
 import { useRetractedMedia } from '~/components/RetractedMedia/retracted-media';
 import { useStorylineForPost } from '~/components/Storyline/StorylineBatchProvider';
 import { StorylinePill } from '~/components/Storyline/StorylinePill';
@@ -357,6 +358,8 @@ function ImagesCardContent({
                         This image will be available to the community once processing is done.
                       </Text>
                     </div>
+                  ) : isOwnScanFailure(image, currentUser?.id) ? (
+                    <ScanFailedAlert image={data} />
                   ) : (
                     <div className="absolute bottom-1 right-1">
                       {features.imageCardInfoButton && data.hasMeta && (
