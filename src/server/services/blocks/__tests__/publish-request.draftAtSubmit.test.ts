@@ -2,16 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * W13 draft-at-submit — what REJECT and WITHDRAW each do to the pre-approval on-site
- * DRAFT `AppListing`, and the fact that they DISAGREE.
+ * DRAFT `AppListing`: neither deletes it.
  *
- * WITHDRAW deletes it (release the slug + drop unreviewed media), mirroring the off-site
- * `closeTerminalListing` draft branch: a status-guarded `deleteMany({ status:'draft' })`
- * — the DB FKs then cascade `AppListingScreenshot` and SetNull the `Image` rows (verified
- * structurally, not in this mock). Resolved BY SLUG (the on-site request has no
- * appListingId FK). A subsequent-version / legacy pre-ship request has no such draft → the
- * `deleteMany` is a harmless 0-row no-op.
- *
- * REJECT does NOT — see the 🔴 block above that describe (clawgate #302). The deliberate,
+ * WITHDRAW keeps it and touches its `updatedAt`, so the draft expiry counts from the withdraw
+ * (`draft-listing-reservation.ts`). REJECT keeps it too — see the 🔴 block above that
+ * describe (clawgate #302). The deliberate,
  * mod-initiated version of that delete now lives in `purgeListing`'s on-site orphan-draft
  * arm (`offsite-moderation.service.ts`), covered by
  * `offsite-moderation.service.purge-onsite-draft.test.ts`.

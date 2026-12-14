@@ -4936,8 +4936,9 @@ export const blocksRouter = router({
 
     // Pre-approval draft of an unkeyed pending/rejected first version (no AppBlock until
     // approve). Uses approveRequest's draftTransitionWhere so we flag the listing approve
-    // will transition, never another user's draft on a released slug. Withdraw deletes the
-    // draft, so it is read only for pending/rejected. Feeds `problems` ONLY:
+    // will transition, never another user's draft on a released slug. Read only for
+    // pending/rejected rows (a withdrawn first version keeps its draft too; this read does not
+    // cover it). Feeds `problems` ONLY:
     // appListingId/listingStatus drive owner unpublish/republish, which a draft is not
     // eligible for.
     const readsDraft = (r: RawRow) =>

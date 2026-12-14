@@ -88,13 +88,28 @@ async function ownerHoldsSlug(
 /** How often an owner's own read of their draft counts as activity: a timestamp write at most this often. */
 export const DRAFT_READ_TOUCH_HOURS = 24;
 
-/** The owner's pre-approval on-site draft: the only row a touch below ever writes. */
+/** A pre-approval on-site draft: the only row a touch below writes, and what the limit counts. */
 const ownPreApprovalDraft = {
   kind: 'onsite',
   status: 'draft',
   appBlockId: null,
   revisionOfId: null,
 } as const;
+
+/** Is `row` a pre-approval on-site draft ({@link ownPreApprovalDraft})? */
+function isPreApprovalDraft(row: {
+  kind: string;
+  status: string;
+  appBlockId: string | null;
+  revisionOfId: string | null;
+}): boolean {
+  return (
+    row.kind === ownPreApprovalDraft.kind &&
+    row.status === ownPreApprovalDraft.status &&
+    row.appBlockId == null &&
+    row.revisionOfId == null
+  );
+}
 
 /**
  * Restarts the expiry of `userId`'s pre-approval draft of `slug`: writes ONLY `updatedAt`. Returns
@@ -190,11 +205,7 @@ export async function claimDraftSlug(
     },
   });
   if (!holder) return 'free';
-  const isDraft =
-    holder.kind === 'onsite' &&
-    holder.status === 'draft' &&
-    holder.appBlockId == null &&
-    holder.revisionOfId == null;
+  const isDraft = isPreApprovalDraft(holder);
   if (holder.userId === userId) return isDraft ? 'own' : 'own_listing';
   if (!isDraft) return 'taken';
   const cutoff = draftExpiryCutoff(now);
@@ -224,7 +235,7 @@ export async function liveRequestlessDraftCount(
 ): Promise<number> {
   const cutoff = draftExpiryCutoff(now);
   const drafts = await db.appListing.findMany({
-    where: { kind: 'onsite', status: 'draft', appBlockId: null, revisionOfId: null, userId },
+    where: { ...ownPreApprovalDraft, userId },
     select: { id: true, slug: true, updatedAt: true },
   });
   if (!drafts.length) return 0;

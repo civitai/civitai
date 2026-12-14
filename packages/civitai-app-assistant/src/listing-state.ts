@@ -124,8 +124,9 @@ export const LISTING_PIECES: readonly ListingPiece[] = [
 ];
 
 /**
- * What refuses `submit_for_review`: each required piece missing, and an image a scan blocked
- * (civitai's go-live gate refuses it, whatever else the listing has). In the order they are named.
+ * What refuses a FIRST `submit_for_review` (`listingSubmitBlockers` returns none once the listing
+ * was approved before): each required piece missing, and an image a scan blocked (civitai's
+ * go-live gate refuses it, whatever else the listing has). In the order they are named.
  */
 export const SUBMIT_BLOCKING_CODES: readonly ListingProblemCode[] = [
   ...LISTING_PIECES.filter((piece) => piece.required).map((piece) => piece.code),

@@ -1541,13 +1541,13 @@ export const appListingsRouter = router({
    * `submitted_by_user_id` is the only identity the surviving record carries. Without this
    * proc that population is unreachable from anywhere in the product.
    *
-   * 🔴 A REJECT NO LONGER PUTS A SUBMISSION HERE (clawgate #302). `rejectRequest` keeps the
-   * draft, so a newly rejected first version has a listing the caller owns and renders on the
-   * APP-KEYED table instead, via `blockRequestWhereForListing`'s null-FK slug branch — the
-   * de-dup in `listMyOrphanedSubmissions` excludes it from this read on purpose. The
-   * population that still lands here: first versions the developer WITHDREW (which does
-   * delete the draft), anything a mod `purgeListing`d, and the rows rejected before that
-   * change. The "your app was rejected" notification points at `OWNER_SUBMISSIONS_URL`
+   * 🔴 A REJECT OR A WITHDRAW NO LONGER PUTS A SUBMISSION HERE (clawgate #302, #12500). Both
+   * keep the draft, so a newly rejected or withdrawn first version has a listing the caller
+   * owns and renders on the APP-KEYED table instead, via `blockRequestWhereForListing`'s
+   * null-FK slug branch — the de-dup in `listMyOrphanedSubmissions` excludes it from this read
+   * on purpose. The population that still lands here: anything a mod `purgeListing`d, a draft
+   * that expired and another user superseded (`draft-listing-reservation.ts`), and the rows
+   * rejected or withdrawn before those changes. The "your app was rejected" notification points at `OWNER_SUBMISSIONS_URL`
    * (`/apps/build`, state C), which renders both surfaces, so it is correct either way.
    *
    * ⚠️ Two clauses here were stale until the `/apps/build` consolidation corrected them, and
