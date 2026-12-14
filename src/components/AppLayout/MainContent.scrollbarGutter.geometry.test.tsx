@@ -48,7 +48,9 @@ const style = (testId: string) =>
 describe('MainContent: scrollbar gutter', () => {
   test('the page scroller reserves it, a plain ScrollArea does not', async () => {
     await renderAtViewport(<Page />, { width: 1200, height: 900 });
-    expect(cascadeEvidence().tailwindFlexUtilityResolves, 'the real cascade did not load').toBe(true);
+    expect(cascadeEvidence().tailwindFlexUtilityResolves, 'the real cascade did not load').toBe(
+      true
+    );
     // Both are real scrollers (`.scroll-area` loaded): without the cascade both would compute
     // `visible` and `auto`, and the negative case below would pass for the wrong reason.
     expect(style('page-scroller').overflowY).toBe('auto');
