@@ -1780,8 +1780,6 @@ describe('model-file-scan.service', () => {
                       details: expect.objectContaining({
                         comment:
                           'GGUF content under a .safetensors name, cleared by the >2 GB clam rule: file 1 ("a.safetensors"), version 100.',
-                        fileId: 1,
-                        modelVersionId: 100,
                       }),
                       model: { create: { modelId: 200 } },
                     }),

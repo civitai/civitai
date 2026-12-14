@@ -35,7 +35,6 @@ import { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-o
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { NotificationCategory, SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { constants } from '~/server/common/constants';
-import { createReport } from '~/server/services/report.service';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import type { ModelMeta } from '~/server/schema/model.schema';
@@ -1015,6 +1014,8 @@ async function reportGgufNamedSafetensors(file: {
   const modelId = file.modelVersion?.modelId;
   try {
     if (!modelId) throw new Error('no model');
+    // Loaded here: the report service's import graph would load into every importer of this one.
+    const { createReport } = await import('~/server/services/report.service');
     await createReport({
       userId: constants.system.user.id,
       isModerator: true,
@@ -1024,8 +1025,6 @@ async function reportGgufNamedSafetensors(file: {
       details: {
         reason: 'Other',
         comment: `GGUF content under a .safetensors name, cleared by the >2 GB clam rule: file ${file.id} ("${file.name}"), version ${file.modelVersionId}.`,
-        fileId: file.id,
-        modelVersionId: file.modelVersionId,
       },
       foldIntoPendingOnly: true,
     });
