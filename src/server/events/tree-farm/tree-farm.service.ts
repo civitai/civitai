@@ -407,7 +407,9 @@ async function readMyOrnaments(db: typeof dbRead, userId: number) {
     }[]
   >`
     SELECT "cosmeticId", name, data, starter, "hungToday" FROM (
-      SELECT DISTINCT ON (c.id) c.id AS "cosmeticId", c.name, c.data, uc."obtainedAt",
+      SELECT DISTINCT ON (c.id) c.id AS "cosmeticId", c.name, c.data,
+        -- A cosmetic held under several claimKeys sorts by its newest claim.
+        max(uc."obtainedAt") OVER (PARTITION BY c.id) AS "obtainedAt",
         uc."claimKey" = ${TREE_FARM_STARTER_CLAIM_KEY} AS starter,
         EXISTS (
           SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(

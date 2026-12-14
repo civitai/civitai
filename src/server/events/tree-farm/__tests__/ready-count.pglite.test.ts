@@ -164,4 +164,12 @@ it('lists ornaments newest obtained first', async () => {
 
   const { ornaments } = await getMyTreeFarm(PLAYER);
   expect(ornaments.map((o) => o.cosmeticId)).toEqual([501, 503, 502]);
+
+  // Claimed again under a second claimKey: that newer claim is what counts.
+  await h.pg.exec(`
+    INSERT INTO "UserCosmetic" ("userId", "cosmeticId", "claimKey", "obtainedAt")
+    VALUES (${PLAYER}, 502, 'box-1', '2026-12-04')
+  `);
+  const again = await getMyTreeFarm(PLAYER);
+  expect(again.ornaments.map((o) => o.cosmeticId)).toEqual([502, 501, 503]);
 });
