@@ -43,16 +43,19 @@ export function TreeFarmCivchanSlice({
 }: {
   autoHang: TreeFarmAutoHang;
   pending: boolean;
-  onChange: (on: boolean) => void;
+  /** `onSaved` runs once the server has accepted the change. */
+  onChange: (on: boolean, onSaved?: () => void) => void;
 }) {
   const explainer = useFeatureNotice(FEATURE_NOTICES.civchanExplainer);
   const [explaining, setExplaining] = useState(false);
   const state = civchanState(autoHang);
   if (!state) return null;
-  const change = (on: boolean) => {
-    onChange(on);
-    if (on && explainer.hasSettings && !explainer.isDismissed) setExplaining(true);
-  };
+  // Opens only after the server accepts, so a refused turn-on doesn't use up the explainer.
+  const change = (on: boolean) =>
+    onChange(
+      on,
+      on && explainer.hasSettings && !explainer.isDismissed ? () => setExplaining(true) : undefined
+    );
   const closeExplainer = () => {
     setExplaining(false);
     explainer.dismiss();

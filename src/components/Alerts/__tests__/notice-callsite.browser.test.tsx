@@ -477,7 +477,7 @@ describe('Tree Farm / TreeFarmCivchanSlice explainer', () => {
     hungByCivchanToday: 0,
     optedOut: [],
   };
-  const renderSlice = (onChange: (on: boolean) => void = () => undefined) =>
+  const renderSlice = (onChange: (on: boolean, onSaved?: () => void) => void) =>
     renderWithProviders(
       <TreeFarmCivchanSlice autoHang={offAutoHang} pending={false} onChange={onChange} />
     );
@@ -486,7 +486,10 @@ describe('Tree Farm / TreeFarmCivchanSlice explainer', () => {
 
   test('turning her on opens it, and "Got it" persists `tree-farm-civchan-explainer`', async () => {
     const calls: boolean[] = [];
-    renderSlice((on) => calls.push(on));
+    renderSlice((on, onSaved) => {
+      calls.push(on);
+      onSaved?.();
+    });
     await turnOn();
 
     await expect.element(page.getByText('How I hang your ornaments')).toBeVisible();
@@ -500,12 +503,24 @@ describe('Tree Farm / TreeFarmCivchanSlice explainer', () => {
 
   test('does not open once `tree-farm-civchan-explainer` is already dismissed', async () => {
     mocks.state.settings = { dismissedAlerts: ['tree-farm-civchan-explainer'] };
-    const calls: boolean[] = [];
-    renderSlice((on) => calls.push(on));
+    const saved: Array<(() => void) | undefined> = [];
+    renderSlice((_on, onSaved) => saved.push(onSaved));
     await turnOn();
 
-    await expect.poll(() => calls).toEqual([true]);
+    await expect.poll(() => saved.length).toBe(1);
+    expect(saved[0], 'no explainer callback for a user who already dismissed it').toBeUndefined();
+  });
+
+  test('does not open, or persist, when the server refuses the turn-on', async () => {
+    // A refused setAutoHang never calls onSaved; the explainer must wait for the turn-on that works.
+    const saved: Array<(() => void) | undefined> = [];
+    renderSlice((_on, onSaved) => saved.push(onSaved));
+    await turnOn();
+
+    await expect.poll(() => saved.length).toBe(1);
+    expect(saved[0]).toBeTypeOf('function');
     expect(document.querySelector('[data-testid="civchan-explainer"]')).toBeNull();
+    expect(mocks.state.mutateCalls).toEqual([]);
   });
 });
 

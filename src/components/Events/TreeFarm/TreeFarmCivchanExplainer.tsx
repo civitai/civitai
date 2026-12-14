@@ -6,7 +6,7 @@ import { TREE_FARM_ART } from './tree-farm.types';
 const POINTS = [
   {
     icon: IconClock,
-    text: "I don't hang them all at once. I spread them through the day and across different trees on the line.",
+    text: 'I hang them one by one, not all at once, and I spread them across different trees on the line.',
   },
   {
     icon: IconSparkles,
