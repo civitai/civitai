@@ -1772,6 +1772,7 @@ describe('search by uploaded image', () => {
     // Marked refused, so the chip shows the refusal; no word check refused it, so none is named.
     expect(page).toMatchObject({ refused: true });
     expect(page).not.toHaveProperty('refusedBy');
+    expect(page).toMatchObject({ uploadRefusal: { code: 'refused_upload_level', nsfwLevel: R } });
     expect(calls).toHaveLength(0);
     expect(h.recordAudit).toHaveBeenLastCalledWith(
       expect.objectContaining({ searchPath: 'refused_upload_level', resultIds: [] })
@@ -1793,7 +1794,7 @@ describe('search by uploaded image', () => {
       user: VIEWER,
       candidateSource: rankedSource([101]).source,
       uploadAnchor: { nsfwLevel: R, imageUrl: IMAGE_URL },
-      domainBrowsingLevelCap: PG | 2,
+      servableBrowsingLevels: PG | 2,
     });
     expect(capped).toMatchObject({ refused: true });
     expect(capped).not.toHaveProperty('uploadRefusal');

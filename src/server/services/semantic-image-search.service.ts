@@ -95,7 +95,7 @@ export async function searchSemanticImages({
   refuseNarrowing = false,
   tagMatchesFirst = false,
   uploadAnchor,
-  domainBrowsingLevelCap,
+  servableBrowsingLevels = allBrowsingLevelsFlag,
 }: {
   input: SemanticImageSearchInput;
   // Signed out: the site defaults for hidden tags and browsing add-ons.
@@ -117,8 +117,8 @@ export async function searchSemanticImages({
    * passed the scan gate. Replaces `imageId` and `query`.
    */
   uploadAnchor?: { nsfwLevel: number; imageUrl: string };
-  /** The domain's cap for this viewer (`requestDomainBrowsingLevelCap`), when it caps anything. */
-  domainBrowsingLevelCap?: number;
+  /** Every level this request may be served (`requestServableLevels`). */
+  servableBrowsingLevels?: number;
 }) {
   const user = searchViewer(sessionUser, asModerator);
   const clamp = await isNonModClampOn(user);
@@ -277,8 +277,7 @@ export async function searchSemanticImages({
           resolveSemanticBrowsingLevel(uploadAnchor.nsfwLevel, user, clamp),
           uploadAnchor.nsfwLevel
         ) &&
-        (domainBrowsingLevelCap === undefined ||
-          Flags.intersects(domainBrowsingLevelCap, uploadAnchor.nsfwLevel));
+        Flags.intersects(servableBrowsingLevels, uploadAnchor.nsfwLevel);
       return filterable
         ? {
             ...page,
