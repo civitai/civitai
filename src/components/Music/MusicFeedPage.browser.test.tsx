@@ -323,6 +323,7 @@ describe('the Featured hero', () => {
     landing.cards = [{ ...card, songId: 11 }];
     await renderWithSettings();
     await page.getByRole('button', { name: 'Play Music is live' }).click();
+    // Which list it queues is not checked: this file stubs ImagesProvider, which the list reads.
     await expect.poll(() => useMusicPlayerStore.getState().current?.id).toBe(11);
   });
 
@@ -333,7 +334,7 @@ describe('the Featured hero', () => {
     expect(page.getByRole('button', { name: /^Play / }).elements()).toHaveLength(0);
   });
 
-  test('a card whose song the viewer may not see shows no play button', async () => {
+  test('a card whose song does not load shows no play button', async () => {
     landing.cards = [{ ...card, songId: 11 }];
     landing.hydrationFails = true;
     await renderWithSettings();

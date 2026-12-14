@@ -372,6 +372,7 @@ describe('the cover', () => {
   });
 });
 
+// The song rules: docs/features/music.md, Featured.
 describe('the song of a Music card', () => {
   /** Any member's public song in a published post, as v1 featured them. */
   const seedSong = async () => {
@@ -404,14 +405,24 @@ describe('the song of a Music card', () => {
     ]);
   });
 
-  it('takes a song only on a Music card, and only an audio image that exists', async () => {
+  it('takes a song only on a Music card, and only a posted audio image, saving nothing otherwise', async () => {
     const song = await seedSong();
+    const cardCount = () => harness.prisma.landingSpotlightCard.count();
+    const before = await cardCount();
     await expect(create({ songId: song.id })).rejects.toThrow(/only on a Music card/);
     const picture = await seedImage({ userId: CREATOR });
     await expect(create({ surface: 'Music', songId: picture.id })).rejects.toThrow(/not a song/);
     await expect(create({ surface: 'Music', songId: 999999 })).rejects.toThrow(/not found/);
     const unposted = await seedImage({ userId: CREATOR, type: 'audio' });
     await expect(create({ surface: 'Music', songId: unposted.id })).rejects.toThrow(/in no post/);
+    expect(await cardCount()).toBe(before);
+
+    const music = await enable(await create({ surface: 'Music', title: 'Kept' }));
+    await expect(
+      updateSpotlightCard({ id: music.id, songId: picture.id, title: 'Changed' }, AS_MOD, { db })
+    ).rejects.toThrow(/not a song/);
+    expect(await status(music.id)).toMatchObject({ title: 'Kept', enabled: true, songId: null });
+
     const models = await create();
     await expect(
       updateSpotlightCard({ id: models.id, songId: song.id }, AS_MOD, { db })
@@ -448,7 +459,10 @@ describe('the song of a Music card', () => {
     await sql(
       `UPDATE "Post" SET "publishedAt" = NOW() - interval '1 day', availability = 'Private' WHERE id = ${song.id}`
     );
-    expect(await status(card.id)).toMatchObject({ skipReason: 'song post is private' });
+    expect(await status(card.id)).toMatchObject({
+      live: false,
+      skipReason: 'song post is private',
+    });
   });
 });
 

@@ -79,10 +79,15 @@ describe('SpotlightCardForm', () => {
     await vi.waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(onSubmit.mock.calls[0]).toEqual([expect.objectContaining({ songId: 123 })]);
 
-    await song.fill('');
+    await song.fill('456');
     await page.getByRole('button', { name: 'Save' }).click();
     await vi.waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
-    expect(onSubmit.mock.calls[1]).toEqual([expect.objectContaining({ songId: null })]);
+    expect(onSubmit.mock.calls[1]).toEqual([expect.objectContaining({ songId: 456 })]);
+
+    await song.fill('');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await vi.waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(3));
+    expect(onSubmit.mock.calls[2]).toEqual([expect.objectContaining({ songId: null })]);
   });
 
   test('refuses a song that is neither an id nor an /images/ link', async () => {
