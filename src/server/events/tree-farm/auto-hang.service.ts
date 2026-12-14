@@ -287,17 +287,28 @@ export type AutoHangTree = {
   slot: number;
   count: number;
   spots: TreeSpot[];
+  /** Who has an ornament on it, so a tick can spread one player's ornaments over trees. */
+  placerIds: Set<number>;
 };
 
 /** Line trees with their fill and the spot of every ornament on them; moderation-pulled ones dropped. */
 export async function readAutoHangTrees(): Promise<AutoHangTree[]> {
   const rows = await dbWrite.$queryRaw<
-    { id: number; imageId: number; slot: number; spots: TreeSpot[] | null }[]
+    {
+      id: number;
+      imageId: number;
+      slot: number;
+      spots: TreeSpot[] | null;
+      placerIds: number[] | null;
+    }[]
   >`
-    SELECT t.id, t."imageId", t.slot,
-      (SELECT json_agg(json_build_object('x', (p.data ->> 'x')::float, 'y', (p.data ->> 'y')::float))
-       FROM "Placement" p WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}) AS spots
+    SELECT t.id, t."imageId", t.slot, o.spots, o."placerIds"
     FROM "EventTree" t
+    CROSS JOIN LATERAL (
+      SELECT json_agg(json_build_object('x', (p.data ->> 'x')::float, 'y', (p.data ->> 'y')::float)) AS spots,
+        array_agg(DISTINCT p."placerId") AS "placerIds"
+      FROM "Placement" p WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}
+    ) o
     WHERE t.event = ${EVENT} AND t.status = 'line' AND t.kind = 'line'
       AND t."imageId" IS NOT NULL AND t.slot IS NOT NULL
     ORDER BY t.slot
@@ -307,7 +318,14 @@ export async function readAutoHangTrees(): Promise<AutoHangTree[]> {
     .filter((_, i) => passing[i])
     .map((t) => {
       const spots = (t.spots ?? []).filter((s) => Number.isFinite(s.x) && Number.isFinite(s.y));
-      return { id: t.id, imageId: t.imageId, slot: t.slot, count: t.spots?.length ?? 0, spots };
+      return {
+        id: t.id,
+        imageId: t.imageId,
+        slot: t.slot,
+        count: t.spots?.length ?? 0,
+        spots,
+        placerIds: new Set(t.placerIds ?? []),
+      };
     });
 }
 
@@ -336,6 +354,21 @@ export function nextAutoHangTree(
       (a, b) => Math.abs(a.slot - fromSlot) - Math.abs(b.slot - fromSlot) || b.slot - a.slot
     )[0] ?? null
   );
+}
+
+/**
+ * The tree for one player's next hang: Civchan's tree, unless the player already has an ornament on
+ * it; then the open tree without one of theirs that `nextTree` picks, else Civchan's tree.
+ */
+export function autoHangTreeFor(
+  trees: AutoHangTree[],
+  tree: AutoHangTree,
+  userId: number,
+  mode: AutoHangKnobs['nextTree']
+) {
+  if (!tree.placerIds.has(userId)) return tree;
+  const without = trees.filter((t) => t.id !== tree.id && !t.placerIds.has(userId));
+  return nextAutoHangTree(without, tree.slot, mode) ?? tree;
 }
 
 /** Opted-in players, read off the partial index. */
@@ -593,7 +626,7 @@ export async function runAutoHangTick({
 
     const player = pending[0];
     const ornament = player.due[0];
-    const on: AutoHangTree = tree;
+    const on = autoHangTreeFor(trees, tree, player.userId, knobs.nextTree);
     const spot = pickAutoHangSpot(on.spots, knobs.spotMinGap);
     try {
       const placed = await placeOrnament({
@@ -617,10 +650,11 @@ export async function runAutoHangTick({
       });
       on.count = placed.ornaments;
       on.spots.push(spot);
+      on.placerIds.add(player.userId);
       pending.shift();
       player.due.shift();
       if (player.due.length) nextPass.push(player);
-      if (placed.full) moveOn(on);
+      if (placed.full && on === tree) moveOn(on);
     } catch (e) {
       const code = hangRefusalCode(e);
       const kind: RefusalClass | 'lock' | 'unknown' = code
@@ -637,7 +671,9 @@ export async function runAutoHangTick({
         refusedTrees.add(on.id);
         await reread();
       } else if (kind === 'lock') {
-        moveOn(on);
+        // Drop a locked spread-to tree until the next reread, or the same player picks it again.
+        if (on === tree) moveOn(on);
+        else trees = trees.filter((t) => t.id !== on.id);
       } else {
         // A player refusal, or one we cannot read: leave them for this tick, their switches alone.
         pending.shift();
