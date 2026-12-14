@@ -41,6 +41,8 @@ export function SpotlightCards({ items, play }: { items: SpotlightCardItem[]; pl
       items={items}
       cover={(card, size) => <StageCover card={card} preload={size === 'preload'} play={play} />}
       words={(card) => <StageWords card={card} />}
+      actions={(card) => <StageActions card={card} />}
+      tile={(card) => <StageTile card={card} />}
       thumb={(card) => <SpotlightCover cover={card.cover} alt="" width={96} />}
     />
   );
@@ -119,9 +121,10 @@ function StageWords({ card }: { card: SpotlightCardItem }) {
           ))}
         </div>
       )}
-      <h3 className="line-clamp-2 text-[44px] font-extrabold leading-[1.05] text-white max-md:text-[28px] min-[2200px]:text-[52px]">
+      {/* 1.15, not tighter: the two-line clamp clips descenders (g, y) at a tighter line height. */}
+      <h3 className="line-clamp-2 text-[44px] font-extrabold leading-[1.15] text-white max-md:text-[28px] min-[2200px]:text-[52px]">
         {card.href ? (
-          <CardLink href={card.href} className="text-inherit hover:underline">
+          <CardLink href={card.href} className="text-inherit no-underline hover:no-underline">
             {card.title}
           </CardLink>
         ) : (
@@ -133,22 +136,48 @@ function StageWords({ card }: { card: SpotlightCardItem }) {
           {card.hook}
         </p>
       )}
-      {card.buttons.length > 0 && (
-        <div className="flex flex-wrap gap-2.5 max-md:gap-2">
-          {card.buttons.map((button, index) => (
-            <Button
-              key={index}
-              component={CardLink}
-              href={button.href}
-              variant={buttonVariant(button, index)}
-              color={button.color ?? 'blue'}
-              className="max-md:grow min-[2200px]:h-[42px]"
-            >
-              {button.label}
-            </Button>
-          ))}
-        </div>
+    </>
+  );
+}
+
+function StageActions({ card }: { card: SpotlightCardItem }) {
+  if (!card.buttons.length) return null;
+  return (
+    <div className="flex flex-wrap gap-2.5 max-md:gap-2">
+      {card.buttons.map((button, index) => (
+        <Button
+          key={index}
+          component={CardLink}
+          href={button.href}
+          variant={buttonVariant(button, index)}
+          color={button.color ?? 'blue'}
+          className="max-md:grow min-[2200px]:h-[42px]"
+        >
+          {button.label}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+/** An upcoming card: its cover cropped to the tile, its first badge and its title. */
+function StageTile({ card }: { card: SpotlightCardItem }) {
+  const [badge] = card.badges;
+  return (
+    <>
+      <SpotlightCover cover={card.cover} alt="" width={320} />
+      {badge && (
+        <span className="absolute left-0 top-0 p-2.5">
+          <Badge color={badge.color} variant="filled" radius="xl" tt="none" size="sm">
+            {badge.label}
+          </Badge>
+        </span>
       )}
+      <span className="absolute inset-x-0 bottom-0 bg-gradient-to-b from-transparent to-black/85 px-3 pb-3 pt-10">
+        <span className="line-clamp-2 text-[15px] font-bold leading-tight text-white min-[2200px]:text-[17px]">
+          {card.title}
+        </span>
+      </span>
     </>
   );
 }

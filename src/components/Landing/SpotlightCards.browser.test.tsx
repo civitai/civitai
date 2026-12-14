@@ -44,6 +44,11 @@ beforeEach(async () => {
 });
 
 const counter = () => page.getByText(/^\d+ \/ \d+$/);
+const tiles = () =>
+  [...document.querySelectorAll('[data-testid="spotlight-tile"]')].map(
+    (tile) => tile.getAttribute('aria-label')?.replace(/^Show /, '') ?? ''
+  );
+const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
 const panelColor = () =>
   document.querySelector<HTMLElement>('[data-panel-color].opacity-100')?.dataset.panelColor;
 const five = () => [1, 2, 3, 4, 5].map((id) => card(id));
@@ -112,8 +117,10 @@ describe('SpotlightCards (the Stage)', () => {
     await expect.poll(heroTitle).toBe('Card 1');
   });
 
-  test('a thumbnail jumps to its card', async () => {
+  test('where no upcoming card fits, a thumbnail strip jumps to its card', async () => {
+    await page.viewport(820, 900);
     await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
+    expect(tiles()).toEqual([]);
 
     await page.getByRole('button', { name: 'Show Card 3' }).click();
     await expect.poll(heroTitle).toBe('Card 3');
@@ -121,6 +128,65 @@ describe('SpotlightCards (the Stage)', () => {
       .element(page.getByRole('button', { name: 'Show Card 3' }))
       .toHaveAttribute('aria-pressed', 'true');
     await expect.element(counter()).toHaveTextContent('3 / 5');
+  });
+
+  test('the upcoming cards stand to the right, as many as fit, and next rotates them', async () => {
+    await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
+    await expect.poll(tiles).toEqual(['Card 2', 'Card 3', 'Card 4']);
+    // With the cards there, the strip is not shown.
+    expect(page.getByRole('button', { name: 'Show Card 1' }).query()).toBeNull();
+
+    await page.getByRole('button', { name: 'Next featured' }).click();
+    await expect.poll(heroTitle).toBe('Card 2');
+    await expect.poll(tiles).toEqual(['Card 3', 'Card 4', 'Card 5']);
+
+    await page.getByRole('button', { name: 'Next featured' }).click();
+    await page.getByRole('button', { name: 'Next featured' }).click();
+    await expect.poll(tiles).toEqual(['Card 5', 'Card 1', 'Card 2']);
+  });
+
+  test('an upcoming card jumps to itself', async () => {
+    await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
+    await page.getByRole('button', { name: 'Show Card 3' }).click();
+    await expect.poll(heroTitle).toBe('Card 3');
+    await expect.element(counter()).toHaveTextContent('3 / 5');
+    await expect.poll(tiles).toEqual(['Card 4', 'Card 5', 'Card 1']);
+  });
+
+  test('a wider screen shows more upcoming cards', async () => {
+    await page.viewport(2560, 1200);
+    await renderWithProviders(
+      withSettings(<SpotlightCards items={[...five(), card(6), card(7)]} />)
+    );
+    await expect.poll(() => tiles().length).toBeGreaterThan(3);
+  });
+
+  test('with two cards, a landscape upcoming card stays smaller than the active cover', async () => {
+    const landscape = card(2);
+    landscape.cover = { ...landscape.cover, width: 1920, height: 1080 };
+    await renderWithProviders(withSettings(<SpotlightCards items={[card(1), landscape]} />));
+    await expect.poll(tiles).toEqual(['Card 2']);
+    const cover = box('[data-testid="spotlight-cover"]');
+    const tile = box('[data-testid="spotlight-tile"]');
+    expect(tile.width).toBeLessThan(cover.width);
+    expect(tile.height).toBeLessThan(cover.height);
+  });
+
+  test('the buttons sit at the bottom of the words', async () => {
+    await renderWithProviders(
+      withSettings(
+        <SpotlightCards
+          items={[card(1, { buttons: [{ label: 'Enter now', href: '/challenges' }] }), card(2)]}
+        />
+      )
+    );
+    const button = page.getByRole('link', { name: 'Enter now' });
+    await expect.element(button).toBeVisible();
+    await expect.poll(tiles).toEqual(['Card 2']);
+    const words = hero().getBoundingClientRect();
+    const bottom = button.element().getBoundingClientRect().bottom;
+    expect(words.bottom - bottom).toBeLessThan(12);
+    expect(bottom - words.top).toBeGreaterThan(words.height / 2);
   });
 
   test("the panel takes the active card's colour, indigo by default", async () => {

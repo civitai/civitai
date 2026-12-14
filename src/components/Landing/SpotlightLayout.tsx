@@ -2,8 +2,9 @@ import { useReducedMotion } from '@mantine/hooks';
 import { IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useIsMobile } from '~/hooks/useIsMobile';
+import { useResizeObserver } from '~/hooks/useResizeObserver';
 import type {
   SpotlightCardItem,
   SpotlightColor,
@@ -11,36 +12,67 @@ import type {
 
 export const SPOTLIGHT_ADVANCE_MS = 6000;
 
+/** An upcoming card is this share of the cover's width: one shape for every card, never larger. */
+const TILE_SHARE = 0.62;
+const TILE_GAP = 14;
+/** The words column keeps at least this much room; past it, the upcoming cards take the space. */
+const WORDS_MIN = 400;
+const MAX_TILES = 5;
+
 /** The panel behind the stage: the card's colour, darkened into the page's dark grey. */
 const panelBackground = (color: SpotlightColor) =>
   `linear-gradient(120deg, color-mix(in srgb, var(--mantine-color-${color}-9) 20%, #1A1B1E) 0%, color-mix(in srgb, var(--mantine-color-${color}-9) 18%, #1A1B1E) 55%, #1A1B1E 100%)`;
 const panelBorder = (color: SpotlightColor) =>
   `color-mix(in srgb, var(--mantine-color-${color}-6) 36%, transparent)`;
 
+/** How many upcoming cards fit beside the cover and words in a stage `stageWidth` wide. */
+function tilesThatFit(stageWidth: number, coverWidth: number, gap: number) {
+  const tileWidth = Math.round(coverWidth * TILE_SHARE);
+  const room = stageWidth - coverWidth - 2 * gap - WORDS_MIN;
+  return { tileWidth, fit: Math.max(0, Math.floor((room + TILE_GAP) / (tileWidth + TILE_GAP))) };
+}
+
 /**
  * A landing page's Featured hero, the Stage: a tinted panel with the active card's cover, its words
- * and buttons, and a thumbnail strip. Next and previous step through the cards, wrapping, and a
- * thumbnail jumps to its card. Below `md` the stage stacks and auto-advances until touched,
- * hovered or focused; at `md` and up it moves only on a click. The panel's colour fades between cards.
+ * with the buttons at the bottom, and, where there is room, the cards that come next standing to the
+ * right ("Up next"), as many as fit. The cards are a queue: next brings the first upcoming card on
+ * stage and sends the current one to the back, previous reverses it, and an upcoming card jumps to
+ * itself. Where none fits (narrow screens, phones) a thumbnail strip steps through the cards instead.
+ * Below `md` the stage stacks and auto-advances until touched, hovered or focused; at `md` and up it
+ * moves only on a click. The panel's colour fades between cards.
  *
  * Render props return elements (not hook calls): `cover` fills a square (or, on phones, 16:9) frame,
- * `words` is the badges, title, hook and buttons, `thumb` a strip thumbnail's content.
+ * `words` is the badges, title and hook, `actions` the buttons, `tile` an upcoming card's content,
+ * `thumb` a strip thumbnail's content.
  */
 export function SpotlightLayout({
   items,
   cover: renderCover,
   words: renderWords,
+  actions: renderActions,
+  tile: renderTile,
   thumb: renderThumb,
 }: {
   items: SpotlightCardItem[];
   cover: (item: SpotlightCardItem, size: 'stage' | 'preload') => ReactNode;
   words: (item: SpotlightCardItem) => ReactNode;
+  actions: (item: SpotlightCardItem) => ReactNode;
+  tile: (item: SpotlightCardItem) => ReactNode;
   thumb: (item: SpotlightCardItem) => ReactNode;
 }) {
   const isCompact = useIsMobile({ type: 'media', breakpoint: 'md' });
   const reducedMotion = useReducedMotion();
   const [selected, setSelected] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [room, setRoom] = useState({ fit: 0, tileWidth: 0 });
+  const coverRef = useRef<HTMLDivElement>(null);
+  const stageRef = useResizeObserver<HTMLElement>((entry) => {
+    const cover = coverRef.current;
+    if (!cover) return;
+    const gap = parseFloat(getComputedStyle(entry.target).columnGap) || 0;
+    const next = tilesThatFit(entry.contentRect.width, cover.offsetWidth, gap);
+    setRoom((prev) => (prev.fit === next.fit && prev.tileWidth === next.tileWidth ? prev : next));
+  });
   const count = items.length;
 
   const autoAdvance = isCompact && !paused && !reducedMotion && count > 1;
@@ -60,9 +92,29 @@ export function SpotlightLayout({
   const pause = () => setPaused(true);
   const go = (index: number) => setSelected(((index % count) + count) % count);
   const colors = [...new Set(items.map((item) => item.color))];
+  // The queue after the active card: what the upcoming cards show and what next brings on stage.
+  const shown = isCompact ? 0 : Math.min(room.fit, count - 1, MAX_TILES);
+  const tiles = Array.from({ length: shown }, (_, i) => (active + 1 + i) % count);
+
+  const counter = (
+    <span aria-live="polite" className="shrink-0 text-[13px] text-dark-1 max-md:text-xs">
+      {active + 1} / {count}
+    </span>
+  );
+  const arrows = (
+    <>
+      <StageArrow label="Previous featured" onClick={() => go(active - 1)}>
+        <IconChevronLeft size={16} />
+      </StageArrow>
+      <StageArrow label="Next featured" onClick={() => go(active + 1)}>
+        <IconChevronRight size={16} />
+      </StageArrow>
+    </>
+  );
 
   return (
     <section
+      ref={stageRef}
       aria-label="Featured"
       aria-roledescription="carousel"
       onPointerEnter={pause}
@@ -86,6 +138,7 @@ export function SpotlightLayout({
       ))}
 
       <div
+        ref={coverRef}
         className="relative aspect-square size-[260px] shrink-0 overflow-hidden rounded-xl bg-dark-5 lg:size-[308px] max-md:aspect-video max-md:size-auto max-md:w-full max-md:rounded-[10px] min-[2200px]:size-[384px]"
         data-testid="spotlight-cover"
       >
@@ -101,7 +154,9 @@ export function SpotlightLayout({
           {renderWords(card)}
         </div>
         <div className="grow max-md:hidden" />
-        {count > 1 && (
+        {/* The buttons sit at the bottom of the words, above the strip when there is one. */}
+        {renderActions(card)}
+        {shown === 0 && count > 1 && (
           <div className="flex items-center gap-3 max-md:gap-2 max-md:pt-1">
             <div className="flex min-w-0 gap-2 overflow-x-auto scrollbar-none max-md:flex-1 max-md:gap-1.5">
               {items.map((item, index) => (
@@ -122,18 +177,36 @@ export function SpotlightLayout({
                 </button>
               ))}
             </div>
-            <span aria-live="polite" className="shrink-0 text-[13px] text-dark-1 max-md:text-xs">
-              {active + 1} / {count}
-            </span>
-            <StageArrow label="Previous featured" onClick={() => go(active - 1)}>
-              <IconChevronLeft size={16} />
-            </StageArrow>
-            <StageArrow label="Next featured" onClick={() => go(active + 1)}>
-              <IconChevronRight size={16} />
-            </StageArrow>
+            {counter}
+            {arrows}
           </div>
         )}
       </div>
+
+      {shown > 0 && (
+        <div className="flex shrink-0 flex-col gap-2.5" data-testid="spotlight-up-next">
+          <div className="flex items-center gap-3">
+            <span className="grow text-sm font-bold text-dark-0">Up next</span>
+            {counter}
+            {arrows}
+          </div>
+          <div className="flex min-h-0 flex-1 gap-3.5">
+            {tiles.map((index) => (
+              <button
+                key={items[index].id}
+                type="button"
+                aria-label={`Show ${items[index].title}`}
+                data-testid="spotlight-tile"
+                onClick={() => go(index)}
+                style={{ width: room.tileWidth }}
+                className="relative shrink-0 overflow-hidden rounded-xl border border-solid border-white/10 bg-dark-5 p-0 text-left [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300 hover:[&_:is(img,video)]:scale-105"
+              >
+                {renderTile(items[index])}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {count > 1 && (
         // Loaded ahead so next shows the photo, not its blurhash.
