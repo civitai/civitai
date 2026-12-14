@@ -1790,6 +1790,16 @@ describe('model-file-scan.service', () => {
               ]);
             });
 
+            it('is not filed for a GGUF it clears under a .gguf name', async () => {
+              await scanned(OVER_SIZE, SKIPPED_GGUF, ScanResultCode.Pending, {
+                hash: HASH,
+                name: 'a.gguf',
+              });
+
+              expect(settled()).toEqual(cleared());
+              expect(filed()).toEqual([]);
+            });
+
             it('leaves the verdict written when the report cannot be filed', async () => {
               mockDbWrite.report.create.mockRejectedValue(new Error('report down'));
 
@@ -1802,7 +1812,6 @@ describe('model-file-scan.service', () => {
             });
 
             it.each([
-              ['a GGUF under a .gguf name', SKIPPED_GGUF, 'a.gguf', ScanResultCode.Pending],
               ['a safetensors file', SKIPPED_SAFETENSORS, 'a.safetensors', ScanResultCode.Pending],
               ['a GGUF it does not clear', SKIPPED_GGUF, 'a.safetensors', ScanResultCode.Error],
             ])('is not filed for %s', async (_, pickle, name, stored) => {
