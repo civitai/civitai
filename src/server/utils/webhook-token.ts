@@ -25,11 +25,6 @@ export type WebhookTokenSlot = 'current' | 'previous';
  * one warning naming the env var (never the value) is logged per ignored value per process.
  */
 export const WEBHOOK_TOKEN_SCOPES = {
-  // The chat integration resolves a signed-in user from an integration token.
-  'user-lookup': {
-    env: 'WEBHOOK_TOKEN_SCOPE_USER_LOOKUP',
-    routes: ['/api/auth/user-from-token'],
-  },
   // The helpdesk automations, which post ticket events to the support webhook.
   'support-desk': {
     env: 'WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK',

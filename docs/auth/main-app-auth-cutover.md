@@ -311,8 +311,7 @@ removes two.
 - `session.ts` — **becomes the first-party** `{ user, expires }` endpoint the new provider reads (Phase 4). The
   next-auth off-branch is already gone; the file stays.
 - `freshdesk.ts` — Freshdesk SSO, its own feature (unrelated to the hub).
-- `user-from-token.ts` — integration-token webhook utility; no in-repo callers but external integrations may use
-  it. Out of scope for the cutover — only remove if you confirm nothing depends on it.
+- `user-from-token.ts` — removed, with the chat-widget integration that was its only caller.
 
 ### Env / ops (per environment)
 

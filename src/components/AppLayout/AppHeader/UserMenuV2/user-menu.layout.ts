@@ -40,7 +40,6 @@ const getHelp = group('help', 'Get help', IconLifebuoy, [
   item('support-education'),
   item('support-faq'),
   item('support-discord'),
-  item('support-assistant'),
   item('support-portal'),
 ]);
 

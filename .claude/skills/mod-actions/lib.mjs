@@ -127,8 +127,17 @@ export async function lookupUser(input) {
   }
 }
 
+/** The API key's user, from `GET /api/v1/me`, which a key of any scope may read. */
+async function fetchMe() {
+  const response = await fetch(`${API_URL}/api/v1/me`, {
+    headers: { Authorization: `Bearer ${API_KEY}` },
+  });
+  if (!response.ok) throw new Error(`GET /api/v1/me failed: ${response.status} ${response.statusText}`);
+  return response.json();
+}
+
 /**
- * Resolve the mod's user ID from the API key via JWT.
+ * Resolve the mod's user ID from the API key.
  */
 let _modUserId = null;
 export async function getModUserId() {
@@ -138,11 +147,9 @@ export async function getModUserId() {
     return _modUserId;
   }
   try {
-    const result = await trpcCall('user.getToken', undefined, 'GET');
-    const token = result.token;
-    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
-    if (payload.userId) {
-      _modUserId = payload.userId;
+    const { id } = await fetchMe();
+    if (id) {
+      _modUserId = id;
       return _modUserId;
     }
   } catch (e) {
@@ -303,13 +310,12 @@ export function isMain(moduleUrl) {
 
 /** Print the API target, the key's user, and whether that user is a moderator. */
 export async function whoami() {
-  const { token } = await trpcCall('user.getToken', undefined, 'GET');
-  const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+  const { id } = await fetchMe();
   const moderator = await trpcCall('generation.getGateRules', undefined, 'GET').then(
     () => true,
     () => false
   );
   console.log(`Target:    ${API_URL}`);
-  console.log(`User id:   ${payload.userId ?? payload.id ?? 'unknown'}`);
+  console.log(`User id:   ${id ?? 'unknown'}`);
   console.log(`Moderator: ${moderator ? 'yes' : 'NO — moderator-only commands will fail'}`);
 }

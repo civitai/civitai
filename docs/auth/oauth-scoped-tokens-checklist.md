@@ -41,7 +41,7 @@ Review: [oauth-scoped-tokens-review.md](./oauth-scoped-tokens-review.md)
 - [x] All 83 routers annotated with `.meta({ requiredScope: TokenScope.X })`
 - [x] Reviewed by 3 external models (Gemini 2.5 Pro, Gemini 3.1 Pro, GPT 5.1 Codex)
 - [x] Fail-open vulnerability identified and fixed (now fail-safe)
-- [x] `user.getToken` elevated to `Full` scope (prevents token minting via limited key)
+- [x] `user.getToken` elevated to `Full` scope (prevents token minting via limited key; since removed)
 
 ### 1.5 Audit Internal Key Creation
 
@@ -322,7 +322,7 @@ Review: [oauth-scoped-tokens-review.md](./oauth-scoped-tokens-review.md)
 - [x] Constant-time secret comparison (`crypto.timingSafeEqual`) in model + revoke
 - [x] Device flow validates grants array and scope against allowedScopes
 - [x] Revoke requires authentication, rate limited by IP
-- [x] `user.getToken` requires Full scope (prevents token minting via limited key)
+- [x] `user.getToken` requires Full scope (prevents token minting via limited key; since removed)
 - [x] Public clients can refresh tokens (OAuth 2.1 compliant)
 - [x] Shared `createOAuthTokenPair` helper prevents logic drift
 - [x] `userinfo.ts` fails safe — defaults scope to 0 when missing

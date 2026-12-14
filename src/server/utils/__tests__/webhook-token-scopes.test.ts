@@ -24,7 +24,7 @@ const { distinctAdminToken, configuredTokenValues } = await import('~/server/uti
 // The helpdesk client is built when its module loads, and refuses to without these.
 setEnv({ FRESHDESK_DOMAIN: 'http://localhost', FRESHDESK_TOKEN: 'test-helpdesk-token' });
 const { default: helpdeskWebhook } = await import('~/pages/api/webhooks/freshdesk');
-// Moderator tooling, in no scope: kept here to show neither scoped token opens them.
+// Moderator tooling, in no scope: kept here to show the scoped token opens none of them.
 const { default: cancelSubscription } = await import(
   '~/server/api-routes/admin/cancel-subscription'
 );
@@ -34,13 +34,11 @@ const { default: updateFreshdeskCustomer } = await import(
 const { default: resetSubscriptionCaches } = await import(
   '~/server/api-routes/mod/reset-user-subscription-caches'
 );
-const { default: userFromToken } = await import('~/pages/api/auth/user-from-token');
 
 const CURRENT = 'c'.repeat(40);
 const PREVIOUS = 'p'.repeat(40);
 const PROBE = 'r'.repeat(40);
 const JOB = 'j'.repeat(40);
-const LOOKUP = 'l'.repeat(40);
 const DESK = 'd'.repeat(40);
 
 type Handler = (req: NextApiRequest, res: NextApiResponse) => Promise<void>;
@@ -89,7 +87,6 @@ const UNAUTHORIZED = { status: 401, body: { error: 'Unauthorized' } };
 const ok = vi.fn(async (_req: NextApiRequest, res: NextApiResponse) => {
   res.status(200).json({ ok: true });
 });
-const lookupRoute = WebhookEndpoint(ok, { scopes: ['user-lookup'] });
 const deskRoute = WebhookEndpoint(ok, { scopes: ['support-desk'] });
 const unscopedRoute = WebhookEndpoint(ok);
 const probeRoute = ProbeEndpoint(ok);
@@ -102,7 +99,6 @@ beforeEach(() => {
     WEBHOOK_TOKEN: CURRENT,
     PROBE_TOKEN: PROBE,
     JOB_TOKEN: JOB,
-    WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: LOOKUP,
     WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: DESK,
   });
   ok.mockClear();
@@ -110,99 +106,81 @@ beforeEach(() => {
 
 describe('a scoped token', () => {
   it('opens a route that accepts its scope, by x-webhook-token or Bearer', async () => {
-    expect(await call(lookupRoute, '/api/scoped/accept', { header: LOOKUP })).toEqual({
+    expect(await call(deskRoute, '/api/scoped/accept', { header: DESK })).toEqual({
       status: 200,
       body: { ok: true },
     });
-    expect((await call(lookupRoute, '/api/scoped/accept', { bearer: LOOKUP })).status).toBe(200);
-    expect((await call(deskRoute, '/api/scoped/accept', { header: DESK })).status).toBe(200);
-    expect(ok).toHaveBeenCalledTimes(3);
+    expect((await call(deskRoute, '/api/scoped/accept', { bearer: DESK })).status).toBe(200);
+    expect(ok).toHaveBeenCalledTimes(2);
   });
 
   it('is counted under its own slot, scoped:<scope>, by route', async () => {
-    const before = await matches('scoped:user-lookup', 'POST /api/scoped/count');
-    await call(lookupRoute, '/api/scoped/count', { header: LOOKUP });
-    await call(lookupRoute, '/api/scoped/count', { bearer: LOOKUP });
-    await call(lookupRoute, '/api/scoped/count?x=1', { header: CURRENT });
+    const before = await matches('scoped:support-desk', 'POST /api/scoped/count');
     await call(deskRoute, '/api/scoped/count', { header: DESK });
-    expect(await matches('scoped:user-lookup', 'POST /api/scoped/count')).toBe(before + 2);
-    expect(await matches('scoped:support-desk', 'POST /api/scoped/count')).toBe(1);
+    await call(deskRoute, '/api/scoped/count', { bearer: DESK });
+    await call(deskRoute, '/api/scoped/count?x=1', { header: CURRENT });
+    expect(await matches('scoped:support-desk', 'POST /api/scoped/count')).toBe(before + 2);
   });
 
   it('is refused like a wrong token by a webhook route that does not accept its scope', async () => {
     const wrong = await call(unscopedRoute, '/api/scoped/other', { header: 'w'.repeat(40) });
     expect(wrong).toEqual(UNAUTHORIZED);
-    for (const auth of [{ header: LOOKUP }, { bearer: LOOKUP }, { header: DESK }]) {
+    for (const auth of [{ header: DESK }, { bearer: DESK }]) {
       expect(await call(unscopedRoute, '/api/scoped/other', auth)).toEqual(wrong);
     }
-    // Each scope's token opens only its own scope's routes.
-    expect(await call(lookupRoute, '/api/scoped/other', { header: DESK })).toEqual(wrong);
-    expect(await call(deskRoute, '/api/scoped/other', { header: LOOKUP })).toEqual(wrong);
     expect(ok).not.toHaveBeenCalled();
   });
 
   it('is refused by a probe route', async () => {
-    for (const auth of [
-      { header: LOOKUP },
-      { bearer: LOOKUP },
-      { query: LOOKUP },
-      { bearer: DESK },
-    ]) {
+    for (const auth of [{ header: DESK }, { bearer: DESK }, { query: DESK }]) {
       expect(await call(probeRoute, '/api/health', auth, 'GET')).toEqual(UNAUTHORIZED);
     }
     expect(ok).not.toHaveBeenCalled();
   });
 
   it('is never read from ?token=, even on its own route', async () => {
-    expect(await call(lookupRoute, '/api/scoped/query', { query: LOOKUP })).toEqual(UNAUTHORIZED);
     expect(await call(deskRoute, '/api/scoped/query', { query: DESK })).toEqual(UNAUTHORIZED);
     expect(ok).not.toHaveBeenCalled();
   });
 
   it('must be presented exactly: no padding, prefix or extension', async () => {
-    for (const near of [` ${LOOKUP}`, `${LOOKUP} `, LOOKUP.slice(0, -1), `${LOOKUP}x`]) {
-      expect(await call(lookupRoute, '/api/scoped/exact', { header: near })).toEqual(UNAUTHORIZED);
-      expect(await call(lookupRoute, '/api/scoped/exact', { bearer: near })).toEqual(UNAUTHORIZED);
+    for (const near of [` ${DESK}`, `${DESK} `, DESK.slice(0, -1), `${DESK}x`]) {
+      expect(await call(deskRoute, '/api/scoped/exact', { header: near })).toEqual(UNAUTHORIZED);
+      expect(await call(deskRoute, '/api/scoped/exact', { bearer: near })).toEqual(UNAUTHORIZED);
     }
     expect(ok).not.toHaveBeenCalled();
   });
 
   it('is not read from Bearer while x-webhook-token is present', async () => {
-    expect(
-      await call(lookupRoute, '/api/scoped/header', { header: 'wrong', bearer: LOOKUP })
-    ).toEqual(UNAUTHORIZED);
+    expect(await call(deskRoute, '/api/scoped/header', { header: 'wrong', bearer: DESK })).toEqual(
+      UNAUTHORIZED
+    );
     expect(ok).not.toHaveBeenCalled();
   });
 
   it('matches nothing while its env is unset or blank', async () => {
     for (const blank of ['', '   ', undefined]) {
-      setEnv({ WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: blank });
-      expect(await call(lookupRoute, '/api/scoped/blank', { header: LOOKUP })).toEqual(
+      setEnv({ WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: blank });
+      expect(await call(deskRoute, '/api/scoped/blank', { header: DESK })).toEqual(UNAUTHORIZED);
+      expect(await call(deskRoute, '/api/scoped/blank', { bearer: blank ?? '' })).toEqual(
         UNAUTHORIZED
       );
-      expect(await call(lookupRoute, '/api/scoped/blank', { bearer: blank ?? '' })).toEqual(
-        UNAUTHORIZED
-      );
-      expect(await call(lookupRoute, '/api/scoped/blank', { header: '   ' })).toEqual(UNAUTHORIZED);
+      expect(await call(deskRoute, '/api/scoped/blank', { header: '   ' })).toEqual(UNAUTHORIZED);
     }
     expect(ok).not.toHaveBeenCalled();
   });
 
-  it('is ignored while it equals a broader or sibling token', async () => {
+  it('is ignored while it equals a broader token', async () => {
     // PROBE_TOKEN and JOB_TOKEN open nothing on a webhook route, so here an ignored scoped value
     // shows as a 401 where an accepted one would be a 200. Compared trimmed.
     // The padded value is sent as itself by Bearer, so only the trimmed comparison refuses it.
     for (const other of [PROBE, `  ${PROBE}`, JOB]) {
-      setEnv({ WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: other });
-      expect(await call(lookupRoute, '/api/scoped/equal', { header: other.trim() })).toEqual(
+      setEnv({ WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: other });
+      expect(await call(deskRoute, '/api/scoped/equal', { header: other.trim() })).toEqual(
         UNAUTHORIZED
       );
-      expect(await call(lookupRoute, '/api/scoped/equal', { bearer: other })).toEqual(UNAUTHORIZED);
+      expect(await call(deskRoute, '/api/scoped/equal', { bearer: other })).toEqual(UNAUTHORIZED);
     }
-    // Two scopes with one value: neither is accepted, on either scope's route.
-    setEnv({ WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: DESK });
-    expect(await call(lookupRoute, '/api/scoped/equal', { header: DESK })).toEqual(UNAUTHORIZED);
-    expect(await call(deskRoute, '/api/scoped/equal', { header: DESK })).toEqual(UNAUTHORIZED);
     expect(ok).not.toHaveBeenCalled();
   });
 
@@ -229,14 +207,13 @@ describe('a scoped token', () => {
   it('equal to WEBHOOK_TOKEN or WEBHOOK_TOKEN_PREVIOUS, never matches as a scoped slot', () => {
     setEnv({ WEBHOOK_TOKEN_PREVIOUS: PREVIOUS });
     for (const broad of [CURRENT, PREVIOUS]) {
-      setEnv({ WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: broad });
-      expect(matchScopedWebhookToken(broad, ['user-lookup'])).toBeUndefined();
+      setEnv({ WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: broad });
+      expect(matchScopedWebhookToken(broad, ['support-desk'])).toBeUndefined();
     }
     // Positive control: the same call names the slot for a distinct value.
-    setEnv({ WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: LOOKUP });
-    expect(matchScopedWebhookToken(LOOKUP, ['user-lookup'])).toBe('scoped:user-lookup');
-    expect(matchScopedWebhookToken(LOOKUP, ['support-desk'])).toBeUndefined();
-    expect(matchScopedWebhookToken(LOOKUP, [])).toBeUndefined();
+    setEnv({ WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: DESK });
+    expect(matchScopedWebhookToken(DESK, ['support-desk'])).toBe('scoped:support-desk');
+    expect(matchScopedWebhookToken(DESK, [])).toBeUndefined();
   });
 });
 
@@ -244,17 +221,14 @@ describe('WEBHOOK_TOKEN on a scoped route', () => {
   it('is still accepted everywhere it was, counted as slot current', async () => {
     const before = await matches('current', 'POST /api/scoped/current');
     for (const auth of [{ header: CURRENT }, { bearer: CURRENT }, { query: CURRENT }]) {
-      expect((await call(lookupRoute, '/api/scoped/current', auth)).status).toBe(200);
       expect((await call(deskRoute, '/api/scoped/current', auth)).status).toBe(200);
     }
-    expect(await matches('current', 'POST /api/scoped/current')).toBe(before + 6);
+    expect(await matches('current', 'POST /api/scoped/current')).toBe(before + 3);
   });
 
   it('WEBHOOK_TOKEN_PREVIOUS too', async () => {
     setEnv({ WEBHOOK_TOKEN_PREVIOUS: PREVIOUS });
-    expect((await call(lookupRoute, '/api/scoped/previous', { header: PREVIOUS })).status).toBe(
-      200
-    );
+    expect((await call(deskRoute, '/api/scoped/previous', { header: PREVIOUS })).status).toBe(200);
   });
 });
 
@@ -270,28 +244,11 @@ describe('the real routes', () => {
     route.replace(/^\/api/, ''),
   ];
 
-  it('refuse the user-lookup token on the helpdesk webhook, whatever URL is claimed', async () => {
-    for (const url of spoofs('/api/auth/user-from-token')) {
-      expect(await call(helpdeskWebhook, url, { header: LOOKUP })).toEqual(UNAUTHORIZED);
-      expect(await call(helpdeskWebhook, url, { bearer: LOOKUP })).toEqual(UNAUTHORIZED);
-    }
-  });
-
-  it('refuse the support-desk token on user-from-token, whatever URL is claimed', async () => {
-    for (const url of spoofs('/api/webhooks/freshdesk')) {
-      expect(await call(userFromToken, url, { header: DESK })).toEqual(UNAUTHORIZED);
-      expect(await call(userFromToken, url, { bearer: DESK })).toEqual(UNAUTHORIZED);
-    }
-  });
-
-  it('refuse both scoped tokens on the moderator routes, whatever URL is claimed', async () => {
+  it('refuse the support-desk token on the moderator routes, whatever URL is claimed', async () => {
     for (const route of MODERATOR_MODULES) {
-      for (const url of [
-        ...spoofs('/api/webhooks/freshdesk'),
-        ...spoofs('/api/auth/user-from-token'),
-      ]) {
+      for (const url of spoofs('/api/webhooks/freshdesk')) {
         expect(await call(route, url, { header: DESK })).toEqual(UNAUTHORIZED);
-        expect(await call(route, url, { header: LOOKUP })).toEqual(UNAUTHORIZED);
+        expect(await call(route, url, { bearer: DESK })).toEqual(UNAUTHORIZED);
       }
     }
   });
@@ -303,11 +260,7 @@ describe('the real routes', () => {
   });
 
   it('let their own scope token past auth (positive control)', async () => {
-    // GET: both routes answer 405 to anything but POST, after auth and without the db.
-    expect(
-      await call(userFromToken, '/api/auth/user-from-token', { header: LOOKUP }, 'GET')
-    ).toEqual({ status: 405, body: 'Method Not Allowed' });
-    expect((await call(userFromToken, '/whatever', { header: LOOKUP }, 'GET')).status).toBe(405);
+    // GET: the route answers 405 to anything but POST, after auth and without the db.
     expect(await call(helpdeskWebhook, '/api/webhooks/freshdesk', { header: DESK }, 'GET')).toEqual(
       { status: 405, body: { error: 'Method not allowed' } }
     );
@@ -321,7 +274,7 @@ describe('admin tokens', () => {
     expect(distinctAdminToken('SESSION_RESET_TOKEN')).toBeUndefined();
     setEnv({ SESSION_RESET_TOKEN: 's'.repeat(40) });
     expect(distinctAdminToken('SESSION_RESET_TOKEN')).toBe('s'.repeat(40));
-    expect(configuredTokenValues()).toEqual(expect.arrayContaining([LOOKUP, DESK]));
+    expect(configuredTokenValues()).toEqual(expect.arrayContaining([DESK]));
   });
 });
 
@@ -423,13 +376,11 @@ describe('scope ledger', () => {
     expect(accepted).toEqual(declared);
     // Literal, so a change to the registry is a visible change to this test too.
     expect(declared).toEqual({
-      'user-lookup': ['/api/auth/user-from-token'],
       'support-desk': ['/api/webhooks/freshdesk'],
     });
     expect(
       Object.fromEntries(Object.entries(WEBHOOK_TOKEN_SCOPES).map(([s, v]) => [s, v.env]))
     ).toEqual({
-      'user-lookup': 'WEBHOOK_TOKEN_SCOPE_USER_LOOKUP',
       'support-desk': 'WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK',
     });
   });

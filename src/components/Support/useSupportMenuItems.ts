@@ -4,16 +4,13 @@ import {
   IconBrandDiscord,
   IconBug,
   IconLifebuoy,
-  IconMessageChatbot,
   IconQuestionMark,
 } from '@tabler/icons-react';
 import type { ForwardRefExoticComponent, RefAttributes } from 'react';
-import { useAssistantAvailable } from '~/components/Assistant/useAssistantAvailable';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { SUPPORT_LINKS } from '~/components/Support/support.constants';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { SITE_BUG_REPORT_AREA } from '~/shared/constants/feedback.constants';
-import { useAssistantPanelStore } from '~/store/assistant-panel.store';
 import { trpc } from '~/utils/trpc';
 
 export type SupportMenuItem = {
@@ -22,7 +19,6 @@ export type SupportMenuItem = {
     | 'support-education'
     | 'support-faq'
     | 'support-discord'
-    | 'support-assistant'
     | 'support-portal';
   label: string;
   icon: ForwardRefExoticComponent<IconProps & RefAttributes<Icon>>;
@@ -61,24 +57,11 @@ export function useReportBugItem({ opened }: { opened: boolean }): SupportMenuIt
       };
 }
 
-/** The CivBot entry, or null when the assistant is not available to this user. */
-export function useAssistantItem(): SupportMenuItem | null {
-  const assistant = useAssistantAvailable();
-  if (!assistant) return null;
-  return {
-    id: 'support-assistant',
-    label: 'Get help fast',
-    icon: IconMessageChatbot,
-    onClick: () => useAssistantPanelStore.setState({ opened: true }),
-  };
-}
-
 /**
  * One list for the footer Support menu and the user menu's Get help group, so the two cannot drift.
  */
 export function useSupportMenuItems({ opened }: { opened: boolean }): SupportMenuItem[] {
   const reportBug = useReportBugItem({ opened });
-  const assistant = useAssistantItem();
 
   const items: SupportMenuItem[] = [
     reportBug,
@@ -95,14 +78,13 @@ export function useSupportMenuItems({ opened }: { opened: boolean }): SupportMen
       icon: IconBrandDiscord,
       href: SUPPORT_LINKS.discord,
     },
+    {
+      id: 'support-portal',
+      label: 'Support Portal',
+      icon: IconLifebuoy,
+      href: SUPPORT_LINKS.portal,
+    },
   ];
-  if (assistant) items.push(assistant);
-  items.push({
-    id: 'support-portal',
-    label: 'Support Portal',
-    icon: IconLifebuoy,
-    href: SUPPORT_LINKS.portal,
-  });
 
   return items;
 }

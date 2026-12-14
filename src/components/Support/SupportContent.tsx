@@ -2,7 +2,6 @@ import { Grid, Card, Text, Anchor, Stack, Group } from '@mantine/core';
 import type { IconProps } from '@tabler/icons-react';
 import { IconMail, IconQuestionMark } from '@tabler/icons-react';
 import { IconBook, IconBrandDiscord } from '@tabler/icons-react';
-import { AssistantChat } from '~/components/Assistant/AssistantChat';
 import { SUPPORT_LINKS } from '~/components/Support/support.constants';
 
 const SUPPORT_OPTIONS = [
@@ -38,7 +37,7 @@ const SUPPORT_OPTIONS = [
 export function SupportContent() {
   return (
     <Grid gutter={24}>
-      <Grid.Col span={{ base: 12, md: 6 }}>
+      <Grid.Col>
         <Stack gap="lg">
           {SUPPORT_OPTIONS.map((option) => (
             <Card key={option.title} shadow="xs" radius={12} p="md" pr="lg">
@@ -62,9 +61,6 @@ export function SupportContent() {
             </Card>
           ))}
         </Stack>
-      </Grid.Col>
-      <Grid.Col span={{ base: 12, md: 6 }}>
-        <AssistantChat width="100%" height="100%" className="h-full min-h-[500px]" />
       </Grid.Col>
       <Grid.Col>
         <Text size="md">

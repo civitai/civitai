@@ -47,7 +47,6 @@ import {
   userByReferralCodeHandler,
   userRewardDetailsHandler,
 } from '~/server/controllers/user.controller';
-import { createToken } from '~/server/integrations/integration-token';
 import { getAllQuerySchema, getByIdSchema } from '~/server/schema/base.schema';
 import { paymentMethodDeleteInput } from '~/server/schema/stripe.schema';
 import {
@@ -367,9 +366,6 @@ export const userRouter = router({
     .input(getBanContentPreviewSchema)
     .query(getBanContentPreviewHandler),
   restoreAccount: moderatorProcedure.input(restoreUserSchema).mutation(restoreUserHandler),
-  getToken: protectedProcedure
-    .meta({ requiredScope: TokenScope.Full })
-    .query(({ ctx }) => ({ token: createToken(ctx.user.id) })),
   removeAllContent: moderatorProcedure.input(getByIdSchema).mutation(async ({ input, ctx }) => {
     // `actorUserId` is threaded so the App Blocks storage purge this now triggers
     // records WHO ordered the wipe. The other caller of `removeAllContent`

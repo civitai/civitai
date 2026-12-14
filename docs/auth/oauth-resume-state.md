@@ -68,7 +68,7 @@ All 4 phases shipped. 2 commits on top of main:
    - Add `import { TokenScope } from '~/shared/constants/token-scope.constants';`
    - Add `.meta({ requiredScope: TokenScope.X })` after procedure type before `.input()`/`.query()`/`.mutation()`
    - Scopes: UserRead/Write, ModelsRead/Write/Delete, MediaRead/Write/Delete, ArticlesRead/Write/Delete, BountiesRead/Write/Delete, AIServicesRead/Write, BuzzRead, SocialWrite, SocialTip, CollectionsRead/Write, NotificationsRead/Write, VaultRead/Write, Full (mod/system)
-   - Special: `user.getToken` → Full (token mint)
+   - Special: `user.getToken` → Full (token mint; the procedure has since been removed)
 5. Typecheck
 6. Squash-commit annotations
 7. Update checklist

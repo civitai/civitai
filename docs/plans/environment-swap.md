@@ -57,7 +57,7 @@ Serve `tos.green.md` on .com via `content.service.ts`.
 Update `GoogleAnalytics.tsx` for new domain mapping.
 
 **~~19\. Swap chatbot UUID~~** ~~~30min~~
-Update `AssistantChat.tsx` GPTT UUID for new .com.
+Update the chatbot widget's UUID for new .com. (The widget has since been removed.)
 
 ---
 

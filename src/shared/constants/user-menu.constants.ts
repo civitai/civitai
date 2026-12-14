@@ -43,6 +43,7 @@ export const USER_MENU_ITEM_IDS = [
   'support-education',
   'support-faq',
   'support-discord',
+  // No longer in the menu. Kept because saved user-menu settings may still name it.
   'support-assistant',
   'support-portal',
   'create-generate',

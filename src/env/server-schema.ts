@@ -547,7 +547,6 @@ export const serverSchema = z
     // Least-privilege tokens for external integrations, each accepted only by the routes of its
     // scope (WEBHOOK_TOKEN_SCOPES in ~/server/utils/webhook-token). Unset or blank matches nothing,
     // and so does a value equal to WEBHOOK_TOKEN(_PREVIOUS), PROBE_TOKEN, JOB_TOKEN or another scope's.
-    WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: z.string().optional(),
     WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: z.string().optional(),
     SYSTEM_ACCOUNT_KEY_TOKEN: z.string().optional(),
     // Header token for /api/admin/provider-download-token. Unset: the endpoint refuses everything.
@@ -916,7 +915,6 @@ export const serverSchema = z
     MEILI_RESOURCE_SELECT_CONCURRENCY: z.coerce.number().int().min(1).optional().default(500),
     MEILI_RESOURCE_SELECT_TIMEOUT_MS: z.coerce.number().int().min(1).optional().default(10_000),
     PODNAME: z.string().optional(),
-    INTEGRATION_TOKEN: z.string().optional(),
     NEWSLETTER_ID: z.string().optional(),
     NEWSLETTER_KEY: z.string().optional(),
     BUZZ_ENDPOINT: isProd ? z.url() : z.url().optional(),

@@ -103,7 +103,7 @@ These live on the spoke's own origin. Paths are a hard contract where noted (the
 
 ### App-specific (NOT part of the generic spoke kit)
 `post-login` (main-app referral/tracking side-effects), `oauth/[...path]` (legacy-URL 308 shim), `jwks`
-(only if the app *mints* its own tokens), `user-from-token`, `civ-token`, `freshdesk` — main-app-only; a new
+(only if the app *mints* its own tokens), `civ-token`, `freshdesk` — main-app-only; a new
 spoke does not need these.
 
 ---
