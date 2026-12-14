@@ -21,7 +21,7 @@ function Mine() {
 describe('useTreeFarmMine', () => {
   // getMine never goes stale on its own, so an open page would keep a recharged ornament greyed out.
   test('re-reads once the soonest recharging ornament is ready', async () => {
-    nextReadyAt = new Date(Date.now() + 500);
+    nextReadyAt = new Date(Date.now() + 1500);
     renderWithProviders(
       <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
         <Mine />
@@ -30,6 +30,9 @@ describe('useTreeFarmMine', () => {
     );
     await expect.poll(() => reads()).toBe(1);
     nextReadyAt = null;
+    // Not before it is ready.
+    await new Promise((r) => setTimeout(r, 800));
+    expect(reads()).toBe(1);
     await expect.poll(() => reads(), { timeout: 4000 }).toBe(2);
   });
 });

@@ -149,7 +149,6 @@ describe('once a day per ornament', () => {
   });
 });
 
-// Justin (2026-12-14): an ornament comes back 24 h after it was hung, not at the 00:00 UTC reset.
 // The session runs off UTC so a comparison that leans on the session time zone shows up as an hour
 // shift; `createdAt` is a UTC timestamp without a zone, as Prisma writes it.
 describe('recharges 24 hours after the hang', () => {
@@ -192,7 +191,7 @@ describe('recharges 24 hours after the hang', () => {
     expect(await hungToday(PLACER + 14, ORNAMENT)).toBe(true);
   });
 
-  it('a hang whose readyAt was moved to now is ready (the holiday magic reset)', async () => {
+  it('a recent hang whose readyAt is not in the future is ready', async () => {
     await hang({ placer: PLACER + 15, cosmeticId: ORNAMENT, imageId: 15, readyAt: new Date() });
     expect(await hungToday(PLACER + 15, ORNAMENT)).toBe(false);
   });

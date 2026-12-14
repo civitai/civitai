@@ -48,7 +48,7 @@ export type TreeFarmMyOrnament = {
   shape: string | null;
   color: string | null;
   tier: string | null;
-  /** Recharging: hung within the last 24 hours. */
+  /** Recharging: hung, and its readyAt is still ahead. */
   hungToday: boolean;
   /** When a recharging ornament can hang again; null when ready. */
   readyAt: Date | null;
