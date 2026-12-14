@@ -16,8 +16,12 @@ const OLD_RULES = [
 
 const { env, getRankingRules, updateRankingRules, getTasks, index } = vi.hoisted(() => {
   const getRankingRules = vi.fn(async () => [] as string[]);
-  const updateRankingRules = vi.fn(async () => ({ taskUid: 99 }));
-  const getTasks = vi.fn(async () => ({ results: [] as { uid: number }[] }));
+  const updateRankingRules = vi.fn<(rules: string[]) => Promise<{ taskUid: number }>>(async () => ({
+    taskUid: 99,
+  }));
+  const getTasks = vi.fn<(query: unknown) => Promise<{ results: { uid: number }[] }>>(async () => ({
+    results: [],
+  }));
   return {
     env: {
       WEBHOOK_TOKEN: 'test-token',
@@ -90,7 +94,7 @@ describe('modelsRankingRules', () => {
 describe('articlesRankingRules', () => {
   it('applies a chosen sort before relevance', () => {
     // After the relevance rules (Meilisearch's default), "Newest" only broke ties between equally
-    // relevant articles and listed 2023 articles above this year's.
+    // relevant articles and listed 2023 articles above this year's. Decision: #12504.
     expect(articlesRankingRules[0]).toBe('sort');
   });
 });
