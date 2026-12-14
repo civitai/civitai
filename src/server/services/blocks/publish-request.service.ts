@@ -1835,6 +1835,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       } catch (err) {
         // A unique-slug violation (Prisma's P2002): another create took the slug first.
         if ((err as { code?: unknown } | null)?.code === 'P2002') {
+          // primary: the row that won the slug was written a moment ago; a replica may not have it.
           const holder = await dbWrite.appListing.findFirst({
             where: { slug },
             select: { userId: true },
