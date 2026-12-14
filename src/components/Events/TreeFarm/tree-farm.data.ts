@@ -29,6 +29,7 @@ import type {
   TreeFarmMyRanks,
 } from './tree-farm.types';
 import { TREE_FARM_EVENT } from './tree-farm.types';
+import { isLineTreeOwner } from './tree-farm.utils';
 import {
   goalPollMs,
   linePollMs,
@@ -254,11 +255,16 @@ export function useTreeFarmShipped() {
   const { hiddenImages } = useHiddenPreferencesContext();
   return {
     data: [
-      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }),
+      // Pushed trees come from the line, which never holds a private tree.
+      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }).map((tree) => ({
+        ...tree,
+        sponsor: null,
+      })),
       ...images.map((image) => ({
         id: image.id,
         url: image.url,
         number: numbers?.[image.id] ?? null,
+        sponsor: isLineTreeOwner(image.user.id) ? null : image.user,
       })),
     ].map((tree) => ({
       ...tree,
