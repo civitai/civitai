@@ -124,7 +124,11 @@ export const syncSongPlays = createManualHandler<Record<string, never>>({
             createdAt: new Date(Number(p.ts) * 1000),
           }));
           await ch.insert(config.clickhouse.metricEventsTable, rows);
-          if (teeMetricRows) teeMetricRows(rows);
+          try {
+            teeMetricRows?.(rows);
+          } catch (err) {
+            logger.error({ err }, 'sync-song-plays: secondary tee failed; primary insert stands');
+          }
         }
         logger.info({ from, to, inserted: plays.length }, 'sync-song-plays: copied new plays');
       }
