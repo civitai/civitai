@@ -1,71 +1,9 @@
-import type { Prisma, PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '@prisma/client';
 import type { SourceRepoReadClient } from '~/server/services/blocks/app-listing-source-repo.service';
 import type {
   IssueTrackerReadClient,
   IssueTrackerWriteClient,
 } from '~/server/services/blocks/app-listing-issue-tracker.service';
-
-/**
- * The pre-approval draft listing a FIRST approve of `slug` transitions in place and rates
- * from the request's manifest (`approveRequest`, 3b-transition). Owner-scoped: a draft
- * another user holds on the same slug is never adopted.
- */
-export function draftTransitionWhere(args: { slug: string; submittedByUserId: number }) {
-  return {
-    slug: args.slug,
-    kind: 'onsite',
-    appBlockId: null,
-    status: 'draft',
-    userId: args.submittedByUserId,
-  } satisfies Prisma.AppListingWhereInput;
-}
-
-/**
- * The request statuses whose UNKEYED first version (no AppBlock until approve) still has a
- * pre-approval draft to report on: pending, rejected (the draft stays for a resubmit) and
- * withdrawn (a withdraw keeps the draft).
- */
-export const FIRST_VERSION_DRAFT_STATUSES: ReadonlySet<string> = new Set([
-  'pending',
-  'rejected',
-  'withdrawn',
-]);
-
-/** Whether a publish-request row reads its first version's pre-approval draft. */
-export function readsFirstVersionDraft(row: {
-  status: string;
-  appBlock?: { id?: string | null } | null;
-}): boolean {
-  return !row.appBlock?.id && FIRST_VERSION_DRAFT_STATUSES.has(row.status);
-}
-
-/**
- * The caller's pre-approval drafts for `rows` that {@link readsFirstVersionDraft}, by slug, read
- * with {@link draftTransitionWhere} (the listing approve would transition). A row whose draft
- * is gone (purged, superseded by another user's claim, or already approved) has no entry.
- */
-export async function readFirstVersionDrafts<T extends { slug?: string | null }>(
-  db: Pick<PrismaClient, 'appListing'>,
-  {
-    userId,
-    rows,
-    select,
-  }: {
-    userId: number;
-    rows: readonly { slug: string; status: string; appBlock?: { id?: string | null } | null }[];
-    select: Prisma.AppListingSelect;
-  }
-): Promise<Map<string, T>> {
-  const slugs = [...new Set(rows.filter(readsFirstVersionDraft).map((r) => r.slug))];
-  const bySlug = new Map<string, T>();
-  if (!slugs.length) return bySlug;
-  const drafts = (await db.appListing.findMany({
-    where: { OR: slugs.map((slug) => draftTransitionWhere({ slug, submittedByUserId: userId })) },
-    select: { ...select, slug: true },
-  })) as unknown as T[];
-  for (const d of drafts) if (d.slug) bySlug.set(d.slug, d);
-  return bySlug;
-}
 
 /**
  * THE ONE create of an on-site pre-approval DRAFT store listing (the draft made at a first

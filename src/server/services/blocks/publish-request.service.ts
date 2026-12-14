@@ -40,7 +40,6 @@ import { sniffImageFormat } from '~/shared/utils/image-magic-bytes';
 import { reviewUserChipSelect } from '~/server/selectors/review-user-chip.selector';
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import type { Prisma, PrismaClient } from '@prisma/client';
-import { draftTransitionWhere } from '~/server/services/blocks/onsite-draft-listing';
 import type {
   PriorListing,
   PriorRuntime,
@@ -3370,9 +3369,20 @@ function manifestRatingOrDefault(manifest: unknown): string {
   return typeof rating === 'string' ? rating : 'g';
 }
 
-// Defined beside the draft create (no heavy imports there), so the owner's first-version draft
-// read (`readFirstVersionDrafts`) uses the same where without loading this module.
-export { draftTransitionWhere };
+/**
+ * The pre-approval draft listing a FIRST approve of `slug` transitions in place and rates
+ * from the request's manifest (`approveRequest`, 3b-transition). Owner-scoped: a draft
+ * another user holds on the same slug is never adopted.
+ */
+export function draftTransitionWhere(args: { slug: string; submittedByUserId: number }) {
+  return {
+    slug: args.slug,
+    kind: 'onsite',
+    appBlockId: null,
+    status: 'draft',
+    userId: args.submittedByUserId,
+  } satisfies Prisma.AppListingWhereInput;
+}
 
 /**
  * The reset-to-pending listing an approve of `appBlockId` restores to `approved` and rates

@@ -4778,9 +4778,10 @@ export const blocksRouter = router({
   /**
    * Developer-facing list: every publish request submitted by the current
    * viewer, plus every staff submit made on their behalf for an app they own
-   * (labelled by `staffSubmission`), newest first. The /apps/my-submissions page renders this.
-   * Returns the rejection reason inline so the dev sees mod feedback
-   * without a second round-trip.
+   * (labelled by `staffSubmission`), newest first. No in-repo client calls this procedure since
+   * /apps/my-submissions merged into the My apps list (it now redirects); the REST mirror
+   * `/api/v1/blocks/submissions` serves the list. Returns the rejection reason inline so the dev
+   * sees mod feedback without a second round-trip.
    */
   listMyPublishRequests: appDeveloperProcedure.use(enforceAppBlocksFlag).query(async ({ ctx }) => {
     if (!ctx.user) return [];
@@ -4934,20 +4935,30 @@ export const blocksRouter = router({
     };
     const listingByBlockId = new Map<string, ProjectedListing>();
 
-    // Pre-approval draft of an unkeyed pending, rejected or withdrawn first version (no
-    // AppBlock until approve), read with approveRequest's draftTransitionWhere so we flag the
-    // listing approve will transition, never another user's draft on a released slug. A
-    // withdrawn first version whose draft is gone reads as having no listing. Feeds `problems`
-    // ONLY: appListingId/listingStatus drive owner unpublish/republish, which a draft is not
+    // Pre-approval draft of an unkeyed pending/rejected first version (no AppBlock until
+    // approve). Uses approveRequest's draftTransitionWhere so we flag the listing approve
+    // will transition, never another user's draft on a released slug. Read only for
+    // pending/rejected rows (a withdrawn first version keeps its draft too; this read does not
+    // cover it). Feeds `problems` ONLY:
+    // appListingId/listingStatus drive owner unpublish/republish, which a draft is not
     // eligible for.
-    const { readFirstVersionDrafts, readsFirstVersionDraft } = await import(
-      '~/server/services/blocks/onsite-draft-listing'
-    );
-    const draftBySlug = await readFirstVersionDrafts<ProjectedListing>(dbRead, {
-      userId: ctx.user.id,
-      rows,
-      select: listingSelect,
-    });
+    const readsDraft = (r: RawRow) =>
+      !r.appBlock?.id && (r.status === 'pending' || r.status === 'rejected');
+    const draftSlugs = [...new Set(rows.filter(readsDraft).map((r: RawRow) => r.slug))];
+    const draftBySlug = new Map<string, ProjectedListing>();
+    if (draftSlugs.length) {
+      const { draftTransitionWhere } = await import(
+        '~/server/services/blocks/publish-request.service'
+      );
+      const userId = ctx.user.id;
+      const drafts = (await dbRead.appListing.findMany({
+        where: {
+          OR: draftSlugs.map((slug) => draftTransitionWhere({ slug, submittedByUserId: userId })),
+        },
+        select: listingSelect,
+      })) as ProjectedListing[];
+      for (const d of drafts) if (d.slug) draftBySlug.set(d.slug, d);
+    }
 
     if (appBlockIds.length) {
       const listings = (await dbRead.appListing.findMany({
@@ -5032,10 +5043,9 @@ export const blocksRouter = router({
       const pinnedCount = appBlockId ? pinnedCounts[appBlockId] ?? 0 : null;
       const listing = appBlockId ? listingByBlockId.get(appBlockId) : undefined;
       // The listing the completeness advisory describes: the keyed backing listing, or —
-      // for an unkeyed pending/rejected/withdrawn first version — its pre-approval draft (see
-      // the `draftBySlug` note above).
-      const problemsListing =
-        listing ?? (readsFirstVersionDraft(r) ? draftBySlug.get(r.slug) : undefined);
+      // for an unkeyed pending/rejected first version — its pre-approval draft (see the
+      // `draftBySlug` note above).
+      const problemsListing = listing ?? (readsDraft(r) ? draftBySlug.get(r.slug) : undefined);
       return {
         ...rest,
         // 🔴 The author's own view: a review boot check is reduced to a fixed reason, never the
@@ -5053,8 +5063,7 @@ export const blocksRouter = router({
         // Advisory listing-completeness problems (missing assets + empty key
         // fields) — the same `computeListingProblems` /apps/mine runs over the same
         // listing. Empty only when there is no listing row at all (a legacy pending
-        // request from before draft-at-submit, a draft create that failed, or a withdrawn
-        // first version whose draft is gone).
+        // request from before draft-at-submit, or a draft create that failed).
         problems: problemsListing
           ? computeListingProblems(
               listingProblemInput(problemsListing, {
