@@ -917,6 +917,10 @@ export const serverSchema = z
     MEILI_RESOURCE_SELECT_TIMEOUT_MS: z.coerce.number().int().min(1).optional().default(10_000),
     PODNAME: z.string().optional(),
     INTEGRATION_TOKEN: z.string().optional(),
+    // CivBot's OAuth client at the auth hub, whose tokens the chat in the help menu runs on.
+    CIVBOT_OAUTH_CLIENT_ID: z.string().optional(),
+    // Development only: answered in place of a minted CivBot token (civbot-token.ts).
+    CIVBOT_DEV_TOKEN: z.string().optional(),
     NEWSLETTER_ID: z.string().optional(),
     NEWSLETTER_KEY: z.string().optional(),
     BUZZ_ENDPOINT: isProd ? z.url() : z.url().optional(),

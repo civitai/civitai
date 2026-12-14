@@ -10,15 +10,14 @@ import { makeTrpcProxy } from '../../../test/trpcProxyStub';
  * Every negative read is preceded by an awaited marker: `renderWithProviders` does not commit
  * synchronously, so an absence read straight after it passes because nothing has rendered yet.
  *
- * `AssistantChat` is a marker element (the real one renders an iframe from env-configured
- * origins). `IsClient` reads a context the harness has no provider for.
+ * `AssistantChat` is a marker element (the real one starts a chat against the orchestrator). `IsClient` reads a context the harness has no provider for.
  */
 const { mocks } = vi.hoisted(() => ({
   mocks: {
     trigger: vi.fn(),
     currentUser: { value: null as { id: number } | null },
     areaEnabled: { value: true },
-    assistant: { value: null as { personality: string; uuid: string } | null },
+    assistant: { value: null as { personality: string } | null },
   },
 }));
 
@@ -31,6 +30,7 @@ vi.mock('~/components/IsClient/IsClient', () => ({
 vi.mock('~/components/Assistant/AssistantChat', () => ({
   AssistantChat: () => <div data-testid="assistant-chat">chat</div>,
 }));
+vi.mock('~/components/Assistant/SiteAssistantTools', () => ({ SiteAssistantTools: () => null }));
 vi.mock('~/components/Feedback/FeedbackDrawer', () => ({
   default: () => <div data-testid="feedback-drawer">drawer</div>,
 }));
@@ -81,7 +81,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.currentUser.value = { id: 1 };
   mocks.areaEnabled.value = true;
-  mocks.assistant.value = { personality: 'civbot', uuid: 'uuid-1' };
+  mocks.assistant.value = { personality: 'civbot' };
   useAssistantPanelStore.setState({ opened: false });
 });
 

@@ -2,6 +2,7 @@ import { Button } from '@mantine/core';
 import { IconBug, IconCat, IconHelp, IconMessageChatbot, IconX } from '@tabler/icons-react';
 import { useState } from 'react';
 import { AssistantChat } from '~/components/Assistant/AssistantChat';
+import { SiteAssistantTools } from '~/components/Assistant/SiteAssistantTools';
 import { useAssistantAvailable } from '~/components/Assistant/useAssistantAvailable';
 import { IsClient } from '~/components/IsClient/IsClient';
 import { Menu } from '~/components/MantineOverlays';
@@ -9,8 +10,8 @@ import { useAssistantItem, useReportBugItem } from '~/components/Support/useSupp
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useAssistantPanelStore } from '~/store/assistant-panel.store';
 
-const WIDTH = 320;
-const HEIGHT = 500;
+const WIDTH = 400;
+const HEIGHT = 600;
 
 /**
  * The floating button in the footer's corner cluster. It opens a menu with CivBot (when the
@@ -36,6 +37,7 @@ export function FloatingHelpMenu() {
 
   return (
     <IsClient>
+      {assistant && <SiteAssistantTools />}
       {chatOpen && assistant && (
         <div className="absolute bottom-full right-0 mb-1">
           <AssistantChat width={WIDTH} height={HEIGHT} />
