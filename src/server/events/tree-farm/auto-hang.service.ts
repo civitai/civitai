@@ -1,9 +1,9 @@
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { Tracker } from '~/server/clickhouse/tracker';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { hiddenOrnamentIds } from '~/server/events/tree-farm/boards.service';
-import { treeImagePasses } from '~/server/events/tree-farm/line.service';
+import { treeImagePasses, treeNumberSql } from '~/server/events/tree-farm/line.service';
 import {
   AUTO_HUNG_KEY,
   ornamentOnImageSql,
@@ -194,6 +194,48 @@ export async function getMyAutoHangOptOuts(userId: number) {
     WHERE uc."userId" = ${userId} AND uc.data ->> ${AUTO_HANG_OPT_OUT_KEY} = 'false'
   `;
   return new Set(rows.map((r) => r.cosmeticId));
+}
+
+/** Most rows the hung-today list reads; Civchan hangs well under this per player per day. */
+export const CIVCHAN_HANGS_LIST_MAX = 300;
+
+export type CivchanHang = {
+  placementId: number;
+  cosmeticId: number;
+  imageId: number;
+  imageUrl: string | null;
+  treeNumber: number | null;
+  removed: boolean;
+};
+
+/**
+ * Where Civchan hung the viewer's ornaments today, newest first: exactly the rows `hungToday` counts,
+ * so the list never disagrees with "I hung N". A hang taken off its tree since still used the day,
+ * so it is listed with `removed`.
+ */
+export async function getMyCivchanHangsToday(userId: number): Promise<CivchanHang[]> {
+  return dbRead.$queryRaw<CivchanHang[]>`
+    WITH h AS (
+      SELECT p.id, p."targetId", p."createdAt", p.status, (p.data ->> 'cosmeticId')::int AS "cosmeticId"
+      FROM "Placement" p
+      WHERE p."placerId" = ${userId} AND p.free = true AND p."createdAt" >= ${utcDayStartSql}
+        AND p.data ->> 'event' = ${EVENT} AND p.data ->> ${AUTO_HUNG_KEY} = 'true'
+      ORDER BY p."createdAt" DESC, p.id DESC
+      LIMIT ${CIVCHAN_HANGS_LIST_MAX}
+    ),
+    -- Numbered once per tree, not per hang: treeNumberSql counts the event's trees each time.
+    n AS (
+      SELECT t."imageId", ${treeNumberSql()} AS number FROM "EventTree" t
+      WHERE t.event = ${EVENT} AND t."imageId" IN (SELECT DISTINCT "targetId" FROM h)
+    )
+    SELECT h.id AS "placementId", h."cosmeticId", h."targetId" AS "imageId", i.url AS "imageUrl",
+      n.number AS "treeNumber", h.status <> 'approved' AS removed
+    FROM h
+    -- A tree is PG (treeImagePasses); one rated anything else since keeps its row but not its picture.
+    LEFT JOIN "Image" i ON i.id = h."targetId" AND i."nsfwLevel" = 1
+    LEFT JOIN n ON n."imageId" = h."targetId"
+    ORDER BY h."createdAt" DESC, h.id DESC
+  `;
 }
 
 /**

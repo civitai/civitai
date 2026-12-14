@@ -2,7 +2,8 @@ import { Switch, Text } from '@mantine/core';
 import clsx from 'clsx';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import styles from './TreeFarm.module.scss';
-import type { TreeFarmAutoHang } from './tree-farm.types';
+import { TreeFarmCivchanHangs } from './TreeFarmCivchanHangs';
+import type { TreeFarmAutoHang, TreeFarmMyOrnament } from './tree-farm.types';
 import { TREE_FARM_ART } from './tree-farm.types';
 
 type CivchanState = 'offMany' | 'offMember' | 'on' | 'ineligible';
@@ -24,6 +25,9 @@ export function civchanHangTotal(a: TreeFarmAutoHang) {
   return Math.max(a.hungByCivchanToday, a.ornaments - a.optedOut.length);
 }
 
+const hungLine = (a: TreeFarmAutoHang) =>
+  `I hung ${a.hungByCivchanToday} of your ${civchanHangTotal(a)} today.`;
+
 const LINES: Record<CivchanState, string> = {
   offMany: "Hey, you've got a lot of ornaments. Would you like me to help you hang them?",
   offMember: 'Want me to hang your ornaments for you each day?',
@@ -34,10 +38,13 @@ const LINES: Record<CivchanState, string> = {
 /** The strip under "Your ornaments" where Civchan offers to hang. */
 export function TreeFarmCivchanSlice({
   autoHang,
+  ornaments,
   pending,
   onChange,
 }: {
   autoHang: TreeFarmAutoHang;
+  /** The viewer's ornaments, for the art in the list of where she hung them. */
+  ornaments: TreeFarmMyOrnament[];
   pending: boolean;
   onChange: (on: boolean) => void;
 }) {
@@ -61,11 +68,14 @@ export function TreeFarmCivchanSlice({
           <Text size="sm" fw={600}>
             {LINES[state]}
           </Text>
-          {state === 'on' && (
-            <Text size="xs" className="text-white/70" data-testid="civchan-hung-today">
-              I hung {autoHang.hungByCivchanToday} of your {civchanHangTotal(autoHang)} today.
-            </Text>
-          )}
+          {state === 'on' &&
+            (autoHang.hungByCivchanToday > 0 ? (
+              <TreeFarmCivchanHangs label={hungLine(autoHang)} ornaments={ornaments} />
+            ) : (
+              <Text size="xs" className="text-white/70" data-testid="civchan-hung-today">
+                {hungLine(autoHang)}
+              </Text>
+            ))}
         </div>
         <Switch
           aria-label="Civchan hangs my ornaments"

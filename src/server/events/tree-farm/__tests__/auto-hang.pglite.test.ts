@@ -41,6 +41,7 @@ const {
   autoHangOnSql,
   autoHangsPerHourKey,
   getMyAutoHangOptOuts,
+  getMyCivchanHangsToday,
   getMyTreeFarmWithAutoHang,
   runAutoHangTick,
   setAutoHang,
@@ -696,5 +697,38 @@ describe('the switches', () => {
       `SELECT ${autoHangOnSql().sql} AS on FROM "User" u WHERE u.id = 1`
     );
     expect(on).toBe(true);
+  });
+});
+
+describe('the hung-today list', () => {
+  it('lists exactly the hangs "I hung N" counts, a removed one marked, nobody else\'s', async () => {
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1, maxPerTick: 1000 });
+    await player(1, range(11));
+    await player(2, range(11));
+    const tree = await lineTree(1);
+    for (let i = 0; i < 3; i++) {
+      await at(T0.getTime() + i * MINUTE);
+      await tick();
+    }
+    const [gone] = await rows<{ cosmeticId: number }>(
+      `UPDATE "Placement" SET status = 'removed', "removedBy" = 'owner'
+       WHERE id = (SELECT min(id) FROM "Placement" WHERE "placerId" = 1 AND data ->> 'autoHung' = 'true')
+       RETURNING (data ->> 'cosmeticId')::int AS "cosmeticId"`
+    );
+    // A hang she did not make is not hers to list.
+    await h.pg
+      .exec(`INSERT INTO "Placement" (surface, "targetType", "targetId", "ownerId", "placerId", status, amount, free, data)
+      VALUES ('sticker', 'image', ${tree}, 0, 1, 'approved', 0, true,
+        jsonb_build_object('event', '${EVENT}', 'cosmeticId', ${ORNAMENT_BASE}, 'x', 0.5, 'y', 0.5))`);
+
+    const list = await getMyCivchanHangsToday(1);
+    const { hungByCivchanToday } = (await getMyTreeFarmWithAutoHang(1, true, isMember)).autoHang!;
+    expect(hungByCivchanToday).toBeGreaterThan(1);
+    expect(list).toHaveLength(hungByCivchanToday);
+    expect(list.filter((hang) => hang.removed).map((hang) => hang.cosmeticId)).toEqual([
+      gone.cosmeticId,
+    ]);
+    expect(new Set(list.map((hang) => hang.imageId))).toEqual(new Set([tree]));
+    expect(list.every((hang) => typeof hang.treeNumber === 'number')).toBe(true);
   });
 });
