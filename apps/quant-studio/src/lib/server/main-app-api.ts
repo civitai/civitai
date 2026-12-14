@@ -69,13 +69,19 @@ export async function shareQuant(token: string, workflowId: string): Promise<Sha
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ workflowId }),
   });
-  const body = (await res.json().catch(() => null)) as { id?: number; error?: string } | null;
+  const body = (await res.json().catch(() => null)) as {
+    id?: number;
+    error?: string;
+    message?: string;
+  } | null;
   if (res.ok && typeof body?.id === 'number') return { ok: true, id: body.id };
-  if (res.status === 404 && !body?.error)
+  // The main app's service refusals (a TRPCError through handleEndpointError) carry only `message`.
+  const refusal = body?.error ?? body?.message;
+  if (res.status === 404 && !refusal)
     return { ok: false, status: 404, error: "Sharing isn't available yet." };
   return {
     ok: false,
     status: res.status,
-    error: body?.error ?? 'Sharing failed. Try again later.',
+    error: refusal ?? 'Sharing failed. Try again later.',
   };
 }
