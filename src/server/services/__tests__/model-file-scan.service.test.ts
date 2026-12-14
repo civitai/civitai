@@ -1772,6 +1772,17 @@ describe('model-file-scan.service', () => {
               ]);
             });
 
+            it('leaves the verdict written when the report cannot be filed', async () => {
+              mockDbWrite.report.create.mockRejectedValue(new Error('report down'));
+
+              await expect(
+                scanned(OVER_SIZE, SKIPPED_GGUF, ScanResultCode.Pending, { hash: HASH })
+              ).resolves.not.toThrow();
+
+              expect(filed()).toHaveLength(1);
+              expect(settled()).toEqual(cleared());
+            });
+
             it.each([
               ['a GGUF under a .gguf name', SKIPPED_GGUF, 'a.gguf', ScanResultCode.Pending],
               ['a safetensors file', SKIPPED_SAFETENSORS, 'a.safetensors', ScanResultCode.Pending],
@@ -3143,6 +3154,26 @@ describe('model-file-scan.service', () => {
 
     it('clears the stored scan of a file skipped only for its size', () => {
       expect(storedScanClearedPastSizeLimit(stored(clam(), pickle()))).toBe(true);
+    });
+
+    const gguf = () => pickle({ output: null, status: 'skippedGguf', skipReason: 'gguf-magic' });
+    const hash = (sha256: string) => ({
+      $type: 'modelHash',
+      status: 'succeeded',
+      output: { sha256 },
+    });
+
+    it('clears the stored scan of a hashed GGUF skipped only for its size', () => {
+      expect(storedScanClearedPastSizeLimit(stored(clam(), gguf(), hash(SHA256_FIXTURE)))).toBe(
+        true
+      );
+    });
+
+    it.each([
+      ['no hash step', stored(clam(), gguf())],
+      ['an empty sha256', stored(clam(), gguf(), hash(''))],
+    ])('does not clear a stored GGUF with %s', (_, raw) => {
+      expect(storedScanClearedPastSizeLimit(raw)).toBe(false);
     });
 
     it.each([
