@@ -160,7 +160,7 @@ beforeEach(async () => {
 });
 
 describe('rescan-judge-collection-images: dry run', () => {
-  it('is the default: counts, wide markers and scanner-tag checks, and writes nothing', async () => {
+  it('is the default: counts and scanner-tag checks, and writes nothing', async () => {
     const before = await snapshot();
 
     const { statusCode, body } = await call({});
@@ -172,8 +172,6 @@ describe('rescan-judge-collection-images: dry run', () => {
       heldForReview: 0,
       floorMigrationApplied: true,
       excludedWithScanWorkflow: { total: 0, pendingManual: 0 },
-      // 106 and 107 carry the same markers in a collection without the flag.
-      wide: { scannedNoJobs: 2, pendingManual: 2 },
       controls: { inScopeWithScannerTags: 0, outOfScopeScannedWithoutScannerTags: 0 },
     });
     expect(await snapshot()).toEqual(before);
@@ -200,6 +198,33 @@ describe('rescan-judge-collection-images: dry run', () => {
 
     // 103 is held but out of scope.
     expect(body.heldForReview).toBe(1);
+  });
+
+  // A read of every image per call timed out on production. Whoever folds the flag check back into
+  // these reads: the write still checks it per row, which is cheap there because it goes by image id.
+  it('reads images only by the posts of judge-rated collections, never through the flag', async () => {
+    await call({ ids: '101' });
+    await call({ dryRun: 'false' });
+
+    const reads = dbMock.dbRead.$queryRaw.mock.calls.map(
+      ([strings, ...values]) => Prisma.sql(strings as TemplateStringsArray, ...values).text
+    );
+    const imageReads = reads.filter((sql) => sql.includes('FROM "Image"'));
+    expect(imageReads.length).toBeGreaterThanOrEqual(6);
+    expect(
+      imageReads.filter(
+        (sql) => sql.includes('judgesApplyBrowsingLevel') || !sql.includes('i."postId" = ANY(')
+      )
+    ).toEqual([]);
+  });
+
+  it('finds nothing when no collection has the flag', async () => {
+    await db.exec(`UPDATE "Collection" SET metadata = '{}'`);
+
+    const { body } = await call({});
+
+    expect(body.cohorts).toEqual({ scannedNoJobs: 0, pendingManual: 0, outOfRetries: 0 });
+    expect((await call({ dryRun: 'false' })).body).toMatchObject({ queued: 0, markedError: 0 });
   });
 
   it('refuses to write from a GET', async () => {
@@ -253,7 +278,6 @@ describe('rescan-judge-collection-images: a run', () => {
       inScopeWithScannerTags: 0,
       outOfScopeScannedWithoutScannerTags: 0,
     });
-    expect(dry.wide).toMatchObject({ scannedNoJobs: 2 });
     const { body } = await call({ dryRun: 'false' });
 
     expect(body).toMatchObject({ queued: 2, markedError: 0 });
