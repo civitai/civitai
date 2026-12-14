@@ -330,7 +330,7 @@ const tick = (deps?: Parameters<typeof runAutoHangTick>[0]) =>
   runAutoHangTick({ onHung: vi.fn(), isMember, ...deps });
 
 describe('Civchan over many ticks', () => {
-  it('keeps the hourly cap, spreads hangs evenly, and fills a tree on her own', async () => {
+  it('keeps the hourly cap, spreads hangs evenly over players and trees', async () => {
     // 5 players x 8 due ornaments: 11 owned (eligible without membership), 3 opted out.
     for (const id of range(5, 1)) {
       await player(id, range(11));
@@ -360,9 +360,12 @@ describe('Civchan over many ticks', () => {
     // Round robin: no player ever more than one hang ahead of another.
     const perUser = range(5, 1).map((id) => hangs.filter((p) => p.placerId === id).length);
     expect(Math.max(...perUser) - Math.min(...perUser)).toBeLessThanOrEqual(1);
-    // The fullest-first tree reached 20 from bot hangs alone.
-    expect(await onTree(trees[0])).toBe(20);
-    expect(hangs.filter((p) => p.targetId === trees[0])).toHaveLength(20);
+    // Every player is spread over all three trees before any tree takes a second of theirs.
+    for (const id of range(5, 1)) {
+      const on = hangs.filter((p) => p.placerId === id).map((p) => p.targetId);
+      expect(new Set(on.slice(0, 3)).size).toBe(Math.min(on.length, 3));
+    }
+    expect(new Set(hangs.map((p) => p.targetId))).toEqual(new Set(trees));
   });
 
   it('grows the budget with the players opted in', async () => {
@@ -566,6 +569,38 @@ describe('tree choice', () => {
     await tick();
     expect(await placed()).toEqual([mid, high]);
     expect(await onTree(low)).toBe(2);
+  });
+
+  // Justin chose spreading over stacking (hq:civchan_spread_one_paa5): a player with few ornaments
+  // helps more trees ship. Stacking fills trees faster; do not restore it without asking him.
+  it("spreads one player's ornaments over trees without theirs, then stacks once every tree has one", async () => {
+    await player(1, range(11));
+    const [low, mid, high] = [await lineTree(1, 5), await lineTree(2, 10), await lineTree(3, 5)];
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1 });
+
+    for (let i = 0; i < 4; i++) {
+      await at(T0.getTime() + i * MINUTE);
+      await tick();
+    }
+
+    // Her tree (fullest, mid) first, then the nearest without theirs (higher on a tie), then the last.
+    // With one on every tree she stays on her own tree, as before.
+    expect(await placed()).toEqual([mid, high, low, mid]);
+  });
+
+  it('spreads past a tree the player hung on themself, not only her hangs', async () => {
+    await player(1, range(11));
+    const [a, b] = [await lineTree(1, 10), await lineTree(2, 5)];
+    await h.pg.exec(
+      `INSERT INTO "Placement" (surface, "targetType", "targetId", "ownerId", "placerId", status, amount, free, data)
+       VALUES ('sticker', 'image', ${a}, 0, 1, 'approved', 0, true,
+         '{"event": "${EVENT}", "cosmeticId": ${ORNAMENT_BASE + 10}}')`
+    );
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1 });
+
+    await tick();
+
+    expect(await placed()).toEqual([b]);
   });
 
   it('re-reads after a full refusal and hangs on the next tree in the same tick, losing no hang', async () => {
