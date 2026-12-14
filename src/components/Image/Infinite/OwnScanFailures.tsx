@@ -1,5 +1,6 @@
 import { Alert, Button, Group, Text } from '@mantine/core';
 import { IconAlertTriangle } from '@tabler/icons-react';
+import clsx from 'clsx';
 import { useEffect, useState } from 'react';
 import { NextLink } from '~/components/NextLink/NextLink';
 import type { ScanFailureKind } from '~/server/common/image-visibility';
@@ -33,14 +34,24 @@ type ScanFailedImage = {
 export const isOwnScanFailure = (image: ScanFailedImage, viewerId: number | undefined) =>
   image.ingestion === ImageIngestionStatus.Error && viewerId === image.user.id;
 
-export function ScanFailedAlert({ image }: { image: ScanFailedImage }) {
+export function ScanFailedAlert({
+  image,
+  placement = 'bottom',
+}: {
+  image: ScanFailedImage;
+  /** `top` on a song card, whose play button and duration sit along the bottom. */
+  placement?: 'top' | 'bottom';
+}) {
   return (
     // Under the card's z-[4] corner controls, so its status icons and menus stay in view.
     <Alert
       color="red"
       variant="filled"
       radius={0}
-      className="absolute bottom-0 left-0 z-[3] max-h-[50%] w-full overflow-hidden p-2"
+      className={clsx(
+        'absolute left-0 z-[3] max-h-[50%] w-full overflow-hidden p-2',
+        placement === 'top' ? 'top-0' : 'bottom-0'
+      )}
       classNames={{ body: 'gap-1' }}
       title={
         <div className="flex items-center gap-1">

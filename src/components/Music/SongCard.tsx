@@ -102,7 +102,7 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
             className="rounded-full bg-black/60 hover:bg-black/70 [&_svg]:size-4"
           />
         </div>
-        {scanFailed && <ScanFailedAlert image={data} />}
+        {scanFailed && <ScanFailedAlert image={data} placement="top" />}
       </div>
       <div className="flex shrink-0 flex-col gap-1.5 p-3">
         <RoutedDialogLink

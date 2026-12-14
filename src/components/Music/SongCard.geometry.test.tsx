@@ -265,6 +265,16 @@ describe('a song whose scan failed', () => {
       expect(document.body.textContent).toContain("can't be scanned. Only you can see it.")
     );
     expect(openPost()?.textContent).toBe('Open post to delete it');
+    // Anchored to the top, so the play button and the duration along the bottom stay clear.
+    const notice = openPost()!.closest('[role="alert"]')!.getBoundingClientRect();
+    const play = document
+      .querySelector('button[aria-label="Play Midnight Arcade"]')!
+      .getBoundingClientRect();
+    const duration = [...document.querySelectorAll('span')]
+      .find((el) => el.textContent === '3:05')!
+      .getBoundingClientRect();
+    expect(notice.bottom).toBeLessThanOrEqual(play.top);
+    expect(notice.bottom).toBeLessThanOrEqual(duration.top);
   });
 
   test('says nothing to anyone else', async () => {
