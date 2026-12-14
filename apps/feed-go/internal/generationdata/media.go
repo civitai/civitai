@@ -74,8 +74,8 @@ func withoutMediaReferences(meta superjson.Object) superjson.Object {
 
 // stripEntries is stripEntries (image-media-visibility.ts:344): each entry stripped under its own key,
 // the REMOVED ones dropped. Every object here comes from parseJS or parseMeta, already in that order
-// once the meta is ordered, so jsKeys changes nothing today; it keeps the function Object.fromEntries'
-// for any input.
+// once the meta is ordered, so jsKeys changes nothing today and no test pins it (removing it is an
+// equivalent mutant); it keeps the function Object.fromEntries' for any input.
 func stripEntries(o superjson.Object) superjson.Object {
 	out := make(superjson.Object, 0, len(o))
 	for _, f := range o {
@@ -87,7 +87,7 @@ func stripEntries(o superjson.Object) superjson.Object {
 }
 
 // strip is strip (image-media-visibility.ts:330): keep false for REMOVED. A media reference or a
-// workflow graph is removed; an array keeps its items stripped under the key ” (so only a bare link is
+// workflow graph is removed; an array keeps its items stripped under the empty key "" (so only a bare link is
 // removed from it), dropping the removed ones; an object holding a `url` entry (any case) that is a media
 // reference is removed whole, else rebuilt from its stripped entries; anything else is kept as it is.
 func strip(v any, key string) (any, bool) {
