@@ -77,6 +77,9 @@ vi.mock('~/server/events', () => ({
 }));
 vi.mock('~/utils/logging', () => ({ createLogger: vi.fn(() => vi.fn()) }));
 
+const actual = await vi.importActual<typeof GenerativeContent>(
+  '~/server/games/daily-challenge/generative-content'
+);
 const {
   reviewEntries,
   settlePendingReview,
@@ -89,6 +92,8 @@ const entry = (imageId: number) => ({
   userId: imageId * 10,
   username: `user${imageId}`,
   url: `uuid-${imageId}`,
+  width: 1024,
+  height: 1024,
   nsfwLevel: 1,
 });
 const review = { score: { theme: 8 }, summary: 's', comment: 'nice', reaction: 'Like' };
@@ -281,6 +286,46 @@ describe('reviewEntries — an entrant who blocked the judge', () => {
     );
     expect(dropped()).toHaveLength(1);
     expect(dropped()[0][0]).toEqual(expect.objectContaining({ imageIds: [7] }));
+  });
+});
+
+describe('reviewEntries — the image each model is sent, and who scored', () => {
+  const { DEFAULT_REVIEW_MODEL, REVIEW_FALLBACK_MODEL } = actual;
+  const scoredBy = () =>
+    loggingMock.logToAxiom.mock.calls
+      .map(([event]) => event as { type?: string })
+      .filter((event) => event.type === 'daily-challenge-review-model');
+  const sent = () =>
+    mockGenerateReview.mock.calls.map(([input]) => [input.model, input.imageUrl as string]);
+
+  it('sends the hosted model a smaller square image and its fallback 1200, and logs the fallback', async () => {
+    tick({ sampled: [entry(7)] });
+    mockGenerateReview.mockImplementation(async ({ model }: { model?: string }) => {
+      if (!model) throw new Error('hosted model failed');
+      return { ...review, model };
+    });
+
+    await reviewEntries();
+
+    expect(sent()).toEqual([
+      [undefined, expect.stringContaining('/width=800/')],
+      [REVIEW_FALLBACK_MODEL, expect.stringContaining('/width=1200/')],
+    ]);
+    expect(scoredBy()).toEqual([
+      expect.objectContaining({ challengeId: 1, imageId: 7, model: REVIEW_FALLBACK_MODEL }),
+    ]);
+  });
+
+  it('logs the hosted model when it scored', async () => {
+    tick({ sampled: [entry(7)] });
+    mockGenerateReview.mockResolvedValue({ ...review, model: DEFAULT_REVIEW_MODEL });
+
+    await reviewEntries();
+
+    expect(sent()).toEqual([[undefined, expect.stringContaining('/width=800/')]]);
+    expect(scoredBy()).toEqual([
+      expect.objectContaining({ imageId: 7, model: DEFAULT_REVIEW_MODEL }),
+    ]);
   });
 });
 

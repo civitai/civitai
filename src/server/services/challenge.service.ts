@@ -202,11 +202,13 @@ import {
   parseJudgeScore,
 } from '~/server/games/daily-challenge/daily-challenge.utils';
 import {
+  DEFAULT_REVIEW_MODEL,
   generateArticle,
   generateResourceConcept,
   generateReview,
   generateThemeElements,
   generateWinners,
+  judgeImageUrl,
 } from '~/server/games/daily-challenge/generative-content';
 import { reviewTemplateSchema } from '~/server/games/daily-challenge/template-engine';
 import {
@@ -243,7 +245,6 @@ import {
 export { voidChallenge };
 import { sendChallengeResultsNotification } from '~/server/services/challenge-engagement.service';
 import { withRetries } from '~/utils/errorHandling';
-import { getEdgeUrl } from '~/client-utils/edge-url';
 import type { AIModel } from '~/server/services/ai/openrouter';
 import { createLogger } from '~/utils/logging';
 import { isDefined } from '~/utils/type-guards';
@@ -4092,12 +4093,10 @@ export async function playgroundReviewImage(
   // Resolve imageId to an image URL
   const image = await dbRead.image.findUnique({
     where: { id: input.imageId },
-    select: { url: true, user: { select: { username: true } } },
+    select: { url: true, width: true, height: true, user: { select: { username: true } } },
   });
   if (!image) throw new TRPCError({ code: 'NOT_FOUND', message: 'Image not found' });
   await assertMayLoosenImages([input.imageId], { csamReview: input.csamReview });
-
-  const imageUrl = getEdgeUrl(image.url, { width: 1200, name: 'image', optimized: true });
 
   const categories = input.judgingCategories?.length
     ? (await resolveJudgingCategories(input.judgingCategories)).map((c) => ({
@@ -4111,7 +4110,7 @@ export async function playgroundReviewImage(
     theme: input.theme,
     themeElements: input.themeElements,
     creator: input.creator ?? image.user?.username ?? 'Unknown',
-    imageUrl,
+    imageUrl: judgeImageUrl(image, input.aiModel || DEFAULT_REVIEW_MODEL, { optimized: true }),
     config: judgingConfig,
     categories,
     nsfw: input.nsfw,

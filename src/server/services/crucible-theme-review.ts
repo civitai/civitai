@@ -1,12 +1,13 @@
 import { Prisma } from '@prisma/client';
-import { getEdgeUrl } from '~/client-utils/edge-url';
 import { constants } from '~/server/common/constants';
 import { dbRead } from '~/server/db/client';
 import { getJudgingConfig } from '~/server/games/daily-challenge/daily-challenge.utils';
 import { THEME_DISQUALIFY_THRESHOLD } from '~/server/games/daily-challenge/daily-challenge-scoring';
 import {
+  DEFAULT_REVIEW_MODEL,
   estimateBuzzCost,
   generateReview,
+  judgeImageUrl,
   REVIEW_FALLBACK_MODEL,
 } from '~/server/games/daily-challenge/generative-content';
 import { logToAxiom } from '~/server/logging/client';
@@ -52,6 +53,8 @@ export type ThemeReviewEntry = {
   crucibleNsfwLevel: number;
   imageId: number;
   url: string;
+  width: number | null;
+  height: number | null;
   startingImageMode: string | null;
 };
 
@@ -60,7 +63,7 @@ export const getThemeReviewEntries = (crucibleIds: number[]) =>
   dbRead.$queryRaw<ThemeReviewEntry[]>`
     SELECT ce.id AS "entryId", c.id AS "crucibleId", ce."userId", c."userId" AS "ownerId",
       c.name AS "crucibleName",
-      c."nsfwLevel" AS "crucibleNsfwLevel", i.id AS "imageId", i.url,
+      c."nsfwLevel" AS "crucibleNsfwLevel", i.id AS "imageId", i.url, i.width, i.height,
       c."startingImageMode"
     FROM "Crucible" c
     JOIN "CrucibleEntry" ce ON ce."crucibleId" = c.id
@@ -147,7 +150,7 @@ async function review(
     generateReview({
       theme: config.theme,
       themeElements: config.themeElements,
-      imageUrl: getEdgeUrl(entry.url, { width: 1200, name: 'image' }),
+      imageUrl: judgeImageUrl(entry, model ?? DEFAULT_REVIEW_MODEL),
       config: judging,
       nsfw: !getIsSafeBrowsingLevel(entry.crucibleNsfwLevel),
       model,
