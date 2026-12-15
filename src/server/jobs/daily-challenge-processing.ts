@@ -1289,7 +1289,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         challengeId: currentChallenge.challengeId,
         imageId: entry.imageId,
         model: review.model,
-        width: review.imageWidth,
+        payload: { width: review.imageWidth },
       });
       reviewsSucceeded++;
 

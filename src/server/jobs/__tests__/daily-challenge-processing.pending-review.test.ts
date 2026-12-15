@@ -316,7 +316,7 @@ describe('reviewEntries — the image each model is sent, and who scored', () =>
         challengeId: 1,
         imageId: 7,
         model: REVIEW_FALLBACK_MODEL,
-        width: 1200,
+        payload: { width: 1200 },
       }),
     ]);
   });
@@ -329,7 +329,7 @@ describe('reviewEntries — the image each model is sent, and who scored', () =>
 
     expect(sent()).toEqual([[undefined, expect.stringContaining('/width=800/')]]);
     expect(scoredBy()).toEqual([
-      expect.objectContaining({ imageId: 7, model: DEFAULT_REVIEW_MODEL, width: 800 }),
+      expect.objectContaining({ imageId: 7, model: DEFAULT_REVIEW_MODEL, payload: { width: 800 } }),
     ]);
   });
 
@@ -340,7 +340,7 @@ describe('reviewEntries — the image each model is sent, and who scored', () =>
     await reviewEntries();
 
     expect(scoredBy()).toEqual([
-      expect.objectContaining({ imageId: 7, model: DEFAULT_REVIEW_MODEL, width: 512 }),
+      expect.objectContaining({ imageId: 7, model: DEFAULT_REVIEW_MODEL, payload: { width: 512 } }),
     ]);
   });
 });
