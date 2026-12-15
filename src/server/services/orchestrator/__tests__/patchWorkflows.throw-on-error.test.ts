@@ -52,6 +52,17 @@ describe('patchWorkflows', () => {
     });
   });
 
+  it('resolves an applied patch when asked to throw on errors', async () => {
+    vi.mocked(clientPatchWorkflow).mockResolvedValue({
+      data: {},
+      error: undefined,
+      response: { ok: true, status: 200 },
+    } as never);
+    await expect(
+      patchWorkflows({ input, token: 't', throwOnError: true })
+    ).resolves.toBeUndefined();
+  });
+
   it('resolves a refused patch unseen by default, as its other callers expect', async () => {
     await expect(patchWorkflows({ input, token: 't' })).resolves.toBeUndefined();
   });
