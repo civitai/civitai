@@ -58,7 +58,9 @@ export function SpotlightLayout({
   const isCompact = useIsMobile({ type: 'media', breakpoint: 'md' });
   const reducedMotion = useReducedMotion();
   const [selected, setSelected] = useState(0);
-  const [paused, setPaused] = useState(false);
+  const [stopped, setStopped] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [room, setRoom] = useState({ fit: 0, tileWidth: 0 });
   const coverRef = useRef<HTMLDivElement>(null);
   const stageRef = useResizeObserver<HTMLElement>((entry) => {
@@ -70,7 +72,7 @@ export function SpotlightLayout({
   });
   const count = items.length;
 
-  const autoAdvance = !paused && !reducedMotion && count > 1;
+  const autoAdvance = !stopped && !hovered && !focused && !reducedMotion && count > 1;
   useEffect(() => {
     if (!autoAdvance) return;
     const timeout = setTimeout(
@@ -84,10 +86,9 @@ export function SpotlightLayout({
 
   const active = selected < count ? selected : 0;
   const card = items[active];
-  const pause = () => setPaused(true);
   // Choosing a card hands the stage to the visitor: it stops advancing on its own.
   const go = (index: number) => {
-    pause();
+    setStopped(true);
     setSelected(((index % count) + count) % count);
   };
   const colors = [...new Set(items.map((item) => item.color))];
@@ -116,9 +117,12 @@ export function SpotlightLayout({
       ref={stageRef}
       aria-label="Featured"
       aria-roledescription="carousel"
-      onPointerEnter={pause}
-      onTouchStart={pause}
-      onFocusCapture={pause}
+      onPointerEnter={(event) => event.pointerType === 'mouse' && setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+      }}
       className="relative isolate flex gap-8 overflow-hidden rounded-2xl border border-solid p-4 transition-colors duration-700 max-md:flex-col max-md:gap-3 max-md:rounded-[14px] max-md:p-3 min-[2200px]:gap-9 min-[2200px]:rounded-[18px] min-[2200px]:p-[18px]"
       style={{ borderColor: panelBorder(card.color) }}
     >

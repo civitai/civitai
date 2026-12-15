@@ -77,8 +77,9 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   strip with the counter and arrows takes their place.
 - Below `md` (phones and tablets) the Stage stacks: a 16:9 cover, the words, full-width buttons and
   the thumbnail strip.
-- On every screen the Stage advances every 6 s, stops for good at the first interaction (a touch,
-  hover, focus or a card chosen by hand), and never advances under `prefers-reduced-motion`.
+- On every screen the Stage advances every 6 s. It holds while a mouse is over it or focus is inside
+  it, stops for good once a card is chosen by hand (an arrow, tile or thumbnail), and never advances
+  under `prefers-reduced-motion`. Touching or scrolling over it does not stop it.
 - The first spotlight's `LandingSpotlight` table (rows featuring a model or song) is retired, and
   hand-applied migrations copied its rows into cards and then drop it. A row went live as a card only
   if it passed v1's checks on its model, version, article or song at the time, as cards do not
