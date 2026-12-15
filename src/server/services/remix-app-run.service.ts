@@ -674,7 +674,8 @@ async function bindRun(
     () => false
   );
   logSeal('bind-failed', 'error', { ...log, removed });
-  throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: REMIX_RUN_RESTART });
+  // Not a 5xx: the client sees a 5xx's message replaced, and the modal keys its new nonce on it.
+  throw new TRPCError({ code: 'CONFLICT', message: REMIX_RUN_RESTART });
 }
 
 /**

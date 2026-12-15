@@ -3890,7 +3890,7 @@ describe('sealed run details', () => {
         quote: 30,
         caller: caller(),
       })
-    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR', message: REMIX_RUN_RESTART });
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: REMIX_RUN_RESTART });
     const [removed] = h.workflows;
     expect(h.patchWorkflows).toHaveBeenCalledTimes(2);
     expect(h.getWorkflow).toHaveBeenCalledTimes(2);

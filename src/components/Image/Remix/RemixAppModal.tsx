@@ -599,7 +599,7 @@ function useLiveRemixDriver({
 
   const onError = (error: { message: string }) => {
     showErrorNotification({ title: `${app.name} failed`, error: new Error(error.message) });
-    // The run's step was removed and its id is spent: the next Run starts a new one.
+    // The run failed to start a step and its id is not reused: the next Run starts a new one.
     if (error.message === REMIX_RUN_RESTART) remixAgain();
   };
 

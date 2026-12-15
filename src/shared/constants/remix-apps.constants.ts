@@ -28,7 +28,7 @@ export const DEFAULT_ENGINE: RemixAppDefinition['engine'] = {
 
 export const TEAM_REMIX_SLUG = 'team-remix';
 
-/** A run whose step was removed after it failed to start: its id is spent, so the next try is a new run. */
+/** A run that failed to start a step: its id is not reused, so the next try is a new run. */
 export const REMIX_RUN_RESTART = "This remix couldn't start. Run it again.";
 
 /**
