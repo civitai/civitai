@@ -1,5 +1,9 @@
+import { MantineProvider } from '@mantine/core';
 import { useState } from 'react';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { CivitaiLinkProvider } from '~/components/CivitaiLink/CivitaiLinkProvider';
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
 import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
@@ -9,6 +13,8 @@ import { planModelsLandingSeed } from '~/components/Model/Landing/models-landing
 import { SignalProvider } from '~/components/Signals/SignalsProvider';
 import { AppProvider } from '~/providers/AppProvider';
 import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
+import { FixedFeatureFlagsProvider } from '~/providers/FeatureFlagsContext';
+import { IsClientProvider } from '~/providers/IsClientProvider';
 import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
@@ -104,50 +110,74 @@ function ServerSeed({ children }: { children: React.ReactNode }) {
     if (!plan) throw new Error('the plan must seed a bare /models');
     utils.model.getLanding.setData(plan.landing, { hot: HOT } as never);
     utils.landingSpotlight.getCards.setData(plan.spotlight, FEATURED);
+    if (plan.hiddenPreferences) utils.hiddenPreferences.getHidden.setData(undefined, {} as never);
     return null;
   });
   return <>{children}</>;
 }
 
-function renderLanding(seeded: boolean) {
-  const landing = <ModelsLanding feedLoaded seed={seeded ? { compact: false } : undefined} />;
-  return renderWithProviders(
+const FLAGS = { modelsLanding: true } as Partial<FeatureAccess>;
+
+/** The app's providers the landing reads, around it; `seed` as the page passes it. */
+function landingTree(seed: { compact: boolean } | undefined) {
+  return (
     <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
-      <AppProvider
-        seed={1}
-        canIndex={false}
-        domain="blue"
-        host="civitai.com"
-        serverDomains={
-          {
-            blue: { primary: 'civitai.com', aliases: [] },
-            red: { primary: 'civitai.red', aliases: [] },
-            green: { primary: 'civitai.green', aliases: [] },
-          } as never
-        }
-        availableOAuthProviders={[]}
-        verifiedBot={null}
-        isAuthed={false}
-        // Signed out: no settings snapshot, as `_app` passes for a signed-out render.
-        settings={undefined as never}
-        liveNow={false}
-      >
-        <SignalProvider>
-          <BrowserSettingsProvider>
-            <ContainerProvider containerName="main" style={{ width: 1400 }}>
-              <IntersectionObserverProvider>
-                <CivitaiLinkProvider>
-                  <HiddenPreferencesProvider>
-                    <ServerSeed>{landing}</ServerSeed>
-                  </HiddenPreferencesProvider>
-                </CivitaiLinkProvider>
-              </IntersectionObserverProvider>
-            </ContainerProvider>
-          </BrowserSettingsProvider>
-        </SignalProvider>
-      </AppProvider>
-    </ScriptedTrpcNetwork>,
-    { flags: { modelsLanding: true } as Partial<FeatureAccess> }
+      {/* Outermost, as `trpcState` is: the cache is full before anything below renders. */}
+      <ServerSeed>
+        <AppProvider
+          seed={1}
+          canIndex={false}
+          domain="blue"
+          host="civitai.com"
+          serverDomains={
+            {
+              blue: { primary: 'civitai.com', aliases: [] },
+              red: { primary: 'civitai.red', aliases: [] },
+              green: { primary: 'civitai.green', aliases: [] },
+            } as never
+          }
+          availableOAuthProviders={[]}
+          verifiedBot={null}
+          isAuthed={false}
+          // Signed out: no settings snapshot, as `_app` passes for a signed-out render.
+          settings={undefined as never}
+          liveNow={false}
+        >
+          <SignalProvider>
+            <BrowserSettingsProvider>
+              <ContainerProvider containerName="main" style={{ width: 1400 }}>
+                <IntersectionObserverProvider>
+                  <CivitaiLinkProvider>
+                    <HiddenPreferencesProvider>
+                      <ModelsLanding feedLoaded seed={seed} />
+                    </HiddenPreferencesProvider>
+                  </CivitaiLinkProvider>
+                </IntersectionObserverProvider>
+              </ContainerProvider>
+            </BrowserSettingsProvider>
+          </SignalProvider>
+        </AppProvider>
+      </ServerSeed>
+    </ScriptedTrpcNetwork>
+  );
+}
+
+function renderLanding(seeded: boolean) {
+  return renderWithProviders(landingTree(seeded ? { compact: false } : undefined), {
+    flags: FLAGS,
+  });
+}
+
+/** `renderWithProviders`' own wrapper, for a tree rendered to a string and then hydrated. */
+function standalone(ui: React.ReactElement) {
+  return (
+    <MantineProvider>
+      <FixedFeatureFlagsProvider flags={FLAGS}>
+        <SignedOutSessionProvider>
+          <IsClientProvider>{ui}</IsClientProvider>
+        </SignedOutSessionProvider>
+      </FixedFeatureFlagsProvider>
+    </MantineProvider>
   );
 }
 
@@ -211,4 +241,58 @@ describe('ModelsLanding seeded by the server', () => {
     expect(hotImages()).toEqual([]);
     expect(highPriority()).toEqual([]);
   });
+});
+
+/**
+ * Server HTML then hydration, as the page does it: the same tree, seeded the same way, rendered with
+ * `renderToString` and hydrated with `hydrateRoot`. React reports a mismatch to `onRecoverableError`;
+ * the instrument check proves that signal fires here.
+ *
+ * Blind spot: this "server" render runs in a browser, so anything that reads `window` while
+ * rendering sees the same value on both sides. It checks the data the server seeds (cache keys,
+ * hidden preferences, settings) and the props it passes, not `window`-dependent reads.
+ */
+describe('ModelsLanding seeded: server HTML hydrates as rendered', () => {
+  const containers: HTMLElement[] = [];
+  afterEach(() => {
+    for (const container of containers.splice(0)) container.remove();
+  });
+
+  async function hydrate(html: string, ui: React.ReactElement) {
+    const recoverable: string[] = [];
+    const container = document.createElement('div');
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    containers.push(container);
+    hydrateRoot(container, ui, {
+      onRecoverableError: (error) =>
+        recoverable.push(error instanceof Error ? error.message : String(error)),
+    });
+    // Hydration is scheduled: yield until it has run.
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    return recoverable;
+  }
+
+  test('instrument check: a server/client divergence is reported', async () => {
+    let onServer = true;
+    const Diverges = () => (onServer ? <p>server</p> : <span>client</span>);
+    const html = renderToString(<Diverges />);
+    onServer = false;
+    expect((await hydrate(html, <Diverges />)).length).toBeGreaterThan(0);
+  });
+
+  test.each([
+    ['a desktop', false],
+    ['a phone', true],
+  ])(
+    'with %s guess, the HTML holds both priority images and hydrates cleanly',
+    async (_, compact) => {
+      const html = renderToString(standalone(landingTree({ compact })));
+      expect(html.match(/fetchpriority="high"/g)?.length).toBe(2);
+      expect(html).toContain('alt="hot-1.jpeg"');
+      expect(await hydrate(html, standalone(landingTree({ compact })))).toEqual([]);
+      expect(reads.has('model.getLanding')).toBe(false);
+      expect(reads.has('landingSpotlight.getCards')).toBe(false);
+    }
+  );
 });

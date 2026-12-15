@@ -18,6 +18,11 @@ export type ModelsLandingSeed = { compact: boolean };
 export type ModelsLandingSeedPlan = {
   landing: ReturnType<typeof landingShelfInput>;
   spotlight: typeof MODELS_SPOTLIGHT_INPUT;
+  /**
+   * `hiddenPreferences.getHidden` too: the shelves render nothing until the viewer's hidden
+   * preferences are in, so without them Hot is missing from the HTML and pops in after.
+   */
+  hiddenPreferences: true;
 };
 
 /**
@@ -39,5 +44,9 @@ export function planModelsLandingSeed({
 }): ModelsLandingSeedPlan | null {
   if (!features?.modelsLandingSeed || !features.modelsLanding) return null;
   if (Object.keys(query).length > 0) return null;
-  return { landing: landingShelfInput(browsingLevel()), spotlight: MODELS_SPOTLIGHT_INPUT };
+  return {
+    landing: landingShelfInput(browsingLevel()),
+    spotlight: MODELS_SPOTLIGHT_INPUT,
+    hiddenPreferences: true,
+  };
 }

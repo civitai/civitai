@@ -20,9 +20,13 @@ function plan(features: Parameters<typeof planModelsLandingSeed>[0]['features'],
 }
 
 describe('planModelsLandingSeed', () => {
-  it('seeds a bare /models with the flag on: Hot at the viewer level, the Models hero', () => {
+  it('seeds a bare /models with the flag on: Hot at the viewer level, the Models hero, hidden preferences', () => {
     expect(plan(on)).toEqual({
-      result: { landing: { browsingLevel: 7 }, spotlight: { surface: 'Models' } },
+      result: {
+        landing: { browsingLevel: 7 },
+        spotlight: { surface: 'Models' },
+        hiddenPreferences: true,
+      },
       levelReads: 1,
     });
   });

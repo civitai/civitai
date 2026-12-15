@@ -1,4 +1,5 @@
 import { Title } from '@mantine/core';
+import type { GetServerSidePropsContext } from 'next';
 import { IconLayoutGrid } from '@tabler/icons-react';
 import { useCallback, useState } from 'react';
 import { Announcements } from '~/components/Announcements/Announcements';
@@ -11,8 +12,6 @@ import { ModelsInfinite } from '~/components/Model/Infinite/ModelsInfinite';
 import { LandingHeading } from '~/components/Model/Landing/LandingShelf';
 import { ModelsLanding } from '~/components/Model/Landing/ModelsLanding';
 import { useShowModelsLanding } from '~/components/Model/Landing/useShowModelsLanding';
-import type { ModelsLandingSeed } from '~/components/Model/Landing/models-landing-seed';
-import { planModelsLandingSeed } from '~/components/Model/Landing/models-landing-seed';
 import {
   useModelBrowseFilters,
   useModelBrowseUrlSync,
@@ -27,45 +26,13 @@ import {
   PreferredBaseModelsNotice,
   usePreferredBaseModels,
 } from '~/components/PreferredBaseModels/PreferredBaseModels';
-import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
-import { getServerBrowsingLevel } from '~/server/utils/browsing-level';
-import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
+import type { ModelsPageProps } from '~/server/utils/ssr-models-landing-seed';
 
-type ModelsPageProps = { landingSeed?: ModelsLandingSeed };
-
-/**
- * `modelsLandingSeed` (docs/features/models-landing.md, Server seed): a bare /models load prefetches
- * Featured and Hot with the inputs the landing asks for, plus the hidden preferences the shelves
- * filter by, so both render in the HTML. Off, or for any other request, nothing is prefetched.
- */
-export const getServerSideProps = createServerSideProps<ModelsPageProps>({
-  useSSG: true,
-  resolver: async ({ ctx, ssg, session, features }) => {
-    const plan = ssg
-      ? planModelsLandingSeed({
-          features,
-          query: ctx.query,
-          browsingLevel: () =>
-            getServerBrowsingLevel({
-              canViewNsfw: features?.canViewNsfw ?? false,
-              user: session?.user,
-            }),
-        })
-      : null;
-    if (!ssg || !plan) return { props: {} };
-
-    await Promise.all([
-      ssg.model.getLanding.prefetch(plan.landing),
-      ssg.landingSpotlight.getCards.prefetch(plan.spotlight),
-      prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
-    ]);
-    const landingSeed: ModelsLandingSeed = {
-      compact: isMobileUserAgent(ctx.req.headers['user-agent']),
-    };
-    return { props: { landingSeed } };
-  },
-});
+/** The landing seed (`modelsLandingSeed`), imported lazily so the page's client graph stays server-free. */
+export async function getServerSideProps(ctx: GetServerSidePropsContext) {
+  const { modelsPageServerSideProps } = await import('~/server/utils/ssr-models-landing-seed');
+  return modelsPageServerSideProps(ctx);
+}
 
 function ModelsPage({ landingSeed }: ModelsPageProps) {
   const { set, view: queryView, ...queryParams } = useModelQueryParams();
