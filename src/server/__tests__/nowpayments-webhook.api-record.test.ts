@@ -1010,12 +1010,19 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
       expect(deposits.get(ROW)).toMatchObject({ status: 'finished', buzzCredited: 19_700 });
     });
 
+    // Both jobs reach the grant. The Buzz service answers a repeated external id with the first
+    // transaction's id (not a conflict), so the ledger holds one entry.
     it('is credited once when the reconcile job and the daily sweep overlap', async () => {
+      const ledger = new Map<string, string>();
+      grantBuzzPurchase.mockImplementation(async ({ externalTransactionId }) => {
+        if (!ledger.has(externalTransactionId))
+          ledger.set(externalTransactionId, `tx-${ledger.size + 1}`);
+        return ledger.get(externalTransactionId);
+      });
+
       await Promise.all([reconcile(), watchOpenDeposits()]);
 
-      const granted = grantBuzzPurchase.mock.settledResults.filter((r) => r.type === 'fulfilled');
-      expect(granted).toHaveLength(1);
-      expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+      expect([...ledger.keys()]).toEqual([`np-deposit-${PAYMENT_ID}`]);
       expect(deposits.get(ROW)).toMatchObject({ status: 'finished', buzzCredited: 19_700 });
     });
   });

@@ -2028,4 +2028,15 @@ describe('getBuzzConversionRate', () => {
 
     await expect(getBuzzConversionRate('eur')).rejects.toThrow('HTTP 429');
   });
+
+  // getPriceEstimate answers null when the pair has no rate, which is not an outage: the card shows no rate.
+  it('returns no rate when NowPayments has none for the pair', async () => {
+    mockNowpaymentsCaller.getPriceEstimate.mockResolvedValueOnce(null);
+
+    await expect(getBuzzConversionRate('eur')).resolves.toEqual({
+      fiat: 'eur',
+      rate: null,
+      buzzPerUnit: null,
+    });
+  });
 });
