@@ -1,5 +1,6 @@
 import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
+import { POST_PENDING_DELETE_REASON } from './content-deletion.db';
 
 /** `rules`: the post broke a rule. `other`: taken down for another reason, such as a broken upload. */
 export type PostTakedownKind = 'rules' | 'other';
@@ -7,7 +8,8 @@ export type PostTakedownKind = 'rules' | 'other';
 /**
  * One source of a takedown, kept under `Post.metadata.takedown[<key>]`: `manual` for a moderator's own
  * takedown, `hold:<id>` for a hold's. The table refuses to publish a post carrying any
- * (trg_post_a_takedown_keep_unpublished); only a moderator's republish goes through.
+ * (trg_post_a_takedown_keep_unpublished); only a moderator's republish gets past it, and not while
+ * a hold stands (`hasStandingHoldTakedown`).
  */
 export type PostTakedownEntry = { kind: PostTakedownKind; at: string; by: number; reason: string };
 
@@ -78,15 +80,16 @@ export async function takeDownPost(
 }
 
 /**
- * Whether the post carries the entry of a hold that stands confirmed: only reversing the hold lifts
- * that one, so neither a clear nor a moderator's republish may.
+ * Whether the post carries the entry of a hold that stands, i.e. is not Dismissed. A confirm writes
+ * the entry before the hold turns Confirmed, so a Pending hold's entry stands too; dismissing the
+ * hold removes it. Neither a clear nor a moderator's republish lifts one.
  */
-export async function hasConfirmedHoldTakedown(db: Kysely<DB>, postId: number) {
+export async function hasStandingHoldTakedown(db: Kysely<DB>, postId: number) {
   const { rows } = await sql<{ id: number }>`
     SELECT h.id FROM "Post" p
     CROSS JOIN LATERAL jsonb_object_keys(COALESCE(p."metadata"->'takedown', '{}'::jsonb)) k(key)
     JOIN "TextScanHold" h ON k.key = 'hold:' || h.id
-    WHERE p.id = ${postId} AND h.status = 'Confirmed'
+    WHERE p.id = ${postId} AND h.status <> 'Dismissed'
     LIMIT 1
   `.execute(db);
   return rows.length > 0;
@@ -94,13 +97,14 @@ export async function hasConfirmedHoldTakedown(db: Kysely<DB>, postId: number) {
 
 export type ClearPostTakedownResult =
   | { cleared: true; id: number; userId: number; stillDown: boolean }
-  | { cleared: false; refused: 'no-entry' | 'confirmed-hold' };
+  | { cleared: false; refused: 'no-entry' | 'standing-hold' };
 
 /**
  * Removes the named entries in one UPDATE. Another entry left keeps the post down and its stamps
- * come from that one; with none left the takedown's stamps go too, `prevPublishedAt` stays so a
- * publish restores the original date, and the owner may publish again. A hold's entry is refused
- * while that hold stands confirmed.
+ * come from that one; with none left the takedown's stamps go too (and a parent unpublish's once its
+ * model and version are published again), `prevPublishedAt` stays so a publish restores the original
+ * date, and the owner may publish again. A hold's entry is refused
+ * while that hold stands (see `hasStandingHoldTakedown`).
  */
 export async function clearPostTakedown(
   db: Kysely<DB>,
@@ -111,10 +115,10 @@ export async function clearPostTakedown(
     const match = /^hold:(\d+)$/.exec(key);
     return match ? [Number(match[1])] : [];
   });
-  const { rows: confirmed } = await sql<{ id: number }>`
-    SELECT id FROM "TextScanHold" WHERE id = ANY(${holdIds}::int[]) AND status = 'Confirmed'
+  const { rows: standing } = await sql<{ id: number }>`
+    SELECT id FROM "TextScanHold" WHERE id = ANY(${holdIds}::int[]) AND status <> 'Dismissed'
   `.execute(db);
-  if (confirmed.length) return { cleared: false, refused: 'confirmed-hold' };
+  if (standing.length) return { cleared: false, refused: 'standing-hold' };
 
   const clearedAt = new Date().toISOString();
   const o = { m: sql`o.m`, t: sql`o.t` };
@@ -122,7 +126,16 @@ export async function clearPostTakedown(
     UPDATE "Post" p SET "metadata" = (
       SELECT CASE
         WHEN n.t = '{}'::jsonb THEN CASE
-          WHEN ${stampsAreTakedowns(o.m, o.t)}
+          -- A parent unpublish's stamps stay only while its model or version is down. A collection
+          -- hide writes no unpublishedAt and must keep no takedownClearedAt, which its restore skips.
+          WHEN ${stampsAreTakedowns(o.m, o.t)} OR (
+            ${o.m} ?& array['prevPublishedAt', 'unpublishedAt']
+            AND ${o.m}->>'unpublishedReason' IS DISTINCT FROM ${POST_PENDING_DELETE_REASON}
+            AND EXISTS (
+              SELECT 1 FROM "ModelVersion" mv JOIN "Model" m ON m.id = mv."modelId"
+              WHERE mv.id = p."modelVersionId" AND mv.status = 'Published' AND m.status = 'Published'
+            )
+          )
             THEN (${o.m} - 'takedown' - 'unpublishedAt' - 'unpublishedBy' - 'unpublishedReason')
               || jsonb_build_object(${TAKEDOWN_CLEARED_KEY}::text, ${clearedAt}::text)
           ELSE ${o.m} - 'takedown'
@@ -137,12 +150,23 @@ export async function clearPostTakedown(
     WHERE p.id = ${args.postId}
       AND p."metadata"->'takedown' ?| ${args.keys}::text[]
       AND NOT EXISTS (
-        SELECT 1 FROM "TextScanHold" h WHERE h.id = ANY(${holdIds}::int[]) AND h.status = 'Confirmed'
+        SELECT 1 FROM "TextScanHold" h WHERE h.id = ANY(${holdIds}::int[]) AND h.status <> 'Dismissed'
       )
     RETURNING p.id, p."userId", p."metadata" ? 'takedown' AS "stillDown"
   `.execute(db);
   const row = rows[0];
   return row ? { cleared: true, ...row } : { cleared: false, refused: 'no-entry' };
+}
+
+/**
+ * Splits a republish's `RETURNING id, "publishedAt"` rows: a takedown or a queued delete keeps a post
+ * down (their triggers null the publish), so it gets none of the after-publish work.
+ */
+export function splitRepublishedPosts(rows: { id: number; publishedAt: Date | null }[]) {
+  return {
+    movedPostIds: rows.filter((post) => post.publishedAt).map((post) => post.id),
+    keptDownPostIds: rows.filter((post) => !post.publishedAt).map((post) => post.id),
+  };
 }
 
 /** What a post's takedown mark says, from its metadata: the kind shown, or null when it carries none. */

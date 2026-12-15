@@ -413,8 +413,8 @@ export const postRouter = router({
       });
       if (result.cleared) return { stillDown: result.stillDown };
       throw throwBadRequestError(
-        result.refused === 'confirmed-hold'
-          ? "A confirmed hold's takedown can't be cleared here."
+        result.refused === 'standing-hold'
+          ? "A hold's takedown can't be cleared here while the hold stands."
           : 'This post has no such takedown.'
       );
     }),

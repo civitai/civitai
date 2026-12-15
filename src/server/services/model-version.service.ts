@@ -1,4 +1,5 @@
 import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
+import { splitRepublishedPosts } from '@civitai/db-queries/post-takedown';
 import { Prisma } from '@prisma/client';
 import { onStorySparkPostsHidden, onStorySparkPostsRestored } from '~/server/events/points/hooks';
 import { keepTrainingDataPrivateOnStudioVersion } from '~/server/services/training-data-restricted.service';
@@ -2322,10 +2323,7 @@ export const publishModelVersionById = async ({
         AND ("publishedAt" IS NULL OR "publishedAt" > NOW())
         RETURNING id, "publishedAt"
       `;
-      // A takedown or a queued delete keeps a post down (their triggers null the publish): it gets
-      // none of the after-publish work.
-      movedPostIds = movedPosts.filter((post) => post.publishedAt).map((post) => post.id);
-      keptDownPostIds = movedPosts.filter((post) => !post.publishedAt).map((post) => post.id);
+      ({ movedPostIds, keptDownPostIds } = splitRepublishedPosts(movedPosts));
 
       if (!currentVersion.model.publishedAt) {
         // Safeguard to ensure the model is marked as published if it wasn't

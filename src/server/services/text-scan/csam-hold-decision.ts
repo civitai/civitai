@@ -27,7 +27,8 @@ import {
 } from '~/server/services/cdn-access.service';
 import { unpublishModelById } from '~/server/services/model.service';
 import { takeDownPost } from '~/server/services/post.service';
-import { holdTakedownKey } from '@civitai/db-queries/post-takedown';
+import { clearPostTakedown, holdTakedownKey } from '@civitai/db-queries/post-takedown';
+import { kyselyOver } from '~/server/db/prisma-kysely';
 import { createStrike } from '~/server/services/strike.service';
 import { archiveUserProfile } from '~/server/services/csam.service-new';
 import { PROFILE_CLEAR_FIELDS } from '~/server/schema/moderator/user';
@@ -183,7 +184,7 @@ async function removeContent(hold: HeldRow, { actor, tracker, holdId }: DecideAr
       // Kept, not deleted: the decision's own update holds it from every reader.
       return;
     case 'Post':
-      // Unpublish, not delete: the post and its images stay, and only a moderator's republish restores it.
+      // Unpublish, not delete: the post and its images stay. Neither a clear nor a republish lifts the entry while the hold stands.
       await takeDownPost({
         postId: entityId,
         key: holdTakedownKey(holdId),
@@ -417,6 +418,22 @@ export async function decideCsamHold(args: DecideArgs) {
       if (hold.entityType === TRACK_LYRICS_ENTITY_TYPE) {
         if (status === 'Confirmed') await holdSongForCsam(tx, hold.entityId, { lyrics: holdId });
         else await releaseSongCsamHold(tx, { source: 'lyrics', songIds: [hold.entityId] });
+      }
+      // A confirm that failed after removeContent left the post's entry on a hold still Pending.
+      if (status === 'Dismissed') {
+        const postId =
+          hold.entityType === 'Post'
+            ? hold.entityId
+            : hold.entityType === TRACK_LYRICS_ENTITY_TYPE
+            ? (
+                await tx.image.findUnique({
+                  where: { id: hold.entityId },
+                  select: { postId: true },
+                })
+              )?.postId
+            : null;
+        if (postId)
+          await clearPostTakedown(kyselyOver(tx), { postId, keys: [holdTakedownKey(holdId)] });
       }
 
       // Records nothing and returns NULL on bad input rather than raising, so a bad record never undoes the

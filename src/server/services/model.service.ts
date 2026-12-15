@@ -1,4 +1,5 @@
 import { getLockedVersionIds } from '~/server/services/weights-lock.service';
+import { splitRepublishedPosts } from '@civitai/db-queries/post-takedown';
 import { moveOwnerStatements } from '~/server/services/content-owner';
 import { imagesMovingWith, imagesMovingWithSql } from '~/server/services/model-transfer-images';
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
@@ -5922,10 +5923,7 @@ export const publishModelById = async ({
             AND (p."publishedAt" IS NULL OR p."publishedAt" > NOW())
           RETURNING p.id, p."publishedAt"
         `;
-        // A takedown or a queued delete keeps a post down (their triggers null the publish): it gets
-        // none of the after-publish work.
-        movedPostIds = movedPosts.filter((post) => post.publishedAt).map((post) => post.id);
-        keptDownPostIds = movedPosts.filter((post) => !post.publishedAt).map((post) => post.id);
+        ({ movedPostIds, keptDownPostIds } = splitRepublishedPosts(movedPosts));
       }
 
       // Never later than the earliest still-future scheduled version: a live version may have been
@@ -9341,10 +9339,7 @@ export const publishPrivateModel = async (
         AND ("publishedAt" IS NULL OR "publishedAt" > NOW())
         RETURNING id, "publishedAt"
       `;
-      // A takedown or a queued delete keeps a post down (their triggers null the publish): it gets
-      // none of the after-publish work.
-      movedPostIds = movedPosts.filter((post) => post.publishedAt).map((post) => post.id);
-      keptDownPostIds = movedPosts.filter((post) => !post.publishedAt).map((post) => post.id);
+      ({ movedPostIds, keptDownPostIds } = splitRepublishedPosts(movedPosts));
     }
 
     await tx.modelVersion.updateMany({

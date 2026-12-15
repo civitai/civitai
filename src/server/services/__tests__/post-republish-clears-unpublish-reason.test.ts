@@ -172,7 +172,7 @@ describe('a publish its collection entry limit refuses', () => {
 });
 
 /**
- * Only reversing a confirmed hold lifts its entry (`clearPostTakedown` refuses it too), so a
+ * Nothing lifts the entry of a hold that stands (`clearPostTakedown` refuses it too), so a
  * moderator's republish from the post editor must not either. Runs with the takedown guard on the
  * table and each update in a real transaction, as the moderator flag is local to one.
  */
@@ -225,6 +225,30 @@ describe("a moderator's republish of a post a hold took down", () => {
     const before = await read();
 
     await expect(republish()).rejects.toThrow("This post can't be published right now.");
+    expect(await read()).toEqual(before);
+  });
+
+  // A confirm writes the entry before the hold turns Confirmed: a Pending hold's entry stands too.
+  it('is refused while the hold is still Pending', async () => {
+    await pg.db.query(`INSERT INTO "TextScanHold" (id, status) VALUES ($1, 'Pending')`, [HOLD]);
+    await takeDown(`hold:${HOLD}`);
+    const before = await read();
+
+    await expect(republish()).rejects.toThrow("This post can't be published right now.");
+    expect(await read()).toEqual(before);
+  });
+
+  it("an owner's edit through updatePost is refused, leaving the mark and stamps as they were", async () => {
+    await takeDown('manual');
+    const before = await read();
+
+    await expect(
+      updatePost({
+        id: 5,
+        user: { id: OWNER, isModerator: false } as SessionUser,
+        publishedAt: new Date(),
+      })
+    ).rejects.toThrow("This post can't be published right now.");
     expect(await read()).toEqual(before);
   });
 

@@ -29,7 +29,9 @@ beforeAll(async () => {
   await pg.exec(`
     CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
     CREATE TABLE "JobQueue" ("entityId" int, "entityType" "EntityType", type text);
-    CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp, metadata jsonb);
+    CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp, metadata jsonb, "modelVersionId" int);
+    CREATE TABLE "Model" (id int PRIMARY KEY, status text NOT NULL);
+    CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, status text NOT NULL);
     CREATE TABLE "TextScanHold" (id int PRIMARY KEY, status text NOT NULL);
   `);
   // Both guards on the table, as in production: a kept delete's and a takedown's.
@@ -42,7 +44,7 @@ beforeAll(async () => {
 afterAll(() => pg.close());
 
 beforeEach(async () => {
-  await pg.exec(`TRUNCATE "Post", "TextScanHold", "JobQueue"`);
+  await pg.exec(`TRUNCATE "Post", "TextScanHold", "JobQueue", "Model", "ModelVersion"`);
   await pg.exec(`INSERT INTO "Post" (id, "userId", "publishedAt", metadata)
     VALUES (${POST}, ${OWNER}, '${PUBLISHED_AT}', '{"other":1}')`);
 });
@@ -132,6 +134,54 @@ describe('a takedown', () => {
 
     await clear(MANUAL_TAKEDOWN_KEY);
     expect((await read()).metadata).toEqual(earlier);
+  });
+
+  it("drops an earlier parent unpublish's stamps when the last entry goes after the parent is back up", async () => {
+    const earlier = {
+      unpublishedAt: '2026-11-02T00:00:00.000Z',
+      unpublishedBy: 5,
+      unpublishedReason: 'a-model-unpublish',
+      prevPublishedAt: PUBLISHED_AT,
+    };
+    await pg.exec(`INSERT INTO "Model" VALUES (3, 'Published');
+      INSERT INTO "ModelVersion" VALUES (30, 3, 'Published');
+      UPDATE "Post" SET "modelVersionId" = 30`);
+    await pg.query(`UPDATE "Post" SET "publishedAt" = NULL, metadata = $1`, [earlier]);
+    await byHand('rules');
+
+    await clear(MANUAL_TAKEDOWN_KEY);
+    expect((await ownerView()).wasPublished).toBe(false);
+    await pg.exec(ownerEdit);
+    expect((await read()).publishedAt?.toISOString()).toBe(`${PUBLISHED_AT}.000Z`);
+  });
+
+  it("keeps a parent unpublish's stamps while the version is still down", async () => {
+    const earlier = {
+      unpublishedAt: '2026-11-02T00:00:00.000Z',
+      unpublishedBy: 5,
+      prevPublishedAt: PUBLISHED_AT,
+    };
+    await pg.exec(`INSERT INTO "Model" VALUES (3, 'Published');
+      INSERT INTO "ModelVersion" VALUES (30, 3, 'Unpublished');
+      UPDATE "Post" SET "modelVersionId" = 30`);
+    await pg.query(`UPDATE "Post" SET "publishedAt" = NULL, metadata = $1`, [earlier]);
+    await byHand('rules');
+
+    await clear(MANUAL_TAKEDOWN_KEY);
+    expect((await read()).metadata).toEqual(earlier);
+  });
+
+  // A private collection's hide leaves only prevPublishedAt; takedownClearedAt would stop its restore.
+  it("leaves a collection-hidden post's stamps for the collection to restore", async () => {
+    const hidden = { prevPublishedAt: PUBLISHED_AT, unpublishedByCollection: 7 };
+    await pg.exec(`INSERT INTO "Model" VALUES (3, 'Published');
+      INSERT INTO "ModelVersion" VALUES (30, 3, 'Published');
+      UPDATE "Post" SET "modelVersionId" = 30`);
+    await pg.query(`UPDATE "Post" SET "publishedAt" = NULL, metadata = $1`, [hidden]);
+    await byHand('rules');
+
+    await clear(MANUAL_TAKEDOWN_KEY);
+    expect((await read()).metadata).toEqual(hidden);
   });
 });
 
@@ -275,11 +325,24 @@ describe('clearing', () => {
 
     expect(await clear(holdTakedownKey(HOLD_A))).toEqual({
       cleared: false,
-      refused: 'confirmed-hold',
+      refused: 'standing-hold',
     });
     expect(await read()).toEqual(before);
     await pg.exec(ownerEdit);
     expect((await read()).publishedAt).toBeNull();
+  });
+
+  // A confirm writes the entry before the hold turns Confirmed; a clear in that window must not lift it.
+  it("refuses a Pending hold's entry until the hold is dismissed", async () => {
+    await hold(HOLD_A, 'Pending');
+    await byHold(HOLD_A);
+
+    expect(await clear(holdTakedownKey(HOLD_A))).toEqual({
+      cleared: false,
+      refused: 'standing-hold',
+    });
+    await pg.exec(`UPDATE "TextScanHold" SET status = 'Dismissed' WHERE id = ${HOLD_A}`);
+    expect(await clear(holdTakedownKey(HOLD_A))).toMatchObject({ cleared: true, stillDown: false });
   });
 
   it('refuses an entry the post does not carry', async () => {

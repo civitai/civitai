@@ -139,7 +139,7 @@ export function PostEditSidebar({ post }: { post: PostDetailEditable }) {
   const isUnpublishedByParent = post.wasPublished && !post.publishedAt;
   // Kept for now by a delete still queued: its owner cannot publish it, and is not told why.
   const isUnavailable = !!post.unavailable && !post.publishedAt;
-  // Taken down by a moderator: only a moderator can publish it again.
+  // Taken down by a moderator: only a moderator can publish it again, and not while a hold stands.
   const takedownNotice = !post.publishedAt ? post.takedownNotice : null;
   const publishBlocked =
     isUnpublishedByParent || isUnavailable || (!!takedownNotice && !currentUser?.isModerator);

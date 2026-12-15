@@ -9,7 +9,7 @@ import {
 import { postsWithDeleteQueued } from '@civitai/db-queries/pending-deletes';
 import {
   clearPostTakedown as clearPostTakedownRow,
-  hasConfirmedHoldTakedown,
+  hasStandingHoldTakedown,
   takeDownPost as takeDownPostRow,
   TAKEDOWN_CLEARED_KEY,
   type PostTakedownKind,
@@ -1589,10 +1589,10 @@ export const updatePost = async ({
         ? await tx.post.findUnique({ where: { id }, select: { title: true, detail: true } })
         : null;
     // Only a moderator's publish gets past a takedown (trg_post_a_takedown_keep_unpublished), and
-    // not a confirmed hold's. The row lock keeps a takedown from adding one after the check.
+    // not a standing hold's. The row lock keeps a takedown from adding one after the check.
     if (publishedAt !== undefined && user.isModerator) {
       await tx.$queryRaw`SELECT id FROM "Post" WHERE id = ${id} FOR UPDATE`;
-      if (await hasConfirmedHoldTakedown(kyselyOver(tx), id))
+      if (await hasStandingHoldTakedown(kyselyOver(tx), id))
         throw throwBadRequestError(POST_PUBLISH_REFUSED_ERROR);
       await tx.$queryRaw`SELECT set_config('civitai.post_takedown_republish', 'on', true)`;
     }
@@ -1769,7 +1769,7 @@ export async function takeDownPost(args: {
   return { takenDown: true };
 }
 
-/** Removes a takedown's entries without publishing; refused for a hold that stands confirmed. */
+/** Removes a takedown's entries without publishing; refused for a hold that stands. */
 export async function clearPostTakedown(args: {
   postId: number;
   keys: string[];
