@@ -128,6 +128,9 @@ function renderLanding(seeded: boolean) {
         availableOAuthProviders={[]}
         verifiedBot={null}
         isAuthed={false}
+        // Signed out: no settings snapshot, as `_app` passes for a signed-out render.
+        settings={undefined as never}
+        liveNow={false}
       >
         <SignalProvider>
           <BrowserSettingsProvider>
