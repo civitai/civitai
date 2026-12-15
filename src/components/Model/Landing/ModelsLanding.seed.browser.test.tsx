@@ -9,7 +9,10 @@ import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvi
 import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { ModelsLanding } from '~/components/Model/Landing/ModelsLanding';
-import { planModelsLandingSeed } from '~/components/Model/Landing/models-landing-seed';
+import {
+  landingSeedInputs,
+  seedLandingBrowsingLevel,
+} from '~/components/Model/Landing/models-landing-seed';
 import { SignalProvider } from '~/components/Signals/SignalsProvider';
 import { AppProvider } from '~/providers/AppProvider';
 import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
@@ -17,7 +20,6 @@ import { FixedFeatureFlagsProvider } from '~/providers/FeatureFlagsContext';
 import { IsClientProvider } from '~/providers/IsClientProvider';
 import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
-import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { trpc } from '~/utils/trpc';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../../test/component-setup';
@@ -97,20 +99,25 @@ const answer = (path: string): unknown => {
   return undefined;
 };
 
-/** What the server's prefetch leaves in the cache, written under the plan's own inputs. */
+/** What the server's prefetch leaves in the cache, under the inputs the seed builds. */
 function ServerSeed({ children }: { children: React.ReactNode }) {
   const utils = trpc.useUtils();
   useState(() => {
-    // A signed-out viewer: `getServerBrowsingLevel` answers the public level, as the client does.
-    const plan = planModelsLandingSeed({
-      features: { modelsLanding: true, modelsLandingSeed: true },
-      query: {},
-      browsingLevel: () => publicBrowsingLevelsFlag,
-    });
-    if (!plan) throw new Error('the plan must seed a bare /models');
-    utils.model.getLanding.setData(plan.landing, { hot: HOT } as never);
-    utils.landingSpotlight.getCards.setData(plan.spotlight, FEATURED);
-    if (plan.hiddenPreferences) utils.hiddenPreferences.getHidden.setData(undefined, {} as never);
+    // The viewer this harness renders: signed out, on a domain with mature content, no
+    // `canViewNsfw` flag (so the domain caps the level), as `_app` would hand them to the seed.
+    const { landing, spotlight } = landingSeedInputs(
+      seedLandingBrowsingLevel({
+        user: null,
+        settingsShowNsfw: undefined,
+        allowMatureContent: true,
+        isRestricted: false,
+        verifiedBot: false,
+        canViewNsfw: false,
+      })
+    );
+    utils.model.getLanding.setData(landing, { hot: HOT } as never);
+    utils.landingSpotlight.getCards.setData(spotlight, FEATURED);
+    utils.hiddenPreferences.getHidden.setData(undefined, {} as never);
     return null;
   });
   return <>{children}</>;

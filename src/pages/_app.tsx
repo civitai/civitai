@@ -883,30 +883,42 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
   // The /models landing seed (`modelsLandingSeed`, docs/features/models-landing.md, Server seed):
   // its prefetched cache and the landing's seed join the page props. Decided from the flags above
   // before any server code loads, so off (or any other route) costs nothing and adds no key. Not for
-  // a redirect, nor a bot-cache render (its HTML stays exactly today's). `typeof window` block: the
+  // a redirect, nor a bot-cache render (its HTML stays exactly today's). Any failure, the lazy
+  // import's included, renders the page unseeded rather than failing it. `typeof window` block: the
   // seed's server graph stays out of the client bundle (see the settings bootstrap above).
   let modelsLandingSeed: ModelsLandingSeedProps | null = null;
   if (typeof window === 'undefined') {
-    if (!guardTo && !botCache) {
-      const { res } = appContext.ctx;
-      modelsLandingSeed = await resolveModelsLandingSeed({
-        pathname: appContext.ctx.pathname,
-        query: appContext.ctx.query,
-        features: flags,
-        seed: async () => {
-          if (!res) return null;
-          const { seedModelsLandingForRender } = await import(
-            '~/server/utils/ssr-models-landing-seed'
-          );
-          return seedModelsLandingForRender({
-            req: request as never,
-            res: res as never,
-            query: appContext.ctx.query,
-            session,
-            features: flags,
-          });
-        },
-      });
+    const { res } = appContext.ctx;
+    if (!guardTo && !botCache && res) {
+      try {
+        modelsLandingSeed = await resolveModelsLandingSeed({
+          pathname: appContext.ctx.pathname,
+          query: appContext.ctx.query,
+          features: flags,
+          seed: async () => {
+            const { seedModelsLandingForRender } = await import(
+              '~/server/utils/ssr-models-landing-seed'
+            );
+            return seedModelsLandingForRender({
+              req: request as never,
+              res: res as never,
+              session,
+              settings,
+              features: flags,
+              domain,
+              region,
+              verifiedBot: !!verifiedBot,
+            });
+          },
+        });
+      } catch (e) {
+        console.warn(
+          `[_app] models landing seed failed, rendering unseeded: ${
+            e instanceof Error ? e.message : String(e)
+          }`
+        );
+        modelsLandingSeed = null;
+      }
     }
   }
 

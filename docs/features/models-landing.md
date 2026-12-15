@@ -96,6 +96,12 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   (`src/server/utils/ssr-models-landing-seed.ts`) and adds `trpcState` and `landingSeed` to the page
   props. Off, or for any other request, it adds nothing; a client-side navigation never seeds, and
   costs no round trip. A bot-cache render is not seeded.
+- The seed also renders the page unseeded (never failing it) for a request carrying an
+  `Authorization` header (an API key's scope is not on the request `_app` hands the helpers), when
+  the level the client will ask with is not the one the server would serve (a non-moderator's saved
+  Blocked bit, a level over the domain's cap: the procedure would rewrite the prefetched key), past
+  `MODELS_LANDING_SEED_TIMEOUT_MS` (300 ms), or on any failure. The client's level is computed from
+  what `_app` hands the client, with the same `sessionBrowsingPreference` the session provider uses.
 - Under a seeded landing the feed below it drops its first-row priority (#12543), so the two images
   below are the page's only priority ones.
 - On a seeded page two images load at once and at high priority (`fetchpriority="high"`): the
