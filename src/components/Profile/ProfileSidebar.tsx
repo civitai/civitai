@@ -360,6 +360,16 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       align={centered ? 'center' : undefined}
       maw={centered ? '100%' : undefined}
       ta={centered ? 'center' : undefined}
+      className={clsx(
+        phoneRedesign &&
+          sidebarBackground &&
+          (colorScheme === 'dark'
+            ? '[text-shadow:0_1px_2px_#000,0_0_8px_rgba(0,0,0,0.9)] [&_[data-variant=gradient]]:drop-shadow-[0_1px_2px_#000]'
+            : '[text-shadow:0_0_6px_rgba(255,255,255,0.9)] [&_[data-variant=gradient]]:drop-shadow-[0_0_6px_rgba(255,255,255,0.9)]'),
+        // A gradient nameplate's glyphs are transparent over a clipped background, so an inherited
+        // text-shadow shows through them and muddies the colour; a drop-shadow filter sits behind.
+        '[&_[data-variant=gradient]]:[text-shadow:none]'
+      )}
     >
       <ProfileSidebarName user={avatarUser} />
       {memorial && (
@@ -421,6 +431,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       className={clsx(className, (centered || sidebarBackground) && 'isolate')}
       gap={sizeOpts.spacing}
       p="md"
+      px={phoneRedesign ? 'sm' : undefined}
       pt={avatarPaddingTop ?? constants.profile.sidebarAvatarTop}
       pos={centered || sidebarBackground ? 'relative' : undefined}
       data-profile-redesign={redesign || undefined}
@@ -440,7 +451,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
             wrap="nowrap"
             pos="absolute"
             top="var(--mantine-spacing-md)"
-            right="var(--mantine-spacing-md)"
+            right={phoneRedesign ? 'var(--mantine-spacing-sm)' : 'var(--mantine-spacing-md)'}
             className="z-10"
           >
             {shareBtn}

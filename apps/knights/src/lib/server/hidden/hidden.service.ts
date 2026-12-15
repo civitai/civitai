@@ -103,6 +103,14 @@ function eligibleReferences(
         .where('v.playerId', '=', userId)
         .whereRef('v.imageId', '=', 'r.imageId')
     );
+  const answeredAsAcolyte = (eb: ExpressionBuilder<Refs, 'r'>) =>
+    eb.exists(
+      eb
+        .selectFrom('KnightsApprenticeAnswer as aa')
+        .select(sql<number>`1`.as('one'))
+        .where('aa.playerId', '=', userId)
+        .whereRef('aa.imageId', '=', 'r.imageId')
+    );
   return servableReferences(db, pools, statuses)
     .innerJoin('KnightsQuestion as q', 'q.key', 'r.questionKey')
     .where('r.questionKey', '=', questionKey)
@@ -112,7 +120,12 @@ function eligibleReferences(
     .$if(exclude.length > 0, (qb) => qb.where('r.id', 'not in', exclude))
     .where((eb) =>
       eb.or([
-        eb.and([eb('r.pool', '!=', REFERENCE_POOL.skillCheck), eb.not(votedOnImage(eb))]),
+        eb.and([
+          eb('r.pool', '!=', REFERENCE_POOL.skillCheck),
+          eb.not(votedOnImage(eb)),
+          // An agreement check is also served to Acolytes, who are shown its answer: never to a Knight who saw it then.
+          eb.not(answeredAsAcolyte(eb)),
+        ]),
         eb.and([
           eb('r.pool', '=', REFERENCE_POOL.skillCheck),
           // Never the same check twice; and, with `skillCheckServeJudged` off, not on an image the player already saw,
@@ -130,15 +143,7 @@ function eligibleReferences(
             ? eb.val(true)
             : eb.and([
                 eb.not(votedOnImage(eb)),
-                eb.not(
-                  eb.exists(
-                    eb
-                      .selectFrom('KnightsApprenticeAnswer as aa')
-                      .select(sql<number>`1`.as('one'))
-                      .where('aa.playerId', '=', userId)
-                      .whereRef('aa.imageId', '=', 'r.imageId')
-                  )
-                ),
+                eb.not(answeredAsAcolyte(eb)),
               ]),
         ]),
       ])

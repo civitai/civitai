@@ -23,7 +23,7 @@ vi.mock('~/server/db/kyselyDb.lazy', () => ({
   loadKyselyDb: () => Promise.reject(new Error('no key-value pool in this test')),
 }));
 
-const { placeOrnament, getMyReadyCount } = await import(
+const { placeOrnament, getMyReadyCount, getMyTreeFarm } = await import(
   '~/server/events/tree-farm/tree-farm.service'
 );
 const { TREE_FARM_2026_EVENT: EVENT, TREE_FARM_2026_STARTS_AT } = await import(
@@ -147,4 +147,24 @@ it('drops the cached strip count as soon as a hang commits', async () => {
 
   // Inside the 5 min TTL: without the refresh after commit, this is the cached 2.
   expect(await getMyReadyCount(PLAYER)).toBe(1);
+});
+
+it('gives the hung ornament its own readyAt, 24 hours after the hang, read back from the placement', async () => {
+  const before = Date.now();
+  await placeOrnament({
+    placerId: PLAYER,
+    imageId: IMAGE,
+    data: { x: 0.5, y: 0.5, scale: 0.1, rotation: 0, cosmeticId: ORNAMENTS[0] },
+    hasTrack: false,
+  });
+  const after = Date.now();
+
+  const mine = await getMyTreeFarm(PLAYER);
+  const hung = mine.ornaments.find((o) => o.cosmeticId === ORNAMENTS[0]);
+  const other = mine.ornaments.find((o) => o.cosmeticId === ORNAMENTS[1]);
+  const DAY = 24 * 60 * 60 * 1000;
+  expect(hung?.readyAt?.getTime()).toBeGreaterThanOrEqual(before + DAY);
+  expect(hung?.readyAt?.getTime()).toBeLessThanOrEqual(after + DAY);
+  expect(other?.readyAt).toBeNull();
+  expect(mine.nextReadyAt).toEqual(hung?.readyAt);
 });

@@ -18,7 +18,7 @@ export const AGREEMENT_INTAKE = {
   /** Distinct players who must all have given the settled answer at the Knight stage. */
   minPlayers: 3,
   /** Live (probation or active) agreement references, of images players can be shown, kept per level bucket. */
-  probationPerLevel: 40,
+  probationPerLevel: 150,
   /** Only items settled this recently are read. */
   maxAgeDays: 14,
 };

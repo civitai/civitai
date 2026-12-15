@@ -33,7 +33,7 @@ const answersFor = (
 ): Record<string, unknown> => ({
   'cosmeticShop.getShop': shopOf(usedToday, soldOut),
   'event.getAccess': 'open',
-  'treeFarm.getMine': { starterCosmeticId: null, ornaments: [], readyToday: 0, nextResetAt: null },
+  'treeFarm.getMine': { starterCosmeticId: null, ornaments: [], readyToday: 0, nextReadyAt: null },
   // Funded, so the button draws enabled as a player who can buy sees it.
   'buzz.getBuzzAccount': { blue: blueBalance, yellow: 5000, green: 5000 },
 });
