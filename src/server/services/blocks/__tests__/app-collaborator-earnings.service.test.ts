@@ -38,8 +38,9 @@ const { mockDb } = vi.hoisted(() => ({
     },
     blockAuthorFeeAccrual: {
       groupBy: vi.fn(async (..._a: unknown[]): Promise<unknown[]> => []),
-      findMany: vi.fn(async (..._a: unknown[]): Promise<unknown[]> => []),
     },
+    /** The author-fee daily history — a raw grouped read. */
+    $queryRaw: vi.fn(async (..._a: unknown[]): Promise<unknown[]> => []),
     blockGoodPurchase: {
       groupBy: vi.fn(async (..._a: unknown[]): Promise<unknown[]> => []),
     },
@@ -191,43 +192,64 @@ function wireAppScopedReads() {
       _count: n,
     }));
   });
-  mockDb.blockAuthorFeeAccrual.findMany.mockImplementation(async (args: unknown) => {
-    const w = (args as { where: ScopeWhere }).where;
-    return FEES.filter((f) => inScope(w, f)).map((f, i) => ({
-      id: `bafa_${f.feeBuzz}`,
-      appBlockId: f.appBlockId,
-      feeBuzz: f.feeBuzz,
-      buzzType: f.buzzType,
-      status: f.status,
-      accruedAt: new Date(Date.UTC(2026, 10, 10 - i)),
-      settledAt: null,
+  // The daily history is raw SQL, so its scope travels as BOUND VALUES, not a where object.
+  // This fake reads the scope back out of the query — owner, and the app when the query
+  // names `app_block_id` — so a query that dropped either clause returns the wider set.
+  mockDb.$queryRaw.mockImplementation(async (query: unknown) => {
+    const w = rawScope(query);
+    const acc = new Map<string, { status: string; buzzType: string; sum: number; n: number }>();
+    for (const r of FEES.filter((f) => inScope(w, f))) {
+      const k = `${r.status}:${r.buzzType}`;
+      const prev = acc.get(k) ?? { status: r.status, buzzType: r.buzzType, sum: 0, n: 0 };
+      acc.set(k, { ...prev, sum: prev.sum + r.feeBuzz, n: prev.n + 1 });
+    }
+    return [...acc.values()].map((g) => ({
+      day: '2026-11-10',
+      status: g.status,
+      buzzType: g.buzzType,
+      count: g.n,
+      feeBuzz: g.sum,
     }));
   });
   mockDb.blockGoodPurchase.groupBy.mockImplementation(async (args: unknown) => {
     const w = (args as { where: ScopeWhere }).where;
     const rows = GOODS.filter((g) => inScope(w, g));
-    return rows.length
-      ? [
-          {
-            status: 'paid',
-            _sum: {
-              priceBuzz: rows.reduce((s, r) => s + r.price, 0),
-              appOwnerShareBuzz: rows.reduce((s, r) => s + r.share, 0),
-              bluePaidBuzz: 0,
-            },
-            _count: rows.length,
-          },
-        ]
-      : [];
+    // Grouped by (appBlockId, status), as the read asks for.
+    const byApp = new Map<string, typeof rows>();
+    for (const r of rows) byApp.set(r.appBlockId, [...(byApp.get(r.appBlockId) ?? []), r]);
+    return [...byApp.entries()].map(([appBlockId, appRows]) => ({
+      appBlockId,
+      status: 'paid',
+      _sum: {
+        priceBuzz: appRows.reduce((s, r) => s + r.price, 0),
+        appOwnerShareBuzz: appRows.reduce((s, r) => s + r.share, 0),
+        bluePaidBuzz: 0,
+      },
+      _count: appRows.length,
+    }));
   });
+}
+
+/**
+ * The scope a raw `Prisma.sql` query binds: the owner is the first value, and the app is the
+ * next one only when the text filters on `app_block_id`.
+ */
+function rawScope(query: unknown): ScopeWhere {
+  const q = query as { sql?: string; strings?: string[]; values: unknown[] };
+  const text = q.sql ?? (q.strings ?? []).join('?');
+  const filtersApp = /"app_block_id"\s*=/.test(text);
+  return {
+    appOwnerUserId: q.values[0] as number,
+    ...(filtersApp ? { appBlockId: q.values[1] as string } : {}),
+  };
 }
 
 /** Every call either app-scoped read received. */
 function appScopedReadCalls() {
   return [
     ...mockDb.blockAuthorFeeAccrual.groupBy.mock.calls,
-    ...mockDb.blockAuthorFeeAccrual.findMany.mock.calls,
     ...mockDb.blockGoodPurchase.groupBy.mock.calls,
+    ...mockDb.$queryRaw.mock.calls.map(([q]) => [{ where: rawScope(q) }]),
   ] as Array<[{ where: ScopeWhere }]>;
 }
 
@@ -335,7 +357,8 @@ describe('getAppEarnings — per-listing, fail-closed', () => {
       byBuzzType: { blue: 4, yellow: 8 },
     });
     expect(res.authorFees.byApp.map((a) => a.appBlockId)).toEqual([APP_A]);
-    expect(res.authorFees.recent.map((r) => r.feeBuzz).sort((a, b) => a - b)).toEqual([1, 2, 4, 8]);
+    // The daily history holds this app's four fees and nothing else.
+    expect(res.authorFees.daily.reduce((s, d) => s + d.feeBuzz, 0)).toBe(1 + 2 + 4 + 8);
     expect(res.goods.sales).toMatchObject({ count: 1, grossBuzz: 10, shareBuzz: 7 });
   });
 
@@ -354,7 +377,7 @@ describe('getAppEarnings — per-listing, fail-closed', () => {
     const res = await getAppEarnings({ appListingId: LISTING_A, userId: EDITOR });
     if (!res.ok) throw new Error('unreachable');
     expect(res.authorFees.settled.feeBuzz).toBe(12);
-    expect(res.authorFees.recent.map((r) => r.feeBuzz)).not.toContain(48);
+    expect(res.authorFees.daily.reduce((s, d) => s + d.feeBuzz, 0)).toBe(1 + 2 + 4 + 8);
   });
 
   it('returns no card-purchase share fields', async () => {
@@ -399,7 +422,7 @@ describe('getAppEarnings — per-listing, fail-closed', () => {
     // Called as the EDITOR: the owner axis is the app's current owner, never the caller.
     await getAppEarnings({ appListingId: LISTING_A, userId: EDITOR });
     const calls = appScopedReadCalls();
-    // Pending and settled author-fee groupBys, the recent list, and the goods groupBy.
+    // Pending and settled author-fee groupBys, the goods groupBy, and the daily history.
     expect(calls.length).toBe(4);
     for (const [args] of calls) {
       expect(args.where.appBlockId).toBe(APP_A);

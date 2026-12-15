@@ -7,13 +7,14 @@ import { decisionAtSql } from './case-decide';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
 import { IMPORTED_TEXT, shownEntity, showsStoredText } from './cases-tables';
+import { DMCA_NOTICE } from './process-keys';
 
 /**
  * Detail fields a reader without `pii` sees, by form and field id, as Legal listed them. Only a field
  * the form defines as a select is shown, and only as its option label. Anything unlisted is hidden.
  */
 const SHOWN_WITHOUT_PII: Record<string, readonly string[]> = {
-  'dmca-notice': ['relationship'],
+  [DMCA_NOTICE]: ['relationship'],
   'likeness-claim': ['relationship', 'claim-action'],
 };
 

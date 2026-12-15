@@ -1,25 +1,26 @@
 import {
   Alert,
-  Anchor,
   Badge,
   Card,
   Group,
   Loader,
   SimpleGrid,
   Stack,
-  Table,
   Text,
-  Title,
+  UnstyledButton,
 } from '@mantine/core';
-import { Tooltip } from '~/components/MantineOverlays';
-import { IconBolt, IconInfoCircle } from '@tabler/icons-react';
-import Link from 'next/link';
-import { AppsTableColgroup, APPS_REVENUE_COLUMNS } from '~/components/Apps/appsWideLayout';
+import { Popover, Tooltip } from '~/components/MantineOverlays';
+import { IconInfoCircle } from '@tabler/icons-react';
+import type { ReactNode } from 'react';
+import { BuzzAmount } from '~/components/AppBlocks/BuzzAmount';
+import { AppRowCard } from '~/components/Apps/AppRowCard';
 import type {
   AuthorFeeBucket,
+  AuthorFeeDayRow,
   AuthorFeeEarnings,
 } from '~/server/services/blocks/author-fee-earnings.service';
-import { capitalize } from '~/utils/string-helpers';
+import { dashboardAppName, type AppDisplayMeta } from '~/shared/utils/app-display';
+import dayjs from '~/shared/utils/dayjs';
 import { trpc } from '~/utils/trpc';
 
 /**
@@ -44,7 +45,7 @@ type RevenueUnavailableReason = 'notEntitled';
 function unavailableMessage(reason: RevenueUnavailableReason): string {
   switch (reason) {
     case 'notEntitled':
-      return 'Your account does not have access to app revenue reporting yet. No earnings were measured — this is not a report of zero earnings.';
+      return 'Revenue reporting isn’t available to your account yet — this is not a report of zero earnings.';
     default: {
       const exhaustive: never = reason;
       return exhaustive;
@@ -72,7 +73,7 @@ type GoodsUnavailableReason = 'unreadable';
 function goodsUnavailableMessage(reason: GoodsUnavailableReason): string {
   switch (reason) {
     case 'unreadable':
-      return 'Digital goods sales could not be loaded, so none are shown here. This is not a report of zero sales — the figures above cover your other revenue only.';
+      return 'Sales couldn’t be loaded — this is not a report of zero sales.';
     default: {
       const exhaustive: never = reason;
       return exhaustive;
@@ -102,7 +103,20 @@ type GoodsShape = {
     blueGrossBuzz: number;
   };
   refunded: { count: number; grossBuzz: number };
+  /**
+   * The paid bucket per app. OPTIONAL because an API process older than this bundle omits
+   * it; the per-app cards then show the sales figure as unknown ("—"), never as 0.
+   */
+  byApp?: Array<{ appBlockId: string; count: number; shareBuzz: number }>;
   unavailable?: GoodsUnavailableReason;
+};
+
+/**
+ * The author-fee payload as this bundle reads it. `daily` is optional for the same
+ * rollout-skew reason as `goods.byApp`: an older API process sends `recent` instead.
+ */
+type AuthorFeesShape = Omit<AuthorFeeEarnings, 'daily' | 'recent'> & {
+  daily?: AuthorFeeDayRow[];
 };
 
 type RevenueData = {
@@ -110,7 +124,7 @@ type RevenueData = {
    * Optional because `data` is an `as`-cast wire payload and an API process older than this
    * bundle omits it during a rollout; the card renders that as unreadable, never as zero.
    */
-  authorFees?: AuthorFeeEarnings;
+  authorFees?: AuthorFeesShape;
   /**
    * REQUIRED in the type, because an optional field invites a renderer to skip it
    * and skipping it is the defect being fixed — goods revenue that exists and is
@@ -133,6 +147,11 @@ type RevenueData = {
    * fabricated zero again.
    */
   goods: GoodsShape;
+  /**
+   * Name, icon and live/draft status for each app the rows mention. Optional: an older API
+   * process omits it, and the cards then fall back to the app's id rather than crash.
+   */
+  apps?: AppDisplayMeta[];
   /**
    * Set by the server ONLY when the zeroed buckets were never measured (the
    * dark `appBlocks` flag). Absent on a real measurement, including a genuine
@@ -188,12 +207,26 @@ function approxDollars(cents: number, buzzAmount: number) {
   return `≈ ${dollars(cents)}`;
 }
 
+// ─── Copy ────────────────────────────────────────────────────────────────────────────────
+//
+// One short line per figure on the page; the accurate detail lives in the ⓘ tooltips and the
+// single "How payouts work" popover below. Every sentence that PROMISES how or when money
+// moves is pinned whole by `__tests__/payout-copy-truthfulness.test.ts`, together with a
+// check that the payout mechanism it describes really runs — so a reword goes red on purpose.
+
 /**
  * Pinned whole by `payout-copy-truthfulness.test.ts`, together with an assertion that the daily
  * settlement job is still registered, because this sentence promises a payout cadence.
  */
 const AUTHOR_FEE_PAYOUT_COPY =
   'Viewers pay your author fee when they run a generation in your app. Fees are paid into your Buzz account once a day: the fees for each day settle in a daily batch after that day ends, in the Buzz type the viewer paid with.';
+
+/**
+ * The digital-goods half of the popover. It promises a disbursement, so
+ * `payout-copy-truthfulness.test.ts` pins it whole and asserts `payBlockGoodOwner` is called.
+ */
+const GOODS_PAYOUT_COPY =
+  'Digital goods sales pay out in Buzz at the time of each settled sale, and the figures shown are your recorded share.';
 
 const AUTHOR_FEE_PENDING_TOOLTIP =
   'Charged to viewers and not yet paid to you. If a generation fails on the same UTC day its fee was charged, the fee is refunded to the viewer and removed from this figure. After that day ends, the fee is no longer reversed.';
@@ -202,226 +235,8 @@ const AUTHOR_FEE_BLUE_CAVEAT =
   'Some of these fees were paid with Blue Buzz. You receive those as Blue Buzz, which cannot be withdrawn.';
 
 const AUTHOR_FEES_UNAVAILABLE =
-  'Author fee earnings could not be loaded, so none are shown here. This is not a report of zero earnings.';
+  'Author fees couldn’t be loaded — this is not a report of zero earnings.';
 
-const STATUS_LABEL: Record<string, string> = { accrued: 'Pending payout', settled: 'Paid' };
-
-function buzzTypeBreakdown(bucket: AuthorFeeBucket) {
-  return Object.entries(bucket.byBuzzType)
-    .filter(([, buzz]) => buzz > 0)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([type, buzz]) => `${capitalize(type)} ${buzz.toLocaleString()}`)
-    .join(' · ');
-}
-
-function AuthorFeeTile({
-  label,
-  tooltip,
-  bucket,
-  testId,
-  color,
-}: {
-  label: string;
-  tooltip?: string;
-  bucket: AuthorFeeBucket;
-  testId: string;
-  color?: string;
-}) {
-  const breakdown = buzzTypeBreakdown(bucket);
-  return (
-    <div data-testid={`${testId}-tile`}>
-      <Group gap="xs">
-        <Text size="xs" c="dimmed" fw={600} tt="uppercase">
-          {label}
-        </Text>
-        {tooltip && (
-          <Tooltip label={tooltip} position="top" multiline w={280}>
-            <IconInfoCircle size={14} />
-          </Tooltip>
-        )}
-      </Group>
-      <Group gap={4} mt={4}>
-        <IconBolt size={18} />
-        <Title order={3} c={color} data-testid={`${testId}-buzz`}>
-          {bucket.feeBuzz.toLocaleString()}
-        </Title>
-      </Group>
-      <Text size="xs" c="dimmed" data-testid={`${testId}-count`}>
-        {bucket.count.toLocaleString()} generation{bucket.count === 1 ? '' : 's'}
-        {breakdown ? ` · ${breakdown}` : ''}
-      </Text>
-    </div>
-  );
-}
-
-export function AuthorFeeCard({
-  authorFees,
-  scoped,
-  emptyText,
-}: {
-  authorFees: AuthorFeeEarnings | undefined;
-  scoped: boolean;
-  /** Replaces the "attributed to you" empty copy, for a surface showing a whole app's figures. */
-  emptyText?: string;
-}) {
-  const empty = !!authorFees && authorFees.accrued.count === 0 && authorFees.settled.count === 0;
-  const hasBlue =
-    !!authorFees &&
-    ((authorFees.accrued.byBuzzType.blue ?? 0) > 0 ||
-      (authorFees.settled.byBuzzType.blue ?? 0) > 0);
-  return (
-    <Card padding="md" radius="md" withBorder data-testid="author-fees-card">
-      <Title order={5}>Author fees</Title>
-      <Text size="sm" c="dimmed" mt={4} data-testid="author-fees-payout-copy">
-        {AUTHOR_FEE_PAYOUT_COPY}
-      </Text>
-
-      {!authorFees ? (
-        <Text c="yellow" size="sm" mt="sm" data-testid="author-fees-unavailable">
-          {AUTHOR_FEES_UNAVAILABLE}
-        </Text>
-      ) : empty ? (
-        <Text c="dimmed" size="sm" mt="sm" data-testid="author-fees-empty">
-          {emptyText ??
-            (scoped
-              ? 'No author fees attributed to you for this app.'
-              : 'No author fees attributed to you on your apps.')}
-        </Text>
-      ) : (
-        <>
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md" mt="sm">
-            <AuthorFeeTile
-              label="Pending payout"
-              tooltip={AUTHOR_FEE_PENDING_TOOLTIP}
-              bucket={authorFees.accrued}
-              testId="author-fees-pending"
-            />
-            <AuthorFeeTile
-              label={
-                authorFees.paidWindowDays != null
-                  ? `Paid to you · last ${authorFees.paidWindowDays} days`
-                  : 'Paid to you'
-              }
-              bucket={authorFees.settled}
-              testId="author-fees-paid"
-              color="green"
-            />
-          </SimpleGrid>
-          {hasBlue && (
-            <Text size="xs" c="dimmed" mt="sm" data-testid="author-fees-blue-caveat">
-              {AUTHOR_FEE_BLUE_CAVEAT}
-            </Text>
-          )}
-
-          {!scoped && authorFees.byApp.length > 0 && (
-            <Stack gap="xs" mt="md" data-testid="author-fees-by-app">
-              <Text size="xs" c="dimmed" fw={600} tt="uppercase">
-                By app
-              </Text>
-              {authorFees.byApp.map((app) => (
-                <Group
-                  key={app.appBlockId}
-                  justify="space-between"
-                  data-testid={`author-fees-app-${app.appBlockId}`}
-                >
-                  <Anchor component={Link} href={`/apps/${app.appBlockId}/revenue`} size="sm">
-                    {app.appBlockId}
-                  </Anchor>
-                  <Text size="sm">
-                    {app.settled.feeBuzz.toLocaleString()} paid
-                    {authorFees.paidWindowDays != null
-                      ? ` (last ${authorFees.paidWindowDays} days)`
-                      : ''}{' '}
-                    · {app.accrued.feeBuzz.toLocaleString()} pending
-                  </Text>
-                </Group>
-              ))}
-            </Stack>
-          )}
-
-          {authorFees.recent.length > 0 && (
-            <>
-              <Text size="xs" c="dimmed" fw={600} tt="uppercase" mt="md">
-                Recent fees
-              </Text>
-              <Table mt="xs" highlightOnHover data-testid="author-fees-recent">
-                {/*
-                  🔴 FIRST CHILD, BEFORE the row groups — the ordering is pinned by
-                  `~/components/Apps/__tests__/appsWideLayout.test.ts`. The ledger is chosen by
-                  `scoped`, the SAME flag that decides whether the App column renders.
-                */}
-                <AppsTableColgroup
-                  columns={scoped ? APPS_REVENUE_COLUMNS.scoped : APPS_REVENUE_COLUMNS.withApp}
-                />
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th>Date</Table.Th>
-                    {!scoped && <Table.Th>App</Table.Th>}
-                    <Table.Th>
-                      <Group gap={4}>
-                        <IconBolt size={14} />
-                        Fee
-                      </Group>
-                    </Table.Th>
-                    <Table.Th>Buzz type</Table.Th>
-                    <Table.Th>Status</Table.Th>
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {authorFees.recent.map((row) => (
-                    <Table.Tr key={row.id}>
-                      <Table.Td>{new Date(row.accruedAt).toLocaleDateString()}</Table.Td>
-                      {!scoped && (
-                        <Table.Td>
-                          <Anchor
-                            component={Link}
-                            href={`/apps/${row.appBlockId}/revenue`}
-                            size="sm"
-                          >
-                            {row.appBlockId}
-                          </Anchor>
-                        </Table.Td>
-                      )}
-                      <Table.Td>{row.feeBuzz.toLocaleString()}</Table.Td>
-                      <Table.Td>{capitalize(row.buzzType)}</Table.Td>
-                      <Table.Td>
-                        <Badge
-                          variant="light"
-                          color={row.status === 'settled' ? 'green' : 'gray'}
-                          size="sm"
-                        >
-                          {STATUS_LABEL[row.status] ?? row.status}
-                        </Badge>
-                      </Table.Td>
-                    </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
-            </>
-          )}
-        </>
-      )}
-      {authorFees?.paidWindowDays != null && (
-        <Text size="xs" c="dimmed" mt="sm" data-testid="author-fees-window">
-          Last {authorFees.paidWindowDays} days: paid fees and recent fees cover only that period.
-          Pending fees are shown in full.
-        </Text>
-      )}
-    </Card>
-  );
-}
-
-/**
- * Digital-goods sales — its own card, not folded into the author-fee totals: a goods
- * sale pays out in the same request while an author fee settles daily, and the two
- * come from different ledgers, so merged totals would be indistinguishable in a dispute.
- *
- * 🔴 RENDERED EVEN WHEN EVERY FIGURE IS ZERO. Hiding the card on no-sales would
- * make "this app sold nothing" indistinguishable from "this surface does not
- * report sales" — which is the bug this whole component already guards against
- * one level up, in the `unavailable` discriminator. A measured zero is
- * information; a missing card is not.
- */
 /**
  * 🔴 THIS SENTENCE DESCRIBES THE RAIL'S TIMING AND DELIBERATELY DOES NOT PROMISE
  * THAT ANY PARTICULAR SALE'S BUZZ ARRIVED.
@@ -465,133 +280,616 @@ const GOODS_TIMING_TOOLTIP =
 const GOODS_BLUE_CAVEAT =
   'Some of these sales were paid with Blue Buzz, so part of your share may be Blue and cannot be withdrawn. The dollar figures are an upper bound.';
 
-export function GoodsSalesCard({
-  goods,
-  scoped,
-  emptyText,
-}: {
-  goods: GoodsShape;
-  scoped: boolean;
-  /** Replaces the "attributed to you" empty copy, for a surface showing a whole app's figures. */
-  emptyText?: string;
-}) {
-  const { sales, refunded, unavailable } = goods;
+/**
+ * The detail behind the short "N reversed … not counted" line. Worded "reversed or refunded",
+ * never "refunded sales": `status='refunded'` also covers a charge reversed before any
+ * entitlement was granted, where no sale ever happened.
+ */
+const GOODS_REVERSED_TOOLTIP =
+  'Reversed or refunded charges are excluded from the figures. Some never became sales: a charge can be reversed before the purchase completes.';
+
+const DAILY_HISTORY_TOOLTIP =
+  'Author fees grouped by the UTC day viewers were charged — the same day the daily payout batch closes. Shows the most recent days that had a fee.';
+
+/**
+ * The one place the payout mechanics are explained. Rendered on both revenue pages and on the
+ * listing editor's Earnings tab.
+ */
+export function HowPayoutsWork() {
   return (
-    <Card padding="md" radius="md" withBorder>
-      <Group gap="xs">
-        <Title order={5}>Digital goods sales</Title>
-        <Tooltip label={GOODS_TIMING_TOOLTIP} position="top" multiline w={320}>
-          <IconInfoCircle size={14} />
-        </Tooltip>
+    <Popover width={320} position="bottom-end" withArrow shadow="md">
+      <Popover.Target>
+        <UnstyledButton data-testid="revenue-payouts-button">
+          <Group gap={4} wrap="nowrap">
+            <IconInfoCircle size={14} />
+            <Text size="xs" c="dimmed" td="underline">
+              How payouts work
+            </Text>
+          </Group>
+        </UnstyledButton>
+      </Popover.Target>
+      <Popover.Dropdown p="sm">
+        <Stack gap="xs" data-testid="revenue-payouts-popover">
+          <Text size="xs" fw={700}>
+            Author fees
+          </Text>
+          <Text size="xs" data-testid="revenue-payouts-fees">
+            {AUTHOR_FEE_PAYOUT_COPY}
+          </Text>
+          <Text size="xs" fw={700}>
+            Digital goods
+          </Text>
+          <Text size="xs" data-testid="revenue-payouts-goods">
+            {GOODS_PAYOUT_COPY}
+          </Text>
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  );
+}
+
+function InfoTip({ label, testId }: { label: string; testId?: string }) {
+  return (
+    <Tooltip label={label} position="top" multiline w={280} withinPortal>
+      <IconInfoCircle size={14} style={{ opacity: 0.7 }} data-testid={testId} />
+    </Tooltip>
+  );
+}
+
+/** A headline figure: a short label (with an optional ⓘ) over one big number. */
+function StatTile({
+  label,
+  tooltip,
+  testId,
+  children,
+}: {
+  label: ReactNode;
+  tooltip?: string;
+  testId: string;
+  children: ReactNode;
+}) {
+  return (
+    <Card padding="md" radius="md" withBorder data-testid={testId}>
+      <Group gap={6} wrap="nowrap">
+        <Text size="xs" c="dimmed" fw={600} tt="uppercase">
+          {label}
+        </Text>
+        {tooltip && <InfoTip label={tooltip} />}
       </Group>
-
-      {unavailable ? (
-        // 🔴 FIRST BRANCH, so a flagged bucket can never fall through to the stat
-        // grid and render its zeros as a measurement. Same contract as the
-        // payload-level guard one level up: zeros that were never measured must be
-        // labelled, not shown.
-        <Text c="yellow" size="sm" mt="sm" data-testid="goods-unavailable">
-          {goodsUnavailableMessage(unavailable)}
-        </Text>
-      ) : sales.count === 0 && refunded.count === 0 ? (
-        // 🔴 BOTH TERMS. "Nothing sold" is only true when there is also nothing
-        // reversed — a good that WAS bought and then reversed makes that sentence
-        // false, and the honest render is the stat grid at zero plus the line
-        // below saying why the total is nothing.
-        //
-        // 🔴 AND THE WORDING IS ABOUT WHAT WAS MEASURED, NOT ABOUT THE APP. The
-        // aggregate is scoped by `app_owner_user_id`, so "no digital goods sold
-        // through this app" is a claim it never made: an accepted COLLABORATOR can
-        // reach the per-app revenue page (it admits anything in `getMyApps`, which
-        // includes seated apps) and none of the owner's rows are attributed to
-        // them, so they would be shown that sentence for an app that has sales.
-        // "attributed to you" is the hedge the attribution rail's own copy uses,
-        // and it is true for owner and editor alike.
-        <Text c="dimmed" size="sm" mt="sm">
-          {emptyText ??
-            (scoped
-              ? 'No digital goods sales attributed to you for this app yet.'
-              : 'No digital goods sales attributed to you on your apps yet.')}
-        </Text>
-      ) : (
-        // Each money figure carries a testid, and so does its enclosing tile. The
-        // Buzz amounts are small integers, and `toHaveTextContent` is a SUBSTRING
-        // match, so `getByText('7')` cannot say which field it found and
-        // `toHaveTextContent('0')` is satisfied by "10". The per-figure testids
-        // let a test anchor the number; the per-tile testids let it anchor the
-        // number to its LABEL, which is what catches the two labels being swapped.
-        <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md" mt="sm">
-          <div data-testid="goods-sales-tile">
-            <Text size="xs" c="dimmed" fw={600} tt="uppercase">
-              Sales
-            </Text>
-            <Title order={3} mt={4} data-testid="goods-sales-count">
-              {sales.count.toLocaleString()}
-            </Title>
-          </div>
-          <div data-testid="goods-gross-tile">
-            <Text size="xs" c="dimmed" fw={600} tt="uppercase">
-              Gross
-            </Text>
-            <Group gap={4} mt={4}>
-              <IconBolt size={18} />
-              <Title order={3} data-testid="goods-gross-buzz">
-                {sales.grossBuzz.toLocaleString()}
-              </Title>
-            </Group>
-            <Text size="xs" c="dimmed" data-testid="goods-gross-usd">
-              {approxDollars(sales.grossUsdCents, sales.grossBuzz)}
-            </Text>
-          </div>
-          <div data-testid="goods-share-tile">
-            <Text size="xs" c="dimmed" fw={600} tt="uppercase">
-              Your share
-            </Text>
-            <Group gap={4} mt={4}>
-              <IconBolt size={18} />
-              <Title order={3} c="green" data-testid="goods-share-buzz">
-                {sales.shareBuzz.toLocaleString()}
-              </Title>
-            </Group>
-            <Text size="xs" c="dimmed" data-testid="goods-share-usd">
-              {approxDollars(sales.shareUsdCents, sales.shareBuzz)}
-            </Text>
-          </div>
-        </SimpleGrid>
-      )}
-
-      {!unavailable && sales.blueGrossBuzz > 0 && (
-        <Text size="xs" c="dimmed" mt="sm" data-testid="goods-blue-caveat">
-          {GOODS_BLUE_CAVEAT}
-        </Text>
-      )}
-
-      {!unavailable && refunded.count > 0 && (
-        // Shown so the exclusion is visible rather than silent — an owner whose
-        // total dropped should be able to see why.
-        //
-        // 🔴 "REVERSED OR REFUNDED", NOT "REFUNDED SALES". `status='refunded'`
-        // covers two shapes the column cannot separate: a sale that was owned and
-        // then refunded, and a charge reversed before any entitlement was granted
-        // — `voidReversedClaim` stamps it onto a `pending` row whose debit failed,
-        // where NO SALE EVER HAPPENED. The discriminator is whether an entitlement
-        // points at the row, and this aggregate does not join it, so calling these
-        // "refunded sales" would tell an owner they lost revenue to buyers who
-        // changed their mind when the likelier cause early on is a failed charge.
-        //
-        // 🔴 NO SHARE FIGURE, and for a narrower reason than it looks: a refund
-        // normally claws the owner's payout back, but `refundBlockGoodPurchase`
-        // records failed clawback legs in `failures` and marks the row `refunded`
-        // regardless — so in that case the owner did keep some of it. A share here
-        // would be a claim this aggregate cannot support in either direction.
-        <Text size="xs" c="dimmed" mt="sm" data-testid="goods-reversed-line">
-          {refunded.count.toLocaleString()} reversed or refunded
-          {refunded.count === 1 ? ' charge' : ' charges'} ({refunded.grossBuzz.toLocaleString()}{' '}
-          Buzz) — not counted above.
-        </Text>
-      )}
+      <Stack gap={2} mt={6}>
+        {children}
+      </Stack>
     </Card>
   );
+}
+
+function plural(n: number, one: string, many = `${one}s`) {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
+/**
+ * The per-type split under a fee total, as coloured Buzz icons — shown only when it says
+ * something the total does not (more than one type, or a type other than yellow).
+ */
+function BuzzTypeSplit({ bucket, testId }: { bucket: AuthorFeeBucket; testId: string }) {
+  const types = Object.entries(bucket.byBuzzType)
+    .filter(([, buzz]) => buzz > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (types.length === 0 || (types.length === 1 && types[0][0] === 'yellow')) return null;
+  return (
+    <Group gap="xs" data-testid={`${testId}-types`}>
+      {types.map(([type, buzz]) => (
+        <BuzzAmount
+          key={type}
+          amount={buzz}
+          type={type}
+          size="xs"
+          fw={500}
+          testId={`${testId}-type-${type}`}
+        />
+      ))}
+    </Group>
+  );
+}
+
+function FeeTile({
+  label,
+  tooltip,
+  bucket,
+  testId,
+  color,
+}: {
+  label: ReactNode;
+  tooltip?: string;
+  bucket: AuthorFeeBucket;
+  testId: string;
+  color?: string;
+}) {
+  return (
+    <StatTile label={label} tooltip={tooltip} testId={`${testId}-tile`}>
+      <BuzzAmount
+        amount={bucket.feeBuzz}
+        byBuzzType={bucket.byBuzzType}
+        size="xl"
+        fw={700}
+        c={color}
+        testId={`${testId}-buzz`}
+      />
+      <Text size="xs" c="dimmed" data-testid={`${testId}-count`}>
+        {plural(bucket.count, 'fee')}
+      </Text>
+      <BuzzTypeSplit bucket={bucket} testId={testId} />
+    </StatTile>
+  );
+}
+
+function feesAreEmpty(fees: AuthorFeesShape) {
+  return fees.accrued.count === 0 && fees.settled.count === 0;
+}
+
+function feesHaveBlue(fees: AuthorFeesShape) {
+  return (fees.accrued.byBuzzType.blue ?? 0) > 0 || (fees.settled.byBuzzType.blue ?? 0) > 0;
+}
+
+/**
+ * The headline: author fees paid, author fees pending, and digital-goods share — each one
+ * number with a short label — then the caveats that qualify them (blue Buzz, reversed
+ * charges), each only when it applies.
+ *
+ * Used by both revenue pages and by the listing editor's Earnings tab (`AppEarningsPanel`),
+ * which is why the empty copy is overridable: that tab shows a whole app's figures, so
+ * "attributed to you" would be the wrong hedge there.
+ */
+export function RevenueHeadline({
+  authorFees,
+  goods,
+  scoped,
+  feesEmptyText,
+  goodsEmptyText,
+}: {
+  authorFees: AuthorFeesShape | undefined;
+  goods: GoodsShape;
+  scoped: boolean;
+  feesEmptyText?: string;
+  goodsEmptyText?: string;
+}) {
+  const { sales, refunded, unavailable: goodsUnavailable } = goods;
+  const window = authorFees?.paidWindowDays ?? null;
+  const paidTooltip =
+    window != null
+      ? `Author fees paid to you in the last ${window} days. Pending fees are shown in full.`
+      : undefined;
+
+  return (
+    <Stack gap="xs" data-testid="revenue-headline">
+      <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
+        {!authorFees ? (
+          // 🔴 An absent author-fee payload (an older API process) is "could not be read",
+          // never zero — no figure renders, and the goods tile beside it still does.
+          <StatTile label="Author fees" testId="author-fees-tile">
+            <Text c="yellow" size="sm" data-testid="author-fees-unavailable">
+              {AUTHOR_FEES_UNAVAILABLE}
+            </Text>
+          </StatTile>
+        ) : feesAreEmpty(authorFees) ? (
+          // A MEASURED nothing, worded about what was measured: "attributed to you" is true
+          // for an owner and an accepted collaborator alike.
+          // An empty WINDOW is not "never earned": paid fees older than it were not read, and
+          // the tile's ⓘ says which window.
+          <StatTile
+            label="Author fees"
+            tooltip={
+              window != null
+                ? `Paid fees are checked for the last ${window} days; pending fees in full.`
+                : undefined
+            }
+            testId="author-fees-tile"
+          >
+            <Text c="dimmed" size="sm" data-testid="author-fees-empty">
+              {feesEmptyText ??
+                (scoped
+                  ? 'No author fees attributed to you for this app.'
+                  : 'No author fees attributed to you on your apps.')}
+            </Text>
+          </StatTile>
+        ) : (
+          <>
+            <FeeTile
+              label={window != null ? `Paid to you · ${window} days` : 'Paid to you'}
+              tooltip={paidTooltip}
+              bucket={authorFees.settled}
+              testId="author-fees-paid"
+              color="green"
+            />
+            <FeeTile
+              label="Pending payout"
+              tooltip={AUTHOR_FEE_PENDING_TOOLTIP}
+              bucket={authorFees.accrued}
+              testId="author-fees-pending"
+            />
+          </>
+        )}
+
+        <StatTile
+          label="Digital goods sales"
+          tooltip={GOODS_TIMING_TOOLTIP}
+          testId="goods-share-tile"
+        >
+          {goodsUnavailable ? (
+            // 🔴 FIRST BRANCH, so a flagged bucket can never fall through to the figures
+            // and render its zeros as a measurement.
+            <Text c="yellow" size="sm" data-testid="goods-unavailable">
+              {goodsUnavailableMessage(goodsUnavailable)}
+            </Text>
+          ) : sales.count === 0 && refunded.count === 0 ? (
+            // 🔴 BOTH TERMS. "Nothing sold" is only true when there is also nothing
+            // reversed — a good that WAS bought and then reversed makes that sentence
+            // false, and the honest render is the figures at zero plus the reversed line.
+            //
+            // 🔴 Worded about what was measured: the aggregate is scoped by
+            // app_owner_user_id, so a collaborator's empty result does not mean nothing sold.
+            <Text c="dimmed" size="sm" data-testid="goods-empty">
+              {goodsEmptyText ??
+                (scoped
+                  ? 'No digital goods sales attributed to you for this app yet.'
+                  : 'No digital goods sales attributed to you on your apps yet.')}
+            </Text>
+          ) : (
+            // Each figure carries its own testid: the amounts are small integers and
+            // `toHaveTextContent` is a SUBSTRING match, so `getByText('7')` cannot say which
+            // field it found.
+            <>
+              <Group gap="xs" align="baseline" wrap="nowrap">
+                <BuzzAmount
+                  amount={sales.shareBuzz}
+                  size="xl"
+                  fw={700}
+                  c="green"
+                  testId="goods-share-buzz"
+                />
+                <Text size="xs" c="dimmed" data-testid="goods-share-usd">
+                  {approxDollars(sales.shareUsdCents, sales.shareBuzz)}
+                </Text>
+              </Group>
+              <Group gap={4} wrap="wrap" data-testid="goods-detail">
+                <Text size="xs" c="dimmed">
+                  <span data-testid="goods-sales-count">{sales.count.toLocaleString()}</span>{' '}
+                  {sales.count === 1 ? 'sale' : 'sales'} · gross
+                </Text>
+                <BuzzAmount amount={sales.grossBuzz} size="xs" fw={500} testId="goods-gross-buzz" />
+                <Text size="xs" c="dimmed" data-testid="goods-gross-usd">
+                  {approxDollars(sales.grossUsdCents, sales.grossBuzz)}
+                </Text>
+              </Group>
+            </>
+          )}
+        </StatTile>
+      </SimpleGrid>
+
+      {/* The qualifiers, as short markers whose ⓘ carries the full sentence. 🔴 Neither goods
+          marker may render beside an unreadable bucket: both carry figures it did not measure. */}
+      {((authorFees && feesHaveBlue(authorFees)) ||
+        (!goodsUnavailable && (sales.blueGrossBuzz > 0 || refunded.count > 0))) && (
+        <Group gap="xs" wrap="wrap" data-testid="revenue-qualifiers">
+          {authorFees && feesHaveBlue(authorFees) && (
+            <Marker testId="author-fees-blue-caveat" tooltip={AUTHOR_FEE_BLUE_CAVEAT} blue>
+              Fees include Blue Buzz
+            </Marker>
+          )}
+          {!goodsUnavailable && sales.blueGrossBuzz > 0 && (
+            <Marker testId="goods-blue-caveat" tooltip={GOODS_BLUE_CAVEAT} blue>
+              Sales include Blue Buzz
+            </Marker>
+          )}
+          {!goodsUnavailable && refunded.count > 0 && (
+            // Kept VISIBLE, not tooltip-only: an owner whose total dropped should see why.
+            // 🔴 NO SHARE FIGURE: a failed clawback leg leaves the row `refunded` while the
+            // owner kept some of it, so a share here could be wrong in either direction.
+            <Marker testId="goods-reversed-line" tooltip={GOODS_REVERSED_TOOLTIP}>
+              {refunded.count.toLocaleString()} reversed
+              {refunded.count === 1 ? ' charge' : ' charges'} ({refunded.grossBuzz.toLocaleString()}{' '}
+              Buzz) not counted
+            </Marker>
+          )}
+        </Group>
+      )}
+    </Stack>
+  );
+}
+
+/** A short qualifier with its full explanation in a tooltip. */
+function Marker({
+  testId,
+  tooltip,
+  blue = false,
+  children,
+}: {
+  testId: string;
+  tooltip: string;
+  blue?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <Tooltip label={tooltip} position="top" multiline w={280} withinPortal>
+      <Badge
+        variant="light"
+        color={blue ? 'blue' : 'gray'}
+        size="sm"
+        tt="none"
+        fw={500}
+        rightSection={<IconInfoCircle size={12} />}
+        data-testid={testId}
+      >
+        {children}
+      </Badge>
+    </Tooltip>
+  );
+}
+
+/** One figure on an app card: the value over a lowercase label. */
+function CardFigure({
+  label,
+  testId,
+  children,
+}: {
+  label: string;
+  testId: string;
+  children: ReactNode;
+}) {
+  return (
+    <Stack gap={0} align="flex-end" data-testid={testId}>
+      {children}
+      <Text size="xs" c="dimmed">
+        {label}
+      </Text>
+    </Stack>
+  );
+}
+
+type AppRevenueRow = {
+  appBlockId: string;
+  paidBuzz: number | null;
+  pendingBuzz: number | null;
+  /** Per-type split of each figure, so its icon says blue / yellow / mixed truthfully. */
+  paidByType: Record<string, number>;
+  pendingByType: Record<string, number>;
+  /** `null` = the sales figure is unknown for this app (goods unreadable, or an old API). */
+  sales: number | null;
+  rank: number;
+};
+
+/** ONE row per app. Merged by id: an app can appear in either rail or both. */
+function addSplit(into: Record<string, number>, from: Record<string, number>) {
+  for (const [type, buzz] of Object.entries(from)) into[type] = (into[type] ?? 0) + buzz;
+}
+
+export function combineAppRevenue(
+  authorFees: AuthorFeesShape | undefined,
+  goods: GoodsShape
+): AppRevenueRow[] {
+  const goodsKnown = !goods.unavailable && Array.isArray(goods.byApp);
+  const rows = new Map<string, AppRevenueRow>();
+  const row = (appBlockId: string) => {
+    let r = rows.get(appBlockId);
+    if (!r) {
+      r = {
+        appBlockId,
+        paidBuzz: authorFees ? 0 : null,
+        pendingBuzz: authorFees ? 0 : null,
+        paidByType: {},
+        pendingByType: {},
+        sales: goodsKnown ? 0 : null,
+        rank: 0,
+      };
+      rows.set(appBlockId, r);
+    }
+    return r;
+  };
+  for (const a of authorFees?.byApp ?? []) {
+    const r = row(a.appBlockId);
+    r.paidBuzz = (r.paidBuzz ?? 0) + a.settled.feeBuzz;
+    r.pendingBuzz = (r.pendingBuzz ?? 0) + a.accrued.feeBuzz;
+    addSplit(r.paidByType, a.settled.byBuzzType);
+    addSplit(r.pendingByType, a.accrued.byBuzzType);
+    r.rank += a.settled.feeBuzz + a.accrued.feeBuzz;
+  }
+  if (goodsKnown) {
+    for (const g of goods.byApp ?? []) {
+      const r = row(g.appBlockId);
+      r.sales = (r.sales ?? 0) + g.count;
+      r.rank += g.shareBuzz;
+    }
+  }
+  return [...rows.values()].sort(
+    (a, b) => b.rank - a.rank || a.appBlockId.localeCompare(b.appBlockId)
+  );
+}
+
+/** The portfolio list: one compact card per app, linking to that app's revenue page. */
+function RevenueAppList({
+  authorFees,
+  goods,
+  apps,
+}: {
+  authorFees: AuthorFeesShape | undefined;
+  goods: GoodsShape;
+  apps: AppDisplayMeta[] | undefined;
+}) {
+  const rows = combineAppRevenue(authorFees, goods);
+  if (rows.length === 0) return null;
+  const meta = new Map((apps ?? []).map((a) => [a.appBlockId, a] as const));
+  const window = authorFees?.paidWindowDays ?? null;
+  return (
+    <Stack gap="xs" data-testid="revenue-apps">
+      <Group gap={6}>
+        <Text fw={600} size="sm">
+          Your apps
+        </Text>
+        {window != null && (
+          <InfoTip
+            label={`Paid figures cover the last ${window} days. Pending and sales are shown in full.`}
+          />
+        )}
+      </Group>
+      {rows.map((r) => {
+        const m = meta.get(r.appBlockId);
+        const testId = `revenue-app-${r.appBlockId}`;
+        // 🔴 A TRANSFERRED app: the caller's own earnings from it, on a neutral card — no
+        // name, icon or badge (those are the new owner's listing) and no link (its revenue page
+        // is no longer theirs). Its figures still count in the totals above.
+        const transferred = m?.transferred === true;
+        const shown = m && !m.transferred ? m : undefined;
+        return (
+          <AppRowCard
+            key={r.appBlockId}
+            name={
+              transferred
+                ? 'Transferred app'
+                : shown?.name ?? dashboardAppName({ appBlockId: r.appBlockId })
+            }
+            iconUrl={shown?.iconUrl}
+            status={shown?.status}
+            href={transferred ? undefined : `/apps/${r.appBlockId}/revenue`}
+            testId={testId}
+          >
+            <CardFigure label="paid" testId={`${testId}-paid`}>
+              {r.paidBuzz == null ? (
+                <Unknown />
+              ) : (
+                <BuzzAmount amount={r.paidBuzz} byBuzzType={r.paidByType} c="green" />
+              )}
+            </CardFigure>
+            <CardFigure label="pending" testId={`${testId}-pending`}>
+              {r.pendingBuzz == null ? (
+                <Unknown />
+              ) : (
+                <BuzzAmount amount={r.pendingBuzz} byBuzzType={r.pendingByType} />
+              )}
+            </CardFigure>
+            <CardFigure label="sales" testId={`${testId}-sales`}>
+              {r.sales == null ? (
+                <Unknown />
+              ) : (
+                <Text span size="sm" fw={600}>
+                  {r.sales.toLocaleString()}
+                </Text>
+              )}
+            </CardFigure>
+          </AppRowCard>
+        );
+      })}
+    </Stack>
+  );
+}
+
+/** A figure that was not measured: a dash, never a 0. */
+function Unknown() {
+  return (
+    <Text
+      span
+      size="sm"
+      fw={600}
+      c="dimmed"
+      title="Could not be loaded"
+      data-testid="figure-unknown"
+    >
+      —
+    </Text>
+  );
+}
+
+/**
+ * The per-app page's short history: ONE row per UTC day, summed across that day's fees, with
+ * the part still pending called out.
+ */
+export function DailyFeeHistory({ authorFees }: { authorFees: AuthorFeesShape | undefined }) {
+  // No author fees at all, or none to show: the headline tile already says so.
+  if (!authorFees || feesAreEmpty(authorFees)) return null;
+  const header = (
+    <Group gap={6}>
+      <Text fw={600} size="sm">
+        Daily
+      </Text>
+      <InfoTip label={DAILY_HISTORY_TOOLTIP} />
+    </Group>
+  );
+  if (!authorFees.daily) {
+    // An older API process sends no `daily`. Say so — an empty list would read as "no fees".
+    return (
+      <Stack gap="xs">
+        {header}
+        <Text size="sm" c="dimmed" data-testid="author-fees-daily-unavailable">
+          The daily history could not be loaded.
+        </Text>
+      </Stack>
+    );
+  }
+  return (
+    <Stack gap="xs" data-testid="author-fees-daily">
+      {header}
+      {authorFees.daily.length === 0 ? (
+        <Text size="sm" c="dimmed" data-testid="author-fees-daily-empty">
+          {authorFees.paidWindowDays != null
+            ? `No fees in the last ${authorFees.paidWindowDays} days.`
+            : 'No fees in this period.'}
+        </Text>
+      ) : (
+        <Card withBorder radius="md" padding={0}>
+          {authorFees.daily.map((d, i) => (
+            <Group
+              key={d.day}
+              justify="space-between"
+              wrap="wrap"
+              gap="xs"
+              px="sm"
+              py={8}
+              data-testid={`author-fees-day-${d.day}`}
+              style={
+                i > 0 ? { borderTop: '1px solid var(--mantine-color-default-border)' } : undefined
+              }
+            >
+              <Stack gap={0}>
+                <Text size="sm" fw={500}>
+                  {dayjs.utc(d.day).format('ddd, MMM D')}
+                </Text>
+                <Text size="xs" c="dimmed" data-testid={`author-fees-day-${d.day}-count`}>
+                  {plural(d.count, 'fee')}
+                </Text>
+              </Stack>
+              <Group gap="xs" wrap="nowrap">
+                {d.pendingBuzz > 0 && (
+                  <Badge
+                    variant="light"
+                    color="gray"
+                    size="sm"
+                    data-testid={`author-fees-day-${d.day}-pending`}
+                  >
+                    <Group gap={2} wrap="nowrap">
+                      {/* The pending part's own split is not carried, so it takes the day's
+                          single type, or neutral `mixed` — never a guessed yellow. */}
+                      <BuzzAmount amount={d.pendingBuzz} type={dayBuzzType(d)} size="xs" fw={600} />{' '}
+                      pending
+                    </Group>
+                  </Badge>
+                )}
+                <BuzzAmount
+                  amount={d.feeBuzz}
+                  byBuzzType={d.byBuzzType}
+                  testId={`author-fees-day-${d.day}-buzz`}
+                />
+              </Group>
+            </Group>
+          ))}
+        </Card>
+      )}
+    </Stack>
+  );
+}
+
+/** A day's single Buzz type, or `mixed` when its fees were paid in more than one. */
+function dayBuzzType(d: AuthorFeeDayRow): string {
+  const types = Object.entries(d.byBuzzType).filter(([, buzz]) => buzz > 0);
+  return types.length === 1 ? types[0][0] : 'mixed';
 }
 
 /**
@@ -635,8 +933,8 @@ export function useMyRevenueHasEarnings({ enabled = true }: { enabled?: boolean 
 }
 
 /**
- * Publisher earnings dashboard for `blocks.getMyRevenue`: author fees first, then
- * digital-goods sales.
+ * Publisher earnings for `blocks.getMyRevenue`: the headline figures, then one card per app
+ * (portfolio) or the per-day history (one app).
  *
  * Pass `appBlockId` to scope to a single app (the /apps/[appBlockId]/revenue
  * page); omit it entirely for the caller's whole portfolio (/apps/revenue).
@@ -663,7 +961,7 @@ export function RevenuePanel({ appBlockId }: { appBlockId?: string }) {
   const unavailable = data?.unavailable;
 
   return (
-    <Stack gap="lg">
+    <Stack gap="md">
       {isLoading && (
         <Group justify="center" py="xl">
           <Loader />
@@ -688,8 +986,9 @@ export function RevenuePanel({ appBlockId }: { appBlockId?: string }) {
 
       {data && !unavailable && (
         <>
-          <AuthorFeeCard authorFees={data.authorFees} scoped={scoped} />
-
+          <Group justify="flex-end">
+            <HowPayoutsWork />
+          </Group>
           {/*
             `?? GOODS_ABSENT` rather than `data.goods` alone: the type says this key is
             required, but `data` is an `as`-cast of a wire payload, and SSR and the API
@@ -697,7 +996,20 @@ export function RevenuePanel({ appBlockId }: { appBlockId?: string }) {
             bundle during a rollout and omit it. Destructuring it unchecked threw and
             took the whole page down. The fallback is the UNREADABLE shape, not zeros.
           */}
-          <GoodsSalesCard goods={data.goods ?? GOODS_ABSENT} scoped={scoped} />
+          <RevenueHeadline
+            authorFees={data.authorFees}
+            goods={data.goods ?? GOODS_ABSENT}
+            scoped={scoped}
+          />
+          {scoped ? (
+            <DailyFeeHistory authorFees={data.authorFees} />
+          ) : (
+            <RevenueAppList
+              authorFees={data.authorFees}
+              goods={data.goods ?? GOODS_ABSENT}
+              apps={data.apps}
+            />
+          )}
         </>
       )}
     </Stack>

@@ -71,3 +71,18 @@ export const apiKeyAuthThrottleDecisionCounter = registerInstrumentationMetric(
       registers: [instrumentationRegistry],
     })
 );
+
+// feed-go's signed parity-replay proof, checked by src/server/auth/feed-go-parity-replay-auth.ts on a
+// request carrying the replay marker (never on any other request), by result: accepted, absent (the
+// marker without a proof), malformed, wrong_route (a proof anywhere but GET /api/v1/model-versions/<id>),
+// stale, bad_mac, no_secret. A soak reads `accepted` to see the app takes the replays' proofs.
+export const feedGoParityReplayVerifyCounter = registerInstrumentationMetric(
+  'civitai_app_feed_go_parity_replay_verify_total',
+  () =>
+    new client.Counter({
+      name: 'civitai_app_feed_go_parity_replay_verify_total',
+      help: 'feed-go parity-replay proofs checked on requests carrying the replay marker, by result (accepted, absent, malformed, wrong_route, stale, bad_mac, no_secret). UNSAMPLED.',
+      labelNames: ['result'] as const,
+      registers: [instrumentationRegistry],
+    })
+);

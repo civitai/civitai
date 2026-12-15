@@ -957,6 +957,7 @@ describe('Image metadata provenance — write-site ledger', () => {
       'profilePicture',
       'sfwBackgroundImage',
       'sfwCoverImage',
+      'songImage',
       'sourceImage',
       'sparkImage',
       'thumbnailImage',

@@ -18,8 +18,16 @@ import { trpc } from '~/utils/trpc';
  */
 export const refreshHeldCosmetics = (utils: {
   user: { getCosmetics: { invalidate: () => Promise<void> } };
-  treeFarm: { getMine: { invalidate: () => Promise<void> } };
-}) => Promise.all([utils.user.getCosmetics.invalidate(), utils.treeFarm.getMine.invalidate()]);
+  treeFarm: {
+    getMine: { invalidate: () => Promise<void> };
+    getReadyCount: { invalidate: () => Promise<void> };
+  };
+}) =>
+  Promise.all([
+    utils.user.getCosmetics.invalidate(),
+    utils.treeFarm.getMine.invalidate(),
+    utils.treeFarm.getReadyCount.invalidate(),
+  ]);
 
 export const useQueryCosmeticsPaged = (
   filters?: Partial<GetPaginatedCosmeticsInput>,

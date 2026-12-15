@@ -865,6 +865,9 @@ const featureFlags = createFeatureFlags({
   // Tree Farm private trees: planting (a Buzz charge) and joining by invite. Hanging on, and
   // shipping, a paid private tree are never gated.
   treeFarm2026Private: { availability: [], fliptKey: 'tree-farm-2026-private' },
+  // A player's personal tree on their profile, and visitors hanging on it. Read per user, so a Flipt
+  // segment (mods + testers) can try it first; with no Flipt key, mods only.
+  treeFarm2026Profile: { availability: ['mod'], fliptKey: 'tree-farm-2026-profile' },
   // Civchan auto-hang: the slice, the card toggle and turning it on. Turning it off is never gated.
   treeFarm2026AutoHang: { availability: ['mod'], fliptKey: 'tree-farm-2026-auto-hang' },
   // Civchan's job. Read with no user; `[]` = DARK. The brake: disabled with zero rollouts.
@@ -1059,9 +1062,6 @@ const featureFlags = createFeatureFlags({
   // launch. Off ⇒ Ultra is not offered and a submitted 'ultra' falls back to the
   // default (see `image/krea3.graph.ts`).
   krea3Ultra: { availability: ['mod'], fliptKey: 'krea3-ultra' },
-  // Gates the Seed Audio ecosystem in the generator: off ⇒ it is hidden from the audio picker and a
-  // submitted `SeedAudio` is refused (see `getEcosystemStates`).
-  seedAudioGenerator: { availability: ['mod'], fliptKey: 'seed-audio-generator' },
   // Retool privileged endpoints — `granted` means the moderator must carry the
   // matching permission key in user.permissions. Endpoints lookup the key
   // directly from `RetoolAction.privileged`, so the permission name MUST stay

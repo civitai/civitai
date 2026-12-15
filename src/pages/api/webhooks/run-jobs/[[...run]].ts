@@ -126,11 +126,6 @@ import { handleAuctions } from '~/server/jobs/handle-auctions';
 // import { refreshImageGenerationCoverage } from '~/server/jobs/refresh-image-generation-coverage';
 import { cdnAccessReconcile, cdnAccessSync } from '~/server/jobs/cdn-access-sync';
 import { siteStatusPoll } from '~/server/jobs/site-status-poll';
-import {
-  featurePagesMirror,
-  featurePagesReconcile,
-  featurePagesSweep,
-} from '~/server/jobs/feature-pages-mirror';
 import { missedNotificationDigest } from '~/server/jobs/missed-notification-digest';
 import { idempotencyKeyPurge } from '~/server/jobs/idempotency-key-purge';
 import { searchUploadAlertPurge } from '~/server/jobs/search-upload-alert-purge';
@@ -203,6 +198,7 @@ import { searchIndexQueueDrainJob } from '~/server/jobs/search-index-queue-drain
 import { comFaceRecheckJob } from '~/server/jobs/com-face-recheck';
 import { comFaceIntentDisputesJob } from '~/server/jobs/com-face-intent-disputes';
 import { searchIndexJobs } from '~/server/jobs/search-index-sync';
+import { syncSongPlaysJob } from '~/server/jobs/sync-song-plays';
 import { searchIndexUserCleanupJob } from '~/server/jobs/search-index-user-cleanup';
 import { sendCollectionNotifications } from '~/server/jobs/send-collection-notifications';
 import { sendNotificationsJob } from '~/server/jobs/send-notifications';
@@ -279,9 +275,6 @@ export const jobs: Job[] = [
   cdnAccessSync,
   cdnAccessReconcile,
   siteStatusPoll,
-  featurePagesMirror,
-  featurePagesSweep,
-  featurePagesReconcile,
   missedNotificationDigest,
   idempotencyKeyPurge,
   searchUploadAlertPurge,
@@ -305,6 +298,7 @@ export const jobs: Job[] = [
   ...metricJobs,
   updateModelImageCountsJob,
   ...searchIndexJobs,
+  syncSongPlaysJob,
   searchIndexUserCleanupJob,
   searchIndexCleanupJob,
   searchIndexQueueDrainJob,

@@ -33,7 +33,7 @@ const POINTS = [
   { icon: IconReceiptRefund, text: 'Buzz back if it does not ship', paidOnly: true },
 ];
 
-/** Pays for a private tree and hands back its invite link; the tree shows in Your private trees. */
+/** Pays for a private tree and hands back its invite link; the tree shows in Your personal trees. */
 export default function TreeFarmPlantDialog() {
   const dialog = useDialogContext();
   const currentUser = useCurrentUserRequired();
@@ -95,7 +95,7 @@ export default function TreeFarmPlantDialog() {
           <Stack gap={2} align="center">
             <Title order={3}>Your tree is planted</Title>
             <Text size="sm" c="dimmed">
-              It is in Your private trees. Share the link to invite friends.
+              It is in Your personal trees. Share the link to invite friends.
             </Text>
           </Stack>
           <CollectionInviteLink
@@ -113,7 +113,7 @@ export default function TreeFarmPlantDialog() {
             <ThemeIcon size={56} radius="xl" variant="light" color="green">
               <IconChristmasTree size={32} />
             </ThemeIcon>
-            <Title order={3}>Plant a private tree</Title>
+            <Title order={3}>Plant a personal tree</Title>
           </Stack>
           <Stack gap="sm">
             {POINTS.filter((p) => !(p.paidOnly && price?.price === 0)).map(

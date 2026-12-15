@@ -81,6 +81,96 @@ const imageVisibleText = `
     WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE OR "pm"."userId" = $18)
   )) AND (i."nsfwLevel" != $19 OR i."userId" = $20) AND (i."nsfwLevel" != 0 OR i."userId" = $21) AND (i."acceptableMinor" = FALSE OR i."userId" = $22) AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($23,$24) OR i."userId" = $25) AND (NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= $26)) OR i."userId" = $27) AND (i."blockedFor" IS NULL OR i."userId" = $28) AND ((i."nsfwLevel" & $29) = 0 OR NOT i."modelRestricted" OR i."userId" = $30) AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id"))`
 
+// imageVisibleSignedOutText is the statement assertImageVisibleToViewer sends for `{ id, userId:
+// undefined, isModerator: false, ownerSeesHeld: false, music }`, as Kysely compiles it, without the songs
+// clause and the trailing whitespace: what getImageGenerationData sends for a viewer who reads with
+// neither the owner's nor the moderator's view (ownerOrModeratorViewer(ctx) undefined: an API key that
+// is not a full-scope personal key). imageVisibilityConditions takes each viewer fragment's signed-out
+// shape (no report-listed, review-hold, acceptable-minor, minor-mature, blockedFor or base-model
+// owner exception; the poi rule without a viewer), and every `userId` it still binds is undefined, sent
+// as NULL (nil here), as pg sends an undefined parameter. Node's own text: the generation-data golden
+// holds it and src/server/services/__tests__/generation-data.feed-go-golden.test.ts recomputes it.
+const imageVisibleSignedOutText = `
+    SELECT i.id, i."userId", i."nsfwLevel", i."postId", i.ingestion::text AS ingestion,
+      i."blockedFor", NULL::boolean AS "visibleSignedOut"
+    FROM "Image" i
+    LEFT JOIN "Post" p ON p.id = i."postId"
+    WHERE i.id = $1 AND (NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id)) AND (i."needsReview" IS NULL AND (
+    "i"."ingestion" = $2::"ImageIngestionStatus"
+    OR (
+      "i"."nsfwLevelLocked" = TRUE
+      AND "i"."ingestion" NOT IN ($3::"ImageIngestionStatus",$4::"ImageIngestionStatus")
+      AND NOT (
+        "i"."ingestion" = $5::"ImageIngestionStatus"
+        AND (
+          COALESCE("i"."metadata"->>'nsfwLevelReason', '') = $6
+          OR (
+  COALESCE("i"."scanJobs"->'error'->>'failureClass', '') = $7
+  OR COALESCE("i"."scanJobs"->'lastFailure'->>'failureClass', '') = $8
+  OR COALESCE("i"."scanJobs"->'permanentFailure' = 'true'::jsonb, FALSE)
+)
+        )
+      )
+    )
+  ) OR i."userId" = $9) AND (
+      p."publishedAt" < now()
+      OR p."userId" = $10
+      
+      OR (i."postId" IS NULL AND i."userId" = $11)
+      OR (i."postId" IS NULL AND EXISTS (
+        SELECT 1 FROM "Article" a
+        WHERE (a."coverId" = i.id OR a."bannerId" = i.id)
+          AND a.status = 'Published'
+          AND a."publishedAt" IS NOT NULL
+          AND a.ingestion = 'Scanned'
+          AND (a.availability != 'Private' OR a."userId" = $12)
+      ))
+      OR (i."postId" IS NULL AND (
+        EXISTS (
+          SELECT 1 FROM "ImageConnection" ic
+          JOIN "Bounty" b ON b.id = ic."entityId"
+          WHERE ic."imageId" = i.id
+            AND ic."entityType" = 'Bounty'
+            AND (b.availability != 'Private' OR b."userId" = $13)
+        )
+        OR EXISTS (
+          SELECT 1 FROM "ImageConnection" ic
+          JOIN "BountyEntry" be ON be.id = ic."entityId"
+          JOIN "Bounty" b ON b.id = be."bountyId"
+          WHERE ic."imageId" = i.id
+            AND ic."entityType" = 'BountyEntry'
+            AND (b.availability != 'Private' OR b."userId" = $14)
+        )
+      ))
+      
+    ) AND (i."postId" IS NULL OR p."availability" != 'Private' OR p."userId" = $15) AND NOT EXISTS (
+    SELECT 1 FROM "ModelVersion" pmv
+    JOIN "Model" pm ON pm.id = pmv."modelId"
+    WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE)
+  ) AND (i."nsfwLevel" != $16 OR i."userId" = $17) AND (i."nsfwLevel" != 0 OR i."userId" = $18) AND (i."acceptableMinor" = FALSE) AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($19,$20)) AND (NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= $21))) AND (i."blockedFor" IS NULL) AND ((i."nsfwLevel" & $22) = 0 OR NOT i."modelRestricted") AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id"))`
+
+// imageSignedOutSongsClause is songsHiddenSql({ music: false, ownerId: undefined }): appended only when
+// the viewer's music flag is off.
+const imageSignedOutSongsClause = ` AND i."type" != 'audio'`
+
+// imageVisibleSignedOutStmt is imageVisibleSignedOutText's statement and arguments for the image: every
+// `userId` Node binds is nil.
+func imageVisibleSignedOutStmt(imageID int, music bool) (string, []any) {
+	args := []any{
+		imageID,
+		"Scanned", "Blocked", "NotFound", "Error", "Knights Vote", "permanent", "permanent",
+		nil, nil, nil, nil, nil, nil, nil,
+		32, nil, nil,
+		"csam", "minor",
+		4,
+		60,
+	}
+	if music {
+		return imageVisibleSignedOutText + "\n  ", args
+	}
+	return imageVisibleSignedOutText + imageSignedOutSongsClause + "\n  ", args
+}
+
 // imageSongsClause is songsHiddenSql({ music: false, ownerId }): appended (as $31) only when the
 // viewer's music flag is off.
 const imageSongsClause = ` AND (i."type" != 'audio' OR i."userId" = $31)`
@@ -202,6 +292,21 @@ type ImageVisibleRow struct {
 // and the block reason.
 func ImageVisible(ctx context.Context, db Querier, imageID, viewerID int, music bool) (*ImageVisibleRow, error) {
 	sql, args := imageVisibleStmt(imageID, viewerID, music)
+	return imageVisibleRow(ctx, db, sql, args)
+}
+
+// ImageVisibleSignedOut is ImageVisible for a viewer whose request carries neither the owner's nor the
+// moderator's view (`userId: undefined, ownerSeesHeld: false`; imageVisibleSignedOutText): the row, or
+// nil when the statement returns none. music is the viewer's own flag (canSeeSongs(ctx.user)), which
+// Node still reads for such a viewer. No owner block check follows it in Node (amIBlockedByUser runs
+// only with a userId).
+func ImageVisibleSignedOut(ctx context.Context, db Querier, imageID int, music bool) (*ImageVisibleRow, error) {
+	sql, args := imageVisibleSignedOutStmt(imageID, music)
+	return imageVisibleRow(ctx, db, sql, args)
+}
+
+// imageVisibleRow runs one of the visibility statements and reads its row (nil: none).
+func imageVisibleRow(ctx context.Context, db Querier, sql string, args []any) (*ImageVisibleRow, error) {
 	rows, err := queryMaps(ctx, db, rawStmt(sql, args))
 	if err != nil {
 		return nil, err

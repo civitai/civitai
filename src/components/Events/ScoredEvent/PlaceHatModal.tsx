@@ -29,7 +29,13 @@ import type { RouterOutput } from '~/types/router';
 import { getDisplayName } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 
+type FrameData = React.ComponentProps<typeof EventContentThumb>['frame'];
 type MyHat = RouterOutput['event']['getMyHats'][number];
+/** One held copy of a hat or a frame, and where it is now. */
+export type Placeable = Pick<MyHat, 'cosmeticId' | 'claimKey' | 'name'> & {
+  data: unknown;
+  placedOn?: { entityType: string; entityId: number } | null;
+};
 
 const TAB_COPY: Record<
   PlaceableTab,
@@ -59,7 +65,7 @@ const TAB_COPY: Record<
 };
 
 // One tab's pages. Called once per type in a fixed order; a type the hat can't go on never fetches.
-function usePlaceable(event: string, entityType: PlaceableTab, enabled: boolean) {
+function usePlaceable(event: string | undefined, entityType: PlaceableTab, enabled: boolean) {
   const query = trpc.event.getPlaceableContentPage.useInfiniteQuery(
     { event, entityType },
     { enabled, getNextPageParam: (page) => page.nextCursor ?? undefined }
@@ -75,22 +81,27 @@ function usePlaceable(event: string, entityType: PlaceableTab, enabled: boolean)
 }
 
 /**
- * Pick which of your own posts a hat goes on, one tab per type it can go on. The equip is the same
- * mutation the content card's menu uses, so ownership, the event window and the move cooldown are
- * enforced in one place.
+ * Pick which of your own posts a hat or a frame goes on, one tab per type it can go on. Without an
+ * event it is a frame, which goes on any image, model or article. The equip is the same mutation the
+ * content card's menu uses, so ownership, the event window and the move cooldown are enforced in one
+ * place.
  */
 export default function PlaceHatModal({
   event,
   hat,
   myHats,
 }: {
-  event: string;
-  hat: MyHat;
-  myHats: MyHat[];
+  event?: string;
+  hat: Placeable;
+  /** Every copy the caller holds of this kind (hats of this event, or frames), for "Swaps off". */
+  myHats: Placeable[];
 }) {
   const dialog = useDialogContext();
   const utils = trpc.useUtils();
-  const allowed = getEventDecorationDefinition(event)?.entityTypes ?? [];
+  const noun = event ? 'hat' : 'frame';
+  const allowed: readonly string[] = event
+    ? getEventDecorationDefinition(event)?.entityTypes ?? []
+    : PLACEABLE_TABS;
   const tabs = PLACEABLE_TABS.filter((t) => allowed.includes(t));
   const lists = {
     Image: usePlaceable(event, 'Image', tabs.includes('Image')),
@@ -124,8 +135,10 @@ export default function PlaceHatModal({
         cosmeticId: hat.cosmeticId,
         claimKey: hat.claimKey,
       });
-      await utils.event.getMyHats.invalidate({ event });
-      await utils.event.getMyHatPlacementStats.invalidate({ event });
+      if (event) {
+        await utils.event.getMyHats.invalidate({ event });
+        await utils.event.getMyHatPlacementStats.invalidate({ event });
+      }
       dialog.onClose();
     } catch {
       // The equip hook shows the error.
@@ -147,12 +160,15 @@ export default function PlaceHatModal({
         )}
         {tab && (
           <Text size="sm" c="dimmed">
-            {TAB_COPY[tab].intro} A hat scores from the moment it goes on.
+            {TAB_COPY[tab].intro}{' '}
+            {event
+              ? 'A hat scores from the moment it goes on.'
+              : 'Each piece wears one frame: this swaps off any frame already on it.'}
           </Text>
         )}
         {!tab || !list ? (
           <Text c="dimmed" ta="center" py="xl">
-            Nothing you publish can wear this hat.
+            Nothing you publish can wear this {noun}.
           </Text>
         ) : list.isLoading ? (
           <Center py="xl">
@@ -173,7 +189,7 @@ export default function PlaceHatModal({
           <SimpleGrid
             cols={{ base: 2, xs: 3, sm: 4 }}
             spacing="sm"
-            className="pl-6 pr-2 pt-6 [--event-decoration-grow:1]"
+            className={event ? 'pl-6 pr-2 pt-6 [--event-decoration-grow:1]' : 'p-1'}
           >
             {list.items.map((c) => {
               const other = wearer(c.entityType, c.entityId);
@@ -209,10 +225,17 @@ export default function PlaceHatModal({
                       image={c.image}
                       // Four to a row in the modal: a smaller card than Your hats'.
                       displayWidth={320}
-                      hat={(other?.data ?? (current ? hat.data : undefined)) as EventDecorationData}
+                      {...(event
+                        ? {
+                            hat: (other?.data ??
+                              (current ? hat.data : undefined)) as EventDecorationData,
+                          }
+                        : {
+                            frame: (other?.data ?? (current ? hat.data : undefined)) as FrameData,
+                          })}
                     />
                     {badge && (
-                      // Top right: the hat sits on the top-left corner.
+                      // Top right: a hat sits on the top-left corner.
                       <Badge
                         size="xs"
                         variant="filled"
@@ -231,7 +254,7 @@ export default function PlaceHatModal({
                   )}
                   {(current || other) && (
                     <Text size="xs" c="dimmed" lineClamp={1}>
-                      {current ? 'Wearing this hat now' : `Swaps off ${other?.name}`}
+                      {current ? `Wearing this ${noun} now` : `Swaps off ${other?.name}`}
                     </Text>
                   )}
                 </UnstyledButton>

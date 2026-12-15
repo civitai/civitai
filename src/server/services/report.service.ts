@@ -240,7 +240,6 @@ export const findReportToFoldInto = ({
   reason,
   details,
   pendingOnly,
-  filedBySystem,
   tx,
 }: {
   reportType: ReportEntity;
@@ -249,8 +248,6 @@ export const findReportToFoldInto = ({
   details?: MixedObject;
   /** Fold only into a report still waiting for a moderator. */
   pendingOnly?: boolean;
-  /** Fold only into a report the system filed (true) or one a person filed (false). */
-  filedBySystem?: boolean;
   tx?: Prisma.TransactionClient;
 }) => {
   const db = tx ?? dbWrite;
@@ -278,9 +275,6 @@ export const findReportToFoldInto = ({
       reason,
       [reportType]: { [entityIdField]: entityReportId },
       ...(pendingOnly ? { status: ReportStatus.Pending } : {}),
-      ...(filedBySystem === undefined
-        ? {}
-        : { userId: filedBySystem ? constants.system.user.id : { not: constants.system.user.id } }),
       ...(narrowing.length ? { AND: narrowing } : {}),
     },
     orderBy: { id: 'desc' },
@@ -295,7 +289,6 @@ const validateReportCreation = async ({
   details,
   pendingOnly,
   whilePending,
-  filedBySystem,
   tx,
 }: {
   userId: number;
@@ -306,7 +299,6 @@ const validateReportCreation = async ({
   pendingOnly?: boolean;
   /** Fold only if the report is still Pending when written, else return null so a new one is filed. */
   whilePending?: boolean;
-  filedBySystem?: boolean;
   tx?: Prisma.TransactionClient;
 }): Promise<Report | null> => {
   const db = tx ?? dbWrite;
@@ -316,7 +308,6 @@ const validateReportCreation = async ({
     reason,
     details,
     pendingOnly,
-    filedBySystem,
     tx,
   });
 
@@ -621,8 +612,8 @@ export const createReport = async ({
       throw throwBadRequestError('You cannot report your own text.');
   }
   await assertReportedPlacementIsOnEntity({ type, entityId: id, details: data.details });
-  // A Feature Pages comment's delete, edit and refusal read its open reports under lock, so a
-  // report on one is open or it is a new row, whoever files it.
+  // A Feature Pages comment's delete or edit may close its open reports meanwhile: fold only into
+  // one still Pending when written, so this report never lands on a closed one.
   const reportsFeaturePageComment =
     type === ReportEntity.CommentV3 && (await isFeaturePageComment(callerTx ?? dbWrite, id));
 
@@ -676,11 +667,6 @@ export const createReport = async ({
             reportsFeaturePageComment ||
             foldIntoPendingOnly,
           whilePending: reportsFeaturePageComment,
-          // The scan's report on a Feature Pages comment is what a moderator's dismissal lifts its
-          // hide by, and a person's report holds that lift: neither is folded into the other.
-          filedBySystem: reportsFeaturePageComment
-            ? userId === constants.system.user.id
-            : undefined,
           tx: callerTx,
         })
       : null;
@@ -912,17 +898,6 @@ export async function bulkSetReportStatus({
       ? await removedReporterIds(ids)
       : new Set<number>();
 
-  // Only a set holding a report on a Feature Pages comment reads the mirror table, so every other
-  // set runs as before, whatever this environment has of that table.
-  const touchesFeaturePages =
-    status === ReportStatus.Unactioned &&
-    (
-      await dbWrite.$queryRaw<{ found: number }[]>`
-        SELECT 1 AS found FROM "CommentV3Report" cr JOIN "CommentV3" c ON c.id = cr."commentId"
-        WHERE cr."reportId" = ANY(${ids}::int[]) AND c."entityType"::text = 'featurePage'
-        LIMIT 1`
-    ).length > 0;
-
   // One guarded statement on the primary, as the moderator app's `setReportStatus` writes it: a
   // report another path has already moved to `status` matches nothing, so it is not rewritten and
   // its reporters are not paid a second time. Who is paid comes from the rows this changed.
@@ -941,13 +916,6 @@ export async function bulkSetReportStatus({
       }
     WHERE id = ANY(${ids}::int[]) AND status != ${status}::"ReportStatus"
       ${fromStatus ? Prisma.sql`AND status = ${fromStatus}::"ReportStatus"` : Prisma.empty}
-      ${
-        // A batch lifts no scan hide: the scan's report on its hide waits for its own dismissal.
-        touchesFeaturePages
-          ? Prisma.sql`AND NOT EXISTS (SELECT 1 FROM "FeaturePageCommentMirror" m
-              WHERE m."scanHideReportId" = "Report".id)`
-          : Prisma.empty
-      }
     RETURNING id, "userId", "alsoReportedBy", details
   `;
 

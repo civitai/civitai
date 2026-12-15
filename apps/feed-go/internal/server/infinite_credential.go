@@ -24,8 +24,9 @@ package server
 // and step 3's split. An OAuth client's key never reaches this (`bearer-key-uncacheable`): enforceTokenScope also writes the external
 // OAuth scope-usage audit row for it, which this service does not.
 //
-// The decision itself (keyScopeViewer) is shared with model.getAll (getall_credential.go), each route
-// against its own requiredScope (keyScopeRoute).
+// The decision itself (keyScopeViewer) is shared with model.getAll (getall_credential.go) and
+// image.getGenerationData (generationdata.go), each route against its own requiredScope
+// (keyScopeRoute).
 
 import (
 	"bytes"
@@ -107,13 +108,16 @@ func (s *Server) infiniteCredentialPaths() bool {
 // keyScopePaths reports whether endpoint's paths that read the key outside its compute (the
 // refused-Origin path, the answers ahead of the input validator) decide it with keyScopeViewer:
 // image.getInfinite with infiniteCredentialPaths, model.getAll with GetAllServeCredential (one switch
-// for every path there).
+// for every path there), image.getGenerationData with GenerationDataServeAPIKey (its one such path is
+// the refused-Origin one, which an API client sending no Origin takes).
 func (s *Server) keyScopePaths(endpoint string) bool {
 	switch endpoint {
 	case EndpointInfinite:
 		return s.infiniteCredentialPaths()
 	case EndpointModelGetAll:
 		return s.GetAllServeCredential
+	case EndpointGenerationData:
+		return s.GenerationDataServeAPIKey
 	}
 	return false
 }
@@ -141,10 +145,10 @@ func (s *Server) infiniteViewer(ctx context.Context, r *http.Request) (user *aut
 	return s.keyScopeViewer(ctx, r, EndpointInfinite)
 }
 
-// keyScopeViewer is endpoint's viewer (image.getInfinite's or model.getAll's): the resolver's answer,
-// and with the endpoint's switch on (InfiniteServeCredential, GetAllServeCredential), a
-// `bearer-scoped-key` hand-back decided as the app decides it, against the procedure's requiredScope
-// (keyScopeRoutes). keyUser reports a user read with neither the owner's nor the moderator's view.
+// keyScopeViewer is endpoint's viewer (image.getInfinite's, model.getAll's or image.getGenerationData's):
+// the resolver's answer, and with the endpoint's switch on (InfiniteServeCredential, GetAllServeCredential,
+// GenerationDataServeAPIKey), a `bearer-scoped-key` hand-back decided as the app decides it, against the
+// procedure's requiredScope (keyScopeRoutes). keyUser reports a user read with neither the owner's nor the moderator's view.
 func (s *Server) keyScopeViewer(ctx context.Context, r *http.Request, endpoint string) (user *auth.SessionUser, keyUser bool, err error) {
 	user, err = s.keyResolve(ctx, r, endpoint)
 	if s.signedOutUnknownKey(endpoint, err) {
@@ -166,11 +170,16 @@ func (s *Server) keyScopeViewer(ctx context.Context, r *http.Request, endpoint s
 	}
 	if k.OAuthClient {
 		// Admitted: the app writes the external-OAuth scope-usage audit row after the procedure settles
-		// (maybeRecordOauthScopeUsage). With FEED_GO_INFINITE_OAUTH_AUDIT_WRITE the request carries a
-		// pending row (ServeInfiniteHTTP), written here once the answer is (oauth_audit.go); without one,
-		// the app answers the call.
+		// (maybeRecordOauthScopeUsage). With an audit pool the request carries a pending row
+		// (ServeInfiniteHTTP, ServeGenerationDataHTTP), written once the answer is (oauth_audit.go);
+		// without one the call is handed back, so the app answers it (ReasonGenerationDataOAuthAudit on
+		// image.getGenerationData, ReasonInfiniteOAuthAudit on every other endpoint).
 		a := oauthAuditOf(ctx)
-		if a == nil || endpoint != EndpointInfinite {
+		switch {
+		case a != nil && (endpoint == EndpointInfinite || endpoint == EndpointGenerationData):
+		case endpoint == EndpointGenerationData:
+			return nil, false, fallback.New(ReasonGenerationDataOAuthAudit)
+		default:
 			return nil, false, fallback.New(ReasonInfiniteOAuthAudit)
 		}
 		a.admit(k.User.ID, k.ClientID)
@@ -180,10 +189,8 @@ func (s *Server) keyScopeViewer(ctx context.Context, r *http.Request, endpoint s
 		return nil, false, err
 	}
 	if k.User.IsModerator {
-		// withModeratorRightsFor: a moderator on any key but a full-scope personal one reads as its user
-		// without moderator rights (the flags and the domain cap read that user too). Its one exception,
-		// the internal system account (constants.system.user.id, -1), never reaches this: decidePrincipal
-		// refuses a key whose userId is not positive (`bearer-key-cache-shape`).
+		// withTrpcModeratorView: a moderator on any key but a full-scope personal one reads as its user
+		// without moderator rights (the flags and the domain cap read that user too).
 		u := *k.User
 		u.IsModerator = false
 		return &u, true, nil
@@ -205,11 +212,13 @@ func (s *Server) infiniteOAuthKey(endpoint string) bool {
 
 // keyResolve is the resolve every path of endpoint that reads the key runs (keyScopeViewer,
 // viewerAheadOfInput, bearerOrigin), so the request's one resolution (auth.WithResolved) is read the
-// same way on each: with infiniteOAuthKey, a key the app never caches is read from its primary row and
-// comes back as the `bearer-scoped-key` hand-back marked Uncacheable (and OAuthClient when its row has
-// a clientId), instead of `bearer-key-uncacheable`.
+// same way on each: with infiniteOAuthKey (or, on image.getGenerationData, generationDataOAuthKey), a
+// key the app never caches is read from its primary row and comes back as the `bearer-scoped-key`
+// hand-back marked Uncacheable (and OAuthClient when its row has a clientId), instead of
+// `bearer-key-uncacheable`.
 func (s *Server) keyResolve(ctx context.Context, r *http.Request, endpoint string) (*auth.SessionUser, error) {
-	return s.Resolver.ResolveWith(ctx, r, auth.ResolveOptions{Uncacheable: s.infiniteOAuthKey(endpoint)})
+	uncacheable := s.infiniteOAuthKey(endpoint) || (endpoint == EndpointGenerationData && s.generationDataOAuthKey())
+	return s.Resolver.ResolveWith(ctx, r, auth.ResolveOptions{Uncacheable: uncacheable})
 }
 
 // keyScopeRoute is what enforceTokenScope reads of one procedure: its requiredScope, and refuse, the
@@ -220,8 +229,9 @@ type keyScopeRoute struct {
 }
 
 // keyScopeRoute is endpoint's route and whether its switch decides keys there: image.getInfinite
-// (`requiredScope: TokenScope.MediaRead`, InfiniteServeCredential) and model.getAll (`requiredScope:
-// TokenScope.ModelsRead`, GetAllServeCredential). No other endpoint decides a scoped key.
+// (`requiredScope: TokenScope.MediaRead`, InfiniteServeCredential), model.getAll (`requiredScope:
+// TokenScope.ModelsRead`, GetAllServeCredential) and image.getGenerationData (`requiredScope:
+// TokenScope.MediaRead`, GenerationDataServeAPIKey). No other endpoint decides a scoped key.
 func (s *Server) keyScopeRoute(endpoint string) (keyScopeRoute, bool) {
 	switch endpoint {
 	case EndpointInfinite:
@@ -232,6 +242,10 @@ func (s *Server) keyScopeRoute(endpoint string) (keyScopeRoute, bool) {
 		return keyScopeRoute{required: auth.ScopeModelsRead, refuse: func() error {
 			return nodeanswer.Wrap(fallback.New("getall-key-scope"), keyScopeAnswer(nodeanswer.GetAllKeyScope))
 		}}, s.GetAllServeCredential
+	case EndpointGenerationData:
+		return keyScopeRoute{required: auth.ScopeMediaRead, refuse: func() error {
+			return nodeanswer.Wrap(fallback.New("generation-data-key-scope"), keyScopeAnswer(nodeanswer.GenerationDataKeyScope))
+		}}, s.GenerationDataServeAPIKey
 	}
 	return keyScopeRoute{}, false
 }
@@ -242,7 +256,8 @@ func keyScopeAnswer(k nodeanswer.Kind) nodeanswer.Answer {
 }
 
 // isKeyScope reports whether err is keyScopeViewer's 403 to a key without the procedure's
-// requiredScope, on either route.
+// requiredScope, on any route that decides one.
 func isKeyScope(err error) bool {
-	return isKind(err, nodeanswer.InfiniteKeyScope) || isKind(err, nodeanswer.GetAllKeyScope)
+	return isKind(err, nodeanswer.InfiniteKeyScope) || isKind(err, nodeanswer.GetAllKeyScope) ||
+		isKind(err, nodeanswer.GenerationDataKeyScope)
 }

@@ -79,6 +79,10 @@ export const TOGGLE_ROWS: Record<ToggleKey, { description: string }> = {
     description:
       'Judging pages drop settled items and update stats live. Off, they refresh after each judgment as before.',
   },
+  restrictDownRating: {
+    description:
+      "A consensus more than one level below the image's rating, such as R to PG, goes to the Inquisitors instead of being applied. Off, players can lower an image to any level. A Blocked consensus always goes to the Inquisitors.",
+  },
 };
 
 /** These store "disabled", so their switch shows the stored value inverted: on means the feature runs. */

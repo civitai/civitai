@@ -77,6 +77,7 @@ describe('imageModerate', () => {
       imageId: 52,
       userId: 2,
       restoreRemoved: true,
+      releasedFrom: 'site',
       csamReview: false,
     });
   });

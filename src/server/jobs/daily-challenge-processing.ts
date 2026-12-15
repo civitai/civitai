@@ -4,7 +4,6 @@ import {
 } from '~/server/services/participation-ban';
 import { CollectionReadConfiguration, Prisma } from '@prisma/client';
 import dayjs from '~/shared/utils/dayjs';
-import { getEdgeUrl } from '~/client-utils/edge-url';
 import { NotificationCategory } from '~/server/common/enums';
 import {
   CloseRefusedError,
@@ -111,6 +110,8 @@ import {
   generateResourceConcept,
   generateReview,
   generateWinners,
+  judgeImageUrl,
+  type JudgeImage,
 } from '~/server/games/daily-challenge/generative-content';
 import { writeFinalRecap } from '~/server/games/daily-challenge/challenge-final-recap';
 import { reviewWithFallback } from '~/server/games/daily-challenge/review-fallback';
@@ -215,9 +216,9 @@ type PreSelectedChallenge = {
   resource: SelectedResource;
   resourceUserId: number;
   modelVersionIds: number[];
-  image: { id: number; url: string };
+  image: JudgeImage & { id: number };
   /** Cover first, then further showcase images. Only the concept step reads past the first. */
-  showcaseImages: { id: number; url: string }[];
+  showcaseImages: (JudgeImage & { id: number })[];
 };
 
 // Pre-compute shared context (runs 3 DB queries with Promise.all instead of 5 sequential)
@@ -1026,6 +1027,8 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
       i."userId",
       u."username",
       i."url",
+      i."width",
+      i."height",
       i."nsfwLevel",
       i."ingestion",
       i."blockedFor",
@@ -1082,6 +1085,8 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
       i."userId",
       u."username",
       i."url",
+      i."width",
+      i."height",
       i."nsfwLevel",
       i."ingestion",
       i."blockedFor",
@@ -1108,6 +1113,8 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
           i."userId",
           u."username",
           i."url",
+          i."width",
+          i."height",
           i."nsfwLevel",
           i."ingestion",
           i."blockedFor",
@@ -1205,7 +1212,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
           themeElements,
           resourceConcept,
           creator: forShadow ? shadowCreatorLabel(entry.imageId) : entry.username,
-          imageUrl: getEdgeUrl(entry.url, { width: 1200, name: 'image' }),
+          imageUrl: judgeImageUrl(entry, model ?? DEFAULT_REVIEW_MODEL),
           config: judgingConfig,
           categories: userCategories?.map((c) => ({
             key: c.key,
@@ -1269,6 +1276,12 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         reaction: review.reaction,
       });
       log('Review written', entry.imageId, reactionResult);
+      logToAxiom({
+        type: 'daily-challenge-review-model',
+        challengeId: currentChallenge.challengeId,
+        imageId: entry.imageId,
+        model: review.model,
+      });
       reviewsSucceeded++;
 
       // Hand the entry to the challenge's judging engine. Disqualified entries are never placed:
@@ -2535,9 +2548,9 @@ export async function duplicateImage(imageId: number, userId: number) {
  * showcase image is a closed tagine with no food in frame, which reads as generic cookware.
  */
 export async function getShowcaseImagesOfModel(modelId: number, limit = 1) {
-  const images = await dbRead.$queryRaw<{ id: number; url: string }[]>`
+  const images = await dbRead.$queryRaw<(JudgeImage & { id: number })[]>`
     SELECT
-      i.id, i."url"
+      i.id, i."url", i."width", i."height"
     FROM "Image" i
     JOIN "Post" p ON p.id = i."postId"
     JOIN "ModelVersion" mv ON mv.id = p."modelVersionId"
@@ -2550,10 +2563,7 @@ export async function getShowcaseImagesOfModel(modelId: number, limit = 1) {
     LIMIT ${limit};
   `;
   if (!images.length) throw new Error(`No SFW showcase image found for model ${modelId}`);
-  return images.map((image) => ({
-    ...image,
-    url: getEdgeUrl(image.url, { width: 1200, name: 'cover' }),
-  }));
+  return images;
 }
 
 export async function getCoverOfModel(modelId: number) {

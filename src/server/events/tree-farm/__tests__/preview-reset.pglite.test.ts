@@ -7,7 +7,11 @@ import {
   resetSteps as realSteps,
   resetTreeFarmPreview,
 } from '~/server/events/tree-farm/preview-reset.service';
-import { hungTodaySql, ornamentPlacementData } from '~/server/events/tree-farm/ornament-row';
+import {
+  hungTodaySql,
+  ORNAMENT_RECHARGE_MS,
+  ornamentPlacementData,
+} from '~/server/events/tree-farm/ornament-row';
 import { TREE_FARM_MILESTONES } from '~/server/events/tree-farm/boards.service';
 import { Prisma } from '@prisma/client';
 import {
@@ -146,6 +150,7 @@ beforeEach(async () => {
               cosmeticId: 31,
               pose: { x: 0.5, y: 0.5, scale: 0.2, rotation: 0 },
               treeId: t.id,
+              readyAt: new Date(Date.now() + ORNAMENT_RECHARGE_MS).toISOString(),
             })
           ),
         ]

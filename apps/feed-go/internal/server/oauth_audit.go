@@ -1,7 +1,8 @@
 package server
 
 // The external-OAuth scope-usage audit row on image.getInfinite (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE,
-// default off; Server.OAuthAudit). The app's enforceTokenScope (src/server/services/oauth/
+// default off; Server.OAuthAudit) and, through the same pool, on image.getGenerationData
+// (FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY). The app's enforceTokenScope (src/server/services/oauth/
 // enforce-token-scope.ts) wraps every call it admits from an OAuth client's key (a session whose
 // subject is `oauth`, with a user) and, once the procedure settles, calls maybeRecordOauthScopeUsage
 // (src/server/services/oauth/oauth-scope-audit.ts), which fires recordScopeInvocation
@@ -15,9 +16,10 @@ package server
 // to a key without the procedure's scope) throws before the wrap and records nothing. A failed insert
 // is logged and swallowed: the call's answer never waits for it or changes because of it.
 //
-// Here the same row is written for an image.getInfinite call this service answers itself
-// (X-Feed-Go-Served: go, no hand-back reason) after keyScopeViewer admitted an OAuth client's key: the
-// procedure path is `image.getInfinite` and its requiredScope TokenScope.MediaRead (`MediaRead`). The
+// Here the same row is written for an image.getInfinite or image.getGenerationData call this service
+// answers itself (X-Feed-Go-Served: go, no hand-back reason) after keyScopeViewer admitted an OAuth
+// client's key: the procedure path is the call's (`image.getInfinite`, `image.getGenerationData`), and
+// both procedures' requiredScope is TokenScope.MediaRead (`MediaRead`). The
 // status is the one written: below 400, the call settled ok (200); otherwise that status, as the app's
 // error answer and its audit status are the same TRPCError's. A call handed back is written nothing:
 // the app writes its own row when it answers it. The write runs after the answer, detached from the
@@ -34,8 +36,8 @@ import (
 // the app sets, every other one its default.
 const sqlOAuthScopeInvocation = `INSERT INTO "block_scope_invocations" ("user_id", "oauth_client_id", "source", "scope", "endpoint", "status_code") VALUES ($1, $2, 'external-oauth', $3, $4, $5)`
 
-// OAuthAuditScopeMediaRead is tokenScopeToAuditName(TokenScope.MediaRead): image.getInfinite's
-// requiredScope, the scope every admitted call exercises.
+// OAuthAuditScopeMediaRead is tokenScopeToAuditName(TokenScope.MediaRead): the requiredScope of
+// image.getInfinite and image.getGenerationData, the scope every admitted call exercises.
 const OAuthAuditScopeMediaRead = "MediaRead"
 
 // MaxOAuthAuditInFlight bounds the audit inserts running at once; past it a row is not written (counted
@@ -127,10 +129,11 @@ func oauthAuditStatus(status int) int {
 	return status
 }
 
-// writeOAuthAudit writes a's row for the answer w carries, when keyScopeViewer admitted an OAuth
-// client's key and this service wrote the answer (not a hand-back, not the hand-back-off 503, not a
-// request whose client left before anything was written).
-func (s *Server) writeOAuthAudit(ctx context.Context, a *oauthAudit, w *statusWriter) {
+// writeOAuthAudit writes a's row for the answer w carries on endpoint (the call's procedure path,
+// procedure), when keyScopeViewer admitted an OAuth client's key and this service wrote the answer (not
+// a hand-back, not the hand-back-off 503, not a request whose client left before anything was
+// written).
+func (s *Server) writeOAuthAudit(ctx context.Context, a *oauthAudit, w *statusWriter, endpoint, procedure string) {
 	userID, clientID, ok := a.row()
 	if !ok || s.OAuthAudit == nil || w.status == 0 {
 		return
@@ -142,7 +145,7 @@ func (s *Server) writeOAuthAudit(ctx context.Context, a *oauthAudit, w *statusWr
 	status := oauthAuditStatus(w.status)
 	if s.oauthAuditInFlight.Add(1) > MaxOAuthAuditInFlight {
 		s.oauthAuditInFlight.Add(-1)
-		s.countOAuthAudit(OAuthAuditBusy)
+		s.countOAuthAudit(endpoint, OAuthAuditBusy)
 		return
 	}
 	bg := context.WithoutCancel(ctx)
@@ -153,14 +156,14 @@ func (s *Server) writeOAuthAudit(ctx context.Context, a *oauthAudit, w *statusWr
 		wctx, cancel := context.WithTimeout(bg, DefaultOAuthAuditTimeout)
 		defer cancel()
 		if _, err := s.OAuthAudit.Exec(wctx, sqlOAuthScopeInvocation, userID, clientID, OAuthAuditScopeMediaRead,
-			ProcedureInfinite, status); err != nil {
-			s.countOAuthAudit(OAuthAuditFailed)
+			procedure, status); err != nil {
+			s.countOAuthAudit(endpoint, OAuthAuditFailed)
 			if s.Log != nil {
-				s.Log.Warn("oauth scope-usage audit write failed", "endpoint", ProcedureInfinite, "error", err.Error())
+				s.Log.Warn("oauth scope-usage audit write failed", "endpoint", procedure, "error", err.Error())
 			}
 			return
 		}
-		s.countOAuthAudit(OAuthAuditWritten)
+		s.countOAuthAudit(endpoint, OAuthAuditWritten)
 	}()
 }
 
@@ -169,8 +172,8 @@ func (s *Server) WaitOAuthAudit() {
 	s.oauthAuditWrites.Wait()
 }
 
-func (s *Server) countOAuthAudit(result string) {
+func (s *Server) countOAuthAudit(endpoint, result string) {
 	if s.Metrics != nil && s.Metrics.OAuthAuditWrites != nil {
-		s.Metrics.OAuthAuditWrites.WithLabelValues(EndpointInfinite, result).Inc()
+		s.Metrics.OAuthAuditWrites.WithLabelValues(endpoint, result).Inc()
 	}
 }

@@ -508,15 +508,15 @@ func TestCallerLimitScopedKeyAfterTheScopeCheck(t *testing.T) {
 	}
 }
 
-// The OAuth client's subject is its client for its user, and the system account's scoped key is not
-// counted; a viewer's subject follows callerLimitSubject.
+// The OAuth client's subject is its client for its user, and a moderator's scoped key is counted; a
+// viewer's subject follows callerLimitSubject.
 func TestCallerLimitSubjectOf(t *testing.T) {
 	s, counted, keyed := scopedKeySubject(auth.ScopedKey{User: &auth.SessionUser{ID: 42, APIKeyID: 12}, OAuthClient: true, ClientID: "client-1"})
 	if !counted || !keyed || s != callerlimit.OAuthSubject(42, 12, "client-1") || s.Bucket != "oauth:client-1" {
 		t.Fatalf("oauth: %+v %v %v", s, counted, keyed)
 	}
-	if _, counted, keyed := scopedKeySubject(auth.ScopedKey{User: &auth.SessionUser{ID: SystemUserID, APIKeyID: 3, IsModerator: true}}); counted || !keyed {
-		t.Fatal("system account counted")
+	if s, counted, keyed := scopedKeySubject(auth.ScopedKey{User: &auth.SessionUser{ID: -1, APIKeyID: 3, IsModerator: true}}); !counted || !keyed || s != callerlimit.APIKeySubject(-1, 3) {
+		t.Fatalf("moderator's key: %+v %v %v", s, counted, keyed)
 	}
 	if _, counted, keyed := scopedKeySubject(auth.ScopedKey{User: &auth.SessionUser{ID: 42}}); counted || keyed {
 		t.Fatal("a key without an id keyed")

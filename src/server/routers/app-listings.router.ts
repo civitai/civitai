@@ -79,6 +79,7 @@ import {
   unpublishOwnListingSchema,
 } from '~/server/schema/blocks/offsite-moderation.schema';
 import { messageAppOwnerSchema } from '~/server/schema/blocks/app-moderator-message.schema';
+import { assistantListingReadSchema } from '~/server/schema/blocks/assistant-listing.schema';
 import {
   getPublicReleaseNotesSchema,
   releaseNotesRequestSchema,
@@ -1109,6 +1110,30 @@ export const appListingsRouter = router({
     }),
 
   /**
+   * APP ASSISTANT: the caller's own listing for the open app (`readAssistantListing`). A mutation
+   * because `ensure` may create the draft. Rate-limited as `getMyListingForApp`.
+   */
+  getMyAssistantListing: appDeveloperProcedure
+    .meta({ blockApiKeys: true })
+    .use(rateLimit(usageLimits('apps.listing-lookups')))
+    .input(assistantListingReadSchema)
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.user) throw throwAuthorizationError('Not authenticated');
+      const { assistantListingAccess, readAssistantListing } = await import(
+        '~/server/services/app-assistant/assistant-listing.service'
+      );
+      const impersonatedBy = ctx.impersonatedBy ?? null;
+      return readAssistantListing({
+        userId: ctx.user.id,
+        app: input.app,
+        ensure: input.ensure,
+        impersonating: impersonatedBy !== null,
+        manifest: input.manifest,
+        access: assistantListingAccess({ userId: ctx.user.id, app: input.app, impersonatedBy }),
+      });
+    }),
+
+  /**
    * AUTHOR: open (or re-open) a shadow-draft revision of an APPROVED listing so its
    * MATERIAL fields / assets can be edited while the current version stays live.
    * Idempotent (re-opening returns the existing shadow). Returns the shadow id;
@@ -1516,13 +1541,13 @@ export const appListingsRouter = router({
    * `submitted_by_user_id` is the only identity the surviving record carries. Without this
    * proc that population is unreachable from anywhere in the product.
    *
-   * 🔴 A REJECT NO LONGER PUTS A SUBMISSION HERE (clawgate #302). `rejectRequest` keeps the
-   * draft, so a newly rejected first version has a listing the caller owns and renders on the
-   * APP-KEYED table instead, via `blockRequestWhereForListing`'s null-FK slug branch — the
-   * de-dup in `listMyOrphanedSubmissions` excludes it from this read on purpose. The
-   * population that still lands here: first versions the developer WITHDREW (which does
-   * delete the draft), anything a mod `purgeListing`d, and the rows rejected before that
-   * change. The "your app was rejected" notification points at `OWNER_SUBMISSIONS_URL`
+   * 🔴 A REJECT OR A WITHDRAW NO LONGER PUTS A SUBMISSION HERE (clawgate #302, #12500). Both
+   * keep the draft, so a newly rejected or withdrawn first version has a listing the caller
+   * owns and renders on the APP-KEYED table instead, via `blockRequestWhereForListing`'s
+   * null-FK slug branch — the de-dup in `listMyOrphanedSubmissions` excludes it from this read
+   * on purpose. The population that still lands here: anything a mod `purgeListing`d, a draft
+   * that expired and another user superseded (`draft-listing-reservation.ts`), and the rows
+   * rejected or withdrawn before those changes. The "your app was rejected" notification points at `OWNER_SUBMISSIONS_URL`
    * (`/apps/build`, state C), which renders both surfaces, so it is correct either way.
    *
    * ⚠️ Two clauses here were stale until the `/apps/build` consolidation corrected them, and

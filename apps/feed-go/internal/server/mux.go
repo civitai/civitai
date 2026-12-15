@@ -123,8 +123,9 @@ func publicRoutes(s *Server) []publicRoute {
 // mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search, GET /api/v1/models/[id]
 // and GET /api/v1/images), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
-// (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator` and
-// `/internal/serve/hiddenPreferences.getHidden`, ssr_serve.go), the heap-threshold dump's
+// (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator`,
+// `/internal/serve/hiddenPreferences.getHidden` and `/internal/serve/image.getGenerationData`,
+// ssr_serve.go), the heap-threshold dump's
 // `/debug/heapdump/latest[/goroutine]` when Server.HeapDump is set (FEED_GO_HEAP_DUMP), and — only when
 // withPprof (FEED_GO_PPROF) — the net/http/pprof handlers under /debug/pprof/, so a CPU profile can be
 // pulled through a port-forward (`/debug/pprof/profile?seconds=30`).
@@ -171,6 +172,8 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc(SSRServePathPrefix+ProcedureUserCreator, s.SSRServeUserCreatorHandler)
 	// hiddenPreferences.getHidden's: behind FEED_GO_HIDDEN_PREFS_SERVE_SSR as well as the app's flag.
 	mux.HandleFunc(SSRServePathPrefix+ProcedureHiddenPrefs, s.SSRServeHiddenPrefsHandler)
+	// image.getGenerationData's: behind FEED_GO_GENERATION_DATA_SERVE_SSR as well as the app's flag.
+	mux.HandleFunc(SSRServePathPrefix+ProcedureGenerationData, s.SSRServeGenerationDataHandler)
 	return withPprofRoutes(mux, withPprof)
 }
 

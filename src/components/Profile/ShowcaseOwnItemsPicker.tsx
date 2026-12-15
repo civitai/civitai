@@ -13,6 +13,7 @@ import { useDebouncedValue } from '@mantine/hooks';
 import { IconCheck, IconSearch } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useState } from 'react';
+import { SongCardArt } from '~/components/Cards/SongCardArt';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { useQueryArticles } from '~/components/Article/article.utils';
 import { useQueryImages } from '~/components/Image/image.utils';
@@ -31,7 +32,15 @@ const kindLabels: Record<Kind, string> = {
   Article: 'Your articles',
   Post: 'Your posts',
 };
-type Tile = { entityType: Kind; entityId: number; url?: string; type?: MediaType; name?: string };
+type Tile = {
+  entityType: Kind;
+  entityId: number;
+  /** The cover media's own id: a song's cover is read by it. */
+  mediaId?: number;
+  url?: string;
+  type?: MediaType;
+  name?: string;
+};
 
 /**
  * The owner's own images, models and (where offered) articles and posts, newest first, to add to
@@ -131,6 +140,7 @@ export function ShowcaseOwnItemsPicker<K extends Kind = 'Image' | 'Model'>({
       ? posts.posts.map((post) => ({
           entityType: 'Post',
           entityId: post.id,
+          mediaId: post.images[0]?.id,
           url: post.images[0]?.url,
           type: post.images[0]?.type as MediaType | undefined,
           name: post.title ?? undefined,
@@ -139,6 +149,7 @@ export function ShowcaseOwnItemsPicker<K extends Kind = 'Image' | 'Model'>({
       ? articles.articles.map((article) => ({
           entityType: 'Article',
           entityId: article.id,
+          mediaId: article.coverImage?.id,
           url: article.coverImage?.url,
           type: article.coverImage?.type as MediaType | undefined,
           name: article.title,
@@ -147,12 +158,14 @@ export function ShowcaseOwnItemsPicker<K extends Kind = 'Image' | 'Model'>({
       ? imageRows.map((image) => ({
           entityType: 'Image',
           entityId: image.id,
+          mediaId: image.id,
           url: image.url,
           type: image.type as MediaType,
         }))
       : models.models.map((model) => ({
           entityType: 'Model',
           entityId: model.id,
+          mediaId: model.images?.[0]?.id,
           url: model.images?.[0]?.url,
           type: model.images?.[0]?.type as MediaType | undefined,
           name: model.name,
@@ -240,7 +253,17 @@ export function ShowcaseOwnItemsPicker<K extends Kind = 'Image' | 'Model'>({
                   disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer hover:opacity-90'
                 )}
               >
-                {tile.url && (
+                {/* EdgeMedia would render an audio player here, taking the tile's tap as play/pause. */}
+                {tile.type === MediaType.audio && tile.mediaId ? (
+                  <SongCardArt
+                    songId={tile.mediaId}
+                    showCover
+                    width={100}
+                    iconSize={24}
+                    className="size-full"
+                    gradient
+                  />
+                ) : tile.url ? (
                   <EdgeMedia
                     src={tile.url}
                     type={tile.type ?? MediaType.image}
@@ -248,7 +271,7 @@ export function ShowcaseOwnItemsPicker<K extends Kind = 'Image' | 'Model'>({
                     className="size-full object-cover"
                     anim={false}
                   />
-                )}
+                ) : null}
                 {tile.name && (
                   <span className="absolute inset-x-0 bottom-0 truncate bg-black/60 px-1 text-left text-[10px] text-white">
                     {tile.name}

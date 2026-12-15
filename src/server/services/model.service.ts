@@ -1,5 +1,6 @@
 import { getLockedVersionIds } from '~/server/services/weights-lock.service';
 import { moveOwnerStatements } from '~/server/services/content-owner';
+import { imagesMovingWith, imagesMovingWithSql } from '~/server/services/model-transfer-images';
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
 import {
   MINOR_FLAG_SNAPSHOT_KEY,
@@ -9580,14 +9581,8 @@ export async function transferModelOwnership({
     AND p."userId" = ANY(${sourceUserIds}::int[])
   `;
   const affectedPostIds = affectedPosts.map((p) => p.id);
-  const affectedImages = affectedPostIds.length
-    ? await dbWrite.$queryRaw<{ id: number }[]>`
-        SELECT id FROM "Image"
-        WHERE "postId" = ANY(${affectedPostIds}::int[])
-        AND "userId" = ANY(${sourceUserIds}::int[])
-      `
-    : [];
-  const affectedImageIds = affectedImages.map((i) => i.id);
+  const transferImages = { modelIds, postIds: affectedPostIds, sourceUserIds };
+  const affectedImageIds = await imagesMovingWith(transferImages);
 
   // A model becomes official by arriving at the official account — which is how every mirrored
   // model gets there, since `model.upsert` makes the caller the owner and the transfer follows.
@@ -9654,6 +9649,7 @@ export async function transferModelOwnership({
       postIds: affectedPostIds,
       imageIds: affectedImageIds,
       userId: targetUserId,
+      imagesWhere: imagesMovingWithSql(transferImages),
     }),
     // DELETED, not moved: ownerId records who spent an allowance, so moving it charges the recipient
     // for a pricing they never made. Leaving it is worse — the key is the entity alone, so the row is

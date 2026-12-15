@@ -1,17 +1,33 @@
-import { Avatar, Badge, Button, CopyButton, Group, Text } from '@mantine/core';
+import {
+  Avatar,
+  Badge,
+  Button,
+  CopyButton,
+  Group,
+  ScrollArea,
+  Stack,
+  Switch,
+  Text,
+  UnstyledButton,
+} from '@mantine/core';
 import { IconCheck, IconChristmasTree, IconLink } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
+import { Popover } from '~/components/MantineOverlays';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { isProfileSectionEnabled } from '~/components/Profile/profile.utils';
+import { showErrorNotification } from '~/utils/notifications';
 import { PRIVATE_TREE_ACCOUNT_TYPES } from '~/shared/constants/treefarm2026.constants';
 import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
 import { TreeCard } from './TreeFarmLineSection';
+import { fitListToScreen, LIST_SPACE } from './TreeFarmOrnamentTray';
 import { useRefreshAfterHang } from './tree-farm.hang';
 import { loadPlantAttemptId } from './tree-farm.plant-attempt';
 import { useTreeFarmImagesStore } from './tree-farm.store';
@@ -21,7 +37,7 @@ type MyPrivateTree = RouterOutput['treeFarm']['getMyPrivate'][number];
 
 const MEMBER_AVATARS = 4;
 
-/** Your private trees: the ones you planted or joined, hung on right here. */
+/** Your personal trees: the ones you planted or joined, hung on right here. */
 export function TreeFarmPrivateTreesSection() {
   const browsingLevel = useBrowsingLevelDebounced();
   const currentUser = useCurrentUser();
@@ -49,7 +65,7 @@ export function TreeFarmPrivateTreesSection() {
       <EventSectionHeading
         icon={IconChristmasTree}
         color="green"
-        title="Your private trees"
+        title="Your personal trees"
         subtitle="Only you and your friends see these. Hang ornaments right here."
       >
         {resumable ? (
@@ -72,13 +88,14 @@ export function TreeFarmPrivateTreesSection() {
             buzzAmount={price?.price ?? 0}
             disabled={!price}
             exactAccountTypes={PRIVATE_TREE_ACCOUNT_TYPES}
-            label="Plant a private tree"
+            label="Plant a personal tree"
             onPerformTransaction={openPlant}
             radius="xl"
             data-testid="tree-farm-open-plant"
           />
         )}
       </EventSectionHeading>
+      {userId != null && data.some((t) => t.sponsorId === userId) && <ShowOnProfileSwitch />}
       {data.length > 0 && (
         <StickerPlacementBatchProvider imageIds={trees.map((t) => t.imageId)} alwaysFetch>
           <div className="grid grid-cols-1 gap-4 @sm:grid-cols-3">
@@ -100,7 +117,7 @@ function PrivateTreeCard({ item }: { item: MyPrivateTree }) {
   return (
     <TreeCard
       tree={tree}
-      title="Private tree"
+      title="Personal tree"
       byline={
         <Group justify="space-between" wrap="nowrap" gap={6}>
           <Group gap={6} wrap="nowrap" data-testid="tree-farm-planted-by">
@@ -145,10 +162,81 @@ function PrivateTreeCard({ item }: { item: MyPrivateTree }) {
             {memberIds.slice(0, MEMBER_AVATARS).map((id) => (
               <UserAvatar key={id} userId={id} size="sm" />
             ))}
-            {extra > 0 && <Avatar size="sm" radius="xl">{`+${extra}`}</Avatar>}
+            {extra > 0 && (
+              <Popover
+                position="top-end"
+                // Portalled: the card clips overflow, and a 20-member list can be taller than it.
+                withinPortal
+                withArrow
+                shadow="md"
+                middlewares={{
+                  flip: true,
+                  shift: true,
+                  size: { padding: 8, apply: fitListToScreen },
+                }}
+              >
+                <Popover.Target>
+                  <UnstyledButton aria-label={`Show all ${memberIds.length} members`}>
+                    <Avatar size="sm" radius="xl">{`+${extra}`}</Avatar>
+                  </UnstyledButton>
+                </Popover.Target>
+                <Popover.Dropdown p="xs" data-testid="tree-farm-members">
+                  <ScrollArea.Autosize
+                    mah={`min(calc(var(${LIST_SPACE}, 50vh) - 2rem), 22rem)`}
+                    type="auto"
+                    offsetScrollbars
+                  >
+                    <Stack gap={6}>
+                      {memberIds.map((id) => (
+                        <MemberRow key={id} userId={id} />
+                      ))}
+                    </Stack>
+                  </ScrollArea.Autosize>
+                </Popover.Dropdown>
+              </Popover>
+            )}
           </div>
         </Group>
       }
     />
   );
+}
+
+function ShowOnProfileSwitch() {
+  const features = useFeatureFlags();
+  const currentUser = useCurrentUser();
+  const utils = trpc.useUtils();
+  const username = currentUser?.username ?? '';
+  const { data: profile } = trpc.userProfile.get.useQuery(
+    { username },
+    { enabled: !!features.treeFarm2026Profile && !!username }
+  );
+  const set = trpc.treeFarm.setProfileTree.useMutation({
+    onSuccess: () =>
+      Promise.all([utils.userProfile.get.invalidate(), utils.treeFarm.getProfileTree.invalidate()]),
+    onError: (error) => showErrorNotification({ title: 'Could not save', error }),
+  });
+  if (!features.treeFarm2026Profile || !profile) return null;
+  const on = isProfileSectionEnabled(profile.profile?.profileSectionsSettings, 'holiday');
+  return (
+    <Switch
+      checked={set.isPending ? !!set.variables?.on : on}
+      disabled={set.isPending}
+      onChange={(e) => set.mutate({ on: e.currentTarget.checked })}
+      label="Show my personal tree on my profile"
+      description="Your current personal tree. Anyone can hang an ornament on it there."
+      data-testid="tree-farm-show-on-profile"
+    />
+  );
+}
+
+function MemberRow({ userId }: { userId: number }) {
+  const { data } = trpc.user.getById.useQuery(
+    { id: userId },
+    { gcTime: Infinity, staleTime: Infinity }
+  );
+  // A bare userId renders a spinner and "Loading user..." until it loads, which resizes the popover.
+  if (!data) return <Avatar size="xs" radius="xl" />;
+  // No hover card: it portals outside the dropdown, so a click in it would close the popover.
+  return <UserAvatar user={data} size="xs" withUsername linkToProfile withHoverCard={false} />;
 }

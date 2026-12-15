@@ -9,6 +9,7 @@ import type {
   GenerationFetchResult,
 } from '~/server/services/download-link/generation-fetch.service';
 import { PROVIDER_FETCHABLE_STATUSES } from '~/server/services/download-link/provider-fetchable';
+import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 
 /** The URL segment for each hash the scanner computes from a file's stored bytes. */
 export const DOWNLOAD_HASH_TYPES = { sha256: 'SHA256', blake3: 'BLAKE3' } as const;
@@ -336,6 +337,7 @@ export function hashDownloadRequest(kind: DownloadHashKind) {
           import('~/server/services/download-link/generation-fetch.service'),
           import('~/server/services/provider-download/provider-download.service'),
         ]);
+        const showSfwFace = downloadNameShowsSfwFace(req);
         const check = await pickProviderFileByHash({
           hash,
           kind,
@@ -345,6 +347,7 @@ export function hashDownloadRequest(kind: DownloadHashKind) {
               modelVersionId,
               fileId,
               principal: { kind: 'provider', provider },
+              showSfwFace,
             }),
         });
         return serveProviderFetch({ req, res, provider, check });

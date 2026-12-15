@@ -74,16 +74,20 @@ describe('getSongPlayCounts', () => {
     expect(plays).toEqual({ 1: 7 });
   });
 
-  it('gives no count for a song whose metrics were cached before plays were read', async () => {
+  it('gives no count for a song the metric reader returns without Play', async () => {
     fetchMock.mockResolvedValue({ 1: { Like: 3 }, 2: { Play: 5 } });
 
     expect(await getSongPlayCounts({ ids: [1, 2], ...MUSIC_ON })).toEqual({ 2: 5 });
+  });
 
+  it('reads 0 plays from a cached hash that has other metrics but no Play field', async () => {
+    // The populate writes only metrics above zero, so a song with likes and no plays is cached
+    // without a Play field.
     fetchMock.mockRejectedValue(new Error('socket hang up'));
     redisMock.redis.hGetAll.mockImplementation(async (key: string) =>
-      key.endsWith(':1') ? { Like: '1' } : { Play: '0', Like: '1' }
+      key.endsWith(':1') ? { Like: '1' } : { Play: '4', Like: '1' }
     );
-    expect(await getSongPlayCounts({ ids: [1, 2], ...MUSIC_ON })).toEqual({ 2: 0 });
+    expect(await getSongPlayCounts({ ids: [1, 2], ...MUSIC_ON })).toEqual({ 1: 0, 2: 4 });
   });
 
   it('reads Play from the cached hash when ClickHouse cannot answer', async () => {

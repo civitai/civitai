@@ -415,13 +415,19 @@
           class="group relative aspect-square overflow-hidden rounded-lg border border-dark-4 bg-dark-7"
         >
           <a href="/analytics/content/image/{m.imageId}" class="block h-full w-full">
-            <EdgeMedia
-              src={m.url}
-              type={m.type}
-              width={450}
-              alt="Top {active.singular} #{m.imageId}"
-              class="h-full w-full object-cover transition-transform group-hover:scale-105"
-            />
+            {#if m.url}
+              <EdgeMedia
+                src={m.url}
+                type={m.type}
+                width={450}
+                alt="Top {active.singular} #{m.imageId}"
+                class="h-full w-full object-cover transition-transform group-hover:scale-105"
+              />
+            {:else}
+              <div class="flex h-full w-full items-center justify-center text-xs text-dark-2">
+                Preview unavailable
+              </div>
+            {/if}
             <div
               class="absolute inset-x-0 top-0 flex justify-start bg-linear-to-b from-black/60 to-transparent px-2 py-1"
             >

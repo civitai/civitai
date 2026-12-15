@@ -258,7 +258,7 @@ export async function plantPrivateTree({
           fromAccountTypes: accountType ? [accountType] : PRIVATE_TREE_ACCOUNT_TYPES,
           toAccountId: 0,
           externalTransactionIdPrefix: prefix,
-          description: 'Tree Farm: planted a private tree',
+          description: 'Tree Farm: planted a personal tree',
           type: TransactionType.Purchase,
         }),
       declined: () =>

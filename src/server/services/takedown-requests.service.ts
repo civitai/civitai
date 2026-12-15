@@ -20,7 +20,13 @@ const casesClient = createModeratorClient({
   endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
   token: env.MOD_CASES_TOKEN,
   onFailure: (failure) =>
-    logToAxiom({ type: 'error', name: 'takedown-request-failed', ...failure }, 'moderator-app'),
+    logToAxiom({
+      type: 'error',
+      name: 'takedown-request-failed',
+      action: failure.action,
+      status: failure.status,
+      message: failure.message,
+    }),
 });
 
 export const takedownRequestsConfigured = () => !!env.MOD_CASES_TOKEN;
@@ -29,8 +35,15 @@ export const takedownRequestsConfigured = () => !!env.MOD_CASES_TOKEN;
 const caseDetailClient = createModeratorClient({
   endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
   token: env.MOD_CASE_DETAIL_TOKEN,
+  actorSigningKey: env.MOD_ACTOR_SIGNING_KEY,
   onFailure: (failure) =>
-    logToAxiom({ type: 'error', name: 'case-detail-failed', ...failure }, 'moderator-app'),
+    logToAxiom({
+      type: 'error',
+      name: 'case-detail-failed',
+      action: failure.action,
+      status: failure.status,
+      message: failure.message,
+    }),
 });
 
 type Actor = { id: number; roles?: string[] };
@@ -68,8 +81,15 @@ export async function readCaseAs(actor: Actor, ref: string, deps: CaseReadDeps =
 const caseActClient = createModeratorClient({
   endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
   token: env.MOD_CASE_ACT_TOKEN,
+  actorSigningKey: env.MOD_ACTOR_SIGNING_KEY,
   onFailure: (failure) =>
-    logToAxiom({ type: 'error', name: 'case-act-failed', ...failure }, 'moderator-app'),
+    logToAxiom({
+      type: 'error',
+      name: 'case-act-failed',
+      action: failure.action,
+      status: failure.status,
+      message: failure.message,
+    }),
 });
 
 type CaseAct = CaseActInput extends infer T
@@ -167,9 +187,8 @@ export const getRequestForms = createTtlMemo(async (): Promise<RequestForm[]> =>
         {
           type: 'error',
           name: 'takedown-request-form-skipped',
-          processKey: (d as { key?: unknown } | null)?.key,
-        },
-        'moderator-app'
+          payload: { processKey: (d as { key?: unknown } | null)?.key },
+        }
       );
   }
   return forms;

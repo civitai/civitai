@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
@@ -48,5 +49,34 @@ describe('SliderInput', () => {
     (slider.element() as HTMLElement).focus();
     await userEvent.keyboard('{ArrowRight}');
     expect(onChange).toHaveBeenCalledWith(5.5);
+  });
+
+  // Regression: committing each keystroke to a clamping parent turned "25" into 10, then 105.
+  test('keeps a typed number whose first digit is below min', async () => {
+    const onChange = vi.fn();
+    function ClampingField() {
+      const [value, setValue] = useState(30);
+      return (
+        <SliderInput
+          label="Steps"
+          value={value}
+          min={10}
+          max={50}
+          step={1}
+          onChange={(next) => {
+            onChange(next);
+            setValue(Math.min(50, Math.max(10, next)));
+          }}
+        />
+      );
+    }
+    renderWithProviders(<ClampingField />);
+    const input = page.getByRole('textbox', { name: 'Steps' });
+    await userEvent.tripleClick(input);
+    await userEvent.keyboard('25');
+    await userEvent.tab();
+    await expect.element(input).toHaveValue('25');
+    expect(onChange).toHaveBeenLastCalledWith(25);
+    expect(onChange).not.toHaveBeenCalledWith(2);
   });
 });

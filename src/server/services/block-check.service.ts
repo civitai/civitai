@@ -172,6 +172,26 @@ export async function getBlockCheckOwnerIds({
   }
 }
 
+/** Whether any of `ownerIds` has blocked `userId`, confirmed on the primary (for write paths). */
+export async function isBlockedByAnyOwner({
+  userId,
+  ownerIds,
+}: {
+  userId: number;
+  ownerIds: Array<number | null | undefined>;
+}) {
+  for (const ownerId of ownerIds) {
+    if (!ownerId || ownerId === userId) continue;
+    const blocked = await amIBlockedByUser({
+      userId,
+      targetUserId: ownerId,
+      confirmOnPrimary: true,
+    });
+    if (blocked) return true;
+  }
+  return false;
+}
+
 export async function throwIfBlockedByOwners({
   userId,
   ownerIds,
@@ -182,16 +202,7 @@ export async function throwIfBlockedByOwners({
   isModerator?: boolean;
 }) {
   if (isModerator) return;
-  for (const ownerId of ownerIds) {
-    if (!ownerId || ownerId === userId) continue;
-    // A write path: confirm a cache "not blocked" on the primary.
-    const blocked = await amIBlockedByUser({
-      userId,
-      targetUserId: ownerId,
-      confirmOnPrimary: true,
-    });
-    if (blocked) throw throwNotFoundError();
-  }
+  if (await isBlockedByAnyOwner({ userId, ownerIds })) throw throwNotFoundError();
 }
 
 /** `throwIfBlockedByOwners` in both directions: either user having blocked the other. */

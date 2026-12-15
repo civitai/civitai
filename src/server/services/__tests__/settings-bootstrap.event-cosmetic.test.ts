@@ -11,6 +11,7 @@ import {
   BIRTHDAY_2026_STARTS_AT,
 } from '~/shared/constants/birthday2026.constants';
 import { testerFlag } from '~/test-utils/testerFlagFake';
+import { constants } from '~/server/common/constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
@@ -156,6 +157,17 @@ describe('settings bootstrap: event visibility follows the request credential', 
     expect(seededViewers().length).toBeGreaterThan(0);
     for (const viewer of seededViewers())
       expect(viewer).toEqual(expect.objectContaining({ isModerator: false }));
+  });
+
+  it('seeds the session without moderator rights on a read-only key', async () => {
+    const account = {
+      user: { id: constants.system.user.id, username: 'mod', isModerator: true },
+    } as unknown as Session;
+    const readOnlyKey = { ...scopedKey, tokenScope: TokenScope.MediaRead | TokenScope.UserRead };
+    const seeds = await resolveSettingsBootstrapSeeds(req, account, readOnlyKey);
+    expect(seeds.session?.user?.isModerator).toBe(false);
+    const onSession = await resolveSettingsBootstrapSeeds(req, account, {});
+    expect(onSession.session?.user?.isModerator).toBe(true);
   });
 
   it('reads a moderator on a scoped key as the user alone', async () => {

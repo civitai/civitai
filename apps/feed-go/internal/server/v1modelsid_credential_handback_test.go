@@ -173,12 +173,14 @@ func TestHandBackOffHandsBackModelIDOriginReasonsWithACredential(t *testing.T) {
 	}
 }
 
-// The reason sets, as literals: `[id]` and image.getInfinite, exactly these reasons.
+// The reason sets, as literals: `[id]`, image.getInfinite and image.getGenerationData, exactly these
+// reasons.
 func TestNodeOwnedReasonsLedger(t *testing.T) {
-	if len(nodeOwnedReasons) != 2 || !slices.Equal(nodeOwnedReasons[EndpointV1ModelsID], idCredentialReasonsWant) ||
-		!slices.Equal(nodeOwnedReasons[EndpointInfinite], []string{"infinite-oauth-audit"}) {
-		t.Errorf("nodeOwnedReasons = %v, want %s: %v and %s: [infinite-oauth-audit]", nodeOwnedReasons, EndpointV1ModelsID,
-			idCredentialReasonsWant, EndpointInfinite)
+	if len(nodeOwnedReasons) != 3 || !slices.Equal(nodeOwnedReasons[EndpointV1ModelsID], idCredentialReasonsWant) ||
+		!slices.Equal(nodeOwnedReasons[EndpointInfinite], []string{"infinite-oauth-audit"}) ||
+		!slices.Equal(nodeOwnedReasons[EndpointGenerationData], []string{"generation-data-oauth-audit"}) {
+		t.Errorf("nodeOwnedReasons = %v, want %s: %v, %s: [infinite-oauth-audit] and %s: [generation-data-oauth-audit]",
+			nodeOwnedReasons, EndpointV1ModelsID, idCredentialReasonsWant, EndpointInfinite, EndpointGenerationData)
 	}
 	if len(nodeOwnedCredentialedReasons) != 1 || !slices.Equal(nodeOwnedCredentialedReasons[EndpointV1ModelsID], idCredentialedReasonsWant) {
 		t.Errorf("nodeOwnedCredentialedReasons = %v, want only %s: %v", nodeOwnedCredentialedReasons, EndpointV1ModelsID, idCredentialedReasonsWant)

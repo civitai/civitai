@@ -32,6 +32,10 @@ vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
 // classification + mapping logic runs unmodified.
 
 import handler from '~/pages/api/v1/creators';
+import { getCreatorsHandler } from '~/server/controllers/user.controller';
+import { getAllQuerySchema } from '~/server/schema/base.schema';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 function createMocks({ query = {} }: { query?: Record<string, string | string[]> }) {
   const req = {
@@ -214,5 +218,101 @@ describe('/api/v1/creators error-body JSON.parse guard', () => {
 
     expect(res._getStatusCode()).toBe(500);
     expect(res._getJSONData().message).toBe('An unexpected error occurred');
+  });
+});
+
+// Deep OFFSET pages are capped at MAX_PAGINATION_OFFSET (10,000 rows). These run the
+// real input schema, controller and service; only the database and Redis are faked
+// (the shared mocks from src/__tests__/setup.ts).
+describe('/api/v1/creators pagination depth cap', () => {
+  const CREATOR_ROW = { username: 'alice', _count: { models: 1 }, profilePicture: null };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dbMock.dbRead.user.findMany.mockClear();
+    dbMock.dbRead.user.count.mockClear();
+    dbMock.dbRead.user.findMany.mockResolvedValue([CREATOR_ROW] as never);
+    // 100,000 creators: 5,000 pages at limit 20, far past the cap.
+    dbMock.dbRead.user.count.mockResolvedValue(100_000);
+    // A cold count cache whose refresh lock is free, so the count reaches the database.
+    redisMock.redis.setNxKeepTtlWithEx.mockResolvedValue(true);
+    mockGetCreators.mockImplementation((query: unknown) =>
+      getCreatorsHandler({ input: getAllQuerySchema.partial().parse(query) })
+    );
+    mockPublicApiContext2.mockResolvedValue({ user: { getCreators: mockGetCreators } });
+  });
+
+  async function get(query: Record<string, string>) {
+    const { req, res } = createMocks({ query });
+    await handler(req, res);
+    return { status: res._getStatusCode(), body: res._getJSONData() };
+  }
+
+  it('serves the last page under the cap (page 500 at the default limit of 20) and queries it', async () => {
+    const { status } = await get({ page: '500' });
+
+    expect(status).toBe(200);
+    expect(dbMock.dbRead.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 9980, take: 20 })
+    );
+    // Positive control for the "no count" assertion on the rejected page below.
+    expect(dbMock.dbRead.user.count).toHaveBeenCalled();
+  });
+
+  it('rejects page 501 at the default limit with a 400 and runs no query, count included', async () => {
+    const { status, body } = await get({ page: '501' });
+
+    expect(status).toBe(400);
+    expect(body).toEqual({
+      message:
+        'Page 501 is past the maximum pagination depth of 10000 results. ' +
+        'With limit=20 the last page you can request is 500. ' +
+        'Narrow your query (for example with the query parameter) to reach other results.',
+    });
+    expect(dbMock.dbRead.user.findMany).not.toHaveBeenCalled();
+    expect(dbMock.dbRead.user.count).not.toHaveBeenCalled();
+  });
+
+  it('moves the cap with a custom limit (limit=30: page 334 served, page 335 rejected)', async () => {
+    // 30 does not divide 10,000, so the last page (334, offset 9,990) is not 10,000 / limit.
+    const served = await get({ page: '334', limit: '30' });
+    expect(served.status).toBe(200);
+    expect(dbMock.dbRead.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 9990, take: 30 })
+    );
+
+    dbMock.dbRead.user.findMany.mockClear();
+    const rejected = await get({ page: '335', limit: '30' });
+    expect(rejected.status).toBe(400);
+    expect(rejected.body.message).toContain('With limit=30 the last page you can request is 334.');
+    expect(dbMock.dbRead.user.findMany).not.toHaveBeenCalled();
+  });
+
+  it('stops nextPage and totalPages at the cap on the counted listing', async () => {
+    const before = await get({ page: '499' });
+    expect(before.body.metadata.totalPages).toBe(500);
+    expect(before.body.metadata.nextPage).toContain('page=500');
+
+    const atCap = await get({ page: '500' });
+    expect(atCap.body.metadata.totalItems).toBe(100_000);
+    expect(atCap.body.metadata.totalPages).toBe(500);
+    expect(atCap.body.metadata.nextPage).toBeUndefined();
+    expect(atCap.body.metadata.prevPage).toContain('page=499');
+  });
+
+  it('stops nextPage and hasMore at the cap on the username search', async () => {
+    // The search path over-fetches one row (take + 1) to learn whether more exist.
+    dbMock.dbRead.user.findMany.mockResolvedValue(
+      Array.from({ length: 21 }, () => CREATOR_ROW) as never
+    );
+
+    const before = await get({ page: '499', query: 'al' });
+    expect(before.body.metadata.hasMore).toBe(true);
+    expect(before.body.metadata.nextPage).toContain('page=500');
+
+    const atCap = await get({ page: '500', query: 'al' });
+    expect(atCap.body.metadata.hasMore).toBe(false);
+    expect(atCap.body.metadata.totalPages).toBe(500);
+    expect(atCap.body.metadata.nextPage).toBeUndefined();
   });
 });

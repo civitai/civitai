@@ -57,6 +57,10 @@ const DISPUTE_CHECK_WAIT_SECONDS = 60;
 
 const noServedNames: ServedModelNames = { models: new Map() };
 
+/** No model is renamed for this reader, so a caller can skip reading which models to name. */
+export const servesOwnNames = (site: ModelFaceSite, showSfwFace: boolean) =>
+  site === 'red' && !showSfwFace;
+
 /**
  * The names `servedModelFace` gives these models for this viewer, where they differ from the
  * stored ones. Read at request time because the rows that name these models (image resources,
@@ -69,7 +73,7 @@ export async function getServedModelNames(
   showSfwFace: boolean
 ): Promise<ServedModelNames> {
   const ids = [...new Set(modelIds)];
-  if (!ids.length || (site === 'red' && !showSfwFace)) return noServedNames;
+  if (!ids.length || servesOwnNames(site, showSfwFace)) return noServedNames;
   const models = (await isFlipt(FLIPT_FEATURE_FLAGS.KYSELY_HOT_READS_7))
     ? await readModelFacesViaKysely((await loadKyselyDb()).kyselyRead, ids)
     : await readModelFacesViaPrisma(dbRead, ids);

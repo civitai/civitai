@@ -141,6 +141,17 @@ type Config struct {
 	// the host's owner on the visibility (their listable pending count, the ceiling their gallery accepts;
 	// DESIGN.md §25). Off, the owner is the `remix-visibility-owner` fallback.
 	RemixGalleryVisibilityServeOwner bool
+	// RemixCardsServePrefsMiss is FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS (default off): on the
+	// card summaries, a signed-in viewer whose hidden or blocked users the hidden-preferences hash does not
+	// hold is answered as Node's getCached answers them, through the hidden-preferences fill and its
+	// write-back (internal/hiddenprefs UserIDs; DESIGN.md §22, §27.5), instead of the
+	// `remix-gallery-hidden-prefs-miss` hand-back. On without HiddenPrefsFieldMissWriteBack, Load fails: the
+	// fill never runs alone (without the write-back nothing refills the hash).
+	RemixCardsServePrefsMiss bool
+	// RemixVisibilityServePrefsMiss is FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS (default
+	// off): RemixCardsServePrefsMiss for the visibility's blocked-by list (DESIGN.md §25), instead of
+	// the `remix-visibility-prefs-miss` hand-back. On without HiddenPrefsFieldMissWriteBack, Load fails.
+	RemixVisibilityServePrefsMiss bool
 	// RemixGalleryHostsWriteBack is FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK (default off): write a
 	// looked-up hosts-cache miss back as Node's fetch writes it (DESIGN.md §22.5). Off, a miss is
 	// answered from the replica and nothing is written.
@@ -201,6 +212,11 @@ type Config struct {
 	// `image.getGenerationData` on the public route (DESIGN.md §36). Off, every request there is the
 	// `generation-data-off` fallback, proxied to the Node app unchanged.
 	ServeGenerationData bool
+	// GenerationDataServeSSR is FEED_GO_GENERATION_DATA_SERVE_SSR (default off): answer the image page's
+	// in-process `image.getGenerationData` prefetch on the internal SSR serve endpoint (DESIGN.md §36.6),
+	// apart from the public route's ServeGenerationData. Off, every request there is the
+	// `generation-data-ssr-off` hand-back and the page runs Node's resolver.
+	GenerationDataServeSSR bool
 	// ServeAssociated is FEED_GO_SERVE_ASSOCIATED (default off): compute
 	// `model.getAssociatedResourcesCardData` on the public route (DESIGN.md §17). Off, every request
 	// there is the `model-associated-off` fallback, proxied to the Node app unchanged; the shadow runs
@@ -221,6 +237,26 @@ type Config struct {
 	// answer an image whose meta carries ComfyUI meta (`comfy`) as imageMetaOutput reads it
 	// (generationdata.Deps.Comfy). Off, it is the `generation-data-comfy` hand-back, as before.
 	GenerationDataComfy bool
+	// GenerationDataServeMediaCapped is FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED (default off): with
+	// ServeGenerationData, answer an image rated outside the domain cap as viewerCanSeeImageMedia and
+	// withoutMediaReferences decide it (generationdata.Deps.MediaCapped): a session or a full-scope personal
+	// key managing the post's collection keeps the media (one replica read), everyone else gets the meta
+	// without its media references. Off, it is the `generation-data-media-capped` hand-back, as before.
+	GenerationDataServeMediaCapped bool
+	// GenerationDataServeAPIKey is FEED_GO_GENERATION_DATA_SERVE_API_KEY (default off; acts only with
+	// ServeGenerationData and FEED_GO_BEARER_AUTH): image.getGenerationData decides an API key as
+	// createContext and enforceTokenScope decide it (server.Server.GenerationDataServeAPIKey): a
+	// full-scope personal key as the session it reads as, any other key holding MediaRead as its user
+	// without the owner's or moderator's view, a key without it the app's 403. Off, every API key is
+	// handed back (`generation-data-api-key`, `bearer-scoped-key`), as before.
+	GenerationDataServeAPIKey bool
+	// GenerationDataServeOAuthKey is FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY (default off; acts only with
+	// FEED_GO_GENERATION_DATA_SERVE_API_KEY and FEED_GO_BEARER_KEY_MISS_FILL): on image.getGenerationData,
+	// a key the app never caches (an OAuth client's token, an `Access` token) read from its primary row
+	// and decided as enforceTokenScope decides it; an admitted OAuth client's token is answered only with
+	// the audit pool FEED_GO_INFINITE_OAUTH_AUDIT_WRITE opens (its scope-usage row written after the
+	// answer), else handed back `generation-data-oauth-audit`. Off, the `bearer-key-uncacheable` fallback.
+	GenerationDataServeOAuthKey bool
 	// ServePlacementSpace is FEED_GO_SERVE_PLACEMENT_SPACE (default off): compute `placement.getSpace` on
 	// the public route (DESIGN.md §32). Off, every request there is the `placement-space-off` fallback,
 	// proxied to the Node app unchanged.
@@ -883,6 +919,13 @@ type Config struct {
 	// AuthInternalToken is AUTH_INTERNAL_TOKEN (same var as the Node app, which presents it on the same
 	// call), read only with APIKeySessionHubFetch. Never logged: only whether it is set.
 	AuthInternalToken string
+	// ParityReplaySecret is the key of the signed key replays' proof (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS,
+	// server.ServeParity.KeyReplaySecret): FEED_GO_PARITY_REPLAY_SECRET, a secret only this service and the
+	// Node app hold, else AUTH_INTERNAL_TOKEN (the service credential both already hold). Read whatever
+	// other switches say (unlike AuthInternalToken), so turning off FEED_GO_APIKEY_SESSION_HUB_FETCH does not
+	// unset it. ParityReplaySecretSource names which one it came from ("" for neither). Never logged.
+	ParityReplaySecret       string
+	ParityReplaySecretSource string
 	// BearerLastUsedWrite is FEED_GO_BEARER_LAST_USED_WRITE (default off): make the hourly API-key
 	// `lastUsedAt` write the app makes (auth.APIKeys.LastUsed: its Redis claim, then the row update, fire
 	// and forget) and answer, instead of falling back (`bearer-last-used`). Needs FEED_GO_BEARER_AUTH
@@ -1165,6 +1208,8 @@ func Load() (*Config, error) {
 		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
 		RemixGalleryVisibilityReadTier:   boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER", false),
 		RemixGalleryVisibilityServeOwner: boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER", false),
+		RemixCardsServePrefsMiss:         boolEnv("FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS", false),
+		RemixVisibilityServePrefsMiss:    boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS", false),
 		RemixGalleryHostsWriteBack:       boolEnv("FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", false),
 		ResourceSelectServe:              boolEnv("FEED_GO_RESOURCE_SELECT_SERVE", false),
 		ResourceSelectServeOfficialPin:   boolEnv("FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", false),
@@ -1180,10 +1225,14 @@ func Load() (*Config, error) {
 		ServeEngagedModels:               boolEnv("FEED_GO_SERVE_ENGAGED_MODELS", false),
 		ServeDonationGoal:                boolEnv("FEED_GO_SERVE_DONATION_GOAL", false),
 		ServeGenerationData:              boolEnv("FEED_GO_SERVE_GENERATION_DATA", false),
+		GenerationDataServeSSR:           boolEnv("FEED_GO_GENERATION_DATA_SERVE_SSR", false),
 		ServeAssociated:                  boolEnv("FEED_GO_SERVE_ASSOCIATED", false),
 		ServeAssociatedSignedIn:          boolEnv("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", false),
 		GenerationDataResourcesLookup:    boolEnv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", false),
 		GenerationDataComfy:              boolEnv("FEED_GO_GENERATION_DATA_COMFY", false),
+		GenerationDataServeMediaCapped:   boolEnv("FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED", false),
+		GenerationDataServeAPIKey:        boolEnv("FEED_GO_GENERATION_DATA_SERVE_API_KEY", false),
+		GenerationDataServeOAuthKey:      boolEnv("FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", false),
 		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
 		ServeCheckNotifications:          boolEnv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
@@ -1346,6 +1395,7 @@ func Load() (*Config, error) {
 	c.RevocationMarkerCache = envSwitchOn(os.Getenv("SESSION_REVOCATION_CACHE"))
 	c.SessionHubFetch = boolEnv("FEED_GO_SESSION_HUB_FETCH", false)
 	c.AuthHubInternalURL = os.Getenv("AUTH_HUB_INTERNAL_URL")
+	c.ParityReplaySecret, c.ParityReplaySecretSource = ParityReplaySecret(os.Getenv)
 	if c.APIKeySessionHubFetch = boolEnv("FEED_GO_APIKEY_SESSION_HUB_FETCH", false); c.APIKeySessionHubFetch {
 		c.AuthInternalToken = os.Getenv("AUTH_INTERNAL_TOKEN")
 	}
@@ -1542,6 +1592,12 @@ func Load() (*Config, error) {
 	}
 	if c.HiddenPrefsFieldMissWriteBack && !c.HiddenPrefsServeFieldMiss {
 		return nil, errors.New("FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK is on without FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS")
+	}
+	if c.RemixCardsServePrefsMiss && !c.HiddenPrefsFieldMissWriteBack {
+		return nil, errors.New("FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS is on without FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK")
+	}
+	if c.RemixVisibilityServePrefsMiss && !c.HiddenPrefsFieldMissWriteBack {
+		return nil, errors.New("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS is on without FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK")
 	}
 	if c.BearerLastUsedWrite && !c.BearerAuth {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH")
@@ -2074,4 +2130,15 @@ func (c *Config) ValidateV1ImagesUsernameMiss(primaryOpen bool) error {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
 	}
 	return nil
+}
+
+// ParityReplaySecret is the signed key replays' key from getenv: FEED_GO_PARITY_REPLAY_SECRET when it is
+// set (not blank), else AUTH_INTERNAL_TOKEN, else none; and the name it came from ("" for none).
+func ParityReplaySecret(getenv func(string) string) (secret, source string) {
+	for _, name := range []string{"FEED_GO_PARITY_REPLAY_SECRET", "AUTH_INTERNAL_TOKEN"} {
+		if v := getenv(name); strings.TrimSpace(v) != "" {
+			return v, name
+		}
+	}
+	return "", ""
 }

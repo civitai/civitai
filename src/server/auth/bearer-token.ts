@@ -45,6 +45,13 @@ export type BearerTokenOptions = {
    * (`authenticateRequestBearer`, api-key-auth-throttle.ts).
    */
   onKeyMiss?: () => void;
+  /**
+   * Leave the key's `lastUsedAt` alone: no claim of the hourly marker, no write. Only an authenticated
+   * feed-go parity replay passes this (`authenticateRequestBearer`, feed-go-parity-replay-auth.ts): a
+   * copy of a request already answered, which either had no write due (feed-go hands a due one back,
+   * `bearer-last-used`) or had it written by feed-go (FEED_GO_BEARER_LAST_USED_WRITE).
+   */
+  skipLastUsedWrite?: boolean;
 };
 
 /**
@@ -162,7 +169,7 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
   if ((tokenScope & SESSION_EXCHANGE_ONLY_SCOPES) !== 0n) return null;
 
   // Update lastUsedAt (debounced — at most once per hour per key, fire-and-forget)
-  if (await claimLastUsedWrite(apiKey, now)) {
+  if (!options.skipLastUsedWrite && (await claimLastUsedWrite(apiKey, now))) {
     const id = apiKey.id;
     dbWrite.apiKey
       .update({ where: { id }, data: { lastUsedAt: now } })

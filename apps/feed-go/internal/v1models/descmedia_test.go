@@ -90,6 +90,22 @@ func TestDescriptionReaderFilter(t *testing.T) {
 	}
 }
 
+// A linked row a previous owner still holds is withheld; the same row once a transfer has moved it
+// to the model's owner is served.
+func TestDescriptionPreviousOwnersRow(t *testing.T) {
+	text := `<img src="` + cdn(keptKey) + `" />`
+	previous := descImageRow(1, keptKey, "Scanned")
+	previous["userId"] = int64(descOwner + 1)
+	d, _ := descDepsRows(false, previous)
+	if got := served(t, d, descItem(text), allLevels); got != "" {
+		t.Fatalf("previous owner's row served: %q", got)
+	}
+	d, _ = descDepsRows(false, descImageRow(1, keptKey, "Scanned"))
+	if got := served(t, d, descItem(text), allLevels); got != text {
+		t.Fatalf("moved row: served %q, want %q", got, text)
+	}
+}
+
 func TestDescriptionRawFlag(t *testing.T) {
 	text := `<img src="` + cdn(pendingKey) + `" />`
 	d, n := descDeps(true)
@@ -235,6 +251,17 @@ func TestDescriptionRawTextElements(t *testing.T) {
 	text := `<plaintext><img src="` + cdn(pendingKey) + `" /><a href="` + cdn(unlinkedKey) + `">x</a>`
 	if got := served(t, d, descItem(text), allLevels); got != `<plaintext><a>x</a>` {
 		t.Errorf("plaintext: served %s", got)
+	}
+}
+
+// A reader is served text either side of a withheld image escaped, as Node serves it, not joined
+// into markup the stored text did not have.
+func TestDescriptionTextAroundWithheldImage(t *testing.T) {
+	img := `<img src="` + cdn(pendingKey) + `" />`
+	text := `<p><` + img + `script>alert(1)<` + img + `/script></p>`
+	d, _ := descDeps(false)
+	if got, want := served(t, d, descItem(text), allLevels), `<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>`; got != want {
+		t.Errorf("served\n got %s\nwant %s", got, want)
 	}
 }
 

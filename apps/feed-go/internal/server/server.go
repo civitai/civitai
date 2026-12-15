@@ -582,21 +582,44 @@ type Server struct {
 	// `generation-data-unconfigured` fallback. Not GenerationData: that is the login flag's gate
 	// (gendata.go).
 	GenerationDataRoute *generationdata.Deps
+	// GenerationDataServeAPIKey is FEED_GO_GENERATION_DATA_SERVE_API_KEY (default off; inert without
+	// ServeGenerationData): image.getGenerationData decides an API key as createContext and
+	// enforceTokenScope decide it (generationDataViewer), on the compute and on the refused-Origin path
+	// (bearerOrigin): a full-scope personal key is answered as the session it reads as, any other key
+	// holding MediaRead as its user with neither the owner's nor the moderator's view
+	// (generationdata.Request.KeyUser), a key without it gets the app's 403 FORBIDDEN
+	// (nodeanswer.GenerationDataKeyScope). Off, a full-scope personal key is the
+	// `generation-data-api-key` hand-back and any other the resolver's `bearer-scoped-key`.
+	GenerationDataServeAPIKey bool
+	// GenerationDataServeOAuthKey is FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY (default off; with
+	// GenerationDataServeAPIKey and the key-miss fill): a key the app never caches (an OAuth client's
+	// token, an `Access` token) is read from its primary row (auth.ResolveOptions.Uncacheable) and
+	// decided by keyScopeViewer; an admitted OAuth client's token is answered only with OAuthAudit set
+	// (its audit row written after the answer), else `generation-data-oauth-audit`. Off, the
+	// `bearer-key-uncacheable` hand-back.
+	GenerationDataServeOAuthKey bool
 	// ServeGenerationData is FEED_GO_SERVE_GENERATION_DATA (default off): compute
 	// `image.getGenerationData` on the public route. Off, every request there is the
 	// `generation-data-off` fallback (proxied to the Node app) before anything is computed or a serve
 	// slot taken.
 	ServeGenerationData bool
+	// GenerationDataServeSSR is FEED_GO_GENERATION_DATA_SERVE_SSR (default off): answer the SSR serve
+	// endpoint `/internal/serve/image.getGenerationData` (generationdata.go) from GenerationDataRoute.
+	// Off, every request there is the `generation-data-ssr-off` hand-back once the body is parsed, before
+	// any store is read or a serve slot taken. ServeGenerationData does not open it, nor it the public route.
+	GenerationDataServeSSR bool
 	// HiddenPrefs answers `hiddenPreferences.getHidden` on the SSR serve endpoint with HiddenPrefsServeSSR
 	// (hiddenprefs.go); nil (or no Cache) = every request there is `hidden-prefs-unconfigured`.
 	HiddenPrefs *hiddenprefs.Deps
 	// HiddenPrefsServeSSR is FEED_GO_HIDDEN_PREFS_SERVE_SSR (default off): answer the SSR serve endpoint
 	// `/internal/serve/hiddenPreferences.getHidden`. Off, every request there is the
-	// `hidden-prefs-ssr-off` hand-back before anything is read or a serve slot taken.
+	// `hidden-prefs-ssr-off` hand-back once the body is parsed, before any store is read or a serve slot
+	// taken.
 	HiddenPrefsServeSSR bool
 	// UserCreatorServeSSR is FEED_GO_USER_CREATOR_SERVE_SSR (default off): answer the SSR serve endpoint
 	// `/internal/serve/user.getCreator` (ssr_serve.go). Off, every request there is the
-	// `user-creator-ssr-off` hand-back before anything is read or a serve slot taken.
+	// `user-creator-ssr-off` hand-back once the body is parsed, before any store is read or a serve slot
+	// taken.
 	UserCreatorServeSSR bool
 	// CommentSection serves the public `commentv3.getSection` route with ServeCommentSection
 	// (commentv3.go); nil = every request there is the `comment-section-unconfigured` fallback.
@@ -1424,7 +1447,7 @@ func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*comp
 		return nil, err
 	}
 	out := &computed{value: ans.Value, trivial: ans.Trivial, viewerClass: feedViewerClass(user, crawler)}
-	if user == nil && !crawler {
+	if user == nil && !crawler && !ans.Uncacheable {
 		// createContext: cacheable without a session user (a banned user still has one) and without a
 		// verified crawler.
 		out.ttl = &trpc.SignedOutTTL
@@ -2164,7 +2187,7 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, a := withOAuthAudit(r.Context())
 		sw := &statusWriter{ResponseWriter: w}
 		s.serve(sw, r.WithContext(ctx), EndpointInfinite, ProcedureInfinite, off, fn)
-		s.writeOAuthAudit(ctx, a, sw)
+		s.writeOAuthAudit(ctx, a, sw, EndpointInfinite, ProcedureInfinite)
 		return
 	}
 	s.serve(w, r, EndpointInfinite, ProcedureInfinite, off, fn)
@@ -2174,10 +2197,11 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 // session: the key is resolved first (inside the serve slot and the budget), the answer kept on the
 // context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback. A key that
 // is not a full-scope personal key (`bearer-scoped-key`) still stands for a session, so the app admits
-// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths and on model.getAll with
-// GetAllServeCredential (keyScopePaths), fn runs with that answer kept and keyScopeViewer decides it
-// there, as on an allowed Origin; otherwise on image.getInfinite it is handed back naming this path
-// (`origin`), and on every other endpoint it is handed back unchanged.
+// the Origin (isBearerAuth); on image.getInfinite with infiniteCredentialPaths, on model.getAll with
+// GetAllServeCredential and on image.getGenerationData with GenerationDataServeAPIKey (keyScopePaths),
+// fn runs with that answer kept and keyScopeViewer decides it there, as on an allowed Origin; otherwise
+// on image.getInfinite it is handed back naming this path (`origin`), and on every other endpoint it is
+// handed back unchanged.
 func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		user, err := s.keyResolve(ctx, r, endpoint)

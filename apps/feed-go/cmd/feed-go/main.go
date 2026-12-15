@@ -322,6 +322,30 @@ func placementSpaceReadCacheSwitch(ctx context.Context, cfg *config.Config, log 
 	return sw, nil
 }
 
+// multiBaseMergeSwitch reads modelfeed.MultiBaseMergeFlag in the background (every
+// flipt.RefreshInterval, until ctx ends); nil without FLIPT_URL. A failed read keeps the last good
+// value for flipt.DefaultMaxStale, then reads off: today's statement. Failures are logged at most once
+// a minute.
+func multiBaseMergeSwitch(ctx context.Context, cfg *config.Config, log *slog.Logger) (*flipt.Switch, error) {
+	if cfg.FliptURL == "" {
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return nil, err
+	}
+	sw := flipt.NewSwitch(func(ctx context.Context) (bool, error) { return fc.Boolean(ctx, modelfeed.MultiBaseMergeFlag) })
+	var lastLog time.Time
+	sw.OnError = func(err error) {
+		if now := time.Now(); now.Sub(lastLog) >= time.Minute {
+			lastLog = now
+			log.Warn("flag read failed; the last good value holds", "flag", modelfeed.MultiBaseMergeFlag, "err", err)
+		}
+	}
+	sw.Start(ctx)
+	return sw, nil
+}
+
 // readCacheSwitch is sw as placementspace reads it: nil (not a typed nil) when no flag is read.
 func readCacheSwitch(sw *flipt.Switch) placementspace.Switch {
 	if sw == nil {
@@ -542,6 +566,23 @@ func remixHostsWriter(cfg *config.Config, cache redis.UniversalClient) redis.Uni
 		return nil
 	}
 	return cache
+}
+
+// remixPrefsFill is a remix-gallery route's hidden-preferences fill (remixgallery.Deps.HiddenFill,
+// BlockedByFill) with its switch on, else nil: the hidden-preferences route's own dependencies (the same
+// cache, replica, primary and bounded write-back client: one fill, one write-back), the fill on, each
+// outcome counted under endpoint. config.Load refuses either switch without
+// FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK, so the write-back is wired wherever it can be (never in eval
+// mode or with a frozen clock: hiddenPrefsWritesBack). A block-list miss with the primary pool not opened
+// still hands back.
+func remixPrefsFill(on bool, base *hiddenprefs.Deps, metrics *server.Metrics, endpoint string) *hiddenprefs.Deps {
+	if !on {
+		return nil
+	}
+	d := *base
+	d.FillMisses = true
+	d.Observe, d.ObserveFillLatency = metrics.HiddenPrefsFillObservers(endpoint)
+	return &d
 }
 
 // remixVisibilityTierKey is the key the remix-gallery visibility reads the owner's cap tier under:
@@ -1280,6 +1321,8 @@ func run(log *slog.Logger) error {
 	}
 	// The model.getAll shadow shares the replica, the cache readers, the gallery settings and the
 	// addons; its own flags are mirrored by FEED_GO_* variables (DESIGN.md §15.3).
+	// One EventLog, so shape 5's failure line shares the server's limiter.
+	events := &server.EventLog{Log: log, FallbackPerMinute: cfg.FallbackLogPerMinute, ErrorPerMinute: cfg.ErrorLogPerMinute}
 	models := &modelfeed.Deps{
 		DB:      pool,
 		Sources: sources,
@@ -1341,6 +1384,18 @@ func run(log *slog.Logger) error {
 				Observe:             metrics.ObservePersonalLeadMiss},
 		},
 	}
+	// Shape 5 of a multi-pick Hot page (modelfeed.MultiBaseMergeFlag): its read-only transaction on the
+	// replica pool, its switch (nil without FLIPT_URL: off), and its outcomes.
+	models.Tx = pool
+	models.ObserveMultiBaseMerge = metrics.ObserveMultiBaseMerge
+	models.LogMultiBaseMerge = events.MultiBaseMerge
+	mergeSwitch, err := multiBaseMergeSwitch(ctx, cfg, log)
+	if err != nil {
+		return err
+	}
+	if mergeSwitch != nil {
+		models.MultiBaseMerge = mergeSwitch
+	}
 	if cfg.GetAllServeUsernameMiss && primary != nil {
 		// A replica creator-name miss on model.getAll (FEED_GO_GETALL_SERVE_USERNAME_MISS), read as
 		// getModelsRaw reads its dbWrite fallback.
@@ -1400,6 +1455,9 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if err := mc.ValidateOrigin(); err != nil {
+		return err
+	}
+	if err := mc.ValidateModelVersionsParityKeys(cfg.ParityReplaySecret); err != nil {
 		return err
 	}
 	if err := cfg.ValidateInfiniteUsernameMiss(opensPrimary(cfg)); err != nil {
@@ -1641,6 +1699,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		log.Info("user.checkNotifications unconfigured", "reason", err.Error())
 	}
+	// hiddenPreferences.getHidden's cache read and field-miss fill (FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS,
+	// FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK), also the remix gallery's fill (remixPrefsFill).
+	hiddenPrefs := &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix,
+		FillMisses: cfg.HiddenPrefsServeFieldMiss, Replica: pool, Primary: primary,
+		WriteBack: hiddenPrefsWriter != nil, Writer: hiddenPrefsWriter,
+		Observe: metrics.ObserveHiddenPrefsFill, ObserveFillLatency: metrics.ObserveHiddenPrefsFillLatency}
 	srv := &server.Server{
 		Version:          version,
 		Resolver:         resolver,
@@ -1652,8 +1716,8 @@ func run(log *slog.Logger) error {
 			ServeUserCollections: cfg.HomeBlockServeUserCollections,
 			ServeCosmeticShop:    cfg.HomeBlockServeCosmeticShop},
 		ServeHomeBlock: cfg.ServeHomeBlock,
-		// placement.getRemixGalleryCardSummaries reads the replica and the cache cluster, never writes
-		// either (the hosts negative cache and the viewer's hidden-preferences hash, read only).
+		// placement.getRemixGalleryCardSummaries reads the replica and the cache cluster; it writes the cache
+		// only behind a switch (the hosts cache's and the hidden-preferences hash's write-backs, below).
 		RemixGallery: &remixgallery.Deps{
 			Replica: pool,
 			// placement.getRemixGalleryVisibility's target, space and subscription reads, which Node
@@ -1663,6 +1727,11 @@ func run(log *slog.Logger) error {
 			Hidden:  &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			// The visibility's host check reads the viewer's blocked-by list (amIBlockedByUser).
 			BlockedBy: &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			// FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS / _VISIBILITY_SERVE_PREFS_MISS: a viewer's hidden
+			// or blocked users the hash does not hold filled as Node's getCached fills them, by the
+			// hidden-preferences fill and its write-back (nil: handed back).
+			HiddenFill:    remixPrefsFill(cfg.RemixCardsServePrefsMiss, hiddenPrefs, metrics, server.EndpointRemixCards),
+			BlockedByFill: remixPrefsFill(cfg.RemixVisibilityServePrefsMiss, hiddenPrefs, metrics, server.EndpointRemixVisibility),
 			// FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK: a looked-up miss written back as Node writes it.
 			HostsWriter: remixHostsWriter(cfg, cache),
 			// FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER: the space owner's cap tier read under
@@ -1755,10 +1824,21 @@ func run(log *slog.Logger) error {
 			Replica:   pool,
 			Resources: generationDataResources(cfg, sources, resourcesSwitch),
 			Comfy:     cfg.GenerationDataComfy,
-			Prefs:     &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
-			Observe:   metrics.ObserveGenerationDataResourcesCache,
+			// FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED: a capped image's collection-manager read and
+			// its meta without media references, instead of the hand-back.
+			MediaCapped: cfg.GenerationDataServeMediaCapped,
+			Prefs:       &modelfeed.PackedHiddenPrefs{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+			Observe:     metrics.ObserveGenerationDataResourcesCache,
 		},
 		ServeGenerationData: cfg.ServeGenerationData,
+		// FEED_GO_GENERATION_DATA_SERVE_SSR: the image page's image.getGenerationData prefetch, from the
+		// same deps as the public route (FEED_GO_GENERATION_DATA_* apply to both).
+		GenerationDataServeSSR: cfg.GenerationDataServeSSR,
+		// FEED_GO_GENERATION_DATA_SERVE_API_KEY / _SERVE_OAUTH_KEY: image.getGenerationData's API keys
+		// decided here, as createContext and enforceTokenScope decide them, and its keys the app never
+		// caches read from their primary row (an OAuth client's token answered only with the audit pool).
+		GenerationDataServeAPIKey:   cfg.GenerationDataServeAPIKey,
+		GenerationDataServeOAuthKey: cfg.GenerationDataServeOAuthKey,
 		// placement.getSpace reads the target, the space rows and the owner's subscriptions on the
 		// primary (nil with the switch off) and the config, score and reserved count on the replica, while
 		// placement-space-read-cache is known off; it writes nothing.
@@ -1784,10 +1864,7 @@ func run(log *slog.Logger) error {
 		// and the primary for the block lists (nil when it is not opened: such a miss still hands back);
 		// nothing is written. FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK writes those fields back into the
 		// hash, through a lease, on its own bounded client (never in eval mode or with a frozen clock).
-		HiddenPrefs: &hiddenprefs.Deps{Cache: cache, Prefix: cfg.CacheKeyPrefix,
-			FillMisses: cfg.HiddenPrefsServeFieldMiss, Replica: pool, Primary: primary,
-			WriteBack: hiddenPrefsWriter != nil, Writer: hiddenPrefsWriter,
-			Observe: metrics.ObserveHiddenPrefsFill, ObserveFillLatency: metrics.ObserveHiddenPrefsFillLatency},
+		HiddenPrefs:         hiddenPrefs,
 		HiddenPrefsServeSSR: cfg.HiddenPrefsServeSSR,
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR: a flagged viewer's later Hot pages, lead excluded.
 		ServePersonalLeadCursor: cfg.GetAllServePersonalLeadCursor,
@@ -1984,7 +2061,7 @@ func run(log *slog.Logger) error {
 		RequestBudget:          cfg.RequestBudget,
 		// The pool's resolved ceiling (FEED_GO_DB_MAX_CONNS, the URL's pool_max_conns, or the default).
 		MaxInFlight: server.ResolveMaxInFlight(log, cfg.MaxInFlight, int(poolCfg.MaxConns)),
-		Events:      &server.EventLog{Log: log, FallbackPerMinute: cfg.FallbackLogPerMinute, ErrorPerMinute: cfg.ErrorLogPerMinute},
+		Events:      events,
 		// FEED_GO_EVAL_MODE (default off): hand-backs answer the stub, never the Node app.
 		EvalMode: cfg.Eval.Mode,
 	}
@@ -2088,6 +2165,12 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("serve-side parity, /api/v1/images", "FEED_GO_SERVE_PARITY_V1_IMAGES", mc.ParityImages,
 		"on", srv.Parity != nil && srv.Parity.V1ImagesUpstream != nil)
+	// The model-versions route's API-key answers, replayed signed (never the secret itself in a log).
+	if srv.Parity != nil && mc.ModelVersionsParityKeys {
+		srv.Parity.V1ModelVersionsKeys, srv.Parity.KeyReplaySecret = true, cfg.ParityReplaySecret
+	}
+	log.Info("serve-side parity, model-versions API keys", "FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS", mc.ModelVersionsParityKeys,
+		"on", srv.Parity != nil && srv.Parity.V1ModelVersionsKeys, "secret_from", cfg.ParityReplaySecretSource)
 
 	// The failed-API-key-authentication throttle, behind the app's Flipt flag (before PublicMux, which
 	// puts it in front of every public route).
@@ -2157,7 +2240,9 @@ func run(log *slog.Logger) error {
 		"FEED_GO_USER_CREATOR_SERVE_USERNAME", cfg.UserCreatorServeUsername)
 	log.Info("ssr hiddenPreferences.getHidden", "FEED_GO_HIDDEN_PREFS_SERVE_SSR", cfg.HiddenPrefsServeSSR,
 		"FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS", cfg.HiddenPrefsServeFieldMiss, "block_list_fill_primary", primary != nil,
-		"FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", cfg.HiddenPrefsFieldMissWriteBack, "writeback_active", hiddenPrefsWritesBack(cfg))
+		"FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK", cfg.HiddenPrefsFieldMissWriteBack, "writeback_active", hiddenPrefsWritesBack(cfg),
+		"FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS", cfg.RemixCardsServePrefsMiss,
+		"FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS", cfg.RemixVisibilityServePrefsMiss)
 	log.Info("public model.getActiveSales", "FEED_GO_SERVE_ACTIVE_SALES", cfg.ServeActiveSales)
 	log.Info("public storyline.getForPosts", "FEED_GO_SERVE_STORYLINE_POSTS", cfg.ServeStorylinePosts,
 		"storylines_flag_read", storylinesFlag != nil)
@@ -2168,7 +2253,11 @@ func run(log *slog.Logger) error {
 	log.Info("public model.getAssociatedResourcesCardData", "FEED_GO_SERVE_ASSOCIATED", cfg.ServeAssociated,
 		"FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", cfg.ServeAssociatedSignedIn, "wildcards_flag_read", wildcards != nil)
 	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil,
-		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy)
+		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy,
+		"FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED", cfg.GenerationDataServeMediaCapped,
+		"FEED_GO_GENERATION_DATA_SERVE_API_KEY", cfg.GenerationDataServeAPIKey,
+		"FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", cfg.GenerationDataServeOAuthKey,
+		"FEED_GO_GENERATION_DATA_SERVE_SSR", cfg.GenerationDataServeSSR)
 	log.Info("public placement.getSpace", "FEED_GO_SERVE_PLACEMENT_SPACE", cfg.ServePlacementSpace,
 		"read-cache flag read", spaceReadCache != nil)
 	log.Info("public user.checkNotifications", "FEED_GO_SERVE_CHECK_NOTIFICATIONS", cfg.ServeCheckNotifications,

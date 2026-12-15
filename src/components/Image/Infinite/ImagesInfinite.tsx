@@ -127,6 +127,11 @@ type ImagesInfiniteProps = {
   disableStoreFilters?: boolean;
   /** Let a 16:9-or-wider image cover two columns (still needs the flag). Off unless a page asks. */
   landscapeSpan?: boolean;
+  /**
+   * The feed heads its page, so its first row loads first. See `MasonryColumnsVirtual`. Off
+   * unless a page asks; not for search results.
+   */
+  firstRowPriority?: boolean;
   hideHatTurf?: boolean;
   /** Answer a `?query=` from the semantic search (Search v3, behind `feedSearch`). */
   searchable?: boolean;
@@ -204,6 +209,7 @@ function ImagesFeed({
   emptyState,
   disableStoreFilters = false,
   landscapeSpan,
+  firstRowPriority,
   searchable: _searchable,
   feedSearch,
   ...imageProviderProps
@@ -314,6 +320,11 @@ function ImagesFeed({
       ? searchUploadErrorKind(uploadSearch.error)
       : uploadInput && uploadSearch.serverRefusal
       ? 'refused'
+      : undefined;
+  // Only a refused search page carries a reason; a refused scan never reaches the search.
+  const uploadRefusal =
+    upload?.step === 'ready' && uploadErrorKind === 'refused' && !uploadSearch.isError
+      ? uploadSearch.uploadRefusal
       : undefined;
   useScrollToTopOnChange(
     (searchInput && JSON.stringify(searchInput)) || (uploadInput && JSON.stringify(uploadInput))
@@ -487,6 +498,7 @@ function ImagesFeed({
         customCard: !!MasonryItem,
       })}
       hasMore={hasNextPage && !isRetrying}
+      firstRowPriority={firstRowPriority && !searchQuery && !similarTo && !upload}
       // A single column's songs are sized at its drawn width, which the masonry does not track.
       singleColumnRelayoutKey={
         feedWidth > 0 && images.some(isSongCard) ? Math.round(feedWidth) : undefined
@@ -501,6 +513,7 @@ function ImagesFeed({
           query=""
           upload={upload}
           uploadError={uploadErrorKind}
+          uploadRefusal={uploadRefusal}
           filters={filters}
           failed={false}
           onRetry={() => uploadSearch.refetch()}

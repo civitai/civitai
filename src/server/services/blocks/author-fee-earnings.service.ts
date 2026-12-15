@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
 import { STATUS_ACCRUED, STATUS_SETTLED } from './author-fee-accrual.service';
 
@@ -15,14 +15,24 @@ export type AuthorFeeAppEarnings = {
   settled: AuthorFeeBucket;
 };
 
-export type AuthorFeeRecentRow = {
-  id: string;
-  appBlockId: string;
+/**
+ * ONE ROW PER UTC DAY, summed — the per-app revenue page's history.
+ *
+ * Keyed on `accrued_at` (when the viewer was charged), so a day's row splits into what is
+ * still pending and what the daily batch has paid.
+ */
+export type AuthorFeeDayRow = {
+  /** `YYYY-MM-DD`, UTC — the same day boundary the daily settlement batch uses. */
+  day: string;
+  /** Fees charged that day, pending and paid together. */
+  count: number;
   feeBuzz: number;
-  buzzType: string;
-  status: string;
-  accruedAt: Date;
-  settledAt: Date | null;
+  /** Of `feeBuzz`, what is still pending payout. */
+  pendingBuzz: number;
+  /** Of `feeBuzz`, what the daily batch has paid. */
+  paidBuzz: number;
+  /** Whole Buzz per buzz type, both statuses. */
+  byBuzzType: Record<string, number>;
 };
 
 export type AuthorFeeEarnings = {
@@ -32,16 +42,26 @@ export type AuthorFeeEarnings = {
   settled: AuthorFeeBucket;
   /** Highest total first. */
   byApp: AuthorFeeAppEarnings[];
-  /** Newest first. */
-  recent: AuthorFeeRecentRow[];
   /**
-   * Set when no range was asked for: `settled`, the per-app paid figures and `recent` then cover
+   * Newest day first, at most {@link AUTHOR_FEE_DAILY_LIMIT} days that had a fee, within the
+   * same window as `settled`.
+   */
+  daily: AuthorFeeDayRow[];
+  /**
+   * ⚠️ ALWAYS EMPTY — kept only so a browser bundle from before `daily` existed, answered by
+   * this API during a rollout, reads an empty list instead of crashing on `.length` of
+   * `undefined`. Nothing reads it any more; delete it in any release after this one ships.
+   */
+  recent: never[];
+  /**
+   * Set when no range was asked for: `settled`, the per-app paid figures and `daily` then cover
    * only the last this-many days. `accrued` is never windowed when no range is given. `null` for an explicit range.
    */
   paidWindowDays: number | null;
 };
 
-export const AUTHOR_FEE_RECENT_LIMIT = 20;
+/** How many days of history `daily` carries — "short", on purpose: totals live above it. */
+export const AUTHOR_FEE_DAILY_LIMIT = 14;
 
 /**
  * The default window for paid fees when the caller gives no range, so a revenue load does not group
@@ -57,6 +77,7 @@ export function emptyAuthorFeeEarnings(): AuthorFeeEarnings {
     accrued: emptyBucket(),
     settled: emptyBucket(),
     byApp: [],
+    daily: [],
     recent: [],
     paidWindowDays: null,
   };
@@ -68,13 +89,47 @@ function addTo(bucket: AuthorFeeBucket, buzzType: string, count: number, feeBuzz
   bucket.byBuzzType[buzzType] = (bucket.byBuzzType[buzzType] ?? 0) + feeBuzz;
 }
 
+type DayGroupRow = {
+  day: string;
+  status: string;
+  buzzType: string;
+  count: number | bigint;
+  feeBuzz: number | bigint | null;
+};
+
+/**
+ * Fold `(day, status, buzz_type)` groups into one row per day, newest first, capped.
+ *
+ * Exported for the unit test of the fold itself; the SQL that feeds it is covered against
+ * real Postgres in `author-fee-earnings.pglite.test.ts`.
+ */
+export function foldDailyRows(rows: DayGroupRow[], limit = AUTHOR_FEE_DAILY_LIMIT) {
+  const days = new Map<string, AuthorFeeDayRow>();
+  for (const r of rows) {
+    // The status CHECK allows only these two; an unknown value is not money owed or paid.
+    if (r.status !== STATUS_ACCRUED && r.status !== STATUS_SETTLED) continue;
+    let d = days.get(r.day);
+    if (!d) {
+      d = { day: r.day, count: 0, feeBuzz: 0, pendingBuzz: 0, paidBuzz: 0, byBuzzType: {} };
+      days.set(r.day, d);
+    }
+    const fee = Number(r.feeBuzz ?? 0);
+    d.count += Number(r.count);
+    d.feeBuzz += fee;
+    if (r.status === STATUS_SETTLED) d.paidBuzz += fee;
+    else d.pendingBuzz += fee;
+    d.byBuzzType[r.buzzType] = (d.byBuzzType[r.buzzType] ?? 0) + fee;
+  }
+  return [...days.values()].sort((a, b) => b.day.localeCompare(a.day)).slice(0, limit);
+}
+
 /**
  * The caller's author-fee earnings from `block_author_fee_accrual`.
  *
  * Scoped by the snapshotted `app_owner_user_id`, so an ex-owner still sees what they earned before a
  * transfer, and a caller naming an app they do not own gets zeros.
  *
- * With no `from`/`to`, settled fees and the recent list cover the last
+ * With no `from`/`to`, settled fees and the daily history cover the last
  * {@link AUTHOR_FEE_DEFAULT_WINDOW_DAYS} days (an `accrued_at` range on
  * `block_author_fee_accrual_owner_idx`), but PENDING fees are read without a window. A fee normally
  * settles in the daily batch after its UTC day ends, yet `settleBlockAuthorFees` can leave rows
@@ -88,14 +143,12 @@ export async function getAuthorFeeEarningsForOwner({
   appBlockId,
   from,
   to,
-  recentLimit = AUTHOR_FEE_RECENT_LIMIT,
   now = new Date(),
 }: {
   ownerUserId: number;
   appBlockId?: string;
   from?: Date;
   to?: Date;
-  recentLimit?: number;
   /** Injectable clock for the default window. */
   now?: Date;
 }): Promise<AuthorFeeEarnings> {
@@ -104,9 +157,12 @@ export async function getAuthorFeeEarningsForOwner({
   const asked = explicit
     ? { accruedAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
     : {};
-  const windowed = explicit
-    ? asked
-    : { accruedAt: { gte: new Date(now.getTime() - AUTHOR_FEE_DEFAULT_WINDOW_DAYS * DAY_MS) } };
+  // The window `settled` and `daily` share: the asked range, or the default lookback.
+  const windowFrom = explicit
+    ? from
+    : new Date(now.getTime() - AUTHOR_FEE_DEFAULT_WINDOW_DAYS * DAY_MS);
+  const windowTo = explicit ? to : undefined;
+  const windowed = explicit ? asked : { accruedAt: { gte: windowFrom } };
   const group = (where: Prisma.BlockAuthorFeeAccrualWhereInput) =>
     dbRead.blockAuthorFeeAccrual.groupBy({
       by: ['appBlockId', 'status', 'buzzType'],
@@ -115,23 +171,28 @@ export async function getAuthorFeeEarningsForOwner({
       _count: true,
     });
 
-  const [pendingGroups, settledGroups, recent] = await Promise.all([
+  // The daily history reads the same window as `settled` (`windowFrom`/`windowTo`), grouped by
+  // the UTC day in the database so a busy app returns at most days x statuses x buzz types
+  // rows rather than one per fee. `accrued_at` is a timestamptz, so `AT TIME ZONE 'UTC'` is
+  // what pins the day boundary to UTC regardless of the session time zone.
+  const dailySql = Prisma.sql`
+    SELECT to_char(date_trunc('day', "accrued_at" AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS "day",
+           "status",
+           "buzz_type" AS "buzzType",
+           count(*)::int AS "count",
+           sum("fee_buzz")::bigint AS "feeBuzz"
+    FROM "block_author_fee_accrual"
+    WHERE "app_owner_user_id" = ${ownerUserId}
+      ${appBlockId ? Prisma.sql`AND "app_block_id" = ${appBlockId}` : Prisma.empty}
+      ${windowFrom ? Prisma.sql`AND "accrued_at" >= ${windowFrom}` : Prisma.empty}
+      ${windowTo ? Prisma.sql`AND "accrued_at" <= ${windowTo}` : Prisma.empty}
+    GROUP BY 1, 2, 3
+  `;
+
+  const [pendingGroups, settledGroups, dayGroups] = await Promise.all([
     group({ ...scope, ...asked, status: STATUS_ACCRUED }),
     group({ ...scope, ...windowed, status: STATUS_SETTLED }),
-    dbRead.blockAuthorFeeAccrual.findMany({
-      where: { ...scope, ...windowed },
-      orderBy: { accruedAt: 'desc' },
-      take: recentLimit,
-      select: {
-        id: true,
-        appBlockId: true,
-        feeBuzz: true,
-        buzzType: true,
-        status: true,
-        accruedAt: true,
-        settledAt: true,
-      },
-    }),
+    dbRead.$queryRaw<DayGroupRow[]>(dailySql),
   ]);
 
   const result = emptyAuthorFeeEarnings();
@@ -156,7 +217,7 @@ export async function getAuthorFeeEarningsForOwner({
       b.accrued.feeBuzz + b.settled.feeBuzz - (a.accrued.feeBuzz + a.settled.feeBuzz) ||
       a.appBlockId.localeCompare(b.appBlockId)
   );
-  result.recent = recent;
+  result.daily = foldDailyRows(dayGroups);
   result.paidWindowDays = explicit ? null : AUTHOR_FEE_DEFAULT_WINDOW_DAYS;
   return result;
 }

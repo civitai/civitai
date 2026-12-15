@@ -4,10 +4,7 @@ import {
   type CommentMetricEmit,
   emitCommentMetricDeltas,
 } from '~/server/services/commentv3/comment-metrics';
-import {
-  getBlockCheckOwnerIds,
-  throwIfBlockedByOwners,
-} from '~/server/services/block-check.service';
+import { getBlockCheckOwnerIds, isBlockedByAnyOwner } from '~/server/services/block-check.service';
 import { throwOnBlockedCommentContent } from '~/server/services/blocklist.service';
 import {
   getStoredComment,
@@ -134,7 +131,8 @@ export async function writeCommentEdit({
 
 /**
  * The challenge judge's comment on an image. Automated, so no event points, but it counts on the
- * image's comment metric as any top-level comment does, since deleting it takes 1 off.
+ * image's comment metric as any top-level comment does, since deleting it takes 1 off. Writes
+ * nothing and returns `'blocked'` when the image's owner has blocked the judge.
  */
 export async function writeJudgeComment(
   {
@@ -149,10 +147,8 @@ export async function writeJudgeComment(
   emit?: CommentMetricEmit
 ) {
   await throwOnBlockedCommentContent(content, { isModerator: false });
-  await throwIfBlockedByOwners({
-    userId,
-    ownerIds: await getBlockCheckOwnerIds({ entityType: 'image', entityId: imageId }),
-  });
+  const ownerIds = await getBlockCheckOwnerIds({ entityType: 'image', entityId: imageId });
+  if (await isBlockedByAnyOwner({ userId, ownerIds })) return 'blocked' as const;
   await writeNewComment({ userId, section: { entityType: 'image', entityId: imageId }, content });
   void emitCommentMetricDeltas(
     [{ entityType: 'image', entityId: imageId, userId, delta: 1 }],

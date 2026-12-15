@@ -754,7 +754,7 @@ export const commentNotifications = createNotificationProcessor({
         LEFT JOIN "ModelVersion" mv ON mv.id = p."modelVersionId"
         LEFT JOIN "Model" m ON m.id = mv."modelId"`,
       details: `'version', 3, 'postId', p.id, 'postTitle', p.title, 'commentId', c.id,
-        'username', u.username, 'modelName', m.name`,
+        'username', u.username, 'modelName', m.name, 'modelId', m.id`,
       where: firstRunFloors('2026-08-06'),
     }),
   },

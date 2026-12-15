@@ -643,7 +643,7 @@ the Node app unchanged, with the reason on `feed_go_fallback_total`.
 | 16  | The moderation account, by id or username, is no session (`bearer-token.ts:48`)                                                                                                                                                                                                                                                                                                                                     | signed out                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | 17  | A system account (`meta.systemAccount` truthy) with any scope bit outside `ReadOnly` reads its moderator access from the primary (`bearer-token.ts:52-66`)                                                                                                                                                                                                                                                          | `bearer-system-account`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 18  | The app does not check `deletedAt`: a deleted user is one the hub does not know (rule 14)                                                                                                                                                                                                                                                                                                                           | the same: a cached entry is served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| 19  | Only a full-scope (`tokenScope === Full`) personal `User` key with no OAuth client gives a cookie session's views: moderator rights (`withModeratorRightsFor`), the owner and moderator feed views (`credentialViews`, `moderatorView`, `galleryOwnerId`) and the per-procedure scope pass (`enforceTokenScope`) (`full-user-credential.ts:18-24,39-46,63-71`; `enforce-token-scope.ts:130`; `createContext.ts:94`) | served as that user, moderator flag kept; any other key (a `System` key, a scoped key, Full plus an opt-in bit) → `bearer-scoped-key`, because the ported feeds do not model a viewer without the owner view, except `image.getInfinite` with `FEED_GO_INFINITE_SERVE_CREDENTIAL` (§14, the Viewer row)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 19  | Only a full-scope (`tokenScope === Full`) personal `User` key with no OAuth client gives a cookie session's views: moderator rights (`withTrpcModeratorView`), the owner and moderator feed views (`credentialViews`, `moderatorView`, `galleryOwnerId`) and the per-procedure scope pass (`enforceTokenScope`) (`full-user-credential.ts:18-24,39-46,63-71`; `enforce-token-scope.ts:130`; `createContext.ts:94`) | served as that user, moderator flag kept; any other key (a `System` key, a scoped key, Full plus an opt-in bit) → `bearer-scoped-key`, because the ported feeds do not model a viewer without the owner view, except `image.getInfinite` with `FEED_GO_INFINITE_SERVE_CREDENTIAL` (§14, the Viewer row)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 20  | A key that resolved to a session is accepted from any origin (`createContext.ts:45-46`) and is not edge-cacheable (`createContext.ts:60`)                                                                                                                                                                                                                                                                           | the same (§4, origin)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Signed-in answers carry no public cache headers, as for a cookie session. Nothing is written but the
@@ -2134,6 +2134,15 @@ mode, endpoint, reason) by a token bucket; a line carries `suppressed` (lines th
 its last). No line is needed to see the rest: `feed_go_fallback_total` counts every fallback and
 `feed_go_errors_total{feed_endpoint, mode, class}` (mode `serve` | `shadow` | `probe` | `proxy`) every
 error, rate-limited or not.
+
+These lines never carry the request input, with one exception: `multi-base-merge-failed`, one per failed
+shape-5 page (a statement timeout or other error, not a request that had already ended: the client left
+or its budget ran out), at the error rate per (outcome, legs label). It carries the pick on purpose, so
+the slow picks can be found. That means closed-set values and field names only, never free text or an
+id: the base models (any name outside the embedded base-model table is written `(other)`), the types,
+the checkpoint type, the selectable browsing level, the sort, the period and period mode, the names of
+the other set inputs, `signedIn`, the leg count, and the phase, error class, SQLSTATE and elapsed ms.
+`feed_go_multi_base_merge_seconds{outcome, legs}` counts every page.
 
 | Variable                          | Meaning                                                                                                                          |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -7362,7 +7371,7 @@ client that reads it (`TRPC_WRITE_DEVALUE`).
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`        | the gates every public tRPC route shares (a verified crawler's cap and cache policy are not modelled)                                                                                                       |
 | `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned` | viewers this port does not answer yet                                                                                                                                                                       |
 | `remix-gallery-flag-unknown`                                               | a storylines flag that could not be read (no `FLIPT_URL`, or a failed read): Node evaluates it, falling back to its static availability when Flipt is down                                                  |
-| `remix-gallery-hidden-prefs-miss`, `remix-gallery-hidden-prefs-failed`     | a signed-in viewer's hidden or blocked users not cached (Node reads the database and fills the hash), or unreadable; read only where Node reads them                                                        |
+| `remix-gallery-hidden-prefs-miss`, `remix-gallery-hidden-prefs-failed`     | a signed-in viewer's hidden or blocked users not cached (Node reads the database and fills the hash), or unreadable; read only where Node reads them. With `FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS` (§27.6) a miss is filled instead, and is this hand-back only for a block list with the primary pool not opened; the fill's own `hidden-prefs-fill-failed` and `hidden-prefs-shape` stand |
 | `remix-gallery-excluded-cap`                                               | more than 30 000 excluded ids, where Node's cap could drop some                                                                                                                                             |
 | `remix-gallery-previews`                                                   | a previews column that is not the array of `{url, type, nsfwLevel}` the statement builds                                                                                                                    |
 | `remix-gallery-value`                                                      | a string holding U+2028 / U+2029 (JSON.stringify writes them otherwise than the writer here)                                                                                                                |
@@ -7376,6 +7385,10 @@ route as it reaches Node. Every env name of this route starts `FEED_GO_REMIX_GAL
 slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
 `remix-gallery-cards` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's
 Go transport (per-procedure flag) or the ingress routes the procedure here; nothing in this change does.
+`FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS` (default off; refused without
+`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`): a viewer's hidden or blocked users the hash does not hold
+are filled and written back by the hidden-preferences fill (§27.6) instead of the
+`remix-gallery-hidden-prefs-miss` hand-back.
 
 ### 22.4 Parity evidence and known divergences
 
@@ -7707,7 +7720,7 @@ shown; Node reads it for every caller whenever the space has free slots.
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`        | the gates every public tRPC route shares                                                                                                                                                                                                                                                                                                                             |
 | `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned` | viewers this port does not answer yet                                                                                                                                                                                                                                                                                                                                |
 | `remix-visibility-host-not-visible`                                        | the router's host check, as far as this port shows it: no row from the visibility statement (unpublished, unscanned, held, Private to another user, blocked, owner-only, a song, ...), the host's owner blocked the viewer, a block marker, or a rating outside the request's domain cap (PG signed out, PG/PG-13 signed in on green, PG for a request with no Host) |
-| `remix-visibility-prefs-miss`, `remix-visibility-prefs-unread`             | a signed-in viewer's blocked-by list is not cached (Node reads the database and fills it), or could not be read                                                                                                                                                                                                                                                      |
+| `remix-visibility-prefs-miss`, `remix-visibility-prefs-unread`             | a signed-in viewer's blocked-by list is not cached (Node reads the database and fills it), or could not be read. With `FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS` (§27.6) a miss is filled from the primary instead (this hand-back only with the primary pool not opened; the fill's `hidden-prefs-fill-failed` and `hidden-prefs-shape` stand) |
 | `remix-visibility-owner`                                                   | the host's owner (known from the host check's row) with `FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER` off (the default)                                                                                                                                                                                                                                             |
 | `remix-visibility-owner-blocked-host`                                      | the owner, with it on, of a host carrying a block marker (`ownerMediaAllowed` lets them through an exempt block only, not modelled)                                                                                                                                                                                                                                  |
 | `remix-visibility-viewer-pending`                                          | a viewer with a pending submission to the host: the rows (dates, queue images) are not modelled                                                                                                                                                                                                                                                                      |
@@ -7736,6 +7749,10 @@ skips it. The fixtures `signed-in-owner-viewer`, `signed-in-owner-minor-host` an
 serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
 `remix-gallery-visibility` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web
 client's Go transport or the ingress routes the procedure here; nothing in this change does.
+`FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS` (default off; refused without
+`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`): a non-owner viewer's blocked-by list the hash does not hold
+is filled and written back by the hidden-preferences fill (§27.6) instead of the
+`remix-visibility-prefs-miss` hand-back; the owner's is never read, as `amIBlockedByUser` does not.
 
 ### 25.4 Parity evidence and known divergences
 
@@ -7904,8 +7921,8 @@ session, records it). A moderator, a banned session, an API credential and every
 
 Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-user-creator` (per request
 entity: the user id or an anonymous bucket; off, the page runs Node's resolver without asking) and this
-service's `FEED_GO_USER_CREATOR_SERVE_SSR` (off, every request is `user-creator-ssr-off`, before anything
-is read or a slot taken). `FEED_GO_SERVE_USER_CREATOR` is the public route's alone and opens nothing
+service's `FEED_GO_USER_CREATOR_SERVE_SSR` (off, every request is `user-creator-ssr-off` once the body is
+parsed, before any store is read or a slot taken). `FEED_GO_SERVE_USER_CREATOR` is the public route's alone and opens nothing
 here. The app counts each prefetch on `civitai_app_feed_go_ssr_prefetch_total{procedure="user.getCreator"}`
 by outcome and reason; this service counts it under `mode="ssr"` on `feed_go_requests_total` and
 `feed_go_fallback_total` (`feed_endpoint="user-creator"`). Rollback: the app's flag off, or this switch.
@@ -8162,6 +8179,36 @@ the release of its own lease only, several fields at once, and the Go side's arg
 release after a failed write and after a lease EVAL that ran though the client gave up.
 `TestWriteBackClientHonoursItsBound` holds the write-back client to its bound against a cache that
 never answers (the shared client, as control, takes its read timeout).
+
+### 27.6 The remix gallery's lists (`FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS`, `FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS`, default off)
+
+The card summaries read three fields of the same hash (`getViewerExcludedIds`: `hidden-users-5`,
+`blocked-by-users-2`, `blocked-users-2`, each `getCached`), the visibility's host check one
+(`amIBlockedByUser`: `blocked-by-users-2`). Each route reads them with `modelfeed.PackedHiddenPrefs` and,
+on a miss, hands back (`remix-gallery-hidden-prefs-miss`, `remix-visibility-prefs-miss`). With its switch on,
+a miss is answered by `hiddenprefs.UserIDs`: the hash read again (one HGETALL), only the route's fields
+classified as §27.5 classifies them (absent, empty, null or not unpacking: missing; anything but an array of
+objects with a safe-integer `id`: `hidden-prefs-shape`), and each missing one filled by the same fill and
+write-back (`Deps.fill`: the hidden users from the replica, the block lists from the primary, the lease,
+Node's bytes). No other field is read or filled (`getCached` fills only its own). A block list with the
+primary pool not opened stays the route's own miss, an unreadable hash its own `-failed` / `-unread`.
+
+One implementation, one set of dependencies: each route's fill is a copy of the hidden-preferences
+route's `hiddenprefs.Deps` (the same cache, pools and bounded write-back client) with the fill on and its
+outcomes counted under the route (`feed_go_hidden_prefs_fill_total{feed_endpoint="remix-gallery-cards"|
+"remix-gallery-visibility"}`, `feed_go_hidden_prefs_fill_seconds`). Load refuses either switch without
+`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK` (which needs `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS`): the fill
+never runs alone.
+
+Parity: `gen-remix-gallery.mjs` (`signed-in-hidden-users-miss`, `signed-in-block-lists-miss`,
+`signed-in-prefs-hash-absent`) and `gen-remix-visibility.mjs` (`signed-in-blocked-by-miss`,
+`signed-in-blocked-by-miss-empty`, `signed-in-blocked-by-miss-owner-blocked-viewer`) record, per missing
+list, Node's statement (text, values, pool), its rows and the value it writes back; the two Node golden tests
+run the real service and router over them with only the database and cache mocked and require the same
+fills and writes. `TestRemixCardsGolden` and `TestRemixVisibilityGolden` require this port's bytes, each
+fill once on Node's pool by Node's statement, the written field byte for byte and every other field
+untouched; `TestRemixCardsGoldenPrefsMissHandsBack` and `TestRemixVisibilityGoldenPrefsMissHandsBack` the
+hand-back with the switch off and with no primary pool.
 
 ## 28. `model.getActiveSales` (tRPC; served only behind `FEED_GO_SERVE_ACTIVE_SALES`, default off)
 
@@ -9128,8 +9175,9 @@ createContext's cache policy applies; nothing in the chain changes it for a sess
 ### 36.2 What is served, and what is handed back
 
 Served (`internal/generationdata`, `computeGenerationData`): an unbatched GET with `{ id }` (the
-client's `authed` accepted and ignored), the id a positive int4, from a signed-in session that is not an
-API key's user, banned or a moderator, its `music` flag read from Flipt per viewer (`fliptuser`). The
+client's `authed` accepted and ignored), the id a positive int4, from a signed-in session that is not
+banned or a moderator (and, with `FEED_GO_GENERATION_DATA_SERVE_API_KEY`, an API key's user as §36.5
+reads it), its `music` flag read from Flipt per viewer (`fliptuser`). The
 visibility statement, the blocked-by list and the resources entry are read together; then the media
 rule, the fields statement and, where a resource's model may be served another face, the faces
 statement. Only shapes the port reproduces exactly are answered:
@@ -9142,13 +9190,15 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-id`                                                 | an id that is not a positive int4 (not modelled)                                                                                                                                                                                                                                                                                      |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`  | the gates every public tRPC route shares                                                                                                                                                                                                                                                                                              |
 | `generation-data-signed-out`                                         | Node refuses it while `generationDataRequiresLogin` is on and otherwise gives it the public TTL; the client sends signed-out browsers to `/api/trpc`                                                                                                                                                                                  |
-| `generation-data-api-key`, `generation-data-banned`                  | a key's MediaRead scope, owner view and media rule, and a banned session's context, are not modelled                                                                                                                                                                                                                                  |
+| `generation-data-api-key`, `generation-data-banned`                  | a full-scope personal key with `FEED_GO_GENERATION_DATA_SERVE_API_KEY` off (any other key is then the resolver's `bearer-scoped-key`; on, §36.5); a banned session's context is not modelled                                                                                                                                          |
+| `generation-data-oauth-audit`                                        | an OAuth client's token enforceTokenScope admits, with no audit pool: the app writes its scope-usage audit row (§36.5)                                                                                                                                                                                                                |
 | `generation-data-moderator`                                          | another visibility statement and every image's media                                                                                                                                                                                                                                                                                  |
 | `generation-data-music-flag-unknown`                                 | the `music` flag could not be read; the visibility statement depends on it                                                                                                                                                                                                                                                            |
 | `generation-data-image-not-visible`, `generation-data-owner-blocked` | Node's NOT_FOUND                                                                                                                                                                                                                                                                                                                      |
 | `generation-data-prefs-miss`, `generation-data-prefs-unread`         | another user's image and the viewer's blocked-by list not cached or not readable (Node reads the database and fills it)                                                                                                                                                                                                               |
 | `generation-data-media-blocked`                                      | a block marker: Node withholds the media references, or for an exempt block the owner keeps them; neither is modelled                                                                                                                                                                                                                 |
-| `generation-data-media-capped`                                       | another user's image rated outside the domain cap: Node asks the post's collection managers, else withholds the media references                                                                                                                                                                                                      |
+| `generation-data-media-capped`                                       | another user's image (or a KeyUser's own) rated outside the domain cap, with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` off; on, it is answered as Node answers it (§36.4)                                                                                                                                                          |
+| `generation-data-media-capped-lookup`                                | with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` on, the collection-manager read of a capped image failed                                                                                                                                                                                                                            |
 | `generation-data-resources-miss`                                     | the image-resources cache does not answer and the miss is not looked up here: `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` off, or a lookup gate refuses it (`image-resource-use-write` not known off, a debounce marker or a failed read, the image's lag flag). Node looks it up (on the primary under a lag flag) and writes it back |
 | `generation-data-resources-lookup-failed`                            | the replica lookup of a miss failed                                                                                                                                                                                                                                                                                                   |
 | `generation-data-cache-id`, `generation-data-cache-value`            | an entry filed under another id, or a record Node reads with a coercion                                                                                                                                                                                                                                                               |
@@ -9157,7 +9207,7 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-level-prefs-unread`                                 | a face is read and the viewer's saved browsing level holds a value JS reads otherwise                                                                                                                                                                                                                                                 |
 | `generation-data-comfy`                                              | ComfyUI meta with `FEED_GO_GENERATION_DATA_COMFY` off; with it on, only a value the port does not model: a string JSON.parse would reject after the two replacements (Node then reads `{}`), or one `comfyMetaSchema` refuses (null, a non-object, a prompt or workflow that is not an object, nodes that are not a list of objects)  |
 | `generation-data-external`                                           | an external source, whose URLs zod validates                                                                                                                                                                                                                                                                                          |
-| `generation-data-source-images`                                      | recorded source images: Node reads each source's visibility to decide the media references                                                                                                                                                                                                                                            |
+| `generation-data-source-images`                                      | recorded source images on an image whose media the viewer may see: Node reads each source's visibility to decide the media references (a withheld meta never asks)                                                                                                                                                                    |
 | `generation-data-on-site`                                            | an on-site generation: its `displayKeys` run the generation graph. A deliberate, permanent hand-back: `getGenerationDisplayKeys` parses the meta through `generationHub` (`src/shared/form-graph`, 73 files, about 10.5k lines, and the `form-graph` engine), which is not worth a port for this route                                |
 | `generation-data-meta-value`                                         | a meta value the parse reads with a coercion, a default or a failure (a number as a string, a null where a string or number is read, a malformed nested record), a non-ASCII key where the ControlNet rule lower-cases keys, `__proto__`                                                                                              |
 | `generation-data-value`                                              | an answer value superjson writes otherwise than the writer here                                                                                                                                                                                                                                                                       |
@@ -9165,7 +9215,8 @@ statement. Only shapes the port reproduces exactly are answered:
 A failed statement is an error (`error` hand-back), as Node's is a 500. Content safety: every branch in
 which Node would answer a viewer less than the stored meta (a block, a capped rating, unseen source
 images, a hidden meta's prompt) is either reproduced (`hideMeta`, the visibility statement, the owner
-block) or handed back; nothing is answered with more than Node's answer.
+block, and with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` the capped rating) or handed back; nothing is
+answered with more than Node's answer.
 
 What that leaves served, measured read-only on 2026-12-05: of 20,000 recent posted images, 40.9% carry
 on-site meta, 21.8% ComfyUI meta, 6.6% `hideMeta`, 4.0% recorded source images, none an external source;
@@ -9178,7 +9229,9 @@ procedure's own share is read from `feed_go_generation_data_resources_cache_tota
 
 `FEED_GO_SERVE_GENERATION_DATA` (default off). `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` (default off):
 look an image-resources miss up on the replica (§36.4). `FEED_GO_GENERATION_DATA_COMFY` (default off):
-answer ComfyUI meta (§36.4). Every other env name of this route starts
+answer ComfyUI meta (§36.4). `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` (default off): answer an image
+rated outside the domain cap (§36.4). `FEED_GO_GENERATION_DATA_SERVE_API_KEY` and
+`FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (default off): decide API keys and OAuth tokens (§36.5). Every other env name of this route starts
 `FEED_GO_GENERATION_DATA_` (the deletion clock's `generation-data` label; `FEED_GO_GENERATION_` alone is
 other knobs'). Flipt: the viewer's `music` flag decides the visibility statement. `kysely-hot-reads-7`
 picks only which client reads the faces; this port always sends the Kysely statement (Prisma's reads the
@@ -9231,6 +9284,26 @@ Known divergences, each accepted:
   for a non-empty `controlNets`. A string JSON.parse would reject is handed back rather than answered
   as Node's `{}`, because Go's parser and JS's are not proven to reject the same strings. Goldens:
   `comfy-string-controlnet`, `comfy-workflow-undefined-nan`, `comfy-object-engine`;
+- **A capped image is answered, not handed back** (`FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED`).
+  Measured 2026-12-13/14, ~3,200 calls per 10 minutes were handed back `generation-data-media-capped`
+  once keyed traffic reached the route (~300 before). viewerCanSeeImageMedia
+  (`src/server/utils/image-media-visibility.ts`) shows the media to the owner (a session or a full-scope
+  personal key only) and within the cap; past it, a session or a full-scope personal key whose image has a
+  post asks `managesPostCollection` (one replica read, its Prisma.sql text byte for byte,
+  `ManagesPostCollectionSQL`; a failed read is `generation-data-media-capped-lookup`), before the fields
+  statement as Node does. A manager keeps the media (and recorded source images then stay handed back);
+  a KeyUser, an image with no post and everyone else get the meta through `withoutMediaReferences`: every
+  entry holding a `url` (any case) that is a string, every string that is only a link (BARE_URL with JS's
+  `\s` and ASCII-only case folding), every `comfy*` key and every `workflow` that is not a string or is
+  JSON text, at any depth; an object whose `url` is a media reference goes whole, an array drops its
+  removed items. Each rebuilt object keeps the input's key order with array-index keys first, as
+  Object.fromEntries builds it, so the bytes match. `isComfy` is read before the strip (the process stays
+  `comfy`), and since Node never runs viewerCanSeeSourceMedia for a withheld meta, recorded source images
+  are answered (`remixOfIds`, getRemixSourceIds) instead of handed back. keepCrawlerAnswerOutOfEdgeCache
+  acts only on a signed-out verified crawler, which this route hands back, so nothing models it.
+  Goldens: `capped-session-stripped`, `capped-session-manager`, `capped-session-no-post`,
+  `key-full-capped-stripped`, `key-scoped-own-capped-comfy`; the Node golden test answers managesPostCollection's `$queryRaw` from the
+  fixture's `collection-manager` statement;
 - **Reads in parallel.** The visibility statement, the blocked-by list and the cache entry are read
   together; Node reads the cache after the visibility check. On a NOT_FOUND this port has read one cache
   entry Node would not have; nothing is answered from it;
@@ -9238,6 +9311,105 @@ Known divergences, each accepted:
   refresh;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
+
+### 36.5 API keys and OAuth tokens (`FEED_GO_GENERATION_DATA_SERVE_API_KEY`, default off)
+
+Measured 2026-12-12 18Z: API-key and OAuth callers send ~14.3/s straight to `/api/trpc/image.getGenerationData`
+(`civitai_app_trpc_caller_calls_total{caller="api_key"}`; 21/s at 16Z), spread over several keys. With the
+switch on, this route decides their credential as Node's tRPC stack does, reusing the v1 routes' key
+resolution (the principal cache, the key-miss fill, the lastUsedAt write, the failed-key throttle in front
+of every public route) and image.getInfinite's key decision (`keyScopeViewer`):
+
+1. createContext (`getServerAuthSession({ scope: 'defer' })`: no REST scope on this path) gives
+   `ctx.user` the key's user. A key that stands for no session (a banned or memorialized user, the
+   moderation account, a client-credentials or runner token) leaves no user: signed out, handed back
+   (`generation-data-signed-out`; from a foreign Origin, the app's origin refusal, handed back too).
+   `withModeratorRightsFor` withholds a moderator's rights on any key but a full-scope personal one.
+   Any Origin is admitted for a key with a user (`isBearerAuth`), so an API client sending none is
+   decided on the refused-Origin path exactly as on an allowed one;
+2. enforceTokenScope against the procedure's `requiredScope: TokenScope.MediaRead`: exactly
+   `TokenScope.Full` passes whatever the key's type; any other scope must hold MediaRead, else the app's
+   403 FORBIDDEN `Your API key does not have the required scope for this action`, written here
+   (`nodeanswer.GenerationDataKeyScope`; the input is read first here, and every input the schema refuses
+   was handed back before the key was decided). An admitted OAuth client's token gets its
+   external-OAuth scope-usage audit row after the call (`block_scope_invocations`, `MediaRead`,
+   `image.getGenerationData`, the status), written here through the pool
+   `FEED_GO_INFINITE_OAUTH_AUDIT_WRITE` opens; with no pool it is handed back
+   (`generation-data-oauth-audit`, Node-owned under the hand-back-off switch);
+3. the caller rate limit counts what callerRateLimit counts after that check, once: a full-scope key at
+   the resolve (`key:<id>`; a moderator on one is exempt), any other admitted key when admitted, an OAuth
+   token under its client; never a 403 or a signed-out call; a hand-back takes the count back;
+4. `assertGenerationDataAccess` passes (a user), then getImageGenerationData:
+   - a **full-scope personal key** (`isFullScopeUserKey`) reads exactly as its user's session: the
+     owner's statement, the owner block check, the owner's media exemption (a moderator's is handed back);
+   - **any other key** (a scoped or System key, Full plus an opt-in bit, an OAuth client's or `Access`
+     token) reads with `ownerOrModeratorViewer(ctx)` undefined (`generationdata.Request.KeyUser`): the
+     visibility statement with no viewer (`{ userId: undefined, ownerSeesHeld: false, music }`: every
+     viewer fragment in its signed-out shape, every `userId` bound NULL; `commentv3.ImageVisibleSignedOut`),
+     no owner block check (no blocked-by read), and the media rule without the owner's exemption or the
+     collection-manager read (the key's own image outside the domain cap is answered without its media
+     references with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED`, else handed back,
+     `generation-data-media-capped`). The user's
+     own `music` flag still decides the songs clause; its browsing level still decides the faces.
+
+`FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (with the API-key switch and `FEED_GO_BEARER_KEY_MISS_FILL`) reads
+a key the app never caches from its primary row, as getSessionFromBearerToken does on every request; off,
+`bearer-key-uncacheable`. Every other answer the resolver gives a key (a miss it does not fill, a
+revocation tombstone, an expiring key, a due lastUsedAt write without `FEED_GO_BEARER_LAST_USED_WRITE`) is
+its own hand-back, unchanged. Off, a full-scope key is `generation-data-api-key` and any other
+`bearer-scoped-key`, as before.
+
+Parity: the goldens `key-full-own-hidden-meta`, `key-full-stranger`, `key-scoped-stranger`,
+`key-scoped-own-hidden-meta`, `key-scoped-not-visible`, `key-scoped-no-media-read` (the FORBIDDEN, no
+statement sent) and `oauth-media-read` carry the credential (apiKeyId, apiKeyType, subject, tokenScope);
+the Node golden test calls the real procedure through the router with that context (enforceTokenScope in
+the chain), and `TestGenerationDataGolden` sends the key in the Authorization header through a real
+resolver, from an allowed Origin and from none. `TestGenerationDataKeyViewer` holds every key class
+(scopes, types, moderators, banned and memorialized users, client-credentials, unknown, revoked, a due
+lastUsedAt), the caller-limit counts and the switch off; `TestGenerationDataOAuthKey` the OAuth tokens.
+
+Rollout order: the civitai release carrying this, the switch on in the feed-go Deployment, and the
+edge route sending keyed `/api/trpc/image.getGenerationData` to feed-go (talos), in either of the last two
+orders: the route alone, with the switch off, only adds a hop (every key is handed back to the trpc pool).
+
+### 36.6 The SSR serve endpoint (the image page's prefetch)
+
+`/images/[imageId]` and `/api/page-data/images/[imageId]` prefetch `image.getGenerationData` in-process
+(`src/server/page-data/image-detail.ts`), so the public route never sees those calls.
+`POST /internal/serve/image.getGenerationData` answers that prefetch: the shadow-shaped body (§14.12: the
+raw `input` and the forwarded headers, the session cookies, host and region only) rebuilt into the tRPC
+request and computed by the public route's own computation (`computeGenerationDataFor` in SSR mode) over
+the same deps, so every `FEED_GO_GENERATION_DATA_*` switch applies to both. A served answer is a 200
+carrying the superjson envelope (the request is never marked for devalue); anything else is a 204
+hand-back with its reason, and the page runs Node's resolver.
+
+It serves exactly the viewers the public route serves (a signed-in session that is not an API key's user,
+banned or a moderator) and hands back every reason §36.2 lists, plus two of its own:
+
+| Reason                       | Why                                                                                                                                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `generation-data-ssr-off`    | `FEED_GO_GENERATION_DATA_SERVE_SSR` is off (no store is read, no serve slot taken); `FEED_GO_SERVE_GENERATION_DATA` neither opens nor closes this endpoint                           |
+| `generation-data-ssr-viewer` | the page's own viewer (`x-feed-go-ssr-viewer`, written by the app, never forwarded) is absent or is not the session resolved here: the answer is the viewer's (owner view, blocks) |
+
+Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-generation-data` (per request
+entity) and this switch. The app asks only for a signed-in page whose session is not a moderator's
+(anything else would only be handed back: `skipped_viewer` on its counter), and never for a signed-out
+viewer under `generationDataRequiresLogin`, whose page prefetches `image.getPublicProcessData` instead.
+The endpoint takes a serve slot from the shared pool and runs under the request budget; the app bounds its
+own wait (`FEED_GO_SSR_PREFETCH_TIMEOUT_MS`, default 400 ms) and its open calls
+(`FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT`, default 16 per process, shared with the other SSR prefetches).
+Counted by the app on `civitai_app_feed_go_ssr_prefetch_total{procedure="image.getGenerationData"}`, here
+under `mode="ssr"`. The on-site hand-back (§36.2, `generation-data-on-site`, permanent) is expected
+to be the largest reason.
+
+Parity: `TestGenerationDataSSRGolden` requires the endpoint's body to equal, byte for byte, the superjson
+envelope of every served golden (the `result.data` of the body `generation-data.feed-go-golden.test.ts`
+holds to the real procedure), and each NOT_FOUND golden to be handed back by name;
+`TestGenerationDataSSRHandBacks` holds the hand-backs above, the viewer classes and an on-site image. On
+the app side, `src/server/services/__tests__/generation-data.feed-go-golden.test.ts` (its SSR prefetch block) seeds each golden's envelope through the
+prefetch wrapper and requires the dehydrated state to equal the one the real procedure's own prefetch
+dehydrates. A value with shared references would dehydrate without them (the referentialEqualities
+divergence above): equal data on hydration, not equal bytes. Rollback: the app's flag off, or this switch.
 
 ## 37. `GET /api/v1/model-versions/[id]` (REST; served only behind `FEED_GO_SERVE_V1_MODEL_VERSIONS`, default off)
 
@@ -9383,3 +9555,54 @@ case has no Node answer to take.
 
 `FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD` (default off) answers a method other than GET with the
 wrapper's preflight 200 or 405, as `FEED_GO_V1_MODELS_ANSWER_METHOD` does for the list (`v1Method`).
+
+### 37.6 Key callers in the parity replay (`FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS`, default off)
+
+The serve-side replay (§37.3) skips every request carrying an API credential (`skipped_credential`),
+so a soak of this route would hold only signed-out answers to Node's. With the switch on, a served
+answer to an API-key request (an Authorization line or a `?token=`) is replayed with that credential,
+as the request carried it, and compared into the same serve-parity series; each such replay is also
+counted in `feed_go_serve_parity_signed_total{feed_endpoint, outcome}`. A session cookie is no API
+credential: its answers are replayed already, as every cookie answer is.
+
+The replay is a copy of a request already answered, so it must not do that request's per-key
+bookkeeping in the Node app a second time. It carries `X-Feed-Go-Parity-Replay-Auth:
+v2.<unix seconds>.<hex>`, HMAC-SHA256 under the replay key of
+`feed-go-parity-replay:v2\n<seconds>\n<METHOD>\n<Host>\n<request URI>\n<hex SHA-256 of the
+Authorization value>` (`signReplay`). The key is `FEED_GO_PARITY_REPLAY_SECRET` (a secret only the two
+services hold), else `AUTH_INTERNAL_TOKEN` (`config.ParityReplaySecret`, read whatever the hub-fetch
+switch says); only the MAC is sent. The proof stands for one request: another key, host, path, query
+or method does not verify. Only this service's own replay carries one: it rides the replay's context
+(`WithReplayProof`) and the fallback proxy sets it from there, and removes a client's own header from
+every request it forwards (hand-backs and replays alike).
+
+The Node app (`src/server/auth/feed-go-parity-replay-auth.ts`) honours it only beside the plain
+replay marker, only on `GET /api/v1/model-versions/<digits>`, only within 5 s either side of its own
+clock (`REPLAY_AUTH_MAX_SKEW_SECONDS`, `ReplayProofMaxSkew`: the proof is made just before the send and
+checked on receipt, so the window covers only NTP clock difference and one in-cluster hop), compared in
+constant time, and counts every verdict on a request carrying the marker in
+`civitai_app_feed_go_parity_replay_verify_total{result}` (accepted, absent, malformed, wrong_route,
+stale, bad_mac, no_secret). For an accepted proof, and that request only, it skips:
+
+- the failed-key throttle (`api-key-auth-throttle.ts` `decide`): no cooldown read, no decision count,
+  no 429, and so no key-miss failure count. This service applies the same throttle, on the same keys,
+  to the request it served;
+- the `lastUsedAt` claim and write (`skipLastUsedWrite`): the served request either had no write due
+  (a due one is handed back, `bearer-last-used`) or this service wrote it
+  (`FEED_GO_BEARER_LAST_USED_WRITE`);
+- the API-key client signals and the personal-key metrics: not because this service recorded them
+  (only with `FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL`), but because signals of the sampled replays alone
+  would be a partial, misleading record.
+
+It does NOT skip the `rest-scope-decision` log: this service writes no such line, so the replay's is
+the sampled request's only one. Anything else (no proof, a forged, stale or misdirected one, a proof
+made for another key, another route or method, no key configured) is an ordinary request, bookkept as
+before. What a replay still does in the Node app: idempotent read-through cache fills, the per-route
+Prometheus count under `parity_replay="true"`, the scope-decision log, and failure-path logs.
+
+Startup refuses the switch with no replay key (`ValidateModelVersionsParityKeys`). Rollout: if
+`FEED_GO_PARITY_REPLAY_SECRET` is set, set it on BOTH feed-go and the Node pools together (and change it
+on both together): with it on one side only, the two sign and check under different keys and every
+replay reads `bad_mac`, so it is bookkept as an ordinary request. If a proxy between
+the services rewrote the host, path or query (or `FEED_GO_V1_FALLBACK_URL` carried a base path) the
+proof would not verify, and the replay would be bookkept as any request (the fail-safe direction).

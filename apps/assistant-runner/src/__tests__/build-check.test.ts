@@ -26,6 +26,7 @@ import { openAppBuildCheck } from '../app-assistant/build-check';
 import { AppAssistantTools } from '../app-assistant/provider';
 import type { OpenTools } from '../core/interfaces';
 import { chosenApp } from '../test-support/chosen-app';
+import { completeListingCovers } from '../test-support/complete-listing';
 import { FakeSandboxService } from '../test-support/fake-sandbox';
 
 /**
@@ -534,6 +535,8 @@ describe('submit_for_review in the runner refuses an app whose lockfile is out o
   async function open() {
     fake.add('my-app');
     const tools = await new AppAssistantTools({
+      // A complete store listing: the gate refuses a submit without a listing read.
+      covers: completeListingCovers(),
       sandboxUrl: fake.url,
       // TEST-ONLY stand-in for a minted token: never a real credential.
       tokens: () => async (purpose) => `test-token-${purpose}`,

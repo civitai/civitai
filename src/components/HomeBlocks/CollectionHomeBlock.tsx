@@ -24,6 +24,7 @@ import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { ImageCard } from '~/components/Cards/ImageCard';
 import { RemixFlyoutLayoutProvider } from '~/components/RemixGallery/remix-flyout-layout';
 import { ModelCard } from '~/components/Cards/ModelCard';
+import { isHomeBlockPriorityItem } from '~/components/HomeBlocks/homeBlockPriority';
 import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import { ITEMS_PER_ROW } from '~/components/HomeBlocks/homeBlockItems';
 import { FlagRacePanel } from '~/components/HatTurf/FlagRace/FlagRacePanel';
@@ -80,7 +81,7 @@ function TreeFarmHomeBlock() {
   return canRead ? <TreeFarmHomeHeader /> : null;
 }
 
-const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props) => {
+const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex, priority }: Props) => {
   const { data: homeBlock, isLoading } = trpc.homeBlock.getHomeBlock.useQuery(
     { id: homeBlockId },
     { trpc: { context: { skipBatch: true } } }
@@ -372,14 +373,25 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
                     }}
                   >
                     {useGrid && <div className={classes.gridMeta}>{MetaDataGrid}</div>}
-                    {items.map((item) => (
-                      <div key={item.id} className="p-2">
-                        {type === 'model' && <ModelCard data={item as any} forceInView />}
-                        {type === 'image' && <ImageCard data={item as any} />}
-                        {type === 'post' && <PostCard data={item as any} />}
-                        {type === 'article' && <ArticleCard data={item as any} />}
-                      </div>
-                    ))}
+                    {items.map((item, index) => {
+                      const itemPriority = isHomeBlockPriorityItem(priority, index);
+                      return (
+                        <div key={item.id} className="p-2">
+                          {type === 'model' && (
+                            <ModelCard data={item as any} forceInView priority={itemPriority} />
+                          )}
+                          {type === 'image' && (
+                            <ImageCard data={item as any} priority={itemPriority} />
+                          )}
+                          {type === 'post' && (
+                            <PostCard data={item as any} priority={itemPriority} />
+                          )}
+                          {type === 'article' && (
+                            <ArticleCard data={item as any} priority={itemPriority} />
+                          )}
+                        </div>
+                      );
+                    })}
                   </ReactionSettingsProvider>
                 </ImagesProvider>
               </RemixFlyoutLayoutProvider>
@@ -406,4 +418,6 @@ type Props = {
   metadata: HomeBlockMetaSchema;
   showAds?: boolean;
   blockIndex: number;
+  /** The page's first block of cards; see `homeBlockPriority`. */
+  priority?: boolean;
 };
