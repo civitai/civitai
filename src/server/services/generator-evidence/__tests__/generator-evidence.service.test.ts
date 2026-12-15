@@ -12,7 +12,7 @@ const { createCsamReport, reviewConsumerStrikes, softDeleteUser, isFlipt } = vi.
   createCsamReport: vi.fn(),
   reviewConsumerStrikes: vi.fn(),
   softDeleteUser: vi.fn(),
-  isFlipt: vi.fn(async () => false),
+  isFlipt: vi.fn<(flag: string) => Promise<boolean>>(async () => false),
 }));
 
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
