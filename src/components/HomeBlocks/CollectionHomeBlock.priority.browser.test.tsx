@@ -52,7 +52,7 @@ import { HOME_BLOCK_PRIORITY_ITEMS } from '~/components/HomeBlocks/homeBlockPrio
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { renderWithProviders } from '../../../test/component-setup';
 
-const ITEMS = 10;
+const ITEMS = HOME_BLOCK_PRIORITY_ITEMS + 6;
 
 function renderBlock(priority?: boolean) {
   // Distinct creators, so the per-user cap keeps every item.
@@ -85,7 +85,9 @@ describe('home block priority', () => {
     renderBlock(true);
     await vi.waitFor(() => expect(cards().length).toBeGreaterThan(HOME_BLOCK_PRIORITY_ITEMS));
     const shown = cards();
-    expect(shown.slice(0, HOME_BLOCK_PRIORITY_ITEMS)).toEqual(['true', 'true', 'true', 'true']);
+    expect(shown.slice(0, HOME_BLOCK_PRIORITY_ITEMS)).toEqual(
+      Array.from({ length: HOME_BLOCK_PRIORITY_ITEMS }, () => 'true')
+    );
     expect(shown.slice(HOME_BLOCK_PRIORITY_ITEMS).every((p) => p === 'false')).toBe(true);
   });
 

@@ -11,11 +11,8 @@ import type * as AdsProvider from '~/components/Ads/AdsProvider';
 import type * as AdsUtils from '~/components/Ads/ads.utils';
 import type * as BrowsingLevelProvider from '~/components/BrowsingLevel/BrowsingLevelProvider';
 
-// The grid, not the card, knows which cells are on screen when the feed first paints, so the grid
-// marks them: `priority` on its first row and nowhere else, and only when the page opts in with
-// `firstRowPriority`. A card passes it on to its image, which then loads at once and ahead of the
-// rest. One priority image per column, never a whole feed — they all compete for bandwidth — and
-// never on a grid whose page did not ask (search results, tag and hub pages, collections, …).
+// A grid marks its first row `priority` only when the page opts in with `firstRowPriority`, and
+// marks nothing otherwise. See `MasonryRenderItemProps.priority`.
 
 vi.mock('~/components/Ads/AdsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof AdsProvider>()),

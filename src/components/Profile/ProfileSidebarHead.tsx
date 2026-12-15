@@ -96,7 +96,6 @@ export function ProfileSidebarAvatar({
       withShowcaseHat
       withHoverCard={withHoverCard}
       modPictureLink={modPictureLink}
-      // The profile's own avatar heads the page, and on a phone it is the largest image there.
       priority
     />
   );

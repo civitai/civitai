@@ -10,12 +10,8 @@ import type * as ModelUtils from '~/components/Model/model.utils';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as Trpc from '~/utils/trpc';
 
-// The seam, end to end with nothing between stubbed: the models page opts its feed in
-// (`firstRowPriority`), the grid marks its first row, ModelCard and AspectRatioImageCard pass the
-// mark on, and EdgeImage puts it on the <img>. What the browser needs to start that image at once
-// and paint it as soon as it loads is all in the first commit: the <img> exists, asks for high
-// priority, and is not under the card's opacity-0 fade — before the visibility observer has
-// reported anything. A feed that does not opt in shows the old behaviour: no image until a report.
+// End to end: ModelsInfinite `firstRowPriority` → MasonryGridVirtual → ModelCard →
+// AspectRatioImageCard → EdgeImage → a visible, high-priority <img> before any observer report.
 
 const COLUMN_WIDTH = 200;
 const COLUMNS = 3;

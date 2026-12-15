@@ -15,10 +15,7 @@ export interface MasonryRenderItemProps<Item> {
 
   visible?: boolean;
   /**
-   * The cell is in the grid's first row, so it is on screen when the feed first paints.
-   * Its media should load at once and ahead of the rest: see `EdgeMedia`'s `priority`.
-   * Set by the grid, which knows the layout, and only when the page opts in (`firstRowPriority`);
-   * a card only passes it on.
+   * In the grid's first row, so on screen at first paint. See EdgeMedia's priority.
    */
   priority?: boolean;
 }

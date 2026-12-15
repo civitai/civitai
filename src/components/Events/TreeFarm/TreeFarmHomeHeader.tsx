@@ -154,7 +154,6 @@ function TreeFarmHomeBanner({ onCollapse }: { onCollapse: () => void }) {
           src={TREE_FARM_ART.homeSlice}
           width={900}
           alt=""
-          // Heads the home page: it is the largest image on screen when the page first paints.
           priority
           // EdgeImage caps its own width at the requested width; the column decides it here.
           style={{ maxWidth: 'none' }}

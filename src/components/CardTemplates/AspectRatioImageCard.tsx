@@ -162,10 +162,7 @@ export function AspectRatioImageCard<T extends DialogKey>({
       impressions={impressions}
       priority={priority}
       render={({ inView }) => {
-        // A card mounts no media until the visibility observer reports it in view, a frame and
-        // a re-render after the card itself mounts. A priority card skips that wait: its media
-        // mounts with the card, so its image starts loading in that commit, and AspectRatioCard
-        // shows it without the fade, so it paints as soon as it has loaded.
+        // Priority cards mount media at once instead of waiting for the visibility observer.
         if (!inView && !priority) return null;
 
         if (!image) {

@@ -1,30 +1,36 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { cleanup } from 'vitest-browser-react';
 import type * as Trpc from '~/utils/trpc';
 
-// The home page's first block of cards hands `priority` to its first cards, which may be any of
-// these. Each must pass it on to the AspectRatioImageCard that loads and shows the image: a card
-// that drops it silently turns the home page's priority off for its content type.
+// A home block's first cards may be any of these; each must carry `priority` down to its <img>.
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../test/trpcProxyStub');
   return { ...(await importOriginal<typeof Trpc>()), trpc: makeTrpcProxy() };
 });
-vi.mock('~/components/CardTemplates/AspectRatioImageCard', () => ({
-  AspectRatioImageCard: ({ priority }: { priority?: boolean }) => (
-    <div data-testid="image-card" data-priority={String(!!priority)} />
-  ),
+// Card chrome off the path from the card to its image.
+vi.mock('~/components/Buzz/InteractiveTipBuzzButton', () => ({
+  InteractiveTipBuzzButton: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  useBuzzTippingStore: () => 0,
+}));
+vi.mock('~/components/Metrics', () => ({
+  Metrics: ({ children, initial }: any) => children(initial),
+  AnimatedCount: ({ value }: any) => <>{value}</>,
 }));
 
 import { ArticleCard } from '~/components/Cards/ArticleCard';
 import { ImageCard } from '~/components/Cards/ImageCard';
 import { PostCard } from '~/components/Cards/PostCard';
-import { renderWithProviders } from '../../../test/component-setup';
+import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
+import { SignalProvider } from '~/components/Signals/SignalsProvider';
+import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
+import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
+import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../test/component-setup';
 
 const user = { id: 2, username: 'someone', image: null, deletedAt: null, cosmetics: [] };
 const image = {
   id: 10,
-  url: 'abc',
+  url: LOADABLE_IMAGE_DATA_URI,
   type: 'image',
   name: 'cover.jpeg',
   metadata: null,
@@ -75,20 +81,45 @@ const cards = {
   image: (priority?: boolean) => <ImageCard data={image as never} priority={priority} />,
 };
 
-const imageCard = () => document.querySelector<HTMLElement>('[data-testid="image-card"]');
+/** Each <img> as it was when inserted, so a later load error or re-render cannot hide it. */
+const mounted: (string | null)[] = [];
+const imgObserver = new MutationObserver((mutations) => {
+  for (const { addedNodes } of mutations)
+    for (const node of addedNodes)
+      if (node instanceof Element)
+        for (const img of [node, ...node.querySelectorAll('img')])
+          if (img instanceof HTMLImageElement && img.alt === image.name)
+            mounted.push(img.getAttribute('fetchpriority'));
+});
+imgObserver.observe(document.body, { childList: true, subtree: true });
 
+function renderCard(ui: React.ReactElement) {
+  return renderWithProviders(
+    <SignalProvider>
+      <BrowserSettingsProvider>
+        <ContainerProvider containerName="main" style={{ width: 300 }}>
+          <IntersectionObserverProvider>{ui}</IntersectionObserverProvider>
+        </ContainerProvider>
+      </BrowserSettingsProvider>
+    </SignalProvider>
+  );
+}
+
+beforeEach(() => {
+  mounted.length = 0;
+});
 afterEach(() => cleanup());
 
 describe.each(Object.keys(cards) as (keyof typeof cards)[])('%s card', (kind) => {
-  test('passes priority on to its image card', async () => {
-    renderWithProviders(cards[kind](true));
-    await vi.waitFor(() => expect(imageCard()).not.toBeNull());
-    expect(imageCard()!.dataset.priority).toBe('true');
+  test('a priority card mounts its <img> at high fetch priority', async () => {
+    renderCard(cards[kind](true));
+    await expect.poll(() => mounted.length, { timeout: 5000 }).toBeGreaterThan(0);
+    expect(new Set(mounted)).toEqual(new Set(['high']));
   });
 
-  test('passes none when it has none', async () => {
-    renderWithProviders(cards[kind]());
-    await vi.waitFor(() => expect(imageCard()).not.toBeNull());
-    expect(imageCard()!.dataset.priority).toBe('false');
+  test('any other card does not', async () => {
+    renderCard(cards[kind]());
+    await expect.poll(() => mounted.length, { timeout: 5000 }).toBeGreaterThan(0);
+    expect(new Set(mounted)).toEqual(new Set([null]));
   });
 });

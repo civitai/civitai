@@ -66,7 +66,6 @@ export const FeaturedCollectionsHomeBlock = ({ homeBlockId, blockIndex, priority
             <FeaturedCollectionSection
               pick={pick}
               order={dedupeOrder(blockIndex, subIndex)}
-              // Only the first section sits at the top of the block.
               priority={priority && subIndex === 0}
             />
           </HomeBlockWrapper>

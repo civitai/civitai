@@ -10,14 +10,8 @@ import { MediaType } from '~/shared/utils/prisma/enums';
 import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
 import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../test/component-setup';
 
-// The feed's first row is on screen when the page first paints, and one of its images is usually
-// the page's Largest Contentful Paint. Feed cards are rendered in the browser, after the feed's
-// data arrives, so the earliest an image can start loading is the commit that mounts its card.
-//
-// `AspectRatioImageCard` mounted no media at all until the visibility observer reported the card,
-// which takes a frame and another render after that commit — on a busy main thread, hundreds of
-// milliseconds of the LCP image doing nothing. A `priority` card mounts its media in the card's own
-// commit and asks for it at high fetch priority; every other card is unchanged.
+// A `priority` card mounts and shows its media without waiting for the visibility observer, and
+// asks for it at high fetch priority; every other card waits for the observer as before.
 
 /** An observer that reports nothing until a test calls `intersectAll`: "not reported yet". */
 class StubObserver {

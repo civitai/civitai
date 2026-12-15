@@ -26,11 +26,7 @@ export function firstCardBlockIndex(
   );
 }
 
-/**
- * How many of that block's cards get `priority`: the first in the block's order, which its grid
- * places nearest its top-left corner. Every priority image competes with the others for bandwidth,
- * so this stays small.
- */
+/** Kept small: every priority image competes with the others for bandwidth. */
 export const HOME_BLOCK_PRIORITY_ITEMS = 4;
 
 /** Whether the card at `index` in a block gets `priority`; `blockPriority` is the page's choice. */

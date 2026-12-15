@@ -37,11 +37,12 @@ describe('firstCardBlockIndex', () => {
 
 describe('isHomeBlockPriorityItem', () => {
   test('only the first cards of a priority block', () => {
+    const length = HOME_BLOCK_PRIORITY_ITEMS + 3;
     const flags = (blockPriority?: boolean) =>
-      Array.from({ length: 7 }, (_, i) => isHomeBlockPriorityItem(blockPriority, i));
-    expect(HOME_BLOCK_PRIORITY_ITEMS).toBe(4);
-    expect(flags(true)).toEqual([true, true, true, true, false, false, false]);
-    expect(flags(false)).toEqual([false, false, false, false, false, false, false]);
-    expect(flags(undefined)).toEqual([false, false, false, false, false, false, false]);
+      Array.from({ length }, (_, i) => isHomeBlockPriorityItem(blockPriority, i));
+    const expected = Array.from({ length }, (_, i) => i < HOME_BLOCK_PRIORITY_ITEMS);
+    expect(flags(true)).toEqual(expected);
+    expect(flags(false)).toEqual(expected.map(() => false));
+    expect(flags(undefined)).toEqual(expected.map(() => false));
   });
 });

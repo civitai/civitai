@@ -93,11 +93,7 @@ function AspectRatioCardContent({
 }: Pick<AspectRatioCardProps, 'render' | 'header' | 'footer' | 'footerGradient' | 'priority'>) {
   const inView = useElementInView() ?? false;
   return (
-    <div
-      data-card-hover
-      // `.inView` is what lifts the content's opacity: from the start for a priority card.
-      className={clsx(styles.content, { [styles.inView]: inView || priority })}
-    >
+    <div data-card-hover className={clsx(styles.content, { [styles.inView]: inView || priority })}>
       {render({ inView })}
       {header && <div className={styles.header}>{header}</div>}
       {footer && (
