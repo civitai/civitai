@@ -230,6 +230,7 @@ describe('preserveBlob, copying a withheld blob through the orchestrator', () =>
       sent?: Buffer;
       reportedSha?: string;
       reportedBytes?: number;
+      reportedType?: string;
       describeStatus?: number;
     } = {}
   ): Route {
@@ -256,7 +257,7 @@ describe('preserveBlob, copying a withheld blob through the orchestrator', () =>
             blobId: BLOB,
             bytes: opts.reportedBytes ?? body.bytes,
             sha256: opts.reportedSha ?? createHash('sha256').update(sent).digest('hex'),
-            contentType: 'image/png',
+            contentType: opts.reportedType ?? 'image/png',
             blockedReason: 'Withheld',
           }),
           { status: 201 }
@@ -291,6 +292,15 @@ describe('preserveBlob, copying a withheld blob through the orchestrator', () =>
     expect(store.presignPut).toHaveBeenCalledWith(result.evidenceKey, bytes.length, 'image/png');
     expect(store.upload).not.toHaveBeenCalled();
     expect(calls.some((c) => c.url.pathname.includes('/blocked/'))).toBe(false);
+  });
+
+  it('records the type the upload was signed for, not the one the orchestrator reports', async () => {
+    const store = copyingStore();
+    routes = orchestrator(store, { reportedType: 'application/octet-stream' });
+
+    const result = await preserveBlob({ config, store, ...on }, input);
+
+    expect(result).toMatchObject({ status: 'preserved', contentType: 'image/png' });
   });
 
   it('gives the copy an opaque key, a fresh one each time, since the orchestrator logs its path', async () => {

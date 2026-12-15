@@ -172,7 +172,14 @@ export async function preserveBlob(
     const evidenceKey = opaqueEvidenceKey();
     const url = await deps.store.presignPut(evidenceKey, bytes, contentType).catch(() => null);
     if (!url) return unavailable('the evidence store did not sign the copy');
-    const result = await copyAndVerify(evidenceKey, url, bytes, blockedReason, gone, unavailable);
+    const result = await copyAndVerify(
+      evidenceKey,
+      url,
+      { bytes, contentType },
+      blockedReason,
+      gone,
+      unavailable
+    );
     deps.onWithheldCopy?.({ blobId: input.blobId, status: result.status, evidenceKey });
     return result;
   };
@@ -180,7 +187,7 @@ export async function preserveBlob(
   const copyAndVerify = async (
     evidenceKey: string,
     url: string,
-    bytes: number,
+    { bytes, contentType }: { bytes: number; contentType: string },
     blockedReason: string,
     gone: StoredEvidenceBlob,
     unavailable: (reason: string) => Promise<StoredEvidenceBlob>
@@ -200,7 +207,8 @@ export async function preserveBlob(
       evidenceKey,
       sha256: copy.sha256,
       bytes,
-      contentType: copy.contentType,
+      // The type the upload was signed for, which the store enforces, not the one the orchestrator reports.
+      contentType,
       preservedAt: now().toISOString(),
       preservedById: input.moderatorId,
     };

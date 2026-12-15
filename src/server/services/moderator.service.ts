@@ -131,6 +131,8 @@ type UserModActivity = {
     // An admin minted, retired, unretired or re-ceilinged a per-provider download token
     // (`providerDownloadToken:<action>:<provider>`). `userId` is the asserted actor.
     | `providerDownloadToken:${string}`
+    // A withheld generator file the orchestrator copied for an evidence report that then failed to file.
+    | `generatorEvidence:copyWithheld:${string}`
     | 'setSystemAccountProfile'
     // A moderator gave a Stripe member free days (membership-extend.service). Counts toward its cooldown.
     | 'extendMembership'

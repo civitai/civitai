@@ -174,7 +174,8 @@ async function trackWithheldCopies(
         type: 'error',
         name: 'generator-evidence-copy-activity',
         message: 'the activity row for a withheld copy was not written',
-        ...on,
+        entityType: on.entityType,
+        entityId: on.entityId,
         blobId,
         error: safeError(e),
       })
