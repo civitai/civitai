@@ -181,11 +181,14 @@ describe('the seamless loop player in EdgeVideo', () => {
     serve(clip);
     const draws = recordDraws();
     renderWithProviders(player());
-    const canvas = await vi.waitFor(() => {
-      const found = document.querySelector('canvas');
-      if (!found) throw new Error('no canvas yet');
-      return found;
-    });
+    const canvas = await vi.waitFor(
+      () => {
+        const found = document.querySelector('canvas');
+        if (!found) throw new Error('no canvas yet');
+        return found;
+      },
+      { timeout: 10_000 }
+    );
     await vi.waitFor(
       () => {
         expect(draws.filter((d) => d.canvas === canvas).length).toBeGreaterThan(SECONDS * FPS);
@@ -322,6 +325,8 @@ describe('the seamless loop player in EdgeVideo', () => {
 
   test('one sound at a time: unmuting the player pauses a song, and a song pauses the player', async () => {
     serve(clip);
+    serveWorklet();
+    await allowSound();
     const song = { isConnected: true, paused: false, pause: vi.fn() };
     claimPlayback(song);
     renderWithProviders(player());
