@@ -260,9 +260,9 @@ describe('isImageServable', () => {
       [true, true, false, false, false, false, false, false],
     ],
     [
-      'csam review',
+      'csam review, hidden from its uploader too',
       row({ needsReview: 'csam' }),
-      [true, false, false, false, false, false, false, false],
+      [false, false, false, false, false, false, false, false],
     ],
     ...(['appeal', 'poi'] as const).map((needsReview): (typeof cases)[number] => [
       `${needsReview} review, a hold only with everyReviewHolds`,

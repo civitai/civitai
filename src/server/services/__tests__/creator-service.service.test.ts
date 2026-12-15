@@ -668,7 +668,7 @@ describe("a seller's own offerings", () => {
           userId: SELLER,
           nsfwLevel: NsfwLevel.PG,
           ingestion: 'Scanned',
-          needsReview: 'csam',
+          needsReview: 'minor',
           tosViolation: false,
           metadata: {
             width: 1,

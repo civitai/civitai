@@ -127,9 +127,13 @@ describe('announcement covers follow the site’s browsing levels', () => {
   });
 
   // civitai/civitai#11411.
-  it.each(['csam', 'minor'])(
-    'sends its author a held cover on a session, not on an app token (%s)',
-    async (hold) => {
+  // A csam hold is never sent to its own author, unlike every other hold.
+  it.each([
+    ['minor', 'cover-key-4'],
+    ['csam', null],
+  ])(
+    'sends its author a %s-held cover on a session as %s, never on an app token',
+    async (hold, onSession) => {
       const held = {
         ...row(4, NsfwLevel.PG),
         cover: { ...row(4, NsfwLevel.PG).cover, needsReview: hold },
@@ -140,7 +144,7 @@ describe('announcement covers follow the site’s browsing levels', () => {
           await callerFor(RED, AUTHOR, { appToken }).getCreatorAnnouncements({ userId: AUTHOR })
         )[0].cover;
 
-      expect(await seen(false)).toBe('cover-key-4');
+      expect(await seen(false)).toBe(onSession);
       expect(await seen(true)).toBeNull();
     }
   );
