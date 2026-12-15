@@ -95,6 +95,7 @@ import {
 } from '~/shared/remix-apps/tags';
 import { RemixQuarantinedError } from '~/server/services/remix-app-runner';
 import { orchestratorRefundableStatuses } from '~/shared/constants/generation.constants';
+import { REMIX_RUN_RESTART } from '~/shared/constants/remix-apps.constants';
 import { isMature } from '~/shared/constants/orchestrator.constants';
 import { resolveRemixAppEngine } from '~/shared/utils/remix-apps';
 import { REMIX_FALLBACK_DIMENSIONS, type RemixSourceImage } from '~/shared/utils/remix-tier';
@@ -222,7 +223,7 @@ async function readRun(runId: string, caller: RemixAppCaller): Promise<Segment[]
   return segments;
 }
 
-/** A segment's run details from its seal; from its plaintext only for a step from before seals. */
+/** A segment's run details, from its seal only. */
 async function readSegment(
   workflow: Workflow,
   runId: string,
@@ -238,7 +239,7 @@ async function readSegment(
   const sourceImageIds = verifyProvenance(metadata?.provenance, userId) ?? [];
   const ids = { userId, runId, segment: index, workflowId };
 
-  // The plaintext beside the seal is the owner's to edit, so a step without a seal is never read.
+  // The plaintext beside the seal is the owner's to edit, so a step without one is refused.
   const seal = sealOf(workflow);
   if (seal === undefined) throw damaged('a step is missing its run details');
 
@@ -651,6 +652,10 @@ async function bindRun(
       if (!workflow) throw new Error('workflow not found');
       ours = sealOf(workflow) === unbound;
     } catch (error) {
+      // A deleted workflow keeps its externalId, so a resubmit after a removed step returns it,
+      // and reading it 404s: that run's id is spent.
+      if (error instanceof TRPCError && error.code === 'NOT_FOUND')
+        throw new TRPCError({ code: 'CONFLICT', message: REMIX_RUN_RESTART });
       logSeal('bind-unchecked', 'error', { ...log, message: (error as Error).message });
       return;
     }
@@ -669,10 +674,7 @@ async function bindRun(
     () => false
   );
   logSeal('bind-failed', 'error', { ...log, removed });
-  throw new TRPCError({
-    code: 'INTERNAL_SERVER_ERROR',
-    message: 'This remix could not be started. Try again.',
-  });
+  throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: REMIX_RUN_RESTART });
 }
 
 /**

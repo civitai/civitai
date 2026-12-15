@@ -15,7 +15,7 @@ import { remixResultGalleryOffer } from '~/components/RemixGallery/remix-gallery
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { RemixRunState } from '~/server/services/remix-app-run.service';
-import { TEAM_REMIX_SLUG } from '~/shared/constants/remix-apps.constants';
+import { REMIX_RUN_RESTART, TEAM_REMIX_SLUG } from '~/shared/constants/remix-apps.constants';
 import { compileRemixApp, type RemixAppListing } from '~/shared/remix-apps/compile';
 import type {
   RemixAnswer,
@@ -597,8 +597,11 @@ function useLiveRemixDriver({
   );
   const pending = start.isPending || runOnce.isPending || advance.isPending;
 
-  const onError = (error: { message: string }) =>
+  const onError = (error: { message: string }) => {
     showErrorNotification({ title: `${app.name} failed`, error: new Error(error.message) });
+    // The run's step was removed and its id is spent: the next Run starts a new one.
+    if (error.message === REMIX_RUN_RESTART) remixAgain();
+  };
 
   /** `answers`: given since the latest segment, carried until a segment records them. */
   function apply(state: RemixRunState, answers: RemixAnswer[] = []) {

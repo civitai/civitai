@@ -24,6 +24,8 @@ type FakeWorkflow = {
   callbacks?: unknown[];
   allowMatureContent?: boolean;
   externalId?: string;
+  /** Set by a delete, which keeps the workflow and its externalId. */
+  deletedAt?: string;
   createdAt: string;
   /** As the orchestrator returns them: `$type` decides whether images sit under `images` or `blob`. */
   steps: {
@@ -412,6 +414,7 @@ import {
   startRemixRun,
 } from '~/server/services/remix-app-run.service';
 import { REMIX_APP_UNAVAILABLE } from '~/server/services/remix-app-registry.service';
+import { REMIX_RUN_RESTART } from '~/shared/constants/remix-apps.constants';
 import { REMIX_SYSTEM_ACTOR } from '~/shared/remix-apps/row.schema';
 import {
   buildRuntimeRequest,
@@ -590,7 +593,7 @@ beforeEach(() => {
     }
   );
   h.queryWorkflows.mockImplementation(async ({ tags }: { tags: string[] }) => ({
-    items: h.workflows.filter((w) => tags.every((tag) => w.tags.includes(tag))),
+    items: h.workflows.filter((w) => !w.deletedAt && tags.every((tag) => w.tags.includes(tag))),
   }));
   h.headlessPost.mockResolvedValue({ postId: 500, imageIds: [1], deduped: false });
   h.patchTags.mockResolvedValue(undefined);
@@ -607,11 +610,14 @@ beforeEach(() => {
     sys.set(key, value);
     return 'OK';
   }) as never);
-  h.getWorkflow.mockImplementation(async ({ path }: { path: { workflowId: string } }) =>
-    h.workflows.find((w) => w.id === path.workflowId)
-  );
+  h.getWorkflow.mockImplementation(async ({ path }: { path: { workflowId: string } }) => {
+    const workflow = h.workflows.find((w) => w.id === path.workflowId);
+    if (!workflow || workflow.deletedAt) throw new TRPCError({ code: 'NOT_FOUND' });
+    return workflow;
+  });
+  // As the orchestrator: a soft delete. Reads skip it; a submit with its externalId still returns it.
   h.deleteWorkflow.mockImplementation(async ({ workflowId }: { workflowId: string }) => {
-    h.workflows = h.workflows.filter((w) => w.id !== workflowId);
+    h.workflows.find((w) => w.id === workflowId)!.deletedAt = new Date().toISOString();
   });
   // Ops at /metadata/remixRun/<key>, the only ones the run service writes. As RFC 6902: a failed
   // `test` applies none of its document.
@@ -3874,6 +3880,7 @@ describe('sealed run details', () => {
   });
 
   it('removes its own step when binding fails twice, and fails the start', async () => {
+    const apply = h.patchWorkflows.getMockImplementation()!;
     h.patchWorkflows.mockRejectedValue(Object.assign(new Error('bad gateway'), { status: 502 }));
     await expect(
       startRemixRun({
@@ -3883,16 +3890,49 @@ describe('sealed run details', () => {
         quote: 30,
         caller: caller(),
       })
-    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
-    const [submitted] = realSubmits();
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR', message: REMIX_RUN_RESTART });
+    const [removed] = h.workflows;
     expect(h.patchWorkflows).toHaveBeenCalledTimes(2);
     expect(h.getWorkflow).toHaveBeenCalledTimes(2);
     expect(h.deleteWorkflow).toHaveBeenCalledWith(
-      expect.objectContaining({ workflowId: expect.any(String) })
+      expect.objectContaining({ workflowId: removed.id })
     );
-    expect(h.workflows).toHaveLength(0);
+    expect(removed.deletedAt).toBeDefined();
     expect(sealLogs('bind-failed')).toHaveLength(1);
-    expect(submitted).toBeDefined();
+
+    // The same nonce names the same externalId, which the deleted workflow still holds: the
+    // orchestrator returns it, and it is never reported running. A new nonce starts a new run.
+    h.patchWorkflows.mockImplementation(apply);
+    const again = (nonce: string) =>
+      startRemixRun({ slug: 'anime-it', imageId: SOURCE_ID, nonce, quote: 30, caller: caller() });
+    await expect(again('nonce-seal-bind-fails')).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: REMIX_RUN_RESTART,
+    });
+    expect(h.workflows).toHaveLength(1);
+    expect(h.deleteWorkflow).toHaveBeenCalledTimes(1);
+    await expect(again('nonce-seal-bind-fails-2')).resolves.toMatchObject({ status: 'running' });
+  });
+
+  it('refuses to continue a run whose later step was removed', async () => {
+    const runId = await runToPick('nonce-seal-later-removed');
+    h.patchWorkflows.mockRejectedValue(Object.assign(new Error('bad gateway'), { status: 502 }));
+    const next = () => advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() });
+    await expect(next()).rejects.toMatchObject({ message: REMIX_RUN_RESTART });
+    expect(h.workflows[1].deletedAt).toBeDefined();
+
+    await expect(next()).rejects.toMatchObject({ code: 'CONFLICT', message: REMIX_RUN_RESTART });
+    expect(h.workflows).toHaveLength(2);
+    expect(h.deleteWorkflow).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a run whose sealed source a segment's signed provenance does not name", async () => {
+    const runId = await runToPick('nonce-seal-provenance');
+    delete submits()[0].metadata!.provenance;
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('source image could not be verified'),
+    });
   });
 
   it('keeps a step whose bind landed though its response was lost', async () => {
