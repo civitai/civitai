@@ -444,7 +444,11 @@ type Server struct {
 	EvalCapture *EvalCapture
 	// AllowedOrigins is the app's origin allow-list (config.AllowedOriginHosts). A public request whose
 	// Origin (else Referer) host is not on it is handed to Fallback: the app's isAcceptableOrigin then
-	// answers it (401 in production), and this service never serves one the app would refuse.
+	// answers it (401 in production), and this service never serves one the app would refuse. The
+	// one exception is PreviewOriginSuffixes below: a preview host it admits is served here although
+	// the fallback app (whose allow-list holds exact hosts only) would refuse it, so a request this
+	// service hands back from such a host still gets the app's 401. A forwarded request carries the
+	// no-hand-back header and gets this service's own answer instead.
 	AllowedOrigins map[string]bool
 	// PreviewOriginSuffixes is config.PreviewOriginSuffixes (FEED_GO_PREVIEW_ORIGIN_SUFFIXES): an
 	// Origin (else Referer) host that is a proper subdomain of one is on the allow-list too
