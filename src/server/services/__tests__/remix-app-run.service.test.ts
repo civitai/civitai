@@ -673,12 +673,12 @@ describe('remix app runs', () => {
       (workflow.callbacks as { url: string }[]).map(({ url }) => url.split('/').pop())
     ).toEqual(['orchestrator:text-to-image-update', 'orchestrator:remix-app-update']);
     expect(verifyProvenance(workflow.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID]);
-    expect(workflow.metadata?.remixRun).toEqual({
+    expect(workflow.metadata?.remixRun).toEqual({ seal: expect.stringMatching(/^r1\./) });
+    expect(sealedOf(workflow)).toMatchObject({
       app: 'anime-it',
       version: 1,
       shape: expect.any(String),
       answers: [],
-      seal: expect.stringMatching(/^r1\./),
     });
     // Bound to this workflow after the submit.
     expect(sealedOf(workflow)).toMatchObject({
@@ -773,7 +773,7 @@ describe('remix app runs', () => {
 
     const second = submits()[1];
     expect(second.tags).toContain('remix-seg:1');
-    expect(second.metadata?.remixRun).toMatchObject({ answers: [2] });
+    expect(sealedOf(second)).toMatchObject({ answers: [2] });
     expect(JSON.stringify(second.metadata)).toContain('polish it');
     expect(verifyProvenance(second.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID]);
 
@@ -832,7 +832,7 @@ describe('remix app runs', () => {
     const running = await startRemixRun({ ...args, answers: ['anime'], quote: 30 });
     expect(running).toMatchObject({ status: 'running' });
     expect(submits()).toHaveLength(1);
-    expect(submits()[0].metadata?.remixRun).toMatchObject({ answers: ['anime'] });
+    expect(sealedOf(submits()[0])).toMatchObject({ answers: ['anime'] });
 
     // The run replays from its workflow alone: the answer lives there, and a repeat tap reloads it.
     finish(submits()[0].id, [blob('styled')]);
@@ -1710,12 +1710,12 @@ describe('a row-defined app', () => {
     const [edit] = submits();
     expect(JSON.stringify(edit)).toContain('Redraw this image as a modern comic panel.');
     expect(edit.tags).toEqual(expect.arrayContaining(['remix-app:comic-it', 'remix:runtime']));
-    expect(edit.metadata?.remixRun).toEqual({
+    expect(edit.metadata?.remixRun).toEqual({ seal: expect.stringMatching(/^r1\./) });
+    expect(sealedOf(edit)).toMatchObject({
       app: 'comic-it',
       version: 1,
       shape: expect.any(String),
       answers: ['modern'],
-      seal: expect.stringMatching(/^r1\./),
     });
 
     finish(edit.id, [blob('edit')], { [blob('edit')]: 'pg' });
@@ -1865,7 +1865,7 @@ describe('an image ask', () => {
     await start([REF_ID], h.price);
     const [edit] = submits();
     expect(JSON.stringify(edit)).toContain(refUrl());
-    expect(edit.metadata?.remixRun).toMatchObject({ answers: [REF_ID] });
+    expect(sealedOf(edit)).toMatchObject({ answers: [REF_ID] });
     expect(verifyProvenance(edit.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID, REF_ID]);
   });
 
@@ -3722,6 +3722,16 @@ describe('sealed run details', () => {
       status: 'done',
       outputs: [{ url: takes[2] }],
     });
+  });
+
+  it('stores only the seal, and records a tail by replacing it alone', async () => {
+    await keptRun('nonce-seal-only');
+    expect(Object.keys(remixRunOf(submits()[0]))).toEqual(['seal']);
+
+    const [{ input }] = h.patchWorkflows.mock.calls.at(-1) as [{ input: { patches: unknown[] }[] }];
+    expect(input[0].patches).toEqual([
+      { op: 'replace', path: '/metadata/remixRun/seal', value: expect.any(String) },
+    ]);
   });
 
   it('asks the tail again when a seal from before it is put back', async () => {
