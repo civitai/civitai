@@ -161,6 +161,7 @@ describe('getInfiniteImagesHandler and a sort the feed menu withholds', () => {
   });
 
   it("keeps Newest on the session user's own media, not on another user's", async () => {
+    getAllImagesMock.mockResolvedValue({ nextCursor: undefined, items: [] });
     const user = { id: 7, isModerator: false, showNsfw: false };
     await getInfiniteImagesHandler({
       input: asking('Newest', { userId: 7 }),
@@ -176,8 +177,9 @@ describe('getInfiniteImagesHandler and a sort the feed menu withholds', () => {
       input: asking('Newest', { userId: 7 }),
       ctx: withViewer(other, true),
     });
+    // The owner's own tab in Newest order is read from Postgres (image.controller.own-media-tab.test.ts).
+    expect(getAllImagesMock.mock.calls.map(([input]) => input.sort)).toEqual(['Newest']);
     expect(getAllImagesIndexMock.mock.calls.map(([input]) => input.sort)).toEqual([
-      'Newest',
       'Most Reactions',
       'Most Reactions',
     ]);
