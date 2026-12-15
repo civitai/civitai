@@ -7125,11 +7125,16 @@ the deleted handler answered them. With that switch off, every such request is i
 `v1-model-versions-session-cookie` hand-back, which is this service's 503 once `v1-model-versions` is in
 `FEED_GO_HANDBACK_OFF`: the switch must be on before this route's hand-back is turned off.
 
-Still replayed (§37.3): `v1-model-versions` stays in `ParityEndpoints`. After the deletion its replay
-reaches the app's forwarder, which forwards it here, so it compares this service with itself. It is
-taken out of the list by its own change, after the deployment's `FEED_GO_SERVE_PARITY_ENDPOINT_RATES`
-stops naming it: the process refuses to start when that variable names an endpoint the sampler does not
-replay (`cmd/feed-go/main.go`).
+Not replayed any more (§37.3, §37.6): `v1-model-versions` is out of `ParityEndpoints`, as the model
+routes' were. After the deletion a replay would reach the app's forwarder, which forwards it here, so it
+would compare this service with itself, and a signed key replay (`FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS`)
+would have this service bookkeep the key a second time. Rollout order: before a release built with this
+list rolls, the deployment stops naming the route in `FEED_GO_SERVE_PARITY_ENDPOINT_RATES` (the process
+refuses to start when that variable names an endpoint the sampler does not replay:
+`validateParityRates`, `cmd/feed-go/parity.go`) and sets `FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS` off. Left
+on, that switch is accepted and does nothing (`withModelVersionsKeys`); it is still refused without a key
+(`ValidateModelVersionsParityKeys`). `modelversions_node_deleted_test.go` holds the route out of the
+replay, signed or not.
 
 ## 21. `homeBlock.getHomeBlock` (tRPC; served only behind `FEED_GO_SERVE_HOME_BLOCK`, default off)
 
@@ -9417,8 +9422,8 @@ The public single-version route (`src/pages/api/v1/model-versions/[id].ts`, a `M
 with scope `MODEL_VIEW_SCOPE`). Ported in `internal/v1models/modelversion.go` (`ServeModelVersion`) and
 served by `internal/server/v1modelversions.go`, mounted under `/api/v1/model-versions/` with
 `FEED_GO_V1_FALLBACK_URL` (the Node app that answers `/api/v1`, which every hand-back reaches). It has
-no Node shadow: its served answers are replayed to that Node app from day one (§7.2), so its serving
-ladder is judged on serve-side parity.
+no Node shadow: its served answers were replayed to that Node app from day one (§7.2), so its serving
+ladder was judged on serve-side parity, until its Node implementation was deleted (§20.8).
 
 ### 37.1 What the Node path does
 
@@ -9489,16 +9494,20 @@ the committed file differs, so a new base model regenerates it.
 
 ### 37.3 Parity
 
-No Node shadow, so the evidence is the serve-side replay (§7.2): `v1-model-versions` is in
+**No longer replayed** (§20.8): the Node implementation is deleted, so `v1-model-versions` is out of
+`ParityEndpoints`; a replay would only compare this service with itself through the app's forwarder.
+The deployment's `FEED_GO_SERVE_PARITY_ENDPOINT_RATES` must stop naming it before a release built
+without it rolls (startup refuses the name, `validateParityRates`). What follows is how the route was
+judged until then.
+
+No Node shadow, so the evidence was the serve-side replay (§7.2): `v1-model-versions` was in
 `ParityEndpoints`, replayed to `FEED_GO_V1_FALLBACK_URL`'s app with the request's own headers, compared
 by `CompareJSON` / `ClassifyV1ModelID` (one object: a differing body is `fields`, a 404 against a 200
 `membership`), the REST header list included, under `source="serve-parity"`. Node's 404 to a not-found
 answer is compared like a 200 (`match_empty`). Its rate is its own:
 `FEED_GO_SERVE_PARITY_ENDPOINT_RATES=v1-model-versions=<rate>` (an endpoint named there is replayed at
 its own rate, every other one at `FEED_GO_SERVE_PARITY_SAMPLE_RATE`). A replay costs Node one compute of
-the request, about 15 ms on this route. Once the app's handler is deleted (§20.8) the replay reaches
-its forwarder, which forwards it here: a comparison of this service with itself, until the route is
-taken out of `ParityEndpoints`.
+the request, about 15 ms on this route.
 
 ### 37.4 Known divergences
 
@@ -9557,6 +9566,14 @@ case has no Node answer to take.
 wrapper's preflight 200 or 405, as `FEED_GO_V1_MODELS_ANSWER_METHOD` does for the list (`v1Method`).
 
 ### 37.6 Key callers in the parity replay (`FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS`, default off)
+
+**Inert since the deletion** (§20.8): the route is not replayed, so no key answer is replayed, signed or
+not, and `feed_go_serve_parity_signed_total` has no series. The switch is accepted at startup and does
+nothing (`withModelVersionsKeys`, `cmd/feed-go/parity.go`; the startup log reads `on=false
+route_replayed=false`); it is still refused on without a key (`ValidateModelVersionsParityKeys`). Set it
+off in the deployment before a release built without the route in `ParityEndpoints` rolls. The signing
+code and its unit tests (`signReplay`, `keyReplay`) stay, unreached, and the Node app's verifier is
+unchanged. What follows is how it worked while the route was replayed.
 
 The serve-side replay (§37.3) skips every request carrying an API credential (`skipped_credential`),
 so a soak of this route would hold only signed-out answers to Node's. With the switch on, a served

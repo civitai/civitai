@@ -5,9 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/config"
+	"github.com/civitai/civitai/apps/feed-go/internal/server"
 )
 
 // Off at rate 0 (FEED_GO_SERVE_PARITY_SAMPLE_RATE unset) or without any upstream; on, its replays
@@ -71,5 +75,49 @@ func TestNewServeParity(t *testing.T) {
 	}
 	if p := newServeParity(0.005, nil, nil, v1Target, nil); p == nil || p.Upstream != nil || p.V1Upstream == nil {
 		t.Fatalf("v1 target only: %+v, want V1Upstream set, Upstream nil", p)
+	}
+}
+
+// FEED_GO_SERVE_PARITY_ENDPOINT_RATES at startup (validateParityRates): a rate for the model-versions
+// route is refused, now that the route is not replayed (its Node implementation is deleted, DESIGN.md
+// §20.8), so a deployment still naming it fails the rollout of this release rather than starting. A
+// rate for a replayed route (the list, infinite) is accepted: the control.
+func TestValidateParityRatesRefusesModelVersions(t *testing.T) {
+	rates, err := config.ParseParityRates("v1-model-versions=0.01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = validateParityRates(rates)
+	if err == nil || !strings.Contains(err.Error(), `FEED_GO_SERVE_PARITY_ENDPOINT_RATES names "v1-model-versions", which the serve-side parity sampler does not replay`) {
+		t.Fatalf("v1-model-versions=0.01: err %v, want the startup refusal", err)
+	}
+	for _, v := range []string{"v1-models=0.01", "infinite=0.5,v1-models=0.01", ""} {
+		rates, err := config.ParseParityRates(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validateParityRates(rates); err != nil {
+			t.Errorf("control %q: %v, want accepted", v, err)
+		}
+	}
+}
+
+// FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS at startup (withModelVersionsKeys): on, with a key, it is
+// accepted and does nothing, since the route is not replayed: the sampler's key switch stays off and the
+// secret is not taken. Startup still refuses it on without any key (config.ValidateModelVersionsParityKeys,
+// unchanged). A nil sampler stays nil.
+func TestModelVersionsKeysAreInertWhenNotReplayed(t *testing.T) {
+	p := withModelVersionsKeys(&server.ServeParity{Rate: 1}, true, "a-test-secret")
+	if p == nil || p.V1ModelVersionsKeys || p.KeyReplaySecret != "" {
+		t.Fatalf("switch on with a key: %+v, want the sampler unchanged (keys off, no secret)", p)
+	}
+	if withModelVersionsKeys(nil, true, "a-test-secret") != nil {
+		t.Fatal("a nil sampler gained a key switch")
+	}
+	if err := (config.V1Models{ModelVersionsParityKeys: true}).ValidateModelVersionsParityKeys("a-test-secret"); err != nil {
+		t.Fatalf("switch on with a key: %v, want accepted at startup", err)
+	}
+	if err := (config.V1Models{ModelVersionsParityKeys: true}).ValidateModelVersionsParityKeys(""); err == nil {
+		t.Fatal("switch on without a key: accepted, want the startup refusal (unchanged)")
 	}
 }
