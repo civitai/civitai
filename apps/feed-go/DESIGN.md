@@ -3617,7 +3617,8 @@ neither the batch nor what production answered it. A served batch the serve-side
 is replayed and recorded as its unbatched call against the app's answer to that same call, which is
 self-consistent. Like every answer this service writes, it carries none of the web client's
 response headers (`x-update-required`, the site-alerts version); the web client never batches this
-procedure. Tests: `infinite_batch_test.go`. Rollback: the switch off.
+procedure. Tests: `infinite_batch_test.go`. Rollback: the switch off. A batch of several calls, of the
+procedures whose routes compute nothing but their own call, is §38.
 
 ## 15. `model.getAll` (tRPC, shadow; served only behind `FEED_GO_SERVE_MODEL_GETALL`, default off)
 
@@ -9585,3 +9586,111 @@ on both together): with it on one side only, the two sign and check under differ
 replay reads `bad_mac`, so it is bookkept as an ordinary request. If a proxy between
 the services rewrote the host, path or query (or `FEED_GO_V1_FALLBACK_URL` carried a base path) the
 proof would not verify, and the replay would be bookkept as any request (the fail-safe direction).
+
+## 38. A tRPC batch of several procedures (`FEED_GO_SERVE_TRPC_BATCH`, default off)
+
+The web client sends each Go-transport call (`src/utils/trpc-go-transport.ts`) as its own request, so
+a page with several of them (the image viewer's stickers, remix cards, comments, storylines, tags) is
+several requests at the edge, each counted by the site request limit. Behind its own client flag
+(`feedGoTransportBatch`, default off), the browser batches those calls with EACH OTHER, never with a
+`/api/trpc` call: `GET /api/trpc-go/<p1>,<p2>,…?batch=1&input={"0":…,"1":…}`, under the same batch
+rules as the `/api/trpc` batch (`trpcBatching` on, a signed-in browser, never the feeds of
+`NEVER_BATCH_PROCEDURES` or the edge-cacheable `CACHEABLE_PROCEDURES`, `skipBatch`, the batch link's
+URL and item caps), over tRPC's NON-streamed batch link (`httpBatchLink`): its answer is the plain JSON
+batch array, the only batch format this service writes. One request at the edge, whoever answers it.
+
+The edge sends the batch path to this service as `/api/trpc/<p1>,<p2>,…` when every name in it is a
+Go-transport procedure, as it sends each single path (§6); `next.config.mjs` rewrites the same list to
+`/api/trpc/<p1>,<p2>,…` (only such a list) when no route is in front of the app, which tRPC's handler
+answers natively.
+
+### 38.1 What is served, and what is handed back
+
+The route is `/api/trpc/{procedures}` (`trpc_batch.go`): one path segment, which every exact route
+outranks; a segment that is not a comma list of this service's own tRPC procedures is the mux's 404, as
+before the route existed (and the failed-key throttle leaves it alone, as any unrouted path). With the
+switch on, a batched request (any `batch` key) on one of the batch-served procedures' own routes is the
+same batch of that one procedure (`countTRPCEntry`); `image.getInfinite` keeps its own batch of one
+(§14.13).
+
+A batch is served only when EVERY call in it is served here:
+
+- each procedure is a batch-served one (`batchRoutes`: the fourteen public tRPC routes whose handler is
+  exactly `serve(endpoint, procedure, off, fn)`, now `serveProcedure`, so a call runs the same switch,
+  gates and compute as its own route; not `image.getInfinite`, `image.getImagesAsPostsInfinite`,
+  `model.getAll`, `image.getGenerationData` or `model.getAssociatedResourcesCardData`, whose routes
+  wrap their compute in more), and its serve switch is on;
+- the request is the shape tRPC's JSON handler reads exactly as those calls (`batchInputs`, §14.13's
+  `batchOfOneInput` for n calls): a bodyless GET, a JSON-handler Content-Type, a query of exactly one
+  `batch=1` and one `input` that Go reads as URLSearchParams does, not streamed, `input` an object whose
+  keys are exactly `"0"` … `"n-1"`, and at most 30 calls (the app's default `TRPC_MAX_BATCH_SIZE`);
+- each call, decided as its own route decides it unbatched (`decideServe`, the decision `serve`
+  makes, now shared: the request policy, the origin, the caller limit, the compute in a serve slot,
+  on a request carrying that call's input as its only query pair on its procedure's own path), is
+  served: no fallback, refusal, fixed answer or error.
+
+Anything else hands the WHOLE batch back to the app as it came, which answers it natively, still one
+request at the edge:
+
+| reason (`feed_go_trpc_batch_total`) | when |
+|---|---|
+| `trpc-batch-off` | the switch off, on the multi-procedure route |
+| `batch-shape` | outside the shape above |
+| `batch-partial` | any call not served here; that call's own reason is counted on `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}` (`batch-procedure` for a procedure a batch does not serve) |
+| `canceled` | the client went away: nothing is proxied |
+
+A batch is never answered with a per-call fixed answer, refusal or 503 (each is an unbatched envelope
+here, and a batch's slot answers are the app's to write): the rule of §14.13. The first call that will
+not be served cancels the others. Off, nothing changes on the single routes (a batch there is still
+their own compute's `input-envelope` hand-back), and the multi-procedure route hands every batch back.
+Where a batch cannot be handed back (`X-Feed-Go-No-Handback`, a route of it in `FEED_GO_HANDBACK_OFF`,
+no fallback upstream) it is answered with §20's 503, as a batch: one `SERVICE_UNAVAILABLE` element per
+call. Eval mode stubs its hand-back as every route's (§19.7).
+
+### 38.2 The answer
+
+Measured with tRPC's own request handler over the app's transformer, for a two-call batch
+(`src/server/trpc/__tests__/trpc-batch-wire-format.test.ts`, pinned in
+`internal/server/testdata/trpc_batch_two_calls.json`, which the Go tests read): the app's batch body is
+each call's unbatched body, `{"result":{"data":<envelope>}}`, in call order, joined by `,` inside `[`
+`]`, no whitespace; in superjson and in devalue alike. So a served batch is written as
+`[{"result":{"data":<p0>}},{"result":{"data":<p1>}},…]` (`writeBatch`, which the batch of one now
+uses), 200, with createContext's private `cache-control: max-age=0, private, no-cache` whatever each
+call's own policy (the app never caches a batch: `!req.query?.batch`), tRPC's Vary and the
+next.config.mjs headers. Each call's envelope is its own: the app never pins a batch to superjson
+(responseMeta pins only an edge-cached response), so with `TRPC_WRITE_DEVALUE` on, a capable web
+client's batch call is devalue even where the same call unbatched would be edge-cacheable and pinned
+(`trpc.WithBatchWrite`). A value devalue refuses is superjson for that call alone, as the app's writer
+falls back per call. Like every answer this service writes, it carries none of the app's web-client
+response headers (`x-update-required`, the site-alerts version), as on the single routes.
+
+### 38.3 Cost and limits
+
+Every call is computed in this process; a batch makes no call to the app unless it is handed back
+whole. Each call takes its own serve slot, as it would unbatched, and at most four calls of one batch
+compute at once (`MaxTRPCBatchParallel`): a wide batch never takes a pod's slots at once, and one call
+finding none (`bulkhead`) hands the whole batch back. A mixed batch (one call not served here) costs the
+app the whole batch: the share is `feed_go_trpc_batch_total{reason="batch-partial"}` over all batches,
+and `feed_go_trpc_batch_partial_calls_total` names the call that caused it.
+
+### 38.4 Caller limit, parity, capture
+
+Each call is counted under the caller limit (§4.2.4) as it would be unbatched: its own `callerRequest`,
+in its procedure's counters, one count per call. A batch handed back takes back what its calls counted
+(the app counts them again), and a call the limit refuses hands the whole batch back, for the app to
+refuse from the same counters: never this service's own 429 inside a batch. A served call counts as its
+route's served call (`feed_go_requests_total{feed_endpoint=<route>,mode="serve"}`), so a route's served
+count stays continuous across the switch; a handed-back batch's calls count on the batch's families only.
+No batch call is taken by the serve-side parity sample (§7.2) or the serve capture (§19.6): a corpus
+request and a parity replay each hold one unbatched input, and a batch's calls are each their route's
+unbatched computation, which those already cover.
+
+### 38.5 Metrics
+
+`feed_go_trpc_batch_total{feed_endpoint="trpc-batch",outcome,reason}` (served, or handed_back with a
+reason above), `feed_go_trpc_batch_calls_total{feed_endpoint="trpc-batch",outcome}` (the calls in those
+batches), `feed_go_trpc_batch_duration_seconds{feed_endpoint="trpc-batch",outcome}` (excludes a proxied
+hand-back), `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}`. All seeded at 0.
+
+Tests: `trpc_batch_test.go`, `config/trpcbatch_test.go`. Rollback: the switch off (every batch handed
+back whole), or the client flag off (no batch is sent).

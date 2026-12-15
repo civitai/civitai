@@ -390,8 +390,9 @@ func (cr *callerRequest) doRefund(ctx context.Context) {
 // throwRateLimited) when the request on r was refused, and reports whether it did: TOO_MANY_REQUESTS,
 // 429, CALLER_RATE_LIMIT_MESSAGE and errorFormatter's `data.rateLimit`, with Retry-After
 // (retryAfterHeader: the one call's retry time) and X-Feed-Go-Served: go. An unbatched call gets the
-// error envelope in the request's write format (trpc.WriteAppError). A batched call (a batch of one,
-// the only batch this service computes) is handed back where it can be (false: the app refuses it from
+// error envelope in the request's write format (trpc.WriteAppError). A batched call (image.getInfinite's
+// batch of one; a call of a tRPC batch, trpc_batch.go, never reaches here: its refusal hands the whole
+// batch back) is handed back where it can be (false: the app refuses it from
 // the same counters, after this service's count is taken back); where it cannot (handBackOff: the
 // route's hand-back off, or X-Feed-Go-No-Handback), it gets the app's batch answer here
 // (trpc.WriteBatchAppError), never the hand-back-off 503.

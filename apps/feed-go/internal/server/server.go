@@ -374,6 +374,13 @@ type Server struct {
 	// app writes a batch (writeBatchOfOne); anything but a served page is handed back as the request
 	// came. Off, every batch is the `input-envelope` fallback, as before.
 	InfiniteServeBatch bool
+	// ServeTRPCBatch is FEED_GO_SERVE_TRPC_BATCH (trpc_batch.go, DESIGN.md §38): a tRPC batch of the
+	// batch-served procedures (`/api/trpc/<p1>,<p2>?batch=1`, or `?batch=1` on one of their own routes)
+	// is served when every call in it is, each computed here as its own route computes it, and written
+	// as the app writes a batch; anything else hands the whole batch back as it came (`batch-partial`,
+	// `batch-shape`). Off, the multi-procedure route hands every batch back (`trpc-batch-off`) and each
+	// procedure's own route keeps its `input-envelope` hand-back of a batch, as before.
+	ServeTRPCBatch bool
 	// AnswerInfiniteFeedUnavailable is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (default off): on the
 	// public image.getInfinite route, write the app's 503 here (writeFeedUnavailable, outcome
 	// `feed_unavailable`) for a feed-service failure the app answers with it whatever
@@ -2290,29 +2297,7 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		vctx, viewer = s.observeViewer(r.Context())
 		r = r.WithContext(vctx)
 	}
-	var (
-		c   *computed
-		err error
-	)
-	if off != nil {
-		err = off
-	} else {
-		switch r, err = s.trpcRequestPolicy(r); {
-		case err != nil:
-		case AcceptableOrigin(r, s.AllowedOrigins, s.PreviewOriginSuffixes):
-			c, err = s.computeServe(r, endpoint, fn)
-		case s.Resolver != nil && s.Resolver.APIKeys != nil && auth.CarriesBearer(r):
-			// createContext accepts any origin for a request whose API key resolved to a session
-			// (isBearerAuth); a key that resolves to none is held to the origin like a cookie caller.
-			c, err = s.computeServe(r, endpoint, s.bearerOrigin(endpoint, fn))
-		default:
-			// The app's answer differs by environment and credential (non-production and bearer callers
-			// are accepted, a cookie caller in production is refused): decided here only for a request
-			// carrying no credential, whose answer in production is the app's 401 (errOriginFor), written
-			// with TRPCAnswerOrigin on.
-			err = s.errOriginFor(r)
-		}
-	}
+	r, c, err := s.decideServe(r, endpoint, off, fn)
 	if err == nil {
 		// An answer that loaded no row is `served_empty`, as in the shadow path, so the per-served-call
 		// figures cover only answers that did the work.
@@ -2364,6 +2349,35 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 	// batch is handed back as it came (asReceived).
 	s.handBack(s.Fallback, w, asReceived(r), endpoint, err)
 	s.sampleServeCapture(r, endpoint, viewer, err) //nolint:contextcheck // the capture finishes after the answer, on the server's background context
+}
+
+// decideServe is serve's decision for r, writing nothing: off (non-nil) is the fallback answered
+// before anything else; then the API request policy, the origin check, and fn inside a serve slot. It
+// returns r as the request policy left it, and the answer or the fallback (or compute error). A tRPC
+// batch (trpc_batch.go) decides each of its calls with it, as that call's own route would.
+func (s *Server) decideServe(r *http.Request, endpoint string, off error, fn func(context.Context, *http.Request) (*computed, error)) (*http.Request, *computed, error) {
+	if off != nil {
+		return r, nil, off
+	}
+	r, err := s.trpcRequestPolicy(r)
+	switch {
+	case err != nil:
+		return r, nil, err
+	case AcceptableOrigin(r, s.AllowedOrigins, s.PreviewOriginSuffixes):
+		c, err := s.computeServe(r, endpoint, fn)
+		return r, c, err
+	case s.Resolver != nil && s.Resolver.APIKeys != nil && auth.CarriesBearer(r):
+		// createContext accepts any origin for a request whose API key resolved to a session
+		// (isBearerAuth); a key that resolves to none is held to the origin like a cookie caller.
+		c, err := s.computeServe(r, endpoint, s.bearerOrigin(endpoint, fn))
+		return r, c, err
+	default:
+		// The app's answer differs by environment and credential (non-production and bearer callers
+		// are accepted, a cookie caller in production is refused): decided here only for a request
+		// carrying no credential, whose answer in production is the app's 401 (errOriginFor), written
+		// with TRPCAnswerOrigin on.
+		return r, nil, s.errOriginFor(r)
+	}
 }
 
 // HandbackStatus and HandbackReasonHeader are eval mode's hand-back stub (EvalMode): a request a

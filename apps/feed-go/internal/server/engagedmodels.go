@@ -34,15 +34,7 @@ var errEngagedModelsOff = fallback.New("engaged-models-off")
 // the request is proxied to the Node app as it came. On, it runs the gates every public tRPC route runs
 // and then computeEngagedModels.
 func (s *Server) ServeEngagedModelsHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeEngagedModels {
-		off = errEngagedModelsOff
-	}
-	fn := s.computeEngagedModels
-	if s.computeEngagedModelsFn != nil {
-		fn = s.computeEngagedModelsFn
-	}
-	s.serve(w, r, EndpointEngagedModels, ProcedureEngagedModels, off, fn)
+	s.serveProcedure(w, r, ProcedureEngagedModels)
 }
 
 // computeEngagedModels answers a `user.getEngagedModelsByIds` request (getUserEngagedModelsByIdsHandler
