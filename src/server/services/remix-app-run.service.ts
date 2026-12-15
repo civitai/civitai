@@ -17,6 +17,7 @@ import {
 import { isOverLengthRefusal } from '~/utils/metadata/audit';
 import { signProvenance, verifyProvenance } from '~/server/services/orchestrator/remix-provenance';
 import {
+  deleteWorkflow,
   getWorkflow,
   patchWorkflows,
   patchWorkflowTags,
@@ -80,7 +81,6 @@ import {
   remixLogSize,
   RemixMissingReference,
   RemixReplayError,
-  REMIX_RUN_LIMITS,
   type RemixLogEntry,
   type RemixReplayer,
   type RemixReplayOutcome,
@@ -158,15 +158,22 @@ function openRun(token: unknown, aad: string): SealedRun | null {
   return payload?.v === 1 ? payload : null;
 }
 
-/**
- * Unsealed steps are read from their plaintext only until this date, so runs in flight across the
- * release finish. After it, a step without a seal is refused. Remove this, the legacy read and the
- * plaintext copy written beside the seal once Axiom shows no `legacy-read` for a week.
- */
-export const REMIX_RUN_LEGACY_UNTIL = Date.parse('2027-01-01T00:00:00Z');
+const sealOf = (workflow: Workflow) =>
+  (
+    (workflow.metadata as Record<string, unknown> | undefined)?.remixRun as
+      | Record<string, unknown>
+      | undefined
+  )?.seal;
 
 function logSeal(
-  event: 'unsealable' | 'unopened' | 'unbound' | 'bind-skipped' | 'legacy-read' | 'submit-failed',
+  event:
+    | 'unsealable'
+    | 'unopened'
+    | 'unbound'
+    | 'bind-skipped'
+    | 'bind-unchecked'
+    | 'bind-failed'
+    | 'submit-failed',
   type: 'error' | 'info',
   payload: Record<string, unknown>
 ) {
@@ -190,8 +197,7 @@ type Segment = {
   meta: RemixRunMetadata;
   /** The run's source as this segment recorded it; only the first segment's is read. */
   source: unknown;
-  /** The opened seal, absent on a step read the legacy way. */
-  sealed?: SealedRun;
+  sealed: SealedRun;
   /** From the segment's own signed provenance, never from its user-writable metadata. */
   sourceImageIds: number[];
 };
@@ -199,33 +205,6 @@ type Segment = {
 const damaged = (detail: string) =>
   new TRPCError({ code: 'CONFLICT', message: `This remix can't continue: ${detail}` });
 const unverified = () => damaged("a step's details do not verify");
-
-function readMeta(workflow: Workflow): RemixRunMetadata | undefined {
-  const raw = (workflow.metadata as Record<string, unknown> | undefined)?.remixRun as
-    | Partial<RemixRunMetadata>
-    | undefined;
-  if (!raw || typeof raw.app !== 'string' || typeof raw.version !== 'number') return undefined;
-  const answers = readAnswers(raw.answers) ?? [];
-  const tail = readAnswers(raw.tail);
-  return {
-    app: raw.app,
-    version: raw.version,
-    answers,
-    ...(typeof raw.shape === 'string' ? { shape: raw.shape } : {}),
-    ...(tail?.length ? { tail } : {}),
-  };
-}
-
-/** Recorded answers live in workflow metadata, which its owner can patch: any that do not fit damage the run. */
-function readAnswers(raw: unknown): RemixAnswer[] | undefined {
-  if (raw == null) return undefined;
-  const fits = (a: unknown) =>
-    (typeof a === 'string' && a.length <= REMIX_RUN_LIMITS.answerLength) ||
-    (Number.isSafeInteger(a) && (a as number) >= 0);
-  if (!Array.isArray(raw) || raw.length > REMIX_RUN_LIMITS.effects || !raw.every(fits))
-    throw damaged('a step has answers that do not fit');
-  return raw as RemixAnswer[];
-}
 
 async function readRun(runId: string, caller: RemixAppCaller): Promise<Segment[]> {
   const { items } = await queryWorkflows({
@@ -259,14 +238,9 @@ async function readSegment(
   const sourceImageIds = verifyProvenance(metadata?.provenance, userId) ?? [];
   const ids = { userId, runId, segment: index, workflowId };
 
-  const seal = (metadata?.remixRun as Record<string, unknown> | undefined)?.seal;
-  if (seal === undefined) {
-    if (Date.now() >= REMIX_RUN_LEGACY_UNTIL) throw damaged('a step is missing its run details');
-    const meta = readMeta(workflow);
-    if (!meta) throw damaged('a step is missing its run details');
-    logSeal('legacy-read', 'info', ids);
-    return { index, workflow, meta, source: metadata?.remixOfId, sourceImageIds };
-  }
+  // The plaintext beside the seal is the owner's to edit, so a step without a seal is never read.
+  const seal = sealOf(workflow);
+  if (seal === undefined) throw damaged('a step is missing its run details');
 
   let sealed = openRun(seal, runAad(userId, runId, index, workflowId));
   if (!sealed) {
@@ -621,16 +595,13 @@ const isSameAnswers = (a: RemixAnswer[], b: RemixAnswer[]) =>
 
 function recordTail(runId: string, segment: Segment, tail: RemixAnswer[], caller: RemixAppCaller) {
   const workflowId = segment.workflow.id as string;
+  const aad = runAad(caller.user.id, runId, segment.index, workflowId);
+  const seal = sealRun({ ...segment.sealed, tail }, aad);
+  if (!seal) throw unsealable({ userId: caller.user.id, runId, segment: segment.index });
   const patches: PatchWorkflowParams['patches'] = [
     { op: 'add', path: '/metadata/remixRun/tail', value: tail },
+    { op: 'replace', path: '/metadata/remixRun/seal', value: seal },
   ];
-  // A legacy step stays unsealed: sealing its unverified plaintext would vouch for it.
-  if (segment.sealed) {
-    const aad = runAad(caller.user.id, runId, segment.index, workflowId);
-    const seal = sealRun({ ...segment.sealed, tail }, aad);
-    if (!seal) throw unsealable({ userId: caller.user.id, runId, segment: segment.index });
-    patches.push({ op: 'replace', path: '/metadata/remixRun/seal', value: seal });
-  }
   return patchWorkflows({ token: caller.token, input: [{ workflowId, patches }] });
 }
 
@@ -665,15 +636,43 @@ async function bindRun(
       ],
     },
   ];
+  const log = { ...ids, workflowId };
   for (let attempt = 0; attempt < 2; attempt++) {
     const applied = await patchWorkflows({ token: caller.token, input, throwOnError: true }).then(
       () => true,
       () => false
     );
     if (applied) return;
+    // Whatever the failure, only the workflow's seal says whose step this is. Another tap's step
+    // (a dedupe hit), or ours with the patch landed and its response lost, is left alone.
+    let ours: boolean;
+    try {
+      const workflow = await getWorkflow({ token: caller.token, path: { workflowId } });
+      if (!workflow) throw new Error('workflow not found');
+      ours = sealOf(workflow) === unbound;
+    } catch (error) {
+      logSeal('bind-unchecked', 'error', { ...log, message: (error as Error).message });
+      return;
+    }
+    if (!ours) {
+      logSeal('bind-skipped', 'info', log);
+      return;
+    }
   }
-  // A repeat tap fails the `test` by design. A real failure shows when the step succeeds unbound.
-  logSeal('bind-skipped', 'info', { ...ids, workflowId });
+  // Ours and still unbound: it would succeed unreadable. Deleted before its work starts, it refunds.
+  const removed = await deleteWorkflow({
+    token: caller.token,
+    workflowId,
+    throwOnError: true,
+  }).then(
+    () => true,
+    () => false
+  );
+  logSeal('bind-failed', 'error', { ...log, removed });
+  throw new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: 'This remix could not be started. Try again.',
+  });
 }
 
 /**
