@@ -105,6 +105,7 @@ describe('flattenTransparentImage', () => {
       raw[p * 2 + 1] = p % SIZE >= 10 && p % SIZE < 30 ? 255 : 0;
     }
     const bytes = await sharp(raw, { raw: { width: SIZE, height: SIZE, channels: 2 } })
+      .toColourspace('b-w')
       .png()
       .toBuffer();
     expect((await sharp(bytes).metadata()).channels).toBe(2);
