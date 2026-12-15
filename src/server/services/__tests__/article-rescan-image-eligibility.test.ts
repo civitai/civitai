@@ -384,6 +384,20 @@ describe('rescanOwnScanFailure, an owner rescanning their own failed upload', ()
     expect(redisMock.redis.packed.set).not.toHaveBeenCalled();
   });
 
+  // Kills: dropping the Error rule from the write, which lets concurrent rescans all submit.
+  it.each([
+    ['is already being rescanned', 'Rescan'],
+    ['scanned', 'Scanned'],
+  ])('refuses an upload that %s between the read and the write', async (_, ingestion) => {
+    landedAfterRead[FAILED_UPLOAD.id] = { ingestion };
+    storeImages({ byId: [FAILED_UPLOAD] });
+
+    await expect(rescan(FAILED_UPLOAD)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(await requeued()).toEqual([]);
+    expect(redisMock.redis.packed.set).not.toHaveBeenCalled();
+  });
+
   it('refuses a fourth rescan of the same upload within a day', async () => {
     storeImages({ byId: [FAILED_UPLOAD] });
     const now = Date.now();

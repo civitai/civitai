@@ -3906,11 +3906,22 @@ const rescanArticleImageWhere = (articleUserId: number): Prisma.ImageWhereInput 
   AND: [{ ingestion: { not: ImageIngestionStatus.Pending } }, noBlockMarkerWhere()],
 });
 
-/** Flips the images still eligible on the primary to Rescan; returns the ids it flipped. */
-async function markArticleImagesForRescan(imageIds: number[], articleUserId: number) {
+/**
+ * Flips the images still eligible on the primary (and still at `onlyIngestion`, when given) to
+ * Rescan; returns the ids it flipped.
+ */
+async function markArticleImagesForRescan(
+  imageIds: number[],
+  articleUserId: number,
+  onlyIngestion?: ImageIngestionStatus
+) {
   if (!imageIds.length) return new Set<number>();
   const flipped = await dbWrite.image.updateManyAndReturn({
-    where: { id: { in: imageIds }, ...rescanArticleImageWhere(articleUserId) },
+    where: {
+      id: { in: imageIds },
+      ...rescanArticleImageWhere(articleUserId),
+      ...(onlyIngestion && { ingestion: onlyIngestion }),
+    },
     data: { ingestion: ImageIngestionStatus.Rescan },
     select: { id: true },
   });
@@ -4195,7 +4206,9 @@ export async function rescanArticle({
 /**
  * A rescan of one image `ownerId` owns, by its owner (at most `RESCAN_LIMIT` a day per image) or a
  * moderator. Refused with `refusedMessage` for an image a clean result must not clear (see
- * `canRescanArticleImage`), and for one not at `onlyIngestion` when given.
+ * `canRescanArticleImage`), and for one not at `onlyIngestion` when given. Resolves whether it sent
+ * the image to scan (false when it was already scanning). `ownerId` must come from the session or
+ * the owning entity, never from request input.
  */
 export async function rescanOwnImage({
   imageId,
@@ -4244,13 +4257,14 @@ export async function rescanOwnImage({
     (onlyIngestion && image.ingestion !== onlyIngestion) ||
     withheldFromOwner
   ) {
-    if (image.ingestion === ImageIngestionStatus.Pending) return;
+    if (image.ingestion === ImageIngestionStatus.Pending) return false;
     throw refused();
   }
 
   // Flip to Rescan so the image is no longer terminal (an article's getArticleScanStatus then
   // resumes its poll, and the profile card shows it analyzing).
-  const flipped = await markArticleImagesForRescan([image.id], ownerId);
+  // `onlyIngestion` again in the write, so of concurrent rescans only one flips and submits.
+  const flipped = await markArticleImagesForRescan([image.id], ownerId, onlyIngestion);
   if (!flipped.has(image.id)) throw refused();
   enqueueImageIngestion({
     images: [image],
@@ -4267,6 +4281,7 @@ export async function rescanOwnImage({
     attempts.filter((t) => t > cutoff)
   );
   await redis.expire(cacheKey, RESCAN_WINDOW_SECONDS);
+  return true;
 }
 
 /**
@@ -4310,7 +4325,7 @@ export async function rescanArticleImage({
     throw throwBadRequestError(`Image ${imageId} does not belong to article ${articleId}`);
   if (isModerator) await assertMayLoosenImages([imageId], { csamReview });
 
-  await rescanOwnImage({
+  const sent = await rescanOwnImage({
     imageId,
     ownerId: article.userId,
     isModerator,
@@ -4319,6 +4334,7 @@ export async function rescanArticleImage({
       'This image cannot be rescanned from the article. Remove it from the article if it is not needed.',
     name: 'article-rescan-image',
   });
+  if (!sent) return;
 
   logToAxiom({
     type: 'info',

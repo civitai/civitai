@@ -102,12 +102,13 @@ function ScanFailureDetails({ image }: { image: ScanFailedImage }) {
   const queryClient = useQueryClient();
   const rescan = trpc.image.rescanOwnScanFailure.useMutation({
     // The row is now at Rescan, which getOwnScanFailures no longer lists: mark the cached item
-    // pending so the card shows the Analyzing state until the feed next loads.
-    onSuccess: () =>
-      queryClient.setQueriesData(
-        { queryKey: getQueryKey(trpc.image.getOwnScanFailures) },
-        (data: unknown) => markPending(data, image.id)
-      ),
+    // pending, in the pinned list and in the feed (whose card shows the same notice), so the card
+    // shows the Analyzing state until the feed next loads.
+    onSuccess: () => {
+      const mark = (data: unknown) => markPending(data, image.id);
+      queryClient.setQueriesData({ queryKey: getQueryKey(trpc.image.getOwnScanFailures) }, mark);
+      queryClient.setQueriesData({ queryKey: getQueryKey(trpc.image.getInfinite) }, mark);
+    },
     onError: (error) => showErrorNotification({ title: "Couldn't rescan", error }),
   });
   const copy = SCAN_REASON_COPY[image.scanReason ?? 'unknown'];
@@ -162,7 +163,7 @@ const markPagePending = (page: CachedPage, id: number): CachedPage => ({
     item.id === id ? { ...item, ingestion: ImageIngestionStatus.Pending } : item
   ),
 });
-/** `getOwnScanFailures` data, plain or infinite, with item `id` marked pending. */
+/** `getOwnScanFailures` or `getInfinite` data, plain or infinite, with item `id` marked pending. */
 function markPending(data: unknown, id: number) {
   if (!data || typeof data !== 'object') return data;
   if ('pages' in data) {

@@ -7,6 +7,7 @@ import {
 } from '~/components/Image/Infinite/OwnScanFailures';
 import type { ScanFailureReason } from '~/server/common/image-visibility';
 import { MediaType } from '~/shared/utils/prisma/enums';
+import { trpc } from '~/utils/trpc';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
 import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
@@ -115,6 +116,11 @@ describe('What happened?', () => {
         nextCursor: undefined,
         count: 1,
       };
+    if (path === 'image.getInfinite')
+      return {
+        items: [{ id: 40, ingestion: 'Error', postId: 55, scanReason, user: OWNER }],
+        nextCursor: undefined,
+      };
     if (path === 'image.rescanOwnScanFailure') return null;
     return undefined;
   };
@@ -132,10 +138,29 @@ describe('What happened?', () => {
     );
   }
 
-  const renderFailed = (scanReason: ScanFailureReason) =>
+  // The same upload on a feed card, which reads the feed's own cache.
+  function FeedCards() {
+    const { data } = trpc.image.getInfinite.useInfiniteQuery(
+      {},
+      { getNextPageParam: (page) => page.nextCursor }
+    );
+    return (
+      <ul>
+        {data?.pages
+          .flatMap((page) => page.items)
+          .map((image) => (
+            <li key={image.id} data-ingestion={image.ingestion} className="relative size-64">
+              <ScanFailedAlert image={image} />
+            </li>
+          ))}
+      </ul>
+    );
+  }
+
+  const renderFailed = (scanReason: ScanFailureReason, Cards = FailedCards) =>
     renderWithProviders(
       <ScriptedTrpcNetwork answer={failedAnswer(scanReason)} staleTime={Infinity}>
-        <FailedCards />
+        <Cards />
       </ScriptedTrpcNetwork>
     );
 
@@ -165,8 +190,11 @@ describe('What happened?', () => {
     expect(document.body.textContent).not.toContain('Uploading the same file again');
   });
 
-  test('Rescan sends that upload and shows it as analyzing', async () => {
-    renderFailed('temporary');
+  test.each([
+    ['pinned list', FailedCards],
+    ['feed', FeedCards],
+  ])('Rescan from the %s sends that upload and shows it as analyzing', async (_, Cards) => {
+    renderFailed('temporary', Cards);
     await page.getByRole('button', { name: 'What happened?' }).click();
 
     await page.getByRole('button', { name: 'Rescan' }).click();
