@@ -16,6 +16,7 @@ import {
 import { enumDef } from '../../defs';
 import { checkpointDef } from '../checkpoint';
 import { getResourceSelectOptions, imagesDef, quantityDef, textDef } from '../defs';
+import { FLUX3_KLEIN_MAX_QUANTITY, flux3KleinVersionIds } from '../image/flux3-klein.graph';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
 // `modelWins` keeps the Nano Banana field from resetting another family's version to its default.
@@ -96,7 +97,10 @@ export const avatar = defineGraph<GenerationCtx>()
       : null
   )
   .field('avatarParentImage', textDef('Parent image', 2000))
-  .field('quantity', ({ _ext }) => ({
-    ...quantityDef({ max: _ext.limits.maxQuantity }),
-    scope: rootScope('image'),
-  }));
+  .field('quantity', ({ model, _ext }: { model?: { id: number }; _ext: GenerationCtx }) => {
+    const onKlein = model?.id === flux3KleinVersionIds.distilled;
+    const max = onKlein
+      ? Math.min(_ext.limits.maxQuantity, FLUX3_KLEIN_MAX_QUANTITY)
+      : _ext.limits.maxQuantity;
+    return { ...quantityDef({ max }), scope: rootScope('image') };
+  });
