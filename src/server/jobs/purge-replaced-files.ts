@@ -321,6 +321,7 @@ async function confirmDeletedRows(state: RunState) {
       fileId: row.id,
       url: row.url,
       otherFileIds: object?.otherFileIds ?? [],
+      otherAttachments: object?.otherAttachmentCount ?? 0,
       urls: recordedUrls(row.url, object),
     });
     if (blocking === 'row-changed') {

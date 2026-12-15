@@ -115,6 +115,7 @@ const resolverHas = (
     altKey?: string | null;
     otherFileIds?: number[];
     otherFileCount?: number;
+    otherAttachmentCount?: number;
   }
 ) =>
   located.set(fileId, {
@@ -125,6 +126,7 @@ const resolverHas = (
       altKey: null,
       otherFileIds: [],
       otherFileCount: object.otherFileIds?.length ?? 0,
+      otherAttachmentCount: 0,
       ...object,
     },
   });
@@ -223,21 +225,39 @@ describe('purgeStoredObject', () => {
     expect(b2.entriesFor('m/abc.zip')).toEqual([]);
   });
 
-  it('finds a bare R2 key in the one bucket that holds it', async () => {
+  it('deletes nothing for an R2 key the resolver holds without a bucket', async () => {
     resolverHas(1, { backend: 'cloudflare', bucket: null, key: 'm/abc.zip' });
     r2.put(DELIVERY, 'm/abc.zip');
 
-    expect(await purge(1)).toEqual({ outcome: 'purged', locate: 'found' });
-    expect(r2.has(DELIVERY, 'm/abc.zip')).toBe(false);
+    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'bucket-unknown' });
+    expect(r2.has(DELIVERY, 'm/abc.zip')).toBe(true);
   });
 
-  it('deletes nothing when a bare R2 key is in more than one bucket', async () => {
-    resolverHas(1, { backend: 'cloudflare', bucket: null, key: 'm/abc.zip' });
-    r2.put(DELIVERY, 'm/abc.zip');
-    r2.put(SETTLED, 'm/abc.zip');
+  it('deletes nothing when the resolver leaves out the attachment count', async () => {
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+    const answer = located.get(1)!;
+    const { otherAttachmentCount: _, ...rest } = answer.body as Record<string, unknown>;
+    located.set(1, { ...answer, body: rest });
+    b2.putVersion('abc.zip');
 
-    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'location-ambiguous' });
-    expect(r2.has(DELIVERY, 'm/abc.zip')).toBe(true);
+    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'locate-failed' });
+    expect(b2.entriesFor('abc.zip')).toHaveLength(1);
+  });
+
+  it('keeps an object an attachment is stored at', async () => {
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherAttachmentCount: 1 });
+    b2.putVersion('abc.zip');
+
+    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'shared' });
+    expect(b2.entriesFor('abc.zip')).toHaveLength(1);
+  });
+
+  it('keeps an object a live file records at the same key in another bucket', async () => {
+    resolverHas(1, { backend: 'cloudflare', bucket: SETTLED, key: 'm/abc.zip' });
+    r2.put(SETTLED, 'm/abc.zip');
+    await seedFile(2, null, 11, `https://${DELIVERY}.r2.test/m/abc.zip`);
+
+    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'shared' });
     expect(r2.has(SETTLED, 'm/abc.zip')).toBe(true);
   });
 
@@ -375,14 +395,12 @@ describe('purgeStoredObject', () => {
     expect(r2.has(SETTLED, 'abc.zip')).toBe(true);
   });
 
-  it('keeps a purged-flagged row whose bare key is not in the buckets searched', async () => {
+  it('keeps a purged-flagged row whose R2 key has no bucket', async () => {
     resolverHas(1, { backend: 'cloudflare', bucket: null, key: 'abc.zip' });
-    r2.put('civitai-prod', 'abc.zip');
 
     expect(
       await purgeStoredObject({ fileId: 1, url: URL_WITHOUT_PLACE, dataPurged: true, log: vi.fn() })
-    ).toEqual({ outcome: 'marked', reason: 'object-not-found' });
-    expect(r2.has('civitai-prod', 'abc.zip')).toBe(true);
+    ).toEqual({ outcome: 'marked', reason: 'bucket-unknown' });
   });
 
   it('deletes nothing in a bucket outside the allowlist', async () => {

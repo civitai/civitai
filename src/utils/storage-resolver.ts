@@ -320,6 +320,8 @@ const locateResponse = z.object({
   altKey: z.string().min(1).nullable(),
   otherFileIds: z.array(z.number().int()),
   otherFileCount: z.number().int().nonnegative(),
+  /** Article and bounty attachments stored at that key, which are not model files. */
+  otherAttachmentCount: z.number().int().nonnegative(),
 });
 
 export type LocatedObject = {
@@ -330,6 +332,7 @@ export type LocatedObject = {
   /** The undecoded key, when decoding may have changed it. */
   altKey: string | null;
   otherFileIds: number[];
+  otherAttachmentCount: number;
 };
 export type LocateResult =
   | { status: 'found'; object: LocatedObject }
@@ -370,11 +373,15 @@ export async function locateStoredObject(fileId: number): Promise<LocateResult> 
     if (response.status !== 200) return { status: 'failed' };
     const parsed = locateResponse.safeParse(await response.json());
     if (!parsed.success || parsed.data.fileId !== fileId) return { status: 'failed' };
-    const { backend, bucket, key, altKey, otherFileIds, otherFileCount } = parsed.data;
+    const { backend, bucket, key, altKey, otherFileIds, otherFileCount, otherAttachmentCount } =
+      parsed.data;
     const store = Object.hasOwn(BACKENDS, backend) ? BACKENDS[backend] : undefined;
     if (!store || otherFileIds.length !== otherFileCount) return { status: 'failed' };
     if (store === 'b2' && !bucket) return { status: 'failed' };
-    return { status: 'found', object: { backend: store, bucket, key, altKey, otherFileIds } };
+    return {
+      status: 'found',
+      object: { backend: store, bucket, key, altKey, otherFileIds, otherAttachmentCount },
+    };
   } catch (e) {
     return { status: 'failed', timedOut: (e as Error)?.name === 'TimeoutError' };
   }

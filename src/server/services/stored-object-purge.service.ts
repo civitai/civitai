@@ -33,6 +33,7 @@ export type PurgeMark =
   | 'not-allowed'
   | 'shared'
   | 'object-not-found'
+  | 'bucket-unknown'
   | 'b2-failed'
   | 'r2-failed'
   | 'moved-during-purge'
@@ -77,12 +78,9 @@ const sameLocation = (a: LocatedObject | null, b: LocatedObject | null) =>
     a.key === b.key &&
     a.altKey === b.altKey);
 
-/** The R2 buckets a key the resolver holds without a bucket may be in. */
-const R2_BUCKETS_FOR_BARE_KEYS = ['civitai-prod-settled', 'civitai-delivery-worker-prod'];
-
 /**
  * Where the object may be, in groups that may each hold it at most once: the resolver's answer (either
- * key, and every bucket a bare R2 key may be in), the same keys in B2, since a file moved there keeps
+ * key, and every allowlisted bucket of its store for a key held without one), the same keys in B2, since a file moved there keeps
  * its key, and the url's own place. Null when nothing is known or any place is outside the delete
  * allowlist.
  */
@@ -96,7 +94,7 @@ function candidatesFor(url: string, located: LocatedObject | null): StoredObject
 
   const keys =
     source.altKey && source.altKey !== source.key ? [source.key, source.altKey] : [source.key];
-  const buckets = source.bucket ? [source.bucket] : R2_BUCKETS_FOR_BARE_KEYS;
+  const buckets = source.bucket ? [source.bucket] : modelFileBucketsByStore()[source.backend];
   const groups: StoredObject[][] = [
     buckets.flatMap((bucket) => keys.map((key) => ({ backend: source.backend, bucket, key }))),
   ];
@@ -120,10 +118,21 @@ function candidatesFor(url: string, located: LocatedObject | null): StoredObject
   return unique;
 }
 
-/** Every url a row could record for a set of places, and the file's own url, for the sharer read. */
-export const urlsOf = (url: string, groups: StoredObject[][]) => [
-  ...new Set([url, ...groups.flat().flatMap(modelFileUrlsFor)]),
-];
+/**
+ * Every url a row could record for the keys of a set of places, in every allowlisted bucket of both
+ * stores, and the file's own url, for the sharer read: another file may record the same key in a
+ * bucket the object is not in now.
+ */
+export const urlsOf = (url: string, groups: StoredObject[][]) => {
+  const buckets = modelFileBucketsByStore();
+  const keys = new Set(groups.flat().map((p) => p.key));
+  const places = [...keys].flatMap((key) =>
+    (['b2', 'default'] as const).flatMap((backend) =>
+      buckets[backend].map((bucket) => ({ backend, bucket, key }))
+    )
+  );
+  return [...new Set([url, ...places.flatMap(modelFileUrlsFor)])];
+};
 
 /** The urls a file's recorded address and resolver location name, for a hold read with no delete. */
 export const recordedUrls = (url: string, located: LocatedObject | null) =>
@@ -170,11 +179,14 @@ export async function readBlocking({
   fileId,
   url,
   otherFileIds,
+  otherAttachments = 0,
   urls,
 }: {
   fileId: number;
   url: string;
   otherFileIds: number[];
+  /** Attachments the resolver holds at the same key; any makes the object shared. */
+  otherAttachments?: number;
   urls: string[];
 }): Promise<'clear' | 'held' | 'shared' | 'row-changed'> {
   const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('v."modelVersionId"'));
@@ -201,7 +213,9 @@ export async function readBlocking({
     `);
     if (!row || row.held) return 'held';
     if (!row.due) return 'row-changed';
-    return row.blocking > 0 || otherFileIds.length > row.known ? 'shared' : 'clear';
+    return row.blocking > 0 || otherFileIds.length > row.known || otherAttachments > 0
+      ? 'shared'
+      : 'clear';
   } catch (e) {
     logToAxiom({
       name: 'stored-object-purge',
@@ -274,6 +288,8 @@ export async function purgeStoredObject({
     return { outcome: 'already-gone', locate: 'none' };
   }
   const object = locatedObject(located);
+  // The resolver keeps no bucket for an R2 key, and the buckets it may be in are not all known.
+  if (object && !object.bucket) return { outcome: 'marked', reason: 'bucket-unknown' };
   const places = candidatesFor(url, object);
   if (!places) return { outcome: 'marked', reason: 'not-allowed' };
 
@@ -281,6 +297,7 @@ export async function purgeStoredObject({
     fileId,
     url,
     otherFileIds: object?.otherFileIds ?? [],
+    otherAttachments: object?.otherAttachmentCount ?? 0,
     urls: urlsOf(url, places),
   };
   const first = await readBlocking(sharers);
@@ -291,10 +308,7 @@ export async function purgeStoredObject({
   const lookup = await findObjects(places);
   if ('failed' in lookup) return { outcome: 'marked', reason: lookup.failed };
   const locate = object ? 'found' : 'none';
-  // A bare key is searched in some buckets only, so not finding it there does not show it is gone.
-  const bareKey = !!object && !object.bucket;
-  if (!lookup.found.length && (!dataPurged || bareKey))
-    return { outcome: 'marked', reason: 'object-not-found' };
+  if (!lookup.found.length && !dataPurged) return { outcome: 'marked', reason: 'object-not-found' };
 
   // Off, nothing changes: no object deleted and no row dropped.
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE)))
@@ -306,7 +320,11 @@ export async function purgeStoredObject({
   if (again.status === 'failed') return { outcome: 'marked', reason: locateFailure(again) };
   const moved = locatedObject(again);
   if (!sameLocation(object, moved)) return { outcome: 'marked', reason: 'moved-during-purge' };
-  const last = await readBlocking({ ...sharers, otherFileIds: moved?.otherFileIds ?? [] });
+  const last = await readBlocking({
+    ...sharers,
+    otherFileIds: moved?.otherFileIds ?? [],
+    otherAttachments: moved?.otherAttachmentCount ?? 0,
+  });
   if (last === 'held') return { outcome: 'held' };
   if (last === 'row-changed') return { outcome: 'row-changed' };
   if (last === 'shared') return { outcome: 'marked', reason: 'shared' };
