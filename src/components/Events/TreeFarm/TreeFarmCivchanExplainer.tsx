@@ -14,7 +14,7 @@ const POINTS = [
   },
   {
     icon: IconChristmasTree,
-    text: 'I only hang your own ornaments, and only on trees on the line, never on private trees.',
+    text: 'I only hang your own ornaments, and only on trees on the line, never on personal trees.',
   },
 ];
 
