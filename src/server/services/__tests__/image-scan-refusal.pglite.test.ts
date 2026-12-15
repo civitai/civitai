@@ -113,6 +113,21 @@ describe('a refused scan url', () => {
     expect((await row(REFUSED)).reviewed).toBe(false);
   });
 
+  it('turns a row queued for a rescan into an unscanned, unseen row', async () => {
+    await h.pg.exec(
+      `INSERT INTO "Image" (id, url, ingestion, "nsfwLevel")
+       VALUES (${REFUSED}, '${REFUSED_URL}', 'Rescan', 1)`
+    );
+
+    expect(await ingest(REFUSED, REFUSED_URL)).toBe(false);
+
+    expect(submitWorkflow).not.toHaveBeenCalled();
+    const refused = await row(REFUSED);
+    expect(refused.ingestion).toBe('Error');
+    expect(refused.reviewed).toBe(false);
+    expect(refused.leaves).toBe(false);
+  });
+
   it('does not change a row that already has a verdict', async () => {
     const scanJobs = { workflowId: 'wf-old' };
     await h.pg.exec(

@@ -208,7 +208,10 @@ describe('readOriginalImage', () => {
 
     expect(s3.send).not.toHaveBeenCalled();
     expect(read.source).toBe('edge-fallback');
-    expect(fetchImpl.mock.calls[0][1]).toMatchObject({ redirect: 'error' });
+    expect(fetchImpl).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ redirect: 'error' })
+    );
   });
 
   it.each([
