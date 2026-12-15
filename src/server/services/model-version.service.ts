@@ -1,4 +1,6 @@
 import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
+import { escape as escapeHtml } from 'he';
+import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { Prisma } from '@prisma/client';
 import { onStorySparkPostsHidden, onStorySparkPostsRestored } from '~/server/events/points/hooks';
 import { keepTrainingDataPrivateOnStudioVersion } from '~/server/services/training-data-restricted.service';
@@ -15,7 +17,10 @@ import {
 } from '~/server/utils/early-access-helpers';
 import { env } from '~/env/server';
 import type { Tracker } from '~/server/clickhouse/client';
-import type { LicensingSourceRejection } from '~/server/schema/model-version.schema';
+import {
+  MODEL_VERSION_DESCRIPTION_SANITIZE,
+  type LicensingSourceRejection,
+} from '~/server/schema/model-version.schema';
 import { clickhouse } from '~/server/clickhouse/client';
 import { diffEntityChanges, resolveActorRole } from '~/server/utils/entity-change-helpers';
 import {
@@ -4174,12 +4179,13 @@ export const mergeVersions = async ({
         const sourceVersions = model.modelVersions.filter((v) => sourceVersionIds.includes(v.id));
         const descriptionParts = sourceVersions
           .filter((v) => v.description)
-          .map((v) => `<p><strong>${v.name}:</strong></p>${v.description}`);
+          .map((v) => `<p><strong>${escapeHtml(v.name)}:</strong></p>${v.description}`);
 
         if (descriptionParts.length > 0) {
-          const combined = [targetVersion?.description, ...descriptionParts]
-            .filter(Boolean)
-            .join('');
+          const combined = sanitizeHtml(
+            [targetVersion?.description, ...descriptionParts].filter(Boolean).join(''),
+            MODEL_VERSION_DESCRIPTION_SANITIZE
+          );
           await tx.modelVersion.update({
             where: { id: targetVersionId },
             data: { description: combined },
