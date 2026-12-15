@@ -112,7 +112,7 @@ test('new plays go to the configured table as Image Play rows, and to the tee wh
 
   await handler.process(h.ctx as never);
 
-  expect(h.inserts[0].table).toBe('entityMetricEvents_month');
+  expect(h.inserts.map((i) => i.table)).toEqual(['entityMetricEvents_month']);
   expect(h.inserts[0].rows).toEqual([
     {
       entityType: 'Image',
