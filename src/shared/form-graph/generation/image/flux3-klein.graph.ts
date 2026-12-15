@@ -71,3 +71,6 @@ export const flux3Klein = defineGraph<FamilyExt>({ scope: familyScope })
   );
 
 export { flux3KleinVersionIds };
+
+export const isFlux3KleinVersion = (versionId: number | undefined) =>
+  versionId === flux3KleinVersionIds.distilled || versionId === flux3KleinVersionIds.base;

@@ -18,6 +18,7 @@ type Store = ReturnType<typeof storeFor>;
 const meta = (store: Store, field: string) =>
   store.getField(field)?.meta as { min?: number; max?: number; limit?: number } | undefined;
 
+// Pins fal's limits for Flux.2 Klein 9B and Flux.3 Klein, as set in PR #12544.
 describe('Klein on fal', () => {
   it.each(['Flux3Klein', 'Flux3Klein_base'])('%s takes at most 4 images and 3 LoRAs', (eco) => {
     const store = storeFor(eco);
