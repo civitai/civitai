@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import type { Readable } from 'stream';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import type * as CsamService from '~/server/services/csam.service';
 import type * as FlaggedConsumers from '~/server/http/orchestrator/flagged-consumers';
 import type * as UserService from '~/server/services/user.service';
@@ -18,14 +19,6 @@ const { createCsamReport, reviewConsumerStrikes, softDeleteUser, isFlipt } = vi.
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   isFlipt,
-}));
-vi.mock('~/server/services/generator-evidence/orchestrator-evidence', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  orchestratorEvidenceConfig: () => ({ base: '', origin: '', token: async () => '' }),
-}));
-vi.mock('~/server/services/generator-evidence/evidence-store', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  csamEvidenceStore: () => ({}),
 }));
 
 vi.mock('~/server/services/csam.service', async (importOriginal) => ({
@@ -1792,6 +1785,16 @@ describe('a withheld re-copy whose report change does not commit', () => {
 
 describe('the default preserve dependencies', () => {
   it('copy a withheld file only while the generator-evidence-copy-withheld flag is on', async () => {
+    setEnv({
+      ORCHESTRATOR_ENDPOINT: 'https://orchestrator.example.invalid',
+      ORCHESTRATOR_ACCESS_TOKEN: 'test-token',
+      CSAM_UPLOAD_KEY: 'test-key',
+      CSAM_UPLOAD_SECRET: 'test-secret',
+      CSAM_UPLOAD_REGION: 'test-region',
+      CSAM_UPLOAD_ENDPOINT: 'https://evidence.example.invalid',
+      CSAM_BUCKET_NAME: 'test-bucket',
+    });
+    onTestFinished(resetEnv);
     isFlipt.mockClear().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const { copyWithheld } = defaultPreserveDeps();
 

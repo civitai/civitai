@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import type { Readable } from 'stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type { EvidenceStore } from '~/server/services/generator-evidence/preserve-blob';
 import {
   MAX_EVIDENCE_BYTES,
@@ -148,6 +149,41 @@ describe('preserveBlob', () => {
     expect(result.status).toBe('unavailable');
     expect(result.evidenceKey).toBeUndefined();
   });
+
+  it.each([
+    ['the orchestrator refuses it', () => new Response('{}', { status: 503 }), 503],
+    [
+      'no response comes back',
+      () => {
+        throw new TypeError('fetch failed');
+      },
+      0,
+    ],
+  ])(
+    'logs a failed refresh when %s, with the blob id and status only',
+    async (_, refresh, status) => {
+      loggingMock.logToAxiom.mockClear();
+      routes = (url) =>
+        url.pathname.endsWith('/refresh')
+          ? refresh()
+          : redirect('/v2/consumer/blobs/blocked/placeholder-token', {
+              'x-blocked-reason': 'Withheld',
+            });
+
+      const result = await preserveBlob({ config, store: memoryStore() }, input);
+
+      expect(result).toMatchObject({ status: 'blocked-unreadable' });
+      expect(result.refreshedAt).toBeUndefined();
+      expect(loggingMock.logToAxiom).toHaveBeenCalledTimes(1);
+      expect(loggingMock.logToAxiom).toHaveBeenCalledWith({
+        type: 'error',
+        name: 'generator-evidence-refresh-failed',
+        message: 'the orchestrator did not refresh a withheld blob',
+        blobId: BLOB,
+        status,
+      });
+    }
+  );
 
   it('reads by key alone and restarts retention through the blob route, never a workflow route', async () => {
     routes = (url) =>

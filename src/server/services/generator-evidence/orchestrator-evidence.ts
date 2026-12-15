@@ -115,17 +115,30 @@ export async function fetchBlobContent(
 }
 
 /** Restarts a blob's lifetime at the orchestrator. A blob route only: no workflow is read or touched. */
+/** Every failure is logged (blob id and status only; 0 means no response), since nothing else records it. */
 export async function refreshBlob(config: OrchestratorConfig, blobId: string) {
-  const res = await fetch(
-    `${config.base}/v2/consumer/blobs/${encodeURIComponent(blobId)}/refresh`,
-    {
-      method: 'POST',
-      headers: { authorization: `Bearer ${await config.token()}` },
-      signal: AbortSignal.timeout(20_000),
-    }
-  );
-  void res.body?.cancel();
-  return res.ok;
+  let status = 0;
+  try {
+    const res = await fetch(
+      `${config.base}/v2/consumer/blobs/${encodeURIComponent(blobId)}/refresh`,
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await config.token()}` },
+        signal: AbortSignal.timeout(20_000),
+      }
+    );
+    void res.body?.cancel();
+    if (res.ok) return true;
+    status = res.status;
+  } catch {}
+  logToAxiom({
+    type: 'error',
+    name: 'generator-evidence-refresh-failed',
+    message: 'the orchestrator did not refresh a withheld blob',
+    blobId,
+    status,
+  });
+  return false;
 }
 
 export type ManagerBlob = { bytes?: number; contentType?: string; blockedReason?: string };
