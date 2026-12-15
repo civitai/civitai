@@ -114,6 +114,7 @@ function UserModelsPage() {
               <>
                 <CategoryTags />
                 <ModelsInfinite
+                  firstRowPriority
                   filters={{
                     ...queryFilters,
                     sort,
@@ -140,6 +141,7 @@ function UserModelsPage() {
               <>
                 <CategoryTags />
                 <ModelsInfinite
+                  firstRowPriority
                   filters={{
                     ...queryFilters,
                     sort,

@@ -61,7 +61,7 @@ const SCHEMA = `
   );
   CREATE TABLE "UserCosmetic" (
     "userId" int NOT NULL, "cosmeticId" int NOT NULL, "claimKey" text NOT NULL DEFAULT 'claimed',
-    PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+    "obtainedAt" timestamp(3) NOT NULL DEFAULT now(), PRIMARY KEY ("userId", "cosmeticId", "claimKey")
   );
   CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
 `;

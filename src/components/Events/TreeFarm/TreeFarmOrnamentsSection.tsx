@@ -1,4 +1,4 @@
-import { Button, SimpleGrid, Text } from '@mantine/core';
+import { Button, SimpleGrid, Text, useMatches } from '@mantine/core';
 import { IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { memo, useMemo, useState } from 'react';
@@ -46,6 +46,8 @@ const JOIN_STEPS: EventStep[] = [
   },
 ];
 const label = (v: string) => v.replace(/-/g, ' ');
+const COLS = { base: 2, xs: 3, sm: 4, md: 5, lg: 6 };
+const COLLAPSED_ROWS = 2;
 
 const dataOf = (s: TreeFarmStarter) => s.data as { shape: string; color: string; url?: string };
 
@@ -62,6 +64,10 @@ export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
   const civchan = useTreeFarmAutoHangToggles();
   const autoHang = cards ? mine.autoHang : null;
   const optedOut = new Set(autoHang?.optedOut);
+  const [showAll, setShowAll] = useState(false);
+  const collapsedCount = useMatches(COLS) * COLLAPSED_ROWS;
+  const ordered = orderOrnaments(mine.ornaments);
+  const shown = showAll ? ordered : ordered.slice(0, collapsedCount);
   return (
     <section className="flex flex-col gap-4" aria-label="Your ornaments">
       <EventSectionHeading
@@ -88,12 +94,8 @@ export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
               onChange={civchan.setOn}
             />
           )}
-          <SimpleGrid
-            cols={{ base: 2, xs: 3, sm: 4, md: 5, lg: 6 }}
-            spacing="sm"
-            data-testid="my-ornaments-grid"
-          >
-            {orderOrnaments(mine.ornaments).map((o) => (
+          <SimpleGrid cols={COLS} spacing="sm" data-testid="my-ornaments-grid">
+            {shown.map((o) => (
               <TreeFarmOrnamentCard
                 key={o.cosmeticId}
                 ornament={o}
@@ -110,6 +112,16 @@ export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
               />
             ))}
           </SimpleGrid>
+          {ordered.length > collapsedCount && (
+            <Button
+              variant="subtle"
+              radius="xl"
+              className="self-center"
+              onClick={() => setShowAll((v) => !v)}
+            >
+              {showAll ? 'Show fewer' : `Show all ${ordered.length}`}
+            </Button>
+          )}
         </>
       ) : (
         <LoginRedirect reason="perform-action">

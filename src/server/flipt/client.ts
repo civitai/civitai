@@ -296,6 +296,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // `isFliptSync`, an unreadable flag (no client yet, an evaluation error, a missing key) counts as ON.
   // Created ON in Flipt before the deploy that reads it.
   EVIDENCE_ARCHIVE_IN_APP = 'evidence-archive-in-app',
+  // Preserving generator evidence: a blob the generator withholds is copied by the orchestrator to a
+  // presigned upload on the evidence store, then read back. DEFAULT-OFF: `isFlipt` returns false for an
+  // unknown flag or an unreachable Flipt, which records such a blob as unreadable.
+  GENERATOR_EVIDENCE_COPY_WITHHELD = 'generator-evidence-copy-withheld',
   COMIC_CREATOR = 'comic-creator',
   GENERATION_PRESETS = 'generation-presets',
   GENERATION_TESTING = 'generation-testing',

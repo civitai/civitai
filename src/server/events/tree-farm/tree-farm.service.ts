@@ -417,7 +417,7 @@ export const shipsAt = (fullAt: Date | null, loadInMs: number) =>
 
 const str = (v: unknown) => (typeof v === 'string' ? v : null);
 
-/** The viewer's ornaments of this event, with what a card draws, and when each recharging one is ready. */
+/** The viewer's ornaments of this event, newest obtained first, with what a card draws, and when each recharging one is ready. */
 async function readMyOrnaments(db: typeof dbRead, userId: number) {
   return db.$queryRaw<
     {
@@ -428,17 +428,22 @@ async function readMyOrnaments(db: typeof dbRead, userId: number) {
       readyAt: Date | null;
     }[]
   >`
-    SELECT DISTINCT ON (c.id) c.id AS "cosmeticId", c.name, c.data,
-      uc."claimKey" = ${TREE_FARM_STARTER_CLAIM_KEY} AS starter,
-      (
-        SELECT max(${hangReadyAtSql}) FROM "Placement" p
-        WHERE ${hungTodaySql(Prisma.sql`${userId}`, Prisma.raw('c.id'))}
-      ) AS "readyAt"
-    FROM "UserCosmetic" uc
-    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
-    WHERE uc."userId" = ${userId}
-      AND ${stickerOrnamentSql()}
-    ORDER BY c.id, starter DESC
+    SELECT "cosmeticId", name, data, starter, "readyAt" FROM (
+      SELECT DISTINCT ON (c.id) c.id AS "cosmeticId", c.name, c.data,
+        -- A cosmetic held under several claimKeys sorts by its newest claim.
+        max(uc."obtainedAt") OVER (PARTITION BY c.id) AS "obtainedAt",
+        uc."claimKey" = ${TREE_FARM_STARTER_CLAIM_KEY} AS starter,
+        (
+          SELECT max(${hangReadyAtSql}) FROM "Placement" p
+          WHERE ${hungTodaySql(Prisma.sql`${userId}`, Prisma.raw('c.id'))}
+        ) AS "readyAt"
+      FROM "UserCosmetic" uc
+      JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+      WHERE uc."userId" = ${userId}
+        AND ${stickerOrnamentSql()}
+      ORDER BY c.id, starter DESC
+    ) mine
+    ORDER BY "obtainedAt" DESC, "cosmeticId" DESC
   `;
 }
 

@@ -627,6 +627,9 @@ const EXEMPT: Record<string, string> = {
   'src/server/services/blocks/onsite-draft-listing.ts::createOnsiteDraftListing':
     "mints a pre-approval onsite listing at `status:'draft'` with no AppBlock, which the " +
     'catalog never lists; `approveRequest` is the path that promotes it, and it busts.',
+  'src/server/services/blocks/onsite-draft-listing.ts::syncOnsiteDraftLinks':
+    "writes only the source link (and `updatedAt`), and only on a pre-approval draft (`status:'draft'`, " +
+    'no AppBlock): never in the catalog, and the link is no cached axis.',
   'src/server/services/blocks/draft-listing-reservation.ts::touchDraftOnOwnerRead':
     "writes only `updatedAt`, and only on a pre-approval draft (`status:'draft'`, no " +
     'AppBlock): never in the catalog, and `updatedAt` is no cached axis.',

@@ -203,10 +203,20 @@ function propValue(src: string, prop: string) {
   return null;
 }
 
-const SUBTITLE =
-  'Earnings and analytics for your apps. Author fees are paid into your Buzz account once ' +
-  'a day. Digital goods sales pay out in Buzz at the time of each settled sale, and the ' +
-  'figures shown are your recorded share. See Apps to manage installations.';
+/**
+ * The page subtitle, pinned whole, so a payout claim cannot land on the page outside the
+ * guarded constants below.
+ */
+const SUBTITLE = 'Earnings and analytics for your apps.';
+
+/**
+ * The digital-goods payout sentence (the "How payouts work" popover), pinned whole. It promises
+ * a disbursement, so it is admissible only while the goods payout leg exists — asserted by
+ * `the goods payout rail DOES exist` below.
+ */
+const GOODS_PAYOUT_COPY =
+  'Digital goods sales pay out in Buzz at the time of each settled sale, and the figures ' +
+  'shown are your recorded share.';
 
 /**
  * The author-fee card's cadence claim, pinned whole. Like the goods tooltip it PROMISES a
@@ -266,9 +276,8 @@ const GOODS_BLUE_CAVEAT =
   'Some of these sales were paid with Blue Buzz, so part of your share may be Blue and ' +
   'cannot be withdrawn. The dollar figures are an upper bound.';
 
-const GOODS_UNAVAILABLE_MESSAGE =
-  'Digital goods sales could not be loaded, so none are shown here. This is not a report ' +
-  'of zero sales — the figures above cover your other revenue only.';
+/** Pinned whole: "not a report of zero" is the claim the unreadable branch exists to make. */
+const GOODS_UNAVAILABLE_MESSAGE = 'Sales couldn’t be loaded — this is not a report of zero sales.';
 
 /** The goods payout leg — the rail the goods copy describes. */
 const GOODS_SERVICE = 'src/server/services/blocks/block-goods.service.ts';
@@ -424,6 +433,27 @@ describe('app earnings copy does not promise a payout pipeline that does not run
     expect(stripComments(panel)).toMatch(/\{AUTHOR_FEE_PAYOUT_COPY\}/);
   });
 
+  it('the goods payout sentence is pinned whole, and rendered', () => {
+    const panel = read(REVENUE_PANEL);
+    const at = panel.indexOf('const GOODS_PAYOUT_COPY');
+    expect(at).toBeGreaterThan(-1); // anchor control
+    expect(extractSingleQuoted(panel.slice(at))).toBe(GOODS_PAYOUT_COPY);
+    expect(stripComments(panel)).toMatch(/\{GOODS_PAYOUT_COPY\}/);
+  });
+
+  it('both payout sentences render inside the "How payouts work" popover', () => {
+    // The popover's body is `HowPayoutsWork`; both constants must be rendered from it, and the
+    // revenue panel must mount it. (The browser test opens the popover and reads the text.)
+    const panel = stripComments(read(REVENUE_PANEL));
+    const start = panel.indexOf('export function HowPayoutsWork(');
+    expect(start).toBeGreaterThan(-1); // anchor control
+    const end = panel.indexOf('\nfunction ', start + 1);
+    const body = panel.slice(start, end === -1 ? undefined : end);
+    expect(body).toMatch(/\{AUTHOR_FEE_PAYOUT_COPY\}/);
+    expect(body).toMatch(/\{GOODS_PAYOUT_COPY\}/);
+    expect(panel).toMatch(/<HowPayoutsWork\s*\/>/);
+  });
+
   it('the author-fee payout rail DOES run daily — the state that licenses that cadence', () => {
     // The job is registered (membership of the run-jobs array plus its cron IS the
     // registration) and its cron fires once a day.
@@ -478,7 +508,8 @@ describe('app earnings copy does not promise a payout pipeline that does not run
     // ...and it must actually be the Tooltip's label, not a dead constant. The GROW
     // lesson of this file is that a claim nothing renders is still a claim, but a claim
     // nothing renders is not the one that misleads a user — so pin the wiring too.
-    expect(stripComments(panel)).toMatch(/label=\{GOODS_TIMING_TOOLTIP\}/);
+    // The goods tile's ⓘ; the browser test hovers it and reads the sentence whole.
+    expect(stripComments(panel)).toMatch(/tooltip=\{GOODS_TIMING_TOOLTIP\}/);
   });
 
   it('the two other goods money claims are pinned whole, and are rendered', () => {
@@ -490,8 +521,8 @@ describe('app earnings copy does not promise a payout pipeline that does not run
     const blueAt = panel.indexOf('const GOODS_BLUE_CAVEAT');
     expect(blueAt).toBeGreaterThan(-1); // anchor control
     expect(extractSingleQuoted(panel.slice(blueAt))).toBe(GOODS_BLUE_CAVEAT);
-    // Rendered, not a dead constant.
-    expect(stripComments(panel)).toMatch(/\{GOODS_BLUE_CAVEAT\}/);
+    // Rendered as the "Sales include Blue Buzz" marker's tooltip; the browser test hovers it.
+    expect(stripComments(panel)).toMatch(/tooltip=\{GOODS_BLUE_CAVEAT\}/);
 
     // Anchored past the `case` LABEL, not at the function: the label is itself a
     // single-quoted literal, so anchoring at the function name extracted `'unreadable'`
@@ -502,7 +533,7 @@ describe('app earnings copy does not promise a payout pipeline that does not run
       GOODS_UNAVAILABLE_MESSAGE
     );
     // ...and reachable: the card must call it, or the branch is decoration.
-    expect(stripComments(panel)).toMatch(/goodsUnavailableMessage\(unavailable\)/);
+    expect(stripComments(panel)).toMatch(/goodsUnavailableMessage\(goodsUnavailable\)/);
   });
 
   it('the goods payout rail DOES exist — the one claim here that promises a disbursement', () => {

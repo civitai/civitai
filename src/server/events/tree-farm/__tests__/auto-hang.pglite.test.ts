@@ -94,7 +94,7 @@ const PREREQUISITES = `
   );
   CREATE TABLE "UserCosmetic" (
     "userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT NOT NULL DEFAULT 'claimed',
-    data JSONB, PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+    data JSONB, "obtainedAt" TIMESTAMP(3) NOT NULL DEFAULT now(), PRIMARY KEY ("userId", "cosmeticId", "claimKey")
   );
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (

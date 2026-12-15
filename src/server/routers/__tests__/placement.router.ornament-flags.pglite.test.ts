@@ -63,7 +63,7 @@ const SCHEMA = `
     type "CosmeticType" NOT NULL
   );
   CREATE TABLE "KeyValue" (key TEXT PRIMARY KEY, value JSONB NOT NULL);
-  CREATE TABLE "UserCosmetic" ("userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT, data JSONB);
+  CREATE TABLE "UserCosmetic" ("userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT, data JSONB, "obtainedAt" TIMESTAMP(3) NOT NULL DEFAULT now());
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (
     id INTEGER PRIMARY KEY, "nsfwLevel" INTEGER NOT NULL DEFAULT 1,

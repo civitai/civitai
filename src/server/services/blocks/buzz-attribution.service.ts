@@ -24,6 +24,7 @@ import { BLOCK_GOOD_PURCHASE_STATUS } from '~/shared/constants/block-goods.const
 import { isMissingTableError } from '~/server/services/blocks/app-access.service';
 import { observeBlockAuthorFee } from './author-fee';
 import { emptyAuthorFeeEarnings, type AuthorFeeEarnings } from './author-fee-earnings.service';
+import type { AppDisplayMeta } from '~/shared/utils/app-display';
 import { isBlockGenerationType, type BlockGenerationType } from './generation-type';
 import {
   computeRateCardSplit,
@@ -1590,6 +1591,9 @@ export type GoodsSalesBucket = {
  */
 export type GoodsUnavailableReason = 'unreadable';
 
+/** One app's settled digital-goods sales — see `GoodsSalesSummary.byApp`. */
+export type GoodsAppSales = { appBlockId: string; count: number; shareBuzz: number };
+
 export type GoodsSalesSummary = {
   /**
    * `status = 'paid'` ONLY. `pending` and `refunded` are both excluded, and both
@@ -1650,6 +1654,16 @@ export type GoodsSalesSummary = {
    */
   refunded: { count: number; grossBuzz: number };
   /**
+   * The PAID bucket split per app — the revenue dashboard's per-app cards. Same rows, same
+   * `status = 'paid'` rule as `sales`, so `sum(byApp.count) === sales.count` and the per-app
+   * share figures add up to `sales.shareBuzz`.
+   *
+   * It costs no extra round trip: the one `groupBy` below groups by `(app_block_id, status)`
+   * instead of `status`, which adds groups, not reads (same index, same heap visits).
+   * Highest share first. An app with only reversed rows is absent — it sold nothing.
+   */
+  byApp: GoodsAppSales[];
+  /**
    * Present ONLY when the bucket could not be read. Absent on every real
    * measurement, including a genuine all-zero one — same contract as the
    * payload-level `unavailable`.
@@ -1673,6 +1687,7 @@ export function emptyGoodsSales(): GoodsSalesSummary {
       blueGrossBuzz: 0,
     },
     refunded: { count: 0, grossBuzz: 0 },
+    byApp: [],
   };
 }
 
@@ -1773,7 +1788,8 @@ export async function getGoodsSalesForOwner({
   to?: Date;
 }): Promise<GoodsSalesSummary> {
   const rows = await dbRead.blockGoodPurchase.groupBy({
-    by: ['status'],
+    // `appBlockId` too, so the per-app split comes out of the same read — see `byApp`.
+    by: ['appBlockId', 'status'],
     where: {
       appOwnerUserId: ownerUserId,
       ...(appBlockId ? { appBlockId } : {}),
@@ -1812,7 +1828,26 @@ export async function getGoodsSalesForOwner({
   // groupBy payload maps `_count` to `number` when the argument is a boolean — so
   // letting inference do the work is what makes the `number` below checked rather
   // than asserted.
-  const byStatus = new Map(rows.map((r) => [r.status, r] as const));
+  // Fold the per-app groups back into the per-status totals the summary has always carried,
+  // and keep the paid groups as the per-app split.
+  type StatusTotal = { count: number; priceBuzz: number; shareBuzz: number; blueBuzz: number };
+  const byStatus = new Map<string, StatusTotal>();
+  const byApp: GoodsAppSales[] = [];
+  for (const r of rows) {
+    const t = byStatus.get(r.status) ?? { count: 0, priceBuzz: 0, shareBuzz: 0, blueBuzz: 0 };
+    t.count += r._count;
+    t.priceBuzz += r._sum.priceBuzz ?? 0;
+    t.shareBuzz += r._sum.appOwnerShareBuzz ?? 0;
+    t.blueBuzz += r._sum.bluePaidBuzz ?? 0;
+    byStatus.set(r.status, t);
+    if (r.status === BLOCK_GOOD_PURCHASE_STATUS.paid) {
+      byApp.push({
+        appBlockId: r.appBlockId,
+        count: r._count,
+        shareBuzz: r._sum.appOwnerShareBuzz ?? 0,
+      });
+    }
+  }
 
   const paid = byStatus.get(BLOCK_GOOD_PURCHASE_STATUS.paid);
   const refunded = byStatus.get(BLOCK_GOOD_PURCHASE_STATUS.refunded);
@@ -1820,22 +1855,25 @@ export async function getGoodsSalesForOwner({
   // see the `sales` docblock. It is left in `byStatus` rather than filtered out
   // of the query so that a future bucket is a lookup, not a second round trip.
 
-  const grossBuzz = paid?._sum.priceBuzz ?? 0;
-  const shareBuzz = paid?._sum.appOwnerShareBuzz ?? 0;
+  const grossBuzz = paid?.priceBuzz ?? 0;
+  const shareBuzz = paid?.shareBuzz ?? 0;
 
   return {
     sales: {
-      count: paid?._count ?? 0,
+      count: paid?.count ?? 0,
       grossBuzz,
       shareBuzz,
       shareUsdCents: buzzSpendToUsdCents(shareBuzz),
       grossUsdCents: buzzSpendToUsdCents(grossBuzz),
-      blueGrossBuzz: paid?._sum.bluePaidBuzz ?? 0,
+      blueGrossBuzz: paid?.blueBuzz ?? 0,
     },
     refunded: {
-      count: refunded?._count ?? 0,
-      grossBuzz: refunded?._sum.priceBuzz ?? 0,
+      count: refunded?.count ?? 0,
+      grossBuzz: refunded?.priceBuzz ?? 0,
     },
+    byApp: byApp.sort(
+      (a, b) => b.shareBuzz - a.shareBuzz || a.appBlockId.localeCompare(b.appBlockId)
+    ),
   };
 }
 
@@ -1911,6 +1949,8 @@ export type EmptyRevenuePayload = {
    * suppress and could render the dark-flag case as "no sales".
    */
   goods: GoodsSalesSummary;
+  /** No app was read, so there is nothing to name. */
+  apps: AppDisplayMeta[];
   /**
    * REQUIRED here, because on this type the zeroed buckets are always a placeholder.
    * The contract as seen by a CALLER is "present only when the zeros are a placeholder,
@@ -1934,6 +1974,7 @@ export function emptyRevenue(): EmptyRevenuePayload {
   return {
     authorFees: emptyAuthorFeeEarnings(),
     goods: emptyGoodsSales(),
+    apps: [],
     unavailable: 'notEntitled',
   };
 }
