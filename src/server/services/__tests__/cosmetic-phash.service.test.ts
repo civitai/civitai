@@ -484,7 +484,7 @@ describe('getSimilarCosmetics', () => {
         data: { url: 'u' },
         createdById: 5,
         creator: { username: 'someone' },
-        cosmeticShopItems: [{ status: 'Rejected' }],
+        cosmeticShopItems: [{ id: 901, status: 'Rejected' }],
       },
       {
         id: 322,
@@ -506,9 +506,9 @@ describe('getSimilarCosmetics', () => {
         // "first one wins" and "last one wins" both produce the WRONG answer —
         // only the precedence rule gives Published.
         cosmeticShopItems: [
-          { status: 'Archived' },
-          { status: 'Published' },
-          { status: 'PendingReview' },
+          { id: 501, status: 'Archived' },
+          { id: 502, status: 'Published' },
+          { id: 503, status: 'PendingReview' },
         ],
       },
     ]);
@@ -533,6 +533,12 @@ describe('getSimilarCosmetics', () => {
       [322, null], // official, never listed in a shop
       [55, 'Published'], // live listing outranks its own archived one
       [99, 'Rejected'],
+    ]);
+    // A match opens the listing its label describes, not just any of the cosmetic's listings.
+    expect(result.matches.map((m) => [m.id, m.shopItemId])).toEqual([
+      [322, null],
+      [55, 502],
+      [99, 901],
     ]);
   });
 
