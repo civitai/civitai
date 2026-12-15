@@ -19,7 +19,7 @@
   import { denied } from '$lib/permissions';
   import type { BlobView } from '$lib/server/manager-blobs';
 
-  // What a moderator can do to one withheld output. Each write goes to the orchestrator as the
+  // What a moderator can do to one output of a request, withheld or served. Each write goes to the orchestrator as the
   // moderator, behind a confirm and `generation.output.moderate`, and only once its own `BLOB_ACTIONS`
   // entry is ready. Each reloads the page, so the tile shows the blob as the orchestrator now has it.
   let { blobId, view }: { blobId: string; view: BlobView } = $props();
@@ -68,7 +68,12 @@
       done = null;
       input.formData.set('nsfwLevel', picked);
       const label = isRerateLevel(picked) ? ORCHESTRATOR_NSFW_LEVEL_LABELS[picked] : picked;
-      if (!confirm(`Rate this output ${label}, as you? Who can see it follows its new rating.`)) {
+      if (
+        !confirm(
+          `Rate this output ${label}, as you? Who can see it follows its new rating: if the request ` +
+            `doesn't allow ${label}, the owner won't be able to see it.`
+        )
+      ) {
         shown = level;
         input.cancel();
       }

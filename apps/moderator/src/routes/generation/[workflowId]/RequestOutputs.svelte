@@ -23,7 +23,7 @@
     workflowId: string;
     media: GeneratedMedia[];
     withheld: WithheldOutput[];
-    /** What each withheld output's blob offers a moderator, by blob id. */
+    /** What each output's blob offers a moderator (withheld and served), by blob id. */
     originals: Record<string, BlobView>;
   } = $props();
 
@@ -49,7 +49,7 @@
   /** One output the lightbox can show: a withheld one with an original, or a shown one. */
   type Viewable =
     | { kind: 'withheld'; output: WithheldOutput & { id: string }; view: BlobView; src: string }
-    | { kind: 'shown'; output: GeneratedMedia; src: string };
+    | { kind: 'shown'; output: GeneratedMedia; view: BlobView | null; src: string };
 
   const viewables = $derived<Viewable[]>([
     ...withheld.flatMap((output): Viewable[] => {
@@ -65,7 +65,14 @@
           ]
         : [];
     }),
-    ...media.map((output): Viewable => ({ kind: 'shown', output, src: output.url })),
+    ...media.map(
+      (output): Viewable => ({
+        kind: 'shown',
+        output,
+        view: originals[output.id] ?? null,
+        src: output.url,
+      })
+    ),
   ]);
   const isVideo = (v: Viewable) =>
     v.kind === 'shown' ? v.output.type === 'video' : !!v.view.contentType?.startsWith('video/');
@@ -120,7 +127,11 @@
         <p class="text-dark-2">Review: <span class="text-white">{v.view.review}</span></p>
       {/if}
       <p class="font-mono break-all text-dark-2">{v.output.id}</p>
-      {#if v.kind === 'withheld'}<OutputActions blobId={v.output.id} view={v.view} />{/if}
+      <!-- Only where the blob's record offers its original: never a prohibited, CSAM-reviewed, gone or
+           unread blob. The server checks the same again. -->
+      {#if v.output.id && v.view?.status === 'original'}
+        <OutputActions blobId={v.output.id} view={v.view} />
+      {/if}
     </div>
   {/if}
 {/snippet}
@@ -283,6 +294,9 @@
               Scanner rating <span class="text-white">{levelLabel(output.nsfwLevel)}</span>
             </p>
             <p class="font-mono break-all text-dark-2">{output.id}</p>
+            {#if originals[output.id]?.status === 'original'}
+              <OutputActions blobId={output.id} view={originals[output.id]} />
+            {/if}
           </div>
         </li>
       {/each}

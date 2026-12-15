@@ -48,7 +48,10 @@ export async function getGenerationRequest(
     nameWorkflowResources([found]),
     getOwner(ownerId),
     // With the app's credential: the manager blob route is the service's, not the moderator's.
-    getBlobViews(originalsToAsk(found.withheld)).then(nameRaters),
+    // Served outputs too: their rating can be corrected, and the actions need the blob's record.
+    getBlobViews([...originalsToAsk(found.withheld), ...found.media.map((m) => m.id)]).then(
+      nameRaters
+    ),
   ]);
   return { kind: 'found', workflow, owner, ownerId, originals };
 }

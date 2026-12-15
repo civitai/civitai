@@ -229,7 +229,7 @@ describe("withheld outputs' originals", () => {
       .map(([url]) => new URL(String(url)).pathname)
       .filter((p) => p.startsWith('/v1/manager/blobs/'));
 
-  it('asks the manager blob route for each withheld output, never a prohibited one', async () => {
+  it('asks the manager blob route for every output, never a prohibited one', async () => {
     routed({
       'served-blocked.png': {
         status: 200,
@@ -252,8 +252,10 @@ describe("withheld outputs' originals", () => {
     const result = await getGenerationRequest(ID, asService);
 
     if (result.kind !== 'found') throw new Error(result.kind);
+    // The served output too (its rating can be corrected); never the prohibited one.
     expect(blobCalls().sort()).toEqual([
       '/v1/manager/blobs/served-blocked.png',
+      '/v1/manager/blobs/shown.png',
       '/v1/manager/blobs/withheld.png',
     ]);
     expect(result.originals['served-blocked.png']).toEqual({
@@ -566,7 +568,7 @@ describe('writes on an output', () => {
         { 'user.generations.view': true }
       )
     ).toMatchObject({ status: 403 });
-    expect(await act('rerate', { blobId: 'shown.png', nsfwLevel: 'r' })).toMatchObject({
+    expect(await act('rerate', { blobId: 'someone-elses.png', nsfwLevel: 'r' })).toMatchObject({
       status: 404,
     });
     blobMeta['withheld.png'] = { 'nsfw-level': 'PG', review: 'csam' };
@@ -578,6 +580,42 @@ describe('writes on an output', () => {
       blobMeta['withheld.png'] = { 'nsfw-level': 'PG' };
       blobMeta['served-blocked.png'] = { 'nsfw-level': 'X', 'nsfw-ceiling': 'PG13' };
     }
+    expect(writes()).toEqual([]);
+  });
+
+  it('rates a served output too, so a moderator can correct it either way', async () => {
+    setReady(true);
+    expect(await act('rerate', { blobId: 'shown.png', nsfwLevel: 'x' })).toMatchObject({
+      done: 'rerate:x',
+    });
+    const [[url, init]] = writes();
+    expect(new URL(String(url)).pathname).toBe('/v1/manager/blobs/shown.png/nsfw-level');
+    expect(JSON.parse(String(init?.body))).toEqual({ nsfwLevel: 'x' });
+  });
+
+  it('still refuses a served output whose own record says prohibited or CSAM-reviewed', async () => {
+    setReady(true);
+    for (const meta of [
+      { 'blocked-reason': 'Child Sexual - Realistic' },
+      { review: 'csam' },
+    ] as Record<string, string>[]) {
+      blobMeta['shown.png'] = meta;
+      try {
+        expect(await act('rerate', { blobId: 'shown.png', nsfwLevel: 'pg' })).toMatchObject({
+          status: 409,
+        });
+      } finally {
+        delete blobMeta['shown.png'];
+      }
+    }
+    expect(writes()).toEqual([]);
+  });
+
+  it('keeps release and review to withheld outputs', async () => {
+    setReady(true);
+    expect(await act('review', { blobId: 'shown.png', verdict: 'notCsam' })).toMatchObject({
+      status: 404,
+    });
     expect(writes()).toEqual([]);
   });
 

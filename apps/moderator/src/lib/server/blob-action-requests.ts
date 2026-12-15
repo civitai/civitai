@@ -11,27 +11,29 @@ import { logToAxiom } from './axiom';
 import { releaseBlobCeiling, rerateBlob, reviewBlob, type BlobWriteResult } from './blob-actions';
 import { getBlobViews } from './manager-blobs';
 import { asModerator, orchestratorSignInFailure, signInPath } from './moderator-orchestrator';
-import { resolveWithheldOutput } from './withheld-output';
+import { resolveRequestOutput } from './withheld-output';
 
 type Event = RequestEvent<{ workflowId: string }>;
 
 /**
  * The checks every write on a request's output makes before it reaches the orchestrator: the actions
- * are on, the blob is still one of THIS workflow's withheld outputs (never a prohibited block), and the
+ * are on, the blob is still one of THIS workflow's withheld outputs, or any of its outputs with
+ * `includeServed` (never a prohibited block), and the
  * moderator is signed in to the orchestrator (the write is theirs). The blob id is the form's; which
  * workflow it must belong to is the route's.
  */
-async function target(event: Event, action: BlobAction) {
+async function target(event: Event, action: BlobAction, { includeServed = false } = {}) {
   const form = await event.request.formData();
   const raw = form.get('blobId');
   const blobId = typeof raw === 'string' ? raw : '';
   // Every refusal carries the blob id, so the tile that asked shows it.
   const refuse = (status: number, error: string) => ({ refused: fail(status, { error, blobId }) });
   if (!BLOB_ACTIONS[action].ready) return refuse(409, BLOB_ACTIONS[action].note);
-  const resolved = await resolveWithheldOutput(
+  const resolved = await resolveRequestOutput(
     event.params.workflowId,
     blobId,
-    event.locals.user.id
+    event.locals.user.id,
+    { includeServed }
   );
   if (!resolved.ok && resolved.signInRequired) toSignIn(event);
   if (!resolved.ok) return refuse(resolved.status, resolved.error);
@@ -109,7 +111,8 @@ export async function reviewAction(event: Event) {
 /** Set an output's rating. The page re-reads the workflow and the blob afterwards: a link the
  *  orchestrator cached for the old rating is never trusted. */
 export async function rerateAction(event: Event) {
-  const t = await target(event, 'rerate');
+  // Any output of the request, served ones too: a moderator corrects a rating either way.
+  const t = await target(event, 'rerate', { includeServed: true });
   if ('refused' in t) return t.refused;
   const level = t.form.get('nsfwLevel');
   if (!isRerateLevel(level)) return fail(400, { error: 'Pick a rating.', blobId: t.blobId });

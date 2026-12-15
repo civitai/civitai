@@ -34,7 +34,7 @@ export type GenerationRequestResult =
   | {
       kind: 'found';
       workflow: GeneratedWorkflow;
-      /** What each withheld output's blob offers a moderator, by blob id. Carries no link. */
+      /** What each output's blob offers a moderator (withheld and served), by blob id. Carries no link. */
       originals: Record<string, BlobView>;
       owner: RequestOwner | null;
       ownerId: number;
