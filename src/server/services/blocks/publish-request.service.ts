@@ -1800,10 +1800,33 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // Claim last, after every check that can refuse: an expired draft of another user is deleted
   // only for a submit that goes ahead. Touch our own draft first so a concurrent claim cannot see
   // it expired.
+  // Every path below that ends on the submitter's OWN existing draft (the reuse, a claim that
+  // finds it, a create lost to it) gives it the links of THIS manifest (`repository` / `bugs`), as
+  // a new draft would get. Best-effort: approve re-syncs them, so a failure must not cost the
+  // submit. The writes are scoped to the submitter's pre-approval draft, so a holder that is not
+  // one is never written.
+  const syncOwnDraftLinks = async () => {
+    try {
+      const { syncOnsiteDraftLinks } = await import('./onsite-draft-listing');
+      await syncOnsiteDraftLinks(dbWrite, {
+        slug,
+        manifest,
+        userId: submittedByUserId,
+        logAs: 'submit reused draft',
+      });
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[submitVersion] reused draft link sync failed (slug=${slug}); submit continues and ` +
+          `approve writes the links: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  };
   if (reuseOwnDraft) {
     const { touchDraft } = await import('./draft-listing-reservation');
     if ((await touchDraft(dbWrite, { slug, userId: submittedByUserId })) === 0)
       createDraftListing = true;
+    else await syncOwnDraftLinks();
   }
   if (createDraftListing) {
     const { claimDraftSlug, slugTakenMessage } = await import('./draft-listing-reservation');
@@ -1813,6 +1836,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       { slug, userId: submittedByUserId, pendingChecked: true }
     );
     if (claim !== 'free' && claim !== 'own') throw new Error(slugTakenMessage(slug));
+    // An own draft that appeared after the dry run said free: reused, so it takes the links.
+    if (claim === 'own') await syncOwnDraftLinks();
     if (claim === 'free') {
       try {
         const { createOnsiteDraftListing } = await import('./onsite-draft-listing');
@@ -1831,6 +1856,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
             select: { userId: true },
           });
           if (holder?.userId !== submittedByUserId) throw new Error(slugTakenMessage(slug));
+          // The create was lost to the submitter's own listing: reused, so it takes the links.
+          await syncOwnDraftLinks();
         } else {
           // eslint-disable-next-line no-console
           console.warn(
@@ -8589,9 +8616,9 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
   // divergence, and it is the obvious follow-up.
   //
   // ⚠ ALSO KNOWN: a reused draft keeps the scalars minted from the REJECTED manifest until the
-  // re-submit is approved. `submitVersion`'s reuse branch writes nothing, so if name/tagline/
-  // description/category/contentRating changed between the two submits, `/apps/mine` shows the
-  // old copy for the re-review window. Bounded and cosmetic — `approveRequest`'s draft→approved
+  // re-submit is approved. `submitVersion`'s reuse branch re-syncs only the LINKS (`repository` /
+  // `bugs`, via `syncOnsiteDraftLinks`), so if name/tagline/description/category/contentRating
+  // changed between the two submits, `/apps/mine` shows the old copy for the re-review window. Bounded and cosmetic — `approveRequest`'s draft→approved
   // transition re-syncs every manifest-governed scalar and re-floors the rating, so the
   // APPROVED card is correct, and the asset-attach path does not gate on the listing's
   // `contentRating`, so a stale rating is NOT an NSFW-gate bypass.
