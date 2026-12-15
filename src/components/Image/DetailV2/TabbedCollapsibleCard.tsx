@@ -22,7 +22,7 @@ export type CardTab = {
  * nothing when every tab is hidden. The chosen tab is remembered per section (shared across images,
  * like the fold); a remembered tab that is hidden on this image falls back to `defaultTab`, then to
  * the first shown tab that may open unasked. With none, no panel is open until a click. Only the
- * active tab's content mounts.
+ * active tab's content mounts, unless a tab sets `keepMounted`.
  */
 export function TabbedCollapsibleCard({
   title,
