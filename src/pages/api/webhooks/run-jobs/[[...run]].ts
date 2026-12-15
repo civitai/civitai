@@ -198,6 +198,7 @@ import { searchIndexQueueDrainJob } from '~/server/jobs/search-index-queue-drain
 import { comFaceRecheckJob } from '~/server/jobs/com-face-recheck';
 import { comFaceIntentDisputesJob } from '~/server/jobs/com-face-intent-disputes';
 import { searchIndexJobs } from '~/server/jobs/search-index-sync';
+import { syncSongPlaysJob } from '~/server/jobs/sync-song-plays';
 import { searchIndexUserCleanupJob } from '~/server/jobs/search-index-user-cleanup';
 import { sendCollectionNotifications } from '~/server/jobs/send-collection-notifications';
 import { sendNotificationsJob } from '~/server/jobs/send-notifications';
@@ -297,6 +298,7 @@ export const jobs: Job[] = [
   ...metricJobs,
   updateModelImageCountsJob,
   ...searchIndexJobs,
+  syncSongPlaysJob,
   searchIndexUserCleanupJob,
   searchIndexCleanupJob,
   searchIndexQueueDrainJob,

@@ -76,17 +76,20 @@ export function ImagesCard({
   data,
   height,
   width,
+  priority,
 }: {
   data: ImagesInfiniteModel;
   height: number;
   width?: number;
+  /** In the feed's first row: its image loads at once rather than lazily. See `EdgeMedia`. */
+  priority?: boolean;
 }) {
   const features = useFeatureFlags();
   if (features.music && data.type === MediaType.audio)
     return <SongCard data={data} height={height} />;
   return (
     <HatTurfCardProvider>
-      <ImagesCardContent data={data} height={height} width={width} />
+      <ImagesCardContent data={data} height={height} width={width} priority={priority} />
     </HatTurfCardProvider>
   );
 }
@@ -95,10 +98,12 @@ function ImagesCardContent({
   data,
   height,
   width,
+  priority,
 }: {
   data: ImagesInfiniteModel;
   height: number;
   width?: number;
+  priority?: boolean;
 }) {
   const { getImages, ...contextProps } = useImagesContext();
   const features = useFeatureFlags();
@@ -207,6 +212,7 @@ function ImagesCardContent({
                       placeholder="empty"
                       contain
                       loading="lazy"
+                      priority={priority}
                       imageId={image.id}
                       onError={onCdnError}
                       mediaRef={mediaRef}

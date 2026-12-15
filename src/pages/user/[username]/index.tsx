@@ -92,6 +92,8 @@ function ProfileOverview() {
           ).filter(
             (section) =>
               section.enabled &&
+              // The sidebar draws it.
+              section.key !== 'holiday' &&
               (profileRedesign || section.key !== 'recent') &&
               (music || section.key !== 'music')
           ),

@@ -11,6 +11,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
 )
 
@@ -136,6 +137,51 @@ func TestServeModelGetAllOnKeepsTheGates(t *testing.T) {
 	}
 	if got := w.Header().Values("Vary"); len(got) != 1 || got[0] != "trpc-accept, accept" {
 		t.Fatalf("served model.getAll Vary = %q, want [\"trpc-accept, accept\"]", got)
+	}
+}
+
+// FEED_GO_PREVIEW_ORIGIN_SUFFIXES: a PR preview forwards model.getAll, with its own Origin (else
+// Referer) and the caller's session cookie, to a shared feed-go. Unset, the per-PR host is off the
+// allow-list: a cookie caller (TRPCAnswerMalformed) and one with no credential (TRPCAnswerOrigin) get
+// the app's origin 401, and nothing is computed. Set to `.civitaic.com`, the same requests are computed
+// and served, as from an exact allow-listed host.
+func TestServeModelGetAllPreviewOriginSuffix(t *testing.T) {
+	const preview = "https://pr-123.civitaic.com"
+	const originBody = `{"error":{"json":{"message":"Please use the public API instead: https://developer.civitai.com/","code":-32001,` +
+		`"data":{"code":"UNAUTHORIZED","httpStatus":401,"path":"model.getAll"}}}}`
+	for _, c := range []struct {
+		name, header, value string
+		cookie              bool
+	}{
+		{"a session cookie", "Origin", preview, true},
+		{"no credential", "Origin", preview, false},
+		{"a session cookie, by Referer", "Referer", preview + "/models", true},
+	} {
+		for _, suffixes := range [][]string{nil, {".civitaic.com"}} {
+			reg := prometheus.NewRegistry()
+			s, proxied, computes := serveModelsServer(reg, true, nil)
+			s.TRPCAnswerMalformed, s.TRPCAnswerOrigin = true, true
+			s.PreviewOriginSuffixes = suffixes
+			r := modelsServeRequest("")
+			r.Header.Set(c.header, c.value)
+			if c.cookie {
+				r.Header.Set("Cookie", auth.SessionCookieBase+"=x")
+			}
+			w := httptest.NewRecorder()
+			s.ServeModelGetAllHTTP(w, r)
+			if suffixes == nil {
+				if w.Code != http.StatusUnauthorized || w.Body.String() != originBody || *proxied != 0 || *computes != 0 {
+					t.Errorf("%s, unset: code=%d body=%s proxied=%d computes=%d, want the origin 401, not proxied or computed",
+						c.name, w.Code, w.Body.String(), *proxied, *computes)
+				}
+				continue
+			}
+			if w.Code != http.StatusOK || *proxied != 0 || *computes != 1 || modelsServeCount(t, reg, "served") != 1 ||
+				modelsFallbacks(t, reg, "origin") != 0 {
+				t.Errorf("%s, .civitaic.com: code=%d proxied=%d computes=%d served=%v origin=%v, want 200, 0, 1, 1, 0",
+					c.name, w.Code, *proxied, *computes, modelsServeCount(t, reg, "served"), modelsFallbacks(t, reg, "origin"))
+			}
+		}
 	}
 }
 

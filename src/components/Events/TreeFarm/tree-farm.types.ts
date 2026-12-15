@@ -48,7 +48,10 @@ export type TreeFarmMyOrnament = {
   shape: string | null;
   color: string | null;
   tier: string | null;
+  /** Recharging: hung, and its readyAt is still ahead. */
   hungToday: boolean;
+  /** When a recharging ornament can hang again; null when ready. */
+  readyAt: Date | null;
 };
 
 /** Civchan's state for the viewer; null while her UI flag is off for them, unless they have her on. */
@@ -65,7 +68,8 @@ export type TreeFarmMine = {
   starterCosmeticId: number | null;
   ornaments: TreeFarmMyOrnament[];
   readyToday: number;
-  nextResetAt: Date;
+  /** The soonest a recharging ornament is ready; null when none is recharging. */
+  nextReadyAt: Date | null;
   autoHang?: TreeFarmAutoHang | null;
 };
 

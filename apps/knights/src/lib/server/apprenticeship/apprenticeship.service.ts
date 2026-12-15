@@ -195,7 +195,10 @@ async function ratingOptions(db: Executor): Promise<{ prompt: string; options: Q
   return { prompt: question.prompt, options: question.options as QuestionOption[] };
 }
 
-/** `core` and `harvested` are the trials pool split by source; `skill` is the mod-confirmed skill-check pool. */
+/**
+ * `core` is the curated trials set; `harvested` is every other trials reference plus the promoted agreement hidden checks
+ * Knights answer reliably (`APPRENTICE.agreementMin*`); `skill` is the mod-confirmed skill-check pool.
+ */
 type RatingSource = 'core' | 'harvested' | 'skill';
 
 async function nextRating(
@@ -206,12 +209,31 @@ async function nextRating(
 ): Promise<NextItem | null> {
   const [row, question] = await Promise.all([
     readWithoutJit(db, (trx) =>
-      servableReferences(trx, [
-        from === 'skill' ? REFERENCE_POOL.skillCheck : REFERENCE_POOL.trials,
-      ])
+      servableReferences(
+        trx,
+        from === 'skill'
+          ? [REFERENCE_POOL.skillCheck]
+          : from === 'core'
+          ? [REFERENCE_POOL.trials]
+          : [REFERENCE_POOL.trials, REFERENCE_POOL.hiddenCheck]
+      )
         .where('r.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
-        .$if(from !== 'skill', (qb) =>
-          qb.where('r.source', from === 'core' ? '=' : '<>', REFERENCE_SOURCE.core)
+        .$if(from === 'core', (qb) => qb.where('r.source', '=', REFERENCE_SOURCE.core))
+        .$if(from === 'harvested', (qb) =>
+          qb.where((eb) =>
+            eb.or([
+              eb.and([
+                eb('r.pool', '=', REFERENCE_POOL.trials),
+                eb('r.source', '<>', REFERENCE_SOURCE.core),
+              ]),
+              eb.and([
+                eb('r.pool', '=', REFERENCE_POOL.hiddenCheck),
+                eb('r.source', '=', REFERENCE_SOURCE.agreement),
+                eb('r.answers', '>=', APPRENTICE.agreementMinAnswers),
+                sql<SqlBool>`"r"."answers" - "r"."failures" >= ${APPRENTICE.agreementMinAccuracy}::numeric * "r"."answers"`,
+              ]),
+            ])
+          )
         )
         .where(
           seenBy(playerId, 'referenceId', {
@@ -515,6 +537,8 @@ export async function answerApprentice(
       })
       .execute();
     if (kind === 'rating') {
+      // A hidden check's counters are the Knights' graded answers: they retire it and gate it for Acolytes, so a learner's
+      // misses stay out of them.
       await trx
         .updateTable('KnightsReferenceImage')
         .set({
@@ -522,6 +546,7 @@ export async function answerApprentice(
           failures: correct ? sql`"failures"` : sql`"failures" + 1`,
         })
         .where('id', '=', referenceId)
+        .where('pool', '!=', REFERENCE_POOL.hiddenCheck)
         .execute();
     }
 

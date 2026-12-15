@@ -214,7 +214,8 @@ export function ArticleContextMenu({ article, ...props }: Props) {
             </Menu.Item>
             {showUnpublish && (
               <>
-                {!isModerator && (
+                {/* A moderator's own article is unpublished as its owner, never as a violation. */}
+                {isOwner && (
                   <Menu.Item
                     color="yellow"
                     leftSection={
@@ -235,7 +236,7 @@ export function ArticleContextMenu({ article, ...props }: Props) {
                     Unpublish
                   </Menu.Item>
                 )}
-                {isModerator && (
+                {isModerator && !isOwner && (
                   <Menu.Item
                     color="yellow"
                     leftSection={<IconBan size={14} stroke={1.5} />}

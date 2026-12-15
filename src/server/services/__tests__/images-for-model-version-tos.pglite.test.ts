@@ -189,4 +189,18 @@ describe('getImagesForModelVersion pending: images held for review', () => {
   it('shows the owner on a scoped key or app token neither of their own held images', async () => {
     expect(await pendingIds({ id: OWNER }, {})).toEqual([CLEAN]);
   });
+
+  // ownerMediaAllowed: a Blocked scan with no block reason withholds the owner's media, which the
+  // owner's skip of the reviewed condition would otherwise let through; an exempt reason keeps it.
+  it("leaves out the owner's own image with a Blocked scan and no block reason", async () => {
+    const SCAN_BLOCKED = 4;
+    const EXEMPT_HOLD = 5;
+    await db.query(
+      `INSERT INTO "Image" (id, "userId", "postId", index, "nsfwLevel", ingestion, "blockedFor") VALUES
+         ($1, $3, $4, 3, $5, 'Blocked', NULL), ($2, $3, $4, 4, $5, 'Blocked', 'AiNotVerified')`,
+      [SCAN_BLOCKED, EXEMPT_HOLD, OWNER, POST, PG]
+    );
+
+    expect(await pendingIds({ id: OWNER }, {})).toEqual([CLEAN, EXEMPT_HOLD]);
+  });
 });

@@ -189,10 +189,8 @@ func (s *Server) keyScopeViewer(ctx context.Context, r *http.Request, endpoint s
 		return nil, false, err
 	}
 	if k.User.IsModerator {
-		// withModeratorRightsFor: a moderator on any key but a full-scope personal one reads as its user
-		// without moderator rights (the flags and the domain cap read that user too). Its one exception,
-		// the internal system account (constants.system.user.id, -1), never reaches this: decidePrincipal
-		// refuses a key whose userId is not positive (`bearer-key-cache-shape`).
+		// withTrpcModeratorView: a moderator on any key but a full-scope personal one reads as its user
+		// without moderator rights (the flags and the domain cap read that user too).
 		u := *k.User
 		u.IsModerator = false
 		return &u, true, nil

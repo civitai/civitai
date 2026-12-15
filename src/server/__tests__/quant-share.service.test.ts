@@ -9,6 +9,7 @@ import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import type * as EnvOther from '~/env/other';
 import type * as FliptClient from '~/server/flipt/client';
 import { encodeOwnedToken } from '~/server/orchestrator/orchestrator-token-identity';
+import { resetFeatureFlagsStateVersionCacheForTests } from '~/server/services/feature-flags.service';
 import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 import { createLuaRedis } from '~/server/utils/__tests__/redis-lua-harness';
 import type { SessionUser } from '~/types/session';
@@ -18,7 +19,8 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 const { flagOn, shareFlagOn, unreachable, limitsOn, downloadVersions, workflows } = vi.hoisted(
   () => ({
     flagOn: vi.fn<(userId: string) => boolean | undefined>(),
-    shareFlagOn: vi.fn<(userId: string) => boolean | undefined>(),
+    shareFlagOn: vi.fn<(userId: string, context: Record<string, string>) => boolean | undefined>(),
+
     unreachable: { value: false },
     /** Usage limits are skipped under NODE_ENV=test; the cap cases turn them back on. */
     limitsOn: { value: false },
@@ -62,13 +64,14 @@ vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   ensureFliptInitialized: async () => undefined,
-  isFliptSync: (flag: string, entityId: string) =>
+  isFliptSync: (flag: string, entityId: string, context: Record<string, string> = {}) =>
     flag === 'quantStudio'
       ? flagOn(entityId)
       : flag === 'quantStudioShare'
-      ? shareFlagOn(entityId)
+      ? shareFlagOn(entityId, context)
       : undefined,
 }));
+
 // The download rule's version read, answered from `downloadVersions`; every other Kysely read is empty.
 vi.mock('~/server/db/kyselyDb.lazy', async () => {
   const { pgliteKysely } = await import('~/__tests__/pglite-kysely');
@@ -95,6 +98,10 @@ import {
   shareQuant,
   sweepQuantShares,
 } from '~/server/services/quant-share.service';
+import { answerQuantize } from '~/server/services/quant-studio.service';
+import { getFileForModelVersion, mayDownloadModelVersion } from '~/server/services/file.service';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
+import { resolveActorFor } from '~/utils/resolve-attribution';
 
 const SHARER = 7;
 const UNFLAGGED = 8;
@@ -103,6 +110,7 @@ const NOT_SHARING = 10;
 const FIRST_SHARER = 11;
 const CAPPED = 12;
 const REFUNDED = 13;
+const QUANTIZER = 14;
 const MODERATOR = 50;
 const MODEL_OWNER = 999;
 const DOWNLOADABLE = 100;
@@ -250,6 +258,8 @@ beforeEach(async () => {
   // Not 'dev', which swaps every user's token for one shared token.
   setEnv({ ORCHESTRATOR_MODE: 'prod' });
   workflows.clear();
+  // The flags are cached per user for seconds; each case sets its own.
+  resetFeatureFlagsStateVersionCacheForTests();
   flagOn.mockImplementation((id) => id !== String(UNFLAGGED));
   shareFlagOn.mockImplementation((id) => id !== String(NOT_SHARING));
   unreachable.value = false;
@@ -366,6 +376,17 @@ describe('shareQuant', () => {
     expect(getWorkflow).not.toHaveBeenCalled();
   });
 
+  it("reads the moderator cohort from the stored account, not the key's withheld viewer", async () => {
+    // A moderator calling with the Studio's System key arrives with isModerator withheld.
+    shareFlagOn.mockImplementation((_id, context) => context.isModerator === 'true');
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ isModerator: true } as never);
+    quantWorkflow('wf-mod');
+
+    await expect(share('wf-mod', sessionUser(SHARER))).resolves.toMatchObject({
+      id: expect.any(Number),
+    });
+  });
+
   it('refuses a quant of a version the user may not download', async () => {
     quantWorkflow('wf-3', { versionId: GENERATION_ONLY });
 
@@ -477,6 +498,108 @@ describe('shareQuant', () => {
       });
       expect(await rows()).toHaveLength(5);
     });
+  });
+});
+
+describe('answerQuantize', () => {
+  const ask = (user: SessionUser | undefined, submit = false, versionIds = [DOWNLOADABLE]) =>
+    answerQuantize({ versionIds, user, submit, req: { headers: {} } as never });
+
+  it('answers yes per version the user may download', async () => {
+    expect(await ask(sessionUser(SHARER), false, [DOWNLOADABLE, GENERATION_ONLY])).toEqual({
+      [DOWNLOADABLE]: true,
+      [GENERATION_ONLY]: false,
+    });
+  });
+
+  it('answers no to a user Quant Studio is off for, or to nobody', async () => {
+    expect(await ask(sessionUser(UNFLAGGED))).toEqual({ [DOWNLOADABLE]: false });
+    expect(await ask(undefined)).toEqual({ [DOWNLOADABLE]: false });
+  });
+
+  describe('with usage limits on', () => {
+    beforeEach(() => {
+      limitsOn.value = true;
+      resetUsageLimitConfigCache();
+      redisMock.redis.packed.hGet.mockResolvedValue([] as never);
+      redisMock.redis.eval.mockImplementation(createLuaRedis(Date.now()).eval as never);
+    });
+
+    it('answers no to a submit once the user is at the daily cap, and reads never count', async () => {
+      const user = sessionUser(QUANTIZER);
+      for (let i = 0; i < 20; i++) expect(await ask(user)).toEqual({ [DOWNLOADABLE]: true });
+      for (let i = 0; i < 10; i++) expect(await ask(user, true)).toEqual({ [DOWNLOADABLE]: true });
+
+      expect(await ask(user, true)).toEqual({ [DOWNLOADABLE]: false });
+      expect(await ask(user)).toEqual({ [DOWNLOADABLE]: true });
+    });
+
+    it('spends nothing on a refused submit', async () => {
+      const user = sessionUser(QUANTIZER);
+      for (let i = 0; i < 10; i++) {
+        expect(await ask(user, true, [GENERATION_ONLY])).toEqual({ [GENERATION_ONLY]: false });
+      }
+      expect(await ask(user, true)).toEqual({ [DOWNLOADABLE]: true });
+    });
+  });
+});
+
+describe('a weights-locked version', () => {
+  const OWNER = sessionUser(MODEL_OWNER);
+  const MOD = sessionUser(MODERATOR, { isModerator: true });
+  const everyone = [sessionUser(SHARER), OWNER, MOD];
+  const lock = (versionId: number) =>
+    downloadVersions.set(versionId, {
+      ...versionRow(versionId, 'Download'),
+      flags: ModelVersionFlag.WeightsLocked,
+    });
+
+  beforeEach(() => lock(DOWNLOADABLE));
+
+  it('cannot be quantized by anyone, the owner and moderators included', async () => {
+    for (const user of everyone) {
+      for (const submit of [false, true])
+        expect(
+          await answerQuantize({
+            versionIds: [DOWNLOADABLE],
+            user,
+            submit,
+            req: { headers: {} } as never,
+          })
+        ).toEqual({ [DOWNLOADABLE]: false });
+      // Studio gates My quants downloads on this.
+      expect(await mayDownloadModelVersion(DOWNLOADABLE, user)).toBe(false);
+    }
+  });
+
+  it('cannot be shared by anyone, the owner and moderators included, writing nothing', async () => {
+    for (const user of everyone) {
+      quantWorkflow(`wf-${user.id}`, { ownerId: user.id });
+      await expect(share(`wf-${user.id}`, user)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+    expect(await rows()).toEqual([]);
+  });
+
+  it("stops serving a quant shared before the lock, through the download route's own gate", async () => {
+    const { id } = await seedShare({ workflowId: 'wf-dl' });
+    quantWorkflow('wf-dl');
+    for (const user of everyone) {
+      const picked = await pickQuantDownload({
+        quantId: id,
+        modelVersionId: DOWNLOADABLE,
+        gate: (args) =>
+          getFileForModelVersion({
+            ...args,
+            user,
+            attribution: { caller: 'download-route', actor: resolveActorFor(user) },
+            redCapable: false,
+          }),
+      });
+      expect(picked).toEqual({
+        fileResult: { status: 'downloads-disabled' },
+        modelVersionId: DOWNLOADABLE,
+      });
+    }
   });
 });
 

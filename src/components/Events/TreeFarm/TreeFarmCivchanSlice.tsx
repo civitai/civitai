@@ -1,8 +1,13 @@
 import { Switch, Text } from '@mantine/core';
 import clsx from 'clsx';
+import { useState } from 'react';
+import { FEATURE_NOTICES } from '~/components/Alerts/notice-registry';
+import { useFeatureNotice } from '~/components/Alerts/useFeatureNotice';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import styles from './TreeFarm.module.scss';
-import type { TreeFarmAutoHang } from './tree-farm.types';
+import { TreeFarmCivchanExplainer } from './TreeFarmCivchanExplainer';
+import { TreeFarmCivchanHangs } from './TreeFarmCivchanHangs';
+import type { TreeFarmAutoHang, TreeFarmMyOrnament } from './tree-farm.types';
 import { TREE_FARM_ART } from './tree-farm.types';
 
 type CivchanState = 'offMany' | 'offMember' | 'on' | 'ineligible';
@@ -24,6 +29,9 @@ export function civchanHangTotal(a: TreeFarmAutoHang) {
   return Math.max(a.hungByCivchanToday, a.ornaments - a.optedOut.length);
 }
 
+const hungLine = (a: TreeFarmAutoHang) =>
+  `I hung ${a.hungByCivchanToday} of your ${civchanHangTotal(a)} today.`;
+
 const LINES: Record<CivchanState, string> = {
   offMany: "Hey, you've got a lot of ornaments. Would you like me to help you hang them?",
   offMember: 'Want me to hang your ornaments for you each day?',
@@ -34,15 +42,31 @@ const LINES: Record<CivchanState, string> = {
 /** The strip under "Your ornaments" where Civchan offers to hang. */
 export function TreeFarmCivchanSlice({
   autoHang,
+  ornaments,
   pending,
   onChange,
 }: {
   autoHang: TreeFarmAutoHang;
+  /** The viewer's ornaments, for the art in the list of where she hung them. */
+  ornaments: TreeFarmMyOrnament[];
   pending: boolean;
-  onChange: (on: boolean) => void;
+  /** `onSaved` runs once the server has accepted the change. */
+  onChange: (on: boolean, onSaved?: () => void) => void;
 }) {
+  const explainer = useFeatureNotice(FEATURE_NOTICES.civchanExplainer);
+  const [explaining, setExplaining] = useState(false);
   const state = civchanState(autoHang);
   if (!state) return null;
+  // Opens only after the server accepts, so a refused turn-on doesn't use up the explainer.
+  const change = (on: boolean) =>
+    onChange(
+      on,
+      on && explainer.hasSettings && !explainer.isDismissed ? () => setExplaining(true) : undefined
+    );
+  const closeExplainer = () => {
+    setExplaining(false);
+    explainer.dismiss();
+  };
   return (
     <div
       data-testid="civchan-slice"
@@ -61,23 +85,31 @@ export function TreeFarmCivchanSlice({
           <Text size="sm" fw={600}>
             {LINES[state]}
           </Text>
-          {state === 'on' && (
-            <Text size="xs" className="text-white/70" data-testid="civchan-hung-today">
-              I hung {autoHang.hungByCivchanToday} of your {civchanHangTotal(autoHang)} today.
-            </Text>
-          )}
+          {state === 'on' &&
+            (autoHang.hungByCivchanToday > 0 ? (
+              <TreeFarmCivchanHangs
+                label={hungLine(autoHang)}
+                total={autoHang.hungByCivchanToday}
+                ornaments={ornaments}
+              />
+            ) : (
+              <Text size="xs" className="text-white/70" data-testid="civchan-hung-today">
+                {hungLine(autoHang)}
+              </Text>
+            ))}
         </div>
         <Switch
           aria-label="Civchan hangs my ornaments"
           checked={autoHang.on}
           disabled={pending}
-          onChange={(e) => onChange(e.currentTarget.checked)}
+          onChange={(e) => change(e.currentTarget.checked)}
           color="pink"
           size="lg"
           onLabel="On"
           offLabel="Off"
         />
       </div>
+      <TreeFarmCivchanExplainer opened={explaining} onClose={closeExplainer} />
     </div>
   );
 }

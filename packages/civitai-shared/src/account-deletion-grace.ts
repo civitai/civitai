@@ -2,8 +2,7 @@ import { NsfwLevel } from './browsing-levels';
 
 /**
  * Account-deletion grace: the breadcrumbs a grace block writes on an image, and what a moderator's lift
- * does while the owner is deleted. The main app and the moderator app each write the SQL; both read
- * these values, so the rule cannot drift between them.
+ * does while the owner is deleted. The lift's SQL is in `owner-deleted-lift.ts`.
  */
 
 /** The image's ingestion before the grace block, which an account restore puts back. */

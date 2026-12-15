@@ -94,6 +94,7 @@ import { isFeedCursor } from '~/server/common/feed-cursor';
 import { CacheTTL } from '~/server/common/constants';
 import {
   FOLLOWED_TREE_TOP_UP_CALLS,
+  feedFollowList,
   followedFeedTreeExclusion,
   followsOfficial,
 } from '~/server/events/tree-farm/followed-feed';
@@ -102,7 +103,9 @@ import {
   hasBlockMarkerSql,
   imageNotRestrictedSql,
   imageRestrictedSql,
+  imageHasMetaSql,
   imageReviewedSql,
+  ownerTabImageSql,
   isMinorMatureImage,
   keepPermanentScanFailureSql,
   notHeldForReviewSql,
@@ -273,6 +276,7 @@ import type {
   ImageReferenceInput,
   ImageSchema,
   IngestImageInput,
+  QueuedImageInput,
   RemoveImageResourceSchema,
   ReportCsamImagesInput,
   SetVideoThumbnailInput,
@@ -459,7 +463,6 @@ import {
   keptHidePrior,
   keptHideStands,
   notModeratorAsk,
-  releaseModeratorPendingDeletes,
 } from '@civitai/db-queries/pending-deletes';
 import { childSafetyImageFinding } from '@civitai/db-queries/child-safety-case';
 import { openReportStatusesSql } from '~/server/services/held-review.service';
@@ -469,6 +472,10 @@ import { readWithoutJit, servableImageContent } from '@civitai/db/knights';
 import { KNIGHTS_NSFW_LEVEL_QUESTION, NO_CONSENSUS_RERATE_REASON } from '@civitai/shared/new-order';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { kyselyOver } from '~/server/db/prisma-kysely';
+import {
+  dropBlockedImageDeleteQueue as dropBlockedImageDeleteQueueOn,
+  restartBlockedImageDeleteClock as restartBlockedImageDeleteClockOn,
+} from '@civitai/db-queries/blocked-image-queue';
 import { fromPrismaSql, isPgInt4 } from '~/server/db/prisma-sql-kysely';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { revertRestrictedReviewLifts } from '~/server/services/knights/restricted-review';
@@ -2373,41 +2380,11 @@ export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] 
   `;
 }
 
-/**
- * Clears a pending blocked-image purge. `create_job_queue_record` is ON CONFLICT DO NOTHING and
- * `remove-blocked-images` counts its retention window from the queue row's `createdAt`, so a row
- * left behind by an unblock makes a later re-block inherit the *original* block's clock — the
- * image can then be deleted with no retention at all. Call this from anything that takes an image
- * out of `Blocked` or clears its `blockedFor`. A lift also releases the moderator's pending delete
- * its child-safety case kept.
- */
-export async function dropBlockedImageDeleteQueue(ids: number[]) {
-  if (!ids.length) return;
-  // ANY over an array rather than IN over a join: callers pass unbounded id lists, and one
-  // bind parameter can't hit Postgres' 65535 parameter ceiling.
-  await dbWrite.$executeRaw`
-    DELETE FROM "JobQueue"
-    WHERE type = ${JobQueueType.BlockedImageDelete}::"JobQueueType"
-      AND "entityType" = ${EntityType.Image}::"EntityType"
-      AND "entityId" = ANY(${ids})
-  `;
-  await releaseModeratorPendingDeletes(kyselyOver(dbWrite), ids);
-}
+export const dropBlockedImageDeleteQueue = (ids: number[]) =>
+  dropBlockedImageDeleteQueueOn(kyselyOver(dbWrite), ids);
 
-/**
- * Re-queues images that stay blocked with the clock starting now, as a fresh block would: a lift kept
- * blocked while the owner is deleted must not inherit the original block's time. One statement, so a
- * failure cannot leave the image with no queue row. Twin: apps/moderator/src/lib/server/blocked-image-queue.ts.
- */
-export async function restartBlockedImageDeleteClock(ids: number[]) {
-  if (!ids.length) return;
-  await dbWrite.$executeRaw`
-    INSERT INTO "JobQueue" ("entityId", "entityType", type)
-    SELECT id, ${BLOCKED_IMAGE_DELETE_QUEUE.entityType}::"EntityType", ${BLOCKED_IMAGE_DELETE_QUEUE.type}::"JobQueueType"
-    FROM unnest(${ids}::int[]) AS id
-    ON CONFLICT ("entityType", "entityId", type) DO UPDATE SET "createdAt" = now()
-  `;
-}
+export const restartBlockedImageDeleteClock = (ids: number[]) =>
+  restartBlockedImageDeleteClockOn(kyselyOver(dbWrite), ids);
 
 export const updateImageReportStatusByReason = ({
   id,
@@ -2799,7 +2776,7 @@ export function enqueueImageIngestion({
   userId,
   lowPriority,
 }: {
-  images: IngestImageInput[];
+  images: QueuedImageInput[];
   name: string;
   userId?: number;
   lowPriority?: boolean;
@@ -3162,6 +3139,11 @@ const getAllImagesUncaptured = async (
      * ownership or MANAGE permission in the query.
      */
     reviewCollectionId?: number;
+    /**
+     * The owner's own media tab (`isOwnMediaTabRead`): their held, `acceptableMinor`, unrated and
+     * still-scanning images show. Server-set only, and lifts nothing without the owner's view.
+     */
+    ownerSeesHeld?: boolean;
   }
 ) => {
   // Fail loud rather than serve unfiltered. This path has no way to express a
@@ -3420,11 +3402,7 @@ const getAllImagesUncaptured = async (
   if (songsHidden) AND.push(songsHidden);
 
   // [x]
-  if (include.includes('meta')) {
-    AND.push(
-      Prisma.sql`NOT (i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" = TRUE)`
-    );
-  }
+  if (include.includes('meta')) AND.push(imageHasMetaSql());
 
   // [x]
   if (fromPlatform) {
@@ -3892,6 +3870,11 @@ const getAllImagesUncaptured = async (
     } else if (ownerId) {
       AND.push(pendingViewerImageSql({ userId: ownerId, browsingLevel, reviewCollectionId }));
     }
+  } else if (input.ownerSeesHeld && ownerId && !collectionId && !requiringMeta) {
+    isPersonalized = true; // the owner's own held images
+    AND.push(ownerTabImageSql(ownerId, browsingLevel));
+    // The feed applies `withMeta`; this read is the owner's tab in its place. Other callers never had it.
+    if (input.withMeta) AND.push(imageHasMetaSql());
   } else {
     AND.push(Prisma.sql`i."needsReview" IS NULL`);
     if (!collectionId) AND.push(Prisma.sql`i."acceptableMinor" = FALSE`);
@@ -4371,7 +4354,9 @@ async function serveImagesFromFeedService(
   const started = Date.now();
   const { currentUserId } = searchInput;
   const [followedUserIds, newCreatorUserIds, hub] = await Promise.all([
-    searchInput.followed && currentUserId ? getUserFollows(currentUserId) : undefined,
+    searchInput.followed && currentUserId
+      ? getUserFollows(currentUserId).then((follows) => feedFollowList(follows))
+      : undefined,
     searchInput.newCreators
       ? getNewCreatorUserIds({
           entity: 'images',
@@ -4804,8 +4789,8 @@ const shapeCachedMetricHash = (
     commentCount: count(hash.commentCount),
     Collection: count(hash.Collection),
     tippedAmount: count(hash.tippedAmount),
-    // Absent (not 0) when the hash was cached before `Play` was read; a `notFound` hash is a known 0.
-    Play: hash.Play === undefined && hash.notFound === undefined ? undefined : count(hash.Play),
+    // The populate writes only metrics above zero, so a hash without `Play` is 0 plays.
+    Play: count(hash.Play),
   });
 };
 
@@ -5756,7 +5741,7 @@ export function imagesForModelVersionStatement({
   if (excludePoi) imageWhere.push(Prisma.sql`i.poi IS NOT TRUE`);
   if (excludeMinor) imageWhere.push(Prisma.sql`i.minor IS NOT TRUE`);
   // With no user (the shared imagesForModelVersionsCache), this drops every blocked image.
-  imageWhere.push(...imageBlockedForConditions({ userId, isModerator }));
+  imageWhere.push(...blockedMediaListConditions({ userId, isModerator }));
 
   if (browsingLevel) browsingLevel = onlySelectableLevels(browsingLevel);
   if (pending && (isModerator || userId) && browsingLevel) {
@@ -8647,7 +8632,7 @@ async function authorizeImagesAction({
  */
 export async function requeueUnverifiedImages(ids: number[]) {
   if (!ids.length) return [];
-  return dbWrite.$queryRaw<IngestImageInput[]>`
+  return dbWrite.$queryRaw<QueuedImageInput[]>`
     UPDATE "Image" i SET ingestion = 'Pending'::"ImageIngestionStatus", "blockedFor" = NULL
     WHERE i.id IN (${Prisma.join(ids)})
       AND i."blockedFor" = ${BlockedReason.AiNotVerified}

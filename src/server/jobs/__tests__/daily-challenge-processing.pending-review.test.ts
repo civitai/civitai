@@ -7,15 +7,23 @@ import type * as DailyChallengeUtils from '~/server/games/daily-challenge/daily-
 import type * as GenerativeContent from '~/server/games/daily-challenge/generative-content';
 import type * as Flipt from '~/server/flipt/client';
 import { ChallengeSource } from '~/shared/utils/prisma/enums';
-import '~/__tests__/mocks/logging.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
-const { mockGenerateReview, mockWriteJudgeComment, mockGetActiveChallenges, mockSaveReviewState } =
-  vi.hoisted(() => ({
-    mockSaveReviewState: vi.fn(),
-    mockGenerateReview: vi.fn(),
-    mockWriteJudgeComment: vi.fn(),
-    mockGetActiveChallenges: vi.fn(),
-  }));
+const {
+  mockGenerateReview,
+  mockWriteJudgeComment,
+  mockGetActiveChallenges,
+  mockSaveReviewState,
+  mockRecordEntry,
+  mockToggleReaction,
+} = vi.hoisted(() => ({
+  mockSaveReviewState: vi.fn(),
+  mockGenerateReview: vi.fn(),
+  mockWriteJudgeComment: vi.fn(),
+  mockGetActiveChallenges: vi.fn(),
+  mockRecordEntry: vi.fn(),
+  mockToggleReaction: vi.fn(),
+}));
 
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof Flipt>()),
@@ -23,7 +31,9 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 }));
 vi.mock('~/server/games/daily-challenge/challenge-engine-registry', async (importOriginal) => ({
   ...(await importOriginal<typeof EngineRegistry>()),
-  resolveJudgingEngine: vi.fn().mockResolvedValue({ key: 'absolute', recordEntry: vi.fn() }),
+  resolveJudgingEngine: vi
+    .fn()
+    .mockResolvedValue({ key: 'absolute', recordEntry: mockRecordEntry }),
 }));
 vi.mock('~/server/games/daily-challenge/daily-challenge.utils', async (importOriginal) => ({
   ...(await importOriginal<typeof DailyChallengeUtils>()),
@@ -57,7 +67,7 @@ vi.mock('~/server/services/commentv3/comment-write.service', () => ({
   writeJudgeComment: mockWriteJudgeComment,
 }));
 vi.mock('~/server/services/reaction.service', () => ({
-  toggleReaction: vi.fn().mockResolvedValue('created'),
+  toggleReaction: mockToggleReaction,
 }));
 vi.mock('~/server/services/notification.service', () => ({
   createNotification: vi.fn().mockResolvedValue(undefined),
@@ -67,6 +77,9 @@ vi.mock('~/server/events', () => ({
 }));
 vi.mock('~/utils/logging', () => ({ createLogger: vi.fn(() => vi.fn()) }));
 
+const actual = await vi.importActual<typeof GenerativeContent>(
+  '~/server/games/daily-challenge/generative-content'
+);
 const {
   reviewEntries,
   settlePendingReview,
@@ -79,6 +92,8 @@ const entry = (imageId: number) => ({
   userId: imageId * 10,
   username: `user${imageId}`,
   url: `uuid-${imageId}`,
+  width: 1024,
+  height: 1024,
   nsfwLevel: 1,
 });
 const review = { score: { theme: 8 }, summary: 's', comment: 'nice', reaction: 'Like' };
@@ -151,6 +166,7 @@ function metadataWrite() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockWriteJudgeComment.mockResolvedValue(undefined);
+  mockToggleReaction.mockResolvedValue('created');
 });
 
 describe('reviewEntries — owed reviews', () => {
@@ -218,6 +234,114 @@ describe('reviewEntries — owed reviews', () => {
     await reviewEntries();
 
     expect(metadataWrite()).toEqual({ resolved: [], retry: { '1': 2, '2': 0 } });
+  });
+});
+
+describe('reviewEntries — an entrant who blocked the judge', () => {
+  const dropped = () =>
+    loggingMock.logToAxiom.mock.calls.filter(
+      ([event]) => (event as { name?: string }).name === 'daily-challenge-review-dropped'
+    );
+
+  // That a block yields 'blocked' rather than a throw is pinned in judge-comment.test.ts; this pins
+  // what the job does with it.
+  it('treats a blocked comment as a finished review: scored, placed, no reaction', async () => {
+    tick({ pendingReview: { '7': MAX_PENDING_REVIEW_ATTEMPTS - 1 }, pending: [entry(7)] });
+    mockGenerateReview.mockResolvedValue(review);
+    mockWriteJudgeComment.mockResolvedValue('blocked');
+
+    await reviewEntries();
+
+    expect(mockGenerateReview).toHaveBeenCalledTimes(1);
+    const scored = vi
+      .mocked(dbMock.dbWrite.$executeRaw)
+      .mock.calls.filter(([strings]) => (strings as string[]).join('?').includes('note = '));
+    expect(scored).toHaveLength(1);
+    expect(mockToggleReaction).not.toHaveBeenCalled();
+    expect(mockRecordEntry).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ imageId: 7 })
+    );
+    expect(metadataWrite()).toEqual({ resolved: ['7'], retry: {} });
+    expect(dropped()).toEqual([]);
+  });
+
+  // Control for the case above: only the block is a success, every other comment failure retries.
+  it('still retries, then drops, a review whose comment failed for another reason', async () => {
+    tick({
+      pendingReview: { '7': MAX_PENDING_REVIEW_ATTEMPTS - 1 },
+      sampled: [entry(8)],
+      pending: [entry(7)],
+    });
+    mockGenerateReview.mockResolvedValue(review);
+    mockWriteJudgeComment.mockImplementation(async ({ imageId }: { imageId: number }) => {
+      if (imageId === 7) throw new Error('comment write failed');
+    });
+
+    await reviewEntries();
+
+    expect(mockRecordEntry).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ imageId: 7 })
+    );
+    expect(dropped()).toHaveLength(1);
+    expect(dropped()[0][0]).toEqual(expect.objectContaining({ imageIds: [7] }));
+  });
+});
+
+describe('reviewEntries — the image each model is sent, and who scored', () => {
+  const { DEFAULT_REVIEW_MODEL, REVIEW_FALLBACK_MODEL } = actual;
+  const scoredBy = () =>
+    loggingMock.logToAxiom.mock.calls
+      .map(([event]) => event as { type?: string })
+      .filter((event) => event.type === 'daily-challenge-review-model');
+  const sent = () =>
+    mockGenerateReview.mock.calls.map(([input]) => [input.model, input.imageUrl as string]);
+
+  it('sends the hosted model a smaller square image and its fallback 1200, and logs the fallback', async () => {
+    tick({ sampled: [entry(7)] });
+    mockGenerateReview.mockImplementation(async ({ model }: { model?: string }) => {
+      if (!model) throw new Error('hosted model failed');
+      return { ...review, model };
+    });
+
+    await reviewEntries();
+
+    expect(sent()).toEqual([
+      [undefined, expect.stringContaining('/width=800/')],
+      [REVIEW_FALLBACK_MODEL, expect.stringContaining('/width=1200/')],
+    ]);
+    expect(scoredBy()).toEqual([
+      expect.objectContaining({
+        challengeId: 1,
+        imageId: 7,
+        model: REVIEW_FALLBACK_MODEL,
+        payload: { width: 1200 },
+      }),
+    ]);
+  });
+
+  it('logs the hosted model when it scored', async () => {
+    tick({ sampled: [entry(7)] });
+    mockGenerateReview.mockResolvedValue({ ...review, model: DEFAULT_REVIEW_MODEL });
+
+    await reviewEntries();
+
+    expect(sent()).toEqual([[undefined, expect.stringContaining('/width=800/')]]);
+    expect(scoredBy()).toEqual([
+      expect.objectContaining({ imageId: 7, model: DEFAULT_REVIEW_MODEL, payload: { width: 800 } }),
+    ]);
+  });
+
+  it('logs the smaller width a tall image was sent', async () => {
+    tick({ sampled: [{ ...entry(7), width: 832, height: 1216 }] });
+    mockGenerateReview.mockResolvedValue({ ...review, model: DEFAULT_REVIEW_MODEL });
+
+    await reviewEntries();
+
+    expect(scoredBy()).toEqual([
+      expect.objectContaining({ imageId: 7, model: DEFAULT_REVIEW_MODEL, payload: { width: 512 } }),
+    ]);
   });
 });
 

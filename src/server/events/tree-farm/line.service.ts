@@ -110,6 +110,19 @@ export async function treeImagePasses(imageId: number) {
   return !!image;
 }
 
+/** treeImagePasses over many images in one read: the ids among `imageIds` that pass. */
+export async function treeImagesPassing(imageIds: number[]) {
+  if (!imageIds.length) return new Set<number>();
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { post: _post, ...gate } = publishedPlacementImageWhere();
+  // primary: as treeImagePasses.
+  const images = await dbWrite.image.findMany({
+    where: { id: { in: imageIds }, nsfwLevel: 1, ...gate },
+    select: { id: true },
+  });
+  return new Set(images.map((i) => i.id));
+}
+
 /**
  * CivitaiOfficial as the post services expect a signed-in author. No helper builds a session for a
  * system account; the post services read `id` (and `isModerator`) from it.
@@ -730,7 +743,7 @@ export async function refreshLineCache({
     );
 }
 
-async function liveLineTopic() {
+export async function liveLineTopic() {
   try {
     return treeFarmLineTopic(EVENT, await lineTopicId());
   } catch {

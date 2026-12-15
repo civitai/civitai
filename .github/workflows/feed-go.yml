@@ -66,7 +66,10 @@ on:
       - 'src/shared/utils/block-provenance-metadata.ts'
       - 'packages/civitai-shared/src/feedback-capture.ts'
       - 'packages/civitai-shared/src/account-deletion-grace.ts'
+      - 'packages/civitai-shared/src/owner-media.ts'
       - 'packages/civitai-flipt/src/context.ts'
+      # The metric types internal/hydrate/imagemetrics.go mirrors (TestImageMetricTypesMatchNode).
+      - 'event-engine-common'
       - '.github/workflows/feed-go.yml'
   push:
     branches: [main]
@@ -92,7 +95,10 @@ on:
       - 'src/shared/utils/block-provenance-metadata.ts'
       - 'packages/civitai-shared/src/feedback-capture.ts'
       - 'packages/civitai-shared/src/account-deletion-grace.ts'
+      - 'packages/civitai-shared/src/owner-media.ts'
       - 'packages/civitai-flipt/src/context.ts'
+      # The metric types internal/hydrate/imagemetrics.go mirrors (TestImageMetricTypesMatchNode).
+      - 'event-engine-common'
       - '.github/workflows/feed-go.yml'
   workflow_dispatch:
     inputs:
@@ -141,6 +147,8 @@ jobs:
         working-directory: apps/feed-go
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true # TestImageMetricTypesMatchNode reads event-engine-common
 
       - uses: actions/setup-go@v6
         with:

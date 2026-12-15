@@ -79,9 +79,8 @@ vi.mock('~/server/services/notification.service', () => ({ createNotification })
 vi.mock('~/utils/signal-client', () => ({ signalClient: { send: signalSend } }));
 
 const handler = (await import('~/pages/api/webhooks/nowpayments')).default;
-const { retryFailedDeposits, getDepositHistory, reconcileDeposits } = await import(
-  '~/server/services/nowpayments.service'
-);
+const { retryFailedDeposits, getDepositHistory, reconcileDeposits, watchOpenDeposits } =
+  await import('~/server/services/nowpayments.service');
 const { notifyStuckCryptoDepositsJob } = await import('~/server/jobs/notify-stuck-crypto-deposits');
 
 /** NowPayments' /estimate, at USD prices implied by real $20 deposits; it 404s on anything else. */
@@ -148,16 +147,18 @@ type Row = Record<string, any>;
 const deposits = new Map<bigint, Row>();
 const grantedIds = new Set<string>();
 
-const matches = (row: Row, where: Record<string, any> = {}) =>
+const matches = (row: Row, where: Record<string, any> = {}): boolean =>
   Object.entries(where).every(([key, cond]) => {
+    if (key === 'OR') return (cond as Row[]).some((alt) => matches(row, alt));
     const value = row[key];
     if (cond === null) return value == null;
     if (typeof cond !== 'object' || typeof cond === 'bigint') return value === cond;
     if ('in' in cond && !cond.in.includes(value)) return false;
     if ('notIn' in cond && cond.notIn.includes(value)) return false;
     if ('lt' in cond && !(value < cond.lt)) return false;
+    if ('gt' in cond && !(value > cond.gt)) return false;
     if ('gte' in cond && !(value >= cond.gte)) return false;
-    const known = ['in', 'notIn', 'lt', 'gte'];
+    const known = ['in', 'notIn', 'lt', 'gt', 'gte'];
     if (Object.keys(cond).some((op) => !known.includes(op))) throw new Error(`fake: ${key}`);
     return true;
   });
@@ -826,14 +827,59 @@ describe('nowpayments webhook: an outcome far above what was paid', () => {
     expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
   });
 
-  it('leaves a deposit NowPayments gives no rate for to the retry sweep, crediting nothing', async () => {
+  it('holds a deposit NowPayments has no rate for, with its own alert, through every sweep', async () => {
     pays('xyz', 1, 20);
 
     await deliver(ipn());
     await retryFailedDeposits();
+    await reconcileDeposits({ paymentIds: [PAYMENT_ID] });
 
     expect(grantBuzzPurchase).not.toHaveBeenCalled();
-    expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed', retryCount: 1 });
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held', buzzCredited: null });
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'warning',
+        message: 'Deposit held: NowPayments has no USD rate for the currency paid',
+        reason: 'paid_rate_unknown',
+        payload: expect.objectContaining({ payCurrency: 'xyz' }),
+      })
+    );
+  });
+
+  // /estimate answers 429 or 5xx while NowPayments is down or limiting us: not "no rate".
+  const unavailable = async () => {
+    throw new Error('NowPayments /estimate unavailable (HTTP 429)');
+  };
+
+  it.each([
+    ['the first estimate', [unavailable]],
+    ['the 1-unit estimate after a dust refusal', [async () => null, unavailable]],
+  ])(
+    'leaves a deposit to the retry sweep when NowPayments is unavailable on %s',
+    async (_, answers) => {
+      pays('btc', 0.0002, 9.3);
+      for (const answer of answers) caller.getPriceEstimate.mockImplementationOnce(answer);
+
+      await deliver(ipn());
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed' });
+
+      await retryFailedDeposits();
+
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(grantBuzzPurchase).toHaveBeenCalledWith(expect.objectContaining({ amount: 9300 }));
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+    }
+  );
+
+  it('does not value a listed currency from the list while NowPayments is unavailable', async () => {
+    pays('arcusdc', 20, 19.7);
+    caller.getPriceEstimate.mockImplementation(unavailable);
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed' });
   });
 
   it('ignores an inflated outcome NowPayments quotes while confirming, and credits the settled one', async () => {
@@ -874,5 +920,103 @@ describe('nowpayments webhook: an outcome far above what was paid', () => {
       expect.objectContaining({ userId: 42, amount: Math.floor(row[2] * 1000) })
     );
     expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+  });
+});
+
+// Currencies NowPayments takes but /estimate cannot price (it answers 400). Rates as above.
+describe('nowpayments webhook: a currency /estimate cannot price', () => {
+  const pays = (pay_currency: string, actually_paid: number, outcome_amount: number) =>
+    caller.getPaymentStatus.mockResolvedValue(
+      apiPayment({ pay_currency, actually_paid, outcome_amount, price_amount: 20 })
+    );
+  const estimated = () => caller.getPriceEstimate.mock.calls.map(([input]) => input.currency_from);
+
+  it.each([
+    ['arcusdc', 20, 19.7, ['arcusdc', 'arcusdc']],
+    ['btcb', 0.0004, 18.5, ['btcb', 'btcb', 'btc']],
+  ])(
+    'credits a %s deposit of %s settled at %s, valued from the list',
+    async (currency, paid, outcome, asked) => {
+      pays(currency, paid, outcome);
+
+      await deliver(ipn());
+
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(grantBuzzPurchase).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 42, amount: Math.floor(outcome * 1000) })
+      );
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+      // /estimate is asked first; the list answers only after it gives no rate.
+      expect(estimated()).toEqual(asked);
+    }
+  );
+
+  it.each([
+    ['arcusdc', 20, 2000],
+    ['btcb', 0.0004, 1800],
+  ])('still holds a %s deposit of %s that NowPayments settled at %s', async (...row) => {
+    pays(...row);
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held', buzzCredited: null });
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'outcome_exceeds_paid' })
+    );
+  });
+
+  it('values a listed currency at the rate /estimate gives when it gives one', async () => {
+    // At this rate 0.0004 btcb is worth $4, so an $18.50 outcome is inflated; at BTC's it is not.
+    USD_PER_UNIT.btcb = 10_000;
+    try {
+      pays('btcb', 0.0004, 18.5);
+
+      await deliver(ipn());
+
+      expect(estimated()).toEqual(['btcb']);
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+    } finally {
+      delete USD_PER_UNIT.btcb;
+    }
+  });
+
+  // The deposits #12408 failed sit in `failed` once the retry sweep gave up: the late paths credit them.
+  describe('a failed arcusdc deposit, paid, with no hand grant', () => {
+    beforeEach(() => {
+      seed({
+        paymentId: ROW,
+        userId: 42,
+        status: 'failed',
+        payCurrency: 'arcusdc',
+        payAmount: 20,
+        retryCount: 72,
+      });
+      pays('arcusdc', 20, 19.7);
+    });
+    const reconcile = () => reconcileDeposits({ paymentIds: [PAYMENT_ID] });
+
+    it.each([
+      ['the daily open-deposit sweep', [watchOpenDeposits]],
+      ['the reconcile job', [reconcile]],
+      ['the reconcile job, then the daily sweep', [reconcile, watchOpenDeposits]],
+      ['the daily sweep, then the reconcile job', [watchOpenDeposits, reconcile]],
+    ])('is credited once by %s', async (_, runs) => {
+      for (const run of runs) await run();
+
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished', buzzCredited: 19_700 });
+    });
+
+    it('is credited once when the reconcile job and the daily sweep overlap', async () => {
+      await Promise.all([reconcile(), watchOpenDeposits()]);
+
+      const granted = grantBuzzPurchase.mock.settledResults.filter((r) => r.type === 'fulfilled');
+      expect(granted).toHaveLength(1);
+      expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished', buzzCredited: 19_700 });
+    });
   });
 });

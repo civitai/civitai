@@ -3,11 +3,16 @@ import { randomUUID } from 'crypto';
 import { Tracker } from '~/server/clickhouse/tracker';
 import { dbWrite } from '~/server/db/client';
 import { hiddenOrnamentIds } from '~/server/events/tree-farm/boards.service';
-import { treeImagePasses } from '~/server/events/tree-farm/line.service';
+import {
+  treeImagePasses,
+  treeImagesPassing,
+  treeNumberSql,
+} from '~/server/events/tree-farm/line.service';
 import {
   AUTO_HUNG_KEY,
   ornamentOnImageSql,
   stickerOrnamentSql,
+  ORNAMENT_RECHARGE_MS,
   utcDayStartSql,
 } from '~/server/events/tree-farm/ornament-row';
 import { getOrnamentScale } from '~/server/events/tree-farm/ornament-scale';
@@ -165,14 +170,18 @@ export async function setOrnamentAutoHang(userId: number, cosmeticId: number, on
   return { cosmeticId, on };
 }
 
+/** Civchan's hangs today for `placer` (a `p.`-aliased Placement): her count, her budget and her list all read this. */
+const civchanHungTodaySql = (placer: Prisma.Sql) => Prisma.sql`
+  p."placerId" = ${placer} AND p.free = true AND p."createdAt" >= ${utcDayStartSql}
+    AND p.data ->> 'event' = ${EVENT} AND p.data ->> ${AUTO_HUNG_KEY} = 'true'`;
+
 /** The viewer's own state for the slice; read while the UI flag is on, or while they have her on. */
 export async function getMyAutoHang(userId: number, isMember?: IsMember) {
   const [[row], eligibility] = await Promise.all([
     dbWrite.$queryRaw<{ on: boolean; hungToday: number }[]>`
       SELECT ${autoHangOnSql()} IS TRUE AS on,
         (SELECT count(*)::int FROM "Placement" p
-         WHERE p."placerId" = u.id AND p.free = true AND p."createdAt" >= ${utcDayStartSql}
-           AND p.data ->> 'event' = ${EVENT} AND p.data ->> ${AUTO_HUNG_KEY} = 'true') AS "hungToday"
+         WHERE ${civchanHungTodaySql(Prisma.raw('u.id'))}) AS "hungToday"
       FROM "User" u WHERE u.id = ${userId}
     `,
     getAutoHangEligibility([userId], isMember),
@@ -194,6 +203,67 @@ export async function getMyAutoHangOptOuts(userId: number) {
     WHERE uc."userId" = ${userId} AND uc.data ->> ${AUTO_HANG_OPT_OUT_KEY} = 'false'
   `;
   return new Set(rows.map((r) => r.cosmeticId));
+}
+
+/** Most rows the hung-today list reads. */
+export const CIVCHAN_HANGS_LIST_MAX = 300;
+
+export type CivchanHang = {
+  placementId: number;
+  cosmeticId: number;
+  imageId: number;
+  /** Null unless the tree is `line`, `full` or `shipped` and its image passes the tree rule (so null for `shipping`). */
+  imageUrl: string | null;
+  treeId: number | null;
+  /**
+   * `line`/`full` trees are drafts, seen only on the event page; `shipped` ones have an image page.
+   * `shipping` is a shipped tree whose post is not yet published (or is Private): no image page yet.
+   */
+  treeStatus: string | null;
+  treeNumber: number | null;
+  removed: boolean;
+};
+
+/**
+ * Where Civchan hung the viewer's ornaments today, newest first: the same predicate `hungToday` counts
+ * by, so the list never disagrees with "I hung N". A hang taken off its tree since still used the day,
+ * so it is listed with `removed`.
+ */
+export async function getMyCivchanHangsToday(userId: number): Promise<CivchanHang[]> {
+  // primary: must agree with getMyAutoHang's count, which reads the primary.
+  const rows = await dbWrite.$queryRaw<CivchanHang[]>`
+    WITH h AS (
+      SELECT p.id, p."targetId", p."createdAt", p.status, (p.data ->> 'cosmeticId')::int AS "cosmeticId"
+      FROM "Placement" p
+      WHERE ${civchanHungTodaySql(Prisma.sql`${userId}`)}
+      ORDER BY p."createdAt" DESC, p.id DESC
+      LIMIT ${CIVCHAN_HANGS_LIST_MAX}
+    ),
+    -- Numbered once per tree, not per hang: treeNumberSql counts the event's trees each time.
+    n AS (
+      SELECT t.id, t.status, t."imageId", ${treeNumberSql()} AS number,
+        -- A shipped tree's image page opens only once its post is published, a step after the ship.
+        EXISTS (SELECT 1 FROM "Post" po WHERE po.id = t."postId" AND po."publishedAt" <= now()
+          AND po.availability <> 'Private') AS published
+      FROM "EventTree" t
+      WHERE t.event = ${EVENT} AND t."imageId" IN (SELECT DISTINCT "targetId" FROM h)
+    )
+    SELECT h.id AS "placementId", h."cosmeticId", h."targetId" AS "imageId", i.url AS "imageUrl",
+      n.id AS "treeId", n.number AS "treeNumber",
+      CASE WHEN n.status = 'shipped' AND NOT n.published THEN 'shipping' ELSE n.status END AS "treeStatus",
+      h.status <> 'approved' AS removed
+    FROM h
+    LEFT JOIN "Image" i ON i.id = h."targetId"
+    LEFT JOIN n ON n."imageId" = h."targetId"
+    ORDER BY h."createdAt" DESC, h.id DESC
+  `;
+  // The same rule the line drops a moderated tree by; a tree that fails keeps its rows, not its picture.
+  const shown = await treeImagesPassing([...new Set(rows.map((r) => r.imageId))]);
+  return rows.map((r) =>
+    shown.has(r.imageId) && ['line', 'full', 'shipped'].includes(r.treeStatus ?? '')
+      ? r
+      : { ...r, imageUrl: null }
+  );
 }
 
 /**
@@ -287,17 +357,28 @@ export type AutoHangTree = {
   slot: number;
   count: number;
   spots: TreeSpot[];
+  /** Who has an ornament on it, so a tick can spread one player's ornaments over trees. */
+  placerIds: Set<number>;
 };
 
 /** Line trees with their fill and the spot of every ornament on them; moderation-pulled ones dropped. */
 export async function readAutoHangTrees(): Promise<AutoHangTree[]> {
   const rows = await dbWrite.$queryRaw<
-    { id: number; imageId: number; slot: number; spots: TreeSpot[] | null }[]
+    {
+      id: number;
+      imageId: number;
+      slot: number;
+      spots: TreeSpot[] | null;
+      placerIds: number[] | null;
+    }[]
   >`
-    SELECT t.id, t."imageId", t.slot,
-      (SELECT json_agg(json_build_object('x', (p.data ->> 'x')::float, 'y', (p.data ->> 'y')::float))
-       FROM "Placement" p WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}) AS spots
+    SELECT t.id, t."imageId", t.slot, o.spots, o."placerIds"
     FROM "EventTree" t
+    CROSS JOIN LATERAL (
+      SELECT json_agg(json_build_object('x', (p.data ->> 'x')::float, 'y', (p.data ->> 'y')::float)) AS spots,
+        array_agg(DISTINCT p."placerId") AS "placerIds"
+      FROM "Placement" p WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}
+    ) o
     WHERE t.event = ${EVENT} AND t.status = 'line' AND t.kind = 'line'
       AND t."imageId" IS NOT NULL AND t.slot IS NOT NULL
     ORDER BY t.slot
@@ -307,7 +388,14 @@ export async function readAutoHangTrees(): Promise<AutoHangTree[]> {
     .filter((_, i) => passing[i])
     .map((t) => {
       const spots = (t.spots ?? []).filter((s) => Number.isFinite(s.x) && Number.isFinite(s.y));
-      return { id: t.id, imageId: t.imageId, slot: t.slot, count: t.spots?.length ?? 0, spots };
+      return {
+        id: t.id,
+        imageId: t.imageId,
+        slot: t.slot,
+        count: t.spots?.length ?? 0,
+        spots,
+        placerIds: new Set(t.placerIds ?? []),
+      };
     });
 }
 
@@ -338,6 +426,21 @@ export function nextAutoHangTree(
   );
 }
 
+/**
+ * The tree for one player's next hang: Civchan's tree, unless the player already has an ornament on
+ * it; then the open tree without one of theirs that `nextTree` picks, else Civchan's tree.
+ */
+export function autoHangTreeFor(
+  trees: AutoHangTree[],
+  tree: AutoHangTree,
+  userId: number,
+  mode: AutoHangKnobs['nextTree']
+) {
+  if (!tree.placerIds.has(userId)) return tree;
+  const without = trees.filter((t) => t.id !== tree.id && !t.placerIds.has(userId));
+  return nextAutoHangTree(without, tree.slot, mode) ?? tree;
+}
+
 /** Opted-in players, read off the partial index. */
 async function readOptedIn() {
   const rows = await dbWrite.$queryRaw<{ id: number }[]>`
@@ -358,9 +461,7 @@ async function readBotStats(userIds: number[], now: Date) {
     SELECT p."placerId" AS "userId", count(*)::int AS today, max(p."createdAt") AS last,
       count(*) FILTER (WHERE p."createdAt" >= ${hourStart})::int AS "thisHour"
     FROM "Placement" p
-    WHERE p."placerId" = ANY(${userIds}::int[]) AND p.free = true
-      AND p."createdAt" >= ${utcDayStartSql}
-      AND p.data ->> 'event' = ${EVENT} AND p.data ->> ${AUTO_HUNG_KEY} = 'true'
+    WHERE ${civchanHungTodaySql(Prisma.sql`ANY(${userIds}::int[])`)}
     GROUP BY p."placerId"
   `;
   const stats = new Map<number, BotStats>(rows.map((r) => [r.userId, r]));
@@ -378,10 +479,10 @@ function fairOrder(userIds: number[], stats: Map<number, BotStats>) {
 type DueOrnament = { cosmeticId: number; scale: number };
 
 /**
- * The ornaments of these players not yet hung today and not opted out, in id order. `lastHungAt` is
- * the cheap read; placeOrnament's once-a-day rule stays the authority.
+ * The ornaments of these players recharged (last hung at or before `lastHungBy`) and not opted out, in
+ * id order. `lastHungAt` is the cheap read; placeOrnament's recharge rule stays the authority.
  */
-async function readDueOrnaments(userIds: number[], dayStart: Date) {
+async function readDueOrnaments(userIds: number[], lastHungBy: Date) {
   const rows = await dbWrite.$queryRaw<{ userId: number; cosmeticId: number; data: unknown }[]>`
     SELECT uc."userId", c.id AS "cosmeticId", c.data
     FROM "UserCosmetic" uc
@@ -389,7 +490,7 @@ async function readDueOrnaments(userIds: number[], dayStart: Date) {
     WHERE uc."userId" = ANY(${userIds}::int[]) AND ${stickerOrnamentSql()}
     GROUP BY uc."userId", c.id
     HAVING bool_and(uc.data ->> ${AUTO_HANG_OPT_OUT_KEY} IS DISTINCT FROM 'false')
-      AND coalesce(max(uc.data ->> 'lastHungAt'), '') < ${dayStart.toISOString()}
+      AND coalesce(max(uc.data ->> 'lastHungAt'), '') <= ${lastHungBy.toISOString()}
     ORDER BY uc."userId", c.id
   `;
   const hidden = new Set(await hiddenOrnamentIds([...new Set(rows.map((r) => r.cosmeticId))]));
@@ -511,8 +612,7 @@ export async function runAutoHangTick({
   const base = { optedIn: optedIn.length, botHangsThisHour };
   if (budget <= 0) return result({ ...base, budget: Math.max(0, budget) });
 
-  const dayStart = new Date(start);
-  dayStart.setUTCHours(0, 0, 0, 0);
+  const lastHungBy = new Date(start.getTime() - ORNAMENT_RECHARGE_MS);
   const skips =
     knobs.skipUnhangableMs > 0 ? await readAutoHangSkips(start.getTime()) : new Set<number>();
   const queue = fairOrder(
@@ -543,7 +643,7 @@ export async function runAutoHangTick({
       cursor += batch.length;
       const eligibility = await getAutoHangEligibility(batch, isMember);
       const eligible = batch.filter((id) => eligibility.get(id)?.eligible);
-      const due = await readDueOrnaments(eligible, dayStart);
+      const due = await readDueOrnaments(eligible, lastHungBy);
       for (const userId of eligible) {
         const list = due.get(userId);
         if (list?.length) pending.push({ userId, due: list });
@@ -593,7 +693,7 @@ export async function runAutoHangTick({
 
     const player = pending[0];
     const ornament = player.due[0];
-    const on: AutoHangTree = tree;
+    const on = autoHangTreeFor(trees, tree, player.userId, knobs.nextTree);
     const spot = pickAutoHangSpot(on.spots, knobs.spotMinGap);
     try {
       const placed = await placeOrnament({
@@ -617,10 +717,11 @@ export async function runAutoHangTick({
       });
       on.count = placed.ornaments;
       on.spots.push(spot);
+      on.placerIds.add(player.userId);
       pending.shift();
       player.due.shift();
       if (player.due.length) nextPass.push(player);
-      if (placed.full) moveOn(on);
+      if (placed.full && on === tree) moveOn(on);
     } catch (e) {
       const code = hangRefusalCode(e);
       const kind: RefusalClass | 'lock' | 'unknown' = code
@@ -637,7 +738,9 @@ export async function runAutoHangTick({
         refusedTrees.add(on.id);
         await reread();
       } else if (kind === 'lock') {
-        moveOn(on);
+        // Drop a locked spread-to tree until the next reread, or the same player picks it again.
+        if (on === tree) moveOn(on);
+        else trees = trees.filter((t) => t.id !== on.id);
       } else {
         // A player refusal, or one we cannot read: leave them for this tick, their switches alone.
         pending.shift();

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RequestsPausedError } from '~/utils/trpc-requests-paused';
 import * as React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type * as TrpcModule from '~/utils/trpc';
@@ -227,7 +228,10 @@ describe('useSignalsWorker: signals token re-mint', () => {
 
   it('retries a failed fetch at most twice, on a jittered exponential delay capped at 60s', async () => {
     await mount({ accessToken: 't1' });
-    expect(state.options.retry).toBe(2);
+    const retry = state.options.retry as (count: number, error: unknown) => boolean;
+    expect([0, 1, 2].map((n) => retry(n, new Error('x')))).toEqual([true, true, false]);
+    // A paused call (the request limit in front of the site) is never retried.
+    expect(retry(0, new RequestsPausedError())).toBe(false);
     const delays = (n: number) =>
       Array.from({ length: n }, (_, i) => state.options.retryDelay!(i, new Error('x')));
     expect(delays(6)).toEqual([4_000, 8_000, 16_000, 32_000, 60_000, 60_000]);

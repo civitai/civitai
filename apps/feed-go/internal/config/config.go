@@ -19,6 +19,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
+	"golang.org/x/net/publicsuffix"
 )
 
 // Config is the parsed environment.
@@ -1147,6 +1148,13 @@ type Config struct {
 	// AllowedOriginHosts is the app's allowedOriginHosts (src/server/utils/origin-helpers.ts): every
 	// SERVER_DOMAIN_* host and alias, each TRPC_ORIGINS entry's host, and NEXTAUTH_URL's host.
 	AllowedOriginHosts map[string]bool
+	// PreviewOriginSuffixes is FEED_GO_PREVIEW_ORIGIN_SUFFIXES (ParsePreviewOriginSuffixes): host
+	// suffixes, each starting with a dot, whose proper subdomains the origin allow-list also holds
+	// (OriginHostAllowed). It exists for PR preview deployments that forward their tRPC calls to a
+	// shared feed-go: each preview's per-PR host is its own NEXTAUTH_URL, so the preview's app accepts
+	// it, but it is in no exact-host list here. Set it only on the deployment that serves those
+	// forwards. Empty (the default) = the exact hosts alone.
+	PreviewOriginSuffixes []string
 
 	// Tracing is the OpenTelemetry tracing environment (tracing.FromEnv: FEED_GO_OTEL_ENABLED,
 	// OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SERVICE_NAME, OTEL_TRACES_SAMPLE_RATIO). Off by default.
@@ -1527,6 +1535,9 @@ func Load() (*Config, error) {
 	c.FliptDeploymentID = os.Getenv("FLIPT_DEPLOYMENT_ID")
 	c.MetricsClickHouseRequestTimeout = time.Duration(positiveIntEnv("CLICKHOUSE_METRICS_REQUEST_TIMEOUT_MS", 10_000)) * time.Millisecond
 	c.AllowedOriginHosts = AllowedOriginHosts(c.Hosts, list(os.Getenv("TRPC_ORIGINS")), os.Getenv("NEXTAUTH_URL"))
+	if c.PreviewOriginSuffixes, err = ParsePreviewOriginSuffixes(os.Getenv("FEED_GO_PREVIEW_ORIGIN_SUFFIXES")); err != nil {
+		return nil, err
+	}
 	c.Tracing = tracing.FromEnv(os.Getenv)
 	c.FallbackLogPerMinute = max(intEnv("FEED_GO_FALLBACK_LOG_PER_MIN", 0), 0)
 	c.ErrorLogPerMinute = positiveIntEnv("FEED_GO_ERROR_LOG_PER_MIN", 60)
@@ -1752,6 +1763,52 @@ func AllowedOriginHosts(hosts browsing.HostColors, trpcOrigins []string, nextAut
 		}
 	}
 	return out
+}
+
+// OriginHostAllowed is the one origin allow-list check every tRPC origin decision makes: host (a
+// HostFromURL reading of an Origin or Referer, lowercased, with a non-default port kept) is one of
+// hosts, or a proper subdomain of one of previewSuffixes (ParsePreviewOriginSuffixes). A suffix
+// never matches its own apex (`civitaic.com` for `.civitaic.com`), a host that merely ends in the
+// same letters (`evilcivitaic.com`), or a host carrying a port (a suffix holds no `:`, so such a host
+// never ends in one; an exact host with a port must be listed with it, as before).
+func OriginHostAllowed(host string, hosts map[string]bool, previewSuffixes []string) bool {
+	if host == "" {
+		return false
+	}
+	if hosts[host] {
+		return true
+	}
+	for _, sfx := range previewSuffixes {
+		if len(host) > len(sfx) && strings.HasSuffix(host, sfx) {
+			return true
+		}
+	}
+	return false
+}
+
+// previewOriginSuffix is one FEED_GO_PREVIEW_ORIGIN_SUFFIXES entry, lowercased: a dot, then two or
+// more DNS labels (letters, digits, hyphens). It leaves out a scheme, a port, a path, a wildcard, an
+// empty label and a trailing dot.
+var previewOriginSuffix = regexp.MustCompile(`^\.[a-z0-9-]+(\.[a-z0-9-]+)+$`)
+
+// ParsePreviewOriginSuffixes parses FEED_GO_PREVIEW_ORIGIN_SUFFIXES: comma-separated host suffixes,
+// each starting with a dot (`.civitaic.com`), lowercased as the allow-list's hosts are. An entry
+// that is not a dot and two or more labels, or that is itself a public suffix (`.co.uk`, or `.com`,
+// which also has one label), fails startup: such a value would admit every site under it. Empty or
+// unset = none.
+func ParsePreviewOriginSuffixes(s string) ([]string, error) {
+	var out []string
+	for _, v := range list(s) {
+		v = strings.ToLower(v)
+		if !previewOriginSuffix.MatchString(v) {
+			return nil, fmt.Errorf("FEED_GO_PREVIEW_ORIGIN_SUFFIXES: %q is not a host suffix of the form .example.com", v)
+		}
+		if ps, _ := publicsuffix.PublicSuffix(v[1:]); ps == v[1:] {
+			return nil, fmt.Errorf("FEED_GO_PREVIEW_ORIGIN_SUFFIXES: %q is a public suffix", v)
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 // HostFromURL is hostFromUrl (origin-helpers.ts): the lowercased host[:port] of an absolute URL, or ""

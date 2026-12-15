@@ -30,6 +30,8 @@ export const defaultProfileSectionStatus: Record<ProfileSectionType, boolean> = 
   recent: true,
   // Renders nothing for a creator with no songs.
   music: true,
+  // Turned on from the player's own personal tree; drawn in the sidebar, not the main column.
+  holiday: false,
 } as const;
 
 export const profileSectionLabels: Record<ProfileSectionType, string> = {
@@ -44,6 +46,7 @@ export const profileSectionLabels: Record<ProfileSectionType, string> = {
   creatorJourney: 'Creator Journey',
   recent: 'Most recent',
   music: 'Music',
+  holiday: 'Holiday Tree Farm',
 } as const;
 export const isCustomShowcaseKey = (key: string): key is CustomShowcaseKey =>
   key.startsWith(customShowcaseKeyPrefix);
@@ -62,6 +65,10 @@ const defaultSectionOrder = (unsaved: boolean) => {
   const keys = Object.keys(defaultProfileSectionStatus) as ProfileSectionType[];
   return unsaved ? ['recent' as const, ...keys.filter((k) => k !== 'recent')] : keys;
 };
+
+/** Whether the user's saved settings turn this section on; a section with no row is off. */
+export const isProfileSectionEnabled = (sections: unknown, key: ProfileSectionType) =>
+  ((sections ?? []) as ProfileSectionSchema[]).some((s) => s.key === key && s.enabled);
 
 /** Placed by its `custom:<id>` row; a row with no section is dropped and a section with no row goes last, enabled, so create/delete never rewrites `profileSectionsSettings`. */
 export const getAllAvailableProfileSections = (

@@ -18,7 +18,7 @@ import { PENDING_CONTROL_Z } from '~/components/Sticker/placement-layers';
 import type { PeekToggleCorner } from '~/components/Sticker/peek-toggle-corner';
 import {
   PEEK_TOGGLE_CORNER_CLASS,
-  peekToggleCorner,
+  peekTogglePlacement,
 } from '~/components/Sticker/peek-toggle-corner';
 import { StickerPlacementActions } from '~/components/Sticker/StickerPlacementActions';
 import { StickerPendingBar } from '~/components/Sticker/StickerPendingBar';
@@ -34,6 +34,7 @@ import {
 } from '~/components/Sticker/treatments/sticker-treatments';
 import styles from '~/components/Sticker/placement-reveal.module.scss';
 import { useRevealSpeed } from '~/store/sticker-reveal-speed.store';
+import { isStickerHighlighted, useStickerHighlightStore } from '~/store/sticker-highlight.store';
 import {
   useCallback,
   useEffect,
@@ -223,6 +224,7 @@ export function StickerPlacementOverlay({
   // Only for the moderator flag. Who the viewer is comes from `viewerId`, which
   // the surfaces already pass and the server-side render has.
   const currentUser = useCurrentUser();
+  const highlighted = useStickerHighlightStore((state) => state.held);
   const ordered = useMemo(() => orderPlacements(placements), [placements]);
   // Off the full history, not off the visible slice: stepping through a replay
   // must not re-pace the stickers already on screen.
@@ -491,11 +493,11 @@ export function StickerPlacementOverlay({
       ? [...bottomCorners]
       : videoTaken
     : takenCorners;
-  const toggleCorner = peekToggleCorner(
-    visible
-      .filter((placement) => placement.isPending && placement.ownerId === viewerId)
-      .map(({ data }) => data),
-    toggleTakenCorners
+  // Every sticker drawn, not only the viewer's pending ones: the pill hides a placed one just the same.
+  const { corner: toggleCorner, compact: compactToggle } = peekTogglePlacement(
+    visible.map(({ data }) => data),
+    toggleTakenCorners,
+    controlBox.width
   );
 
   return (
@@ -707,6 +709,15 @@ export function StickerPlacementOverlay({
                     surface === 'card' ? 'inset-0' : '-inset-1'
                   )}
                   style={peekStyle}
+                />
+              )}
+
+              {/* The sticker a link came to show (`?placements=`). */}
+              {surface === 'detail' && isStickerHighlighted(highlighted, placement.id) && (
+                <span
+                  aria-hidden
+                  data-testid="sticker-highlight"
+                  className="pointer-events-none absolute -inset-2 animate-pulse rounded-full border-2 border-solid border-white ring-4 ring-pink-500"
                 />
               )}
 
@@ -927,11 +938,26 @@ export function StickerPlacementOverlay({
             radius="xl"
             variant="default"
             className={clsx('pointer-events-auto absolute', PEEK_TOGGLE_CORNER_CLASS[toggleCorner])}
-            leftSection={peek ? <IconEye size={16} /> : <IconEyeOff size={16} />}
+            w={compactToggle ? 44 : undefined}
+            px={compactToggle ? 0 : undefined}
+            leftSection={
+              compactToggle ? undefined : peek ? <IconEye size={16} /> : <IconEyeOff size={16} />
+            }
             aria-pressed={peek}
+            aria-label={peek ? 'Show controls' : 'Hide controls'}
             onClick={() => setPeeking(!peek)}
           >
-            {peek ? 'Show controls' : 'Hide controls'}
+            {compactToggle ? (
+              peek ? (
+                <IconEye size={18} />
+              ) : (
+                <IconEyeOff size={18} />
+              )
+            ) : peek ? (
+              'Show controls'
+            ) : (
+              'Hide controls'
+            )}
           </Button>
         </div>
       )}

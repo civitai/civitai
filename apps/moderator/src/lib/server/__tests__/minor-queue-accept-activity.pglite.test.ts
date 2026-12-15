@@ -3,6 +3,8 @@ import type { PGlite } from '@electric-sql/pglite';
 import { freshPglite } from '../../../test/pglite';
 import { Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { minorKeptSql, minorRuledSql } from '@civitai/shared/minor-review-activity';
+import { rulingSql } from '../../../../../event-engine/src/vector-sync/review-set/predicate';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 
 // PGlite boots a WASM Postgres; under a full parallel run that alone can pass the default hook budget.
@@ -39,7 +41,7 @@ vi.mock('../image-models-reindex', () => ({
   queueDocumentsForImageMinorChanges: vi.fn(async () => undefined),
 }));
 
-const { acceptImage } = await import('../image-moderation.service');
+const { acceptCsamReviewedImage, acceptImage } = await import('../image-moderation.service');
 const { getYouToday } = await import('../moderation-board.service');
 
 const SCHEMA = `
@@ -97,6 +99,8 @@ const MINOR_R = 61; // minor queue, minor flagged, R-rated
 const MINOR_PG = 62; // minor queue, minor flagged, PG
 const MINOR_UNFLAGGED = 63; // minor queue, minor already false
 const TAG_QUEUE = 64; // another queue, minor flagged
+const CSAM_QUEUE = 65;
+const UNFLAGGED = 66; // in no queue
 
 let db: PGlite;
 
@@ -113,8 +117,10 @@ beforeEach(async () => {
       ($1, 7, 'minor', 'Scanned', TRUE, 4),
       ($2, 7, 'minor', 'Scanned', TRUE, 1),
       ($3, 7, 'minor', 'Scanned', FALSE, 1),
-      ($4, 7, 'tag', 'Scanned', TRUE, 1)`,
-    [MINOR_R, MINOR_PG, MINOR_UNFLAGGED, TAG_QUEUE]
+      ($4, 7, 'tag', 'Scanned', TRUE, 1),
+      ($5, 7, 'csam', 'Scanned', FALSE, 1),
+      ($6, 7, NULL, 'Scanned', FALSE, 1)`,
+    [MINOR_R, MINOR_PG, MINOR_UNFLAGGED, TAG_QUEUE, CSAM_QUEUE, UNFLAGGED]
   );
 });
 
@@ -223,6 +229,102 @@ describe('acceptImage: minor-queue activity', () => {
 
     expect(await minorOf(TAG_QUEUE)).toBe(true);
     expect((await activitiesFor(TAG_QUEUE)).map((r) => r.activity)).toEqual(['review']);
+  });
+});
+
+describe('the accept row: where it came from and the flag it cleared', () => {
+  const reviewRow = async (imageId: number) =>
+    (
+      await db.query<{ details: unknown }>(
+        `SELECT "details" FROM "ModActivity" WHERE "entityId" = $1 AND "activity" = 'review'`,
+        [imageId]
+      )
+    ).rows;
+
+  it('logs the CSAM queue and its flag', async () => {
+    await acceptCsamReviewedImage({
+      csamReview: true,
+      imageId: CSAM_QUEUE,
+      userId: MOD,
+      releasedFrom: 'csam',
+    });
+    expect(await reviewRow(CSAM_QUEUE)).toEqual([
+      { details: { releasedFrom: 'csam', clearedFlag: 'csam' } },
+    ]);
+  });
+
+  it("logs another queue's own, the flag read from the row and not from the queue", async () => {
+    await acceptImage({
+      csamReview: true,
+      imageId: TAG_QUEUE,
+      userId: MOD,
+      releasedFrom: 'reports',
+    });
+    expect(await reviewRow(TAG_QUEUE)).toEqual([
+      { details: { releasedFrom: 'reports', clearedFlag: 'tag' } },
+    ]);
+  });
+
+  it('logs no cleared flag for an image that had none', async () => {
+    await acceptImage({ csamReview: true, imageId: UNFLAGGED, userId: MOD });
+    expect(await reviewRow(UNFLAGGED)).toEqual([
+      { details: { releasedFrom: null, clearedFlag: null } },
+    ]);
+  });
+
+  // The minor queue's ruling is the row written beside `review`. Were `review` a ruling too, it would
+  // be the newest one, and would replace a clear.
+  it('leaves the minor-queue ruling readers with the one ruling row', async () => {
+    await acceptImage({
+      csamReview: true,
+      imageId: MINOR_PG,
+      userId: MOD,
+      removeMinorFlag: true,
+      releasedFrom: 'minor',
+    });
+    const read = async (where: string) =>
+      (
+        await db.query<{ activity: string }>(
+          `SELECT ma.activity FROM "ModActivity" ma WHERE ma."entityId" = $1 AND ${where}`,
+          [MINOR_PG]
+        )
+      ).rows.map((r) => r.activity);
+    expect(await read(minorRuledSql('ma'))).toEqual(['clearMinor']);
+    expect(await read(rulingSql('ma'))).toEqual(['clearMinor']);
+    expect(await read(minorKeptSql('ma'))).toEqual([]);
+    expect(await reviewRow(MINOR_PG)).toEqual([
+      { details: { releasedFrom: 'minor', clearedFlag: 'minor' } },
+    ]);
+  });
+
+  it('leaves the accept done when the row cannot be written', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await db.exec(`
+      CREATE OR REPLACE FUNCTION refuse_review() RETURNS trigger AS $$
+        BEGIN RAISE EXCEPTION 'review refused'; END $$ LANGUAGE plpgsql;
+      CREATE TRIGGER refuse_review BEFORE INSERT ON "ModActivity"
+        FOR EACH ROW WHEN (NEW.activity = 'review') EXECUTE FUNCTION refuse_review();
+    `);
+    try {
+      await acceptCsamReviewedImage({
+        csamReview: true,
+        imageId: CSAM_QUEUE,
+        userId: MOD,
+        releasedFrom: 'csam',
+      });
+      expect(logged).toHaveBeenCalledWith(
+        '[mod-activity] failed to record',
+        expect.objectContaining({ entityId: CSAM_QUEUE })
+      );
+    } finally {
+      await db.exec(`DROP TRIGGER IF EXISTS refuse_review ON "ModActivity"`);
+      logged.mockRestore();
+    }
+    const { rows } = await db.query(`SELECT "needsReview" FROM "Image" WHERE "id" = $1`, [
+      CSAM_QUEUE,
+    ]);
+    expect(rows).toEqual([{ needsReview: null }]);
+    expect(await reviewRow(CSAM_QUEUE)).toEqual([]);
   });
 });
 

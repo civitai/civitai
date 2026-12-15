@@ -310,6 +310,8 @@ describe('addPostImage — audio', () => {
           $type: 'chatCompletion',
           output: { parsed: { lyrics: '[Verse]\nrain', bpm: 90, key: 'A minor' } },
         },
+        // The song step that sang the draft, with no lyrics input of its own.
+        { $type: 'aceStepAudio', input: {}, output: {} },
       ],
     });
     await expect(addSong({ generationWorkflowId: 'wf-1' })).rejects.toThrow('An unexpected error');
@@ -404,7 +406,10 @@ describe('addPostImage — audio', () => {
     mocks.music = true;
     createThenStop();
     mocks.getWorkflow.mockResolvedValue({
-      steps: [{ $type: 'chatCompletion', output: { parsed: { lyrics: 'drafted', bpm: 90 } } }],
+      steps: [
+        { $type: 'chatCompletion', output: { parsed: { lyrics: 'drafted', bpm: 90 } } },
+        { $type: 'aceStepAudio', input: {}, output: {} },
+      ],
     });
     await expect(
       addSong({

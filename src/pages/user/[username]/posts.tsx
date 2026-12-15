@@ -147,6 +147,7 @@ function UserPostsFeed({ profileUserId }: { profileUserId: number }) {
               </Group>
             </Group>
             <PostsInfinite
+              firstRowPriority
               filters={{
                 ...query,
                 query: searchText,

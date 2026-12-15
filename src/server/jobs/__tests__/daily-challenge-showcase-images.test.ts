@@ -23,7 +23,7 @@ beforeAll(async () => {
     CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, index int NOT NULL);
     CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL, "modelVersionId" int);
     CREATE TABLE "Image" (
-      id int PRIMARY KEY, url text NOT NULL, "postId" int, index int NOT NULL,
+      id int PRIMARY KEY, url text NOT NULL, width int, height int, "postId" int, index int NOT NULL,
       ingestion "ImageIngestionStatus" NOT NULL, "nsfwLevel" int NOT NULL,
       "blockedFor" text, "needsReview" text, "tosViolation" boolean NOT NULL DEFAULT false
     );

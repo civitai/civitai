@@ -768,7 +768,7 @@ async function fetchTreeInviteData(code: string): Promise<EntityData | null> {
   const username = card.username ?? 'A tree farmer';
   return {
     title: `Decorate ${username}'s tree`,
-    description: 'A private tree in the Holiday Tree Farm. Join it and hang ornaments together.',
+    description: 'A personal tree in the Holiday Tree Farm. Join it and hang ornaments together.',
     creator: username,
     creatorLabel: 'invited by',
     creatorAvatarUrl: avatar

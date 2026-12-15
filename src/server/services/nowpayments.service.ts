@@ -93,23 +93,38 @@ const DEPOSIT_HELD_MESSAGE = 'Deposit held: a hand grant cites this payment';
 const OUTCOME_MAX_RATIO_TO_PAID = 1.5;
 const OUTCOME_SLACK_USD = 5;
 const DEPOSIT_OUTCOME_HELD_MESSAGE = 'Deposit held: outcome out of line with the amount paid';
+const DEPOSIT_NO_RATE_HELD_MESSAGE =
+  'Deposit held: NowPayments has no USD rate for the currency paid';
+
+/**
+ * Currencies NowPayments takes but /estimate cannot price, keyed by the pay_currency code it sends.
+ * Consulted only when /estimate answers with no rate, never over a rate it gives.
+ */
+const UNPRICED_CURRENCY_RATES: Record<string, { usd: number } | { priceAs: string }> = {
+  arcusdc: { usd: 1 }, // USDC on Arc
+  btcb: { priceAs: 'btc' }, // Bitcoin on BNB Chain
+};
 
 /**
  * Values what was paid in USD at NowPayments' rate and holds an outcome far above it, or a payment
- * with nothing to value. Outcomes settle in USDC, which outcomeAmountToBuzz already counts as USD.
- * Throws when NowPayments cannot give a rate, so the credit fails and the retry sweep tries again.
+ * with nothing to value or no rate to value it at. Outcomes settle in USDC, which
+ * outcomeAmountToBuzz already counts as USD. Throws when NowPayments is unavailable, so the credit
+ * fails and the retry sweep tries again.
  */
 export const checkDepositOutcome = async (
   event: NOWPayments.WebhookEvent
 ): Promise<
   | { ok: true; paidUsd: number }
-  | { ok: false; reason: 'outcome_exceeds_paid' | 'paid_value_unknown'; paidUsd: number | null }
+  | {
+      ok: false;
+      reason: 'outcome_exceeds_paid' | 'paid_value_unknown' | 'paid_rate_unknown';
+      paidUsd: number | null;
+    }
 > => {
   const paid = event.actually_paid;
   if (!paid || paid <= 0 || !event.pay_currency)
     return { ok: false, reason: 'paid_value_unknown', paidUsd: null };
-  const currency = event.pay_currency;
-  const usdPerUnit = async (amount: number) => {
+  const usdPerUnit = async (currency: string, amount: number) => {
     const estimate = await nowpaymentsCaller.getPriceEstimate({
       amount,
       currency_from: currency,
@@ -120,8 +135,14 @@ export const checkDepositOutcome = async (
   };
   // NP /estimate errors below a per-currency minimum amount: dust is under it, and so is 1 unit
   // of a low-value coin. One of the two clears it.
-  const unitUsd = (await usdPerUnit(paid)) ?? (paid !== 1 ? await usdPerUnit(1) : null);
-  if (!unitUsd) throw new Error(`No USD rate from NowPayments for ${currency}`);
+  const estimateUnitUsd = async (currency: string) =>
+    (await usdPerUnit(currency, paid)) ?? (paid !== 1 ? await usdPerUnit(currency, 1) : null);
+  let unitUsd = await estimateUnitUsd(event.pay_currency);
+  if (!unitUsd) {
+    const listed = UNPRICED_CURRENCY_RATES[event.pay_currency.toLowerCase()];
+    if (listed) unitUsd = 'usd' in listed ? listed.usd : await estimateUnitUsd(listed.priceAs);
+  }
+  if (!unitUsd) return { ok: false, reason: 'paid_rate_unknown', paidUsd: null };
   const paidUsd = paid * unitUsd;
   if ((event.outcome_amount ?? 0) > paidUsd * OUTCOME_MAX_RATIO_TO_PAID + OUTCOME_SLACK_USD)
     return { ok: false, reason: 'outcome_exceeds_paid', paidUsd };
@@ -416,7 +437,10 @@ export const processDeposit = async (
             heldReason = outcomeCheck.reason;
             await log({
               type: 'warning',
-              message: DEPOSIT_OUTCOME_HELD_MESSAGE,
+              message:
+                outcomeCheck.reason === 'paid_rate_unknown'
+                  ? DEPOSIT_NO_RATE_HELD_MESSAGE
+                  : DEPOSIT_OUTCOME_HELD_MESSAGE,
               paymentId,
               userId,
               reason: outcomeCheck.reason,
@@ -1663,6 +1687,8 @@ export const getBuzzConversionRate = async (fiat: string) => {
   return fetchThroughCache(
     cacheKey,
     async () => {
+      // Throws while NowPayments is unavailable, so no null rate is cached for the TTL; the deposit
+      // card renders a failed query as no rate.
       const estimate = await nowpaymentsCaller.getPriceEstimate({
         amount: 1,
         currency_from: 'usdcbase',

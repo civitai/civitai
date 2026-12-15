@@ -694,6 +694,8 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'models-landing',
   },
+  // The /models landing seed; dark: Flipt is its only switch (docs/features/models-landing.md).
+  modelsLandingSeed: { availability: [], fliptKey: 'models-landing-seed' },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.
@@ -865,6 +867,9 @@ const featureFlags = createFeatureFlags({
   // Tree Farm private trees: planting (a Buzz charge) and joining by invite. Hanging on, and
   // shipping, a paid private tree are never gated.
   treeFarm2026Private: { availability: [], fliptKey: 'tree-farm-2026-private' },
+  // A player's personal tree on their profile, and visitors hanging on it. Read per user, so a Flipt
+  // segment (mods + testers) can try it first; with no Flipt key, mods only.
+  treeFarm2026Profile: { availability: ['mod'], fliptKey: 'tree-farm-2026-profile' },
   // Civchan auto-hang: the slice, the card toggle and turning it on. Turning it off is never gated.
   treeFarm2026AutoHang: { availability: ['mod'], fliptKey: 'tree-farm-2026-auto-hang' },
   // Civchan's job. Read with no user; `[]` = DARK. The brake: disabled with zero rollouts.

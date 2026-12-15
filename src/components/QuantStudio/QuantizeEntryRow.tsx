@@ -3,6 +3,7 @@ import { IconArrowUpRight, IconStack2 } from '@tabler/icons-react';
 import { useMemo } from 'react';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useTensorSummary } from '~/components/Model/ModelVersions/useTensorSummary';
+import { summaryPrecision } from '~/utils/model-tensor-metadata';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
 import { quantStudioNewHref } from '~/shared/constants/quant-studio.constants';
@@ -31,7 +32,7 @@ export function useQuantizable({
     modelType === ModelType.Checkpoint &&
     primary?.metadata?.format === 'SafeTensor';
   const { data: summary } = useTensorSummary(candidate ? primary.id : undefined);
-  return !!candidate && FULL_PRECISIONS.has(summary?.precision ?? '');
+  return !!candidate && !!summary && FULL_PRECISIONS.has(summaryPrecision(summary) ?? '');
 }
 
 /** A row in the download picker that opens Quant Studio with this version preselected. */
