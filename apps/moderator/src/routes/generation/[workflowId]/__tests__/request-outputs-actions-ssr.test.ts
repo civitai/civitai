@@ -21,6 +21,8 @@ const IMPORTS: [RegExp, string][] = [
   [/from '\$lib\/generation-original';/, `from '${appFileUrl('src/lib/generation-original.ts')}';`],
   [/import type \{ LightboxItem \} from '[^']+';/, ''],
   [/import type \{ BlobView \} from '[^']+';/, ''],
+  [/import type \{ OutputHistoryEntry \} from '[^']+';/, ''],
+  [/from '\$lib\/format';/, `from '${appFileUrl('src/lib/format.ts')}';`],
   [/import type \{[^}]*\} from '\$lib\/server\/user-workflows\.service';/, ''],
   [/from '\$lib\/unserved-output';/, `from '${appFileUrl('src/lib/unserved-output.ts')}';`],
   [/import OutputActions from '[^']+';/, "import OutputActions from './OutputActions.js';"],
@@ -57,8 +59,13 @@ const media = (id: string) => ({
   nsfwLevel: 'pg13',
 });
 
-function show(originals: Record<string, unknown>) {
+function show(
+  originals: Record<string, unknown>,
+  entries: Record<string, unknown> = {},
+  unavailable = false
+) {
   document.body.innerHTML = outputs.render({
+    history: { entries, unavailable },
     workflowId: '990004821-20261206183012345-k2xq',
     media: [media('served.png'), media('served-unread.png')],
     withheld: [{ id: 'withheld.png', reason: 'MatureContent', nsfwLevel: 'x', unserved: null }],
@@ -97,5 +104,28 @@ describe("a request's outputs", () => {
     const served = document.querySelector('[data-shown]');
     expect(served?.querySelector('[data-blob-blocked]')?.textContent).toMatch(/Blob blocked/);
     expect(served?.querySelector('[data-blob-review]')?.textContent).toMatch(/csam/);
+  });
+
+  it("list an output's history under its panel, newest first, as who changed what to what", () => {
+    show(
+      { 'served.png': view('original') },
+      {
+        'served.png': [
+          { key: '2', moderator: 'mod-b', from: 'x', to: 'pg13', at: new Date().toISOString() },
+          { key: 'rated:served.png', moderator: 'mod-a', from: null, to: 'x', at: null },
+        ],
+      }
+    );
+    const lines = [...document.querySelectorAll('[data-shown] [data-output-history] li')].map(
+      (li) => li.textContent?.replace(/\s+/g, ' ').trim()
+    );
+    expect(lines).toEqual(['mod-b changed X → PG-13, now', 'mod-a rated X']);
+  });
+
+  it('say when the history could not be read, rather than showing none', () => {
+    show({ 'served.png': view('original') }, {}, true);
+    expect(document.querySelector('[data-history-unavailable]')).not.toBeNull();
+    show({ 'served.png': view('original') });
+    expect(document.querySelector('[data-history-unavailable]')).toBeNull();
   });
 });

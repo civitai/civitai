@@ -9,6 +9,7 @@ import {
 } from '$lib/blob-actions';
 import { logToAxiom } from './axiom';
 import { releaseBlobCeiling, rerateBlob, reviewBlob, type BlobWriteResult } from './blob-actions';
+import { recordOutputRerate } from './generation-output-history';
 import { getBlobViews } from './manager-blobs';
 import { asModerator, orchestratorSignInFailure, signInPath } from './moderator-orchestrator';
 import { resolveRequestOutput } from './withheld-output';
@@ -46,7 +47,7 @@ async function target(event: Event, action: BlobAction, { includeServed = false 
   if (view.status === 'gone') return refuse(404, 'That output no longer exists.');
   if (view.status !== 'original' || isCsamReview(view.review))
     return refuse(409, 'That output can only be handled through the child-safety review.');
-  return { blobId, form, fetchManager, view };
+  return { blobId, form, fetchManager, view, ownerId: resolved.ownerId };
 }
 
 const isCsamReview = (review: string | null) => review?.toLowerCase() === 'csam';
@@ -74,9 +75,12 @@ async function settle(
   event: Event,
   action: string,
   blobId: string,
-  run: () => Promise<BlobWriteResult>
+  run: () => Promise<BlobWriteResult>,
+  /** What follows a write the orchestrator accepted (its history row). */
+  onDone?: () => Promise<void>
 ) {
   const result = await attempt(event, run);
+  if (result.ok) await onDone?.();
   void logToAxiom({
     name: 'generation-output-action',
     type: result.ok ? 'info' : 'warning',
@@ -122,7 +126,20 @@ export async function rerateAction(event: Event) {
   // The orchestrator would accept it as a no-op; saying so is more use than "Rated".
   if (orchestratorNsfwSeverity(t.view.nsfwLevel) === orchestratorNsfwSeverity(level))
     return { done: 'rerate', unchanged: true, blobId: t.blobId };
-  return settle(event, `rerate:${level}`, t.blobId, () =>
-    rerateBlob(t.blobId, level, t.fetchManager)
+  return settle(
+    event,
+    `rerate:${level}`,
+    t.blobId,
+    () => rerateBlob(t.blobId, level, t.fetchManager),
+    // From the blob's record read just before the write.
+    () =>
+      recordOutputRerate({
+        moderatorId: event.locals.user.id,
+        ownerId: t.ownerId,
+        workflowId: event.params.workflowId,
+        blobId: t.blobId,
+        from: t.view.nsfwLevel,
+        to: level,
+      })
   );
 }

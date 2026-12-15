@@ -7,6 +7,7 @@ import {
   type ManagerFetch,
 } from './user-workflows.service';
 import { civitaiUserIdOf, getBlobViews, originalsToAsk, type BlobView } from './manager-blobs';
+import { getOutputHistory } from './generation-output-history';
 import { usersByIds } from './users.service';
 import { parseWorkflowId } from './workflow-id';
 import { nameWorkflowResources } from './workflow-resources.service';
@@ -58,7 +59,8 @@ export async function getGenerationRequest(
       nameRaters
     ),
   ]);
-  return { kind: 'found', workflow, owner, ownerId, originals };
+  const history = await getOutputHistory(ownerId, workflowId, originals);
+  return { kind: 'found', workflow, owner, ownerId, originals, history };
 }
 
 const servedBlobIds = (media: GeneratedMedia[]) => media.filter(hasBlobId).map((m) => m.id);

@@ -1,3 +1,4 @@
+import type { OutputHistoryEntry } from './generation-output-history';
 import type { BlobView } from './manager-blobs';
 import type { GeneratedWorkflow } from './user-workflows.service';
 import type { UserSummary } from './users.service';
@@ -36,6 +37,9 @@ export type GenerationRequestResult =
       workflow: GeneratedWorkflow;
       /** What each output's blob offers a moderator (withheld and served), by blob id. Carries no link. */
       originals: Record<string, BlobView>;
+      /** What moderators did to each output, newest first, by blob id; `unavailable` when the log
+       *  could not be read. */
+      history: { entries: Record<string, OutputHistoryEntry[]>; unavailable: boolean };
       owner: RequestOwner | null;
       ownerId: number;
     };

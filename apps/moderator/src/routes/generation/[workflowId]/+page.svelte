@@ -55,6 +55,7 @@
           media={workflow.media}
           withheld={workflow.withheld}
           originals={data.request.originals}
+          history={data.request.history}
         />
       </div>
       <RequestSidebar {owner} {ownerId} charges={workflow.charges} />

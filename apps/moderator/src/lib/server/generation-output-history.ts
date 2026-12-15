@@ -1,0 +1,131 @@
+import { sql } from 'kysely';
+import { dbWrite } from './db';
+import { civitaiUserIdOf, type BlobView } from './manager-blobs';
+import { recordModActivity, withModerators } from './mod-activity';
+
+/**
+ * What moderators did to a request's outputs, kept in `ModActivity` because the orchestrator keeps only
+ * the latest rater. A row is filed against the request's OWNER (`entityType: 'user'`, as the training
+ * moderation actions are), so it reads off the (entityType, entityId, createdAt) index and shows in that
+ * user's moderation history; the workflow, blob and levels are in `details`.
+ */
+export const OUTPUT_RERATE_ACTIVITY = 'generationOutput:rerate';
+
+export type OutputHistoryEntry = {
+  /** The log row's id, or `rated:<blobId>` for the entry from the orchestrator's own record. */
+  key: string;
+  /** A username, or the orchestrator's caller id when it names no user here. */
+  moderator: string | null;
+  /** Null when not known: the orchestrator's own record keeps only the new rating. */
+  from: string | null;
+  to: string | null;
+  /** ISO time; null when the orchestrator recorded none. */
+  at: string | null;
+};
+
+/** One re-rate that the orchestrator accepted. Best-effort: the rating already changed. */
+export const recordOutputRerate = (input: {
+  moderatorId: number;
+  ownerId: number;
+  workflowId: string;
+  blobId: string;
+  from: string | null;
+  to: string;
+}) =>
+  recordModActivity({
+    userId: input.moderatorId,
+    entityType: 'user',
+    entityId: input.ownerId,
+    activity: OUTPUT_RERATE_ACTIVITY,
+    details: {
+      workflowId: input.workflowId,
+      blobId: input.blobId,
+      from: input.from?.toLowerCase() ?? null,
+      to: input.to.toLowerCase(),
+    },
+  });
+
+const HISTORY_LIMIT = 200;
+
+/**
+ * Each output's history, newest first, by blob id. An output re-rated before this log existed (or from
+ * outside Mods Studio) has no row: its entry comes from the orchestrator's own `nsfw-level-rated-by`
+ * and `-rated-at`, when no logged re-rate is newer.
+ */
+export async function getOutputHistory(
+  ownerId: number,
+  workflowId: string,
+  views: Record<string, BlobView>
+): Promise<{ entries: Record<string, OutputHistoryEntry[]>; unavailable: boolean }> {
+  const rows = await readLogged(ownerId, workflowId);
+
+  const history: Record<string, OutputHistoryEntry[]> = {};
+  const newestBy: Record<string, number | null> = {};
+  for (const row of rows ?? []) {
+    const d = (row.details ?? {}) as Record<string, unknown>;
+    const blobId = typeof d.blobId === 'string' ? d.blobId : null;
+    if (!blobId) continue;
+    if (!(blobId in newestBy)) newestBy[blobId] = row.moderatorId;
+    (history[blobId] ??= []).push({
+      key: String(row.id),
+      moderator: row.moderatorUsername ?? (row.moderatorId ? `user ${row.moderatorId}` : null),
+      from: typeof d.from === 'string' ? d.from : null,
+      to: typeof d.to === 'string' ? d.to : null,
+      at: new Date(row.createdAt).toISOString(),
+    });
+  }
+
+  for (const [blobId, view] of Object.entries(views)) {
+    const rated = view.ratedBy;
+    if (!rated) continue;
+    if (coveredByLog(history[blobId]?.[0], newestBy[blobId], rated, view.nsfwLevel)) continue;
+    (history[blobId] ??= []).unshift({
+      key: `rated:${blobId}`,
+      moderator: rated.username ?? rated.id,
+      from: null,
+      to: view.nsfwLevel?.toLowerCase() ?? null,
+      at: rated.at,
+    });
+  }
+  return { entries: history, unavailable: rows === null };
+}
+
+// Two machines' clocks: the orchestrator stamps the rating, Postgres the row written after it.
+const CLOCK_TOLERANCE_MS = 60_000;
+
+/** Whether the newest logged re-rate already is the rating the orchestrator records: by a user here,
+ *  the same moderator to the same level; by any other caller, a row within the clocks' drift. */
+function coveredByLog(
+  newest: OutputHistoryEntry | undefined,
+  newestModeratorId: number | null | undefined,
+  rated: NonNullable<BlobView['ratedBy']>,
+  level: string | null
+): boolean {
+  if (!newest?.at) return false;
+  const raterId = civitaiUserIdOf(rated.id);
+  if (raterId !== null) return newestModeratorId === raterId && newest.to === level?.toLowerCase();
+  return !rated.at || Date.parse(newest.at) >= Date.parse(rated.at) - CLOCK_TOLERANCE_MS;
+}
+
+/** The logged rows, or null when the database could not be read: the page still shows the outputs,
+ *  and says the history is missing. */
+async function readLogged(ownerId: number, workflowId: string) {
+  try {
+    return await withModerators(
+      // The primary: the page reloads right after a re-rate, and must see the row it wrote.
+      await dbWrite
+        .selectFrom('ModActivity')
+        .select(['id', 'userId', 'createdAt', 'details'])
+        .where('entityType', '=', 'user')
+        .where('entityId', '=', ownerId)
+        .where('activity', '=', OUTPUT_RERATE_ACTIVITY)
+        .where(sql<string>`details->>'workflowId'`, '=', workflowId)
+        .orderBy('createdAt', 'desc')
+        .limit(HISTORY_LIMIT)
+        .execute()
+    );
+  } catch (e) {
+    console.error('[generation-output-history] read failed', e);
+    return null;
+  }
+}

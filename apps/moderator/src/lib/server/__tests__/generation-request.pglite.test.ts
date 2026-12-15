@@ -16,7 +16,10 @@ vi.mock('$lib/server/db', () => ({
     if (!dbHandle.current) throw new Error('the pglite client was not installed for this test');
     return dbHandle.current;
   },
-  dbWrite: {},
+  get dbWrite() {
+    if (!dbHandle.current) throw new Error('the pglite client was not installed for this test');
+    return dbHandle.current;
+  },
 }));
 const { logToAxiom } = vi.hoisted(() => ({ logToAxiom: vi.fn(async () => undefined) }));
 vi.mock('../axiom', () => ({ logToAxiom }));
@@ -55,6 +58,9 @@ beforeEach(async () => {
       "deletedAt" TIMESTAMP, muted BOOLEAN NOT NULL DEFAULT false, "isModerator" BOOLEAN);
     CREATE TABLE "Model" (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
     CREATE TABLE "ModelVersion" (id INTEGER PRIMARY KEY, "modelId" INTEGER NOT NULL, name TEXT NOT NULL, "baseModel" TEXT);
+    CREATE TABLE "ModActivity" (id SERIAL PRIMARY KEY, "userId" INTEGER, activity TEXT NOT NULL,
+      "entityType" TEXT, "entityId" INTEGER, details JSONB,
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now());
     INSERT INTO "User" (id, username, muted) VALUES (990004821, 'owner', true);
   `);
   dbHandle.current = new Kysely({ dialect: pgliteDialect(db) });
@@ -583,6 +589,48 @@ describe('writes on an output', () => {
     expect(writes()).toEqual([]);
   });
 
+  const logged = async () =>
+    (
+      await db.query<{
+        userId: number;
+        entityType: string;
+        entityId: number;
+        activity: string;
+        details: unknown;
+      }>(
+        `SELECT "userId", "entityType", "entityId", activity, details FROM "ModActivity" ORDER BY id`
+      )
+    ).rows;
+
+  it('logs who re-rated an output, from what to what, filed against its owner', async () => {
+    setReady(true);
+    await act('rerate', { blobId: 'served-blocked.png', nsfwLevel: 'pg13' });
+    expect(await logged()).toEqual([
+      {
+        userId: ACTOR,
+        entityType: 'user',
+        entityId: 990004821,
+        activity: 'generationOutput:rerate',
+        details: { workflowId: ID, blobId: 'served-blocked.png', from: 'x', to: 'pg13' },
+      },
+    ]);
+  });
+
+  it('logs nothing when the re-rate is refused, a no-op, or fails at the orchestrator', async () => {
+    await act('rerate', { blobId: 'served-blocked.png', nsfwLevel: 'pg13' }); // switch off
+    setReady(true);
+    await act('rerate', { blobId: 'someone-elses.png', nsfwLevel: 'pg13' });
+    await act('rerate', { blobId: 'served-blocked.png', nsfwLevel: 'x' });
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      init?.method === 'PUT' ? { ok: false, status: 500, body: null } : answer(url, init)
+    );
+    expect(await act('rerate', { blobId: 'served-blocked.png', nsfwLevel: 'pg13' })).toMatchObject({
+      status: 500,
+    });
+    expect(await logged()).toEqual([]);
+  });
+
   it('rates a served output too, so a moderator can correct it either way', async () => {
     setReady(true);
     expect(await act('rerate', { blobId: 'shown.png', nsfwLevel: 'x' })).toMatchObject({
@@ -773,6 +821,144 @@ describe('who rated an output', () => {
       },
       'withheld.png': { ratedBy: { id: 'svc:scanner', username: null, at: null } },
     });
+  });
+});
+
+describe("an output's history", () => {
+  it("lists logged re-rates newest first, and the orchestrator's rater when no row covers it", async () => {
+    await db.exec(`
+      INSERT INTO "User" (id, username) VALUES (990000071, 'mod-a'), (990000072, 'mod-b');
+      INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", details, "createdAt") VALUES
+        (990000071, 'generationOutput:rerate', 'user', 990004821,
+         '{"workflowId":"${ID}","blobId":"served-blocked.png","from":"x","to":"r"}', '2026-12-10T10:00:00Z'),
+        (990000072, 'generationOutput:rerate', 'user', 990004821,
+         '{"workflowId":"${ID}","blobId":"served-blocked.png","from":"r","to":"pg13"}', '2026-12-11T10:00:00Z'),
+        (990000072, 'generationOutput:rerate', 'user', 990004821,
+         '{"workflowId":"${ID}","blobId":"shown.png","from":"x","to":"pg"}', '2026-12-11T10:00:00Z'),
+        (990000072, 'generationOutput:rerate', 'user', 990004821,
+         '{"workflowId":"990004821-20261206183012345-zzzz","blobId":"served-blocked.png","from":"x","to":"pg"}', '2026-12-12T10:00:00Z'),
+        (990000072, 'generationOutput:rerate', 'user', 990000999,
+         '{"workflowId":"${ID}","blobId":"served-blocked.png","from":"x","to":"pg"}', '2026-12-12T10:00:00Z');
+    `);
+    const meta: Record<string, Record<string, string>> = {
+      'served-blocked.png': {
+        'nsfw-level': 'PG13',
+        'nsfw-level-rated-by': 'civitai-990000072',
+        // The orchestrator's clock ahead of the database's: still the same re-rate.
+        'nsfw-level-rated-at': String(Date.parse('2026-12-11T10:05:00Z') / 1000),
+      },
+      // Re-rated since, by someone else, outside Mods Studio.
+      'shown.png': {
+        'nsfw-level': 'R',
+        'nsfw-level-rated-by': 'civitai-990000071',
+        'nsfw-level-rated-at': String(Date.parse('2026-12-12T08:00:00Z') / 1000),
+      },
+      'withheld.png': {
+        'nsfw-level': 'PG13',
+        'nsfw-level-rated-by': 'civitai-990000071',
+        'nsfw-level-rated-at': String(Date.parse('2026-12-09T08:00:00Z') / 1000),
+      },
+    };
+    fetchMock.mockImplementation(async (url: string) => {
+      const path = new URL(String(url)).pathname;
+      if (path.startsWith('/v1/manager/blobs/')) {
+        const id = decodeURIComponent(path.slice('/v1/manager/blobs/'.length));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ url: null, metadata: meta[id] ?? {} }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ items: [request], next: null }) };
+    });
+
+    const res = await getGenerationRequest(ID, asService);
+    if (res.kind !== 'found') throw new Error(res.kind);
+
+    // Logged rows of this request and owner only; the orchestrator's rater is covered by the newer row.
+    expect(res.history.unavailable).toBe(false);
+    expect(res.history.entries['served-blocked.png']).toMatchObject([
+      { moderator: 'mod-b', from: 'r', to: 'pg13', at: '2026-12-11T10:00:00.000Z' },
+      { moderator: 'mod-a', from: 'x', to: 'r', at: '2026-12-10T10:00:00.000Z' },
+    ]);
+    expect(res.history.entries['shown.png']).toMatchObject([
+      { moderator: 'mod-a', from: null, to: 'r', at: '2026-12-12T08:00:00.000Z' },
+      { moderator: 'mod-b', from: 'x', to: 'pg', at: '2026-12-11T10:00:00.000Z' },
+    ]);
+    // Re-rated before the log existed: seeded from the orchestrator's own record.
+    expect(res.history.entries['withheld.png']).toMatchObject([
+      {
+        key: 'rated:withheld.png',
+        moderator: 'mod-a',
+        from: null,
+        to: 'pg13',
+        at: '2026-12-09T08:00:00.000Z',
+      },
+    ]);
+  });
+});
+
+describe("an output's history, edge cases", () => {
+  const withMeta = (meta: Record<string, Record<string, string>>) =>
+    fetchMock.mockImplementation(async (url: string) => {
+      const path = new URL(String(url)).pathname;
+      if (path.startsWith('/v1/manager/blobs/')) {
+        const id = decodeURIComponent(path.slice('/v1/manager/blobs/'.length));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ url: null, metadata: meta[id] ?? {} }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ items: [request], next: null }) };
+    });
+
+  it("takes a caller that names no user here, stamped within the clocks' drift, as the logged row", async () => {
+    await db.exec(`
+      INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", details, "createdAt") VALUES
+        (990000072, 'generationOutput:rerate', 'user', 990004821,
+         '{"workflowId":"${ID}","blobId":"withheld.png","from":"x","to":"pg13"}', '2026-12-11T10:00:00Z');
+    `);
+    withMeta({
+      'withheld.png': {
+        'nsfw-level': 'PG13',
+        'nsfw-level-rated-by': 'svc:mods-studio',
+        'nsfw-level-rated-at': String(Date.parse('2026-12-11T10:00:30Z') / 1000),
+      },
+    });
+    const res = await getGenerationRequest(ID, asService);
+    if (res.kind !== 'found') throw new Error(res.kind);
+    expect(res.history.entries['withheld.png']).toHaveLength(1);
+  });
+
+  it('adds a second moderator who rated it after the logged row, however soon', async () => {
+    await db.exec(`
+      INSERT INTO "User" (id, username) VALUES (990000071, 'mod-a');
+      INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", details, "createdAt") VALUES
+        (990000072, 'generationOutput:rerate', 'user', 990004821,
+         '{"workflowId":"${ID}","blobId":"withheld.png","from":"x","to":"pg13"}', '2026-12-11T10:00:00Z');
+    `);
+    withMeta({
+      'withheld.png': {
+        'nsfw-level': 'R',
+        'nsfw-level-rated-by': 'civitai-990000071',
+        'nsfw-level-rated-at': String(Date.parse('2026-12-11T10:00:30Z') / 1000),
+      },
+    });
+    const res = await getGenerationRequest(ID, asService);
+    if (res.kind !== 'found') throw new Error(res.kind);
+    expect(res.history.entries['withheld.png']).toMatchObject([
+      { moderator: 'mod-a', from: null, to: 'r' },
+      { from: 'x', to: 'pg13' },
+    ]);
+  });
+
+  it('says the history is unavailable when the log cannot be read, and still shows the request', async () => {
+    await db.exec(`DROP TABLE "ModActivity"`);
+    withMeta({});
+    const res = await getGenerationRequest(ID, asService);
+    if (res.kind !== 'found') throw new Error(res.kind);
+    expect(res.history).toEqual({ entries: {}, unavailable: true });
   });
 });
 

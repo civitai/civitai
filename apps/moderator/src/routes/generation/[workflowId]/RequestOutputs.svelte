@@ -9,6 +9,8 @@
   import ZoomPan from '$lib/components/ZoomPan.svelte';
   import { generationOriginalUrl } from '$lib/generation-original';
   import type { LightboxItem } from '$lib/lightbox';
+  import { dateTime, relativeTime } from '$lib/format';
+  import type { OutputHistoryEntry } from '$lib/server/generation-output-history';
   import type { BlobView } from '$lib/server/manager-blobs';
   import type { GeneratedMedia, WithheldOutput } from '$lib/server/user-workflows.service';
   import { unservedCopy } from '$lib/unserved-output';
@@ -19,12 +21,15 @@
     media,
     withheld,
     originals,
+    history,
   }: {
     workflowId: string;
     media: GeneratedMedia[];
     withheld: WithheldOutput[];
     /** What each output's blob offers a moderator (withheld and served), by blob id. */
     originals: Record<string, BlobView>;
+    /** What moderators did to each output, newest first, by blob id. */
+    history: { entries: Record<string, OutputHistoryEntry[]>; unavailable: boolean };
   } = $props();
 
   const originalOf = (o: WithheldOutput) => (o.id ? (originals[o.id] ?? null) : null);
@@ -113,6 +118,23 @@
   {#if id && view?.status === 'original'}
     <OutputActions blobId={id} {view} {withheld} />
   {/if}
+  {#if id && history.entries[id]?.length}
+    <div data-output-history class="border-t border-dark-4 pt-2">
+      <p class="mb-1 text-dark-2">History</p>
+      <ul class="m-0 list-none space-y-0.5 p-0 text-[11px] text-dark-2">
+        {#each history.entries[id] as entry (entry.key)}
+          <li>
+            <span class="text-white">{entry.moderator ?? 'Someone'}</span>
+            {entry.from ? 'changed' : 'rated'}
+            {#if entry.from}{levelLabel(entry.from)} →{/if}
+            <span class="text-white">{levelLabel(entry.to)}</span>{#if entry.at},
+              <time datetime={entry.at} title={dateTime(entry.at)}>{relativeTime(entry.at)}</time>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet blobRecord(view: BlobView | null)}
@@ -165,6 +187,11 @@
           : `${withheldOriginals} blocked outputs have`}
         no original moderators can view, so {withheldOriginals === 1 ? 'it shows' : 'they show'} as a
         placeholder.
+      </p>
+    {/if}
+    {#if history.unavailable}
+      <p data-history-unavailable class="text-xs text-red-300">
+        The moderation history could not be read; reload to try again.
       </p>
     {/if}
     {#if unreadable}
