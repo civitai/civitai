@@ -490,16 +490,21 @@ export async function publishTree(treeId: number) {
           await failAtGate(tx, { id: treeId, ...tree, owner: tree.userId }, 'gate at publish');
           return null;
         }
-        const [written] = await tx.$queryRaw<{ publishedAt: Date | null; takenDown: boolean }[]>`
-        UPDATE "Post" SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
-        RETURNING "publishedAt", metadata ? 'takedown' AS "takenDown"
+        const [written] = await tx.$queryRaw<
+          { publishedAt: Date | null; takenDown: boolean; deleteQueued: boolean }[]
+        >`
+        UPDATE "Post" p SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
+        RETURNING "publishedAt", metadata ? 'takedown' AS "takenDown", EXISTS (
+          SELECT 1 FROM "JobQueue" j
+          WHERE j."entityType" = 'Post' AND j."entityId" = p.id AND j.type = 'PendingDelete'
+        ) AS "deleteQueued"
       `;
-        // A guard kept the post down, and with it the Fresh Trees item. A takedown is left unstamped:
-        // shippedToRepair skips it until it is lifted, then publishes it. A queued delete
-        // (trg_post_pending_delete_keep_unpublished) settles: nothing publishes the tree if the delete
-        // is later released.
+        // A guard kept the post down, and with it the Fresh Trees item. A takedown or a queued delete
+        // is left unstamped: shippedToRepair skips it until it is lifted or released, then publishes
+        // it. Any other guard settles, so it cannot fill the repair batch.
         if (written && !written.publishedAt) {
           if (written.takenDown) throw new Error(`Tree post ${tree.postId} is taken down`);
+          if (written.deleteQueued) throw new Error(`Tree post ${tree.postId} has a queued delete`);
           return settleUnpublished(tx, treeId, tree.postId, 'kept down');
         }
         await tx.$executeRaw`
@@ -538,8 +543,8 @@ export async function publishTree(treeId: number) {
 
 /**
  * Shipped trees whose ship side effects have not all finished, oldest first. A tree whose post a
- * moderator took down is left out rather than settled, so the first repair after the takedown is
- * lifted publishes it.
+ * moderator took down, or whose post's delete is queued, is left out rather than settled, so the
+ * first repair after the takedown is lifted or the delete released publishes it.
  */
 export const shippedToRepair = () => dbWrite.$queryRaw<{ id: number }[]>`
   SELECT t.id FROM "EventTree" t
@@ -547,6 +552,10 @@ export const shippedToRepair = () => dbWrite.$queryRaw<{ id: number }[]>`
   WHERE t.event = ${EVENT} AND t.status = 'shipped' AND t."shipDoneAt" IS NULL
     AND t."shippedAt" < now() - interval '2 minutes'
     AND NOT (COALESCE(p.metadata, '{}'::jsonb) ? 'takedown')
+    AND NOT EXISTS (
+      SELECT 1 FROM "JobQueue" j
+      WHERE j."entityType" = 'Post' AND j."entityId" = t."postId" AND j.type = 'PendingDelete'
+    )
   ORDER BY t."shippedAt" LIMIT 10
 `;
 

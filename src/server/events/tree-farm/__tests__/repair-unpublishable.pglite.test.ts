@@ -8,9 +8,9 @@ import { publishTree, repairShipped } from '~/server/events/tree-farm/line.servi
 import { TREE_FARM_2026_EVENT as EVENT } from '~/shared/constants/treefarm2026.constants';
 
 /**
- * The repair against trees it cannot publish, with the real publish guards on "Post": a post whose
- * delete is queued stays down and a deleted one has nothing to publish, so the tree settles; a
- * taken-down one stays unsettled for its takedown to be lifted. None of them stops the repair of the
+ * The repair against trees it cannot publish yet or ever, with the real publish guards on "Post". A
+ * deleted post has nothing to publish, so its tree settles; a taken-down post, or one whose delete is
+ * queued, stays unsettled and publishes once that is lifted. None of them stops the repair of the
  * trees behind it. Ids invented.
  */
 
@@ -105,8 +105,13 @@ const tree = async (id: number) =>
     )
   ).rows[0];
 
+const done = { status: 'shipped', stamped: true, published: true, collected: true, kept: false };
+const expectAll = async (ids: number[], state: Record<string, unknown>) => {
+  for (const id of ids) expect({ id, ...(await tree(id)) }).toEqual({ id, ...state });
+};
+
 describe('repairShipped and a tree it cannot publish', () => {
-  it('settles more than a batch of trees whose post a queued delete keeps down, so the next run repairs the tree behind them', async () => {
+  it('holds trees whose post a queued delete keeps down, without holding up the tree behind them, and publishes them once it is released', async () => {
     await h.pg.query(
       `UPDATE "Post" SET metadata = '{"unpublishedReason":"pending-delete"}' WHERE id = ANY($1)`,
       [STUCK]
@@ -116,27 +121,25 @@ describe('repairShipped and a tree it cannot publish', () => {
       [STUCK]
     );
 
-    // A run reads 10: the first settles the 10 oldest, the second the 11th and the normal tree.
+    // Shipped while its delete was queued: the publish is refused and nothing is stamped.
+    await expect(publishTree(STUCK[0])).rejects.toThrow('has a queued delete');
+    await repairShipped();
+
+    expect(await tree(NORMAL)).toEqual(done);
+    await expectAll(STUCK, {
+      status: 'shipped',
+      stamped: false,
+      published: false,
+      collected: false,
+      kept: true,
+    });
+
+    // An account restore releases the delete: the next runs publish every held tree.
+    await h.pg.query(`DELETE FROM "JobQueue"`);
     await repairShipped();
     await repairShipped();
 
-    expect(await tree(NORMAL)).toEqual({
-      status: 'shipped',
-      stamped: true,
-      published: true,
-      collected: true,
-      kept: false,
-    });
-    // The queued delete wins: each stays down with its reason, out of Fresh Trees, and settled.
-    for (const id of STUCK)
-      expect({ id, ...(await tree(id)) }).toEqual({
-        id,
-        status: 'shipped',
-        stamped: true,
-        published: false,
-        collected: false,
-        kept: true,
-      });
+    await expectAll(STUCK, done);
   });
 
   it('settles more than a batch of trees whose post is gone, so the next run repairs the tree behind them', async () => {
@@ -151,28 +154,21 @@ describe('repairShipped and a tree it cannot publish', () => {
       where: { id: number };
     }) => (STUCK.includes(where.id) ? null : { id: where.id })) as never);
 
+    // A run reads 10: the first settles the 10 oldest, the second the 11th and the normal tree.
     await repairShipped();
     await repairShipped();
 
-    expect(await tree(NORMAL)).toEqual({
+    expect(await tree(NORMAL)).toEqual(done);
+    await expectAll(STUCK, {
       status: 'shipped',
       stamped: true,
-      published: true,
-      collected: true,
-      kept: false,
+      published: false,
+      collected: false,
+      kept: null,
     });
-    for (const id of STUCK)
-      expect({ id, ...(await tree(id)) }).toEqual({
-        id,
-        status: 'shipped',
-        stamped: true,
-        published: false,
-        collected: false,
-        kept: null,
-      });
   });
 
-  it('leaves a taken-down tree unsettled for its takedown to be lifted, without holding up the tree behind it', async () => {
+  it('holds taken-down trees, without holding up the tree behind them, and publishes them once the takedown is lifted', async () => {
     await h.pg.query(
       `UPDATE "Post" SET metadata = '{"takedown":{"manual":{"kind":"other"}}}' WHERE id = ANY($1)`,
       [STUCK]
@@ -182,21 +178,23 @@ describe('repairShipped and a tree it cannot publish', () => {
     await expect(publishTree(STUCK[0])).rejects.toThrow('is taken down');
     await repairShipped();
 
-    expect(await tree(NORMAL)).toEqual({
+    expect(await tree(NORMAL)).toEqual(done);
+    await expectAll(STUCK, {
       status: 'shipped',
-      stamped: true,
-      published: true,
-      collected: true,
-      kept: false,
+      stamped: false,
+      published: false,
+      collected: false,
+      kept: true,
     });
-    for (const id of STUCK)
-      expect({ id, ...(await tree(id)) }).toEqual({
-        id,
-        status: 'shipped',
-        stamped: false,
-        published: false,
-        collected: false,
-        kept: true,
-      });
+
+    // Lifting a takedown leaves only the note for the post's owner.
+    await h.pg.query(
+      `UPDATE "Post" SET metadata = '{"takedownClearedAt":"2026-12-15"}' WHERE id = ANY($1)`,
+      [STUCK]
+    );
+    await repairShipped();
+    await repairShipped();
+
+    await expectAll(STUCK, done);
   });
 });
