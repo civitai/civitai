@@ -193,7 +193,8 @@ describe('imageModerate unblock of a CSAM-blocked image', () => {
     expect(await row(MODERATED)).toMatchObject({ ingestion: 'Blocked' });
   });
 
-  // The Block applies only to a row still live under review.
+  // Policy: ruleBlockAppliedSql in @civitai/shared/rule-hold-review (civitai/civitai#11540). The Block
+  // applies only to a row still live under review.
   describe("under a rule's Block, with a live owner", () => {
     beforeEach(() =>
       db.exec(`

@@ -5,9 +5,9 @@ import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { SimilarImagesHoverCard } from '~/components/Image/SimilarImagesHoverCard';
 import { offersImageSearch } from '~/components/Search/search-target';
-import { MediaType } from '~/shared/utils/prisma/enums';
+import type { MediaType } from '~/shared/utils/prisma/enums';
 import type { MoreLikeThisAnchor } from '~/shared/utils/more-like-this';
-import { isMoreLikeThisRefused } from '~/shared/utils/more-like-this';
+import { isMoreLikeThisAnchor } from '~/shared/utils/more-like-this';
 
 type MoreLikeThisImage = MoreLikeThisAnchor & {
   id: number;
@@ -21,9 +21,7 @@ export const offersMoreLikeThis = (features: MoreLikeThisFlags) =>
 
 /** Only images are embedded, so videos have no "more like this". */
 export function isMoreLikeThisVisible(features: MoreLikeThisFlags, image: MoreLikeThisImage) {
-  return (
-    offersMoreLikeThis(features) && image.type === MediaType.image && !isMoreLikeThisRefused(image)
-  );
+  return offersMoreLikeThis(features) && isMoreLikeThisAnchor(image);
 }
 
 /** The images feed answers "more like this" under `feedSearch`; otherwise the image search page. */

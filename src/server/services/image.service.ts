@@ -274,6 +274,7 @@ import type {
   ImageReferenceInput,
   ImageSchema,
   IngestImageInput,
+  QueuedImageInput,
   RemoveImageResourceSchema,
   ReportCsamImagesInput,
   SetVideoThumbnailInput,
@@ -2773,7 +2774,7 @@ export function enqueueImageIngestion({
   userId,
   lowPriority,
 }: {
-  images: IngestImageInput[];
+  images: QueuedImageInput[];
   name: string;
   userId?: number;
   lowPriority?: boolean;
@@ -8626,7 +8627,7 @@ async function authorizeImagesAction({
  */
 export async function requeueUnverifiedImages(ids: number[]) {
   if (!ids.length) return [];
-  return dbWrite.$queryRaw<IngestImageInput[]>`
+  return dbWrite.$queryRaw<QueuedImageInput[]>`
     UPDATE "Image" i SET ingestion = 'Pending'::"ImageIngestionStatus", "blockedFor" = NULL
     WHERE i.id IN (${Prisma.join(ids)})
       AND i."blockedFor" = ${BlockedReason.AiNotVerified}

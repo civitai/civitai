@@ -215,6 +215,36 @@ describe('linking', () => {
 
     expect(await imageUrls()).toEqual([KEPT_URL, NON_UPLOAD_WITH_ROW, UPLOAD_KEY]);
   });
+
+  // The rows it returns go to the scan as they are: one without its type is scanned as an image,
+  // and a video scanned as an image fails, leaving its article at Error.
+  it('hands each row to the scan with its own type, new or already Pending', async () => {
+    const PENDING_VIDEO = '44444444-4444-4444-8444-444444444444';
+    const NEW_IMAGE = '55555555-5555-4555-8555-555555555555';
+    await h.pg.exec(
+      `INSERT INTO "Image" (ingestion, url, type) VALUES ('Pending', '${PENDING_VIDEO}', 'video')`
+    );
+    const body = media(UPLOAD_KEY, 'video') + media(PENDING_VIDEO, 'video') + media(NEW_IMAGE);
+
+    const linked = await h.prisma.$transaction((tx) =>
+      linkContentImagesInTx(tx, {
+        entityType: ImageConnectionType.Article,
+        entityId: ARTICLE,
+        media: getContentMedia(body),
+        ownerId: OWNER,
+        creatable: () => true,
+      })
+    );
+
+    const types = Object.fromEntries(
+      [...linked.created, ...linked.pendingExisting].map((row) => [row.url, row.type])
+    );
+    expect(types).toEqual({
+      [UPLOAD_KEY]: 'video',
+      [PENDING_VIDEO]: 'video',
+      [NEW_IMAGE]: 'image',
+    });
+  });
 });
 
 describe('a row the body already has, for a url that is not a site upload', () => {

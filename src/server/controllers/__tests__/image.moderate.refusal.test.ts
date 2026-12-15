@@ -22,4 +22,14 @@ describe('moderateImageHandler', () => {
     await expect(run).rejects.toMatchObject({ code: 'FORBIDDEN', message: REFUSAL });
     expect(fetchStub).toHaveBeenCalledOnce();
   });
+
+  it('tells the page an accepted unblock left the image blocked', async () => {
+    fetchStub.mockImplementationOnce(
+      async () =>
+        new Response(JSON.stringify({ ok: true, result: { count: 1, restored: 0, kept: 1 } }))
+    );
+    await expect(
+      moderateImageHandler({ input: { ids: [1], reviewAction: 'unblock' }, ctx })
+    ).resolves.toEqual({ restored: 0, kept: 1 });
+  });
 });

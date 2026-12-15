@@ -18,10 +18,13 @@ export function SpotlightCover({
   cover,
   alt,
   width,
+  priority,
 }: {
   cover: SpotlightCoverMedia;
   alt: string;
   width: number;
+  /** The page's likely largest image: load it now and ahead of the rest. See `EdgeImage`. */
+  priority?: boolean;
 }) {
   return (
     <>
@@ -36,6 +39,7 @@ export function SpotlightCover({
         imageId={cover.id}
         width={width}
         sourceWidth={cover.width}
+        priority={priority}
         placeholder="empty"
         className="absolute inset-0 size-full object-cover"
         // EdgeVideo adds `relative` to its wrapper, which beats a plain `absolute`.

@@ -661,3 +661,49 @@ describe('comments named by their connector urn', () => {
     expect(dbMock.dbWrite.report.create).not.toHaveBeenCalled();
   });
 });
+
+describe('the scan of a comment by an author outside the scam window', () => {
+  const scanAndClear = async (id: number) => {
+    const { scanEntity } = await import('~/server/services/text-scan/submit');
+    const { getTextScanProfile } = await import('~/server/services/text-scan/profiles');
+    const { textScanTextHash } = await import('~/server/services/text-scan/prompt');
+    const { submitWorkflow } = await import('@civitai/orchestration-client');
+    vi.mocked(submitWorkflow).mockResolvedValue({ data: { id: `wf-${++seq}` } } as never);
+    expect(await scanEntity({ entityType: 'CommentV3', entityId: id })).toEqual({
+      status: 'submitted',
+      workflowId: expect.any(String),
+    });
+    const subject = (await getTextScanProfile('CommentV3')!.load([id])).get(id);
+    dbMock.dbWrite.entityModeration.findUnique.mockResolvedValue({
+      status: 'Succeeded',
+      triggeredLabels: [],
+      result: { version: 1, textHash: subject && textScanTextHash(subject) },
+      updatedAt: new Date(),
+    } as never);
+  };
+
+  // civitai/civitai#12487 dropped the featurePage exemption from the scan, so the edit and retract
+  // hold stayed 'unverified'.
+  it('is scanned on post and again on edit, and the hold clears once each verdict lands', async () => {
+    dbMock.dbWrite.user.findMany.mockResolvedValue([] as never);
+    dbMock.dbWrite.challengeJudge.findMany.mockResolvedValue([] as never);
+    dbMock.dbWrite.entityModeration.findUnique.mockResolvedValue(null as never);
+    const { commentV3CsamHold } = await import('~/server/services/commentv3/review-hold');
+    const { writeCommentEdit } = await import('~/server/services/commentv3/comment-write.service');
+    const { getStoredComment, prismaRunner } = await import(
+      '~/server/services/commentv3/write.service'
+    );
+    const { comment } = await post('from an established account', { unscanned: true });
+    const id = comment.sourceId;
+    await scanAndClear(id);
+    expect(await commentV3CsamHold(id)).toBe('clear');
+
+    // The FP edit checks this hold inside its transaction, which this harness's one connection
+    // cannot serve, so the text changes through the write the FP edit makes.
+    const stored = (await getStoredComment(prismaRunner(dbMock.dbWrite as never), id))!;
+    await writeCommentEdit({ userId: AUTHOR, comment: stored, content: '<p>edited</p>' });
+    expect(await commentV3CsamHold(id)).toBe('unverified');
+    await scanAndClear(id);
+    expect(await commentV3CsamHold(id)).toBe('clear');
+  });
+});

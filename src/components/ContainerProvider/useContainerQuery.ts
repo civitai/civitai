@@ -44,12 +44,21 @@ export function useContainerQuery({
 export function useMediaQuery({
   type,
   width,
+  unmeasured,
 }: {
   type: 'min-width' | 'max-width';
   width: MantineSpacing;
+  /**
+   * The answer on the first render (server + hydration), corrected once mounted. Without it the
+   * first client render already reads the media query, which the server cannot: right for a
+   * subtree the server never renders, a hydration mismatch for one it does.
+   */
+  unmeasured?: boolean;
 }) {
   const size = typeof width === 'string' ? mantineContainerSizes[width] : width;
   const queryString =
     type === 'min-width' ? `(min-width: ${size}px)` : `(max-width: ${size - 1}px)`;
-  return useMantineMediaQuery(queryString, false, { getInitialValueInEffect: false });
+  return useMantineMediaQuery(queryString, unmeasured ?? false, {
+    getInitialValueInEffect: unmeasured !== undefined,
+  });
 }

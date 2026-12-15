@@ -99,6 +99,9 @@ import {
   sweepQuantShares,
 } from '~/server/services/quant-share.service';
 import { answerQuantize } from '~/server/services/quant-studio.service';
+import { getFileForModelVersion, mayDownloadModelVersion } from '~/server/services/file.service';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
+import { resolveActorFor } from '~/utils/resolve-attribution';
 
 const SHARER = 7;
 const UNFLAGGED = 8;
@@ -528,7 +531,6 @@ describe('answerQuantize', () => {
       for (let i = 0; i < 10; i++) expect(await ask(user, true)).toEqual({ [DOWNLOADABLE]: true });
 
       expect(await ask(user, true)).toEqual({ [DOWNLOADABLE]: false });
-      // The cap holds only the submit; a read still answers yes.
       expect(await ask(user)).toEqual({ [DOWNLOADABLE]: true });
     });
 
@@ -539,6 +541,65 @@ describe('answerQuantize', () => {
       }
       expect(await ask(user, true)).toEqual({ [DOWNLOADABLE]: true });
     });
+  });
+});
+
+describe('a weights-locked version', () => {
+  const OWNER = sessionUser(MODEL_OWNER);
+  const MOD = sessionUser(MODERATOR, { isModerator: true });
+  const everyone = [sessionUser(SHARER), OWNER, MOD];
+  const lock = (versionId: number) =>
+    downloadVersions.set(versionId, {
+      ...versionRow(versionId, 'Download'),
+      flags: ModelVersionFlag.WeightsLocked,
+    });
+
+  beforeEach(() => lock(DOWNLOADABLE));
+
+  it('cannot be quantized by anyone, the owner and moderators included', async () => {
+    for (const user of everyone) {
+      for (const submit of [false, true])
+        expect(
+          await answerQuantize({
+            versionIds: [DOWNLOADABLE],
+            user,
+            submit,
+            req: { headers: {} } as never,
+          })
+        ).toEqual({ [DOWNLOADABLE]: false });
+      // Studio gates My quants downloads on this.
+      expect(await mayDownloadModelVersion(DOWNLOADABLE, user)).toBe(false);
+    }
+  });
+
+  it('cannot be shared by anyone, the owner and moderators included, writing nothing', async () => {
+    for (const user of everyone) {
+      quantWorkflow(`wf-${user.id}`, { ownerId: user.id });
+      await expect(share(`wf-${user.id}`, user)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+    expect(await rows()).toEqual([]);
+  });
+
+  it("stops serving a quant shared before the lock, through the download route's own gate", async () => {
+    const { id } = await seedShare({ workflowId: 'wf-dl' });
+    quantWorkflow('wf-dl');
+    for (const user of everyone) {
+      const picked = await pickQuantDownload({
+        quantId: id,
+        modelVersionId: DOWNLOADABLE,
+        gate: (args) =>
+          getFileForModelVersion({
+            ...args,
+            user,
+            attribution: { caller: 'download-route', actor: resolveActorFor(user) },
+            redCapable: false,
+          }),
+      });
+      expect(picked).toEqual({
+        fileResult: { status: 'downloads-disabled' },
+        modelVersionId: DOWNLOADABLE,
+      });
+    }
   });
 });
 
