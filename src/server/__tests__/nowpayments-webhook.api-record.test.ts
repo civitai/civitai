@@ -846,9 +846,10 @@ describe('nowpayments webhook: an outcome far above what was paid', () => {
     );
   });
 
-  // /estimate answers 429 or 5xx while NowPayments is down or limiting us: not "no rate".
+  // /estimate answers 429 or 5xx while NowPayments is down or limiting us: not "no rate". It
+  // carries `status` as the caller's error does, so an unlisted currency's 429 is pinned to retry.
   const unavailable = async () => {
-    throw new Error('NowPayments /estimate unavailable (HTTP 429)');
+    throw Object.assign(new Error('NowPayments /estimate unavailable (HTTP 429)'), { status: 429 });
   };
 
   it.each([
@@ -974,8 +975,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
     );
   });
 
-  // /estimate 429s arcusdc when the reconcile job fires its lookups together. Before this, a 429
-  // threw and the deposit was credited only on a run that dodged it.
+  // /estimate 429s arcusdc when the reconcile job fires its lookups together.
   const refused = (currency: string, status: number) => {
     const answer = caller.getPriceEstimate.getMockImplementation()!;
     caller.getPriceEstimate.mockImplementation(async (input) => {

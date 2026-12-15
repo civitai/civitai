@@ -108,8 +108,8 @@ const UNPRICED_CURRENCY_RATES: Record<string, { usd: number } | { priceAs: strin
 /**
  * Values what was paid in USD at NowPayments' rate and holds an outcome far above it, or a payment
  * with nothing to value or no rate to value it at. Outcomes settle in USDC, which
- * outcomeAmountToBuzz already counts as USD. Throws when NowPayments is unavailable (for a listed
- * currency, only a 5xx or no answer), so the credit fails and the retry sweep tries again.
+ * outcomeAmountToBuzz already counts as USD. Throws when NowPayments is unavailable (on a listed
+ * currency's own lookup, only a 5xx or no answer), so the credit fails and the retry sweep tries again.
  */
 export const checkDepositOutcome = async (
   event: NOWPayments.WebhookEvent
