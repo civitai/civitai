@@ -91,7 +91,8 @@ function ModelsPage({ landingSeed }: ModelsPageProps) {
               <PreferredBaseModelsNotice labels={preferred.labels} noun="models" />
             )}
             <ModelsInfinite
-              firstRowPriority
+              // A seeded landing's two images are the page's priority ones; the feed sits below it.
+              firstRowPriority={!(showLanding && landingSeed)}
               filters={queryFilters}
               showEof
               showAds
