@@ -101,7 +101,7 @@ class NOWPaymentsCaller extends HttpCaller {
   /**
    * null when NowPayments answers that it cannot price this pair or amount (a 4xx such as 400 or
    * 404). Throws when it is unreachable, failing or refusing us (5xx, 408, 429, 401, 403), so a
-   * caller retries instead of reading an outage as "no rate".
+   * caller retries instead of reading an outage as "no rate"; an HTTP answer's error carries `status`.
    */
   async getPriceEstimate(
     input: NOWPayments.EstimatePriceInput
@@ -118,7 +118,10 @@ class NOWPaymentsCaller extends HttpCaller {
         status: response.status,
       });
       if (unavailable)
-        throw new Error(`NowPayments /estimate unavailable (HTTP ${response.status})`);
+        throw Object.assign(
+          new Error(`NowPayments /estimate unavailable (HTTP ${response.status})`),
+          { status: response.status }
+        );
       return null;
     }
     return NOWPayments.estimatePriceResponseSchema.parse(await response.json());
