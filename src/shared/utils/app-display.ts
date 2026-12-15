@@ -46,9 +46,18 @@ export function appLiveStatus(input: AppDisplayInput): AppLiveStatus {
 }
 
 /** What a dashboard card needs to show an app instead of its id. */
-export type AppDisplayMeta = {
-  appBlockId: string;
-  name: string;
-  iconUrl: string | null;
-  status: AppLiveStatus;
-};
+export type AppDisplayMeta =
+  | {
+      appBlockId: string;
+      name: string;
+      iconUrl: string | null;
+      status: AppLiveStatus;
+      transferred?: never;
+    }
+  /**
+   * An app the caller has earnings from but no longer owns or holds a seat on — they
+   * transferred it away. 🔴 DELIBERATELY EMPTY: its current listing (name, icon, status) is
+   * the NEW owner's, possibly an unpublished draft, and is none of the old owner's business.
+   * The card renders "Transferred app" with the caller's own figures and no link.
+   */
+  | { appBlockId: string; transferred: true };

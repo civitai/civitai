@@ -279,9 +279,13 @@ const GOODS_BLUE_CAVEAT =
   'Some of these sales were paid with Blue Buzz, so part of your share may be Blue and ' +
   'cannot be withdrawn. The dollar figures are an upper bound.';
 
-const GOODS_UNAVAILABLE_MESSAGE =
-  'Digital goods sales could not be loaded, so none are shown here. This is not a report ' +
-  'of zero sales — the figures above cover your other revenue only.';
+/**
+ * Shortened in the redesign. The old tail — "the figures above cover your other revenue
+ * only" — was FALSE in the side-by-side tile layout (nothing is above it), which is exactly
+ * the kind of claim this pin exists to catch on a reword. The load-bearing half, "not a
+ * report of zero", stays.
+ */
+const GOODS_UNAVAILABLE_MESSAGE = 'Sales couldn’t be loaded — this is not a report of zero sales.';
 
 /** The goods payout leg — the rail the goods copy describes. */
 const GOODS_SERVICE = 'src/server/services/blocks/block-goods.service.ts';
@@ -532,8 +536,10 @@ describe('app earnings copy does not promise a payout pipeline that does not run
     const blueAt = panel.indexOf('const GOODS_BLUE_CAVEAT');
     expect(blueAt).toBeGreaterThan(-1); // anchor control
     expect(extractSingleQuoted(panel.slice(blueAt))).toBe(GOODS_BLUE_CAVEAT);
-    // Rendered, not a dead constant.
-    expect(stripComments(panel)).toMatch(/\{GOODS_BLUE_CAVEAT\}/);
+    // Rendered, not a dead constant: it is the TOOLTIP of the short "Sales include Blue Buzz"
+    // marker now (the browser test hovers it and reads the sentence whole).
+    expect(stripComments(panel)).toMatch(/tooltip=\{GOODS_BLUE_CAVEAT\}/);
+    expect(stripComments(panel)).toMatch(/<Tooltip label=\{tooltip\}/);
 
     // Anchored past the `case` LABEL, not at the function: the label is itself a
     // single-quoted literal, so anchoring at the function name extracted `'unreadable'`

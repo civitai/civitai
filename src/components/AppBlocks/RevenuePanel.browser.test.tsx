@@ -165,6 +165,14 @@ const APPS = [
 const FULL = { authorFees: FEES, goods: GOODS, apps: APPS };
 
 /** The app cards themselves — not their figure sub-elements (`revenue-app-<id>-paid`, …). */
+/** Hover the ⓘ inside a tile or marker, mounting its tooltip. */
+async function hoverInfo(testId: string) {
+  await expect.element(page.getByTestId(testId)).toBeInTheDocument();
+  const icon = page.getByTestId(testId).element().querySelector('svg');
+  expect(icon, `${testId} has no ⓘ`).not.toBeNull();
+  await page.elementLocator(icon as Element).hover();
+}
+
 const appCards = () =>
   Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="revenue-app-"]')).filter((el) =>
     /^revenue-app-apb_[a-z_]+$/.test(el.dataset.testid ?? '')
@@ -205,10 +213,15 @@ describe('RevenuePanel — unavailable vs genuine zero', () => {
     await expect
       .element(page.getByTestId('goods-empty'))
       .toHaveTextContent(/^No digital goods sales attributed to you on your apps yet\.$/);
-    // An empty WINDOW is not "never earned".
+    // An empty WINDOW is not "never earned": the tile's ⓘ says which window was read.
+    await hoverInfo('author-fees-tile');
     await expect
-      .element(page.getByTestId('author-fees-window'))
-      .toHaveTextContent(/^Paid fees checked for the last 90 days\.$/);
+      .element(
+        page.getByText('Paid fees are checked for the last 90 days; pending fees in full.', {
+          exact: true,
+        })
+      )
+      .toBeInTheDocument();
     expect(page.getByText('Revenue unavailable').elements()).toHaveLength(0);
     // Nothing earned: no cards, and no zero figures standing in for them.
     expect(appCards()).toHaveLength(0);
@@ -380,6 +393,69 @@ describe('RevenuePanel — one card per app (the raw-id and coalescing fixes)', 
     expect(page.getByTestId('author-fees-empty').elements()).toHaveLength(0);
   });
 
+  test('🔴 a TRANSFERRED app: a neutral "Transferred app" card, no link, the caller’s figures', async () => {
+    // The caller earned on `apb_gone` before giving it away. The server marks it
+    // `transferred` and sends nothing from the new owner's listing; the card must not link
+    // to a page that is no longer the caller's, and must still show what THEY earned.
+    mocks.revenue.current = {
+      ...FULL,
+      authorFees: {
+        ...FEES,
+        byApp: [
+          ...FEES.byApp,
+          {
+            appBlockId: 'apb_gone',
+            accrued: { count: 1, feeBuzz: 6, byBuzzType: { yellow: 6 } },
+            settled: { count: 2, feeBuzz: 15, byBuzzType: { yellow: 15 } },
+          },
+        ],
+      },
+      apps: [...APPS, { appBlockId: 'apb_gone', transferred: true }],
+    };
+    renderWithProviders(<RevenuePanel />);
+
+    await expect
+      .element(page.getByTestId('revenue-app-apb_gone-name'))
+      .toHaveTextContent(/^Transferred app$/);
+    const card = page.getByTestId('revenue-app-apb_gone').element();
+    expect(card.tagName).not.toBe('A');
+    expect(card.querySelector('a')).toBeNull();
+    expect(document.querySelectorAll('a[href="/apps/apb_gone/revenue"]')).toHaveLength(0);
+    // No live/draft badge — that would be the new owner's status.
+    expect(page.getByTestId('revenue-app-apb_gone-status').elements()).toHaveLength(0);
+    await expect
+      .element(page.getByTestId('revenue-app-apb_gone-paid'))
+      .toHaveTextContent(/^15paid$/);
+    await expect
+      .element(page.getByTestId('revenue-app-apb_gone-pending'))
+      .toHaveTextContent(/^6pending$/);
+    // …and the raw id is not shown in its place.
+    expect(document.body.innerText).not.toContain('apb_gone');
+  });
+
+  test('a transferred app’s earnings still count in the headline totals', async () => {
+    // The totals are the caller's own rows, whoever owns the app now.
+    mocks.revenue.current = {
+      ...FULL,
+      authorFees: {
+        ...FEES,
+        settled: { count: 7, feeBuzz: 112, byBuzzType: { yellow: 105, blue: 7 } },
+        byApp: [
+          ...FEES.byApp,
+          {
+            appBlockId: 'apb_gone',
+            accrued: { count: 0, feeBuzz: 0, byBuzzType: {} },
+            settled: { count: 2, feeBuzz: 15, byBuzzType: { yellow: 15 } },
+          },
+        ],
+      },
+      apps: [...APPS, { appBlockId: 'apb_gone', transferred: true }],
+    };
+    renderWithProviders(<RevenuePanel />);
+    await expect.element(page.getByTestId('author-fees-paid-buzz')).toHaveTextContent(/^112$/);
+    await expect.element(page.getByTestId('revenue-app-apb_gone')).toBeInTheDocument();
+  });
+
   test('combineAppRevenue orders by total and merges both rails by app', () => {
     const rows = combineAppRevenue(FEES as never, GOODS as never);
     expect(rows.map((r) => [r.appBlockId, r.paidBuzz, r.pendingBuzz, r.sales])).toEqual([
@@ -445,10 +521,19 @@ describe('RevenuePanel — headline figures', () => {
       .toHaveTextContent(/^Pending payout413 fees$/);
     await expect.element(page.getByTestId('author-fees-paid-buzz')).toHaveTextContent(/^97$/);
     await expect.element(page.getByTestId('author-fees-pending-buzz')).toHaveTextContent(/^41$/);
-    // Blue fees were paid, so the non-withdrawable caveat shows.
+    // Blue fees were paid: a short marker, with the full caveat in its tooltip.
     await expect
       .element(page.getByTestId('author-fees-blue-caveat'))
-      .toHaveTextContent(/cannot be withdrawn/);
+      .toHaveTextContent(/^Fees include Blue Buzz$/);
+    await hoverInfo('author-fees-blue-caveat');
+    await expect
+      .element(
+        page.getByText(
+          'Some of these fees were paid with Blue Buzz. You receive those as Blue Buzz, which cannot be withdrawn.',
+          { exact: true }
+        )
+      )
+      .toBeInTheDocument();
   });
 
   test('an explicit range (paidWindowDays null): no window qualifier', async () => {
@@ -506,7 +591,7 @@ describe('RevenuePanel — digital goods', () => {
     // LABEL↔FIGURE binding: the tile's whole text, so swapped share/gross figures fail.
     await expect
       .element(page.getByTestId('goods-share-tile'))
-      .toHaveTextContent(/^Digital goods sales7<\$0\.011 sale · your share of10≈ \$0\.01$/);
+      .toHaveTextContent(/^Digital goods sales7<\$0\.011 sale · gross10≈ \$0\.01$/);
     expect(page.getByTestId('goods-blue-caveat').elements()).toHaveLength(0);
     expect(page.getByTestId('goods-empty').elements()).toHaveLength(0);
   });
@@ -526,9 +611,16 @@ describe('RevenuePanel — digital goods', () => {
 
     await expect
       .element(page.getByTestId('goods-blue-caveat'))
-      .toHaveTextContent(
-        /^Some of these sales were paid with Blue Buzz, so part of your share may be Blue and cannot be withdrawn\. The dollar figures are an upper bound\.$/
-      );
+      .toHaveTextContent(/^Sales include Blue Buzz$/);
+    await hoverInfo('goods-blue-caveat');
+    await expect
+      .element(
+        page.getByText(
+          'Some of these sales were paid with Blue Buzz, so part of your share may be Blue and cannot be withdrawn. The dollar figures are an upper bound.',
+          { exact: true }
+        )
+      )
+      .toBeInTheDocument();
     await expect.element(page.getByTestId('goods-share-buzz')).toHaveTextContent(/^7$/);
   });
 
@@ -550,7 +642,12 @@ describe('RevenuePanel — digital goods', () => {
     // reversed before any sale existed.
     await expect
       .element(page.getByTestId('goods-reversed-line'))
-      .toHaveTextContent(/^1 reversed or refunded charge \(10 Buzz\) — not counted above\.$/);
+      .toHaveTextContent(/^1 reversed charge \(10 Buzz\) not counted$/);
+    // The fuller wording — "reversed or refunded", never "refunded sales" — is in its ⓘ.
+    await hoverInfo('goods-reversed-line');
+    await expect
+      .element(page.getByText(/^Reversed or refunded charges are excluded from the figures\./))
+      .toBeInTheDocument();
     await expect.element(page.getByTestId('goods-share-buzz')).toHaveTextContent(/^0$/);
     await expect.element(page.getByTestId('goods-gross-buzz')).toHaveTextContent(/^0$/);
     await expect.element(page.getByTestId('goods-sales-count')).toHaveTextContent(/^0$/);
@@ -576,7 +673,7 @@ describe('RevenuePanel — digital goods', () => {
 
     await expect
       .element(page.getByTestId('goods-reversed-line'))
-      .toHaveTextContent(/^4 reversed or refunded charges \(60 Buzz\) — not counted above\.$/);
+      .toHaveTextContent(/^4 reversed charges \(60 Buzz\) not counted$/);
     await expect.element(page.getByTestId('goods-blue-caveat')).toBeInTheDocument();
     await expect.element(page.getByTestId('goods-share-buzz')).toHaveTextContent(/^301$/);
     await expect.element(page.getByTestId('goods-share-usd')).toHaveTextContent(/^≈ \$0\.30$/);
@@ -742,12 +839,29 @@ describe('RevenuePanel — the payout details live in tooltips and one popover',
       .toBeInTheDocument();
   });
 
-  test('no paragraph of payout prose sits on the page itself', async () => {
-    mocks.revenue.current = FULL;
+  test('no paragraph of payout or caveat prose sits on the page itself', async () => {
+    // Blue fees, blue sales and a reversed charge all present, so every qualifier renders —
+    // as a short marker. Closed popover, no hover: none of the long sentences is on screen.
+    mocks.revenue.current = {
+      ...FULL,
+      goods: {
+        ...GOODS,
+        sales: { ...GOODS.sales, blueGrossBuzz: 4 },
+        refunded: { count: 2, grossBuzz: 19 },
+      },
+    };
     renderWithProviders(<RevenuePanel />);
-    await expect.element(page.getByTestId('revenue-apps')).toBeInTheDocument();
-    // Closed popover, no hover: the cadence sentence is not on screen.
-    expect(page.getByText(/settle in a daily batch/).elements()).toHaveLength(0);
+    await expect.element(page.getByTestId('revenue-qualifiers')).toBeInTheDocument();
+    for (const prose of [
+      /settle in a daily batch/,
+      /cannot be withdrawn/,
+      /upper bound/,
+      /excluded from the figures/,
+    ])
+      expect(page.getByText(prose).elements(), String(prose)).toHaveLength(0);
+    await expect
+      .element(page.getByTestId('goods-reversed-line'))
+      .toHaveTextContent(/^2 reversed charges \(19 Buzz\) not counted$/);
   });
 });
 

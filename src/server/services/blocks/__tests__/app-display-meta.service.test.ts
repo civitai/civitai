@@ -14,7 +14,9 @@ describe('getAppDisplayMeta', () => {
 
   it('looks every app up in ONE batched query, deduplicated', async () => {
     dbMock.dbRead.appBlock.findMany.mockResolvedValue([]);
-    await getAppDisplayMeta(['apb_a', 'apb_b', 'apb_a']);
+    await getAppDisplayMeta(['apb_a', 'apb_b', 'apb_a'], {
+      currentAppIds: new Set(['apb_a', 'apb_b']),
+    });
 
     expect(dbMock.dbRead.appBlock.findMany).toHaveBeenCalledTimes(1);
     const args = dbMock.dbRead.appBlock.findMany.mock.calls[0][0] as { where: unknown };
@@ -22,7 +24,62 @@ describe('getAppDisplayMeta', () => {
   });
 
   it('runs no query for no ids', async () => {
-    expect(await getAppDisplayMeta([])).toEqual([]);
+    expect(await getAppDisplayMeta([], { currentAppIds: new Set() })).toEqual([]);
+    expect(dbMock.dbRead.appBlock.findMany).not.toHaveBeenCalled();
+  });
+
+  it('🔴 a TRANSFERRED app gets nothing from the current listing — not even a query', async () => {
+    // The caller still has earnings rows for `apb_gone` (snapshotted owner), but the app now
+    // belongs to someone else. Its CURRENT listing — here a draft with a distinctive name —
+    // is the new owner's, and must not reach the old owner's dashboard in any form.
+    dbMock.dbRead.appBlock.findMany.mockImplementation((async (args: {
+      where: { id: { in: string[] } };
+    }) =>
+      [
+        {
+          id: 'apb_mine',
+          blockId: 'mine-block',
+          status: 'approved',
+          app: { name: 'Mine Client' },
+          appListing: { name: 'Mine Store', status: 'approved', icon: null },
+        },
+        {
+          id: 'apb_gone',
+          blockId: 'gone-block',
+          status: 'pending',
+          app: { name: 'New Owner Client' },
+          appListing: {
+            name: 'Secret Draft Listing',
+            status: 'draft',
+            icon: { url: 'new-owner-icon-uuid' },
+          },
+        },
+      ].filter((r) => args.where.id.in.includes(r.id))) as never);
+
+    const meta = await getAppDisplayMeta(['apb_mine', 'apb_gone'], {
+      currentAppIds: new Set(['apb_mine']),
+    });
+
+    expect(meta).toEqual([
+      { appBlockId: 'apb_mine', name: 'Mine Store', iconUrl: null, status: 'live' },
+      { appBlockId: 'apb_gone', transferred: true },
+    ]);
+    const flat = JSON.stringify(meta);
+    for (const leak of [
+      'Secret Draft Listing',
+      'New Owner Client',
+      'gone-block',
+      'new-owner-icon-uuid',
+    ])
+      expect(flat, leak).not.toContain(leak);
+    // Not looked up at all: the only ids queried are the caller's current apps.
+    const args = dbMock.dbRead.appBlock.findMany.mock.calls[0][0] as { where: unknown };
+    expect(args.where).toEqual({ id: { in: ['apb_mine'] } });
+  });
+
+  it('every id transferred: no query at all', async () => {
+    const meta = await getAppDisplayMeta(['apb_gone'], { currentAppIds: new Set() });
+    expect(meta).toEqual([{ appBlockId: 'apb_gone', transferred: true }]);
     expect(dbMock.dbRead.appBlock.findMany).not.toHaveBeenCalled();
   });
 
@@ -48,7 +105,10 @@ describe('getAppDisplayMeta', () => {
       },
     ]);
 
-    const meta = await getAppDisplayMeta(['apb_a', 'apb_b', 'apb_gone']);
+    const meta = await getAppDisplayMeta(['apb_a', 'apb_b', 'apb_gone'], {
+      // `apb_gone` is still the caller's (seated) but its row is missing.
+      currentAppIds: new Set(['apb_a', 'apb_b', 'apb_gone']),
+    });
 
     expect(meta.map((m) => [m.appBlockId, m.name, m.status])).toEqual([
       ['apb_a', 'Alpha Store', 'live'],

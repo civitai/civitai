@@ -485,12 +485,67 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
     expect(Object.keys(result).sort()).toEqual(['apps', 'authorFees', 'goods']);
   });
 
+  it('🔴 flag ON: a TRANSFERRED app is marked, and its new owner’s listing never leaks', async () => {
+    // The caller earned on `apb_gone` before transferring it away, so their own fee rows
+    // still mention it — but they no longer own it or hold a seat on it. The new owner's
+    // DRAFT listing name must not reach this payload.
+    const bucket = (feeBuzz: number) => ({ count: 1, feeBuzz, byBuzzType: { yellow: feeBuzz } });
+    mockGetMyAppRoles.mockResolvedValue([{ appBlockId: 'apb_kept', role: 'owner' }]);
+    mockGetAuthorFeeEarningsForOwner.mockResolvedValue({
+      accrued: bucket(11),
+      settled: bucket(29),
+      byApp: [
+        { appBlockId: 'apb_kept', accrued: bucket(3), settled: bucket(5) },
+        { appBlockId: 'apb_gone', accrued: bucket(8), settled: bucket(24) },
+      ],
+      daily: [],
+      recent: [],
+    });
+    mockDbRead.appBlock.findMany.mockReset();
+    mockDbRead.appBlock.findMany.mockImplementation((async (args: {
+      where: { id: { in: string[] } };
+    }) =>
+      [
+        {
+          id: 'apb_kept',
+          blockId: 'kept-block',
+          status: 'approved',
+          app: { name: 'Kept Client' },
+          appListing: { name: 'Kept Store', status: 'approved', icon: null },
+        },
+        {
+          id: 'apb_gone',
+          blockId: 'gone-block',
+          status: 'pending',
+          app: { name: 'New Owner Client' },
+          appListing: { name: 'Secret Draft Listing', status: 'draft', icon: null },
+        },
+      ].filter((r) => args.where.id.in.includes(r.id))) as never);
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    const result = await caller.getMyRevenue({});
+
+    expect(JSON.stringify(result)).not.toContain('Secret Draft Listing');
+    expect(JSON.stringify(result)).not.toContain('New Owner Client');
+    expect(result.apps).toEqual([
+      { appBlockId: 'apb_kept', name: 'Kept Store', iconUrl: null, status: 'live' },
+      { appBlockId: 'apb_gone', transferred: true },
+    ]);
+    // The caller's own earnings from it still count in the totals.
+    expect(result.authorFees.settled.feeBuzz).toBe(29);
+    expect(mockGetMyAppRoles).toHaveBeenCalledWith({ userId: modUser.id });
+  });
+
   it('flag ON: names every app the fee AND goods rows mention, in one lookup', async () => {
     // 🔴 THE RAW-ID FIX, at the proc. The per-app cards printed `appBlockId` because the
     // payload carried nothing else. An app with only goods sales (no fees) needs a name
     // too, so the lookup takes the UNION of both rails' app ids — and only those: the
     // ids come from the caller's own owner-scoped aggregates, never from input.
     const bucket = (feeBuzz: number) => ({ count: 1, feeBuzz, byBuzzType: { yellow: feeBuzz } });
+    // Both apps are still the caller's, so both are looked up.
+    mockGetMyAppRoles.mockResolvedValue([
+      { appBlockId: 'apb_fees', role: 'owner' },
+      { appBlockId: 'apb_goods', role: 'editor' },
+    ]);
     mockGetAuthorFeeEarningsForOwner.mockResolvedValue({
       accrued: bucket(3),
       settled: bucket(5),

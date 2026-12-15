@@ -10881,12 +10881,16 @@ export const blocksRouter = router({
       const user = ctx.user as SessionUser;
       const from = input.from ? new Date(input.from) : undefined;
       const to = input.to ? new Date(input.to) : undefined;
-      // FOUR concurrent reads: three in `getAuthorFeeEarningsForOwner`, one for goods, then ONE
-      // more for the apps' names and icons (it needs the ids the first four return). Acceptable
+      // FIVE concurrent reads: three in `getAuthorFeeEarningsForOwner`, one for goods, and the
+      // caller's current apps; then ONE more for those apps' names and icons (it needs the ids
+      // the first reads return). Acceptable
       // only because `appDeveloperProcedure` plus the `appBlocks` flag keeps the audience tiny;
       // measure the live read pool before widening it. The pool size is deployment
       // configuration, not set here.
-      const [authorFees, goods] = await Promise.all([
+      const { getMyAppRoles } = await import(
+        '~/server/services/blocks/app-collaborator-earnings.service'
+      );
+      const [authorFees, goods, myApps] = await Promise.all([
         getAuthorFeeEarningsForOwner({
           ownerUserId: user.id,
           appBlockId: input.appBlockId,
@@ -10899,13 +10903,18 @@ export const blocksRouter = router({
           getGoodsSalesForOwner({ ownerUserId: user.id, appBlockId: input.appBlockId, from, to }),
           { ownerUserId: user.id }
         ),
+        // The apps the caller owns or holds a seat on now — which of the apps above are
+        // still theirs to show a name for.
+        getMyAppRoles({ userId: user.id }),
       ]);
       // Names and icons for the per-app cards, for exactly the apps the caller's own
-      // owner-scoped rows mention — see `getAppDisplayMeta` for why that is the only safe input.
-      const apps = await getAppDisplayMeta([
-        ...authorFees.byApp.map((a) => a.appBlockId),
-        ...goods.byApp.map((a) => a.appBlockId),
-      ]);
+      // owner-scoped rows mention. An app the caller has since transferred away comes back
+      // as `{ transferred: true }` with nothing from its new owner's listing — see
+      // `getAppDisplayMeta`. The caller's current apps were resolved alongside the earnings.
+      const apps = await getAppDisplayMeta(
+        [...authorFees.byApp.map((a) => a.appBlockId), ...goods.byApp.map((a) => a.appBlockId)],
+        { currentAppIds: new Set(myApps.map((a) => a.appBlockId)) }
+      );
       return { authorFees, goods, apps };
     }),
 

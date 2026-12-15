@@ -45,7 +45,7 @@ type RevenueUnavailableReason = 'notEntitled';
 function unavailableMessage(reason: RevenueUnavailableReason): string {
   switch (reason) {
     case 'notEntitled':
-      return 'Your account does not have access to app revenue reporting yet. No earnings were measured — this is not a report of zero earnings.';
+      return 'Revenue reporting isn’t available to your account yet — this is not a report of zero earnings.';
     default: {
       const exhaustive: never = reason;
       return exhaustive;
@@ -73,7 +73,7 @@ type GoodsUnavailableReason = 'unreadable';
 function goodsUnavailableMessage(reason: GoodsUnavailableReason): string {
   switch (reason) {
     case 'unreadable':
-      return 'Digital goods sales could not be loaded, so none are shown here. This is not a report of zero sales — the figures above cover your other revenue only.';
+      return 'Sales couldn’t be loaded — this is not a report of zero sales.';
     default: {
       const exhaustive: never = reason;
       return exhaustive;
@@ -237,7 +237,7 @@ const AUTHOR_FEE_BLUE_CAVEAT =
   'Some of these fees were paid with Blue Buzz. You receive those as Blue Buzz, which cannot be withdrawn.';
 
 const AUTHOR_FEES_UNAVAILABLE =
-  'Author fee earnings could not be loaded, so none are shown here. This is not a report of zero earnings.';
+  'Author fees couldn’t be loaded — this is not a report of zero earnings.';
 
 /**
  * 🔴 THIS SENTENCE DESCRIBES THE RAIL'S TIMING AND DELIBERATELY DOES NOT PROMISE
@@ -281,6 +281,14 @@ const GOODS_TIMING_TOOLTIP =
  */
 const GOODS_BLUE_CAVEAT =
   'Some of these sales were paid with Blue Buzz, so part of your share may be Blue and cannot be withdrawn. The dollar figures are an upper bound.';
+
+/**
+ * The detail behind the short "N reversed … not counted" line. Worded "reversed or refunded",
+ * never "refunded sales": `status='refunded'` also covers a charge reversed before any
+ * entitlement was granted, where no sale ever happened.
+ */
+const GOODS_REVERSED_TOOLTIP =
+  'Reversed or refunded charges are excluded from the figures. Some never became sales: a charge can be reversed before the purchase completes.';
 
 const DAILY_HISTORY_TOOLTIP =
   'Author fees grouped by the UTC day viewers were charged — the same day the daily payout batch closes. Shows the most recent days that had a fee.';
@@ -461,19 +469,23 @@ export function RevenueHeadline({
         ) : feesAreEmpty(authorFees) ? (
           // A MEASURED nothing, worded about what was measured: "attributed to you" is true
           // for an owner and an accepted collaborator alike.
-          <StatTile label="Author fees" testId="author-fees-tile">
+          // An empty WINDOW is not "never earned": paid fees older than it were not read, and
+          // the tile's ⓘ says which window.
+          <StatTile
+            label="Author fees"
+            tooltip={
+              window != null
+                ? `Paid fees are checked for the last ${window} days; pending fees in full.`
+                : undefined
+            }
+            testId="author-fees-tile"
+          >
             <Text c="dimmed" size="sm" data-testid="author-fees-empty">
               {feesEmptyText ??
                 (scoped
                   ? 'No author fees attributed to you for this app.'
                   : 'No author fees attributed to you on your apps.')}
             </Text>
-            {/* An empty WINDOW is not "never earned": paid fees older than it were not read. */}
-            {window != null && (
-              <Text c="dimmed" size="xs" data-testid="author-fees-window">
-                Paid fees checked for the last {window} days.
-              </Text>
-            )}
           </StatTile>
         ) : (
           <>
@@ -539,7 +551,7 @@ export function RevenueHeadline({
               <Group gap={4} wrap="wrap" data-testid="goods-detail">
                 <Text size="xs" c="dimmed">
                   <span data-testid="goods-sales-count">{sales.count.toLocaleString()}</span>{' '}
-                  {sales.count === 1 ? 'sale' : 'sales'} · your share of
+                  {sales.count === 1 ? 'sale' : 'sales'} · gross
                 </Text>
                 <BuzzAmount amount={sales.grossBuzz} size="xs" fw={500} testId="goods-gross-buzz" />
                 <Text size="xs" c="dimmed" data-testid="goods-gross-usd">
@@ -551,39 +563,63 @@ export function RevenueHeadline({
         </StatTile>
       </SimpleGrid>
 
-      {authorFees && feesHaveBlue(authorFees) && (
-        <Caveat testId="author-fees-blue-caveat">{AUTHOR_FEE_BLUE_CAVEAT}</Caveat>
-      )}
-      {/* 🔴 Neither goods line may render beside an unreadable bucket: both carry figures
-          the bucket did not measure. */}
-      {!goodsUnavailable && sales.blueGrossBuzz > 0 && (
-        <Caveat testId="goods-blue-caveat">{GOODS_BLUE_CAVEAT}</Caveat>
-      )}
-      {!goodsUnavailable && refunded.count > 0 && (
-        // Shown so the exclusion is visible rather than silent — an owner whose total
-        // dropped should be able to see why.
-        //
-        // 🔴 "REVERSED OR REFUNDED", NOT "REFUNDED SALES". `status='refunded'` also covers
-        // a charge reversed before any entitlement was granted, where NO SALE EVER
-        // HAPPENED, and this aggregate does not join the entitlement that tells them apart.
-        //
-        // 🔴 NO SHARE FIGURE: a failed clawback leg leaves the row `refunded` while the
-        // owner kept some of it, so a share here could be wrong in either direction.
-        <Caveat testId="goods-reversed-line">
-          {refunded.count.toLocaleString()} reversed or refunded
-          {refunded.count === 1 ? ' charge' : ' charges'} ({refunded.grossBuzz.toLocaleString()}{' '}
-          Buzz) — not counted above.
-        </Caveat>
+      {/* The qualifiers, as short markers whose ⓘ carries the full sentence. 🔴 Neither goods
+          marker may render beside an unreadable bucket: both carry figures it did not measure. */}
+      {((authorFees && feesHaveBlue(authorFees)) ||
+        (!goodsUnavailable && (sales.blueGrossBuzz > 0 || refunded.count > 0))) && (
+        <Group gap="xs" wrap="wrap" data-testid="revenue-qualifiers">
+          {authorFees && feesHaveBlue(authorFees) && (
+            <Marker testId="author-fees-blue-caveat" tooltip={AUTHOR_FEE_BLUE_CAVEAT} blue>
+              Fees include Blue Buzz
+            </Marker>
+          )}
+          {!goodsUnavailable && sales.blueGrossBuzz > 0 && (
+            <Marker testId="goods-blue-caveat" tooltip={GOODS_BLUE_CAVEAT} blue>
+              Sales include Blue Buzz
+            </Marker>
+          )}
+          {!goodsUnavailable && refunded.count > 0 && (
+            // Kept VISIBLE, not tooltip-only: an owner whose total dropped should see why.
+            // 🔴 NO SHARE FIGURE: a failed clawback leg leaves the row `refunded` while the
+            // owner kept some of it, so a share here could be wrong in either direction.
+            <Marker testId="goods-reversed-line" tooltip={GOODS_REVERSED_TOOLTIP}>
+              {refunded.count.toLocaleString()} reversed
+              {refunded.count === 1 ? ' charge' : ' charges'} ({refunded.grossBuzz.toLocaleString()}{' '}
+              Buzz) not counted
+            </Marker>
+          )}
+        </Group>
       )}
     </Stack>
   );
 }
 
-function Caveat({ testId, children }: { testId: string; children: ReactNode }) {
+/** A short qualifier with its full explanation in a tooltip. */
+function Marker({
+  testId,
+  tooltip,
+  blue = false,
+  children,
+}: {
+  testId: string;
+  tooltip: string;
+  blue?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <Text size="xs" c="dimmed" data-testid={testId}>
-      {children}
-    </Text>
+    <Tooltip label={tooltip} position="top" multiline w={280} withinPortal>
+      <Badge
+        variant="light"
+        color={blue ? 'blue' : 'gray'}
+        size="sm"
+        tt="none"
+        fw={500}
+        rightSection={<IconInfoCircle size={12} />}
+        data-testid={testId}
+      >
+        {children}
+      </Badge>
+    </Tooltip>
   );
 }
 
@@ -689,13 +725,22 @@ function RevenueAppList({
       {rows.map((r) => {
         const m = meta.get(r.appBlockId);
         const testId = `revenue-app-${r.appBlockId}`;
+        // 🔴 A TRANSFERRED app: the caller's own earnings from it, on a neutral card — no
+        // name, icon or badge (those are the new owner's listing) and no link (its revenue page
+        // is no longer theirs). Its figures still count in the totals above.
+        const transferred = m?.transferred === true;
+        const shown = m && !m.transferred ? m : undefined;
         return (
           <AppRowCard
             key={r.appBlockId}
-            name={m?.name ?? appDisplayName({ appBlockId: r.appBlockId })}
-            iconUrl={m?.iconUrl}
-            status={m?.status}
-            href={`/apps/${r.appBlockId}/revenue`}
+            name={
+              transferred
+                ? 'Transferred app'
+                : shown?.name ?? appDisplayName({ appBlockId: r.appBlockId })
+            }
+            iconUrl={shown?.iconUrl}
+            status={shown?.status}
+            href={transferred ? undefined : `/apps/${r.appBlockId}/revenue`}
             testId={testId}
           >
             <CardFigure label="paid" testId={`${testId}-paid`}>

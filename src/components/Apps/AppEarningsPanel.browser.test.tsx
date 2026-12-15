@@ -120,9 +120,13 @@ describe('AppEarningsPanelView', () => {
       .toBeInTheDocument();
     expect(page.getByText(/attributed to you/).elements()).toHaveLength(0);
     // An empty window is not "never earned": the note says which period was read.
+    // An empty window is not "never earned": the tile's ⓘ says which period was read.
+    await expect.element(page.getByTestId('author-fees-tile')).toBeInTheDocument();
+    const icon = page.getByTestId('author-fees-tile').element().querySelector('svg');
+    await page.elementLocator(icon as Element).hover();
     await expect
-      .element(page.getByTestId('author-fees-window'))
-      .toHaveTextContent(/^Paid fees checked for the last 90 days\.$/);
+      .element(page.getByText(/^Paid fees are checked for the last 90 days/))
+      .toBeInTheDocument();
   });
 
   test('an older API payload without authorFees/goods says could-not-load, never zero', async () => {

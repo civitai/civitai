@@ -7,33 +7,41 @@ import { appDisplayName, appLiveStatus, type AppDisplayMeta } from '~/shared/uti
  * dashboard's per-app cards used to print the raw `appBlockId` because the payload carried
  * nothing else.
  *
- * 🔴 CALLED ONLY WITH IDS THE CALLER ALREADY HAS EARNINGS ROWS FOR. It applies no access
- * check of its own: `getMyRevenue` passes the app ids that appear in the caller's own
- * owner-scoped fee and sales aggregates, so every id here is one the caller was already
- * shown (as a raw id) before this existed. Do not call it with ids taken from input.
+ * 🔴 TWO INPUTS, AND THE SECOND IS THE ACCESS RULE. `appBlockIds` are the apps the caller's
+ * own owner-scoped earnings rows mention; `currentAppIds` are the apps the caller owns or holds
+ * an accepted seat on TODAY (`getMyAppRoles`). Earnings rows snapshot the owner at accrual, so
+ * an app the caller transferred away still appears in the first set but not the second. For
+ * such an app this returns `{ transferred: true }` and does not even query it: its current
+ * listing — name, icon, status, possibly an unpublished draft — belongs to the new owner.
+ * `currentAppIds` is required so no caller can forget the rule.
  *
- * The listing's name and icon are the store's public face for an approved app; for an app
- * the caller once owned and transferred away it is the CURRENT owner's listing, which is
- * why it carries only the name, the icon URL and the status — never any other column.
+ * Only the name, the icon URL and the status are read for the caller's own apps — the same
+ * fields the caller's `/apps/mine` already shows them.
  *
  * Ids with no `app_blocks` row (cannot happen through the FK, but cheap to survive) still
  * come back, named by their id, so a card is never dropped.
  */
-export async function getAppDisplayMeta(appBlockIds: string[]): Promise<AppDisplayMeta[]> {
+export async function getAppDisplayMeta(
+  appBlockIds: string[],
+  { currentAppIds }: { currentAppIds: ReadonlySet<string> }
+): Promise<AppDisplayMeta[]> {
   const ids = [...new Set(appBlockIds)];
-  if (ids.length === 0) return [];
-  const rows = await dbRead.appBlock.findMany({
-    where: { id: { in: ids } },
-    select: {
-      id: true,
-      blockId: true,
-      status: true,
-      app: { select: { name: true } },
-      appListing: { select: { name: true, status: true, icon: { select: { url: true } } } },
-    },
-  });
+  const mine = ids.filter((id) => currentAppIds.has(id));
+  const rows = mine.length
+    ? await dbRead.appBlock.findMany({
+        where: { id: { in: mine } },
+        select: {
+          id: true,
+          blockId: true,
+          status: true,
+          app: { select: { name: true } },
+          appListing: { select: { name: true, status: true, icon: { select: { url: true } } } },
+        },
+      })
+    : [];
   const byId = new Map(rows.map((r) => [r.id, r] as const));
-  return ids.map((id) => {
+  return ids.map((id): AppDisplayMeta => {
+    if (!currentAppIds.has(id)) return { appBlockId: id, transferred: true };
     const r = byId.get(id);
     const input = {
       appBlockId: id,

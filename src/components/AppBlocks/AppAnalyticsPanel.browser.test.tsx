@@ -79,7 +79,7 @@ describe('AppAnalyticsPanel — unavailable vs genuine zero', () => {
     await expect.element(page.getByText(/not a report of zero activity/i)).toBeInTheDocument();
     // The fabricated dashboard must be gone entirely.
     expect(page.getByText('Active installs').elements()).toHaveLength(0);
-    expect(page.getByText('Runs (range)').elements()).toHaveLength(0);
+    expect(page.getByTestId('analytics-tile-runs').elements()).toHaveLength(0);
   });
 
   test('notOwned: shows the ownership message rather than zeroed metrics', async () => {
@@ -100,7 +100,7 @@ describe('AppAnalyticsPanel — unavailable vs genuine zero', () => {
     renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
 
     await expect.element(page.getByText('Active installs')).toBeInTheDocument();
-    await expect.element(page.getByText('Runs (range)')).toBeInTheDocument();
+    await expect.element(page.getByTestId('analytics-tile-runs')).toBeInTheDocument();
     expect(page.getByText('Analytics unavailable').elements()).toHaveLength(0);
   });
 });
@@ -125,7 +125,7 @@ describe('AppAnalyticsPanel — impressions: measured vs unmeasured', () => {
     };
     renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
 
-    await expect.element(page.getByText('App loads (range)', { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByTestId('analytics-tile-loads')).toBeInTheDocument();
     await expect.element(page.getByText('124', { exact: true })).toBeInTheDocument();
     await expect
       .element(page.getByText('12 unique viewers · 40 signed-out loads', { exact: true }))
@@ -138,7 +138,7 @@ describe('AppAnalyticsPanel — impressions: measured vs unmeasured', () => {
     mocks.analytics.current = { ...ZEROED };
     renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
 
-    await expect.element(page.getByText('App loads (range)', { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByTestId('analytics-tile-loads')).toBeInTheDocument();
     expect(page.getByText('Not measured right now', { exact: true }).elements()).toHaveLength(0);
     // Singular, and no signed-out clause when there are none.
     await expect.element(page.getByText('0 unique viewers', { exact: true })).toBeInTheDocument();
@@ -151,7 +151,7 @@ describe('AppAnalyticsPanel — impressions: measured vs unmeasured', () => {
     };
     renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
 
-    await expect.element(page.getByText('App loads (range)', { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByTestId('analytics-tile-loads')).toBeInTheDocument();
     // 🔴 Assert the em dash ITSELF, not just the sub-line. Asserting only the
     // sub-line lets the headline silently revert to `views.count` — i.e. a
     // literal "0" above the words "Not measured right now" — and the test
@@ -167,7 +167,7 @@ describe('AppAnalyticsPanel — impressions: measured vs unmeasured', () => {
     // ...and the OTHER cards must still render. A ClickHouse outage degrades
     // one card; flagging the whole payload would throw away good data.
     await expect.element(page.getByText('Active installs')).toBeInTheDocument();
-    await expect.element(page.getByText('Runs (range)')).toBeInTheDocument();
+    await expect.element(page.getByTestId('analytics-tile-runs')).toBeInTheDocument();
     expect(page.getByText('Analytics unavailable').elements()).toHaveLength(0);
   });
 
@@ -182,7 +182,7 @@ describe('AppAnalyticsPanel — impressions: measured vs unmeasured', () => {
     renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
 
     // Rendering at all proves there was no TypeError.
-    await expect.element(page.getByText('App loads (range)', { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByTestId('analytics-tile-loads')).toBeInTheDocument();
     await expect.element(page.getByText('—', { exact: true })).toBeInTheDocument();
     await expect
       .element(page.getByText('Not measured right now', { exact: true }))
@@ -213,7 +213,7 @@ describe('AppAnalyticsPanel — impressions: measured vs unmeasured', () => {
      */
     mocks.analytics.current = { ...ZEROED };
     renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
-    await expect.element(page.getByText('App loads (range)', { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByTestId('analytics-tile-loads')).toBeInTheDocument();
 
     const styles = Array.from(document.querySelectorAll('style'))
       .map((s) => s.textContent ?? '')
@@ -310,8 +310,8 @@ describe('AppAnalyticsPanel — installs: measured vs not applicable', () => {
     expect(page.getByText('total (all time)').elements()).toHaveLength(0);
 
     // PER-SECTION: everything else on the panel is measured and still renders.
-    await expect.element(page.getByText('Runs (range)')).toBeInTheDocument();
-    await expect.element(page.getByText('App loads (range)', { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByTestId('analytics-tile-runs')).toBeInTheDocument();
+    await expect.element(page.getByTestId('analytics-tile-loads')).toBeInTheDocument();
     await expect.element(page.getByText('124', { exact: true })).toBeInTheDocument();
     expect(page.getByText('Analytics unavailable').elements()).toHaveLength(0);
   });
@@ -438,7 +438,7 @@ describe('AppAnalyticsPanel — top-N cards are humanised, not raw tokens', () =
     // 🔴 `{ exact: true }` IS LOAD-BEARING, and its absence is what turned
     // `preview / component-tests` red at this PR's audit-fix round.
     //
-    // `getByText` is substring + case-insensitive, and the "Runs (range)" stat's own
+    // `getByText` is substring + case-insensitive, and the "Runs" stat's own
     // tooltip copy begins *"Generations run through your app by other people within the
     // selected range…"* (AppAnalyticsPanel.tsx — re-quoted 2026-09-29 when the copy gained
     // the self-testing disclosure; the assertion below matches a shorter PREFIX, which is
@@ -476,12 +476,12 @@ describe('AppAnalyticsPanel — top-N cards are humanised, not raw tokens', () =
    * broke `preview / component-tests`, so reverting the anchor fails a test rather than
    * merely contradicting a comment.
    *
-   * The condition is: the "Runs (range)" stat's hover-only tooltip is MOUNTED (its copy
+   * The condition is: the "Runs" stat's hover-only tooltip is MOUNTED (its copy
    * begins "Generations run through your app…"), which a shared browser page can carry in
    * from an earlier `.browser.test.tsx` file. Here it is produced deliberately by hovering
    * the tooltip's real target.
    *
-   * Note the target is the 14px `IconInfoCircle`, NOT the label — hovering the "Runs (range)"
+   * Note the target is the 14px `IconInfoCircle`, NOT the label — hovering the "Runs"
    * text does not mount it, which is why this never reproduced by hovering the obvious thing.
    *
    * Measured: with the tooltip mounted, `getByText('Generations')` (no anchor) resolves to 2
@@ -500,14 +500,10 @@ describe('AppAnalyticsPanel — top-N cards are humanised, not raw tokens', () =
     await expect.element(page.getByText('Top endpoints')).toBeInTheDocument();
 
     // Park the pointer on the tooltip's target: the info icon inside the Runs stat.
-    const runsLabel = Array.from(document.querySelectorAll('*')).find(
-      (e) => e.textContent?.trim() === 'Runs (range)' && e.children.length === 0
-    );
-    let icon: Element | null = null;
-    let node: Element | null = runsLabel ?? null;
-    for (let i = 0; node && i < 5 && !icon; i++, node = node.parentElement) {
-      icon = node.querySelector('svg');
-    }
+    const icon: Element | null = page
+      .getByTestId('analytics-tile-runs')
+      .element()
+      .querySelector('svg');
     expect(icon, 'the Runs stat should have an info icon to hover').not.toBeNull();
     await page.elementLocator(icon as Element).hover();
 
@@ -612,27 +608,24 @@ describe('AppAnalyticsPanel — top-N cards are humanised, not raw tokens', () =
  * yet. Measured before the fix: `Active users=2`, every other label `=1`.
  */
 describe('AppAnalyticsPanel — metric-card labels stay unambiguous', () => {
-  const CARD_LABELS = [
-    'Active installs',
-    'Runs (range)',
-    'Buzz purchased',
-    'Active users',
-    'App loads (range)',
-  ];
+  // The four TILE labels. 'Buzz purchased' left the tiles for the Details section.
+  const CARD_LABELS = ['Active installs', 'Runs', 'App loads', 'Active users'];
 
-  test('each card label resolves to exactly one element', async () => {
+  test('each card label resolves to exactly one element within the tiles', async () => {
+    // Scoped to the tile grid: the chart switch beside it says "Runs" too, by design, so
+    // the hazard this pins — tile copy quoting another tile's label verbatim — lives here.
     mocks.analytics.current = { ...ZEROED };
     renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect.element(page.getByText('Active installs', { exact: true })).toBeInTheDocument();
 
+    const tiles = page.getByTestId('analytics-tiles');
     for (const label of CARD_LABELS) {
-      const n = page.getByText(label).elements().length;
+      const n = tiles.getByText(label).elements().length;
       expect(
         n,
-        `"${label}" resolved to ${n} elements. Some other copy on this panel contains it ` +
-          `verbatim — getByText is substring+case-insensitive, so every locator using this ` +
-          `label is now a strict-mode violation. Reword the copy to refer to the metric ` +
-          `descriptively instead of naming it.`
+        `"${label}" resolved to ${n} elements in the tiles. Some other tile copy contains it ` +
+          `verbatim — getByText is substring+case-insensitive, so a locator using this label ` +
+          `is now a strict-mode violation. Reword the copy instead of naming the metric.`
       ).toBe(1);
     }
   });
@@ -640,7 +633,7 @@ describe('AppAnalyticsPanel — metric-card labels stay unambiguous', () => {
   test('the label list itself is not silently empty', () => {
     // Positive control: a guard that iterates an empty list passes vacuously
     // and would report green while checking nothing.
-    expect(CARD_LABELS.length).toBeGreaterThanOrEqual(5);
+    expect(CARD_LABELS.length).toBeGreaterThanOrEqual(4);
   });
 });
 
@@ -734,7 +727,7 @@ describe('AppAnalyticsPanel — custom events', () => {
       .toBeInTheDocument();
     await expect.element(page.getByText('Signed-in viewers', { exact: true })).toBeInTheDocument();
     await expect.element(page.getByText('Signed-out events', { exact: true })).toBeInTheDocument();
-    expect(page.getByText(/were sent with names/).elements()).toHaveLength(0);
+    expect(page.getByText(/undeclared name/).elements()).toHaveLength(0);
   });
 
   test('(a) nothing declared: points at the manifest docs', async () => {
@@ -743,7 +736,7 @@ describe('AppAnalyticsPanel — custom events', () => {
       customEvents: { ...MEASURED, declared: [], topEvents: [] },
     };
     await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
-    await expect.element(page.getByText(/doesn't declare any custom events/)).toBeInTheDocument();
+    await expect.element(page.getByText(/^No custom events declared\./)).toBeInTheDocument();
     await expect
       .element(page.getByRole('link', { name: 'Declare events in your manifest' }))
       .toHaveAttribute('href', 'https://developer.civitai.com/apps/reference/manifest');
@@ -787,7 +780,9 @@ describe('AppAnalyticsPanel — custom events', () => {
     };
     await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect
-      .element(page.getByText(/Couldn't load custom events right now/))
+      .element(
+        page.getByText(/Couldn't load custom events — this is not a report of zero events\./)
+      )
       .toBeInTheDocument();
     expect(page.getByText(/No declared events were recorded/).elements()).toHaveLength(0);
     expect(page.getByRole('table').elements()).toHaveLength(0);
@@ -798,7 +793,9 @@ describe('AppAnalyticsPanel — custom events', () => {
     mocks.analytics.current = { ...ZEROED };
     await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect
-      .element(page.getByText(/Couldn't load custom events right now/))
+      .element(
+        page.getByText(/Couldn't load custom events — this is not a report of zero events\./)
+      )
       .toBeInTheDocument();
     expect(page.getByText(/No declared events were recorded/).elements()).toHaveLength(0);
     expect(card().textContent).not.toMatch(/\d/);
@@ -811,7 +808,7 @@ describe('AppAnalyticsPanel — custom events', () => {
     await expect
       .element(
         page.getByText(
-          "5 events were sent in this range with names your approved manifest doesn't declare, so they were not recorded by name. Declare an event in your manifest and resubmit to see it here.",
+          '5 events with undeclared names were not recorded — declare them in your manifest.',
           { exact: true }
         )
       )
@@ -822,7 +819,11 @@ describe('AppAnalyticsPanel — custom events', () => {
     mocks.analytics.current = { ...ZEROED, customEvents: { ...MEASURED, undeclaredDrops: 1 } };
     await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect
-      .element(page.getByText(/^1 event was sent in this range with a name your approved manifest/))
+      .element(
+        page.getByText(
+          /^1 event with an undeclared name was not recorded — declare it in your manifest\.$/
+        )
+      )
       .toBeInTheDocument();
   });
 
@@ -833,12 +834,7 @@ describe('AppAnalyticsPanel — custom events', () => {
     const toggle = page.getByRole('switch', { name: 'Include team activity' });
     await expect.element(toggle).not.toBeChecked();
     await expect
-      .element(
-        page.getByText(
-          'Events sent while the app owner or an accepted collaborator was signed in.',
-          { exact: true }
-        )
-      )
+      .element(page.getByText('Owner and collaborator events', { exact: true }))
       .toBeInTheDocument();
     expect(page.getByText(/always counted/).elements()).toHaveLength(0);
     await toggle.click();
@@ -855,7 +851,7 @@ describe('AppAnalyticsPanel — custom events', () => {
     await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
 
     await expect
-      .element(page.getByText('Select an event to see it over time and its property breakdown.'))
+      .element(page.getByText('Select an event for its trend and properties.'))
       .toBeInTheDocument();
     expect(page.getByText('generate_clicked over time').elements()).toHaveLength(0);
 
@@ -1005,7 +1001,9 @@ describe('AppAnalyticsPanel — custom events', () => {
     try {
       await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
       await expect
-        .element(page.getByText(/Couldn't load custom events right now/))
+        .element(
+          page.getByText(/Couldn't load custom events — this is not a report of zero events\./)
+        )
         .toBeInTheDocument();
       expect(card().textContent).not.toMatch(/\d/);
       expect(page.getByText(/Failed to load analytics/).elements()).toHaveLength(0);
@@ -1107,7 +1105,7 @@ describe('AppAnalyticsPanel — custom events', () => {
     mocks.cardOptions.length = 0;
     await renderWithEvents(<AppAnalyticsPanel />);
     await expect
-      .element(page.getByText('Choose an app to see its custom events.', { exact: true }))
+      .element(page.getByText('Pick an app to see its events.', { exact: true }))
       .toBeInTheDocument();
     expect((mocks.cardOptions[mocks.cardOptions.length - 1] as { enabled: boolean }).enabled).toBe(
       false

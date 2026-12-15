@@ -355,7 +355,7 @@ function CustomEventsCard({ appBlockId }: { appBlockId: string | null }) {
           <Switch
             size="sm"
             label="Include team activity"
-            description="Events sent while the app owner or an accepted collaborator was signed in."
+            description="Owner and collaborator events"
             checked={includeOwner}
             onChange={(e) => setIncludeOwner(e.currentTarget.checked)}
             maw={340}
@@ -365,7 +365,7 @@ function CustomEventsCard({ appBlockId }: { appBlockId: string | null }) {
 
       {!appSelected ? (
         <Text c="dimmed" size="sm" mt="sm">
-          Choose an app to see its custom events.
+          Pick an app to see its events.
         </Text>
       ) : isLoading ? (
         <Group justify="center" py="sm">
@@ -374,8 +374,7 @@ function CustomEventsCard({ appBlockId }: { appBlockId: string | null }) {
       ) : !measured ? (
         <Stack gap="xs" mt="sm" align="flex-start">
           <Text c="dimmed" size="sm">
-            Couldn&apos;t load custom events right now. This is not a report of zero events; the
-            other metrics on this page are unaffected.
+            Couldn&apos;t load custom events — this is not a report of zero events.
           </Text>
           {selectedEvent && (
             <Button variant="subtle" size="compact-sm" onClick={() => setSelectedEvent(null)}>
@@ -393,24 +392,19 @@ function CustomEventsCard({ appBlockId }: { appBlockId: string | null }) {
           {measured.undeclaredDrops > 0 && (
             <Alert variant="light" color="yellow" icon={<IconInfoCircle size={16} />}>
               <Text size="sm">
-                {measured.undeclaredDrops.toLocaleString()}{' '}
                 {measured.undeclaredDrops === 1
-                  ? 'event was sent in this range with a name'
-                  : 'events were sent in this range with names'}{' '}
-                your approved manifest doesn&apos;t declare, so{' '}
-                {measured.undeclaredDrops === 1 ? 'it was' : 'they were'} not recorded by name.
-                Declare an event in your manifest and resubmit to see it here.
+                  ? '1 event with an undeclared name was not recorded — declare it in your manifest.'
+                  : `${measured.undeclaredDrops.toLocaleString()} events with undeclared names were not recorded — declare them in your manifest.`}
               </Text>
             </Alert>
           )}
 
           {measured.declared.length === 0 ? (
             <Text size="sm">
-              This app doesn&apos;t declare any custom events.{' '}
+              No custom events declared.{' '}
               <Anchor href={MANIFEST_DOCS_URL} target="_blank" rel="noopener noreferrer">
                 Declare events in your manifest
-              </Anchor>{' '}
-              to see what people do inside your app.
+              </Anchor>
             </Text>
           ) : (
             <>
@@ -498,7 +492,7 @@ function CustomEventsCard({ appBlockId }: { appBlockId: string | null }) {
                     )
                   ) : (
                     <Text c="dimmed" size="sm">
-                      Select an event to see it over time and its property breakdown.
+                      Select an event for its trend and properties.
                     </Text>
                   )}
                 </div>
@@ -724,8 +718,8 @@ export function AppAnalyticsPanel({ scopedAppBlockId }: { scopedAppBlockId?: str
         >
           <Text size="sm">
             {unavailable === 'notEntitled'
-              ? 'Your account does not have access to app analytics yet. No metrics were measured for this app — this is not a report of zero activity.'
-              : 'You do not own this app, so its analytics are not available to you. No metrics were measured — this is not a report of zero activity.'}
+              ? 'App analytics isn’t available to your account yet — this is not a report of zero activity.'
+              : 'You do not own this app — this is not a report of zero activity.'}
           </Text>
         </Alert>
       )}
@@ -745,7 +739,12 @@ export function AppAnalyticsPanel({ scopedAppBlockId }: { scopedAppBlockId?: str
             `(min-width: sm)` — not a valid <length> — the query NEVER matches and
             every width silently falls back to `base`. `48em` is Mantine's own `sm`.
           */}
-          <SimpleGrid type="container" cols={{ base: 2, '48em': 4 }} spacing="sm">
+          <SimpleGrid
+            type="container"
+            cols={{ base: 2, '48em': 4 }}
+            spacing="sm"
+            data-testid="analytics-tiles"
+          >
             {/*
               A page app CANNOT be installed — it is stateless by design, so no
               `block_user_subscriptions` row ever exists for it. Rendering "0"
@@ -772,7 +771,7 @@ export function AppAnalyticsPanel({ scopedAppBlockId }: { scopedAppBlockId?: str
               }
             />
             <MetricCard
-              label="Runs (range)"
+              label="Runs"
               testId="analytics-tile-runs"
               value={analytics.runs.count.toLocaleString()}
               sub={
@@ -795,7 +794,7 @@ export function AppAnalyticsPanel({ scopedAppBlockId }: { scopedAppBlockId?: str
               zod-validated on the client) — renders an em dash, never a number.
             */}
             <MetricCard
-              label="App loads (range)"
+              label="App loads"
               testId="analytics-tile-loads"
               value={!views ? '—' : views.count.toLocaleString()}
               sub={
@@ -829,9 +828,6 @@ export function AppAnalyticsPanel({ scopedAppBlockId }: { scopedAppBlockId?: str
           <OverTimeChart analytics={analytics} />
 
           <Stack gap={6}>
-            <Text fw={600} size="sm">
-              Details
-            </Text>
             <Accordion
               multiple
               variant="separated"
