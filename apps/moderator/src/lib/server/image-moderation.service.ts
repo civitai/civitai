@@ -11,7 +11,6 @@ import {
   LIFT_APPLIED_RULE_BLOCK_SQL,
   LIFT_KEPT_BLOCKED_SQL,
   MINUS_GRACE_KEYS_SQL,
-  OWNER_DELETED_SQL,
   withoutGraceMarkersText,
 } from '@civitai/shared/owner-deleted-lift';
 import { dbRead, dbWrite } from './db';
@@ -156,8 +155,6 @@ const KEPT_BY_REMOVE = sql<boolean>`(NOT COALESCE("metadata" ? ${KEPT_HIDE_MARKE
 const acceptLift = imageLiftSql();
 const appealLift = imageLiftSql({ settlesAppeal: true });
 
-/** The image's owner has deleted their account (in its grace period, or not yet purged). */
-const OWNER_DELETED = sql.raw<boolean>(OWNER_DELETED_SQL);
 const MINUS_GRACE_KEYS = sql.raw(MINUS_GRACE_KEYS_SQL);
 const LIFT_KEPT_BLOCKED = sql.raw<boolean>(LIFT_KEPT_BLOCKED_SQL);
 const LIFT_APPLIED_RULE_BLOCK = sql.raw<boolean>(LIFT_APPLIED_RULE_BLOCK_SQL);
@@ -357,6 +354,13 @@ type AcceptImageInput = {
   csamReview: boolean;
 };
 
+export type AcceptOutcome = {
+  /** Still blocked after the accept: its owner is deleted, or a rule blocks it. */
+  keptBlocked: boolean;
+  /** The pending appeal the accept closed. */
+  appeal?: ImageAppealOutcome;
+};
+
 /** Accepts an image. An image under the CSAM review flag is left as it is: only the CSAM review
  *  clears that flag, through `acceptCsamReviewedImage`. */
 export function acceptImage(input: AcceptImageInput) {
@@ -382,7 +386,7 @@ async function acceptImageUnder(
     csamReview,
   }: AcceptImageInput,
   clearsCsamReview: boolean
-): Promise<ImageAppealOutcome | undefined> {
+): Promise<AcceptOutcome | undefined> {
   const readImage = (db: Kysely<DB>) =>
     db
       .selectFrom('Image')
@@ -646,24 +650,13 @@ async function acceptImageUnder(
       resolvedBy: userId,
       resolvedAt: new Date(),
     });
-    if (!appeal) return undefined;
+    if (!appeal) return { keptBlocked: updated.keptBlocked };
     const keptForReview = restored && updated.needsReview === RULE_HOLD_REVIEW;
     await runAppealCascade(appeal, imageId, true, undefined, !deferAppealEmail, keptForReview);
     if (keptForReview) await recordAppealKeptForReview(userId, imageId);
-    return { ...appeal, keptForReview };
+    return { keptBlocked: updated.keptBlocked, appeal: { ...appeal, keptForReview } };
   }
-}
-
-/** True when a lift left the image blocked because its owner is deleted (LIFT_WHILE_OWNER_DELETED). */
-export async function isKeptForDeletedOwner(imageId: number): Promise<boolean> {
-  const row = await dbWrite
-    .selectFrom('Image')
-    .select('id')
-    .where('id', '=', imageId)
-    .where(LIFT_KEPT_BLOCKED)
-    .where(OWNER_DELETED)
-    .executeTakeFirst();
-  return !!row;
+  return { keptBlocked: updated.keptBlocked };
 }
 
 /**

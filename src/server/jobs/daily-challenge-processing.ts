@@ -111,6 +111,7 @@ import {
   generateReview,
   generateWinners,
   judgeImageUrl,
+  judgeImageWidth,
   type JudgeImage,
 } from '~/server/games/daily-challenge/generative-content';
 import { writeFinalRecap } from '~/server/games/daily-challenge/challenge-final-recap';
@@ -1206,8 +1207,14 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         imageId: entry.imageId,
         nsfwLevel: entry.nsfwLevel,
       };
-      const runReview = (model?: string, provider?: OpenRouterProvider, forShadow = false) =>
-        generateReview({
+      // The width rides on the result so the log names what THIS attempt was sent.
+      const runReview = async (
+        model?: string,
+        provider?: OpenRouterProvider,
+        forShadow = false
+      ) => ({
+        imageWidth: judgeImageWidth(entry, model ?? DEFAULT_REVIEW_MODEL),
+        ...(await generateReview({
           theme: currentChallenge.theme,
           themeElements,
           resourceConcept,
@@ -1224,7 +1231,8 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
           recentWinnerIdeas: forShadow ? undefined : recentWinnerIdeas,
           model,
           provider,
-        });
+        })),
+      });
       const review = await reviewWithShadow({
         shadow: shadowFor(config.reviewShadow, {
           source: challengeRecord?.source,
@@ -1281,6 +1289,7 @@ async function reviewEntriesForChallenge(currentChallenge: DailyChallengeDetails
         challengeId: currentChallenge.challengeId,
         imageId: entry.imageId,
         model: review.model,
+        payload: { width: review.imageWidth },
       });
       reviewsSucceeded++;
 

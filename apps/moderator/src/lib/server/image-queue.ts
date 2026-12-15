@@ -430,7 +430,7 @@ export async function acceptImagesWithReports(
   const unpaidImages = new Set<number>();
   // Emails only the appeals this request closed, once per appellant instead of per image.
   const accept = acceptFrom(params, locals.user);
-  const closed = await mapLimit(imageIds, BULK_DB_CONCURRENCY, (imageId) =>
+  const accepted = await mapLimit(imageIds, BULK_DB_CONCURRENCY, (imageId) =>
     accept({
       imageId,
       removeMinorFlag,
@@ -467,7 +467,13 @@ export async function acceptImagesWithReports(
       return undefined;
     })
   );
-  await sendBulkAppealEmails(closedAppellants(imageIds, closed), true);
+  await sendBulkAppealEmails(
+    closedAppellants(
+      imageIds,
+      accepted.map((outcome) => outcome?.appeal)
+    ),
+    true
+  );
   const reportsByImage = removed.length ? await reportIdsByImage(reportIds) : new Map();
   const closedReportIds = removed.flatMap((id) => reportsByImage.get(id) ?? []);
   const unpaid = new Set([...unpaidImages].flatMap((id) => reportsByImage.get(id) ?? []));

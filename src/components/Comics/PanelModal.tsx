@@ -64,6 +64,7 @@ import { getMetadata } from '~/utils/metadata';
 import { trpc } from '~/utils/trpc';
 import { useComicsQueueStatus } from '~/components/Comics/hooks/useComicsQueueStatus';
 import styles from '~/pages/comics/project/[id]/ProjectWorkspace.module.scss';
+import { retryUnlessPaused } from '~/utils/trpc-requests-paused';
 
 function ReferencePanelPicker({
   panels,
@@ -299,7 +300,11 @@ export function PanelModal({
           }
         : undefined,
     },
-    { enabled: !!enhanceSourceImage, staleTime: 30_000, retry: 2 }
+    {
+      enabled: !!enhanceSourceImage,
+      staleTime: 30_000,
+      retry: retryUnlessPaused(2),
+    }
   );
   const enhanceGenCost = enhanceSourceImage ? enhanceImgCost?.cost ?? null : panelCost;
 

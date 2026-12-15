@@ -244,6 +244,12 @@ export function modelIdOf(model: unknown): number | undefined {
 export const familyResources = ({ _ext }: { _ext: FamilyExt }) =>
   resourcesDef({ ecosystem: _ext.ecosystem, limit: _ext.limits.maxResources });
 
+/** {@link familyResources} under a provider's own per-request cap. */
+export const familyResourcesCapped =
+  (cap: number) =>
+  ({ _ext }: { _ext: FamilyExt }) =>
+    resourcesDef({ ecosystem: _ext.ecosystem, limit: Math.min(_ext.limits.maxResources, cap) });
+
 /**
  * A slider remembered per MODEL VERSION (the turbo-variant refinement) — the
  * one shape every distilled/base family repeats for cfgScale/steps.

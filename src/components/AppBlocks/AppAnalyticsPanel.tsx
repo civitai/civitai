@@ -3,16 +3,21 @@ import {
   Alert,
   Anchor,
   Badge,
+  Box,
   Button,
   Card,
+  Combobox,
   Group,
   Loader,
+  ScrollArea,
   SegmentedControl,
   SimpleGrid,
   Stack,
   Switch,
   Table,
   Text,
+  UnstyledButton,
+  useCombobox,
   VisuallyHidden,
 } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
@@ -27,8 +32,8 @@ import {
   PointElement,
   Tooltip as ChartTooltip,
 } from 'chart.js';
-import { IconInfoCircle } from '@tabler/icons-react';
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { IconCheck, IconInfoCircle } from '@tabler/icons-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Line } from 'react-chartjs-2';
 import { useComputedColorScheme, useMantineTheme } from '@mantine/core';
 import dayjs from '~/shared/utils/dayjs';
@@ -38,7 +43,7 @@ import {
   scopeBucketLabel,
 } from '~/components/AppBlocks/analytics-bucket-labels';
 import { BuzzAmount } from '~/components/AppBlocks/BuzzAmount';
-import { AppRowCard } from '~/components/Apps/AppRowCard';
+import { AppIdentity } from '~/components/Apps/AppRowCard';
 import type { AppLiveStatus } from '~/shared/utils/app-display';
 import { trpc } from '~/utils/trpc';
 import type { CustomEventPropertyBreakdown } from '~/server/services/blocks/app-custom-events.service';
@@ -117,8 +122,8 @@ type MyApp = {
   id: string;
   appName: string | null;
   blockId: string;
-  /** From `getMyApps`; optional so an older API process's rows still render. */
-  displayName?: string;
+  /** `getMyApps` resolves it with `dashboardAppName` (shared with the revenue cards). */
+  displayName: string;
   iconUrl?: string | null;
   liveStatus?: AppLiveStatus;
 };
@@ -527,9 +532,26 @@ const CHART_METRICS: Array<{ value: ChartMetric; label: string }> = [
   { value: 'loads', label: 'Loads' },
 ];
 
+const ALL_APPS_OPTION = '__all__';
+const ALL_APPS_LABEL = 'All apps';
+
+type PickerRow = {
+  /** `ALL_APPS_OPTION` for "All apps", else the app's block id. */
+  value: string;
+  name: string;
+  iconUrl?: string | null;
+  status?: AppLiveStatus;
+  testId: string;
+};
+
 /**
- * The app picker: one compact card per app, plus "All apps", so a creator sees each app's
- * icon, name and live/draft state while choosing.
+ * The app picker: ONE compact trigger showing the selection (icon, name, badge — or "All
+ * apps"), opening a searchable list of the same rows. A grid of one card per app pushed the
+ * figures off-screen for an author with dozens of apps; this keeps the picker one row tall
+ * whatever the app count, so the tiles sit directly under it.
+ *
+ * "All apps" is the reset option, so it stays first in the list whatever the search; the
+ * search filters only the apps, by display name, case-insensitively.
  */
 function AppPicker({
   apps,
@@ -540,26 +562,145 @@ function AppPicker({
   value: string | null;
   onChange: (appBlockId: string | null) => void;
 }) {
+  const [search, setSearch] = useState('');
+  const combobox = useCombobox({
+    onDropdownOpen: () => combobox.focusSearchInput(),
+    onDropdownClose: () => {
+      combobox.resetSelectedOption();
+      combobox.focusTarget();
+      setSearch('');
+    },
+  });
+
+  const rows = useMemo<PickerRow[]>(
+    () => [
+      { value: ALL_APPS_OPTION, name: ALL_APPS_LABEL, testId: 'analytics-pick-all' },
+      ...apps.map((a) => ({
+        value: a.id,
+        // Required since #12547, but the API deploys separately: a rollback below it must
+        // not crash the panel (the filter lower-cases the name).
+        name: a.displayName ?? a.appName ?? a.id,
+        iconUrl: a.iconUrl,
+        status: a.liveStatus,
+        testId: `analytics-pick-${a.id}`,
+      })),
+    ],
+    [apps]
+  );
+  const query = search.trim().toLowerCase();
+  const shown = query
+    ? [rows[0], ...rows.slice(1).filter((r) => r.name.toLowerCase().includes(query))]
+    : rows;
+  const current = rows.find((r) => r.value === (value ?? ALL_APPS_OPTION)) ?? rows[0];
+
+  // 🔴 Mantine OWNS `aria-selected` on the options: it marks the keyboard-highlighted row and
+  // strips it from the previous one, and only its own key handler updates the search's
+  // `aria-activedescendant`. So the current app is marked with `active` + a check, never with
+  // `aria-selected`, and typing does not highlight programmatically (the store's
+  // `selectOption` would mark a row with no active descendant). Instead, Enter with nothing
+  // highlighted picks the first matching app.
+  const firstMatch = query ? shown[1] : undefined;
+
   return (
-    <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xs" data-testid="analytics-app-picker">
-      <AppRowCard
-        name="All apps"
-        onSelect={() => onChange(null)}
-        selected={value == null}
-        testId="analytics-pick-all"
-      />
-      {apps.map((a) => (
-        <AppRowCard
-          key={a.id}
-          name={a.displayName ?? a.appName ?? a.blockId ?? a.id}
-          iconUrl={a.iconUrl}
-          status={a.liveStatus}
-          onSelect={() => onChange(a.id)}
-          selected={value === a.id}
-          testId={`analytics-pick-${a.id}`}
-        />
-      ))}
-    </SimpleGrid>
+    <Box data-testid="analytics-app-picker" w="100%" maw={480}>
+      <Combobox
+        store={combobox}
+        width="target"
+        position="bottom-start"
+        // The list is exactly as wide as the trigger. Mantine's default 5px shift padding would
+        // push it 5px past the right edge when the trigger spans a phone screen (measured at
+        // 360px: 5–365), so shift with no padding.
+        middlewares={{ flip: true, shift: { padding: 0 } }}
+        // Combobox keeps its list mounted (hidden) by default: one row and one icon request per
+        // app on every page view, for a list most visits never open.
+        keepMounted={false}
+        onOptionSubmit={(v) => {
+          onChange(v === ALL_APPS_OPTION ? null : v);
+          combobox.closeDropdown();
+        }}
+      >
+        <Combobox.Target targetType="button">
+          <UnstyledButton
+            onClick={() => combobox.toggleDropdown()}
+            aria-label={`App: ${current.name}`}
+            data-testid="analytics-picker-trigger"
+            w="100%"
+            p="xs"
+            className="hover:bg-gray-0 dark:hover:bg-dark-5"
+            style={{
+              border: '1px solid var(--mantine-color-default-border)',
+              borderRadius: 'var(--mantine-radius-md)',
+              backgroundColor: 'var(--mantine-color-body)',
+            }}
+          >
+            <Group gap="xs" wrap="nowrap" justify="space-between">
+              <AppIdentity
+                name={current.name}
+                iconUrl={current.iconUrl}
+                status={current.status}
+                testId="analytics-picker-current"
+                iconSize={32}
+              />
+              <Combobox.Chevron />
+            </Group>
+          </UnstyledButton>
+        </Combobox.Target>
+
+        <Combobox.Dropdown data-testid="analytics-picker-dropdown">
+          <Combobox.Search
+            value={search}
+            onChange={(e) => {
+              setSearch(e.currentTarget.value);
+              // The highlighted index points into the previous filter's list.
+              combobox.resetSelectedOption();
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || combobox.getSelectedOptionIndex() !== -1) return;
+              if (!firstMatch) return;
+              e.preventDefault();
+              onChange(firstMatch.value);
+              combobox.closeDropdown();
+            }}
+            placeholder="Search apps"
+            aria-label="Search apps"
+          />
+          <Combobox.Options aria-label="Apps">
+            <ScrollArea.Autosize mah={360} type="scroll">
+              {shown.map((r) => (
+                <Combobox.Option
+                  key={r.value}
+                  value={r.value}
+                  active={r.value === current.value}
+                  data-testid={r.testId}
+                >
+                  <Group gap="xs" wrap="nowrap" justify="space-between">
+                    <AppIdentity
+                      name={r.name}
+                      iconUrl={r.iconUrl}
+                      status={r.status}
+                      testId={r.testId}
+                      iconSize={28}
+                    />
+                    {r.value === current.value && (
+                      <>
+                        <IconCheck
+                          size={16}
+                          aria-hidden
+                          style={{ flexShrink: 0 }}
+                          data-testid={`${r.testId}-current`}
+                        />
+                        <VisuallyHidden>(current)</VisuallyHidden>
+                      </>
+                    )}
+                  </Group>
+                </Combobox.Option>
+              ))}
+              {query && shown.length === 1 && <Combobox.Empty>No apps match</Combobox.Empty>}
+            </ScrollArea.Autosize>
+          </Combobox.Options>
+        </Combobox.Dropdown>
+      </Combobox>
+    </Box>
   );
 }
 
@@ -667,10 +808,17 @@ export function AppAnalyticsPanel({ scopedAppBlockId }: { scopedAppBlockId?: str
     // No need to load the picker list when we're locked to one app.
     enabled: !scoped,
   });
-  const apps = (appsRaw as MyApp[] | undefined) ?? [];
+  const apps = useMemo(() => (appsRaw as MyApp[] | undefined) ?? [], [appsRaw]);
   const [pickedAppBlockId, setPickedAppBlockId] = useState<string | null>(null);
   const [openDetails, setOpenDetails] = useState<string[]>([]);
   const appBlockId = scoped ? scopedAppBlockId : pickedAppBlockId;
+  // A picked app that drops out of a refetch (removed, transferred away, seat revoked) resets
+  // the picker to "All apps", so the trigger's label and the query never disagree. Only once
+  // the list has loaded: an undefined list is "not known yet", not "gone".
+  useEffect(() => {
+    if (scoped || pickedAppBlockId == null || appsRaw === undefined) return;
+    if (!apps.some((a) => a.id === pickedAppBlockId)) setPickedAppBlockId(null);
+  }, [scoped, pickedAppBlockId, appsRaw, apps]);
   const {
     data: analyticsRaw,
     isLoading: analyticsLoading,
