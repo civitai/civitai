@@ -315,7 +315,7 @@ async function confirmDeletedRows(state: RunState) {
     if (check !== 'empty' || !located) {
       count(state, `confirm:${check}`);
       await noteConfirm(row.id, check);
-      // The stamp keeps the row off the automatic path, so only a person can move it on.
+      // confirmDeleted keeps the row off the automatic delete; only this pass re-checks it, each night.
       if (check === 'not-empty' || check === 'key-mismatch' || check === 'not-allowed')
         state.needsPerson.push(row.id);
       continue;
