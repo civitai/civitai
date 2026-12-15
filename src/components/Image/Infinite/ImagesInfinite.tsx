@@ -315,6 +315,11 @@ function ImagesFeed({
       : uploadInput && uploadSearch.serverRefusal
       ? 'refused'
       : undefined;
+  // Only a refused search page carries a reason; a refused scan never reaches the search.
+  const uploadRefusal =
+    upload?.step === 'ready' && uploadErrorKind === 'refused' && !uploadSearch.isError
+      ? uploadSearch.uploadRefusal
+      : undefined;
   useScrollToTopOnChange(
     (searchInput && JSON.stringify(searchInput)) || (uploadInput && JSON.stringify(uploadInput))
   );
@@ -501,6 +506,7 @@ function ImagesFeed({
           query=""
           upload={upload}
           uploadError={uploadErrorKind}
+          uploadRefusal={uploadRefusal}
           filters={filters}
           failed={false}
           onRetry={() => uploadSearch.refetch()}

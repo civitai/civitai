@@ -17,6 +17,7 @@ import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 import { useSearchSort } from '~/components/Search/useSearchSort';
 import { pageRefusal } from '~/components/Search/search-refusal';
+import { pageUploadRefusal } from '~/components/Search/ImageSearchUpload/search-upload-refusal';
 
 const idleInput: SemanticImageSearchInput = { query: '', browsingLevel: 0, limit: 50 };
 
@@ -158,5 +159,10 @@ export function useSearchUploadFeed(input: ImageSearchUploadSearchInput | undefi
     }
   );
   const { items } = useFeedImageItems(data?.pages, { isRefetching: rest.isRefetching });
-  return { ...rest, images: items, serverRefusal: pageRefusal(data?.pages[0]) };
+  return {
+    ...rest,
+    images: items,
+    serverRefusal: pageRefusal(data?.pages[0]),
+    uploadRefusal: pageUploadRefusal(data?.pages[0]),
+  };
 }
