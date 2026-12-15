@@ -202,7 +202,7 @@ export function usePostEditParams() {
 export function PostEditProvider({ post, params = {}, children, ...extendedParams }: Props) {
   const queryUtils = trpc.useUtils();
   const [store] = useState(() => createContextStore(post));
-  const stringDependencies = JSON.stringify({ ...params, ...extendedParams }, replacerFunc);
+  const stringDependencies = JSON.stringify({ ...params, ...extendedParams }, replacerFunc());
 
   const mergedParams = useMemo(() => {
     return {
