@@ -163,7 +163,10 @@ describe('postGeneratedMedia', () => {
   describe('on a storyline create page', () => {
     const storylineQuery = { storyline: '1376', continues: '12', tag: '3' };
     let unregister: (() => void) | undefined;
-    afterEach(() => unregister?.());
+    afterEach(() => {
+      unregister?.();
+      unregister = undefined;
+    });
 
     it('hands the media to the page instead of making a post', async () => {
       unregister = registerGeneratorMediaReceiver();
