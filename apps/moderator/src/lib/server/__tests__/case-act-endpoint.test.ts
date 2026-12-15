@@ -29,7 +29,8 @@ const event = (
   tokenClient: string | undefined,
   method = 'POST',
   credential?: string,
-  signature: Record<string, string> = signed()
+  signature: Record<string, string> = signed(),
+  search = ''
 ) =>
   ({
     locals: {
@@ -48,7 +49,7 @@ const event = (
       headers: { 'content-type': 'application/json', ...signature },
       body: method === 'POST' ? '{}' : undefined,
     }),
-    url: new URL('https://mod.test/api/cases/act'),
+    url: new URL(`https://mod.test/api/cases/act${search}`),
     params: {},
   } as never);
 
@@ -94,6 +95,13 @@ describe('defineCaseActEndpoint', () => {
     await expect(POST(event('case-act', 'POST', undefined, signature))).rejects.toMatchObject({
       status: 401,
     });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('refuses a signed request carrying a query string, which would override the signed body', async () => {
+    await expect(
+      POST(event('case-act', 'POST', undefined, signed(), '?ref=another'))
+    ).rejects.toMatchObject({ status: 400 });
     expect(handler).not.toHaveBeenCalled();
   });
 

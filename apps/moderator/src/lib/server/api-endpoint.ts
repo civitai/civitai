@@ -137,8 +137,10 @@ export function defineCasesReadEndpoint<S extends z.ZodType, E extends RequestEv
 }
 
 // The moderator id travels in the body, so the bearer alone would let its holder name any moderator.
+// The signature covers the path and body only, and collectInput lets the query override the body.
 function requireActorSignature(action: string) {
   return (event: RequestEvent, body: Uint8Array) => {
+    if (event.url.search) error(400, 'A signed request takes no query string.');
     const signature = verifyActorSignature({
       action,
       request: event.request,

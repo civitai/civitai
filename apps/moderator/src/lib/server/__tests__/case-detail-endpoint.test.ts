@@ -28,7 +28,8 @@ function signed(path = '/api/cases/detail', key = KEY, body = '{}') {
 const event = (
   tokenClient: string | undefined,
   method = 'POST',
-  signature: Record<string, string> = signed()
+  signature: Record<string, string> = signed(),
+  search = ''
 ) =>
   ({
     locals: {
@@ -46,7 +47,7 @@ const event = (
       headers: { 'content-type': 'application/json', ...signature },
       body: method === 'POST' ? '{}' : undefined,
     }),
-    url: new URL('https://mod.test/api/cases/detail'),
+    url: new URL(`https://mod.test/api/cases/detail${search}`),
     params: {},
   } as never);
 
@@ -85,6 +86,13 @@ describe('defineCaseDetailEndpoint', () => {
     await expect(POST(event('case-detail', 'POST', signature))).rejects.toMatchObject({
       status: 401,
     });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('refuses a signed request carrying a query string, which would override the signed body', async () => {
+    await expect(
+      POST(event('case-detail', 'POST', signed(), '?ref=another'))
+    ).rejects.toMatchObject({ status: 400 });
     expect(handler).not.toHaveBeenCalled();
   });
 
