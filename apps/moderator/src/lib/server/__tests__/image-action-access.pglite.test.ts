@@ -505,6 +505,20 @@ describe("the image queues' accept actions", () => {
     await queuePage.actions.bulkAccept(event(WITH_GRANT, { imageIds: String(WITHHELD) }));
     expect(acceptImage).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ['a queue', { slug: 'poi' }, 'poi'],
+    ['the reports page, which has no slug', {}, 'reports'],
+  ])('pass %s as where the accept came from', async (_name, params, releasedFrom) => {
+    const from = (fields: Record<string, string>) =>
+      ({ ...(event(WITH_GRANT, fields) as object), params } as never);
+    await queuePage.actions.accept(from({ imageId: String(CONTROL) }));
+    await queuePage.actions.bulkAccept(from({ imageIds: String(CONTROL) }));
+    expect(acceptImage.mock.calls.map(([input]) => input)).toEqual([
+      expect.objectContaining({ imageId: CONTROL, releasedFrom }),
+      expect.objectContaining({ imageId: CONTROL, releasedFrom }),
+    ]);
+  });
 });
 
 describe("the image queues' removal and dismiss actions", () => {

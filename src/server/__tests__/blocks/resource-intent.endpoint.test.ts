@@ -18,6 +18,12 @@ import type * as RegionBlocking from '~/server/utils/region-blocking';
  * service. The primitive's internals are mocked — they have their own suites.
  */
 
+// The hosts are read from the environment at import.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+});
+
 const mockGetFeatureFlags = vi.fn();
 const mockCheckBlockLLMRateLimit = vi.fn();
 const mockGetResourceIntent = vi.fn();
@@ -85,6 +91,7 @@ const VALID_BODY = { prompt: 'a photorealistic portrait of a knight', baseModel:
 /** What the service is handed with only `resourceIntentJev` on. */
 const FLAGS_OFF_CTX = {
   browsingLevel: 31,
+  site: 'com',
   poolMerge: false,
   v1: false,
   v1Shadow: false,
@@ -191,6 +198,14 @@ describe('the auth/clamp mirror with generation-resources.ts', () => {
     expect(input).toEqual(VALID_BODY);
     // 3 = PG|PG13: the SFW intersection of any ceiling below 4.
     expect(ctx.browsingLevel).toBe(3);
+  });
+
+  it('names suggestions for the host the block is served on', async () => {
+    await call({ headers: { host: 'civitai.red' } });
+    await call({ headers: { host: 'civitai.com' } });
+    expect(
+      mockGetResourceIntent.mock.calls.map(([, ctx]) => (ctx as { site: string }).site)
+    ).toEqual(['red', 'com']);
   });
 
   it('a PG-only viewer on a mature domain: the service is handed PG and the echo says SFW-only', async () => {

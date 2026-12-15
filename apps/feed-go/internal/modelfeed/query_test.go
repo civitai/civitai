@@ -175,7 +175,7 @@ func TestBuildFilters(t *testing.T) {
 		`m.type = ANY($6::text[]::"ModelType"[])`,
 		`(mm."lastVersionAt" >= $7)`,
 		`(NOT COALESCE((SELECT lv."baseModel" FROM "ModelVersion" lv WHERE lv."modelId" = m.id AND lv.status = 'Published'::"ModelStatus" ORDER BY lv.index LIMIT 1) = ANY($9::text[]), false) AND m."allowCommercialUse" && $8::text[]::"CommercialUse"[])`,
-		`m."allowDerivatives" = $10`, `m."allowDifferentLicense" = $11`, `m."allowNoCredit" = $12`,
+		`m."allowDerivatives" = $10`, `(m."allowDifferentLicense" AND m."allowDerivatives") = $11`, `m."allowNoCredit" = $12`,
 		`(m."checkpointType" = $13::text::"CheckpointType" OR m."type" = ANY($14::text[]::"ModelType"[]))`,
 		`pa."endsAt" > NOW()`, `pa."timeframeDays" IS NULL`, `NOT EXISTS (SELECT 1 FROM "PaidAccess" pa`, `"ModelVersionSaleItem"`,
 		`mm."userId" != ALL($15::int[])`,

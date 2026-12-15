@@ -77,7 +77,7 @@ import {
   feedRequestCapture,
   type CapturableSearchInput,
 } from '~/server/services/feed-request-capture.service';
-import { CURSOR_UNPARSED, DEEP_OFFSET } from '~/server/services/feed-shadow.service';
+import { CURSOR_UNPARSED, DEEP_OFFSET, feedPageLimit } from '~/server/services/feed-shadow.service';
 import { resolveJumpTo } from '~/shared/utils/jump-to-month';
 import { imageForViewer, ownerVisibleBlockedFor } from '~/shared/utils/image-blocked';
 import {
@@ -87,17 +87,25 @@ import {
   fetchFeedPrimary,
   hydrateWithReadRescue,
   serveFromFeed,
+  topUpFeedPage,
   type FeedPrimaryRoute,
 } from '~/server/services/feed-primary.service';
 import { isFeedCursor } from '~/server/common/feed-cursor';
 import { CacheTTL } from '~/server/common/constants';
-import { followedFeedTreeExclusion } from '~/server/events/tree-farm/followed-feed';
+import {
+  FOLLOWED_TREE_TOP_UP_CALLS,
+  feedFollowList,
+  followedFeedTreeExclusion,
+  followsOfficial,
+} from '~/server/events/tree-farm/followed-feed';
 import {
   hasBlockMarker,
   hasBlockMarkerSql,
   imageNotRestrictedSql,
   imageRestrictedSql,
+  imageHasMetaSql,
   imageReviewedSql,
+  ownerTabImageSql,
   isMinorMatureImage,
   keepPermanentScanFailureSql,
   notHeldForReviewSql,
@@ -452,7 +460,6 @@ import {
   keptHidePrior,
   keptHideStands,
   notModeratorAsk,
-  releaseModeratorPendingDeletes,
 } from '@civitai/db-queries/pending-deletes';
 import { childSafetyImageFinding } from '@civitai/db-queries/child-safety-case';
 import { openReportStatusesSql } from '~/server/services/held-review.service';
@@ -462,6 +469,10 @@ import { readWithoutJit, servableImageContent } from '@civitai/db/knights';
 import { KNIGHTS_NSFW_LEVEL_QUESTION, NO_CONSENSUS_RERATE_REASON } from '@civitai/shared/new-order';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { kyselyOver } from '~/server/db/prisma-kysely';
+import {
+  dropBlockedImageDeleteQueue as dropBlockedImageDeleteQueueOn,
+  restartBlockedImageDeleteClock as restartBlockedImageDeleteClockOn,
+} from '@civitai/db-queries/blocked-image-queue';
 import { fromPrismaSql, isPgInt4 } from '~/server/db/prisma-sql-kysely';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { revertRestrictedReviewLifts } from '~/server/services/knights/restricted-review';
@@ -471,6 +482,7 @@ import {
 } from '~/server/services/knights/sources';
 import { readUserIdByUsernameViaKysely } from '~/server/services/hot-reads-6.reads';
 import { hotReads13On, int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
+import { restrictedPostWhere } from '~/server/services/post-detail-access';
 import { MetricService } from '../../../event-engine-common/services/metrics';
 import { cacheKeys } from '../../../event-engine-common/utils/cache-keys';
 import type { ImageMetrics } from '../../../event-engine-common/types/metric-types';
@@ -489,6 +501,9 @@ import {
 import { limitCreateTimeProbes, probeImageDimensions } from '~/server/services/image-dimensions';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import { getGenerationDisplayKeys } from '~/server/services/orchestrator/legacy-metadata-mapper';
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { deleteWorkflow } from '~/server/services/orchestrator/workflows';
+import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import {
   sanitizeProvenance,
   storedSourceImageIds,
@@ -1267,20 +1282,24 @@ async function deleteListedImages(
   // This call's own rows run no wider than the shared limit, so they never wait out their slot
   // behind each other; only other senders in the process can hold them back.
   const ownLimit = pLimit(MAX_IN_FLIGHT_RETRACTIONS);
+  const deletesScanWorkflows = await isFlipt(FLIPT_FEATURE_FLAGS.IMAGE_DELETE_SCAN_WORKFLOW);
   const keptForCase: number[] = [];
   const deleted = await Limiter({ batchSize: 100 }).process(uniq(ids), async (ids) => {
     // Read before the DELETE, which cascades `CollectionItem` and the report links and nulls
     // `User.profilePictureId`. Neither read throws.
     // The song's delete cascades its `Track` row, the only link to its cover.
-    const [covers, collections, profilePictureUserIds, reported] = await Promise.all([
-      readSongCovers(kyselyOver(dbWrite), ids),
-      getCollectionIdsForImages({ imageIds: ids, source: 'image-delete' }),
-      getProfilePictureUserIds(ids).catch(() => [] as number[]),
-      // Only an owner delete can keep an object. A failed read counts as reported, so it purges.
-      deletedById === undefined
-        ? new Set<number>()
-        : imagesWithOpenReports(ids).catch(() => new Set(ids)),
-    ]);
+    const [covers, collections, profilePictureUserIds, reported, scanWorkflows] = await Promise.all(
+      [
+        readSongCovers(kyselyOver(dbWrite), ids),
+        getCollectionIdsForImages({ imageIds: ids, source: 'image-delete' }),
+        getProfilePictureUserIds(ids).catch(() => [] as number[]),
+        // Only an owner delete can keep an object. A failed read counts as reported, so it purges.
+        deletedById === undefined
+          ? new Set<number>()
+          : imagesWithOpenReports(ids).catch(() => new Set(ids)),
+        deletesScanWorkflows ? readScanWorkflowIds(ids) : new Map<number, string>(),
+      ]
+    );
 
     const asked =
       !onlyWhere || 'toOperationNode' in onlyWhere ? onlyWhere : fromPrismaSql<boolean>(onlyWhere);
@@ -1338,11 +1357,87 @@ async function deleteListedImages(
       collections,
       profilePictureUserIds,
     });
+    // Not awaited, so the retraction below and the return never wait on the orchestrator.
+    void deleteScanWorkflows(rows, scanWorkflows);
 
     if (!retractPublicBlobs) return rows;
     return await retractFromStorage(rows, { retractPublicBlobs, retractionGate, ownLimit });
   });
   return { deleted, kept: keptForCase };
+}
+
+const SCAN_WORKFLOW_DELETE_TIMEOUT_MS = 10_000;
+// Module scope, not per batch: `Limiter` runs several batches at once.
+const scanWorkflowDeleteLimit = pLimit(5);
+
+/** Each image's ingestion scan workflow, read before the DELETE takes the row. */
+async function readScanWorkflowIds(ids: number[]): Promise<Map<number, string>> {
+  try {
+    // primary: read just before the same rows are deleted on the primary.
+    const rows = await kyselyOver(dbWrite)
+      .selectFrom('Image')
+      .select(['id', sql<string | null>`"scanJobs"->>'workflowId'`.as('workflowId')])
+      .where('id', 'in', ids)
+      .execute();
+    return new Map(rows.flatMap((row) => (row.workflowId ? [[row.id, row.workflowId]] : [])));
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'image-scan-workflow-delete',
+      message: 'could not read scan workflow ids',
+      imageIds: ids,
+      error: safeError(error),
+    });
+    return new Map();
+  }
+}
+
+/**
+ * Deletes the scan workflows of the rows the DELETE took, with the site's credential that created
+ * them. The rows are already committed as gone, so a failure is logged and never thrown.
+ */
+async function deleteScanWorkflows(rows: DeletedImageRow[], workflowIds: Map<number, string>) {
+  await Promise.all(
+    rows.flatMap(({ id }) => {
+      const workflowId = workflowIds.get(id);
+      if (!workflowId) return [];
+      // Before any await, so it is logged as soon as the delete has committed. A scheduled line
+      // with no outcome line is a delete that was lost (e.g. to a restart).
+      logToAxiom({
+        type: 'info',
+        name: 'image-scan-workflow-delete',
+        imageId: id,
+        workflowId,
+        outcome: 'scheduled',
+      });
+      return scanWorkflowDeleteLimit(async () => {
+        try {
+          await deleteWorkflow({
+            workflowId,
+            client: internalOrchestratorClient,
+            throwOnError: true,
+            signal: fetchTimeoutSignal(SCAN_WORKFLOW_DELETE_TIMEOUT_MS),
+          });
+          logToAxiom({
+            type: 'info',
+            name: 'image-scan-workflow-delete',
+            imageId: id,
+            workflowId,
+            outcome: 'deleted',
+          });
+        } catch (error) {
+          logToAxiom({
+            type: 'error',
+            name: 'image-scan-workflow-delete',
+            imageId: id,
+            workflowId,
+            outcome: 'failed',
+            error: safeError(error),
+          });
+        }
+      });
+    })
+  );
 }
 
 /**
@@ -2282,41 +2377,11 @@ export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] 
   `;
 }
 
-/**
- * Clears a pending blocked-image purge. `create_job_queue_record` is ON CONFLICT DO NOTHING and
- * `remove-blocked-images` counts its retention window from the queue row's `createdAt`, so a row
- * left behind by an unblock makes a later re-block inherit the *original* block's clock — the
- * image can then be deleted with no retention at all. Call this from anything that takes an image
- * out of `Blocked` or clears its `blockedFor`. A lift also releases the moderator's pending delete
- * its child-safety case kept.
- */
-export async function dropBlockedImageDeleteQueue(ids: number[]) {
-  if (!ids.length) return;
-  // ANY over an array rather than IN over a join: callers pass unbounded id lists, and one
-  // bind parameter can't hit Postgres' 65535 parameter ceiling.
-  await dbWrite.$executeRaw`
-    DELETE FROM "JobQueue"
-    WHERE type = ${JobQueueType.BlockedImageDelete}::"JobQueueType"
-      AND "entityType" = ${EntityType.Image}::"EntityType"
-      AND "entityId" = ANY(${ids})
-  `;
-  await releaseModeratorPendingDeletes(kyselyOver(dbWrite), ids);
-}
+export const dropBlockedImageDeleteQueue = (ids: number[]) =>
+  dropBlockedImageDeleteQueueOn(kyselyOver(dbWrite), ids);
 
-/**
- * Re-queues images that stay blocked with the clock starting now, as a fresh block would: a lift kept
- * blocked while the owner is deleted must not inherit the original block's time. One statement, so a
- * failure cannot leave the image with no queue row. Twin: apps/moderator/src/lib/server/blocked-image-queue.ts.
- */
-export async function restartBlockedImageDeleteClock(ids: number[]) {
-  if (!ids.length) return;
-  await dbWrite.$executeRaw`
-    INSERT INTO "JobQueue" ("entityId", "entityType", type)
-    SELECT id, ${BLOCKED_IMAGE_DELETE_QUEUE.entityType}::"EntityType", ${BLOCKED_IMAGE_DELETE_QUEUE.type}::"JobQueueType"
-    FROM unnest(${ids}::int[]) AS id
-    ON CONFLICT ("entityType", "entityId", type) DO UPDATE SET "createdAt" = now()
-  `;
-}
+export const restartBlockedImageDeleteClock = (ids: number[]) =>
+  restartBlockedImageDeleteClockOn(kyselyOver(dbWrite), ids);
 
 export const updateImageReportStatusByReason = ({
   id,
@@ -2909,6 +2974,19 @@ const feedHydrateDatapacketRescueCounter = registerCounterWithLabels({
 });
 const IDS_EMPTY_LOG_INTERVAL_MS = 10_000;
 let idsEmptyLoggedAt = 0;
+/** A feed scoped to a 3D model the viewer cannot reach by id (`canServeModel3DById`) is empty. */
+async function model3dGalleryRefused(
+  model3dId: number | undefined,
+  viewer: { id?: number; isModerator: boolean }
+) {
+  if (!model3dId) return false;
+  const { canServeModel3DById } = await model3dService();
+  return !(await canServeModel3DById(model3dId, {
+    userId: viewer.id,
+    isModerator: viewer.isModerator,
+  }));
+}
+
 function noteEmptyIdsPage(
   input: {
     ids?: number[];
@@ -3055,6 +3133,11 @@ const getAllImagesUncaptured = async (
      * ownership or MANAGE permission in the query.
      */
     reviewCollectionId?: number;
+    /**
+     * The owner's own media tab (`isOwnMediaTabRead`): their held, `acceptableMinor`, unrated and
+     * still-scanning images show. Server-set only, and lifts nothing without the owner's view.
+     */
+    ownerSeesHeld?: boolean;
   }
 ) => {
   // Fail loud rather than serve unfiltered. This path has no way to express a
@@ -3165,6 +3248,10 @@ const getAllImagesUncaptured = async (
     asModerator: input.asModerator,
     asOwner: input.asOwner,
   });
+  if (await model3dGalleryRefused(model3dId, { id: ownerId, isModerator })) {
+    noteEmptyIdsPage(input, 'model3d-not-served');
+    return { nextCursor: undefined, items: [] };
+  }
   // Moderators opting into the "pending review" collection filter get the same
   // unscanned-content visibility as the existing `pending` flag (nsfwLevel = 0 allowed).
   const effectivePending = pending || (isModerator && !!pendingReviewOnly);
@@ -3309,11 +3396,7 @@ const getAllImagesUncaptured = async (
   if (songsHidden) AND.push(songsHidden);
 
   // [x]
-  if (include.includes('meta')) {
-    AND.push(
-      Prisma.sql`NOT (i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" = TRUE)`
-    );
-  }
+  if (include.includes('meta')) AND.push(imageHasMetaSql());
 
   // [x]
   if (fromPlatform) {
@@ -3781,6 +3864,11 @@ const getAllImagesUncaptured = async (
     } else if (ownerId) {
       AND.push(pendingViewerImageSql({ userId: ownerId, browsingLevel, reviewCollectionId }));
     }
+  } else if (input.ownerSeesHeld && ownerId && !collectionId && !requiringMeta) {
+    isPersonalized = true; // the owner's own held images
+    AND.push(ownerTabImageSql(ownerId, browsingLevel));
+    // The feed applies `withMeta`; this read is the owner's tab in its place. Other callers never had it.
+    if (input.withMeta) AND.push(imageHasMetaSql());
   } else {
     AND.push(Prisma.sql`i."needsReview" IS NULL`);
     if (!collectionId) AND.push(Prisma.sql`i."acceptableMinor" = FALSE`);
@@ -4260,7 +4348,9 @@ async function serveImagesFromFeedService(
   const started = Date.now();
   const { currentUserId } = searchInput;
   const [followedUserIds, newCreatorUserIds, hub] = await Promise.all([
-    searchInput.followed && currentUserId ? getUserFollows(currentUserId) : undefined,
+    searchInput.followed && currentUserId
+      ? getUserFollows(currentUserId).then((follows) => feedFollowList(follows))
+      : undefined,
     searchInput.newCreators
       ? getNewCreatorUserIds({
           entity: 'images',
@@ -4271,9 +4361,14 @@ async function serveImagesFromFeedService(
     searchInput.hubId ? resolveHubForFeed(searchInput) : undefined,
   ]);
   const heldVersionLevels = hub?.hubSources?.heldVersionLevels;
-  const served = await withSpan('image:feedPrimary', () =>
+  const feedInput = { ...searchInput, followedUserIds, newCreatorUserIds, ...hub };
+  // The hydrate drops shipped trees from a CivitaiOfficial follower's Followed page, which the
+  // feed picked with them in it, so the page is made up from the feed's next pages.
+  const topUp = !!searchInput.followed && followsOfficial(followedUserIds);
+  // A top-up call continues on the feed's cursor, which the request's offset must not override.
+  const serve = (cursor: typeof searchInput.cursor, topUpCall = false) =>
     serveFromFeed(
-      { ...searchInput, followedUserIds, newCreatorUserIds, ...hub },
+      topUpCall ? { ...feedInput, cursor, offset: undefined } : { ...feedInput, cursor },
       {
         fetchFeed: fetchFeedPrimary,
         hydrate: async (ids) =>
@@ -4286,8 +4381,19 @@ async function serveImagesFromFeedService(
           ? (rows) => holdHubPage(rows, heldVersionLevels, feedViewer(hydrateInput).id)
           : undefined,
         route,
+        ...(topUp ? { topUp: true as const } : {}),
       }
-    )
+    );
+  const served = await withSpan('image:feedPrimary', () =>
+    topUp
+      ? topUpFeedPage(
+          feedPageLimit(searchInput.limit),
+          searchInput.cursor,
+          (cursor) => serve(cursor, cursor !== searchInput.cursor),
+          FOLLOWED_TREE_TOP_UP_CALLS,
+          route
+        )
+      : serve(searchInput.cursor)
   );
   // A stale page (feed-primary-degrade) is not an answer the feed gave for this request.
   if (served.ok && !served.page.stale) {
@@ -4464,6 +4570,8 @@ export const getAllImagesIndex = async (
 
   const prepared = await prepareImageFeedRequest(input, viewer);
   if (prepared.blocked) return { nextCursor: undefined, items: [] };
+  if (await model3dGalleryRefused(input.model3dId, viewer))
+    return { nextCursor: undefined, items: [] };
   const { userId } = prepared;
   if (input.username && userId === undefined) throw throwNotFoundError('User not found');
 
@@ -4675,8 +4783,8 @@ const shapeCachedMetricHash = (
     commentCount: count(hash.commentCount),
     Collection: count(hash.Collection),
     tippedAmount: count(hash.tippedAmount),
-    // Absent (not 0) when the hash was cached before `Play` was read; a `notFound` hash is a known 0.
-    Play: hash.Play === undefined && hash.notFound === undefined ? undefined : count(hash.Play),
+    // The populate writes only metrics above zero, so a hash without `Play` is 0 plays.
+    Play: count(hash.Play),
   });
 };
 
@@ -5627,7 +5735,7 @@ export function imagesForModelVersionStatement({
   if (excludePoi) imageWhere.push(Prisma.sql`i.poi IS NOT TRUE`);
   if (excludeMinor) imageWhere.push(Prisma.sql`i.minor IS NOT TRUE`);
   // With no user (the shared imagesForModelVersionsCache), this drops every blocked image.
-  imageWhere.push(...imageBlockedForConditions({ userId, isModerator }));
+  imageWhere.push(...blockedMediaListConditions({ userId, isModerator }));
 
   if (browsingLevel) browsingLevel = onlySelectableLevels(browsingLevel);
   if (pending && (isModerator || userId) && browsingLevel) {
@@ -9269,15 +9377,25 @@ export async function queueImageSearchIndexUpdate({
   }
 }
 
-export async function getPostDetailByImageId({ imageId }: { imageId: number }) {
+/**
+ * The title and detail of an image's post, or null. A Private or ToS-removed post answers null to
+ * anyone but its owner and moderators (`restrictedPostWhere`, the rule `getPostDetail` applies).
+ */
+export async function getPostDetailByImageId({
+  imageId,
+  viewer,
+}: {
+  imageId: number;
+  viewer: { id: number; isModerator?: boolean } | undefined;
+}) {
   const image = await dbRead.image.findUnique({
     where: { id: imageId },
     select: { postId: true },
   });
   if (!image || !image.postId) return null;
 
-  const post = await dbRead.post.findUnique({
-    where: { id: image.postId },
+  const post = await dbRead.post.findFirst({
+    where: { id: image.postId, ...restrictedPostWhere(viewer) },
     select: { title: true, detail: true },
   });
   if (!post) return null;

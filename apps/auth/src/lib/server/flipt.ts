@@ -49,3 +49,8 @@ export async function readUserFlag(flag: string, userId: number): Promise<boolea
     return null;
   }
 }
+
+/** A boolean flag for one user, for a segment rollout: `false` when it is off, missing or unreadable. */
+export async function isUserFlagOn(flag: string, userId: number): Promise<boolean> {
+  return (await readUserFlag(flag, userId)) === true;
+}

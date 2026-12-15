@@ -85,6 +85,7 @@ export const MONEY_MARKERS = [
   'reservePrivateRunBuzzSpend(',
   'reserveReviewRunForRealBuzzSpend(',
   'reserveStaffActAsLegs(',
+  'chargeStaffActAsOverage(',
   // Recipe runner spend: the Redis legs, the ledger attempt, and their refunds.
   'reservePlatformAndConsentLegs(',
   'reserveRunnerAttempt(',

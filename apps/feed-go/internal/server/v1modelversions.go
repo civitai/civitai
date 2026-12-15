@@ -60,7 +60,13 @@ func (s *Server) serveV1ModelVersions(w http.ResponseWriter, r *http.Request) {
 	)
 	if !s.ServeV1ModelVersions {
 		err = errV1ModelVersionsOff
-	} else if err = s.apiRequestPolicy(r); err == nil {
+	} else if err = s.apiRequestPolicy(r); err != nil {
+		// The region block and the crawler first, whatever the method, as on the list: the app's proxy
+		// answers a blocked region before any endpoint wrapper.
+	} else if _, err = s.v1Method(r, endpoint); err != nil {
+		// FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD: MixedAuthEndpoint's preflight or 405 (answered below),
+		// else the `method` hand-back. A GET passes (this route computes no other method).
+	} else {
 		compute := s.computeV1ModelVersions
 		if s.computeV1ModelVersionsFn != nil {
 			compute = s.computeV1ModelVersionsFn
@@ -89,6 +95,9 @@ func (s *Server) serveV1ModelVersions(w http.ResponseWriter, r *http.Request) {
 	if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
 		return
 	}
+	if s.answerV1Fixed(ctx, span, start, w, r, endpoint, err) {
+		return
+	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
 		return
 	}
@@ -109,10 +118,13 @@ func (s *Server) computeV1ModelVersions(ctx context.Context, r *http.Request) (*
 	if r.Method != http.MethodGet {
 		return nil, fallback.New("method")
 	}
-	if len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery) {
+	// With FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL the caller is decided below
+	// (v1ModelVersionsCaller), after the request checks that hand back whatever the caller.
+	decide := s.V1ModelVersionsServeCredential
+	if !decide && (len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery)) {
 		return nil, fallback.New("bearer-token")
 	}
-	if v1models.HasSessionCookie(r.Header) {
+	if !decide && v1models.HasSessionCookie(r.Header) {
 		return nil, fallback.New("v1-model-versions-session-cookie")
 	}
 	// The query as the list reads it: one Node's lenient parser reads otherwise (a malformed escape) is
@@ -132,20 +144,98 @@ func (s *Server) computeV1ModelVersions(ctx context.Context, r *http.Request) (*
 	if err != nil {
 		return nil, err
 	}
-	ans, err := v1models.ServeModelVersion(ctx, s.V1Models.Deps, v1models.VersionRequest{
+	var viewer *v1models.VersionViewer
+	if decide {
+		if viewer, err = s.v1ModelVersionsCaller(ctx, r); err != nil {
+			return nil, err
+		}
+	}
+	port := v1models.ServeModelVersion
+	if s.serveModelVersionFn != nil {
+		port = s.serveModelVersionFn
+	}
+	ans, err := port(ctx, s.V1Models.Deps, v1models.VersionRequest{
 		ID: id, RegionRestricted: s.regionRestricted(r), Host: host, Serving: true,
 		RedHost: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries) == "red",
 		Rules:   s.V1Models.Rules, HandBackOff: s.handBackOff(r, EndpointV1ModelVersions),
+		DecideViewer: decide, Viewer: viewer,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return v1ModelVersionsAnswer(r, ans)
+	// MixedAuthEndpoint's credentialed arm (Vary, the private cache) for a request carrying a caller
+	// credential; only reachable with the caller decided above.
+	credentialed := decide && v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery)
+	return v1ModelVersionsAnswer(r, ans, credentialed)
+}
+
+// v1ModelVersionsCaller decides a public model-versions request's caller as MixedAuthEndpoint's
+// getApiAuthSession and the handler's restOwnerOrModeratorViewer do (FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL;
+// DESIGN.md §37.5), reusing the list's readings: the returned viewer is the one the handler checks a
+// `poi` or Private version against, and whose moderator flag drops the Published filter.
+//
+//   - A token readRequestBearerToken reads (an Authorization header's second part, else the first
+//     non-empty `?token=`): auth.Resolver.ListCredentialKey with the list's switches, read once (the
+//     principal cache, its miss fill and the due lastUsedAt write exactly as on the list). A full-scope
+//     personal key's user (ListKeyFullViewer) is the viewer, moderator rights kept
+//     (withModeratorRightsFor keeps them on a full-scope key). Every other key the reading answers (a
+//     scoped key, an OAuth client's or uncacheable key, a key standing for no session, a provider or
+//     service token with FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER) is no viewer: restOwnerOrModeratorViewer
+//     drops it and withholdsModerator takes a moderator's rights from it (the system account, which
+//     keeps them, never gets past readPrincipal). A key with no ApiKey row is no viewer with
+//     FEED_GO_V1_ANSWER_UNKNOWN_KEY (answerUnknownKey); every other refusal is handed back under its
+//     own reason. A `?token=` beside a session cookie is handed back
+//     (`v1-model-versions-session-cookie`): a webhook token there is no bearer to Node, which then
+//     reads the cookie, and this service does not hold that secret.
+//   - No token (no credential, or an Authorization header with no token part, auth.ListKeyNone): the
+//     session cookie, if any, through Resolver.Resolve (with the credential stripped, as resolveSession
+//     reads the cookies alone): its user is the viewer, moderator rights kept; a banned user is
+//     getApiAuthSession's 403, handed back (`v1-model-versions-session-banned`); nobody is no viewer.
+func (s *Server) v1ModelVersionsCaller(ctx context.Context, r *http.Request) (*v1models.VersionViewer, error) {
+	keyNone := carriesListCredential(r) && auth.ListKeyNone(r)
+	if carriesListCredential(r) && !keyNone {
+		if s.Resolver == nil {
+			return nil, fallback.New("bearer-token")
+		}
+		if v1models.HasSessionCookie(r.Header) && !auth.ListHeaderBearer(r) {
+			return nil, fallback.New("v1-model-versions-session-cookie")
+		}
+		key, err := s.Resolver.ListCredentialKey(ctx, r, auth.ListOptions{SignedIn: true,
+			Uncacheable: s.V1ModelsServeOAuthKey, NoSessionToken: s.V1ModelsServeKeyProvider})
+		if err = s.answerUnknownKey(EndpointV1ModelVersions, r, err); err != nil {
+			return nil, err
+		}
+		if key.User == nil {
+			return nil, nil
+		}
+		return &v1models.VersionViewer{ID: key.User.ID, Moderator: key.User.IsModerator}, nil
+	}
+	if !v1models.HasSessionCookie(r.Header) {
+		return nil, nil
+	}
+	if s.Resolver == nil {
+		return nil, fallback.New("v1-model-versions-unconfigured")
+	}
+	sr := r
+	if keyNone {
+		// resolveSession reads the cookies alone once readRequestBearerToken gave no token.
+		sr = withoutCredential(r.Clone(ctx))
+	}
+	user, err := s.Resolver.Resolve(ctx, sr)
+	switch {
+	case err != nil:
+		return nil, err
+	case user == nil:
+		return nil, nil
+	case user.Banned:
+		return nil, fallback.New("v1-model-versions-session-banned")
+	}
+	return &v1models.VersionViewer{ID: user.ID, Moderator: user.IsModerator}, nil
 }
 
 // v1ModelVersionsAnswer encodes ans as res.json writes it, with the headers Node sends with it: the
 // not-found bodies as Node's 404 (absent), counted as trivial (match_empty in a parity replay).
-func v1ModelVersionsAnswer(r *http.Request, ans *v1models.VersionAnswer) (*computed, error) {
+func v1ModelVersionsAnswer(r *http.Request, ans *v1models.VersionAnswer, credentialed bool) (*computed, error) {
 	buf, err := superjson.PlainBuffer(ans.Body)
 	if err != nil {
 		return nil, err
@@ -159,6 +249,7 @@ func v1ModelVersionsAnswer(r *http.Request, ans *v1models.VersionAnswer) (*compu
 	}
 	c.payload = body
 	c.headers = v1models.ResponseHeaders(v1models.HeaderInput{
+		Credentialed:    credentialed,
 		VerifiedCrawler: verifiedCrawler(r),
 		NoStore:         ans.NoStore,
 	}, body)

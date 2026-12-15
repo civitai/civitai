@@ -17,6 +17,12 @@
   import BuzzAmount from '$lib/components/BuzzAmount.svelte';
   import { FILES_PROCESSING_MESSAGE, FilesProcessingError } from '$lib/files-processing';
   import { holdsStart, readinessMessage, type ReadinessView } from './uploadReadiness';
+  import {
+    holdsSubmit,
+    ratingNote as ratingNoteFor,
+    ratingProgressMessage,
+    type RatingView,
+  } from './ratingWatch';
   import { MatureRepriceError } from '$lib/mature-charge';
   import type { RatingCount } from '$lib/nsfw-rating';
   import { serviceStatus } from '$lib/service-status.svelte';
@@ -109,6 +115,7 @@
     matureCount: scannedMature,
     matureRatings = [],
     readiness = { kind: 'off' },
+    rating = { kind: 'off' },
     readinessRemoveCount,
     onCheckReadinessAgain,
     onRemoveFiles,
@@ -142,6 +149,8 @@
     matureCount: number;
     /** `matureCount` by rating, when the upload scan's ratings account for it. */
     matureRatings?: RatingCount[];
+    /** How far rating the dataset got: Start waits while it rates, unless the user starts now. */
+    rating?: RatingView;
     /** Whether every dataset file is ready to train; `off` leaves Start to the other checks. */
     readiness?: ReadinessView;
     /** How many images or pairs Remove takes out when files can't be used or stay stuck processing. */
@@ -153,7 +162,8 @@
       prompts: SamplePrompt[],
       name: string,
       currencies: string[],
-      matureCount: number
+      matureCount: number,
+      startNow: boolean
     ) => Promise<void>;
     onBack: () => void;
     /** Back to the Data step, filtered to the mature images. */
@@ -171,6 +181,13 @@
   let starting = $state(false);
   let startError = $state('');
   let filesProcessing = $state(false);
+  let startNow = $state(false);
+  // A changed dataset (Remove, say) starts a new watch, which reads `off` first: it is waited for again.
+  $effect(() => {
+    if (rating.kind === 'off') startNow = false;
+  });
+  const ratingHeld = $derived(holdsSubmit(rating, startNow));
+  const ratingNote = $derived(ratingNoteFor(rating, startNow));
 
   // Moderators can switch training off on the main app; the flow's banner carries their message.
   const trainingDisabled = $derived(serviceStatus.value?.available === false);
@@ -592,7 +609,8 @@
 
   // total == null means a quote is in flight or failed — never submit without a shown price
   // (nonBlueSpend(null) is null, so this would otherwise skip the spend confirmation too).
-  const startBlocked = $derived(
+  // Every reason Start is held except the wait for rating, which Start now skips.
+  const startBlockedOther = $derived(
     starting ||
       trainingDisabled ||
       !!blockedMessage ||
@@ -606,6 +624,7 @@
       licensesToAccept.length > 0 ||
       holdsStart(readiness)
   );
+  const startBlocked = $derived(startBlockedOther || ratingHeld);
   const readinessNote = $derived(
     readinessMessage(readiness, {
       removeCount: readinessRemoveCount,
@@ -613,8 +632,12 @@
     })
   );
 
-  function start() {
-    if (startBlocked) return;
+  // Set by Start now, and kept once the submit is sent (even if it then fails): a cancelled spend dialog
+  // keeps the wait.
+  let startingNow = false;
+  function start(now = false) {
+    if (now ? startBlockedOther : startBlocked) return;
+    startingNow = now;
     if (spend) {
       confirmSpend = spend;
       spendDialogOpen = true;
@@ -626,6 +649,8 @@
   async function reallyStart() {
     if (starting || trainingDisabled || blockedMessage) return;
     spendDialogOpen = false;
+    if (startingNow) startNow = true;
+    startingNow = false;
     starting = true;
     startError = '';
     filesProcessing = false;
@@ -635,7 +660,8 @@
         prompts,
         name,
         buzzMode.currencies,
-        matureCount
+        matureCount,
+        startNow && rating.kind === 'rating'
       );
     } catch (e) {
       if (e instanceof MatureRepriceError) refusedMature = e.matureCount;
@@ -1237,22 +1263,25 @@
       </div>
     {/each}
 
-    <Button
-      class="mt-4 w-full"
-      onclick={start}
-      disabled={startBlocked}
-    >
-      {#if starting}
-        <IconBoltFilled size={16} stroke={2} class="mr-1 inline" /> Starting…
-      {:else}
-        <IconBoltFilled
-          size={16}
-          stroke={2}
-          class="mr-1 inline {totalSplit?.blue && !totalSplit.rest ? 'text-blue-400' : ''}"
-        />
-        {multi ? `Start ${selection.runs.length} runs` : 'Start training'}
-      {/if}
-    </Button>
+    <!-- Held Start can last minutes while rating runs: it must read as unavailable, not as broken. -->
+    <div class={startBlocked && !starting ? 'cursor-not-allowed' : ''}>
+      <Button
+        class="mt-4 w-full {startBlocked && !starting ? 'disabled:opacity-30' : ''}"
+        onclick={() => start()}
+        disabled={startBlocked}
+      >
+        {#if starting}
+          <IconBoltFilled size={16} stroke={2} class="mr-1 inline" /> Starting…
+        {:else}
+          <IconBoltFilled
+            size={16}
+            stroke={2}
+            class="mr-1 inline {totalSplit?.blue && !totalSplit.rest ? 'text-blue-400' : ''}"
+          />
+          {multi ? `Start ${selection.runs.length} runs` : 'Start training'}
+        {/if}
+      </Button>
+    </div>
     {#if trainingDisabled}
       <p class="mt-2 text-center font-mono text-xs text-dark-2">
         Training is currently disabled — see the notice above.
@@ -1291,7 +1320,7 @@
     {:else if filesProcessing}
       <div class="mt-2 flex flex-col items-center gap-2">
         <p class="text-center font-mono text-xs text-dark-2">{FILES_PROCESSING_MESSAGE}</p>
-        <Button variant="outline" size="sm" disabled={startBlocked} onclick={start}>Try again</Button>
+        <Button variant="outline" size="sm" disabled={startBlocked} onclick={() => start()}>Try again</Button>
       </div>
     {:else if startError}
       <p class="mt-2 text-center font-mono text-xs text-red-400">{startError}</p>
@@ -1301,6 +1330,22 @@
       <p class="mt-2 text-center font-mono text-xs text-dark-2">
         We couldn't price every run right now — start is disabled until each run shows a cost.
       </p>
+    {/if}
+    {#if rating.kind === 'rating' && ratingHeld}
+      <div class="mt-2 flex flex-col items-center gap-2">
+        <p class="text-center font-mono text-xs text-dark-2">{ratingProgressMessage(rating)}</p>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={startBlockedOther}
+          onclick={() => start(true)}
+        >
+          Start now
+        </Button>
+      </div>
+    {/if}
+    {#if ratingNote && !ratingHeld}
+      <p class="mt-2 text-center font-mono text-xs text-dark-2">{ratingNote}</p>
     {/if}
     <p class="mt-3 text-center font-mono text-xs text-dark-2">
       Refunded automatically if training fails

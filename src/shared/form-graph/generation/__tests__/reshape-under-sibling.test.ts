@@ -166,8 +166,8 @@ describe('image hub: bogo quantity floor', () => {
     store.set({ quantity: 1 });
     expectValid(store, 'quantity pre-bogo');
 
-    // Must be on SDCPP_SUPPORTED_ECOSYSTEMS (the bogo list), and not the starting SDXL.
-    store.set({ baseModel: 'Flux.2 Klein 9B' });
+    // Must be on SDCPP_SUPPORTED_BASE_MODELS (the bogo list), and not the starting SDXL.
+    store.set({ baseModel: 'Flux.2 Klein 4B' });
     expect(Number(val(store, 'quantity'))).toBeGreaterThanOrEqual(2);
     expectValid(store, 'quantity under bogo');
   });

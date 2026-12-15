@@ -1,10 +1,7 @@
-import {
-  getSurfaceBaseModels,
-  getSurfaceKeyFor,
-  resolveBaseModel,
-} from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor, resolveBaseModel } from '@civitai/shared/basemodel2';
 import {
   EXPERIMENTAL_MODE_SUPPORTED_SURFACES,
+  SDCPP_SUPPORTED_BASE_MODELS,
   SDCPP_SUPPORTED_SURFACES,
   SDCPP_EXCLUDED_MODEL_IDS,
   fluxUltraAirId,
@@ -22,17 +19,8 @@ import {
   type GateResolution,
 } from '~/shared/generation/gates';
 import type { GenerationCtx } from '~/shared/generation/context';
-import type { FeatureAccess } from '~/server/services/feature-flags.service';
 
-type GateExt = Pick<
-  GenerationCtx,
-  'selfHostedDisabledBaseModels' | 'selfHostedMode' | 'gateRules' | 'flags'
->;
-
-/** Surfaces that stay hidden unless their feature flag is on for the user. */
-const SURFACE_FEATURE_FLAGS: Record<string, keyof FeatureAccess> = {
-  SeedAudio: 'seedAudioGenerator',
-};
+type GateExt = Pick<GenerationCtx, 'selfHostedDisabledBaseModels' | 'selfHostedMode' | 'gateRules'>;
 
 /** The surfaces offering each workflow, in the workflow's own order: its default first. */
 const surfacesByWorkflow = new Map<string, string[]>();
@@ -58,9 +46,6 @@ export function getSurfaceStates(workflow: string, ext: GateExt) {
   };
   for (const b of ext.selfHostedDisabledBaseModels ?? [])
     baseModelStates.set(b, pickStrongerGate(baseModelStates.get(b), selfHosted));
-  for (const [key, flag] of Object.entries(SURFACE_FEATURE_FLAGS))
-    if (ext.flags?.[flag] !== true)
-      for (const b of getSurfaceBaseModels(key)) baseModelStates.set(b, { state: 'hidden' });
 
   const states = surfaceGates(baseModelStates);
   const hiddenSurfaces = [...states].filter(([, r]) => r.state === 'hidden').map(([key]) => key);
@@ -105,10 +90,13 @@ export function supportsEnhancedCompatibility(surface: string, modelId?: number)
 }
 
 /**
- * Whether the given surface/model pair qualifies for the 2-for-1 quantity bonus. Not an engine
- * test — see SDCPP_SUPPORTED_SURFACES.
+ * Whether the given surface/base model/model qualifies for the 2-for-1 quantity bonus. Not an
+ * engine test — see SDCPP_SUPPORTED_SURFACES.
  */
-export function supportsSdcpp(surface: string, modelId?: number): boolean {
-  if (!SDCPP_SUPPORTED_SURFACES.includes(surface)) return false;
+export function supportsSdcpp(surface: string, baseModel?: string, modelId?: number): boolean {
+  const supported =
+    SDCPP_SUPPORTED_SURFACES.includes(surface) ||
+    (!!baseModel && SDCPP_SUPPORTED_BASE_MODELS.includes(baseModel));
+  if (!supported) return false;
   return modelId === undefined || !SDCPP_EXCLUDED_MODEL_IDS.includes(modelId);
 }

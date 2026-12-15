@@ -6,6 +6,7 @@
     "showNsfw": true,
     "browsingLevel": 31
   },
+  "credential": null,
   "host": "green.example",
   "canViewNsfw": false,
   "music": false,

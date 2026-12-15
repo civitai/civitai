@@ -73,7 +73,9 @@ Parameters:
   - `login` — not supported yet for a user who is already signed in: you get `error=login_required`
     (OIDC Core §3.1.2.1). A signed-out user signs in as usual
   - `consent` — show the consent screen even if the user approved your app before
-  - `select_account` — open the account picker, so the user can choose which Civitai account to use
+  - `select_account` — let the user choose which Civitai account to use. The consent screen's account
+    picker is shown even when the user approved your app before, and the code is issued for the account
+    the user picked
 
 The user will see a consent screen listing the requested permissions. If they approve, they'll be redirected to your `redirect_uri` with an authorization code.
 

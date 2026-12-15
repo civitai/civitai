@@ -38,8 +38,10 @@ import {
   clearSearchUpload,
 } from '~/components/Search/ImageSearchUpload/search-upload.store';
 import { startSearchWithFiles } from '~/components/Search/ImageSearchUpload/search-upload-drop';
+import { SEARCH_UPLOAD_RETENTION_NOTICE } from '~/components/Search/ImageSearchUpload/SearchUploadDropNotice';
+import type { SearchUploadRefusal } from '~/components/Search/ImageSearchUpload/search-upload-refusal';
+import { searchUploadRefusedTitle } from '~/components/Search/ImageSearchUpload/search-upload-refusal';
 
-export const SEARCH_UPLOAD_REFUSED_MESSAGE = "This image can't be used for search.";
 /** Under the upload's chip, by what went wrong; `refused` has its own fixed line above. */
 export const SEARCH_UPLOAD_ERROR_MESSAGES: Record<
   Exclude<SearchUploadErrorKind, 'refused'>,
@@ -48,6 +50,7 @@ export const SEARCH_UPLOAD_ERROR_MESSAGES: Record<
   busy: 'A search is already running, or you have reached a limit. Try again shortly.',
   expired: 'This upload has expired. Drop the image again to search with it.',
   unavailable: 'Search by image isn’t answering right now. Try again later.',
+  'check-failed': 'We couldn’t check this image. Please try again.',
 };
 
 const isEmptyFilter = (value: unknown) =>
@@ -67,6 +70,8 @@ type Props = {
   /** The image dropped to search with, in place of a query or `similarTo`. */
   upload?: SearchUpload;
   uploadError?: SearchUploadErrorKind;
+  /** Why the server refused the upload's search, when it says. */
+  uploadRefusal?: SearchUploadRefusal;
   onRetry: () => void;
 };
 
@@ -80,6 +85,7 @@ export function ImageFeedSearchSummary({
   unavailable,
   upload,
   uploadError,
+  uploadRefusal,
   onRetry,
 }: Props) {
   const currentUser = useCurrentUser();
@@ -140,7 +146,7 @@ export function ImageFeedSearchSummary({
   return (
     <div className="flex flex-col gap-2 pb-2">
       {upload ? (
-        <SearchUploadHero upload={upload} error={uploadError} />
+        <SearchUploadHero upload={upload} error={uploadError} refusal={uploadRefusal} />
       ) : (
         <Title order={2} size="h3">
           {similarTo ? (
@@ -265,13 +271,15 @@ export function ImageFeedSearchSummary({
 export function SearchUploadHero({
   upload,
   error,
+  refusal,
 }: {
   upload: SearchUpload;
   error?: SearchUploadErrorKind;
+  refusal?: SearchUploadRefusal;
 }) {
   const pending = upload.step === 'uploading' || upload.step === 'checking';
 
-  // A fixed line, never the server's text: a refusal must not give its reason. The image is not
+  // Never the server's text: only a level the viewer's filters leave out is named. The image is not
   // shown back either.
   if (error === 'refused')
     return (
@@ -280,10 +288,13 @@ export function SearchUploadHero({
           <IconPhotoOff size={32} />
         </ThemeIcon>
         <Title order={2} size="h4">
-          {SEARCH_UPLOAD_REFUSED_MESSAGE}
+          {searchUploadRefusedTitle(refusal)}
         </Title>
         <Text size="sm" c="dimmed">
           Try a different image. You can still search by text in the box above.
+        </Text>
+        <Text size="xs" c="dimmed">
+          {SEARCH_UPLOAD_RETENTION_NOTICE}
         </Text>
         <div className="mt-1 flex flex-wrap justify-center gap-2">
           <ChooseImageButton variant="filled">Choose another image</ChooseImageButton>
@@ -315,6 +326,9 @@ export function SearchUploadHero({
           {pending
             ? 'This usually takes a few seconds.'
             : 'Ranked by how alike they look. Your filters still apply.'}
+        </Text>
+        <Text size="xs" c="dimmed">
+          {SEARCH_UPLOAD_RETENTION_NOTICE}
         </Text>
         {pending && <Progress value={100} animated striped size="sm" className="mt-1 max-w-xs" />}
         {error && (

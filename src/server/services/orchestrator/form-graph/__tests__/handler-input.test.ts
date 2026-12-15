@@ -1156,9 +1156,9 @@ describe('flux3-klein.handler', () => {
     });
     const input = firstInput(steps) as Record<string, unknown>;
     expect(input).toMatchObject({
-      engine: 'comfy',
-      ecosystem: 'flux3Klein',
-      model: 'distilled',
+      engine: 'fal',
+      model: 'flux3Klein',
+      modelVersion: 'distilled',
       operation: 'createImage',
     });
     expect(input.steps).toBeUndefined();
@@ -1177,7 +1177,7 @@ describe('flux3-klein.handler', () => {
       cfgScale: 4,
     });
     expect(firstInput(steps)).toMatchObject({
-      model: 'base',
+      modelVersion: 'base',
       steps: 40,
       cfgScale: 4,
       negativePrompt: 'blurry',
@@ -1194,6 +1194,61 @@ describe('flux3-klein.handler', () => {
     expect(firstInput(steps)).toMatchObject({
       operation: 'editImage',
       images: [IMAGE.url, IMAGE2.url],
+    });
+  });
+});
+
+describe('flux2-klein.handler', () => {
+  it('9B runs on fal: 8 steps, no sampler, scheduler or negative prompt', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_9B',
+      prompt: 'a cat',
+      negativePrompt: 'blurry',
+    });
+    const input = firstInput(steps) as Record<string, unknown>;
+    expect(input).toMatchObject({ engine: 'flux2', model: 'klein', modelVersion: '9b', steps: 8 });
+    expect(input.sampleMethod).toBeUndefined();
+    expect(input.schedule).toBeUndefined();
+    expect(input.negativePrompt).toBeUndefined();
+  });
+
+  it('9B sends the steps picked on its slider', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_9B',
+      prompt: 'a cat',
+      steps: 6,
+    });
+    expect(firstInput(steps)).toMatchObject({ modelVersion: '9b', steps: 6 });
+  });
+
+  it('9B Base runs on fal: no sampler or scheduler, but its negative prompt and steps', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_9B_base',
+      prompt: 'a cat',
+      negativePrompt: 'blurry',
+      steps: 40,
+    });
+    const input = firstInput(steps) as Record<string, unknown>;
+    expect(input).toMatchObject({ modelVersion: '9b-base', negativePrompt: 'blurry', steps: 40 });
+    expect(input.sampleMethod).toBeUndefined();
+    expect(input.schedule).toBeUndefined();
+  });
+
+  it('4B Base keeps its sd.cpp sampler and negative prompt', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_4B_base',
+      prompt: 'a cat',
+      negativePrompt: 'blurry',
+    });
+    expect(firstInput(steps)).toMatchObject({
+      modelVersion: '4b-base',
+      sampleMethod: 'euler',
+      schedule: 'simple',
+      negativePrompt: 'blurry',
     });
   });
 });

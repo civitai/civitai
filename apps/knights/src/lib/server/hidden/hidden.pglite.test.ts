@@ -133,6 +133,19 @@ describe('serving a hidden check', () => {
     expect(await pick(2)).toBeNull();
   });
 
+  it('never serves a Knight a check on an image they answered as an Acolyte', async () => {
+    await seedPlayer(pg, 2);
+    await seedPlayer(pg, 3);
+    const hidden = await reference(11);
+    await pg.query(
+      `INSERT INTO "KnightsApprenticeAnswer" ("playerId","referenceId","imageId","questionKey","answer","correctAnswer","correct","xp")
+       VALUES (2,$1,11,$2,'4','4',true,100)`,
+      [hidden, Q]
+    );
+    expect(await pick(2)).toBeNull();
+    expect((await pick(3))?.referenceId).toBe(hidden);
+  });
+
   it('skips a check on a Private post, and serves it once the post is not', async () => {
     await seedPlayer(pg, 2);
     const check = await reference(11);

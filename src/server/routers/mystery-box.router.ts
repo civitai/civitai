@@ -31,6 +31,7 @@ import {
   publicMysteryBoxViewer,
 } from '~/server/utils/mystery-box-viewer';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { refreshMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
 
 export const mysteryBoxRouter = router({
   getForEvent: protectedProcedure
@@ -95,7 +96,12 @@ export const mysteryBoxRouter = router({
     .meta({ requiredScope: TokenScope.CollectionsWrite, blockApiKeys: true })
     .input(openMysteryBoxInput)
     .use(itemHolderInFlightLimit)
-    .mutation(({ input, ctx }) => openMysteryBox({ ...input, ...mysteryBoxViewer(ctx) })),
+    .mutation(async ({ input, ctx }) => {
+      const opened = await openMysteryBox({ ...input, ...mysteryBoxViewer(ctx) });
+      // A box can hold an ornament; without this the event strip waits out its cache.
+      await refreshMyReadyCount(ctx.user.id);
+      return opened;
+    }),
   getHeld: protectedProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
     .query(({ ctx }) => getHeldMysteryBoxes(mysteryBoxViewer(ctx))),

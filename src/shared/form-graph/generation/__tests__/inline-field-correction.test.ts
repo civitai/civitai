@@ -165,9 +165,8 @@ describe('an inline field heals a trusted write it would otherwise refuse', () =
         normalizeSelection({
           workflow: 'txt2music',
           ecosystem: 'Ace',
-          aceAudioMode: 'custom',
-          prompt: 'a tune',
-          musicDescription: 'a calm piano piece',
+          musicMode: 'custom',
+          prompt: 'a calm piano piece',
         })
       );
       expect(
@@ -185,9 +184,8 @@ describe('an inline field heals a trusted write it would otherwise refuse', () =
         normalizeSelection({
           workflow: 'txt2music',
           ecosystem: 'Ace',
-          aceAudioMode: 'custom',
-          prompt: 'a tune',
-          musicDescription: 'a calm piano piece',
+          musicMode: 'custom',
+          prompt: 'a calm piano piece',
         })
       );
       const meta = store.getField('bpm')?.meta as { min: number; max: number } | undefined;

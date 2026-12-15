@@ -102,8 +102,8 @@ interface ExpectedCallSite {
    * A key is `file::enclosingFunction`, which is NOT 1:1 with call sites: a function may audit more
    * than once. Without a count, every check in this file degrades to "does the key still exist",
    * and a DELETION INSIDE an existing key is invisible. Measured in the round-2 audit: deleting the
-   * ACE Audio `auditPromptServer` call from `generateFromGraph` — which silently stops moderating
-   * `musicDescription` and `lyrics` — took the ledger from 9 live sites to 8 and left it 10/10
+   * audio creative-field `auditPromptServer` call from `generateFromGraph` — which silently stops
+   * moderating `lyrics` and `speechText` — took the ledger from 9 live sites to 8 and left it 10/10
    * GREEN, because `generateFromGraph` still had its other call.
    */
   sites: number;
@@ -138,8 +138,8 @@ const EXPECTED_SOURCE_BY_CALL_SITE: Record<CallSiteKey, ExpectedCallSite> = {
   'src/server/services/orchestrator/orchestration-new.service.ts::generateFromGraph': {
     sites: 2,
     siteNote:
-      '(1) the prompt gate on `data.prompt`, and (2) the ACE Audio creative-field audit on ' +
-      '`musicDescription` + `lyrics`. Losing (2) stops moderating audio prompts entirely and ' +
+      '(1) the prompt gate on `data.prompt`, and (2) the audio creative-field audit ' +
+      '(`audioAuditTextOf`). Losing (2) stops moderating lyrics and the words a voice speaks, and ' +
       'changes NOTHING that any behavioural test observes',
     arg: { kind: 'derived' },
   },
@@ -437,8 +437,8 @@ describe('auditPromptServer moderationSource wiring', () => {
   it('🔴 every pinned key covers EXACTLY the number of call sites it claims (no silent SHRINK, and no add hiding inside a key)', () => {
     // 🔴 COUNTED PER KEY, NOT MERELY PRESENT. The key is `file::enclosingFunction`, so a function
     // that audits twice occupies ONE key: a set-membership check goes green the moment ANY of its
-    // calls survives. That is not a hypothetical — deleting `generateFromGraph`'s ACE Audio audit
-    // (dropping `musicDescription`/`lyrics` moderation entirely) left the previous version of this
+    // calls survives. That is not a hypothetical — deleting `generateFromGraph`'s audio creative-field
+    // audit (dropping lyrics and spoken-word moderation entirely) left the previous version of this
     // ledger fully green. The count is what makes a within-key deletion fail.
     const liveByKey = new Map<CallSiteKey, CallSite[]>();
     for (const c of sites) {

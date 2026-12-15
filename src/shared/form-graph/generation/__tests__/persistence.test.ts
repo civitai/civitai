@@ -5,8 +5,9 @@ import type { GenerationCtx } from '~/shared/generation/context';
 
 /**
  * The persistence scope layout (per-graph
- * scopes): family fields bucket per surface, prompt/seed/controlNets
- * stay global, the base model selection buckets per output type, images per
+ * scopes): family fields bucket per surface, seed/controlNets stay global, the
+ * image/video text block lives at its own `text` address, audio prompts per
+ * workflow, the base model selection buckets per output type, images per
  * workflow, and turbo-variant families refine cfg/steps per model version.
  */
 
@@ -35,7 +36,7 @@ describe('scope layout through the store', () => {
     store.set({ baseModel: 'SDXL 1.0', steps: 40, prompt: 'a cat', seed: 42, controlNets: [] });
     const saved = storage.last();
     expect(saved['steps@SDXL']).toBe(40);
-    expect(saved['prompt']).toBe('a cat');
+    expect(saved['prompt@text']).toBe('a cat');
     expect(saved['seed']).toBe(42);
     expect(saved['baseModel@image']).toBe('SDXL 1.0');
     expect(saved['controlNets']).toEqual([]);

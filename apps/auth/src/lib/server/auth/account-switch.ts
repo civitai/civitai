@@ -1,4 +1,5 @@
 import type { Cookies } from '@sveltejs/kit';
+import type { SessionClaims, SessionUser } from '@civitai/auth';
 import {
   canSwitch,
   isLinkedAndFresh,
@@ -9,6 +10,7 @@ import {
   wasSignedOutSince,
 } from './device';
 import { mintUserSession, setSessionCookie } from './session';
+import { clearPendingAuthz } from './pending-authz';
 import { getOrProduceSessionUser } from './session-producer';
 import { sessions } from './registry';
 import { trackImpersonation } from './mod-activity';
@@ -47,14 +49,22 @@ export async function switchToLinkedAccount(
   deviceId: string,
   targetUserId: number
 ): Promise<SwitchResult> {
-  const principal = locals.impersonatedBy ?? locals.user!.id;
-  if (!(await isSwitchTarget(deviceId, principal, targetUserId)))
-    return { ok: false, status: 403, reason: 'not-linked' };
+  const target = await resolveSwitchTarget(locals, deviceId, targetUserId);
+  if (!target.ok) return target;
+  return completeSwitch({ cookies, locals }, target.user, locals.session, deviceId);
+}
 
-  const user = await getOrProduceSessionUser(targetUserId);
-  if (!user) return { ok: false, status: 404, reason: 'no-user' };
-  if (user.bannedAt || user.deletedAt) return { ok: false, status: 403, reason: 'inactive' };
-
+/**
+ * Move the hub session to `user`, an account the caller has already been allowed to switch to: ends a view-as,
+ * mints in `parent`'s family with impersonation cleared, sets the hub cookie and, given a device id, slides the
+ * account's idle clock and rolls the device cookie.
+ */
+export async function completeSwitch(
+  { cookies, locals }: { cookies: Cookies; locals: SwitchLocals },
+  user: SessionUser,
+  parent: SessionClaims | null | undefined,
+  deviceId: string | undefined
+): Promise<SwitchResult> {
   // Cut what the view-as session minted first, and fail rather than leave those credentials live.
   const moderatorId = locals.impersonatedBy;
   if (moderatorId != null) {
@@ -71,12 +81,14 @@ export async function switchToLinkedAccount(
     }
   }
 
-  const token = await mintUserSession(user, { parent: locals.session, clearImpersonation: true });
+  const token = await mintUserSession(user, { parent, clearImpersonation: true });
   if (moderatorId != null) await trackImpersonation(moderatorId, locals.user!.id, 'off');
-  await touchAccount(deviceId, targetUserId);
+  if (deviceId) await touchAccount(deviceId, user.id);
   setSessionCookie(cookies, token);
-  rollDeviceCookie(cookies, deviceId);
-  return { ok: true, token, userId: targetUserId };
+  // As at sign-in: an unspent hand-off must not be spent for its own account after this switch.
+  clearPendingAuthz(cookies);
+  if (deviceId) rollDeviceCookie(cookies, deviceId);
+  return { ok: true, token, userId: user.id };
 }
 
 /**
@@ -125,6 +137,30 @@ export async function listChooserAccounts(
       };
     })
   );
+}
+
+type SwitchTarget =
+  | { ok: true; user: NonNullable<Awaited<ReturnType<typeof getOrProduceSessionUser>>> }
+  | Extract<SwitchResult, { ok: false }>;
+
+/**
+ * Whether the caller may switch, or pick an account for an app, to `targetUserId` on this browser: the same
+ * membership rule as the switcher, and the account is not banned or deleted. The caller must already have an
+ * active session (`locals.user`).
+ */
+export async function resolveSwitchTarget(
+  locals: SwitchLocals,
+  deviceId: string,
+  targetUserId: number
+): Promise<SwitchTarget> {
+  const principal = locals.impersonatedBy ?? locals.user!.id;
+  if (!(await isSwitchTarget(deviceId, principal, targetUserId)))
+    return { ok: false, status: 403, reason: 'not-linked' };
+
+  const user = await getOrProduceSessionUser(targetUserId);
+  if (!user) return { ok: false, status: 404, reason: 'no-user' };
+  if (user.bannedAt || user.deletedAt) return { ok: false, status: 403, reason: 'inactive' };
+  return { ok: true, user };
 }
 
 async function isSwitchTarget(

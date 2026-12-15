@@ -30,12 +30,13 @@ async function evaluate(flag: string, user: SessionUser): Promise<boolean | null
 
 /** Whether this user may use the Studio. A missing flag or a Flipt outage leaves it to moderators. */
 export async function isQuantStudioAllowed(user: SessionUser): Promise<boolean> {
+  let flag: boolean | null = null;
   try {
-    return (await evaluate(QUANT_STUDIO_FLAG, user)) ?? user.isModerator === true;
+    flag = await evaluate(QUANT_STUDIO_FLAG, user);
   } catch (error) {
     console.warn('[quant-studio] flag eval failed', error);
-    return user.isModerator === true;
   }
+  return typeof flag === 'boolean' ? flag : user.isModerator === true;
 }
 
 /** Whether Share shows. A missing flag means off for everyone, moderators included. */

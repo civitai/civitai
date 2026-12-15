@@ -65,14 +65,13 @@ import { resolveRemixOfId, type RemixClaimFormState } from '~/utils/remix-claim'
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
 import { getBaseModelLicence } from '@civitai/shared/basemodel2';
 import {
-  SDCPP_EXCLUDED_MODEL_IDS,
-  SDCPP_SUPPORTED_SURFACES,
   VID_MAX_QUANTITY,
   VID_QUANTITY_BASE_MODELS,
   WORKFLOW_TAGS,
 } from '~/shared/constants/generation.constants';
 import { buzzSpendTypes } from '~/shared/constants/buzz.constants';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { supportsSdcpp } from '~/shared/form-graph/generation/surface-gates';
 import {
   FLUX3_MATURE_SOURCE_MESSAGE,
   MATURE_SOURCE_ALTERNATIVE,
@@ -366,15 +365,15 @@ function PriorityAlertSpace({
     priorityAlert = (
       <MultiController
         graph={generationHub}
-        names={['workflow', 'surface', 'model', 'enhancedCompatibility'] as const}
+        names={['workflow', 'surface', 'baseModel', 'model', 'enhancedCompatibility'] as const}
         render={({ values }) => {
           const workflow = values.workflow as string | undefined;
           const surface = values.surface as string | undefined;
+          const baseModel = values.baseModel as string | undefined;
           const model = values.model as { id?: number } | undefined;
           const enhancedCompatibility = values.enhancedCompatibility as boolean | undefined;
           if (workflow !== 'txt2img') return null;
-          if (!surface || !SDCPP_SUPPORTED_SURFACES.includes(surface)) return null;
-          if (model?.id !== undefined && SDCPP_EXCLUDED_MODEL_IDS.includes(model.id)) return null;
+          if (!surface || !supportsSdcpp(surface, baseModel, model?.id)) return null;
           if (enhancedCompatibility) {
             return (
               <DismissibleAlert

@@ -24,6 +24,7 @@ const { spies } = vi.hoisted(() => ({
     invalidateHats: vi.fn(),
     invalidateStickerHats: vi.fn(),
     invalidateOrnaments: vi.fn(),
+    invalidateReadyCount: vi.fn(),
     invalidateCosmetics: vi.fn(),
     setHeld: vi.fn(),
     invalidateHeld: vi.fn(),
@@ -47,7 +48,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
         },
         event: { getMyHats: { invalidate: spies.invalidateHats } },
         hatTurf: { getMyStickerHats: { invalidate: spies.invalidateStickerHats } },
-        treeFarm: { getMine: { invalidate: spies.invalidateOrnaments } },
+        treeFarm: {
+          getMine: { invalidate: spies.invalidateOrnaments },
+          getReadyCount: { invalidate: spies.invalidateReadyCount },
+        },
         user: {
           checkNotifications: { setData: spies.setCounts },
           getCosmetics: { invalidate: spies.invalidateCosmetics },
@@ -177,6 +181,8 @@ describe('useMysteryBoxOpen', () => {
     expect(spies.invalidateBoxes).not.toHaveBeenCalled();
     for (const [key] of spies.setData.mock.calls) expect(key).toEqual({ event: 'birthday2026' });
     expect(spies.invalidateOrnaments).toHaveBeenCalled();
+    // A drawn ornament is ready to hang: the event strip's count must refetch too.
+    expect(spies.invalidateReadyCount).toHaveBeenCalled();
     expect(spies.invalidateCosmetics).toHaveBeenCalled();
     // A held birthday box still opens after that event: its hat must show in the Inventory's Hats tab.
     expect(spies.invalidateHats).toHaveBeenCalledWith({ event: 'birthday2026' });

@@ -1,4 +1,8 @@
 import {
+  allowsOnSiteGeneration,
+  usageControlCopy,
+} from '~/components/Resource/Forms/usage-control';
+import {
   ActionIcon,
   Alert,
   Anchor,
@@ -921,6 +925,10 @@ export function ModelVersionUpsertForm({
     !editingCountsTowardCap;
   const resourceLabel = getDisplayName(model?.type ?? '');
   const modelDownloadEnabled = !usageControl || usageControl === ModelUsageControl.Download;
+  const usageCopy = usageControlCopy(
+    allowsOnSiteGeneration(model?.allowCommercialUse),
+    usageControl
+  );
   // Moderator-managed: the server refuses an owner's change to or from these.
   const usageControlLocked =
     !currentUser?.isModerator &&
@@ -1036,8 +1044,10 @@ export function ModelVersionUpsertForm({
                     description={
                       usageControlLocked
                         ? 'Managed by moderators.'
-                        : "Determines what other users can do with your model. Choose On-Site Generation Only to keep your files private: people can generate with this version on Civitai but can't download it. You can change this setting at any time."
+                        : usageCopy.offNotice ??
+                          "Determines what other users can do with your model. Choose On-Site Generation Only to keep your files private: people can generate with this version on Civitai but can't download it. You can change this setting at any time."
                     }
+                    error={usageCopy.error}
                     disabled={usageControlLocked}
                     placeholder="Select how this resource can be used"
                     withAsterisk
@@ -1045,15 +1055,9 @@ export function ModelVersionUpsertForm({
                     data={Object.values(ModelUsageControl)
                       .map((x) => ({
                         value: x,
-                        label: getDisplayName(x, {
-                          overwrites: {
-                            [ModelUsageControl.Download]: 'Download & On-Site Generation',
-                            [ModelUsageControl.Generation]: 'On-Site Generation Only',
-                            [ModelUsageControl.InternalGeneration]: 'Internal API Generation Only',
-                            [ModelUsageControl.ExternalGeneration]:
-                              'External API Generation (no files)',
-                          },
-                        }),
+                        label: getDisplayName(x, { overwrites: usageCopy.labels }),
+                        disabled:
+                          x === ModelUsageControl.Generation && usageCopy.generationDisabled,
                       }))
                       .filter(
                         // Mod-only options: hide unless already selected or user is a moderator.
@@ -1068,9 +1072,7 @@ export function ModelVersionUpsertForm({
 
                   <Alert color="blue">
                     {modelDownloadEnabled ? (
-                      <Text>
-                        People will be able to download & generate with this model version.
-                      </Text>
+                      <Text>{usageCopy.downloadSummary}</Text>
                     ) : (
                       <Text>
                         People will be able to generate with this model version, but will{' '}

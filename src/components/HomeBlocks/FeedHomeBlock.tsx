@@ -38,8 +38,15 @@ import type { FeedBlockItems } from '~/server/services/home-block.service';
 import { shuffle } from '~/utils/array-helpers';
 import { trpc } from '~/utils/trpc';
 import classes from '~/components/HomeBlocks/HomeBlock.module.scss';
+import { isHomeBlockPriorityItem } from '~/components/HomeBlocks/homeBlockPriority';
 
-type Props = { homeBlockId: number; metadata: HomeBlockMetaSchema; blockIndex: number };
+type Props = {
+  homeBlockId: number;
+  metadata: HomeBlockMetaSchema;
+  blockIndex: number;
+  /** The page's first block of cards; see `homeBlockPriority`. */
+  priority?: boolean;
+};
 
 export const FeedHomeBlock = (props: Props) => {
   const { data: homeBlock, isLoading } = trpc.homeBlock.getHomeBlock.useQuery(
@@ -70,6 +77,7 @@ const FeedHomeBlockContent = ({
   blockIndex,
   feedItems,
   isLoading,
+  priority,
 }: Props & { feedItems?: FeedBlockItems; isLoading: boolean }) => {
   const rows = metadata.feed?.rows ?? 2;
   const currentUser = useCurrentUser();
@@ -161,6 +169,7 @@ const FeedHomeBlockContent = ({
         rows={rows}
         maxPerUser={metadata.feed?.maxPerUser}
         order={dedupeOrder(blockIndex)}
+        priority={priority}
       />
     ) : (
       <ModelFeedGrid
@@ -168,6 +177,7 @@ const FeedHomeBlockContent = ({
         rows={rows}
         maxPerUser={metadata.feed?.maxPerUser}
         order={dedupeOrder(blockIndex)}
+        priority={priority}
       />
     );
 
@@ -209,13 +219,20 @@ function useShuffled<T>(items: T[]) {
   return useMemo(() => shuffle([...items]), [items]);
 }
 
-type GridProps<T> = { items: T; rows: number; maxPerUser?: number; order: number };
+type GridProps<T> = {
+  items: T;
+  rows: number;
+  maxPerUser?: number;
+  order: number;
+  priority?: boolean;
+};
 
 function ImageFeedGrid({
   items,
   rows,
   maxPerUser,
   order,
+  priority,
 }: GridProps<Extract<FeedBlockItems, { entity: 'images' }>['items']>) {
   const rotated = useShuffled(items);
   const { loadingPreferences, items: filtered } = useApplyHiddenPreferences({
@@ -249,9 +266,9 @@ function ImageFeedGrid({
     <div className={classes.grid} style={{ '--count': visible.length } as React.CSSProperties}>
       <RemixFlyoutLayoutProvider layout="side">
         <ImagesProvider images={visible}>
-          {visible.map((item) => (
+          {visible.map((item, index) => (
             <div key={item.id} className="p-2">
-              <ImageCard data={item} />
+              <ImageCard data={item} priority={isHomeBlockPriorityItem(priority, index)} />
             </div>
           ))}
         </ImagesProvider>
@@ -265,6 +282,7 @@ function ModelFeedGrid({
   rows,
   maxPerUser,
   order,
+  priority,
 }: GridProps<Extract<FeedBlockItems, { entity: 'models' }>['items']>) {
   const rotated = useShuffled(items);
   const { loadingPreferences, items: filtered } = useApplyHiddenPreferences({
@@ -284,9 +302,9 @@ function ModelFeedGrid({
 
   return (
     <div className={classes.grid} style={{ '--count': visible.length } as React.CSSProperties}>
-      {visible.map((item) => (
+      {visible.map((item, index) => (
         <div key={item.id} className="p-2">
-          <ModelCard data={item} forceInView />
+          <ModelCard data={item} forceInView priority={isHomeBlockPriorityItem(priority, index)} />
         </div>
       ))}
     </div>

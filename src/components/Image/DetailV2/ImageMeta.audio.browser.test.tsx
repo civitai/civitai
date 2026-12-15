@@ -9,7 +9,7 @@ const meta = {
   ecosystem: 'MiniMaxMusic3',
   seed: 1945495925,
   duration: 30,
-  minimaxMusicMode: 'custom',
+  musicMode: 'custom',
   musicDescription: 'synthwave, female vocals, driving bass',
   lyrics: '[Verse 1] City lights are fading on the water',
 };

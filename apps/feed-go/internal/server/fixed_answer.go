@@ -49,12 +49,16 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1ModelsAnswerMethod
 	case nodeanswer.V1ModelsIDMethod:
 		return s.V1ModelsIDServeMethods
+	case nodeanswer.V1ModelVersionsMethod:
+		return s.V1ModelVersionsAnswerMethod
 	case nodeanswer.V1ImagesMethod:
 		return s.V1ImagesServeMethods
 	case nodeanswer.V1ModelsAuthedOnly:
 		return s.V1ModelsAnswerAuthOnly
 	case nodeanswer.V1ModelsOwnListUnauthorized:
-		return s.V1ModelsServeOwnList
+		// A scoped key's (V1ModelsServeOwnList) and a credential's that stands for no session
+		// (V1ModelsAnswerKeyOwnListNoSession): the same 401.
+		return s.V1ModelsServeOwnList || s.V1ModelsAnswerKeyOwnListNoSession
 	case nodeanswer.V1ModelsPageLimit:
 		return s.V1ModelsAnswerPageLimit
 	case nodeanswer.V1ModelsInputInvalid:
@@ -124,6 +128,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.InfiniteServeCredential
 	case nodeanswer.GetAllKeyScope:
 		return s.GetAllServeCredential
+	case nodeanswer.GenerationDataKeyScope:
+		return s.GenerationDataServeAPIKey
 	case nodeanswer.GetAllUserNotFound:
 		return s.GetAllServeUsernameMiss
 	case nodeanswer.GetAllPublishedBoundRefused:
@@ -143,7 +149,8 @@ var v1FixedKinds = map[string][]nodeanswer.Kind{
 		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
 		nodeanswer.V1ModelsUserNotFound, nodeanswer.V1ModelsMalformed, nodeanswer.V1ModelsCursorRefused, nodeanswer.V1ModelsAvailabilityPrivate,
 	},
-	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod, nodeanswer.V1ModelsIDInvalid},
+	EndpointV1ModelsID:      {nodeanswer.V1ModelsIDMethod, nodeanswer.V1ModelsIDInvalid},
+	EndpointV1ModelVersions: {nodeanswer.V1ModelVersionsMethod},
 	EndpointV1Images: {
 		nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused,
 		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor, nodeanswer.V1ImagesUserNotFound,
@@ -261,7 +268,8 @@ func errMethod() error { return fallback.New("method") }
 //
 //   - `/api/v1/models` (MixedAuthEndpoint, ['GET']), V1ModelsAnswerMethod: OPTIONS is the CORS
 //     preflight's 200, any other method the wrapper's 405; neither reads a credential, so both are
-//     answered whatever the request carries (its credential form only picks the Vary);
+//     answered whatever the request carries (its credential form only picks the Vary). The same for
+//     `/api/v1/model-versions/{id}` (the same wrapper and methods), V1ModelVersionsAnswerMethod;
 //   - `/api/v1/models/{id}` (PublicEndpoint, no method gate, under withBlockScope),
 //     V1ModelsIDServeMethods: HEAD and a POST run the handler as a GET does, so they
 //     are computed as a GET (a clone of r with that method; net/http drops a HEAD's body); OPTIONS is
@@ -289,6 +297,8 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 		on = s.V1ModelsIDServeMethods
 	case EndpointV1Images:
 		on = s.V1ImagesServeMethods
+	case EndpointV1ModelVersions:
+		on = s.V1ModelVersionsAnswerMethod
 	}
 	// Next's API resolver parses the body before any route code runs, whatever the method, and can
 	// answer first (a 400 for JSON it cannot parse or a charset it cannot decode, a 413 past its size
@@ -304,11 +314,16 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 		return nil, errMethod()
 	}
 	switch endpoint {
-	case EndpointV1Models:
-		if r.Method == http.MethodOptions {
-			return nil, nodeanswer.Wrap(errMethod(), v1MethodPreflight(nodeanswer.V1ModelsMethod))
+	case EndpointV1Models, EndpointV1ModelVersions:
+		// Both MixedAuthEndpoint with ['GET']: the same preflight and 405, each under its own kind.
+		k := nodeanswer.V1ModelsMethod
+		if endpoint == EndpointV1ModelVersions {
+			k = nodeanswer.V1ModelVersionsMethod
 		}
-		return nil, nodeanswer.Wrap(errMethod(), v1MethodNotAllowed(nodeanswer.V1ModelsMethod))
+		if r.Method == http.MethodOptions {
+			return nil, nodeanswer.Wrap(errMethod(), v1MethodPreflight(k))
+		}
+		return nil, nodeanswer.Wrap(errMethod(), v1MethodNotAllowed(k))
 	case EndpointV1ModelsID:
 		if r.Method == http.MethodOptions {
 			if len(r.Header.Values("Authorization")) > 0 {
@@ -582,6 +597,10 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.GetAllKeyScope && endpoint == EndpointModelGetAll:
 		// enforceTokenScope's FORBIDDEN, its own message, ahead of model.getAll's input schema.
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case a.Kind == nodeanswer.GenerationDataKeyScope && endpoint == EndpointGenerationData:
+		// enforceTokenScope's FORBIDDEN, its own message (the input was read first here; every input
+		// the schema refuses was handed back before the key was decided).
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.GetAllUserNotFound && endpoint == EndpointModelGetAll:
 		// getModelsRaw's NOT_FOUND `User not found`, rethrown by getModelsFeed as the TRPCError it is.

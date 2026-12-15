@@ -238,6 +238,19 @@ func WithResolved(ctx context.Context, u *SessionUser, err error) context.Contex
 
 type observerKey struct{}
 
+type gateKey struct{}
+
+// ResolveGate sees every Resolve's answer on a context carrying it (WithResolveGate), before the
+// observer and the caller, and may replace it: the tRPC caller rate limit counts the viewer it names
+// there and, over a limit, turns it into a fallback. Called from the resolving goroutine, so
+// concurrently when a computation resolves on several: it must be safe for that.
+type ResolveGate func(ctx context.Context, u *SessionUser, err error) (*SessionUser, error)
+
+// WithResolveGate has every Resolve with a context derived from ctx pass its answer through g.
+func WithResolveGate(ctx context.Context, g ResolveGate) context.Context {
+	return context.WithValue(ctx, gateKey{}, g)
+}
+
 // WithResolveObserver has every Resolve with a context derived from ctx call f with its answer (the
 // user, or nil, and the error), after resolving and before returning; the eval capture reads the
 // viewer a computation resolved through it, at no extra store read. f is called from the resolving
@@ -519,6 +532,7 @@ func (r *Resolver) keyUser(ctx context.Context, apiKey *cachedAPIKey) (*SessionU
 	}
 	out := *u
 	out.APIKey = true
+	out.APIKeyID = apiKey.id
 	return &out, nil
 }
 

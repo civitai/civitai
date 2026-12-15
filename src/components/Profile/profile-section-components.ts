@@ -29,4 +29,6 @@ export const ProfileSectionComponent: Record<
   creatorJourney: CreatorJourneySection,
   recent: RecentSection,
   music: MusicSection,
+  // Drawn by ProfileSidebar.
+  holiday: () => null,
 } as const;

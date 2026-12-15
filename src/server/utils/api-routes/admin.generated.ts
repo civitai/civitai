@@ -87,8 +87,6 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/backfill-video-blurhash'),
   'temp/clamp-publishedat-bumps': () =>
     import('~/server/api-routes/admin/temp/clamp-publishedat-bumps'),
-  'temp/clear-size-limited-virus-scans': () =>
-    import('~/server/api-routes/admin/temp/clear-size-limited-virus-scans'),
   'temp/convert-model-rules': () => import('~/server/api-routes/admin/temp/convert-model-rules'),
   'temp/import-radio-songs': () => import('~/server/api-routes/admin/temp/import-radio-songs'),
   'temp/knights-v1-final-settle': () =>
@@ -111,6 +109,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/queue-held-showcase-models-reindex'),
   'temp/queue-legacy-cover-collections-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-legacy-cover-collections-reindex'),
+  'temp/queue-license-restricted-models-reindex': () =>
+    import('~/server/api-routes/admin/temp/queue-license-restricted-models-reindex'),
   'temp/queue-paid-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-paid-models-reindex'),
   'temp/queue-sampling-mode-models-reindex': () =>

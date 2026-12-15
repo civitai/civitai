@@ -175,7 +175,7 @@ export function QueueItem({
   const processing = status === 'processing';
   const pending = orchestratorPendingStatuses.includes(status);
   const canceled = status === 'canceled';
-  const refund = getRefundSummary(status, request.transactions);
+  const refund = getRefundSummary(request.transactions);
 
   const cancellable = PENDING_PROCESSING_STATUSES.includes(request.status);
 
@@ -1248,7 +1248,7 @@ function Model3DQueueCardOutputs({
       ? 'Generation canceled'
       : 'Generation failed';
   const isComplete = !pending && !processing && !isFailed;
-  const refund = getRefundSummary(status, request.transactions);
+  const refund = getRefundSummary(request.transactions);
 
   // Open the model full-screen. Local (non-routed) dialog, same pattern as
   // the image lightbox; the heavy three.js viewer lives inside the dialog

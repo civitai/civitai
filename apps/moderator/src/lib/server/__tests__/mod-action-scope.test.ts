@@ -67,15 +67,21 @@ async function statusOf(p: Promise<Response>) {
   }
 }
 
-const saved = process.env.MOD_ACTOR_SIGNING_KEY;
+const savedEnv = {
+  MOD_ACTOR_SIGNING_KEY: process.env.MOD_ACTOR_SIGNING_KEY,
+  MOD_INBOUND_TOKEN: process.env.MOD_INBOUND_TOKEN,
+};
 beforeEach(() => {
   process.env.MOD_ACTOR_SIGNING_KEY = KEY;
+  process.env.MOD_INBOUND_TOKEN = 'inbound-token-for-tests';
   handled.mockClear();
   logAxiomError.mockClear();
 });
 afterEach(() => {
-  if (saved === undefined) delete process.env.MOD_ACTOR_SIGNING_KEY;
-  else process.env.MOD_ACTOR_SIGNING_KEY = saved;
+  for (const [name, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
 });
 
 describe('/api/mod/[action] credential scope', () => {
@@ -183,14 +189,32 @@ describe('an action naming its acting moderator needs the caller signature', () 
     expect(logAxiomError).not.toHaveBeenCalled();
   });
 
-  // The rollout policy of #12264; it flips to a refusal once the key is required.
-  it('with no key configured, an unsigned actor action runs and logs an error', async () => {
+  it('a refused signature is logged with the action and reason only', async () => {
+    expect(await statusOf(call('image-moderate', 'MOD_INBOUND_TOKEN'))).toBe(401);
+    expect(logAxiomError).toHaveBeenCalledTimes(1);
+    expect(logAxiomError.mock.calls[0][1]).toEqual({
+      event: 'mod action actor signature refused',
+      action: 'image-moderate',
+      reason: 'unsigned',
+    });
+  });
+
+  it('with no key configured, an actor action is refused as a deployment fault (503)', async () => {
     delete process.env.MOD_ACTOR_SIGNING_KEY;
-    expect(await statusOf(call('image-moderate', 'MOD_INBOUND_TOKEN'))).toBe(200);
+    expect(await statusOf(call('image-moderate', 'MOD_INBOUND_TOKEN'))).toBe(503);
+    expect(handled).not.toHaveBeenCalled();
     expect(logAxiomError).toHaveBeenCalledWith(
       expect.any(Error),
-      expect.objectContaining({ event: 'mod action actor unverified', action: 'image-moderate' })
+      expect.objectContaining({ event: 'mod action actor key unconfigured' })
     );
+  });
+
+  // Every holder of that bearer credential could otherwise sign as any moderator.
+  it('a key that is also an inbound credential refuses even a correctly signed request', async () => {
+    process.env.MOD_INBOUND_TOKEN = KEY;
+    const headers = signed('image-moderate');
+    expect(await statusOf(call('image-moderate', 'MOD_INBOUND_TOKEN', { headers }))).toBe(503);
+    expect(handled).not.toHaveBeenCalled();
   });
 });
 

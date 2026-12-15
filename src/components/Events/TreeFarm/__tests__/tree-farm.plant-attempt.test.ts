@@ -4,6 +4,7 @@ import {
   loadPlantAttemptId,
   plantErrorSettled,
   savePlantAttemptId,
+  showFarmFull,
 } from '../tree-farm.plant-attempt';
 
 const memoryStore = () => {
@@ -63,6 +64,22 @@ describe('plant attempt key', () => {
     expect(loadPlantAttemptId(1, COLOURS, store).resumed).toBe(false);
   });
 
+  it('resumes with the price the first try showed, with or without a colour', () => {
+    const store = memoryStore();
+    const first = loadPlantAttemptId(1, COLOURS, store);
+    savePlantAttemptId(1, COLOURS, first.attemptId, store, undefined, 0);
+    expect(loadPlantAttemptId(1, COLOURS, store)).toEqual({
+      attemptId: first.attemptId,
+      resumed: true,
+      expectedPrice: 0,
+    });
+    savePlantAttemptId(1, COLOURS, first.attemptId, store, 'yellow', 100);
+    expect(loadPlantAttemptId(1, COLOURS, store)).toMatchObject({
+      accountType: 'yellow',
+      expectedPrice: 100,
+    });
+  });
+
   it("leaves another tab's newer key in place", () => {
     const store = memoryStore();
     const old = send(store).attemptId;
@@ -97,5 +114,16 @@ describe('plantErrorSettled: only a BAD_REQUEST settles a plant', () => {
     [undefined, false],
   ])('%s -> %s', (code, settled) => {
     expect(plantErrorSettled(code)).toBe(settled);
+  });
+});
+
+// Whoever removes the resumed check: a resumed plant may hold a charge, and on a full day its
+// retry is the only thing that refunds it. Hiding the retry behind "Farm is full" strands it.
+describe('a resumed plant keeps its retry on a full farm', () => {
+  it('shows the farm full to a new plant and never to a resumed one', () => {
+    expect(showFarmFull(true, false)).toBe(true);
+    expect(showFarmFull(true, true)).toBe(false);
+    expect(showFarmFull(false, false)).toBe(false);
+    expect(showFarmFull(undefined, false)).toBe(false);
   });
 });

@@ -28,8 +28,9 @@ func raw(t *testing.T, s string) map[string]any {
 }
 
 // The inputs answered (an id, with the web client's `authed` and a string `leaderboardId` ignored, and
-// the system user), and every other one handed back by name.
-func TestParseInput(t *testing.T) {
+// the system user), and every other one handed back by name, with the username switch off (any
+// username key is ReasonUsername, whatever its value).
+func TestParseLookupID(t *testing.T) {
 	for in, want := range map[string]int{
 		`{"id":5}`:                           5,
 		`{"id":5,"authed":true}`:             5,
@@ -39,9 +40,9 @@ func TestParseInput(t *testing.T) {
 		`{"id":-1}`:                          SystemUserID,
 		`{"id":-1,"authed":true,"leaderboardId":""}`: SystemUserID,
 	} {
-		got, err := ParseInput(raw(t, in))
-		if err != nil || got != want {
-			t.Errorf("%s: %d, %v; want %d", in, got, err, want)
+		got, err := ParseLookup(raw(t, in), false)
+		if err != nil || got != (Request{ID: want}) {
+			t.Errorf("%s: %+v, %v; want id %d", in, got, err, want)
 		}
 	}
 	for in, reason := range map[string]string{
@@ -62,7 +63,7 @@ func TestParseInput(t *testing.T) {
 		`{"id":5,"x":1}`:                 "input-unknown-key",
 		`{"id":5,"direction":"forward"}`: "input-unknown-key",
 	} {
-		_, err := ParseInput(raw(t, in))
+		_, err := ParseLookup(raw(t, in), false)
 		if got := fallback.Reason(err); got != reason {
 			t.Errorf("%s: reason %q (%v), want %q", in, got, err, reason)
 		}

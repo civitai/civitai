@@ -20,6 +20,12 @@ export const APPRENTICE = {
   smiteWrong: 6,
   smiteWindow: 20,
   milestones: [5, 10, 15],
+  /**
+   * Once core runs out, promoted agreement hidden checks fill in too, but only one Knights answer exactly at this rate over
+   * at least `agreementMinAnswers` graded answers: Acolytes are graded on the exact level, and the answer is the Knights' own.
+   */
+  agreementMinAnswers: 10,
+  agreementMinAccuracy: 0.8,
 } as const;
 
 export type ApprenticeSettings = {

@@ -296,6 +296,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // `isFliptSync`, an unreadable flag (no client yet, an evaluation error, a missing key) counts as ON.
   // Created ON in Flipt before the deploy that reads it.
   EVIDENCE_ARCHIVE_IN_APP = 'evidence-archive-in-app',
+  // Preserving generator evidence: a blob the generator withholds is copied by the orchestrator to a
+  // presigned upload on the evidence store, then read back. DEFAULT-OFF: `isFlipt` returns false for an
+  // unknown flag or an unreachable Flipt, which records such a blob as unreadable.
+  GENERATOR_EVIDENCE_COPY_WITHHELD = 'generator-evidence-copy-withheld',
   COMIC_CREATOR = 'comic-creator',
   GENERATION_PRESETS = 'generation-presets',
   GENERATION_TESTING = 'generation-testing',
@@ -308,13 +312,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // Within it, the retraction of hard-deleted urls' derived public copies. Ships dark; off, the
   // deletes are still recorded and retracted once it is on.
   CDN_ACCESS_RETRACT_HARD_DELETES = 'cdn-access-retract-hard-deletes',
+  // A deleted image's ingestion scan workflow is deleted with it. Ships dark.
+  IMAGE_DELETE_SCAN_WORKFLOW = 'image-delete-scan-workflow',
   // `update-nsfw-levels` re-rates the articles of an image deleted or blocked outside the editor
   // (JobQueueType.UpdateArticleImages). Off, or Flipt unreadable: those rows wait.
   ARTICLE_RERATE_ON_IMAGE_CHANGE = 'article-rerate-on-image-change',
-  // Every push of a Feature Pages comment or its moderation state to the data.civitai.com platform,
-  // inline at post time and from the mirror jobs. Read with no user everywhere, so a segment rollout
-  // never matches: on is `enabled` true, the brake is `enabled` false.
-  FEATURE_PAGES_MIRROR = 'feature-pages-mirror',
   // The data platform's signed author erasures (/api/webhooks/feature-pages-author-erase). Read with
   // no user: on is `enabled` true. Off, or missing: the endpoint answers 503.
   FEATURE_PAGES_AUTHOR_ERASE = 'feature-pages-author-erase',
@@ -401,11 +403,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // still names it as that port's shadow flag (status `ramp` requires one); the sign-off edit that
   // moves the port to `go-only` removes this entry with it. Turning it on does nothing.
   FEED_GO_SHADOW = 'feed-go-shadow',
-  // The same mirror for the public REST `GET /api/v1/images` (the query string, the headers, Node's
-  // JSON body), to feed-go's `/internal/shadow/api/v1/images`. Its own flag so the REST route is
-  // enabled separately from the gallery procedure. DEFAULT-OFF. Global boolean, read at most once
-  // per 5s per process; shares FEED_GO_SHADOW_URL and the rate / in-flight / per-second knobs with
-  // the other mirrored routes. See `src/server/trpc/feed-go-shadow.ts`.
+  // NO READER: mirrored the public REST `GET /api/v1/images`, whose Node implementation is deleted
+  // (the Go feed service computes it; the route forwards there). Declared only because
+  // ports/manifest.json still names it as that port's shadow flag; the sign-off edit that moves the
+  // port to `go-only` removes this entry with it. Turning it on does nothing.
   FEED_GO_SHADOW_V1_IMAGES = 'feed-go-shadow-v1-images',
   // Mirror sampled `image.getInfinite` requests (raw input, the headers the answer depends on,
   // Node's superjson envelope) to feed-go's `/internal/shadow/image.getInfinite`. Its own flag so
@@ -435,6 +436,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // serve endpoint first, per request entity. Also needs FEED_GO_SHADOW_URL on the pool and
   // FEED_GO_HIDDEN_PREFS_SERVE_SSR on feed-go. See `src/server/trpc/feed-go-ssr-prefetch.ts`.
   FEED_GO_SSR_PREFETCH_HIDDEN_PREFS = 'feed-go-ssr-prefetch-hidden-prefs',
+  // Boolean, default off: the image page's `image.getGenerationData` prefetch (/images/[imageId] and
+  // /api/page-data/images/[imageId]) asks feed-go's internal SSR serve endpoint first, per request
+  // entity, for a signed-in non-moderator page only. Also needs FEED_GO_SHADOW_URL on the pool and
+  // FEED_GO_GENERATION_DATA_SERVE_SSR on feed-go (off there, every call is handed back). See
+  // `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_GENERATION_DATA = 'feed-go-ssr-prefetch-generation-data',
   // The store grid's and the public REST list's reads of the app store's listings read model
   // (app-index-go `GET /listings`). Variant: `shadow` (serve the database, compare off the response
   // path) | `serve` (serve the read model where it can answer, the database otherwise); any other

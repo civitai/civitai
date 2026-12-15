@@ -1474,8 +1474,8 @@ describe('generationInputUrlsIn', () => {
   it.each([
     'prompt',
     'negativePrompt',
-    'musicDescription',
     'lyrics',
+    'speechText',
     'description',
     'title',
     'texturePrompt',

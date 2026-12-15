@@ -101,6 +101,7 @@ export function UserAvatarBase({
   renderHoverCard,
   withShowcaseHat = false,
   modPictureLink = false,
+  priority,
   className,
 }: UserAvatarBaseProps) {
   const theme = useMantineTheme();
@@ -230,6 +231,7 @@ export function UserAvatarBase({
                     username={avatarUser.username}
                     image={image}
                     width={size === 'xl' ? 450 : undefined}
+                    priority={priority}
                   />
                 )}
               </Paper>
@@ -322,6 +324,8 @@ export type UserAvatarBaseProps = {
   withShowcaseHat?: boolean;
   /** Moderators only: the avatar opens the profile picture in image detail instead of the profile. */
   modPictureLink?: boolean;
+  /** The page's own subject, on screen at first paint: its picture loads at once. See `EdgeMedia`. */
+  priority?: boolean;
   className?: string;
 };
 

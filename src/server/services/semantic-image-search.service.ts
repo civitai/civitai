@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
-import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { allBrowsingLevelsFlag, browsingLevels } from '~/shared/constants/browsingLevel.constants';
 import { NsfwLevel } from '~/server/common/enums';
 import type { SemanticImageSearchInput } from '~/server/schema/semantic-image-search.schema';
 import { getInfiniteImagesSchema } from '~/server/schema/image.schema';
@@ -95,6 +95,7 @@ export async function searchSemanticImages({
   refuseNarrowing = false,
   tagMatchesFirst = false,
   uploadAnchor,
+  servableBrowsingLevels = allBrowsingLevelsFlag,
 }: {
   input: SemanticImageSearchInput;
   // Signed out: the site defaults for hidden tags and browsing add-ons.
@@ -115,20 +116,15 @@ export async function searchSemanticImages({
    * Search by uploaded image: the upload's scanned level and the URL to embed, from an upload that
    * passed the scan gate. Replaces `imageId` and `query`.
    */
-  uploadAnchor?: {
-    nsfwLevel: number;
-    imageUrl: string;
-    /** Passed with no age check: searched at PG only, whatever the viewer asked for. */
-    pgOnly?: boolean;
-  };
+  uploadAnchor?: { nsfwLevel: number; imageUrl: string };
+  /** Every level this request may be served (`requestServableLevels`). */
+  servableBrowsingLevels?: number;
 }) {
   const user = searchViewer(sessionUser, asModerator);
-  let browsingLevel = resolveSemanticBrowsingLevel(
-    input.browsingLevel,
-    user,
-    await isNonModClampOn(user)
-  );
-  if (collection === 'videos' && !user?.isModerator) {
+  const clamp = await isNonModClampOn(user);
+  let browsingLevel = resolveSemanticBrowsingLevel(input.browsingLevel, user, clamp);
+  // Image hydration serves no Blocked level to anyone, so in the index gate it only wastes slots.
+  if (collection !== 'videos' || !user?.isModerator) {
     browsingLevel = Flags.removeFlag(browsingLevel, NsfwLevel.Blocked);
     if (!browsingLevel) return emptyPage();
   }
@@ -270,11 +266,28 @@ export async function searchSemanticImages({
   if (uploadAnchor && collection === 'videos')
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Search by upload covers images only' });
   if (uploadAnchor) {
-    if (uploadAnchor.pgOnly) level = NsfwLevel.PG;
     // An upload is never served, so no visibility check refuses it: refuse a level the viewer
     // (already capped to the domain) may not see here.
-    if (!Flags.intersects(level, uploadAnchor.nsfwLevel))
-      return audit.done(emptyPage(), level, 'refused_upload_level');
+    if (!Flags.intersects(level, uploadAnchor.nsfwLevel)) {
+      const page = audit.done(emptyPage(), level, 'refused_upload_level');
+      // Its level is named only when the viewer's filters alone refused it: adding it would serve it.
+      const filterable =
+        (browsingLevels as readonly number[]).includes(uploadAnchor.nsfwLevel) &&
+        Flags.intersects(
+          resolveSemanticBrowsingLevel(uploadAnchor.nsfwLevel, user, clamp),
+          uploadAnchor.nsfwLevel
+        ) &&
+        Flags.intersects(servableBrowsingLevels, uploadAnchor.nsfwLevel);
+      return filterable
+        ? {
+            ...page,
+            uploadRefusal: {
+              code: 'refused_upload_level' as const,
+              nsfwLevel: uploadAnchor.nsfwLevel,
+            },
+          }
+        : page;
+    }
     if (!user?.isModerator && !(await isFlipt(FLIPT_FEATURE_FLAGS.SEMANTIC_SIMILAR_ANCHOR_CAP_OFF)))
       level = anchorBrowsingLevel(level, uploadAnchor.nsfwLevel);
   }

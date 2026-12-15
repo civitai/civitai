@@ -278,6 +278,8 @@ export const workflowBaseModelIds: Record<string, readonly number[]> = {
   'vid2vid:edit': [BM.Grok, BM.WanVideo27, BM.HappyHorse, BM.HappyWan, BM.Kling],
   'vid2vid:extend': [BM.HappyWan],
   txt2music: [BM.AceAudio, BM.MiniMaxMusic3, BM.YuE2, BM.Sonilo, BM.SeedAudio],
+  txt2speech: [BM.SeedAudio],
+  txt2sfx: [BM.SeedAudio],
   txt2model3d: [BM.PolyGen, BM.Tripo],
   img2model3d: [BM.PolyGen, BM.Tripo, BM.Pixal3D, BM.Trellis2],
 };

@@ -31,14 +31,27 @@ type GoldenCase = {
   input: string;
   /** null: a signed-out page prefetch (no session). */
   viewer: { id: number; isModerator: boolean } | null;
-  fill: { queries: Query[]; cacheReads: string[]; written: Record<string, unknown> | null };
+  fill: {
+    queries: Query[];
+    cacheReads: string[];
+    written: Record<string, unknown> | null;
+    /** The written entry's bytes (base64), `cachedAt` the file's `cachedAt`: feed-go writes these. */
+    packed: string | null;
+    error?: string;
+  };
   entry: { key: string; value: Record<string, unknown>; packed: string } | null;
   hit: { queries: Query[]; cacheReads: string[] };
   error?: string;
   superjsonBody?: string;
   devalueBody?: string;
 };
-type GoldenFile = { statements: string[]; cases: GoldenCase[] };
+type GoldenFile = {
+  /** The options the real createUserCreatorCache passes. */
+  cache: { key: string; ttl: number; staleWhileRevalidate: boolean; cacheNotFound: boolean };
+  cachedAt: string;
+  statements: string[];
+  cases: GoldenCase[];
+};
 
 const golden: GoldenFile = JSON.parse(
   readFileSync(join(process.cwd(), 'apps/feed-go/testdata/golden/user-creator/cases.json'), 'utf8')
@@ -134,6 +147,19 @@ function withoutCachedAt(v: unknown) {
 }
 
 describe('feed-go user-creator golden: the real handler over each case', () => {
+  it('records the cache options feed-go writes the entry with', async () => {
+    const { USER_CREATOR_CACHE_TTL, USER_CREATOR_BUST_WINDOW_S } = await import(
+      '~/server/services/user-creator.service'
+    );
+    expect(golden.cache).toMatchObject({
+      key: 'packed:caches:user-creator',
+      ttl: USER_CREATOR_CACHE_TTL,
+      debounceTime: USER_CREATOR_BUST_WINDOW_S,
+      staleWhileRevalidate: false,
+      cacheNotFound: false,
+    });
+  });
+
   it('records the cases the port must answer', () => {
     const served = golden.cases.filter((c) => c.entry && !c.error && !c.viewer?.isModerator);
     expect(served.length).toBeGreaterThanOrEqual(5);
@@ -153,11 +179,12 @@ describe('feed-go user-creator golden: the real handler over each case', () => {
       state.current = c;
       state.queries = c.fill.queries;
       const { error } = await answer(c);
-      expect(error).toBeUndefined();
+      expect(error).toBe(c.fill.error);
       expect(statementsOf(state.sent)).toEqual(recordedOf(c.fill.queries));
       const keys = Object.keys(state.store);
       if (!c.fill.written) {
         expect(keys).toEqual([]);
+        expect(c.fill.packed).toBeNull();
         return;
       }
       expect(keys).toEqual([c.entry?.key]);
@@ -166,6 +193,10 @@ describe('feed-go user-creator golden: the real handler over each case', () => {
       expect(withoutCachedAt(stored)).toEqual(withoutCachedAt(revive(c.fill.written)));
       // The order the entry's keys are written in is the order the answer's are.
       expect(Object.keys(stored)).toEqual(Object.keys(c.fill.written));
+      // The bytes feed-go's write-back is held to are the real builder's, at the file's clock.
+      expect(
+        Buffer.from(pack({ ...stored, cachedAt: new Date(golden.cachedAt) })).toString('base64')
+      ).toBe(c.fill.packed);
       // The builder's write for this cache: a plain SET with the cache's ttl (no stale tail).
       expect(redisMock.redis.packed.set).toHaveBeenCalledWith(
         c.entry?.key,
@@ -187,6 +218,11 @@ describe('feed-go user-creator golden: the real handler over each case', () => {
       expect(statementsOf(state.sent)).toEqual(recordedOf(c.hit.queries));
       if (c.entry && !c.hit.queries.length)
         expect(redisMock.redis.packed.set).not.toHaveBeenCalled();
+      // A creator not found (deleted, or no such name): NOT_FOUND, no body.
+      if (c.error) {
+        expect(c.superjsonBody).toBeUndefined();
+        return;
+      }
       expect(JSON.stringify({ result: { data: superjson.serialize(value) } })).toBe(
         c.superjsonBody
       );

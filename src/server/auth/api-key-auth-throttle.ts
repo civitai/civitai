@@ -12,6 +12,7 @@ import { getEdgeAttestedClientIp } from '~/server/utils/client-ip';
 import { getSessionFromBearerToken, type BearerTokenOptions } from './bearer-token';
 import { reportClientSignalError } from './client-address-window';
 import { readRequestBearerCredential } from './request-bearer-token';
+import { isAuthenticatedParityReplay } from './feed-go-parity-replay-auth';
 
 /**
  * Throttles repeated failed API-key authentication (credential stuffing, key guessing) per client.
@@ -157,6 +158,9 @@ const OFF: Decision = { mode: 'off', refusal: null };
 const decisions = new WeakMap<object, Promise<Decision>>();
 
 async function decide(req: unknown): Promise<Decision> {
+  // An authenticated feed-go parity replay (feed-go-parity-replay-auth.ts) is neither gated nor counted:
+  // feed-go applies the same failed-key throttle, on the same keys, to the request it served.
+  if (isAuthenticatedParityReplay(req)) return OFF;
   const mode = readMode();
   if (mode === 'off') return OFF;
   const sources = throttleSources(req);
@@ -276,6 +280,11 @@ export async function authenticateRequestBearer(
   token: string,
   options?: BearerTokenOptions
 ) {
+  if (isAuthenticatedParityReplay(req)) {
+    // A copy of a request already answered (feed-go-parity-replay-auth.ts): the lookup only, with no
+    // `lastUsedAt` claim or write, and (decide: OFF) no throttle and no failure count.
+    return getSessionFromBearerToken(token, { ...options, skipLastUsedWrite: true });
+  }
   if (!isApiKeyCredential(token)) return lookup(token, options);
   const { mode, refusal } = await decision(req);
   if (refusal) return null;

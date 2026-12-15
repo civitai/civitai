@@ -357,7 +357,7 @@ export const data: Tables = {
       surfaceId: 1,
       legacyEcosystemKey: 'Flux2Klein_9B',
       settings: {
-        sampling: { steps: { min: 4, max: 12, default: 8, step: 1 } },
+        sampling: { steps: { min: 4, max: 8, default: 8, step: 1 } },
         seoName: 'Flux.2 Klein',
       },
       hidden: false,
@@ -452,8 +452,8 @@ export const data: Tables = {
       legacyEcosystemKey: 'Flux3Klein_base',
       settings: {
         sampling: {
-          cfgScale: { min: 1, max: 10, default: 3.5, step: 0.5 },
-          steps: { min: 20, max: 60, default: 50, step: 1 },
+          cfgScale: { min: 0, max: 20, default: 3.5, step: 0.5 },
+          steps: { min: 4, max: 50, default: 50, step: 1 },
         },
         seoName: 'Flux.3 Klein',
       },

@@ -148,7 +148,7 @@ import type {
   UpdateImageAcceptableMinorInput,
   UpdateImageNsfwLevelOutput,
 } from './../schema/image.schema';
-import { requiresImageDbPath } from './../schema/image.schema';
+import { isOwnMediaTabRead, requiresImageDbPath } from './../schema/image.schema';
 import {
   getAllImages,
   getEntityCoverImage,
@@ -648,7 +648,11 @@ export const getInfiniteImagesHandler = async ({
   // A hub is only expressible on the feed service: the raw-SQL path has no
   // equivalent for its any-of sources. Routing one to the DB would drop the
   // filter rather than fail, so hubs pin the feed path regardless of the feature flag.
-  const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresDbPath);
+  const ownerSeesHeld = isOwnMediaTabRead(
+    scopedInput,
+    credentialViews(ctx).asOwner ? user?.id : undefined
+  );
+  const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresDbPath && !ownerSeesHeld);
 
   if (!useIndex) {
     imagesFeedWithoutIndexCounter.inc();
@@ -774,6 +778,7 @@ export const getInfiniteImagesHandler = async ({
         ...scopedInput,
         user,
         ...credentialViews(ctx),
+        ownerSeesHeld,
         domain: getRequestBoardDomainColor(ctx.req),
         headers: { src: 'getInfiniteImagesHandler' },
         include: [...scopedInput.include, 'tagIds'],
@@ -1113,7 +1118,10 @@ export const getImageContestCollectionDetailsHandler = async ({
     const imageId = collectionItems?.[0]?.imageId;
     if (!imageId) return { collectionItems, post: null };
 
-    const post = await getPostDetailByImageId({ imageId });
+    const post = await getPostDetailByImageId({
+      imageId,
+      viewer: userId !== undefined ? { id: userId, isModerator } : undefined,
+    });
     return { collectionItems, post };
   } catch (error) {
     if (error instanceof TRPCError) throw error;

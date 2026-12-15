@@ -899,6 +899,56 @@ describe('commentv3 delete on an article', () => {
   });
 });
 
+describe('commentv3 delete on a post, or a post text, that became Private or ToS-removed', () => {
+  // The section is refused (the post's comment rule); the post row is read on the primary.
+  beforeEach(() => {
+    m.visible.mockRejectedValue(new Error('hidden'));
+    m.stored.set(110, row(110, { entityType: 'post', entityId: 31 }));
+    m.stored.set(111, row(111, { entityType: 'postText', entityId: 900 }));
+    dbMock.dbWrite.postText.findUnique.mockResolvedValue({ postId: 31 } as never);
+  });
+  afterEach(() => {
+    m.visible.mockImplementation(async () => undefined);
+    dbMock.dbWrite.post.findUnique.mockReset();
+    dbMock.dbWrite.postText.findUnique.mockReset();
+  });
+
+  it.each([
+    ['post, Private', 110, { availability: 'Private', tosViolation: false }],
+    ['post, ToS-removed', 110, { availability: 'Public', tosViolation: true }],
+    ['post text, Private', 111, { availability: 'Private', tosViolation: false }],
+    ['post text, ToS-removed', 111, { availability: 'Public', tosViolation: true }],
+  ])("lets the comment's author delete it (%s)", async (_, id, post) => {
+    dbMock.dbWrite.post.findUnique.mockResolvedValue(post as never);
+    await expect(deleteCommentV3Handler({ ctx: ctx(AUTHOR), input: { id } })).resolves.toEqual({
+      id,
+    });
+    expect(m.deleteOwn).toHaveBeenCalled();
+    expect(dbMock.dbWrite.post.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 31 } })
+    );
+  });
+
+  it('refuses anyone else, and the author on a public post the section refuses', async () => {
+    dbMock.dbWrite.post.findUnique.mockResolvedValue({
+      availability: 'Private',
+      tosViolation: true,
+    } as never);
+    await expect(
+      deleteCommentV3Handler({ ctx: ctx(STRANGER), input: { id: 110 } })
+    ).rejects.toThrow('hidden');
+    dbMock.dbWrite.post.findUnique.mockResolvedValue({
+      availability: 'Unsearchable',
+      tosViolation: false,
+    } as never);
+    await expect(deleteCommentV3Handler({ ctx: ctx(AUTHOR), input: { id: 110 } })).rejects.toThrow(
+      'hidden'
+    );
+    expect(m.deleteComments3).not.toHaveBeenCalled();
+    expect(m.deleteOwn).not.toHaveBeenCalled();
+  });
+});
+
 describe('commentv3 section lock', () => {
   it('is for moderators only, whatever procedure the router puts it behind', async () => {
     const section = { entityType: 'article', entityId: 10 } as const;

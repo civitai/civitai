@@ -68,6 +68,7 @@ const DEVICE = 'device-1';
 const cookies = {
   get: (name: string) => (name === 'civ-device' ? DEVICE : undefined),
   set: vi.fn(),
+  delete: vi.fn(),
 };
 
 function loadAs(userId: number, impersonatedBy?: number, prompt?: string) {

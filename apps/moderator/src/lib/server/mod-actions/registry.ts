@@ -17,7 +17,6 @@ import {
 import { hqTaskFromUrl } from '@civitai/shared/clickup-url';
 import {
   acceptImage,
-  isKeptForDeletedOwner,
   blockImage,
   ImageNotFoundError,
   ImageNotRestoredError,
@@ -63,7 +62,12 @@ type ModAction<T = any> = {
 
 const listIds = (ids: number[]) => ids.join(', ');
 
-const notRestoredMessage = (notRestored: number[], notFound: number[], restored: number[]) =>
+const notRestoredMessage = (
+  notRestored: number[],
+  notFound: number[],
+  restored: number[],
+  kept: number[]
+) =>
   [
     notRestored.length > 1
       ? `Images ${listIds(
@@ -81,6 +85,11 @@ const notRestoredMessage = (notRestored: number[], notFound: number[], restored:
       ? `Images ${listIds(restored)} were restored.`
       : restored.length
       ? `Image ${restored[0]} was restored.`
+      : '',
+    kept.length > 1
+      ? `Images ${listIds(kept)} stay blocked.`
+      : kept.length
+      ? `Image ${kept[0]} stays blocked.`
       : '',
   ]
     .filter(Boolean)
@@ -106,13 +115,19 @@ const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
     const notFound: number[] = [];
     const csamBlocklistFailed: number[] = [];
     const restored: number[] = [];
-    // Accepted but kept blocked while the owner is deleted: not restored.
+    // Accepted but still blocked, for a deleted owner or under a rule's Block: not restored.
     const kept: number[] = [];
     for (const imageId of ids) {
       // Delegated accept uses the smart default (removeMinorFlag is a spoke-only, minor-page option).
       if (reviewAction === 'unblock')
-        await acceptImage({ imageId, userId, restoreRemoved: true, csamReview }).then(
-          async () => ((await isKeptForDeletedOwner(imageId)) ? kept : restored).push(imageId),
+        await acceptImage({
+          imageId,
+          userId,
+          restoreRemoved: true,
+          releasedFrom: 'site',
+          csamReview,
+        }).then(
+          (accepted) => void (accepted?.keptBlocked ? kept : restored).push(imageId),
           (e) => {
             if (e instanceof ImageNotRestoredError) notRestored.push(imageId);
             else if (e instanceof ImageNotFoundError) notFound.push(imageId);
@@ -141,7 +156,7 @@ const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
     // A 409 so the main app shows the moderator why the image is still up.
     if (held.length) throw Object.assign(new Error(heldRemovalMessage(held)), { status: 409 });
     if (notRestored.length || notFound.length)
-      throw Object.assign(new Error(notRestoredMessage(notRestored, notFound, restored)), {
+      throw Object.assign(new Error(notRestoredMessage(notRestored, notFound, restored, kept)), {
         status: 409,
       });
     return { count: ids.length, restored: restored.length, kept: kept.length };

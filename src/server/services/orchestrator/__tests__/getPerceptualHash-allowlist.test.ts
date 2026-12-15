@@ -127,10 +127,10 @@ describe('getPerceptualHash URL allowlist', () => {
       },
     });
 
-    await getPerceptualHash('http:/image.civitai.com/a/b.png');
+    await getPerceptualHash('https:/image.civitai.com/a/b.png');
 
     const mediaUrl = mockSubmitWorkflow.mock.calls[0][0].body.steps[0].input.mediaUrl;
     // The parsed href, not the caller's spelling.
-    expect(mediaUrl).toBe('http://image.civitai.com/a/b.png');
+    expect(mediaUrl).toBe('https://image.civitai.com/a/b.png');
   });
 });

@@ -14,6 +14,7 @@ import {
 } from '~/server/services/provider-download/provider-token';
 import { getLiveProviderTokens } from '~/server/services/provider-download/provider-token.store';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
+import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import { rateLimitMetaUntil } from '~/server/utils/rate-limit-error';
 import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 
@@ -100,6 +101,7 @@ export async function serveProviderDownload({
     fileId,
     principal: { kind: 'provider', provider },
     selectors,
+    showSfwFace: downloadNameShowsSfwFace(req),
   });
   return serveProviderFetch({ req, res, provider, check });
 }

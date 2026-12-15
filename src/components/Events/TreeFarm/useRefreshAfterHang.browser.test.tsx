@@ -12,7 +12,7 @@ const answer = (path: string): unknown => {
   sent.push(path);
   if (path === 'placement.createSticker') return {};
   if (path === 'treeFarm.getMine')
-    return { starterCosmeticId: null, ornaments: [], readyToday: 1, nextResetAt: null };
+    return { starterCosmeticId: null, ornaments: [], readyToday: 1, nextReadyAt: null };
   if (path === 'treeFarm.getReadyCount') return 1;
   return undefined;
 };

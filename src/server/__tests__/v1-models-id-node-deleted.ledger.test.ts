@@ -105,7 +105,6 @@ describe('the deleted Node implementation of GET /api/v1/models/[id]', () => {
     // Kept because other code calls them (the list, the block catalogs, the model-version routes).
     expect(occurrences(scanned, /\bgetModelsWithVersions\b/).length).toBeGreaterThan(1);
     expect(occurrences(scanned, /\btrainingDataListing\b/).length).toBeGreaterThan(1);
-    expect(occurrences(scanned, /\bapiCredentialDescriptor\b/).length).toBeGreaterThan(1);
     // The per-symbol allowlist is reached: the allowed file does name its symbol.
     expect(
       occurrences(

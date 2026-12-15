@@ -22,7 +22,8 @@
       "key": "packed:user:1251:hidden-prefs",
       "fields": {
         "blocked-by-users-2": "kA=="
-      }
+      },
+      "fills": []
     }
   },
   "blockedBy": [],

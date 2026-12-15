@@ -72,6 +72,7 @@ import {
   REVOKE_SCOPES_MAX_PER_CALL,
 } from '~/shared/constants/block-scope.constants';
 import { REDIS_KEYS, REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
+import { mountTokenFor } from '~/server/services/blocks/standing-mount-workflows';
 import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import {
   buzzCapRedisKey,
@@ -246,6 +247,12 @@ import {
   unreadableIfGoodsTableMissing,
 } from '~/server/services/blocks/buzz-attribution.service';
 import { getAuthorFeeEarningsForOwner } from '~/server/services/blocks/author-fee-earnings.service';
+import {
+  APP_DISPLAY_SELECT,
+  getAppDisplayMeta,
+  toAppDisplay,
+  type AppDisplayRow,
+} from '~/server/services/blocks/app-display-meta.service';
 import {
   emptyAnalytics,
   getMyAppAnalytics,
@@ -2284,14 +2291,39 @@ async function assertStaffActAsStillAdmitted(
 }
 
 /**
+ * Charges an overage the orchestrator already billed to the moderator's ceiling and the grant's
+ * budget. No admission check, refund or deny: the money is spent, so a counter pushed over its
+ * cap binds on the next submit instead.
+ */
+async function chargeStaffActAsOverage(
+  claims: BlockTokenClaims,
+  userId: number,
+  cost: number
+): Promise<BlockBuzzReservation> {
+  const moderatorId = claims.impersonatedBy;
+  if (moderatorId === undefined) refuseStaffActAsSpend('not a staff act-as token', claims);
+  const capKey = staffActAsCapKey(moderatorId);
+  const budgetKey = staffActAsBudgetKey(moderatorId, userId, claims.appBlockId);
+  const [cap, budget] = await Promise.allSettled([
+    reserveCumulativeBuzzKey(capKey, cost, PRIVATE_RUN_BUZZ_CAP_TTL_SECONDS),
+    reserveCumulativeBuzzKey(budgetKey, cost, PRIVATE_RUN_BUZZ_CAP_TTL_SECONDS),
+  ]);
+  if (cap.status === 'rejected') throw cap.reason;
+  if (budget.status === 'rejected') throw budget.reason;
+  return { total: cap.value, key: capKey, cap: PRIVATE_RUN_BUZZ_CAP, consent: null };
+}
+
+/**
  * Reserves on the moderator's ceiling and the grant's daily budget. A refusal unwinds both and
  * never marks the account's consent-limit state.
  */
 async function reserveStaffActAsLegs(
   claims: BlockTokenClaims,
   userId: number,
-  cost: number
+  cost: number,
+  mode: SpendLegMode
 ): Promise<BlockBuzzReservation> {
+  if (mode === 'correction') return chargeStaffActAsOverage(claims, userId, cost);
   const staff = await assertStaffActAsStillAdmitted(claims, userId);
   if (!staff) refuseStaffActAsSpend('not a staff act-as token', claims);
   const moderatorId = staff.impersonatedBy;
@@ -2737,13 +2769,19 @@ async function reserveRunnerLeg(
   return { attemptId: result.attemptId, state: 'reserved' };
 }
 
+/** `correction` charges an overage already billed: the staff arm then skips its deny and refund. */
+type SpendLegMode = 'reserve' | 'correction';
+
 async function reservePlatformAndConsentLegs(
   claims: BlockTokenClaims,
   userId: number,
-  cost: number
+  cost: number,
+  mode: SpendLegMode = 'reserve'
 ): Promise<BlockBuzzReservation> {
   // Must stay first: an impersonated token must never reach the account's own caps.
-  if (claims.impersonatedBy !== undefined) return reserveStaffActAsLegs(claims, userId, cost);
+  if (claims.impersonatedBy !== undefined) {
+    return reserveStaffActAsLegs(claims, userId, cost, mode);
+  }
   if (claims.reviewRunForReal === true) {
     const { total, key } = await reserveReviewRunForRealBuzzSpend(userId, claims.appBlockId, cost);
     return { total, key, cap: REVIEW_RUN_FOR_REAL_BUZZ_CAP, consent: null };
@@ -4746,9 +4784,10 @@ export const blocksRouter = router({
   /**
    * Developer-facing list: every publish request submitted by the current
    * viewer, plus every staff submit made on their behalf for an app they own
-   * (labelled by `staffSubmission`), newest first. The /apps/my-submissions page renders this.
-   * Returns the rejection reason inline so the dev sees mod feedback
-   * without a second round-trip.
+   * (labelled by `staffSubmission`), newest first. No in-repo client calls this procedure since
+   * /apps/my-submissions merged into the My apps list (it now redirects); the REST mirror
+   * `/api/v1/blocks/submissions` serves the list. Returns the rejection reason inline so the dev
+   * sees mod feedback without a second round-trip.
    */
   listMyPublishRequests: appDeveloperProcedure.use(enforceAppBlocksFlag).query(async ({ ctx }) => {
     if (!ctx.user) return [];
@@ -4904,8 +4943,9 @@ export const blocksRouter = router({
 
     // Pre-approval draft of an unkeyed pending/rejected first version (no AppBlock until
     // approve). Uses approveRequest's draftTransitionWhere so we flag the listing approve
-    // will transition, never another user's draft on a released slug. Withdraw deletes the
-    // draft, so it is read only for pending/rejected. Feeds `problems` ONLY:
+    // will transition, never another user's draft on a released slug. Read only for
+    // pending/rejected rows (a withdrawn first version keeps its draft too; this read does not
+    // cover it). Feeds `problems` ONLY:
     // appListingId/listingStatus drive owner unpublish/republish, which a draft is not
     // eligible for.
     const readsDraft = (r: RawRow) =>
@@ -7604,7 +7644,12 @@ export const blocksRouter = router({
       const { allSubmittedOnMount } = await import(
         '~/server/services/blocks/standing-mount-workflows'
       );
-      if (!(await allSubmittedOnMount(claims, [...new Set(requested)]))) {
+      if (
+        !(await allSubmittedOnMount(claims, [...new Set(requested)], {
+          userId,
+          appBlockId: claims.appBlockId,
+        }))
+      ) {
         refuse('only outputs this page made can publish without asking');
       }
       if (!(await rateLimit.claimBlockStandingPublishSlot(userId, claims.appBlockId))) {
@@ -10096,12 +10141,7 @@ export const blocksRouter = router({
             blockInstanceId: claims.blockInstanceId,
             userId,
             status: snapshot.status,
-            mountToken: {
-              jti: claims.jti,
-              iat: claims.iat,
-              exp: claims.exp,
-              workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-            },
+            mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
           });
         })().catch(() => {
           /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -10844,10 +10884,28 @@ export const blocksRouter = router({
       const user = ctx.user as SessionUser;
       const from = input.from ? new Date(input.from) : undefined;
       const to = input.to ? new Date(input.to) : undefined;
-      // FOUR concurrent reads: three in `getAuthorFeeEarningsForOwner`, one for goods. Acceptable only
-      // because `appDeveloperProcedure` plus the `appBlocks` flag keeps the audience tiny; measure the
-      // live read pool before widening it. The pool size is deployment configuration, not set here.
-      const [authorFees, goods] = await Promise.all([
+      // The money reads and the roles lookup fan out concurrently, then one batched name/icon
+      // lookup follows. Acceptable only because the audience gate (`appDeveloperProcedure` plus
+      // the `appBlocks` flag) keeps the audience tiny; measure the live read pool before
+      // widening it.
+      const { getMyAppRoles } = await import(
+        '~/server/services/blocks/app-collaborator-earnings.service'
+      );
+      // Name lookups are decoration: on failure every app falls back to `transferred`
+      // (neutral, no listing data) rather than failing the figures.
+      const logLookupFailure = (step: string) => (error: unknown) => {
+        logToAxiom(
+          {
+            name: 'apps-revenue-app-names',
+            type: 'error',
+            message: `getMyRevenue: ${step} failed; app cards shown as neutral`,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'civitai-prod'
+        );
+        return null;
+      };
+      const [authorFees, goods, myApps] = await Promise.all([
         getAuthorFeeEarningsForOwner({
           ownerUserId: user.id,
           appBlockId: input.appBlockId,
@@ -10860,8 +10918,29 @@ export const blocksRouter = router({
           getGoodsSalesForOwner({ ownerUserId: user.id, appBlockId: input.appBlockId, from, to }),
           { ownerUserId: user.id }
         ),
+        // The apps the caller owns or holds a seat on now — which of the apps above are
+        // still theirs to show a name for. `null` when the lookup failed.
+        getMyAppRoles({ userId: user.id }).catch(logLookupFailure('current-apps lookup')),
       ]);
-      return { authorFees, goods };
+      // Names and icons for the per-app cards, for exactly the apps the caller's own
+      // owner-scoped rows mention. An app the caller has since transferred away comes back
+      // as `{ transferred: true }` with nothing from its new owner's listing — see
+      // `getAppDisplayMeta`.
+      const earningAppIds = [
+        ...authorFees.byApp.map((a) => a.appBlockId),
+        ...goods.byApp.map((a) => a.appBlockId),
+      ];
+      const allNeutral = () =>
+        [...new Set(earningAppIds)].map((appBlockId) => ({
+          appBlockId,
+          transferred: true as const,
+        }));
+      const apps = myApps
+        ? (await getAppDisplayMeta(earningAppIds, {
+            currentAppIds: new Set(myApps.map((a) => a.appBlockId)),
+          }).catch(logLookupFailure('listing lookup'))) ?? allNeutral()
+        : allNeutral();
+      return { authorFees, goods, apps };
     }),
 
   /**
@@ -10954,6 +11033,8 @@ export const blocksRouter = router({
         appBlockId: z.string().min(1).max(64).optional(),
         from: isoDatetimeCompat().optional(),
         to: isoDatetimeCompat().optional(),
+        /** The panel's loads chart. Omitted by the per-row inline stat, which fans out. */
+        withLoadsSeries: z.boolean().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -10973,6 +11054,7 @@ export const blocksRouter = router({
         appBlockId: input.appBlockId,
         from,
         to,
+        ...(input.withLoadsSeries ? { withLoadsSeries: true } : {}),
       });
     }),
 
@@ -11040,34 +11122,34 @@ export const blocksRouter = router({
     const apps = await dbRead.appBlock.findMany({
       // The permitted set, not `app: { userId }` — that would drop every seated app.
       where: { id: { in: myApps.map((e) => e.appBlockId) } },
-      select: {
-        id: true,
-        blockId: true,
-        appId: true,
-        status: true,
-        manifest: true,
-        app: { select: { name: true } },
-      },
+      // `APP_DISPLAY_SELECT` adds the listing's name, status and icon for the dashboards' app
+      // cards — nested selects on this same `findMany`, so no per-app query.
+      select: { id: true, appId: true, ...APP_DISPLAY_SELECT },
       orderBy: { createdAt: 'desc' },
     });
 
-    type AppRow = {
+    type AppRow = AppDisplayRow & {
       id: string;
       blockId: string;
       appId: string;
       status: string;
       manifest: unknown;
-      app: { name: string } | null;
     };
-    return (apps as AppRow[]).map((a) => ({
-      id: a.id,
-      blockId: a.blockId,
-      appId: a.appId,
-      status: a.status,
-      appName: a.app?.name ?? null,
-      manifest: a.manifest as Record<string, unknown>,
-      role: roleByApp.get(a.id) ?? ('owner' as const),
-    }));
+    return (apps as AppRow[]).map((a) => {
+      const display = toAppDisplay(a.id, a);
+      return {
+        id: a.id,
+        blockId: a.blockId,
+        appId: a.appId,
+        status: a.status,
+        appName: a.app?.name ?? null,
+        manifest: a.manifest as Record<string, unknown>,
+        role: roleByApp.get(a.id) ?? ('owner' as const),
+        displayName: display.name,
+        liveStatus: display.status,
+        iconUrl: display.iconUrl,
+      };
+    });
   }),
 
   /**
@@ -13249,12 +13331,7 @@ async function submitCustomComfyWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
-          mountToken: {
-            jti: claims.jti,
-            iat: claims.iat,
-            exp: claims.exp,
-            workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-          },
+          mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -14760,9 +14837,12 @@ async function submitStepWorkflow(opts: {
           // deliberately has no deny path, so a consent budget that this pushes over
           // its cap simply binds on the NEXT submit rather than retroactively refusing
           // one that already billed.
+          // A staff act-as token instead charges the moderator ceiling and the grant budget
+          // (`chargeStaffActAsOverage`); those keys carry no day window, so the midnight note
+          // above does not apply to them.
           // The platform and consent legs only: a delegate attempt is settled to the actual charge
           // by its reconciler, and a runner token never reaches this arm.
-          await reservePlatformAndConsentLegs(claims, userId, capOverage);
+          await reservePlatformAndConsentLegs(claims, userId, capOverage, 'correction');
         } catch {
           /* best-effort correction — a lost one under-counts by the overage only */
         }
@@ -14859,12 +14939,7 @@ async function submitStepWorkflow(opts: {
         blockInstanceId: claims.blockInstanceId,
         userId,
         status: snapshot.status,
-        mountToken: {
-          jti: claims.jti,
-          iat: claims.iat,
-          exp: claims.exp,
-          workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-        },
+        mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
       });
     })().catch(() => {
       /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -15660,12 +15735,7 @@ async function submitPassThroughStepWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
-          mountToken: {
-            jti: claims.jti,
-            iat: claims.iat,
-            exp: claims.exp,
-            workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-          },
+          mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -16367,12 +16437,7 @@ async function submitMultiStepWorkflow(opts: {
           blockInstanceId: claims.blockInstanceId,
           userId,
           status: snapshot.status,
-          mountToken: {
-            jti: claims.jti,
-            iat: claims.iat,
-            exp: claims.exp,
-            workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-          },
+          mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
         });
       })().catch(() => {
         /* best-effort: a failed queue write never breaks (or slows) submit */
@@ -17474,12 +17539,7 @@ async function submitConfirmedQuoteWorkflow(opts: {
         blockInstanceId: claims.blockInstanceId,
         userId,
         status: snapshot.status,
-        mountToken: {
-          jti: claims.jti,
-          iat: claims.iat,
-          exp: claims.exp,
-          workflowCreatedAt: snapshotWorkflowCreatedAt(snapshot),
-        },
+        mountToken: mountTokenFor(claims, snapshotWorkflowCreatedAt(snapshot)),
       });
     })().catch(() => {
       /* best-effort: a failed queue write never breaks (or slows) submit */

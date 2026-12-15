@@ -372,8 +372,9 @@ beforeEach(() => {
 /**
  * A THIN SCROLLBAR, in px. Chrome/Firefox on Windows and Linux reserve roughly this much
  * inside a `scrollbar-width: thin` box; macOS overlay scrollbars and touch reserve none.
- * Used to drive the production-shaped case deterministically — see the note on the
- * real-chain describe below for why it cannot be measured natively here.
+ * The page scroller (`MainContent`'s `.page-scroller`) reserves it as a stable gutter, and
+ * this harness's headless Chromium reserves that gutter too even though it draws no
+ * scrollbar: measured, `offsetWidth − clientWidth` is exactly this on the real chain.
  */
 const THIN_SCROLLBAR_PX = 10;
 
@@ -381,14 +382,8 @@ const THIN_SCROLLBAR_PX = 10;
  * Render the REAL production chain — `.scroll-area` -> `AppsPageLayout`'s `Container` ->
  * the store body -> the grid — at an explicit viewport, with content tall enough that the
  * scroll container genuinely overflows.
- *
- * `availableWidth` narrows the scroll box the way a reserved scrollbar does on a platform
- * that has one. Left undefined, the box is the full viewport.
  */
-async function renderRealChain(
-  viewport: { width: number; height: number },
-  availableWidth?: number
-) {
+async function renderRealChain(viewport: { width: number; height: number }) {
   await cleanup();
   await renderAtViewport(
     <div style={{ display: 'flex', flexDirection: 'column', height: viewport.height }}>
@@ -414,12 +409,7 @@ async function renderRealChain(
           `subNav`/`footer` are nulled because they are vertical chrome that contributes no
           horizontal box; the two banners `MainContent` renders unconditionally are stubbed
           above for the same reason. */}
-      <MainContent
-        data-testid="scroll-area"
-        subNav={null}
-        footer={null}
-        style={availableWidth != null ? { width: availableWidth } : undefined}
-      >
+      <MainContent data-testid="scroll-area" subNav={null} footer={null}>
         <AppsPageLayout>
           <AppListingsMarketplaceBody />
         </AppsPageLayout>
@@ -443,7 +433,7 @@ async function renderRealChain(
     grid,
     /** What the scroll box actually offers its content — the number the ladder reads. */
     availableInBox: scrollArea.clientWidth,
-    /** How much the harness's scrollbar takes. 0 when scrollbars are hidden. */
+    /** How much the scroller reserves for its scrollbar: the page scroller's stable gutter. */
     reserve: scrollArea.offsetWidth - scrollArea.clientWidth,
     gridWidth: q(grid.getBoundingClientRect().width),
     columns: firstRowCells(cells).length,
@@ -473,34 +463,30 @@ async function renderRealChain(
  * behaviour is kept and the "byte-equivalent below 1888" claim was retired instead. The
  * equivalence that survives is stated as a function of GRID width, not viewport width.
  *
- * 🔴 WHAT THIS HARNESS STRUCTURALLY CANNOT SEE, MEASURED RATHER THAN ASSUMED. Playwright
- * launches headless Chromium with `--hide-scrollbars`, and this repo's vitest config does
- * not pass `ignoreDefaultArgs`. Probed directly: a genuinely overflowing `.scroll-area`
- * with `scrollbar-width: thin` reports `offsetWidth - clientWidth === 0`. So the NATIVE
- * reserve is zero here and no test in this project can exercise the real 10px delta
- * without changing the browser launch args for both browser projects — out of scope for
- * this PR, and a change that would move every existing geometry number.
+ * 🔴 WHAT THIS HARNESS CAN AND CANNOT SEE, MEASURED RATHER THAN ASSUMED. Playwright
+ * launches headless Chromium with `--hide-scrollbars`, so no scrollbar is drawn and a plain
+ * overflowing `.scroll-area` reserves nothing (`offsetWidth − clientWidth === 0`). But the
+ * page scroller carries `scrollbar-gutter: stable` (`.page-scroller`, applied by
+ * `MainContent`), and Chromium reserves that gutter at the thin-scrollbar width even with
+ * scrollbars hidden: measured, the real chain's reserve is `THIN_SCROLLBAR_PX`. So the
+ * production case — the box narrower than the viewport by a thin scrollbar — is now the
+ * NATIVE case here, with no simulated narrowing. On overlay-scrollbar platforms the gutter is
+ * 0 and the box is the viewport, as it always was there.
  *
- * The tests below split that honestly. Three of the four drive the real chain end-to-end —
- * one at a narrow viewport, two at wide ones so BOTH halves of the ladder are covered — and
- * assert the relationship that holds on every platform (the grid is derived from the scroll
- * box, through the real `MainContent`). 🔴 NONE of those three can tell a container query
- * from a media query, because at reserve 0 the box and the viewport are the same number;
- * measured, all three stay green under the `@container` → `@media` mutant. ALL of the
- * box-vs-viewport discrimination lives in the FOURTH, which reproduces the production case
- * by narrowing the box by `THIN_SCROLLBAR_PX` and is deterministic in any harness. The
- * `expect(reserve).toBe(0)` in the first is a config tripwire, not a guard.
+ * At 1200 that native reserve puts the grid one pixel under the four-column rung, so the
+ * first and fourth tests DO tell a container query from a media query (the media query
+ * fires `lg` at viewport 1200 and says four). The two wide tests sit mid-band where both
+ * answers agree, so they guard the CHAIN at the wide rungs, not box-vs-viewport. The
+ * `expect(reserve)` lines are tripwires: if the page scroller stops reserving its gutter,
+ * or the harness starts drawing scrollbars, they go red and this docstring cannot rot.
  */
 describe('🔴 the grid width comes from the SCROLL BOX, not from the viewport', () => {
   /**
-   * ⚠️ THIS TEST HAS NO DISCRIMINATING POWER ON BOX-VS-VIEWPORT, deliberately stated so it
-   * is not counted as coverage it does not provide. With the harness reserve at 0 the box
-   * and the viewport are the same number, so `columns === listingGridColumnsAt(gridWidth)`
-   * holds under a media-query implementation too — measured: this test stays GREEN under
-   * the `@container` → `@media` mutant. What it does buy is the CHAIN (that the grid is
-   * derived from the scroll box's `clientWidth` minus the Container gutter at all, through
-   * the real `MainContent`) and the tripwire below. All of the box-vs-viewport
-   * discrimination lives in the next test.
+   * The CHAIN: the grid is derived from the scroll box's `clientWidth` minus the Container
+   * gutter, through the real `MainContent`, plus the reserve tripwire below. At 1200 the
+   * native reserve leaves the grid at 1158, under the four-column rung, so
+   * `columns === listingGridColumnsAt(gridWidth)` also fails a media-query implementation
+   * (which says four at viewport 1200).
    */
   test('the real chain: grid width === scroll box clientWidth − the Container gutter', async () => {
     const VIEWPORT = { width: 1200, height: 800 };
@@ -514,24 +500,21 @@ describe('🔴 the grid width comes from the SCROLL BOX, not from the viewport',
 
     // 🔴 THE RELATIONSHIP, which is true with or without a scrollbar: the ladder reads the
     // box it is in. A media-query implementation would instead track `window.innerWidth`,
-    // and the two only agree while the reserve is 0.
+    // and the two only agree where the reserve is 0 (overlay scrollbars).
     expect(m.gridWidth).toBe(m.availableInBox - APPS_CONTAINER_GUTTER);
     expect(m.columns).toBe(listingGridColumnsAt(m.gridWidth));
 
-    // 🔴 A CONFIG TRIPWIRE, NOT A GUARD — and the distinction is worth being blunt about.
-    // It CANNOT fail while `vitest.config.mts` passes no `ignoreDefaultArgs`, because
-    // Playwright's `--hide-scrollbars` makes the reserve 0 unconditionally. So it buys
-    // exactly one thing: if a Playwright bump or a config change ever starts reserving
-    // scrollbar space, this goes red and the docstring above stops being able to rot
-    // silently. It is NOT evidence about production, and NOT an assertion that production
-    // reserves nothing.
+    // 🔴 A TRIPWIRE on the reserve. The page scroller's stable gutter is the only thing
+    // reserving width here (scrollbars are hidden), so this goes red if the page scroller
+    // stops carrying it or if the harness starts drawing scrollbars; either way the
+    // docstring above would otherwise rot silently.
     expect(
       m.reserve,
-      'this harness has started reserving scrollbar width — the docstring above says it ' +
-        'does not, and the second test below simulates what it cannot show natively'
-    ).toBe(0);
-    // …so, and only because of that, the box here equals the viewport.
-    expect(m.availableInBox).toBe(VIEWPORT.width);
+      "the page scroller's reserve is not the thin-scrollbar gutter the docstring above " +
+        'describes: either `.page-scroller` lost `scrollbar-gutter: stable` or the harness ' +
+        'changed how it draws scrollbars'
+    ).toBe(THIN_SCROLLBAR_PX);
+    expect(m.availableInBox).toBe(VIEWPORT.width - THIN_SCROLLBAR_PX);
   });
 
   /**
@@ -542,19 +525,17 @@ describe('🔴 the grid width comes from the SCROLL BOX, not from the viewport',
    * header calls "blind to the step in front of it". The claim that both halves of the
    * ladder are driven end-to-end is only true with this test present.
    *
-   * Both viewports are mid-band, not on a rung: 2300 → 2268 of grid (the four-column band
-   * runs 1168–2363) and 2500 → 2468 (five-column, 2364–2839).
+   * Both viewports are mid-band, not on a rung: 2300 → 2258 of grid after the 10px gutter
+   * (the four-column band runs 1168–2363) and 2500 → 2458 (five-column, 2364–2839).
    *
-   * ⚠️ LIKE TEST 1, THESE DO NOT DISCRIMINATE BOX FROM VIEWPORT. With the harness reserve
-   * at 0 the two numbers coincide, so a media-query implementation passes them — measured:
-   * both stay GREEN under the `@container` → `@media` mutant. What they DO buy is the
-   * chain at the wide rungs (and they die to the `px-2`-on-`<main>` mutant, which is the
-   * link they are really guarding). All box-vs-viewport discrimination in this file lives
-   * in the reserved-scrollbar test below, and nowhere else.
+   * ⚠️ THESE DO NOT DISCRIMINATE BOX FROM VIEWPORT. Mid-band, the box and the viewport give
+   * the same column count, so a media-query implementation passes them. What they DO buy is
+   * the chain at the wide rungs (and they die to the `px-2`-on-`<main>` mutant, which is the
+   * link they are really guarding). Box-vs-viewport discrimination lives in the 1200 tests.
    */
   test.each([
-    { viewportWidth: 2300, gridWidth: 2268, columns: 4 },
-    { viewportWidth: 2500, gridWidth: 2468, columns: 5 },
+    { viewportWidth: 2300, gridWidth: 2258, columns: 4 },
+    { viewportWidth: 2500, gridWidth: 2458, columns: 5 },
   ])(
     'the real chain at viewport $viewportWidth gives $gridWidth of grid and $columns columns',
     async ({ viewportWidth, gridWidth, columns }) => {
@@ -571,10 +552,12 @@ describe('🔴 the grid width comes from the SCROLL BOX, not from the viewport',
     // THE PRODUCTION-SHAPED CASE, and the one the retired media queries got wrong. At a
     // 1200px viewport the `lg` breakpoint fires and `Grid.Col span` gave FOUR columns
     // regardless of the scrollbar. The grid actually has 1200 − 10 − 32 = 1158px, which is
-    // one pixel short of the four-column rung (1168), so three is the honest answer.
+    // one pixel short of the four-column rung (1168), so three is the honest answer. The 10px
+    // is the page scroller's own stable gutter, reserved natively in this harness.
     const VIEWPORT = { width: 1200, height: 800 };
-    const m = await renderRealChain(VIEWPORT, VIEWPORT.width - THIN_SCROLLBAR_PX);
+    const m = await renderRealChain(VIEWPORT);
 
+    expect(m.reserve).toBe(THIN_SCROLLBAR_PX);
     expect(m.availableInBox).toBe(VIEWPORT.width - THIN_SCROLLBAR_PX);
     expect(m.gridWidth).toBe(1158);
     expect(

@@ -1277,6 +1277,8 @@ export type RecentEntry = {
   userId: number;
   username: string;
   url: string;
+  width?: number | null;
+  height?: number | null;
   nsfwLevel: number;
   /** Read by the review shadow's gate; absent means not sendable. */
   ingestion?: string;

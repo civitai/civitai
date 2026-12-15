@@ -368,6 +368,27 @@ func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool)
 	return errorRef
 }
 
+// WriteBatchAppError writes e as the app's tRPC route answers a batch of one call whose procedure threw
+// it (tRPC v11's JSON batch, resolveResponse): the body is the one call's error element in an array,
+// `[{"error":<shape>}]`, the shape errorShape's in superjson (the batch-of-one path is never devalue);
+// the status is the call's own (getHTTPStatusCode of a batch whose every call has one status); and the
+// headers are WriteAppError's. Only an error the app sends to the client unchanged (a 4xx) is written.
+func WriteBatchAppError(w http.ResponseWriter, path string, e *Error) {
+	enc, err := superjson.Serialize(errorShape(path, e))
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", apipolicy.PrivateCacheControl())
+	h.Set("Vary", Vary)
+	w.WriteHeader(e.HTTPStatus)
+	_, _ = w.Write([]byte(`[{"error":`))
+	_, _ = w.Write(enc)
+	_, _ = w.Write([]byte(`}]`))
+}
+
 // WriteError writes a tRPC error envelope (superjson-wrapped, as the app's error formatter output is).
 func WriteError(w http.ResponseWriter, path string, e *Error) {
 	body := errorShape(path, e)

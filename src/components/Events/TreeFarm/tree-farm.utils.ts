@@ -1,8 +1,13 @@
 import type { CSSProperties } from 'react';
+import { constants } from '~/server/common/constants';
 import { TREE_FARM_2026_ENDS_AT } from '~/shared/constants/treefarm2026.constants';
 import type { TreeFarmGoal, TreeFarmMilestone, TreeFarmTree } from './tree-farm.types';
 import { STICKER_MAX_SCALE_KEY } from '~/shared/utils/sticker-placement';
 import { TREE_CAPACITY } from './tree-farm.types';
+
+/** A line tree's image stays the official account's; a private tree's moves to its sponsor at ship. */
+export const isLineTreeOwner = (userId: number | undefined) =>
+  userId === constants.system.officialUserId;
 
 export const treeFill = (tree: Pick<TreeFarmTree, 'ornaments'>) =>
   Math.min(1, Math.max(0, tree.ornaments / TREE_CAPACITY));

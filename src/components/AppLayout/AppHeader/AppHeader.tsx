@@ -127,8 +127,6 @@ export function AppHeader({ renderSearchComponent = defaultRenderSearchComponent
             ) : (
               <SupportButton />
             )}
-            {/* Disabled until next event */}
-            {/* <EventButton /> */}
           </div>
         </HeaderCol>
         <HeaderCol ds={ds} span="search" className="@max-md:hidden">

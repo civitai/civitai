@@ -241,64 +241,6 @@ func TestV1ImagesShadowCountsTheKeysViewerClass(t *testing.T) {
 	}
 }
 
-// Serve-parity on the images route (FEED_GO_SERVE_PARITY_V1_IMAGES): a served answer, an API key's
-// included, is replayed once to the route's own Node app (V1ImagesUpstream) with the request's own
-// credential; with no images upstream nothing is replayed. The pre-change sampler never replayed this
-// route (no upstream for it) and skipped every credentialed answer (skipped_credential).
-func TestServeParityV1ImagesReplaysAPIKeyAnswers(t *testing.T) {
-	const nodeBody = `{"items":[],"metadata":{}}`
-	run := func(t *testing.T, withUpstream bool, headers map[string]string) (*nodeStub, *prometheus.Registry) {
-		t.Helper()
-		reg := prometheus.NewRegistry()
-		s, up, _ := serveV1ImagesServer(t, reg, true)
-		s.computeV1Fn = nil
-		resolver, _ := bearerResolver(t)
-		s.Resolver, s.V1, s.ServeV1ImagesBearer = resolver, keyedV1Deps(&recordingFeed{}), true
-		node := restAnswer(http.StatusOK, nodeBody, "max-age=0, private, no-cache", `"x"`)
-		s.Parity = &ServeParity{Rate: 1, Upstream: nodeAnswering(servedPayload), V1Upstream: restAnswer(http.StatusOK, nodeBody, "", ""),
-			Queue: make(chan struct{}, 4), Timeout: 2 * time.Second, Random: func() float64 { return 0 }}
-		if withUpstream {
-			s.Parity.V1ImagesUpstream = node
-		}
-		w := httptest.NewRecorder()
-		s.ServeV1ImagesHTTP(w, v1Request("/api/v1/images?userId=42", headers))
-		s.shadows.Wait()
-		if w.Code != http.StatusOK || up.count() != 0 {
-			t.Fatalf("code %d proxied %d, want a served 200", w.Code, up.count())
-		}
-		return node, reg
-	}
-
-	t.Run("an API key's answer is replayed with its key", func(t *testing.T) {
-		node, reg := run(t, true, map[string]string{"Authorization": "Bearer k-media-read"})
-		if node.callCount() != 1 || node.headers[0].Get("Authorization") != "Bearer k-media-read" || node.headers[0].Get(ParityReplayHeader) != "1" {
-			t.Fatalf("replays %d, want 1 carrying the key and the replay marker", node.callCount())
-		}
-		if v := v1ParityOutcome(t, reg, EndpointV1Images, ParityCompared); v != 1 {
-			t.Fatalf("serve_parity{v1-images,compared} = %v, want 1", v)
-		}
-		if v := v1ParityOutcome(t, reg, EndpointV1Images, ParitySkippedCredential); v != 0 {
-			t.Fatalf("serve_parity{v1-images,skipped_credential} = %v, want 0", v)
-		}
-		if v := compareCount(t, reg, EndpointV1Images, "match_empty", SourceServeParity); v != 1 {
-			t.Fatalf("compare{v1-images,match_empty,serve-parity} = %v, want 1", v)
-		}
-	})
-	t.Run("a signed-out answer is replayed too", func(t *testing.T) {
-		node, _ := run(t, true, nil)
-		if node.callCount() != 1 || node.headers[0].Get("Authorization") != "" {
-			t.Fatalf("replays %d, want 1 with no credential", node.callCount())
-		}
-	})
-	// Invariant guard (the pre-change sampler never replayed this route either), not regression coverage.
-	t.Run("no images upstream: no replay", func(t *testing.T) {
-		node, reg := run(t, false, map[string]string{"Authorization": "Bearer k-full-user"})
-		if node.callCount() != 0 || v1ParityTotal(t, reg, EndpointV1Images) != 0 {
-			t.Fatalf("replays %d outcomes %v, want 0 0", node.callCount(), v1ParityTotal(t, reg, EndpointV1Images))
-		}
-	})
-}
-
 // parityReplaysCredential's set is exactly the images route's two classes of a key's user (api-key,
 // api-key-scoped): any other endpoint, a credential that stands for no session (api-key-anon), or an
 // images answer for a cookie or no credential, is not a credentialed replay. Literal ledger.

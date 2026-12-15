@@ -67,8 +67,11 @@ describe('getSamplerCatalog — contract', () => {
     });
   });
 
-  it.each(['Flux2Klein_9B_base', 'Flux2Klein_4B_base'])('%s offers the Klein list', (eco) => {
-    expect(catalog.ecosystems[eco]).toEqual({ sampler: KLEIN_BASE_SAMPLERS, byModelVersion: {} });
+  it('Flux2Klein_4B_base offers the Klein list', () => {
+    expect(catalog.ecosystems.Flux2Klein_4B_base).toEqual({
+      sampler: KLEIN_BASE_SAMPLERS,
+      byModelVersion: {},
+    });
   });
 
   it('ZImageBase offers euler and heun', () => {
@@ -81,6 +84,7 @@ describe('getSamplerCatalog — contract', () => {
   it('a family with no sampler field is present and null, not missing', () => {
     expect(catalog.ecosystems.Flux1).toEqual({ sampler: null, byModelVersion: {} });
     expect(catalog.ecosystems.Flux2Klein_9B).toEqual({ sampler: null, byModelVersion: {} });
+    expect(catalog.ecosystems.Flux2Klein_9B_base).toEqual({ sampler: null, byModelVersion: {} });
   });
 
   it('HiDream: the default (Dev) version has no sampler, the Full version offers UniPC', () => {

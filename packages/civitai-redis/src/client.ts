@@ -3309,6 +3309,10 @@ const REDIS_KEYS_UNPREFIXED = {
   EMAIL_VERIFICATION: 'email:verification',
   SESSION: {
     USER_TOKENS: 'session:user-tokens2',
+    // `${SWITCH_FOLLOW}:${sha256(ticket)}` → the account civitai.com just switched to, for the hub to follow when
+    // the browser visits /switch/follow with that ticket. Short TTL, deleted on first read; a lost ticket only
+    // means the hub does not follow.
+    SWITCH_FOLLOW: 'session:switch-follow',
   },
   BUZZ_EVENTS: 'buzz-events',
   GENERATION: {
@@ -3437,12 +3441,16 @@ const REDIS_KEYS_UNPREFIXED = {
     HQ_FILING: 'system:feedback:hq-filing',
   },
   TRAINING_DATA_SCAN: {
-    // Self-heal resubmits per zip — `system:training-data-scan:heal-attempts:${fileId}:${urlHash}`.
+    // Resubmits per zip, from any counted path — `system:training-data-scan:heal-attempts:${fileId}:${urlHash}`.
     HEAL_ATTEMPTS: 'system:training-data-scan:heal-attempts',
     // Definite "can't read the zip" answers per zip — same key shape.
     HEAL_UNREADABLE: 'system:training-data-scan:heal-unreadable',
-    // Self-heal workflows already taken back — `system:training-data-scan:heal-taken-back:${workflowId}`.
+    // Counted resubmit workflows already taken back — `system:training-data-scan:heal-taken-back:${workflowId}`.
     HEAL_TAKEN_BACK: 'system:training-data-scan:heal-taken-back',
+    // Scans whose archive listing failed, per zip — same key shape as HEAL_ATTEMPTS.
+    EXTRACTION_FAILURES: 'system:training-data-scan:extraction-failures',
+    // Workflows already counted there — `system:training-data-scan:extraction-failure-counted:${workflowId}`.
+    EXTRACTION_FAILURE_COUNTED: 'system:training-data-scan:extraction-failure-counted',
   },
   WEBHOOKS: {
     // Delivery ids already handled by the HQ task webhook — `webhooks:hq:processed:${webhookId}`.
@@ -3455,6 +3463,8 @@ const REDIS_KEYS_UNPREFIXED = {
   REMIX_APP: {
     // A choice ask's per-option prices, per run, segment and step, while that ask is open.
     OPTION_PRICES: 'remix-app:option-prices',
+    // One error log per workflow whose run details do not verify, so polling does not repeat it.
+    SEAL_LOGGED: 'remix-app:seal-logged',
     // A fresh random token after every mod write; the registry cache key carries it. Kept longer
     // than a registry cache entry lives, so when it expires no entry of the generation readers fall
     // back to is still alive.

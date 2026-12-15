@@ -17,9 +17,9 @@ import { orderOrnaments } from './tree-farm.utils';
 
 const VISIBLE_TILES = 5;
 
-const LIST_SPACE = '--tree-farm-tray-space';
+export const LIST_SPACE = '--tree-farm-tray-space';
 /** Floored at 120px so a popover squeezed against the screen edge still shows a row of tiles. */
-const fitListToScreen = ({
+export const fitListToScreen = ({
   availableHeight,
   elements,
 }: {
@@ -70,8 +70,14 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
       <div className="flex justify-center">
         <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/35 px-3.5 py-1.5 text-sm text-gray-2">
           <IconCheck size={14} aria-hidden className="text-gray-4" />
-          All hung today · back
-          <b className="text-yellow-3">{formatDate(mine.nextResetAt, 'MMM D, h:mm A')}</b>
+          All recharging
+          {mine.nextReadyAt && (
+            <>
+              {' '}
+              · next back
+              <b className="text-yellow-3">{formatDate(mine.nextReadyAt, 'MMM D, h:mm A')}</b>
+            </>
+          )}
         </span>
       </div>
     );

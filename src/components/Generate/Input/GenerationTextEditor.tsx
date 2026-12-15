@@ -222,7 +222,7 @@ function SnippetsAwareEditor(props: GenerationTextEditorProps) {
  * label by splitting on camelCase boundaries and title-casing the result.
  *   prompt           → "Prompt"
  *   negativePrompt   → "Negative Prompt"
- *   musicDescription → "Music Description"
+ *   lyrics           → "Lyrics"
  *
  * Mirrors the labels the form's `<Controller>`s use for these editors —
  * those labels are hand-written today, but they all follow this rule, so

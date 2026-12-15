@@ -24,8 +24,7 @@
 // prom-client GOTCHA: Next.js can import a module twice (hot reload / route
 // bundling), and prom-client throws if a metric name is registered twice. Every
 // getter below is a get-or-create guard against the DEFAULT global registry
-// (`client.register`) — a second import reuses the existing metric instance,
-// exactly like ~/server/metrics/feed-image-existence-check.metrics.ts.
+// (`client.register`) — a second import reuses the existing metric instance.
 //
 // CARDINALITY BUDGET: `app_block_id` is bounded to APPROVED apps (dozens today;
 // could reach hundreds at true-public GA). Acceptable for prom labels now. At

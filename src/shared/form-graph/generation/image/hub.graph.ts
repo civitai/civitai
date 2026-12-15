@@ -10,7 +10,7 @@ import { fluxKontext } from './flux-kontext.graph';
 import { flux2 } from './flux2.graph';
 import { flux3 } from './flux3.graph';
 import { flux2Klein } from './flux2-klein.graph';
-import { flux3Klein } from './flux3-klein.graph';
+import { FLUX3_KLEIN_MAX_QUANTITY, flux3Klein } from './flux3-klein.graph';
 import { mossImage } from './moss-image.graph';
 import { boogu } from './boogu.graph';
 import { krea2 } from './krea2.graph';
@@ -36,6 +36,10 @@ import { wanImage } from './wan-image.graph';
 import { grokImage } from './grok.graph';
 import { sd } from './sd.graph';
 import { zimage } from './zimage.graph';
+
+const maxQuantityBySurface: Partial<Record<string, number>> = {
+  Flux3Klein: FLUX3_KLEIN_MAX_QUANTITY,
+};
 
 /**
  * The IMAGE hub: base model selection scoped to image output, the image-only
@@ -94,31 +98,36 @@ export const imageHub = defineGraph<RootCtx>()
       ? { ...boolDef(false), scope: familyScope({ surface }) }
       : null
   )
-  .field('quantity', ({ model, effectiveSurface, surface, enhancedCompatibility, _ext }) => {
-    const bogoActive =
-      !!_ext.flags?.enhancedCompatibilitySdcpp &&
-      _ext.workflow === 'txt2img' &&
-      supportsSdcpp(effectiveSurface ?? surface, model?.id) &&
-      enhancedCompatibility !== true;
-    const step = bogoActive ? 2 : 1;
-    // quantity is shared across image families, so a stored value below bogo's
-    // step floor must be corrected, or it fails min(step) and dead-submits.
-    // Scoped to image rather than bare: video keeps its own (see video/hub.graph.ts),
-    // and a scoped read falls back to the bare key, so a bare image value
-    // would leak into video.
-    //
-    // 🔴 FALLS THROUGH to the def's own `correct`. Overriding it outright covered the
-    // floor and silently dropped the CEILING: `max` is the user's own
-    // `limits.maxQuantity`, so a quantity written by a trusted ingestion from a wider
-    // entitlement stayed above it and dead-submitted.
-    const base = quantityDef({ max: _ext.limits.maxQuantity, step });
-    return {
-      ...base,
-      scope: rootScope('image'),
-      correct: (v: number) =>
-        v < step ? { value: step, reason: 'quantity_step_floor' } : base.correct?.(v),
-    };
-  })
+  .field(
+    'quantity',
+    ({ model, baseModel, effectiveSurface, surface, enhancedCompatibility, _ext }) => {
+      const bogoActive =
+        !!_ext.flags?.enhancedCompatibilitySdcpp &&
+        _ext.workflow === 'txt2img' &&
+        supportsSdcpp(effectiveSurface ?? surface, baseModel, model?.id) &&
+        enhancedCompatibility !== true;
+      const step = bogoActive ? 2 : 1;
+      // quantity is shared across image families, so a stored value below bogo's
+      // step floor must be corrected, or it fails min(step) and dead-submits.
+      // Scoped to image rather than bare: video keeps its own (see video/hub.graph.ts),
+      // and a scoped read falls back to the bare key, so a bare image value
+      // would leak into video.
+      //
+      // 🔴 FALLS THROUGH to the def's own `correct`. Overriding it outright covered the
+      // floor and silently dropped the CEILING: `max` is the user's own
+      // `limits.maxQuantity`, so a quantity written by a trusted ingestion from a wider
+      // entitlement stayed above it and dead-submitted.
+      const providerCap = maxQuantityBySurface[effectiveSurface ?? surface];
+      const max = Math.min(_ext.limits.maxQuantity, providerCap ?? Infinity);
+      const base = quantityDef({ max, step });
+      return {
+        ...base,
+        scope: rootScope('image'),
+        correct: (v: number) =>
+          v < step ? { value: step, reason: 'quantity_step_floor' } : base.correct?.(v),
+      };
+    }
+  )
   // interactive model picks reconcile selectors the same way the parse boundary does
   .effect(modelSelectorRules);
 
