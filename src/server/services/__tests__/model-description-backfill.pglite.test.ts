@@ -1,6 +1,8 @@
 import { imageUseTablesSql } from '@civitai/db-queries/test/image-uses';
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 import { Prisma } from '@prisma/client';
+import { readFileSync } from 'fs';
+import path from 'path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -84,6 +86,17 @@ beforeAll(async () => {
   `);
   await h.pg.exec(imageUseTablesSql);
   await applyCsamReportListing((sql) => h.pg.exec(sql));
+  await h.pg.exec(
+    readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../../packages/civitai-db-schema/prisma/migrations/20261209120000_model_ownership/migration.sql'
+      ),
+      'utf8'
+    )
+  );
+  // The reader filter's columns, for the served checks.
+  await h.pg.exec(`ALTER TABLE "Model" ADD COLUMN minor boolean NOT NULL DEFAULT false`);
   pgRead.query = async (sql) => {
     // pgDb's ModelStatus cast has no type here: the column is text.
     const text = sql.text.replace(/::"ModelStatus"/g, '');
@@ -139,6 +152,9 @@ const stats = () => ({
   sharedMapEntries: 0,
   mapOtherOwner: 0,
   unmapped: 0,
+  reownedRows: 0,
+  reownedIssued: 0,
+  refusedOnPreHistoryModels: 0,
   offSiteImages: 0,
   pendingQueued: 0,
   failedRanges: [] as string[],
@@ -159,9 +175,9 @@ const connections = async () =>
        WHERE ic."entityType" = 'Model' AND ic."entityId" = 1 ORDER BY 1`
     )
   ).map((r) => r.url);
-const run = (dryRun: boolean) =>
+const run = (dryRun: boolean, reown = false) =>
   runBackfill(
-    { dryRun, rollback: false, batchSize: 250, concurrency: 1, start: 0, end: undefined },
+    { dryRun, rollback: false, batchSize: 250, concurrency: 1, start: 0, end: undefined, reown },
     map(),
     { on: () => undefined }
   );
@@ -200,7 +216,15 @@ describe('model description backfill', () => {
 
   it('resumes from start: models below it are not touched', async () => {
     await runBackfill(
-      { dryRun: false, rollback: false, batchSize: 250, concurrency: 1, start: 2, end: undefined },
+      {
+        dryRun: false,
+        rollback: false,
+        batchSize: 250,
+        concurrency: 1,
+        start: 2,
+        end: undefined,
+        reown: false,
+      },
       map(),
       { on: () => undefined }
     );
@@ -353,5 +377,253 @@ describe('model description backfill rollback', () => {
     await rollbackModels({ start: 0, end: 10, dryRun: false });
 
     expect(await level()).toBe(1);
+  });
+});
+
+/**
+ * A transferred model's description rows: the previous owner's rows are withheld from readers
+ * (`servedBody` serves only the owner's), so a transfer moves them, and `reown` moves those of a
+ * transfer made before that. A row used anywhere else stays its owner's.
+ */
+describe("a transferred model's description images", () => {
+  const NEW_OWNER = 9;
+  const MODEL = 3;
+  const OWN_ROW = '66666666-6666-4666-8666-666666666666'; // the previous owner's row, only here
+  const SHARED_ROW = '77777777-7777-4777-8777-777777777777'; // the previous owner's, also in an article
+  const PREV_ISSUED = '88888888-8888-4888-8888-888888888888'; // no row, issued to the previous owner
+  const TEXT = [OWN_ROW, SHARED_ROW, PREV_ISSUED].map(img).join('');
+  const model3 = (userId: number) => ({
+    id: MODEL,
+    userId,
+    description: TEXT,
+    sfwDescription: null,
+  });
+
+  beforeEach(async () => {
+    const r = dbMock.dbRead as unknown as Record<string, any>;
+    r.$queryRaw.mockImplementation((async (strings: never, ...values: unknown[]) => {
+      const q = 'strings' in (strings as object) ? strings : Prisma.sql(strings, ...values);
+      return (await h.pg.query((q as Prisma.Sql).text, (q as Prisma.Sql).values as unknown[])).rows;
+    }) as never);
+    issued.set(PREV_ISSUED, OWNER);
+    // ModelOwnership is append-only by trigger, so each test starts from a fresh copy of its rows.
+    await h.pg.exec(`
+      ALTER TABLE "ModelOwnership" DISABLE TRIGGER USER;
+      DELETE FROM "ModelOwnership";
+      ALTER TABLE "ModelOwnership" ENABLE TRIGGER USER;
+      INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel") VALUES
+        (31, '${OWN_ROW}', ${OWNER}, 'Scanned', 1),
+        (32, '${SHARED_ROW}', ${OWNER}, 'Scanned', 1);
+      INSERT INTO "ImageConnection" VALUES (32, 50, 'Article');
+    `);
+  });
+
+  const servedTo = async (ownerId: number) => {
+    const { servedModelDescriptions } = await import(
+      '~/server/services/model-description-images.service'
+    );
+    const [served] = await servedModelDescriptions(
+      [{ id: MODEL, ownerId, field: 'description', text: TEXT }],
+      {
+        browsingLevel: 31,
+        reportListed: { userId: undefined, seesReportListed: false, ownerSeesReportListed: true },
+      },
+      { ignoreRawFlag: true }
+    );
+    return [OWN_ROW, SHARED_ROW, PREV_ISSUED].filter((key) => served!.includes(key));
+  };
+  const owners = async () =>
+    Object.fromEntries(
+      (
+        await sql<{ url: string; userId: number }>(`SELECT url, "userId" FROM "Image" ORDER BY url`)
+      ).map((r) => [r.url, r.userId])
+    );
+  const linked = async () =>
+    (
+      await sql<{ url: string }>(
+        `SELECT i.url FROM "ImageConnection" ic JOIN "Image" i ON i.id = ic."imageId"
+         WHERE ic."entityType" = 'Model' AND ic."entityId" = ${MODEL} ORDER BY 1`
+      )
+    ).map((r) => r.url);
+
+  describe('on a transfer', () => {
+    beforeEach(async () => {
+      // Linked while the previous owner held it; ModelSfw and the article share count too.
+      await h.pg.exec(`
+        INSERT INTO "Model" (id, "userId", "nsfwLevel", description) VALUES (${MODEL}, ${OWNER}, 1, '${TEXT}');
+        INSERT INTO "Image" (id, url, "userId", ingestion, "nsfwLevel", "postId") VALUES
+          (33, 'in-a-post', ${OWNER}, 'Scanned', 1, 70);
+        INSERT INTO "ImageConnection" VALUES
+          (31, ${MODEL}, 'Model'), (31, ${MODEL}, 'ModelSfw'), (32, ${MODEL}, 'Model'), (33, ${MODEL}, 'Model');
+      `);
+    });
+
+    it('moves the rows used only by the description, not one shared or in a post', async () => {
+      const { descriptionImagesMovingWith } = await import(
+        '~/server/services/model-description-images.service'
+      );
+      expect(await descriptionImagesMovingWith([MODEL])).toEqual([31]);
+    });
+
+    // A row the previous owner is held to account for stays theirs; the clean row 31 still moves.
+    it.each([
+      [
+        'blocked',
+        `INSERT INTO "Image" (id, url, "userId", ingestion) VALUES (941, 'held', ${OWNER}, 'Blocked')`,
+      ],
+      [
+        'awaiting review',
+        `INSERT INTO "Image" (id, url, "userId", ingestion, "needsReview") VALUES (941, 'held', ${OWNER}, 'Scanned', 'minor')`,
+      ],
+      [
+        'on a CSAM report',
+        `INSERT INTO "Image" (id, url, "userId", ingestion) VALUES (941, 'held', ${OWNER}, 'Scanned');
+         INSERT INTO "CsamReport" (images) VALUES ('[{"id": 941}]')`,
+      ],
+    ])('leaves a description row that is %s with the previous owner', async (_, insert) => {
+      const { descriptionImagesMovingWith } = await import(
+        '~/server/services/model-description-images.service'
+      );
+      await h.pg.exec(`${insert}; INSERT INTO "ImageConnection" VALUES (941, ${MODEL}, 'Model');`);
+      expect(await descriptionImagesMovingWith([MODEL])).toEqual([31]);
+    });
+
+    describe('with its post images', () => {
+      const transfer = { modelIds: [MODEL], postIds: [70], sourceUserIds: [OWNER] };
+      const moveImages = async (imageIds: number[]) => {
+        const { moveOwnerStatements } = await import('~/server/services/content-owner');
+        const { imagesMovingWithSql } = await import('~/server/services/model-transfer-images');
+        const { dbWrite } = await import('~/server/db/client');
+        const [, images] = moveOwnerStatements(dbWrite, {
+          postIds: [],
+          imageIds,
+          userId: NEW_OWNER,
+          imagesWhere: imagesMovingWithSql(transfer),
+        });
+        await images;
+      };
+
+      it('moves a clean post image and leaves a blocked one with the previous owner', async () => {
+        const { imagesMovingWith } = await import('~/server/services/model-transfer-images');
+        await h.pg.exec(
+          `INSERT INTO "Image" (id, url, "userId", ingestion, "postId") VALUES (942, 'held-in-post', ${OWNER}, 'Blocked', 70)`
+        );
+        const ids = await imagesMovingWith(transfer);
+        expect(ids.sort()).toEqual([31, 33]);
+
+        await moveImages(ids);
+        expect(await owners()).toMatchObject({
+          'in-a-post': NEW_OWNER,
+          'held-in-post': OWNER,
+          [OWN_ROW]: NEW_OWNER,
+          [SHARED_ROW]: OWNER,
+        });
+      });
+
+      it('keeps a row held after the read, in the owner write', async () => {
+        const { imagesMovingWith } = await import('~/server/services/model-transfer-images');
+        const ids = await imagesMovingWith(transfer);
+        expect(ids.sort()).toEqual([31, 33]);
+        await h.pg.exec(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id IN (31, 33)`);
+
+        await moveImages(ids);
+        expect(await owners()).toMatchObject({ 'in-a-post': OWNER, [OWN_ROW]: OWNER });
+      });
+    });
+
+    it('serves a reader the moved row after the owner write, and not before (control)', async () => {
+      const { descriptionImagesMovingWith } = await import(
+        '~/server/services/model-description-images.service'
+      );
+      const ids = await descriptionImagesMovingWith([MODEL]);
+      await h.pg.exec(`UPDATE "Model" SET "userId" = ${NEW_OWNER} WHERE id = ${MODEL}`);
+      expect(await servedTo(NEW_OWNER)).toEqual([]);
+
+      await h.pg.query(`UPDATE "Image" SET "userId" = $1 WHERE id = ANY($2::int[])`, [
+        NEW_OWNER,
+        ids,
+      ]);
+      expect(await servedTo(NEW_OWNER)).toEqual([OWN_ROW]);
+    });
+  });
+
+  describe('by the backfill', () => {
+    /**
+     * Created by OWNER and transferred to NEW_OWNER on record; or, `preHistory`, held by NEW_OWNER
+     * since the baseline, so a transfer before it is not on record.
+     */
+    async function transferred({ preHistory = false } = {}) {
+      await h.pg.exec(`
+        INSERT INTO "Model" (id, "userId", "nsfwLevel", description) VALUES (${MODEL}, ${NEW_OWNER}, 1, '${TEXT}');
+        INSERT INTO "ModelOwnership" ("modelId", "userId", reason) VALUES
+          ${
+            preHistory
+              ? `(${MODEL}, ${NEW_OWNER}, 'baseline')`
+              : `(${MODEL}, ${OWNER}, 'create'), (${MODEL}, ${NEW_OWNER}, 'transfer')`
+          };
+      `);
+    }
+    const backfill = (opts: { dryRun: boolean; reown: boolean }) => {
+      const s = stats();
+      return backfillModels([model3(NEW_OWNER)], { ...opts, map: new Map(), stats: s }).then(
+        () => s
+      );
+    };
+
+    it('refuses them without reown (control)', async () => {
+      await transferred();
+      const s = await backfill({ dryRun: false, reown: false });
+      expect(s).toMatchObject({ refusedOtherOwner: 2, refusedIssuedToOthers: 1, reownedRows: 0 });
+      expect(await linked()).toEqual([]);
+      expect(await servedTo(NEW_OWNER)).toEqual([]);
+    });
+
+    it("gives the previous owner's rows to the owner and serves them; the shared row stays", async () => {
+      await transferred();
+      const dry = await backfill({ dryRun: true, reown: true });
+      expect(await linked()).toEqual([]);
+      const s = await backfill({ dryRun: false, reown: true });
+
+      const expected = {
+        reownedRows: 1,
+        reownedIssued: 1,
+        refusedOtherOwner: 1,
+        refusedIssuedToOthers: 0,
+        refusedOnPreHistoryModels: 0,
+        connectionsCreated: 2,
+      };
+      expect(s).toMatchObject(expected);
+      expect(dry).toMatchObject(expected);
+      expect(await owners()).toEqual({
+        [OWN_ROW]: NEW_OWNER,
+        [PREV_ISSUED]: NEW_OWNER,
+        [SHARED_ROW]: OWNER,
+      });
+      expect(await linked()).toEqual([OWN_ROW, PREV_ISSUED].sort());
+      // PREV_ISSUED's new row is Pending, so not yet served.
+      expect(await servedTo(NEW_OWNER)).toEqual([OWN_ROW]);
+    });
+
+    it('leaves a model whose record starts at the baseline refused, and counts it', async () => {
+      await transferred({ preHistory: true });
+      const s = await backfill({ dryRun: false, reown: true });
+      expect(s).toMatchObject({
+        reownedRows: 0,
+        reownedIssued: 0,
+        refusedOtherOwner: 2,
+        refusedIssuedToOthers: 1,
+        refusedOnPreHistoryModels: 3,
+      });
+      expect(await owners()).toEqual({ [OWN_ROW]: OWNER, [SHARED_ROW]: OWNER });
+    });
+
+    it('a rollback gives the row back', async () => {
+      await transferred();
+      await backfill({ dryRun: false, reown: true });
+      const result = await rollbackModels({ start: MODEL, end: MODEL, dryRun: false });
+      expect(result).toMatchObject({ reowned: 1, rowsGivenBack: 1 });
+      expect((await owners())[OWN_ROW]).toBe(OWNER);
+      expect(await linked()).toEqual([]);
+    });
   });
 });

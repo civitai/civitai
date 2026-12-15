@@ -16,6 +16,14 @@ type ScopedKey struct {
 	// from the primary because the caller asked for it (ResolveOptions.Uncacheable). Its subject is
 	// `oauth` when it has a clientId and its type may be `Access`: never isFullScopeUserKey.
 	Uncacheable bool
+	// OAuthClient marks an Uncacheable key whose row has a clientId: getSessionFromBearerToken gives it
+	// the `oauth` subject, so the app's enforceTokenScope writes the external-OAuth scope-usage audit row
+	// for every call it admits (src/server/services/oauth/enforce-token-scope.ts), which this service
+	// does not write. False for every other key.
+	OAuthClient bool
+	// ClientID is the OAuth client's id when OAuthClient is set (the `oauth` subject's id, the audit
+	// row's `oauth_client_id`); "" otherwise.
+	ClientID string
 }
 
 // scopedKeyError is the `bearer-scoped-key` hand-back carrying the key it decided. Unwrap is the

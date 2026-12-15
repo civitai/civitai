@@ -12,10 +12,11 @@ import {
   verifyOrigin,
 } from '~/server/services/blocks/recipe-runs.origin-sig';
 import { getCommentExcludedUserIds } from '~/server/services/comment-exclusions.service';
-import { fpRowState } from '~/server/services/feature-pages/comment-state';
+import { isFpRowShown } from '~/server/services/feature-pages/comment-state';
 import { createSingleFlight, fetchThroughCache } from '~/server/utils/cache-helpers';
 import {
   FEATURE_PAGES_TEXT_MAX_LENGTH,
+  featurePageCommentIdOfConnectorUrn,
   featurePageLiveCursorRegex,
 } from '~/shared/constants/feature-pages.constants';
 
@@ -36,9 +37,7 @@ export const CONN_VIEWS = {
   list: 'urn:conn.data.civitai.com:views/feature-comments.list',
   count: 'urn:conn.data.civitai.com:views/feature-comments.count',
 } as const;
-const COMMENT_URN = /^urn:conn\.data\.civitai\.com:comments\/(\d{1,10})$/;
 const COUNT_URN = /^urn:conn\.data\.civitai\.com:comment-counts\/[0-9a-f]{24}$/;
-const INT4_MAX = 2_147_483_647;
 
 const TIMEOUT_MS = 3_000;
 // 50 comments of 4000 chars at up to 4 bytes each is ~800 KB before JSON escaping and the JWS.
@@ -244,9 +243,8 @@ async function fetchLivePage(config: ConnConfig, input: ListInput) {
   const misshaped = new Map<number, string>();
   for (const entity of entities) {
     await verifyConnEntity(entity, config.keys, CONN_SCHEMAS.comment, now);
-    const id = Number(COMMENT_URN.exec(entity.urn)?.[1]);
-    if (!Number.isInteger(id) || id < 1 || id > INT4_MAX)
-      throw new FpLiveReadError('refused', 'comment_urn');
+    const id = featurePageCommentIdOfConnectorUrn(entity.urn);
+    if (id === undefined) throw new FpLiveReadError('refused', 'comment_urn');
     const body = commentBody.safeParse(entity.body);
     if (body.success && body.data.subject !== input.subject)
       throw new FpLiveReadError('refused', 'subject');
@@ -261,9 +259,9 @@ async function fetchLivePage(config: ConnConfig, input: ListInput) {
 type LivePage = Awaited<ReturnType<typeof fetchLivePage>>;
 
 /**
- * The page's comments civitai's own state shows anyone, in answer order: visible and by an author in
- * standing (the mirror withholds the rest), with each one's author and the thread's topic for a
- * viewer's exclusions. A comment whose mirror row is missing is dropped. Read from the primary, once
+ * The page's comments civitai's own state shows anyone, in answer order: visible by the site's rules
+ * and by an author in standing, with each one's author and the thread's topic for a viewer's
+ * exclusions. A comment civitai has no row for is dropped. Read from the primary, once
  * per page per TTL: a refresh during replica lag would cache a comment hidden since for another TTL.
  */
 async function moderate(page: LivePage) {
@@ -274,7 +272,7 @@ async function moderate(page: LivePage) {
   page.ids.forEach((id, i) => {
     const row = byId.get(id);
     if (page.misshaped.has(id)) return;
-    if (!row || fpRowState(row) !== 'visible' || !row.authorInStanding) return;
+    if (!row || !isFpRowShown(row)) return;
     entities.push(page.entities[i]);
     authors.push(row.userId);
   });

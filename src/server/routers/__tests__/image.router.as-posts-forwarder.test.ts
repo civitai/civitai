@@ -93,9 +93,18 @@ function goError(status: number, code: string, headers: Record<string, string> =
   };
 }
 
+type Cache = { browserTTL: number; edgeTTL: number };
+let lastCache: Cache | undefined;
+
 /** A caller of the procedure; `req` is what the context carries (an SSR request has no query). */
-function call(input: object, req: object = { headers: { host: 'civitai.example' }, query: {} }) {
+function call(
+  input: object,
+  req: object = { headers: { host: 'civitai.example' }, query: {} },
+  canViewNsfw = true,
+  domain = 'green'
+) {
   const ctx = {
+    domain,
     user: undefined,
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
@@ -103,10 +112,11 @@ function call(input: object, req: object = { headers: { host: 'civitai.example' 
     req,
     res: { setHeader: () => undefined },
     cache: { browserTTL: 60, edgeTTL: 60, staleWhileRevalidate: 30, canCache: true, skip: false },
-    features: { imageIndexFeed: false, canViewNsfw: true, datapacketRead: false },
+    features: { imageIndexFeed: false, canViewNsfw, datapacketRead: false },
     track: {},
     ip: '127.0.0.1',
   };
+  lastCache = ctx.cache;
   return imageRouter.createCaller(ctx as never).getImagesAsPostsInfinite(input as never);
 }
 
@@ -148,6 +158,28 @@ describe('image.getImagesAsPostsInfinite through the forwarder', () => {
       'Most Reactions',
       'Newest',
     ]);
+  });
+
+  it('forwards Newest and Oldest as Most Reactions where mature content is not viewable', async () => {
+    go.answer = goResult(PAGE);
+    const req = { headers: { host: 'civitai.example' }, query: {} };
+    await call({ ...INPUT, sort: 'Newest', browsingLevel: 31 }, req, false);
+    await call({ ...INPUT, sort: 'Oldest' }, req, false);
+    expect(go.seen.map((seen) => (seen.input as { json: { sort: string } }).json.sort)).toEqual([
+      'Most Reactions',
+      'Most Reactions',
+    ]);
+  });
+
+  it('does not edge-cache a withheld sort on a mature host, whose answer turns on the region', async () => {
+    go.answer = goResult(PAGE);
+    const req = { headers: { host: 'civitai.example' }, query: {} };
+    await call({ ...INPUT, sort: 'Oldest' }, req, false, 'blue');
+    expect(lastCache).toMatchObject({ edgeTTL: 0, browserTTL: 0 });
+    await call({ ...INPUT, sort: 'Most Reactions' }, req, false, 'blue');
+    expect(lastCache).toMatchObject({ edgeTTL: 60, browserTTL: 60 });
+    await call({ ...INPUT, sort: 'Oldest' }, req, false, 'green');
+    expect(lastCache).toMatchObject({ edgeTTL: 60, browserTTL: 60 });
   });
 
   it("throws the Go service's hand-back-off 503 as SERVICE_UNAVAILABLE, never NOT_FOUND", async () => {

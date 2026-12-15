@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { cachedFactory, defineGraph } from 'form-graph';
 import { MAX_RANDOM_SEED } from '~/shared/constants/generation.constants';
 import { clampCorrect, boolDef, enumDef, imagesDef, seedDef, textDef } from '../defs';
-import { familyScope, type FamilyExt } from '../shared';
+import { familyScope, nonBlank, type FamilyExt } from '../shared';
 
 /**
  * Tripo (via Fal). `version` is a control, clamped by workflow. H3.1 takes
@@ -102,8 +102,7 @@ export const tripo = defineGraph<FamilyExt>({ scope: familyScope })
     if (!_ext.workflow.startsWith('txt')) return null;
     return {
       ...textDef('prompt', TRIPO_MAX_PROMPT_LENGTH),
-      refine: (output: z.ZodString) =>
-        output.refine((v) => v.trim().length > 0, { message: 'Prompt is required' }),
+      refine: nonBlank('Prompt is required'),
       meta: {
         required: true,
         targetKey: 'prompt',

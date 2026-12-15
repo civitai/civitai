@@ -27,17 +27,36 @@ export const FLUX3_KEYFRAMES_WORKFLOW = 'img2vid:keyframes';
 export const FLUX3_KEYFRAMES_LIMIT = 10;
 export const FLUX3_VIDEO_FPS = 24;
 
-export type Flux3VideoVersion = 'v3' | 'max';
+const FLUX31_REFERENCES_LIMIT = 8;
+
+export type Flux3VideoVersion = 'v3' | 'max' | 'v31';
 
 export const flux3VideoVersionOf = versionModeOf<Flux3VideoVersion>(
-  { v3: flux3VideoVersionIds['v3.0'], max: flux3VideoVersionIds['v3.0-max'] },
+  {
+    v3: flux3VideoVersionIds['v3.0'],
+    max: flux3VideoVersionIds['v3.0-max'],
+    v31: flux3VideoVersionIds['v3.1'],
+  },
   'v3'
 );
 
-const flux3VideoVersionOptions = [
-  { label: 'v3.0', value: flux3VideoVersionIds['v3.0'] },
-  { label: 'v3.0 Max', value: flux3VideoVersionIds['v3.0-max'] },
-];
+const V3_OPTION = { label: 'v3.0', value: flux3VideoVersionIds['v3.0'] };
+const MAX_OPTION = { label: 'v3.0 Max', value: flux3VideoVersionIds['v3.0-max'] };
+const V31_OPTION = { label: 'v3.1', value: flux3VideoVersionIds['v3.1'] };
+
+/**
+ * Enforced, not just a filter: the locked picker swaps any version outside the list for
+ * `defaultModelId`, or for the ecosystem default when that one is gated, which the handler refuses.
+ */
+function flux3VideoVersionsFor(workflow: string) {
+  if (workflow === FLUX3_KEYFRAMES_WORKFLOW)
+    return { options: [MAX_OPTION], defaultModelId: MAX_OPTION.value };
+  if (workflow === 'img2vid:ref2vid')
+    return { options: [V31_OPTION], defaultModelId: V31_OPTION.value };
+  if (workflow === 'img2vid:first-last')
+    return { options: [V3_OPTION, MAX_OPTION], defaultModelId: V3_OPTION.value };
+  return { options: [V3_OPTION, MAX_OPTION, V31_OPTION], defaultModelId: V3_OPTION.value };
+}
 
 const flux3VideoAspectRatioList: GenerationAspectRatio[] = [
   '21:9',
@@ -53,6 +72,12 @@ const flux3VideoResolutions = [
   { label: '1080p', value: '1080p' },
 ] as const;
 
+const flux31Resolutions = [
+  ...flux3VideoResolutions,
+  { label: '1440p', value: '1440p' },
+  { label: '2160p', value: '2160p' },
+] as const;
+
 const flux3MaxReasoningLevels = [
   { label: 'Low', value: 'low' },
   { label: 'High', value: 'high' },
@@ -60,7 +85,7 @@ const flux3MaxReasoningLevels = [
 
 const AR = defFamily((resolution: string) =>
   aspectRatioDef({
-    options: getAspectRatioOptions(resolution as '720p' | '1080p', flux3VideoAspectRatioList),
+    options: getAspectRatioOptions(resolution, flux3VideoAspectRatioList),
     default: '16:9',
   })
 );
@@ -152,41 +177,50 @@ const max = defineGraph<Flux3VideoExt>()
   .field('seed', SEED)
   .use(promptOnlyTextBlock);
 
+const v31 = defineGraph<Flux3VideoExt>()
+  .field(
+    'images',
+    workflowScoped(({ _ext }) => {
+      if (_ext.workflow === 'img2vid:ref2vid')
+        return imagesDef({ max: FLUX31_REFERENCES_LIMIT, warnOnMissingAiMetadata: true });
+      if (_ext.workflow === 'img2vid')
+        return imagesDef({
+          slots: [{ label: 'First Frame', required: true }],
+          warnOnMissingAiMetadata: true,
+        });
+      return null;
+    })
+  )
+  .field('resolution', {
+    ...enumDef({ options: flux31Resolutions, default: '720p' }),
+    scope: 'v31',
+  })
+  .field('aspectRatio', ({ resolution, _ext }) =>
+    _ext.workflow === 'txt2vid' || _ext.workflow === 'img2vid:ref2vid'
+      ? AR(resolution ?? '720p')
+      : null
+  )
+  .field('duration', sliderDef({ min: 5, max: 20, default: 5 }))
+  .field('turbo', boolDef(false))
+  .use(promptOnlyTextBlock);
+
 /** Stamps the picked key into state as `flux3VideoVersion` (the handler narrows on it). */
 const versions = branch(
   'flux3VideoVersion',
   (ext: Flux3VideoExt): Flux3VideoVersion => flux3VideoVersionOf(ext.model),
-  { v3, max }
+  { v3, max, v31 }
 );
 
 export const flux3Video = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) => {
-    const base = checkpointDef({
+    const { options, defaultModelId } = flux3VideoVersionsFor(_ext.workflow);
+    return checkpointDef({
       ecosystem: _ext.ecosystem,
       workflow: _ext.workflow,
       ext: _ext,
-      versions: { options: flux3VideoVersionOptions },
-      defaultModelId: flux3VideoVersionIds['v3.0'],
+      versions: { options },
+      defaultModelId,
     });
-    return {
-      ...base,
-      correct: (value: ResourceData | undefined) => {
-        // Keyframes exist only on Max, so the workflow wins over the picked version.
-        if (
-          _ext.workflow === FLUX3_KEYFRAMES_WORKFLOW &&
-          value?.id !== flux3VideoVersionIds['v3.0-max']
-        ) {
-          return {
-            value: {
-              id: flux3VideoVersionIds['v3.0-max'],
-              model: { type: 'Checkpoint' },
-            } as ResourceData,
-            reason: 'keyframes_require_max',
-          };
-        }
-        return base.correct?.(value);
-      },
-    };
   })
   .use(versions);
 

@@ -3,7 +3,7 @@
 // routes. The shell reaches them with a relative fetch; the web component reaches them through its
 // host's `studioServer` hook.
 import type { StudioBackend, SubmittedBatch, TrainingRunPayload } from '$lib/backend';
-import type { DatasetRatingCount } from '$lib/dataset-rating';
+import type { DatasetRatingCount, SubmitRating } from '$lib/dataset-rating';
 import type { EpochArchive } from '$lib/orchestrator-core';
 import { FILES_PROCESSING_CODE, FilesProcessingError } from '$lib/files-processing';
 import { MatureRepriceError } from '$lib/mature-charge';
@@ -84,8 +84,8 @@ export function studioServerCalls(
   };
 
   return {
-    submitTraining: async (runs: TrainingRunPayload[]) => {
-      const res = await server('/api/train', postJson({ runs }));
+    submitTraining: async (runs: TrainingRunPayload[], rating?: SubmitRating) => {
+      const res = await server('/api/train', postJson({ runs, rating }));
       if (!res.ok)
         throw await startFailure(
           res,

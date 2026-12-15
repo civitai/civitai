@@ -18,6 +18,18 @@ const challengeTagID = 676575
 // officialUserID is constants.system.officialUserId (src/server/common/constants.ts).
 const officialUserID = 12042163
 
+// treeFarmEndsAt is TREE_FARM_2026_ENDS_AT (src/shared/constants/treefarm2026.constants.ts).
+var treeFarmEndsAt = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// feedFollowList mirrors src/server/events/tree-farm/followed-feed.ts: CivitaiOfficial is left out of
+// the follow list the feed is asked with until the event ends.
+func feedFollowList(follows []int, now time.Time) []int {
+	if follows == nil || !now.Before(treeFarmEndsAt) {
+		return follows
+	}
+	return slices.DeleteFunc(slices.Clone(follows), func(id int) bool { return id == officialUserID })
+}
+
 // ImagesQuery is one getAllImages call for the supported subset, after the handler and the blocked-
 // browsing-tags enforcement have shaped it.
 type ImagesQuery struct {

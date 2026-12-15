@@ -257,9 +257,12 @@ export function RenderRichText({
   return (
     <CivitaiEmbedProvider
       // A new article must not inherit the last one's results as "loaded".
-      key={`${embedIds.modelIds}|${embedIds.imageIds}`}
+      key={`${embedIds.modelIds}|${embedIds.imageIds}|${embedIds.modelVersions.map(
+        (v) => v.versionId
+      )}`}
       modelIds={embedIds.modelIds}
       imageIds={embedIds.imageIds}
+      modelVersions={embedIds.modelVersions}
     >
       {body}
     </CivitaiEmbedProvider>

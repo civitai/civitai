@@ -203,7 +203,7 @@ export const getHomeBlocksByIdHandler = async ({
     // Sibling writers of `ctx.cache` from inside a resolver are INCONSISTENT about this,
     // so do not take any single one as the convention: `system.router.getBenignPhrases`
     // and `model.controller.getModelsPagedSimpleHandler` both guard, while
-    // `model.controller.getModelsInfiniteHandler` does not.
+    // `model.controller.getModelsFeed` does not.
     if (
       homeBlock &&
       (homeBlock.type === HomeBlockType.Announcement ||

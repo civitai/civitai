@@ -6,11 +6,7 @@ import type { ShellRouteName } from '~/server/shell/shell-mode';
 import { shellRouteByName } from '~/server/shell/shell-mode';
 import { SHELL_EDGE_HEADERS, SHELL_RENDER_HEADER } from '~/shared/constants/shell.constants';
 import { appendSetCookie } from '~/server/utils/set-cookie';
-import {
-  hasCanonicalShellPath,
-  isCanonicalShellPath,
-  SHELL_CANONICAL_ROUTES,
-} from '~/server/shell/shell-canonical';
+import { hasCanonicalShellPath, isCanonicalShellPath } from '~/server/shell/shell-canonical';
 
 /**
  * What a static shell response carries, and the route cookie that opts a viewer into it.
@@ -57,15 +53,12 @@ export function applyShellPrivateHeaders(res: ServerResponse) {
 
 /**
  * Whether a shell of `route` served at `url` may be stored at the edge: only on a route with a
- * canonical path, and — where that route keys the cache on the colour scheme — only when served AT
- * the canonical path, whose URL carries the scheme (checked by `shellRefusal`). At the page URL the
- * key could not tell the schemes apart.
+ * canonical path, and only when served AT that canonical path, whose URL carries the colour scheme
+ * (`colorSchemeParam`, checked by `shellRefusal`). At the page URL the key could not tell the
+ * schemes apart.
  */
 export function shellEdgeCacheable(route: ShellRouteName, url: string | undefined) {
-  if (!hasCanonicalShellPath(route)) return false;
-  return (
-    SHELL_CANONICAL_ROUTES[route].colorSchemeParam === null || isCanonicalShellPath(route, url)
-  );
+  return hasCanonicalShellPath(route) && isCanonicalShellPath(route, url);
 }
 
 /** The edge-cache directive on a bounce: never stored, whatever an edge rule for the path says. */

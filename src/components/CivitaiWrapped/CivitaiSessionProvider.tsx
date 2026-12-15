@@ -61,6 +61,7 @@ export function CivitaiSessionProvider({
   const settingsAutoplayGifs = settings?.autoplayGifs;
   const settingsShowEventCosmetics = settings?.showEventCosmetics;
   const settingsEventPointPops = settings?.eventPointPops;
+  const settingsPreferredBaseModels = settings?.preferredBaseModels;
 
   const sessionUser = useMemo(() => {
     if (!user) {
@@ -115,6 +116,7 @@ export function CivitaiSessionProvider({
           : showEventCosmetics ?? true,
         eventPointPops:
           (settings ? settingsEventPointPops : eventPointPops) ?? DEFAULT_EVENT_POINT_POPS,
+        preferredBaseModels: settingsPreferredBaseModels ?? noPreferredBaseModels,
       },
     };
     if (!allowMatureContent)
@@ -137,6 +139,7 @@ export function CivitaiSessionProvider({
     settingsAutoplayGifs,
     settingsShowEventCosmetics,
     settingsEventPointPops,
+    settingsPreferredBaseModels,
     settings,
     verifiedBot,
   ]);
@@ -187,7 +190,12 @@ type BrowsingSettings = {
   autoplayGifs: boolean;
   showEventCosmetics: boolean;
   eventPointPops: EventPointPops;
+  preferredBaseModels: string[];
 };
+
+// One shared instance, so a rebuilt session merges the same array and `preferredBaseModels`
+// subscribers don't re-render for a new empty list.
+const noPreferredBaseModels: string[] = [];
 
 const CivitaiSessionContext = createContext<AuthedUser | UnauthedUser | null>(null);
 
@@ -207,6 +215,7 @@ const publicContentSettings: BrowsingSettings = {
   autoplayGifs: true,
   showEventCosmetics: true,
   eventPointPops: DEFAULT_EVENT_POINT_POPS,
+  preferredBaseModels: noPreferredBaseModels,
 };
 
 const signedOutUser: UnauthedUser = { type: 'unauthed', settings: publicContentSettings };

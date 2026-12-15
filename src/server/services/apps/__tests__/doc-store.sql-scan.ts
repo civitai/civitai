@@ -26,6 +26,7 @@
 /** The appdata tables the store names: every statement's table is one of these. */
 export const APPDATA_TABLES = [
   'doc',
+  'doc_closed',
   'doc_index',
   'doc_mark',
   'doc_tomb',

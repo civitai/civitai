@@ -90,6 +90,22 @@ func TestDescriptionReaderFilter(t *testing.T) {
 	}
 }
 
+// A linked row a previous owner still holds is withheld; the same row once a transfer has moved it
+// to the model's owner is served.
+func TestDescriptionPreviousOwnersRow(t *testing.T) {
+	text := `<img src="` + cdn(keptKey) + `" />`
+	previous := descImageRow(1, keptKey, "Scanned")
+	previous["userId"] = int64(descOwner + 1)
+	d, _ := descDepsRows(false, previous)
+	if got := served(t, d, descItem(text), allLevels); got != "" {
+		t.Fatalf("previous owner's row served: %q", got)
+	}
+	d, _ = descDepsRows(false, descImageRow(1, keptKey, "Scanned"))
+	if got := served(t, d, descItem(text), allLevels); got != text {
+		t.Fatalf("moved row: served %q, want %q", got, text)
+	}
+}
+
 func TestDescriptionRawFlag(t *testing.T) {
 	text := `<img src="` + cdn(pendingKey) + `" />`
 	d, n := descDeps(true)

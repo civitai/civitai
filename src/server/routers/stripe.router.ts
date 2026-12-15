@@ -1,6 +1,7 @@
 import {
   createCustomerHandler,
   createSubscriptionSessionHandler,
+  previewSubscriptionChangeHandler,
   createManageSubscriptionSessionHandler,
   createDonateSessionHandler,
   getBuzzPackagesHandler,
@@ -17,6 +18,8 @@ import {
 } from '~/server/trpc';
 import * as Schema from '../schema/stripe.schema';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { rateLimit } from '~/server/middleware.trpc';
+import { usageLimits } from '~/shared/constants/usage-limits';
 
 export const stripeRouter = router({
   createCustomer: protectedProcedure
@@ -28,6 +31,12 @@ export const stripeRouter = router({
     .meta({ requiredScope: TokenScope.Full })
     .input(Schema.createSubscribeSessionSchema)
     .mutation(createSubscriptionSessionHandler),
+  previewSubscriptionChange: protectedProcedure
+    .use(refuseImpersonatedMoney)
+    .meta({ requiredScope: TokenScope.Full })
+    .input(Schema.previewSubscriptionChangeSchema)
+    .use(rateLimit(usageLimits('account.plan-change-previews')))
+    .query(previewSubscriptionChangeHandler),
   createManageSubscriptionSession: protectedProcedure
     .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full })

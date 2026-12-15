@@ -312,7 +312,11 @@ describe('blocks.unlockOutput — the seam', () => {
     // CONTROL for the not-released counter: a released output counts nothing.
     expect(await chargedNotReleased('ok')).toBe(before);
     expect(result.outcome).toBe('unlocked');
-    expect(result.snapshot.outputs?.[1]).toEqual({ url: 'https://cdn/r1.png', nsfwLevel: 'r' });
+    expect(result.snapshot.outputs?.[1]).toEqual({
+      url: 'https://cdn/r1.png',
+      nsfwLevel: 'r',
+      kind: 'image',
+    });
     expect(result.charged).toEqual({ unlockBuzz: UNLOCK_PRICE });
     // The orchestrator's yellow swap is the only charge.
     expect(orchestratorWrites()).toBe(1);

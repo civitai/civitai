@@ -334,13 +334,16 @@ export const useQueryModels = (
     }
   );
   // v5 keeps the last good pages after a failed refetch, so the error only needs surfacing.
+  // Keyed on presence, not identity: every retried page fails with a new error object, and the
+  // streak should toast once.
+  const hasError = !!error;
   useEffect(() => {
-    if (!error) return;
+    if (!hasError) return;
     showErrorNotification({
       title: 'Failed to fetch data',
       error: new Error(getQueryErrorMessage(error)),
     });
-  }, [error]);
+  }, [hasError]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const { items, loadingPreferences } = useModelFeedItems(data?.pages, _filters, {
     isRefetching: rest.isRefetching,

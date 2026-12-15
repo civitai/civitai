@@ -188,7 +188,7 @@ beforeAll(async () => {
       "publishedAt" timestamp DEFAULT now() - interval '1 day', "nsfwLevel" integer NOT NULL DEFAULT 1,
       "availability" "Availability" NOT NULL DEFAULT 'Public',
       "metadata" jsonb NOT NULL DEFAULT '{}', "modelVersionId" integer, "model3dId" integer,
-      "collectionId" integer
+      "collectionId" integer, "tosViolation" boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "Image" (
       "id" integer PRIMARY KEY, "postId" integer, "userId" integer NOT NULL DEFAULT ${UPLOADER},

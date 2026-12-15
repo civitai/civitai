@@ -174,8 +174,8 @@ export interface SubmitOptions {
   /** Set when the v2 rating decides dataset maturity for this user: an image with a stored v2 rating is
    *  counted by it, every other image by its upload rating, as before. */
   datasetRating?: DatasetRating;
-  /** Told how each dataset maturity count was made, for the run's log line. */
-  onMatureCount?: (count: MatureCount) => void;
+  /** Told how each dataset maturity count was made, with the AIRs it counted, for the run's log line. */
+  onMatureCount?: (count: MatureCount, airs: string[]) => void;
   /** Whether this user may train with Kohya (the `KOHYA_FLAG_KEY` gate). Anything but true refuses a
    *  Kohya run before any orchestrator call, and a Kohya continuation once its source run is read. */
   kohyaAllowed?: boolean;
@@ -759,7 +759,7 @@ async function rateRuns(
       counts.set(
         key,
         countMatureBlobs(client, airs, opts.datasetRating).then((r) => {
-          opts.onMatureCount?.(r);
+          opts.onMatureCount?.(r, airs);
           return r;
         })
       );
@@ -981,7 +981,7 @@ function sourceMatureCount(
   workflowId: string,
   airs: string[],
   rating?: DatasetRating,
-  onMatureCount?: (count: MatureCount) => void
+  onMatureCount?: (count: MatureCount, airs: string[]) => void
 ): Promise<{ mature: number; failed: number }> {
   const now = Date.now();
   const key = rating ? `${workflowId}\nv2:${rating.matureLevel}` : workflowId;
@@ -989,7 +989,7 @@ function sourceMatureCount(
   if (hit && now - hit.at < PROBE_TTL_MS) return hit.count;
   if (probeCache.size >= PROBE_CACHE_MAX) probeCache.delete(probeCache.keys().next().value!);
   const count = countMatureBlobs(client, airs, rating).then((counted) => {
-    onMatureCount?.(counted);
+    onMatureCount?.(counted, airs);
     const { mature, failed, unratedKeys } = counted;
     if ((failed > 0 || unratedKeys.length > 0) && probeCache.get(key)?.count === count)
       probeCache.delete(key);

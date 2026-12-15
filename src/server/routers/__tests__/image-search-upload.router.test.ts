@@ -100,9 +100,9 @@ describe('imageSearchUpload', () => {
     expect(h.status).not.toHaveBeenCalled();
   });
 
-  it("passes the moderator's session and view", async () => {
+  it("reads the moderator's own upload", async () => {
     await status(MOD);
-    expect(h.status).toHaveBeenCalledWith({ userId: 8, uploadId: UPLOAD, isModerator: true });
+    expect(h.status).toHaveBeenCalledWith({ userId: 8, uploadId: UPLOAD });
   });
 
   it("refuses an API key, a moderator's included", async () => {
@@ -128,7 +128,7 @@ describe('imageSearchUpload', () => {
   it('searches as the session user with the moderator view', async () => {
     await search(MOD);
     expect(h.anchor.mock.calls.map(([args]) => args)).toEqual([
-      { userId: 8, uploadId: UPLOAD, url: BLOB, isModerator: true },
+      { userId: 8, uploadId: UPLOAD, url: BLOB },
     ]);
     expect(h.search).toHaveBeenCalledWith(expect.objectContaining({ uploadAnchor: ANCHOR }));
   });

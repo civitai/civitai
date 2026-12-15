@@ -1,16 +1,16 @@
 import '@mantine/core/styles.layer.css';
+import '~/styles/globals.css';
 import Router from 'next/router';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
-import type { SongSpotlightItem } from '~/server/schema/landing-spotlight.schema';
 import type * as Trpc from '~/utils/trpc';
+import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 
 const genreTags = vi.hoisted(() => ({ Pop: 11, Synthwave: 29 }));
 const landing = vi.hoisted(() => ({
   rising: [] as number[],
-  spotlight: [] as SongSpotlightItem[],
   imageReads: [] as { ids?: number[]; tags?: number[] }[],
   searchInputs: [] as { query: string; sort: string; tagIds?: number[] }[],
   searchIds: [] as number[],
@@ -23,6 +23,8 @@ const landing = vi.hoisted(() => ({
   settingsPending: false,
   risingQueried: false,
   spotlightQueried: false,
+  /** The cards `landingSpotlight.getCards` answers. */
+  cards: [] as SpotlightCardItem[],
 }));
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
@@ -40,12 +42,6 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       useQuery: () => {
         landing.risingQueried = true;
         return { data: landing.rising };
-      },
-    },
-    getSpotlightSongs: {
-      useQuery: () => {
-        landing.spotlightQueried = true;
-        return { data: landing.spotlight };
       },
     },
     searchSongs: {
@@ -72,9 +68,23 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
           : { data: { musicLanding: { hidden: landing.hidden } }, isSuccess: true },
     },
   };
+  const landingSpotlight = {
+    getCards: {
+      useQuery: () => {
+        landing.spotlightQueried = true;
+        return { data: landing.cards };
+      },
+    },
+  };
   const trpc = new Proxy(stubbed, {
     get: (target, key) =>
-      key === 'image' ? image : key === 'user' ? user : Reflect.get(target, key),
+      key === 'image'
+        ? image
+        : key === 'user'
+        ? user
+        : key === 'landingSpotlight'
+        ? landingSpotlight
+        : Reflect.get(target, key),
   });
   return { ...actual, trpc };
 });
@@ -85,11 +95,13 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
     filterType,
     listItem,
     songListName,
+    emptyState,
   }: {
     filters: { types?: string[]; tags?: number[]; period?: string; baseModels?: string[] };
     filterType?: string;
     listItem?: unknown;
     songListName?: string;
+    emptyState?: React.ReactNode;
   }) => (
     <div
       data-testid="feed"
@@ -100,7 +112,9 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
       data-tags={filters.tags?.join(',') ?? ''}
       data-view={listItem ? 'list' : 'card'}
       data-list-name={songListName}
-    />
+    >
+      <div data-testid="feed-empty">{emptyState}</div>
+    </div>
   ),
 }));
 // The landing sections' songs, read by id through the image feed.
@@ -147,7 +161,10 @@ vi.mock('~/components/Filters/useSortAvailability', () => ({
 import { MusicFeedPage } from '~/components/Music/MusicFeedPage';
 import { RecentlyPlayedTracking } from '~/components/Music/RecentlyPlayedTracking';
 import { FiltersProvider, getInitialLocalStorageValues } from '~/providers/FiltersProvider';
+import { useGenerationGraphStore } from '~/store/generation-graph.store';
+import { useGenerationPanelStore } from '~/store/generation-panel.store';
 import { useMusicPlayerStore } from '~/store/music-player.store';
+import { Context, createContentSettingsStore } from '~/providers/BrowserSettingsProvider';
 import { SEARCH_POLICY_MESSAGE } from '~/shared/constants/search-refusal.constants';
 
 const render = () =>
@@ -162,7 +179,6 @@ const lastReplace = () => vi.mocked(Router.replace).mock.calls.at(-1)?.[0] as { 
 
 beforeEach(() => {
   landing.rising = [];
-  landing.spotlight = [];
   landing.imageReads = [];
   landing.searchInputs = [];
   landing.searchIds = [];
@@ -174,6 +190,7 @@ beforeEach(() => {
   landing.settingsPending = false;
   landing.risingQueried = false;
   landing.spotlightQueried = false;
+  landing.cards = [];
   useMusicPlayerStore.setState({ recentlyPlayed: [], recordsRecentlyPlayed: true });
   localStorage.clear();
   Router.query = {};
@@ -187,6 +204,22 @@ afterEach(() => {
 });
 
 describe('the /music page', () => {
+  // /models width: the model card columns, with the song columns fitted into them.
+  test('at desktop width, lays out as wide as /models, with Recently played on the song columns', async () => {
+    await page.viewport(1440, 900);
+    useMusicPlayerStore.setState({ recentlyPlayed: [4, 5] });
+    await render();
+    await expect.element(page.getByRole('heading', { name: 'Recently played' })).toBeVisible();
+    const width = () =>
+      page
+        .getByText('Song 4')
+        .element()
+        .closest<HTMLElement>('[style*="width"]')
+        ?.getBoundingClientRect().width;
+    // Four 320px model columns and gaps (1328) hold six song columns of 208.
+    await expect.poll(width).toBe(208);
+  });
+
   // /music keeps its own saved filters ("music-filters"), apart from /images ("image-filters").
   test('reads its own saved filters, never those saved on /images', async () => {
     localStorage.setItem(
@@ -207,9 +240,12 @@ describe('the /music page', () => {
     expect(getInitialLocalStorageValues({ isRed: false }).music.types).toEqual(['audio']);
   });
 
-  test('shows the title, the genre chips and the audio feed named "All music"', async () => {
+  test('names the page for screen readers only, then the genre chips and the audio feed named "All music"', async () => {
     await render();
-    await expect.element(page.getByRole('heading', { name: 'Music', level: 1 })).toBeVisible();
+    const heading = page.getByRole('heading', { name: 'Music', level: 1 });
+    await expect.element(heading).toBeInTheDocument();
+    // Named for screen readers, drawn as nothing.
+    expect(heading.element().getBoundingClientRect().height).toBeLessThanOrEqual(1);
     await expect.element(chip('Pop')).toBeInTheDocument();
     await expect.element(page.getByRole('heading', { name: 'All music' })).toBeVisible();
     await expect.element(page.getByTestId('feed')).toHaveAttribute('data-types', 'audio');
@@ -252,6 +288,81 @@ describe('the landing sections', () => {
     await expect.element(page.getByRole('heading', { name: 'Rising this week' })).toBeVisible();
     expect(landing.imageReads.find((read) => read.ids?.includes(7))?.tags).toBeUndefined();
     await expect.element(page.getByTestId('feed')).toHaveAttribute('data-tags', '29');
+  });
+});
+
+describe('the Featured hero', () => {
+  const card: SpotlightCardItem = {
+    id: 3,
+    title: 'Music is live',
+    color: 'indigo',
+    hook: 'Make a song in the generator',
+    href: '/music',
+    buttons: [{ label: 'Make a song', href: '/generate' }],
+    badges: [{ label: 'Beta', color: 'orange' }],
+    songId: null,
+    cover: {
+      id: 9,
+      url: 'cover',
+      type: 'image',
+      width: 512,
+      height: 512,
+      hash: null,
+      metadata: null,
+    },
+  };
+
+  // The card covers read the viewer's content settings, which the app provides above the page.
+  const settings = createContentSettingsStore({ autoplayGifs: false } as Parameters<
+    typeof createContentSettingsStore
+  >[0]);
+  const renderWithSettings = () =>
+    renderWithProviders(
+      <Context.Provider value={settings}>
+        <FiltersProvider>
+          <MusicFeedPage />
+        </FiltersProvider>
+      </Context.Provider>
+    );
+
+  test('with a live card, shows the card', async () => {
+    landing.cards = [card];
+    await renderWithSettings();
+    await expect.element(page.getByRole('heading', { name: 'Music is live' })).toBeVisible();
+    await expect.element(page.getByText('Beta')).toBeVisible();
+    await expect
+      .element(page.getByRole('link', { name: 'Make a song' }))
+      .toHaveAttribute('href', '/generate');
+  });
+
+  test('a card that names a song plays it from a button on its cover', async () => {
+    landing.cards = [{ ...card, songId: 11 }];
+    await renderWithSettings();
+    await page.getByRole('button', { name: 'Play Music is live' }).click();
+    // Which list it queues is not checked: this file stubs ImagesProvider, which the list reads.
+    await expect.poll(() => useMusicPlayerStore.getState().current?.id).toBe(11);
+  });
+
+  test('a card with no song shows no play button', async () => {
+    landing.cards = [card];
+    await renderWithSettings();
+    await expect.element(page.getByRole('heading', { name: 'Music is live' })).toBeVisible();
+    expect(page.getByRole('button', { name: /^Play / }).elements()).toHaveLength(0);
+  });
+
+  test('a card whose song does not load shows no play button', async () => {
+    landing.cards = [{ ...card, songId: 11 }];
+    landing.hydrationFails = true;
+    await renderWithSettings();
+    await expect.element(page.getByRole('heading', { name: 'Music is live' })).toBeVisible();
+    expect(page.getByRole('button', { name: 'Play Music is live' }).elements()).toHaveLength(0);
+  });
+
+  test('with no live card, shows no hero', async () => {
+    await render();
+    await expect.element(page.getByRole('heading', { name: 'All music' })).toBeVisible();
+    expect(landing.spotlightQueried).toBe(true);
+    expect(document.querySelector('[data-testid="spotlight-hero"]')).toBeNull();
   });
 });
 
@@ -335,6 +446,39 @@ describe('the genre chips', () => {
     await expect.element(chip('Synthwave')).toHaveAttribute('data-active', 'true');
     await expect.element(page.getByTestId('feed')).toHaveAttribute('data-list-name', 'Synthwave');
     await expect.element(page.getByTestId('feed')).toHaveAttribute('data-tags', '29');
+  });
+
+  test('an empty genre asks for a song in it and opens the music generator', async () => {
+    Router.query = { tags: '29' };
+    await render();
+    const empty = page.getByTestId('feed-empty');
+    await expect
+      .element(
+        empty.getByText(
+          'Be the first to make one. A song shows up here once its genre is Synthwave.'
+        )
+      )
+      .toBeVisible();
+    await expect.element(empty.getByText('No Synthwave songs in this period')).toBeVisible();
+    await empty.getByRole('button', { name: 'Generate music' }).click();
+    expect(useGenerationPanelStore.getState().opened).toBe(true);
+    expect(useGenerationGraphStore.getState().data).toMatchObject({
+      params: { workflow: 'txt2music' },
+    });
+  });
+
+  test('over all time, an empty genre says it has no songs yet', async () => {
+    Router.query = { tags: '29' };
+    localStorage.setItem('music-filters', JSON.stringify({ period: 'AllTime' }));
+    await render();
+    await expect
+      .element(page.getByTestId('feed-empty').getByText('No Synthwave songs yet'))
+      .toBeVisible();
+  });
+
+  test("All music keeps the feed's own empty state", async () => {
+    await render();
+    await expect.element(page.getByTestId('feed-empty')).toBeEmptyDOMElement();
   });
 
   test('a ?tags= link that is not a genre lights no chip and can still be cleared', async () => {

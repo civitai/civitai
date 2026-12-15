@@ -316,7 +316,7 @@ export const usageLimitDefs = [
     kind: 'abuse',
     label: 'Training dataset images rated per minute',
     window: rolling(60),
-    base: 60,
+    base: 180,
   },
   {
     id: 'dataset-rating.daily',

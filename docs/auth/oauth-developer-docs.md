@@ -73,7 +73,9 @@ Parameters:
   - `login` — not supported yet for a user who is already signed in: you get `error=login_required`
     (OIDC Core §3.1.2.1). A signed-out user signs in as usual
   - `consent` — show the consent screen even if the user approved your app before
-  - `select_account` — open the account picker, so the user can choose which Civitai account to use
+  - `select_account` — let the user choose which Civitai account to use. The consent screen's account
+    picker is shown even when the user approved your app before, and the code is issued for the account
+    the user picked
 
 The user will see a consent screen listing the requested permissions. If they approve, they'll be redirected to your `redirect_uri` with an authorization code.
 
@@ -478,9 +480,11 @@ Some Civitai actions are **only available to session-authenticated users**, rega
 - Creator-program bank/extract/withdraw (`creator-program.*`)
 - Direct user-to-club buzz transfers (`buzz.depositClubFunds`)
 
-API-key and connected-app management (`apiKey.add`, `apiKey.setBuzzLimit`, `apiKey.delete`, `oauthConsent.setBuzzLimit`, `oauthConsent.revokeApp`) accepts a browser session or a full-scope personal API key. OAuth access tokens (at any scope), System keys and reduced-scope keys get `403 FORBIDDEN`.
+API-key management (`apiKey.add`, `apiKey.setBuzzLimit`, `apiKey.delete`) accepts a browser session only: personal API keys (at any scope, Full Access included), OAuth access tokens (at any scope) and System keys get `403 FORBIDDEN`. Connected-app management (`oauthConsent.setBuzzLimit`, `oauthConsent.revokeApp`) is the same: a browser session only.
 
-Moderator procedures, pages gated to moderators and the moderator REST endpoints called with a user credential follow the same rule: a browser session or a full-scope personal API key, whatever scope the procedure declares. The App Blocks CLI routes `/api/v1/blocks/{submit-version,dev-token,submissions,withdraw}` are the exception: they accept an OAuth token carrying the opt-in `AppBlocksSubmit` scope.
+Moderator procedures, pages gated to moderators and the moderator REST endpoints called with a user credential follow the same rule: a browser session or a full-scope personal API key, whatever scope the procedure declares. The App Blocks CLI route `/api/v1/blocks/dev-token` is the exception: it accepts an OAuth token carrying the opt-in `AppBlocksSubmit` scope.
+
+App Blocks author actions (requesting App Blocks access, submitting, withdrawing or publishing app versions, editing app listings and manifests, managing collaborators, minting app repo credentials, and the rest of the author surface, `/api/v1/blocks/{submit-version,submissions,withdraw}` included) accept only a browser session or the `civitai login` token: an OAuth access token issued to the first-party `civitai-cli` client and carrying `AppBlocksSubmit`. Personal API keys, at any scope (Full Access included), System keys and every other OAuth client's token get `403 FORBIDDEN`; run `civitai login` instead.
 
 Buzz-spending operations that flow through the orchestrator (image generation, training, scanning, recommenders) **are** available to tokens — that's the entire point of the OAuth/API key surface. The orchestrator enforces buzz spend on its side using each token's per-subject budget.
 
@@ -514,6 +518,8 @@ Hitting `/api/v1/me` with a Bearer token returns the user's identity plus token-
 - For OAuth-issued tokens, `id` is the `clientId` — stable across access-token refresh rotations, so spend tracking persists when the access token rotates.
 
 `buzzLimit` is `null` (or omitted) when the user has not configured a limit on this token. Otherwise it's an array of budgets that cap how much buzz this token may spend in the orchestrator.
+
+For an OAuth access token whose app has no Buzz limit set, Civitai can apply a default daily limit: the user's plan limit for apps (one sliding one-day budget). Where it applies, `buzzLimit` returns that default rather than `null`. This is being rolled out gradually, so an app that needs a predictable limit should ask the user to set one. A user can set a lower limit for an app in Connected apps; a block's daily budget above the plan limit is stored as the plan limit.
 
 ## Buzz spend limits — `BuzzBudget[]`
 

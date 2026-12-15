@@ -67,6 +67,10 @@ export function BrowserSettingsProvider({ children }: { children: React.ReactNod
         void queryUtils.generation.getGenerationData.invalidate();
         void queryUtils.generation.getResourceDataByIds.invalidate();
         void queryUtils.generation.resolveImageMeta.invalidate();
+        
+        // Names the models it mentions at the session's level (`modelFaceReader`), which its
+        // input doesn't carry. Invalidated, so the open list keeps its items while it refetches.
+        void queryUtils.notification.getAllByUser.invalidate();
       }
 
       // Patch every confirmed field into the getSettings React Query cache so
@@ -87,6 +91,8 @@ export function BrowserSettingsProvider({ children }: { children: React.ReactNod
         changedSettings.showEventCosmetics = variables.showEventCosmetics;
       if (variables.eventPointPops !== undefined)
         changedSettings.eventPointPops = variables.eventPointPops;
+      if (variables.preferredBaseModels !== undefined)
+        changedSettings.preferredBaseModels = variables.preferredBaseModels;
 
       if (Object.keys(changedSettings).length === 0) return;
 
@@ -210,6 +216,7 @@ type StoreState = {
   autoplayGifs: boolean;
   showEventCosmetics: boolean;
   eventPointPops: EventPointPops;
+  preferredBaseModels: string[];
   domain: ColorDomain;
 };
 

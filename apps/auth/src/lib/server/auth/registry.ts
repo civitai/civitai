@@ -26,6 +26,10 @@ const noop: SessionRegistry = {
   async isRevoked() {
     return false;
   },
+  // Without the registry nothing records an impersonation's end, so every impersonated credential counts as cut.
+  async isImpersonationCut() {
+    return true;
+  },
 };
 
 // Built lazily on FIRST USE (a request), never at module-load — so `vite build` (which evaluates
@@ -68,4 +72,5 @@ export const sessions: SessionRegistry = {
   invalidateAll: () => registry().invalidateAll(),
   markForRefresh: (tokenId) => registry().markForRefresh(tokenId),
   isRevoked: (claims) => registry().isRevoked(claims),
+  isImpersonationCut: (input) => registry().isImpersonationCut(input),
 };

@@ -1,4 +1,6 @@
 import { getLockedVersionIds } from '~/server/services/weights-lock.service';
+import { moveOwnerStatements } from '~/server/services/content-owner';
+import { imagesMovingWith, imagesMovingWithSql } from '~/server/services/model-transfer-images';
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
 import {
   MINOR_FLAG_SNAPSHOT_KEY,
@@ -827,15 +829,15 @@ export const getModelsRaw = async ({
     } catch (err) {
       // Widened from `instanceof MeiliCallTimeoutError` to isTransientMeiliError
       // (same fix as /api/v1/models' resolveModelSearchIds + #2972's user
-      // search). getModelsRaw is the search path behind model.getAll (the tRPC
-      // getModelsInfiniteHandler); its timeout-wrapper only caught civitai's own
+      // search). getModelsRaw is the search path behind the models feed read
+      // (getModelsFeed); its timeout-wrapper only caught civitai's own
       // MeiliCallTimeoutError. A Meilisearch brownout ALSO throws the SDK's own
       // transient types (MeiliSearchCommunicationError 408/429/5xx,
       // MeiliSearchApiError gateway 502/503/504, network ECONNRESET, …), which
-      // fell through `throw err` → getModelsInfiniteHandler's throwDbError
+      // fell through `throw err` → getModelsFeed's throwDbError
       // wrapped them as TRPCError INTERNAL_SERVER_ERROR → a 500 (invisible in
       // Axiom). Converting them to SERVICE_UNAVAILABLE here surfaces a transient
-      // brownout as a retryable 503 through getModelsInfiniteHandler's
+      // brownout as a retryable 503 through getModelsFeed's
       // `if (error instanceof TRPCError) throw error` (which re-throws it
       // unchanged). Non-transient errors (malformed filter / auth / real app
       // bug) are NOT matched and still surface as their real status.
@@ -1168,8 +1170,11 @@ export const getModelsRaw = async ({
 
   if (allowDerivatives !== undefined)
     AND.push(Prisma.sql`m."allowDerivatives" = ${allowDerivatives}`);
+  // Same rule as allowsDifferentLicenseOnMerges: the term means nothing while merges are off.
   if (allowDifferentLicense !== undefined)
-    AND.push(Prisma.sql`m."allowDifferentLicense" = ${allowDifferentLicense}`);
+    AND.push(
+      Prisma.sql`(m."allowDifferentLicense" AND m."allowDerivatives") = ${allowDifferentLicense}`
+    );
   if (allowNoCredit !== undefined) AND.push(Prisma.sql`m."allowNoCredit" = ${allowNoCredit}`);
 
   if (!!ids?.length) AND.push(Prisma.sql`mm."modelId" IN (${Prisma.join(ids, ',')})`);
@@ -1898,7 +1903,10 @@ export const getModels = async <TSelect extends Prisma.ModelSelect>({
     AND.push({ allowCommercialUse: { hasSome: allowCommercialUse } });
   }
   if (allowDerivatives !== undefined) AND.push({ allowDerivatives });
-  if (allowDifferentLicense !== undefined) AND.push({ allowDifferentLicense });
+  if (allowDifferentLicense !== undefined) {
+    const differentOnMerges = { allowDifferentLicense: true, allowDerivatives: true };
+    AND.push(allowDifferentLicense ? differentOnMerges : { NOT: differentOnMerges });
+  }
   if (allowNoCredit !== undefined) AND.push({ allowNoCredit });
 
   if (query) {
@@ -9573,14 +9581,8 @@ export async function transferModelOwnership({
     AND p."userId" = ANY(${sourceUserIds}::int[])
   `;
   const affectedPostIds = affectedPosts.map((p) => p.id);
-  const affectedImages = affectedPostIds.length
-    ? await dbWrite.$queryRaw<{ id: number }[]>`
-        SELECT id FROM "Image"
-        WHERE "postId" = ANY(${affectedPostIds}::int[])
-        AND "userId" = ANY(${sourceUserIds}::int[])
-      `
-    : [];
-  const affectedImageIds = affectedImages.map((i) => i.id);
+  const transferImages = { modelIds, postIds: affectedPostIds, sourceUserIds };
+  const affectedImageIds = await imagesMovingWith(transferImages);
 
   // A model becomes official by arriving at the official account — which is how every mirrored
   // model gets there, since `model.upsert` makes the caller the owner and the transfer follows.
@@ -9643,16 +9645,12 @@ export async function transferModelOwnership({
       where: { modelId: { in: modelIds } },
       data: { userId: targetUserId },
     }),
-    dbWrite.$executeRaw`
-      UPDATE "Post"
-      SET "userId" = ${targetUserId}
-      WHERE id = ANY(${affectedPostIds}::int[])
-    `,
-    dbWrite.$executeRaw`
-      UPDATE "Image"
-      SET "userId" = ${targetUserId}
-      WHERE id = ANY(${affectedImageIds}::int[])
-    `,
+    ...moveOwnerStatements(dbWrite, {
+      postIds: affectedPostIds,
+      imageIds: affectedImageIds,
+      userId: targetUserId,
+      imagesWhere: imagesMovingWithSql(transferImages),
+    }),
     // DELETED, not moved: ownerId records who spent an allowance, so moving it charges the recipient
     // for a pricing they never made. Leaving it is worse — the key is the entity alone, so the row is
     // both unreleasable (owner mismatch) and un-insertable, letting the recipient re-price that version
@@ -9789,9 +9787,11 @@ export async function transferModelOwnership({
 }
 
 // ── Personalised Hot lead ────────────────────────────────────────────────────────────────────
-// Page 1 of a signed-in viewer's default Hot feed leads with up to PERSONAL_LEAD_K models they have a
-// stake in that have something new. The controller feeds these ids through the official-pin path, so
-// every feed filter still applies to them.
+// Up to PERSONAL_LEAD_K models a signed-in viewer has a stake in that have something new. Page 1 of
+// the default Hot feed (model.getAll) leads with them; that procedure's Node implementation is
+// deleted and the Go feed service computes its lead (apps/feed-go DESIGN.md §15.2.3; page 1 behind
+// its FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 switch). The Node caller of getPersonalLeadModelIds is
+// the models landing For-You shelf (model-landing.service.ts, behind `modelsLanding`).
 
 const PERSONAL_LEAD_K = 6;
 const PERSONAL_LEAD_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
@@ -9944,11 +9944,13 @@ let candidatesL1: { data: PersonalLeadCandidate[]; at: number } | undefined;
 
 /**
  * Rebuild the global candidate list (`packed:caches:personal-hot-lead-candidates`, `{ data, cachedAt }`
- * for an hour) under its 60 s refresh lock. Two callers write it the same way: the background refresh a
- * stale read starts (`getPersonalLeadCandidates`), and the `model-feed-cache-writers` job, which keeps
- * it fresh for the Go feed service without a Node read. A lock held elsewhere is `lock_held` and writes
- * nothing; a lock command that failed is `lock_failed` and writes nothing; a write the cluster refused
- * is `write_failed`. The background refresh ignores the outcome.
+ * for an hour) under its 60 s refresh lock: every model with a version new in the last 14 days,
+ * hottest first, at most 5000. Two callers write it the same way: the background refresh a stale
+ * Node read starts (`getPersonalLeadCandidates`, from the landing For-You shelf), and the
+ * `model-feed-cache-writers` job, which keeps it fresh for the Go feed service (which only reads it,
+ * and hands a page back on an entry older than 5 minutes) without a Node read. A lock held elsewhere
+ * is `lock_held` and writes nothing; a lock command that failed is `lock_failed` and writes nothing; a
+ * write the cluster refused is `write_failed`. The background refresh ignores the outcome.
  */
 export async function refreshPersonalLeadCandidates(): Promise<
   'wrote' | 'lock_held' | 'lock_failed' | 'write_failed'

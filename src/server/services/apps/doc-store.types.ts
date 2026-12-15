@@ -265,6 +265,8 @@ export type DocStoreErrorCode =
   /** A document body does not match its collection's declared `schema` (`doc-store-schema.ts`). */
   | 'schema_violation'
   | 'not_found'
+  /** A moderator deleted the shared document under this key; told to its author only (409). */
+  | 'moderator_removed'
   | 'collection_not_declared'
   | 'version_conflict'
   | 'index_building'

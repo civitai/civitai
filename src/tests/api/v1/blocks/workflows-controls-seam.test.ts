@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as BuzzPackage from '@civitai/buzz';
+import type * as BlockWorkflowsService from '~/server/services/blocks/block-workflows.service';
 
 /**
  * 🔴 THE SEAM TEST. The four `/api/v1/blocks/workflows/*` routes and the four
@@ -767,6 +768,88 @@ describe('the budget and cap ladder reaches the wire as a PRICED 200, not an err
     expect(out.json.snapshot.status).not.toBe('failed');
     // whatIf THEN the real submit — two calls, and the second carries no `whatif`.
     expect(mockOrchSubmitWorkflow).toHaveBeenCalledTimes(2);
+  });
+
+  // A publish without asking from a REST-submitting app rests on this record alone.
+  it('a REST submit records its workflow under the page load, found from that load only', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    mockVerifyBlockToken.mockResolvedValue(
+      validClaims({ buzzBudget: 5000, iat: now - 60, exp: now + 840, mountId: 'mount_page_1' })
+    );
+    mockOrchSubmitWorkflow
+      .mockResolvedValueOnce({
+        id: 'whatif',
+        status: 'pending',
+        cost: { total: QUOTED, base: QUOTED },
+        steps: [],
+        tags: [APP_TAG],
+      })
+      .mockResolvedValueOnce({
+        id: OWN_ID,
+        status: 'pending',
+        cost: { total: QUOTED },
+        steps: [],
+        tags: [APP_TAG],
+        createdAt: new Date().toISOString(),
+      });
+    const { upsertBlockWorkflowOnSubmit } = await import(
+      '~/server/services/blocks/block-workflows.service'
+    );
+    const actual = await vi.importActual<typeof BlockWorkflowsService>(
+      '~/server/services/blocks/block-workflows.service'
+    );
+    vi.mocked(upsertBlockWorkflowOnSubmit).mockImplementationOnce(
+      actual.upsertBlockWorkflowOnSubmit
+    );
+
+    // A fake Redis set per key, behind the real store.
+    const sets = new Map<string, Set<string>>();
+    const prevMulti = redisMock.redis.multi.getMockImplementation();
+    const prevIsMember = redisMock.redis.smIsMember.getMockImplementation();
+    redisMock.redis.multi.mockImplementation((() => {
+      const ops: Array<() => unknown> = [];
+      const chain = {
+        sAdd: (k: string, v: string) => {
+          ops.push(() => (sets.get(k) ?? sets.set(k, new Set()).get(k)!).add(v));
+          return chain;
+        },
+        expire: () => chain,
+        exec: async () => ops.map((op) => op()),
+      };
+      return chain;
+    }) as never);
+    redisMock.redis.smIsMember.mockImplementation((async (k: string, ids: string[]) =>
+      ids.map((id) => sets.get(k)?.has(id) ?? false)) as never);
+    try {
+      const out = await call(
+        submitHandler,
+        { body: TXT2IMG_BODY, idempotencyKey: IDEMPOTENCY_KEY },
+        '/api/v1/blocks/workflows/submit'
+      );
+      expect(out.status).toBe(200);
+
+      const { allSubmittedOnMount } = await import(
+        '~/server/services/blocks/standing-mount-workflows'
+      );
+      const owner = { userId: VIEWER, appBlockId: validClaims().appBlockId as string };
+      // Written off the response path, so wait for it. A re-minted token of the same load (new
+      // jti) finds it; another load does not.
+      await vi.waitFor(async () =>
+        expect(
+          await allSubmittedOnMount(
+            { jti: 'jti_reminted', mountId: 'mount_page_1' },
+            [OWN_ID],
+            owner
+          )
+        ).toBe(true)
+      );
+      expect(
+        await allSubmittedOnMount({ jti: 'jti_other', mountId: 'mount_page_2' }, [OWN_ID], owner)
+      ).toBe(false);
+    } finally {
+      redisMock.redis.multi.mockImplementation(prevMulti ?? ((() => undefined) as never));
+      redisMock.redis.smIsMember.mockImplementation(prevIsMember ?? ((async () => []) as never));
+    }
   });
 });
 

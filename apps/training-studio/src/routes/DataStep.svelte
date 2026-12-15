@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { RATING_PAUSED_NOTE } from '$lib/dataset-rating';
   import { onMount } from 'svelte';
   import { buzzMode } from '$lib/buzz-mode.svelte';
   import { priceSplit } from '$lib/buzz-balance.svelte';
@@ -1722,8 +1723,7 @@
           </div>
           {#if ratingV2 && ratingPaused && notRatedTotal > 0}
             <p class="mt-2 text-xs text-dark-2">
-              Rating is paused for now, so images not rated yet are counted from their upload rating. You can still
-              train.
+              {RATING_PAUSED_NOTE}
             </p>
           {/if}
           {#if tagGroups.length > 0 || tagFilter}

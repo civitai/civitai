@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { TRPCError } from '@trpc/server';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
@@ -83,6 +84,8 @@ const row = async (id: number) =>
     )
   ).rows[0];
 
+// Before the service imports: the OpenRouter client connects at load, so its requests reach `fetch`.
+envMock.set({ OPENROUTER_API_KEY: 'test-key' });
 const { assertMayLoosenImages, withheldImageIds } = await import(
   '~/server/services/moderator-withheld.service'
 );
@@ -515,6 +518,27 @@ describe('challenge.playgroundReviewImage', () => {
   it('sends a clean image to the judge', async () => {
     await notForbidden(playgroundReviewImage({ imageId: CLEAN, csamReview: false } as never));
     expect(judge).toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ order: ['wafer/us'], allowFallbacks: false, dataCollection: 'deny' as const }],
+    [undefined],
+  ])('sends an OpenRouter model with the provider pin it was given: %o', async (provider) => {
+    judge.mockImplementation(async () => new Response('{}', { status: 400 }));
+    await playgroundReviewImage({
+      imageId: CLEAN,
+      theme: 't',
+      aiModel: 'deepseek/deepseek-v4.1-flash-1017',
+      provider,
+      csamReview: false,
+    }).catch(() => undefined);
+    const [req, init] = judge.mock.calls[0] as unknown as [Request | string, RequestInit?];
+    const body = JSON.parse(req instanceof Request ? await req.text() : String(init?.body));
+    expect(body.provider).toEqual(
+      provider
+        ? { order: ['wafer/us'], allow_fallbacks: false, data_collection: 'deny' }
+        : { allow_fallbacks: true }
+    );
   });
 });
 

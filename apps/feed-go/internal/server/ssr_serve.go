@@ -150,7 +150,7 @@ var errUserCreatorSSROff = fallback.New("user-creator-ssr-off")
 // ssrComputeUserCreator answers a page's `user.getCreator` prefetch: the shadow-shaped body rebuilt
 // into the tRPC request (syntheticTRPCRequest) and computed by computeUserCreatorFor in SSR mode, in a
 // serve slot under the request budget. Off (UserCreatorServeSSR), the `user-creator-ssr-off` hand-back
-// before anything is read or a slot taken.
+// once the body is parsed, before the request is rebuilt, any store is read or a slot taken.
 func (s *Server) ssrComputeUserCreator(ctx context.Context, req ShadowRequest) (*computed, error) {
 	if !s.UserCreatorServeSSR {
 		return nil, errUserCreatorSSROff

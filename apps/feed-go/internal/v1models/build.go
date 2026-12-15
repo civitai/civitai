@@ -235,6 +235,33 @@ type Config struct {
 	// modelFeedTagNames reads it (a present `tagname` replaces `tag`; ListPorts.Tagname) instead of
 	// falling back (`v1-models-tagname`); a shadow sample always reads it.
 	ServeTagname bool
+	// ServePrice is FEED_GO_V1_MODELS_SERVE_PRICE: a list request with `priceMin` / `priceMax` is
+	// computed with getModelsRaw's price range clause (ListPorts.Price, priceParam) instead of falling
+	// back (`v1-models-priceMin` / `v1-models-priceMax`); a shadow sample always reads them.
+	ServePrice bool
+	// ServeDownloadable is FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE: a list request with `downloadable` is
+	// computed with getModelsRaw's Download Available clause (ListPorts.Downloadable) instead of falling
+	// back (`v1-models-downloadable`); a shadow sample always reads it.
+	ServeDownloadable bool
+	// ServeBaseModelsEmpty is FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY: a lone empty `baseModels` is
+	// read as no base model filter (ListPorts.BaseModelsEmpty) instead of falling back
+	// (`v1-models-query` with a text query, `v1-models-base-models-empty` without); a shadow sample
+	// always reads it so.
+	ServeBaseModelsEmpty bool
+	// ServeFollowedSignedOut is FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT: `followed` from a caller
+	// with no user is answered as the handler's signed-out search (ListPorts.FollowedSignedOut) instead
+	// of falling back (`v1-models-followed`); a shadow sample always reads it.
+	ServeFollowedSignedOut bool
+	// ServeFromPlatform is FEED_GO_V1_MODELS_SERVE_FROM_PLATFORM: a list request with `fromPlatform` is
+	// computed with getModelsRaw's trainingStatus clause (ListPorts.FromPlatform) instead of falling back
+	// (`v1-models-fromPlatform`); a shadow sample always reads it.
+	ServeFromPlatform bool
+	// ServeDescriptionOwner is FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER: a signed-in viewer's list page
+	// holding one of the viewer's own models whose description may name media is answered with the
+	// owner view of the description (servedBody for its owner: every medium but those withheld from
+	// the author; ownerDescription) instead of handed back (`v1-models-description-owner`). A
+	// description whose owner view this service does not decide exactly is still handed back.
+	ServeDescriptionOwner bool
 	// ServeIDsNumber is FEED_GO_V1_MODELS_SERVE_IDS_NUMBER: an `ids` part Number() reads as an integer
 	// within int4 in a spelling other than plain digits is that id (ListPorts.IDsNumber) instead of the
 	// `v1-models-ids-number` fallback, on a public request and a shadow sample alike.
@@ -262,6 +289,8 @@ func (c Config) listPorts() ListPorts {
 	p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = c.ServeAllowCommercialUse, c.ServePaidAccess, c.ServeSupportsGeneration
 	p.Filters, p.Availability, p.User = c.ServeFilters, c.ServeAvailability, c.ServeUser
 	p.Tagname = c.ServeTagname
+	p.Price, p.Downloadable = c.ServePrice, c.ServeDownloadable
+	p.BaseModelsEmpty, p.FollowedSignedOut, p.FromPlatform = c.ServeBaseModelsEmpty, c.ServeFollowedSignedOut, c.ServeFromPlatform
 	return p
 }
 

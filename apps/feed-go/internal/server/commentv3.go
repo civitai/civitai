@@ -51,7 +51,8 @@ func (s *Server) ServeCommentSectionHTTP(w http.ResponseWriter, r *http.Request)
 // computeCommentSection answers a `commentv3.getSection` request (getCommentSectionHandler), or
 // returns a fallback.
 //
-// Served: an image or a model section, for a signed-in session that is not a moderator, an API key's
+// Served: an image or a model section, and a post or an article section with its switch on
+// (commentv3.Deps.ServePost, ServeArticle), for a signed-in session that is not a moderator, an API key's
 // user or banned. Handed back by name: `verified-bot`, `comment-signed-out`, `comment-banned`,
 // `comment-api-key`, `comment-moderator`, `comment-music-flag-unknown`, the masking filter's reasons,
 // and commentv3.ParseInput's and commentv3.Serve's (another entity type, every visibility failure,
@@ -59,8 +60,8 @@ func (s *Server) ServeCommentSectionHTTP(w http.ResponseWriter, r *http.Request)
 // The X-Feed-Go-No-Handback header changes none of these.
 //
 // The viewer's `music` flag (ctx.features.music) is read from Flipt per viewer as Node's feature flags
-// read it; the masking filter is the one site search checks with (the same lists and the same
-// `profanity-managed-list` flag maskProfanityInHtml reads).
+// read it; the masking filter is the one site search checks with (the same lists
+// maskProfanityInHtml reads).
 //
 // A session's answer is never cached (createContext leaves a signed-in request uncacheable), so the
 // answer carries no TTL.
@@ -75,8 +76,13 @@ func (s *Server) computeCommentSection(ctx context.Context, r *http.Request) (*c
 	if err != nil {
 		return nil, fallback.Wrap("input-envelope", err)
 	}
-	in, err := commentv3.ParseInput(raw)
+	in, err := commentv3.ParseInput(raw, s.CommentSection.Serves)
 	if err != nil {
+		if fallback.Reason(err) == commentv3.ReasonEntityOther && s.Metrics != nil {
+			// Which entity types the hand-back carries (feed_go_comment_section_entity_other_total), to
+			// size their ports.
+			s.Metrics.CommentSectionEntityOther.WithLabelValues(EndpointCommentSection, commentv3.OtherEntityTypeLabel(raw["entityType"])).Inc()
+		}
 		return nil, err
 	}
 	if r.Header.Get(verifiedBotHeader) != "" || verifiedCrawler(r) {
@@ -103,8 +109,8 @@ func (s *Server) computeCommentSection(ctx context.Context, r *http.Request) (*c
 	if err != nil {
 		return nil, fallback.Wrap(ReasonCommentMusicUnknown, err)
 	}
-	mask, off, reason := s.CommentProfanity.Masking(ctx)
-	if mask == nil && !off {
+	mask, reason := s.CommentProfanity.Masking(ctx)
+	if mask == nil {
 		return nil, fallback.New("comment-mask-" + reason)
 	}
 	v, err := commentv3.Serve(ctx, s.CommentSection, commentv3.Request{

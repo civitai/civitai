@@ -105,7 +105,10 @@ export async function resolveGatedImagesForBlockClaims(input: {
    * the bridge, `withBlockScope` on REST. This function verifies nothing and must
    * never be handed unverified claims.
    */
-  claims: Pick<BlockTokenClaims, 'sub' | 'appId' | 'maxBrowsingLevel' | 'viewerBrowsingLevel'>;
+  claims: Pick<
+    BlockTokenClaims,
+    'sub' | 'appId' | 'appBlockId' | 'maxBrowsingLevel' | 'viewerBrowsingLevel'
+  >;
   imageIds: number[];
 }): Promise<{ images: BlockGatedImage[] }> {
   const userId = parseSubjectUserId(input.claims.sub);
@@ -125,9 +128,11 @@ export async function resolveGatedImagesForBlockClaims(input: {
   // keeps `dbRead` + the image-upload provenance graph off the import graph of
   // whatever loaded THIS module until a call actually happens — which is what
   // lets a Next API route module import this one cheaply.
-  const { getBlockGatedImagesByIds, resolveViewerBrowsingLevel } = await import(
-    '~/server/services/blocks/block-gated-images.service'
-  );
+  const [{ getBlockGatedImagesByIds, resolveViewerBrowsingLevel }, { appPublishedRatingCeiling }] =
+    await Promise.all([
+      import('~/server/services/blocks/block-gated-images.service'),
+      import('~/server/services/blocks/app-published-rating-ceiling'),
+    ]);
 
   const browsingLevel = resolveViewerBrowsingLevel(input.claims);
 
@@ -138,5 +143,6 @@ export async function resolveGatedImagesForBlockClaims(input: {
     browsingLevel,
     appId: input.claims.appId,
     userId,
+    appRatingCeiling: await appPublishedRatingCeiling(input.claims),
   });
 }

@@ -10,7 +10,8 @@
     "hosts": {},
     "hiddenPrefs": {
       "key": "packed:user:1601:hidden-prefs",
-      "fields": {}
+      "fields": {},
+      "fills": []
     }
   },
   "blockedBy": null,

@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
+	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
@@ -53,6 +56,7 @@ type remixFixture struct {
 		HiddenPrefs *struct {
 			Key    string            `json:"key"`
 			Fields map[string]string `json:"fields"`
+			Fills  []prefsFill       `json:"fills"`
 		} `json:"hiddenPrefs"`
 	} `json:"redis"`
 	Expect struct {
@@ -61,6 +65,72 @@ type remixFixture struct {
 		SuperjsonBody string           `json:"superjsonBody"`
 		DevalueBody   string           `json:"devalueBody"`
 	} `json:"expect"`
+}
+
+// prefsFill is a hidden-preferences list the fixture's hash does not hold: the statement Node's
+// createUserCache callback sends for it (Prisma's text, `$n` placeholders: the viewer, then the
+// engagement type), its pool (read: the replica, write: the primary), its rows, and the field Node writes
+// back (its packed bytes).
+type prefsFill struct {
+	List    string           `json:"list"`
+	Field   string           `json:"field"`
+	DB      string           `json:"db"`
+	SQL     string           `json:"sql"`
+	Args    []any            `json:"args"`
+	Rows    []map[string]any `json:"rows"`
+	Written struct {
+		Packed string `json:"packed"`
+	} `json:"written"`
+}
+
+// goSQL is the fill's statement as this port writes it, built from Node's: the engagement type ($2,
+// Node's bound enum value) inlined as its literal, normalised.
+func (f prefsFill) goSQL(t *testing.T) string {
+	t.Helper()
+	typ, ok := f.Args[1].(string)
+	if len(f.Args) != 2 || !ok || !strings.Contains(f.SQL, "$2") || strings.Contains(f.SQL, "$3") {
+		t.Fatalf("%s: Node's fill %q %v, want two values, the second the engagement type", f.Field, f.SQL, f.Args)
+	}
+	return remixgallery.NormalizeSQL(strings.ReplaceAll(f.SQL, "$2", "'"+typ+"'"))
+}
+
+// prefsFillDB answers the fixture's fills on one pool (db), recording each by field; a statement that
+// is no fill of the fixture, a fill of the other pool, or one bound to anyone but the viewer fails the
+// test.
+type prefsFillDB struct {
+	t      *testing.T
+	db     string
+	fills  []prefsFill
+	viewer int
+	mu     sync.Mutex
+	used   map[string]int
+}
+
+func (d *prefsFillDB) querier() *testkit.DB {
+	d.used = map[string]int{}
+	return &testkit.DB{Routes: []testkit.Route{{Match: "", SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		for _, f := range d.fills {
+			if f.goSQL(d.t) != remixgallery.NormalizeSQL(sql) {
+				continue
+			}
+			if f.DB != d.db {
+				d.t.Errorf("%s filled on %s, Node's on %s", f.Field, d.db, f.DB)
+			}
+			if len(args) != 1 || jsonOf(d.t, args[0]) != jsonOf(d.t, f.Args[0]) || jsonOf(d.t, args[0]) != float64(d.viewer) {
+				d.t.Errorf("%s fill args %v, want Node's viewer %v", f.Field, args, f.Args[0])
+			}
+			d.used[f.Field]++
+			rows := testkit.NewRows([]string{"id", "username"})
+			for _, r := range f.Rows {
+				rows.Data = append(rows.Data, []any{r["id"], r["username"]})
+			}
+			return rows, nil
+		}
+		d.t.Errorf("a %s statement that is no fill Node sends:\n%s", d.db, sql)
+		return nil, errors.New("unexpected fill")
+	}}}}
 }
 
 // remixColumns are each statement's result columns, in the order the service scans them.
@@ -162,6 +232,14 @@ var remixHosts = browsing.HostColors{
 // storylines flags reading `everyone` (both on for every viewer) or `none` (storylines off), as the
 // fixture's `storylines` says.
 func remixServer(t *testing.T, reg *prometheus.Registry, fx remixFixture) (*Server, *testkit.Redis, *proxyRecorder, *remixDB) {
+	s, rdb, up, db, _ := remixServerFill(t, reg, fx, false)
+	return s, rdb, up, db
+}
+
+// remixServerFill is remixServer with, when fill, FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS on: the
+// hidden-preferences fill over the fixture's fill rows (the replica and the primary each its own
+// prefsFillDB) and its write-back into the fake (its Lua scripts registered in hiddenprefs_fill_test.go).
+func remixServerFill(t *testing.T, reg *prometheus.Registry, fx remixFixture, fill bool) (*Server, *testkit.Redis, *proxyRecorder, *remixDB, [2]*prefsFillDB) {
 	t.Helper()
 	rdb := testkit.NewRedis()
 	for k, v := range fx.Redis.Hosts {
@@ -204,7 +282,23 @@ func remixServer(t *testing.T, reg *prometheus.Registry, fx remixFixture) (*Serv
 		StorylinesReader:   &stubUserFlag{on: fx.Storylines == "everyone"},
 		RemixGalleryReader: &stubUserFlag{on: true},
 	}
-	return s, rdb, up, db
+	var fdbs [2]*prefsFillDB
+	if fill {
+		var fills []prefsFill
+		viewer := 0
+		if hp := fx.Redis.HiddenPrefs; hp != nil {
+			fills = hp.Fills
+		}
+		if fx.Request.ViewerID != nil {
+			viewer = *fx.Request.ViewerID
+		}
+		fdbs = [2]*prefsFillDB{{t: t, db: "read", fills: fills, viewer: viewer}, {t: t, db: "write", fills: fills, viewer: viewer}}
+		observe, latency := s.Metrics.HiddenPrefsFillObservers(EndpointRemixCards)
+		s.RemixGallery.HiddenFill = &hiddenprefs.Deps{Cache: rdb, FillMisses: true,
+			Replica: fdbs[0].querier(), Primary: fdbs[1].querier(), WriteBack: true, Writer: rdb,
+			Observe: observe, ObserveFillLatency: latency}
+	}
+	return s, rdb, up, db, fdbs
 }
 
 // remixRequest is a browser's GET of the procedure with input on host (an allowed Origin), signed in
@@ -223,12 +317,44 @@ func remixRequest(host, input string, viewerID *int, headers map[string]string) 
 	return r
 }
 
+// cacheStateExcept is homeBlockCacheState without key (the viewer's hidden-preferences hash, checked
+// field by field).
+func cacheStateExcept(r *testkit.Redis, key string) string {
+	keys := r.AllKeys()
+	slices.Sort(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		if k == key {
+			continue
+		}
+		v, _ := r.String(k)
+		b.WriteString(k + "=" + strconv.Quote(string(v)) + ";")
+	}
+	return b.String()
+}
+
+// fills is the fixture's missing hidden-preferences lists (none for most).
+func (fx remixFixture) fills() []prefsFill {
+	if fx.Redis.HiddenPrefs == nil {
+		return nil
+	}
+	return fx.Redis.HiddenPrefs.Fills
+}
+
 // The public route answers what Node answers, byte for byte, after sending exactly Node's statements
 // with Node's arguments: superjson for every caller (the signed-out answer with the public cache
 // policy, a session's private), devalue for a signed-in web client that can read it. Nothing is
-// proxied and the cache is never written.
+// proxied and the cache is never written, but for a viewer whose hidden-preferences hash misses a list
+// Node reads (served with FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS): each missing list is read
+// exactly as Node reads it (Node's statement, on Node's pool, once) and written back with exactly
+// Node's bytes, every field the hash held left as it was, no lease left behind, and nothing else
+// written.
 func TestRemixCardsGolden(t *testing.T) {
+	fillFixtures := 0
 	for _, fx := range loadRemixFixtures(t) {
+		if len(fx.fills()) > 0 {
+			fillFixtures++
+		}
 		t.Run(fx.Name, func(t *testing.T) {
 			formats := []struct {
 				name    string
@@ -244,8 +370,14 @@ func TestRemixCardsGolden(t *testing.T) {
 			}
 			for _, f := range formats {
 				reg := prometheus.NewRegistry()
-				s, rdb, up, db := remixServer(t, reg, fx)
-				before := homeBlockCacheState(rdb)
+				fills := fx.fills()
+				s, rdb, up, db, fdbs := remixServerFill(t, reg, fx, len(fills) > 0)
+				var prefsKey string
+				var prefsBefore map[string]string
+				if hp := fx.Redis.HiddenPrefs; hp != nil {
+					prefsKey, prefsBefore = hp.Key, rdb.Hash(hp.Key)
+				}
+				before := cacheStateExcept(rdb, prefsKey)
 				w := httptest.NewRecorder()
 				PublicMux(s).ServeHTTP(w, remixRequest(fx.Request.Host, fx.Request.Input, fx.Request.ViewerID, f.headers))
 				if w.Code != http.StatusOK {
@@ -263,8 +395,14 @@ func TestRemixCardsGolden(t *testing.T) {
 				if w.Header().Get(ServedByHeader) != ServedByGo || up.calls != 0 {
 					t.Errorf("%s: served by %q, proxied %d times; want go and 0", f.name, w.Header().Get(ServedByHeader), up.calls)
 				}
-				if after := homeBlockCacheState(rdb); after != before {
+				prefsAfter := rdb.Hash(prefsKey)
+				if after := cacheStateExcept(rdb, prefsKey); after != before {
 					t.Errorf("%s: the cache changed:\n before %s\n after  %s", f.name, before, after)
+				}
+				if len(fills) > 0 {
+					checkPrefsWriteBack(t, f.name, reg, EndpointRemixCards, fills, fdbs, prefsBefore, prefsAfter)
+				} else if !reflect.DeepEqual(prefsAfter, prefsBefore) {
+					t.Errorf("%s: the hidden-preferences hash changed", f.name)
 				}
 				for _, st := range fx.Expect.Statements {
 					if db.used[st.Name] != 1 {
@@ -277,6 +415,68 @@ func TestRemixCardsGolden(t *testing.T) {
 				}
 			}
 		})
+	}
+	// Positive control: the glob found the missing-list fixtures.
+	if fillFixtures < 3 {
+		t.Fatalf("%d fixtures with a missing hidden-preferences list, want at least 3", fillFixtures)
+	}
+}
+
+// Without FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS (the default), every fixture whose hash misses a
+// list Node reads is the remix-gallery-hidden-prefs-miss hand-back, having filled and written nothing.
+// With it on but the primary pool not opened, a fixture missing a block list is that hand-back too
+// (nothing read from the database), and one missing only the hidden users is served from the replica.
+func TestRemixCardsGoldenPrefsMissHandsBack(t *testing.T) {
+	n := 0
+	for _, fx := range loadRemixFixtures(t) {
+		fills := fx.fills()
+		if len(fills) == 0 {
+			continue
+		}
+		n++
+		blockList := false
+		for _, fl := range fills {
+			blockList = blockList || fl.DB == "write"
+		}
+		for _, tc := range []struct {
+			name      string
+			fill      bool
+			noPrimary bool
+			served    bool
+		}{
+			{name: "the fill off", fill: false},
+			{name: "no primary pool", fill: true, noPrimary: true, served: !blockList},
+		} {
+			t.Run(fx.Name+"/"+tc.name, func(t *testing.T) {
+				reg := prometheus.NewRegistry()
+				s, rdb, up, _, fdbs := remixServerFill(t, reg, fx, tc.fill)
+				if tc.noPrimary {
+					s.RemixGallery.HiddenFill.Primary = nil
+				}
+				prefsBefore := rdb.Hash(fx.Redis.HiddenPrefs.Key)
+				before := homeBlockCacheState(rdb)
+				w := httptest.NewRecorder()
+				PublicMux(s).ServeHTTP(w, remixRequest(fx.Request.Host, fx.Request.Input, fx.Request.ViewerID, nil))
+				if served := w.Header().Get(ServedByHeader) == ServedByGo && w.Code == http.StatusOK; served != tc.served {
+					t.Fatalf("served %v (status %d, reasons %v), want %v", served, w.Code, remixFallbackReasons(t, reg), tc.served)
+				}
+				if tc.served {
+					return
+				}
+				if got := remixFallbackReasons(t, reg); !reflect.DeepEqual(got, []string{"remix-gallery-hidden-prefs-miss"}) || up.calls != 1 {
+					t.Errorf("reasons %v, proxied %d; want [remix-gallery-hidden-prefs-miss], 1", got, up.calls)
+				}
+				if after := homeBlockCacheState(rdb); after != before || !reflect.DeepEqual(rdb.Hash(fx.Redis.HiddenPrefs.Key), prefsBefore) {
+					t.Errorf("the cache changed on a hand-back")
+				}
+				if fdbs[0] != nil && (len(fdbs[0].used)+len(fdbs[1].used) != 0) {
+					t.Errorf("filled %v %v before handing back", fdbs[0].used, fdbs[1].used)
+				}
+			})
+		}
+	}
+	if n < 3 {
+		t.Fatalf("%d fixtures with a missing hidden-preferences list, want at least 3", n)
 	}
 }
 

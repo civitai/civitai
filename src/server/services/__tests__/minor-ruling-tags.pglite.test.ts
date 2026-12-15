@@ -348,6 +348,21 @@ describe('the backfill of images ruled not a minor before the ruling disabled th
     expect(await disabledImages()).toEqual([]);
   });
 
+  // The backfill skips what standingMinorClearSql does not count as cleared (civitai/civitai#12241).
+  it.each([
+    ['a kept ruling at the same time', 'minorQueueAccept', { minor: true }, '00:00:00'],
+    ["the owner's own flag after it", 'minor:true', { by: 'owner' }, '00:00:01'],
+  ])('skips a not-a-minor ruling ended by %s', async (_, activity, details, at) => {
+    await seedImages([11]);
+    await holder.db.exec(`
+      INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity, details, "createdAt")
+      VALUES (${MOD}, 'image', 11, 'clearMinor', '{}', '2026-01-01T00:00:00Z'),
+        (${MOD}, 'image', 11, '${activity}', '${JSON.stringify(details)}', '2026-01-01T${at}Z')
+    `);
+    expect(await run({ dryRun: 'false', limit: '10' })).toMatchObject({ images: 0 });
+    expect(await disabledImages()).toEqual([]);
+  });
+
   it('skips an image withheld from moderators', async () => {
     await seedImages([11]);
     await holder.db.exec(withholdImageSql(11));

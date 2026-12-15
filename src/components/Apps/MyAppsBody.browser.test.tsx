@@ -1209,9 +1209,9 @@ describe('🔴 submissions without a listing', () => {
   });
 
   /**
-   * 🔴 THE POPULATION THAT HAD NO SURFACE. A first version that is rejected or withdrawn
-   * has its pre-approval draft listing DELETED to release the slug, so there is no app row
-   * to nest it under. Measured on production 2026-08-20: 3 of 3 rejected and 27 of 33
+   * 🔴 THE POPULATION THAT HAD NO SURFACE. A first version whose pre-approval draft listing
+   * was DELETED (a mod purge, a superseded expired draft, or a reject or withdraw from before
+   * clawgate #302 and #12500) has no app row to nest it under. Measured on production 2026-08-20: 3 of 3 rejected and 27 of 33
    * withdrawn on-site requests are in that state — and the "your app was rejected"
    * notification now points at this page.
    */

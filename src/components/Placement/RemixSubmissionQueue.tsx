@@ -26,6 +26,7 @@ import type { RouterOutput } from '~/types/router';
 import { formatDate, recentOrDate } from '~/utils/date-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { REMIX_GALLERY_QUEUE_LIMIT } from '~/shared/utils/remix-gallery';
+import { useSettlePendingPlacements } from '~/components/Notifications/notifications.utils';
 import { trpc } from '~/utils/trpc';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 
@@ -139,6 +140,7 @@ function ReceivedTab({
   onLoadMore: () => void;
 }) {
   const utils = trpc.useUtils();
+  const settlePendingPlacements = useSettlePendingPlacements();
   const withheldHref = useWithheldHref();
   const [showFree, setShowFree] = useState(true);
 
@@ -158,6 +160,7 @@ function ReceivedTab({
           : { title: 'Declined', message: "It won't appear in your gallery." }
       );
       utils.placement.invalidate();
+      settlePendingPlacements('remix', 1);
     },
     // The server re-checks the submitted image's rating at approval, so this
     // legitimately refuses when that rating moved after it was sent. Show what
