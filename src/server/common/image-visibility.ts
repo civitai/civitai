@@ -23,7 +23,7 @@ import {
   imageLiftSql,
   LIFT_APPLIED_RULE_BLOCK_SQL,
   LIFT_KEPT_BLOCKED_SQL,
-  MINUS_GRACE_KEYS,
+  MINUS_GRACE_KEYS_SQL,
 } from '@civitai/shared/owner-deleted-lift';
 import { liftedRuleKeysSql, RULE_BLOCK_STATE } from '@civitai/shared/rule-hold-review';
 import { isMinorContentRestricted } from '@civitai/shared/minor-content-gate';
@@ -835,14 +835,16 @@ export const liftAppliedRuleBlockSql = Prisma.raw(LIFT_APPLIED_RULE_BLOCK_SQL);
 export const liftedMetadataSql = Prisma.raw(
   appealLift.metadata(
     `(CASE WHEN jsonb_typeof("metadata") = 'object'
-    THEN "metadata" - ${liftedRuleKeysSql('"Image"', { settlesAppeal: true })} - ${MINUS_GRACE_KEYS}
+    THEN "metadata" - ${liftedRuleKeysSql('"Image"', {
+      settlesAppeal: true,
+    })} - ${MINUS_GRACE_KEYS_SQL}
     ELSE "metadata" END)`
   )
 );
 
 /** `metadata` for an unblock: the grace markers and rule keys off, unless its Hold is kept. */
 export const unblockedMetadataSql = Prisma.raw(
-  unblockLift.metadata(`"metadata" - ${liftedRuleKeysSql('"Image"')} - ${MINUS_GRACE_KEYS}`)
+  unblockLift.metadata(`"metadata" - ${liftedRuleKeysSql('"Image"')} - ${MINUS_GRACE_KEYS_SQL}`)
 );
 
 /** The `ingestion` a scan error writes. Reads the row before the error's retry count is added. */

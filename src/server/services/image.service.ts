@@ -2377,11 +2377,9 @@ export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] 
   `;
 }
 
-/** The shared `dropBlockedImageDeleteQueue`, on the primary. */
 export const dropBlockedImageDeleteQueue = (ids: number[]) =>
   dropBlockedImageDeleteQueueOn(kyselyOver(dbWrite), ids);
 
-/** The shared `restartBlockedImageDeleteClock`, on the primary. */
 export const restartBlockedImageDeleteClock = (ids: number[]) =>
   restartBlockedImageDeleteClockOn(kyselyOver(dbWrite), ids);
 

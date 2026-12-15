@@ -10,7 +10,7 @@ import {
   imageLiftSql,
   LIFT_APPLIED_RULE_BLOCK_SQL,
   LIFT_KEPT_BLOCKED_SQL,
-  MINUS_GRACE_KEYS,
+  MINUS_GRACE_KEYS_SQL,
   OWNER_DELETED_SQL,
   withoutGraceMarkersText,
 } from '@civitai/shared/owner-deleted-lift';
@@ -159,6 +159,7 @@ const appealLift = imageLiftSql({ settlesAppeal: true });
 
 /** The image's owner has deleted their account (in its grace period, or not yet purged). */
 const OWNER_DELETED = sql.raw<boolean>(OWNER_DELETED_SQL);
+const MINUS_GRACE_KEYS = sql.raw(MINUS_GRACE_KEYS_SQL);
 const LIFT_KEPT_BLOCKED = sql.raw<boolean>(LIFT_KEPT_BLOCKED_SQL);
 const LIFT_APPLIED_RULE_BLOCK = sql.raw<boolean>(LIFT_APPLIED_RULE_BLOCK_SQL);
 
@@ -807,10 +808,8 @@ export async function blockImage({
         //     NULL-propagates too and would drop the stamp.
         metadata:
           img.needsReview === 'remixSource'
-            ? sql`(COALESCE("metadata", '{}'::jsonb) - ${sql.raw(
-                MINUS_GRACE_KEYS
-              )} - 'ruleId' - 'ruleReason') || '{"remixSourceReviewed": true}'::jsonb`
-            : sql`"metadata" - ${sql.raw(MINUS_GRACE_KEYS)} - 'ruleId' - 'ruleReason'`,
+            ? sql`(COALESCE("metadata", '{}'::jsonb) - ${MINUS_GRACE_KEYS} - 'ruleId' - 'ruleReason') || '{"remixSourceReviewed": true}'::jsonb`
+            : sql`"metadata" - ${MINUS_GRACE_KEYS} - 'ruleId' - 'ruleReason'`,
       })
       .where('id', '=', imageId)
       // Already removed with only the review flag left: blocking again would only notify the uploader a

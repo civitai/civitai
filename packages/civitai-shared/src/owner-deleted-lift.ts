@@ -43,7 +43,7 @@ export const LIFT_APPLIED_RULE_BLOCK_SQL = `(${LIFT_KEPT_BLOCKED_SQL}
   AND ("metadata" -> '${GRACE_PRIOR_INGESTION_KEY}'::text) IS NULL)`;
 
 /** Every grace marker, for after a jsonb value and ` - `. */
-export const MINUS_GRACE_KEYS = GRACE_PRIOR_KEYS.map((key) => `'${key}'::text`).join(' - ');
+export const MINUS_GRACE_KEYS_SQL = GRACE_PRIOR_KEYS.map((key) => `'${key}'::text`).join(' - ');
 
 /**
  * `metadata` (SQL) without the grace markers; a non-object value is left as it is. An account restore
@@ -51,7 +51,7 @@ export const MINUS_GRACE_KEYS = GRACE_PRIOR_KEYS.map((key) => `'${key}'::text`).
  */
 export const withoutGraceMarkersText = (metadata: string) =>
   `(CASE WHEN jsonb_typeof(${metadata}) = 'object'
-    THEN (${metadata}) - ${MINUS_GRACE_KEYS}
+    THEN (${metadata}) - ${MINUS_GRACE_KEYS_SQL}
     ELSE ${metadata} END)`;
 
 /** A recorded rating other than Blocked outlives a lift, so a restore still puts back a moderator's lock. */
