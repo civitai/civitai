@@ -1029,8 +1029,10 @@ func run(log *slog.Logger) error {
 	// The remix-gallery visibility's primary reads (FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY) and
 	// placement.getSpace's (FEED_GO_SERVE_PLACEMENT_SPACE) share the pool.
 	var remixPrimary, spacePrimary placement.Querier
+	// GET /api/v1/model-versions/{id}'s `etag` check (FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG) too.
+	var versionsPrimary v1models.Querier
 	var primaryPool *pgxpool.Pool
-	if opensPrimary(cfg) || cfg.RemixGalleryServeVisibility || cfg.ServePlacementSpace {
+	if opensPrimary(cfg) || cfg.RemixGalleryServeVisibility || cfg.ServePlacementSpace || cfg.V1ModelVersionsServeRegionEtag {
 		primaryCfg, err := primaryPoolConfig(cfg)
 		if err != nil {
 			return err
@@ -1052,6 +1054,9 @@ func run(log *slog.Logger) error {
 		}
 		if cfg.ServePlacementSpace {
 			spacePrimary = primaryPool
+		}
+		if cfg.V1ModelVersionsServeRegionEtag {
+			versionsPrimary = primaryPool
 		}
 	}
 	// feed_go_db_pool_*: the replica pool's and (when open) the primary pool's acquire and conn stats.
@@ -1459,6 +1464,9 @@ func run(log *slog.Logger) error {
 	}
 	if err := mc.ValidateModelVersionsParityKeys(cfg.ParityReplaySecret); err != nil {
 		return err
+	}
+	if cfg.V1ModelVersionsServeRegionEtag && !mc.ServeModelVersions {
+		return errors.New("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG is on without FEED_GO_SERVE_V1_MODEL_VERSIONS: the route computes nothing, so it would answer no region, etag or conditional request")
 	}
 	if err := cfg.ValidateInfiniteUsernameMiss(opensPrimary(cfg)); err != nil {
 		return err
@@ -1960,6 +1968,10 @@ func run(log *slog.Logger) error {
 		// FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL / _ANSWER_METHOD: its callers and methods (§37.5).
 		V1ModelVersionsServeCredential: mc.ModelVersionsServeCredential,
 		V1ModelVersionsAnswerMethod:    mc.ModelVersionsAnswerMethod,
+		// FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG: a restricted region, an `etag` query (read on the
+		// primary) and every conditional request answered here (§37.2).
+		V1ModelVersionsServeRegionEtag: cfg.V1ModelVersionsServeRegionEtag,
+		V1ModelVersionsPrimary:         versionsPrimary,
 		// FEED_GO_V1_MODELS_SERVE_ORIGIN: `[id]`'s Origin, with the app's block-app allow-list.
 		V1ModelsServeOrigin: mc.ServeOrigin,
 		BlockOrigins:        blockOrigins,

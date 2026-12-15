@@ -273,6 +273,14 @@ type Metrics struct {
 	// (feed_go_v1_images_username_miss_total: endpoint, outcome: feed.UsernameMissOutcomes). Seeded on the
 	// images route for every outcome; 0 with the switch off (nothing is read then).
 	V1ImagesUsernameMiss *prometheus.CounterVec
+	// V1ModelVersionsEtagChecks counts the public model-versions route's `etag` checks on the primary
+	// (FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG; feed_go_v1_model_versions_etag_checks_total: endpoint,
+	// outcome: v1models.ReplicationCheckOutcomes: ok and timeout are reads, cached the checks a shared
+	// read answered, and error is a failed read or a waiter whose request ended while it waited on the
+	// shared read). Seeded on the route for every outcome; an `error` or `timeout` answered X-Expires as
+	// Node's catch does. A steady count there points to a permission or primary problem; a burst of
+	// `error` can also be client cancellations.
+	V1ModelVersionsEtagChecks *prometheus.CounterVec
 	// V1ImagesKeyPort counts the public `GET /api/v1/images` credential decisions of the key ports
 	// (feed_go_v1_images_key_port_total: endpoint, port: V1ImagesKeyPorts, outcome: decided or
 	// handed-back), each only with its switch on: key-none (FEED_GO_V1_IMAGES_SERVE_KEY_NONE), key-scope
@@ -796,6 +804,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_v1_images_username_miss_total",
 			Help: "Public GET /api/v1/images username lookups the replica missed, read on the primary with FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS on (as findUserIdByUsername and getAllImagesUncaptured read dbWrite next), by outcome: found (the primary has the user: the page is computed for it), empty (none, on the feed path: the app's empty page, answered), not-found (none, on the legacy path: the app's 404 User not found, answered), failed (the primary read failed: handed back v1-username-miss-failed).",
 		}, []string{EndpointLabel, "outcome"}),
+		V1ModelVersionsEtagChecks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_model_versions_etag_checks_total",
+			Help: "Public GET /api/v1/model-versions/{id} etag-query checks of the replicas' replay positions on the primary (FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG, checkNotUpToDate's statement), by outcome: ok (this check read the primary, which answered), error (its read failed: no EXECUTE on get_replication_status(), the primary unreachable; or its request ended waiting for the read in flight), timeout (its read got no answer within the check's own 200 ms), cached (no read: the one-second shared read, or the read in flight, answered it). error and timeout are answered with X-Expires, as the app's catch answers a failed check; reads are at most one a second per pod, whatever the request rate.",
+		}, []string{EndpointLabel, "outcome"}),
 		V1ImagesKeyPort: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_images_key_port_total",
 			Help: "Public GET /api/v1/images credential decisions of the key ports, each counted only with its switch on, by port: key-none (FEED_GO_V1_IMAGES_SERVE_KEY_NONE: an Authorization header with no token part, read as no credential), key-scope (FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE: a key holding neither MediaRead nor AIServicesRead, decided under REST_SCOPE_ENFORCE), oauth-key (FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY: a key the app never caches, read from the primary); and outcome: decided (the credential step answered; the page may still hand back for its own reason) or handed-back (the credential step fell back under its own reason).",
@@ -1004,7 +1016,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.MultiBaseMerge, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1ModelVersionsEtagChecks, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
@@ -1049,6 +1061,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	for _, o := range feed.UsernameMissOutcomes {
 		m.V1ImagesUsernameMiss.WithLabelValues(EndpointV1Images, o)
+	}
+	for _, o := range v1models.ReplicationCheckOutcomes {
+		m.V1ModelVersionsEtagChecks.WithLabelValues(EndpointV1ModelVersions, o)
 	}
 	for _, p := range V1ImagesKeyPorts {
 		for _, o := range []string{V1ImagesKeyPortDecided, V1ImagesKeyPortHandedBack} {

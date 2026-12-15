@@ -473,6 +473,37 @@ func TestLoadRemixGalleryServeVisibility(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG is off unless set to a true value; on, it reads
+// DATABASE_URL (the primary the `etag` query's replication status is read on) and refuses to start
+// without it; off, DATABASE_URL is not read for it (DESIGN.md §37.2).
+func TestLoadV1ModelVersionsServeRegionEtag(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", "")
+	t.Setenv("FEED_GO_SERVE_PLACEMENT_SPACE", "")
+	t.Setenv("DATABASE_URL", "x://primary")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.V1ModelVersionsServeRegionEtag != want {
+			t.Errorf("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG=%q -> %v, want %v", in, c.V1ModelVersionsServeRegionEtag, want)
+		}
+		if primary := c.PrimaryDatabaseURL == "x://primary"; primary != want {
+			t.Errorf("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG=%q: primary URL %q read %v, want %v", in, c.PrimaryDatabaseURL, primary, want)
+		}
+	}
+	t.Setenv("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG", "true")
+	t.Setenv("DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG needs DATABASE_URL") {
+		t.Errorf("on without DATABASE_URL: %v, want the refusal", err)
+	}
+}
+
 // FEED_GO_SERVE_PLACEMENT_SPACE is off unless set to a true value; on, it reads DATABASE_URL (the
 // primary) and refuses to start without it; off, DATABASE_URL is not read for it (DESIGN.md §32).
 func TestLoadServePlacementSpace(t *testing.T) {

@@ -771,12 +771,13 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// (seeded on model-getall); 58-62: the tRPC batch's feed_go_trpc_batch_total,
 	// feed_go_trpc_batch_calls_total, feed_go_trpc_batch_duration_seconds (on trpc-batch),
 	// feed_go_trpc_batch_partial_calls_total and feed_go_trpc_batch_slot_wait_total (on each
-	// batch-served route). Gone with site search's
+	// batch-served route); 63: feed_go_v1_model_versions_etag_checks_total (seeded on
+	// v1-model-versions). Gone with site search's
 	// Node implementation (DESIGN.md §20.3): feed_go_shadow_servable_total (its shadow's servable probe),
 	// feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (its serve-parity
 	// churn check).
-	if checked != 62 {
-		t.Fatalf("checked %d per-endpoint families, want 62 (a family was renamed or lost)", checked)
+	if checked != 63 {
+		t.Fatalf("checked %d per-endpoint families, want 63 (a family was renamed or lost)", checked)
 	}
 }
 

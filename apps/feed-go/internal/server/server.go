@@ -701,6 +701,25 @@ type Server struct {
 	// model-versions request with a method other than GET is answered with MixedAuthEndpoint's preflight
 	// 200 or 405 (v1Method) instead of the `method` hand-back.
 	V1ModelVersionsAnswerMethod bool
+	// V1ModelVersionsServeRegionEtag is FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG (default off): the
+	// public model-versions route answers a restricted region (the SFW level, the .com face, the
+	// region's `private, no-store`), an `etag` query (MixedAuthEndpoint's X-Expires, read on
+	// V1ModelVersionsPrimary; a query read leniently, as URLSearchParams reads it) and every
+	// conditional request (the headers as Node hands them to fresh) instead of handing them back
+	// (`v1-model-versions-region`, `-etag`, `-conditional`; DESIGN.md §37.2).
+	V1ModelVersionsServeRegionEtag bool
+	// V1ModelVersionsPrimary is the primary (DATABASE_URL, Node's dbWrite) the `etag` check reads
+	// (v1models.ReplicationStatus, shared through v1ModelVersionsReplicationStatus); nil with the switch
+	// on hands an `etag` query back as before.
+	V1ModelVersionsPrimary v1models.Querier
+	// v1ModelVersionsReplication is the `etag` check's shared read (v1ModelVersionsReplicationStatus);
+	// tests may set it before the first request.
+	v1ModelVersionsReplication     *v1models.ReplicationStatus
+	v1ModelVersionsReplicationOnce sync.Once
+	// v1ModelVersionsEtagTimeout replaces V1ModelVersionsEtagTimeout (zero: that; tests only).
+	v1ModelVersionsEtagTimeout time.Duration
+	// v1ModelVersionsNow is the clock X-Expires is read from (nil: clock.Now; tests only).
+	v1ModelVersionsNow func() time.Time
 	// V1ModelsServeOrigin is FEED_GO_V1_MODELS_SERVE_ORIGIN (default off): a public `[id]` request with
 	// an Origin is answered with withBlockScope's CORS decided by BlockOrigins (DESIGN.md §16.8) instead
 	// of falling back (`v1-models-origin`). Off, it falls back as before the switch existed.
