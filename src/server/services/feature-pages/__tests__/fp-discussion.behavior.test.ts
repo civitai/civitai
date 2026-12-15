@@ -663,7 +663,6 @@ describe('comments named by their connector urn', () => {
 });
 
 describe('the scan of a comment by an author outside the scam window', () => {
-  /** Scans the comment's current text through the real intake, then records a clean verdict on it. */
   const scanAndClear = async (id: number) => {
     const { scanEntity } = await import('~/server/services/text-scan/submit');
     const { getTextScanProfile } = await import('~/server/services/text-scan/profiles');
@@ -683,8 +682,8 @@ describe('the scan of a comment by an author outside the scam window', () => {
     } as never);
   };
 
-  // civitai/civitai#12487 dropped these from the scan, so the hold the edit and retract wait on
-  // stayed unverified.
+  // civitai/civitai#12487 dropped the featurePage exemption from the scan, so the edit and retract
+  // hold stayed 'unverified'.
   it('is scanned on post and again on edit, and the hold clears once each verdict lands', async () => {
     dbMock.dbWrite.user.findMany.mockResolvedValue([] as never);
     dbMock.dbWrite.challengeJudge.findMany.mockResolvedValue([] as never);
