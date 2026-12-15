@@ -275,9 +275,11 @@ type Metrics struct {
 	V1ImagesUsernameMiss *prometheus.CounterVec
 	// V1ModelVersionsEtagChecks counts the public model-versions route's `etag` checks on the primary
 	// (FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG; feed_go_v1_model_versions_etag_checks_total: endpoint,
-	// outcome: v1models.ReplicationCheckOutcomes: ok, error and timeout are reads, cached the checks a
-	// shared read answered). Seeded on the route for every outcome; an `error` or `timeout` answered
-	// X-Expires as Node's catch does, so a steady count there is a permission or primary problem.
+	// outcome: v1models.ReplicationCheckOutcomes: ok and timeout are reads, cached the checks a shared
+	// read answered, and error is a failed read or a waiter whose request ended while it waited on the
+	// shared read). Seeded on the route for every outcome; an `error` or `timeout` answered X-Expires as
+	// Node's catch does. A steady count there points to a permission or primary problem; a burst of
+	// `error` can also be client cancellations.
 	V1ModelVersionsEtagChecks *prometheus.CounterVec
 	// V1ImagesKeyPort counts the public `GET /api/v1/images` credential decisions of the key ports
 	// (feed_go_v1_images_key_port_total: endpoint, port: V1ImagesKeyPorts, outcome: decided or
