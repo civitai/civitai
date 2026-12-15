@@ -35,7 +35,9 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
 - **Hot** is hydrated as a signed-out viewer and cached in Redis per domain and browsing level
   (`CacheTTL.sm`). It is edge-cached for signed-out callers only.
 - **For you** reads the personal Hot lead (see `getPersonalLeadModelIds`) and loads after the
-  feed's first page. Its response is never cached.
+  feed's first page. Its response is never cached. Node computes up to 7 lead models; the Go feed
+  service still computes 6 until its own change ships, and both share the lead cache entry, so a
+  viewer whose lead feed-go cached last sees 6 until that entry expires (an hour).
 - **Recently viewed** ids live in the browser (`src/store/recent-models.store.ts`). Each card's menu
   has "Remove from recently viewed", and the heading has "Clear all".
 - The client applies the viewer's hidden preferences to every shelf.
