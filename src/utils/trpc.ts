@@ -12,6 +12,7 @@ import { observable, type Unsubscribable } from '@trpc/server/observable';
 import {
   createTRPCClient,
   TRPCClientError,
+  httpBatchLink,
   httpBatchStreamLink,
   httpLink,
   loggerLink,
@@ -37,7 +38,11 @@ import {
   getTrpcUnifiedBatchWindowEnabled,
   registerBatchingApplies,
 } from '~/utils/trpc-batch-window';
-import { GO_TRANSPORT_URL, isGoTransportEnabledFor } from '~/utils/trpc-go-transport';
+import {
+  GO_TRANSPORT_URL,
+  isGoTransportBatchEnabled,
+  isGoTransportEnabledFor,
+} from '~/utils/trpc-go-transport';
 import { feedTransportTimingLink } from '~/utils/faro/feedTransport';
 import { createShadowCompareFetch, goTransportCandidate } from '~/utils/faro/shadowCompare';
 import { isShadowCompareEnabledFor } from '~/utils/trpc-shadow-compare';
@@ -354,16 +359,22 @@ export const NEVER_BATCH_PROCEDURES: ReadonlySet<string> = new Set([
   'user.getAll',
 ]);
 
+type BatchableOp = {
+  type: string;
+  path: string;
+  input: unknown;
+  context: Record<string, unknown>;
+};
+
 /**
- * Route an operation to the streaming batch link only when ALL hold:
+ * Whether an operation may ride a batch at all, on either path (`shouldBatch` for `/api/trpc`,
+ * `shouldBatchGoTransport` for the Go transport). ALL must hold:
  *  - it's a `query` (mutations stay standalone — matches the historical link, and keeps
  *    the large-mutation POST path intact),
  *  - the `trpcBatching` flag is on for this user,
  *  - we're in an authenticated browser (see `isAuthedBrowser` — anon stays cacheable),
  *  - the procedure is NOT edge-cacheable for authed sessions (see `CACHEABLE_PROCEDURES`),
  *  - the procedure is NOT excluded for a non-caching reason (see `NEVER_BATCH_PROCEDURES`),
- *  - the procedure's own Go-transport flag is NOT on (`isGoTransportEnabledFor`): a batched path
- *    names several procedures and cannot be routed to the Go service by path,
  *  - the procedure is NOT a block-token or private-URL query (`BLOCK_TOKEN_QUERY_PROCEDURES`,
  *    `PRIVATE_URL_QUERY_PROCEDURES` — the batch link sends queries as GET, which would put the
  *    token or URL in the request URL),
@@ -371,25 +382,46 @@ export const NEVER_BATCH_PROCEDURES: ReadonlySet<string> = new Set([
  *  - its encoded input fits the batch link's URL cap (`isTooLargeToBatch` — otherwise it
  *    would trip "Input is too big for a single dispatch"; excluded ops fall to the
  *    non-batched link, which sends them as GET or POST per `isLargeQuery`).
+ * One predicate for both paths, so the Go batch can never drift from the rules of the other.
  */
-export function shouldBatch(op: {
-  type: string;
-  path: string;
-  input: unknown;
-  context: Record<string, unknown>;
-}) {
+function isBatchEligible(op: BatchableOp) {
   return (
     op.type === 'query' &&
     trpcBatchingEnabled &&
     isAuthedBrowser() &&
     !CACHEABLE_PROCEDURES.has(op.path) &&
     !NEVER_BATCH_PROCEDURES.has(op.path) &&
-    !isGoTransportEnabledFor(op.path) &&
     !BLOCK_TOKEN_QUERY_PROCEDURES.has(op.path) &&
     !PRIVATE_URL_QUERY_PROCEDURES.has(op.path) &&
     op.context.skipBatch !== true &&
     !isTooLargeToBatch(op)
   );
+}
+
+/**
+ * Route an operation to the `/api/trpc` streaming batch link: it may batch (`isBatchEligible`), and
+ * the procedure's own Go-transport flag is NOT on (`isGoTransportEnabledFor`). A call on the Go
+ * transport never shares a request with a `/api/trpc` call: the batch path names every procedure in
+ * it, and a route in front of this app sends a batch to the Go service only when every procedure it
+ * names is a Go-transport one. Go-transport calls batch with each other instead
+ * (`shouldBatchGoTransport`).
+ */
+export function shouldBatch(op: BatchableOp) {
+  return isBatchEligible(op) && !isGoTransportEnabledFor(op.path);
+}
+
+/**
+ * Route an operation to the Go-transport batch link (`/api/trpc-go/<p1>,<p2>?batch=1`), batched with
+ * other Go-transport calls only, when ALL hold:
+ *  - `feedGoTransportBatch` is on for this user (`isGoTransportBatchEnabled`; off, every Go-transport
+ *    call is its own request, as before),
+ *  - it goes over the Go transport (`shouldUseGoTransport`: its own flag on, signed in, a GET),
+ *  - it may batch at all (`isBatchEligible`: the same rules as the `/api/trpc` batch, so the feed
+ *    procedures, the edge-cacheable ones and `skipBatch` callers stay unbatched, on the Go path).
+ * A shadow-compared call (`shouldShadowCompare`) is decided before this and stays unbatched.
+ */
+export function shouldBatchGoTransport(op: BatchableOp) {
+  return isGoTransportBatchEnabled() && shouldUseGoTransport(op) && isBatchEligible(op);
 }
 
 /**
@@ -490,15 +522,25 @@ function terminatingLink({
     true: splitLink({
       condition: shouldShadowCompare,
       true: shadowCompareLink({ url, headers }),
-      false: [
-        feedTransportTimingLink({ transport: 'go', isAuthed: isAuthedBrowser }),
-        httpLink({
-          transformer: clientTransformer,
-          url: GO_TRANSPORT_URL,
-          headers,
-          fetch: withRequestsPausedCheck(),
+      false: splitLink({
+        // `feedGoTransportBatch`: batched with other Go-transport calls only, on the Go path. Not in
+        // either `feed_transport` arm: the go arm is one unbatched GET.
+        condition: shouldBatchGoTransport,
+        true: splitLink({
+          condition: () => typeof window !== 'undefined' && getTrpcUnifiedBatchWindowEnabled(),
+          true: sharedBrowserGoBatchLink,
+          false: goBatchLink({ headers }),
         }),
-      ],
+        false: [
+          feedTransportTimingLink({ transport: 'go', isAuthed: isAuthedBrowser }),
+          httpLink({
+            transformer: clientTransformer,
+            url: GO_TRANSPORT_URL,
+            headers,
+            fetch: withRequestsPausedCheck(),
+          }),
+        ],
+      }),
     }),
     false: [
       feedTransportTimingLink({
@@ -520,7 +562,8 @@ function terminatingLink({
  */
 export const batchWindowLink: TRPCLink<AppRouter> = () => {
   return ({ next, op }) => {
-    if (!getTrpcUnifiedBatchWindowEnabled() || !shouldBatch(op)) return next(op);
+    if (!getTrpcUnifiedBatchWindowEnabled() || !(shouldBatch(op) || shouldBatchGoTransport(op)))
+      return next(op);
     return observable((observer) => {
       let subscription: Unsubscribable | undefined;
       let unsubscribed = false;
@@ -555,6 +598,37 @@ const sharedBrowserBatchLink: TRPCLink<AppRouter> = (runtime) => {
     return sharedBrowserBatchOperationLink(opts);
   };
 };
+
+/** `sharedBrowserBatchLink`'s twin for the Go-transport batch: both browser clients share it. */
+let sharedBrowserGoBatchOperationLink: OperationLink<AppRouter> | undefined;
+const sharedBrowserGoBatchLink: TRPCLink<AppRouter> = (runtime) => {
+  return (opts) => {
+    sharedBrowserGoBatchOperationLink ??= goBatchLink({ headers: getHeaders() })(runtime);
+    return sharedBrowserGoBatchOperationLink(opts);
+  };
+};
+
+/**
+ * The Go-transport batch link (`feedGoTransportBatch`): `GO_TRANSPORT_URL/<p1>,<p2>?batch=1&input=…`,
+ * with the same URL and item caps as the `/api/trpc` batch link (`batchStreamLink`), so it splits a
+ * wide fan-out the same way.
+ *
+ * NOT streamed (`httpBatchLink`, not `httpBatchStreamLink`): the answer is tRPC's plain JSON batch
+ * array, the one format both the Go service and this app's tRPC handler (which answers the batch when
+ * the Go service hands it back, or when no route sends it there) write for it. A streamed batch is
+ * one the Go service never answers. Every call in the batch is still one request at the site's
+ * request limit, whoever answers it.
+ */
+function goBatchLink({ headers }: { headers: ReturnType<typeof getHeaders> }): TRPCLink<AppRouter> {
+  return httpBatchLink({
+    transformer: clientTransformer,
+    url: GO_TRANSPORT_URL,
+    headers,
+    fetch: withRequestsPausedCheck(),
+    maxURLLength: 2083,
+    maxItems: TRPC_MAX_BATCH_SIZE,
+  });
+}
 
 function batchStreamLink({
   url,
