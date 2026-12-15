@@ -7,29 +7,26 @@ import { useAssistantAvailable } from '~/components/Assistant/useAssistantAvaila
 import { IsClient } from '~/components/IsClient/IsClient';
 import { Menu } from '~/components/MantineOverlays';
 import { useAssistantItem, useReportBugItem } from '~/components/Support/useSupportMenuItems';
-import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useAssistantPanelStore } from '~/store/assistant-panel.store';
 
 const WIDTH = 400;
 const HEIGHT = 600;
 
 /**
- * The floating button in the footer's corner cluster. It opens a menu with CivBot (when the
- * assistant is available) and "Report a problem"; while the CivBot chat is open it becomes the
+ * The floating button in the footer's corner cluster, for everyone. It opens a menu with CivBot
+ * (signed in, when the assistant is available) and "Report a problem"; while the CivBot chat is open it becomes the
  * chat's close button.
  *
  * "Report a problem" is `useReportBugItem`, the same entry as the Support menus: the in-product
- * report when the bug-report area is collecting for this user, the ticket portal otherwise.
+ * report when the bug-report area is collecting for this user, the ticket portal otherwise (and
+ * always for a signed-out visitor).
  */
 export function FloatingHelpMenu() {
-  const currentUser = useCurrentUser();
   const chatOpen = useAssistantPanelStore((state) => state.opened);
   const assistant = useAssistantAvailable();
   const [menuOpened, setMenuOpened] = useState(false);
   const reportBug = useReportBugItem({ opened: menuOpened });
   const assistantItem = useAssistantItem();
-
-  if (!currentUser) return null;
 
   const civchan = assistant?.personality === 'civchan';
   const TriggerIcon = !assistant ? IconHelp : civchan ? IconCat : IconMessageChatbot;

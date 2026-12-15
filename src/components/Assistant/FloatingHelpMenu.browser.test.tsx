@@ -151,8 +151,10 @@ describe('without CivBot', () => {
   });
 });
 
-test('signed out, there is no button', async () => {
+test('signed out, the menu offers the ticket link and no CivBot', async () => {
   mocks.currentUser.value = null;
-  await renderAndSettle();
-  expect(trigger().elements()).toHaveLength(0);
+  mocks.assistant.value = null;
+  await openMenu();
+  await expect.element(reportItem()).toHaveAttribute('href', '/bugs');
+  expect(civbotItem().elements()).toHaveLength(0);
 });
