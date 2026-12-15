@@ -18,6 +18,7 @@ import { trpc } from '~/utils/trpc';
 import type { RouterOutput } from '~/types/router';
 import type {
   SkyBlend,
+  TreeFarmAutoHang,
   TreeFarmBoard,
   TreeFarmMine,
   TreeFarmStarter,
@@ -28,6 +29,7 @@ import type {
   TreeFarmMyRanks,
 } from './tree-farm.types';
 import { TREE_FARM_EVENT } from './tree-farm.types';
+import { isLineTreeOwner } from './tree-farm.utils';
 import {
   goalPollMs,
   linePollMs,
@@ -36,6 +38,7 @@ import {
   refreshShippedList,
   usePushedShippedTrees,
   useRefetchOnScreen,
+  useRereadShippedOnCountRise,
   useTreeFarmLineIsLive,
   useTreeFarmOnScreen,
 } from './tree-farm-live';
@@ -149,16 +152,67 @@ export function useTreeFarmMyRanks() {
 }
 
 const EMPTY_MINE: TreeFarmMine = {
+  autoHang: null,
   starterCosmeticId: null,
   ornaments: [],
   readyToday: 0,
-  nextResetAt: new Date(0),
+  nextReadyAt: null,
 };
 export function useTreeFarmMine(enabled = true) {
   const currentUser = useCurrentUser();
   const query = trpc.treeFarm.getMine.useQuery(undefined, { enabled: enabled && !!currentUser });
+  // Queries never go stale here, so re-read when the soonest recharging ornament is ready.
+  const nextReadyAt = query.data?.nextReadyAt?.getTime();
+  const { refetch } = query;
+  useEffect(() => {
+    if (!nextReadyAt) return;
+    const timer = setTimeout(() => void refetch(), Math.max(0, nextReadyAt - Date.now()) + 1000);
+    return () => clearTimeout(timer);
+  }, [nextReadyAt, refetch]);
   return { data: query.data ?? EMPTY_MINE, isLoading: query.isLoading };
 }
+export function useTreeFarmAutoHangToggles() {
+  const utils = trpc.useUtils();
+  const patch = (fn: (a: TreeFarmAutoHang) => TreeFarmAutoHang) => {
+    void utils.treeFarm.getMine.cancel();
+    const before = utils.treeFarm.getMine.getData();
+    utils.treeFarm.getMine.setData(undefined, (old) =>
+      old?.autoHang ? { ...old, autoHang: fn(old.autoHang) } : old
+    );
+    return { before };
+  };
+  const settle = {
+    onError: (error: { message: string }, _: unknown, ctx?: { before: unknown }) => {
+      if (ctx) utils.treeFarm.getMine.setData(undefined, ctx.before as never);
+      showErrorNotification({
+        title: 'Civchan could not do that',
+        error: new Error(error.message),
+      });
+    },
+    onSettled: () => utils.treeFarm.getMine.invalidate(),
+  };
+  const master = trpc.treeFarm.setAutoHang.useMutation({
+    onMutate: ({ on }) => patch((a) => ({ ...a, on })),
+    ...settle,
+  });
+  const ornament = trpc.treeFarm.setOrnamentAutoHang.useMutation({
+    onMutate: ({ cosmeticId, on }) =>
+      patch((a) => ({
+        ...a,
+        optedOut: on
+          ? a.optedOut.filter((id) => id !== cosmeticId)
+          : [...new Set([...a.optedOut, cosmeticId])],
+      })),
+    ...settle,
+  });
+  return {
+    setOn: (on: boolean, onSuccess?: () => void) => master.mutate({ on }, { onSuccess }),
+    setOrnament: (cosmeticId: number, on: boolean) => ornament.mutate({ cosmeticId, on }),
+    pending: master.isPending,
+    ornamentPending: ornament.isPending,
+  };
+}
+
 const NO_STARTERS: TreeFarmStarter[] = [];
 export function useTreeFarmStarters() {
   const query = trpc.treeFarm.getStarters.useQuery();
@@ -191,7 +245,9 @@ export function useTreeFarmShipped() {
   const { data: shipped } = trpc.treeFarm.getShipped.useQuery();
   // No push reached the list while every surface was off screen.
   const queryClient = useQueryClient();
-  useRefetchOnScreen(useCallback(() => refreshShippedList(queryClient), [queryClient]));
+  const reread = useCallback(() => refreshShippedList(queryClient), [queryClient]);
+  useRefetchOnScreen(reread);
+  useRereadShippedOnCountRise(useTreeFarmLineValue<number | null>(selectLineShipped, null), reread);
   const collectionId = shipped?.collectionId ?? undefined;
   const { images, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useQueryImages(
     { collectionId, limit: SHIPPED_PAGE, sort: ImageSort.RecentlyAdded },
@@ -207,11 +263,16 @@ export function useTreeFarmShipped() {
   const { hiddenImages } = useHiddenPreferencesContext();
   return {
     data: [
-      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }),
+      // Pushed trees come from the line, which never holds a private tree.
+      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }).map((tree) => ({
+        ...tree,
+        sponsor: null,
+      })),
       ...images.map((image) => ({
         id: image.id,
         url: image.url,
         number: numbers?.[image.id] ?? null,
+        sponsor: isLineTreeOwner(image.user.id) ? null : image.user,
       })),
     ].map((tree) => ({
       ...tree,

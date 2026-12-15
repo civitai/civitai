@@ -18,7 +18,7 @@ import { PENDING_CONTROL_Z } from '~/components/Sticker/placement-layers';
 import type { PeekToggleCorner } from '~/components/Sticker/peek-toggle-corner';
 import {
   PEEK_TOGGLE_CORNER_CLASS,
-  peekToggleCorner,
+  peekTogglePlacement,
 } from '~/components/Sticker/peek-toggle-corner';
 import { StickerPlacementActions } from '~/components/Sticker/StickerPlacementActions';
 import { StickerPendingBar } from '~/components/Sticker/StickerPendingBar';
@@ -34,6 +34,7 @@ import {
 } from '~/components/Sticker/treatments/sticker-treatments';
 import styles from '~/components/Sticker/placement-reveal.module.scss';
 import { useRevealSpeed } from '~/store/sticker-reveal-speed.store';
+import { isStickerHighlighted, useStickerHighlightStore } from '~/store/sticker-highlight.store';
 import {
   useCallback,
   useEffect,
@@ -97,6 +98,7 @@ export function StickerPlacementOverlay({
   artworkWidth = 512,
   treatment = STILL_STICKER_TREATMENT,
   surface = 'detail',
+  liftOnLayer = false,
   stagger = false,
   armed = false,
   paced = true,
@@ -167,6 +169,12 @@ export function StickerPlacementOverlay({
    */
   surface?: StickerSurface;
   /**
+   * Draw the Lift shadow once on the whole layer instead of on each sticker:
+   * a drop-shadow is a filter pass per element, which a sticker-heavy card pays
+   * on every scroll frame. It differs only where stickers overlap.
+   */
+  liftOnLayer?: boolean;
+  /**
    * Reveal the stickers one at a time, oldest first, instead of all at once.
    *
    * Detail view only. A feed draws dozens of these and a staggered reveal there
@@ -216,6 +224,7 @@ export function StickerPlacementOverlay({
   // Only for the moderator flag. Who the viewer is comes from `viewerId`, which
   // the surfaces already pass and the server-side render has.
   const currentUser = useCurrentUser();
+  const highlighted = useStickerHighlightStore((state) => state.held);
   const ordered = useMemo(() => orderPlacements(placements), [placements]);
   // Off the full history, not off the visible slice: stepping through a replay
   // must not re-pace the stickers already on screen.
@@ -255,7 +264,11 @@ export function StickerPlacementOverlay({
   >({});
 
   const measureBox = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
+    if (!node) {
+      boxObserver.current?.disconnect();
+      boxObserver.current = null;
+      return;
+    }
     const read = () =>
       setControlBox((current) =>
         current.width === node.offsetWidth && current.height === node.offsetHeight
@@ -380,6 +393,15 @@ export function StickerPlacementOverlay({
     if (!armed) setReplayed(false);
   }, [armed]);
 
+  const anyPending = placements.some((placement) => placement.isPending);
+  const lift = resolveTreatment({ treatment, surface, isPending: false });
+  // Not while anything is pending: a pending sticker draws with no treatment, and a shadow on the
+  // whole layer would lift it, its outline and its mark with everything else.
+  const layerFilter =
+    liftOnLayer && lift.key === 'lift' && !anyPending
+      ? lift.imageStyle?.[surface]?.filter
+      : undefined;
+
   const answering =
     interactive &&
     viewerId != null &&
@@ -471,11 +493,11 @@ export function StickerPlacementOverlay({
       ? [...bottomCorners]
       : videoTaken
     : takenCorners;
-  const toggleCorner = peekToggleCorner(
-    visible
-      .filter((placement) => placement.isPending && placement.ownerId === viewerId)
-      .map(({ data }) => data),
-    toggleTakenCorners
+  // Every sticker drawn, not only the viewer's pending ones: the pill hides a placed one just the same.
+  const { corner: toggleCorner, compact: compactToggle } = peekTogglePlacement(
+    visible.map(({ data }) => data),
+    toggleTakenCorners,
+    controlBox.width
   );
 
   return (
@@ -488,8 +510,11 @@ export function StickerPlacementOverlay({
           the z-index it had before this change, and the ordering inside it is
           purely internal. */}
       <div
-        ref={measureBox}
+        // Only a pending placement draws anything against the box (marks, the owner's
+        // controls, the bar). The read forces a layout mid-commit, once per card on a feed.
+        ref={anyPending ? measureBox : undefined}
         className={clsx('pointer-events-none absolute inset-0 isolate overflow-hidden', className)}
+        style={layerFilter ? { filter: layerFilter } : undefined}
       >
         {visible.map((placement, index) => {
           const art = artwork.get(placement.data.cosmeticId);
@@ -597,7 +622,7 @@ export function StickerPlacementOverlay({
                 width: '100%',
                 height: 'auto',
                 display: 'block',
-                ...dressed.imageStyle?.[surface],
+                ...(layerFilter ? null : dressed.imageStyle?.[surface]),
                 ...appearance,
               }}
             />
@@ -684,6 +709,15 @@ export function StickerPlacementOverlay({
                     surface === 'card' ? 'inset-0' : '-inset-1'
                   )}
                   style={peekStyle}
+                />
+              )}
+
+              {/* The sticker a link came to show (`?placements=`). */}
+              {surface === 'detail' && isStickerHighlighted(highlighted, placement.id) && (
+                <span
+                  aria-hidden
+                  data-testid="sticker-highlight"
+                  className="pointer-events-none absolute -inset-2 animate-pulse rounded-full border-2 border-solid border-white ring-4 ring-pink-500"
                 />
               )}
 
@@ -904,11 +938,26 @@ export function StickerPlacementOverlay({
             radius="xl"
             variant="default"
             className={clsx('pointer-events-auto absolute', PEEK_TOGGLE_CORNER_CLASS[toggleCorner])}
-            leftSection={peek ? <IconEye size={16} /> : <IconEyeOff size={16} />}
+            w={compactToggle ? 44 : undefined}
+            px={compactToggle ? 0 : undefined}
+            leftSection={
+              compactToggle ? undefined : peek ? <IconEye size={16} /> : <IconEyeOff size={16} />
+            }
             aria-pressed={peek}
+            aria-label={peek ? 'Show controls' : 'Hide controls'}
             onClick={() => setPeeking(!peek)}
           >
-            {peek ? 'Show controls' : 'Hide controls'}
+            {compactToggle ? (
+              peek ? (
+                <IconEye size={18} />
+              ) : (
+                <IconEyeOff size={18} />
+              )
+            ) : peek ? (
+              'Show controls'
+            ) : (
+              'Hide controls'
+            )}
           </Button>
         </div>
       )}

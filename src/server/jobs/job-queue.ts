@@ -23,6 +23,7 @@ import { createJob } from './job';
 import { logToAxiom } from '~/server/logging/client';
 import { queueImageSearchIndexUpdate } from '~/server/services/image.service';
 import { queueArticlesAndComicsForImages } from '~/server/services/image-models-reindex.service';
+import { rescanTextAfterCoverLoss } from '~/server/services/model-com-face-recheck.service';
 import { rerateArticleForImageChange } from '~/server/services/article.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { isPrismaLockTimeout } from '~/server/utils/errorHandling';
@@ -210,6 +211,8 @@ const updateNsfwLevelJob = createJob('update-nsfw-levels', '*/1 * * * *', async 
     });
     // Every Image."nsfwLevel" write lands here through the image trigger.
     await queueArticlesAndComicsForImages(jobQueueIds.imageIds);
+    // A .com cover re-rated above .com's level: its model's text may now need a rating.
+    await rescanTextAfterCoverLoss(jobQueueIds.imageIds);
 
     const postIds = uniq([...jobQueueIds.postIds, ...relatedEntities.postIds]);
     const articleIds = uniq([...jobQueueIds.articleIds, ...relatedEntities.articleIds]);
@@ -387,6 +390,9 @@ const handleJobQueueCleanup = createJob('job-queue-cleanup', '*/1 * * * *', asyn
   await limitConcurrency(tasks, 5);
 
   await updateNsfwLevels(relatedEntities);
+  // Every Image delete lands here through the image trigger; a deleted .com cover leaves its model's
+  // text to be rated again.
+  await rescanTextAfterCoverLoss(jobQueueIds.imageIds);
 
   // Only the rows read: the read is on the replica, so a row it has not yet received would be
   // deleted unprocessed.

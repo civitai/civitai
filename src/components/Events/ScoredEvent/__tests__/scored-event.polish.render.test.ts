@@ -7,6 +7,7 @@ import type { act as actType } from 'react-dom/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as CosmeticsUtil from '~/components/Cosmetics/cosmetics.util';
 import type * as EventsUtils from '~/components/Events/events.utils';
+import type { RouterOutput } from '~/types/router';
 import type * as Trpc from '~/utils/trpc';
 import { makeTrpcProxy } from '../../../../../test/trpcProxyStub';
 
@@ -140,7 +141,7 @@ describe('ScoredEventHero date badge', () => {
   });
 });
 
-type MyHat = React.ComponentProps<typeof PlaceHatModal>['hat'];
+type MyHat = RouterOutput['event']['getMyHats'][number];
 const hat = (over: Partial<MyHat> = {}) =>
   ({
     cosmeticId: 31,
@@ -324,6 +325,29 @@ describe('PlaceHatModal tabs', () => {
     const page = modal();
     expect(page.querySelector('.mantine-Loader-root')).not.toBeNull();
     expect(page.querySelector('[data-testid="placeable-empty"]')).toBeNull();
+  });
+});
+
+// A frame belongs to no event: it can go on any image, model or article of the viewer's.
+describe('PlaceHatModal for a frame', () => {
+  afterEach(() => {
+    placeableCalls.length = 0;
+  });
+
+  it('asks for every type with no event, and says a frame swaps off the one there', () => {
+    placeable = [{ entityType: 'Image', entityId: 5, image: null, title: 'Mine' }];
+    const frame = { cosmeticId: 7, claimKey: 'k', name: 'Garland', data: {}, placedOn: null };
+    const page = render(React.createElement(PlaceHatModal, { hat: frame, myHats: [frame] }));
+    expect(
+      placeableCalls.slice(-3).map((c) => [c.input.event, c.input.entityType, c.opts.enabled])
+    ).toEqual([
+      [undefined, 'Image', true],
+      [undefined, 'Model', true],
+      [undefined, 'Article', true],
+    ]);
+    expect(page.querySelector('[data-tile="Image:5"]')).not.toBeNull();
+    expect(page.textContent).toContain('swaps off any frame already on it');
+    expect(page.textContent).not.toContain('A hat scores');
   });
 });
 

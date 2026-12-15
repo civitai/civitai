@@ -44,7 +44,10 @@ vi.mock('../model-lookup.service', () => ({
 }));
 vi.mock('../access', () => ({ canAccess: () => true }));
 vi.mock('../user-actions.service', () => ({ callModEndpoint }));
-vi.mock('../mod-activity', () => ({ recordModActivity: vi.fn() }));
+vi.mock('../mod-activity', () => ({
+  recordModActivity: vi.fn(),
+  insertModActivity: vi.fn(async () => 1),
+}));
 
 const { getModelPreview } = await import('../model-preview.service');
 const { GET } = await import('../../../routes/api/training-data/[versionId]/+server');

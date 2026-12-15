@@ -28,7 +28,8 @@ import (
 // (FEED_GO_SERVE_DONATION_GOAL; ServeDonationGoalHTTP), and `placement.getSpace`, the same behind
 // ServePlacementSpace (FEED_GO_SERVE_PLACEMENT_SPACE; ServePlacementSpaceHTTP), and `user.checkNotifications`, the same behind
 // ServeCheckNotifications (FEED_GO_SERVE_CHECK_NOTIFICATIONS; ServeCheckNotificationsHTTP), and `image.getGenerationData`, the same behind ServeGenerationData
-// (FEED_GO_SERVE_GENERATION_DATA; ServeGenerationDataHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
+// (FEED_GO_SERVE_GENERATION_DATA; ServeGenerationDataHTTP), and `model.getAssociatedResourcesCardData`,
+// the same behind ServeAssociated (FEED_GO_SERVE_ASSOCIATED; ServeAssociatedHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
 // With V1ImagesFallback set (FEED_GO_V1_IMAGES_FALLBACK_URL; V1Fallback alone does not mount it),
@@ -37,13 +38,14 @@ import (
 // `/api/search/`, computed only with ServeSearch (FEED_GO_SERVE_SEARCH), else proxied to SearchFallback
 // (a path the port does not answer, `/api/search/token` among them, falls back: `search-path`). Nothing
 // else. It never carries a debug route, whatever the pprof toggle says. Every answer it writes, a
-// route's own, a hand-back's or the mux's 404, carries VersionHeader (withVersion).
+// route's own, a hand-back's or the mux's 404, carries VersionHeader (withVersion). Every request
+// passes the failed-API-key throttle first (withKeyThrottle).
 func PublicMux(s *Server) http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range publicRoutes(s) {
 		mux.Handle(rt.pattern, rt.handler)
 	}
-	return withVersion(mux, s.Version)
+	return withVersion(s.withKeyThrottle(mux), s.Version)
 }
 
 // VersionHeader names the feed-go release that handled a public request (Server.Version), on every
@@ -94,6 +96,7 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedurePlacementSpace, s.countTRPCEntry(EndpointPlacementSpace, http.HandlerFunc(s.ServePlacementSpaceHTTP))},
 		{"/api/trpc/" + ProcedureCheckNotifications, s.countTRPCEntry(EndpointCheckNotifications, http.HandlerFunc(s.ServeCheckNotificationsHTTP))},
 		{"/api/trpc/" + ProcedureGenerationData, s.countTRPCEntry(EndpointGenerationData, http.HandlerFunc(s.ServeGenerationDataHTTP))},
+		{"/api/trpc/" + ProcedureAssociated, s.countTRPCEntry(EndpointAssociated, http.HandlerFunc(s.ServeAssociatedHTTP))},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and
 	// an unmounted route would answer the mux's 404, which a harness could read as Node's own 404.
@@ -117,11 +120,12 @@ func publicRoutes(s *Server) []publicRoute {
 }
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
-// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search and
-// GET /api/v1/models/[id]), the Go-first
+// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search, GET /api/v1/models/[id]
+// and GET /api/v1/images), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
-// (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator` and
-// `/internal/serve/hiddenPreferences.getHidden`, ssr_serve.go), the heap-threshold dump's
+// (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator`,
+// `/internal/serve/hiddenPreferences.getHidden` and `/internal/serve/image.getGenerationData`,
+// ssr_serve.go), the heap-threshold dump's
 // `/debug/heapdump/latest[/goroutine]` when Server.HeapDump is set (FEED_GO_HEAP_DUMP), and — only when
 // withPprof (FEED_GO_PPROF) — the net/http/pprof handlers under /debug/pprof/, so a CPU profile can be
 // pulled through a port-forward (`/debug/pprof/profile?seconds=30`).
@@ -145,7 +149,9 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	}
 	// No shadow endpoint for image.getImagesAsPostsInfinite (Procedure): the Node app's implementation
 	// is deleted, so it has no answer to post here.
-	mux.HandleFunc("/internal/shadow"+V1ImagesPath, s.ShadowV1Handler)
+	// No shadow endpoint for GET /api/v1/images (V1ImagesPath) either: the Node app's implementation is
+	// deleted, so it has no answer to post here. ShadowV1Handler stays: the golden and port tests drive
+	// it with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow"+V1ModelsPath, s.ShadowV1ModelsHandler)
 	// No shadow endpoint for GET /api/v1/models/[id] (V1ModelsPath + "/id"): the Node app's
 	// implementation of it is deleted, so it has no answer to post here. ShadowV1ModelsIDHandler stays:
@@ -166,6 +172,8 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc(SSRServePathPrefix+ProcedureUserCreator, s.SSRServeUserCreatorHandler)
 	// hiddenPreferences.getHidden's: behind FEED_GO_HIDDEN_PREFS_SERVE_SSR as well as the app's flag.
 	mux.HandleFunc(SSRServePathPrefix+ProcedureHiddenPrefs, s.SSRServeHiddenPrefsHandler)
+	// image.getGenerationData's: behind FEED_GO_GENERATION_DATA_SERVE_SSR as well as the app's flag.
+	mux.HandleFunc(SSRServePathPrefix+ProcedureGenerationData, s.SSRServeGenerationDataHandler)
 	return withPprofRoutes(mux, withPprof)
 }
 
@@ -210,7 +218,10 @@ func TRPCEntryLabels(r *http.Request) (entry, session string) {
 }
 
 // countTRPCEntry counts r on Metrics.TRPCEntry, then runs h.
+//
+// Every public tRPC route is also under the caller rate limit (withCallerLimit), inside the count.
 func (s *Server) countTRPCEntry(endpoint string, h http.Handler) http.Handler {
+	h = s.withCallerLimit(endpoint, h)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.Metrics != nil && s.Metrics.TRPCEntry != nil {
 			entry, session := TRPCEntryLabels(r)

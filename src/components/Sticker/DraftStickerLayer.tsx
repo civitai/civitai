@@ -20,7 +20,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { trpc } from '~/utils/trpc';
 import { resolveTreatment } from '~/components/Sticker/treatments/sticker-treatments';
 import { useStickerTreatment } from '~/components/Sticker/treatments/useStickerTreatment';
-import { stickerMaxScale } from '~/shared/utils/sticker-placement';
+import { scaleForContent, stickerMaxScale } from '~/shared/utils/sticker-placement';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
 
 /**
@@ -56,7 +56,7 @@ export function DraftStickerLayer({ compactChrome = false }: { compactChrome?: b
   );
   const { sticker: shopArt } = useStickerCosmetics(unownedIds);
   const { space } = useImagePlacementSpace(targetImageId ?? undefined);
-  // Each ornament hangs once a day, so a tree offers no copy (button or alt-drag).
+  // An ornament recharges for 24 hours after a hang, so a tree offers no copy (button or alt-drag).
   const onTree = useIsTreeFarmImage(targetImageId ?? undefined);
   // Resolved once for the layer rather than per draft: `useStickerTreatment`
   // reads the user's settings and the router, so a subscription per sticker is
@@ -107,9 +107,14 @@ export function DraftStickerLayer({ compactChrome = false }: { compactChrome?: b
     [duplicateDraft]
   );
 
-  const onGesture = useDraftGestures(maxScale);
   const artFor = (cosmeticId: number) =>
     sticker.find((option) => option.id === cosmeticId) ?? shopArt.get(cosmeticId);
+  const capForArt = (cosmeticId: number) =>
+    scaleForContent(maxScale, artFor(cosmeticId)?.contentScale);
+  const onGesture = useDraftGestures((draftId) => {
+    const draft = useStickerPlacementDraftStore.getState().drafts.find((d) => d.id === draftId);
+    return draft ? capForArt(draft.cosmeticId) : maxScale;
+  });
   const selectedDraft = drafts.find((draft) => draft.id === selectedDraftId);
   const selectedArt = selectedDraft && artFor(selectedDraft.cosmeticId);
 
@@ -130,7 +135,7 @@ export function DraftStickerLayer({ compactChrome = false }: { compactChrome?: b
             selected={draft.id === selectedDraftId}
             dressed={dressed}
             price={space?.price ?? 0}
-            creatorMaxScale={maxScale}
+            creatorMaxScale={capForArt(draft.cosmeticId)}
             ownerShare={space?.ownerShare}
             ownerUsername={space?.ownerUsername}
             onGesture={onGesture}
@@ -150,6 +155,7 @@ export function DraftStickerLayer({ compactChrome = false }: { compactChrome?: b
             // image — so the offer goes to that one rather than to all of them.
             freeOffer={entitlements.get(draft.id)?.free ? freeOffer : null}
             compactChrome={compactChrome}
+            chromeBeside={onTree}
           />
         );
       })}

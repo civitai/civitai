@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import {
   callImpersonationModel,
   loadComparisonSet,
+  loadImpersonationOwner,
   runImpersonationChecks,
   type ModelCall,
 } from './app-impersonation-check.service';
@@ -247,6 +248,8 @@ export async function runListingEditImpersonationCheck(
       tagline: shadow.tagline,
       description: shadow.description,
       forkOfListingId,
+      // The live listing's owner, from the account: a revision never changes who owns the app.
+      owner: await loadImpersonationOwner(parent.userId),
     };
     const result = await runImpersonationChecks(
       {

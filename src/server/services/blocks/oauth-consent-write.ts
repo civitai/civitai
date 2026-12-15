@@ -16,17 +16,32 @@ export async function writeOauthConsent(opts: {
   clientId: string;
   scope: bigint;
   buzzLimit: BuzzLimit | null;
+  /**
+   * The limit to write, from the one the row holds now. Runs with the row locked, so a concurrent
+   * write cannot land between the read and the write. Without it, `buzzLimit` is written as is.
+   */
+  mergeBuzzLimit?: (existing: BuzzLimit | null) => BuzzLimit | null;
 }): Promise<void> {
-  const { userId, clientId, scope, buzzLimit } = opts;
-  const existing = await dbWrite.oauthConsent.findUnique({
-    where: { userId_clientId: { userId, clientId } },
-    select: { buzzLimit: true },
-  });
-  await dbWrite.oauthConsent.upsert({
-    where: { userId_clientId: { userId, clientId } },
-    create: { userId, clientId, scope, buzzLimit: buzzLimit ?? Prisma.DbNull },
-    update: { scope, buzzLimit: buzzLimit ?? Prisma.DbNull },
-    select: { id: true },
+  const { userId, clientId, scope, mergeBuzzLimit } = opts;
+  const { existing, buzzLimit } = await dbWrite.$transaction(async (tx) => {
+    await tx.$queryRaw`
+      SELECT 1 FROM "OauthConsent" WHERE "userId" = ${userId} AND "clientId" = ${clientId} FOR UPDATE`;
+    const existing = await tx.oauthConsent.findUnique({
+      where: { userId_clientId: { userId, clientId } },
+      select: { buzzLimit: true, scope: true },
+    });
+    const current = (existing?.buzzLimit as BuzzLimit | null | undefined) ?? null;
+    const buzzLimit = mergeBuzzLimit ? mergeBuzzLimit(current) : opts.buzzLimit;
+    // Nothing changes: skip the write, and with it the orchestrator cache bust.
+    if (existing && existing.scope === scope && sameLimit(current, buzzLimit))
+      return { existing, buzzLimit };
+    await tx.oauthConsent.upsert({
+      where: { userId_clientId: { userId, clientId } },
+      create: { userId, clientId, scope, buzzLimit: buzzLimit ?? Prisma.DbNull },
+      update: { scope, buzzLimit: buzzLimit ?? Prisma.DbNull },
+      select: { id: true },
+    });
+    return { existing, buzzLimit };
   });
 
   if (existing && !sameLimit(existing.buzzLimit as BuzzLimit | null, buzzLimit)) {

@@ -165,9 +165,9 @@ describe('resizeBadgeImage URL allowlist', () => {
       response: undefined,
     });
 
-    await resizeBadgeImage({ url: 'http:/image.civitai.com/a/b.png' }).catch(() => undefined);
+    await resizeBadgeImage({ url: 'https:/image.civitai.com/a/b.png' }).catch(() => undefined);
 
     const image = mockSubmitWorkflow.mock.calls[0][0].body.steps[0].input.image;
-    expect(image).toBe('http://image.civitai.com/a/b.png');
+    expect(image).toBe('https://image.civitai.com/a/b.png');
   });
 });

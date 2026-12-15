@@ -53,6 +53,8 @@ const PRESENT = new Set([
   'txt2music/images',
   'txt2music/model',
   'txt2music/prompt',
+  'txt2sfx/prompt',
+  'txt2speech/prompt',
   'txt2vid/model',
   'txt2vid/prompt',
   'vid2vid:edit/model',

@@ -154,17 +154,13 @@ export const ownerMediaSql = (ownerId?: number | null, alias = 'i') =>
     : Prisma.sql`TRUE`;
 
 /**
- * `ownerMediaAllowed` as a Prisma `Image` filter. It also refuses a Blocked level: a rescan request
- * can clear `ingestion` and `blockedFor` and leave that level behind.
+ * `ownerMediaAllowed` (flag off) as a Prisma `Image` filter: a non-exempt `blockedFor` or a Blocked
+ * `ingestion` withholds media from its owner, a Blocked `nsfwLevel` alone does not.
  */
 export const ownerMediaAllowedWhere = (): Prisma.ImageWhereInput => ({
   OR: [
     { blockedFor: { in: [...OWNER_MEDIA_EXEMPT_BLOCKS] } },
-    {
-      blockedFor: null,
-      ingestion: { not: ImageIngestionStatus.Blocked },
-      nsfwLevel: { not: NsfwLevel.Blocked },
-    },
+    { blockedFor: null, ingestion: { not: ImageIngestionStatus.Blocked } },
   ],
 });
 
@@ -675,6 +671,31 @@ export const pendingOthersImageConditions = (
  */
 export const pendingLevelImageSql = (userId: number, browsingLevel: number) =>
   Prisma.sql`((i."nsfwLevel" & ${browsingLevel}) != 0 OR (i."nsfwLevel" = 0 AND i."userId" = ${userId}))`;
+
+/** Images with a prompt or other generation data shown, over `Image` aliased `i`. */
+export const imageHasMetaSql = () =>
+  Prisma.sql`NOT (i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" = TRUE)`;
+
+const OWNER_TAB_SCAN_STATES = [
+  ImageIngestionStatus.Pending,
+  ImageIngestionStatus.Rescan,
+  ImageIngestionStatus.Error,
+];
+
+/**
+ * `getAllImages`' review, level and `acceptableMinor` checks outside a collection, with the owner's
+ * own media tab (`ownerSeesHeld`) let through for `ownerId`'s images: under any review hold,
+ * `acceptableMinor`, unrated, or whose scan is Pending, Rescan or Error. NotFound and Blocked stay
+ * out, as does a level outside `browsingLevel`. Another user's image passes only today's checks.
+ */
+export const ownerTabImageSql = (ownerId: number, browsingLevel: number) =>
+  Prisma.sql`((i."needsReview" IS NULL AND i."acceptableMinor" = FALSE
+      AND (i."nsfwLevel" & ${browsingLevel}) != 0 AND i."nsfwLevel" != 0 AND ${imageReviewedSql()})
+    OR (i."userId" = ${ownerId}
+      AND ((i."nsfwLevel" & ${browsingLevel}) != 0 OR i."nsfwLevel" = 0)
+      AND (${imageReviewedSql()} OR i."ingestion" IN (${Prisma.join(
+    OWNER_TAB_SCAN_STATES.map((s) => Prisma.sql`${s}::"ImageIngestionStatus"`)
+  )}))))`;
 
 /**
  * TS twin of `imageReviewedSql`, for rows already fetched. Kept next to it

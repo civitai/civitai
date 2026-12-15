@@ -46,7 +46,10 @@ install. Each app is served from its own platform-owned subdomain
   declare it and that shorter lifetime is unreachable today.
 - Claims: `iss`, `aud`, `sub` (`user:<id>` or `anon`), `iat`, `nbf`, `exp`,
   `jti`, `blockId`, `appId`, `blockInstanceId`, `ctx`, `scopes`,
-  `buzzBudget?`.
+  `buzzBudget?`, `maxBrowsingLevel?`, `runningVersionSha?`, `mountId?`. Both are set only on
+  a page token whose mint request named them: `runningVersionSha` is the version sha the run
+  page loaded (`null` for an app without one); `mountId` is one UUID per app load, the same on
+  every re-mint of that load.
 - Per-instance revocation via `BlockRevocation` service — uninstall and
   toggleEnabled(false) write a marker; toggleEnabled(true) clears it.
 
@@ -1088,6 +1091,12 @@ workflows under one confirm, which states how many outputs it publishes. The ans
   failed.
 - **Rows.** Each output becomes a bare image (no post) at default ingestion, so it is scanned.
   The publish rate limit counts outputs, charged before anything is fetched.
+- **Without asking (flag `app-publish-standing-consent`).** A viewer can opt in per app from the
+  confirm; the host then calls `blocks.publishGenerationOutputsStanding` instead. It needs the
+  opt-in on the app's current approved version over a live spend grant, a token whose
+  `runningVersionSha` is that version, and workflows submitted on the same app load (its
+  `mountId`; a token without one, under that token). A
+  BAD_REQUEST goes back to the block; any other refusal falls back to the confirm.
 - **Kind.** Each available entry of the `outputs` list `queryAppWorkflows` returns carries
   `kind: 'image' | 'video'` when the orchestrator declared one (optional; `POLL_WORKFLOW`
   snapshots do not carry it). The confirm uses it to say what is published ("1 image",

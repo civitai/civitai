@@ -1144,14 +1144,22 @@ func TestProbeErrors(t *testing.T) {
 	}
 }
 
+// model3ds is a 3D-model visibility source the probe must keep (it decides which pages exist).
+type model3ds struct{}
+
+func (*model3ds) VisibleModel3DIDs(context.Context, []int, int, bool) (map[int]bool, error) {
+	return nil, nil
+}
+
 // probeDeps swaps the hydrator and makes the query cache read-only on a COPY: the serving deps are
-// untouched.
+// untouched, and a feed scoped to a 3D model is still gated by the real visibility read.
 func TestProbeDepsCopies(t *testing.T) {
 	cache := &feed.QueryCache{Enabled: true}
-	d := &feed.Deps{Cache: cache}
+	m3d := &model3ds{}
+	d := &feed.Deps{Cache: cache, Model3Ds: m3d}
 	rec := &hydrate.PresenceProbe{}
 	pd := probeDeps(d, rec)
-	if pd.Hydrator != rec || !pd.Cache.ReadOnly || !pd.Cache.Enabled {
+	if pd.Hydrator != rec || !pd.Cache.ReadOnly || !pd.Cache.Enabled || pd.Model3Ds != m3d {
 		t.Fatalf("probe deps %+v (cache %+v)", pd, pd.Cache)
 	}
 	if d.Hydrator != nil || cache.ReadOnly || d.Cache != cache {

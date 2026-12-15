@@ -24,6 +24,7 @@ import {
 import clsx from 'clsx';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PAGE_MODAL_Z_INDEX } from '~/components/Dialog/Templates/PageModal';
+import { useMusicPlayerBarHeight } from '~/components/MusicPlayer/useMusicPlayerBarHeight';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { FilterChip } from '~/components/Filters/FilterChip';
 import { Countdown } from '~/components/Countdown/Countdown';
@@ -112,6 +113,7 @@ export function StickerPlacementTray({
   const closeTray = useStickerPlacementDraftStore((state) => state.closeTray);
   const previewing = useStickerPlacementDraftStore((state) => state.previewing);
   const setTray = useStickerPlacementDraftStore((state) => state.setTray);
+  const playerBarHeight = useMusicPlayerBarHeight();
 
   // Bound to this bar's own image, not merely to "a session exists". The
   // carousel keeps every slide's overlay mounted while the bar follows the
@@ -192,7 +194,8 @@ export function StickerPlacementTray({
   const { grab, dragging, shelfRef } = useStickerDragOut(
     maxScale,
     isTree ? treeDefaultScale : undefined,
-    isTree
+    isTree,
+    (cosmeticId) => owned.find((s) => s.id === cosmeticId)?.contentScale
   );
 
   /**
@@ -288,6 +291,9 @@ export function StickerPlacementTray({
       style={{
         // Portaled to <body>, so it has to clear the image modal itself.
         zIndex: PAGE_MODAL_Z_INDEX + 1,
+        // Above the music player bar, which is drawn over this layer. The bar already clears the
+        // safe-area inset.
+        ...(playerBarHeight ? { bottom: playerBarHeight, paddingBottom: '0.75rem' } : null),
         // Hidden, not unmounted: the buy button keeps measuring this box, so its
         // side does not flip while the controls are hidden.
         ...(previewing ? { visibility: 'hidden' } : null),
@@ -523,7 +529,7 @@ export function StickerPlacementTray({
                       draggable={false}
                     />
                     <Text size="10px">
-                      {spentToday ? 'Used today' : remaining === null ? '∞' : remaining ?? '…'}
+                      {spentToday ? 'Recharging' : remaining === null ? '∞' : remaining ?? '…'}
                     </Text>
                   </button>
                 );

@@ -84,6 +84,9 @@ const UNGATED: Record<string, Reason> = {
   'pages/api/internal/app-assistant/app-activity.ts': 'service',
   'pages/api/internal/app-assistant/app-feedback/review.ts': 'service',
   'pages/api/internal/app-assistant/app-feedback/user.ts': 'service',
+  // The runner's listing read: the runner's shared secret plus a signed run grant, reading only
+  // the grant's own user (`runnerAssistantListingRoute`), as its sibling `cover/listing.ts`.
+  'pages/api/internal/app-assistant/cover/assistant-listing.ts': 'service',
   'pages/api/internal/app-assistant/cover/listing.ts': 'service',
   'pages/api/internal/app-assistant/dev-tunnel/keepalive.ts': 'service',
   'pages/api/internal/app-assistant/dev-tunnel/start.ts': 'service',

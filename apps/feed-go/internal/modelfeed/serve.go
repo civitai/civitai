@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -140,6 +142,18 @@ type Deps struct {
 	// ObservePersonalLeadCompute, when set, times each page 1 lead compute by its
 	// PersonalLeadComputeOutcomes outcome (feed_go_personal_lead_compute_seconds).
 	ObservePersonalLeadCompute func(outcome string, took time.Duration)
+	// Tx opens shape 5's read-only transaction (the replica pool; nil: shape 5 is skipped,
+	// skipped_no_tx). MultiBaseMerge is the MultiBaseMergeFlag switch (nil: off).
+	// MultiBaseMergeTimeout is shape 5's statement_timeout (0: multiBaseMergeTimeout).
+	Tx                    TxBeginner
+	MultiBaseMerge        Switch
+	MultiBaseMergeTimeout time.Duration
+	// ObserveMultiBaseMerge, when set, times each multi-pick Hot page by its MultiBaseMergeOutcomes
+	// outcome and legs label (feed_go_multi_base_merge_seconds; skips observe 0).
+	ObserveMultiBaseMerge func(outcome, legs string, took time.Duration)
+	// LogMultiBaseMerge, when set, writes a failed shape-5 page's line (server.EventLog.MultiBaseMerge,
+	// rate-limited per outcome and legs label); attrs is called only for a line it writes.
+	LogMultiBaseMerge func(ctx context.Context, outcome, legs string, attrs func() []slog.Attr)
 	// Primary is the primary database (Node's dbWrite), read only by a creator name (`username ||
 	// user`) the replica has no user for (FEED_GO_GETALL_SERVE_USERNAME_MISS sets it): a user there is
 	// the creator filter, none getModelsRaw's 404 (userNotFound, written by the server behind the same
@@ -235,6 +249,9 @@ type Answer struct {
 	Value superjson.Object
 	// Trivial: no model row was loaded (limit 0, a blocked tag, pages the query answered empty).
 	Trivial bool
+	// Uncacheable: a shape-5 scroll ended early because shape 5 failed on it, a transient answer no
+	// shared cache may keep (signed-out viewers with the same filters walk the same cursors).
+	Uncacheable bool
 }
 
 // Serve is getModelsInfiniteHandler for the supported subset, then getModelsFeed. The
@@ -312,8 +329,19 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	var nextCursor any = superjson.Undefined{}
 	cursor := in.Cursor
 	var results []any
+	uncacheable := false
 	for loop := 0; len(results) < in.Limit && loop < maxLoops; {
 		page, err := servePage(ctx, d, in, level, cursor, req.Viewer, now, pageScope{take: in.Limit, exclude: pinnedIDs, board: board, featured: featured})
+		if errors.Is(err, errMergeCursorLost) {
+			// Items already served (pinned included) stand, with the cursor after them; with none, the
+			// feed ends. Never an empty page with a cursor, nor a 503: the /models loader refetches both
+			// at once for as long as it is in view.
+			if len(results) == 0 && len(pinned) == 0 {
+				nextCursor = superjson.Undefined{}
+			}
+			uncacheable = true
+			break
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -330,8 +358,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Answer, error) {
 	}
 	items = append(append(items, pinned...), results...)
 	return &Answer{
-		Value:   superjson.Object{{Key: "items", Val: items}, {Key: "nextCursor", Val: nextCursor}},
-		Trivial: !loaded,
+		Value:       superjson.Object{{Key: "items", Val: items}, {Key: "nextCursor", Val: nextCursor}},
+		Trivial:     !loaded,
+		Uncacheable: uncacheable,
 	}, nil
 }
 
@@ -652,7 +681,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	// Download Available (PageQuery.HidePrivate), the per-row transform for the versions it lists.
 	hidePrivateModels := !in.HasIDs && in.Username == "" && in.User == "" && !in.Followed && in.CollectionID == 0
 	q := PageQuery{
-		Take: scope.take, Cursor: cursor, Sort: in.Sort, BrowsingLevel: level, ViewerID: viewerID,
+		Take: scope.take, Sort: in.Sort, BrowsingLevel: level, ViewerID: viewerID,
 		IsModerator: isMod, Archived: in.Archived, DisablePoi: raw.disablePoi, DisableMinor: raw.disableMinor,
 		ExcludedTagIDs: raw.excluded, TagIDs: tagIDs, FromPlatform: in.FromPlatform, TargetUserID: targetUserID,
 		Types: in.Types, BaseModels: in.BaseModels,
@@ -669,8 +698,10 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
 		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable, NameQuery: in.NameQuery,
 	}
+	q.Cursor, q.MergeCursor = parsePageCursor(cursor)
 	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
 	q.KeyUser = viewer != nil && viewer.KeyUser
+	q.Period, q.PeriodMode = in.Period, in.PeriodMode
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
 	}
@@ -691,11 +722,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	if err := publishedBoundRefused(q); err != nil {
 		return nil, err
 	}
-	pgRows, err := d.DB.Query(ctx, stmt.Text, stmt.Args...)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := scanModelRows(pgRows)
+	rows, err := pageRows(ctx, d, &q, stmt)
 	if err != nil {
 		return nil, err
 	}

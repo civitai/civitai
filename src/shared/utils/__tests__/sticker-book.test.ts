@@ -1,6 +1,5 @@
 import {
   STICKER_BOOK_MAX_COLUMNS,
-  STICKER_BOOK_OVERFETCH,
   STICKER_BOOK_PAGE_LIMIT,
   STICKER_BOOK_TAB_LIMIT,
   STICKER_BOOK_TAB_ROWS,
@@ -121,16 +120,16 @@ describe('the grid constants, which are load-bearing on each other', () => {
     expect(STICKER_BOOK_TAB_LIMIT % STICKER_BOOK_MAX_COLUMNS).toBe(0);
   });
 
-  it("keeps the tab's candidate window inside the drill-in's first page", () => {
-    // 🔴 The tab overfetches; the drill-in does not. While the tab's window is a
-    // subset of page 1, "View all" always shows a superset of the row it was
-    // clicked from. Break this and the page can come back EMPTY under a row
-    // showing a full grid — and nothing else in the repo checks it, because the
-    // page size moves with none of the constants that would break it.
-    // Bare, because the failure already names both numbers:
-    // `expected 43 to be less than or equal to 30`.
-    expect(STICKER_BOOK_TAB_LIMIT * STICKER_BOOK_OVERFETCH + 1).toBeLessThanOrEqual(
-      STICKER_BOOK_PAGE_LIMIT
-    );
+  it("keeps the tab inside the drill-in's first page", () => {
+    // 🔴 Both run the same overfetch walk from the top, so while the page is at
+    // least the tab, "View all" page 1 shows a superset of the row it was
+    // clicked from. Nothing else checks it: the page size moves with none of
+    // the constants that would break it.
+    expect(STICKER_BOOK_TAB_LIMIT).toBeLessThanOrEqual(STICKER_BOOK_PAGE_LIMIT);
+  });
+
+  it('ends a full drill-in page on a whole row below the column ceiling', () => {
+    for (let columns = 1; columns < STICKER_BOOK_MAX_COLUMNS; columns++)
+      expect(STICKER_BOOK_PAGE_LIMIT % columns, `${columns} columns`).toBe(0);
   });
 });

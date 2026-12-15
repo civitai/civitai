@@ -8,10 +8,12 @@ import {
   modelCollectionSortOptions,
   postCollectionSortOptions,
   resolveImageCollectionSort,
+  resolveSelectModeSort,
 } from '~/components/Collections/collection-sort';
 import {
   ArticleSort,
   ArticleSortHidden,
+  CollectionItemSort,
   ImageSort,
   ImageSortHidden,
   ModelSort,
@@ -19,6 +21,7 @@ import {
   PostSort,
   PostSortHidden,
 } from '~/server/common/enums';
+import { CollectionType } from '~/shared/utils/prisma/enums';
 
 // Every service 400s `Recently Added` when it arrives without a collectionId, so the general
 // menus must never offer it and the collection menus must.
@@ -145,5 +148,51 @@ describe('contest sort pools', () => {
 
   it('post pool still withholds Oldest', () => {
     expect(contestPostSorts).not.toContain(PostSort.Oldest);
+  });
+});
+
+describe('select mode sort', () => {
+  it.each([
+    CollectionType.Model,
+    CollectionType.Image,
+    CollectionType.Post,
+    CollectionType.Article,
+  ])('defaults a %s collection to Newest, like its page', (type) => {
+    expect(resolveSelectModeSort({ type })).toEqual({
+      sort: CollectionItemSort.Newest,
+      exact: true,
+    });
+  });
+
+  it('follows the page sort it can mirror', () => {
+    expect(resolveSelectModeSort({ type: CollectionType.Image, querySort: 'Oldest' })).toEqual({
+      sort: CollectionItemSort.Oldest,
+      exact: true,
+    });
+    expect(
+      resolveSelectModeSort({ type: CollectionType.Post, querySort: PostSort.RecentlyAdded })
+    ).toEqual({ sort: CollectionItemSort.RecentlyAdded, exact: true });
+  });
+
+  it('falls back to Recently Added, flagged inexact, for a metric sort', () => {
+    expect(
+      resolveSelectModeSort({ type: CollectionType.Model, querySort: ModelSort.MostLiked })
+    ).toEqual({ sort: CollectionItemSort.RecentlyAdded, exact: false });
+    expect(
+      resolveSelectModeSort({ type: CollectionType.Article, querySort: ArticleSort.MostComments })
+    ).toEqual({ sort: CollectionItemSort.RecentlyAdded, exact: false });
+  });
+
+  // Mirrors the image page, which serves its default for a sort its menu lacks.
+  it('reads an image sort the page does not serve as the page default', () => {
+    expect(
+      resolveSelectModeSort({ type: CollectionType.Image, querySort: ImageSort.MostReactions })
+    ).toEqual({ sort: CollectionItemSort.Newest, exact: true });
+  });
+
+  it('gives a contest a stable Recently Added order, flagged inexact', () => {
+    expect(
+      resolveSelectModeSort({ type: CollectionType.Image, querySort: 'Newest', isContest: true })
+    ).toEqual({ sort: CollectionItemSort.RecentlyAdded, exact: false });
   });
 });

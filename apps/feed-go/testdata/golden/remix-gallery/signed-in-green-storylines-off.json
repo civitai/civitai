@@ -29,7 +29,8 @@
         "hidden": [],
         "blockedBy": [],
         "blocked": []
-      }
+      },
+      "fills": []
     }
   },
   "expect": {

@@ -77,8 +77,10 @@ export function kohyaDefaults(version: ModelVersionInfo): RunParamDefaults {
     epochs: flow ? 5 : 10,
     unetLr: pony ? 1 : anima ? 3e-4 : 5e-4,
     textEncoderLr: flow ? 0 : pony ? 1 : anime ? 1e-4 : 5e-5,
-    networkDim: anime || anima ? 16 : 32,
-    networkAlpha: anime ? 8 : version.key === 'flux_dev' ? 2 : 16,
+    // Dim and alpha mirror the main trainer's overrides (`TrainingParams.tsx`). The flux1/chroma
+    // dim of 2 covers custom checkpoints of those families too.
+    networkDim: isKohyaFlux(version.ecosystem) ? 2 : anime || anima ? 16 : 32,
+    networkAlpha: anime ? 8 : pony ? 32 : 16,
     resolution: sd1 ? 512 : 1024,
     batchSize: flow ? 1 : version.key === 'realistic' ? 2 : sd1 ? 6 : pony ? 5 : 4,
     noiseOffset: flow ? 0 : pony ? 0.03 : 0.1,

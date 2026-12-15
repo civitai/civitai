@@ -73,7 +73,8 @@ const stripLineComments = (text: string) =>
     .filter((line) => !line.trimStart().startsWith('*') && !line.trimStart().startsWith('//'))
     .join('\n');
 
-const GUARD_TOKENS = /isAllowedImageScanUrl|isAllowedAvatarUrl|ImageIngestionUrlBlockedError/;
+const GUARD_TOKENS =
+  /isAllowedImageScanUrl|isAllowedOriginalReadUrl|isAllowedAvatarUrl|ImageIngestionUrlBlockedError/;
 
 /**
  * The ledger. Each entry is a module that hands a caller-influenced URL to a fetcher, with
@@ -95,6 +96,10 @@ const GATED_FUNNELS: [string, string][] = [
   [
     'server/services/song-peaks.service.ts',
     'getSongPeaks → orchestrator audioPeaks (song-peaks.test.ts, nextSongPeaksStep)',
+  ],
+  [
+    'server/services/song-music-tags.service.ts',
+    'tagSong → orchestrator musicTagging (song-music-tags.test.ts, nextSongTaggingStep)',
   ],
   ['server/services/creator-shop.service.ts', 'validateArtwork → fetch() from the WEB pod'],
   ['server/controllers/user.controller.ts', 'verifyAvatar'],

@@ -29,8 +29,9 @@ ordinary vote in every way a player can see.
   active harvested `trials` references by the same rule, counting the Acolytes' apprenticeship answers instead of Knight
   votes; it leaves pending ones, which wait for a moderator spot-check, alone.
 - Probation (`trials/agreement-intake.service.ts`, `trials/probation.service.ts`, both run by the harvest job): while the
-  probation share is above 0, agreed Knight-stage verdicts are taken in as `probation` checks (source `agreement`), a
-  bounded number per level bucket. A probation check grades nobody. Once enough independent players have answered it, the
+  probation share is above 0, agreed Knight-stage verdicts are taken in as `probation` checks (source `agreement`), up
+  to `AGREEMENT_INTAKE.probationPerLevel` (150) live per level bucket (PG, PG-13 and R only); promoted ones Knights answer
+  reliably are also served to Acolytes who have answered every core image ([apprenticeship](knights-apprenticeship.md)). A probation check grades nobody. Once enough independent players have answered it, the
   review promotes it to `active` or retires it; the review runs on every harvest run. Active checks are not
   reviewed this way. The rules live in those two services.
 - Mod-confirmed checks (`skill-check/pool.ts`, pool `skillCheck`, source `inquisitor`): an image two moderators gave the same

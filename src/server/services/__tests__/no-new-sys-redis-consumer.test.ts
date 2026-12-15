@@ -33,6 +33,8 @@ const GLOBS = ['src/**/*.{ts,tsx}'];
 const EXEMPT = ['src/server/redis/client.ts'];
 
 const BASELINE: string[] = [
+  // Reads the session revocation markers the auth hub writes there; it stores nothing.
+  'src/server/auth/impersonation-cut.ts',
   'src/server/api-routes/admin/banking-change-notice.ts',
   'src/server/api-routes/admin/klein9b-notice.ts',
   'src/server/api-routes/mod/flip-phases.ts',

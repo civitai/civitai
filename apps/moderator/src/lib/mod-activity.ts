@@ -9,6 +9,9 @@ import { APPEAL_KEPT_FOR_REVIEW_ACTIVITY } from '@civitai/shared/rule-hold-revie
 /** A rating dispute item sent minor-flagged media: a preview, cover or rating-input url. */
 export const MINOR_FLAGGED_SENT_ACTIVITY = 'minorFlaggedMedia:sent';
 
+/** A Bulk Ban email-domain search: who looked up which domain, and how many accounts it returned. */
+export const EMAIL_DOMAIN_LOOKUP_ACTIVITY = 'emailDomainLookup';
+
 /** Written beside another action's row, by a backfill, or when media is served, never as a
  *  moderator's own action, so a count of actions taken skips them. */
 export const COMPANION_ACTIVITIES: string[] = [
@@ -18,6 +21,8 @@ export const COMPANION_ACTIVITIES: string[] = [
   HELD_SERVED_ACTIVITY,
   RETRACTED_SERVED_ACTIVITY,
   MINOR_FLAGGED_SENT_ACTIVITY,
+  // A search, not an action taken.
+  EMAIL_DOMAIN_LOOKUP_ACTIVITY,
 ];
 
 // Filtered out of the default view, not dropped — one toggle brings them back.

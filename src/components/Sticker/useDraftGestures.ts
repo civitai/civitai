@@ -10,7 +10,7 @@ import { pointerToSurfaceFraction, useDraftStoreHook } from '~/store/sticker-pla
  * corner resize and the rotate knob. Returns the `onGesture` each `DraftSticker`
  * calls on pointer down. `maxScale` caps a resize.
  */
-export function useDraftGestures(maxScale: number) {
+export function useDraftGestures(maxScale: number | ((draftId: string) => number)) {
   const useStore = useDraftStoreHook();
   const move = useStore((state) => state.move);
   const setInteraction = useStore((state) => state.setInteraction);
@@ -21,6 +21,10 @@ export function useDraftGestures(maxScale: number) {
   // the space loads would drop the moves in flight at that moment.
   const maxScaleRef = useRef(maxScale);
   maxScaleRef.current = maxScale;
+  const capFor = (draftId: string) => {
+    const cap = maxScaleRef.current;
+    return typeof cap === 'number' ? cap : cap(draftId);
+  };
 
   // First pointer down wins until it comes up. A second finger landing on
   // another sticker used to overwrite the gesture, which sent the first finger's
@@ -85,7 +89,7 @@ export function useDraftGestures(maxScale: number) {
       const local = rotate(pointerX - active.anchorX, pointerY - active.anchorY, -current.rotation);
       const width = Math.min(
         Math.max(Math.abs(local.x), STICKER_PLACEMENT_MIN_SCALE * bounds.width),
-        maxScaleRef.current * bounds.width
+        capFor(active.draftId) * bounds.width
       );
       // Clamped first, then the pinned point is derived from the clamped size — the
       // other order lets the fixed corner drift once a drag hits either bound.
@@ -96,7 +100,7 @@ export function useDraftGestures(maxScale: number) {
       );
 
       move(active.draftId, {
-        scale: capScaleFromWidth(width, bounds.width, maxScaleRef.current),
+        scale: capScaleFromWidth(width, bounds.width, capFor(active.draftId)),
         x: (active.anchorX + pinned.x) / bounds.width,
         y: (active.anchorY + pinned.y) / bounds.height,
       });

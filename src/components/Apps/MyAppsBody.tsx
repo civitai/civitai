@@ -60,6 +60,7 @@ import { canOpenListingAuthoringPage } from '~/shared/constants/app-capabilities
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
+import { shortArtifactDigest } from '~/shared/utils/app-artifact-digest';
 import { ReviewerByline, type DecisionReviewerView } from '~/components/Apps/ReviewerByline';
 import { reviewThreadDeveloperUrl } from '~/shared/utils/app-review-thread';
 
@@ -160,8 +161,7 @@ function ListingCover({
  * REMOVED row unlinked would strand exactly the population that most needs its history.
  *
  * 🔴 `rejected` RIDES ALONG AS A FAIL-SAFE, NOT AS A SERVED POPULATION. Nothing writes
- * `AppListing.status = 'rejected'` (measured across all 33 `appListing` write sites: an
- * on-site reject deletes the draft listing, an off-site reject writes `removed`). The value
+ * `AppListing.status = 'rejected'`. The value
  * is in the DB CHECK and legacy rows may carry it, so linking it is correct — but the
  * rescue argument above is about `removed` alone. Rejected FIRST VERSIONS are served by the
  * orphan group further down this page, which is deliberately untouched by this PR.
@@ -181,6 +181,27 @@ function ListingCover({
  * The predicate is therefore `canOpenListingAuthoringPage` itself, called directly rather
  * than wrapped: one rule, one place, and no second name to drift from it.
  */
+/**
+ * The output digest a moderator approved for the version this app serves
+ * (`~/shared/utils/app-artifact-digest`), so an author can check that what serves is what was
+ * reviewed. Only present while the `app-blocks-artifact-digest` flag is on; record only for now.
+ */
+function AppArtifactDigestLine({ row }: { row: MyAppRow }) {
+  const approved = row.artifactDigest?.approvedShadow;
+  if (!approved) return null;
+  return (
+    <Text
+      size="xs"
+      c="dimmed"
+      ff="monospace"
+      title={approved}
+      data-testid={`apps-mine-artifact-digest-${row.appListingId}`}
+    >
+      approved build {shortArtifactDigest(approved)}
+    </Text>
+  );
+}
+
 function ListingName({ row }: { row: MyAppRow }) {
   if (canOpenListingAuthoringPage(row.status)) {
     return (
@@ -400,6 +421,7 @@ function AppTableRow(props: RowRenderProps) {
               <Text size="xs" c="dimmed">
                 {row.slug}
               </Text>
+              <AppArtifactDigestLine row={row} />
               <WorkOnAppRowLink row={row} />
             </Stack>
           </Group>
@@ -444,6 +466,7 @@ function AppCardRow(props: RowRenderProps) {
             <Text size="xs" c="dimmed">
               {row.slug}
             </Text>
+            <AppArtifactDigestLine row={row} />
             <WorkOnAppRowLink row={row} />
           </Stack>
           <ListingCover row={row} onOpenMedia={props.onOpenMedia} />
@@ -818,8 +841,9 @@ export function MyAppsBodyView({
  * Submissions whose LISTING NO LONGER EXISTS — the population no app-keyed row can show.
  *
  * 🔴 SUBMISSION-KEYED, NOT APP-KEYED, and that is forced rather than chosen. A first
- * version that is rejected or withdrawn has its pre-approval draft listing DELETED to
- * release the slug, so there is no app to nest this under. Measured on production
+ * version whose pre-approval draft listing was DELETED has no app to nest this under: a mod
+ * `purgeListing`, an expired draft another user superseded, and (before clawgate #302 and
+ * #12500, when a reject or a withdraw deleted the draft) those too. Measured on production
  * 2026-08-20: **3 of 3 rejected** and **27 of 33 withdrawn** on-site requests are in that
  * state — i.e. 100% of rejections were unreachable from anywhere in the product, including
  * from the "your app was rejected" notification that now points at this page.

@@ -54,7 +54,10 @@ function answer(path: string, input: unknown) {
   return undefined;
 }
 
-function renderButton(onSuccess?: () => void) {
+function renderButton(
+  onSuccess?: () => void,
+  opts: { green?: boolean; isDowngrade?: boolean } = {}
+) {
   renderWithProviders(
     <ScriptedTrpcNetwork answer={answer}>
       <ReferralsProvider>
@@ -62,6 +65,7 @@ function renderButton(onSuccess?: () => void) {
           priceId={PRICE_ID}
           forceProvider={PaymentProvider.Stripe}
           onSuccess={onSuccess}
+          isDowngrade={opts.isDowngrade}
         >
           <Button>Get Gold</Button>
         </SubscribeButton>
@@ -70,7 +74,10 @@ function renderButton(onSuccess?: () => void) {
       </ReferralsProvider>
     </ScriptedTrpcNetwork>,
     // onSuccess awaits refresh(); without it the success path throws before onSuccess runs.
-    { user: { id: 1, email: 'member@example.test', refresh: async () => null } }
+    {
+      user: { id: 1, email: 'member@example.test', refresh: async () => null },
+      flags: { isGreen: opts.green },
+    }
   );
 }
 
@@ -149,5 +156,23 @@ describe('SubscribeButton — a plan change sent without the amount', () => {
     expect(sent).toHaveLength(2);
     // Closed after the confirm and never reopened; a reopen would hold it here.
     await expect.element(page.getByText('Confirm your plan change')).not.toBeInTheDocument();
+  });
+});
+
+describe('SubscribeButton — green purchase acknowledgement', () => {
+  test('a green purchase asks for the acknowledgement before sending anything', async () => {
+    renderButton(undefined, { green: true });
+    await userEvent.click(page.getByRole('button', { name: 'Get Gold' }));
+
+    await expect.element(page.getByText('This purchase is')).toBeInTheDocument();
+    expect(sent).toHaveLength(0);
+  });
+
+  test('a green downgrade skips it and sends the change', async () => {
+    renderButton(undefined, { green: true, isDowngrade: true });
+    await userEvent.click(page.getByRole('button', { name: 'Get Gold' }));
+
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+    expect(document.body.textContent).not.toContain('non-refundable');
   });
 });

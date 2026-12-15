@@ -31,9 +31,10 @@ const mine = (count: number): TreeFarmMine => ({
     color: null,
     tier: null,
     hungToday: false,
+    readyAt: null,
   })),
   readyToday: count,
-  nextResetAt: new Date('2026-12-11T00:00:00Z'),
+  nextReadyAt: null,
 });
 
 /**

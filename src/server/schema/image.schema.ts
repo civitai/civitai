@@ -463,6 +463,32 @@ export function requiresImageDbPath(input: {
 }
 
 /**
+ * The owner's own media tab in Newest or Oldest order, which is read from Postgres so their held and
+ * still-scanning images show: the feed has neither. `viewerId` is the session user with the owner's
+ * view (`credentialViews`), never an id from input. Other sorts stay on the feed, where the owner
+ * does not see held images: getAllImages has no reaction order. Drafts, the submit pickers and every
+ * other Postgres-path shape keep their own reads. feed-go falls back on exactly this shape
+ * (`ownMediaTab`, apps/feed-go/internal/feed/infinite.go).
+ */
+export function isOwnMediaTabRead(
+  input: Parameters<typeof requiresImageDbPath>[0] & {
+    hubId?: number | null;
+    sort?: string | null;
+    notPublished?: boolean | null;
+  },
+  viewerId: number | undefined
+) {
+  return (
+    !!viewerId &&
+    input.userId === viewerId &&
+    (input.sort === ImageSort.Newest || input.sort === ImageSort.Oldest) &&
+    !input.hubId &&
+    !input.notPublished &&
+    !requiresImageDbPath(input)
+  );
+}
+
+/**
  * Feed inputs whose answer depends on the viewer (signed out, each is ignored or reads as nobody's),
  * so the answer is not edge-cached.
  */

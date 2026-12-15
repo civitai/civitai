@@ -270,7 +270,41 @@ describe('the Song Card', () => {
   });
 });
 
+describe('the Song Card play button', () => {
+  const opacity = (name: string) =>
+    getComputedStyle(page.getByRole('button', { name }).element()).opacity;
+
+  test('on a pointer that hovers, shows only while the card is hovered', async () => {
+    await renderWithProviders(<SongCard data={songs[0]} height={360} />);
+    await expect.poll(() => opacity('Play Midnight Arcade')).toBe('0');
+    // The badge's overlay takes no pointer events; the hover lands on the cover under it.
+    await page.getByText('3:05').hover({ force: true });
+    await expect.poll(() => opacity('Play Midnight Arcade')).toBe('1');
+  });
+
+  test('stays shown while its song plays, and hides again once it is paused', async () => {
+    useMusicPlayerStore.setState({ current: songTrack(songs[0]), playing: true });
+    await renderWithProviders(
+      <>
+        <button type="button">elsewhere</button>
+        <SongCard data={songs[0]} height={360} />
+      </>
+    );
+    // An earlier test can leave the pointer where this card renders.
+    await page.getByRole('button', { name: 'elsewhere' }).hover();
+    await expect.poll(() => opacity('Pause Midnight Arcade')).toBe('1');
+    useMusicPlayerStore.setState({ playing: false });
+    await expect.poll(() => opacity('Play Midnight Arcade')).toBe('0');
+  });
+});
+
 describe('the Song Row', () => {
+  test('shows the reaction and comment counts', async () => {
+    await renderWithProviders(<SongRow data={songs[0]} index={0} />);
+    await expect.element(page.getByLabelText('3 reactions')).toHaveTextContent('3');
+    await expect.element(page.getByLabelText('1 comments')).toHaveTextContent('1');
+  });
+
   test('shows the play count', async () => {
     songPlays.served = { 1: 12400 };
     await renderWithProviders(<SongRow data={songs[0]} index={0} />);

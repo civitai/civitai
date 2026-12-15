@@ -6,6 +6,7 @@ import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { imageFeedInputForViewer } from '~/server/utils/generation-data-access';
 import { withHotSortGate, withoutHotSort } from '~/server/utils/image-hot-sort';
+import { withViewerFeedSort } from '~/server/utils/image-feed-sort';
 import { isAppealableImage } from '~/shared/utils/appeal';
 import {
   ImageSort,
@@ -147,7 +148,7 @@ import type {
   UpdateImageAcceptableMinorInput,
   UpdateImageNsfwLevelOutput,
 } from './../schema/image.schema';
-import { requiresImageDbPath } from './../schema/image.schema';
+import { isOwnMediaTabRead, requiresImageDbPath } from './../schema/image.schema';
 import {
   getAllImages,
   getEntityCoverImage,
@@ -185,9 +186,6 @@ export const moderateImageHandler = async ({
       userId: ctx.user.id,
       ip: resolveClientIpOrNull(ctx.req) ?? undefined,
       userAgent: ctx.req.headers['user-agent'],
-      ...(input.reviewAction === 'block' && {
-        canConfirmReRemoval: await canConfirmReRemoval(ctx.user),
-      }),
     });
     // The spoke, called with the service token, has no moderator session to ask for a lifted song's
     // re-rate: rated here. Songs only: other images keep the spoke's own unblock. The unblock has
@@ -563,7 +561,21 @@ export const getInfiniteImagesHandler = async ({
   const eventViewer = eventViewerOf(ctx);
   // `generationDataRequiresLogin`: a signed-out viewer's feed carries no `meta`. Only a signed-out
   // answer is edge-cached here (createContext), so a signed-in answer with `meta` never reaches it.
-  const input = withHotSortGate(imageFeedInputForViewer(requested, ctx), features);
+  const { input, byRegion } = withViewerFeedSort(
+    withHotSortGate(imageFeedInputForViewer(requested, ctx), features),
+    {
+      isModerator: actsAsModerator(ctx),
+      canViewNsfw: !!features.canViewNsfw,
+      showNsfw: !!user?.showNsfw,
+      userId: user?.id,
+    },
+    'infinite',
+    ctx.domain
+  );
+  if (byRegion && ctx.cache) {
+    ctx.cache.edgeTTL = 0;
+    ctx.cache.browserTTL = 0;
+  }
 
   // The hub pages and the whole hub router are behind `userHubs`, but `hubId` is a
   // plain feed input, so `/images?hubId=N` would keep serving a hub after the flag
@@ -636,7 +648,11 @@ export const getInfiniteImagesHandler = async ({
   // A hub is only expressible on the feed service: the raw-SQL path has no
   // equivalent for its any-of sources. Routing one to the DB would drop the
   // filter rather than fail, so hubs pin the feed path regardless of the feature flag.
-  const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresDbPath);
+  const ownerSeesHeld = isOwnMediaTabRead(
+    scopedInput,
+    credentialViews(ctx).asOwner ? user?.id : undefined
+  );
+  const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresDbPath && !ownerSeesHeld);
 
   if (!useIndex) {
     imagesFeedWithoutIndexCounter.inc();
@@ -762,6 +778,7 @@ export const getInfiniteImagesHandler = async ({
         ...scopedInput,
         user,
         ...credentialViews(ctx),
+        ownerSeesHeld,
         domain: getRequestBoardDomainColor(ctx.req),
         headers: { src: 'getInfiniteImagesHandler' },
         include: [...scopedInput.include, 'tagIds'],
@@ -1101,7 +1118,10 @@ export const getImageContestCollectionDetailsHandler = async ({
     const imageId = collectionItems?.[0]?.imageId;
     if (!imageId) return { collectionItems, post: null };
 
-    const post = await getPostDetailByImageId({ imageId });
+    const post = await getPostDetailByImageId({
+      imageId,
+      viewer: userId !== undefined ? { id: userId, isModerator } : undefined,
+    });
     return { collectionItems, post };
   } catch (error) {
     if (error instanceof TRPCError) throw error;

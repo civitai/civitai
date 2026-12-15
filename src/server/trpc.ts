@@ -1,11 +1,10 @@
 import { initTRPC, TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
+import type { StaffOwnerVerb } from '~/server/services/blocks/staff-act-as.service';
 import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
 import {
-  clampRequestBrowsingLevels,
-  requestDomainBrowsingLevelCap,
+  applyDomainBrowsingLevels,
   type RequestBrowsingLevels,
-  stripBlockedForNonModerator,
 } from '~/server/utils/browsing-level';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
@@ -51,7 +50,6 @@ import { responseWriteSerialize, responseWritesDevalue } from '~/server/trpc/res
 import { captureFeedGoShadowResponse } from '~/server/trpc/feed-go-shadow';
 import { logToAxiom } from '~/server/logging/client';
 import { createFallbackDedup, fallbackDedupKeys } from '~/server/logging/devalue-fallback-log';
-import { logViewerNarrowed } from '~/server/logging/trpc-viewer-narrowed-log';
 import { clientNeedsUpdate, getClientConfigCached } from '~/server/utils/client-config';
 import { logSysRedisFailOpen } from '~/server/redis/fail-open-log';
 import type { FeatureAccess, FeatureAccessContext } from '~/server/services/feature-flags.service';
@@ -172,9 +170,24 @@ const t = initTRPC
 
 export const { router, middleware, createCallerFactory } = t;
 
-/** Refuses an impersonated session. Put it ahead of a rate limit so a refusal is not counted. */
-export const rejectImpersonation = (message: string) =>
-  t.middleware(({ ctx, next }) => {
+/**
+ * Put it ahead of a rate limit so a refusal is not counted. With `staffOwnerVerb`, an audited staff
+ * act-as owner action passes.
+ */
+export const rejectImpersonation = (message: string, staffOwnerVerb?: StaffOwnerVerb) =>
+  t.middleware(async ({ ctx, next, getRawInput }) => {
+    if (staffOwnerVerb !== undefined && ctx.impersonatedBy != null && ctx.user) {
+      const { admitStaffOwnerAction } = await import(
+        '~/server/services/blocks/staff-act-as.service'
+      );
+      await admitStaffOwnerAction(
+        { ...ctx, user: ctx.user },
+        staffOwnerVerb,
+        await getRawInput(),
+        message
+      );
+      return next();
+    }
     assertNotImpersonating(ctx, message);
     return next();
   });
@@ -245,10 +258,7 @@ const applyDomainFeature = t.middleware(async (options) => {
   // v11: `rawInput` became the async `getRawInput()`.
   const input = ((await options.getRawInput()) ?? {}) as RequestBrowsingLevels;
 
-  stripBlockedForNonModerator(input, ctx.user?.isModerator);
-  const maxAllowed = requestDomainBrowsingLevelCap(ctx);
-
-  if (maxAllowed !== undefined) clampRequestBrowsingLevels(input, maxAllowed);
+  applyDomainBrowsingLevels(input, ctx);
 
   return next();
 });
@@ -270,12 +280,6 @@ const applyDomainFeature = t.middleware(async (options) => {
 const enforceTokenScope = t.middleware(({ ctx, meta, path, next }) =>
   runEnforceTokenScope({ ctx, meta, path, next })
 );
-
-// Temporary, runs after the scope check: see logViewerNarrowed.
-const logViewerNarrowedMiddleware = t.middleware(({ ctx, path, next }) => {
-  logViewerNarrowed(ctx, path);
-  return next();
-});
 
 // Time every procedure by path (full chain + resolver) so heavy-pool isolation
 // candidates can be ranked by P99 x rate — the criterion behind the image-feed
@@ -431,7 +435,6 @@ export const publicProcedure = t.procedure
   .use(enforceClientVersion)
   .use(applyDomainFeature)
   .use(enforceTokenScope)
-  .use(logViewerNarrowedMiddleware)
   .use(callerRateLimit);
 
 // Per-pod concurrency cap for CPU-heavy procedures (see request-bulkhead.ts).

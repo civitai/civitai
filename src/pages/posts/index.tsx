@@ -25,7 +25,7 @@ function PostsPage() {
         <Stack gap="xs">
           <ActiveTagFilter tagIds={query.tags ?? []} />
           <IsClient>
-            <PostsInfinite filters={query} showEof showAds />
+            <PostsInfinite filters={query} showEof showAds firstRowPriority />
           </IsClient>
         </Stack>
       </MasonryContainer>

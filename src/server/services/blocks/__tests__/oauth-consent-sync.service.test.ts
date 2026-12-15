@@ -25,6 +25,10 @@ const USER_ID = 7;
 const APP_BLOCK_ID = 'apb_sync';
 const CLIENT_ID = 'app_sync';
 const DAY_LIMIT = (limit: number) => [{ type: 'sliding', limit, window: 'day', unit: 1 }];
+const PLAN_BUZZ_PER_DAY = 50_000;
+const planBuzzPerDay = async () => PLAN_BUZZ_PER_DAY;
+const MINT = { origin: 'mint' as const, planBuzzPerDay };
+const GRANT = { origin: 'grant' as const, planBuzzPerDay };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -80,7 +84,11 @@ describe('syncOauthConsentFromGrant — the suppression list', () => {
       revokedAt: null,
       buzzBudgetPerDay: null,
     });
-    const result = await syncOauthConsentFromGrant({ userId: USER_ID, appBlockId: APP_BLOCK_ID });
+    const result = await syncOauthConsentFromGrant({
+      ...MINT,
+      userId: USER_ID,
+      appBlockId: APP_BLOCK_ID,
+    });
     expect(
       result,
       'the OAuth mirror re-granted a scope the viewer revoked. The hub mints real access tokens ' +
@@ -101,7 +109,11 @@ describe('syncOauthConsentFromGrant — the suppression list', () => {
       revokedAt: null,
       buzzBudgetPerDay: null,
     });
-    const result = await syncOauthConsentFromGrant({ userId: USER_ID, appBlockId: APP_BLOCK_ID });
+    const result = await syncOauthConsentFromGrant({
+      ...MINT,
+      userId: USER_ID,
+      appBlockId: APP_BLOCK_ID,
+    });
     expect(result).toEqual({
       clientId: CLIENT_ID,
       scope: TokenScope.UserRead | TokenScope.AIServicesWrite,
@@ -120,7 +132,11 @@ describe('syncOauthConsentFromGrant — the suppression list', () => {
       revokedAt: null,
       buzzBudgetPerDay: null,
     });
-    const result = await syncOauthConsentFromGrant({ userId: USER_ID, appBlockId: APP_BLOCK_ID });
+    const result = await syncOauthConsentFromGrant({
+      ...MINT,
+      userId: USER_ID,
+      appBlockId: APP_BLOCK_ID,
+    });
     expect(result).toBeNull();
     expect(dbMock.dbWrite.oauthConsent.upsert).not.toHaveBeenCalled();
   });
@@ -136,7 +152,11 @@ describe('syncOauthConsentFromGrant — the suppression list', () => {
       revokedAt: null,
       buzzBudgetPerDay: 500,
     });
-    const result = await syncOauthConsentFromGrant({ userId: USER_ID, appBlockId: APP_BLOCK_ID });
+    const result = await syncOauthConsentFromGrant({
+      ...MINT,
+      userId: USER_ID,
+      appBlockId: APP_BLOCK_ID,
+    });
     expect(result).toEqual({
       clientId: CLIENT_ID,
       scope: TokenScope.UserRead | TokenScope.AIServicesWrite,
@@ -169,7 +189,11 @@ describe('syncOauthConsentFromGrant — the suppression list', () => {
         revokedAt: null,
         buzzBudgetPerDay: 500,
       });
-    const result = await syncOauthConsentFromGrant({ userId: USER_ID, appBlockId: APP_BLOCK_ID });
+    const result = await syncOauthConsentFromGrant({
+      ...MINT,
+      userId: USER_ID,
+      appBlockId: APP_BLOCK_ID,
+    });
     expect(
       result,
       'the mirror threw on a database without the revocation columns, so every OAuth mint 500s ' +
@@ -191,12 +215,20 @@ describe('syncOauthConsentFromGrant — the suppression list', () => {
       Object.assign(new Error('replica down'), { code: 'P1001' })
     );
     await expect(
-      syncOauthConsentFromGrant({ userId: USER_ID, appBlockId: APP_BLOCK_ID })
+      syncOauthConsentFromGrant({
+        ...MINT,
+        userId: USER_ID,
+        appBlockId: APP_BLOCK_ID,
+      })
     ).rejects.toThrow(/replica down/);
   });
 
   it('selects the revocation column, so the subtraction has something to read', async () => {
-    await syncOauthConsentFromGrant({ userId: USER_ID, appBlockId: APP_BLOCK_ID });
+    await syncOauthConsentFromGrant({
+      ...MINT,
+      userId: USER_ID,
+      appBlockId: APP_BLOCK_ID,
+    });
     expect(dbMock.dbWrite.appUserScopeGrant.findUnique.mock.calls[0][0].select).toHaveProperty(
       'revokedScopes',
       true
@@ -206,7 +238,11 @@ describe('syncOauthConsentFromGrant — the suppression list', () => {
 
 describe('syncOauthConsentFromGrant', () => {
   it('maps granted scopes to OAuth bits and the daily budget to a sliding limit', async () => {
-    const result = await syncOauthConsentFromGrant({ userId: USER_ID, appBlockId: APP_BLOCK_ID });
+    const result = await syncOauthConsentFromGrant({
+      ...MINT,
+      userId: USER_ID,
+      appBlockId: APP_BLOCK_ID,
+    });
 
     // `UserRead` is present because the viewer GRANTED `user:read:self`, not because
     // the mapping forces it (#5127). `apps:storage:read` / `collections:read:private`
@@ -227,7 +263,11 @@ describe('syncOauthConsentFromGrant', () => {
       buzzBudgetPerDay: null,
     });
 
-    const result = await syncOauthConsentFromGrant({ userId: USER_ID, appBlockId: APP_BLOCK_ID });
+    const result = await syncOauthConsentFromGrant({
+      ...MINT,
+      userId: USER_ID,
+      appBlockId: APP_BLOCK_ID,
+    });
 
     expect(result).toEqual({
       clientId: CLIENT_ID,
@@ -238,7 +278,11 @@ describe('syncOauthConsentFromGrant', () => {
   it('busts the orchestrator limit cache only when an existing consent limit changed', async () => {
     dbMock.dbWrite.oauthConsent.findUnique.mockResolvedValue({ buzzLimit: DAY_LIMIT(100) });
 
-    await syncOauthConsentFromGrant({ userId: USER_ID, appBlockId: APP_BLOCK_ID });
+    await syncOauthConsentFromGrant({
+      ...GRANT,
+      userId: USER_ID,
+      appBlockId: APP_BLOCK_ID,
+    });
 
     expect(bustMock).toHaveBeenCalledWith({
       userId: USER_ID,
@@ -256,6 +300,7 @@ describe('syncOauthConsentFromGrant', () => {
     dbMock.dbWrite.appUserScopeGrant.findUnique.mockResolvedValue(null);
 
     const result = await syncOauthConsentFromGrant({
+      ...MINT,
       userId: USER_ID,
       appBlockId: APP_BLOCK_ID,
       scopes: ['models:read:self', 'apps:storage:read'],
@@ -279,6 +324,7 @@ describe('syncOauthConsentFromGrant', () => {
     });
 
     const result = await syncOauthConsentFromGrant({
+      ...MINT,
       userId: USER_ID,
       appBlockId: APP_BLOCK_ID,
       // exempt: models:read:self (→ ModelsRead), apps:storage:read (→ no bit).
@@ -315,6 +361,7 @@ describe('syncOauthConsentFromGrant', () => {
     });
 
     const result = await syncOauthConsentFromGrant({
+      ...MINT,
       userId: USER_ID,
       appBlockId: APP_BLOCK_ID,
       scopes: ['ai:write:budgeted', 'apps:storage:read'],
@@ -332,7 +379,11 @@ describe('syncOauthConsentFromGrant', () => {
       buzzBudgetPerDay: null,
     });
 
-    const result = await syncOauthConsentFromGrant({ userId: USER_ID, appBlockId: APP_BLOCK_ID });
+    const result = await syncOauthConsentFromGrant({
+      ...MINT,
+      userId: USER_ID,
+      appBlockId: APP_BLOCK_ID,
+    });
 
     expect(result).toBeNull();
     expect(dbMock.dbWrite.oauthConsent.upsert).not.toHaveBeenCalled();
@@ -354,5 +405,93 @@ describe('revokeOauthConsentForBlock', () => {
       subject: { type: 'oauth', id: CLIENT_ID },
     });
     expect(invalidateMock).toHaveBeenCalledWith({ userId: USER_ID });
+  });
+});
+
+describe('syncOauthConsentFromGrant — the Buzz limit it writes', () => {
+  const WEEK_LIMIT = (limit: number) => [{ type: 'sliding', limit, window: 'day', unit: 7 }];
+  const grantBudget = (buzzBudgetPerDay: number | null) =>
+    dbMock.dbWrite.appUserScopeGrant.findUnique.mockResolvedValue({
+      grantedScopes: ['user:read:self', 'ai:write:budgeted'],
+      revokedAt: null,
+      buzzBudgetPerDay,
+    });
+  const existing = (buzzLimit: unknown) =>
+    dbMock.dbWrite.oauthConsent.findUnique.mockResolvedValue({
+      buzzLimit,
+      scope: TokenScope.UserRead | TokenScope.AIServicesWrite,
+    });
+  const written = () =>
+    (dbMock.dbWrite.oauthConsent.upsert.mock.calls[0]?.[0] as { update: { buzzLimit: unknown } })
+      ?.update.buzzLimit;
+  const sync = (over: typeof MINT | typeof GRANT) =>
+    syncOauthConsentFromGrant({ ...over, userId: USER_ID, appBlockId: APP_BLOCK_ID });
+
+  it('a mint never raises a lower limit the user set', async () => {
+    existing(DAY_LIMIT(100));
+    grantBudget(500);
+    await sync(MINT);
+    // Same scope, same limit: nothing to write.
+    expect(dbMock.dbWrite.oauthConsent.upsert).not.toHaveBeenCalled();
+    expect(bustMock).not.toHaveBeenCalled();
+  });
+
+  it('a mint never removes a limit when the grant has no budget', async () => {
+    existing(DAY_LIMIT(100));
+    grantBudget(null);
+    await sync(MINT);
+    expect(dbMock.dbWrite.oauthConsent.upsert).not.toHaveBeenCalled();
+  });
+
+  it('a mint lowers a higher limit to the block budget', async () => {
+    existing(DAY_LIMIT(900));
+    grantBudget(500);
+    await sync(MINT);
+    expect(written()).toEqual(DAY_LIMIT(500));
+    expect(bustMock).toHaveBeenCalledOnce();
+  });
+
+  it('a mint keeps a window only the existing limit has, at the lower of each shared window', async () => {
+    existing([...DAY_LIMIT(900), ...WEEK_LIMIT(2000)]);
+    grantBudget(500);
+    await sync(MINT);
+    expect(written()).toEqual([...DAY_LIMIT(500), ...WEEK_LIMIT(2000)]);
+  });
+
+  it('a mint on a consent with no limit writes the block budget, capped at the plan default', async () => {
+    existing(null);
+    grantBudget(PLAN_BUZZ_PER_DAY * 3);
+    await sync(MINT);
+    expect(written()).toEqual(DAY_LIMIT(PLAN_BUZZ_PER_DAY));
+  });
+
+  it("the user's own grant is written as given, so it can raise the limit", async () => {
+    existing(DAY_LIMIT(100));
+    grantBudget(500);
+    await sync(GRANT);
+    expect(written()).toEqual(DAY_LIMIT(500));
+  });
+
+  it('a grant with no budget keeps a limit the user set', async () => {
+    existing(DAY_LIMIT(100));
+    grantBudget(null);
+    await sync(GRANT);
+    expect(dbMock.dbWrite.oauthConsent.upsert).not.toHaveBeenCalled();
+  });
+
+  it("the user's own grant is capped at the plan default", async () => {
+    existing(null);
+    grantBudget(PLAN_BUZZ_PER_DAY + 1);
+    await sync(GRANT);
+    expect(written()).toEqual(DAY_LIMIT(PLAN_BUZZ_PER_DAY));
+  });
+
+  it('locks the consent row before it reads it', async () => {
+    existing(DAY_LIMIT(900));
+    await sync(MINT);
+    const lock = dbMock.dbWrite.$queryRaw.mock.invocationCallOrder[0];
+    const read = dbMock.dbWrite.oauthConsent.findUnique.mock.invocationCallOrder[0];
+    expect(String(dbMock.dbWrite.$queryRaw.mock.calls[0]?.[0])).toMatch(/FOR UPDATE/);
+    expect(lock).toBeLessThan(read);
   });
 });

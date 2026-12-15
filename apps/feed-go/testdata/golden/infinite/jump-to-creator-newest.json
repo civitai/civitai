@@ -13,13 +13,15 @@
   "request": {
     "input": "{\"json\":{\"userId\":1001,\"jumpTo\":\"2026-05\",\"sort\":\"Newest\",\"browsingLevel\":1,\"limit\":3}}",
     "headers": {
-      "host": "green.example.test"
+      "host": "blue.example.test"
     },
-    "session": null
+    "session": {
+      "userId": 1003
+    }
   },
   "feed": [
     {
-      "query": "levels=1&excludedTags=9901&userIds=1001&excludePoi=1&sort=newest&limit=3&cursor=1780271999999%7C2147483647",
+      "query": "levels=1&excludedTags=9901&userIds=1001&excludePoi=1&viewerId=1003&sort=newest&limit=3&cursor=1780271999999%7C2147483647",
       "status": 200,
       "body": {
         "items": [
@@ -138,6 +140,17 @@
         }
       },
       "packed": "3gADpnVzZXJJZM0D6aljb3NtZXRpY3OR3gACqmNvc21ldGljSWTNAS2kZGF0YcCoY2FjaGVkQXTW/2ov6BQ="
+    },
+    "session:data2:1003": {
+      "value": {
+        "id": 1003,
+        "username": "viewer_three",
+        "isModerator": false,
+        "bannedAt": null,
+        "tier": null,
+        "showNsfw": true
+      },
+      "packed": "3gAGomlkzQPrqHVzZXJuYW1lrHZpZXdlcl90aHJlZatpc01vZGVyYXRvcsKoYmFubmVkQXTApHRpZXLAqHNob3dOc2Z3ww=="
     },
     "metrics:Image:8001": {
       "hash": {
@@ -780,7 +793,12 @@
               "viewCountAllTime": 0,
               "statsUnknown": false
             },
-            "reactions": [],
+            "reactions": [
+              {
+                "userId": 1003,
+                "reaction": "Laugh"
+              }
+            ],
             "tags": null,
             "tagIds": [
               501,
@@ -862,7 +880,16 @@
               "viewCountAllTime": 0,
               "statsUnknown": false
             },
-            "reactions": [],
+            "reactions": [
+              {
+                "userId": 1003,
+                "reaction": "Like"
+              },
+              {
+                "userId": 1003,
+                "reaction": "Heart"
+              }
+            ],
             "tags": null,
             "tagIds": [
               501,
@@ -938,7 +965,7 @@
         "v": 1
       }
     },
-    "cacheable": true,
+    "cacheable": false,
     "writes": {}
   }
 }

@@ -119,6 +119,8 @@ export const ProfileSectionsSettingsInput = ({
                 if (s.key === 'creatorJourney' && !features.creatorJourney) return null;
                 if (s.key === 'recent' && !features.profileRedesign) return null;
                 if (s.key === 'music' && !features.music) return null;
+                // Toggled only from the Tree Farm page.
+                if (s.key === 'holiday') return null;
                 const showcase = getShowcaseSectionByKey(s.key, showcaseSections);
                 if (isCustomShowcaseKey(s.key) && (!features.profileShowcases || !showcase))
                   return null;

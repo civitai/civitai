@@ -367,6 +367,7 @@ func newInfFixture(t *testing.T) *infFixture {
 		Deps: &Deps{
 			DB:       db,
 			Hydrator: f.hydrator,
+			Model3Ds: f.hydrator,
 			Gallery:  &GalleryStore{Cache: f.cache, DB: db},
 			Addons:   &AddonSource{Sys: sys},
 			Feed:     f.feed,

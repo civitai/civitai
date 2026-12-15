@@ -21,8 +21,8 @@ import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
 import { maybeRecordOauthScopeUsage } from '~/server/services/oauth/oauth-scope-audit';
 import {
   credentialViews,
+  appBlocksAuthorCredentialRefusal,
   isSessionOrFullUserKey,
-  mayAuthorAppBlocks,
   type BearerCredential,
 } from '~/server/auth/full-user-credential';
 import type { ApiKeyType } from '~/shared/utils/prisma/enums';
@@ -63,18 +63,16 @@ export function assertSessionOrFullUserKey(
 }
 
 /**
- * Throws FORBIDDEN unless `mayAuthorAppBlocks`: an app's token, Full or not, needs
- * `AppBlocksSubmit` to act as an App Blocks author.
+ * Throws FORBIDDEN unless `appBlocksAuthorCredentialRefusal` allows the credential: a session, or
+ * the `civitai login` token. A personal API key (Full included) and any other app's token are
+ * refused.
  */
 export function assertMayAuthorAppBlocks(
-  ctx: BearerCredential & { apiKeyId?: number | null }
+  ctx: BearerCredential & { apiKeyId?: number | null },
+  personalKeyRefusal?: string
 ): void {
-  if (!mayAuthorAppBlocks(ctx)) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'This app needs the Apps submit permission to manage your apps.',
-    });
-  }
+  const refusal = appBlocksAuthorCredentialRefusal(ctx, personalKeyRefusal);
+  if (refusal !== null) throw new TRPCError({ code: 'FORBIDDEN', message: refusal });
 }
 
 /**

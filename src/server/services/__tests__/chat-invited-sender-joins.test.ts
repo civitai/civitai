@@ -3,7 +3,6 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { SignalMessages } from '~/server/common/enums';
 import { ChatMemberStatus } from '~/shared/utils/prisma/enums';
-import type * as FliptClient from '~/server/flipt/client';
 
 /** Sending as an Invited member joins the chat, as pressing Join would. Ids are invented. */
 
@@ -12,16 +11,6 @@ const h = vi.hoisted(() => ({
   // What the hourly message counter reads after each send.
   messageCount: 1,
 }));
-vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const original = await importOriginal<typeof FliptClient>();
-  return {
-    ...original,
-    // Masking runs only with the managed list on.
-    isFlipt: async (flag: string, ...rest: unknown[]) =>
-      flag === original.FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST ||
-      (original.isFlipt as (...a: unknown[]) => Promise<boolean>)(flag, ...rest),
-  };
-});
 vi.mock('~/server/signals/wrapper', () => ({
   withSignals: (fn: () => Promise<unknown>) => fn(),
 }));

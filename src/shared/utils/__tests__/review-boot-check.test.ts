@@ -213,3 +213,23 @@ describe('the author view of a boot check', () => {
     expect(redactDeployDetailForAuthor(d)).toBe(d);
   });
 });
+
+describe('redactDeployDetailForAuthor: the artifact-digest history is moderator-side', () => {
+  const D1 = `sha256:${'1'.repeat(64)}`;
+  it('strips buildDigests and nondeterministicBuild, keeping the rest', () => {
+    const raw = JSON.stringify({
+      sha: 'a'.repeat(40),
+      verifiedSha: 'a'.repeat(40),
+      buildDigests: [{ sha: 'a'.repeat(40), digest: D1, at: '2026-12-10T00:00:00.000Z' }],
+      nondeterministicBuild: true,
+    });
+    expect(JSON.parse(redactDeployDetailForAuthor(raw) as string)).toEqual({
+      sha: 'a'.repeat(40),
+      verifiedSha: 'a'.repeat(40),
+    });
+  });
+  it('a detail without them is returned byte-identical', () => {
+    const raw = JSON.stringify({ sha: 'a'.repeat(40) });
+    expect(redactDeployDetailForAuthor(raw)).toBe(raw);
+  });
+});

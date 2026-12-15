@@ -6,6 +6,7 @@
   import { browser } from '$lib/host';
   import { IconBoltFilled, IconChevronDown } from '@tabler/icons-svelte';
   import { getEdgeUrl } from '$lib/edge-url';
+  import { spokeSwitchAccountPath } from '@civitai/auth/client';
   import { buzzMode } from '$lib/buzz-mode.svelte';
   import { buzzBalance } from '$lib/buzz-balance.svelte';
 
@@ -33,7 +34,11 @@
   }
 
   function onAccountSelect(event: CustomEvent<{ value: string }>) {
-    // A full load, not client navigation: /logout is a server route that clears the session.
+    // Full loads, not client navigation: both are server routes.
+    if (event.detail.value === 'switch') {
+      window.location.assign(spokeSwitchAccountPath(window.location.pathname + window.location.search));
+      return;
+    }
     if (event.detail.value !== 'logout' || !logoutUrl) return;
     // The New training autosave keeps a dataset per user in this browser; sign-out ends it.
     void deleteFlowDrafts().then(() => window.location.assign(logoutUrl));
@@ -121,6 +126,7 @@
         </button>
         <civitai-menu-label>Signed in as {username}</civitai-menu-label>
         {#if logoutUrl}
+          <civitai-menu-item value="switch">Switch account</civitai-menu-item>
           <civitai-menu-item value="logout">Sign out</civitai-menu-item>
         {/if}
       </civitai-menu>

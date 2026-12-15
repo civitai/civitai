@@ -53,12 +53,12 @@ describe('probeVideoDimensions', () => {
     expect(getVideoMetadataMock).not.toHaveBeenCalled();
   });
 
-  it('probes a video on the orchestrator', async () => {
+  it('does not probe a full address the scan check refuses', async () => {
     const url = 'https://orchestration.civitai.com/v2/consumer/blobs/ABC123.mp4';
     getVideoMetadataMock.mockResolvedValue({ width: 640, height: 360, fps: 24, duration: '' });
 
-    expect(await probeVideoDimensions(url)).toEqual({ width: 640, height: 360 });
-    expect(getVideoMetadataMock).toHaveBeenCalledWith({ videoUrl: url });
+    expect(await probeVideoDimensions(url)).toBeNull();
+    expect(getVideoMetadataMock).not.toHaveBeenCalled();
   });
 
   it('treats zero dimensions as no answer', async () => {

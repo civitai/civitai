@@ -532,7 +532,7 @@ export interface CryptoTransaction {
 
 export interface User {
   id: number;
-  landingSpotlights?: LandingSpotlight[];
+  landingSpotlightCards?: LandingSpotlightCard[];
   name: string | null;
   username: string | null;
   email: string | null;
@@ -786,6 +786,7 @@ export interface User {
   gameFrameGames?: GameFrameGame[];
   giftLinksCreated?: ModelVersionGiftLink[];
   giftRedemptions?: ModelVersionGiftRedemption[];
+  quantShares?: QuantShare[];
 }
 
 export interface CustomerSubscription {
@@ -1161,7 +1162,6 @@ export interface ModelVersionMonetization {
 
 export interface ModelVersion {
   id: number;
-  landingSpotlights?: LandingSpotlight[];
   index: number | null;
   name: string;
   description: string | null;
@@ -1206,6 +1206,7 @@ export interface ModelVersion {
   monetization?: ModelVersionMonetization | null;
   metrics?: ModelVersionMetric[];
   files?: ModelFile[];
+  quantShares?: QuantShare[];
   runStrategies?: RunStrategy[];
   engagements?: ModelVersionEngagement[];
   downloads?: DownloadHistory[];
@@ -1295,6 +1296,7 @@ export interface ModelFile {
   scanRequestedAt: Date | null;
   rawScanResult: JsonValue | null;
   hashes?: ModelFileHash[];
+  quantShares?: QuantShare[];
   metadata: JsonValue | null;
   headerData: JsonValue | null;
   tensorSummary: JsonValue | null;
@@ -1302,6 +1304,26 @@ export interface ModelFile {
   dataPurged: boolean;
   replacedAt: Date | null;
   deletedAt: Date | null;
+}
+
+export interface QuantShare {
+  id: number;
+  modelVersionId: number;
+  modelVersion?: ModelVersion;
+  sourceFileId: number;
+  sourceFile?: ModelFile;
+  format: string;
+  userId: number;
+  user?: User;
+  workflowId: string;
+  blobKey: string;
+  sizeKB: number;
+  status: string;
+  expiresAt: Date | null;
+  checkedAt: Date | null;
+  createdAt: Date;
+  removedAt: Date | null;
+  removedBy: number | null;
 }
 
 export interface File {
@@ -1715,7 +1737,8 @@ export interface PostMetric {
 
 export interface Image {
   id: number;
-  landingSpotlights?: LandingSpotlight[];
+  landingSpotlightCards?: LandingSpotlightCard[];
+  landingSpotlightCardSongs?: LandingSpotlightCard[];
   pHash: bigint | null;
   name: string | null;
   url: string;
@@ -3045,6 +3068,7 @@ export interface AppUserScopeGrant {
   revokedScopesAt: Date | null;
   buzzBudgetPerDay: number | null;
   confirmWithinLimitMaxJob: number | null;
+  publishStandingVersion: string | null;
 }
 
 export interface AppBlockUploadBatch {
@@ -3653,6 +3677,12 @@ export interface EventTree {
   id: number;
   event: string;
   status: string;
+  kind: string;
+  sponsorId: number | null;
+  inviteCode: string | null;
+  plantKey: string | null;
+  plantedAt: Date | null;
+  refundedAt: Date | null;
   recipe: string;
   band: string | null;
   workflowId: string | null;
@@ -3666,6 +3696,15 @@ export interface EventTree {
   fullAt: Date | null;
   shippedAt: Date | null;
   shipDoneAt: Date | null;
+  members?: EventTreeMember[];
+}
+
+export interface EventTreeMember {
+  treeId: number;
+  tree?: EventTree;
+  userId: number;
+  joinedAt: Date;
+  removedAt: Date | null;
 }
 
 export interface CreatorMilestone {
@@ -3954,7 +3993,6 @@ export interface BuzzClaim {
 
 export interface Article {
   id: number;
-  landingSpotlights?: LandingSpotlight[];
   createdAt: Date | null;
   updatedAt: Date | null;
   nsfw: boolean;
@@ -4834,6 +4872,16 @@ export interface ImageCdnHardDelete {
   attempts: number;
 }
 
+export interface RetractedEdgePurgeRetry {
+  id: number;
+  imageKey: string;
+  urls: string[];
+  by: string;
+  attempts: number;
+  nextAttemptAt: Date;
+  createdAt: Date;
+}
+
 export interface ShopArtworkKeyOwner {
   key: string;
   userId: number;
@@ -5199,6 +5247,7 @@ export interface Track {
   coverImage?: Image | null;
   genre: string | null;
   peaks: number[];
+  musicTags: JsonValue | null;
 }
 
 export interface ScanLabelVote {
@@ -7960,7 +8009,7 @@ export interface RecipeRunSeq {
   updatedAt: Date;
 }
 
-export interface LandingSpotlight {
+export interface LandingSpotlightCard {
   id: number;
   surface: LandingSpotlightSurface;
   position: number;
@@ -7968,13 +8017,12 @@ export interface LandingSpotlight {
   hook: string | null;
   coverImageId: number | null;
   coverImage?: Image | null;
-  entityType: EntityType;
-  entityId: number;
-  modelVersionId: number | null;
-  modelVersion?: ModelVersion | null;
-  articleId: number | null;
-  article?: Article | null;
-  isLaunch: boolean;
+  songImageId: number | null;
+  songImage?: Image | null;
+  href: string | null;
+  buttons: JsonValue;
+  badges: JsonValue;
+  color: string;
   enabled: boolean;
   createdById: number | null;
   createdBy?: User | null;

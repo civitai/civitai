@@ -427,8 +427,10 @@ export type ToggleChallengeNotifyInput = z.infer<typeof toggleChallengeNotifySch
 
 // Moderator: Get all challenges (including drafts and hidden)
 export type GetModeratorChallengesInput = z.infer<typeof getModeratorChallengesSchema>;
-export const getModeratorChallengesSchema = infiniteQuerySchema.merge(
+export const getModeratorChallengesSchema = infiniteQuerySchema.omit({ cursor: true }).merge(
   z.object({
+    // Composite "startsAt:id" cursor: the list is ordered by startsAt, not by id
+    cursor: z.string().optional(),
     query: z.string().optional(),
     status: z.enum(ChallengeStatus).array().optional(),
     source: z.enum(ChallengeSource).array().optional(),
@@ -820,6 +822,13 @@ export const playgroundGenerateContentSchema = z.object({
   aiModel: z.string().min(1).optional(),
 });
 
+/** OpenRouter provider routing pin; `dataCollection: 'deny'` excludes hosts that may log or train on prompts. */
+export const openRouterProviderPinSchema = z.object({
+  order: z.array(z.string()).min(1),
+  allowFallbacks: z.boolean(),
+  dataCollection: z.enum(['deny', 'allow']),
+});
+
 // Playground: Review an image
 export type PlaygroundReviewImageInput = z.infer<typeof playgroundReviewImageSchema>;
 export const playgroundReviewImageSchema = z.object({
@@ -836,6 +845,7 @@ export const playgroundReviewImageSchema = z.object({
     .optional(),
   reviewTemplate: z.string().optional(),
   aiModel: z.string().min(1).optional(),
+  provider: openRouterProviderPinSchema.optional(),
   judgingCategories: challengeJudgingCategoriesInputSchema.optional(),
   nsfw: z.boolean().optional(),
 });

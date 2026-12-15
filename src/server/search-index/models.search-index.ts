@@ -4,7 +4,8 @@ import { toIndexedVersion, toIndexedVersions } from '~/server/search-index/model
 import { Prisma } from '@prisma/client';
 import { chunk, isEqual } from 'lodash-es';
 import type { TypoTolerance } from 'meilisearch';
-import { allowsDifferentLicenseOnMerges, MODELS_SEARCH_INDEX } from '~/server/common/constants';
+import { MODELS_SEARCH_INDEX } from '~/server/common/constants';
+import { indexedPermissions } from '~/server/search-index/models-index-permissions';
 import { searchClient as client, updateDocs } from '~/server/meilisearch/client';
 import {
   getReportListedHiddenImageIds,
@@ -639,13 +640,10 @@ const transformData = async ({ models, tags, cosmetics, images }: PullDataResult
           name: category?.name,
         },
         permissions: {
-          allowNoCredit,
-          allowCommercialUse,
-          allowDerivatives,
-          allowDifferentLicense: allowsDifferentLicenseOnMerges({
-            allowDerivatives,
-            allowDifferentLicense,
-          }),
+          ...indexedPermissions(
+            { allowNoCredit, allowCommercialUse, allowDerivatives, allowDifferentLicense },
+            version.baseModel
+          ),
           minor: modelRecord.minor,
           sfwOnly: modelRecord.sfwOnly,
         },

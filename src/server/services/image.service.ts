@@ -77,7 +77,7 @@ import {
   feedRequestCapture,
   type CapturableSearchInput,
 } from '~/server/services/feed-request-capture.service';
-import { CURSOR_UNPARSED, DEEP_OFFSET } from '~/server/services/feed-shadow.service';
+import { CURSOR_UNPARSED, DEEP_OFFSET, feedPageLimit } from '~/server/services/feed-shadow.service';
 import { resolveJumpTo } from '~/shared/utils/jump-to-month';
 import { imageForViewer, ownerVisibleBlockedFor } from '~/shared/utils/image-blocked';
 import {
@@ -87,17 +87,25 @@ import {
   fetchFeedPrimary,
   hydrateWithReadRescue,
   serveFromFeed,
+  topUpFeedPage,
   type FeedPrimaryRoute,
 } from '~/server/services/feed-primary.service';
 import { isFeedCursor } from '~/server/common/feed-cursor';
 import { CacheTTL } from '~/server/common/constants';
-import { followedFeedTreeExclusion } from '~/server/events/tree-farm/followed-feed';
+import {
+  FOLLOWED_TREE_TOP_UP_CALLS,
+  feedFollowList,
+  followedFeedTreeExclusion,
+  followsOfficial,
+} from '~/server/events/tree-farm/followed-feed';
 import {
   hasBlockMarker,
   hasBlockMarkerSql,
   imageNotRestrictedSql,
   imageRestrictedSql,
+  imageHasMetaSql,
   imageReviewedSql,
+  ownerTabImageSql,
   isMinorMatureImage,
   keepPermanentScanFailureSql,
   notHeldForReviewSql,
@@ -471,6 +479,7 @@ import {
 } from '~/server/services/knights/sources';
 import { readUserIdByUsernameViaKysely } from '~/server/services/hot-reads-6.reads';
 import { hotReads13On, int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
+import { restrictedPostWhere } from '~/server/services/post-detail-access';
 import { MetricService } from '../../../event-engine-common/services/metrics';
 import { cacheKeys } from '../../../event-engine-common/utils/cache-keys';
 import type { ImageMetrics } from '../../../event-engine-common/types/metric-types';
@@ -489,6 +498,9 @@ import {
 import { limitCreateTimeProbes, probeImageDimensions } from '~/server/services/image-dimensions';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import { getGenerationDisplayKeys } from '~/server/services/orchestrator/legacy-metadata-mapper';
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { deleteWorkflow } from '~/server/services/orchestrator/workflows';
+import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import {
   sanitizeProvenance,
   storedSourceImageIds,
@@ -1267,20 +1279,24 @@ async function deleteListedImages(
   // This call's own rows run no wider than the shared limit, so they never wait out their slot
   // behind each other; only other senders in the process can hold them back.
   const ownLimit = pLimit(MAX_IN_FLIGHT_RETRACTIONS);
+  const deletesScanWorkflows = await isFlipt(FLIPT_FEATURE_FLAGS.IMAGE_DELETE_SCAN_WORKFLOW);
   const keptForCase: number[] = [];
   const deleted = await Limiter({ batchSize: 100 }).process(uniq(ids), async (ids) => {
     // Read before the DELETE, which cascades `CollectionItem` and the report links and nulls
     // `User.profilePictureId`. Neither read throws.
     // The song's delete cascades its `Track` row, the only link to its cover.
-    const [covers, collections, profilePictureUserIds, reported] = await Promise.all([
-      readSongCovers(kyselyOver(dbWrite), ids),
-      getCollectionIdsForImages({ imageIds: ids, source: 'image-delete' }),
-      getProfilePictureUserIds(ids).catch(() => [] as number[]),
-      // Only an owner delete can keep an object. A failed read counts as reported, so it purges.
-      deletedById === undefined
-        ? new Set<number>()
-        : imagesWithOpenReports(ids).catch(() => new Set(ids)),
-    ]);
+    const [covers, collections, profilePictureUserIds, reported, scanWorkflows] = await Promise.all(
+      [
+        readSongCovers(kyselyOver(dbWrite), ids),
+        getCollectionIdsForImages({ imageIds: ids, source: 'image-delete' }),
+        getProfilePictureUserIds(ids).catch(() => [] as number[]),
+        // Only an owner delete can keep an object. A failed read counts as reported, so it purges.
+        deletedById === undefined
+          ? new Set<number>()
+          : imagesWithOpenReports(ids).catch(() => new Set(ids)),
+        deletesScanWorkflows ? readScanWorkflowIds(ids) : new Map<number, string>(),
+      ]
+    );
 
     const asked =
       !onlyWhere || 'toOperationNode' in onlyWhere ? onlyWhere : fromPrismaSql<boolean>(onlyWhere);
@@ -1338,11 +1354,87 @@ async function deleteListedImages(
       collections,
       profilePictureUserIds,
     });
+    // Not awaited, so the retraction below and the return never wait on the orchestrator.
+    void deleteScanWorkflows(rows, scanWorkflows);
 
     if (!retractPublicBlobs) return rows;
     return await retractFromStorage(rows, { retractPublicBlobs, retractionGate, ownLimit });
   });
   return { deleted, kept: keptForCase };
+}
+
+const SCAN_WORKFLOW_DELETE_TIMEOUT_MS = 10_000;
+// Module scope, not per batch: `Limiter` runs several batches at once.
+const scanWorkflowDeleteLimit = pLimit(5);
+
+/** Each image's ingestion scan workflow, read before the DELETE takes the row. */
+async function readScanWorkflowIds(ids: number[]): Promise<Map<number, string>> {
+  try {
+    // primary: read just before the same rows are deleted on the primary.
+    const rows = await kyselyOver(dbWrite)
+      .selectFrom('Image')
+      .select(['id', sql<string | null>`"scanJobs"->>'workflowId'`.as('workflowId')])
+      .where('id', 'in', ids)
+      .execute();
+    return new Map(rows.flatMap((row) => (row.workflowId ? [[row.id, row.workflowId]] : [])));
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'image-scan-workflow-delete',
+      message: 'could not read scan workflow ids',
+      imageIds: ids,
+      error: safeError(error),
+    });
+    return new Map();
+  }
+}
+
+/**
+ * Deletes the scan workflows of the rows the DELETE took, with the site's credential that created
+ * them. The rows are already committed as gone, so a failure is logged and never thrown.
+ */
+async function deleteScanWorkflows(rows: DeletedImageRow[], workflowIds: Map<number, string>) {
+  await Promise.all(
+    rows.flatMap(({ id }) => {
+      const workflowId = workflowIds.get(id);
+      if (!workflowId) return [];
+      // Before any await, so it is logged as soon as the delete has committed. A scheduled line
+      // with no outcome line is a delete that was lost (e.g. to a restart).
+      logToAxiom({
+        type: 'info',
+        name: 'image-scan-workflow-delete',
+        imageId: id,
+        workflowId,
+        outcome: 'scheduled',
+      });
+      return scanWorkflowDeleteLimit(async () => {
+        try {
+          await deleteWorkflow({
+            workflowId,
+            client: internalOrchestratorClient,
+            throwOnError: true,
+            signal: fetchTimeoutSignal(SCAN_WORKFLOW_DELETE_TIMEOUT_MS),
+          });
+          logToAxiom({
+            type: 'info',
+            name: 'image-scan-workflow-delete',
+            imageId: id,
+            workflowId,
+            outcome: 'deleted',
+          });
+        } catch (error) {
+          logToAxiom({
+            type: 'error',
+            name: 'image-scan-workflow-delete',
+            imageId: id,
+            workflowId,
+            outcome: 'failed',
+            error: safeError(error),
+          });
+        }
+      });
+    })
+  );
 }
 
 /**
@@ -2909,6 +3001,19 @@ const feedHydrateDatapacketRescueCounter = registerCounterWithLabels({
 });
 const IDS_EMPTY_LOG_INTERVAL_MS = 10_000;
 let idsEmptyLoggedAt = 0;
+/** A feed scoped to a 3D model the viewer cannot reach by id (`canServeModel3DById`) is empty. */
+async function model3dGalleryRefused(
+  model3dId: number | undefined,
+  viewer: { id?: number; isModerator: boolean }
+) {
+  if (!model3dId) return false;
+  const { canServeModel3DById } = await model3dService();
+  return !(await canServeModel3DById(model3dId, {
+    userId: viewer.id,
+    isModerator: viewer.isModerator,
+  }));
+}
+
 function noteEmptyIdsPage(
   input: {
     ids?: number[];
@@ -3055,6 +3160,11 @@ const getAllImagesUncaptured = async (
      * ownership or MANAGE permission in the query.
      */
     reviewCollectionId?: number;
+    /**
+     * The owner's own media tab (`isOwnMediaTabRead`): their held, `acceptableMinor`, unrated and
+     * still-scanning images show. Server-set only, and lifts nothing without the owner's view.
+     */
+    ownerSeesHeld?: boolean;
   }
 ) => {
   // Fail loud rather than serve unfiltered. This path has no way to express a
@@ -3165,6 +3275,10 @@ const getAllImagesUncaptured = async (
     asModerator: input.asModerator,
     asOwner: input.asOwner,
   });
+  if (await model3dGalleryRefused(model3dId, { id: ownerId, isModerator })) {
+    noteEmptyIdsPage(input, 'model3d-not-served');
+    return { nextCursor: undefined, items: [] };
+  }
   // Moderators opting into the "pending review" collection filter get the same
   // unscanned-content visibility as the existing `pending` flag (nsfwLevel = 0 allowed).
   const effectivePending = pending || (isModerator && !!pendingReviewOnly);
@@ -3309,11 +3423,7 @@ const getAllImagesUncaptured = async (
   if (songsHidden) AND.push(songsHidden);
 
   // [x]
-  if (include.includes('meta')) {
-    AND.push(
-      Prisma.sql`NOT (i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" = TRUE)`
-    );
-  }
+  if (include.includes('meta')) AND.push(imageHasMetaSql());
 
   // [x]
   if (fromPlatform) {
@@ -3781,6 +3891,11 @@ const getAllImagesUncaptured = async (
     } else if (ownerId) {
       AND.push(pendingViewerImageSql({ userId: ownerId, browsingLevel, reviewCollectionId }));
     }
+  } else if (input.ownerSeesHeld && ownerId && !collectionId && !requiringMeta) {
+    isPersonalized = true; // the owner's own held images
+    AND.push(ownerTabImageSql(ownerId, browsingLevel));
+    // The feed applies `withMeta`; this read is the owner's tab in its place. Other callers never had it.
+    if (input.withMeta) AND.push(imageHasMetaSql());
   } else {
     AND.push(Prisma.sql`i."needsReview" IS NULL`);
     if (!collectionId) AND.push(Prisma.sql`i."acceptableMinor" = FALSE`);
@@ -3999,7 +4114,7 @@ const getAllImagesUncaptured = async (
   // model's id would otherwise leak as a clickable chip on the feed-modal path.
   // Most feed images aren't linked (model3dId null) so the common page skips the
   // query entirely; the linked few resolve in ONE batched query (no N+1),
-  // applying the SAME `canViewModel3d` predicate as the single-post lookup.
+  // under the rule the by-id 3D reads use.
   const rawModel3dIds = [
     ...new Set(rawImages.map((i) => i.model3dId).filter((id): id is number => id != null)),
   ];
@@ -4260,7 +4375,9 @@ async function serveImagesFromFeedService(
   const started = Date.now();
   const { currentUserId } = searchInput;
   const [followedUserIds, newCreatorUserIds, hub] = await Promise.all([
-    searchInput.followed && currentUserId ? getUserFollows(currentUserId) : undefined,
+    searchInput.followed && currentUserId
+      ? getUserFollows(currentUserId).then((follows) => feedFollowList(follows))
+      : undefined,
     searchInput.newCreators
       ? getNewCreatorUserIds({
           entity: 'images',
@@ -4271,9 +4388,14 @@ async function serveImagesFromFeedService(
     searchInput.hubId ? resolveHubForFeed(searchInput) : undefined,
   ]);
   const heldVersionLevels = hub?.hubSources?.heldVersionLevels;
-  const served = await withSpan('image:feedPrimary', () =>
+  const feedInput = { ...searchInput, followedUserIds, newCreatorUserIds, ...hub };
+  // The hydrate drops shipped trees from a CivitaiOfficial follower's Followed page, which the
+  // feed picked with them in it, so the page is made up from the feed's next pages.
+  const topUp = !!searchInput.followed && followsOfficial(followedUserIds);
+  // A top-up call continues on the feed's cursor, which the request's offset must not override.
+  const serve = (cursor: typeof searchInput.cursor, topUpCall = false) =>
     serveFromFeed(
-      { ...searchInput, followedUserIds, newCreatorUserIds, ...hub },
+      topUpCall ? { ...feedInput, cursor, offset: undefined } : { ...feedInput, cursor },
       {
         fetchFeed: fetchFeedPrimary,
         hydrate: async (ids) =>
@@ -4286,8 +4408,19 @@ async function serveImagesFromFeedService(
           ? (rows) => holdHubPage(rows, heldVersionLevels, feedViewer(hydrateInput).id)
           : undefined,
         route,
+        ...(topUp ? { topUp: true as const } : {}),
       }
-    )
+    );
+  const served = await withSpan('image:feedPrimary', () =>
+    topUp
+      ? topUpFeedPage(
+          feedPageLimit(searchInput.limit),
+          searchInput.cursor,
+          (cursor) => serve(cursor, cursor !== searchInput.cursor),
+          FOLLOWED_TREE_TOP_UP_CALLS,
+          route
+        )
+      : serve(searchInput.cursor)
   );
   // A stale page (feed-primary-degrade) is not an answer the feed gave for this request.
   if (served.ok && !served.page.stale) {
@@ -4464,6 +4597,8 @@ export const getAllImagesIndex = async (
 
   const prepared = await prepareImageFeedRequest(input, viewer);
   if (prepared.blocked) return { nextCursor: undefined, items: [] };
+  if (await model3dGalleryRefused(input.model3dId, viewer))
+    return { nextCursor: undefined, items: [] };
   const { userId } = prepared;
   if (input.username && userId === undefined) throw throwNotFoundError('User not found');
 
@@ -6473,27 +6608,26 @@ export async function createImage({
    * each caller, because a predicate open-coded at N sites is wrong at N-1 of them. It
    * cannot live in the zod schema, because it needs IO.
    *
-   * 🔴 IT IS NOT EVERY `Image` ROW, AND THIS COMMENT USED TO CLAIM IT WAS. Six write
+   * 🔴 IT IS NOT EVERY `Image` ROW, AND THIS COMMENT USED TO CLAIM IT WAS. Five write
    * paths reach the `Image` table without passing through here, so their rows appear in
    * neither the numerator nor the denominator of anything this emits:
    *   1. `article.service.ts` `linkArticleContentImages` (`tx.image.createManyAndReturn`)
    *   2. `createEntityImages`, below in this file (`dbClient.image.createMany`)
    *   3. `updateEntityImages`, below in this file (`dbClient.image.createMany`)
    *   4. `blocks/app-listing-assets.service.ts` (`dbWrite.image.create`)
-   *   5. `server/api-routes/admin/temp/migrate-article-images.ts` (a one-off admin backfill)
-   *   6. `jobs/daily-challenge-processing.ts` `duplicateImage` — a raw
+   *   5. `jobs/daily-challenge-processing.ts` `duplicateImage` — a raw
    *      `INSERT INTO "Image" (…) SELECT … FROM "Image" i WHERE i.id = …` that re-owns an
    *      existing row's columns (`url` first among them) to another user, for the
    *      challenge cover.
    *
-   * 🔴 THIS LIST SAID FIVE UNTIL A ROUND-2 AUDIT FOUND (6), so treat it as a claim that
+   * 🔴 THIS LIST ONCE MISSED (5) UNTIL A ROUND-2 AUDIT FOUND IT, so treat it as a claim that
    * has already been wrong once. The population it asserts over is: every
    * `.image.(create|createMany|createManyAndReturn|upsert)` call and every raw
    * `INSERT INTO "Image"` under `src/`, excluding test files. Re-derive it, do not trust
-   * it — and note that (6) is the LOWER-risk shape of the two kinds here: its `url` is
+   * it — and note that (5) is the LOWER-risk shape of the two kinds here: its `url` is
    * copied from a row that already exists rather than freshly minted from a client
    * upload, so it can propagate an existing defective key but cannot create a new one.
-   * (1)–(5) all take their `url` from their INPUT rather than from an existing `Image`
+   * (1)–(4) all take their `url` from their INPUT rather than from an existing `Image`
    * row, so those are where a brand-new orphan key can enter. That is a claim about the
    * SHAPE of each write, not a ranking — nothing here has measured a per-path rate.
    *
@@ -9270,15 +9404,25 @@ export async function queueImageSearchIndexUpdate({
   }
 }
 
-export async function getPostDetailByImageId({ imageId }: { imageId: number }) {
+/**
+ * The title and detail of an image's post, or null. A Private or ToS-removed post answers null to
+ * anyone but its owner and moderators (`restrictedPostWhere`, the rule `getPostDetail` applies).
+ */
+export async function getPostDetailByImageId({
+  imageId,
+  viewer,
+}: {
+  imageId: number;
+  viewer: { id: number; isModerator?: boolean } | undefined;
+}) {
   const image = await dbRead.image.findUnique({
     where: { id: imageId },
     select: { postId: true },
   });
   if (!image || !image.postId) return null;
 
-  const post = await dbRead.post.findUnique({
-    where: { id: image.postId },
+  const post = await dbRead.post.findFirst({
+    where: { id: image.postId, ...restrictedPostWhere(viewer) },
     select: { title: true, detail: true },
   });
   if (!post) return null;

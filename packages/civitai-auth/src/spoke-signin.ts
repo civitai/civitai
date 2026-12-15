@@ -1,5 +1,5 @@
 import { decodeJwt } from 'jose';
-import { SPOKE_AUTHORIZE_PATH } from './constants';
+import { SPOKE_AUTHORIZE_PATH, spokeSwitchAccountPath } from './constants';
 import {
   deviceCookieNameForSlot,
   expireCookie,
@@ -190,6 +190,7 @@ export function spokeAuthorize(request: Request, opts: SpokeSignInOptions = {}):
   const { location, setCookies } = buildAuthorizeRedirect({
     selfOrigin: originOf(request, opts),
     returnUrl: safePath(url.searchParams.get('returnUrl')),
+    prompt: url.searchParams.get('prompt'),
   });
   return redirect(location, [...setCookies, ...cookieOps]);
 }
@@ -242,6 +243,12 @@ export function spokeAuthorizeUrl(returnUrl: string): string {
   return `${u.origin}${SPOKE_AUTHORIZE_PATH}?returnUrl=${encodeURIComponent(
     u.pathname + u.search
   )}`;
+}
+
+/** `spokeAuthorizeUrl` with the hub's account chooser. */
+export function spokeSwitchAccountUrl(returnUrl: string): string {
+  const u = new URL(returnUrl);
+  return `${u.origin}${spokeSwitchAccountPath(u.pathname + u.search)}`;
 }
 
 /** The 401 a spoke answers a non-navigation request with when it must sign in again. */

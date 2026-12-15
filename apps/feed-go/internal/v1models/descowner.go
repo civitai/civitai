@@ -97,6 +97,9 @@ func ownerDescription(text string, linked []descriptionImage) (string, bool) {
 		}
 		return filterMarkup(text, mediumKept, stripHref, func(raw string) string { return filter(raw, depth+1) })
 	}
+	if !nodeFilters.MatchString(text) {
+		return text, true
+	}
 	out := filter(text, 0)
 	if !decided {
 		return "", false
