@@ -25,18 +25,23 @@ export type FlattenedImage = { dataUrl: string; background: 'white' | 'black' };
 export const LIGHT_ART_LUMINANCE = 128;
 
 /**
+ * Largest image decoded (width × height). Listing media from the CDN is at most 1200 px wide; this
+ * bounds the raw RGBA buffer the luminance pass allocates for anything larger. Over it, sharp
+ * throws and the image is sent by its URL.
+ */
+export const MAX_INPUT_PIXELS = 4096 * 4096;
+
+/**
  * Flatten an image with transparency onto a contrasting background, as a PNG data URL. Returns
  * null for an image with no transparent pixel (it is sent as it is). Throws when the bytes are
  * not a decodable image. Animated images are read from their first frame.
  */
 export async function flattenTransparentImage(bytes: Buffer): Promise<FlattenedImage | null> {
-  const { isOpaque } = await sharp(bytes).stats();
+  const image = () => sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS });
+  const { isOpaque } = await image().stats();
   if (isOpaque) return null;
 
-  const { data, info } = await sharp(bytes)
-    .ensureAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
+  const { data, info } = await image().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   let weight = 0;
   let sum = 0;
   for (let i = 0; i < data.length; i += info.channels) {
@@ -49,7 +54,7 @@ export async function flattenTransparentImage(bytes: Buffer): Promise<FlattenedI
   // Nothing visible at all: white, like a page.
   const background = weight > 0 && sum / weight >= LIGHT_ART_LUMINANCE ? 'black' : 'white';
 
-  const png = await sharp(bytes)
+  const png = await image()
     .flatten({ background: background === 'white' ? '#ffffff' : '#000000' })
     .png()
     .toBuffer();

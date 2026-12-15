@@ -507,33 +507,36 @@ describe('the model call — metering and prompt framing', () => {
     m.safeFetch.mockImplementation(async (url) => ({
       bytes: url.includes('icon') ? transparent : opaque,
     }));
-    m.completion.mockClear();
-    m.completion.mockResolvedValue({
-      content: { findings: [] },
-      usage: { promptTokens: 1, completionTokens: 1 },
-    });
-    await callImpersonationModel({
-      subject: subject(),
-      iconUrl: 'https://img.example/icon.webp',
-      coverUrl: 'https://img.example/cover.webp',
-      deterministic: [],
-    });
-    expect(m.safeFetch.mock.calls.map((c) => c[0]).sort()).toEqual([
-      'https://img.example/cover.webp',
-      'https://img.example/icon.webp',
-    ]);
-    expect(m.safeFetch.mock.calls[0][1]).toMatchObject({ allowedContentTypes: ['image/'] });
-    const user = (
-      m.completion.mock.calls[0][0] as {
-        messages: Array<{ content: Array<{ type: string; image_url?: { url: string } }> }>;
-      }
-    ).messages[1].content;
-    const sent = user.filter((c) => c.type === 'image_url').map((c) => c.image_url?.url ?? '');
-    expect(sent).toHaveLength(2);
-    expect(sent[0].startsWith('data:image/png;base64,')).toBe(true);
-    expect(sent[1]).toBe('https://img.example/cover.webp');
-    m.safeFetch.mockReset();
-    m.safeFetch.mockRejectedValue(new Error('no network in tests'));
+    try {
+      m.completion.mockClear();
+      m.completion.mockResolvedValue({
+        content: { findings: [] },
+        usage: { promptTokens: 1, completionTokens: 1 },
+      });
+      await callImpersonationModel({
+        subject: subject(),
+        iconUrl: 'https://img.example/icon.webp',
+        coverUrl: 'https://img.example/cover.webp',
+        deterministic: [],
+      });
+      expect(m.safeFetch.mock.calls.map((c) => c[0]).sort()).toEqual([
+        'https://img.example/cover.webp',
+        'https://img.example/icon.webp',
+      ]);
+      expect(m.safeFetch.mock.calls[0][1]).toMatchObject({ allowedContentTypes: ['image/'] });
+      const user = (
+        m.completion.mock.calls[0][0] as {
+          messages: Array<{ content: Array<{ type: string; image_url?: { url: string } }> }>;
+        }
+      ).messages[1].content;
+      const sent = user.filter((c) => c.type === 'image_url').map((c) => c.image_url?.url ?? '');
+      expect(sent).toHaveLength(2);
+      expect(sent[0].startsWith('data:image/png;base64,')).toBe(true);
+      expect(sent[1]).toBe('https://img.example/cover.webp');
+    } finally {
+      m.safeFetch.mockReset();
+      m.safeFetch.mockRejectedValue(new Error('no network in tests'));
+    }
   });
 
   it('🔴 author text cannot close the <listing> tags it is wrapped in', async () => {
