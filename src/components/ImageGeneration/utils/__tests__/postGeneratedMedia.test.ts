@@ -156,11 +156,11 @@ describe('postGeneratedMedia', () => {
   });
 
   /**
-   * Both generator buttons (Post, and Post this remix) on a storyline's create page.
-   * Only that page creates the post with the storyline linked; a post made here has
-   * none and the chapter is never linked.
+   * Both generator buttons (Post, and Post this remix) on a storyline chapter's
+   * create page. Only that page creates the post linked to the storyline or parent
+   * chapter; a post made here has neither and the chapter is never linked.
    */
-  describe('on a storyline create page', () => {
+  describe("on a storyline chapter's create page", () => {
     const storylineQuery = { storyline: '1376', continues: '12', tag: '3' };
     let unregister: (() => void) | undefined;
     afterEach(() => {
@@ -212,7 +212,22 @@ describe('postGeneratedMedia', () => {
       expect(router.replace).not.toHaveBeenCalled();
     });
 
-    it('makes the post here on a create page without a storyline', async () => {
+    it('hands the media to the continue-chapter page too', async () => {
+      unregister = registerGeneratorMediaReceiver();
+      const continueQuery = { continues: '31', n: '2' };
+      const router = makeRouter('/posts/create', continueQuery);
+      const createPost = vi.fn().mockResolvedValue({ id: 903 });
+
+      await postGeneratedMedia({ media, router, createPost });
+
+      expect(createPost, 'a post made here has no parent chapter').not.toHaveBeenCalled();
+      expect(router.replace.mock.calls[0][0]).toEqual({
+        pathname: '/posts/create',
+        query: { ...continueQuery, src: GENERATOR_TRANSMITTER_KEY },
+      });
+    });
+
+    it('makes the post here on a create page that is not a storyline chapter', async () => {
       unregister = registerGeneratorMediaReceiver();
       const router = makeRouter('/posts/create', { tag: '3' });
       const createPost = vi.fn().mockResolvedValue({ id: 902 });

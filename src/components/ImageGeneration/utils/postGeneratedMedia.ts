@@ -64,7 +64,7 @@ export async function postGeneratedMedia({
    * Runs after the post exists and before the navigation. The product tour
    * advances here, and it has to be between the two: earlier and it steps ahead
    * of a post that may fail to create, later and the route change has already
-   * unmounted what it points at. On the storyline create page no post is made
+   * unmounted what it points at. On a storyline chapter's create page no post is made
    * here; it runs once that page has been handed the media.
    */
   onPostCreated?: () => void;
@@ -83,14 +83,15 @@ export async function postGeneratedMedia({
     return null;
   }
 
-  // Starting a storyline: the create page owns the post, because only it creates
-  // one with the storyline linked. A post made here has none, so the media goes to
+  // Writing a storyline chapter (`storyline` starts one, `continues` adds the next):
+  // the create page owns the post, because only it creates one linked to the
+  // storyline or parent chapter. A post made here has neither, so the media goes to
   // that page's dropzone instead. Without a dropzone mounted (chapter 1 already
   // written or drafted, or the storyline still loading) nothing would read it, so
   // the post is made here as before.
   if (
     router.pathname === '/posts/create' &&
-    router.query.storyline &&
+    (router.query.storyline || router.query.continues) &&
     hasGeneratorMediaReceiver()
   ) {
     await router.replace(
