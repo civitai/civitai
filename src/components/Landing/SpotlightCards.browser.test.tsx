@@ -274,7 +274,8 @@ describe('SpotlightCards (the Stage)', () => {
     expect(heroTitle()).toBe('Card 2');
 
     await act(async () => {
-      stage.dispatchEvent(new TouchEvent('touchstart', { bubbles: true }));
+      // React builds onPointerEnter from pointerover; a finger never sends the pointerout a mouse would.
+      stage.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'touch' }));
     });
     await tick();
     expect(heroTitle()).toBe('Card 3');
