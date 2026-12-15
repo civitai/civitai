@@ -77,8 +77,8 @@ through the event-engine, as compensation and song plays do via `kafka.manual_ev
 - Read through `MetricService` (images), Redis-cached over ClickHouse.
 - **Key property: NOT self-healing.** Nothing reconciles the running sum against
   a source of truth, so a dropped event under-counts forever. Totals are recomputed from the
-  per-day rollups for entities in the dirty queue, which only inserts into
-  `entityMetricEvents_month` fill.
+  per-day rollups for entities in the dirty queue, which inserts into
+  `entityMetricEvents_month` fill (a direct history repair has to enqueue its entities itself).
 - Good for **event-only** counters that have no DB ledger (`viewCount`,
   `generationCount`) and for very high read volume (the image feed). (Comic reads
   *used* to live here — see the comics example for why they moved to Postgres.)
