@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { isOrchestratorUrl } from '~/server/common/constants';
@@ -45,6 +46,20 @@ export const useOrchestratorUrlStore = create<{
 );
 
 export { ORCHESTRATOR_MEDIA_FETCH_ERROR_TYPE };
+
+let mountedReceivers = 0;
+/** Returns the unregister. Exported for tests; components use the hook. */
+export function registerGeneratorMediaReceiver() {
+  mountedReceivers += 1;
+  return () => {
+    mountedReceivers -= 1;
+  };
+}
+/** Held by a mounted post dropzone: what reads generator media handed to a page by its `src`. */
+export function useGeneratorMediaReceiver() {
+  useEffect(registerGeneratorMediaReceiver, []);
+}
+export const hasGeneratorMediaReceiver = () => mountedReceivers > 0;
 
 function fileNameOf(url: string) {
   // Last path segment without query or fragment, cut to one extension.
