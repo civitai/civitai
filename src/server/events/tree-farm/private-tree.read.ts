@@ -79,6 +79,19 @@ async function lineShape(row: PrivateTreeRow, loadInMs: number) {
   };
 }
 
+/**
+ * A shipped tree's image, for a link to it: null until its post is published (a step after the
+ * ship) or while moderation has the image pulled.
+ */
+async function shippedImageId(row: PrivateTreeRow) {
+  if (row.status !== 'shipped') return null;
+  const [{ published }] = await dbWrite.$queryRaw<{ published: boolean }[]>`
+    SELECT EXISTS (SELECT 1 FROM "Post" po WHERE po.id = ${row.postId}
+      AND po."publishedAt" <= now() AND po.availability <> 'Private') AS published
+  `;
+  return published && (await treeImagePasses(row.imageId)) ? row.imageId : null;
+}
+
 /** The invite landing's read: whose tree it is, how full, and whether the viewer has joined. */
 export async function getPrivateTree({ code, viewerId }: { code: string; viewerId: number }) {
   const [row] = await dbWrite.$queryRaw<PrivateTreeRow[]>`
@@ -97,6 +110,7 @@ export async function getPrivateTree({ code, viewerId }: { code: string; viewerI
     isMember: memberIds.includes(viewerId),
     isSponsor: row.sponsorId === viewerId,
     tree: await lineShape(row, await getLoadInMs()),
+    shippedImageId: await shippedImageId(row),
   };
 }
 
