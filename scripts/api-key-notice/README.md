@@ -28,7 +28,7 @@ The username and key names are HTML-escaped in the HTML part.
 ```bash
 C="pnpm run tsscript scripts/api-key-notice/cli.ts"
 $C --dir <run folder> --sql                       # writes lookup.sql, prints the query command
-node .claude/skills/postgres-query/query.mjs --prod --json --file <run folder>/lookup.sql > <run folder>/lookup.json
+node .claude/skills/postgres-query/query.mjs --prod --json --file <run folder>/lookup.sql > <run folder>/lookup.json   # stop if the Target banner (stderr) says local
 $C --dir <run folder> --date "December 15th"      # dry run: counts, tables, previews
 $C --dir <run folder> --date "December 15th" --test-to <address> --send   # one copy of the first email
 $C --dir <run folder> --date "December 15th" --send [--limit N]           # the real send
