@@ -44,7 +44,7 @@ import {
 } from '~/components/AppBlocks/analytics-bucket-labels';
 import { BuzzAmount } from '~/components/AppBlocks/BuzzAmount';
 import { AppIdentity } from '~/components/Apps/AppRowCard';
-import { dashboardAppName, type AppLiveStatus } from '~/shared/utils/app-display';
+import type { AppLiveStatus } from '~/shared/utils/app-display';
 import { trpc } from '~/utils/trpc';
 import type { CustomEventPropertyBreakdown } from '~/server/services/blocks/app-custom-events.service';
 
@@ -122,8 +122,8 @@ type MyApp = {
   id: string;
   appName: string | null;
   blockId: string;
-  /** From `getMyApps`; optional so an older API process's rows still render. */
-  displayName?: string;
+  /** `getMyApps` resolves it with `dashboardAppName` (shared with the revenue cards). */
+  displayName: string;
   iconUrl?: string | null;
   liveStatus?: AppLiveStatus;
 };
@@ -550,8 +550,8 @@ type PickerRow = {
  * figures off-screen for an author with dozens of apps; this keeps the picker one row tall
  * whatever the app count, so the tiles sit directly under it.
  *
- * The name is the server's `displayName` (resolved by `dashboardAppName`); an older API process
- * without it falls back through the same rule on the fields it does send.
+ * "All apps" is the reset option, so it stays first in the list whatever the search; the
+ * search filters only the apps, by display name, case-insensitively.
  */
 function AppPicker({
   apps,
@@ -577,9 +577,7 @@ function AppPicker({
       { value: ALL_APPS_OPTION, name: ALL_APPS_LABEL, testId: 'analytics-pick-all' },
       ...apps.map((a) => ({
         value: a.id,
-        name:
-          a.displayName ??
-          dashboardAppName({ appBlockId: a.id, appName: a.appName, blockId: a.blockId }),
+        name: a.displayName,
         iconUrl: a.iconUrl,
         status: a.liveStatus,
         testId: `analytics-pick-${a.id}`,
@@ -588,16 +586,19 @@ function AppPicker({
     [apps]
   );
   const query = search.trim().toLowerCase();
-  const shown = query ? rows.filter((r) => r.name.toLowerCase().includes(query)) : rows;
+  const shown = query
+    ? [rows[0], ...rows.slice(1).filter((r) => r.name.toLowerCase().includes(query))]
+    : rows;
   const current = rows.find((r) => r.value === (value ?? ALL_APPS_OPTION)) ?? rows[0];
 
-  // Typing highlights the first match, so Enter picks it without an arrow press.
+  // Typing highlights the first matching APP (index 1: "All apps" is pinned at 0), so Enter
+  // picks it without an arrow press. With no match, "All apps" is highlighted.
   useEffect(() => {
     if (!combobox.dropdownOpened) return;
-    if (query) combobox.selectFirstOption();
+    if (query) combobox.selectOption(shown.length > 1 ? 1 : 0);
     else combobox.resetSelectedOption();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, combobox.dropdownOpened]);
+  }, [query, shown.length, combobox.dropdownOpened]);
 
   return (
     <Box data-testid="analytics-app-picker" w="100%" maw={480}>
@@ -653,27 +654,24 @@ function AppPicker({
           />
           <Combobox.Options aria-label="Apps">
             <ScrollArea.Autosize mah={360} type="scroll">
-              {shown.length === 0 ? (
-                <Combobox.Empty>No apps match</Combobox.Empty>
-              ) : (
-                shown.map((r) => (
-                  <Combobox.Option
-                    key={r.value}
-                    value={r.value}
-                    active={r.value === current.value}
-                    aria-selected={r.value === current.value}
-                    data-testid={r.testId}
-                  >
-                    <AppIdentity
-                      name={r.name}
-                      iconUrl={r.iconUrl}
-                      status={r.status}
-                      testId={r.testId}
-                      iconSize={28}
-                    />
-                  </Combobox.Option>
-                ))
-              )}
+              {shown.map((r) => (
+                <Combobox.Option
+                  key={r.value}
+                  value={r.value}
+                  active={r.value === current.value}
+                  aria-selected={r.value === current.value}
+                  data-testid={r.testId}
+                >
+                  <AppIdentity
+                    name={r.name}
+                    iconUrl={r.iconUrl}
+                    status={r.status}
+                    testId={r.testId}
+                    iconSize={28}
+                  />
+                </Combobox.Option>
+              ))}
+              {query && shown.length === 1 && <Combobox.Empty>No apps match</Combobox.Empty>}
             </ScrollArea.Autosize>
           </Combobox.Options>
         </Combobox.Dropdown>

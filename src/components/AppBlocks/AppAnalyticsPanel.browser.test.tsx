@@ -1076,8 +1076,8 @@ describe('AppAnalyticsPanel — custom events', () => {
 
   test('picking another app starts the card fresh: no selection, owner toggle off', async () => {
     mocks.apps.current = [
-      { id: 'apb_1', appName: 'First app', blockId: 'b1' },
-      { id: 'apb_2', appName: 'Second app', blockId: 'b2' },
+      { id: 'apb_1', appName: 'First app', blockId: 'b1', displayName: 'First app' },
+      { id: 'apb_2', appName: 'Second app', blockId: 'b2', displayName: 'Second app' },
     ];
     mocks.analytics.current = { ...ZEROED, customEvents: MEASURED };
     mocks.cardInputs.length = 0;
@@ -1148,8 +1148,7 @@ describe('AppAnalyticsPanel — layout', () => {
     { bucket: '2026-07-07T00:00:00.000Z', value: 4 },
   ];
 
-  /** A third app whose name differs from another only in case, and one from an older API
-   * process with no `displayName` (named through the shared fallback rule). */
+  /** A third app whose name differs from another only in case, and a fourth with no status. */
   const MORE_APPS = [
     ...APPS,
     {
@@ -1160,7 +1159,7 @@ describe('AppAnalyticsPanel — layout', () => {
       iconUrl: null,
       liveStatus: 'unlisted',
     },
-    { id: 'apb_4', appName: '  ', blockId: 'legacy-slug' },
+    { id: 'apb_4', appName: 'Client Four', blockId: 'b4', displayName: 'Nebula', iconUrl: null },
   ];
 
   const trigger = () => page.getByTestId('analytics-picker-trigger');
@@ -1222,11 +1221,10 @@ describe('AppAnalyticsPanel — layout', () => {
       await expect
         .element(page.getByTestId('analytics-pick-apb_3-status'))
         .toHaveTextContent(/^Unlisted$/);
-      // No displayName (older API): a blank client name falls through to the block slug, and
-      // an app with no status shows no badge.
+      // An app with no status shows no badge.
       await expect
         .element(page.getByTestId('analytics-pick-apb_4-name'))
-        .toHaveTextContent(/^legacy-slug$/);
+        .toHaveTextContent(/^Nebula$/);
       expect(page.getByTestId('analytics-pick-apb_4-status').elements()).toHaveLength(0);
       expect(page.getByTestId('analytics-pick-apb_1-icon').elements()).toHaveLength(1);
       for (const id of ['apb_1', 'apb_2', 'apb_3', 'apb_4'])
@@ -1243,38 +1241,35 @@ describe('AppAnalyticsPanel — layout', () => {
     }
   });
 
-  test('search filters by display name, case-insensitively', async () => {
+  test('search filters the apps by display name, case-insensitively; "All apps" stays first', async () => {
     mocks.apps.current = MORE_APPS;
     mocks.analytics.current = { ...ZEROED };
+    const shownIds = () =>
+      listbox()
+        .getByRole('option')
+        .elements()
+        .map((o) => o.dataset.testid);
     try {
       renderWithProviders(<AppAnalyticsPanel />);
       await trigger().click();
       const search = page.getByRole('textbox', { name: 'Search apps' });
       await expect.element(search).toHaveFocus();
+      // "All apps" is the reset option: pinned first, then only the matching apps.
+      await search.fill('comet');
+      await expect
+        .poll(shownIds)
+        .toEqual(['analytics-pick-all', 'analytics-pick-apb_1', 'analytics-pick-apb_3']);
       await search.fill('COMET');
       await expect
-        .poll(() =>
-          listbox()
-            .getByRole('option')
-            .elements()
-            .map((o) => o.dataset.testid)
-        )
-        .toEqual(['analytics-pick-apb_1', 'analytics-pick-apb_3']);
-      // Matches the display name, not the id or the client name.
+        .poll(shownIds)
+        .toEqual(['analytics-pick-all', 'analytics-pick-apb_1', 'analytics-pick-apb_3']);
+      // Matches the display name, not the id or the client name; "All apps" is still offered.
       await search.fill('client');
       await expect.element(page.getByText('No apps match', { exact: true })).toBeInTheDocument();
-      expect(listbox().getByRole('option').elements()).toHaveLength(0);
-      await search.fill('all');
-      await expect
-        .poll(() =>
-          listbox()
-            .getByRole('option')
-            .elements()
-            .map((o) => o.dataset.testid)
-        )
-        .toEqual(['analytics-pick-all']);
+      await expect.poll(shownIds).toEqual(['analytics-pick-all']);
       await search.fill('');
-      await expect.poll(() => listbox().getByRole('option').elements().length).toBe(5);
+      await expect.poll(shownIds).toHaveLength(5);
+      expect(page.getByText('No apps match', { exact: true }).elements()).toHaveLength(0);
     } finally {
       mocks.apps.current = [];
     }

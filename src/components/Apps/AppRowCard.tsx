@@ -13,10 +13,9 @@ import type { AppLiveStatus } from '~/shared/utils/app-display';
  * horizontal scroll. The analytics app picker draws the same identity (`AppIdentity` below)
  * inside its dropdown options rather than a grid of these cards.
  *
- * Three modes, decided by the props rather than a `variant`:
- *   - `href`     → the whole card is a link (revenue: open that app's revenue page);
- *   - `onSelect` → the whole card is a toggle button with `aria-pressed`;
- *   - neither    → a static card.
+ * Two modes, decided by the props rather than a `variant`:
+ *   - `href` → the whole card is a link (revenue: open that app's revenue page);
+ *   - none   → a static card (the per-app revenue page's header).
  */
 
 const STATUS_BADGE: Record<AppLiveStatus, { label: string; color: string }> = {
@@ -28,13 +27,11 @@ const STATUS_BADGE: Record<AppLiveStatus, { label: string; color: string }> = {
 export type AppRowCardProps = {
   name: string;
   iconUrl?: string | null;
-  /** Omit for a row that is not one app (the picker's "All apps"). */
+  /** Omit to show no badge. */
   status?: AppLiveStatus;
   /** The figures, right-aligned on wide screens and wrapped below the name on narrow ones. */
   children?: ReactNode;
   href?: string;
-  onSelect?: () => void;
-  selected?: boolean;
   testId?: string;
 };
 
@@ -96,16 +93,7 @@ export function AppIdentity({
   );
 }
 
-export function AppRowCard({
-  name,
-  iconUrl,
-  status,
-  children,
-  href,
-  onSelect,
-  selected = false,
-  testId,
-}: AppRowCardProps) {
+export function AppRowCard({ name, iconUrl, status, children, href, testId }: AppRowCardProps) {
   const body = (
     <Group justify="space-between" align="center" gap="sm" wrap="wrap">
       <AppIdentity name={name} iconUrl={iconUrl} status={status} testId={testId} />
@@ -131,30 +119,6 @@ export function AppRowCard({
         component={Link}
         href={href}
         className="hover:bg-gray-0 dark:hover:bg-dark-5"
-      >
-        {body}
-      </Card>
-    );
-  }
-  if (onSelect) {
-    return (
-      <Card
-        {...cardProps}
-        component="button"
-        type="button"
-        onClick={onSelect}
-        aria-pressed={selected}
-        w="100%"
-        style={{
-          textAlign: 'left',
-          cursor: 'pointer',
-          ...(selected
-            ? {
-                borderColor: 'var(--mantine-primary-color-filled)',
-                boxShadow: '0 0 0 1px var(--mantine-primary-color-filled)',
-              }
-            : {}),
-        }}
       >
         {body}
       </Card>

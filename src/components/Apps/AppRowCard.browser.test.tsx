@@ -1,5 +1,4 @@
-import { useState } from 'react';
-import { describe, expect, test, vi } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../test/component-setup';
@@ -7,7 +6,7 @@ import { AppRowCard } from './AppRowCard';
 
 /**
  * The compact row card the author dashboards use for an app: the revenue tab's per-app list
- * (a LINK) and the analytics picker (a TOGGLE). Its three modes are decided by props, so each
+ * (a LINK) and the per-app revenue page (STATIC). Its two modes are decided by props, so each
  * is pinned by the element it actually renders.
  */
 describe('AppRowCard', () => {
@@ -58,31 +57,7 @@ describe('AppRowCard', () => {
     expect(document.querySelectorAll('a')).toHaveLength(1);
   });
 
-  test('onSelect: the card is a toggle button reporting aria-pressed', async () => {
-    const onSelect = vi.fn();
-    function Harness() {
-      const [selected, setSelected] = useState(false);
-      return (
-        <AppRowCard
-          name="Pick me"
-          onSelect={() => {
-            onSelect();
-            setSelected(true);
-          }}
-          selected={selected}
-          testId="p"
-        />
-      );
-    }
-    renderWithProviders(<Harness />);
-    const card = page.getByRole('button', { name: /Pick me/ });
-    await expect.element(card).toHaveAttribute('aria-pressed', 'false');
-    await card.click();
-    expect(onSelect).toHaveBeenCalledTimes(1);
-    await expect.element(card).toHaveAttribute('aria-pressed', 'true');
-  });
-
-  test('neither: a static card, not a link and not a button', async () => {
+  test('no href: a static card, not a link and not a button', async () => {
     renderWithProviders(<AppRowCard name="Static" status="live" testId="s" />);
     await expect.element(page.getByTestId('s')).toBeInTheDocument();
     expect(page.getByTestId('s').element().tagName).toBe('DIV');
