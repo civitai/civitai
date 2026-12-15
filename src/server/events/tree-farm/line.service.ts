@@ -445,8 +445,22 @@ async function failAtGate(
 }
 
 /**
+ * A shipped tree stamped done without its post published or collected, never retried: left
+ * unstamped, ten such trees would fill every repair batch.
+ */
+async function settleUnpublished(
+  tx: Prisma.TransactionClient,
+  treeId: number,
+  postId: number,
+  reason: string
+) {
+  await tx.$executeRaw`UPDATE "EventTree" SET "shipDoneAt" = now() WHERE id = ${treeId}`;
+  return { settled: reason, postId };
+}
+
+/**
  * The side effects of a ship, each idempotent, under a per-tree lock so the job's repair and a ship
- * on read never run them at once. Order: into Fresh Trees, then published, then `afterPostPublish`,
+ * on read never run them at once. Order: published, then into Fresh Trees, then `afterPostPublish`,
  * then `shipDoneAt`. Repair keys off that stamp alone, never off the collection's contents, so a
  * moderator taking a tree out of Fresh Trees is not undone; and a failed `afterPostPublish` (search
  * index, counts) is retried until it succeeds.
@@ -459,18 +473,32 @@ async function publishTree(treeId: number) {
     .$transaction(
       async (tx) => {
         await lockTreePublish(tx, treeId);
-        const [tree] = await tx.$queryRaw<{ postId: number; imageId: number; userId: number }[]>`
+        const [tree] = await tx.$queryRaw<
+          { postId: number; imageId: number; userId: number | null }[]
+        >`
         SELECT t."postId", t."imageId", p."userId" FROM "EventTree" t
-        JOIN "Post" p ON p.id = t."postId"
+        LEFT JOIN "Post" p ON p.id = t."postId"
         WHERE t.id = ${treeId} AND t.status = 'shipped' AND t."shipDoneAt" IS NULL
       `;
         if (!tree) return null;
+        // Its post was deleted after the ship: nothing left to publish. Before the image gate: a
+        // sponsor deleting their post deletes its image, and failing the gate would refund their plant.
+        if (tree.userId === null) return settleUnpublished(tx, treeId, tree.postId, 'post gone');
         // Re-checked here, not only at ship: a repair minutes later must not publish an image a
         // moderator blocked in between.
         if (!(await treeImagePasses(tree.imageId))) {
           await failAtGate(tx, { id: treeId, ...tree, owner: tree.userId }, 'gate at publish');
           return null;
         }
+        const [written] = await tx.$queryRaw<{ publishedAt: Date | null }[]>`
+        UPDATE "Post" SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
+        RETURNING "publishedAt"
+      `;
+        // A kept delete, or a takedown that landed after shippedToRepair read, wins: the post stays down
+        // (trg_post_pending_delete_keep_unpublished, trg_post_a_takedown_keep_unpublished), and so does
+        // its Fresh Trees item. Settled, so it is never retried: one released later is re-published by hand.
+        if (written && !written.publishedAt)
+          return settleUnpublished(tx, treeId, tree.postId, 'kept down');
         await tx.$executeRaw`
         INSERT INTO "CollectionItem" ("collectionId", "imageId", "addedById", status)
         SELECT ${collectionId}, ${tree.imageId}, ${OFFICIAL}, 'ACCEPTED'::"CollectionItemStatus"
@@ -479,14 +507,6 @@ async function publishTree(treeId: number) {
           WHERE "collectionId" = ${collectionId} AND "imageId" = ${tree.imageId}
         )
       `;
-        const [written] = await tx.$queryRaw<{ publishedAt: Date | null }[]>`
-        UPDATE "Post" SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
-        RETURNING "publishedAt"
-      `;
-        // A post a moderator took down stays down (trg_post_a_takedown_keep_unpublished), and so does
-        // its tree's collection item.
-        if (written && !written.publishedAt)
-          throw new Error(`Tree post ${tree.postId} is taken down`);
         return { postId: tree.postId, userId: tree.userId };
       },
       { timeout: 30_000 }
@@ -497,6 +517,15 @@ async function publishTree(treeId: number) {
       throw error;
     });
   if (!published) return false;
+  if ('settled' in published) {
+    logToAxiom({
+      name: 'treefarm.settled-unpublished',
+      type: 'warning',
+      message: `Tree settled without publishing: ${published.settled}`,
+      payload: { treeId, postId: published.postId },
+    });
+    return false;
+  }
   // Safe to repeat: the search queue and the count refreshes it runs are idempotent. As the post's
   // owner: OFFICIAL, or the sponsor of a private tree.
   await afterPostPublish(published);
@@ -506,8 +535,8 @@ async function publishTree(treeId: number) {
 
 /**
  * Shipped trees whose ship side effects have not all finished, oldest first. A tree whose post a
- * moderator took down can never finish (publishTree throws), so it is left out: kept in, ten of
- * them would take every slot and no newer tree would be repaired.
+ * moderator took down is left out rather than settled, so the first repair after the takedown is
+ * lifted publishes it.
  */
 export const shippedToRepair = () => dbWrite.$queryRaw<{ id: number }[]>`
   SELECT t.id FROM "EventTree" t
@@ -518,7 +547,7 @@ export const shippedToRepair = () => dbWrite.$queryRaw<{ id: number }[]>`
   ORDER BY t."shippedAt" LIMIT 10
 `;
 
-async function repairShipped() {
+export async function repairShipped() {
   const broken = await shippedToRepair();
   for (const { id } of broken)
     await publishTree(id).catch((error) =>

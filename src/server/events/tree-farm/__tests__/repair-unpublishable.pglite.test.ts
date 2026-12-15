@@ -1,0 +1,161 @@
+import { readFileSync } from 'fs';
+import path from 'path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { repairShipped } from '~/server/events/tree-farm/line.service';
+import { TREE_FARM_2026_EVENT as EVENT } from '~/shared/constants/treefarm2026.constants';
+
+/**
+ * The repair against trees it cannot publish, with the real publish guards on "Post": a post whose
+ * delete is queued stays down, a deleted one has nothing to publish, and either way the tree settles,
+ * so a batch of them never stops the repair of the trees behind it. Ids invented.
+ */
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+const migration = (name: string) =>
+  readFileSync(
+    path.resolve(
+      __dirname,
+      `../../../../../packages/civitai-db-schema/prisma/migrations/${name}/migration.sql`
+    ),
+    'utf8'
+  );
+
+const SCHEMA = `
+  CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
+  CREATE TABLE "EventTree" (
+    id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "postId" int,
+    "shippedAt" timestamp(3), "shipDoneAt" timestamp(3), "failReason" text
+  );
+  CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp(3), metadata jsonb);
+  CREATE TABLE "JobQueue" ("entityType" text NOT NULL, "entityId" int NOT NULL, type text NOT NULL);
+  CREATE TABLE "CollectionItem" (
+    id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, "addedById" int,
+    status "CollectionItemStatus" NOT NULL
+  );
+`;
+
+const COLLECTION = 77;
+// More than one repair batch (10) of stuck trees, all shipped before the normal one.
+const STUCK = Array.from({ length: 11 }, (_, i) => i + 1);
+const NORMAL = 12;
+
+let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+beforeAll(async () => {
+  h = await startPglitePrisma(SCHEMA);
+  await h.pg.exec(migration('20271126120000_post_pending_delete_publish_guard'));
+  await h.pg.exec(migration('20280126120000_post_takedown_publish_guard'));
+});
+afterAll(async () => {
+  await h?.stop();
+});
+
+beforeEach(async () => {
+  const w = dbMock.dbWrite;
+  // The repair's own statements on "EventTree" reach Postgres. The side effects a publish runs after
+  // it (story sparks, counts) read tables this schema leaves out, and a failed statement drops the
+  // harness's only connection, so they get empty results.
+  for (const m of ['$queryRaw', '$executeRaw'] as const)
+    w[m].mockImplementation(((strings: readonly string[], ...values: never[]) =>
+      strings.join('').includes('"EventTree"')
+        ? (h.prisma[m] as (...a: unknown[]) => unknown)(strings, ...values)
+        : Promise.resolve(m === '$queryRaw' ? [] : 0)) as never);
+  w.$transaction.mockImplementation(((fn: never, opts: never) =>
+    h.prisma.$transaction(fn, opts)) as never);
+  // The image gate reads on the pool while the publish transaction holds this harness's only
+  // connection, so it would wait forever; every image here passes it.
+  w.image.findFirst.mockImplementation((async ({ where }: { where: { id: number } }) => ({
+    id: where.id,
+  })) as never);
+  redisMock.redis.get.mockImplementation((async (key: string) =>
+    key === `${EVENT}:line:fresh-trees` ? String(COLLECTION) : null) as never);
+  // afterPostPublish's read of the post's images; none here, so it queues no reindex.
+  w.image.findMany.mockResolvedValue([] as never);
+
+  await h.pg.exec(`TRUNCATE "EventTree", "Post", "CollectionItem", "JobQueue"`);
+  for (const id of [...STUCK, NORMAL]) {
+    await h.pg.query(`INSERT INTO "Post" (id, "userId", metadata) VALUES ($1, 1, '{}')`, [id]);
+    // Oldest first: every stuck tree shipped before the normal one.
+    await h.pg.query(
+      `INSERT INTO "EventTree" (id, event, status, "imageId", "postId", "shippedAt")
+       VALUES ($1, $2, 'shipped', $1, $1, now() - make_interval(mins => 60 - $1))`,
+      [id, EVENT]
+    );
+  }
+});
+
+const tree = async (id: number) =>
+  (
+    await h.pg.query<{
+      stamped: boolean;
+      published: boolean;
+      collected: boolean;
+      kept: boolean | null;
+    }>(
+      `SELECT t."shipDoneAt" IS NOT NULL AS stamped, p."publishedAt" IS NOT NULL AS published,
+         EXISTS (SELECT 1 FROM "CollectionItem" c WHERE c."imageId" = t."imageId") AS collected,
+         p.metadata ? 'unpublishedReason' AS kept
+       FROM "EventTree" t LEFT JOIN "Post" p ON p.id = t."postId" WHERE t.id = $1`,
+      [id]
+    )
+  ).rows[0];
+
+describe('repairShipped and a tree it cannot publish', () => {
+  it('settles more than a batch of trees whose post a queued delete keeps down, so the next run repairs the tree behind them', async () => {
+    await h.pg.query(
+      `UPDATE "Post" SET metadata = '{"unpublishedReason":"pending-delete"}' WHERE id = ANY($1)`,
+      [STUCK]
+    );
+    await h.pg.query(
+      `INSERT INTO "JobQueue" SELECT 'Post', id, 'PendingDelete' FROM unnest($1::int[]) id`,
+      [STUCK]
+    );
+
+    // A run reads 10: the first settles the 10 oldest, the second the 11th and the normal tree.
+    await repairShipped();
+    await repairShipped();
+
+    expect(await tree(NORMAL)).toEqual({
+      stamped: true,
+      published: true,
+      collected: true,
+      kept: false,
+    });
+    // The queued delete wins: each stays down with its reason, out of Fresh Trees, and settled.
+    for (const id of STUCK)
+      expect({ id, ...(await tree(id)) }).toEqual({
+        id,
+        stamped: true,
+        published: false,
+        collected: false,
+        kept: true,
+      });
+  });
+
+  it('settles more than a batch of trees whose post is gone, so the next run repairs the tree behind them', async () => {
+    // Deleted posts, and (the first three) no post at all.
+    await h.pg.query(`DELETE FROM "Post" WHERE id = ANY($1)`, [STUCK]);
+    await h.pg.query(`UPDATE "EventTree" SET "postId" = NULL WHERE id <= 3`);
+
+    await repairShipped();
+    await repairShipped();
+
+    expect(await tree(NORMAL)).toEqual({
+      stamped: true,
+      published: true,
+      collected: true,
+      kept: false,
+    });
+    for (const id of STUCK)
+      expect({ id, ...(await tree(id)) }).toEqual({
+        id,
+        stamped: true,
+        published: false,
+        collected: false,
+        kept: null,
+      });
+  });
+});
