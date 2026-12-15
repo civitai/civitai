@@ -578,7 +578,7 @@ func TestTRPCBatchEvalModeStub(t *testing.T) {
 func TestTRPCBatchCallerLimit(t *testing.T) {
 	cases := trpcCases(t)
 	remix, tags := cases["/api/trpc/"+ProcedureRemixCards], cases["/api/trpc/"+ProcedureVotableTags]
-	batchReq := func(s *Server, headers map[string]string) *http.Request {
+	batchReq := func() *http.Request {
 		in := func(c handBackCase) string {
 			u, _ := url.Parse(c.target)
 			return u.Query().Get("input")
@@ -586,9 +586,6 @@ func TestTRPCBatchCallerLimit(t *testing.T) {
 		target := "/api/trpc/" + ProcedureRemixCards + "," + ProcedureVotableTags + "?batch=1&input=" +
 			url.QueryEscape(`{"0":`+in(remix)+`,"1":`+in(tags)+`}`)
 		r := handBackRequest(handBackCase{method: http.MethodGet, target: target}, map[string]string{"Origin": "https://site.example.test"})
-		for k, v := range headers {
-			r.Header.Set(k, v)
-		}
 		return r.WithContext(auth.WithResolved(r.Context(), clViewer, nil))
 	}
 
@@ -597,7 +594,7 @@ func TestTRPCBatchCallerLimit(t *testing.T) {
 		s, fb, reg := callerLimitServer(t, rd, clFlag{"enforce", true})
 		s.ServeTRPCBatch = true
 		w := httptest.NewRecorder()
-		PublicMux(s).ServeHTTP(w, batchReq(s, nil))
+		PublicMux(s).ServeHTTP(w, batchReq())
 		if w.Code != http.StatusOK || fb.calls != 0 {
 			t.Fatalf("batch: %d (proxied %d), want served", w.Code, fb.calls)
 		}
@@ -626,7 +623,7 @@ func TestTRPCBatchCallerLimit(t *testing.T) {
 		s.ServeTRPCBatch = true
 		rd.SetStringTTL(clSessionTen, []byte("1500"), 20*time.Second)
 		w := httptest.NewRecorder()
-		PublicMux(s).ServeHTTP(w, batchReq(s, nil))
+		PublicMux(s).ServeHTTP(w, batchReq())
 		s.CallerLimit.Wait()
 		if w.Code != http.StatusTeapot || fb.calls != 1 {
 			t.Fatalf("over the limit: %d (proxied %d), want the batch handed back", w.Code, fb.calls)
@@ -660,7 +657,7 @@ func TestTRPCBatchCallerLimit(t *testing.T) {
 			return nil, fallback.New("votable-tags-moderator")
 		}
 		w := httptest.NewRecorder()
-		PublicMux(s).ServeHTTP(w, batchReq(s, nil))
+		PublicMux(s).ServeHTTP(w, batchReq())
 		s.CallerLimit.Wait()
 		if w.Code != http.StatusTeapot || fb.calls != 1 {
 			t.Fatalf("%d (proxied %d), want handed back", w.Code, fb.calls)

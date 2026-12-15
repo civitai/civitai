@@ -376,7 +376,7 @@ func (s *Server) decideBatchCall(ctx context.Context, r *http.Request, procs []s
 	cr.URL = &u
 	cr.RequestURI = u.RequestURI()
 	withProfileLabels(ctx, call.rt.endpoint, "serve", func(pctx context.Context) {
-		_, call.c, call.err = s.decideServe(cr.WithContext(pctx), call.rt.endpoint, nil, call.rt.fn)
+		call.c, call.err = s.decideServe(cr.WithContext(pctx), call.rt.endpoint, nil, call.rt.fn)
 	})
 	if call.err != nil && call.c != nil {
 		call.c.release()

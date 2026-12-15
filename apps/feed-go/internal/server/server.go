@@ -2297,7 +2297,15 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		vctx, viewer = s.observeViewer(r.Context())
 		r = r.WithContext(vctx)
 	}
-	r, c, err := s.decideServe(r, endpoint, off, fn)
+	var (
+		c   *computed
+		err error
+	)
+	if off != nil {
+		err = off
+	} else if r, err = s.trpcRequestPolicy(r); err == nil {
+		c, err = s.decideAdmitted(r, endpoint, fn)
+	}
 	if err == nil {
 		// An answer that loaded no row is `served_empty`, as in the shadow path, so the per-served-call
 		// figures cover only answers that did the work.
@@ -2352,31 +2360,36 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 }
 
 // decideServe is serve's decision for r, writing nothing: off (non-nil) is the fallback answered
-// before anything else; then the API request policy, the origin check, and fn inside a serve slot. It
-// returns r as the request policy left it, and the answer or the fallback (or compute error). A tRPC
-// batch (trpc_batch.go) decides each of its calls with it, as that call's own route would.
-func (s *Server) decideServe(r *http.Request, endpoint string, off error, fn func(context.Context, *http.Request) (*computed, error)) (*http.Request, *computed, error) {
+// before anything else; then the API request policy, and decideAdmitted. A tRPC batch (trpc_batch.go)
+// decides each of its calls with it, as that call's own route would (serveLabelled runs the same two
+// steps itself, keeping the request the policy returns).
+func (s *Server) decideServe(r *http.Request, endpoint string, off error, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
 	if off != nil {
-		return r, nil, off
+		return nil, off
 	}
 	r, err := s.trpcRequestPolicy(r)
+	if err != nil {
+		return nil, err
+	}
+	return s.decideAdmitted(r, endpoint, fn)
+}
+
+// decideAdmitted is serve's decision for r after the request policy: the origin check, and fn inside a
+// serve slot. It returns the answer or the fallback (or compute error).
+func (s *Server) decideAdmitted(r *http.Request, endpoint string, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
 	switch {
-	case err != nil:
-		return r, nil, err
 	case AcceptableOrigin(r, s.AllowedOrigins, s.PreviewOriginSuffixes):
-		c, err := s.computeServe(r, endpoint, fn)
-		return r, c, err
+		return s.computeServe(r, endpoint, fn)
 	case s.Resolver != nil && s.Resolver.APIKeys != nil && auth.CarriesBearer(r):
 		// createContext accepts any origin for a request whose API key resolved to a session
 		// (isBearerAuth); a key that resolves to none is held to the origin like a cookie caller.
-		c, err := s.computeServe(r, endpoint, s.bearerOrigin(endpoint, fn))
-		return r, c, err
+		return s.computeServe(r, endpoint, s.bearerOrigin(endpoint, fn))
 	default:
 		// The app's answer differs by environment and credential (non-production and bearer callers
 		// are accepted, a cookie caller in production is refused): decided here only for a request
 		// carrying no credential, whose answer in production is the app's 401 (errOriginFor), written
 		// with TRPCAnswerOrigin on.
-		return r, nil, s.errOriginFor(r)
+		return nil, s.errOriginFor(r)
 	}
 }
 
