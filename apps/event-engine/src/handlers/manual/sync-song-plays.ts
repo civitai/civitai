@@ -129,7 +129,6 @@ export const syncSongPlays = createManualHandler<Record<string, never>>({
           await ch.insert(config.clickhouse.metricEventsTable, rows);
           teeMetricRows?.(rows);
           // The cards read the metric cache, which only refreshes an hour after its populate.
-          // An array bumps cached hashes only, skipping excluded users, and sends no live signal.
           await actions.incMetricCache(updates);
         }
         logger.info({ from, to, inserted: plays.length }, 'sync-song-plays: copied new plays');
