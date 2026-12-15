@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
@@ -42,6 +43,33 @@ type VersionRequest struct {
 	Rules *TrainingDataRules
 	// HandBackOff: the route answers this request's fallback with the hand-back-off 503.
 	HandBackOff bool
+	// DecideViewer (FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL): the caller was decided (Viewer), so a
+	// `poi` or Private version is answered for it as getHiddenModelVersionIds does, instead of handed
+	// back `v1-model-versions-restricted`, and a moderator Viewer reads unpublished versions.
+	DecideViewer bool
+	// Viewer is the handler's viewer, read only with DecideViewer: nil for a caller the handler reads
+	// as no one (signed out, or a credential restOwnerOrModeratorViewer drops: a scoped key, an OAuth
+	// client's token, a key standing for no session).
+	Viewer *VersionViewer
+}
+
+// VersionViewer is restOwnerOrModeratorViewer's viewer (src/server/auth/rest-viewer.ts): a session's
+// user or a full-scope personal key's, its moderator flag as withModeratorRightsFor leaves it (both
+// credentials keep it). restModeratorViewer's moderator, the one that drops the statement's
+// Published filter, is the same user on these credentials.
+type VersionViewer struct {
+	ID        int
+	Moderator bool
+}
+
+// sees is getHiddenModelVersionIds over one restricted version (a `poi` model's, or a Private one):
+// visible to a moderator (getHiddenModelIds and canViewOwnerOnly both pass one) or to the model's
+// owner (canViewOwnerOnly: a positive integer id equal to the owner's), hidden from anyone else.
+func (v *VersionViewer) sees(owner int, ownerKnown bool) bool {
+	if v == nil {
+		return false
+	}
+	return v.Moderator || (ownerKnown && v.ID > 0 && v.ID == owner)
 }
 
 // VersionAnswer is one computed `[id]` answer.
@@ -115,6 +143,7 @@ const sqlModelVersion = `SELECT
         mv."uploadType"::text AS "uploadType",
         mv."usageControl"::text AS "usageControl",
         mv."availability"::text AS availability,
+        mv.flags,
         COALESCE(
           (
             SELECT json_agg(
@@ -205,9 +234,21 @@ const sqlModelVersion = `SELECT
         AND (mv."nsfwLevel" & $2) != 0
       LIMIT 1`
 
+// sqlPublishedFilter is the statement's `status` term: Prisma.empty for a moderator.
+const sqlPublishedFilter = `
+        AND mv.status = 'Published'::"ModelStatus"
+              AND (mv."publishedAt" IS NULL OR mv."publishedAt" <= now())
+              AND EXISTS (
+                SELECT 1 FROM "Model" m WHERE m.id = mv."modelId" AND m.status = 'Published'::"ModelStatus"
+              )`
+
+// sqlModelVersionModerator is the handler's statement for a moderator (restModeratorViewer: `status`
+// undefined, so Prisma.empty): every status, every publish time, the model's status unread.
+var sqlModelVersionModerator = strings.Replace(sqlModelVersion, sqlPublishedFilter, "", 1)
+
 // versionColumns are the statement's columns the body spreads (`...storedVersion`), in its SELECT
-// order: what remains of the row once `files`, `model`, `metrics`, `vaeId` and `availability` are
-// destructured out.
+// order: what remains of the row once `files`, `model`, `metrics`, `vaeId`, `availability` and
+// `flags` are destructured out.
 var versionColumns = []string{"id", "modelId", "name", "nsfwLevel", "createdAt", "updatedAt", "status", "publishedAt",
 	"trainedWords", "trainingStatus", "trainingDetails", "baseModel", "baseModelType", "description", "uploadType", "usageControl"}
 
@@ -312,7 +353,8 @@ var showcaseImageColumns = []string{"id", "userId", "name", "url", "nsfwLevel", 
 
 var showcaseImageJSONColumns = map[string]bool{"metadata": true, "meta": true, "remixOfId": true}
 
-// ServeModelVersion answers `GET /api/v1/model-versions/[id]` for a signed-out caller.
+// ServeModelVersion answers `GET /api/v1/model-versions/[id]` for a signed-out caller, or with
+// req.DecideViewer for req.Viewer.
 func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*VersionAnswer, error) {
 	id, err := parseVersionID(req.ID)
 	if err != nil {
@@ -335,7 +377,11 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 	level := browsing.AllLevels
 	m := d.misses(req.Serving)
 
-	rows, err := queryRows(ctx, d.DB, sqlModelVersion, id, level)
+	stmt := sqlModelVersion
+	if req.DecideViewer && req.Viewer != nil && req.Viewer.Moderator {
+		stmt = sqlModelVersionModerator
+	}
+	rows, err := queryRows(ctx, d.DB, stmt, id, level)
 	if err != nil {
 		return nil, err
 	}
@@ -352,11 +398,20 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 	modelID, _ := intOf(row["modelId"])
 	versionAvailability, _ := row["availability"].(string)
 	modelAvailability, _ := getVal(model, "availability").(string)
-	// getHiddenModelVersionIds: a poi model's version, or a Private one, asks for the viewer; the
-	// owner and a moderator see it. Handed back rather than decided here.
-	if getVal(model, "poi") == true || versionAvailability == "" || modelAvailability == "" ||
-		versionAvailability == "Private" || modelAvailability == "Private" {
-		return nil, errVersionRestricted
+	// getHiddenModelVersionIds: a poi model's version, or a Private one (isPrivateModelVersion: a
+	// missing availability reads as Private), asks for the viewer; the owner and a moderator see it,
+	// anyone else gets the 404 a missing version gets. Decided for the caller with DecideViewer, else
+	// handed back.
+	private := versionAvailability == "" || modelAvailability == "" ||
+		versionAvailability == "Private" || modelAvailability == "Private"
+	if getVal(model, "poi") == true || private {
+		if !req.DecideViewer {
+			return nil, errVersionRestricted
+		}
+		owner, ownerKnown := intOf(getVal(model, "userId"))
+		if !req.Viewer.sees(owner, ownerKnown) {
+			return notFoundVersion("Model not found"), nil
+		}
 	}
 	modelType, _ := getVal(model, "type").(string)
 	modelName, _ := getVal(model, "name").(string)
@@ -527,7 +582,10 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 	if mode != nil {
 		modeStr = *mode
 	}
-	includeDownloadURL := modeStr != "Archived"
+	// A weights-locked version lists no files and no download url (the Node handler's
+	// includeDownloadUrl); `flags` itself is not part of the body.
+	flags, _ := intOf(row["flags"])
+	includeDownloadURL := modeStr != "Archived" && flags&weightsLockedFlag == 0
 	includeImages := modeStr != "TakenDown"
 
 	// Files are named as the download route names them, by the stored model and version names,
@@ -554,13 +612,8 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 			if f.vis != "Public" || !listing.listed(f.obj) {
 				continue
 			}
-			var name string
-			if fileFaceOf == modelface.Neutral {
-				// The handler names the destructured copy, which has no metadata: no variant suffix of its own.
-				own := nameFileOf(f)
-				own.size, own.fp, own.qt = nil, nil, nil
-				name = headerSafeName(neutralVersionFileName(modelType, own, nameFiles))
-			} else if name, err = resolveFileName(nm, ver, nameFileOf(f), nameFiles); err != nil {
+			name, err := resolveFileName(nm, ver, nameFileOf(f), nameFiles)
+			if err != nil {
 				return nil, err
 			}
 			out := omit(f.obj, "hashes", "url", "visibility", "metadata", "modelVersionId")
@@ -622,7 +675,9 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 		body.Set("downloadUrl", origin+downloadURL(vid, nil, nil, true, 0))
 	}
 
-	noStore := sfwName != nil || nsfw
+	// resModelVersionDetails' `private, no-store`: a Private version (only its owner or a moderator gets
+	// here with one), an sfwName, an nsfw model, or a showcase that varies by region.
+	noStore := private || sfwName != nil || nsfw
 	if !noStore {
 		noStore = d.showcaseVariesByRegion(ctx, getVal(version, "nsfwLevel"), images)
 	}

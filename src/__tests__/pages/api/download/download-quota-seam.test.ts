@@ -107,6 +107,7 @@ import handler from '~/pages/api/download/models/[modelVersionId]';
 import { fetchDownloadCount } from '~/server/utils/download-count';
 import { getTrustedClientIp } from '~/server/utils/client-ip';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 // The handler reads the blocklist from the REPLICA only (`dbRead.keyValue.findUnique` in
 // the route). The old fixture aliased dbRead and dbWrite to one spy, so a read routed to
 // the primary would have satisfied it silently; binding dbRead alone makes that
@@ -147,7 +148,12 @@ function lastQuery(): string {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockFindUnique.mockResolvedValue(null);
+  // The blocklists find nothing; `downloads.daily` is on, since nothing is counted while it is off.
+  resetUsageLimitConfigCache();
+  mockFindUnique.mockImplementation((async ({ where }: { where: { key: string } }) =>
+    where.key === 'usage-limits'
+      ? { value: { version: 1, limits: { 'downloads.daily': { disabled: false } } } }
+      : null) as never);
   mockGetServerAuthSession.mockResolvedValue(null);
   mockIncrement.mockResolvedValue(undefined);
   mockChQuery.mockResolvedValue([{ count: 0 }]);
@@ -177,7 +183,7 @@ describe('download quota — the limiter is wired to the real counter', () => {
       'createLimiter was never called — the capture is wired to nothing'
     ).toBeGreaterThan(0);
     expect(limiterOptions).toHaveProperty('counterKey');
-    expect(limiterOptions).toHaveProperty('limitKey');
+    expect(limiterOptions).toHaveProperty('fetchCount');
   });
 
   it('the route hands its limiter the real fetchDownloadCount', () => {

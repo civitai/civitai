@@ -8,7 +8,7 @@ import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
 
 /**
  * "Has this already been done?" markers for actions that must not run twice: a DM sent as Civitai,
- * a headless post, the AIR notice for a Stripe checkout.
+ * a headless post, the AIR notice for a Stripe checkout, the image a block published for an output.
  *
  * They live on sysRedis today, which is `volatile-lru`: every one of these keys carries a TTL, so
  * any of them can be evicted, and an evicted key repeats the action. The `idempotency-keys-pg`
@@ -41,6 +41,14 @@ const SCOPES = {
     // Longer than a post with a few images takes to ingest, so a slow first tap is not posted twice.
     pendingSeconds: 5 * 60,
     resultSeconds: 7 * 24 * 60 * 60,
+    marker: false,
+  },
+  // The imageId a block's publish minted for one workflow output, so a repeat returns it.
+  'block-publish-output': {
+    sysPrefix: REDIS_SYS_KEYS.BLOCK_PUBLISH_OUTPUT.IDEMPOTENCY,
+    // Longer than fetching and uploading one output takes.
+    pendingSeconds: 5 * 60,
+    resultSeconds: 30 * 24 * 60 * 60,
     marker: false,
   },
   // A marker, not a result: taken before AIR is told, held for 30 days, freed only if telling AIR

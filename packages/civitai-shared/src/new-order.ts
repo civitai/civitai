@@ -163,6 +163,11 @@ export const KNIGHTS_GAME_SETTINGS = {
     default: false,
     label: 'In-game inquisitor queue',
   },
+  restrictDownRating: {
+    kind: 'toggle',
+    default: true,
+    label: 'Restrict down-ratings',
+  },
 } as const;
 
 type GameSettingSpec = (typeof KNIGHTS_GAME_SETTINGS)[keyof typeof KNIGHTS_GAME_SETTINGS];

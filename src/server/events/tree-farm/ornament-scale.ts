@@ -10,8 +10,10 @@ import {
 import {
   STICKER_MAX_SCALE_KEY,
   STICKER_PLACEMENT_MIN_SCALE,
+  scaleForContent,
   stickerMaxScale,
 } from '~/shared/utils/sticker-placement';
+import { parseStickerContentScale } from '~/shared/utils/sticker-anchor';
 
 const storedSchema = z.object({ default: z.number().optional(), max: z.number().optional() });
 
@@ -26,6 +28,10 @@ export function resolveOrnamentScale(value: unknown): TreeOrnamentScale {
   const wanted = stored.default ?? TREE_ORNAMENT_SCALE.default;
   return { default: Math.min(Math.max(wanted, STICKER_PLACEMENT_MIN_SCALE), max), max };
 }
+
+/** One ornament's ceiling: the tree's max divided by its art's contentScale, as the client's cap is. */
+export const ornamentMaxScaleFor = (max: number, cosmeticData: unknown) =>
+  scaleForContent(max, parseStickerContentScale(cosmeticData));
 
 // Per pod for a minute: getLine is polled by every viewer, and a size change can wait that long.
 const memo = createTtlMemo(async () => {

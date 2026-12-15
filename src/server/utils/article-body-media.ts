@@ -84,8 +84,8 @@ function bodyMediaMatcher(uuids: readonly string[]) {
  * one whose uuid is not in it, including one with no uuid. `keepSiteMedia` drops site media naming
  * a uuid not in it: an `img` whose source is on a site host (`siteImageUuids`), and any
  * `edge-media`, which only ever holds site media (one with no uuid is always dropped). An `img` from
- * another host is left. A link naming a withheld uuid loses its href, and so does, given
- * `keepSiteLinks`, a link whose site uuids (`siteImageUuids`, as for an `img`) are not all in it.
+ * another host is left unless `dropOffSiteImages`. A link naming a withheld uuid loses its href,
+ * and so does, given `keepSiteLinks`, a link whose site uuids (`siteImageUuids`, as for an `img`) are not all in it.
  */
 export function removeBodyMedia(
   html: string,
@@ -94,11 +94,13 @@ export function removeBodyMedia(
     keepSiteMedia = keep,
     keepSiteLinks,
     withheld,
+    dropOffSiteImages = false,
   }: {
     keep?: ReadonlySet<string>;
     keepSiteMedia?: ReadonlySet<string>;
     keepSiteLinks?: ReadonlySet<string>;
     withheld: readonly string[];
+    dropOffSiteImages?: boolean;
   }
 ) {
   const held = withheld.filter(Boolean).map((uuid) => uuid.toLowerCase());
@@ -122,7 +124,10 @@ export function removeBodyMedia(
       if (frame.tag === 'img') {
         const src = frame.attribs.src ?? '';
         return (
-          !kept(extractCloudflareUuid(src)) || !siteMediumShown('img', src) || namesWithheld(src)
+          !kept(extractCloudflareUuid(src)) ||
+          !siteMediumShown('img', src) ||
+          namesWithheld(src) ||
+          (dropOffSiteImages && !siteImageUrl(src))
         );
       }
       if (frame.tag === 'edge-media') {
@@ -265,6 +270,24 @@ export function servedMediumKey(tag: string, src: string) {
   return servedUuid(url);
 }
 
+/** The source of every `img` in `html` the browser would fetch from another host than the site's. */
+export function offSiteImageSources(html: string) {
+  const sources: string[] = [];
+  if (!html || !/<img/i.test(html)) return sources;
+  sanitize(html, {
+    allowedTags: false,
+    allowedAttributes: false,
+    allowVulnerableTags: true,
+    allowedSchemesAppliedToAttributes: [],
+    exclusiveFilter: (frame) => {
+      if (frame.tag === 'img' && !siteImageUrl(frame.attribs.src ?? ''))
+        sources.push(frame.attribs.src ?? '');
+      return false;
+    },
+  });
+  return sources;
+}
+
 /** The `siteImageUuids` of every link in `html`, read as `removeBodyMedia` reads a link. */
 export function siteLinkUuidsIn(html: string) {
   const uuids = new Set<string>();
@@ -308,7 +331,11 @@ export function readerArticleBody<
   content: string,
   bodyImages: T[],
   hiddenIds: ReadonlySet<number>,
-  { rowUrls = new Set(), ownerId }: { rowUrls?: ReadonlySet<string>; ownerId?: number } = {}
+  {
+    rowUrls = new Set(),
+    ownerId,
+    dropOffSiteImages,
+  }: { rowUrls?: ReadonlySet<string>; ownerId?: number; dropOffSiteImages?: boolean } = {}
 ) {
   const kept = bodyImages.filter(
     (image) =>
@@ -328,6 +355,7 @@ export function readerArticleBody<
       withheld,
       keepSiteMedia: keptUrls,
       keepSiteLinks: keptUrls,
+      dropOffSiteImages,
     }),
   };
 }

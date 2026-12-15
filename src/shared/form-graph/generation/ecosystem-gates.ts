@@ -19,16 +19,10 @@ import {
   type GateState,
 } from '~/shared/generation/gates';
 import type { GenerationCtx } from '~/shared/generation/context';
-import type { FeatureAccess } from '~/server/services/feature-flags.service';
-
-/** Ecosystems that stay hidden unless their feature flag is on for the user. */
-const ECOSYSTEM_FEATURE_FLAGS: Record<string, keyof FeatureAccess> = {
-  SeedAudio: 'seedAudioGenerator',
-};
 
 type EcosystemGateExt = Pick<
   GenerationCtx,
-  'selfHostedDisabledEcosystems' | 'selfHostedMode' | 'gateRules' | 'flags'
+  'selfHostedDisabledEcosystems' | 'selfHostedMode' | 'gateRules'
 >;
 
 /**
@@ -51,8 +45,6 @@ export function getEcosystemStates(
     states.set(key, pickStrongerGate(states.get(key), { state: selfHostedState }));
   for (const [key, res] of rulesToStates(ext.gateRules ?? []).ecosystems)
     states.set(key, pickStrongerGate(states.get(key), res));
-  for (const [key, flag] of Object.entries(ECOSYSTEM_FEATURE_FLAGS))
-    if (ext.flags?.[flag] !== true) states.set(key, { state: 'hidden' });
 
   const hiddenEcosystems = [...states].filter(([, r]) => r.state === 'hidden').map(([key]) => key);
   const hiddenSet = new Set(hiddenEcosystems);
@@ -99,7 +91,10 @@ export function resolveCompatibleEcosystem(
     if (eco && (!usable || usable.includes(eco.key))) return eco.key;
   }
   if (usable?.length) return usable[0];
-  return 'SDXL'; // the ultimate fallback
+  // Nothing usable: keep the workflow's own default, gated or not, so the value stays a graph its
+  // output's hub mounts and the output schema refuses it with a reason instead of the parse throwing.
+  const fallback = defaultEcoId ? ecosystemById.get(defaultEcoId)?.key : undefined;
+  return fallback ?? 'SDXL';
 }
 
 /** Whether the ecosystem/model pair surfaces the `enhancedCompatibility` toggle. */

@@ -247,9 +247,9 @@ describe('claimBlockStandingConsentSlot — fails CLOSED', () => {
         });
         return chain;
       },
-      incr: (k: string) => {
+      incrBy: (k: string, by: number) => {
         ops.push(() => {
-          const n = (counts.get(k) ?? 0) + 1;
+          const n = (counts.get(k) ?? 0) + by;
           counts.set(k, n);
           return n;
         });
@@ -293,6 +293,49 @@ describe('claimBlockStandingConsentSlot — fails CLOSED', () => {
     ]);
   });
 
+  it('the publish bucket is its own and caps at five per viewer per app', async () => {
+    const { claimBlockStandingConsentSlot, claimBlockStandingPublishSlot } = await import(
+      '../block-catalog-rate-limit'
+    );
+    for (let i = 0; i < 6; i++) await claimBlockStandingConsentSlot(42, 'apb_x');
+    const results = [];
+    for (let i = 0; i < 6; i++) results.push(await claimBlockStandingPublishSlot(42, 'apb_x'));
+    expect(results).toEqual([true, true, true, true, true, false]);
+    expect(await claimBlockStandingPublishSlot(42, 'apb_other')).toBe(true);
+    expect(await claimBlockStandingPublishSlot(43, 'apb_x')).toBe(true);
+    expect([...counts.keys()]).toContain('blocks:token-rate-limit:standing-publish:42:apb_x');
+  });
+
+  it('the image bucket caps the images a viewer lets an app publish per window, not the calls', async () => {
+    const { claimBlockStandingPublishImages } = await import('../block-catalog-rate-limit');
+    // 🔴 RED CONTROL for the image cap: five calls of twenty outputs, the second is refused.
+    const results = [];
+    for (let i = 0; i < 5; i++)
+      results.push(await claimBlockStandingPublishImages(42, 'apb_x', 20));
+    expect(results).toEqual([true, false, false, false, false]);
+    expect(await claimBlockStandingPublishImages(42, 'apb_other', 20)).toBe(true);
+    expect(await claimBlockStandingPublishImages(43, 'apb_x', 20)).toBe(true);
+    expect([...counts.keys()]).toContain(
+      'blocks:token-rate-limit:standing-publish-images:42:apb_x'
+    );
+  });
+
+  it('the image bucket adds up small calls and refuses the one that crosses the cap', async () => {
+    const { claimBlockStandingPublishImages } = await import('../block-catalog-rate-limit');
+    const results = [];
+    for (const n of [8, 8, 4, 1])
+      results.push(await claimBlockStandingPublishImages(42, 'apb_x', n));
+    expect(results).toEqual([true, true, true, false]);
+  });
+
+  it('the image bucket refuses when the store throws', async () => {
+    const { claimBlockStandingPublishImages } = await import('../block-catalog-rate-limit');
+    mockRedis.multi.mockImplementation((() => {
+      throw new Error('redis down');
+    }) as never);
+    expect(await claimBlockStandingPublishImages(42, 'apb_x', 1)).toBe(false);
+  });
+
   it('arms the window in the same MULTI that creates the key, so the count resets', async () => {
     const { claimBlockStandingConsentSlot, BLOCK_STANDING_CONSENT_RATE_LIMIT_WINDOW_SECONDS } =
       await import('../block-catalog-rate-limit');
@@ -300,7 +343,7 @@ describe('claimBlockStandingConsentSlot — fails CLOSED', () => {
     mockRedis.multi.mockImplementation((() => {
       const chain = {
         set: (...a: unknown[]) => (set(...a), chain),
-        incr: () => chain,
+        incrBy: () => chain,
         exec: async () => ['OK', 1],
       };
       return chain;
@@ -326,7 +369,7 @@ describe('claimBlockStandingConsentSlot — fails CLOSED', () => {
       set() {
         return this;
       },
-      incr() {
+      incrBy() {
         return this;
       },
       exec: async () => null,

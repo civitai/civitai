@@ -420,7 +420,10 @@ describe('the nsfwAxes write never changes the scan', () => {
   });
 
   it('writes the verdict without axes when Flipt is unreachable', async () => {
-    mockIsFlipt.mockRejectedValue(new Error('flipt down'));
+    mockIsFlipt.mockImplementation(async (key: string) => {
+      if (key === FLIPT_FEATURE_FLAGS.IMAGE_AXIS_SHADOW_WRITE) throw new Error('flipt down');
+      return true;
+    });
     await seed({ current: 'wf-1' });
     await scan('wf-1', axes(3));
 

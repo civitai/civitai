@@ -273,6 +273,14 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
         )
       : Promise.resolve(),
   ]);
+
+  // After both checks have settled: the hook reads the impersonation check's result.
+  if (onsite) {
+    const { maybeAutoApproveFirstParty } = await import(
+      '~/server/services/blocks/first-party-autoship.service'
+    );
+    await maybeAutoApproveFirstParty(publishRequestId);
+  }
 });
 
 /**

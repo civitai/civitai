@@ -1,0 +1,111 @@
+{
+  "name": "cosmetic-shop-section-red",
+  "description": "A CosmeticShop block on the red host whose section holds items and does not rotate (no `random`): getHomeBlockData's `{ ...homeBlock, metadata, cosmeticShopSection }` through the same spread. The items hold Dates, nulls and a cosmetic's data; the entry's userId (the block that filled it) is replaced by the row's in place.",
+  "request": {
+    "host": "red.example.test",
+    "input": "{\"json\":{\"id\":109}}"
+  },
+  "db": {
+    "homeBlock": {
+      "id": 109,
+      "metadata": "{\"link\": \"/shop\", \"title\": \"New in the shop\", \"cosmeticShopSection\": {\"id\": 25, \"maxItems\": 8}}",
+      "type": "CosmeticShop",
+      "userId": -1,
+      "sourceId": null
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:CosmeticShop:25:red",
+    "packed": "3gAGomlkbahtZXRhZGF0Yd4AA6RsaW5rpS9zaG9wpXRpdGxlr05ldyBpbiB0aGUgc2hvcLNjb3NtZXRpY1Nob3BTZWN0aW9u3gAComlkGahtYXhJdGVtcwikdHlwZaxDb3NtZXRpY1Nob3CmdXNlcklkzQu7qHNvdXJjZUlkwLNjb3NtZXRpY1Nob3BTZWN0aW9u3gAJomlkGaV0aXRsZa9OZXcgaW4gdGhlIHNob3CrZGVzY3JpcHRpb26vRnJlc2ggdGhpcyB3ZWVrqXBsYWNlbWVudAKpcHVibGlzaGVkw6RtZXRh3gABqWhpZGVUaXRsZcKlaW1hZ2XApl9jb3VudN4AAaVpdGVtcwKlaXRlbXOS3gADpWluZGV4AKljcmVhdGVkQXTW/2sKigCoc2hvcEl0ZW3eAAqiaWTNAfWldGl0bGWsQXVyb3JhIGZyYW1lq2Rlc2NyaXB0aW9uwKp1bml0QW1vdW50zQH0rWF2YWlsYWJsZUZyb23W/2sKGYCrYXZhaWxhYmxlVG/AsWF2YWlsYWJsZVF1YW50aXR5wKlhZGRlZEJ5SWTApG1ldGHeAAGpcHVyY2hhc2VzDKhjb3NtZXRpY94ABaJpZM0CvaRuYW1lrEF1cm9yYSBmcmFtZaR0eXBlsVByb2ZpbGVEZWNvcmF0aW9upGRhdGHeAAKjdXJs2SQwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDA3MDGoYW5pbWF0ZWTDp2NyZWF0b3LA3gADpWluZGV4AaljcmVhdGVkQXTX/zuaygBrC/CnqHNob3BJdGVt3gAKomlkzQH2pXRpdGxlrFN0YXJ0ZXIgcGFja6tkZXNjcmlwdGlvbqxUaHJlZSBiYWRnZXOqdW5pdEFtb3VudM0EsK1hdmFpbGFibGVGcm9twKthdmFpbGFibGVUb9f/7i4fAGs27H+xYXZhaWxhYmxlUXVhbnRpdHlkqWFkZGVkQnlJZM0D6aRtZXRh3gAAqGNvc21ldGljwA==",
+    "value": {
+      "id": 109,
+      "metadata": {
+        "link": "/shop",
+        "title": "New in the shop",
+        "cosmeticShopSection": {
+          "id": 25,
+          "maxItems": 8
+        }
+      },
+      "type": "CosmeticShop",
+      "userId": 3003,
+      "sourceId": null,
+      "cosmeticShopSection": {
+        "id": 25,
+        "title": "New in the shop",
+        "description": "Fresh this week",
+        "placement": 2,
+        "published": true,
+        "meta": {
+          "hideTitle": false
+        },
+        "image": null,
+        "_count": {
+          "items": 2
+        },
+        "items": [
+          {
+            "index": 0,
+            "createdAt": {
+              "$date": "2026-11-28T08:00:00.000Z"
+            },
+            "shopItem": {
+              "id": 501,
+              "title": "Aurora frame",
+              "description": null,
+              "unitAmount": 500,
+              "availableFrom": {
+                "$date": "2026-11-28T00:00:00.000Z"
+              },
+              "availableTo": null,
+              "availableQuantity": null,
+              "addedById": null,
+              "meta": {
+                "purchases": 12
+              },
+              "cosmetic": {
+                "id": 701,
+                "name": "Aurora frame",
+                "type": "ProfileDecoration",
+                "data": {
+                  "url": "00000000-0000-4000-8000-000000000701",
+                  "animated": true
+                },
+                "creator": null
+              }
+            }
+          },
+          {
+            "index": 1,
+            "createdAt": {
+              "$date": "2026-11-29T09:30:15.250Z"
+            },
+            "shopItem": {
+              "id": 502,
+              "title": "Starter pack",
+              "description": "Three badges",
+              "unitAmount": 1200,
+              "availableFrom": null,
+              "availableTo": {
+                "$date": "2026-12-31T23:59:59.999Z"
+              },
+              "availableQuantity": 100,
+              "addedById": 1001,
+              "meta": {},
+              "cosmetic": null
+            }
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":{\"json\":{\"id\":109,\"metadata\":{\"link\":\"/shop\",\"title\":\"New in the shop\",\"cosmeticShopSection\":{\"id\":25,\"maxItems\":8}},\"type\":\"CosmeticShop\",\"userId\":-1,\"sourceId\":null,\"cosmeticShopSection\":{\"id\":25,\"title\":\"New in the shop\",\"description\":\"Fresh this week\",\"placement\":2,\"published\":true,\"meta\":{\"hideTitle\":false},\"image\":null,\"_count\":{\"items\":2},\"items\":[{\"index\":0,\"createdAt\":\"2026-11-28T08:00:00.000Z\",\"shopItem\":{\"id\":501,\"title\":\"Aurora frame\",\"description\":null,\"unitAmount\":500,\"availableFrom\":\"2026-11-28T00:00:00.000Z\",\"availableTo\":null,\"availableQuantity\":null,\"addedById\":null,\"meta\":{\"purchases\":12},\"cosmetic\":{\"id\":701,\"name\":\"Aurora frame\",\"type\":\"ProfileDecoration\",\"data\":{\"url\":\"00000000-0000-4000-8000-000000000701\",\"animated\":true},\"creator\":null}}},{\"index\":1,\"createdAt\":\"2026-11-29T09:30:15.250Z\",\"shopItem\":{\"id\":502,\"title\":\"Starter pack\",\"description\":\"Three badges\",\"unitAmount\":1200,\"availableFrom\":null,\"availableTo\":\"2026-12-31T23:59:59.999Z\",\"availableQuantity\":100,\"addedById\":1001,\"meta\":{},\"cosmetic\":null}}]}},\"meta\":{\"values\":{\"cosmeticShopSection.items.0.createdAt\":[\"Date\"],\"cosmeticShopSection.items.0.shopItem.availableFrom\":[\"Date\"],\"cosmeticShopSection.items.1.createdAt\":[\"Date\"],\"cosmeticShopSection.items.1.shopItem.availableTo\":[\"Date\"]},\"v\":1}}}}"
+  }
+}

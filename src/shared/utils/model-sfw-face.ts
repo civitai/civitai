@@ -134,61 +134,25 @@ export function resolveModelFace<T extends ModelSfwFaceSource>(
   };
 }
 
-/**
- * What `servedModelFace` names models and versions for one viewer, where that differs from the
- * stored names: `models` by model id, `versions` (the listed versions of a `neutral` model) by
- * version id.
- */
+/** What `servedModelFace` names models by for one viewer, where that differs from the stored names: `models` by model id. */
 export type ServedModelNames = {
   models: ReadonlyMap<number, string>;
-  versions: ReadonlyMap<number, string>;
-  neutral: ReadonlySet<number>;
-  /** The display type of each model in `neutral`, where the reader supplied it. */
-  neutralTypes?: ReadonlyMap<number, string>;
 };
 
 /** The face `served` names this model by. */
 export function servedFaceOf(served: ServedModelNames, modelId: number): ServedModelFace {
-  if (served.neutral.has(modelId)) return 'neutral';
   return served.models.has(modelId) ? 'face' : 'own';
 }
 
-/** The name a row that names a version by id serves it with. */
-export function servedVersionName(
-  served: ServedModelNames,
-  modelId: number,
-  versionId: number | null | undefined,
-  storedName: string
-) {
-  if (!served.neutral.has(modelId)) return storedName;
-  return (versionId != null && served.versions.get(versionId)) || neutralVersionName([], 0);
-}
-
-/**
- * Swaps the model name on rows that name a model by id (image resources, version lists,
- * notification details) for the served one, and the version name too when the row names it.
- */
+/** Swaps the model name on rows that name a model by id (image resources, version lists, notification details) for the served one. */
 export function withServedModelNames<T extends { modelId: number; modelName: string }>(
   rows: T[],
-  served: ServedModelNames,
-  version?: { id: keyof T; name: keyof T }
+  served: ServedModelNames
 ): T[] {
   if (!served.models.size) return rows;
   return rows.map((row) => {
     const name = served.models.get(row.modelId);
-    if (!name) return row;
-    const renamed: T = { ...row, modelName: name };
-    const storedVersionName = version && row[version.name];
-    if (version && typeof storedVersionName === 'string')
-      Object.assign(renamed, {
-        [version.name]: servedVersionName(
-          served,
-          row.modelId,
-          row[version.id] as number | null | undefined,
-          storedVersionName
-        ),
-      });
-    return renamed;
+    return name ? { ...row, modelName: name } : row;
   });
 }
 
@@ -208,43 +172,10 @@ export function withServedResourceNames<
   if (!served.models.size) return rows;
   return rows.map((row) => {
     if (row.modelId == null || !served.models.has(row.modelId)) return row;
-    const [renamed] = withServedModelNames(
-      [{ ...row, modelId: row.modelId, modelName: row.modelName ?? '' }],
-      served,
-      { id: 'modelVersionId', name: 'modelVersionName' }
-    );
-    const name = [renamed.modelName, renamed.modelVersionName].filter(Boolean).join(' - ');
-    return { ...renamed, ...('name' in row ? { name } : {}) } as T;
+    const modelName = served.models.get(row.modelId) ?? row.modelName;
+    const name = [modelName, row.modelVersionName].filter(Boolean).join(' - ');
+    return { ...row, modelName, ...('name' in row ? { name } : {}) } as T;
   });
-}
-
-/**
- * Linked components keep the other model's names as they were when linked; serve them as that
- * model is served now.
- */
-export function withServedLinkedComponentNames<
-  T extends {
-    modelId: number;
-    modelName: string;
-    versionId: number;
-    versionName: string;
-    fileName?: string | null;
-    componentType?: string | null;
-  }
->(components: T[], served: ServedModelNames): T[] {
-  return withServedModelNames(components, served, { id: 'versionId', name: 'versionName' }).map(
-    (component) =>
-      served.neutral.has(component.modelId) && component.fileName
-        ? {
-            ...component,
-            fileName: neutralFileName(
-              component.fileName,
-              null,
-              component.componentType ?? 'Component'
-            ),
-          }
-        : component
-  );
 }
 
 /** Normalises a write that carries the face. Clearing the title turns the face off, description included. */
@@ -283,8 +214,8 @@ export function hasCompleteSfwFace(model: {
 }
 
 export type ModelFaceSite = 'com' | 'red';
-/** `face`: the .com pair. `own`: the stored .red pair. `neutral`: neither (`NEUTRAL_MODEL_NAME`). */
-export type ServedModelFace = 'face' | 'own' | 'neutral';
+/** `face`: the .com pair. `own`: the stored pair. */
+export type ServedModelFace = 'face' | 'own';
 
 /**
  * The public API serves by its caller's levels, not by host: .com's rules for a caller held to
@@ -308,12 +239,12 @@ export type ModelFaceAudience =
   | { kind: 'linkPreview' };
 
 /**
- * Which title and description a host serves a model with. On .com a mature model never shows its
- * .red text: it shows its .com pair only while that pair lists it there, else a neutral name. On
- * .red a viewer with no mature levels (anyone signed out included) gets a mature model's .com pair,
- * or the neutral name when it has none or the re-check took it off .com. A link preview of a
- * mature model shows its .red pair; otherwise a link preview is drawn as for a signed-out viewer.
- * The owner's or a moderator's editor read keeps the stored .red pair on either host.
+ * Which title and description a host serves a model with. A model shows its own title and
+ * description, except where its creator set a .com pair and that pair still lists it on .com: a
+ * viewer with no mature levels, on either host, gets that pair. A link preview has no viewer and
+ * is drawn as one who gets the pair: a model that is not mature shows it on either host, a mature
+ * model only on .com and only when .com lists it, and a mature model on .red keeps its own text.
+ * The owner's or a moderator's editor read keeps the stored pair on either host.
  */
 export function servedModelFace(
   model: {
@@ -331,11 +262,9 @@ export function servedModelFace(
   const viewer = audience.kind === 'viewer';
   if (!model.nsfw) return showSfwFace && model.sfwName != null ? 'face' : 'own';
   const removed = !!(model.meta as { comFaceRemoved?: unknown } | null)?.comFaceRemoved;
-  if (site === 'red') {
-    if (!viewer || !showSfwFace) return 'own';
-    return model.sfwName != null && !removed ? 'face' : 'neutral';
-  }
-  return showSfwFace && !removed && hasCompleteSfwFace(model) ? 'face' : 'neutral';
+  if (site === 'red')
+    return viewer && showSfwFace && model.sfwName != null && !removed ? 'face' : 'own';
+  return showSfwFace && !removed && hasCompleteSfwFace(model) ? 'face' : 'own';
 }
 
 /** The title and description a served face shows, for a model read with its stored pairs. */
@@ -348,20 +277,9 @@ export function servedModelText(
   },
   face: ServedModelFace
 ) {
-  if (face === 'neutral') return { name: NEUTRAL_MODEL_NAME, description: null };
   if (face === 'face' && model.sfwName != null)
     return { name: model.sfwName, description: model.sfwDescription ?? null };
   return { name: model.name, description: model.description ?? null };
-}
-
-/** e.g. `LoRA.safetensors`, or `LoRA VAE.safetensors` for a non-Model file type. */
-export function neutralFileName(
-  fileName: string,
-  fileType: string | null | undefined,
-  typeName: string
-) {
-  const name = !fileType || fileType === 'Model' ? typeName : `${typeName} ${fileType}`;
-  return `${name}${plainFileExtension(fileName)}`;
 }
 
 /** The stored name comes from a client too, so an extension that is not plain is not kept. */
@@ -370,83 +288,6 @@ export function plainFileExtension(fileName: string) {
   const ext = dot > 0 ? fileName.slice(dot) : '';
   return /^\.[A-Za-z0-9]{1,16}$/.test(ext) ? ext : '';
 }
-
-const numberedVersionName = (at: number, count: number) => `V${count - at}`;
-
-/**
- * A version's neutral name, by its place among the versions the model page lists (display order,
- * the last shown is `V1`). A version the page does not list is named as if it were the only one.
- */
-export function neutralVersionName(listedVersionIds: readonly number[], versionId: number) {
-  const at = listedVersionIds.indexOf(versionId);
-  return at === -1 ? numberedVersionName(0, 1) : numberedVersionName(at, listedVersionIds.length);
-}
-
-/**
- * Numbers versions in display order (the last shown is `V1`), drops trigger words and training
- * prompt text, and names files and linked components by type. The version description is
- * cleared by the caller. Linked components point at other models whose face is unknown here, so
- * every one is renamed.
- */
-export function neutralVersionText<
-  V extends {
-    name: string;
-    trainedWords?: string[] | null;
-    trainingDetails?: {
-      samplePrompts?: string[];
-      samplesOverrides?: unknown[];
-      negativePrompt?: string;
-      continueFromEpoch?: { sourceVersionName?: string };
-    } | null;
-    files: { name: string; type?: string | null; overrideName?: string | null }[];
-    linkedComponents?: {
-      modelName?: string | null;
-      versionName?: string | null;
-      fileName?: string | null;
-      componentType?: string | null;
-    }[];
-  }
->(versions: V[], typeName: string): V[] {
-  return versions.map(
-    (version, i): V => ({
-      ...version,
-      name: numberedVersionName(i, versions.length),
-      trainedWords: [],
-      trainingDetails: version.trainingDetails
-        ? {
-            ...version.trainingDetails,
-            samplePrompts: [],
-            samplesOverrides: [],
-            negativePrompt: undefined,
-            continueFromEpoch: version.trainingDetails.continueFromEpoch && {
-              ...version.trainingDetails.continueFromEpoch,
-              sourceVersionName: undefined,
-            },
-          }
-        : version.trainingDetails,
-      files: version.files.map((file) => ({
-        ...file,
-        name: neutralFileName(file.name, file.type, typeName),
-        overrideName: null,
-      })),
-      linkedComponents: version.linkedComponents?.map((component) => ({
-        ...component,
-        modelName: component.componentType ?? 'Component',
-        versionName: component.componentType ?? 'Component',
-        fileName: component.fileName
-          ? neutralFileName(component.fileName, null, component.componentType ?? 'Component')
-          : component.fileName,
-      })),
-    })
-  );
-}
-
-/**
- * The title a mature model gets where it has no face to show. feed-go reads it from
- * `modelface.json`: after an edit, run `pnpm exec tsx scripts/feed-go-modelface.ts` and regenerate
- * the golden fixtures.
- */
-export const NEUTRAL_MODEL_NAME = 'Mature model (hidden by your browsing settings)';
 
 /**
  * The cover a viewer gets: the .com one for a .com viewer when the model has a complete face, or

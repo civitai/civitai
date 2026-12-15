@@ -26,11 +26,18 @@ export const SONG_GENRES = [
 ] as const;
 export type SongGenre = (typeof SONG_GENRES)[number];
 
+/**
+ * How many genres the tagger suggests for a song; its owner picks among these (or keeps the genre
+ * already set).
+ */
+export const SONG_GENRE_SUGGESTIONS = 3;
+
 /** Tags a song can carry besides its genre. */
 export const SONG_TAG_LIMIT = 5;
 export const SONG_TAG_MAX_LENGTH = 30;
 
 export const SONG_GENRE_REQUIRED_MESSAGE = 'Pick a genre to publish';
+export const SONG_GENRE_NOT_SUGGESTED_MESSAGE = 'Pick one of the genres suggested for this song.';
 export const SONG_GENRE_REQUIRED_PUBLISH_REASON = 'Pick a genre for every song to publish';
 export const SONG_TAG_LIMIT_MESSAGE = `A song can have up to ${SONG_TAG_LIMIT} tags besides its genre.`;
 export const SONG_TAG_UNAVAILABLE_MESSAGE = "This tag can't be added to a song.";

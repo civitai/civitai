@@ -867,13 +867,14 @@ func TestEvalCaptureCorpusOnlyDiscarded(t *testing.T) {
 }
 
 // feed_go_eval_capture_total is seeded: every outcome per source for the endpoints it captures (shadow
-// and serve: the four first-wave endpoints; serve-parity: the two replayed tRPC ones, the only replays
-// captured: not as-posts, whose Node implementation is deleted), and nothing else.
+// and serve: the four first-wave endpoints; serve-parity: infinite, the one replayed tRPC route and
+// the only replay captured: not as-posts or model-getall, whose Node implementations are deleted),
+// and nothing else.
 func TestEvalCaptureSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	if n := testutil.CollectAndCount(m.EvalCapture); n != 62 {
-		t.Fatalf("feed_go_eval_capture_total has %d series, want 62 (4*5 + 2*5 + 4*5 + 2*6)", n)
+	if n := testutil.CollectAndCount(m.EvalCapture); n != 57 {
+		t.Fatalf("feed_go_eval_capture_total has %d series, want 57 (4*5 + 1*5 + 4*5 + 2*6)", n)
 	}
 	for _, e := range []string{"v1-models-id", "infinite"} {
 		for _, o := range []string{"written", "deduped", "unresolved", "invalid", "dropped", "refused"} {
@@ -890,7 +891,7 @@ func TestEvalCaptureSeeded(t *testing.T) {
 	for source, endpoints := range map[string][]string{
 		"shadow":       {"as-posts", "infinite", "model-getall", "v1-models-id"},
 		"serve":        {"as-posts", "infinite", "model-getall", "v1-models-id"},
-		"serve-parity": {"infinite", "model-getall"},
+		"serve-parity": {"infinite"},
 	} {
 		for _, e := range endpoints {
 			for _, o := range []string{"written", "deduped", "unresolved", "invalid", "dropped"} {
@@ -905,12 +906,14 @@ func TestEvalCaptureSeeded(t *testing.T) {
 			}
 		}
 	}
-	if n := testutil.CollectAndCount(m.EvalCaptureUnresolved); n != 52 {
-		t.Errorf("feed_go_eval_capture_unresolved_total has %d series, want 52 ((4 + 2 + 4) * 5 + 2; corpus-only: bearer-token only)", n)
+	if n := testutil.CollectAndCount(m.EvalCaptureUnresolved); n != 47 {
+		t.Errorf("feed_go_eval_capture_unresolved_total has %d series, want 47 ((4 + 1 + 4) * 5 + 2; corpus-only: bearer-token only)", n)
 	}
-	// The gallery's serve-parity series are gone with its replay.
-	if _, found := metricValue(t, reg, "feed_go_eval_capture_total", map[string]string{"feed_endpoint": "as-posts", "source": "serve-parity", "outcome": "written"}); found {
-		t.Error("an as-posts serve-parity capture series is seeded, but as-posts is not replayed")
+	// The gallery's and model.getAll's serve-parity series are gone with their replays.
+	for _, e := range []string{"as-posts", "model-getall"} {
+		if _, found := metricValue(t, reg, "feed_go_eval_capture_total", map[string]string{"feed_endpoint": e, "source": "serve-parity", "outcome": "written"}); found {
+			t.Errorf("a %s serve-parity capture series is seeded, but %s is not replayed", e, e)
+		}
 	}
 	for _, e := range []string{"v1-models-id", "infinite"} {
 		if v, found := metricValue(t, reg, "feed_go_eval_capture_unresolved_total", map[string]string{"feed_endpoint": e, "source": "corpus-only", "reason": "bearer-token"}); !found || v != 0 {

@@ -45,7 +45,7 @@ func TestIntegrationCommentSectionGolden(t *testing.T) {
 
 	for _, c := range loadGolden(t).Cases {
 		t.Run(c.Name, func(t *testing.T) {
-			got, err := c.run(ctx, pool)
+			got, err := c.run(ctx, t, pool)
 			checkAnswer(t, c, got, err)
 		})
 	}

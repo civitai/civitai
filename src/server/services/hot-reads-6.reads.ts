@@ -107,7 +107,8 @@ export function readPostDetailViaPrisma(
 ) {
   return db.post.findFirst({
     where: { id, ...getPostDetailVisibility(viewer) },
-    select: postSelect,
+    // `tosViolation` for `canViewRestrictedPost`; `getPostDetail` does not return it.
+    select: { ...postSelect, tosViolation: true },
   });
 }
 
@@ -136,6 +137,7 @@ export async function readPostDetailViaKysely(
     user: toUserWithCosmetics(user),
     publishedAt: row.publishedAt,
     availability: row.availability as PostDetailRead['availability'],
+    tosViolation: row.tosViolation,
     tags: row.tags.map((tag) => ({
       tag: { id: tag.id, name: tag.name, isCategory: tag.isCategory },
     })),

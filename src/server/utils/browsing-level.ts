@@ -232,6 +232,21 @@ export function clampRequestBrowsingLevels(input: RequestBrowsingLevels, cap: nu
 }
 
 /**
+ * `applyDomainFeature`'s effect on a request's raw input, in place: the Blocked bit dropped unless a
+ * moderator asked, then the levels held to the domain cap. It mutates the object the caller passed, and
+ * a server-side helper's query key holds that same object, so a caller that answers without the
+ * middleware must apply it to leave the same key.
+ */
+export function applyDomainBrowsingLevels(
+  input: RequestBrowsingLevels,
+  ctx: Pick<Context, 'user' | 'features'> & { req: Pick<NextApiRequest, 'headers'> | undefined }
+) {
+  stripBlockedForNonModerator(input, ctx.user?.isModerator);
+  const maxAllowed = requestDomainBrowsingLevelCap(ctx);
+  if (maxAllowed !== undefined) clampRequestBrowsingLevels(input, maxAllowed);
+}
+
+/**
  * Resolves a feed request's browsing levels in place:
  *
  * 1. A signed-in caller who sent no `browsingLevel` gets their own

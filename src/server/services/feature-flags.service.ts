@@ -11,6 +11,10 @@ import { getDisplayName } from '~/utils/string-helpers';
 import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.constants';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
+import {
+  QUANT_STUDIO_FLIPT_FLAG,
+  QUANT_STUDIO_SHARE_FLIPT_FLAG,
+} from '~/shared/constants/quant-studio.constants';
 import { APP_LISTINGS_AGENTIC_REVIEW_FLAG } from '~/shared/constants/connect-agent-review.constants';
 import { OnboardingSteps } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
@@ -292,6 +296,16 @@ const featureFlags = createFeatureFlags({
   // Opens `GET /api/page-data/images/[imageId]` (404 while off). `[]`: dark and fails CLOSED — the
   // moderator cohort is a Flipt rollout, never this static list.
   shellImages: { availability: [], fliptKey: 'shell-images' },
+  // The signed-in `/models/[id]` static shell (dark prototype): opens
+  // `GET /api/page-data/models/[id]/[[...slug]]` (404 while off) and, from a private response, sets
+  // the `civ-shell-models` route cookie that makes a request eligible for the shell. `[]`: dark and
+  // fails CLOSED — no static cohort, so nobody gets it until a Flipt rollout turns `shell-models` on.
+  shellModels: { availability: [], fliptKey: 'shell-models' },
+  // Kill switch for the `/models/[id]` static shell alone (`SHELL_ROUTES` `killSwitch`), on top of
+  // `shellMaster`: while off, no model request gets a shell whatever its cookie says, and the
+  // image shell is untouched. Read with no user (entity `anonymous`), so `enabled` IS the switch.
+  // `[]`: dark, and fails CLOSED when the key is absent or Flipt is down.
+  shellModelsMaster: { availability: [], fliptKey: 'shell-models-master' },
   // Kill switch for every static shell render (`~/server/shell/shell-mode`): while off, no request
   // gets a shell whatever its cookie says. Read with no user (entity `anonymous`), so it is one
   // switch for everyone, never a per-user rollout. `[]`: dark, and fails CLOSED when the key is
@@ -472,6 +486,12 @@ const featureFlags = createFeatureFlags({
   // refinement is useless until the gated documents carry `hasActivePaidAccess`, which is a backfill
   // and an index-settings change, not a deploy.
   paidModelSearchFilter: { availability: [], fliptKey: 'paid-model-search-filter' },
+  // Off until the live models index lists `permissions.*` as filterable: a checked term before then
+  // fails the whole search with `invalid_search_filter`.
+  modelSearchLicenseFilter: { availability: [], fliptKey: 'model-search-license-filter' },
+  // Off until the live models index lists `versions.price` as filterable and the gated models are
+  // reindexed with it: before then a price fails the search, then hides paid models.
+  modelSearchPriceFilter: { availability: [], fliptKey: 'model-search-price-filter' },
   articles: ['public'],
   articleCreate: ['public'],
   articleRatingDispute: { availability: ['user'], fliptKey: 'article-rating-dispute' },
@@ -660,6 +680,10 @@ const featureFlags = createFeatureFlags({
   // Search v3 for models: the header bar filters the models feed (?query=) through the search
   // service. Dark: Flipt is its only switch, and off is today's in-feed Meilisearch search.
   modelFeedSearch: { availability: [], fliptKey: 'search-v3-models' },
+  // A saved "Preferred base models" setting used as the default Base model filter on /models and
+  // /images, and pre-ticked in model search. Keep Flipt's rule to mods until a multi-base-model
+  // feed is fast enough for everyone.
+  preferredBaseModels: { availability: ['mod'], fliptKey: 'preferred-base-models' },
   // The /models landing shelves above the feed. Dark: Flipt decides who gets them, and off is
   // today's page. A user Flipt grants can switch them off in account settings.
   modelsLanding: {
@@ -838,6 +862,13 @@ const featureFlags = createFeatureFlags({
   // Placer notes on Tree Farm ornaments. Read with no user. `['public']`: ON when the key is absent or
   // Flipt is down; creating it disabled turns new notes off at once, without a deploy.
   treeFarm2026Notes: { availability: ['public'], fliptKey: 'tree-farm-2026-notes' },
+  // Tree Farm private trees: planting (a Buzz charge) and joining by invite. Hanging on, and
+  // shipping, a paid private tree are never gated.
+  treeFarm2026Private: { availability: [], fliptKey: 'tree-farm-2026-private' },
+  // Civchan auto-hang: the slice, the card toggle and turning it on. Turning it off is never gated.
+  treeFarm2026AutoHang: { availability: ['mod'], fliptKey: 'tree-farm-2026-auto-hang' },
+  // Civchan's job. Read with no user; `[]` = DARK. The brake: disabled with zero rollouts.
+  treeFarm2026AutoHangRun: { availability: [], fliptKey: 'tree-farm-2026-auto-hang-run' },
   // Read through useHatTurfFeed, which also checks the event is playable.
   hatTurfFeedCard: { availability: ['mod'], fliptKey: 'hat-turf-feed-card' },
   // The Hat Turf feed sorts and Show filters; checked TOGETHER with `hatTurfFeedCard`, so testers can
@@ -939,7 +970,7 @@ const featureFlags = createFeatureFlags({
   textBlurbs: { availability: ['mod'], fliptKey: 'text-blurbs' },
   // Inserting cards only (paste and the Embed dialog). Stored cards and
   // content.getEmbedAvailability serve every reader, flag or not.
-  articleCivitaiCards: ['mod'],
+  articleCivitaiCards: ['public'],
   // #region [Domain Specific Features]
   isGreen: ['public', 'green'],
   isBlue: ['public', 'blue', 'red'],
@@ -965,6 +996,10 @@ const featureFlags = createFeatureFlags({
   // Dark and owned by Flipt: the Knights app's own access flag, so the links to it follow who the app
   // admits (testers before launch, everyone after).
   knightsApp: { availability: [], fliptKey: KNIGHTS_APP_FLIPT_FLAG },
+  // Quant Studio access. Moderators when Flipt has no answer.
+  quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
+  // Whether the Studio offers Share.
+  quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],
   bugsPage: ['public'],
@@ -1024,9 +1059,6 @@ const featureFlags = createFeatureFlags({
   // launch. Off ⇒ Ultra is not offered and a submitted 'ultra' falls back to the
   // default (see `image/krea3.graph.ts`).
   krea3Ultra: { availability: ['mod'], fliptKey: 'krea3-ultra' },
-  // Gates the Seed Audio ecosystem in the generator: off ⇒ it is hidden from the audio picker and a
-  // submitted `SeedAudio` is refused (see `getEcosystemStates`).
-  seedAudioGenerator: { availability: ['mod'], fliptKey: 'seed-audio-generator' },
   // Retool privileged endpoints — `granted` means the moderator must carry the
   // matching permission key in user.permissions. Endpoints lookup the key
   // directly from `RetoolAction.privileged`, so the permission name MUST stay
@@ -1203,6 +1235,11 @@ const featureFlags = createFeatureFlags({
   // included, until the Flipt flag exists — the client twin of the server's fail-closed
   // `isAppBlocksWorkEnabled`.
   appBlocksWorkOnApp: { availability: [], fliptKey: 'app-blocks-work-on-app' },
+  // The Report item in a running app's chrome (a report by target, not by listing id). `[]`, not
+  // `['mod']`: dark for everyone, mods included, until the Flipt flag turns it on, and off again
+  // while Flipt cannot answer — the client twin of the server's fail-closed
+  // `isAppBlocksChromeReportEnabled`, so the two agree while the flag is absent.
+  appBlocksChromeReport: { availability: [], fliptKey: 'app-blocks-chrome-report' },
   // App Store sub-listings — RESPONSE-SHAPE flag for the store grid: when on for the viewer AND
   // the caller sets `includeSubListings`, `appListings.listAvailable` mixes approved sub-listing
   // cards into the page. `[]` so it is dark for everyone, mods included, until the Flipt flag
@@ -1222,6 +1259,10 @@ const featureFlags = createFeatureFlags({
   // The in-app raise of a viewer's own per-app daily Buzz limit. `[]`: dark for everyone until
   // the Flipt flag turns it on; the server twin `isAppDailyLimitRaiseEnabled` gates the procedures.
   appDailyLimitRaise: { availability: [], fliptKey: 'app-daily-limit-raise' },
+  // Publish an app's outputs to its shared grid without asking, per app, opt-in. `[]`: dark for
+  // everyone until the Flipt flag turns it on; the server twin `isAppPublishStandingConsentEnabled`
+  // gates the publish without asking and the opt-in write.
+  appPublishStandingConsent: { availability: [], fliptKey: 'app-publish-standing-consent' },
   // 🔴 THE PRIVATE-RUN SURFACE HAS NO ENTRY HERE, DELIBERATELY — do not "complete the
   // set" by adding one. Its gate is the server accessor `isAppBlocksPrivateRunEnabled`
   // (`app-blocks-flag.ts`), which reads the `app-blocks-private-run-enabled` Flipt key

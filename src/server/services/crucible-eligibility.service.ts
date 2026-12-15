@@ -28,14 +28,19 @@ export async function getCrucibleCreateEligibility(
   const [standing, recentCount, activeCount, subscription] = await Promise.all([
     getUserChallengeStanding(userId),
     dbRead.crucible.count({ where: recentCrucibles(userId) }),
-    dbRead.crucible.count({
-      where: { userId, status: { in: [CrucibleStatus.Pending, CrucibleStatus.Active] } },
-    }),
+    countActiveCrucibles(userId),
     getHighestTierSubscription(userId),
   ]);
   const limits = await resolveChallengeCreateLimits(subscription?.tier);
 
   return buildCreateEligibility({ standing, recentCount, activeCount, limits });
+}
+
+/** Crucibles the user currently has in Pending or Active status. */
+export function countActiveCrucibles(userId: number): Promise<number> {
+  return dbRead.crucible.count({
+    where: { userId, status: { in: [CrucibleStatus.Pending, CrucibleStatus.Active] } },
+  });
 }
 
 const recentCrucibles = (userId: number) => ({

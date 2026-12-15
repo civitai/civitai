@@ -38,14 +38,14 @@ async function hideUserComments(userId: number, at: Date) {
  * cleanup's own, which lands within minutes of `at`.
  */
 async function restoreComments(userId: number, among: number[], at: Date) {
-  if (!among.length) return { changed: [], skipped: 0 };
+  if (!among.length) return [];
   return dbWrite.$transaction((tx) => restoreCommentsIn(prismaRunner(tx), userId, among, at));
 }
 
 /** restoreComments' writes in the caller's transaction. */
 export async function restoreCommentsIn(db: SqlRunner, userId: number, among: number[], at: Date) {
-  const { rows } = await db.query<IdRow & { fp: boolean }>(
-    `SELECT id, "entityType"::text = 'featurePage' AS fp FROM "CommentV3"
+  const { rows } = await db.query<IdRow>(
+    `SELECT id FROM "CommentV3"
        WHERE "userId" = $1 AND id = ANY(string_to_array($2, ',')::int[])
          AND "deletedAt" IS NULL AND hidden
          AND ("hiddenAt" = $3::timestamptz
@@ -54,13 +54,11 @@ export async function restoreCommentsIn(db: SqlRunner, userId: number, among: nu
        ORDER BY id FOR UPDATE`,
     [userId, among.join(','), at]
   );
-  const changed = await setCommentFlags(
+  return setCommentFlags(
     db,
     rows.map((r) => r.id),
     { hidden: false }
   );
-  // `skipped`: the Feature Pages comments it leaves hidden (setCommentFlags never unhides one).
-  return { changed, skipped: rows.filter((r) => r.fp).length };
 }
 
 function affectedRows(kind: Exclude<ScamCleanup, 'none'>, userId: number, at: Date) {
@@ -110,10 +108,9 @@ async function storedCommentIds(record: StoredCleanup, triggerType: unknown) {
 }
 
 async function restore(userId: number, record: StoredCleanup, triggerType: unknown) {
-  const shown = async (ids: number[]) => {
-    const { changed, skipped } = await restoreComments(userId, ids, new Date(record.at));
-    return { restored: changed.length, skipped };
-  };
+  const shown = async (ids: number[]) => ({
+    restored: (await restoreComments(userId, ids, new Date(record.at))).length,
+  });
   switch (record.kind) {
     case 'chatMessages':
       // By the exact timestamp written, so messages the user deleted themselves stay deleted.
@@ -123,14 +120,13 @@ async function restore(userId: number, record: StoredCleanup, triggerType: unkno
           WHERE "chatId" IN (SELECT "chatId" FROM "ChatMember" WHERE "userId" = ${userId})
             AND "userId" = ${userId} AND "deletedAt" = ${new Date(record.at)}
         `,
-        skipped: 0,
       };
     case 'comments':
       return shown(await storedCommentIds(record, triggerType));
     default:
       // `commentsV2`, no longer written, also holds CommentV3 ids.
       if ((record.kind as string) === 'commentsV2') return shown(record.ids);
-      return { restored: 0, skipped: 0 };
+      return { restored: 0 };
   }
 }
 
@@ -139,17 +135,13 @@ export async function restoreScamCase(userRestrictionId: number) {
     where: { id: userRestrictionId },
     select: { userId: true, type: true, triggers: true },
   });
-  if (!row || row.type !== 'scam' || !Array.isArray(row.triggers))
-    return { restored: 0, skipped: 0 };
+  if (!row || row.type !== 'scam' || !Array.isArray(row.triggers)) return { restored: 0 };
 
   let restored = 0;
-  let skipped = 0;
   for (const trigger of row.triggers as { entityType?: string; cleanup?: StoredCleanup | null }[]) {
     const record = trigger?.cleanup;
     if (!record?.count) continue;
-    const r = await restore(row.userId, record, trigger.entityType);
-    restored += r.restored;
-    skipped += r.skipped;
+    restored += (await restore(row.userId, record, trigger.entityType)).restored;
   }
-  return { restored, skipped };
+  return { restored };
 }

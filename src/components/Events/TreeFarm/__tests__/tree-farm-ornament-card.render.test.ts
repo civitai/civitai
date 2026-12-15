@@ -2,7 +2,7 @@
 import { MantineProvider } from '@mantine/core';
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const act = (React as unknown as { act: (cb: () => unknown) => Promise<void> }).act;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -55,6 +55,27 @@ describe('TreeFarmOrnamentCard', () => {
   it('marks a hung ornament Hung today', async () => {
     await render({ ornament: ornament(true), resetLabel: 'Dec 5' });
     expect(status()).toBe('Hung today');
+  });
+
+  it('shows the Civchan toggle only while her switch is on, pressed when she hangs it', async () => {
+    const civ = () => container.querySelector('[data-testid="my-ornament-civchan"]');
+    await render({ ornament: ornament(false), resetLabel: 'tomorrow' });
+    expect(civ()).toBeNull();
+    const onToggle = vi.fn();
+    await render({
+      ornament: ornament(false),
+      resetLabel: 'tomorrow',
+      civchan: { hangs: false, onToggle },
+    });
+    expect(civ()?.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => (civ() as HTMLButtonElement).click());
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    await render({
+      ornament: ornament(false),
+      resetLabel: 'tomorrow',
+      civchan: { hangs: true, onToggle },
+    });
+    expect(civ()?.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('dresses an ornament by its tier, and leaves a tierless one plain', async () => {

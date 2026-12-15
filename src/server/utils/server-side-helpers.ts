@@ -33,7 +33,11 @@ import {
   applyShellPrivateHeaders,
   syncShellRouteCookie,
 } from '~/server/shell/shell-response';
-import { isCanonicalShellPath, shellBounceLocation } from '~/server/shell/shell-canonical';
+import {
+  hasCanonicalShellPath,
+  isCanonicalShellPath,
+  shellBounceLocation,
+} from '~/server/shell/shell-canonical';
 import { SHELL_RENDERED_REQ_KEY, SHELL_REQ_KEY } from '~/shared/constants/shell.constants';
 import {
   BOT_CACHE_PREFETCH_FAILED_REQ_KEY,
@@ -238,7 +242,7 @@ export function createServerSideProps<P>({
     // reached it without the shell — refused, no valid original URL, a data request — is sent back
     // to the URL it came from with `?civ-shell=0`, before this reads a session or prefetches. `_app`
     // ran its full path first; the bounce headers drop any cookie or edge header it left.
-    if (shell && isCanonicalShellPath(shell, context.resolvedUrl)) {
+    if (shell && hasCanonicalShellPath(shell) && isCanonicalShellPath(shell, context.resolvedUrl)) {
       applyShellBounceHeaders(context.res);
       return {
         redirect: { destination: shellBounceLocation(shell, context.req), permanent: false },

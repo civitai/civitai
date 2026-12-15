@@ -16,6 +16,7 @@ const SYS_KEY_LEDGER = [
   'app:cases:sends-paused',
   'app:page-access',
   'app:review-batch',
+  'block-publish-output:idempotency',
   'buzz-withdrawal-request:status',
   'clavata-policies',
   'client',
@@ -44,7 +45,6 @@ const SYS_KEY_LEDGER = [
   'dl:link',
   'dl:linkid',
   'dl:links:cred',
-  'download:limits',
   'entities',
   'event',
   'generation:blocked-prompts',
@@ -70,7 +70,6 @@ const SYS_KEY_LEDGER = [
   'index-updates:model-metric-last-flush',
   'indexes:image-deleted',
   'job',
-  'limits:chat-messages',
   'limits:email-verifications',
   'linked-account-review:config',
   'linked-account-review:filed',
@@ -257,7 +256,7 @@ describe('REDIS_SYS_KEYS ledger', () => {
   });
 
   // The ledger's size, written out: a change to it is a change to this number too.
-  it('holds 191 keys', () => {
-    expect(SYS_KEY_LEDGER.length).toBe(191);
+  it('holds 190 keys', () => {
+    expect(SYS_KEY_LEDGER.length).toBe(190);
   });
 });

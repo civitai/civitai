@@ -624,12 +624,15 @@ const EXEMPT: Record<string, string> = {
     'only caller, `republishOwnListing`, busts anyway.',
   'src/server/services/blocks/publish-request.service.ts::closeOnsiteResetListingOnWithdraw':
     'flips `pending`→`removed` — neither status is in the catalog.',
-  'src/server/services/blocks/publish-request.service.ts::deleteOnsiteDraftListingForSlug':
-    "hard-deletes ONLY `{ kind:'onsite', appBlockId:null, status:'draft' }`; the narrowness " +
-    'is load-bearing for authorization (civitai#3984) and keeps it off the catalog.',
-  'src/server/services/blocks/publish-request.service.ts::submitVersion':
-    "mints the pre-approval onsite listing at `status:'draft'`; `approveRequest` is the " +
-    'path that promotes it, and it busts.',
+  'src/server/services/blocks/onsite-draft-listing.ts::createOnsiteDraftListing':
+    "mints a pre-approval onsite listing at `status:'draft'` with no AppBlock, which the " +
+    'catalog never lists; `approveRequest` is the path that promotes it, and it busts.',
+  'src/server/services/blocks/draft-listing-reservation.ts::touchDraftOnOwnerRead':
+    "writes only `updatedAt`, and only on a pre-approval draft (`status:'draft'`, no " +
+    'AppBlock): never in the catalog, and `updatedAt` is no cached axis.',
+  'src/server/services/blocks/draft-listing-reservation.ts::touchDraft':
+    "writes only `updatedAt`, and only on a pre-approval draft (`status:'draft'`, no " +
+    'AppBlock): never in the catalog, and `updatedAt` is no cached axis.',
 };
 
 /**

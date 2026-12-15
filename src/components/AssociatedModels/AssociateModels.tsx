@@ -215,9 +215,20 @@ export function AssociateModels({
         <QuickSearchDropdown
           supportedIndexes={['models', 'articles']}
           onItemSelected={handleSelect}
-          filters={
-            onlyMe && currentUser?.username ? `user.username='${currentUser.username}'` : undefined
-          }
+          filters={{
+            // handleSelect drops the model being edited, so keep it out of the results. Per index:
+            // an article may share this numeric id.
+            models: [
+              `id != ${fromId}`,
+              onlyMe && currentUser?.username ? `user.username='${currentUser.username}'` : null,
+            ]
+              .filter(Boolean)
+              .join(' AND '),
+            articles:
+              onlyMe && currentUser?.username
+                ? `user.username='${currentUser.username}'`
+                : undefined,
+          }}
           rightSectionWidth={100}
           rightSection={
             <Button variant="light" onClick={toggleSearchMode} size="compact-xs">

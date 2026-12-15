@@ -589,10 +589,7 @@ export function Collection({
   const { collection, permissions, collaborators, pendingReviewCount, isLoading } =
     useCollection(collectionId);
   const { data: entryCountDetails } = useCollectionEntryCount(collectionId, {
-    enabled:
-      !!currentUser?.id &&
-      collection?.mode === CollectionMode.Contest &&
-      !!collection?.metadata?.maxItemsPerUser,
+    enabled: !!currentUser?.id && !!collection?.metadata?.maxItemsPerUser,
   });
 
   const { blockedUsers } = useHiddenPreferencesData();
@@ -1131,6 +1128,7 @@ export function Collection({
                       <CollectionSelectMode
                         key={collection.id}
                         collection={{ id: collection.id, type: collectionType }}
+                        isContest={collection.mode === CollectionMode.Contest}
                         onDone={() => setSelectingId(null)}
                       />
                     ) : (

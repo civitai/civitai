@@ -656,3 +656,25 @@ describe('app-author writes refuse an impersonated session', () => {
     expect(mockWithdrawRequest).toHaveBeenCalledWith({ publishRequestId: 'pubreq_x', userId: 7 });
   });
 });
+
+// Editing the manifest files a new version, so a personal API key (Full included) may not.
+describe('blocks.updateManifest: a personal API key may not file a version', () => {
+  it('refuses a Full personal key with the `civitai login` message, nothing committed', async () => {
+    findUnique.mockResolvedValue(approvedBlock);
+    const caller = blocksRouter.createCaller({
+      ...fakeCtx(ownerUser),
+      apiKeyId: 9,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 9 },
+      tokenScope: TokenScope.Full,
+    } as never);
+    await expect(
+      caller.updateManifest({ appBlockId: 'ab_1', patch: validPatch })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('Personal API keys'),
+    });
+    expect(mockCommitFiles).not.toHaveBeenCalled();
+    expect(mockRecordPending).not.toHaveBeenCalled();
+  });
+});

@@ -1,4 +1,3 @@
-import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -118,20 +117,20 @@ describe('/api/og?type=model face by host', () => {
     ['without a .com cover', matureNoCover],
     ['taken off .com by the re-check', matureRemoved],
     ['without any .com text', matureNoComText],
-  ])('the civitai.com card names a mature model %s neutrally', async (_, model) => {
-    const drawnCard = await card(model, 'civitai.com');
-    expect(drawnCard.title).toBe(NEUTRAL_MODEL_NAME);
-    expect(drawnCard.description).toBe('');
+  ])('the civitai.com card names a mature model %s by its own title', async (_, model) => {
+    expect((await card(model, 'civitai.com')).title).toBe(RED_TITLE);
   });
 
   it('a request with no host gets the civitai.com card', async () => {
-    expect((await card(matureNoCover)).title).toBe(NEUTRAL_MODEL_NAME);
+    expect((await card(matureNoCover)).title).toBe(RED_TITLE);
   });
 
   it('the civitai.com card shows a mature model listed there its .com pair', async () => {
     const drawnCard = await card(matureListed, 'civitai.com');
     expect(drawnCard.title).toBe(COM_TITLE);
     expect(drawnCard.description).toContain('Com description');
+    // The .red text never reaches a card that .com lists with its own pair.
+    expect(drawnCard.description).not.toContain('Red');
   });
 
   it.each(['civitai.com', 'civitai.red'])(

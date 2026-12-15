@@ -192,6 +192,14 @@ const tosHashOverrideMap: Record<string, string> = {
   // tos.green.md
   aaab47657f840af067b8b4f1454c4c7d60cf8a6f8d3a5ee650e5f32387784c84:
     'c8098f0e2e2364091210a1efdf4a1d170dcc0fda179224df977adf570e0873b6',
+  // 2026-12-12 §8.8 last sentence states the LTX same-license requirement directly instead of
+  // saying the Model page permissions reflect it. It asks nothing new of users, so no re-accept.
+  // tos.md (blue/red)
+  '224cfdc781d174536e0389f2620e6197567bbe48a5302a65f1dbd3933e7f27b0':
+    '0f0267ab412d4f1e050f501406a85367042265223ec38a2b04b2a8e7b61823f0',
+  // tos.green.md
+  '1af8a080593a9c09a4ed90efb76bcd7a812afbb6fcea9459966b7e8251dd010c':
+    'c8098f0e2e2364091210a1efdf4a1d170dcc0fda179224df977adf570e0873b6',
 };
 
 /**

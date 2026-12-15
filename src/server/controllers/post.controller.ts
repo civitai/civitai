@@ -1,4 +1,8 @@
 import { ownerViewerId } from '~/server/auth/full-user-credential';
+import {
+  CollectionSubmissionLimitError,
+  withCollectionSubmissionLimits,
+} from '~/server/services/collection-submission-limit';
 import { getPostTextsForViewer } from '~/server/services/post-text.service';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
@@ -23,6 +27,7 @@ import type {
   GetPostResourceCoversInput,
 } from '~/server/schema/post.schema';
 import {
+  assertCanPayContestEntryFee,
   bulkSaveItems,
   getCollectionById,
   getUserCollectionPermissionsById,
@@ -56,7 +61,12 @@ import {
 import { updateVimeoVideo } from '~/server/vimeo/client';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { DELETE_PROCESSING_MESSAGE } from '~/shared/constants/delete-after-review.constants';
-import { CollectionMode, CollectionType, EntityType } from '~/shared/utils/prisma/enums';
+import {
+  CollectionItemStatus,
+  CollectionMode,
+  CollectionType,
+  EntityType,
+} from '~/shared/utils/prisma/enums';
 import { closeAppealsDeletedByOwner } from '~/server/services/report.service';
 import { isDefined } from '~/utils/type-guards';
 import { dbRead, dbWrite } from '../db/client';
@@ -77,6 +87,7 @@ import type {
   UpdatePostImageInput,
 } from './../schema/post.schema';
 import {
+  revertRefusedPublish,
   addPostImage,
   addPostTag,
   addResourceToPostImage,
@@ -412,16 +423,41 @@ export const updatePostHandler = async ({
         if (exists) throw throwBadRequestError('All images must have tools to be submitted');
       }
 
-      if (collection.mode === CollectionMode.Contest) {
-        const postIds = collection.type === CollectionType.Post ? [input.id] : [];
-        const images =
-          collection.type === CollectionType.Image
-            ? await dbWrite.image.findMany({
-                where: { postId: post.id },
-                select: { id: true },
-              })
-            : [];
+      const isContest = collection.mode === CollectionMode.Contest;
+      const isCapped = !isContest && !!collection.metadata?.maxItemsPerUser;
+      const postIds = collection.type === CollectionType.Post ? [input.id] : [];
+      const images =
+        (isContest || isCapped) && collection.type === CollectionType.Image
+          ? await dbWrite.image.findMany({
+              where: { postId: post.id },
+              select: { id: true },
+            })
+          : [];
 
+      if (isCapped) {
+        // Refuses a member already at the cap before the publish spends Buzz or writes a storyline
+        // chapter. Writes nothing; the entry save after the publish still decides a race for the
+        // last slot, and its take-back restores only the post.
+        await withCollectionSubmissionLimits(
+          {
+            collections: [collection],
+            items: [
+              ...postIds.map((postId) => ({ postId })),
+              ...images.map(({ id: imageId }) => ({ imageId })),
+            ].map((entity) => ({
+              ...entity,
+              collectionId: collection.id,
+              addedById: ctx.user.id,
+              status: CollectionItemStatus.REVIEW,
+            })),
+            userId: ctx.user.id,
+            isModerator: ctx.user.isModerator,
+          },
+          async () => undefined
+        );
+      }
+
+      if (isContest) {
         await validateContestCollectionEntry({
           metadata: collection.metadata as CollectionMetadataSchema,
           collectionId: collection.id,
@@ -431,7 +467,40 @@ export const updatePostHandler = async ({
           impersonatedBy: ctx.impersonatedBy,
           postIds,
           imageIds: images.map((i) => i.id),
+          // The entry save after the publish charges the fee once its entries are written, so a
+          // publish that fails or writes no entry charges nothing.
+          deferEntryFeeCharge: true,
         });
+
+        // A contributor's continuation is charged inside updatePost, and the take-back below
+        // restores only the post, so a member who cannot pay the fee is refused before it.
+        const readsStoryline =
+          ctx.features.storylines && isSessionOrFullUserKey(ctx) && images.length > 0;
+        const storylineLink =
+          readsStoryline &&
+          // primary: the draft's link as the publish below will read it.
+          (await dbWrite.storylinePendingChapter.findUnique({
+            where: { postId: input.id },
+            select: {
+              userId: true,
+              parentChapterId: true,
+              storyline: { select: { userId: true } },
+            },
+          }));
+        if (
+          storylineLink &&
+          storylineLink.parentChapterId != null &&
+          storylineLink.userId === ctx.user.id &&
+          storylineLink.userId !== storylineLink.storyline.userId
+        ) {
+          await assertCanPayContestEntryFee({
+            collectionId: collection.id,
+            userId: ctx.user.id,
+            imageIds: images.map((i) => i.id),
+            // createStorylinePlacement charges only this price; any other refuses unspent.
+            spentFirst: { amount: expectedPrice ?? 0, spendType: domainSpendType(ctx.features) },
+          });
+        }
       }
     }
 
@@ -457,6 +526,43 @@ export const updatePostHandler = async ({
         })
       : undefined;
 
+    const entryLanded = async ({
+      collectionId,
+      imageIds = [],
+      postIds = [],
+    }: Parameters<typeof bulkSaveItems>[0]['input']) =>
+      // primary: read-your-write of the entry save that just failed, deciding the take-back.
+      !!(await dbWrite.collectionItem.findFirst({
+        where: {
+          collectionId,
+          OR: [{ imageId: { in: imageIds } }, { postId: { in: postIds } }],
+        },
+        select: { id: true },
+      }));
+    const saveCollectionEntry = async (args: Parameters<typeof bulkSaveItems>[0]) => {
+      try {
+        return await bulkSaveItems(args);
+      } catch (error) {
+        // A contest entry's fee is charged in the save, after the publish, so a save that refuses
+        // it (no Buzz, or a charge that threw) takes the publish back, as the cap refusal does,
+        // unless a paid entry survived: a post hidden under a paid entry is worse than a partial
+        // entry. An unreadable outcome keeps the post as it is.
+        if (
+          error instanceof CollectionSubmissionLimitError ||
+          (collection?.mode === CollectionMode.Contest &&
+            !(await entryLanded(args.input).catch(() => true)))
+        ) {
+          await revertRefusedPublish({
+            id: updatedPost.id,
+            publishedAt: post?.publishedAt ?? null,
+            stamps:
+              'clearedUnpublishStamps' in updatedPost ? updatedPost.clearedUnpublishStamps : {},
+          });
+        }
+        throw error;
+      }
+    };
+
     const wasPublished = !post?.publishedAt && updatedPost.publishedAt;
     if (wasPublished) {
       const postTags = await db.postTag.findMany({
@@ -472,14 +578,6 @@ export const updatePostHandler = async ({
       const isScheduled = dayjs(updatedPost.publishedAt).isAfter(minimumScheduleTimeForPublish); // Publishing more than minimum schedule time in the future
       const tags = postTags.map((x) => x.tagName);
 
-      if (!isScheduled) {
-        await sendMessagesToCollaborators({
-          entityId: updatedPost.id,
-          entityType: EntityType.Post,
-          userId: ctx.user.id,
-        });
-      }
-
       // Technically, collectionPosts cannot be scheduled.
       if (!!updatedPost?.collectionId && collection) {
         // Create the relevant collectionItem:
@@ -492,7 +590,7 @@ export const updatePostHandler = async ({
           throw throwAuthorizationError('You cannot post to this collection');
 
         if (collection.type === CollectionType.Post) {
-          await bulkSaveItems({
+          await saveCollectionEntry({
             input: {
               collectionId: updatedPost.collectionId,
               postIds: [updatedPost.id],
@@ -520,7 +618,7 @@ export const updatePostHandler = async ({
             throw throwBadRequestError('No images found for this post');
           }
 
-          const resp = await bulkSaveItems({
+          const resp = await saveCollectionEntry({
             input: {
               collectionId: updatedPost.collectionId,
               imageIds: images.map((i) => i.id),
@@ -546,6 +644,14 @@ export const updatePostHandler = async ({
             });
           }
         }
+      }
+
+      if (!isScheduled) {
+        await sendMessagesToCollaborators({
+          entityId: updatedPost.id,
+          entityType: EntityType.Post,
+          userId: ctx.user.id,
+        });
       }
 
       if (isScheduled) tags.push('scheduled');

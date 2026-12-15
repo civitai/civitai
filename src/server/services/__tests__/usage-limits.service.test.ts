@@ -137,9 +137,13 @@ describe('getUsageLimits', () => {
     ).toEqual([]);
   });
 
+  // A limit its own service counts (`challenges.active`) shows a moderator real counts.
+  const fromBuckets = <T extends { id: string }>(limits: T[]) =>
+    limits.filter((l) => l.id !== 'challenges.active');
+
   it('reports no limit for a moderator, whom rateLimit() never counts', async () => {
     const { limits } = await getUsageLimits({ tokenScope: TokenScope.Full, user: moderator, req });
-    expect(limits.every((l) => l.limit === null && l.window === null)).toBe(true);
+    expect(fromBuckets(limits).every((l) => l.limit === null && l.window === null)).toBe(true);
     expect(postsOnly(limits)).toEqual([
       expect.objectContaining({ id: 'posts.hourly', limit: null, used: null, remaining: null }),
       expect.objectContaining({
@@ -158,7 +162,7 @@ describe('getUsageLimits', () => {
       user: moderator,
       req,
     });
-    expect(asUserRead.limits.every((l) => l.limit === null)).toBe(true);
+    expect(fromBuckets(asUserRead.limits).every((l) => l.limit === null)).toBe(true);
 
     const asMediaWrite = await getUsageLimits({
       tokenScope: TokenScope.MediaWrite,
@@ -181,7 +185,8 @@ describe('getUsageLimits', () => {
         (d) =>
           'bucketKey' in d &&
           (d.kind === 'product' || ('reportsCounts' in d && d.reportsCounts)) &&
-          isBucketCountable(d.window)
+          isBucketCountable(d.window) &&
+          !('display' in d && d.display === 'hidden')
       )
       .map((d) => d.id);
     expect(limits.map((l) => l.id)).toEqual(listedIds);

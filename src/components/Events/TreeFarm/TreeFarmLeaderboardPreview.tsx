@@ -1,4 +1,5 @@
 import { Button, Skeleton, Switch, Text } from '@mantine/core';
+import { useLocalStorage } from '@mantine/hooks';
 import { IconConfetti } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useRouter } from 'next/router';
@@ -14,7 +15,7 @@ import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmBoardTabs, TreeFarmCelebrationBoard } from './TreeFarmCelebrationBoard';
 import type { CheerSort } from './TreeFarmCheerBoard';
-import { CheerList, CheerSortTabs, useSetCheerOptIn } from './TreeFarmCheerBoard';
+import { CheerList, CheerPlayerCount, CheerSortTabs, useSetCheerOptIn } from './TreeFarmCheerBoard';
 import type { TreeFarmBoard } from './tree-farm.types';
 import { TREE_FARM_CELEBRATION_ART, TREE_FARM_EVENT } from './tree-farm.types';
 
@@ -27,7 +28,11 @@ const BOARDS_COPY =
  * the card is only an invitation, with no names or ranks.
  */
 export function TreeFarmLeaderboardPreview({ signedIn }: { signedIn: boolean }) {
-  const [sort, setSort] = useState<CheerSort>('owned');
+  const [sort, setSort] = useLocalStorage<CheerSort>({
+    key: 'tree-farm-2026-celebration-sort',
+    defaultValue: 'trees',
+    getInitialValueInEffect: true,
+  });
 
   return (
     <section className="flex flex-col gap-4" aria-label="Celebration board">
@@ -85,14 +90,20 @@ export function TreeFarmCheerBoard({ header }: { header?: ReactNode }) {
   );
   return (
     <div className="flex flex-col gap-4 @container">
-      {header}
+      <div className="flex items-center justify-between gap-3">
+        {header}
+        {status?.optedIn && <CheerPlayerCount sort={sort} />}
+      </div>
       {!status?.optedIn && title}
       <CelebrationOptInGate signedIn={!!currentUser}>
         <CelebrationHero className="rounded-2xl" title={title}>
           <CheerSortTabs sort={sort} onChange={setSort} />
           <ShowcaseHatButton event={TREE_FARM_EVENT} />
         </CelebrationHero>
-        <CheerList sort={sort} />
+        {/* The frosted cards need the blue behind them, as on the event page. */}
+        <div className={CARD}>
+          <CheerList sort={sort} />
+        </div>
       </CelebrationOptInGate>
     </div>
   );
@@ -129,11 +140,6 @@ function BoardSwitch({ on }: { on: boolean }) {
           data-testid="celebration-opt-in"
         />
       </div>
-      {on && (
-        <Text size="xs" c="dimmed">
-          You&apos;re in.
-        </Text>
-      )}
     </div>
   );
 }

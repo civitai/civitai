@@ -11,6 +11,7 @@ import {
   useInventoryCosmetics,
 } from '~/components/Inventory/inventory-cosmetics';
 import { useQueryStickerBalances } from '~/components/Cosmetics/cosmetics.util';
+import { openPlaceDecoration } from '~/components/Events/ScoredEvent/place-decoration';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { UserUpdateInput } from '~/server/schema/user.schema';
@@ -186,9 +187,10 @@ export const InventoryCardGlows = equippablePage('card-glows');
 
 export function InventoryFrames() {
   const { data, isLoading } = useInventoryCosmetics();
+  const frames = framesOf(data);
   return (
     <CosmeticGrid
-      items={framesOf(data)}
+      items={frames}
       isLoading={isLoading}
       empty="You don't have any content frames yet."
     >
@@ -200,16 +202,28 @@ export function InventoryFrames() {
             item={item}
             testId="inventory-frame"
             footer={
-              href ? (
-                <Text component={NextLink} href={href} size="sm" c="blue.4">
-                  On your {item.equippedToType?.toLowerCase()}
-                </Text>
-              ) : item.withheld ? (
+              item.withheld ? (
                 <InReviewNote />
               ) : (
-                <Text size="sm" c="dimmed">
-                  Not in use
-                </Text>
+                <Stack gap={6}>
+                  {href ? (
+                    <Text component={NextLink} href={href} size="sm" c="blue.4">
+                      On your {item.equippedToType?.toLowerCase()}
+                    </Text>
+                  ) : (
+                    <Text size="sm" c="dimmed">
+                      Not in use
+                    </Text>
+                  )}
+                  <Button
+                    size="compact-sm"
+                    variant={href ? 'subtle' : 'filled'}
+                    fullWidth
+                    onClick={() => openPlaceDecoration(item, frames)}
+                  >
+                    {href ? 'Move' : 'Place on my content'}
+                  </Button>
+                </Stack>
               )
             }
           />

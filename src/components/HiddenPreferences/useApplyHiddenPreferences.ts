@@ -147,6 +147,10 @@ export function useApplyHiddenPreferences<
     loadingPreferences: hiddenPreferences.hiddenLoading,
     items: (isRefetching ? previousItemsRef.current : items) as TData,
     hiddenCount,
+    /** Models the viewer's browsing level hides: the level check on the model plus models left with no image at that level. */
+    hiddenByBrowsingLevel: hidden.browsingLevel + hidden.noImagesByLevel,
+    /** `hiddenCount` without the level check, so a caller can show the two causes separately. */
+    hiddenByPreferences: hiddenCount - hidden.browsingLevel,
   };
 }
 
@@ -214,6 +218,9 @@ export function filterPreferences<
     tags: 0,
     users: 0,
     noImages: 0,
+    // Models left with no image after at least one image was dropped for being above the viewer's
+    // level (a subset of `noImages`). Not part of `hiddenCount`.
+    noImagesByLevel: 0,
     poi: 0,
     minor: 0,
   };
@@ -291,6 +298,7 @@ export function filterPreferences<
         })
         .map(({ images, ...x }) => {
           const isModelOwner = ownedByViewer(x.user.id);
+          let imagesDroppedByLevel = 0;
           const filteredImages =
             images?.filter((i) => {
               const userId = i.userId;
@@ -299,8 +307,14 @@ export function filterPreferences<
               // A cover the creator featured from someone else's post: that author is hidden here.
               if (userId && userId !== x.user.id && hiddenUsers.get(userId)) return false;
               if (x.nsfw) {
-                if (i.nsfwLevel > maxSelectedLevel) return false;
-              } else if (!Flags.intersects(i.nsfwLevel, browsingLevel)) return false;
+                if (i.nsfwLevel > maxSelectedLevel) {
+                  imagesDroppedByLevel++;
+                  return false;
+                }
+              } else if (!Flags.intersects(i.nsfwLevel, browsingLevel)) {
+                imagesDroppedByLevel++;
+                return false;
+              }
               if (hiddenImages.get(i.id)) return false;
               for (const tag of i.tags ?? []) {
                 if (hiddenTags.get(tag)) return false;
@@ -332,6 +346,7 @@ export function filterPreferences<
 
           if (sortedImages.length === 0) {
             hidden.noImages++;
+            if (imagesDroppedByLevel > 0) hidden.noImagesByLevel++;
           }
 
           return sortedImages.length || (showImageless && (isModelOwner || isModerator))

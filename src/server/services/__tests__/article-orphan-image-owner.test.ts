@@ -133,6 +133,7 @@ describe("a content image whose row is another user's", () => {
       content: `<edge-media url="${FOREIGN.url}" type="image"></edge-media>`,
       userId: AUTHOR,
       ownerId: AUTHOR,
+      addedUrls: new Set(),
       cleanupOnly: true,
     });
 
@@ -639,6 +640,7 @@ describe('a save from the edit form with a body image listed on a report', () =>
         content: '',
         userId: AUTHOR,
         ownerId: AUTHOR,
+        addedUrls: new Set(),
         cleanupOnly: true,
       });
     const deletedConnections = () =>

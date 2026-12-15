@@ -17,9 +17,9 @@ import { orderOrnaments } from './tree-farm.utils';
 
 const VISIBLE_TILES = 5;
 
-const LIST_SPACE = '--tree-farm-tray-space';
+export const LIST_SPACE = '--tree-farm-tray-space';
 /** Floored at 120px so a popover squeezed against the screen edge still shows a row of tiles. */
-const fitListToScreen = ({
+export const fitListToScreen = ({
   availableHeight,
   elements,
 }: {
@@ -84,7 +84,9 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
         aria-label={art ? `Hang ${art.name}` : 'Hang an ornament'}
         title={art?.name}
         disabled={spent}
-        onClick={async () => (await ensureOwned(cosmeticId)) && startHang(tree, cosmeticId)}
+        onClick={async () =>
+          (await ensureOwned(cosmeticId)) && startHang(tree, cosmeticId, art?.contentScale)
+        }
         className={clsx(
           styles.tile,
           'relative flex aspect-square w-full items-center justify-center rounded-xl',
@@ -134,7 +136,9 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
                 +{hidden}
               </UnstyledButton>
             </Popover.Target>
-            <Popover.Dropdown>
+            {/* A set width: the default max-content collapses to a strip while the tiles' art loads.
+                The card clips the dropdown (not portalled), so it is capped to the card. */}
+            <Popover.Dropdown style={{ width: 'min(18.5rem, calc(100% - 1rem))' }}>
               {/* Capped to the free space: a long collection otherwise opens off the top of the screen. */}
               <ScrollArea.Autosize
                 mah={`min(calc(var(${LIST_SPACE}, 50vh) - 2rem), 22rem)`}

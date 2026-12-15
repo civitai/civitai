@@ -31,7 +31,7 @@ var wantNowReads = map[string]int{
 	"hydrate/official.go":              1, // the official-models entry's TTL
 	"hydrate/ordered.go":               1, // cache-entry staleness
 	"hydrate/showcase.go":              1, // the version showcase's staleness
-	"modelfeed/assoc.go":               2, // the promotions window; the neutral face's version numbering
+	"modelfeed/assoc.go":               1, // the promotions window
 	"modelfeed/featured.go":            1, // the featured-models entry's staleness
 	"modelfeed/personal_lead_page1.go": 2, // the personal-lead candidate list's staleness; the lead's recency weights
 	"modelfeed/serve.go":               1, // model.getAll's time filters

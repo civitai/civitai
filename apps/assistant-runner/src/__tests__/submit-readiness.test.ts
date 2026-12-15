@@ -9,6 +9,7 @@ import { AppAssistantTools } from '../app-assistant/provider';
 import { SDK_REMOVED_APIS } from '../app-assistant/sdk-pin';
 import type { OpenTools } from '../core/interfaces';
 import { chosenApp } from '../test-support/chosen-app';
+import { completeListingCovers } from '../test-support/complete-listing';
 import { FakeSandboxService } from '../test-support/fake-sandbox';
 
 /**
@@ -43,6 +44,8 @@ const quiet = { info: () => undefined, warn: () => undefined, error: () => undef
 
 async function open(extra: Partial<ConstructorParameters<typeof AppAssistantTools>[0]> = {}) {
   const tools = await new AppAssistantTools({
+    // A complete store listing: the gate refuses a submit without a listing read.
+    covers: completeListingCovers(),
     ...extra,
     sandboxUrl: fake.url,
     // TEST-ONLY stand-in for a minted token: never a real credential.

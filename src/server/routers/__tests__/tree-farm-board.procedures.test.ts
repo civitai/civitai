@@ -22,6 +22,12 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ensureFliptInitialized: async () => undefined,
   getFliptClientSync: () => ({ evaluateBoolean: () => ({ enabled: flipt.isPublic }) }),
 }));
+// getLine reads the ornament-scale KeyValue row through Kysely; no row means the compiled sizes.
+vi.mock('~/server/db/kyselyDb.lazy', async () => {
+  const { pgliteKysely } = await import('~/__tests__/pglite-kysely');
+  const kyselyRead = pgliteKysely(() => ({ query: async () => ({ rows: [] }) } as never));
+  return { loadKyselyDb: async () => ({ kyselyRead, kyselyWrite: kyselyRead }) };
+});
 
 const { createCallerFactory, router } = await import('~/server/trpc');
 const { assertLiveReadable, treeFarmBoardProcedures } = await import(
@@ -197,6 +203,21 @@ describe('claimStarter', () => {
     dbMock.dbWrite.$transaction.mockRejectedValueOnce(new Error('reached the claim') as never);
     await expect(ctxFor(TESTER).caller.claimStarter({ cosmeticId: 1 })).rejects.toThrow(
       'reached the claim'
+    );
+  });
+
+  // The event strip caches the count for 5 min: a new player's cached 0 must not outlive the claim.
+  it("rewrites the strip's ready count once the claim commits", async () => {
+    dbMock.dbWrite.$transaction.mockResolvedValueOnce(undefined as never);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([
+      { cosmeticId: 1, name: 'x', data: null, starter: true, hungToday: false },
+    ] as never);
+    await ctxFor(TESTER).caller.claimStarter({ cosmeticId: 1 });
+    expect(redisMock.redis.packed.set).toHaveBeenCalledWith(
+      expect.stringMatching(new RegExp(`^packed:caches:tree-farm-ready-count:${TESTER}:`)),
+      expect.objectContaining({ data: 1 }),
+      expect.anything(),
+      expect.anything()
     );
   });
 });

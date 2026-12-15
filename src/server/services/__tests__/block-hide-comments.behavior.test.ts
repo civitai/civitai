@@ -175,7 +175,7 @@ describe('hideBlockedUserCommentsOnOwnContent', () => {
       triggers: [{ cleanup: record }],
     } as never);
 
-    expect(await restoreScamCase(1)).toEqual({ restored: 0, skipped: 0 });
+    expect(await restoreScamCase(1)).toEqual({ restored: 0 });
     expect(await hiddenIds()).toEqual([1001]);
   });
 
@@ -195,7 +195,7 @@ describe('hideBlockedUserCommentsOnOwnContent', () => {
     await hideBlockedUserCommentsOnOwnContent({ ownerId: BLOCKER, blockedUserId: BLOCKED });
     expect(holder.afterRead, 'the hook ran').toBeNull();
 
-    expect(await restoreScamCase(1)).toEqual({ restored: 0, skipped: 0 });
+    expect(await restoreScamCase(1)).toEqual({ restored: 0 });
     expect(await hiddenIds()).toEqual([1001]);
   });
 

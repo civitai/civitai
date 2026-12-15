@@ -28,7 +28,12 @@ import {
   removeTagVotes,
 } from '~/server/services/tag.service';
 import { throwDbError } from '~/server/utils/errorHandling';
-import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
+import {
+  assertPaginationDepth,
+  DEFAULT_PAGE_SIZE,
+  getPagination,
+  getPagingData,
+} from '~/server/utils/pagination-helpers';
 
 export const getTagWithModelCountHandler = ({ input: { name } }: { input: GetTagByNameInput }) => {
   try {
@@ -44,6 +49,7 @@ export const getAllTagsHandler = async ({ input, ctx }: { input?: GetTagsInput; 
   try {
     const { limit = DEFAULT_PAGE_SIZE, page } = input || {};
     const { take, skip } = getPagination(limit, page);
+    assertPaginationDepth({ take, skip, page });
 
     if (
       input?.modelId &&

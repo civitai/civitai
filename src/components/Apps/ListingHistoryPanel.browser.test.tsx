@@ -61,7 +61,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
     useUtils: () => ({
       appListings: {
         // 🔴 RECORDED BY NAME. "refetchHistory ran" says nothing about WHICH reads it
-        // refreshed, and a withdraw can delete the listing this page is rendering — see
+        // refreshed, and an off-site withdraw deletes the draft this page may be rendering — see
         // the invalidation case below.
         listingHistory: { invalidate: () => mocks.invalidated.push('listingHistory') },
         listMine: { invalidate: () => mocks.invalidated.push('listMine') },
@@ -396,13 +396,12 @@ describe('the container — one listing-keyed read, and the source-keyed withdra
   });
 
   /**
-   * 🔴 A WITHDRAW CAN DELETE THE LISTING THIS PAGE IS RENDERING, so the reads it refreshes
-   * are not a hygiene detail — they are what stops the page describing a row that is gone.
+   * 🔴 A WITHDRAW CHANGES THE LISTING THIS PAGE IS RENDERING, so the reads it refreshes are
+   * not a hygiene detail — they are what stops the page describing a stale row.
    *
-   * `withdrawRequest` calls `deleteOnsiteDraftListingForSlug`, which hard-deletes the
-   * pre-approval `draft` listing to release the slug. `draft` is authorable, so this panel
-   * is reachable on exactly that listing, and the withdrawn submission moves to
-   * `listMyOrphanedSubmissions` — the only surface it has left.
+   * An on-site `withdrawRequest` keeps the pre-approval `draft` listing but changes its
+   * history and its submissions; an off-site withdraw deletes its draft, which moves the
+   * submission to `listMyOrphanedSubmissions`.
    *
    * 🔴 THE PATH IS NEW TO THIS PR. On `/apps/mine` the same panel was a row disclosure whose
    * container invalidated THREE reads, orphans included. Moving it onto the authoring page

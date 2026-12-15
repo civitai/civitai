@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { INT4_MAX, keysetCursorSchema } from '~/server/schema/base.schema';
-import { getAllModelsSchema } from '~/server/schema/model.schema';
+import { getAllModelsInputSchema, getAllModelsSchema } from '~/server/schema/model.schema';
 
 /**
  * A keyset cursor is always a value THIS server issued as the previous page's
@@ -138,5 +138,12 @@ describe('getAllModelsSchema.cursor — bound end to end', () => {
 
   it('accepts no cursor at all', () => {
     expect(getAllModelsSchema.safeParse({}).success).toBe(true);
+  });
+  // feed-go marks the cursors its per-base-model merge issues (`s5:`, apps/feed-go
+  // internal/modelfeed/merge.go mergeCursorMark) and strips the mark itself; model.getAll
+  // only validates and forwards. Narrowing the string member would 400 every such scroll.
+  it('accepts a shape-marked cursor from the feed service, unchanged', () => {
+    const parsed = getAllModelsInputSchema.safeParse({ cursor: 's5:1234.5|2686725' });
+    expect(parsed.success && parsed.data.cursor).toBe('s5:1234.5|2686725');
   });
 });

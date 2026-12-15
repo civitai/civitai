@@ -1,9 +1,12 @@
+import { createHash, createHmac } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as LiveRead from '~/server/services/feature-pages/live-read';
 import {
   connKey,
+  connSigning,
   sendStream,
   signedComment,
   startRelay,
@@ -17,7 +20,7 @@ import {
 } from '~/server/services/feature-pages/__tests__/fp-harness';
 
 // The live comment list against a local relay, with civitai's own moderation state on real Postgres
-// (PGlite): the connector's comment id is the CommentV3 id, looked up through the mirror.
+// (PGlite): the connector's comment id is the CommentV3 id.
 vi.setConfig({ hookTimeout: 120_000, testTimeout: 30_000 });
 
 const holder = vi.hoisted(() => ({ kysely: null as unknown }));
@@ -61,6 +64,7 @@ afterEach(async () => {
   await q(`DELETE FROM "FeaturePageCommentMirror"`);
   await q(`DELETE FROM "CommentV3"`);
   await q(`DELETE FROM "TextScanHold"`);
+  await q(`DELETE FROM "FeaturePageAuthorErasure"`);
   await q(`UPDATE "User" SET "deletedAt" = NULL, "bannedAt" = NULL, muted = false`);
 });
 
@@ -140,6 +144,28 @@ describe('listLiveComments', () => {
     expect(ids(await list())).toEqual([b]);
   });
 
+  it.each(['hidden', 'tosViolation'] as const)(
+    'drops a comment a moderator flags %s through setCommentFlags, and shows it again on clear',
+    async (flag) => {
+      // hidden: the site toggle and comment.setHidden; tosViolation: restore-from-tos clears it.
+      const { setCommentFlags } = await import('~/server/services/commentv3/write.service');
+      const runner = {
+        query: async (sql: string, params?: unknown[]) => ({ rows: await q(sql, params) }),
+      } as Parameters<typeof setCommentFlags>[0];
+      const [a, b] = [await seedComment(), await seedComment()];
+      answer = [
+        signedComment(key, a, { subject: FEATURE }),
+        signedComment(key, b, { subject: FEATURE }),
+      ];
+      expect(await setCommentFlags(runner, [a], { [flag]: true })).toHaveLength(1);
+      expirePage();
+      expect(ids(await list())).toEqual([b]);
+      expect(await setCommentFlags(runner, [a], { [flag]: false })).toHaveLength(1);
+      expirePage();
+      expect(ids(await list())).toEqual([a, b]);
+    }
+  );
+
   it('asks the relay nothing for a subject civitai holds no topic for, and answers it empty', async () => {
     const unknown = 'urn:data.civitai.com:feature-pages/requests/never-commented';
     answer = [signedComment(key, await seedComment(), { subject: unknown })];
@@ -165,10 +191,6 @@ describe('listLiveComments', () => {
 
   // One fact per case: the changed comment drops out and a visible control by another author stays.
   it.each([
-    [
-      'removal wanted',
-      `UPDATE "FeaturePageCommentMirror" SET "removeWantedAt" = now() WHERE "commentId" = $1`,
-    ],
     ['comment deleted', `UPDATE "CommentV3" SET "deletedAt" = now() WHERE id = $1`],
     ['ToS violation', `UPDATE "CommentV3" SET "tosViolation" = true WHERE id = $1`],
     [
@@ -176,16 +198,9 @@ describe('listLiveComments', () => {
       `INSERT INTO "TextScanHold"("entityType", "entityId", label, status) VALUES ('CommentV3', $1, 'csam', 'Confirmed')`,
     ],
     [
-      'retracted by its author',
-      `UPDATE "FeaturePageCommentMirror" SET "goneCause" = 'author' WHERE "commentId" = $1`,
-    ],
-    [
-      'removed by a moderator',
-      `UPDATE "FeaturePageCommentMirror" SET "goneCause" = 'moderator' WHERE "commentId" = $1`,
-    ],
-    [
-      'erased',
-      `UPDATE "FeaturePageCommentMirror" SET "pushedState" = 'erased' WHERE "commentId" = $1`,
+      'author erased',
+      `INSERT INTO "FeaturePageAuthorErasure"("userId", "signedAt", kid)
+       SELECT "userId", now(), 'k1' FROM "CommentV3" WHERE id = $1`,
     ],
     [
       'author deleted',
@@ -249,13 +264,57 @@ describe('listLiveComments', () => {
     expect(relay.seen.map((q) => JSON.parse(q.get('view_args')!).limit)).toEqual([20, 50]);
   });
 
-  it('drops a comment with no mirror row and keeps the rest', async () => {
+  it('shows a comment with no mirror row, and drops an id civitai holds no comment for', async () => {
     const a = await seedComment();
+    await q(`DELETE FROM "FeaturePageCommentMirror" WHERE "commentId" = $1`, [a]);
     answer = [
       signedComment(key, a + 1000, { subject: FEATURE }),
       signedComment(key, a, { subject: FEATURE }),
     ];
     expect(ids(await list())).toEqual([a]);
+  });
+
+  // Built field by field from what the connector host emits for feature-comments@1.2.0
+  // (portable-data connector-host/serve.ts at 5d4c55f), not from signedComment: a null column is
+  // omitted, never null.
+  it('reads a comment entity in the shape the 1.2.0 connector host serves', async () => {
+    const [a, b] = [await seedComment(), await seedComment()];
+    const served = (id: number, body: Record<string, unknown>, after: string) => {
+      const e = {
+        urn: `urn:conn.data.civitai.com:comments/${id}`,
+        schemas: ['urn:schema:data.civitai.com:comment@v1'],
+        rev: createHash('sha256').update(JSON.stringify(body)).digest('hex').slice(0, 16),
+        body,
+      };
+      return { ...e, meta: { after, signing: connSigning(e, key) } };
+    };
+    const author = `h1:${createHmac('sha256', 'conn').update(String(AUTHOR)).digest('hex')}`;
+    answer = [
+      served(
+        b,
+        {
+          subject: FEATURE,
+          author,
+          authorName: 'placeholder-name',
+          text: '<p>placeholder text</p>',
+          at: '2026-12-09T17:27:03.512Z',
+        },
+        `c-${b}`
+      ),
+      served(
+        a,
+        {
+          subject: FEATURE,
+          author,
+          authorName: 'placeholder-name',
+          at: '2026-12-08T22:16:41.007Z',
+        },
+        `c-${a}`
+      ),
+    ];
+    const page = await list();
+    expect(ids(page)).toEqual([b, a]);
+    expect(page.next).toBe(`c-${a}`);
   });
 
   it('refuses the whole answer when one entity among valid ones is tampered', async () => {
@@ -292,16 +351,46 @@ describe('listLiveComments', () => {
     });
   });
 
-  it('refuses a body that is not a comment, and comment id 0', async () => {
-    const a = await seedComment();
-    const bad = signedComment(key, a, { subject: FEATURE });
-    answer = [{ ...bad, body: { ...bad.body, authorName: undefined } }];
-    // Re-signed without authorName, so only the body check can refuse it.
+  it('drops a verified comment civitai cannot read and keeps the rest, logging the drift', async () => {
     const { connSigning } = await import('~/server/services/feature-pages/__tests__/conn-relay');
-    const { meta: _, ...unsigned } = answer[0] as typeof bad;
-    answer = [{ ...unsigned, meta: { signing: connSigning(unsigned, key) } }];
-    await expect(list()).rejects.toMatchObject({ reason: 'comment_body' });
+    // Re-signed with the author as an object, so only the body check can drop it.
+    const misshape = (id: number) => {
+      const { meta: _, ...e } = signedComment(key, id, { subject: FEATURE });
+      const unsigned = { ...e, body: { ...e.body, author: { h1: 'x' } } };
+      return { ...unsigned, meta: { signing: connSigning(unsigned, key) } };
+    };
+    const [held, control] = [await seedComment(), await seedComment()];
+    const unheld = held + 1000;
+    answer = [misshape(held), signedComment(key, control, { subject: FEATURE }), misshape(unheld)];
+    loggingMock.logToAxiom.mockClear();
+    expect(ids(await list())).toEqual([control]);
+    const drift = loggingMock.logToAxiom.mock.calls
+      .map(([line]) => line as { type: string; payload: Record<string, unknown> })
+      .filter((line) => line.payload?.reason === 'comment_body');
+    expect(drift).toEqual([
+      expect.objectContaining({
+        type: 'error',
+        payload: expect.objectContaining({
+          dropped: 2,
+          issues: 'author: invalid_type',
+          commentIds: [held],
+        }),
+      }),
+    ]);
+
+    expirePage();
+    answer = [misshape(unheld), signedComment(key, control, { subject: FEATURE })];
+    loggingMock.logToAxiom.mockClear();
+    expect(ids(await list())).toEqual([control]);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'warning',
+        payload: expect.objectContaining({ reason: 'comment_body' }),
+      })
+    );
+
     answer = [signedComment(key, 0, { subject: FEATURE })];
+    expirePage();
     await expect(list()).rejects.toMatchObject({ reason: 'comment_urn' });
   });
 
@@ -316,11 +405,11 @@ describe('listLiveComments', () => {
   it('refuses the answer when the moderation lookup fails', async () => {
     const a = await seedComment();
     answer = [signedComment(key, a, { subject: FEATURE })];
-    await q(`ALTER TABLE "FeaturePageCommentMirror" RENAME TO "FpMirrorAway"`);
+    await q(`ALTER TABLE "FeaturePageAuthorErasure" RENAME TO "FpErasureAway"`);
     try {
       await expect(list()).rejects.toMatchObject({ code: 'refused', reason: 'moderation_lookup' });
     } finally {
-      await q(`ALTER TABLE "FpMirrorAway" RENAME TO "FeaturePageCommentMirror"`);
+      await q(`ALTER TABLE "FpErasureAway" RENAME TO "FeaturePageAuthorErasure"`);
     }
   });
 });

@@ -6,7 +6,7 @@ export const SEARCH_UPLOAD_ACCEPT = ['image/jpeg', 'image/png', 'image/webp'];
 const STATUS_POLL_MS = 1_500;
 
 /** What went wrong, as the feed tells it: each has its own message under the chip. */
-export type SearchUploadErrorKind = 'busy' | 'expired' | 'unavailable' | 'refused';
+export type SearchUploadErrorKind = 'busy' | 'expired' | 'unavailable' | 'refused' | 'check-failed';
 
 /** `userId`: who dropped it. Anyone else signed in on this tab never sees it (`useSearchUpload`). */
 type Base = { id: number; userId: number; fileName: string; previewUrl: string };
@@ -110,7 +110,7 @@ export function createSearchUpload(deps: SearchUploadDeps) {
         }
         if (status.status === 'ready')
           return update(id, (u) => (u.step === 'checking' ? { ...u, step: 'ready' } : u));
-        fail(id, 'refused', status.message);
+        fail(id, status.status === 'failed' ? 'check-failed' : 'refused', status.message);
       })
       .catch((error) => fail(id, searchUploadErrorKind(error)));
   }
@@ -138,10 +138,10 @@ export const SEARCH_UPLOAD_MAX_BYTES = CONSUMER_BLOB_MAX_UPLOAD_BYTES;
 /** Why a drop of files can't be searched with, each told by its own notice. */
 export type SearchUploadDropProblem = 'type' | 'size' | 'count';
 
-/** The one file a drop carries that this search takes, or why it can't be used. */
-export function searchUploadFileFromDrop(
-  data: Pick<DataTransfer, 'files'>
-): { file: File } | { problem: SearchUploadDropProblem } {
+/** The one file a drop (or a file picker) carries that this search takes, or why it can't be used. */
+export function searchUploadFileFromDrop(data: {
+  files: ArrayLike<File> | null;
+}): { file: File } | { problem: SearchUploadDropProblem } {
   const files = Array.from(data.files ?? []);
   if (files.length !== 1) return { problem: files.length ? 'count' : 'type' };
   const [file] = files;

@@ -64,10 +64,12 @@ type Config struct {
 // Client evaluates boolean flags. Safe for concurrent use.
 type Client struct {
 	endpoint string
-	token    string
-	env      string
-	timeout  time.Duration
-	http     *http.Client
+	// base is the server's base URL without a trailing slash (Variant's endpoint is under it).
+	base    string
+	token   string
+	env     string
+	timeout time.Duration
+	http    *http.Client
 }
 
 // New validates cfg: the URL must be absolute http(s).
@@ -89,7 +91,8 @@ func New(cfg Config) (*Client, error) {
 	if hc == nil {
 		hc = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 	}
-	return &Client{endpoint: strings.TrimRight(cfg.URL, "/") + "/evaluate/v1/boolean", token: cfg.ClientToken, env: env,
+	base := strings.TrimRight(cfg.URL, "/")
+	return &Client{endpoint: base + "/evaluate/v1/boolean", base: base, token: cfg.ClientToken, env: env,
 		timeout: timeout, http: hc}, nil
 }
 
@@ -109,6 +112,22 @@ func (c *Client) Boolean(ctx context.Context, flag string) (bool, error) {
 // BooleanFor is Boolean for one entity id and context (nil: an empty context), as Node's
 // isFlipt(flag, entityId, context) asks. One request per call: UserFlag caches the answers.
 func (c *Client) BooleanFor(ctx context.Context, flag, entityID string, evalCtx map[string]string) (bool, error) {
+	var out struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := c.evaluate(ctx, c.endpoint, flag, entityID, evalCtx, &out); err != nil {
+		return false, err
+	}
+	if out.Enabled == nil {
+		return false, fmt.Errorf("flipt: %s: no enabled field", flag)
+	}
+	return *out.Enabled, nil
+}
+
+// evaluate posts one evaluation request for flag to endpoint and decodes a 200's body into out. An
+// unknown flag (Flipt answers it 404) is ErrFlagNotFound; any other status or a body that does not
+// decode is an error.
+func (c *Client) evaluate(ctx context.Context, endpoint, flag, entityID string, evalCtx map[string]string, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	if evalCtx == nil {
@@ -116,11 +135,11 @@ func (c *Client) BooleanFor(ctx context.Context, flag, entityID string, evalCtx 
 	}
 	body, err := json.Marshal(booleanRequest{NamespaceKey: "default", FlagKey: flag, EntityID: entityID, Context: evalCtx})
 	if err != nil {
-		return false, err
+		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return false, err
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -134,27 +153,21 @@ func (c *Client) BooleanFor(ctx context.Context, flag, entityID string, evalCtx 
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return false, fmt.Errorf("flipt: %w", err)
+		return fmt.Errorf("flipt: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return false, fmt.Errorf("flipt: %s: %w", flag, ErrFlagNotFound)
+		return fmt.Errorf("flipt: %s: %w", flag, ErrFlagNotFound)
 	}
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return false, fmt.Errorf("flipt: %s: http %d", flag, resp.StatusCode)
+		return fmt.Errorf("flipt: %s: http %d", flag, resp.StatusCode)
 	}
-	var out struct {
-		Enabled *bool `json:"enabled"`
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out); err != nil {
+		return fmt.Errorf("flipt: %s: %w", flag, err)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
-		return false, fmt.Errorf("flipt: %s: %w", flag, err)
-	}
-	if out.Enabled == nil {
-		return false, fmt.Errorf("flipt: %s: no enabled field", flag)
-	}
-	return *out.Enabled, nil
+	return nil
 }
 
 // Switch is one global boolean flag, read in the background so a request never waits on Flipt.

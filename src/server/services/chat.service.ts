@@ -24,7 +24,7 @@ import { getUserSettings } from '~/server/services/user.service';
 import { withSignals } from '~/server/signals/wrapper';
 import { decideDmRouting, inReadWindow, memberPreviewWindow } from '~/server/utils/chat';
 import { normalizeChatName, resolveChatIdentity } from '~/server/utils/chat-group';
-import { REDIS_KEYS, REDIS_SYS_KEYS } from '~/server/redis/client';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { truncateAuditValue, type ChatAuditRow } from '~/server/common/chat-audit.constants';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { safeUnfurl } from '~/server/utils/safe-unfurl';
@@ -36,7 +36,7 @@ import { getOwnedStickerCosmetics } from '~/server/services/cosmetic.service';
 import { createLimiter } from '~/server/utils/rate-limiting';
 import { throwUsageLimited } from '~/server/utils/rate-limit-error';
 import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
-import { NEW_ACCOUNT_DAYS } from '~/shared/constants/usage-limits';
+import { isNewAccount } from '~/shared/constants/usage-limits';
 import { resolveStickerTokens, stripStickerTokens } from '~/shared/utils/sticker-token';
 import { MAX_CHAT_MEMBERS } from '~/shared/utils/chat';
 import { ChatMemberStatus, ChatMessageType, UserEngagementType } from '~/shared/utils/prisma/enums';
@@ -52,9 +52,7 @@ export const maxUsersPerChat = MAX_CHAT_MEMBERS;
 // `chat.messages-hourly-new-account` in the usage-limit registry.
 const MESSAGE_WINDOW_SECONDS = 60 * 60;
 const messageLimiter = createLimiter({
-  counterStore: 'cache',
   counterKey: REDIS_KEYS.COUNTERS.CHAT_MESSAGES,
-  limitKey: REDIS_SYS_KEYS.LIMITS.CHAT_MESSAGES,
   fetchCount: async () => 0,
   refetchInterval: MESSAGE_WINDOW_SECONDS,
 });
@@ -95,7 +93,7 @@ const evaluateDmPolicies = async ({
   const followedBySender = new Set(
     follows.filter((f) => f.userId === userId).map((f) => f.targetUserId)
   );
-  const senderIsNew = !!sender && dayjs().diff(dayjs(sender.createdAt), 'day') < NEW_ACCOUNT_DAYS;
+  const senderIsNew = !!sender && isNewAccount(sender.createdAt);
 
   // @ai: delete this gate (and `getChatRedesignRecipients`) when chat-redesign ramps to
   // public. Until then the `following` default only applies to recipients who can see

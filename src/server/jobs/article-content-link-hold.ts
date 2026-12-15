@@ -59,6 +59,7 @@ async function settleArticle(articleId: number, now: Date) {
     content: article.content ?? '',
     userId: before.editorId,
     ownerId: article.userId,
+    addedUrls: new Set(),
     coverId: article.coverId,
     bannerId: article.bannerId,
     now,

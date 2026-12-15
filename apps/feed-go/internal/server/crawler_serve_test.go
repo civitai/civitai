@@ -111,6 +111,13 @@ func TestComputeAsPostsVerifiedCrawler(t *testing.T) {
 		}
 		return r
 	}
+	publicAsking := func(input, host string, hdr map[string]string) *http.Request {
+		r, err := f.s.trpcRequestPolicy(computeRequest(host, input, hdr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
 	public := func(host string, hdr map[string]string) *http.Request {
 		r, err := f.s.trpcRequestPolicy(computeRequest(host, computeInput, hdr))
 		if err != nil {
@@ -119,8 +126,10 @@ func TestComputeAsPostsVerifiedCrawler(t *testing.T) {
 		return r
 	}
 	const (
-		all    = "levels=1%2C2%2C4%2C8%2C16&excludePoi=1&sort=newest&limit=20"
-		pg     = "levels=1&excludePoi=1&sort=newest&limit=20"
+		all = "levels=1%2C2%2C4%2C8%2C16&excludePoi=1&sort=newest&limit=20"
+		pg  = "levels=1&excludePoi=1&sort=newest&limit=20"
+		// Where mature content is not viewable the gallery serves Newest as Most Reactions.
+		pgSfw  = "levels=1&excludePoi=1&sort=reactions&limit=20"
 		viewer = "levels=1%2C2%2C4%2C8%2C16&excludePoi=1&viewerId=42&sort=newest&limit=20"
 	)
 	for _, c := range []struct {
@@ -128,13 +137,17 @@ func TestComputeAsPostsVerifiedCrawler(t *testing.T) {
 		r                  *http.Request
 	}{
 		{"public: a crawler on the NSFW host", all, "crawler", public("red.example", map[string]string{"User-Agent": crawlerUA, "Cf-Connecting-Ip": googlebotAddr})},
-		{"public: a crawler on the SFW host", pg, "crawler", public("green.example", map[string]string{"User-Agent": crawlerUA, "Cf-Connecting-Ip": googlebotAddr})},
+		{"public: a crawler on the SFW host", pgSfw, "crawler", public("green.example", map[string]string{"User-Agent": crawlerUA, "Cf-Connecting-Ip": googlebotAddr})},
 		{"public: a crawler outside its range", pg, "anon", public("red.example", map[string]string{"User-Agent": crawlerUA, "Cf-Connecting-Ip": outsideAddr})},
 		{"public: a browser's spoofed header", pg, "anon", public("red.example", map[string]string{"User-Agent": browserUA, verifiedBotHeader: "googlebot"})},
 		{"sample: bingbot on the NSFW host", all, "crawler", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "bingbot"})},
-		{"sample: a crawler from a restricted region", pg, "crawler", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "googlebot", "cf-ipcountry": "GB"})},
+		{"sample: a crawler from a restricted region", pgSfw, "crawler", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "googlebot", "cf-ipcountry": "GB"})},
 		{"sample: a crawler with a session", viewer, "user", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "googlebot", "cookie": "civ-token=" + f.token(t, 42)})},
 		{"sample: a header the app does not name", pg, "anon", sampled(map[string]string{"host": "red.example", verifiedBotHeader: "1"})},
+		// Most Reactions is served alike in every region: the one case here an edge cache may keep.
+		{"public: a browser's spoofed header, Most Reactions", pgSfw, "anon", publicAsking(
+			`{"json":{"browsingLevel":31,"sort":"Most Reactions","limit":10,"disablePoi":true}}`,
+			"red.example", map[string]string{"User-Agent": browserUA, verifiedBotHeader: "googlebot"})},
 	} {
 		f.feed.queries = nil
 		out, err := f.s.compute(context.Background(), c.r)
@@ -148,7 +161,9 @@ func TestComputeAsPostsVerifiedCrawler(t *testing.T) {
 		if out.viewerClass != c.class {
 			t.Errorf("%s: viewer class %q, want %q", c.name, out.viewerClass, c.class)
 		}
-		if cacheable := c.class == "anon"; cacheable != (out.ttl != nil && *out.ttl == trpc.SignedOutTTL) {
+		// A crawler is never edge-cached, nor an anonymous Newest gallery on the NSFW host, which is served
+		// by region (browsing.SortByRegion).
+		if cacheable := c.class == "anon" && c.query == pgSfw; cacheable != (out.ttl != nil && *out.ttl == trpc.SignedOutTTL) {
 			t.Errorf("%s: ttl %v, want edge-cacheable %v", c.name, out.ttl, cacheable)
 		}
 	}
@@ -275,9 +290,9 @@ func TestGoldenVerifiedCrawlerOnSFWHost(t *testing.T) {
 // A crawler request served with FEED_GO_SERVE_CRAWLERS on is captured for the eval corpus as the app's
 // route sees it after its policy: the decided crawler's header set and the crawler class (T2 and T3),
 // and a browser's spoofed header removed (a signed-out visitor). The serve-parity replay itself still
-// sends the request to Node as it came, so Node decides the header again. Driven on model.getAll, the
-// other route FEED_GO_SERVE_CRAWLERS serves: image.getImagesAsPostsInfinite is no longer replayed (its
-// Node implementation is deleted).
+// sends the request to Node as it came, so Node decides the header again. Driven on image.getInfinite,
+// the FEED_GO_SERVE_CRAWLERS route still replayed: image.getImagesAsPostsInfinite's and model.getAll's
+// Node implementations are deleted, so neither is replayed.
 func TestEvalCaptureServedCrawler(t *testing.T) {
 	signedOut := func(ctx context.Context, r *http.Request) (*computed, error) {
 		if _, err := (&auth.Resolver{}).Resolve(auth.WithResolved(ctx, nil, nil), r); err != nil {
@@ -296,16 +311,16 @@ func TestEvalCaptureServedCrawler(t *testing.T) {
 		rec := &fakeRecorder{}
 		s, _ := paritySrv(reg, signedOut, node)
 		s.ServeCrawlers = true
-		s.ServeModelGetAll, s.computeModelsFn = true, signedOut
+		s.ServeInfinite, s.computeInfiniteFn = true, signedOut
 		s.EvalCapture = &EvalCapture{Recorder: rec, ServeRate: 1, Queue: make(chan struct{}, 4), Random: func() float64 { return 0 }}
-		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+ProcedureModelGetAll+"?input=%7B%7D", nil)
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+ProcedureInfinite+"?input=%7B%7D", nil)
 		r.Header.Set("Origin", "https://site.example")
 		r.Header.Set("User-Agent", c.ua)
 		r.Header.Set("Cf-Connecting-Ip", googlebotAddr)
 		if c.sent != "" {
 			r.Header.Set(verifiedBotHeader, c.sent)
 		}
-		s.ServeModelGetAllHTTP(httptest.NewRecorder(), r)
+		s.ServeInfiniteHTTP(httptest.NewRecorder(), r)
 		s.shadows.Wait()
 		got := rec.got()
 		if len(got) != 2 {

@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { getQueryKey } from '@trpc/react-query';
 import { useCallback, useMemo } from 'react';
 import {
+  useIsOpenTreeFarmImage,
   useIsTreeFarmImage,
   useTreeFarmImagesStore,
 } from '~/components/Events/TreeFarm/tree-farm.store';
@@ -327,9 +328,10 @@ export const placementReadsServer = (imageId: number | undefined, isTree: boolea
 export function placementSpaceFor<T>(
   isTree: boolean,
   serverSpace: T | undefined,
-  treeMaxScale = TREE_ORNAMENT_SCALE.max
+  treeMaxScale = TREE_ORNAMENT_SCALE.max,
+  treeOpen = true
 ) {
-  return isTree ? (treePlacementSpace(treeMaxScale) as unknown as T) : serverSpace;
+  return isTree ? (treePlacementSpace(treeMaxScale, treeOpen) as unknown as T) : serverSpace;
 }
 
 /**
@@ -354,14 +356,16 @@ export function useFreePlacementStanding(imageId?: number, enabled = true) {
 
 export function useImagePlacementSpace(imageId?: number) {
   const isTree = useIsTreeFarmImage(imageId);
+  // A full or shipped tree takes no more ornaments, so its space reads as closed.
+  const treeOpen = useIsOpenTreeFarmImage(imageId);
   const treeMaxScale = useTreeFarmImagesStore((s) => s.ornamentScale.max);
   const { data, isLoading } = trpc.placement.getSpace.useQuery(
     { surface: 'sticker', targetType: 'image', targetId: imageId as number },
     { enabled: placementReadsServer(imageId, isTree), staleTime: 60_000 }
   );
   const space = useMemo(
-    () => placementSpaceFor(isTree, data, treeMaxScale),
-    [isTree, data, treeMaxScale]
+    () => placementSpaceFor(isTree, data, treeMaxScale, treeOpen),
+    [isTree, data, treeMaxScale, treeOpen]
   );
 
   return { space, isLoading: isTree ? false : isLoading };

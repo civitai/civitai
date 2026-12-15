@@ -112,6 +112,9 @@ export const cosmeticShopItemMeta = z.object({
   // Creator opt-in: buyers may pay with Blue Buzz (fully or partially). The
   // creator is paid blue for the blue-paid portion of each sale.
   acceptsBlueBuzz: z.boolean().optional(),
+  // A house event ornament sold under the daily Blue allowance: one a UTC day across every such
+  // listing, paid all in Blue at the listing's own price (`payWith: 'blue'`).
+  dailyBlue: z.boolean().optional(),
   // Creator Shop: who affirmed they hold the rights to sell this artwork, when,
   // and the exact wording they accepted. Re-recorded whenever the artwork is
   // replaced, so it always describes the art currently on the item. Absent on
@@ -280,7 +283,7 @@ export const purchaseCosmeticShopItemInput = z.object({
   // Buyer's payment choice for items that accept Blue Buzz: the domain color
   // only (default), or blue first with the remainder in the domain color.
   // Rejected server-side if the item doesn't accept blue. 'blue' (all in Blue)
-  // is the event's daily mystery box only.
+  // is the event's daily mystery box, or an ornament listed with `meta.dailyBlue`.
   payWith: z.enum(['default', 'blue-first', 'blue']).optional(),
   // One buying intent, so a retry or a double-click cannot be charged twice.
   // Only stickers can be bought more than once, which is what makes a second

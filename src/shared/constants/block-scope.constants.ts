@@ -1028,3 +1028,41 @@ export const PROMPT_POLICY_REFUSED_ERROR_CODE = 'prompt-policy-refused' as const
  * 30 seconds later, at most 3 times.
  */
 export const PROMPT_CHECK_UNAVAILABLE_ERROR_CODE = 'prompt-check-unavailable' as const;
+
+/**
+ * The scopes any impersonated session's block token may carry; a staff act-as token may also carry
+ * `STAFF_ACT_AS_SCOPES`. Anything else is stripped at mint and refused at runtime.
+ */
+export const IMPERSONATION_READ_SCOPES: ReadonlySet<string> = new Set([
+  'models:read:self',
+  'user:read:self',
+  'buzz:read:self',
+  'goods:read:self',
+  'apps:storage',
+  'apps:storage:read',
+  'apps:storage:shared:read',
+  'collections:read:self',
+  'collections:read:private',
+]);
+
+/**
+ * Scopes a staff act-as token may carry beyond the read set; anything else is stripped at mint and
+ * refused at runtime.
+ */
+export const STAFF_ACT_AS_SCOPES: ReadonlySet<string> = new Set([
+  'ai:write:budgeted',
+  'apps:storage',
+  'apps:storage:write',
+]);
+
+export const IMPERSONATION_DOC_READ_OPS: ReadonlySet<string> = new Set([
+  'info',
+  'list',
+  'get',
+  'getMany',
+  'getMine',
+]);
+
+export function impersonatedScopeAllowed(scope: string, staffActAs: boolean): boolean {
+  return IMPERSONATION_READ_SCOPES.has(scope) || (staffActAs && STAFF_ACT_AS_SCOPES.has(scope));
+}

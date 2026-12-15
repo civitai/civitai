@@ -31,7 +31,9 @@ const stripeCurrencyMap: Record<string, [string, number]> = {
 };
 
 export function getStripeCurrencyDisplay(unitAmount: number, currency: string) {
-  const [symbol, divisor] = stripeCurrencyMap[currency.toLowerCase()] ?? ['$', 100];
+  const mapped = stripeCurrencyMap[currency.toLowerCase()];
+  if (!mapped) return formatUnmappedStripeCurrency(unitAmount, currency);
+  const [symbol, divisor] = mapped;
 
   const hasDecimals = (unitAmount / divisor).toFixed(2).split('.')[1] !== '00';
 
@@ -39,6 +41,23 @@ export function getStripeCurrencyDisplay(unitAmount: number, currency: string) {
     symbol +
     (unitAmount / divisor).toLocaleString(undefined, { minimumFractionDigits: hasDecimals ? 2 : 0 })
   );
+}
+
+// Assumes Stripe minor units follow the currency's ISO decimal places.
+function formatUnmappedStripeCurrency(unitAmount: number, currency: string) {
+  try {
+    const digits =
+      new Intl.NumberFormat('en-US', { style: 'currency', currency }).resolvedOptions()
+        .maximumFractionDigits ?? 2;
+    const amount = unitAmount / 10 ** digits;
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: Number.isInteger(amount) ? 0 : digits,
+    }).format(amount);
+  } catch {
+    return `${(unitAmount / 100).toFixed(2)} ${currency.toUpperCase()}`;
+  }
 }
 
 const nameOverrides: Record<string, string> = {
@@ -226,65 +245,6 @@ export function getModelUrl({
   const slug = modelName ? slugit(modelName) : null;
   const path = slug ? `/models/${modelId}/${slug}` : `/models/${modelId}`;
   return modelVersionId ? `${path}?modelVersionId=${modelVersionId}` : path;
-}
-
-/**
- * `getModelUrl` for a model that may be served under the stand-in name: that name makes no slug,
- * so a model served `neutral` is given the bare id instead: a slug of the stand-in would only repeat it. The model page serves either URL.
- */
-export function servedModelUrl({
-  servedFace,
-  modelName,
-  ...rest
-}: {
-  modelId: number;
-  modelName?: string | null;
-  servedFace?: string | null;
-  modelVersionId?: number | null;
-}): string {
-  return getModelUrl({ ...rest, modelName: servedFace === 'neutral' ? null : modelName });
-}
-
-/** A notification's model path; `modelNameHidden` is set when the name was replaced. */
-export function modelSlugPath(details: {
-  modelId?: number;
-  modelName?: string;
-  modelNameHidden?: boolean;
-}): string {
-  return servedModelUrl({
-    modelId: details.modelId as number,
-    modelName: details.modelName,
-    servedFace: details.modelNameHidden ? 'neutral' : null,
-  });
-}
-
-/**
- * Where the model page sends a request whose slug is wrong, or null when it stays. A model served
- * `neutral` is given no slug and is never redirected: a browser may hold a cached 308 from the bare id
- * to a slug (from when the model was served another face), and a redirect back would loop. The
- * page drops the slug client-side instead. A bare-id request with no query is the only permanent
- * (308) redirect: some browsers cache a 308 by path alone and drop the query on later hits.
- */
-export function modelSlugRedirect({
-  modelId,
-  modelName,
-  servedFace,
-  currentSlug,
-  queryString,
-}: {
-  modelId: number;
-  modelName: string;
-  servedFace?: string | null;
-  currentSlug?: string;
-  queryString: string;
-}): { destination: string; permanent: boolean } | null {
-  if (servedFace === 'neutral') return null;
-  const correctSlug = slugit(modelName);
-  if (!correctSlug || currentSlug === correctSlug) return null;
-  return {
-    destination: `/models/${modelId}/${correctSlug}${queryString}`,
-    permanent: !currentSlug && !queryString,
-  };
 }
 
 /**

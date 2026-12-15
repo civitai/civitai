@@ -1,0 +1,327 @@
+import type { GetServerSidePropsContext } from 'next';
+import { modelVersionAccessInput } from '~/components/Model/ModelVersions/model-version.utils';
+import { CAROUSEL_LIMIT } from '~/server/common/constants';
+import { ImageSort } from '~/server/common/enums';
+import { hasEntityAccess } from '~/server/services/common.service';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
+import { getDefaultModelVersion } from '~/server/services/model-version.service';
+import {
+  prefetchHiddenPreferencesForSsr,
+  prefetchImageInfiniteForSsr,
+  prefetchUserCreatorForSsr,
+} from '~/server/trpc/feed-go-ssr-prefetch';
+import { getServerBrowsingLevel, getServerImageQueryFilters } from '~/server/utils/browsing-level';
+import type { getServerProxySSGHelpers } from '~/server/utils/server-side-helpers';
+import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
+import { withSsrServiceSpan } from '~/server/utils/ssr-prefetch-spans';
+import { isNotFoundError, isPageId, nullIfNotFound } from '~/server/utils/ssr-not-found';
+import { forcedMinorModelBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
+import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { Availability, ModelStatus } from '~/shared/utils/prisma/enums';
+import type { Session } from '~/types/session';
+import { buildPassthroughQuery } from '~/utils/query-string-helpers';
+import { slugit } from '~/utils/string-helpers';
+
+const NOT_FOUND = Symbol('model-not-found');
+/** The model page's pattern (`ctx.pathname` in `_document`), the route label of its SSR metrics. */
+export const MODEL_PAGE_ROUTE = '/models/[id]/[[...slug]]';
+
+type Ssg = Awaited<ReturnType<typeof getServerProxySSGHelpers>>;
+
+export type ModelDetailResolverArgs = {
+  ctx: Pick<GetServerSidePropsContext, 'params' | 'query' | 'req' | 'res'>;
+  ssg?: Ssg;
+  session?: Session | null;
+  features?: FeatureAccess;
+  /**
+   * Set only by `GET /api/page-data/models/[id]/[[...slug]]` (the static shell's page data):
+   * prefetch exactly the `ssrSignedInSkipPrefetch` `skip` arm's set — `model.getById` and the
+   * hidden preferences — without entering that trial, so no cohort is marked on a request that
+   * renders no page. The page never sets it.
+   */
+  pageData?: boolean;
+};
+
+/**
+ * The server data for `/models/[id]/[[...slug]]`: its 404, access and slug-redirect decisions, what
+ * it prefetches into `trpcState`, and the ad gating. The page's `getServerSideProps` and the static
+ * shell's page-data endpoint both call this, so they cannot decide or prefetch differently for the
+ * same viewer.
+ *
+ * Every prefetch is viewer-dependent (`model.getById` checks ownership, moderation and access), so
+ * the result is never shareable between viewers.
+ */
+export async function resolveModelDetailPageData({
+  ssg,
+  ctx,
+  session,
+  features,
+  pageData = false,
+}: ModelDetailResolverArgs) {
+  const params = (ctx.params ?? {}) as {
+    id: string;
+    slug: string[];
+  };
+  const query = ctx.query as {
+    modelVersionId: string;
+  };
+  const id = Number(params.id);
+  const modelVersionId = query.modelVersionId ? Number(query.modelVersionId) : undefined;
+  if (!isPageId(id)) return { notFound: true as const };
+  if (modelVersionId !== undefined && !isPageId(modelVersionId)) return { notFound: true as const };
+  // Only a missing model reads as "no version": a failed lookup must not become a 404.
+  const version = await withSsrServiceSpan('getDefaultModelVersion', () =>
+    getDefaultModelVersion({
+      modelId: id,
+      modelVersionId,
+      userId: session?.user?.id,
+      isModerator: session?.user?.isModerator,
+    }).catch(nullIfNotFound(ctx.res))
+  );
+  const modelVersionIdParsed = modelVersionId ?? version?.id;
+
+  if (!modelVersionIdParsed && !session?.user?.isModerator) {
+    return { notFound: true as const };
+  }
+
+  if (version?.model?.availability === Availability.Private) {
+    // We'll do a explicit check if we know it's a private model
+    if (!session?.user) {
+      return {
+        notFound: true as const,
+      };
+    }
+
+    const user = session.user;
+    const [access] = await withSsrServiceSpan('hasEntityAccess', () =>
+      hasEntityAccess({
+        entityIds: [version?.model.id],
+        entityType: 'Model',
+        userId: user.id,
+        isModerator: user.isModerator,
+      })
+    );
+
+    if (!access.hasAccess) {
+      return {
+        notFound: true as const,
+      };
+    }
+  }
+
+  if (version?.availability === Availability.Private) {
+    // We'll do a explicit check if we know it's a private model
+    if (!session?.user) {
+      return {
+        notFound: true as const,
+      };
+    }
+
+    const user = session.user;
+    const [access] = await withSsrServiceSpan('hasEntityAccess', () =>
+      hasEntityAccess({
+        entityIds: [version.id],
+        entityType: 'ModelVersion',
+        userId: user.id,
+        isModerator: user.isModerator,
+      })
+    );
+
+    if (!access.hasAccess) {
+      return {
+        notFound: true as const,
+      };
+    }
+  }
+
+  const isTraining = !!version?.trainingStatus;
+  const draft = version?.status === 'Draft';
+  const isOwner = version?.model.userId === session?.user?.id;
+  // TODO: Commenting cause @ally found it's ideal to be able to enter a models' page even if it's unpublished.
+  // if (isTraining && isOwner) {
+  //   // Start checking whether to redirect:
+  //   if (draft) {
+  //     return {
+  //       redirect: {
+  //         destination: `/models/${version.model.id}/model-versions/${version.id}/wizard?step=1`,
+  //         permanent: false,
+  //       },
+  //     };
+  //   }
+  // }
+
+  let gating: { contentNsfwLevel: number; nsfw?: boolean } | undefined;
+  let suppressAds = false;
+  // `deferredSsr` (the `ssrSignedInSkipPrefetch` trial): the content renders as a loading shell
+  // on the server and on the hydrating render, and fills in once the client has mounted.
+  const pageResult = (deferredSsr: boolean) => ({
+    props: { id, initialMobile: isMobileUserAgent(ctx.req.headers['user-agent']), deferredSsr },
+    gating,
+    suppressAds,
+  });
+
+  if (ssg) {
+    // Fetch the model first so we can short-circuit on slug mismatch before
+    // doing any other prefetch work. Stale links from search results /
+    // bookmarks land here often; bailing early saves ~5 DB roundtrips.
+    const fetched = await ssg.model.getById
+      .fetch({ id, excludeTrainingData: true })
+      .catch((error) => (isNotFoundError(error) ? NOT_FOUND : null));
+    // `getById` is viewer-scoped, so this is a 404 for exactly the viewers it refuses; any
+    // other failure still renders and lets the client retry.
+    if (fetched === NOT_FOUND) return { notFound: true as const };
+    const model = fetched;
+
+    if (model) {
+      gating = {
+        contentNsfwLevel: model.nsfwLevel,
+        // A complete .com face is what civitai.com shows; it is not the mature listing.
+        nsfw: model.nsfw && !model.hasSfwFace,
+      };
+      suppressAds = model.status !== ModelStatus.Published;
+    }
+
+    // Redirect to canonical slug URL if slug is missing or incorrect
+    if (model) {
+      const correctSlug = slugit(model.name);
+      const currentSlug = params.slug?.join('/');
+      if (correctSlug && currentSlug !== correctSlug) {
+        const queryString = buildPassthroughQuery(ctx.query);
+        // 308 only for bare-id → slug canonical mapping with no query string.
+        // Some browsers cache 308 by path alone and drop the query on
+        // subsequent hits, which strands deep-link params (highlight=,
+        // commentParentType=, etc.). 307 anywhere a query is involved or the
+        // slug differs — request-specific, should not be cached.
+        const permanent = !currentSlug && !queryString;
+        return {
+          redirect: {
+            destination: `/models/${id}/${correctSlug}${queryString}`,
+            permanent,
+          },
+        };
+      }
+    }
+
+    // Every 404, access and redirect decision above is made in both arms of the trial. `skip`
+    // keeps `model.getById` — those decisions, the ad gating and the page's `<head>` read it,
+    // and its dehydrated copy saves the client a refetch — and `hiddenPreferences.getHidden`,
+    // whose blocked-users list the page reads to render NotFound for a creator the viewer
+    // blocked, so that page is decided on the server in both arms rather than flashing the
+    // blocked creator's model after mount. Everything else renders as a loading shell that the
+    // client fills with its own queries after hydration.
+    if (
+      pageData ||
+      resolveSsrPrefetchCohort({ ctx, session, features, route: MODEL_PAGE_ROUTE }) === 'skip'
+    ) {
+      await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
+      return pageResult(true);
+    }
+
+    // No redirect — fire the remaining prefetches in parallel. They have no
+    // mutual dependencies, so SSR latency drops from sum(latencies) to
+    // max(latency).
+    await Promise.all(
+      [
+        prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
+        modelVersionIdParsed
+          ? ssg.common.getEntityAccess.prefetch(
+              modelVersionAccessInput(modelVersionIdParsed as number)
+            )
+          : null,
+        ssg.model.getCollectionShowcase.prefetch({ id }),
+        // Creator-card CLS fix: SSR-prefetch user.getCreator (the SmartCreatorCard
+        // query, keyed by `{ id }`) so it hydrates with the real creator — stats,
+        // rank, links, badges — instead of rendering the zeroed fallback and
+        // growing once the client fetch lands. Simple key, no middleware to
+        // mismatch; fail-soft on miss.
+        // Kept under `modelPageDeferBelowFold` too: there the card renders client-side only
+        // (see ModelVersionDetails), and this prefetch lets it mount from the dehydrated
+        // cache with the real creator, so the page shifts once (placeholder → card) rather
+        // than twice (placeholder → zeroed fallback → card).
+        // Node's resolver, or the same query answered by feed-go behind
+        // `feed-go-ssr-prefetch-user-creator` (default off: exactly `prefetch`).
+        model?.user?.id
+          ? prefetchUserCreatorForSsr({
+              ssg,
+              req: ctx.req,
+              session,
+              input: { id: model.user.id },
+            }).catch(() => null)
+          : null,
+        session ? ssg.user.getEngagedModelVersions.prefetch({ id }) : null,
+        session ? ssg.resourceReview.getUserResourceReview.prefetch({ modelId: id }) : null,
+        // App Blocks CLS fix: SSR-prefetch the slot's listForModel query so
+        // the client `useBlockSlot` useQuery hydrates with isLoading already
+        // false on first render — the slot reserves the right height from
+        // real data instead of flashing 0px → full frame (layout shift).
+        // The input MUST match useBlockSlot's exactly (slotId, modelId,
+        // modelType, modelNsfwLevel) or the React Query cache keys won't
+        // line up and hydration won't apply. Cheap: the blocks router gates
+        // on the model-slot flags (`canMountModelSlot`) and returns [] when dark, and listForModel
+        // itself is the 60s-cached, indexed path. Fail-soft — a prefetch
+        // miss just falls back to the (now reserved-height) loading path.
+        model
+          ? ssg.blocks.listForModel
+              .prefetch({
+                slotId: 'model.sidebar_top',
+                modelId: id,
+                modelType: model.type,
+                modelNsfwLevel: model.nsfwLevel ?? undefined,
+              })
+              .catch(() => null)
+          : null,
+        // Carousel CLS fix: SSR-prefetch the images query the ModelCarousel runs
+        // client-side, so it hydrates with isLoading already false — the carousel
+        // reserves the right height from real image dimensions instead of a fixed
+        // 600px placeholder that rarely matches (layout shift). The input MUST
+        // match useQueryImages exactly — browsingLevel and the addon-derived
+        // excludedTagIds/disablePoi/disableMinor all key the query — or the React
+        // Query key won't line up and the client refetches. Fail-soft on any miss.
+        // A taken-down model's images are withheld; its owner's carousel fetches them client-side.
+        model && modelVersionIdParsed && !isModelWithheld(model)
+          ? (async () => {
+              // Mirror ModelCarousel: a minor model forces its carousel to SFW for
+              // non-moderators, so SSR must resolve at that same forced level. Using
+              // the viewer's own level here would key on a different disableMinor
+              // (and browsingLevel) than the client, orphaning the prefetch on
+              // exactly the models this matters for.
+              const forceMinorLevel = !!model.minor && !session?.user?.isModerator;
+              const browsingLevel = forceMinorLevel
+                ? forcedMinorModelBrowsingLevel(!!session?.user)
+                : getServerBrowsingLevel({
+                    canViewNsfw: features?.canViewNsfw ?? false,
+                    user: session?.user,
+                  });
+              const filters = await withSsrServiceSpan('getServerImageQueryFilters', () =>
+                getServerImageQueryFilters(browsingLevel, {
+                  isModerator: session?.user?.isModerator,
+                })
+              );
+              if (!filters) return null;
+              // Node's resolver, or the same query answered by feed-go behind
+              // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
+              return prefetchImageInfiniteForSsr({
+                ssg,
+                req: ctx.req,
+                session,
+                input: {
+                  modelVersionId: modelVersionIdParsed as number,
+                  prioritizedUserIds: [model.user.id],
+                  period: 'AllTime',
+                  sort: ImageSort.MostReactions,
+                  limit: CAROUSEL_LIMIT,
+                  pending: true,
+                  include: [],
+                  withMeta: false,
+                  ...filters,
+                },
+              }).catch(() => null);
+            })()
+          : null,
+      ].filter(Boolean)
+    );
+  }
+
+  return pageResult(false);
+}

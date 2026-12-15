@@ -11,8 +11,8 @@ import { ModEndpoint } from '~/server/utils/endpoint-helpers';
  * Submits Training Data zips to their virus scan, one page per call. GET counts and submits
  * nothing; POST submits the page. Pass the returned `nextAfterId` for the next one.
  *
- *   ?limit=&afterId=              the zips still Pending
- *   ?givenUp=1&limit=&afterId=    the zips the self-heal gave up on, put back to Pending first
+ *   ?limit=&afterId=              the zips still Pending; an unreadable one is given up on
+ *   ?givenUp=1&limit=&afterId=    the zips given up on (self-heal or above), put back to Pending first
  *   ?reverify=1&limit=&afterId=[&from=&to=]
  *                                 Success zips whose stored scan did not read all of them, and any
  *                                 Success written between `from` and `to`, put back to Pending first

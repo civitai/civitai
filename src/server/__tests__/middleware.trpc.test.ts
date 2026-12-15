@@ -378,6 +378,29 @@ describe("rateLimit — an owner's own-image minor flags", () => {
   });
 });
 
+// `appListings.reportListing` takes both the store's report by listing id and the app chrome's
+// report by target, so this one limit covers both (the router wiring is pinned in
+// `app-listings.router.report-authz.test.ts`). The limit is the literal 20 per rolling hour, not
+// read back from the registry, so a change to the entry's number fails here.
+describe('rateLimit — app listing reports', () => {
+  const attempts = (n: number) =>
+    Array.from({ length: n }, (_, i) => Date.now() - 60_000 * (i + 1));
+  const report = (prior: number) => {
+    rateLimit(usageLimits('apps.listing-reports'));
+    mockHGet.mockResolvedValue(attempts(prior));
+    const next = vi.fn(async () => ({ ok: true }));
+    const ctx = { ...baseCtx, user: { id: 42, isModerator: false } };
+    return capturedHandler.handler!({ ...baseArg, ctx, path: 'appListings.reportListing', next });
+  };
+
+  it('admits the 20th report in an hour and refuses the 21st', async () => {
+    await expect(report(19)).resolves.toEqual({ ok: true });
+    const refused = await report(20).catch((e: unknown) => e);
+    expect((refused as TRPCError).code).toBe('TOO_MANY_REQUESTS');
+    expect((refused as TRPCError).message).toBe('Too many reports — slow down.');
+  });
+});
+
 // A built procedure's middlewares carry no identity to find a limit by, so the wiring is read from
 // the router source.
 describe('the owner minor procedures are rate limited', () => {

@@ -118,6 +118,7 @@ async function saveWithout() {
     content: body(KEPT_URL),
     userId: OWNER,
     ownerId: OWNER,
+    addedUrls: new Set(),
   });
   await h.prisma.$transaction((tx) => recomputeArticleIngestionInTx(tx, ARTICLE));
   const { rows } = await h.pg.query<{ ingestion: string }>(
@@ -160,6 +161,7 @@ describe('linkArticleContentImages: one body url with two of the owner’s rows'
       content: body(KEPT_URL),
       userId: OWNER,
       ownerId: OWNER,
+      addedUrls: new Set(),
     });
 
     expect(await connected()).toEqual([KEPT, HELD]);

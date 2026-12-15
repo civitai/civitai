@@ -35,11 +35,9 @@ import { trpcQuery } from './preview-trpc';
  *  - model.getAll  publicProcedure, input getAllModelsSchema (minus `page`)
  *                  (server/routers/model.router.ts). Every field is optional, so
  *                  `{ limit }` is a valid input. `browsingLevel` has no schema
- *                  default: when it is omitted, the model.getAll handler
- *                  (`resolveRequestBrowsingLevels`, server/utils/browsing-level.ts)
- *                  fills in the signed-in viewer's own level, or the domain cap.
- *                  getModelsInfiniteHandler returns { items, nextCursor }
- *                  (server/controllers/model.controller.ts); each item carries a numeric `id`.
+ *                  default. The Node implementation is deleted: the procedure forwards
+ *                  to the Go feed service (feed-go-forwarder.ts), which answers
+ *                  { items, nextCursor }; each item carries a numeric `id`.
  *
  * Tolerant on COUNT, strict on STRUCTURE: the prod-clone dev DB has real content
  * but we never assume specific models/titles. We assert ">= 1 item with a numeric

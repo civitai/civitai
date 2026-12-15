@@ -93,8 +93,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/knights-v1-final-settle'),
   'temp/merge-moss-image-base': () =>
     import('~/server/api-routes/admin/temp/merge-moss-image-base'),
-  'temp/migrate-article-images': () =>
-    import('~/server/api-routes/admin/temp/migrate-article-images'),
+  'temp/migrate-model-description-images': () =>
+    import('~/server/api-routes/admin/temp/migrate-model-description-images'),
   'temp/minor-hash-sweep': () => import('~/server/api-routes/admin/temp/minor-hash-sweep'),
   'temp/model-image-count': () => import('~/server/api-routes/admin/temp/model-image-count'),
   'temp/model-nsfw-lock-backfill': () =>
@@ -109,6 +109,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/queue-held-showcase-models-reindex'),
   'temp/queue-legacy-cover-collections-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-legacy-cover-collections-reindex'),
+  'temp/queue-license-restricted-models-reindex': () =>
+    import('~/server/api-routes/admin/temp/queue-license-restricted-models-reindex'),
   'temp/queue-paid-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-paid-models-reindex'),
   'temp/queue-sampling-mode-models-reindex': () =>

@@ -50,7 +50,6 @@ import {
 
 const APPROVED = 'approved';
 
-/** Per app, across its users: not a per-user limit, so it stays a code constant. */
 export const POST_INTENT_APP_STAGE_LIMIT = { max: 2000, windowSeconds: 60 * 60 };
 const STAGE_LOCK_SECONDS = 30 * 60;
 const SWEEP_BUDGET_MS = 4 * 60 * 1000;

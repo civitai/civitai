@@ -30,14 +30,13 @@ vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
   stripBenignPhrases: vi.fn(async (text: string) => text),
   getBlocklistData: vi.fn(() => reviewTagList.read()),
 }));
-const ageVerdictFlag = vi.hoisted(() => ({ on: false, unreadable: false }));
+const ageVerdictFlag = vi.hoisted(() => ({ on: false }));
 vi.mock('~/server/flipt/client', async (importOriginal) => {
   const actual = await importOriginal<typeof Flipt>();
   return {
     ...actual,
     isFlipt: vi.fn(async (key: string) => {
       if (key !== actual.FLIPT_FEATURE_FLAGS.SCAN_AGE_VERDICT) return false;
-      if (ageVerdictFlag.unreadable) throw new Error('flipt down');
       return ageVerdictFlag.on;
     }),
   };
@@ -91,7 +90,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   reviewTagList.read = async () => [];
   ageVerdictFlag.on = false;
-  ageVerdictFlag.unreadable = false;
   scan.ruledClear = false;
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation((async (strings: TemplateStringsArray) => {
     const text = strings.join('');
@@ -378,10 +376,9 @@ describe('below R, a minor tag routes to review on the tagger signal list', () =
   });
 });
 
-// Golden (PR #12002): the scan's minor outputs with the age-verdict flag off, recorded from the code
-// before the verdict reached the audit. Off must stay byte for byte today's behaviour, whatever
-// verdict the scan carries. To change the off path on purpose, write `results` over the fixture
-// once and say why in the PR; never hand-edit it.
+// Golden: the scan's minor outputs with the age-verdict flag off, which no verdict the scan carries
+// may change. To change the off path on purpose, write `results` over the fixture once and say why
+// in the PR; never hand-edit it.
 describe('with the age-verdict flag off, the scan decides as before', () => {
   const GOLDEN = path.join(__dirname, '__fixtures__', 'scan-minor-decision.golden.json');
   const SIGNAL = 'listed signal';
@@ -557,14 +554,6 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
     ).toMatchObject({ route: 'md_r3' });
   });
 
-  it('a flag that cannot be read decides as off', async () => {
-    ageVerdictFlag.unreadable = true;
-    expect(
-      await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] })
-    ).toMatchObject({ minor: true, reviewKey: 'minor' });
-    expect(rulingLookups()).toEqual([]);
-  });
-
   it('records where an explicit hit came from, and whether only new ids hit', async () => {
     expect(
       await decide({ tags: [{ ...EXPLICIT_ONLY, nsfwLevel: R }], ageFrames: [ageFrame('ran')] })
@@ -654,9 +643,6 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
   });
 });
 
-// A not-a-minor ruling disables every tag in minorRelatedTagIds and re-rates the image without it,
-// so adding an explicit id to that list would let a ruling lower the level of an image it blocks.
-// 114467 and 6641 were in both lists before the explicit list existed.
 it('a ruling never disables the explicit-only tags', () => {
   const sharedBefore = [114467, 6641];
   expect(

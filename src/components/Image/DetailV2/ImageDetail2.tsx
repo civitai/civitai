@@ -50,7 +50,13 @@ import {
 } from '~/components/Storyline/storyline-mode.utils';
 import { useRouter } from 'next/router';
 import clsx from 'clsx';
-import { STICKER_REVEAL_PARAM, stickerRevealRequested } from '~/components/Placement/queue-routes';
+import {
+  STICKER_HIGHLIGHT_PARAM,
+  STICKER_REVEAL_PARAM,
+  stickerHighlightRequested,
+  stickerRevealRequested,
+} from '~/components/Placement/queue-routes';
+import { useStickerHighlight } from '~/store/sticker-highlight.store';
 import { useStickerRevealParam } from '~/store/sticker-reveal.store';
 import { env } from '~/env/client';
 import { AdhesiveAd, ImageDetailFooterAd, useBottomAdHidden } from '~/components/Ads/AdhesiveAd';
@@ -317,7 +323,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   // does not diff). If a routed-dialog writer ever appears, that is the cost to
   // solve, and the answer is a second non-persisted store rather than a guard
   // inside the effect.
-  useStickerRevealParam(stickerRevealRequested(useRouter().query[STICKER_REVEAL_PARAM]));
+  const { query: routerQuery } = useRouter();
+  useStickerRevealParam(stickerRevealRequested(routerQuery[STICKER_REVEAL_PARAM]));
+  useStickerHighlight(stickerHighlightRequested(routerQuery[STICKER_HIGHLIGHT_PARAM]));
 
   const videoRef = useRef<EdgeVideoRef | null>(null);
   const adContainerRef = useRef<HTMLDivElement | null>(null);
@@ -575,8 +583,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
       {!text && !withStoryline && narrowStage && takesHats(image) && (
         <HatTurfDetailControls imageId={image.id} large />
       )}
-      {/* Off the reaction row on a phone: beside the reactions it squeezed their counts. */}
-      {!text && !withStoryline && narrowStage && (
+      {/* Off the reaction row on a phone: beside the reactions it squeezed their counts. Not on a
+          song: a sticker can't be placed on one yet. */}
+      {!text && !withStoryline && narrowStage && !isSong && (
         <ReactionSettingsProvider settings={{ buttonStyling: pillStyling(36) }}>
           <StickerPlacementBar imageId={image.id} imageNsfwLevel={image.nsfwLevel} />
         </ReactionSettingsProvider>
@@ -897,11 +906,12 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           >
                             <ImageDetailReactions image={image} />
                             {/* On a phone it is in the bottom bar. */}
-                            {!narrowStage && (
+                            {!narrowStage && !isSong && (
                               <StickerPlacementBar
                                 imageId={image.id}
                                 imageNsfwLevel={image.nsfwLevel}
                                 className="ml-2"
+                                historyDocked
                               />
                             )}
                             {!narrowStage && takesHats(image) && (

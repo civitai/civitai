@@ -18,6 +18,7 @@ const act = (React as unknown as { act: typeof actType }).act;
 const { state } = vi.hoisted(() => ({
   state: {
     boxes: [] as unknown[],
+    held: [] as unknown[],
     flags: { mysteryBox: true } as Record<string, boolean> | null,
     user: null as { id: number } | null,
   },
@@ -31,6 +32,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
         data: opts?.enabled === false ? undefined : state.boxes,
       }),
     },
+    'mysteryBox.getForEvent': { useQuery: () => ({ data: state.held }) },
     'event.getHatCatalog': {
       useQuery: () => ({
         data: [{ design: 'party', name: 'Party Hat', hats: [{ url: 'p.png', team: 'Blue' }] }],
@@ -41,6 +43,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useOptionalFeatureFlags: () => state.flags,
+  useFeatureFlags: () => state.flags,
 }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => state.user }));
 vi.mock('~/components/LoginRedirect/LoginRedirect', () => ({
@@ -60,6 +63,7 @@ vi.mock('~/components/Events/events.utils', async (importOriginal) => ({
   useTeamColor: () => () => '#339af0',
 }));
 
+import { EventShop } from '~/components/Events/ScoredEvent/EventShop';
 import { HatCatalogPreview } from '~/components/Events/ScoredEvent/HatCatalogPreview';
 import type { MysteryBoxCatalogView } from '../mystery-box.utils';
 
@@ -108,6 +112,7 @@ const byTestId = (id: string) => container.querySelector(`[data-testid="${id}"]`
 
 beforeEach(() => {
   state.boxes = [box()];
+  state.held = [];
   state.flags = { mysteryBox: true };
   state.user = null;
   container = document.createElement('div');
@@ -118,6 +123,50 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+});
+
+// A `/events/<slug>#shop` link lands on the shop, which mounts only after the page's access check.
+describe('the event shop anchor', () => {
+  const scrolledTo: string[] = [];
+  const renderShop = () =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          MantineProvider,
+          null,
+          React.createElement(EventShop, {
+            event: 'treefarm2026',
+            id: 'shop',
+            color: 'red',
+            subtitle: () => '',
+          })
+        )
+      )
+    );
+
+  beforeEach(() => {
+    scrolledTo.length = 0;
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      scrolledTo.push(this.id);
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('scrolls to the shop when the URL names it', async () => {
+    window.history.replaceState(null, '', '/events/treefarm2026#shop');
+    await renderShop();
+    expect(container.querySelector('section')?.id).toBe('shop');
+    expect(scrolledTo).toEqual(['shop']);
+  });
+
+  it('leaves the scroll alone for any other hash', async () => {
+    window.history.replaceState(null, '', '/events/treefarm2026#shipped-trees');
+    await renderShop();
+    expect(scrolledTo).toEqual([]);
+  });
 });
 
 describe('the mystery box in the hat catalog', () => {
@@ -183,5 +232,45 @@ describe('the mystery box in the hat catalog', () => {
     state.flags = { mysteryBox: false };
     await render();
     expect(byTestId('mystery-box-catalog-card')).toBeNull();
+  });
+});
+
+describe('the event shop heading', () => {
+  const renderShop = () =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          MantineProvider,
+          null,
+          React.createElement(EventShop, {
+            event: 'birthday2026',
+            color: 'red',
+            subtitle: (boxListed: boolean) => (boxListed ? 'with box' : 'no box'),
+          })
+        )
+      )
+    );
+
+  // The server lists no box in a blocked country, behind the event gate, or off-status, while the
+  // viewer's own setting still says boxes are shown: the heading must not promise one then.
+  it('mentions the box only when the server listed one', async () => {
+    state.boxes = [];
+    await renderShop();
+    expect(container.textContent).toContain('no box');
+
+    state.boxes = [box()];
+    await renderShop();
+    expect(byTestId('mystery-box-catalog-card')).not.toBeNull();
+    expect(container.textContent).toContain('with box');
+  });
+
+  it('still mentions a box the viewer holds when none is on sale to them', async () => {
+    state.boxes = [];
+    state.held = [
+      { ...box(), version: 1, team: 'Blue', listing: null, packListing: null, heldBoxItemIds: [5] },
+    ];
+    await renderShop();
+    expect(byTestId('mystery-box-catalog-card')).toBeNull();
+    expect(container.textContent).toContain('with box');
   });
 });

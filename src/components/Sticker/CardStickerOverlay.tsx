@@ -86,8 +86,11 @@ export function CardStickerOverlay({
   imageId,
   artworkWidth = CARD_ARTWORK_WIDTH,
   revealStickers,
+  liftOnLayer,
 }: {
   imageId: number;
+  /** See `StickerPlacementOverlay`'s prop of the same name. */
+  liftOnLayer?: boolean;
   /**
    * Draw the placements whatever the viewer's site-wide reveal preference says.
    *
@@ -265,6 +268,7 @@ export function CardStickerOverlay({
             artworkWidth={requestWidth}
             treatment={batch.treatment}
             surface="card"
+            liftOnLayer={liftOnLayer}
           />
         </div>
       )}

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 )
@@ -41,6 +42,19 @@ const SSRHiddenPrefsShapeHeader = "x-feed-go-ssr-hidden-prefs-shape"
 // request body's headers itself; it is never forwarded from the page request.
 const SSRViewerHeader = "x-feed-go-ssr-viewer"
 
+// ssrViewerMismatch is the reason hand-back when r's page viewer (SSRViewerHeader) is not user, the
+// viewer resolved here (nil: `anon`), else nil: an SSR serve answer is that viewer's.
+func ssrViewerMismatch(r *http.Request, user *auth.SessionUser, reason string) error {
+	want := "anon"
+	if user != nil {
+		want = strconv.Itoa(user.ID)
+	}
+	if got := r.Header.Get(SSRViewerHeader); got != want {
+		return fallback.Newf(reason, "page %q, resolved %q", got, want)
+	}
+	return nil
+}
+
 // errHiddenPrefsSSROff is the `hidden-prefs-ssr-off` hand-back: the SSR serve endpoint with
 // FEED_GO_HIDDEN_PREFS_SERVE_SSR off.
 var errHiddenPrefsSSROff = fallback.New("hidden-prefs-ssr-off")
@@ -56,8 +70,8 @@ func (s *Server) SSRServeHiddenPrefsHandler(w http.ResponseWriter, r *http.Reque
 
 // ssrComputeHiddenPrefs answers a page's `hiddenPreferences.getHidden` prefetch: the shadow-shaped body
 // rebuilt into the tRPC request, computed by computeHiddenPrefs in a serve slot under the request
-// budget. Off (HiddenPrefsServeSSR), the `hidden-prefs-ssr-off` hand-back before anything is read or a
-// slot taken.
+// budget. Off (HiddenPrefsServeSSR), the `hidden-prefs-ssr-off` hand-back once the body is parsed,
+// before the request is rebuilt, any store is read or a slot taken.
 func (s *Server) ssrComputeHiddenPrefs(ctx context.Context, req ShadowRequest) (*computed, error) {
 	if !s.HiddenPrefsServeSSR {
 		return nil, errHiddenPrefsSSROff
@@ -110,12 +124,8 @@ func (s *Server) computeHiddenPrefs(ctx context.Context, r *http.Request) (*comp
 	default:
 		userID = user.ID
 	}
-	want := "anon"
-	if user != nil {
-		want = strconv.Itoa(user.ID)
-	}
-	if got := r.Header.Get(SSRViewerHeader); got != want {
-		return nil, fallback.Newf(ReasonHiddenPrefsViewer, "page %q, resolved %q", got, want)
+	if err := ssrViewerMismatch(r, user, ReasonHiddenPrefsViewer); err != nil {
+		return nil, err
 	}
 	var compact bool
 	switch r.Header.Get(SSRHiddenPrefsShapeHeader) {

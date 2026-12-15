@@ -68,10 +68,10 @@ export async function getContentLinkHold(
 
 /**
  * Sorts `urls` (content urls with no `Image` row) by what their keys' issue records say: issued to
- * someone other than `ownerId` and `editorId` is refused; unresolved while either issue store could
- * not be read is deferred; with no record at all, once unrecorded keys are refused on save, it is
- * `unrecorded`: no row and no hold, so readers never see it, unless it was refused before. The rest
- * may be linked.
+ * someone other than `ownerId` and `editorId` is refused; otherwise unresolved while either issue
+ * store could not be read is deferred. Once unrecorded keys are refused on save, a url with no record
+ * that was refused before stays refused, even through an unreadable store; one never refused is
+ * `unrecorded` (no row and no hold) when both stores were read. The rest may be linked.
  */
 export async function classifyUnlinkedContentUrls({
   urls,
@@ -159,7 +159,28 @@ export async function probeContentUploads(
   return { absent, present };
 }
 
-/** The hold to store after linking found `refused` and `deferred`, carrying over what still applies. */
+/**
+ * Whom a new hold settles against: the saver only when every url it holds is one their save added,
+ * else the owner. A url already stored must not settle against whoever happened to save next.
+ */
+export function newHoldEditorId({
+  held,
+  addedUrls,
+  userId,
+  ownerId,
+}: {
+  held: string[];
+  addedUrls: ReadonlySet<string>;
+  userId: number;
+  ownerId: number;
+}) {
+  return held.length && held.every((url) => addedUrls.has(url)) ? userId : ownerId;
+}
+
+/**
+ * The hold to store after linking found `refused` and `deferred`, carrying over what still applies.
+ * It settles against the editor whose save first held the article, whoever saves after.
+ */
 export function nextContentLinkHold(
   previous: ContentLinkHold | null,
   { refused, deferred, editorId }: { refused: string[]; deferred: string[]; editorId: number },
@@ -170,7 +191,7 @@ export function nextContentLinkHold(
   return {
     deferred,
     refused,
-    editorId,
+    editorId: previous?.editorId ?? editorId,
     deferredSince: deferred.length ? (stillDeferred && previous?.deferredSince) || now : null,
     reportedAt: (stillDeferred && previous?.reportedAt) || null,
   };
@@ -223,37 +244,4 @@ export async function writeContentLinkHold(
           AND md5(COALESCE(a.content, '')) = md5(${content})
       `;
   return written > 0;
-}
-
-/**
- * Adds `urls` to the article's deferred urls, keeping what its hold already holds and whom it
- * settles against; `editorId` only when it has none.
- */
-export async function deferContentUrls({
-  articleId,
-  content,
-  urls,
-  editorId,
-  now,
-}: {
-  articleId: number;
-  content: string;
-  urls: string[];
-  editorId: number;
-  now: Date;
-}) {
-  const previous = await getContentLinkHold(dbWrite, articleId);
-  return writeContentLinkHold(dbWrite, {
-    articleId,
-    content,
-    hold: nextContentLinkHold(
-      previous,
-      {
-        refused: previous?.refused ?? [],
-        deferred: [...new Set([...(previous?.deferred ?? []), ...urls])],
-        editorId: previous?.editorId ?? editorId,
-      },
-      now
-    ),
-  });
 }

@@ -37,9 +37,7 @@ const etagAtFinally: boolean[] = [];
 
 const shadow = createFeedGoShadow({
   config: {
-    v1ImagesUrl: undefined,
     infiniteUrl: undefined,
-    modelGetAllUrl: undefined,
     modelAssociatedUrl: undefined,
     v1ModelsUrl: COMPARE_URL,
     rate: 1,
@@ -47,7 +45,6 @@ const shadow = createFeedGoShadow({
     maxInFlight: 4,
     maxPerSecond: 1000,
     probeInfiniteUrl: undefined,
-    probeModelGetAllUrl: undefined,
     probeRate: 0,
   },
   enabledV1Models: () => true,

@@ -1,4 +1,3 @@
-import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/logging.mock';
 import '~/__tests__/mocks/env.mock';
@@ -128,7 +127,7 @@ describe('getModelVersionHandler linked components', () => {
 });
 
 describe('getModelVersionHandler linked component names', () => {
-  // The names stored when the component was linked; the linked model is mature, with no .com cover.
+  // The names stored when the component was linked; the linked model is mature, with a .com face.
   const linkedTo = (user: object | undefined, host: string) => {
     getVersionByIdWithGenerationChildren.mockResolvedValue({
       id: 10,
@@ -170,9 +169,9 @@ describe('getModelVersionHandler linked component names', () => {
         name: 'Red other model',
         type: 'VAE',
         nsfw: true,
-        nsfwLevel: 28,
-        sfwName: null,
-        sfwCoverImageId: null,
+        nsfwLevel: 29,
+        sfwName: 'Com other model',
+        sfwCoverImageId: 5,
         meta: null,
       },
     ] as never);
@@ -188,9 +187,7 @@ describe('getModelVersionHandler linked component names', () => {
     expect(version.linkedComponents).toEqual([
       expect.objectContaining({
         modelId: 900,
-        modelName: NEUTRAL_MODEL_NAME,
-        versionName: 'V1',
-        fileName: 'VAE.safetensors',
+        modelName: 'Com other model',
       }),
     ]);
   });

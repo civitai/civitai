@@ -570,6 +570,9 @@ describe('the advisory locks have exactly one call site', () => {
    * which files it was happy with.
    */
   const ADVISORY_LOCK = /pg_advisory/;
+  // content-images takes one per content image url (classed two-arg form, 71003), all in sorted
+  // order inside the linking transaction before its Image lookup: Image.url is not unique, so this is
+  // what stops a save and a backfill making two rows for one url.
   // creator-announcement takes one to serialise a creator's announcement-allowance spend:
   // the cap is a count-then-insert, so without it two concurrent saves both see the same
   // free slot. Classed two-arg form (0x414e0001), so it cannot collide with the bare
@@ -604,7 +607,8 @@ describe('the advisory locks have exactly one call site', () => {
   // creator-cash-withdrawal-…, bounty-k-…; or of a key naming a charge's legs together:
   // crucible-create-k-…) around the record of a charge and any refund after a failed record;
   // the Buzz charge itself runs outside. Taken first in its transaction; the only other advisory
-  // lock ever taken under it is the creator lock above, so there is no cycle. Row locks taken under
+  // locks ever taken under it are the creator lock above and the Tree Farm private-plant lock
+  // (0x74ee0012), neither of whose holders then takes a charge-key lock, so there is no cycle. Row locks taken under
   // it (the appealed Image, the entered Crucible, a new crucible's own unpaid row, a new bounty's
   // rows and the Tag rows it connects or creates) cannot close one either: only a charge-key
   // transaction waits on this lock, and it takes it before any row. A keyed cash withdrawal only
@@ -631,9 +635,15 @@ describe('the advisory locks have exactly one call site', () => {
   // app-hibernation/hibernation.repo takes one per user (0x48424e54) as the first statement of its
   // commit transaction, around the record, usage and User FOR SHARE reads, the decision and the upsert.
   // The only advisory lock in its transaction, never nested inside another lock.
+  // collection-submission-limit hashes a namespaced collection/user key around the active-entry
+  // count and membership write. Multiple collection locks are acquired by ascending collection id;
+  // there are no other advisory locks in those transactions.
   // storyline takes one per (user, spark image) (0x53544c31, hashtext of both) as the first
   // statement of createStoryline's spark start, around the unwritten-storyline lookup and the reuse
   // or insert. The only advisory lock in its transaction.
+  // blocks/first-party-autoship takes one platform-wide (one-arg bigint key) as the first statement
+  // of the auto-approve claim, around the hourly count and the claim row insert. The only advisory
+  // lock in its transaction.
   // blocks/publish-request-holds takes one per app (0x41525648, hashtext of the slug) around hold
   // placement and each approve's hold check. Hold placement takes no other lock; an off-site approve
   // takes it after its own listing row lock, which no holder of it takes; lock_timeout is 5 s.
@@ -647,15 +657,21 @@ describe('the advisory locks have exactly one call site', () => {
   const ALLOWED = [
     // Tree Farm: its own lock classes (0x74ee0010/11), each taken first in its transaction.
     'events/tree-farm/line.service.ts',
+    // Tree Farm private plant (0x74ee0012, per sponsor): first in a free plant's transaction; in a paid
+    // plant, taken under buzz-charge-lock's key lock. No holder of it then takes that key lock.
+    'events/tree-farm/private-tree.service.ts',
     'events/tree-farm/tree-farm.service.ts',
     'metrics/model-image-count.ts',
     'services/access-token.service.ts',
     'services/app-hibernation/hibernation.repo.ts',
     'services/apps/storage-migration-run.service.ts',
     'services/article.service.ts',
+    'services/blocks/first-party-autoship.service.ts',
     'services/blocks/publish-request-holds.service.ts',
     'services/blocks/review-autodeploy.service.ts',
     'services/buzz-charge-lock.ts',
+    'services/collection-submission-limit.ts',
+    'services/content-images.service.ts',
     'services/creator-announcement.service.ts',
     'services/creator-gallery-hidden-users.service.ts',
     'services/creator-mystery-pack.service.ts',
@@ -710,9 +726,12 @@ describe('the advisory locks have exactly one call site', () => {
   // and crucible-create-k-… (a keyed creation's setup fee and seed, recorded or refunded together).
   // creator-program: creator-cash-withdrawal-… (a keyed Creator Program cash withdrawal's row).
   // bounty: bounty-k-… (a keyed bounty's creation charge; the bounty's rows are written under it).
+  // private-tree: treeFarmPlant:… (a Tree Farm plant; under the lock it claims a tree with SKIP
+  // LOCKED, so it never waits on a row lock, and writes only that tree and its member row).
   // A call with or without type arguments: `recordKeyedCharge(` and `recordKeyedCharge<T>(`.
   const CHARGE_KEY_LOCK = /\b(withChargeKeyLock|recordKeyedCharge|refundUnlessRecorded)\s*[<(]/;
   const CHARGE_KEY_LOCK_CALLERS = [
+    'events/tree-farm/private-tree.service.ts',
     'services/bounty.service.ts',
     'services/buzz-charge-lock.ts',
     'services/creator-program.service.ts',

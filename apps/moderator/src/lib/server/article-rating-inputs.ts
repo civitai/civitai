@@ -1,10 +1,13 @@
 import type { Kysely, Transaction } from 'kysely';
 import { sql } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { keptHiddenSqlText } from '@civitai/db-queries/pending-deletes';
+import {
+  articleImageCountedText,
+  type ArticleImageRole,
+} from '@civitai/db-queries/article-nsfw-level';
 import { articleModerationFloorText, scanFloorText } from '@civitai/shared/rated-entity-sql';
 
-export type ArticleImageRole = 'body' | 'cover' | 'banner';
+export type { ArticleImageRole };
 
 export type ArticleRatingInputImage = {
   id: number;
@@ -36,7 +39,7 @@ export type ArticleRatingInputs = {
   setterTotal: number;
   /** Counted images below the derived level. */
   belowCount: number;
-  /** Images that count in no role yet: unscanned, failed, or hidden by a kept delete. */
+  /** Images that count in no role yet: unscanned, failed, hidden by a kept delete, or a Blocked body image. */
   uncountedCount: number;
 };
 
@@ -60,9 +63,8 @@ const articleImagesSql = (articleIds: number[]) => sql<{
 }>`
   SELECT x."articleId", i.id, x.role, i."nsfwLevel", i.url, i.type::text AS type,
     ${sql.raw(minorFlaggedSqlText('i'))} AS minor,
-    (CASE WHEN x.role = 'body' THEN i.ingestion::text = 'Scanned'
-      ELSE i.ingestion::text IN ('Scanned', 'Blocked') END
-      AND NOT ${sql.raw(keptHiddenSqlText('i'))}) AS counted
+    (CASE WHEN x.role = 'body' THEN ${sql.raw(articleImageCountedText('i', 'body'))}
+      ELSE ${sql.raw(articleImageCountedText('i', 'cover'))} END) AS counted
   FROM (
     SELECT a.id AS "articleId", a."coverId" AS "imageId", 'cover' AS role FROM "Article" a
       WHERE a.id IN (${sql.join(articleIds)}) AND a."coverId" IS NOT NULL

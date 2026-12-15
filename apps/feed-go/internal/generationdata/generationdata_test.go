@@ -147,7 +147,7 @@ func TestReadMetaOrderAndFolds(t *testing.T) {
 		if strings.Contains(c.want, `"Version"`) {
 			meta = strings.TrimSuffix(meta, "}") + `, "Version": "v"}`
 		}
-		m, err := readMeta(&fields{meta: []byte(meta)}, false)
+		m, err := readMeta(&fields{meta: []byte(meta)}, false, false)
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
 			continue
@@ -185,7 +185,7 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		`{"civitaiResources": [{"modelVersionId": 1}]}`: ReasonOnSite,
 		`{"civitaiResources": [{"modelVersionId": 1}], "Model": "urn:air:sdxl:checkpoint:1"}`: ReasonOnSite,
 	} {
-		_, err := readMeta(&fields{meta: []byte(meta)}, false)
+		_, err := readMeta(&fields{meta: []byte(meta)}, false, false)
 		if got := fallback.Reason(err); got != reason {
 			t.Errorf("%s: %q (%v), want %q", meta, got, err, reason)
 		}
@@ -195,7 +195,7 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		`{"civitaiResources": [{"modelVersionId": 1}], "Version": "v1"}`,
 		`{"civitaiResources": [{"modelVersionId": 1}], "Model": "sdxl"}`,
 	} {
-		if _, err := readMeta(&fields{meta: []byte(meta)}, false); err != nil {
+		if _, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil {
 			t.Errorf("%s: %v, want served", meta, err)
 		}
 	}
@@ -206,17 +206,17 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		{meta: []byte(`null`)},
 		{meta: []byte(`{"prompt": "p", "steps": "coerced"}`), hideMeta: true},
 	} {
-		m, err := readMeta(f, false)
+		m, err := readMeta(f, false, false)
 		if err != nil || m.set {
 			t.Errorf("%s (hidden %v): %+v, %v; want no meta", f.meta, f.hideMeta, m, err)
 		}
 	}
 	// Hidden, the source, comfy and external checks still hand back (Node reads the raw meta for them),
 	// comfy only with the comfy port off.
-	if _, err := readMeta(&fields{meta: []byte(`{"comfy": "{}"}`), hideMeta: true}, false); fallback.Reason(err) != ReasonComfy {
+	if _, err := readMeta(&fields{meta: []byte(`{"comfy": "{}"}`), hideMeta: true}, false, false); fallback.Reason(err) != ReasonComfy {
 		t.Errorf("hidden comfy, port off: %v", err)
 	}
-	if m, err := readMeta(&fields{meta: []byte(`{"comfy": null}`), hideMeta: true}, true); err != nil || m.set {
+	if m, err := readMeta(&fields{meta: []byte(`{"comfy": null}`), hideMeta: true}, true, false); err != nil || m.set {
 		t.Errorf("hidden comfy, port on: %+v, %v; want no meta (withheld whatever it holds)", m, err)
 	}
 }
@@ -225,7 +225,7 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 func TestReadMetaOnSiteSong(t *testing.T) {
 	for _, ecosystem := range []string{"Ace", "MiniMaxMusic3", "YuE2", "Sonilo", "SeedAudio"} {
 		meta := `{"seed": 1, "prompt": "a song", "workflow": "txt2music", "ecosystem": "` + ecosystem + `"}`
-		_, err := readMeta(&fields{meta: []byte(meta)}, false)
+		_, err := readMeta(&fields{meta: []byte(meta)}, false, false)
 		if got := fallback.Reason(err); got != ReasonOnSite {
 			t.Errorf("%s: %q (%v), want %q", meta, got, err, ReasonOnSite)
 		}
@@ -238,7 +238,7 @@ func TestReadMetaOnSiteSong(t *testing.T) {
 		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Version": "v1"}`,
 		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Model": "sdxl"}`,
 	} {
-		if _, err := readMeta(&fields{meta: []byte(meta)}, false); err != nil {
+		if _, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil {
 			t.Errorf("%s: %v, want served", meta, err)
 		}
 	}
@@ -263,7 +263,7 @@ func TestReadMetaComfy(t *testing.T) {
 		{"an empty object", `{"comfy": "{}"}`, `{"comfy":{}}`},
 		{"no prompt or workflow", `{"comfy": {"other": 1}}`, `{"comfy":{}}`},
 	} {
-		m, err := readMeta(&fields{meta: []byte(c.meta)}, true)
+		m, err := readMeta(&fields{meta: []byte(c.meta)}, true, false)
 		if err != nil || !m.set {
 			t.Errorf("%s: %+v, %v", c.name, m, err)
 			continue
@@ -285,13 +285,13 @@ func TestReadMetaComfy(t *testing.T) {
 		"nodes not a list":            `{"comfy": {"workflow": {"nodes": {}}}}`,
 		"a node not an object":        `{"comfy": {"workflow": {"nodes": [1]}}}`,
 	} {
-		_, err := readMeta(&fields{meta: []byte(meta)}, true)
+		_, err := readMeta(&fields{meta: []byte(meta)}, true, false)
 		if got := fallback.Reason(err); got != ReasonComfy {
 			t.Errorf("%s: %q (%v), want %q", name, got, err, ReasonComfy)
 		}
 	}
 	// Off, any comfy key hands back before the parse, as before the port.
-	if _, err := readMeta(&fields{meta: []byte(`{"comfy": {"prompt": {}}}`)}, false); fallback.Reason(err) != ReasonComfy {
+	if _, err := readMeta(&fields{meta: []byte(`{"comfy": {"prompt": {}}}`)}, false, false); fallback.Reason(err) != ReasonComfy {
 		t.Errorf("port off: %v, want %q", err, ReasonComfy)
 	}
 }
@@ -312,7 +312,7 @@ func TestProcessOfComfy(t *testing.T) {
 		{`{"comfy": {}, "ключ": "non-ASCII key"}`, "comfy"},
 	} {
 		v := parsed(t, c.meta)
-		got, err := processOf(v.(superjson.Object), &gp)
+		got, err := processOf(v.(superjson.Object), true, &gp)
 		if err != nil || got != c.want {
 			t.Errorf("%s: %v, %v; want %v", c.meta, got, err, c.want)
 		}
@@ -338,13 +338,13 @@ func TestProcessOf(t *testing.T) {
 		{"empty column, no suffix", `{"controlnet": 1}`, &empty, ""},
 	} {
 		v, _ := parseJS([]byte(c.meta))
-		got, err := processOf(v.(superjson.Object), c.gp)
+		got, err := processOf(v.(superjson.Object), false, c.gp)
 		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %#v, %v; want %#v", c.name, got, err, c.want)
 		}
 	}
 	v, _ := parseJS([]byte(`{"ControlNét": 1}`))
-	if _, err := processOf(v.(superjson.Object), &txt); fallback.Reason(err) != ReasonMetaValue {
+	if _, err := processOf(v.(superjson.Object), false, &txt); fallback.Reason(err) != ReasonMetaValue {
 		t.Errorf("a non-ASCII key: %v, want %s", err, ReasonMetaValue)
 	}
 }
@@ -488,7 +488,7 @@ func TestServeAnswer(t *testing.T) {
 	}
 }
 
-// The model faces: a .com face renames, an empty one keeps the stored name, a neutral one hands back;
+// The model faces: a .com face renames, an empty one and a removed one keep the stored name;
 // the red site for a viewer not shown the SFW face reads none; an unreadable level hands back.
 func TestServeFaces(t *testing.T) {
 	e := newEnv()
@@ -500,8 +500,8 @@ func TestServeFaces(t *testing.T) {
 
 	e = newEnv()
 	e.faces = [][]any{{int32(51001), "Glow", "LORA", true, int32(4), "Soft Glow", nil, `{"comFaceRemoved": true}`}}
-	if _, err := e.serve(t); fallback.Reason(err) != ReasonModelNeutral {
-		t.Errorf("a removed face: %v, want %s", err, ReasonModelNeutral)
+	if v, err := e.serve(t); err != nil || !strings.Contains(plain(t, v), `"modelName":"Glow"`) {
+		t.Errorf("a removed face: %v, %v; want the stored name", err, v)
 	}
 
 	e = newEnv()
@@ -595,6 +595,118 @@ func TestServeHandBacks(t *testing.T) {
 	e.stmtErr = errors.New("replica down")
 	if _, err := e.serve(t); err == nil || fallback.Reason(err) != "" {
 		t.Errorf("a failed statement: %v, want an error", err)
+	}
+}
+
+// A KeyUser (an API key that is not a full-scope personal key) is read with neither the owner's nor the
+// moderator's view, as getImageGenerationData reads ownerOrModeratorViewer(ctx) undefined:
+//   - the visibility statement with no viewer (its signed-out shape, every userId argument nil), never
+//     the owner's, under the user's own music flag;
+//   - no owner block check: the blocked-by list is never read, so a missing, failing or blocking list
+//     changes nothing;
+//   - the media rule without the owner's exemption: the key's own image outside the cap is handed back
+//     (Node withholds its media references), where the owner's session is answered.
+//
+// The same requests without KeyUser keep the session's behaviour (the controls).
+func TestServeKeyUser(t *testing.T) {
+	visibility := func(e *env) (owner, signedOut int) {
+		return e.sent(`(i."acceptableMinor" = FALSE OR i."userId" = `), e.sent(`(i."acceptableMinor" = FALSE)`)
+	}
+	// Answered as a stranger's image is, from the statement with no viewer; the list never read.
+	e := newEnv()
+	e.req.KeyUser = true
+	e.prefs.ok = false
+	if _, err := e.serve(t); err != nil {
+		t.Fatalf("a key user: %v, want served", err)
+	}
+	if owner, signedOut := visibility(e); owner != 0 || signedOut != 1 || e.prefs.n != 0 {
+		t.Errorf("a key user: owner statements %d, no-viewer statements %d, prefs reads %d; want 0, 1, 0", owner, signedOut, e.prefs.n)
+	}
+	// The music flag still decides the songs clause (off: the clause with no owner exception).
+	e = newEnv()
+	e.req.KeyUser, e.req.Music = true, false
+	if _, err := e.serve(t); err != nil || e.sent(` AND i."type" != 'audio'`) != 1 || e.sent(`(i."type" != 'audio' OR`) != 0 {
+		t.Errorf("a key user, music off: %v, songs clauses %d / %d; want served, 1 and 0", err,
+			e.sent(` AND i."type" != 'audio'`), e.sent(`(i."type" != 'audio' OR`))
+	}
+	e = newEnv()
+	e.req.KeyUser = true
+	if _, err := e.serve(t); err != nil || e.sent(`i."type" != 'audio'`) != 0 {
+		t.Errorf("a key user, music on: %v; want no songs clause", err)
+	}
+	// Control: a session on the same image reads the owner's statement and the list.
+	e = newEnv()
+	if _, err := e.serve(t); err != nil {
+		t.Fatal(err)
+	}
+	if owner, signedOut := visibility(e); owner != 1 || signedOut != 0 || e.prefs.n != 1 {
+		t.Errorf("a session: owner statements %d, no-viewer statements %d, prefs reads %d; want 1, 0, 1", owner, signedOut, e.prefs.n)
+	}
+
+	// A list that blocks the viewer, or fails: no block check for a key user.
+	for name, mutate := range map[string]func(*env){
+		"owner blocked": func(e *env) { e.prefs.ids = []int{other} },
+		"prefs unread":  func(e *env) { e.prefs.err = errors.New("down") },
+	} {
+		e := newEnv()
+		mutate(e)
+		e.req.KeyUser = true
+		if _, err := e.serve(t); err != nil {
+			t.Errorf("a key user, %s: %v, want served", name, err)
+		}
+		e = newEnv()
+		mutate(e)
+		if _, err := e.serve(t); err == nil {
+			t.Errorf("a session, %s: served, want the hand-back (the control)", name)
+		}
+	}
+
+	// The key's own image outside the cap: no owner exemption.
+	own := func(keyUser bool) error {
+		e := newEnv()
+		e.visible[1], e.visible[2] = int32(viewer), int32(8)
+		e.req.Cap, e.req.KeyUser = 3, keyUser
+		_, err := e.serve(t)
+		return err
+	}
+	if err := own(true); fallback.Reason(err) != ReasonMediaCapped {
+		t.Errorf("a key user's own image outside the cap: %v, want %s", err, ReasonMediaCapped)
+	}
+	if err := own(false); err != nil {
+		t.Errorf("a session's own image outside the cap: %v, want served (the control)", err)
+	}
+	// Within the cap, the key's own image is answered.
+	e = newEnv()
+	e.visible[1], e.visible[2] = int32(viewer), int32(2)
+	e.req.Cap, e.req.KeyUser = 3, true
+	if _, err := e.serve(t); err != nil {
+		t.Errorf("a key user's own image within the cap: %v, want served", err)
+	}
+}
+
+// The statement with no viewer binds nothing of the viewer: every argument Node binds as `userId` is nil
+// (the generation-data golden holds its text and arguments to Node's).
+func TestImageVisibleSignedOutArgs(t *testing.T) {
+	e := newEnv()
+	e.req.KeyUser = true
+	e.req.ViewerID = 424242
+	var got []any
+	e.db = nil
+	d := e.deps()
+	d.Replica = &testkit.DB{Routes: []testkit.Route{{Match: `SELECT i.id, i."userId"`, Rows: func(args []any) (*testkit.Rows, error) {
+		got = args
+		return testkit.NewRows(visibleCols), nil
+	}}}}
+	if _, err := Serve(context.Background(), d, e.req); fallback.Reason(err) != ReasonImageNotVisible {
+		t.Fatalf("%v, want not visible", err)
+	}
+	if len(got) != 22 || got[0] != image {
+		t.Fatalf("args %v, want 22 with the image first", got)
+	}
+	for i, a := range got {
+		if a == 424242 {
+			t.Errorf("argument $%d is the viewer's id", i+1)
+		}
 	}
 }
 

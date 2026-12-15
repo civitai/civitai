@@ -27,11 +27,14 @@ import {
 } from './ChromeSurface';
 import type { ChromeSurfaceControl } from './ChromeSurface';
 import { ChromeReviewMenuItem } from './ChromeReviewEntry';
+import { ChromeModerateMenuItem } from './ChromeModerateEntry';
+import { useSession } from '~/providers/SessionProvider';
 import { ChromeForkMenuItem } from './ChromeForkEntry';
 import { ChromeWorkMenuItem } from './ChromeWorkEntry';
 import { ChromeRecentAppIcon } from './ChromeRecentAppIcon';
 import type { AppFeedbackModalTarget } from './ChromeFeedbackEntry';
 import { AppFeedbackModal, ChromeFeedbackButton } from './ChromeFeedbackEntry';
+import { ChromeReportEntry } from './ChromeReportEntry';
 import { resolveAppFeedbackRequest, withAppFeedbackDiagnostics } from './appFeedbackChrome';
 import { readAppFeedbackEnvironment } from './appFeedbackDiagnostics';
 import { ReviewListingModal } from '~/components/Apps/ReviewListingButton';
@@ -475,10 +478,10 @@ export function AppBlockChrome({
   launchOrigin?: AppsRunOrigin;
   /** The host bridge's failed replies to this app, attached to a feedback report. */
   getRecentFailures?: () => AppFeedbackRecentError[];
-  /** The app's own route on the page host, attached to a feedback report. */
+  /** The app's own route on the page host, attached to a feedback report and an app report. */
   appRoute?: string;
   /**
-   * The mounter's own controls, first in the trailing cluster (before feedback and ⋮).
+   * The mounter's own controls, first in the trailing cluster (before feedback, report and ⋮).
    * Host-rendered, never from the app's iframe.
    */
   actions?: ReactNode;
@@ -490,6 +493,7 @@ export function AppBlockChrome({
   // returns null for anon → not a reviewer.
   const currentUser = useCurrentUser();
   const isModerator = isAppReviewer(currentUser);
+  const impersonating = !!useSession().data?.impersonatedBy;
   // Per-app "Permissions & activity" drawer open state (only reachable when
   // appBlockId was threaded through).
   const [permsOpen, setPermsOpen] = useState(false);
@@ -742,11 +746,16 @@ export function AppBlockChrome({
       >
         My builds
       </ChromeSurfaceItem>
-      {isModerator && (
-        <ChromeSurfaceItem href="/apps/review" leftSection={<IconGavel size={14} stroke={1.5} />}>
-          Review
-        </ChromeSurfaceItem>
-      )}
+      {/* Moderators only: "Moderate this app" when the app is known (not while impersonating),
+          else the review queue. */}
+      {isModerator &&
+        (appBlockId ? (
+          !impersonating && <ChromeModerateMenuItem appBlockId={appBlockId} />
+        ) : (
+          <ChromeSurfaceItem href="/apps/review" leftSection={<IconGavel size={14} stroke={1.5} />}>
+            Review
+          </ChromeSurfaceItem>
+        ))}
       {/* "Recently run" — a 1-click return to apps the viewer recently ran,
           sourced from the client-only localStorage recents store (read
           after mount so SSR + first client render match). Excludes the app
@@ -970,9 +979,9 @@ export function AppBlockChrome({
             onOpenReview={setReviewListingId}
           />
         )}
-        {/* The trailing cluster: the mounter's actions, the feedback button, then the ⋮ trigger,
-          with a tighter gap than the bar's own so they read as one group of app actions. The
-          feedback button renders its own gates and may be null. */}
+        {/* The trailing cluster: the mounter's actions, the feedback and report buttons, then the
+          ⋮ trigger, with a tighter gap than the bar's own so they read as one group of app
+          actions. The feedback and report buttons render their own gates and may be null. */}
         <Group gap={4} wrap="nowrap">
           {actions}
           {/* Labelled on a wide bar, icon-only below `sm`: the bar-width test the mobile shell
@@ -985,6 +994,15 @@ export function AppBlockChrome({
             hostSurface={hostSurface}
             labelled={!geometry.compact}
             onOpenFeedback={openFeedback}
+          />
+          {/* Report this app, to the moderators: beside Feedback, on the same hosts minus
+            `private-run`. Renders its own gates, asks nothing on mount, and is keyed on the
+            target so a page host reused for another app does not carry a spent trigger over. */}
+          <ChromeReportEntry
+            key={feedbackRequest ? JSON.stringify(feedbackRequest.target) : 'none'}
+            target={feedbackRequest?.target ?? null}
+            hostSurface={hostSurface}
+            appRoute={appRoute}
           />
           {/* The ⋮ overflow. On a desktop-width bar it is the same dropdown it always
             was. Below `sm` it becomes a bottom sheet AND absorbs the platform nav,

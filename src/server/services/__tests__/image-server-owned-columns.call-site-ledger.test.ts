@@ -88,6 +88,9 @@ const SCHEMA_REFERENCE_LEDGER: Record<string, Partial<Record<SchemaName, number>
   'src/server/schema/challenge.schema.ts': { imageReferenceInputSchema: 3 },
   'src/server/schema/creator-service.schema.ts': { imageReferenceInputSchema: 2 },
   'src/server/schema/user-profile.schema.ts': { imageReferenceInputSchema: 5 },
+  // Landing spotlight card cover, on moderator-only routes: an `id` must be a moderator's or the
+  // official account's upload (resolveCover's assertStaffUpload).
+  'src/server/schema/landing-spotlight-card.schema.ts': { imageReferenceInputSchema: 2 },
   // storyline.update's cover and banner uploads: no `id`, so always a new image of the caller's.
   'src/server/schema/storyline.schema.ts': { imageInputSchema: 2 },
   // collection.upsert cover (a reference any collection manager may set; see
@@ -173,12 +176,7 @@ const INSERT_SITE_LEDGER: Record<string, InsertSite> = {
     serverColumns: [],
   },
   // Server-built rows: nothing from a client image object is spread.
-  'src/server/services/article.service.ts#linkArticleContentImages': {
-    sites: 1,
-    spreads: [],
-    serverColumns: [],
-  },
-  'src/server/api-routes/admin/temp/migrate-article-images.ts#processBatch': {
+  'src/server/services/content-images.service.ts#linkContentImagesInTx': {
     sites: 1,
     spreads: [],
     serverColumns: [],
@@ -377,6 +375,12 @@ const COVER_RESOLVER_CALLER_LEDGER: Record<
   // A starting image may name an existing row: a creator's must be their own image, a moderator's
   // may be anyone's (isModerator comes from the session, not the input).
   'src/server/services/crucible.service.ts#resolveStartingImages': {
+    calls: 1,
+    decision: 'assertOwnership',
+  },
+  // Landing spotlight card cover (moderator-only routes): an uploaded cover becomes the moderator's
+  // own image; an existing id passes assertStaffUpload, a moderator's or the official account's upload.
+  'src/server/services/landing-spotlight-card.service.ts#resolveCover': {
     calls: 1,
     decision: 'assertOwnership',
   },
@@ -614,7 +618,7 @@ const IMAGE_FK_WRITE_LEDGER: Record<
         'if (input.heroImageId !== null && input.heroImageId !== project.heroImageId) { await getOwnedImageOrThrow(input.heroImageId, ctx.user.id); }',
     },
   },
-  'src/server/services/article.service.ts#linkArticleContentImages': {
+  'src/server/services/content-images.service.ts#linkContentImagesInTx': {
     writes: ['imageId: image.id'],
     decision: 'server-derived',
   },
@@ -634,6 +638,12 @@ const IMAGE_FK_WRITE_LEDGER: Record<
   },
   // The song getVisibleSongIds admitted; the row only gains the peaks the orchestrator measured.
   'src/server/services/song-peaks.service.ts#settle': {
+    writes: ['imageId'],
+    decision: 'server-derived',
+  },
+  // A song the tagger just scored (addPostImage's own, or one its editor polls for); the row only
+  // gains the scores the orchestrator returned.
+  'src/server/services/post.service.ts#applySongMusicTags': {
     writes: ['imageId'],
     decision: 'server-derived',
   },
@@ -762,11 +772,22 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['imageId: id'],
     decision: 'subject',
   },
-  // Called only from the /api/mod/landing-spotlight create route; assertCover also requires the
-  // official account's public PG image on that model.
-  'src/server/services/landing-spotlight.service.ts#createSpotlight': {
-    writes: ['coverImageId: content.coverImageId'],
-    decision: 'moderator-route',
+  // The v2 card cover: what resolveCover (resolveCoverImageId, assertStaffUpload for an existing id)
+  // returned, on the /api/mod/landing-spotlight-card create and update routes.
+  'src/server/services/landing-spotlight-card.service.ts#createSpotlightCard': {
+    writes: ['coverImageId'],
+    decision: 'resolver',
+  },
+  'src/server/services/landing-spotlight-card.service.ts#updateSpotlightCard': {
+    writes: ['coverImageId'],
+    decision: 'resolver',
+  },
+  // A Music card's song: any member's song is featured by design, and setCardSong checks
+  // before the write that it is an audio image in a post, which a deal file's copy never is; the
+  // hero read re-checks that it is public and rated PG, as for the cover.
+  'src/server/services/landing-spotlight-card.service.ts#setCardSong': {
+    writes: ['songImageId: songId'],
+    decision: 'subject',
   },
   'src/server/services/model3d.service.ts#upsertModel3DFromWorkflow': {
     writes: ['thumbnailImageId', 'sourceImageId'],

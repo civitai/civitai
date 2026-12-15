@@ -375,6 +375,35 @@ describe('saveItemInCollections with an existing closed-contest membership', () 
     vi.clearAllMocks();
   });
 
+  it('refuses a new single entry when a normal collection is at its cap', async () => {
+    arrange({ alreadyInContest: true });
+    mockDbRead.collection.findMany.mockResolvedValue([
+      collectionRow({ id: OWN_COLLECTION_ID, metadata: { maxItemsPerUser: 2 } }),
+    ]);
+    mockDbRead.collectionItem.findMany.mockResolvedValue([]);
+    mockDbWrite.collectionItem.findMany.mockResolvedValue([]);
+    mockDbWrite.collectionItem.count.mockResolvedValue(2);
+    mockDbWrite.$transaction.mockImplementationOnce(
+      async (write: (tx: typeof mockDbWrite) => unknown) => write(mockDbWrite)
+    );
+    mockDbWrite.$queryRaw.mockClear();
+    await expect(
+      saveItemInCollections({
+        input: {
+          modelId: MODEL_ID,
+          type: 'Model',
+          userId: USER_ID,
+          ownerView: true,
+          impersonatedBy: null,
+          collections: [{ collectionId: OWN_COLLECTION_ID }],
+          removeFromCollectionIds: [],
+        },
+      })
+    ).rejects.toThrow('maximum number');
+    // The entry's upsert is raw SQL on the write client; a refusal runs none.
+    expect(mockDbWrite.$queryRaw).not.toHaveBeenCalled();
+  });
+
   it('saves to an unrelated collection without re-validating the closed contest', async () => {
     arrange({ alreadyInContest: true });
 

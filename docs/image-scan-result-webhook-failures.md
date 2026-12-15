@@ -215,7 +215,8 @@ In principle `ingest-images` (`src/server/jobs/image-ingestion.ts`, every 5 min)
 1. `pendingImages` — `ingestion = 'Pending'` and `scanRequestedAt <= now - IMAGE_SCANNING_RETRY_DELAY`
    (50 min in prod). **This path has no retry cap**, unlike the Rescan and Error paths.
 2. Age-out — a non-backfill image whose immutable `createdAt` is older than
-   `IMAGE_SCANNING_PENDING_TIMEOUT` (default 60 min) is flipped to `Error`.
+   `IMAGE_SCANNING_PENDING_TIMEOUT` (default 60 min) is flipped to `Error`. A model-description image
+   rides the backfill lane but ages out on its own 24 h clock (`MODEL_DESCRIPTION_PENDING_TIMEOUT_HOURS`).
 3. Error retries — hourly, capped by `getImageScanRetryLimit(failureClass)`. Items 1 and 3 throw
    before any `failureClass` is stamped, so they get the `Unknown` cap of 9.
 

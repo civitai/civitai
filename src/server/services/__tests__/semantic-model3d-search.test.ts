@@ -276,6 +276,22 @@ describe('semantic 3D model search', () => {
     expect(shown(await search([1], { correctedQuery: 'corrected' }))).toEqual([]);
     expect(shown(await search([1], { correctedQuery: 'fine' }))).toEqual([1]);
   });
+
+  it("drops hits scoring under 80% of the query's best, on later pages too", async () => {
+    for (const id of [1, 2, 3, 4, 5]) await model(id);
+    const scores = [0.58, 0.52, 0.47, 0.46, 0.39];
+    const scored: CandidateSource = async ({ offset, limit }) => ({
+      ids: [1, 2, 3, 4, 5].slice(offset, offset + limit),
+      scores: scores.slice(offset, offset + limit),
+    });
+    const page = (cursor?: number) =>
+      searchSemanticModels3D({
+        input: { query: 'zombie', browsingLevel: PG, limit: 10, cursor },
+        candidateSource: scored,
+      });
+    expect(shown(await page())).toEqual([1, 2, 3]);
+    expect(shown(await page(1))).toEqual([2, 3]);
+  });
 });
 
 describeSemanticAuditContract({

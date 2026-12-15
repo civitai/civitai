@@ -30,6 +30,10 @@ type versionWorld struct {
 	imageSQL []string
 	imgArgs  [][]any
 	calls    func() []string
+	// unpublished: the row exists but the statement's Published filter drops it (a draft, a scheduled
+	// version, an unpublished model); versionSQL records each version statement run.
+	unpublished bool
+	versionSQL  []string
 }
 
 func newVersionWorld() *versionWorld {
@@ -90,8 +94,9 @@ func (w *versionWorld) deps(t *testing.T) *Deps {
 	sys.SetString("system:browsing-setting-addons", []byte(w.addons))
 	rows := testkit.NewRows
 	db := &testkit.DB{Routes: []testkit.Route{
-		{Match: `as "faceRow"`, Rows: func(args []any) (*testkit.Rows, error) {
-			if w.row == nil {
+		{Match: `as "faceRow"`, SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
+			w.versionSQL = append(w.versionSQL, sql)
+			if w.row == nil || (w.unpublished && strings.Contains(sql, `mv.status = 'Published'`)) {
 				return rows([]string{"id"}), nil
 			}
 			cols := make([]string, 0, len(w.row))
@@ -413,6 +418,25 @@ func TestServeModelVersionModes(t *testing.T) {
 	}
 	if !strings.Contains(body, `"images":[],"downloadUrl":"https://site.example.test/api/download/models/6001"}`) {
 		t.Errorf("taken down:\n%s", body)
+	}
+}
+
+// A weights-locked version lists no files and no download url, and the body never carries `flags`.
+func TestServeModelVersionWeightsLocked(t *testing.T) {
+	for _, flags := range []int64{0, weightsLockedFlag} {
+		w := newVersionWorld()
+		w.row["flags"] = flags
+		_, body, err := serveVersion(t, w, VersionRequest{RedHost: true})
+		if err != nil {
+			t.Fatalf("serve: %v (%s)", err, reason(err))
+		}
+		locked := flags != 0
+		if strings.Contains(body, `"files":[]`) != locked || strings.Contains(body, `"downloadUrl"`) == locked {
+			t.Errorf("flags %d:\n%s", flags, body)
+		}
+		if strings.Contains(body, `"flags"`) {
+			t.Errorf("flags %d: the body carries flags:\n%s", flags, body)
+		}
 	}
 }
 
