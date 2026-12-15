@@ -21,15 +21,15 @@ vi.mock('~/server/services/orchestrator/orchestrator.service', async (importOrig
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { imageScanSubmittedCounter } from '~/server/prom/client';
 import { createImage, enqueueImageIngestion, ingestImage } from '~/server/services/image.service';
-import type { IngestImageInput } from '~/server/schema/image.schema';
+import type { QueuedImageInput } from '~/server/schema/image.schema';
 
 const STORAGE_KEY = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/name.png';
 const EVIL_URL = 'https://evil.com/scan-me.png';
 
-const image = (url: string, id = 4242): IngestImageInput => ({
+const image = (url: string, id = 4242): QueuedImageInput => ({
   id,
   url,
-  type: 'image' as IngestImageInput['type'],
+  type: 'image' as QueuedImageInput['type'],
   width: 100,
   height: 100,
 });
