@@ -30,6 +30,8 @@ export const defaultProfileSectionStatus: Record<ProfileSectionType, boolean> = 
   recent: true,
   // Renders nothing for a creator with no songs.
   music: true,
+  // Turned on from the player's own personal tree; drawn in the sidebar, not the main column.
+  holiday: false,
 } as const;
 
 export const profileSectionLabels: Record<ProfileSectionType, string> = {
@@ -44,6 +46,7 @@ export const profileSectionLabels: Record<ProfileSectionType, string> = {
   creatorJourney: 'Creator Journey',
   recent: 'Most recent',
   music: 'Music',
+  holiday: 'Holiday Tree Farm',
 } as const;
 export const isCustomShowcaseKey = (key: string): key is CustomShowcaseKey =>
   key.startsWith(customShowcaseKeyPrefix);

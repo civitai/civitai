@@ -51,10 +51,12 @@ export function useSetCheerOptIn() {
   });
 }
 
-function openShelf(item: CheerItem) {
+type ShelfProps = { shelf: CheerItem['shelf']; username: string | null | undefined };
+
+function openShelf({ shelf, username }: ShelfProps) {
   openDialog(() => import('~/components/Events/ScoredEvent/roster/RosterHatsModal'), {
-    username: item.user?.username ?? TREE_FARM_FALLBACK_NAME,
-    hats: item.shelf.map((o) => ({ ...o, worn: false })),
+    username: username ?? TREE_FARM_FALLBACK_NAME,
+    hats: shelf.map((o) => ({ ...o, worn: false })),
     glow: GLOW,
     noun: 'ornaments',
   });
@@ -79,18 +81,19 @@ function Stats({ item, sort }: { item: CheerItem; sort: CheerSort }) {
   );
 }
 
-function Shelf({ item }: { item: CheerItem }) {
-  if (!item.shelf.length) return null;
-  const { shown, more } = slotPlan(item.shelf.length, SHELF_SLOTS);
+/** A player's ornaments, six slots; the "+N" opens all of them. */
+export function OrnamentShelf({ shelf, username }: ShelfProps) {
+  if (!shelf.length) return null;
+  const { shown, more } = slotPlan(shelf.length, SHELF_SLOTS);
   return (
     <div className="grid grid-cols-6 gap-1.5" data-testid="cheer-shelf">
-      {item.shelf.slice(0, shown).map((o) => (
+      {shelf.slice(0, shown).map((o) => (
         <HatArt key={o.cosmeticId} url={o.url} width={96} className={FROSTED_TILE} />
       ))}
       {more > 0 && (
         <button
           type="button"
-          onClick={() => openShelf(item)}
+          onClick={() => openShelf({ shelf, username })}
           aria-label={`See all ${more} more ornaments`}
           className="grid aspect-square w-full place-items-center rounded-md border-0 bg-white/15 text-sm font-extrabold tabular-nums text-white"
           data-testid="cheer-more"
@@ -155,7 +158,7 @@ function CheerCard({ item, sort }: { item: CheerItem; sort: CheerSort }) {
         <Showcase item={item} width={256} className={clsx('!aspect-[5/4]', FROSTED_TILE)} />
         <Who item={item} />
         <Stats item={item} sort={sort} />
-        <Shelf item={item} />
+        <OrnamentShelf shelf={item.shelf} username={item.user?.username} />
       </div>
     </div>
   );

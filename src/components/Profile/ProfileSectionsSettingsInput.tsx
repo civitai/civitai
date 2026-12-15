@@ -119,6 +119,7 @@ export const ProfileSectionsSettingsInput = ({
                 if (s.key === 'creatorJourney' && !features.creatorJourney) return null;
                 if (s.key === 'recent' && !features.profileRedesign) return null;
                 if (s.key === 'music' && !features.music) return null;
+                if (s.key === 'holiday' && !features.treeFarm2026Profile) return null;
                 const showcase = getShowcaseSectionByKey(s.key, showcaseSections);
                 if (isCustomShowcaseKey(s.key) && (!features.profileShowcases || !showcase))
                   return null;
@@ -146,7 +147,7 @@ export const ProfileSectionsSettingsInput = ({
                           <IconPencil size={16} />
                         </ActionIcon>
                       )}
-                      {features.profileRedesign && (
+                      {features.profileRedesign && s.key !== 'holiday' && (
                         <Chip
                           size="xs"
                           ml="auto"

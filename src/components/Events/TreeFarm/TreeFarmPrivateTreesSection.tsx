@@ -6,6 +6,7 @@ import {
   Group,
   ScrollArea,
   Stack,
+  Switch,
   Text,
   UnstyledButton,
 } from '@mantine/core';
@@ -19,6 +20,9 @@ import { Popover } from '~/components/MantineOverlays';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import type { ProfileSectionSchema } from '~/server/schema/user-profile.schema';
+import { showErrorNotification } from '~/utils/notifications';
 import { PRIVATE_TREE_ACCOUNT_TYPES } from '~/shared/constants/treefarm2026.constants';
 import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
@@ -62,7 +66,7 @@ export function TreeFarmPrivateTreesSection() {
         icon={IconChristmasTree}
         color="green"
         title="Your personal trees"
-        subtitle="Only you and your friends see these. Hang ornaments right here."
+        subtitle="Grow them with your friends. Hang ornaments right here."
       >
         {resumable ? (
           // An earlier plant may have charged and not finished, spending the balance: the price
@@ -91,6 +95,7 @@ export function TreeFarmPrivateTreesSection() {
           />
         )}
       </EventSectionHeading>
+      {userId != null && data.some((t) => t.sponsorId === userId) && <ShowOnProfileSwitch />}
       {data.length > 0 && (
         <StickerPlacementBatchProvider imageIds={trees.map((t) => t.imageId)} alwaysFetch>
           <div className="grid grid-cols-1 gap-4 @sm:grid-cols-3">
@@ -193,6 +198,37 @@ function PrivateTreeCard({ item }: { item: MyPrivateTree }) {
           </div>
         </Group>
       }
+    />
+  );
+}
+
+/** The profile's Holiday section, which shows the player's newest tree that is still taking ornaments. */
+function ShowOnProfileSwitch() {
+  const features = useFeatureFlags();
+  const currentUser = useCurrentUser();
+  const utils = trpc.useUtils();
+  const username = currentUser?.username ?? '';
+  const { data: profile } = trpc.userProfile.get.useQuery(
+    { username },
+    { enabled: !!features.treeFarm2026Profile && !!username }
+  );
+  const set = trpc.treeFarm.setProfileTree.useMutation({
+    onSuccess: () =>
+      Promise.all([utils.userProfile.get.invalidate(), utils.treeFarm.getProfileTree.invalidate()]),
+    onError: (error) => showErrorNotification({ title: 'Could not save', error }),
+  });
+  if (!features.treeFarm2026Profile || !profile) return null;
+  const on = ((profile.profile?.profileSectionsSettings ?? []) as ProfileSectionSchema[]).some(
+    (s) => s.key === 'holiday' && s.enabled
+  );
+  return (
+    <Switch
+      checked={set.isPending ? !!set.variables?.on : on}
+      disabled={set.isPending}
+      onChange={(e) => set.mutate({ on: e.currentTarget.checked })}
+      label="Show my personal tree on my profile"
+      description="Your newest tree that is still taking ornaments. Anyone can hang one on it there."
+      data-testid="tree-farm-show-on-profile"
     />
   );
 }

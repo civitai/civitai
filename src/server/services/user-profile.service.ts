@@ -15,6 +15,7 @@ import type {
   GetUserProfileSchema,
   PrivacySettingsSchema,
   ProfileSectionSchema,
+  ProfileSectionType,
   SetPinnedItemSchema,
   SetShowcaseSectionsSchema,
   ShowcaseItemSchema,
@@ -69,6 +70,7 @@ import {
   getUserContentOverviewSfw as getUserContentOverviewSfwFromCache,
 } from '~/server/redis/caches';
 import { userUpdateCounter } from '~/server/prom/client';
+import { getAllAvailableProfileSections } from '~/components/Profile/profile.utils';
 import { usersSearchIndex } from '~/server/search-index';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
@@ -1029,6 +1031,39 @@ export async function setPinnedItem({
     data: { pinnedItems: next },
   });
   if (!count) throw throwConflictError('Your pinned items changed while saving. Try again.');
+  return next;
+}
+
+/**
+ * Turns one profile section on or off, leaving the rest as saved. A profile with no saved order is
+ * given the default one first, or the new row alone would end its "Most recent first" default.
+ */
+export async function setProfileSectionEnabled({
+  userId,
+  key,
+  enabled,
+}: {
+  userId: number;
+  key: ProfileSectionType;
+  enabled: boolean;
+}) {
+  const profile = await dbWrite.userProfile.upsert({
+    where: { userId },
+    create: { userId },
+    update: {},
+    select: { profileSectionsSettings: true },
+  });
+  const stored = (profile.profileSectionsSettings ?? []) as ProfileSectionSchema[];
+  const current = stored.length ? stored : getAllAvailableProfileSections();
+  const next = current.some((s) => s.key === key)
+    ? current.map((s) => (s.key === key ? { ...s, enabled } : s))
+    : [...current, { key, enabled }];
+  // Only over the list just read, so a Customize profile save in between is not overwritten.
+  const { count } = await dbWrite.userProfile.updateMany({
+    where: { userId, profileSectionsSettings: { equals: profile.profileSectionsSettings ?? [] } },
+    data: { profileSectionsSettings: next },
+  });
+  if (!count) throw throwConflictError('Your profile changed while saving. Try again.');
   return next;
 }
 

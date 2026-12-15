@@ -743,7 +743,7 @@ export async function refreshLineCache({
     );
 }
 
-async function liveLineTopic() {
+export async function liveLineTopic() {
   try {
     return treeFarmLineTopic(EVENT, await lineTopicId());
   } catch {

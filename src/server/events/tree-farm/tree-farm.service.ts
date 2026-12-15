@@ -46,6 +46,7 @@ import { isOrnamentData } from '~/shared/utils/ornament';
 import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
 import { normalizeStickerComment } from '~/shared/utils/sticker-placement';
 import { getOrnamentScale, ornamentMaxScaleFor } from './ornament-scale';
+import { profileTreeOnSql } from './profile-tree';
 import { getLoadInMs } from './tuning';
 
 const EVENT = TREE_FARM_2026_EVENT;
@@ -75,6 +76,7 @@ export const isTreeLineOn = () => !!getFeatureFlagsLazy({}).treeFarm2026Line;
 
 /** Ornament notes, switched off at runtime by creating the Flipt flag disabled. On by default. */
 export const areOrnamentNotesOn = () => !!getFeatureFlagsLazy({}).treeFarm2026Notes;
+export const isProfileTreeOn = () => !!getFeatureFlagsLazy({}).treeFarm2026Profile;
 
 /**
  * The tree an image is, if any. Only consulted while the line switch is on, which is only after the
@@ -146,6 +148,8 @@ export type PlaceOrnamentInput = {
   onHung?: (hang: OrnamentHang) => void;
   /** Civchan hanging for the placer: a line tree only, and the placement is marked `autoHung`. */
   botHang?: boolean;
+  /** The profile tree switch (isProfileTreeOn): anyone may hang on a tree shown on a profile. */
+  profileTreeOn?: boolean;
 };
 
 export type OrnamentHang = {
@@ -172,6 +176,7 @@ export async function placeOrnament({
   hasTrack,
   onHung,
   botHang = false,
+  profileTreeOn = false,
 }: PlaceOrnamentInput) {
   if (hasTrack) throw throwBadRequestError('Ornaments hang still');
   await assertCanPlayTreeFarm(placerId, placerIsModerator);
@@ -250,8 +255,10 @@ export async function placeOrnament({
       if (civchan.optedOut) refuse('optedOut', 'This ornament is not for Civchan to hang');
     }
 
-    const [tree] = await tx.$queryRaw<{ id: number; status: EventTreeStatus; kind: string }[]>`
-      SELECT id, status, kind FROM "EventTree"
+    const [tree] = await tx.$queryRaw<
+      { id: number; status: EventTreeStatus; kind: string; sponsorId: number | null }[]
+    >`
+      SELECT id, status, kind, "sponsorId" FROM "EventTree"
       WHERE "imageId" = ${imageId} AND event = ${EVENT}
       FOR UPDATE
     `;
@@ -264,15 +271,17 @@ export async function placeOrnament({
     // Civchan never hangs on a private tree, whoever's it is.
     if (botHang && (isPrivate || tree.kind !== 'line'))
       refuse('notOnLine', 'That is not a tree on the line');
-    // The only gate on a private tree: tree images skip the placement visibility check.
+    // The only gate on a private tree: tree images skip the placement visibility check. Its members
+    // hang; so does anyone, on the tree its planter shows on their profile, except a removed friend.
     if (isPrivate) {
-      const [member] = await tx.$queryRaw<{ ok: boolean }[]>`
-        SELECT EXISTS (
-          SELECT 1 FROM "EventTreeMember"
-          WHERE "treeId" = ${tree.id} AND "userId" = ${placerId} AND "removedAt" IS NULL
-        ) AS ok
+      const [member] = await tx.$queryRaw<{ active: boolean }[]>`
+        SELECT "removedAt" IS NULL AS active FROM "EventTreeMember"
+        WHERE "treeId" = ${tree.id} AND "userId" = ${placerId}
       `;
-      if (!member?.ok)
+      if (
+        !member?.active &&
+        !(member === undefined && profileTreeOn && (await isOnProfile(tx, tree)))
+      )
         throw throwAuthorizationError('Only friends invited to this tree can hang on it');
     }
 
@@ -382,6 +391,21 @@ export async function placeOrnament({
     capacity: TREE_CAPACITY,
     full: result.full,
   };
+}
+
+/**
+ * The planter shows this tree on their profile. A planter has one open tree at a time
+ * (EventTree_sponsor_active_key), so the section being on is enough.
+ */
+async function isOnProfile(
+  tx: Pick<typeof dbWrite, '$queryRaw'>,
+  tree: { sponsorId: number | null }
+) {
+  if (!tree.sponsorId) return false;
+  const [row] = await tx.$queryRaw<{ shown: boolean }[]>`
+    SELECT ${profileTreeOnSql(tree.sponsorId)} AS shown
+  `;
+  return !!row?.shown;
 }
 
 /** Approved sticker placements on one image. Inside a tree's row lock it is the slot count. */

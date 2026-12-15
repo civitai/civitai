@@ -22,7 +22,11 @@ import { resolvePlacementSpaceFor } from '~/server/services/placement-space.serv
 import { spendStickerUsesFor } from '~/server/services/sticker.service';
 import { sendOrnamentHung } from '~/server/events/tree-farm/live';
 import type { OrnamentHang } from '~/server/events/tree-farm/tree-farm.service';
-import { findEventTreeByImage, placeOrnament } from '~/server/events/tree-farm/tree-farm.service';
+import {
+  findEventTreeByImage,
+  isProfileTreeOn,
+  placeOrnament,
+} from '~/server/events/tree-farm/tree-farm.service';
 import type { StickerPlacementRow } from '~/server/selectors/sticker-placement-row.selector';
 import { isOrnamentData } from '~/shared/utils/ornament';
 import {
@@ -296,6 +300,7 @@ export async function createStickerPlacement({
       data: requested,
       hasTrack: !!track,
       onHung: (hang) => sendHungOrnament(hang),
+      profileTreeOn: isProfileTreeOn(),
     });
 
   // `data` stays the pose every reader draws, so a moving sticker is drawn where it starts by
