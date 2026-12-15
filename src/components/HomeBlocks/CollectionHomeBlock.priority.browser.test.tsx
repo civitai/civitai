@@ -85,6 +85,9 @@ function renderBlock(priority?: boolean) {
         availableOAuthProviders={[]}
         verifiedBot={null}
         isAuthed={false}
+        // Logged out: no settings to seed, and nobody live.
+        settings={undefined as never}
+        liveNow={false}
       >
         <SignalProvider>
           <BrowserSettingsProvider>
