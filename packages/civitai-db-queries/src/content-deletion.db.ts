@@ -623,7 +623,6 @@ export const IMAGE_USES = {
   storylineSparks: ['Storyline', 'sparkImageId'],
   storylineCoverUploads: ['StorylineCoverUpload', 'imageId'],
   trackCover: ['Track', 'coverImageId'],
-  landingSpotlights: ['LandingSpotlight', 'coverImageId'],
   landingSpotlightCards: ['LandingSpotlightCard', 'coverImageId'],
   landingSpotlightCardSongs: ['LandingSpotlightCard', 'songImageId'],
 } as const satisfies Record<string, readonly [string, string]>;
