@@ -10884,19 +10884,15 @@ export const blocksRouter = router({
       const user = ctx.user as SessionUser;
       const from = input.from ? new Date(input.from) : undefined;
       const to = input.to ? new Date(input.to) : undefined;
-      // READS: up to SIX concurrent — three in `getAuthorFeeEarningsForOwner`, one for goods,
-      // and two in `getMyAppRoles` (owned + seated apps) — then up to TWO sequential after it
-      // (`getMyAppRoles`' own follow-up, then the one batched name/icon lookup, which needs the
-      // ids the first reads return). Acceptable only because `appDeveloperProcedure` plus the
-      // `appBlocks` flag keeps the audience tiny; measure the live read pool before widening
-      // it. The pool size is deployment configuration, not set here.
+      // The money reads and the roles lookup fan out concurrently, then one batched name/icon
+      // lookup follows. Acceptable only because the audience gate (`appDeveloperProcedure` plus
+      // the `appBlocks` flag) keeps the audience tiny; measure the live read pool before
+      // widening it.
       const { getMyAppRoles } = await import(
         '~/server/services/blocks/app-collaborator-earnings.service'
       );
-      // 🔴 THE NAME LOOKUPS ARE DECORATION, SO THEY MUST NOT FAIL THE FIGURES. Only the money
-      // reads may fail this payload. If either lookup throws, every earning app is reported
-      // `transferred` — a neutral card, no link and nothing from any listing. That fails
-      // CLOSED: a "transferred" card can never leak a listing; a guessed name could.
+      // Name lookups are decoration: on failure every app falls back to `transferred`
+      // (neutral, no listing data) rather than failing the figures.
       const logLookupFailure = (step: string) => (error: unknown) => {
         logToAxiom(
           {
@@ -11128,7 +11124,7 @@ export const blocksRouter = router({
       where: { id: { in: myApps.map((e) => e.appBlockId) } },
       // `APP_DISPLAY_SELECT` adds the listing's name, status and icon for the dashboards' app
       // cards — nested selects on this same `findMany`, so no per-app query.
-      select: { id: true, appId: true, manifest: true, ...APP_DISPLAY_SELECT },
+      select: { id: true, appId: true, ...APP_DISPLAY_SELECT },
       orderBy: { createdAt: 'desc' },
     });
 

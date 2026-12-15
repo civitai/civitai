@@ -19,7 +19,7 @@ import type {
   AuthorFeeDayRow,
   AuthorFeeEarnings,
 } from '~/server/services/blocks/author-fee-earnings.service';
-import { appDisplayName, type AppDisplayMeta } from '~/shared/utils/app-display';
+import { dashboardAppName, type AppDisplayMeta } from '~/shared/utils/app-display';
 import dayjs from '~/shared/utils/dayjs';
 import { trpc } from '~/utils/trpc';
 
@@ -222,10 +222,8 @@ const AUTHOR_FEE_PAYOUT_COPY =
   'Viewers pay your author fee when they run a generation in your app. Fees are paid into your Buzz account once a day: the fees for each day settle in a daily batch after that day ends, in the Buzz type the viewer paid with.';
 
 /**
- * The digital-goods half of the popover. It used to be the page subtitle; it moved here with
- * the rest of the payout prose and is pinned whole for the same reason it was there: it
- * promises a disbursement, so `payout-copy-truthfulness.test.ts` also asserts that the goods
- * payout leg (`payBlockGoodOwner`) is really called.
+ * The digital-goods half of the popover. It promises a disbursement, so
+ * `payout-copy-truthfulness.test.ts` pins it whole and asserts `payBlockGoodOwner` is called.
  */
 const GOODS_PAYOUT_COPY =
   'Digital goods sales pay out in Buzz at the time of each settled sale, and the figures shown are your recorded share.';
@@ -294,8 +292,8 @@ const DAILY_HISTORY_TOOLTIP =
   'Author fees grouped by the UTC day viewers were charged — the same day the daily payout batch closes. Shows the most recent days that had a fee.';
 
 /**
- * The one place the payout mechanics are explained, instead of a paragraph on the page.
- * Rendered on both revenue pages and on the listing editor's Earnings tab.
+ * The one place the payout mechanics are explained. Rendered on both revenue pages and on the
+ * listing editor's Earnings tab.
  */
 export function HowPayoutsWork() {
   return (
@@ -528,10 +526,8 @@ export function RevenueHeadline({
             // reversed — a good that WAS bought and then reversed makes that sentence
             // false, and the honest render is the figures at zero plus the reversed line.
             //
-            // 🔴 AND THE WORDING IS ABOUT WHAT WAS MEASURED, NOT ABOUT THE APP. The
-            // aggregate is scoped by `app_owner_user_id`, so "no digital goods sold
-            // through this app" is a claim it never made: an accepted COLLABORATOR can
-            // reach the per-app revenue page and none of the owner's rows are theirs.
+            // 🔴 Worded about what was measured: the aggregate is scoped by
+            // app_owner_user_id, so a collaborator's empty result does not mean nothing sold.
             <Text c="dimmed" size="sm" data-testid="goods-empty">
               {goodsEmptyText ??
                 (scoped
@@ -749,7 +745,7 @@ function RevenueAppList({
             name={
               transferred
                 ? 'Transferred app'
-                : shown?.name ?? appDisplayName({ appBlockId: r.appBlockId })
+                : shown?.name ?? dashboardAppName({ appBlockId: r.appBlockId })
             }
             iconUrl={shown?.iconUrl}
             status={shown?.status}
@@ -804,8 +800,7 @@ function Unknown() {
 
 /**
  * The per-app page's short history: ONE row per UTC day, summed across that day's fees, with
- * the part still pending called out. Replaces a table of the last 20 individual fees, where a
- * busy day repeated the same date and app down the whole table.
+ * the part still pending called out.
  */
 export function DailyFeeHistory({ authorFees }: { authorFees: AuthorFeesShape | undefined }) {
   // No author fees at all, or none to show: the headline tile already says so.

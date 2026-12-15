@@ -433,7 +433,7 @@ describe('app earnings copy does not promise a payout pipeline that does not run
     expect(stripComments(panel)).toMatch(/\{AUTHOR_FEE_PAYOUT_COPY\}/);
   });
 
-  it('the goods payout sentence moved from the subtitle into the popover, pinned whole', () => {
+  it('the goods payout sentence is pinned whole, and rendered', () => {
     const panel = read(REVENUE_PANEL);
     const at = panel.indexOf('const GOODS_PAYOUT_COPY');
     expect(at).toBeGreaterThan(-1); // anchor control
@@ -442,9 +442,7 @@ describe('app earnings copy does not promise a payout pipeline that does not run
   });
 
   it('both payout sentences render inside the "How payouts work" popover', () => {
-    // 🔴 WHERE the sentences render is the point of the move: rendered anywhere else they
-    // would be the page prose the redesign removed, or dead constants. The popover's body
-    // is the function `HowPayoutsWork`; both constants must be rendered from it, and the
+    // The popover's body is `HowPayoutsWork`; both constants must be rendered from it, and the
     // revenue panel must mount it. (The browser test opens the popover and reads the text.)
     const panel = stripComments(read(REVENUE_PANEL));
     const start = panel.indexOf('export function HowPayoutsWork(');
@@ -510,13 +508,8 @@ describe('app earnings copy does not promise a payout pipeline that does not run
     // ...and it must actually be the Tooltip's label, not a dead constant. The GROW
     // lesson of this file is that a claim nothing renders is still a claim, but a claim
     // nothing renders is not the one that misleads a user — so pin the wiring too.
-    // The goods tile's ⓘ. `StatTile` hands its `tooltip` to `InfoTip`, which is the Tooltip's
-    // `label` — both hops pinned, so neither can be dropped without this going red. The
-    // browser test hovers the ⓘ and reads the sentence whole.
-    const code = stripComments(panel);
-    expect(code).toMatch(/tooltip=\{GOODS_TIMING_TOOLTIP\}/);
-    expect(code).toMatch(/<InfoTip label=\{tooltip\}/);
-    expect(code).toMatch(/<Tooltip label=\{label\}/);
+    // The goods tile's ⓘ; the browser test hovers it and reads the sentence whole.
+    expect(stripComments(panel)).toMatch(/tooltip=\{GOODS_TIMING_TOOLTIP\}/);
   });
 
   it('the two other goods money claims are pinned whole, and are rendered', () => {
@@ -528,10 +521,8 @@ describe('app earnings copy does not promise a payout pipeline that does not run
     const blueAt = panel.indexOf('const GOODS_BLUE_CAVEAT');
     expect(blueAt).toBeGreaterThan(-1); // anchor control
     expect(extractSingleQuoted(panel.slice(blueAt))).toBe(GOODS_BLUE_CAVEAT);
-    // Rendered, not a dead constant: it is the TOOLTIP of the short "Sales include Blue Buzz"
-    // marker now (the browser test hovers it and reads the sentence whole).
+    // Rendered as the "Sales include Blue Buzz" marker's tooltip; the browser test hovers it.
     expect(stripComments(panel)).toMatch(/tooltip=\{GOODS_BLUE_CAVEAT\}/);
-    expect(stripComments(panel)).toMatch(/<Tooltip label=\{tooltip\}/);
 
     // Anchored past the `case` LABEL, not at the function: the label is itself a
     // single-quoted literal, so anchoring at the function name extracted `'unreadable'`

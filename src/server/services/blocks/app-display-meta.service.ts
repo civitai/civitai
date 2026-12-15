@@ -1,7 +1,7 @@
 import { dbRead } from '~/server/db/client';
 import { listingIconUrl } from '~/server/services/blocks/listing-media-url';
 import {
-  appDisplayName,
+  dashboardAppName,
   appLiveStatus,
   type AppDisplayMeta,
   type AppLiveStatus,
@@ -15,6 +15,7 @@ import {
 export const APP_DISPLAY_SELECT = {
   blockId: true,
   status: true,
+  manifest: true,
   app: { select: { name: true } },
   appListing: { select: { name: true, status: true, icon: { select: { url: true } } } },
 } as const;
@@ -23,6 +24,7 @@ export const APP_DISPLAY_SELECT = {
 export type AppDisplayRow = {
   blockId?: string | null;
   status?: string | null;
+  manifest?: unknown;
   app?: { name: string | null } | null;
   appListing?: { name: string; status: string; icon: { url: string | null } | null } | null;
 };
@@ -36,21 +38,20 @@ export function toAppDisplay(
     appBlockId,
     listingName: row?.appListing?.name ?? null,
     listingStatus: row?.appListing?.status ?? null,
+    manifest: row?.manifest,
     appName: row?.app?.name ?? null,
     blockId: row?.blockId ?? null,
     blockStatus: row?.status ?? null,
   };
   return {
-    name: appDisplayName(input),
+    name: dashboardAppName(input),
     iconUrl: listingIconUrl(row?.appListing?.icon ?? null),
     status: appLiveStatus(input),
   };
 }
 
 /**
- * Name, icon and live/draft badge for a set of app blocks, in ONE query — the revenue
- * dashboard's per-app cards used to print the raw `appBlockId` because the payload carried
- * nothing else.
+ * Name, icon and live/draft badge for a set of app blocks, in ONE query.
  *
  * 🔴 TWO INPUTS, AND THE SECOND IS THE ACCESS RULE. `appBlockIds` are the apps the caller's
  * own owner-scoped earnings rows mention; `currentAppIds` are the apps the caller owns or holds

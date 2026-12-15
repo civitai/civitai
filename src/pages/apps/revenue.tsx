@@ -47,10 +47,8 @@ export default function AppBlocksDashboardPage() {
       <Meta title="Apps Dashboard — Civitai" deIndex />
       {/*
         🔴 The `subtitle` below is PINNED WHOLE, normalised, by
-        `src/components/AppBlocks/__tests__/payout-copy-truthfulness.test.ts`. It used to carry
-        the payout sentences; those moved, word for word, into the "How payouts work" popover
-        in `RevenuePanel`, where the same test pins them. The guard pins this line too so a
-        payout claim cannot drift back onto the page unguarded.
+        `src/components/AppBlocks/__tests__/payout-copy-truthfulness.test.ts`, so a payout claim
+        cannot land on the page outside the guarded constants in `RevenuePanel`.
 
         ⚠️ Keep this comment OUTSIDE the prop's value, and do not spell the prop's name
         followed by an open brace in it: the guard flattens the whole expression to text and

@@ -16,9 +16,7 @@ export type AuthorFeeAppEarnings = {
 };
 
 /**
- * ONE ROW PER UTC DAY, summed — the per-app revenue page's history. It replaced a list of the
- * last 20 individual fee rows, where one busy day filled the whole table with repeats of the
- * same app and date.
+ * ONE ROW PER UTC DAY, summed — the per-app revenue page's history.
  *
  * Keyed on `accrued_at` (when the viewer was charged), so a day's row splits into what is
  * still pending and what the daily batch has paid.

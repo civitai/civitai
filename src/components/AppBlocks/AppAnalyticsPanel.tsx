@@ -528,8 +528,8 @@ const CHART_METRICS: Array<{ value: ChartMetric; label: string }> = [
 ];
 
 /**
- * The app picker: one compact card per app, plus "All apps". Replaces a `Select`, so a
- * creator sees each app's icon, name and live/draft state while choosing.
+ * The app picker: one compact card per app, plus "All apps", so a creator sees each app's
+ * icon, name and live/draft state while choosing.
  */
 function AppPicker({
   apps,

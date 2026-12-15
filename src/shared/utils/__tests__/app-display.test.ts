@@ -1,34 +1,50 @@
 import { describe, expect, it } from 'vitest';
-import { appDisplayName, appLiveStatus } from '~/shared/utils/app-display';
+import { appLiveStatus, dashboardAppName } from '~/shared/utils/app-display';
 
 /**
  * The one rule for how a dashboard names and badges an app. Every input value below is
  * distinct, so a fallback that read the wrong field names itself in the failure.
  */
-describe('appDisplayName', () => {
+describe('dashboardAppName', () => {
   const ALL = {
     appBlockId: 'apb_row_id',
     listingName: 'Store Name',
+    manifest: { name: 'Manifest Name' },
     appName: 'Client Name',
     blockId: 'block-slug',
   };
 
   it('prefers the listing name — what the store shows', () => {
-    expect(appDisplayName(ALL)).toBe('Store Name');
+    expect(dashboardAppName(ALL)).toBe('Store Name');
   });
 
-  it('falls back through the client name, then the block slug', () => {
-    expect(appDisplayName({ ...ALL, listingName: null })).toBe('Client Name');
-    expect(appDisplayName({ ...ALL, listingName: null, appName: null })).toBe('block-slug');
+  it('falls back through the manifest name, the client name, then the block slug', () => {
+    expect(dashboardAppName({ ...ALL, listingName: null })).toBe('Manifest Name');
+    expect(dashboardAppName({ ...ALL, listingName: null, manifest: {} })).toBe('Client Name');
+    expect(dashboardAppName({ ...ALL, listingName: null, manifest: null, appName: null })).toBe(
+      'block-slug'
+    );
   });
 
-  it('treats a blank name as absent rather than rendering an empty card title', () => {
-    expect(appDisplayName({ ...ALL, listingName: '   ' })).toBe('Client Name');
+  it('judges the manifest name by the shared appDisplayName rule', () => {
+    // That rule rejects an empty or non-string name, so the next fallback is used.
+    expect(dashboardAppName({ ...ALL, listingName: null, manifest: { name: '' } })).toBe(
+      'Client Name'
+    );
+    expect(dashboardAppName({ ...ALL, listingName: null, manifest: { name: 42 } })).toBe(
+      'Client Name'
+    );
+  });
+
+  it('treats a blank listing name as absent rather than rendering an empty card title', () => {
+    expect(dashboardAppName({ ...ALL, listingName: '   ' })).toBe('Manifest Name');
   });
 
   it('reaches the raw row id ONLY when nothing readable exists', () => {
-    expect(appDisplayName({ appBlockId: 'apb_row_id' })).toBe('apb_row_id');
-    expect(appDisplayName({ appBlockId: 'apb_row_id', blockId: 'block-slug' })).toBe('block-slug');
+    expect(dashboardAppName({ appBlockId: 'apb_row_id' })).toBe('apb_row_id');
+    expect(dashboardAppName({ appBlockId: 'apb_row_id', blockId: 'block-slug' })).toBe(
+      'block-slug'
+    );
   });
 });
 

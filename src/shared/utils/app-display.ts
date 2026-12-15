@@ -7,6 +7,7 @@
  * Client-safe on purpose (no server imports): the server builds the payload with it and
  * the browser tests pin it directly.
  */
+import { appDisplayName } from '~/shared/utils/app-display-name';
 
 /** The badge an author sees. `unlisted` is a listing that was live and has been taken down. */
 export type AppLiveStatus = 'live' | 'draft' | 'unlisted';
@@ -17,7 +18,9 @@ export type AppDisplayInput = {
   listingName?: string | null;
   /** `app_listings.status` — `draft|pending|approved|rejected|removed`. */
   listingStatus?: string | null;
-  /** The OAuth client's name — what `getMyApps` used before listings existed. */
+  /** The block's manifest; its `name` is judged by `appDisplayName` (app-display-name.ts). */
+  manifest?: unknown;
+  /** The OAuth client's name. */
   appName?: string | null;
   /** The manifest block id — a slug, better than the opaque row id. */
   blockId?: string | null;
@@ -26,12 +29,20 @@ export type AppDisplayInput = {
 };
 
 /**
- * The display name. Falls back through every human-readable name before the row id, and
- * the row id is the LAST resort — rendering it was the defect this helper exists for.
+ * The dashboard display name: the listing's store name, then the manifest name (judged by the
+ * shared `appDisplayName` rule), then the OAuth client's name, then the block slug. The row id
+ * is the last resort.
  */
-export function appDisplayName(input: AppDisplayInput): string {
+export function dashboardAppName(input: AppDisplayInput): string {
   const pick = (v: string | null | undefined) => (v && v.trim() ? v.trim() : null);
-  return pick(input.listingName) ?? pick(input.appName) ?? pick(input.blockId) ?? input.appBlockId;
+  const manifestName = appDisplayName(input.manifest, '') || null;
+  return (
+    pick(input.listingName) ??
+    manifestName ??
+    pick(input.appName) ??
+    pick(input.blockId) ??
+    input.appBlockId
+  );
 }
 
 /**

@@ -4,9 +4,8 @@ import { getAppDisplayMeta } from '~/server/services/blocks/app-display-meta.ser
 import type { AppDisplayMeta } from '~/shared/utils/app-display';
 
 /**
- * The revenue cards' names and icons. ONE query for any number of apps (the cards used to
- * print the raw id because nothing looked the app up at all), and a card for every id even
- * when its row is missing.
+ * The revenue cards' names and icons. ONE query for any number of apps, and a card for every
+ * id even when its row is missing.
  */
 describe('getAppDisplayMeta', () => {
   beforeEach(() => {

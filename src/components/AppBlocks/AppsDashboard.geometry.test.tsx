@@ -15,7 +15,7 @@ import { RevenuePanel } from './RevenuePanel';
 /**
  * The Apps Dashboard's Revenue and Analytics tabs at PHONE width, against the REAL cascade.
  *
- * The redesign's layout claims are "no horizontal scroll on a phone" and "the per-app card's
+ * The layout claims are "no horizontal scroll on a phone" and "the per-app card's
  * figures wrap under the name instead of squeezing it". Neither is visible in the `component`
  * tier, which loads no Mantine or Tailwind CSS (every `Group` is `display: block` there), so
  * this file asserts the cascade loaded before it measures anything.

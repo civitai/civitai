@@ -251,9 +251,8 @@ describe('AppAnalyticsPanel — impressions: measured vs unmeasured', () => {
     }
   });
 
-  test('the engagement coverage caveat moved into the Active users ⓘ, without the stale claim', async () => {
-    // The "What engagement counts" paragraph is gone from the page; its accurate content is
-    // the tooltip on the figure it qualifies.
+  test('the engagement coverage caveat lives in the Active users ⓘ, without the stale claim', async () => {
+    // Engagement coverage is the tooltip on the figure it qualifies, not a paragraph.
     mocks.analytics.current = { ...ZEROED };
     renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
 
@@ -1115,11 +1114,11 @@ describe('AppAnalyticsPanel — custom events', () => {
 });
 
 /**
- * The redesign: an app picker made of app cards, four headline tiles, ONE chart with a
- * metric switch, and Details collapsibles. Each "not a zero" rule above still holds; these
- * cases pin the new structure itself.
+ * The layout: an app picker made of app cards, four headline tiles, ONE chart with a metric
+ * switch, and Details collapsibles. Each "not a zero" rule above still holds; these cases pin
+ * the structure itself.
  */
-describe('AppAnalyticsPanel — redesigned layout', () => {
+describe('AppAnalyticsPanel — layout', () => {
   const APPS = [
     {
       id: 'apb_1',

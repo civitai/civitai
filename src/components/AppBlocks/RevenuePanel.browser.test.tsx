@@ -8,15 +8,14 @@ import type * as TrpcModule from '~/utils/trpc';
  * The Revenue tab of the Apps Dashboard and the per-app revenue page — both render
  * `RevenuePanel`, so these cases cover both pages.
  *
- * What the redesign changed, and so what is pinned here:
+ * What is pinned here:
  *   - one compact CARD PER APP (icon, name, live/draft badge, paid / pending / sales),
- *     linking to that app's revenue page — instead of a "By app" list of raw ids plus a
- *     "Recent fees" table that repeated an app once per fee;
+ *     linking to that app's revenue page, and never a raw app id;
  *   - every Buzz figure carries the site's Buzz currency icon, coloured by Buzz type;
  *   - the per-app page shows a short history COMBINED BY DAY;
- *   - the payout prose moved into ⓘ tooltips and one "How payouts work" popover.
+ *   - payout detail lives in ⓘ tooltips and one "How payouts work" popover.
  *
- * What it must NOT change, and so is pinned too: a figure that was never measured never
+ * And the invariants: a figure that was never measured never
  * renders as a zero (`unavailable`, an unreadable goods bucket, an absent key from an older
  * API process), `<$0.01` for a real sub-cent amount, the blue-Buzz caveats, and the
  * reversed/refunded line.
@@ -74,9 +73,8 @@ const NEUTRAL_BUZZ = 'var(--mantine-color-gray-6)';
  * Two apps with fees, one of them also selling goods, plus a goods-only app. Every figure
  * is distinct, so a figure read off the wrong app or the wrong rail names itself.
  *
- * `recent` carries THREE fees for `apb_big` — the old payload's per-fee list. The redesigned
- * panel must not render it at all (it repeated an app once per fee); on the pre-change panel
- * this is what made the same app appear three times.
+ * `recent` carries THREE fees for `apb_big` in the legacy per-fee shape; the panel must not
+ * render it, so `apb_big` still appears once.
  */
 const FEES = {
   paidWindowDays: 90,
@@ -249,11 +247,11 @@ describe('RevenuePanel — one card per app (the raw-id and coalescing fixes)', 
   test('a card shows the app NAME and ICON — never the raw app id', async () => {
     mocks.revenue.current = FULL;
     renderWithProviders(<RevenuePanel />);
-    // Anchored on a figure both the old and the new panel render, so the assertion below
-    // fails for its OWN reason on the old one (the id is on screen), not "element missing".
+    // Anchored on a figure that renders whatever the card markup, so the assertion below
+    // fails for its own reason (the id is on screen), not "element missing".
     await expect.element(page.getByTestId('author-fees-paid-buzz')).toBeInTheDocument();
 
-    // 🔴 THE DEFECT: the "By app" list and the "Recent fees" table printed `appBlockId`.
+    // 🔴 No raw `appBlockId` on the page.
     // No raw id may reach the reader anywhere — it survives only inside link targets.
     for (const id of ['apb_big', 'apb_small', 'apb_goods_only'])
       expect(document.body.innerText, id).not.toContain(id);
@@ -280,8 +278,7 @@ describe('RevenuePanel — one card per app (the raw-id and coalescing fixes)', 
     await expect.element(page.getByTestId('author-fees-paid-buzz')).toBeInTheDocument();
 
     // 🔴 Implementation-agnostic count: how many places on the page link to each app's
-    // revenue page. The old panel linked `apb_big` FOUR times (its "By app" row plus one
-    // "Recent fees" row per fee); one card per app is one link per app.
+    // revenue page. One card per app is one link per app, however many fees it has.
     const linksTo = (id: string) =>
       document.querySelectorAll(`a[href="/apps/${id}/revenue"]`).length;
     expect(linksTo('apb_big')).toBe(1);
@@ -793,7 +790,7 @@ describe('RevenuePanel — per-app page: history combined by day', () => {
     await expect
       .element(page.getByTestId('author-fees-day-2026-11-11'))
       .toHaveTextContent(/Wed, Nov 11/);
-    // The old per-fee list is not rendered, and neither are the portfolio cards.
+    // No per-fee list, and no portfolio cards.
     expect(document.querySelectorAll('table')).toHaveLength(0);
     expect(page.getByTestId('revenue-apps').elements()).toHaveLength(0);
   });
@@ -858,7 +855,7 @@ describe('RevenuePanel — per-app page: history combined by day', () => {
     await expect
       .element(page.getByTestId('author-fees-daily-unavailable'))
       .toHaveTextContent(/^The daily history could not be loaded\.$/);
-    // The old payload's per-fee rows are NOT rendered as a fallback.
+    // Legacy per-fee rows are NOT rendered as a fallback.
     expect(page.getByTestId('author-fees-daily-empty').elements()).toHaveLength(0);
     expect(document.querySelectorAll('[data-testid^="author-fees-day-2"]')).toHaveLength(0);
   });

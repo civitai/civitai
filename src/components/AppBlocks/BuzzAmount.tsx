@@ -5,11 +5,11 @@ import { CURRENCY_ICON_SIZE } from '~/components/Currency/CurrencyBadge';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { CurrencyThemeConfig } from '~/shared/constants/currency-theme.constants';
+import { capitalize } from '~/utils/string-helpers';
 
 /**
  * A Buzz amount on the author dashboards: the site's Buzz icon (coloured by Buzz type —
- * yellow, blue, green) and the number. Replaces the generic tabler bolt the revenue cards
- * used to draw, which carried no type colour at all.
+ * yellow, blue, green) and the number.
  *
  * `testId` goes on the NUMBER, so a test can anchor the figure exactly
  * (`toHaveTextContent(/^7$/)`), and `<testId>-icon` on the icon, so a test can prove the
@@ -24,8 +24,6 @@ const NEUTRAL_COLOR = 'var(--mantine-color-gray-6)';
 function isThemed(type: string): type is BuzzSpendType {
   return type in CurrencyThemeConfig.BUZZ.themes;
 }
-
-const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /**
  * Which icon, colour and accessible name a figure gets:
