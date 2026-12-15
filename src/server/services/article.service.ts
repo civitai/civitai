@@ -2317,6 +2317,7 @@ export async function unpublishArticleById({
   metadata,
   userId,
   isModerator,
+  systemTakedown,
 }: {
   id: number;
   reason?: string;
@@ -2324,6 +2325,8 @@ export async function unpublishArticleById({
   metadata?: ArticleMetadata;
   userId: number;
   isModerator?: boolean;
+  /** A takedown the system decided, whoever wrote the article; `userId` only records who acted. */
+  systemTakedown?: boolean;
 }) {
   const { updated, ownerId } = await dbWrite.$transaction(
     async (tx) => {
@@ -2339,7 +2342,7 @@ export async function unpublishArticleById({
       const isOwner = article.userId === userId;
       if (!isOwner && !isModerator) throw throwAuthorizationError('You cannot perform this action');
       // A moderator unpublishing their own article is its owner doing it.
-      const takedown = !isOwner;
+      const takedown = systemTakedown || !isOwner;
       if (takedown && !reason)
         throw throwBadRequestError('Choose a reason to unpublish this article');
 

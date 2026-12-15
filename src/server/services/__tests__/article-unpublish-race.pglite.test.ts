@@ -131,6 +131,21 @@ describe('an author unpublishing an article', () => {
     expect(metadata).not.toHaveProperty('unpublishedReason');
   });
 
+  it('takes an article down as a violation when the system decided it, whoever acts', async () => {
+    await seed(ArticleStatus.Published);
+    await unpublishArticleById({
+      id: ARTICLE,
+      userId: AUTHOR,
+      isModerator: true,
+      reason: 'made-up-reason',
+      systemTakedown: true,
+    });
+    expect(await row()).toMatchObject({
+      status: 'UnpublishedViolation',
+      metadata: { unpublishedReason: 'made-up-reason' },
+    });
+  });
+
   it('never lets an author put their own article into the violation status', async () => {
     await seed(ArticleStatus.Published);
     await unpublishArticleById({ id: ARTICLE, userId: AUTHOR, reason: 'spam' });

@@ -262,6 +262,7 @@ async function removeContent(hold: HeldRow, { actor, tracker }: DecideArgs) {
         metadata,
         userId: actor.id,
         isModerator: true,
+        systemTakedown: true,
       });
       await tracker.article({ type: 'Unpublish', articleId: entityId, nsfw: false });
       return;
