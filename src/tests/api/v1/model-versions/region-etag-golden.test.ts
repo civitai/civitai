@@ -24,10 +24,11 @@ import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
  *    over `req.headers`, as sendEtagResponse calls it.
  */
 
-const { mockIsRegionRestricted } = vi.hoisted(() => ({ mockIsRegionRestricted: vi.fn() }));
-
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_CIVITAI_LINK ??= 'https://link.example.test';
+  // A made-up country code, restricted since long before the fixed clock; read by the real
+  // region-blocking module when it loads.
+  process.env.REGION_RESTRICTION_CONFIG = 'XX:2020-01-01';
   vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
   vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.red');
   vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
@@ -38,10 +39,6 @@ vi.mock('@civitai/next-axiom', () => ({
     (...args: unknown[]) =>
       h(...args),
 }));
-vi.mock('~/server/auth/api-auth-session', () => ({ getApiAuthSession: vi.fn(async () => null) }));
-vi.mock('~/server/auth/get-server-auth-session', () => ({
-  getServerAuthSession: vi.fn().mockResolvedValue(null),
-}));
 vi.mock('~/server/prom/http-errors', () => ({
   instrumentApiResponse: vi.fn(),
   reconstructApiRoute: () => '/api/v1/model-versions/[id]',
@@ -49,51 +46,6 @@ vi.mock('~/server/prom/http-errors', () => ({
 vi.mock('@civitai/db-queries/hot-reads-6', async (importOriginal) => ({
   ...(await importOriginal<typeof HotReads6>()),
   getModelVersionPrivacyRow: vi.fn(async () => undefined),
-}));
-vi.mock('~/server/services/model.service', () => ({
-  getVaeFiles: vi.fn(async () => []),
-  holdShowcaseImages: async (byVersion: unknown) => byVersion,
-}));
-const { images } = vi.hoisted(() => ({ images: { levels: [] as number[] } }));
-vi.mock('~/server/services/image.service', () => ({
-  getImagesForModelVersion: vi.fn(async () =>
-    images.levels.map((nsfwLevel, i) => ({
-      id: 8001 + i,
-      userId: 1001,
-      name: null,
-      url: `u${i}`,
-      nsfwLevel,
-      width: 1,
-      height: 1,
-      hash: null,
-      type: 'image',
-      metadata: null,
-      minor: false,
-      poi: false,
-      modelVersionId: 6001,
-      meta: null,
-      availability: 'Public',
-      hasMeta: false,
-      hasPositivePrompt: false,
-      onSite: false,
-      remixOfId: null,
-      tags: [],
-    }))
-  ),
-}));
-vi.mock('~/server/services/paid-access.service', () => ({
-  getPaidAccess: vi.fn(async () => ({})),
-  getPublicPaidAccessForModelVersions: vi.fn(async () => ({})),
-  toPublicPaidAccessDto: () => null,
-  bustModelSaleCache: vi.fn(),
-}));
-vi.mock('~/server/services/creator-program.service', () => ({
-  hasValidCreatorMembershipCached: async () => false,
-}));
-vi.mock('~/client-utils/edge-url', () => ({ getEdgeUrl: (url: string) => url }));
-vi.mock('~/server/utils/region-blocking', () => ({
-  getRegion: () => ({ countryCode: 'XX' }),
-  isRegionRestricted: mockIsRegionRestricted,
 }));
 
 import { parseReqUrl } from 'next/dist/lib/url';
@@ -157,6 +109,30 @@ const golden = JSON.parse(
 const { versionId, modelId } = golden.region;
 const OWNER = 1001;
 
+/** getImagesForModelVersion's rows, one per level, as its statement selects them. */
+const showcaseRows = (levels: number[]) =>
+  levels.map((nsfwLevel, i) => ({
+    id: 8001 + i,
+    userId: OWNER,
+    name: null,
+    url: `u${i}`,
+    nsfwLevel,
+    width: 1,
+    height: 1,
+    hash: null,
+    type: 'image',
+    metadata: null,
+    minor: false,
+    poi: false,
+    modelVersionId: versionId,
+    meta: null,
+    availability: 'Public',
+    hasMeta: false,
+    hasPositivePrompt: false,
+    onSite: false,
+    remixOfId: null,
+  }));
+
 function versionRow(c: Pick<RegionCase, 'versionNsfwLevel' | 'model' | 'poi' | 'noFiles'>) {
   return {
     id: versionId,
@@ -204,15 +180,30 @@ function versionRow(c: Pick<RegionCase, 'versionNsfwLevel' | 'model' | 'poi' | '
 /** One GET through the REAL MixedAuthEndpoint; the version statement answers `row` at its level. */
 async function request(
   row: ReturnType<typeof versionRow> | null,
-  { query = '', host = 'civitai.red' }: { query?: string; host?: string } = {}
+  {
+    query = '',
+    host = 'civitai.red',
+    restricted = false,
+    imageLevels = [] as number[],
+  }: { query?: string; host?: string; restricted?: boolean; imageLevels?: number[] } = {}
 ) {
   const levels: number[] = [];
-  dbMock.dbRead.$queryRaw.mockImplementation((async (strings: string[], ...values: unknown[]) => {
-    if (!strings.join('?').includes('"RecommendedResource" rr')) return [];
-    const sqlValues = Prisma.sql(strings, ...values).values;
-    const level = sqlValues[sqlValues.length - 1] as number;
-    levels.push(level);
-    return row && (row.nsfwLevel & level) !== 0 ? [structuredClone(row)] : [];
+  dbMock.dbRead.$queryRaw.mockImplementation((async (
+    first: string[] | Prisma.Sql,
+    ...values: unknown[]
+  ) => {
+    // A tagged template (the handler's statement) or a Prisma.Sql (getImagesForModelVersion's).
+    const sql = Array.isArray(first) ? Prisma.sql(first, ...values) : first;
+    const text = sql.strings.join('?');
+    if (text.includes('"RecommendedResource" rr')) {
+      const level = sql.values[sql.values.length - 1] as number;
+      levels.push(level);
+      return row && (row.nsfwLevel & level) !== 0 ? [structuredClone(row)] : [];
+    }
+    // The showcase statement: every image, the handler filters them at its level.
+    if (text.includes('"Image"') && text.includes('modelVersionId'))
+      return showcaseRows(imageLevels);
+    return [];
   }) as never);
   const url = `/api/v1/model-versions/${versionId}${query ? `?${query}` : ''}`;
   const parsed = parseReqUrl(url);
@@ -220,7 +211,8 @@ async function request(
     url,
     // Next's pages-api template: the parsed query, then the route params over it.
     query: { ...(parsed?.query as Record<string, string | string[]>), id: String(versionId) },
-    headers: { host },
+    // getRegion's header: the restricted made-up country, or one no rule names.
+    headers: { host, 'cf-ipcountry': restricted ? 'XX' : 'YY' },
   });
   let body!: {
     model: { name: string };
@@ -239,8 +231,6 @@ async function request(
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockIsRegionRestricted.mockReset();
-  images.levels = [];
 });
 
 describe('the feed-go region/etag golden: region', () => {
@@ -255,8 +245,6 @@ describe('the feed-go region/etag golden: region', () => {
   });
 
   it.each(golden.region.cases.map((c) => [c.name, c] as const))('%s', async (_, c) => {
-    mockIsRegionRestricted.mockReturnValue(c.restricted);
-    images.levels = c.imageLevels;
     dbMock.dbRead.model.findMany.mockImplementation((async (args: { where: { poi?: boolean } }) => {
       // getHiddenModelIds' poi read.
       if (args.where.poi === true) return c.poi ? [{ id: modelId, userId: OWNER }] : [];
@@ -264,7 +252,10 @@ describe('the feed-go region/etag golden: region', () => {
       if (c.model.sfwName == null && !c.model.nsfw) return [];
       return [{ id: modelId, type: 'LORA', meta: null, ...c.model }];
     }) as never);
-    const got = await request(c.found ? versionRow(c) : null);
+    const got = await request(c.found ? versionRow(c) : null, {
+      restricted: c.restricted,
+      imageLevels: c.imageLevels,
+    });
     const actual = {
       status: got.status,
       cacheControl: got.header('Cache-Control') ?? null,
@@ -298,7 +289,6 @@ describe('the feed-go region/etag golden: etag', () => {
   });
 
   it.each(golden.etag.cases.map((c) => [c.name, c] as const))('%s', async (_, c) => {
-    mockIsRegionRestricted.mockReturnValue(false);
     dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: string[]) => {
       expect(strings.join('?')).toContain('get_replication_status()');
       if (c.replay === 'error') throw new Error('replication status unavailable');

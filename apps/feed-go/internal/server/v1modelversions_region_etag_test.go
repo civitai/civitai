@@ -201,7 +201,7 @@ func readRawRequest(t *testing.T, lines []string) *http.Request {
 		if r > 0xFF {
 			t.Fatalf("line character %U is not one byte", r)
 		}
-		raw = append(raw, byte(r))
+		raw = append(raw, byte(r)) //nolint:gosec // G115: r <= 0xFF, checked above
 	}
 	req, err := http.ReadRequest(bufio.NewReader(strings.NewReader(string(raw))))
 	if err != nil {

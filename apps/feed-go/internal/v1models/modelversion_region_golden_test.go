@@ -87,7 +87,7 @@ func (c *regionGoldenCase) world(t *testing.T) *versionWorld {
 		}
 		return string(b)
 	}
-	w.row["nsfwLevel"] = int32(c.VersionNsfwLevel)
+	w.row["nsfwLevel"] = int32(c.VersionNsfwLevel) //nolint:gosec // G115: a fixture level (5 bits)
 	w.row["vaeId"] = nil
 	w.row["files"] = `[]`
 	if !c.NoFiles {
@@ -106,6 +106,7 @@ func (c *regionGoldenCase) world(t *testing.T) *versionWorld {
 	cached := superjson.Field{Key: "cachedAt", Val: testNow.Add(-time.Minute)}
 	for i, lvl := range c.ImageLevels {
 		id := 8001 + i
+		//nolint:gosec // G115: fixture ids and 5-bit levels
 		w.images = append(w.images, []any{int32(id), int32(1001), nil, "u" + strconv.Itoa(i), int32(lvl), int32(1), int32(1), nil, "image", nil,
 			false, false, int32(6001), nil, "Public", false, false, false, nil})
 		w.entries[hydrate.KeyTagIDs+":"+strconv.Itoa(id)] = append(meta("imageId", int64(id), "tags", []any{}), cached)
