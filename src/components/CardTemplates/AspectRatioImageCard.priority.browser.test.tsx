@@ -129,6 +129,30 @@ describe('AspectRatioImageCard priority', () => {
     expect(mountedFor('below')).toEqual([]);
   });
 
+  // Mounting the image early only helps the LCP if the card shows it: the card's content fades in
+  // from opacity 0 once the observer reports it, and an image under opacity 0 is not painted.
+  test('a first-row card is shown at once; the other card stays hidden until the observer reports', async () => {
+    renderCards(
+      <>
+        <div data-card="first-row">
+          <AspectRatioImageCard href="/models/1" alt="First row" image={imageAt(1)} priority />
+        </div>
+        <div data-card="below">
+          <AspectRatioImageCard href="/models/2" alt="Below" image={imageAt(2)} />
+        </div>
+      </>
+    );
+    const opacity = (id: string) => {
+      const content = document.querySelector(`[data-card="${id}"] [data-card-hover]`);
+      return content ? getComputedStyle(content).opacity : null;
+    };
+
+    await expect.poll(() => mountedFor('first-row').length, { timeout: 5000 }).toBe(1);
+    expect(opacity('first-row')).toBe('1');
+    // Same commit, no report yet: the fade still holds the other card.
+    expect(opacity('below')).toBe('0');
+  });
+
   test('a card without priority mounts its image once the observer reports it, at default priority', async () => {
     renderCards(
       <div data-card="plain">

@@ -43,6 +43,11 @@ type Props<TData> = {
    * container allows (up to 450) rather than at `columnWidth`.
    */
   singleColumnRelayoutKey?: string | number;
+  /**
+   * Mark the first row `priority` (see `MasonryRenderItemProps`). Opt-in: only a page whose
+   * first row is on screen at first paint, and usually its largest image, should ask.
+   */
+  firstRowPriority?: boolean;
 };
 
 export function MasonryColumnsVirtual<TData>({
@@ -57,6 +62,7 @@ export function MasonryColumnsVirtual<TData>({
   spanLandscapeMaxHeight,
   hasMore,
   singleColumnRelayoutKey,
+  firstRowPriority,
 }: Props<TData>) {
   const { columnCount, columnWidth } = useMasonryContext();
 
@@ -97,6 +103,7 @@ export function MasonryColumnsVirtual<TData>({
           )}
           style={columnCount > 1 ? { width: columnWidth } : undefined}
           overscan={overscan}
+          firstRowPriority={firstRowPriority}
         />
       ))}
     </div>
@@ -112,6 +119,7 @@ function VirtualColumn<TData>({
   scrollMargin,
   ...rest
 }: {
+  firstRowPriority?: boolean;
   items: ColumnItem<AdFeedItem<TData>>[];
   className?: string;
   style?: React.CSSProperties;
@@ -198,7 +206,9 @@ function VirtualItem<TData>({
   render: RenderComponent,
   columnWidth,
   index,
+  firstRowPriority,
 }: {
+  firstRowPriority?: boolean;
   item: ColumnItem<AdFeedItem<TData>>;
   render: React.ComponentType<MasonryRenderItemProps<TData>>;
   columnWidth: number;
@@ -215,7 +225,7 @@ function VirtualItem<TData>({
           width={columnWidth * span + MASONRY_GAP * (span - 1)}
           height={height}
           // `index` counts down this column, so 0 is the top card of each column: the first row.
-          priority={index === 0}
+          priority={!!firstRowPriority && index === 0}
         />
       );
     case 'ad':

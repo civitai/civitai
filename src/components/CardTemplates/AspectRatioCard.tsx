@@ -38,6 +38,11 @@ export type AspectRatioCardProps = {
   render: (props: { inView: boolean }) => React.ReactNode;
   /** Entities this card presents, reported once it has been half visible for a second. */
   impressions?: ImpressionTarget[];
+  /**
+   * On screen at first paint: shown at once, without the fade-in that waits for the visibility
+   * observer, so its image paints as soon as it has loaded.
+   */
+  priority?: boolean;
 };
 
 export function AspectRatioCard({
@@ -51,6 +56,7 @@ export function AspectRatioCard({
   footerGradient,
   render,
   impressions,
+  priority,
 }: AspectRatioCardProps) {
   const wrapperStyle = {
     aspectRatio: typeof aspectRatio === 'number' ? aspectRatio : aspectRatioMap[aspectRatio],
@@ -72,6 +78,7 @@ export function AspectRatioCard({
         header={header}
         footer={footer}
         footerGradient={footerGradient}
+        priority={priority}
       />
     </ElementInView>
   );
@@ -82,10 +89,15 @@ function AspectRatioCardContent({
   header,
   footer,
   footerGradient,
-}: Pick<AspectRatioCardProps, 'render' | 'header' | 'footer' | 'footerGradient'>) {
+  priority,
+}: Pick<AspectRatioCardProps, 'render' | 'header' | 'footer' | 'footerGradient' | 'priority'>) {
   const inView = useElementInView() ?? false;
   return (
-    <div data-card-hover className={clsx(styles.content, { [styles.inView]: inView })}>
+    <div
+      data-card-hover
+      // `.inView` is what lifts the content's opacity: from the start for a priority card.
+      className={clsx(styles.content, { [styles.inView]: inView || priority })}
+    >
       {render({ inView })}
       {header && <div className={styles.header}>{header}</div>}
       {footer && (

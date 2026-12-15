@@ -98,8 +98,9 @@ export type AspectRatioImageCardProps<T extends DialogKey> = {
   /** Safe videos play in place on click, with sound; a corner link opens `routedDialog` when given. */
   playInPlace?: boolean;
   /**
-   * On screen at first paint (a feed's first row). The media mounts without waiting for the
-   * visibility observer's first report and loads ahead of the rest. See `EdgeMedia`'s `priority`.
+   * On screen at first paint (the first row of a feed that opts in). The media mounts and shows
+   * without waiting for the visibility observer, and loads ahead of the rest. See `EdgeMedia`'s
+   * `priority`.
    */
   priority?: boolean;
 } & ContentTypeProps;
@@ -159,10 +160,12 @@ export function AspectRatioImageCard<T extends DialogKey>({
       eventDecorationOn={eventDecorationOn}
       className={className}
       impressions={impressions}
+      priority={priority}
       render={({ inView }) => {
-        // Off-screen cards mount nothing until the observer reports them. That report comes a
-        // frame and a re-render after the card mounts, which is too late for the cards already
-        // on screen: their images would start loading only then. Those are the priority ones.
+        // A card mounts no media until the visibility observer reports it in view, a frame and
+        // a re-render after the card itself mounts. A priority card skips that wait: its media
+        // mounts with the card, so its image starts loading in that commit, and AspectRatioCard
+        // shows it without the fade, so it paints as soon as it has loaded.
         if (!inView && !priority) return null;
 
         if (!image) {

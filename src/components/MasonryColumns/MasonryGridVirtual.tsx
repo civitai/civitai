@@ -36,6 +36,11 @@ type Props<TData> = {
   overscan?: number;
   /** Aspect ratio the card renders at. Must match the render component. Defaults to 'portrait' to match AspectRatioCard. */
   aspectRatio?: CardAspectRatio;
+  /**
+   * Mark the first row `priority` (see `MasonryRenderItemProps`). Opt-in: only a page whose
+   * first row is on screen at first paint, and usually its largest image, should ask.
+   */
+  firstRowPriority?: boolean;
 };
 
 export function MasonryGridVirtual<TData>({
@@ -46,6 +51,7 @@ export function MasonryGridVirtual<TData>({
   withAds,
   overscan = 4,
   aspectRatio = 'portrait',
+  firstRowPriority,
 }: Props<TData>) {
   const colorScheme = useComputedColorScheme('dark');
   const { columnCount, columnWidth, columnGap, rowGap, maxSingleColumnWidth } = useMasonryContext();
@@ -171,7 +177,7 @@ export function MasonryGridVirtual<TData>({
                     data={item.data}
                     width={columnWidth}
                     height={columnWidth}
-                    priority={virtualRow.index === 0}
+                    priority={!!firstRowPriority && virtualRow.index === 0}
                   />
                 );
               }

@@ -12,9 +12,10 @@ import type * as AdsUtils from '~/components/Ads/ads.utils';
 import type * as BrowsingLevelProvider from '~/components/BrowsingLevel/BrowsingLevelProvider';
 
 // The grid, not the card, knows which cells are on screen when the feed first paints, so the grid
-// marks them: `priority` on its first row and nowhere else. A card passes it on to its image, which
-// then loads at once and ahead of the rest. One priority image per column, never a whole feed —
-// they all compete for the same bandwidth.
+// marks them: `priority` on its first row and nowhere else, and only when the page opts in with
+// `firstRowPriority`. A card passes it on to its image, which then loads at once and ahead of the
+// rest. One priority image per column, never a whole feed — they all compete for bandwidth — and
+// never on a grid whose page did not ask (search results, tag and hub pages, collections, …).
 
 vi.mock('~/components/Ads/AdsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof AdsProvider>()),
@@ -80,23 +81,40 @@ function cellsByPriority() {
   return { priority: ids('yes'), rest: ids('no') };
 }
 
-describe('the first row of a feed grid is marked priority', () => {
-  test('MasonryGridVirtual (the models feed): exactly the first row', async () => {
+describe('MasonryGridVirtual (the models feed)', () => {
+  function renderGrid(firstRowPriority?: boolean) {
     renderWithProviders(
       <Gallery>
-        <MasonryGridVirtual data={items} render={Cell} itemId={(item) => item.id} />
+        <MasonryGridVirtual
+          data={items}
+          render={Cell}
+          itemId={(item) => item.id}
+          firstRowPriority={firstRowPriority}
+        />
       </Gallery>
     );
+  }
 
+  test('opted in: marks exactly the first row', async () => {
+    renderGrid(true);
     await vi.waitFor(() => expect(cellsByPriority().rest.length).toBeGreaterThan(0));
     const { priority, rest } = cellsByPriority();
     // Row-major: the first row is items 0..COLUMNS-1.
     expect(priority).toEqual([0, 1, 2]);
-    expect(rest).not.toContain(0);
     expect(Math.min(...rest)).toBe(COLUMNS);
   });
 
-  test('MasonryColumnsVirtual (images and posts feeds): the top cell of each column', async () => {
+  test('not opted in: marks nothing', async () => {
+    renderGrid();
+    await vi.waitFor(() => expect(cellsByPriority().rest.length).toBeGreaterThan(0));
+    // The same cells rendered, the first row among them, and none of them priority.
+    expect(cellsByPriority().rest.slice(0, COLUMNS)).toEqual([0, 1, 2]);
+    expect(cellsByPriority().priority).toEqual([]);
+  });
+});
+
+describe('MasonryColumnsVirtual (the posts feed, profile image tabs)', () => {
+  function renderColumns(firstRowPriority?: boolean) {
     renderWithProviders(
       <Gallery>
         <MasonryColumnsVirtual
@@ -104,23 +122,31 @@ describe('the first row of a feed grid is marked priority', () => {
           render={Cell}
           imageDimensions={() => ({ width: COLUMN_WIDTH, height: ITEM_HEIGHT })}
           itemId={(item) => item.id}
+          firstRowPriority={firstRowPriority}
         />
       </Gallery>
     );
+  }
+  const columns = () =>
+    Array.from(document.querySelectorAll('div.mx-auto.flex.justify-center.gap-4 > div'));
 
+  test('opted in: marks the top cell of each column', async () => {
+    renderColumns(true);
     await vi.waitFor(() => expect(cellsByPriority().rest.length).toBeGreaterThan(0));
-    const { priority } = cellsByPriority();
-    expect(priority).toHaveLength(COLUMNS);
-    // Each priority cell is the top cell of its own column.
-    const columns = Array.from(
-      document.querySelectorAll('div.mx-auto.flex.justify-center.gap-4 > div')
-    );
-    expect(columns).toHaveLength(COLUMNS);
-    for (const column of columns) {
+    expect(cellsByPriority().priority).toHaveLength(COLUMNS);
+    expect(columns()).toHaveLength(COLUMNS);
+    for (const column of columns()) {
       const tops = Array.from(column.querySelectorAll<HTMLElement>('[data-testid="cell"]'))
         .map((cell) => ({ id: cell.dataset.priority, top: cell.getBoundingClientRect().top }))
         .sort((a, b) => a.top - b.top);
       expect(tops.map((cell) => cell.id)).toEqual(['yes', ...tops.slice(1).map(() => 'no')]);
     }
+  });
+
+  test('not opted in: marks nothing', async () => {
+    renderColumns();
+    await vi.waitFor(() => expect(cellsByPriority().rest.length).toBeGreaterThan(0));
+    expect(columns()).toHaveLength(COLUMNS);
+    expect(cellsByPriority().priority).toEqual([]);
   });
 });

@@ -83,6 +83,7 @@ function ModelsPage() {
               <PreferredBaseModelsNotice labels={preferred.labels} noun="models" />
             )}
             <ModelsInfinite
+              firstRowPriority
               filters={queryFilters}
               showEof
               showAds

@@ -25,7 +25,12 @@ const articleStatusBadge: Partial<Record<ArticleStatus, { label: string; color: 
   [ArticleStatus.UnpublishedViolation]: { label: 'Violation', color: 'red' },
 };
 
-export const ArticleCard = memo(function ArticleCard({ data, aspectRatio, label }: Props) {
+export const ArticleCard = memo(function ArticleCard({
+  data,
+  aspectRatio,
+  label,
+  priority,
+}: Props) {
   return <ArticleCardContent data={data} aspectRatio={aspectRatio} label={label} />;
 });
 
@@ -46,6 +51,7 @@ function ArticleCardContent({ data, aspectRatio, label }: Props) {
   return (
     <AspectRatioImageCard
       impression={{ entityType: 'Article', entityId: id }}
+      priority={priority}
       href={`/articles/${id}/${slugit(title)}`}
       alt={title}
       aspectRatio={aspectRatio}
@@ -180,4 +186,6 @@ type Props = {
   aspectRatio?: 'landscape' | 'portrait' | 'square' | number;
   /** A chip ahead of the card's own, naming where it sits (e.g. "Latest article"). */
   label?: string;
+  /** On screen at first paint; see `AspectRatioImageCard`. */
+  priority?: boolean;
 };
