@@ -54,8 +54,8 @@ func ConditionalUnsupported(h http.Header) bool {
 // joined with ", " (an empty line included: `", W/\"x\""`), the first If-Modified-Since line kept and
 // the rest dropped. Node decodes a header value as latin1, one character per byte, so the bytes are
 // kept as they are: fresh compares and splits them as Fresh does, but for JS's `\s`, which in latin1
-// also matches U+00A0 (byte 0xA0; Fresh's no-cache test reads it so). Measured on node 24 with Next
-// 16.4.5's fresh over raw request lines (testdata/golden/v1-model-versions/region-etag.json,
+// also matches U+00A0 (byte 0xA0; Fresh's no-cache test reads it so). Held to Node's own parser and
+// Next's bundled fresh over raw request lines (testdata/golden/v1-model-versions/region-etag.json,
 // `conditional`).
 func NodeConditionalHeaders(h http.Header) http.Header {
 	out := http.Header{}

@@ -198,10 +198,9 @@ func (s *Server) computeV1ModelVersions(ctx context.Context, r *http.Request) (*
 	return v1ModelVersionsAnswer(r, ans, credentialed, expires)
 }
 
-// V1ModelVersionsEtagTimeout is the `etag` check's own deadline, apart from the request budget. The
-// statement reads pg_stat_replication through one function on the primary: a few milliseconds with
-// the in-cluster round trip, so 200 ms is tens of times its normal cost while taking at most a thirtieth
-// of the default 6 s request budget. A check past it is answered as Node's catch answers a failed one
+// V1ModelVersionsEtagTimeout is the `etag` check's own deadline, apart from the request budget: the
+// check is one small read on the primary, so a slow or unreachable primary should cost a request a
+// bounded moment, not its budget. A check past it is answered as Node's catch answers a failed one
 // (X-Expires) and counted `timeout`.
 const V1ModelVersionsEtagTimeout = 200 * time.Millisecond
 

@@ -6,7 +6,6 @@ import path from 'node:path';
 import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
 
 /**
  * The feed-go region/etag golden (apps/feed-go/testdata/golden/v1-model-versions/region-etag.json):
@@ -33,19 +32,18 @@ vi.hoisted(() => {
   vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.red');
   vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
 });
+// The privacy read's Kysely client: a database with no row for the version (a version with no
+// privacy inputs), so the read falls through to the Prisma one on the db mock, as Node's does.
+vi.mock('~/server/db/kyselyDb.lazy', async () => {
+  const { pgliteKysely } = await import('~/__tests__/pglite-kysely');
+  const empty = pgliteKysely(() => ({ query: async () => ({ rows: [] }) } as never));
+  return { loadKyselyDb: async () => ({ kyselyRead: empty, kyselyWrite: empty }) };
+});
 vi.mock('@civitai/next-axiom', () => ({
   withAxiom:
     (h: (...args: unknown[]) => unknown) =>
     (...args: unknown[]) =>
       h(...args),
-}));
-vi.mock('~/server/prom/http-errors', () => ({
-  instrumentApiResponse: vi.fn(),
-  reconstructApiRoute: () => '/api/v1/model-versions/[id]',
-}));
-vi.mock('@civitai/db-queries/hot-reads-6', async (importOriginal) => ({
-  ...(await importOriginal<typeof HotReads6>()),
-  getModelVersionPrivacyRow: vi.fn(async () => undefined),
 }));
 
 import { parseReqUrl } from 'next/dist/lib/url';
@@ -289,8 +287,11 @@ describe('the feed-go region/etag golden: etag', () => {
   });
 
   it.each(golden.etag.cases.map((c) => [c.name, c] as const))('%s', async (_, c) => {
+    // Recorded here, asserted after the request: checkNotUpToDate's catch would swallow a failing
+    // expect raised inside the mock.
+    const statements: string[] = [];
     dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: string[]) => {
-      expect(strings.join('?')).toContain('get_replication_status()');
+      statements.push(strings.join('?'));
       if (c.replay === 'error') throw new Error('replication status unavailable');
       return c.replay.map((replay_lsn) => ({ replay_lsn }));
     }) as never);
@@ -303,8 +304,14 @@ describe('the feed-go region/etag golden: etag', () => {
     };
     const got = await request(versionRow({ versionNsfwLevel: 1, model }), { query: c.query });
     expect(got.status).toBe(200);
+    // The primary read, when there is one, is checkNotUpToDate's statement as feed-go runs it.
+    for (const sql of statements)
+      expect(sql).toBe(
+        'SELECT replay_lsn::text FROM get_replication_status() where application_name like ' +
+          "'ro-c16-%'"
+      );
     const actual = {
-      checked: dbMock.dbWrite.$queryRaw.mock.calls.length > 0,
+      checked: statements.length > 0,
       xExpires: got.header('X-Expires') ?? null,
     };
     expect(actual).toEqual(c.expect);

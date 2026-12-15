@@ -9614,8 +9614,8 @@ the route is in `FEED_GO_HANDBACK_OFF`, so the switch must be on before #12418 m
   replay positions read on the primary with its statement, word for word, and compared with `lsnGTE`
   (JS `parseInt(part, 16)`: whitespace, sign and `0x` prefix, trailing junk, NaN); a replica behind it, a
   NULL position, a failed read, or no answer within the check's own 200 ms deadline
-  (`V1ModelVersionsEtagTimeout`, apart from the request budget: tens of times the statement's normal
-  cost, a thirtieth of the default 6 s budget) sets `X-Expires` (a minute from the check,
+  (`V1ModelVersionsEtagTimeout`, apart from the request budget, so a slow primary costs a request a
+  bounded moment) sets `X-Expires` (a minute from the check,
   `toISOString`) after the Cache-Control. Each check is counted in
   `feed_go_v1_model_versions_etag_checks_total{outcome="ok|error|timeout"}`; a steady `error` is a
   permission or primary problem. The login behind `DATABASE_URL` needs EXECUTE on
