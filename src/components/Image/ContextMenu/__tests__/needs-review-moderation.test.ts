@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { needsReviewModeration } from '~/components/Image/ContextMenu/needsReviewModeration';
 import { imageStore } from '~/store/image.store';
 
-const APPROVE = { ids: [1], reviewAction: 'unblock' as const };
+const APPROVE = { reviewAction: 'unblock' as const };
 const REFUSAL = 'An image in this batch is withheld from you. Nothing was changed: 1.';
 
 beforeEach(() => {
@@ -38,7 +38,7 @@ describe('NeedsReviewBadge moderation', () => {
     const warn = vi.fn();
     needsReviewModeration(1, vi.fn(), warn).onSuccess(
       { restored: 0, kept: 0 },
-      { ids: [1], reviewAction: 'block' }
+      { reviewAction: 'block' }
     );
     expect(warn).not.toHaveBeenCalled();
     expect(imageStore.setImage).toHaveBeenCalledExactlyOnceWith(1, {
