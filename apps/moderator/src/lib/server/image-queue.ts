@@ -403,12 +403,16 @@ const acceptFrom = (params: { slug?: string } | undefined, user: App.Locals['use
     ? acceptCsamReviewedImage
     : acceptImage;
 
+/** Where an accept came from, for its log row: the queue's slug, or the reports page, which has none. */
+const acceptSource = (params: { slug?: string } | undefined) => params?.slug ?? 'reports';
+
 /** `bulkAccept`: the posted `imageIds` accepted, closing the posted `reportIds` filed on them as
  *  Unactioned. Also Audio review's Dismiss reports. */
 export async function acceptImagesWithReports(
   form: FormData,
   locals: App.Locals,
-  params?: { slug?: string }
+  params?: { slug?: string },
+  releasedFrom = acceptSource(params)
 ) {
   const imageIds = parseIds(form.get('imageIds'));
   const withheldBulk = await withheldRefusal(locals.user, imageIds);
@@ -434,6 +438,7 @@ export async function acceptImagesWithReports(
       deferAppealEmail: true,
       keepModeratorRemoved: posted.length > 0,
       shownNeedsReview: shown?.get(imageId),
+      releasedFrom,
       csamReview: holdsCsamReview(locals.user),
     }).catch((e) => {
       if (e instanceof ImageChangedError) {
@@ -626,6 +631,7 @@ export const imageQueueActions = {
         userId: locals.user.id,
         keepModeratorRemoved: !!reportId,
         shownNeedsReview: shownFlag(form.get('needsReview')),
+        releasedFrom: acceptSource(params),
         csamReview: holdsCsamReview(locals.user),
       });
     } catch (e) {

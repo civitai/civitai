@@ -447,6 +447,8 @@ type AcceptImageInput = {
   /** The review flag a queue page showed. When given (and this is not a report verdict), an image whose
    *  flag has changed since is not accepted, and this throws `ImageChangedError`. */
   shownNeedsReview?: string | null;
+  /** The queue or page the accept came from, for its ModActivity row. */
+  releasedFrom?: string;
   /** The moderator's CSAM grant: an image withheld from them is left as it is, and this throws
    *  `WithheldImageError`. */
   csamReview: boolean;
@@ -473,6 +475,7 @@ async function acceptImageUnder(
     restoreRemoved = false,
     keepModeratorRemoved = false,
     shownNeedsReview,
+    releasedFrom,
     csamReview,
   }: AcceptImageInput,
   clearsCsamReview: boolean
@@ -558,6 +561,11 @@ async function acceptImageUnder(
         sql<string | null>`"metadata"->>'ruleReason'`.as('ruleReason'),
         sql<boolean>`COALESCE((SELECT pre."needsReview" = ${FLAG_KEPT_THROUGH_BLOCK} FROM "Image" pre WHERE pre."id" = ${imageId}), false)`.as(
           'wasCsam'
+        ),
+        sql<
+          string | null
+        >`(SELECT pre."needsReview" FROM "Image" pre WHERE pre."id" = ${imageId})`.as(
+          'priorReview'
         ),
         sql<boolean | null>`${nr === 'minor' ? sql`"minor"` : sql`NULL`}`.as('minor'),
         sql<boolean | null>`${
@@ -706,6 +714,11 @@ async function acceptImageUnder(
       : updated.ruleBlocked
       ? LIFT_RULE_BLOCKED_ACTIVITY
       : LIFT_KEPT_ACTIVITY,
+    // Not under `queue`: a `review` row with `queue: 'minor'` reads as a ruling (`minorRuledSql`).
+    details: {
+      releasedFrom: releasedFrom ?? null,
+      clearedFlag: updated.priorReview === updated.needsReview ? null : updated.priorReview,
+    },
   });
 
   // A row the lift put under its rule Block stays blocked, so its pHash stays on the blocklist.
