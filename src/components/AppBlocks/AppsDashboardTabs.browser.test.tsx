@@ -22,6 +22,7 @@ const fees = (accrued = 0, settled = 0) => ({
   accrued: bucket(accrued, accrued * 5),
   settled: bucket(settled, settled * 5),
   byApp: [],
+  daily: [],
   recent: [],
   paidWindowDays: 90,
 });
@@ -35,6 +36,7 @@ const goods = (sales = 0) => ({
     blueGrossBuzz: 0,
   },
   refunded: { count: 0, grossBuzz: 0 },
+  byApp: [],
 });
 
 const io = { revenue: undefined as unknown, revenueOps: 0 };
@@ -149,7 +151,8 @@ describe('AppsDashboardTabs — the default reuses the Revenue tab’s read', ()
   test('the real RevenuePanel mounts on the cached answer: one getMyRevenue request', async () => {
     io.revenue = { authorFees: fees(1, 0), goods: goods() };
     renderTabs(undefined, <RevenuePanel />);
-    await expect.element(page.getByRole('heading', { name: 'Author fees' })).toBeInTheDocument();
+    // The panel's headline rendered from the cached payload (one pending fee).
+    await expect.element(page.getByTestId('author-fees-pending-buzz')).toHaveTextContent(/^5$/);
     expect(io.revenueOps).toBe(1);
   });
 });

@@ -455,12 +455,18 @@ export async function getMyAppAnalytics({
   from,
   to,
   now,
+  withLoadsSeries = false,
 }: {
   appBlockId?: string;
   userId: number;
   from?: Date;
   to?: Date;
   now?: Date;
+  /**
+   * Also read loads per bucket (`views.series`) — one more ClickHouse query. The analytics
+   * panel's chart asks for it; the per-row inline stat (a fan-out) must not.
+   */
+  withLoadsSeries?: boolean;
 }): Promise<AppAnalytics> {
   const range = resolveRange({ from, to, now });
   const ownedApps = await getOwnedAppBlocks({ ownerUserId: userId, appBlockId });
@@ -667,7 +673,12 @@ export async function getMyAppAnalytics({
     // instead, so neither a ClickHouse outage NOR a slow ClickHouse can take
     // down the whole panel. (It is bounded rather than merely try/caught
     // because this Promise.all is on a per-app-row fan-out path.)
-    getAppViews({ appBlockIds: ownedIds, from: range.from, to: range.to }),
+    getAppViews({
+      appBlockIds: ownedIds,
+      from: range.from,
+      to: range.to,
+      ...(withLoadsSeries ? { series: { granularity: range.granularity } } : {}),
+    }),
   ]);
 
   const apiCalls = invocationsAgg;
