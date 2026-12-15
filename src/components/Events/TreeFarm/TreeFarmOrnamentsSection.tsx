@@ -9,7 +9,6 @@ import type { EventStep } from '~/components/Events/ScoredEvent/EventHowItWorks'
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { ShowcaseHatButton } from '~/components/Events/ScoredEvent/ShowcaseHatPicker';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
-import { formatDate } from '~/utils/date-helpers';
 import styles from './TreeFarm.module.scss';
 import {
   useClaimStarter,
@@ -38,8 +37,8 @@ const JOIN_STEPS: EventStep[] = [
     description: 'Pick a shape and a color. It is yours to keep and costs nothing.',
   },
   {
-    title: 'Hang it once a day',
-    description: 'Each ornament goes on a tree once a day. Come back each day to place it again.',
+    title: 'Hang it, then let it recharge',
+    description: 'Each ornament goes on a tree, then is ready again 24 hours later.',
   },
   {
     title: 'Trees ship, everyone wins',
@@ -75,7 +74,7 @@ export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
         icon={IconGift}
         color="red"
         title="Your ornaments"
-        subtitle="Each ornament you own can be hung once a day."
+        subtitle="Each ornament you own can be hung again 24 hours after you last hung it."
       >
         {cards && canPlay && mine.ornaments.length > 0 && (
           <ShowcaseHatButton event={TREE_FARM_EVENT} />
@@ -100,7 +99,6 @@ export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
               <TreeFarmOrnamentCard
                 key={o.cosmeticId}
                 ornament={o}
-                resetLabel={formatDate(mine.nextResetAt, 'MMM D, h:mm A')}
                 civchan={
                   autoHang?.on && autoHang.eligible
                     ? {

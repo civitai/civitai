@@ -10,11 +10,12 @@ import {
 } from '~/server/utils/cache-helpers';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { getEventAccess } from '~/server/events/event-access';
-import { utcDay } from '~/server/events/points/keys';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
 import { TREE_FARM_STARTER_CLAIM_KEY } from '~/server/events/tree-farm/starter.service';
 import {
+  hangReadyAtSql,
   hungTodaySql,
+  ORNAMENT_RECHARGE_MS,
   ornamentOnImageSql,
   ornamentPlacementData,
   ornamentRefusal,
@@ -303,6 +304,7 @@ export async function placeOrnament({
         );
     }
 
+    const hungAt = new Date();
     const placement = await tx.placement.create({
       data: {
         surface: 'sticker',
@@ -321,19 +323,20 @@ export async function placeOrnament({
           comment: comment || undefined,
           treeId: tree.id,
           autoHung: botHang,
+          readyAt: new Date(hungAt.getTime() + ORNAMENT_RECHARGE_MS).toISOString(),
         }),
       },
       select: stickerPlacementRowSelect,
     });
 
-    // The ornament's own record of its last hang: Civchan's cheap "due today" read. The once-a-day
-    // rule above stays on Placement.
-    const hungAt = new Date().toISOString();
+    // The ornament's own record of its last hang: Civchan's cheap "due" read. The recharge rule
+    // above stays on Placement.
+    const lastHungAt = hungAt.toISOString();
     await tx.$executeRaw`
       UPDATE "UserCosmetic" uc
       SET data = ${mergedCosmeticDataSql(
         Prisma.raw('uc.data'),
-        botHang ? { lastHungAt: hungAt, lastAutoHungAt: hungAt } : { lastHungAt: hungAt },
+        botHang ? { lastHungAt, lastAutoHungAt: lastHungAt } : { lastHungAt },
         []
       )}
       WHERE uc."userId" = ${placerId} AND uc."cosmeticId" = ${cosmetic.id}
@@ -395,7 +398,7 @@ export const shipsAt = (fullAt: Date | null, loadInMs: number) =>
 
 const str = (v: unknown) => (typeof v === 'string' ? v : null);
 
-/** The viewer's ornaments of this event, newest obtained first, with what a card draws, and which already hung today. */
+/** The viewer's ornaments of this event, newest obtained first, with what a card draws, and when each recharging one is ready. */
 async function readMyOrnaments(db: typeof dbRead, userId: number) {
   return db.$queryRaw<
     {
@@ -403,20 +406,18 @@ async function readMyOrnaments(db: typeof dbRead, userId: number) {
       name: string;
       data: Record<string, unknown> | null;
       starter: boolean;
-      hungToday: boolean;
+      readyAt: Date | null;
     }[]
   >`
-    SELECT "cosmeticId", name, data, starter, "hungToday" FROM (
+    SELECT "cosmeticId", name, data, starter, "readyAt" FROM (
       SELECT DISTINCT ON (c.id) c.id AS "cosmeticId", c.name, c.data,
         -- A cosmetic held under several claimKeys sorts by its newest claim.
         max(uc."obtainedAt") OVER (PARTITION BY c.id) AS "obtainedAt",
         uc."claimKey" = ${TREE_FARM_STARTER_CLAIM_KEY} AS starter,
-        EXISTS (
-          SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(
-            Prisma.sql`${userId}`,
-            Prisma.raw('c.id')
-          )}
-        ) AS "hungToday"
+        (
+          SELECT max(${hangReadyAtSql}) FROM "Placement" p
+          WHERE ${hungTodaySql(Prisma.sql`${userId}`, Prisma.raw('c.id'))}
+        ) AS "readyAt"
       FROM "UserCosmetic" uc
       JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
       WHERE uc."userId" = ${userId}
@@ -427,42 +428,61 @@ async function readMyOrnaments(db: typeof dbRead, userId: number) {
   `;
 }
 
-const countReady = (rows: { hungToday: boolean }[]) => rows.filter((r) => !r.hungToday).length;
+type ReadyRow = { readyAt: Date | null };
+const countReady = (rows: ReadyRow[]) => rows.filter((r) => !r.readyAt).length;
+/** The soonest a recharging ornament is ready; null when none is recharging. */
+const nextReadyAt = (rows: ReadyRow[]) =>
+  rows.reduce<Date | null>(
+    (min, r) => (r.readyAt && (!min || r.readyAt < min) ? r.readyAt : min),
+    null
+  );
 
 export async function getMyTreeFarm(userId: number) {
   const rows = await readMyOrnaments(dbWrite, userId);
-  const nextResetAt = new Date();
-  nextResetAt.setUTCHours(24, 0, 0, 0);
   return {
     starterCosmeticId: rows.find((r) => r.starter)?.cosmeticId ?? null,
-    ornaments: rows.map(({ cosmeticId, name, data, hungToday }) => ({
+    ornaments: rows.map(({ cosmeticId, name, data, readyAt }) => ({
       cosmeticId,
       name,
       url: str(data?.url),
       shape: str(data?.shape),
       color: str(data?.color),
       tier: str(data?.tier),
-      hungToday,
+      hungToday: !!readyAt,
+      readyAt,
     })),
     readyToday: countReady(rows),
-    nextResetAt,
+    nextReadyAt: nextReadyAt(rows),
   };
 }
 
-// The site-wide event strip's count, so a replica read cached per user. The UTC date in the key
-// starts a fresh count at the daily reset whatever the TTL left.
+// The site-wide event strip's count, so a replica read cached per user. The entry carries when the
+// next recharging ornament is ready, and a read past that re-reads, so the count never waits out the TTL.
 const READY_COUNT_CACHE = { ttl: 5 * 60 };
 const readyCountKey = (userId: number) =>
-  `${REDIS_KEYS.CACHES.TREE_FARM_READY_COUNT}:${userId}:${utcDay(new Date())}` as const;
+  `${REDIS_KEYS.CACHES.TREE_FARM_READY_COUNT}:${userId}` as const;
 
-/** getMyTreeFarm's `readyToday` for the event strip: ornaments owned and not hung this UTC day. */
-export function getMyReadyCount(userId: number) {
-  return fetchThroughCache(
+type ReadyCountEntry = { ready: number; nextReadyAt: string | null };
+const readReadyCount = async (db: typeof dbRead, userId: number): Promise<ReadyCountEntry> => {
+  const rows = await readMyOrnaments(db, userId);
+  return { ready: countReady(rows), nextReadyAt: nextReadyAt(rows)?.toISOString() ?? null };
+};
+
+/** getMyTreeFarm's `readyToday` for the event strip: ornaments owned and not recharging. */
+export async function getMyReadyCount(userId: number) {
+  const entry = await fetchThroughCache(
     readyCountKey(userId),
-    async () => countReady(await readMyOrnaments(dbRead, userId)),
+    () => readReadyCount(dbRead, userId),
     // The miss is a few ms: a second tab need not wait the default 5 s for the lock.
     { ...READY_COUNT_CACHE, lockTTL: 2 }
   );
+  if (!entry.nextReadyAt || Date.parse(entry.nextReadyAt) > Date.now()) return entry.ready;
+  const fresh = await refreshFetchThroughCache(
+    readyCountKey(userId),
+    () => readReadyCount(dbRead, userId),
+    READY_COUNT_CACHE
+  );
+  return (fresh ?? entry).ready;
 }
 
 /**
@@ -472,7 +492,7 @@ export function getMyReadyCount(userId: number) {
 export function refreshMyReadyCount(userId: number) {
   return refreshFetchThroughCache(
     readyCountKey(userId),
-    async () => countReady(await readMyOrnaments(dbWrite, userId)),
+    () => readReadyCount(dbWrite, userId),
     READY_COUNT_CACHE
   );
 }

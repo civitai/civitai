@@ -1,4 +1,5 @@
 import { trpc } from '~/utils/trpc';
+import { profileContentClassName } from '~/components/Profile/profile-content-class';
 import { ProfileSidebar } from '~/components/Profile/ProfileSidebar';
 import sidebarSurface from '~/components/Profile/ProfileSidebarSurface.module.scss';
 import clsx from 'clsx';
@@ -206,11 +207,7 @@ export function ProfileLayout2({
         subNav={blockedByThem ? null : <SubnavProfileNavigation username={username} />}
         announcements={false}
       >
-        <div
-          // Redesign only, keyed on its header: its own stacking context, at least a screen tall.
-          className="px-3 [&:has([data-profile-redesign-header])]:isolate [&:has([data-profile-redesign-header])]:min-h-full"
-          data-profile-content
-        >
+        <div className={profileContentClassName} data-profile-content>
           {blockedByThem && user ? (
             <BlockedByThemPanel user={user} />
           ) : isBlocked ? (

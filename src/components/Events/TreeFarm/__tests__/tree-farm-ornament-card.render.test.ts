@@ -17,6 +17,7 @@ const ornament = (hungToday: boolean, tier: string | null = null) => ({
   color: 'red',
   tier,
   hungToday,
+  readyAt: hungToday ? new Date('2026-12-15T13:00:00Z') : null,
 });
 
 let container: HTMLDivElement;
@@ -47,24 +48,23 @@ afterEach(async () => {
 
 describe('TreeFarmOrnamentCard', () => {
   it('marks a ready ornament Ready and offers no Hang button (hanging is on the line)', async () => {
-    await render({ ornament: ornament(false), resetLabel: 'tomorrow' });
+    await render({ ornament: ornament(false) });
     expect(status()).toBe('Ready');
     expect(container.querySelector('button')).toBeNull();
   });
 
-  it('marks a hung ornament Hung today', async () => {
-    await render({ ornament: ornament(true), resetLabel: 'Dec 5' });
-    expect(status()).toBe('Hung today');
+  it('marks a hung ornament Recharging', async () => {
+    await render({ ornament: ornament(true) });
+    expect(status()).toBe('Recharging');
   });
 
   it('shows the Civchan toggle only while her switch is on, pressed when she hangs it', async () => {
     const civ = () => container.querySelector('[data-testid="my-ornament-civchan"]');
-    await render({ ornament: ornament(false), resetLabel: 'tomorrow' });
+    await render({ ornament: ornament(false) });
     expect(civ()).toBeNull();
     const onToggle = vi.fn();
     await render({
       ornament: ornament(false),
-      resetLabel: 'tomorrow',
       civchan: { hangs: false, onToggle },
     });
     expect(civ()?.getAttribute('aria-pressed')).toBe('false');
@@ -72,7 +72,6 @@ describe('TreeFarmOrnamentCard', () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
     await render({
       ornament: ornament(false),
-      resetLabel: 'tomorrow',
       civchan: { hangs: true, onToggle },
     });
     expect(civ()?.getAttribute('aria-pressed')).toBe('true');
@@ -81,7 +80,7 @@ describe('TreeFarmOrnamentCard', () => {
   it('dresses an ornament by its tier, and leaves a tierless one plain', async () => {
     const borders: Record<string, string | undefined> = {};
     for (const tier of [null, 'uncommon', 'rare', 'Legendary']) {
-      await render({ ornament: ornament(false, tier), resetLabel: 'tomorrow' });
+      await render({ ornament: ornament(false, tier) });
       borders[String(tier)] = tierBorder();
     }
     expect(borders.null).toBe('');
