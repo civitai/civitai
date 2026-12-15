@@ -190,7 +190,8 @@ rows their missing adder and marks every affected entity for a recount.
 
 Image reads tips (`tippedAmount`) from ClickHouse, written by the event-engine from `BuzzTip` and from
 the `placement.counted` Outbox rows the paid-placement sweep writes. On images it is display-only: no
-sort, ranking, leaderboard or user score reads it.
+sort, ranking, leaderboard or user score reads it. The images search index's tip stat
+(`stats.tippedAmountCountAllTime`) is filled from the separate Image `Buzz` metric, not this one.
 
 ---
 

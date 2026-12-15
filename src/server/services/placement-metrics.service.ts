@@ -25,8 +25,8 @@ import { logToAxiom } from '~/server/logging/client';
  * fell would read as the creator losing Buzz they still hold.
  *
  * It lands on the image's `tippedAmount`, the metric the tip button's Buzz is
- * counted in and the one every image surface reads, and only there (Justin,
- * 2026-12-15): not `tippedCount`, not the owner's or placer's user metrics.
+ * counted in and the one every image surface reads, and only there (product
+ * decision, 2026-12-15): not `tippedCount`, not the owner's or placer's user metrics.
  *
  * **The event-engine does the counting**, from an `Outbox` row this sweep writes
  * in the same transaction that stamps the placements counted (handler:
@@ -124,7 +124,7 @@ async function countGroup({
  * two events for the same image and placer inside one second collapse and the
  * second payment disappears.
  *
- * `alreadyEmitted` carries that guarantee *across* calls within one run: the
+ * `countedGroups` carries that guarantee *across* calls within one run: the
  * grouping is per page and the job drains up to ten pages back to back, so a
  * group split by a page boundary would be counted twice within the same second.
  * Such a group has its claim RELEASED rather than merely skipped — left claimed it
@@ -135,15 +135,12 @@ async function countGroup({
  */
 export async function sweepUncountedPlacements({
   limit = 100,
-  alreadyEmitted,
-}: { limit?: number; alreadyEmitted?: Set<string> } = {}) {
+  countedGroups,
+}: { limit?: number; countedGroups?: Set<string> } = {}) {
   const idle = { considered: 0, counted: 0, amount: 0, deferred: 0, skipped: false };
 
   // Default-off. Turn it on only once the event-engine handler for
-  // `placement.counted` is live (see the header). Before this sweep counted
-  // through the Outbox, no placement had ever reached the counter, including the
-  // few the column's migration stamped, so there is no earlier count to protect
-  // and no backfill to re-run first.
+  // `placement.counted` is live (see the header).
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.PLACEMENT_METRIC_SWEEP)))
     return { ...idle, skipped: true };
 
@@ -222,14 +219,14 @@ export async function sweepUncountedPlacements({
   const deferredIds: number[] = [];
 
   for (const group of groups.values()) {
-    if (alreadyEmitted?.has(group.key)) {
+    if (countedGroups?.has(group.key)) {
       deferredIds.push(...group.ids);
       continue;
     }
 
     try {
       const result = await countGroup({ ...group, lease });
-      if (result.amount > 0) alreadyEmitted?.add(group.key);
+      if (result.amount > 0) countedGroups?.add(group.key);
       counted += result.counted;
       amount += result.amount;
     } catch (error) {

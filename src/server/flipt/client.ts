@@ -728,11 +728,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // the rollouts AND disable. Unreadable keeps filtering. Create the key disabled with no rollouts,
   // and apply migration `20271231184217_curation_exclusion`, before the release.
   CURATION_EXCLUSION_AUTO_FEATURE = 'curation-exclusion-auto-feature',
-  // Arms the placement Buzz reconcile sweep. Default-off, and it must STAY off
-  // until the migration's backfill has been re-run against the deployed code —
-  // everything approved between the ALTER and that re-run carries no
-  // `metricCountedAt` while already having been counted, so a sweep running
-  // first re-emits all of it and roughly doubles those counters permanently.
+  // Arms the placement Buzz sweep (placement-metrics.service.ts). Default-off. Turn it on only
+  // after the event-engine release that handles `placement.counted`, and never re-run the
+  // migration's stamping backfill first: no placement has been counted yet, so a stamp now loses it.
   PLACEMENT_METRIC_SWEEP = 'placement-metric-sweep',
   /** Turns on the deal-file retention sweep; off, or missing, it marks nothing for deletion. */
   SERVICE_DEAL_FILE_RETENTION = 'service-deal-file-retention',

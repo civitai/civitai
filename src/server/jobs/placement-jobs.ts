@@ -293,7 +293,7 @@ export const sweepDeletedRemixGallerySubmissionsJob = createJob(
  * otherwise re-claim the same hundred every pass and burn the cap without
  * reaching row 101.
  *
- * `emitted` is shared across the whole drain because the sweep's collision
+ * `countedGroups` is shared across the whole drain because the sweep's collision
  * guarantee is per page: two pages of one (image, placer) would be counted twice
  * within the same second and the pipeline would keep one. The second page's
  * group is left for the next tick instead, which is what `deferred` counts.
@@ -306,11 +306,11 @@ export const sweepUncountedPlacementsJob = createJob(
   'placement-sweep-uncounted',
   '*/5 * * * *',
   async (jobContext) => {
-    const emitted = new Set<string>();
+    const countedGroups = new Set<string>();
     const { runs, hitCap } = await drain(
       'placement-sweep-uncounted',
       jobContext,
-      () => sweepUncountedPlacements({ limit: BATCH, alreadyEmitted: emitted }),
+      () => sweepUncountedPlacements({ limit: BATCH, countedGroups }),
       (result) => result.counted
     );
 

@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
+// Grouping, the lease fence and same-run deferral, on spies. Which rows the claim selects, and the
+// rollback of a failed group, run against real tables in placement-metrics.pglite.test.ts.
 // The sweep is a write-path job: it claims rows, stamps them and releases them, all on the
 // primary, so every spy is on `dbWrite`. `$transaction` runs its callback against `dbWrite` in the
 // canonical mock, so the stamp and the Outbox insert are observed on the same spies.
@@ -62,9 +64,6 @@ const releasedIds = () =>
     .filter((call) => call[0].data.metricClaimedAt === null)
     .flatMap((call) => call[0].where.id.in as number[]);
 
-const claimSql = () => ((queryRaw.mock.calls[0]?.[0] as string[]) ?? []).join(' ? ');
-const claimValues = () => (queryRaw.mock.calls[0] ?? []).slice(1);
-
 beforeEach(() => {
   vi.clearAllMocks();
   claims([]);
@@ -91,35 +90,6 @@ describe('sweepUncountedPlacements', () => {
     expect(outboxCreate).not.toHaveBeenCalled();
     expect(result.skipped).toBe(true);
     expect(result.counted).toBe(0);
-  });
-
-  it('claims only countable rows, skipping locked ones, oldest first', async () => {
-    await sweepUncountedPlacements({ limit: 100 });
-
-    const sql = claimSql();
-    // Every clause the sweep's correctness rests on, because nothing downstream
-    // of this query can tell that one of them is missing.
-    expect(sql).toMatch(/FOR UPDATE SKIP LOCKED/);
-    expect(sql).toMatch(/SET "metricClaimedAt" = now\(\)/);
-    expect(sql).toMatch(/"metricCountedAt" IS NULL/);
-    expect(sql).toMatch(/"metricClaimedAt" IS NULL OR "metricClaimedAt" </);
-    expect(sql).toMatch(/status = 'approved' OR/);
-    expect(sql).toMatch(/"targetType" = 'image'/);
-    expect(sql).toMatch(/"metricAttempts" </);
-    expect(sql).toMatch(/ORDER BY "resolvedAt" ASC/);
-    const [staleBefore, attempts, limit] = claimValues();
-    expect(staleBefore).toBeInstanceOf(Date);
-    expect(attempts).toBeGreaterThan(0);
-    expect(limit).toBe(100);
-  });
-
-  it('excludes a placement that went straight from pending to removed', async () => {
-    await sweepUncountedPlacements({ limit: 100 });
-
-    // A moderator clearing an abusive placer forfeits that escrow: nothing was
-    // ever live, and counting it would inflate the images the abuse targeted.
-    expect(claimSql()).toMatch(/status = 'removed' AND "takenDownAt" IS NOT NULL/);
-    expect(claimSql()).not.toMatch(/status IN \('approved', 'removed'\)/);
   });
 
   it('stamps a group and writes one summed Outbox row for the image and placer', async () => {
@@ -193,14 +163,14 @@ describe('sweepUncountedPlacements', () => {
   });
 
   it('defers a group already counted earlier in the same run rather than counting it twice', async () => {
-    const alreadyEmitted = new Set<string>();
+    const countedGroups = new Set<string>();
     claims([row({ id: 1, amount: 100 })]);
-    await sweepUncountedPlacements({ limit: 100, alreadyEmitted });
+    await sweepUncountedPlacements({ limit: 100, countedGroups });
 
     // Page two of the same drain, same (image, placer): a second row inside the
     // same second would collapse against the first and lose one of them.
     claims([row({ id: 2, amount: 400 })]);
-    const second = await sweepUncountedPlacements({ limit: 100, alreadyEmitted });
+    const second = await sweepUncountedPlacements({ limit: 100, countedGroups });
 
     expect(outboxCreate).toHaveBeenCalledTimes(1);
     expect(stampedIds()).toEqual([1]);
@@ -220,23 +190,6 @@ describe('sweepUncountedPlacements', () => {
     expect(stampedIds()).toEqual([1]);
     expect(outboxCreate).not.toHaveBeenCalled();
     expect(result.counted).toBe(1);
-  });
-
-  it('leaves a group unstamped when its transaction fails, and still counts the rest', async () => {
-    claims([row({ id: 1, targetId: 10, amount: 100 }), row({ id: 2, targetId: 11, amount: 400 })]);
-    outboxCreate.mockImplementation(async ({ data }) => {
-      if (data.entityId === 10) throw new Error('connection terminated');
-      return {};
-    });
-
-    const result = await sweepUncountedPlacements({ limit: 100 });
-
-    // The failed group's stamp rolls back with its Outbox insert, so its claim goes
-    // stale and the rows come back. Only the other group counts.
-    expect(result).toMatchObject({ counted: 1, amount: 400 });
-    expect(logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'placement-metrics', imageId: 10, placementIds: [1] })
-    );
   });
 
   it('reports an idle run when nothing is claimable, having tried to claim', async () => {

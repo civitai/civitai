@@ -73,6 +73,39 @@ export const updateEntityMetric = async ({
   }
 };
 
+/**
+ * The same emission, for a caller with no request behind it.
+ *
+ * The tracker is pulled in dynamically rather than imported at the top of this
+ * module: `~/server/clickhouse/client` is a heavy graph to attach to every
+ * module that only wants to move a counter, and importing it statically from a
+ * service drags it into that service's tests, where it is neither mocked nor
+ * wanted. Loaded once by the module cache on first use.
+ */
+export const updateEntityMetricDetached = async ({
+  userId,
+  ...input
+}: Omit<Parameters<typeof updateEntityMetric>[0], 'ctx'> & {
+  /**
+   * Who caused it. Worth threading through rather than letting a request-less
+   * `Tracker` default to 0: `userId` is part of the dedupe key the metric
+   * pipeline replaces rows on, so several events attributed to the same
+   * non-user, on the same entity and metric, within the same SECOND
+   * collapse into one and silently undercount — the pipeline's `createdAt` is
+   * `DateTime`, not `DateTime64`. A real id makes them distinct
+   * for the same reason a tip's does.
+   */
+  userId?: number;
+}) => {
+  const { Tracker } = await import('~/server/clickhouse/client');
+  const track = new Tracker(
+    undefined,
+    undefined,
+    userId ? ({ user: { id: userId } } as ConstructorParameters<typeof Tracker>[2]) : undefined
+  );
+  return updateEntityMetric({ ...input, ctx: { track } });
+};
+
 export const incrementEntityMetric = async ({
   ctx,
   entityType = 'Image',
