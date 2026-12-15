@@ -844,9 +844,10 @@ describe('nowpayments webhook: an outcome far above what was paid', () => {
     );
   });
 
-  // /estimate answers 429 or 5xx while NowPayments is down or limiting us: not "no rate".
+  // /estimate answers 429 or 5xx while NowPayments is down or limiting us: not "no rate". It
+  // carries `status` as the caller's error does, so an unlisted currency's 429 is pinned to retry.
   const unavailable = async () => {
-    throw new Error('NowPayments /estimate unavailable (HTTP 429)');
+    throw Object.assign(new Error('NowPayments /estimate unavailable (HTTP 429)'), { status: 429 });
   };
 
   it.each([
@@ -870,9 +871,17 @@ describe('nowpayments webhook: an outcome far above what was paid', () => {
     }
   );
 
-  it('does not value a listed currency from the list while NowPayments is unavailable', async () => {
+  // A listed currency waits for a retry only while NowPayments is down; a refusal short of a 5xx
+  // falls through to the list (see 'a currency /estimate cannot price').
+  it.each([
+    [
+      'a 503',
+      Object.assign(new Error('NowPayments /estimate unavailable (HTTP 503)'), { status: 503 }),
+    ],
+    ['no answer', new TypeError('fetch failed')],
+  ])('does not value a listed currency from the list on %s', async (_, error) => {
     pays('arcusdc', 20, 19.7);
-    caller.getPriceEstimate.mockImplementation(unavailable);
+    caller.getPriceEstimate.mockRejectedValue(error);
 
     await deliver(ipn());
 
@@ -964,6 +973,61 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
     );
   });
 
+  // /estimate 429s arcusdc when the reconcile job fires its lookups together.
+  const refused = (currency: string, status: number) => {
+    const answer = caller.getPriceEstimate.getMockImplementation()!;
+    caller.getPriceEstimate.mockImplementation(async (input) => {
+      if (input.currency_from !== currency) return answer(input);
+      throw Object.assign(new Error(`NowPayments /estimate unavailable (HTTP ${status})`), {
+        status,
+      });
+    });
+  };
+
+  it.each([
+    ['arcusdc', 429, 20, 19.7, ['arcusdc']],
+    ['arcusdc', 403, 20, 19.7, ['arcusdc']],
+    ['btcb', 429, 0.0004, 18.5, ['btcb', 'btc']],
+  ])(
+    'credits a %s deposit from the list when /estimate refuses it with HTTP %s',
+    async (currency, status, paid, outcome, asked) => {
+      pays(currency, paid, outcome);
+      refused(currency, status);
+
+      await deliver(ipn());
+
+      expect(grantBuzzPurchase).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 42, amount: Math.floor(outcome * 1000) })
+      );
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+      expect(estimated()).toEqual(asked);
+    }
+  );
+
+  // Only the listed currency's own refusal falls through. A refused stand-in rate (btc for btcb) is
+  // not guessed: the deposit waits for the retry sweep, never a hold or a credit.
+  it('leaves a btcb deposit to the retry sweep when /estimate refuses btc too', async () => {
+    pays('btcb', 0.0004, 18.5);
+    refused('btcb', 429);
+    refused('btc', 429);
+
+    await deliver(ipn());
+
+    expect(estimated()).toEqual(['btcb', 'btc']);
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed' });
+  });
+
+  it('still holds an arcusdc outcome far above what was paid when /estimate refuses it', async () => {
+    pays('arcusdc', 20, 2000);
+    refused('arcusdc', 429);
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held', buzzCredited: null });
+  });
+
   it('values a listed currency at the rate /estimate gives when it gives one', async () => {
     // At this rate 0.0004 btcb is worth $4, so an $18.50 outcome is inflated; at BTC's it is not.
     USD_PER_UNIT.btcb = 10_000;
@@ -994,6 +1058,15 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
       pays('arcusdc', 20, 19.7);
     });
     const reconcile = () => reconcileDeposits({ paymentIds: [PAYMENT_ID] });
+
+    it('is credited by the reconcile job while /estimate answers it 429', async () => {
+      refused('arcusdc', 429);
+
+      await reconcile();
+
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished', buzzCredited: 19_700 });
+    });
 
     it.each([
       ['the daily open-deposit sweep', [watchOpenDeposits]],

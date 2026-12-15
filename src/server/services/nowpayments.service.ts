@@ -98,7 +98,7 @@ const DEPOSIT_NO_RATE_HELD_MESSAGE =
 
 /**
  * Currencies NowPayments takes but /estimate cannot price, keyed by the pay_currency code it sends.
- * Consulted only when /estimate answers with no rate, never over a rate it gives.
+ * Consulted only when /estimate gives no rate (or refuses short of a 5xx), never over a rate it gives.
  */
 const UNPRICED_CURRENCY_RATES: Record<string, { usd: number } | { priceAs: string }> = {
   arcusdc: { usd: 1 }, // USDC on Arc
@@ -108,8 +108,8 @@ const UNPRICED_CURRENCY_RATES: Record<string, { usd: number } | { priceAs: strin
 /**
  * Values what was paid in USD at NowPayments' rate and holds an outcome far above it, or a payment
  * with nothing to value or no rate to value it at. Outcomes settle in USDC, which
- * outcomeAmountToBuzz already counts as USD. Throws when NowPayments is unavailable, so the credit
- * fails and the retry sweep tries again.
+ * outcomeAmountToBuzz already counts as USD. Throws when NowPayments is unavailable (on a listed
+ * currency's own lookup, only a 5xx or no answer), so the credit fails and the retry sweep tries again.
  */
 export const checkDepositOutcome = async (
   event: NOWPayments.WebhookEvent
@@ -137,11 +137,16 @@ export const checkDepositOutcome = async (
   // of a low-value coin. One of the two clears it.
   const estimateUnitUsd = async (currency: string) =>
     (await usdPerUnit(currency, paid)) ?? (paid !== 1 ? await usdPerUnit(currency, 1) : null);
-  let unitUsd = await estimateUnitUsd(event.pay_currency);
-  if (!unitUsd) {
-    const listed = UNPRICED_CURRENCY_RATES[event.pay_currency.toLowerCase()];
-    if (listed) unitUsd = 'usd' in listed ? listed.usd : await estimateUnitUsd(listed.priceAs);
-  }
+  const listed = UNPRICED_CURRENCY_RATES[event.pay_currency.toLowerCase()];
+  // For a listed currency, an HTTP refusal short of a 5xx (429, 401, 403, 408) reads as no rate:
+  // /estimate 429s arcusdc under the reconcile job's burst of lookups.
+  let unitUsd = await estimateUnitUsd(event.pay_currency).catch((e: unknown) => {
+    const status = (e as { status?: unknown } | null)?.status;
+    if (listed && typeof status === 'number' && status < 500) return null;
+    throw e;
+  });
+  if (!unitUsd && listed)
+    unitUsd = 'usd' in listed ? listed.usd : await estimateUnitUsd(listed.priceAs);
   if (!unitUsd) return { ok: false, reason: 'paid_rate_unknown', paidUsd: null };
   const paidUsd = paid * unitUsd;
   if ((event.outcome_amount ?? 0) > paidUsd * OUTCOME_MAX_RATIO_TO_PAID + OUTCOME_SLACK_USD)
