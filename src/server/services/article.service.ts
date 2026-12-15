@@ -124,7 +124,7 @@ import {
 } from '~/server/utils/errorHandling';
 import { enforceLockedProperties } from '~/server/utils/locked-properties';
 import { getPagination, getPagingData } from '~/server/utils/pagination-helpers';
-import type { CosmeticSource, CosmeticType } from '~/shared/utils/prisma/enums';
+import type { CosmeticSource, CosmeticType, MediaType } from '~/shared/utils/prisma/enums';
 import {
   ArticleEngagementType,
   ArticleIngestionStatus,
@@ -2676,7 +2676,12 @@ export async function linkArticleContentImages({
   const { imagesToIngest, holdWritten } = await dbWrite.$transaction(async (tx) => {
     // Track content image IDs for orphan detection
     let contentImageIds: number[] = [];
-    let imagesToIngest: { id: number; url: string; ingestion?: ImageIngestionStatus }[] = [];
+    let imagesToIngest: {
+      id: number;
+      url: string;
+      type: MediaType;
+      ingestion?: ImageIngestionStatus;
+    }[] = [];
 
     if (!cleanupOnly) {
       const linked = await linkContentImagesInTx(tx, {
