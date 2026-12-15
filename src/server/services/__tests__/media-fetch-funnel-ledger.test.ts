@@ -73,7 +73,8 @@ const stripLineComments = (text: string) =>
     .filter((line) => !line.trimStart().startsWith('*') && !line.trimStart().startsWith('//'))
     .join('\n');
 
-const GUARD_TOKENS = /isAllowedImageScanUrl|isAllowedAvatarUrl|ImageIngestionUrlBlockedError/;
+const GUARD_TOKENS =
+  /isAllowedImageScanUrl|isAllowedOriginalReadUrl|isAllowedAvatarUrl|ImageIngestionUrlBlockedError/;
 
 /**
  * The ledger. Each entry is a module that hands a caller-influenced URL to a fetcher, with
