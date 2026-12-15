@@ -31,10 +31,12 @@ export const ArticleCard = memo(function ArticleCard({
   label,
   priority,
 }: Props) {
-  return <ArticleCardContent data={data} aspectRatio={aspectRatio} label={label} />;
+  return (
+    <ArticleCardContent data={data} aspectRatio={aspectRatio} label={label} priority={priority} />
+  );
 });
 
-function ArticleCardContent({ data, aspectRatio, label }: Props) {
+function ArticleCardContent({ data, aspectRatio, label, priority }: Props) {
   const { id, title, coverImage, publishedAt, user, tags, status, nsfwLevel, isOfficial } = data;
   // Show the article's aggregate nsfwLevel on the card (badge + blur), not just
   // the cover image's own level. Content images or a moderator/user override can
