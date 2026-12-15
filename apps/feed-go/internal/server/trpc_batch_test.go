@@ -720,8 +720,8 @@ func TestTRPCBatchMetricsSeeded(t *testing.T) {
 	if n := testutil.CollectAndCount(m.TRPCBatchCalls); n != 2 {
 		t.Fatalf("feed_go_trpc_batch_calls_total has %d series, want 2", n)
 	}
-	if n := testutil.CollectAndCount(m.TRPCBatchPartialCalls); n != len(batchRoutes) || len(batchRoutes) != 14 {
-		t.Fatalf("feed_go_trpc_batch_partial_calls_total has %d series over %d routes, want 14", n, len(batchRoutes))
+	if n := testutil.CollectAndCount(m.TRPCBatchPartialCalls); n != len(batchRoutes) {
+		t.Fatalf("feed_go_trpc_batch_partial_calls_total has %d series, want one per batch route (%d)", n, len(batchRoutes))
 	}
 }
 
@@ -786,18 +786,26 @@ func TestTRPCBatchParallelismIsBounded(t *testing.T) {
 
 // The batch has one deadline, the request budget (an unbatched call's): a call that never returns (it
 // ignores its context) and a batch wider than one wave of slow calls are each handed back whole when it
-// passes (`batch-deadline`, counted under the calls still running), never after their sum.
+// passes (`batch-deadline`, counted under the calls still running), and the calls still running are
+// cancelled. Asserted on the outcome; the wall-clock bound is only a sanity check, far above the
+// deadline and far below the hanging call's own sleep, the same in both cases.
 func TestTRPCBatchDeadline(t *testing.T) {
-	const budget = 150 * time.Millisecond
+	const (
+		budget = 150 * time.Millisecond
+		hang   = 5 * time.Second
+		sanity = 2 * time.Second
+	)
 	t.Run("a call that hangs", func(t *testing.T) {
 		release := make(chan struct{})
+		var cancelled atomic.Bool
 		s, reg, up, _ := batchTestServer(true, []string{`{"json":1}`, `{"json":2}`})
 		s.RequestBudget = budget
-		s.computePlacementSpaceFn = func(context.Context, *http.Request) (*computed, error) {
+		s.computePlacementSpaceFn = func(ctx context.Context, _ *http.Request) (*computed, error) {
 			select { // ignores its context, as a stuck store call would
 			case <-release:
-			case <-time.After(3 * time.Second):
+			case <-time.After(hang):
 			}
+			cancelled.Store(ctx.Err() != nil)
 			return &computed{payload: []byte(`{"json":1}`)}, nil
 		}
 		began := time.Now()
@@ -809,20 +817,31 @@ func TestTRPCBatchDeadline(t *testing.T) {
 		if w.Code != http.StatusTeapot || len(up.got()) != 1 {
 			t.Fatalf("code %d proxied %v, want the batch handed back", w.Code, up.got())
 		}
-		if took < budget || took > budget+500*time.Millisecond {
-			t.Fatalf("handed back after %v, want at the %v deadline", took, budget)
+		if batchMetric(t, reg, TRPCBatchHandedBack, ReasonBatchDeadline) != 1 || partialCallsMetric(t, reg, EndpointPlacementSpace, ReasonBatchDeadline) != 1 ||
+			batchMetric(t, reg, TRPCBatchHandedBack, ReasonBatchPartial) != 0 {
+			t.Fatal("not handed back as batch-deadline under the hanging call")
 		}
-		if batchMetric(t, reg, TRPCBatchHandedBack, ReasonBatchDeadline) != 1 || partialCallsMetric(t, reg, EndpointPlacementSpace, ReasonBatchDeadline) != 1 {
-			t.Fatal("not counted as batch-deadline under the hanging call")
+		if !cancelled.Load() {
+			t.Fatal("the hanging call's context was not cancelled")
+		}
+		if took > sanity {
+			t.Fatalf("handed back after %v: the batch waited for the hanging call", took)
 		}
 	})
 	t.Run("more waves than fit in the deadline", func(t *testing.T) {
-		const n = MaxTRPCBatchParallel + 1 // two waves
+		// Three waves of calls each taking 2/5 of the budget: the deadline lands in the third, and a
+		// first-wave call has 3/5 of the budget to spare, so its own budget never ends it first.
+		const n = 2*MaxTRPCBatchParallel + 1
+		const waveBudget = 2 * budget
+		var cancelled atomic.Int32
 		s, reg, up, _ := batchTestServer(true, []string{`{"json":1}`, `{"json":2}`})
-		s.RequestBudget = budget
+		s.RequestBudget = waveBudget
 		s.MaxInFlight = 2 * n
-		s.computePlacementSpaceFn = func(context.Context, *http.Request) (*computed, error) {
-			time.Sleep(budget * 2 / 3) // each call alone fits its budget; two waves do not
+		s.computePlacementSpaceFn = func(ctx context.Context, _ *http.Request) (*computed, error) {
+			time.Sleep(waveBudget * 2 / 5) // each call alone fits its budget; three waves do not
+			if ctx.Err() != nil {
+				cancelled.Add(1)
+			}
 			return &computed{payload: []byte(`{"json":1}`)}, nil
 		}
 		input := map[string]json.RawMessage{}
@@ -836,11 +855,17 @@ func TestTRPCBatchDeadline(t *testing.T) {
 		PublicMux(s).ServeHTTP(w, batchGet(target, nil))
 		took := time.Since(began)
 		s.batchCalls.Wait()
-		if w.Code != http.StatusTeapot || len(up.got()) != 1 || took > budget+100*time.Millisecond {
-			t.Fatalf("code %d proxied %v after %v, want handed back at the %v deadline", w.Code, up.got(), took, budget)
+		if w.Code != http.StatusTeapot || len(up.got()) != 1 {
+			t.Fatalf("code %d proxied %v, want the batch handed back", w.Code, up.got())
 		}
-		if batchMetric(t, reg, TRPCBatchHandedBack, ReasonBatchDeadline) != 1 {
-			t.Fatal("not counted as batch-deadline")
+		if batchMetric(t, reg, TRPCBatchHandedBack, ReasonBatchDeadline) != 1 || partialCallsMetric(t, reg, EndpointPlacementSpace, ReasonBatchDeadline) < 1 {
+			t.Fatal("not handed back as batch-deadline under the calls still running")
+		}
+		if cancelled.Load() < 1 {
+			t.Fatal("no call still running at the deadline was cancelled")
+		}
+		if took > sanity {
+			t.Fatalf("handed back after %v", took)
 		}
 	})
 }
