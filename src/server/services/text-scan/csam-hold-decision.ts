@@ -184,7 +184,7 @@ async function removeContent(hold: HeldRow, { actor, tracker, holdId }: DecideAr
       // Kept, not deleted: the decision's own update holds it from every reader.
       return;
     case 'Post':
-      // Unpublish, not delete: the post and its images stay. Neither a clear nor a republish lifts the entry while the hold stands.
+      // Unpublish, not delete: the post and its images stay.
       await takeDownPost({
         postId: entityId,
         key: holdTakedownKey(holdId),

@@ -16,13 +16,19 @@ export type PostTakedownEntry = { kind: PostTakedownKind; at: string; by: number
 export const MANUAL_TAKEDOWN_KEY = 'manual';
 export const holdTakedownKey = (holdId: number) => `hold:${holdId}`;
 
-/** Written when the last entry is cleared, so its owner's page reads as a plain unpublished post. */
+/**
+ * Written when clearing the last entry also strips the unpublish stamps, so the owner's page reads
+ * as a plain unpublished post.
+ */
 export const TAKEDOWN_CLEARED_KEY = 'takedownClearedAt';
 
-/** The entry the stamps show: a broken rule first, then the newest. */
+/**
+ * The entry the stamps show: a hold's first (its reason is what keeps the post's media held), then a
+ * broken rule, then the newest.
+ */
 const shownEntry = (takedown: RawBuilder<unknown>) => sql`(
   SELECT e.value FROM jsonb_each(${takedown}) e
-  ORDER BY e.value->>'kind' = 'rules' DESC, e.value->>'at' DESC LIMIT 1
+  ORDER BY e.key LIKE 'hold:%' DESC, e.value->>'kind' = 'rules' DESC, e.value->>'at' DESC LIMIT 1
 )`;
 const stampsOf = (entry: RawBuilder<unknown>) => sql`jsonb_build_object(
   'unpublishedAt', ${entry}->'at',

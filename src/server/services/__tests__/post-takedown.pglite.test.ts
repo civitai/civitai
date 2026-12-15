@@ -245,7 +245,10 @@ describe('two takedowns', () => {
   it.each([
     ['a hold, then a manual one', [() => byHold(HOLD_A), () => byHand('other')]],
     ['a manual one, then a hold', [() => byHand('other'), () => byHold(HOLD_A)]],
-  ])('%s: the broken rule shows, whichever came first', async (_, steps) => {
+    // The hold's reason is what keeps the post's media held; a later manual rule must not replace it.
+    ['a hold, then a manual broken rule', [() => byHold(HOLD_A), () => byHand('rules')]],
+    ['a manual broken rule, then a hold', [() => byHand('rules'), () => byHold(HOLD_A)]],
+  ])("%s: the hold's stamps show, whichever came first", async (_, steps) => {
     for (const step of steps) await step();
     const { metadata } = await read();
     expect(metadata!.unpublishedReason).toBe('hold-reason');

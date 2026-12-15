@@ -735,6 +735,29 @@ describe('post takedowns', () => {
     expect(callsFor(u(1))).toEqual(['deny']);
   });
 
+  // A hold's takedown entry holds the post even when the reason shown is another unpublish's: a
+  // takedown added after or before it, or a post already down when the hold took it.
+  const withTakedown = (postId: number, keys: string[]) =>
+    sql`UPDATE "Post" SET metadata = metadata || jsonb_build_object('takedown',
+      (SELECT jsonb_object_agg(k, '{"kind":"rules"}'::jsonb) FROM unnest(${keys}::text[]) k))
+      WHERE id = ${postId}`;
+  it.each([
+    ['another takedown shows its reason', 'moderator text', ['hold:1', 'manual']],
+    ['the post was already down for another reason', 'other', ['hold:1']],
+  ])('a hold takedown stays denied when %s', async (_, reason, keys) => {
+    await moderatorPostUnpublish(5, reason);
+    await withTakedown(5, keys);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['deny']);
+  });
+
+  it('a manual takedown left after the hold is dismissed is not held', async () => {
+    await moderatorPostUnpublish(5, 'moderator text');
+    await withTakedown(5, ['manual']);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['retract']);
+  });
+
   it('a csam-hold removal is not released by an earlier report about other images', async () => {
     await verifiedReport([900]);
     await moderatorPostUnpublish(5, CSAM_HOLD_POST_UNPUBLISH_REASON);
