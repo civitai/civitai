@@ -465,7 +465,7 @@ async function settleUnpublished(
  * moderator taking a tree out of Fresh Trees is not undone; and a failed `afterPostPublish` (search
  * index, counts) is retried until it succeeds.
  */
-async function publishTree(treeId: number) {
+export async function publishTree(treeId: number) {
   // Resolved before the transaction: it may read Redis and create the collection on another
   // connection, which must not happen while this one holds the lock.
   const collectionId = await freshTreesCollectionId();
@@ -490,15 +490,18 @@ async function publishTree(treeId: number) {
           await failAtGate(tx, { id: treeId, ...tree, owner: tree.userId }, 'gate at publish');
           return null;
         }
-        const [written] = await tx.$queryRaw<{ publishedAt: Date | null }[]>`
+        const [written] = await tx.$queryRaw<{ publishedAt: Date | null; takenDown: boolean }[]>`
         UPDATE "Post" SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
-        RETURNING "publishedAt"
+        RETURNING "publishedAt", metadata ? 'takedown' AS "takenDown"
       `;
-        // A kept delete, or a takedown that landed after shippedToRepair read, wins: the post stays down
-        // (trg_post_pending_delete_keep_unpublished, trg_post_a_takedown_keep_unpublished), and so does
-        // its Fresh Trees item. Settled, so it is never retried: one released later is re-published by hand.
-        if (written && !written.publishedAt)
+        // A guard kept the post down, and with it the Fresh Trees item. A takedown is left unstamped:
+        // shippedToRepair skips it until it is lifted, then publishes it. A queued delete
+        // (trg_post_pending_delete_keep_unpublished) settles: nothing publishes the tree if the delete
+        // is later released.
+        if (written && !written.publishedAt) {
+          if (written.takenDown) throw new Error(`Tree post ${tree.postId} is taken down`);
           return settleUnpublished(tx, treeId, tree.postId, 'kept down');
+        }
         await tx.$executeRaw`
         INSERT INTO "CollectionItem" ("collectionId", "imageId", "addedById", status)
         SELECT ${collectionId}, ${tree.imageId}, ${OFFICIAL}, 'ACCEPTED'::"CollectionItemStatus"

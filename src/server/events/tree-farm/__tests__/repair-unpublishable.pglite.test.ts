@@ -4,13 +4,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
-import { repairShipped } from '~/server/events/tree-farm/line.service';
+import { publishTree, repairShipped } from '~/server/events/tree-farm/line.service';
 import { TREE_FARM_2026_EVENT as EVENT } from '~/shared/constants/treefarm2026.constants';
 
 /**
  * The repair against trees it cannot publish, with the real publish guards on "Post": a post whose
- * delete is queued stays down, a deleted one has nothing to publish, and either way the tree settles,
- * so a batch of them never stops the repair of the trees behind it. Ids invented.
+ * delete is queued stays down and a deleted one has nothing to publish, so the tree settles; a
+ * taken-down one stays unsettled for its takedown to be lifted. None of them stops the repair of the
+ * trees behind it. Ids invented.
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -90,14 +91,15 @@ beforeEach(async () => {
 const tree = async (id: number) =>
   (
     await h.pg.query<{
+      status: string;
       stamped: boolean;
       published: boolean;
       collected: boolean;
       kept: boolean | null;
     }>(
-      `SELECT t."shipDoneAt" IS NOT NULL AS stamped, p."publishedAt" IS NOT NULL AS published,
+      `SELECT t.status, t."shipDoneAt" IS NOT NULL AS stamped, p."publishedAt" IS NOT NULL AS published,
          EXISTS (SELECT 1 FROM "CollectionItem" c WHERE c."imageId" = t."imageId") AS collected,
-         p.metadata ? 'unpublishedReason' AS kept
+         p.metadata ?| ARRAY['unpublishedReason', 'takedown'] AS kept
        FROM "EventTree" t LEFT JOIN "Post" p ON p.id = t."postId" WHERE t.id = $1`,
       [id]
     )
@@ -119,6 +121,7 @@ describe('repairShipped and a tree it cannot publish', () => {
     await repairShipped();
 
     expect(await tree(NORMAL)).toEqual({
+      status: 'shipped',
       stamped: true,
       published: true,
       collected: true,
@@ -128,6 +131,7 @@ describe('repairShipped and a tree it cannot publish', () => {
     for (const id of STUCK)
       expect({ id, ...(await tree(id)) }).toEqual({
         id,
+        status: 'shipped',
         stamped: true,
         published: false,
         collected: false,
@@ -139,11 +143,19 @@ describe('repairShipped and a tree it cannot publish', () => {
     // Deleted posts, and (the first three) no post at all.
     await h.pg.query(`DELETE FROM "Post" WHERE id = ANY($1)`, [STUCK]);
     await h.pg.query(`UPDATE "EventTree" SET "postId" = NULL WHERE id <= 3`);
+    // A post's delete takes its images: the gate fails them. Settled as gone, not failed, so a sponsor
+    // who deleted their own post gets no plant refund.
+    dbMock.dbWrite.image.findFirst.mockImplementation((async ({
+      where,
+    }: {
+      where: { id: number };
+    }) => (STUCK.includes(where.id) ? null : { id: where.id })) as never);
 
     await repairShipped();
     await repairShipped();
 
     expect(await tree(NORMAL)).toEqual({
+      status: 'shipped',
       stamped: true,
       published: true,
       collected: true,
@@ -152,10 +164,39 @@ describe('repairShipped and a tree it cannot publish', () => {
     for (const id of STUCK)
       expect({ id, ...(await tree(id)) }).toEqual({
         id,
+        status: 'shipped',
         stamped: true,
         published: false,
         collected: false,
         kept: null,
+      });
+  });
+
+  it('leaves a taken-down tree unsettled for its takedown to be lifted, without holding up the tree behind it', async () => {
+    await h.pg.query(
+      `UPDATE "Post" SET metadata = '{"takedown":{"manual":{"kind":"other"}}}' WHERE id = ANY($1)`,
+      [STUCK]
+    );
+
+    // Shipped while its draft was taken down: the publish is refused and nothing is stamped.
+    await expect(publishTree(STUCK[0])).rejects.toThrow('is taken down');
+    await repairShipped();
+
+    expect(await tree(NORMAL)).toEqual({
+      status: 'shipped',
+      stamped: true,
+      published: true,
+      collected: true,
+      kept: false,
+    });
+    for (const id of STUCK)
+      expect({ id, ...(await tree(id)) }).toEqual({
+        id,
+        status: 'shipped',
+        stamped: false,
+        published: false,
+        collected: false,
+        kept: true,
       });
   });
 });
