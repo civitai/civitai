@@ -84,6 +84,7 @@ type DeletedRow = {
   dataPurged: boolean;
   deletedAt: Date;
   purgeAttempts: number | null;
+  purgeSkipReason: string | null;
 };
 
 const RUN_BUDGET_MS = 45 * 60_000;
@@ -166,6 +167,7 @@ async function purgeDeletedRow(state: RunState, row: DeletedRow) {
     fileId: row.id,
     url: row.url,
     dataPurged: row.dataPurged,
+    deletedHere: row.purgeSkipReason === 'deregister-failed',
     log: (entry) => logJob({ type: 'info', message: 'deleting stored object', data: entry }),
   });
   const reason = result.outcome === 'marked' ? result.reason : undefined;
@@ -226,7 +228,8 @@ async function runRows(state: RunState, rows: DeletedRow[], stopAt: number) {
 
 const deletedRowColumns = Prisma.sql`
   mf.id, mf.url, mf."dataPurged", mf."deletedAt",
-  (mf.metadata ->> 'purgeAttempts')::int AS "purgeAttempts"`;
+  (mf.metadata ->> 'purgeAttempts')::int AS "purgeAttempts",
+  mf.metadata ->> 'purgeSkipReason' AS "purgeSkipReason"`;
 
 export function buildDeletedFilesQuery(): Prisma.Sql {
   const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('mf."modelVersionId"'));

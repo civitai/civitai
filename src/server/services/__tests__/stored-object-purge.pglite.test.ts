@@ -364,12 +364,15 @@ describe('purgeStoredObject', () => {
     expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'version-remains' });
   });
 
-  it('deletes at the url when the resolver has no entry for the file', async () => {
+  it('keeps an object the resolver has no record of, for a person', async () => {
     await h.pg.query('UPDATE "ModelFile" SET url = $1 WHERE id = 1', [SETTLED_URL]);
     r2.put(SETTLED, 'abc.zip');
 
-    expect(await purge(1, { url: SETTLED_URL })).toEqual({ outcome: 'purged', locate: 'none' });
-    expect(r2.has(SETTLED, 'abc.zip')).toBe(false);
+    expect(await purge(1, { url: SETTLED_URL })).toEqual({
+      outcome: 'marked',
+      reason: 'no-record',
+    });
+    expect(r2.has(SETTLED, 'abc.zip')).toBe(true);
   });
 
   it('deletes nothing in a bucket outside the allowlist', async () => {
@@ -609,6 +612,29 @@ describe('processDeletedFiles', () => {
     expect((await fileRow(1)).metadata).not.toHaveProperty('heldAsOf');
   });
 
+  it('keeps a purged-flagged row the resolver has no record of, for a person', async () => {
+    await h.pg.query('UPDATE "ModelFile" SET "dataPurged" = true WHERE id = 1');
+
+    const state = await run();
+
+    expect(state.counts).toEqual({ 'marked:no-record': 1 });
+    expect(state.needsPerson).toEqual([1]);
+    expect(await fileRow(1)).toMatchObject({ metadata: { purgeSkipReason: 'no-record' } });
+    expect((await run()).counts).toEqual({});
+  });
+
+  it('drops a row it purged once the resolver no longer has its record', async () => {
+    await h.pg.query('UPDATE "ModelFile" SET "dataPurged" = true WHERE id = 1');
+    await setMetadata(1, {
+      purgeSkippedAt: '2026-01-01T00:00:00.000Z',
+      purgeSkipReason: 'deregister-failed',
+      purgeAttempts: 1,
+    });
+
+    expect((await run()).counts).toEqual({ 'already-gone': 1 });
+    expect(await fileRow(1)).toBeUndefined();
+  });
+
   it('notes a held row and leaves it and its object', async () => {
     await seedFile(2, null, 11);
     await h.pg.exec(`INSERT INTO "CsamReport" (details) VALUES ('{"modelVersionIds":[11]}')`);
@@ -714,6 +740,21 @@ describe('processDeletedFiles', () => {
       expect((await fileRow(1)).metadata).toMatchObject({
         lastPurgeReport: { outcome: 'confirm', reason: 'not-allowed' },
       });
+    });
+
+    it('drops the row when the resolver has no record and every bucket is empty', async () => {
+      await setMetadata(1, { confirmDeleted: entered() });
+
+      expect((await run()).counts).toEqual({ 'confirm:dropped': 1 });
+      expect(await fileRow(1)).toBeUndefined();
+    });
+
+    it('keeps the row when the resolver has no record and one bucket holds the key', async () => {
+      await setMetadata(1, { confirmDeleted: entered() });
+      r2.put('civitai-prod', 'abc.zip');
+
+      expect((await run()).counts).toEqual({ 'confirm:not-empty': 1 });
+      expect(await fileRow(1)).toBeDefined();
     });
 
     it('keeps the row when the entered key is not the recorded key', async () => {

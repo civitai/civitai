@@ -29,6 +29,7 @@ export type PurgeMark =
   | 'needs-locate'
   | 'locate-failed'
   | 'locate-timeout'
+  | 'no-record'
   | 'not-allowed'
   | 'shared'
   | 'object-not-found'
@@ -242,24 +243,34 @@ const locatedObject = (located: LocateResult) =>
 
 /**
  * Deletes every stored copy of a deleted model file: where the resolver says it is, where its url
- * says it is, and the same key in the other store. Nothing is deleted without the resolver lookup,
+ * says it is, and the same key in the other store. Nothing is deleted without a resolver record,
  * and nothing while a sharer, a hold or the delete switch says no. The caller owns the row.
  */
 export async function purgeStoredObject({
   fileId,
   url,
   dataPurged,
+  deletedHere = false,
   log,
 }: {
   fileId: number;
   url: string;
   dataPurged: boolean;
+  /** This job deleted the object and read it back clean; only its deregister went unconfirmed. */
+  deletedHere?: boolean;
   log: DeleteLog;
 }): Promise<PurgeResult> {
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.STORAGE_RESOLVER_LOCATE)))
     return { outcome: 'marked', reason: 'needs-locate' };
   const located = await locateStoredObject(fileId);
   if (located.status === 'failed') return { outcome: 'marked', reason: locateFailure(located) };
+  // No record means no sharer list, and the recorded url may be stale for a moved file.
+  if (located.status === 'none') {
+    if (!deletedHere) return { outcome: 'marked', reason: 'no-record' };
+    const blocking = await readBlocking({ fileId, url, otherFileIds: [], urls: [url] });
+    if (blocking === 'held' || blocking === 'row-changed') return { outcome: blocking };
+    return { outcome: 'already-gone', locate: 'none' };
+  }
   const object = locatedObject(located);
   const places = candidatesFor(url, object);
   if (!places) return { outcome: 'marked', reason: 'not-allowed' };
