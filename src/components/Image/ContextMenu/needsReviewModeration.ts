@@ -12,9 +12,14 @@ export const needsReviewModeration = (
   notify = showErrorNotification,
   warn = showWarningNotification
 ) => ({
-  onSuccess: (counts: ImageModerationCounts) => {
+  // A block answers only once it has committed (a held removal is a 409), so a success is blocked.
+  onSuccess: (
+    counts: ImageModerationCounts,
+    { reviewAction }: { reviewAction: 'block' | 'unblock' }
+  ) => {
     const kept = !!counts?.kept;
-    imageStore.setImage(imageId, { needsReview: null, ingestion: kept ? 'Blocked' : 'Scanned' });
+    const blocked = reviewAction === 'block' || kept;
+    imageStore.setImage(imageId, { needsReview: null, ingestion: blocked ? 'Blocked' : 'Scanned' });
     if (kept) warn({ message: STAYS_BLOCKED });
   },
   onError: (error: { message: string }) =>
