@@ -149,8 +149,8 @@ async function resetPass(p: Preview, moderatorId: number, steps: typeof resetSte
 }
 
 /**
- * Clears what the tester preview left before the event opens: unpublishes the trees it shipped (the
- * post keeps its unpublish stamps, so it can be republished) and takes them out of Fresh Trees, and
+ * Clears what the tester preview left before the event opens: takes down the trees it shipped (only a
+ * moderator can republish the post) and takes them out of Fresh Trees, and
  * takes every ornament off the trees still on the line, so launch starts on empty trees and no
  * preview ornament can fill a tree that counts toward the first milestone. A dry run unless told
  * otherwise. Milestone targets (KeyValue) and any rung already opened are reported, never written.
