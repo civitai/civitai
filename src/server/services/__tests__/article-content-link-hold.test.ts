@@ -1438,7 +1438,7 @@ describe('control: a hold deferred for another reason past the backstop', () => 
 });
 
 describe('a deferred url that is not a bare upload key', () => {
-  it('is classified again once the lookups are back', async () => {
+  it('is classified again once the lookups are back, and gets no row', async () => {
     const url = `https://image.civitai.com/x/${KEY}/original=true/a.jpeg`;
     const content = `<edge-media url="${url}" type="image"></edge-media>`;
     await givenArticle({ content });
@@ -1448,7 +1448,7 @@ describe('a deferred url that is not a bare upload key', () => {
     lookupsUp();
     await recordUploadKeyOwner(KEY, AUTHOR);
     await settleContentLinkHolds(at(10 * MINUTE));
-    expect(await rows()).toEqual([url]);
+    expect(await rows()).toEqual([]);
     expect(await hold()).toBeNull();
   });
 });

@@ -4,7 +4,10 @@ import { TRPCError } from '@trpc/server';
 import type { ImageConnectionType } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
-import { getContentMedia } from '~/server/services/article-content-cleanup.service';
+import {
+  getContentMedia,
+  nonUploadContentMediaUrls,
+} from '~/server/services/article-content-cleanup.service';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import {
   ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
@@ -13,12 +16,12 @@ import {
   assertClientKeysIssuedToCaller,
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
   imageUrlUnavailableError,
-  isUnfinishedUploadUrl,
   keyIssuers,
   serverCopySql,
 } from '~/server/services/image-url-ownership';
 import {
   CSAM_HELD_REVIEW,
+  isSiteUploadMediaUrl,
   offSiteImageSources,
   siteLinkUuidsIn,
 } from '~/server/utils/article-body-media';
@@ -92,6 +95,12 @@ export async function assertContentUrlsUsable({
     kind === 'model'
       ? MODEL_DESCRIPTION_IMAGE_UNAVAILABLE_MESSAGE
       : ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE;
+  // Body media must be site uploads; a url already stored still saves.
+  const storedNonUpload = new Set(storedContent ? nonUploadContentMediaUrls(storedContent) : []);
+  if (nonUploadContentMediaUrls(content).some((url) => !storedNonUpload.has(url)))
+    throw imageUrlUnavailableError(
+      kind === 'model' ? MODEL_DESCRIPTION_OFF_SITE_IMAGE_MESSAGE : imageMessage
+    );
   const missing = await contentUrlsWithoutRows(content);
   const stored = new Set(contentMediaUrls(storedContent));
   // A url this save adds may name an existing row; linking skips a copy already stored.
@@ -200,9 +209,9 @@ async function lockContentUrls(tx: Pick<Tx, '$queryRaw'>, urls: string[]) {
 /**
  * Links `media` to one entity inside `tx`: the owner's rows connect, a url whose rows are all
  * someone else's gets neither a link nor a new row, a server copy is skipped, and a url with no row
- * gets a Pending row owned by `ownerId` when `creatable` says so. Takes the urls' advisory locks
- * first. Returns every row of a body url the owner has (the orphan check's keep list), the rows it
- * created and the owner's rows still Pending.
+ * gets a Pending row owned by `ownerId` when it is a site upload and `creatable` says so. Takes the
+ * urls' advisory locks first. Returns every row of a body url the owner has (the orphan check's
+ * keep list), the rows it created and the owner's rows still Pending.
  */
 export async function linkContentImagesInTx(
   tx: Tx,
@@ -258,7 +267,7 @@ export async function linkContentImagesInTx(
     if (seen.has(medium.url)) return false;
     seen.add(medium.url);
     return (
-      !urlsWithRows.has(medium.url) && !isUnfinishedUploadUrl(medium.url) && creatable(medium.url)
+      !urlsWithRows.has(medium.url) && isSiteUploadMediaUrl(medium.url) && creatable(medium.url)
     );
   });
   const created: { id: number; url: string }[] = [];
