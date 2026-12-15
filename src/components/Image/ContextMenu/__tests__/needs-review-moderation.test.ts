@@ -20,13 +20,26 @@ describe('NeedsReviewBadge moderation', () => {
     expect(imageStore.setImage).not.toHaveBeenCalled();
   });
 
-  it('marks the image moderated once the moderation lands', () => {
+  it.each([
+    ['with counts', { restored: 1, kept: 0 }],
+    ['with nothing, by an older web server', undefined],
+  ])('marks the image moderated once the moderation is answered %s', (_, counts) => {
     const notify = vi.fn();
-    needsReviewModeration(1, notify).onSuccess();
+    needsReviewModeration(1, notify).onSuccess(counts);
     expect(notify).not.toHaveBeenCalled();
     expect(imageStore.setImage).toHaveBeenCalledExactlyOnceWith(1, {
       needsReview: null,
       ingestion: 'Scanned',
+    });
+  });
+
+  it('shows an image the approval kept blocked as blocked, and says so', () => {
+    const warn = vi.fn();
+    needsReviewModeration(1, vi.fn(), warn).onSuccess({ restored: 0, kept: 1 });
+    expect(warn).toHaveBeenCalledExactlyOnceWith({ message: 'This image stays blocked.' });
+    expect(imageStore.setImage).toHaveBeenCalledExactlyOnceWith(1, {
+      needsReview: null,
+      ingestion: 'Blocked',
     });
   });
 });
