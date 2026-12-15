@@ -148,6 +148,8 @@ export const FEATURE_NOTICES = {
     id: 'first-article-published',
     audience: { feature: 'creatorJourney' },
   },
+  /** Tree Farm: how Civchan hangs, shown the first time a player turns her on. */
+  civchanExplainer: { id: 'tree-farm-civchan-explainer' },
 } as const satisfies Record<string, FeatureNotice>;
 
 export type FeatureNoticeKey = keyof typeof FEATURE_NOTICES;
