@@ -97,6 +97,7 @@ const NEEDS_LOCATE_OVERDUE_DAYS = 3;
 
 const DEPENDENCY_FAILURES: ReadonlySet<string> = new Set([
   'locate-failed',
+  'locate-timeout',
   'b2-failed',
   'r2-failed',
 ]);
@@ -117,11 +118,11 @@ const count = (state: RunState, key: string) => {
   state.counts[key] = (state.counts[key] ?? 0) + 1;
 };
 
+/** Merges `patch` into the row's metadata; any result but a new hold clears `heldAsOf`. */
 const mergeMetadata = (id: number, patch: Record<string, unknown>) =>
   dbWrite.$executeRaw`
-    UPDATE "ModelFile" SET metadata = COALESCE(metadata, '{}'::jsonb) || ${JSON.stringify(
-      patch
-    )}::jsonb
+    UPDATE "ModelFile"
+    SET metadata = (COALESCE(metadata, '{}'::jsonb) - 'heldAsOf') || ${JSON.stringify(patch)}::jsonb
     WHERE id = ${id}`;
 
 /** Leaves the row and its object, and takes the row out of the main queue until it is retried. */
@@ -137,6 +138,12 @@ async function markRow(state: RunState, row: DeletedRow, reason: string) {
   if (!isRetryableMark(final) && final !== 'needs-locate') state.needsPerson.push(row.id);
 }
 
+/** Drops the row only while it is as the run read it: same url, still past its 30 days. */
+const deleteDueRow = async (row: { id: number; url: string }) =>
+  (await dbWrite.$executeRaw`
+    DELETE FROM "ModelFile" WHERE id = ${row.id} AND url = ${row.url}
+      AND "deletedAt" < now() - ${Prisma.raw(String(GRACE_DAYS))} * interval '1 day'`) > 0;
+
 /** Deregisters the file, then drops the row; a deregister that did not happen keeps it, purged. */
 async function dropRow(state: RunState, row: DeletedRow, locate: 'found' | 'none') {
   if (locate === 'found') {
@@ -147,7 +154,7 @@ async function dropRow(state: RunState, row: DeletedRow, locate: 'found' | 'none
       return;
     }
   }
-  await dbWrite.$executeRaw`DELETE FROM "ModelFile" WHERE id = ${row.id} AND "deletedAt" IS NOT NULL`;
+  if (!(await deleteDueRow(row))) count(state, 'row-changed');
 }
 
 const isOverdue = (row: DeletedRow) =>
@@ -171,6 +178,8 @@ async function purgeDeletedRow(state: RunState, row: DeletedRow) {
     case 'already-gone':
       count(state, result.outcome);
       return dropRow(state, row, result.locate);
+    case 'row-changed':
+      return count(state, 'row-changed');
     case 'held':
       count(state, 'held');
       return mergeMetadata(row.id, { heldAsOf: new Date().toISOString() });
@@ -301,9 +310,14 @@ async function confirmDeletedRows(state: RunState) {
     }
     const blocking = await readBlocking({
       fileId: row.id,
+      url: row.url,
       otherFileIds: object?.otherFileIds ?? [],
       urls: recordedUrls(row.url, object),
     });
+    if (blocking === 'row-changed') {
+      count(state, 'row-changed');
+      continue;
+    }
     if (blocking === 'held') {
       count(state, 'held');
       await mergeMetadata(row.id, { heldAsOf: new Date().toISOString() });
@@ -316,8 +330,7 @@ async function confirmDeletedRows(state: RunState) {
       count(state, 'confirm:deregister-failed');
       continue;
     }
-    await dbWrite.$executeRaw`DELETE FROM "ModelFile" WHERE id = ${row.id} AND "deletedAt" IS NOT NULL`;
-    count(state, 'confirm:dropped');
+    count(state, (await deleteDueRow(row)) ? 'confirm:dropped' : 'row-changed');
   }
 }
 

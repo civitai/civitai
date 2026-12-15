@@ -11,6 +11,7 @@ import {
   getS3Client,
   getUploadBucket,
   headObject,
+  modelFileBucketsByStore,
   modelFileUrlsFor,
   resolveModelFileDeleteTarget,
 } from '~/utils/s3-utils';
@@ -27,6 +28,7 @@ export type StoredObject = { backend: 'b2' | 'default'; bucket: string; key: str
 export type PurgeMark =
   | 'needs-locate'
   | 'locate-failed'
+  | 'locate-timeout'
   | 'not-allowed'
   | 'shared'
   | 'object-not-found'
@@ -39,6 +41,8 @@ export type PurgeMark =
 export type PurgeResult =
   | { outcome: 'purged' | 'already-gone'; locate: 'found' | 'none' }
   | { outcome: 'held' }
+  /** The row was restored, moved or is no longer past its 30 days since the run read it. */
+  | { outcome: 'row-changed' }
   | { outcome: 'report-only'; wouldDelete: StoredObject[] }
   | { outcome: 'marked'; reason: PurgeMark };
 
@@ -47,6 +51,7 @@ export type DeleteLog = (entry: StoredObject & { fileId: number; versionIds: str
 
 export const RETRYABLE_MARKS: ReadonlySet<string> = new Set([
   'locate-failed',
+  'locate-timeout',
   'b2-failed',
   'r2-failed',
   'moved-during-purge',
@@ -157,21 +162,24 @@ async function findObjects(
 /**
  * Whether anything forbids deleting the object now: a sharer that is live, within its 30 days or has
  * no row, or an open report on any version involved. Sharers are the resolver's other file ids and
- * every row whose url is one of `urls`. A read error is `held`.
+ * every row whose url is one of `urls`. `row-changed` when the file's own row is gone, has another
+ * url or is no longer past its 30 days. A read error is `held`.
  */
 export async function readBlocking({
   fileId,
+  url,
   otherFileIds,
   urls,
 }: {
   fileId: number;
+  url: string;
   otherFileIds: number[];
   urls: string[];
-}): Promise<'clear' | 'held' | 'shared'> {
+}): Promise<'clear' | 'held' | 'shared' | 'row-changed'> {
   const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('v."modelVersionId"'));
   try {
     const [row] = await dbWrite.$queryRaw<
-      { held: boolean; blocking: number; known: number }[]
+      { due: boolean; held: boolean; blocking: number; known: number }[]
     >(Prisma.sql`
       WITH involved AS (
         SELECT mf.id, mf."modelVersionId", mf."deletedAt" FROM "ModelFile" mf
@@ -179,6 +187,10 @@ export async function readBlocking({
           OR mf.id = ANY(${otherFileIds}::int[])
       )
       SELECT
+        EXISTS (
+          SELECT 1 FROM "ModelFile" f WHERE f.id = ${fileId} AND f.url = ${url}
+            AND f."deletedAt" < now() - ${Prisma.raw(String(GRACE_DAYS))} * interval '1 day'
+        ) AS due,
         EXISTS (SELECT 1 FROM involved v WHERE ${onOpenReport}) AS held,
         (SELECT count(*)::int FROM involved v WHERE v.id <> ${fileId} AND (
           v."deletedAt" IS NULL
@@ -187,6 +199,7 @@ export async function readBlocking({
         (SELECT count(*)::int FROM involved v WHERE v.id = ANY(${otherFileIds}::int[])) AS known
     `);
     if (!row || row.held) return 'held';
+    if (!row.due) return 'row-changed';
     return row.blocking > 0 || otherFileIds.length > row.known ? 'shared' : 'clear';
   } catch (e) {
     logToAxiom({
@@ -221,6 +234,9 @@ async function deleteFound(
   return null;
 }
 
+const locateFailure = (located: { timedOut?: boolean }): PurgeMark =>
+  located.timedOut ? 'locate-timeout' : 'locate-failed';
+
 const locatedObject = (located: LocateResult) =>
   located.status === 'found' ? located.object : null;
 
@@ -243,18 +259,20 @@ export async function purgeStoredObject({
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.STORAGE_RESOLVER_LOCATE)))
     return { outcome: 'marked', reason: 'needs-locate' };
   const located = await locateStoredObject(fileId);
-  if (located.status === 'failed') return { outcome: 'marked', reason: 'locate-failed' };
+  if (located.status === 'failed') return { outcome: 'marked', reason: locateFailure(located) };
   const object = locatedObject(located);
   const places = candidatesFor(url, object);
   if (!places) return { outcome: 'marked', reason: 'not-allowed' };
 
   const sharers = {
     fileId,
+    url,
     otherFileIds: object?.otherFileIds ?? [],
     urls: urlsOf(url, places),
   };
   const first = await readBlocking(sharers);
   if (first === 'held') return { outcome: 'held' };
+  if (first === 'row-changed') return { outcome: 'row-changed' };
   if (first === 'shared') return { outcome: 'marked', reason: 'shared' };
 
   const lookup = await findObjects(places);
@@ -270,11 +288,12 @@ export async function purgeStoredObject({
 
   // Right before deleting: the location and the holds again, since either may have changed mid-run.
   const again = await locateStoredObject(fileId);
-  if (again.status === 'failed') return { outcome: 'marked', reason: 'locate-failed' };
+  if (again.status === 'failed') return { outcome: 'marked', reason: locateFailure(again) };
   const moved = locatedObject(again);
   if (!sameLocation(object, moved)) return { outcome: 'marked', reason: 'moved-during-purge' };
   const last = await readBlocking({ ...sharers, otherFileIds: moved?.otherFileIds ?? [] });
   if (last === 'held') return { outcome: 'held' };
+  if (last === 'row-changed') return { outcome: 'row-changed' };
   if (last === 'shared') return { outcome: 'marked', reason: 'shared' };
 
   const failed = await deleteFound(fileId, lookup.found, log);
@@ -284,22 +303,34 @@ export async function purgeStoredObject({
 
 /**
  * Whether a place a person reports deleting by hand, the place the resolver holds (`located`) and
- * the file's recorded address all hold no version and no delete marker. `not-allowed` when any of
- * them is outside the delete allowlist; `not-checked` when a store could not answer.
+ * the file's recorded address all hold no version and no delete marker. The entered key must be the
+ * recorded key or one the resolver holds, since a moved file keeps its key; with no resolver answer
+ * that key is also checked in every allowlisted bucket. `not-allowed` when any place is outside the
+ * delete allowlist; `not-checked` when a store could not answer.
  */
 export async function confirmPlacesEmpty(
   url: string,
   entered: StoredObject,
   located: LocatedObject | null
-): Promise<'empty' | 'not-empty' | 'not-allowed' | 'not-checked'> {
+): Promise<'empty' | 'not-empty' | 'not-allowed' | 'not-checked' | 'key-mismatch'> {
   if (!checkModelFileDeleteTarget(entered).ok) return 'not-allowed';
+  const recordedTarget = resolveModelFileDeleteTarget(url);
   const groups = candidatesFor(url, located);
-  if (!groups || (located && !resolveModelFileDeleteTarget(url).ok)) return 'not-allowed';
-  const recorded = groups.flat();
-  const lookup = await findObjects([
-    [entered],
-    ...recorded.filter((p) => !sameObject(p, entered)).map((p) => [p]),
-  ]);
+  if (!groups || (located && !recordedTarget.ok)) return 'not-allowed';
+  const knownKeys = [recordedTarget.ok ? recordedTarget.key : null, located?.key, located?.altKey];
+  if (!knownKeys.includes(entered.key)) return 'key-mismatch';
+
+  const places: StoredObject[] = [entered];
+  const add = (p: StoredObject) => {
+    if (!places.some((q) => sameObject(p, q))) places.push(p);
+  };
+  groups.flat().forEach(add);
+  if (!located) {
+    const buckets = modelFileBucketsByStore();
+    for (const backend of ['b2', 'default'] as const)
+      for (const bucket of buckets[backend]) add({ backend, bucket, key: entered.key });
+  }
+  const lookup = await findObjects(places.map((p) => [p]));
   if ('failed' in lookup) return 'not-checked';
   return lookup.found.length ? 'not-empty' : 'empty';
 }

@@ -419,6 +419,12 @@ function isAllowedModelFileBucket(bucket: string | undefined): bucket is string 
   return !!bucket && MODEL_FILE_BUCKET_ALLOWLIST.has(bucket);
 }
 
+/** Every allowlisted model-file bucket, by the store that holds it. */
+export function modelFileBucketsByStore(): { b2: string[]; default: string[] } {
+  const b2 = [...new Set([getUploadBucket('b2'), 'civitai-modelfiles'])];
+  return { b2, default: [...MODEL_FILE_BUCKET_ALLOWLIST].filter((b) => !b2.includes(b)) };
+}
+
 /**
  * Filter `urls` to those that NO live ModelFile row references.
  *

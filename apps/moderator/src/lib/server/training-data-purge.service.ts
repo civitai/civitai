@@ -3,9 +3,8 @@ import { dbRead, dbWrite } from './db';
 import { recordModActivity, recordModActivityBatch } from './mod-activity';
 
 /**
- * Deleted Training Data files past their 30 days whose row the nightly purge has not dropped
- * yet, including rows it marked after setting `dataPurged`. The purge job (src/server/jobs/purge-replaced-files.ts) writes the marks and reads
- * `confirmDeleted`; this page only shows them and records a person's retry or confirmation.
+ * The purge job (src/server/jobs/purge-replaced-files.ts) writes the metadata marks this page reads
+ * and clears, and reads the `confirmDeleted` place it records.
  */
 
 export const PURGE_PAGE_SIZE = 50;
@@ -38,7 +37,6 @@ const columns = sql`
   mf.metadata -> 'lastPurgeReport' AS "lastReport",
   mf.metadata -> 'confirmDeleted' AS "confirmDeleted"`;
 
-/** Oldest deletion first, marked or not. */
 export async function listDueTrainingFiles(page: number) {
   const [{ rows }, { rows: total }] = await Promise.all([
     sql<DueTrainingFile>`SELECT ${columns} ${dueRows}

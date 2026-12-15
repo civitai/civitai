@@ -312,6 +312,8 @@ export async function deregisterFileLocationsByFile(
 }
 
 const locateResponse = z.object({
+  status: z.literal('found'),
+  fileId: z.number().int(),
   backend: z.string(),
   bucket: z.string().min(1).nullable(),
   key: z.string().min(1),
@@ -332,16 +334,19 @@ export type LocatedObject = {
 export type LocateResult =
   | { status: 'found'; object: LocatedObject }
   | { status: 'none' }
-  | { status: 'failed' };
+  | { status: 'failed'; timedOut?: boolean };
 
 const BACKENDS: Record<string, LocatedObject['backend']> = {
   backblaze: 'b2',
   cloudflare: 'default',
 };
 
+const locateNone = z.object({ status: z.literal('none'), fileId: z.number().int() });
+
 /**
- * Where the resolver holds `fileId`'s object, and every other file id registered at that key. Only a
- * 404 is `none`; every other answer, including an unknown store or a partial sharer list, is `failed`.
+ * Where the resolver holds `fileId`'s object, and every other file id registered at that key. `none`
+ * only from a 404 whose body says `none` for this file id, since a missing route also answers 404;
+ * every other answer, including an unknown store or a partial sharer list, is `failed`.
  */
 export async function locateStoredObject(fileId: number): Promise<LocateResult> {
   if (!env.STORAGE_RESOLVER_INTERNAL_URL || !env.STORAGE_RESOLVER_INTERNAL_TOKEN)
@@ -356,16 +361,21 @@ export async function locateStoredObject(fileId: number): Promise<LocateResult> 
       body: JSON.stringify({ fileId }),
       signal: AbortSignal.timeout(5_000),
     });
-    if (response.status === 404) return { status: 'none' };
-    if (!response.ok) return { status: 'failed' };
+    if (response.status === 404) {
+      const none = locateNone.safeParse(await response.json().catch(() => null));
+      return none.success && none.data.fileId === fileId
+        ? { status: 'none' }
+        : { status: 'failed' };
+    }
+    if (response.status !== 200) return { status: 'failed' };
     const parsed = locateResponse.safeParse(await response.json());
-    if (!parsed.success) return { status: 'failed' };
+    if (!parsed.success || parsed.data.fileId !== fileId) return { status: 'failed' };
     const { backend, bucket, key, altKey, otherFileIds, otherFileCount } = parsed.data;
     const store = Object.hasOwn(BACKENDS, backend) ? BACKENDS[backend] : undefined;
     if (!store || otherFileIds.length !== otherFileCount) return { status: 'failed' };
     if (store === 'b2' && !bucket) return { status: 'failed' };
     return { status: 'found', object: { backend: store, bucket, key, altKey, otherFileIds } };
-  } catch {
-    return { status: 'failed' };
+  } catch (e) {
+    return { status: 'failed', timedOut: (e as Error)?.name === 'TimeoutError' };
   }
 }

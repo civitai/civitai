@@ -11,7 +11,7 @@ const { stores, flags, located, resolver } = vi.hoisted(() => ({
   resolver: { deregistered: [] as number[], deregisterDown: false },
   stores: { b2: null as unknown, r2: null as unknown },
   flags: { locate: true, delete: true },
-  located: new Map<number, { status: number; body?: unknown }>(),
+  located: new Map<number, { status: number; body?: unknown; raw?: string; timeout?: true }>(),
 }));
 
 vi.mock('~/env/server', () => ({
@@ -120,6 +120,8 @@ const resolverHas = (
   located.set(fileId, {
     status: 200,
     body: {
+      status: 'found',
+      fileId,
       altKey: null,
       otherFileIds: [],
       otherFileCount: object.otherFileIds?.length ?? 0,
@@ -183,8 +185,11 @@ beforeEach(async () => {
         return new Response(JSON.stringify({ deleted: fileIds.length }), { status: 200 });
       }
       const { fileId } = JSON.parse(init.body) as { fileId: number };
-      const answer = located.get(fileId) ?? { status: 404 };
-      return new Response(JSON.stringify(answer.body ?? {}), { status: answer.status });
+      const answer = located.get(fileId) ?? { status: 404, body: { status: 'none', fileId } };
+      if (answer.timeout) throw new DOMException('The operation timed out.', 'TimeoutError');
+      return new Response(answer.raw ?? JSON.stringify(answer.body ?? {}), {
+        status: answer.status,
+      });
     })
   );
   await h.pg.exec('DELETE FROM "ModelFile"; DELETE FROM "CsamReport";');
@@ -360,6 +365,7 @@ describe('purgeStoredObject', () => {
   });
 
   it('deletes at the url when the resolver has no entry for the file', async () => {
+    await h.pg.query('UPDATE "ModelFile" SET url = $1 WHERE id = 1', [SETTLED_URL]);
     r2.put(SETTLED, 'abc.zip');
 
     expect(await purge(1, { url: SETTLED_URL })).toEqual({ outcome: 'purged', locate: 'none' });
@@ -372,6 +378,59 @@ describe('purgeStoredObject', () => {
 
     expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'not-allowed' });
     expect(r2.has('someone-elses-bucket', 'abc.zip')).toBe(true);
+  });
+
+  it.each([
+    ['a 404 with no body', { status: 404, raw: '' }],
+    ['an HTML 404', { status: 404, raw: '<html><body>Not Found</body></html>' }],
+    ['a 404 for another file', { status: 404, body: { status: 'none', fileId: 2 } }],
+    [
+      'an answer for another file',
+      {
+        status: 200,
+        body: {
+          status: 'found',
+          fileId: 2,
+          backend: 'cloudflare',
+          bucket: SETTLED,
+          key: 'abc.zip',
+          altKey: null,
+          otherFileIds: [],
+          otherFileCount: 0,
+        },
+      },
+    ],
+  ])('deletes and drops nothing on %s from the resolver', async (_name, answer) => {
+    located.set(1, answer);
+    r2.put(SETTLED, 'abc.zip');
+
+    expect(
+      await purgeStoredObject({ fileId: 1, url: SETTLED_URL, dataPurged: true, log: vi.fn() })
+    ).toEqual({ outcome: 'marked', reason: 'locate-failed' });
+    expect(r2.has(SETTLED, 'abc.zip')).toBe(true);
+  });
+
+  it('names a resolver timeout apart from other lookup failures', async () => {
+    located.set(1, { status: 0, timeout: true });
+
+    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'locate-timeout' });
+  });
+
+  it('deletes nothing when the row is restored before the delete', async () => {
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+    b2.putVersion('abc.zip');
+    onSecondLocate(() => h.pg.exec('UPDATE "ModelFile" SET "deletedAt" = NULL WHERE id = 1'));
+
+    expect(await purge(1)).toEqual({ outcome: 'row-changed' });
+    expect(b2.entriesFor('abc.zip')).toHaveLength(1);
+  });
+
+  it('deletes nothing when the row now records another url', async () => {
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+    b2.putVersion('abc.zip');
+
+    expect(await purge(1, { url: SETTLED_URL })).toEqual({ outcome: 'row-changed' });
+    expect(b2.entriesFor('abc.zip')).toHaveLength(1);
   });
 
   describe('a sharer recorded under another url for the same object', () => {
@@ -521,8 +580,33 @@ describe('processDeletedFiles', () => {
     const { counts } = await run();
 
     expect(counts['marked:locate-failed']).toBe(5);
-    expect(counts['stopped:dependency-errors']).toBeGreaterThanOrEqual(1);
+    expect(counts['stopped:dependency-errors']).toBe(1);
     expect((await fileRow(7)).metadata).toBeNull();
+  });
+
+  it('keeps a row restored while its object was being deleted', async () => {
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+    b2.putVersion('abc.zip');
+    type Fetch = (url: string, init: { body: string }) => Promise<Response>;
+    const answer = vi.mocked(fetch).getMockImplementation() as unknown as Fetch;
+    vi.mocked(fetch).mockImplementation((async (url: string, init: { body: string }) => {
+      if (url.endsWith('/deregister'))
+        await h.pg.exec('UPDATE "ModelFile" SET "deletedAt" = NULL WHERE id = 1');
+      return answer(url, init);
+    }) as unknown as typeof fetch);
+
+    expect((await run()).counts).toEqual({ purged: 1, 'row-changed': 1 });
+    expect(await fileRow(1)).toBeDefined();
+  });
+
+  it('clears the hold note once a run is no longer held', async () => {
+    flags.delete = false;
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+    b2.putVersion('abc.zip');
+    await setMetadata(1, { heldAsOf: '2026-01-01T00:00:00.000Z' });
+
+    expect((await run()).counts).toEqual({ 'report-only': 1 });
+    expect((await fileRow(1)).metadata).not.toHaveProperty('heldAsOf');
   });
 
   it('notes a held row and leaves it and its object', async () => {
@@ -630,6 +714,23 @@ describe('processDeletedFiles', () => {
       expect((await fileRow(1)).metadata).toMatchObject({
         lastPurgeReport: { outcome: 'confirm', reason: 'not-allowed' },
       });
+    });
+
+    it('keeps the row when the entered key is not the recorded key', async () => {
+      flags.locate = false;
+      await setMetadata(1, { confirmDeleted: { ...entered(), key: 'abd.zip' } });
+
+      expect((await run()).counts).toEqual({ 'confirm:key-mismatch': 1 });
+      expect(await fileRow(1)).toBeDefined();
+    });
+
+    it('keeps the row when the key is still in a bucket other than the one entered', async () => {
+      flags.locate = false;
+      await setMetadata(1, { confirmDeleted: entered() });
+      r2.put('civitai-prod', 'abc.zip');
+
+      expect((await run()).counts).toEqual({ 'confirm:not-empty': 1 });
+      expect(await fileRow(1)).toBeDefined();
     });
 
     it('keeps the row when a store cannot answer', async () => {
