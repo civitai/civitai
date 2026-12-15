@@ -11,6 +11,7 @@ import { parse } from 'yaml';
 // path as the dev-server tests do.
 import {
   assetName,
+  MODEL_FEED_VARS,
   buildFeedGoEnv,
   createFeedGoProxy,
   createHealthMonitor,
@@ -328,11 +329,22 @@ describe('feed-go env mapping', () => {
       AUTH_JWKS_URI: 'http://localhost:5173/.well-known/jwks.json',
       NEXTAUTH_URL: 'http://localhost:3007',
       SERVER_DOMAIN_BLUE: 'localhost',
-      FEED_GO_SERVE_MODEL_GETALL: 'true',
+      ...Object.fromEntries(MODEL_FEED_VARS.map((name) => [name, 'true'])),
       FEED_GO_ADDR: '127.0.0.1:41001',
       FEED_GO_INTERNAL_ADDR: '127.0.0.1:41002',
       FEED_GO_FALLBACK_URL: 'http://localhost:3007',
     });
+  });
+
+  it('serves the model feed, which Node no longer computes, unless the developer turns a switch off', () => {
+    const { DATABASE_REPLICA_URL, REDIS_URL } = appEnv;
+    expect(
+      buildFeedGoEnv({ DATABASE_REPLICA_URL, REDIS_URL }, listeners).FEED_GO_SERVE_MODEL_GETALL
+    ).toBe('true');
+    expect(
+      buildFeedGoEnv({ ...appEnv, FEED_GO_SERVE_MODEL_GETALL: 'false' }, listeners)
+        .FEED_GO_SERVE_MODEL_GETALL
+    ).toBe('false');
   });
 
   it('never carries an unrelated secret value', () => {
