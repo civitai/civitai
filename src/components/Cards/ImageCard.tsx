@@ -34,7 +34,14 @@ export function ImageCard(props: Props) {
   );
 }
 
-function ImageCardContent({ data, hideCreator, aspectRatio, mediaWidth, playInPlace }: Props) {
+function ImageCardContent({
+  data,
+  hideCreator,
+  aspectRatio,
+  mediaWidth,
+  playInPlace,
+  priority,
+}: Props) {
   const { getImages, ...context } = useImagesContext();
   const features = useFeatureFlags();
   // Called unconditionally: inside the `??` below it would sit after a
@@ -47,6 +54,7 @@ function ImageCardContent({ data, hideCreator, aspectRatio, mediaWidth, playInPl
       aspectRatio={aspectRatio}
       mediaWidth={mediaWidth}
       playInPlace={playInPlace}
+      priority={priority}
       // The owner's own cosmetic wins; the remix frame is only a fallback.
       cosmetic={data.cosmetic?.data ?? (remix.any ? REMIX_FRAME : undefined)}
       eventDecoration={data.eventDecoration?.data}
@@ -161,4 +169,6 @@ type Props = {
   mediaWidth?: number;
   /** A video plays inside the card instead of opening the viewer: an article embed. */
   playInPlace?: boolean;
+  /** On screen at first paint; see `AspectRatioImageCard`. */
+  priority?: boolean;
 };

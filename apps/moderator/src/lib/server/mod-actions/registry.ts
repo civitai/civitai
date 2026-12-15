@@ -111,7 +111,13 @@ const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
     for (const imageId of ids) {
       // Delegated accept uses the smart default (removeMinorFlag is a spoke-only, minor-page option).
       if (reviewAction === 'unblock')
-        await acceptImage({ imageId, userId, restoreRemoved: true, csamReview }).then(
+        await acceptImage({
+          imageId,
+          userId,
+          restoreRemoved: true,
+          releasedFrom: 'site',
+          csamReview,
+        }).then(
           async () => ((await isKeptForDeletedOwner(imageId)) ? kept : restored).push(imageId),
           (e) => {
             if (e instanceof ImageNotRestoredError) notRestored.push(imageId);

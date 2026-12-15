@@ -21,7 +21,12 @@ import {
   joinPrivateTree,
   plantPrivateTree,
 } from '~/server/events/tree-farm/private-tree.service';
-import { getMyPrivateTrees, getPrivateTree } from '~/server/events/tree-farm/private-tree.read';
+import {
+  getMyPrivateTrees,
+  getPrivateTree,
+  getProfileTree,
+} from '~/server/events/tree-farm/private-tree.read';
+import { setProfileSectionEnabled } from '~/server/services/user-profile.service';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { getTreeCards } from '~/server/events/tree-farm/tree-card';
 import { CacheTTL } from '~/server/common/constants';
@@ -227,6 +232,42 @@ export const treeFarmRouter = router({
           ),
         },
       };
+    }),
+  // A player's personal tree on their profile; null without treeFarm2026Profile.
+  getProfileTree: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(z.object({ userId: z.number().int().positive(), browsingLevel: z.number().int() }))
+    .use(rateLimit(usageLimits('events.tree-farm-reads')))
+    .query(async ({ ctx, input }) => {
+      await assertTreeFarmReadable(ctx);
+      if (!ctx.features.treeFarm2026Profile) return null;
+      const read = await getProfileTree(input.userId);
+      return (
+        read && {
+          ...read,
+          tree: {
+            ...read.tree,
+            image: toQueueImage(
+              read.tree.image,
+              domainServableLevels(ctx),
+              viewerBrowsingLevel(ctx, input.browsingLevel)
+            ),
+          },
+        }
+      );
+    }),
+  // Shows or hides the caller's personal tree on their profile (the profile's Holiday section).
+  setProfileTree: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserWrite })
+    .input(z.object({ on: z.boolean() }))
+    .use(rateLimit(usageLimits('events.settings')))
+    .mutation(async ({ ctx, input }) => {
+      if (input.on) {
+        await assertTreeFarmReadable(ctx);
+        if (!ctx.features.treeFarm2026Profile) throw throwAuthorizationError('Not available yet');
+      }
+      await setProfileSectionEnabled({ userId: ctx.user.id, key: 'holiday', enabled: input.on });
+      return { on: input.on };
     }),
   // The viewer's ornaments of this event and which already hung today.
   getMine: protectedProcedure

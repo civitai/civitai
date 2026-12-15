@@ -254,6 +254,17 @@ func TestDescriptionRawTextElements(t *testing.T) {
 	}
 }
 
+// A reader is served text either side of a withheld image escaped, as Node serves it, not joined
+// into markup the stored text did not have.
+func TestDescriptionTextAroundWithheldImage(t *testing.T) {
+	img := `<img src="` + cdn(pendingKey) + `" />`
+	text := `<p><` + img + `script>alert(1)<` + img + `/script></p>`
+	d, _ := descDeps(false)
+	if got, want := served(t, d, descItem(text), allLevels), `<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>`; got != want {
+		t.Errorf("served\n got %s\nwant %s", got, want)
+	}
+}
+
 // A uuid one linked row keeps and another withholds is withheld.
 func TestDescriptionSharedKeyWithheld(t *testing.T) {
 	d, _ := descDepsRows(false, descImageRow(1, sharedKey, "Scanned"), descImageRow(2, sharedKey, "Pending"))

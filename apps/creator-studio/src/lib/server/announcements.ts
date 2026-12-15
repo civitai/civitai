@@ -2,6 +2,7 @@ import type { SessionUser } from '@civitai/auth';
 import { dbRead } from '$lib/server/db';
 import { callMainApp, type MainAppResult } from '$lib/server/main-app';
 import { modFallbackFlagEnabled } from '$lib/server/main-app-flags';
+import { ownerMediaUrl } from '$lib/server/owner-media';
 import {
   toAnnouncementLinks,
   toDomainArray,
@@ -31,6 +32,7 @@ export type AnnouncementRow = {
   disabled: boolean;
   profileOnly: boolean;
   createdAt: Date;
+  /** Null with no cover, or where `ownerMediaUrl` withholds it. Display only: a save never sends it back. */
   coverUrl: string | null;
   /** A slot was spent on this announcement — deleting it does not give the slot back. */
   spentSlot: boolean;
@@ -65,6 +67,8 @@ export async function getMyAnnouncements(userId: number): Promise<AnnouncementRo
       'a.metadata',
       'i.url as coverUrl',
       'i.nsfwLevel as coverNsfwLevel',
+      'i.ingestion as coverIngestion',
+      'i.blockedFor as coverBlockedFor',
     ])
     .orderBy('a.createdAt', 'desc')
     .limit(50)
@@ -81,7 +85,11 @@ export async function getMyAnnouncements(userId: number): Promise<AnnouncementRo
     profileOnly: row.profileOnly,
     createdAt: row.createdAt,
     spentSlot: row.spentSlot === true,
-    coverUrl: row.coverUrl ?? null,
+    coverUrl: ownerMediaUrl({
+      url: row.coverUrl,
+      ingestion: row.coverIngestion,
+      blockedFor: row.coverBlockedFor,
+    }),
     coverNsfwLevel: row.coverNsfwLevel ?? null,
     links: toAnnouncementLinks(row.metadata),
   }));

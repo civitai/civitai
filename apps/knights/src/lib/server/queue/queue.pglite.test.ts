@@ -71,12 +71,17 @@ const depsAt = (now: Date): QueueDeps => ({ applyConsensus, now: () => now });
 const deps = () => depsAt(NOW);
 const afterMinutes = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
 
+/**
+ * When a player's career started. Pinned before every vote in this file: left to the column's `CURRENT_TIMESTAMP`
+ * default it follows the real clock, and once that passes `NOW` the votes predate the career and stop counting.
+ */
+const CAREER_START = '2026-10-01 00:00:00';
+
 async function player(userId: number, rankType: string, exp = 0) {
-  await pg.query(`INSERT INTO "NewOrderPlayer" ("userId","rankType","exp") VALUES ($1,$2,$3)`, [
-    userId,
-    rankType,
-    exp,
-  ]);
+  await pg.query(
+    `INSERT INTO "NewOrderPlayer" ("userId","rankType","exp","startAt") VALUES ($1,$2,$3,$4)`,
+    [userId, rankType, exp, CAREER_START]
+  );
 }
 
 /** A player who has voted recently, which is what makes a rank count as served. Any vote will do. */

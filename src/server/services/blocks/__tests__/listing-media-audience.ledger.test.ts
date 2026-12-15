@@ -140,6 +140,11 @@ const EXPECTED_PROJECTORS: Record<
   'server/registry-adapter/catalog-source.live.ts': 'hydrates for the gate',
   // The owner's own "My builds" row: shows exactly what is attached.
   'server/services/blocks/app-access.service.ts': 'raw: author',
+  // The author dashboards' app cards (revenue cards, analytics picker, per-app revenue header):
+  // the caller's OWN apps only — owned or an accepted seat, the `getMyAppRoles` set, the same
+  // audience as the My-builds row above — showing exactly what is attached. An app the caller
+  // has transferred away is never read (`{ transferred: true }`, no listing data).
+  'server/services/blocks/app-display-meta.service.ts': 'raw: author',
   // The author's own listing-edit prefill (icon, cover, screenshots and the civitai.red overrides):
   // shows exactly what is attached, through the same `listingMediaEdgeUrl` the store uses.
   'server/services/blocks/offsite-listing.service.ts': 'raw: author',
@@ -170,6 +175,8 @@ const EXPECTED_UNGATED_HYDRATIONS: Record<string, string> = {
   'server/services/app-assistant/assistant-listing.service.ts':
     "the owner's own App Assistant listing card",
   'server/services/blocks/app-access.service.ts': "the owner's own My-apps row",
+  'server/services/blocks/app-display-meta.service.ts':
+    "the author dashboards' app cards, for the caller's own owned or seated apps only",
   'server/services/blocks/app-ownership-transfer.service.ts':
     'the ownership-transfer offer, shown to the two parties of the transfer',
   'server/services/blocks/offsite-listing.service.ts':
