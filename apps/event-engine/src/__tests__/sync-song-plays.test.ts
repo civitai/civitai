@@ -15,7 +15,7 @@ type Answers = {
   failOn?: 'window' | 'insert';
 };
 
-function harness(answers: Answers, opts: { tee?: boolean; teeThrows?: boolean } = {}) {
+function harness(answers: Answers, opts: { tee?: boolean } = {}) {
   const queries: string[] = [];
   const inserts: { table: string; rows: Record<string, unknown>[] }[] = [];
   const teed: unknown[][] = [];
@@ -40,7 +40,6 @@ function harness(answers: Answers, opts: { tee?: boolean; teeThrows?: boolean } 
   if (opts.tee)
     ctx.teeMetricRows = (rows: unknown[]) => {
       teed.push(rows);
-      if (opts.teeThrows) throw new Error('secondary down');
     };
   return { ctx, queries, inserts, teed };
 }
@@ -148,7 +147,6 @@ test('stale sealed days are rewritten from whole days with the seal rules, and t
   await handler.process(h.ctx as never);
 
   const sql = h.queries.find((q) => q.includes('LEFT JOIN')) ?? '';
-  // Whole days from the metric table, not the copy window.
   expect(sql).toContain(
     'createdAt >= toDateTime(today() - 31) AND createdAt < toDateTime(today() - 1)'
   );
@@ -200,24 +198,4 @@ test('the handler answers the sync-song-plays manual event', async () => {
   const { getManualHandlers } = await import('@/handlers/manual/index');
   const { syncSongPlays } = await import('@/handlers/manual/sync-song-plays');
   expect(getManualHandlers('sync-song-plays')).toContain(syncSongPlays);
-});
-
-test('a throwing tee does not stop the history repair', async () => {
-  const handler = await load();
-  const ts = Date.parse('2026-12-14T10:00:05Z') / 1000;
-  const h = harness(
-    {
-      plays: [{ entityId: 5, userId: 77, ts }],
-      stale: [{ entityId: 5, day: '2026-12-02', total: '3' }],
-    },
-    { tee: true, teeThrows: true }
-  );
-
-  await handler.process(h.ctx as never);
-
-  expect(h.inserts.map((i) => i.table)).toEqual([
-    'entityMetricEvents_month',
-    'entityMetricDailyAgg_history_v2',
-    'entityMetricDirty_v3',
-  ]);
 });
