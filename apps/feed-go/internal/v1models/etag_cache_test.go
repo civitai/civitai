@@ -80,6 +80,8 @@ func TestReplicationStatusSingleFlight(t *testing.T) {
 	p := &gatedPrimary{gate: make(chan struct{}), rows: []any{"0/20"}}
 	c := &fakeClock{t: time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)}
 	s := &ReplicationStatus{Primary: p, Timeout: 5 * time.Second, Now: c.now}
+	var waiting atomic.Int32
+	s.onWait = func() { waiting.Add(1) }
 	const n = 20
 	type result struct {
 		behind  bool
@@ -96,7 +98,13 @@ func TestReplicationStatusSingleFlight(t *testing.T) {
 	for i := 1; i < n; i++ {
 		go check()
 	}
-	time.Sleep(50 * time.Millisecond)
+	// Rendezvous: the read stays open until every other check is waiting on it, or one of them has
+	// sent a read of its own (a broken single-flight; the counts below then fail).
+	for deadline := time.Now().Add(2 * time.Second); waiting.Load() < n-1 && p.calls.Load() < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("after 2s only %d of %d checks were waiting on the read in flight", waiting.Load(), n-1)
+		}
+	}
 	close(p.gate)
 	outcomes := map[string]int{}
 	for i := 0; i < n; i++ {
