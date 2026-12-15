@@ -192,7 +192,7 @@ export async function readBlocking({
   const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('v."modelVersionId"'));
   try {
     const [row] = await dbWrite.$queryRaw<
-      { due: boolean; held: boolean; blocking: number; known: number; attached: boolean }[]
+      { due: boolean; held: boolean; blocking: number; known: number }[]
     >(Prisma.sql`
       WITH involved AS (
         SELECT mf.id, mf."modelVersionId", mf."deletedAt" FROM "ModelFile" mf
@@ -209,18 +209,17 @@ export async function readBlocking({
           v."deletedAt" IS NULL
           OR v."deletedAt" >= now() - make_interval(days => ${Prisma.raw(String(GRACE_DAYS))})
         )) AS blocking,
-        (SELECT count(*)::int FROM involved v WHERE v.id = ANY(${otherFileIds}::int[])) AS known,
-        -- Attachments the resolver has no record of still use the object.
-        EXISTS (SELECT 1 FROM "File" f WHERE f.url = ANY(${urls}::text[])) AS attached
+        (SELECT count(*)::int FROM involved v WHERE v.id = ANY(${otherFileIds}::int[])) AS known
     `);
     if (!row || row.held) return 'held';
     if (!row.due) return 'row-changed';
-    return row.blocking > 0 ||
-      otherFileIds.length > row.known ||
-      otherAttachments > 0 ||
-      row.attached
-      ? 'shared'
-      : 'clear';
+    if (row.blocking > 0 || otherFileIds.length > row.known || otherAttachments > 0)
+      return 'shared';
+    // Attachments the resolver has no record of still use the object. "File".url has no index, so
+    // this scan runs last, only for an object nothing else blocks.
+    const [attached] = await dbWrite.$queryRaw<{ any: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM "File" f WHERE f.url = ANY(${urls}::text[])) AS any`;
+    return attached?.any === false ? 'clear' : 'shared';
   } catch (e) {
     logToAxiom({
       name: 'stored-object-purge',
