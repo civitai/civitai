@@ -269,6 +269,17 @@ describe('which collections may ever be listed', () => {
     expect(await ids()).toEqual([2, 5, 6, 3, 1]);
   });
 
+  it('keeps only the 50 biggest per image as candidates, so a smaller one behind them never lists', async () => {
+    await db.pg.exec(`INSERT INTO "User" (id, username) VALUES (41, 'hidden')`);
+    for (let id = 1; id <= 50; id++) await addCollection(id, { items: 100 + id, userId: 41 });
+    await addCollection(51, { items: 1 });
+    await db.pg.exec(
+      `INSERT INTO "UserEngagement" ("userId", "targetUserId", type) VALUES (${VIEWER}, 41, 'Hide')`
+    );
+    expect(await ids()).toEqual([]);
+    expect(await ids(SIGNED_OUT)).toHaveLength(5);
+  });
+
   it('returns nothing for an image the viewer may not open', async () => {
     await addCollection(1);
     await db.pg.exec(`UPDATE "Post" SET "publishedAt" = NULL`);

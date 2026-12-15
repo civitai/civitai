@@ -45,11 +45,13 @@ type PublicCollectionCandidate = {
 };
 type CachedImageCollections = { imageId: number; collections: PublicCollectionCandidate[] };
 
+// Per image, a top-N under LIMIT rather than ranking every membership row and cutting afterwards.
 async function queryPublicCollectionCandidates(imageIds: number[]) {
   return dbRead.$queryRaw<(PublicCollectionCandidate & { imageId: number })[]>`
-    SELECT * FROM (
+    SELECT ids."imageId", top.*
+    FROM (SELECT DISTINCT unnest(${imageIds}::int[]) "imageId") ids
+    CROSS JOIN LATERAL (
       SELECT
-        ci."imageId",
         c.id,
         c.name,
         c.type,
@@ -57,21 +59,18 @@ async function queryPublicCollectionCandidates(imageIds: number[]) {
         u.username,
         c."nsfwLevel",
         COALESCE(cm."itemCount", 0)::int "itemCount",
-        c."imageId" "coverImageId",
-        ROW_NUMBER() OVER (
-          PARTITION BY ci."imageId"
-          ORDER BY COALESCE(cm."itemCount", 0) DESC, c.id DESC
-        ) rank
+        c."imageId" "coverImageId"
       FROM "CollectionItem" ci
       JOIN "Collection" c ON c.id = ci."collectionId"
       JOIN "User" u ON u.id = c."userId"
       LEFT JOIN "CollectionMetric" cm ON cm."collectionId" = c.id AND cm.timeframe = 'AllTime'
-      WHERE ci."imageId" = ANY(${imageIds}::int[])
+      WHERE ci."imageId" = ids."imageId"
         AND ci.status = 'ACCEPTED'
         AND ${Prisma.raw(listableCollectionText)}
-    ) ranked
-    WHERE rank <= ${CANDIDATES_PER_IMAGE}
-    ORDER BY "imageId", rank`;
+      ORDER BY COALESCE(cm."itemCount", 0) DESC, c.id DESC
+      LIMIT ${CANDIDATES_PER_IMAGE}
+    ) top
+    ORDER BY ids."imageId", top."itemCount" DESC, top.id DESC`;
 }
 
 // Lazy, like the other module-level cached objects: a top-level createCachedObject() breaks any
