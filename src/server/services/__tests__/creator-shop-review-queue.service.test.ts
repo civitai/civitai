@@ -17,8 +17,17 @@ vi.mock('~/server/services/creator-program.service', () => ({
 }));
 vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
 
-import { getReviewQueueSchema } from '~/server/schema/creator-shop.schema';
-import { getCreatorShopReviewQueue } from '../creator-shop.service';
+import type { ReviewQueueFilters } from '~/server/schema/creator-shop.schema';
+import {
+  getReviewQueueCountsSchema,
+  getReviewQueueSchema,
+} from '~/server/schema/creator-shop.schema';
+import {
+  getCreatorShopReviewQueue,
+  getCreatorShopReviewQueueCounts,
+  reviewQueueOrder,
+  reviewQueueWhere,
+} from '../creator-shop.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 dbMock.dbRead.cosmeticShopItem.findMany.mockImplementation((...args: unknown[]) =>
@@ -172,5 +181,127 @@ describe('getCreatorShopReviewQueue', () => {
     // Every other arm keeps the plain status filter.
     for (const arm of armsOf().filter((arm) => arm !== mysteryArm()))
       expect(arm).toMatchObject({ status: 'PendingReview' });
+  });
+});
+
+describe('getCreatorShopReviewQueueCounts', () => {
+  beforeEach(() => {
+    Object.values(mocks).forEach((m) => m.mockReset());
+    mocks.shopItemFindMany.mockResolvedValue([]);
+    mocks.shopItemCount.mockResolvedValue(0);
+  });
+
+  const countWheres = () =>
+    mocks.shopItemCount.mock.calls.map(([arg]) => (arg as { where: unknown }).where);
+
+  // A tab or chip count taken over a different filter than the list shows a number the moderator
+  // can never page through to.
+  it('counts each tab and type chip over the same filter the list pages through', async () => {
+    const filters = {
+      query: '@ann',
+      resale: 'ownerOnly',
+      eventTags: 'tagged',
+      quantity: 'limited',
+    } as const;
+
+    await getCreatorShopReviewQueue({
+      ...baseInput,
+      ...filters,
+      status: 'Published',
+      cosmeticTypes: ['Badge'],
+    });
+    const listWhere = findManyArg().where;
+    mocks.shopItemCount.mockClear();
+
+    await getCreatorShopReviewQueueCounts(
+      getReviewQueueCountsSchema.parse({
+        ...filters,
+        status: 'Published',
+        cosmeticTypes: ['Badge'],
+        countTypes: ['Badge', 'Sticker'],
+      })
+    );
+    const wheres = countWheres();
+    // The Published tab (types as chosen) and the Badge chip (within Published) are the list's filter.
+    expect(
+      wheres.filter((where) => JSON.stringify(where) === JSON.stringify(listWhere))
+    ).toHaveLength(2);
+  });
+
+  it('puts each count in its own tab and chip', async () => {
+    const input = getReviewQueueCountsSchema.parse({
+      status: 'Published',
+      cosmeticTypes: ['Sticker'],
+      countTypes: ['Badge', 'Pack'],
+    });
+    const { countTypes: _countTypes, ...filters } = input;
+    const byFilter: [ReviewQueueFilters, number][] = [
+      [{ ...filters, status: 'PendingReview' }, 1],
+      [{ ...filters, status: 'RequestedChanges' }, 2],
+      [{ ...filters, status: 'Published' }, 3],
+      [{ ...filters, status: 'Rejected' }, 4],
+      [{ ...filters, status: 'Archived' }, 5],
+      [{ ...filters, status: undefined }, 6],
+      [{ ...filters, cosmeticTypes: undefined }, 7],
+      [{ ...filters, cosmeticTypes: ['Badge'] }, 8],
+      [{ ...filters, cosmeticTypes: ['Pack'] }, 9],
+    ];
+    const valueOf = new Map(
+      byFilter.map(([filter, value]) => [JSON.stringify(reviewQueueWhere(filter)), value])
+    );
+    expect(valueOf.size).toBe(byFilter.length);
+    mocks.shopItemCount.mockImplementation(({ where }: { where: unknown }) =>
+      Promise.resolve(valueOf.get(JSON.stringify(where)) ?? -1)
+    );
+
+    const counts = await getCreatorShopReviewQueueCounts(input);
+    expect(counts.statuses).toEqual({
+      PendingReview: 1,
+      RequestedChanges: 2,
+      Published: 3,
+      Rejected: 4,
+      Archived: 5,
+      all: 6,
+    });
+    expect(counts.allTypes).toBe(7);
+    expect(counts.types).toEqual({ Badge: 8, Pack: 9 });
+  });
+});
+
+describe('review queue search', () => {
+  beforeEach(() => {
+    Object.values(mocks).forEach((m) => m.mockReset());
+    mocks.shopItemFindMany.mockResolvedValue([]);
+    mocks.shopItemCount.mockResolvedValue(0);
+  });
+
+  it('finds an item by its id', async () => {
+    await getCreatorShopReviewQueue(getReviewQueueSchema.parse({ query: '#3120' }));
+    const { where } = findManyArg();
+    expect(where.AND).toEqual([
+      expect.objectContaining({ OR: expect.arrayContaining([{ id: 3120 }]) }),
+    ]);
+  });
+
+  it('narrows every arm to the creator for an @ search', async () => {
+    await getCreatorShopReviewQueue(getReviewQueueSchema.parse({ query: '@ann' }));
+    const arms = (findManyArg().where.OR ?? []) as Record<string, unknown>[];
+    expect(arms).toHaveLength(3);
+    for (const arm of arms) expect(JSON.stringify(arm)).toContain('"contains":"ann"');
+    expect(findManyArg().where.AND).toBeUndefined();
+  });
+});
+
+describe('reviewQueueOrder', () => {
+  it('orders All by submission, so unreviewed items are not pushed behind reviewed ones', () => {
+    // The All tab sends no status.
+    expect(reviewQueueOrder('oldest', undefined)[0]).toEqual({ createdAt: 'asc' });
+    expect(reviewQueueOrder('oldest', 'PendingReview')[0]).toEqual({ createdAt: 'asc' });
+  });
+
+  it('orders a reviewed tab by when each item was reviewed', () => {
+    expect(reviewQueueOrder('oldest', 'Published')[0]).toEqual({
+      reviewedAt: { sort: 'asc', nulls: 'last' },
+    });
   });
 });

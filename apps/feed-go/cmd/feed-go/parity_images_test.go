@@ -29,7 +29,7 @@ func TestWithImagesParity(t *testing.T) {
 		t.Fatalf("sampler off: %+v, want nil", p)
 	}
 	trpcTarget, _ := url.Parse("http://node.test")
-	p := withImagesParity(newServeParity(0.005, trpcTarget, nil, nil), target, nil)
+	p := withImagesParity(newServeParity(0.005, nil, trpcTarget, nil, nil), target, nil)
 	if p == nil || p.V1ImagesUpstream == nil || p.Upstream == nil || p.V1Upstream != nil {
 		t.Fatalf("on: %+v, want the images upstream beside the tRPC one", p)
 	}
@@ -42,7 +42,7 @@ func TestWithImagesParity(t *testing.T) {
 	if w.Code != http.StatusTeapot || len(got) != 1 || got[0] != "/api/v1/images?limit=2" {
 		t.Fatalf("code %d hits %v, want 418 and one /api/v1/images?limit=2", w.Code, got)
 	}
-	if q := withImagesParity(newServeParity(0.005, trpcTarget, nil, nil), nil, nil); q.V1ImagesUpstream != nil {
+	if q := withImagesParity(newServeParity(0.005, nil, trpcTarget, nil, nil), nil, nil); q.V1ImagesUpstream != nil {
 		t.Fatal("no images target set an upstream")
 	}
 }

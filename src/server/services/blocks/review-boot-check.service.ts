@@ -362,7 +362,8 @@ export function decideBootCheckSettle(
  * error, and which host messages the app sent), stored as the failure's `excerpt`
  * (`buildFailure.excerpt`, cause `app`). AUTHOR ONLY, like a build log's excerpt: every moderator
  * read drops it (`reviewDetailForModerator`, `withoutBuildExcerpt`). Redacted by the same helper
- * as a build-log excerpt (`redactBuildFailureExcerpt`: secret shapes and the platform's hosts);
+ * as a build-log excerpt (`redactBuildFailureExcerpt`: secret shapes, the platform's hosts and
+ * the build sandbox's own details);
  * the entry token was already removed from `firstError` (`sanitizeBootError`).
  */
 export function bootCheckFailureExcerpt(

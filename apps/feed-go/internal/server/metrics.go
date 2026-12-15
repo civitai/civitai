@@ -10,11 +10,14 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
+	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/generationdata"
+	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
+	"github.com/civitai/civitai/apps/feed-go/internal/usercreator"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 	"github.com/civitai/civitai/apps/feed-go/internal/votabletags"
 )
@@ -47,6 +50,10 @@ type Metrics struct {
 	// ServeParity counts the serve-side parity sampler's replays by outcome (feed_go_serve_parity_total:
 	// endpoint, outcome: ServeParityOutcomes).
 	ServeParity *prometheus.CounterVec
+	// ServeParitySigned counts the signed key replays among them (feed_go_serve_parity_signed_total:
+	// endpoint, outcome), so a soak can show API-key callers were replayed and compared
+	// (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS). Every signed replay is in ServeParity too.
+	ServeParitySigned *prometheus.CounterVec
 
 	// ShadowViewer counts the body comparison results of the endpoints whose answer reports a viewer
 	// class (model-associated: modelfeed.ViewerClasses; the tRPC feeds: FeedViewerClasses), so a serve
@@ -138,6 +145,23 @@ type Metrics struct {
 	// PersonalLeadTimeout counts the computes that passed their 150ms budget
 	// (feed_go_personal_lead_timeout_total: feed_endpoint model-getall), seeded.
 	PersonalLeadTimeout *prometheus.CounterVec
+	// MultiBaseMerge times model.getAll's multi-pick Hot pages by shape-5 outcome and legs label
+	// (feed_go_multi_base_merge_seconds: modelfeed.MultiBaseMergeOutcomes x modelfeed.MultiBaseMergeLegs,
+	// or n/a before legs are known; skips observe 0), seeded with the reachable pairs.
+	MultiBaseMerge *prometheus.HistogramVec
+	// HiddenPrefsFill counts the hidden-preferences fields read from the database on a hash miss
+	// (feed_go_hidden_prefs_fill_total: feed_endpoint hidden-prefs, field, outcome; hiddenprefs.Fields x hiddenprefs.FillOutcomes;
+	// and the remix-gallery routes' fills, remixPrefsFillFields), seeded. HiddenPrefsFillDuration times each
+	// request's fill reads (feed_go_hidden_prefs_fill_seconds: feed_endpoint, outcome filled | failed), seeded.
+	HiddenPrefsFill         *prometheus.CounterVec
+	HiddenPrefsFillDuration *prometheus.HistogramVec
+	// UserCreatorFill counts user.getCreator's database lookups (feed_go_user_creator_fill_total:
+	// feed_endpoint user-creator, lookup cache_miss | username, outcome; usercreator.FillOutcomes for a
+	// filled miss, usercreator.FillLatencyOutcomes for a username), seeded. UserCreatorFillDuration
+	// times each lookup's two statements (feed_go_user_creator_fill_seconds: feed_endpoint user-creator,
+	// lookup, outcome filled | not_found | failed), seeded.
+	UserCreatorFill         *prometheus.CounterVec
+	UserCreatorFillDuration *prometheus.HistogramVec
 	// CacheWrites counts the cache writes of write-back (feed_go_cache_writes_total: cache, result:
 	// written | nx_lost | error), per key. Seeded only for the written-back caches (SeedCacheWrites).
 	CacheWrites *prometheus.CounterVec
@@ -145,6 +169,34 @@ type Metrics struct {
 	// auth.LastUsedResults) with FEED_GO_BEARER_LAST_USED_WRITE. Not per endpoint: a key is resolved
 	// before any endpoint's compute. Seeded only with the switch on (SeedBearerLastUsed).
 	BearerLastUsed *prometheus.CounterVec
+	// APIKeyClientSignal counts each public request's API-key client signals
+	// (feed_go_api_key_client_signal_total: result, auth.ClientSignalResults) and APIKeyClientSignalReports
+	// the reports they made (feed_go_api_key_client_signal_reports_total: signal,
+	// auth.ClientSignalReports), with FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL. Seeded only with the switch on
+	// (SeedAPIKeyClientSignal).
+	APIKeyClientSignal        *prometheus.CounterVec
+	APIKeyClientSignalReports *prometheus.CounterVec
+	// TRPCCallerLimit counts the caller rate limit's decisions on the public tRPC routes
+	// (feed_go_trpc_caller_limit_total: feed_endpoint, mode, outcome; CallerLimitModes,
+	// CallerLimitOutcomes). Seeded only when the limit is wired (SeedTRPCCallerLimit).
+	TRPCCallerLimit *prometheus.CounterVec
+	// APIKeyAuthFailures counts the failed API-key authentications recorded here against a source
+	// (feed_go_api_key_auth_failures_total: bucket), APIKeyAuthThrottle the API-key requests from a
+	// source in cooldown (feed_go_api_key_auth_throttle_total: mode, bucket) and APIKeyAuthThrottleErrors
+	// its failed cache calls and dropped recordings (feed_go_api_key_auth_throttle_errors_total: kind),
+	// behind the app's api-key-auth-throttle flag. Seeded only when the throttle is wired
+	// (SeedAPIKeyAuthThrottle).
+	APIKeyAuthFailures       *prometheus.CounterVec
+	APIKeyAuthThrottle       *prometheus.CounterVec
+	APIKeyAuthThrottleErrors *prometheus.CounterVec
+	// PersonalKeyAuth counts public requests whose personal API key was read here
+	// (feed_go_personal_key_auth_total: transport, key_format, route_group, ua_family; every value a
+	// fixed set in auth/keytransport.go) and PersonalKeyQueryHLL their daily HyperLogLog adds
+	// (feed_go_personal_key_query_hll_total: result, auth.PersonalKeyQueryResults), behind the
+	// personal-key-auth-metrics flag. The HyperLogLog results are seeded only when wired
+	// (SeedPersonalKeyQueryHLL).
+	PersonalKeyAuth     *prometheus.CounterVec
+	PersonalKeyQueryHLL *prometheus.CounterVec
 	// APIKeySessionHub counts the by-id hub reads of an API key's uncached session user
 	// (feed_go_apikey_session_hub_total: result, auth.HubByIDResults) with
 	// FEED_GO_APIKEY_SESSION_HUB_FETCH. Not per endpoint: a key is resolved before any endpoint's
@@ -207,6 +259,11 @@ type Metrics struct {
 	// `image.getGenerationData` call that reached it (feed_go_generation_data_resources_cache_total:
 	// endpoint generation-data, outcome: generationdata.CacheOutcomes). `miss` is handed back. Seeded.
 	GenerationDataResourcesCache *prometheus.CounterVec
+	// CommentSectionEntityOther counts the `commentv3.getSection` requests handed back as
+	// comment-entity-other, by the entity type they named (feed_go_comment_section_entity_other_total:
+	// endpoint comment-section, entity_type: commentv3.OtherEntityTypes or commentv3.EntityInvalid).
+	// Seeded.
+	CommentSectionEntityOther *prometheus.CounterVec
 	// V1ImagesInputPort counts the public `GET /api/v1/images` ports of the input, method and crawler
 	// switches (feed_go_v1_images_input_port_total: endpoint, port: V1ImagesPorts, outcome: answered or
 	// handed-back), each only with its switch on. Seeded on the images route for every port and outcome.
@@ -228,6 +285,11 @@ type Metrics struct {
 	// back with the route's switch off (FEED_GO_V1_ANSWER_UNKNOWN_KEY, FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY).
 	// Seeded on the three v1 routes for every outcome, and on site-search for signed-out and off.
 	V1UnknownKey *prometheus.CounterVec
+	// OAuthAuditWrites counts the external-OAuth scope-usage audit rows image.getInfinite and
+	// image.getGenerationData write for the OAuth client calls they answer (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE,
+	// FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY), by result (feed_go_oauth_audit_writes_total: endpoint,
+	// result: OAuthAuditResults). Seeded on both.
+	OAuthAuditWrites *prometheus.CounterVec
 	// V1ModelsListSession counts the public `GET /api/v1/models` requests whose session cookie
 	// V1ListAnonSessions read, by what the cookie resolved to (feed_go_v1_models_list_session_total:
 	// endpoint, class: V1ModelsListSessionClasses), served or handed back alike, so the share a signed-in
@@ -292,9 +354,50 @@ func (m *Metrics) ObserveGenerationDataResourcesCache(outcome string) {
 	m.GenerationDataResourcesCache.WithLabelValues(EndpointGenerationData, outcome).Inc()
 }
 
+// ObserveHiddenPrefsFill is hiddenprefs.Deps.Observe.
+func (m *Metrics) ObserveHiddenPrefsFill(field, outcome string) {
+	m.HiddenPrefsFill.WithLabelValues(EndpointHiddenPrefs, field, outcome).Inc()
+}
+
+// ObserveHiddenPrefsFillLatency is hiddenprefs.Deps.ObserveFillLatency.
+func (m *Metrics) ObserveHiddenPrefsFillLatency(outcome string, took time.Duration) {
+	m.HiddenPrefsFillDuration.WithLabelValues(EndpointHiddenPrefs, outcome).Observe(took.Seconds())
+}
+
+// HiddenPrefsFillObservers are hiddenprefs.Deps.Observe and ObserveFillLatency for another route's use of
+// the fill (the remix gallery's: EndpointRemixCards, EndpointRemixVisibility), counted under its endpoint.
+func (m *Metrics) HiddenPrefsFillObservers(endpoint string) (func(field, outcome string), func(outcome string, took time.Duration)) {
+	return func(field, outcome string) {
+			m.HiddenPrefsFill.WithLabelValues(endpoint, field, outcome).Inc()
+		}, func(outcome string, took time.Duration) {
+			m.HiddenPrefsFillDuration.WithLabelValues(endpoint, outcome).Observe(took.Seconds())
+		}
+}
+
+// remixPrefsFillFields are the hidden-preferences fields each remix-gallery route fills (seeded).
+var remixPrefsFillFields = map[string][]string{
+	EndpointRemixCards:      {hiddenprefs.FieldHiddenUsers, hiddenprefs.FieldBlockedByUsers, hiddenprefs.FieldBlockedUsers},
+	EndpointRemixVisibility: {hiddenprefs.FieldBlockedByUsers},
+}
+
+// ObserveUserCreatorFill is usercreator.Deps.Observe.
+func (m *Metrics) ObserveUserCreatorFill(lookup, outcome string) {
+	m.UserCreatorFill.WithLabelValues(EndpointUserCreator, lookup, outcome).Inc()
+}
+
+// ObserveUserCreatorFillLatency is usercreator.Deps.ObserveFillLatency.
+func (m *Metrics) ObserveUserCreatorFillLatency(lookup, outcome string, took time.Duration) {
+	m.UserCreatorFillDuration.WithLabelValues(EndpointUserCreator, lookup, outcome).Observe(took.Seconds())
+}
+
 // ObservePersonalLeadMiss is modelfeed.PersonalLeadStore's Observe.
 func (m *Metrics) ObservePersonalLeadMiss(miss string) {
 	m.PersonalLeadMiss.WithLabelValues(EndpointModelGetAll, miss).Inc()
+}
+
+// ObserveMultiBaseMerge is modelfeed.Deps' ObserveMultiBaseMerge.
+func (m *Metrics) ObserveMultiBaseMerge(outcome, legs string, took time.Duration) {
+	m.MultiBaseMerge.WithLabelValues(EndpointModelGetAll, outcome, legs).Observe(took.Seconds())
 }
 
 // ObservePersonalLeadCompute is modelfeed.Deps' ObservePersonalLeadCompute.
@@ -313,6 +416,91 @@ func (m *Metrics) ObserveCacheWrite(cache, result string, n int) {
 // ObserveBearerLastUsed is auth.APIKeys' OnLastUsed.
 func (m *Metrics) ObserveBearerLastUsed(result string) {
 	m.BearerLastUsed.WithLabelValues(result).Inc()
+}
+
+// ObserveAPIKeyClientSignal is auth.ClientSignals' Observe.
+func (m *Metrics) ObserveAPIKeyClientSignal(result string) {
+	m.APIKeyClientSignal.WithLabelValues(result).Inc()
+}
+
+// ReportAPIKeyClientSignal is auth.ClientSignals' Report.
+func (m *Metrics) ReportAPIKeyClientSignal(signal string) {
+	m.APIKeyClientSignalReports.WithLabelValues(signal).Inc()
+}
+
+// CountAPIKeyAuthFailure is auth.KeyThrottle's Failure.
+func (m *Metrics) CountAPIKeyAuthFailure(bucket string) {
+	m.APIKeyAuthFailures.WithLabelValues(bucket).Inc()
+}
+
+// CountAPIKeyAuthThrottled is auth.KeyThrottle's Throttled.
+func (m *Metrics) CountAPIKeyAuthThrottled(mode, bucket string) {
+	m.APIKeyAuthThrottle.WithLabelValues(mode, bucket).Inc()
+}
+
+// CountAPIKeyAuthThrottleError is auth.KeyThrottle's Error.
+func (m *Metrics) CountAPIKeyAuthThrottleError(kind string) {
+	m.APIKeyAuthThrottleErrors.WithLabelValues(kind).Inc()
+}
+
+// CountTRPCCallerLimit is CallerLimit's Count.
+func (m *Metrics) CountTRPCCallerLimit(endpoint, mode, outcome string) {
+	m.TRPCCallerLimit.WithLabelValues(endpoint, mode, outcome).Inc()
+}
+
+// SeedTRPCCallerLimit creates the caller limit's series for every public tRPC endpoint, so a wired
+// process that has decided nothing reads 0 rather than an absent series.
+func (m *Metrics) SeedTRPCCallerLimit() {
+	for e := range trpcProcedures {
+		for _, mode := range CallerLimitModes {
+			for _, o := range CallerLimitOutcomes {
+				m.TRPCCallerLimit.WithLabelValues(e, mode, o)
+			}
+		}
+	}
+}
+
+// SeedAPIKeyAuthThrottle creates the throttle's series, so a wired process that has counted nothing
+// reads 0 rather than an absent series.
+func (m *Metrics) SeedAPIKeyAuthThrottle() {
+	for _, b := range auth.ThrottleBuckets {
+		m.APIKeyAuthFailures.WithLabelValues(b)
+		for _, mode := range auth.ThrottleModes {
+			m.APIKeyAuthThrottle.WithLabelValues(mode, b)
+		}
+	}
+	for _, k := range auth.KeyThrottleErrors {
+		m.APIKeyAuthThrottleErrors.WithLabelValues(k)
+	}
+}
+
+// SeedAPIKeyClientSignal creates both client-signal counters' series, so a process with the switch on
+// that has recorded nothing reads 0 rather than an absent series.
+func (m *Metrics) SeedAPIKeyClientSignal() {
+	for _, r := range auth.ClientSignalResults {
+		m.APIKeyClientSignal.WithLabelValues(r)
+	}
+	for _, s := range auth.ClientSignalReports {
+		m.APIKeyClientSignalReports.WithLabelValues(s)
+	}
+}
+
+// CountPersonalKeyAuth is auth.PersonalKeyAuth's Count.
+func (m *Metrics) CountPersonalKeyAuth(l auth.PersonalKeyAuthLabels) {
+	m.PersonalKeyAuth.WithLabelValues(l.Transport, l.KeyFormat, l.RouteGroup, l.UAFamily).Inc()
+}
+
+// ObservePersonalKeyQueryHLL is auth.PersonalKeyAuth's Observe.
+func (m *Metrics) ObservePersonalKeyQueryHLL(result string) {
+	m.PersonalKeyQueryHLL.WithLabelValues(result).Inc()
+}
+
+// SeedPersonalKeyQueryHLL creates the HyperLogLog result counter's series, so a process with the
+// metrics wired that has written nothing reads 0 rather than an absent series.
+func (m *Metrics) SeedPersonalKeyQueryHLL() {
+	for _, r := range auth.PersonalKeyQueryResults {
+		m.PersonalKeyQueryHLL.WithLabelValues(r)
+	}
 }
 
 // ObserveAPIKeySessionHub is auth.Resolver's OnHubByID.
@@ -385,6 +573,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		ServeParity: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_serve_parity_total",
 			Help: "Serve-side parity replays (a served answer re-asked of the Node app after the response), by outcome: compared, dropped_queue, skipped_bulkhead, skipped_credential, skipped_closing, upstream_error, upstream_status, timeout, bad_body, node_not_found (remix-gallery-visibility: Node answered NOT_FOUND where Go served).",
+		}, []string{EndpointLabel, "outcome"}),
+		ServeParitySigned: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_serve_parity_signed_total",
+			Help: "The signed API-key replays among feed_go_serve_parity_total (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS), by the same outcome.",
 		}, []string{EndpointLabel, "outcome"}),
 		ShadowResponseViewer: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_shadow_response_viewer_total",
@@ -466,10 +658,33 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			// Resolves the 150ms budget: timeouts land just above it.
 			Buckets: []float64{.005, .01, .025, .05, .075, .1, .125, .15, .2, .3, .5},
 		}, []string{EndpointLabel, "outcome"}),
+		MultiBaseMerge: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "feed_go_multi_base_merge_seconds",
+			Help:    "model.getAll multi-pick Hot pages by shape-5 outcome: served (the per-base-model merge answered), timeout (its 250ms statement_timeout), error (any other shape-5 error): today's statement answered, or, on a page of a shape-5 scroll, the scroll ended; skipped_no_tx / skipped_flag_off / skipped_cursor / skipped_input / skipped_rare (observed as 0). legs: the distinct base models picked, 2-3 / 4-10 / 11-50, or n/a for the skips decided before them. Shape-5 time only.",
+			Buckets: []float64{.005, .01, .025, .05, .1, .15, .2, .25, .3, .5},
+		}, []string{EndpointLabel, "outcome", "legs"}),
 		PersonalLeadTimeout: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_personal_lead_timeout_total",
 			Help: "model.getAll page 1 personal-lead computes that passed their 150ms budget (the page served with no lead, the empty lead cached for 60s).",
 		}, []string{EndpointLabel}),
+		HiddenPrefsFill: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_hidden_prefs_fill_total",
+			Help: "hiddenPreferences.getHidden hash fields read from the database on a miss (FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS), by field and outcome: filled, failed (the read failed: handed back), then with FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK written_back, writeback_skipped (the field's lease was gone: another writer, a write path's delete or a reader touched it; nothing written) or writeback_failed.",
+		}, []string{EndpointLabel, "field", "outcome"}),
+		HiddenPrefsFillDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "feed_go_hidden_prefs_fill_seconds",
+			Help:    "hiddenPreferences.getHidden database fill wall time per request (every missing field, the implicit images last), by outcome: filled or failed.",
+			Buckets: []float64{.002, .005, .01, .025, .05, .1, .25, .5, 1},
+		}, []string{EndpointLabel, "outcome"}),
+		UserCreatorFill: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_user_creator_fill_total",
+			Help: "user.getCreator database lookups, by lookup (cache_miss: a missing creator-card entry, FEED_GO_USER_CREATOR_SERVE_CACHE_MISS; username: a username lookup, FEED_GO_USER_CREATOR_SERVE_USERNAME) and outcome: filled, not_found (no creator: handed back), failed (the read failed: handed back), then for a filled miss with the write-back on written_back, writeback_skipped (the lease was held by another fill, or gone: a bust, another writer or a reader touched the entry; nothing written) or writeback_failed.",
+		}, []string{EndpointLabel, "lookup", "outcome"}),
+		UserCreatorFillDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "feed_go_user_creator_fill_seconds",
+			Help:    "user.getCreator database lookup wall time (the user statement, then its stats on the same connection), by lookup (cache_miss, username) and outcome: filled, not_found or failed.",
+			Buckets: []float64{.002, .005, .01, .025, .05, .1, .25, .5, 1},
+		}, []string{EndpointLabel, "lookup", "outcome"}),
 		CacheWrites: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_cache_writes_total",
 			Help: "Cache writes of write-back (FEED_GO_CACHE_WRITEBACK), per key, by cache and result: written, nx_lost (a SET NX found the key filled by another writer since the read; nothing written) or error (the write failed). Series exist only for the written-back caches.",
@@ -477,6 +692,38 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		BearerLastUsed: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_bearer_last_used_total",
 			Help: "Due API-key lastUsedAt writes (FEED_GO_BEARER_LAST_USED_WRITE), by result: written (the row updated), failed (the update failed or matched no row; the hour's claim released), nx_lost (another request, here or in the app, holds the hour's claim: no write) or busy (too many writes in flight: handed back unclaimed, bearer-last-used-busy).",
+		}, []string{"result"}),
+		APIKeyClientSignal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_api_key_client_signal_total",
+			Help: "Public requests whose personal API key was read here and whose API-key client signals ran (FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL), by result: recorded (each enabled signal's cache-cluster calls answered), error (one failed or passed its deadline), busy (too many in flight: dropped) or no_session (the key's user, read in the background, stands for no session or was not in the session cache: nothing recorded).",
+		}, []string{"result"}),
+		APIKeyClientSignalReports: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_api_key_client_signal_reports_total",
+			Help: "API-key client signal reports this service made (FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL), by signal: multi_account (the app's civitai_api_key_multi_account_client_total: one address presented personal keys of API_KEY_CLIENT_ACCOUNTS_THRESHOLD accounts in a window) or rejected_client (the app's civitai_api_key_used_by_rejected_client_total: a personal key authenticated from an address with API_KEY_REJECTED_CLIENT_THRESHOLD privileged-route refusals in the window). Each window reports once across this service and the app: add the two.",
+		}, []string{"signal"}),
+		TRPCCallerLimit: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_trpc_caller_limit_total",
+			Help: "The signed-in tRPC caller rate limit's decisions on the calls this service answers (FEED_GO_TRPC_CALLER_LIMIT, the app's trpc-caller-rate-limit flag), by feed_endpoint, mode (log | enforce | none: decided before a mode was read) and outcome: counted (under every limit), over (log: over a limit, admitted), limited (enforce: refused with the app's 429, or handed back for the app to refuse when batched), handed_back (a caller this service cannot key: handed to the app uncounted), refunded (counted, then handed back to the app, which counts it: taken back), error (the cache cluster failed or passed its deadline: admitted uncounted; or a background count or refund dropped or failed). The app's civitai_trpc_caller_limited_calls_total counts the calls it decides. UNSAMPLED.",
+		}, []string{EndpointLabel, "mode", "outcome"}),
+		APIKeyAuthFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_api_key_auth_failures_total",
+			Help: "Failed API-key authentications (a key presented that matched no ApiKey row) recorded by this service against a source, by bucket (ip | net), while the api-key-auth-throttle flag is shadow or enforce, for requests with an edge-attested client address that this service answered (a request handed back is counted by the app's civitai_app_api_key_auth_failures_total instead): add the two. UNSAMPLED.",
+		}, []string{"bucket"}),
+		APIKeyAuthThrottle: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_api_key_auth_throttle_total",
+			Help: "Public API-key requests from a source in its failed-authentication cooldown, by mode (shadow: would have been refused; enforce: refused with 429 here, or handed back for the app to refuse) and bucket (ip | net, the more specific when both are throttled). The app's civitai_app_api_key_auth_throttle_total counts the requests it decides; a request decided here and handed back is counted by both. UNSAMPLED.",
+		}, []string{"mode", "bucket"}),
+		APIKeyAuthThrottleErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_api_key_auth_throttle_errors_total",
+			Help: "Failed-API-key throttle calls that failed open, by kind: redis (a cache-cluster call failed or passed its deadline: the request treated as not throttled, or the failure not counted) or busy (too many recordings in flight: the failure dropped).",
+		}, []string{"kind"}),
+		PersonalKeyAuth: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_personal_key_auth_total",
+			Help: "Public requests whose personal (User) API key was read here, once per request, while the personal-key-auth-metrics flag is on: by transport (header | query | other), key_format (legacy32hex | prefixed | other), route_group (download | api_v1 | trpc | other) and ua_family (an allowlist of client families, everything else other). The app's civitai_personal_key_auth_total counts the requests it answers; a request this service reads a key for and then hands back is counted by both.",
+		}, []string{"transport", "key_format", "route_group", "ua_family"}),
+		PersonalKeyQueryHLL: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_personal_key_query_hll_total",
+			Help: "Requests whose personal API key was sent in ?token= and whose key id and user id were added to the day's HyperLogLogs (personal-key-auth-metrics flag), by result: written (both adds answered), error (one failed or passed its deadline) or busy (too many in flight: dropped).",
 		}, []string{"result"}),
 		APIKeySessionHub: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_apikey_session_hub_total",
@@ -530,6 +777,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_generation_data_resources_cache_total",
 			Help: "image.getGenerationData calls that reached the image-resources cache, by how it answered: hit (an entry with resources), not_found (a notFound marker: no resources), lookup (a miss looked up on the replica with FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP, rows or none; nothing written back), miss (no key, a debounce marker, an unreadable value or a failed read, not looked up or its lookup failed: handed back generation-data-resources-miss or generation-data-resources-lookup-failed, Node looks it up and writes it back).",
 		}, []string{EndpointLabel, "outcome"}),
+		CommentSectionEntityOther: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_comment_section_entity_other_total",
+			Help: "commentv3.getSection requests handed back as comment-entity-other (feed_go_fallback_total's reason), by the entity type they named: one of CommentEntityType's members other than image and model, or invalid (any other value). Counted only where the input is parsed: with FEED_GO_SERVE_COMMENT_SECTION on, on a GET whose tRPC envelope decodes.",
+		}, []string{EndpointLabel, "entity_type"}),
 		V1ImagesInputPort: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_images_input_port_total",
 			Help: "Public GET /api/v1/images requests a port switch decided, each counted only with its switch on, by port: input-number, input-username, input-period, input-type, input-ids, tags, date-cursor (FEED_GO_V1_IMAGES_ANSWER_*: the app's 400 written here, answered; a shape the port leaves, handed back under the port's reason), other-methods (FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS: a bodyless PUT, PATCH or DELETE computed as a GET, answered; a body or another method, handed back method-body / method-other), crawlers (FEED_GO_V1_IMAGES_SERVE_CRAWLERS: a crawler user agent's verified-crawler header decided here, answered; crawler-unreadable, handed back). For other-methods and crawlers, answered means computed onward: the page may still hand back for a reason of its own.",
@@ -546,6 +797,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_v1_unknown_key_total",
 			Help: "Public GET /api/v1/images, /api/v1/models and /api/v1/models/{id} requests, and public POST /api/search/* requests (feed_endpoint site-search), whose API key (Authorization header, or on the v1 routes a token query value) has no ApiKey row on the primary (a principal-cache miss filled with FEED_GO_BEARER_KEY_MISS_FILL that found none), by outcome: signed-out (the route's switch on, FEED_GO_V1_ANSWER_UNKNOWN_KEY or FEED_GO_SEARCH_ANSWER_UNKNOWN_KEY: decided as signed out, as Node answers it), cookie (v1 only, on: a token query value sent with a session cookie, which may be the webhook token: handed back v1-unknown-key-cookie), off (the switch off: handed back under its usual reason). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "outcome"}),
+		OAuthAuditWrites: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_oauth_audit_writes_total",
+			Help: "External-OAuth scope-usage audit rows (block_scope_invocations, source external-oauth) written for the public image.getInfinite and image.getGenerationData calls from an OAuth client's key this service answers (FEED_GO_INFINITE_OAUTH_AUDIT_WRITE, FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY), by result: written, failed (the insert failed: logged, the answer unchanged), busy (too many inserts running: not written).",
+		}, []string{EndpointLabel, "result"}),
 		V1ModelsListSession: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_session_total",
 			Help: "Public GET /api/v1/models requests carrying a session cookie and no API credential, read with FEED_GO_V1_MODELS_SERVE_SESSION_ANON on, by what the cookie resolved to: unresolved (nobody: a token that does not verify, a revoked one, the moderation account's, a memorialized account's, or no cookie under the host's names: answered signed out), resolved (a user, FEED_GO_V1_MODELS_SERVE_SIGNED_IN off: handed back v1-models-session), banned (a banned user: handed back v1-models-session-banned, the app answers 403), error (the resolve fell back, e.g. a session-cache miss: handed back under its own reason), signed-in (a user, with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on: answered as that viewer, or handed back under a v1-models-signed-in-* reason; resolved is then never counted). Counted whatever the outcome.",
@@ -683,6 +938,42 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.PersonalLeadCompute.WithLabelValues(EndpointModelGetAll, o)
 	}
 	m.PersonalLeadTimeout.WithLabelValues(EndpointModelGetAll)
+	for _, o := range modelfeed.MultiBaseMergeOutcomes {
+		if !modelfeed.MultiBaseMergeWithLegs(o) {
+			m.MultiBaseMerge.WithLabelValues(EndpointModelGetAll, o, modelfeed.MultiBaseMergeLegsNone)
+			continue
+		}
+		for _, l := range modelfeed.MultiBaseMergeLegs {
+			m.MultiBaseMerge.WithLabelValues(EndpointModelGetAll, o, l)
+		}
+	}
+	for _, f := range hiddenprefs.Fields {
+		for _, o := range hiddenprefs.FillOutcomes {
+			m.HiddenPrefsFill.WithLabelValues(EndpointHiddenPrefs, f, o)
+		}
+	}
+	for _, o := range []string{hiddenprefs.FillFilled, hiddenprefs.FillFailed} {
+		m.HiddenPrefsFillDuration.WithLabelValues(EndpointHiddenPrefs, o)
+	}
+	for ep, fields := range remixPrefsFillFields {
+		for _, f := range fields {
+			for _, o := range hiddenprefs.FillOutcomes {
+				m.HiddenPrefsFill.WithLabelValues(ep, f, o)
+			}
+		}
+		for _, o := range []string{hiddenprefs.FillFilled, hiddenprefs.FillFailed} {
+			m.HiddenPrefsFillDuration.WithLabelValues(ep, o)
+		}
+	}
+	for _, o := range usercreator.FillOutcomes {
+		m.UserCreatorFill.WithLabelValues(EndpointUserCreator, usercreator.LookupCacheMiss, o)
+	}
+	for _, o := range usercreator.FillLatencyOutcomes {
+		m.UserCreatorFill.WithLabelValues(EndpointUserCreator, usercreator.LookupUsername, o)
+		for _, l := range []string{usercreator.LookupCacheMiss, usercreator.LookupUsername} {
+			m.UserCreatorFillDuration.WithLabelValues(EndpointUserCreator, l, o)
+		}
+	}
 	for _, v := range modelfeed.ViewerClasses {
 		m.ShadowViewer.WithLabelValues(EndpointAssociated, v, "match")
 	}
@@ -701,12 +992,12 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}
 	}
 	reg.MustRegister(m.ShadowViewer, m.ShadowResponseViewer)
-	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
+	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.ServeParitySigned, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
-	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData} {
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.MultiBaseMerge, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
 				m.TRPCEntry.WithLabelValues(e, entry, sess)
@@ -745,6 +1036,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	for _, o := range generationdata.CacheOutcomes {
 		m.GenerationDataResourcesCache.WithLabelValues(EndpointGenerationData, o)
 	}
+	for _, e := range append(slices.Clone(commentv3.OtherEntityTypes), commentv3.EntityInvalid) {
+		m.CommentSectionEntityOther.WithLabelValues(EndpointCommentSection, e)
+	}
 	for _, o := range feed.UsernameMissOutcomes {
 		m.V1ImagesUsernameMiss.WithLabelValues(EndpointV1Images, o)
 	}
@@ -757,6 +1051,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		for _, o := range V1UnknownKeyOutcomes {
 			m.V1UnknownKey.WithLabelValues(e, o)
 		}
+	}
+	for _, r := range OAuthAuditResults {
+		m.OAuthAuditWrites.WithLabelValues(EndpointInfinite, r)
+		m.OAuthAuditWrites.WithLabelValues(EndpointGenerationData, r)
 	}
 	// Site search hands back every `?token=` unread, so its unknown key is never a cookie case.
 	for _, o := range []string{V1UnknownKeySignedOut, V1UnknownKeyOff} {
@@ -831,17 +1129,22 @@ var keyStateFallbackReasons = map[string][]string{
 // such hand-back is an increase from 0.
 var viewerStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {modelfeed.ReasonPendingHeld},
+	// model.getAssociatedResourcesCardData: the resolved session is an API key's user, or, with
+	// FEED_GO_SERVE_ASSOCIATED_SIGNED_IN off, any session (associated.go).
+	EndpointAssociated: {ReasonAssociatedAPIKey, ReasonAssociatedSignedIn},
+	// image.getInfinite: the session viewer's own media tab in Newest or Oldest order (infinite.go).
+	EndpointInfinite: {feed.ReasonOwnMediaTab},
 }
 
 // flagStateFallbackReasons are, per public route, the hand-back reasons seeded at 0 for mode serve
 // that generationDataRequiresLogin's state decides with the viewer and the window (gendata.go), not
 // the request alone: the flag not read yet or stale (`generation-data-flag`), a viewer Node evaluates as
-// its user (`generation-data-viewer`), and on the images route the `images-meta` window's hand-backs.
-// Seeded so the hand-back volume, a pod's first included, reads as an increase from 0.
+// its user (`generation-data-viewer`), and on the images route the `images-meta` window's hand-backs
+// and imageHotSort's unread evaluation (ReasonV1HotSortFlag, v1hotsort.go). Seeded so the hand-back volume, a pod's first included, reads as an increase from 0.
 var flagStateFallbackReasons = map[string][]string{
 	EndpointInfinite: {"generation-data-flag", "generation-data-viewer"},
 	EndpointV1Images: {"generation-data-flag", "generation-data-viewer", "v1-images-meta-rate-ip",
-		"v1-images-meta-rate-limited", "v1-images-meta-rate-unconfigured"},
+		"v1-images-meta-rate-limited", "v1-images-meta-rate-unconfigured", ReasonV1HotSortFlag},
 }
 
 // RequestFallbackReasons is, per public route, every fallback reason the request alone decides (its
@@ -895,6 +1198,8 @@ func RequestFallbackReasons() map[string][]string {
 		"v1-models-sort-recently-added-query",
 		// What the numbers and encoding ports leave handed back (each only with its switch on).
 		"v1-models-ids-db-error", "v1-models-query-utf8",
+		// A lone empty baseModels with no text query (FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY off).
+		"v1-models-base-models-empty",
 	}, prefixed("v1-models-", v1models.UnportedFallbackKeys()))
 	v1ModelsID := sortedUnion(policy, v1, []string{"v1-models-origin", "v1-models-path", "v1-models-id", "v1-models-id-unread"})
 	// The REST images route: preflight's credential check, its serve-only checks, and feed.ParseV1 /
@@ -928,7 +1233,7 @@ func RequestFallbackReasons() map[string][]string {
 	resourceSelect := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	// commentv3.getSection (commentv3.go): the same set (commentv3.ParseInput).
 	commentSection := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
-	// user.getCreator (usercreator.go): the same set (usercreator.ParseInput).
+	// user.getCreator (usercreator.go): the same set (usercreator.ParseLookup).
 	userCreator := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	// model.getActiveSales (activesales.go): the same set (activesales.ParseInput).
 	activeSales := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
@@ -950,12 +1255,16 @@ func RequestFallbackReasons() map[string][]string {
 	checkNotifications := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope"})
 	// image.getGenerationData (generationdata.go): the same set (generationdata.ParseInput).
 	generationData := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// model.getAssociatedResourcesCardData (associated.go): the same set (modelfeed.ParseAssociated).
+	// Its viewer hand-backs (an API key's user, a session) are viewer state: viewerStateFallbackReasons.
+	associated := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	return map[string][]string{
 		EndpointAsPosts:            asPosts,
 		EndpointInfinite:           infinite,
 		EndpointModelGetAll:        modelGetAll,
 		EndpointV1Models:           v1Models,
 		EndpointV1ModelsID:         v1ModelsID,
+		EndpointV1ModelVersions:    sortedUnion(V1ModelVersionsRequestReasons),
 		EndpointV1Images:           v1Images,
 		EndpointSearch:             search,
 		EndpointHomeBlock:          homeBlock,
@@ -973,6 +1282,7 @@ func RequestFallbackReasons() map[string][]string {
 		EndpointPlacementSpace:     placementSpace,
 		EndpointCheckNotifications: checkNotifications,
 		EndpointGenerationData:     generationData,
+		EndpointAssociated:         associated,
 	}
 }
 
@@ -1004,7 +1314,7 @@ func cachedEndpoint(e string) bool { return e == EndpointV1ModelsID }
 // not_found (OutcomeNotFound) or falls back on, never as served_empty.
 func emptyReachable(endpoint, mode string) bool {
 	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && endpoint != EndpointHomeBlock && endpoint != EndpointResourceSelect && endpoint != EndpointRemixCards && endpoint != EndpointCommentSection && endpoint != EndpointRemixVisibility && endpoint != EndpointUserCreator && endpoint != EndpointActiveSales && endpoint != EndpointStorylinePosts && endpoint != EndpointStickerPlacements && endpoint != EndpointVotableTags && endpoint != EndpointEngagedModels && endpoint != EndpointDonationGoal && endpoint != EndpointPlacementSpace && endpoint != EndpointCheckNotifications && endpoint != EndpointGenerationData &&
-		(endpoint != EndpointV1ModelsID || mode == "shadow")
+		endpoint != EndpointV1ModelVersions && (endpoint != EndpointV1ModelsID || mode == "shadow")
 }
 
 // outcomeReachable reports whether the mode's path can count outcome for endpoint.
@@ -1020,9 +1330,9 @@ func outcomeReachable(endpoint, mode, outcome string) bool {
 	case OutcomeFeedUnavailable:
 		return mode == "serve" && endpoint == EndpointInfinite
 	case OutcomeNotFound:
-		return mode == "serve" && endpoint == EndpointV1ModelsID
+		return mode == "serve" && (endpoint == EndpointV1ModelsID || endpoint == EndpointV1ModelVersions)
 	case OutcomeTrainingDataOmitted:
-		return mode == "serve" && (endpoint == EndpointV1Models || endpoint == EndpointV1ModelsID)
+		return mode == "serve" && (endpoint == EndpointV1Models || endpoint == EndpointV1ModelsID || endpoint == EndpointV1ModelVersions)
 	case OutcomeFixedAnswer:
 		// Every public route (site search's is the profanity refusal, FEED_GO_SEARCH_SERVE_PROFANITY).
 		return mode == "serve"
@@ -1104,16 +1414,25 @@ func (m *Metrics) seedOutcomes() {
 			m.Fallbacks.WithLabelValues(e, "probe", r)
 		}
 	}
+	for _, r := range AssociatedShadowReasons {
+		m.Fallbacks.WithLabelValues(EndpointAssociated, "shadow", r)
+	}
 }
+
+// AssociatedShadowReasons are the model-associated shadow's hand-backs seeded at 0, so a pod's first
+// one is an increase from 0 that rate() counts: the three it hands back in production.
+var AssociatedShadowReasons = []string{"verified-bot", "model-assoc-articles", "model-assoc-wildcards"}
 
 // ServedEndpoints are the endpoints with a public route (each takes its serve slot from the one
 // shared pool): the three tRPC feed procedures, the two REST model routes, the REST images route, site
 // search, homeBlock.getHomeBlock, model.getResourceSelect, placement.getRemixGalleryCardSummaries,
 // commentv3.getSection, placement.getRemixGalleryVisibility, user.getCreator, model.getActiveSales,
 // storyline.getForPosts, placement.getStickerPlacementsAndCounts, tag.getVotableTags,
-// user.getEngagedModelsByIds, modelVersion.donationGoal, placement.getSpace, user.checkNotifications and
-// image.getGenerationData. Not every one is in Endpoints: those last fifteen have no shadow, so no shadow series.
-var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData}
+// user.getEngagedModelsByIds, modelVersion.donationGoal, placement.getSpace, user.checkNotifications,
+// image.getGenerationData and model.getAssociatedResourcesCardData. Not every one is in Endpoints:
+// home-block through image.getGenerationData (fifteen) have no shadow, so no shadow series;
+// model.getAssociatedResourcesCardData has both.
+var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1ModelVersions, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated}
 
 // SSROnlyEndpoints are the endpoints answered only on the SSR serve endpoint (ssr_serve.go), with no
 // public route: hiddenPreferences.getHidden (DESIGN.md §27). They take a serve slot from the shared pool

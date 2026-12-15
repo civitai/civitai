@@ -76,3 +76,86 @@ describe('CosmeticSelect onItemHover', () => {
     expect(onItemHover.mock.calls.map(([item]) => item?.id ?? null)).toEqual([1, null, 1, null]);
   });
 });
+
+describe('CosmeticSelect None tile and blocked items', () => {
+  it('puts None first, selected when nothing is chosen, and picking it clears the value', async () => {
+    const onChange = vi.fn();
+    const data = items(null);
+    await renderAtViewport(
+      <CosmeticSelect label="Badge" data={data} value={data[0]} withNone onChange={onChange} />,
+      { width: 400, height: 600 }
+    );
+    const first = document.querySelector<HTMLElement>('.mantine-SimpleGrid-root > *')!;
+    expect(first.textContent).toBe('None');
+    expect(first.getAttribute('aria-pressed')).toBe('false');
+    await userEvent.click(first);
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
+
+  it('marks None selected with no value', async () => {
+    await renderAtViewport(<CosmeticSelect label="Badge" data={items(null)} withNone />, {
+      width: 400,
+      height: 600,
+    });
+    const first = document.querySelector<HTMLElement>('.mantine-SimpleGrid-root > *')!;
+    expect(first.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('a blocked item changes nothing and shows the reason', async () => {
+    const onChange = vi.fn();
+    await renderAtViewport(
+      <CosmeticSelect
+        label="Badge"
+        data={items(null)}
+        onChange={onChange}
+        getBlockedReason={(item) => (item.id === 2 ? 'That badge is hidden.' : undefined)}
+      />,
+      { width: 400, height: 600 }
+    );
+    const tiles = document.querySelectorAll<HTMLElement>('.mantine-SimpleGrid-root button');
+    expect(tiles[1].getAttribute('aria-disabled')).toBe('true');
+    // aria-disabled: Playwright won't click it without force; a mouse still can.
+    await userEvent.click(tiles[1], { force: true });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('That badge is hidden.');
+    await userEvent.click(tiles[0]);
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }));
+    expect(document.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it('a blocked item that is already chosen can still be cleared', async () => {
+    const onChange = vi.fn();
+    const data = items(null);
+    await renderAtViewport(
+      <CosmeticSelect
+        label="Badge"
+        data={data}
+        value={data[1]}
+        onChange={onChange}
+        getBlockedReason={(item) => (item.id === 2 ? 'That badge is hidden.' : undefined)}
+      />,
+      { width: 400, height: 600 }
+    );
+    const tiles = document.querySelectorAll<HTMLElement>('.mantine-SimpleGrid-root button');
+    expect(tiles[1].getAttribute('aria-disabled')).toBeNull();
+    await userEvent.click(tiles[1]);
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
+
+  it('the message goes once the conflict is resolved elsewhere', async () => {
+    const data = items(null);
+    const blocked = (blockedId: number | null) => (
+      <CosmeticSelect
+        label="Badge"
+        data={data}
+        getBlockedReason={(item) => (item.id === blockedId ? 'That badge is hidden.' : undefined)}
+      />
+    );
+    const view = await (await renderAtViewport(blocked(2), { width: 400, height: 600 })).result;
+    const tiles = document.querySelectorAll<HTMLElement>('.mantine-SimpleGrid-root button');
+    await userEvent.click(tiles[1], { force: true });
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('That badge is hidden.');
+    await view.rerender(blocked(null));
+    await expect.poll(() => document.querySelector('[role="status"]')).toBeNull();
+  });
+});

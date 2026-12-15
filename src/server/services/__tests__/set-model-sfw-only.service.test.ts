@@ -307,6 +307,40 @@ describe('setModelSfwOnly — unset', () => {
     expect(data.lockedProperties).toEqual(['poi', 'minor']);
   });
 
+  // The cap rule is savedGalleryLevel's, shared with upsertModel: a locked (moderator) flag keeps it.
+  it('leaves the PG/PG-13 cap of a locked flag', async () => {
+    mockBefore({
+      sfwOnly: true,
+      lockedProperties: ['nsfw', 'sfwOnly'],
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await setModelSfwOnly({ id: MODEL_ID, sfwOnly: false, userId: MODERATOR_ID });
+    expect(mockDbWrite.model.update.mock.calls[0][0].data).not.toHaveProperty('gallerySettings');
+  });
+
+  it('drops the PG/PG-13 cap of the owner’s unlocked flag, keeping the rest of the settings', async () => {
+    mockBefore({
+      sfwOnly: true,
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [123], tags: [456] },
+    });
+    await setModelSfwOnly({ id: MODEL_ID, sfwOnly: false, userId: MODERATOR_ID });
+    expect(mockDbWrite.model.update.mock.calls[0][0].data.gallerySettings).toEqual({
+      level: undefined,
+      users: [123],
+      tags: [456],
+    });
+  });
+
+  it('leaves the cap of an unlocked flag on a model marked a real person', async () => {
+    mockBefore({
+      sfwOnly: true,
+      poi: true,
+      gallerySettings: { level: sfwBrowsingLevelsFlag, users: [], tags: [] },
+    });
+    await setModelSfwOnly({ id: MODEL_ID, sfwOnly: false, userId: MODERATOR_ID });
+    expect(mockDbWrite.model.update.mock.calls[0][0].data).not.toHaveProperty('gallerySettings');
+  });
+
   it('tracks mod activity as unsetSfwOnly', async () => {
     mockBefore({ sfwOnly: true, nsfw: false });
 

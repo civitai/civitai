@@ -9,6 +9,8 @@ import {
   seedUser,
 } from './rating-review-pglite.harness';
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
+import { SERVED_ACTIVITY as HELD_SERVED_ACTIVITY } from '@civitai/shared/held-media';
+import { RETRACTED_SERVED_ACTIVITY } from '@civitai/shared/retracted-media';
 
 const { dbHandle, resolve } = vi.hoisted(() => ({
   dbHandle: { current: null as unknown },
@@ -781,5 +783,201 @@ describe('ratingDisputeTriageLoad withheld images', () => {
     expect(granted.find((i) => i.id === heldReview)?.entity).toMatchObject({
       coverUrl: 'article-held',
     });
+  });
+});
+
+describe('ratingDisputeTriageLoad article rating inputs', () => {
+  beforeEach(async () => {
+    await db.exec(`
+      ALTER TABLE "Image" ADD COLUMN "blockedFor" TEXT, ADD COLUMN "pHash" BIGINT,
+        ADD COLUMN "userId" INTEGER, ADD COLUMN "metadata" JSONB;
+      CREATE TABLE "ImageCdnModeratorDelete" ("imageId" INTEGER PRIMARY KEY, url TEXT NOT NULL, "userId" INTEGER, "csamReview" BOOLEAN NOT NULL DEFAULT true);
+      CREATE TABLE "BlockedImage" (hash BIGINT, reason TEXT);
+      CREATE TABLE "ScanLabelItem" (id INTEGER PRIMARY KEY, "imageId" INTEGER, "voidReason" TEXT);
+      CREATE TABLE "ScanLabelFlag" ("itemId" INTEGER, snapshot JSONB);
+      CREATE TABLE "ScanLabelVote" ("itemId" INTEGER, reason TEXT);
+      CREATE TABLE "CsamReport" (id SERIAL PRIMARY KEY, "userId" INTEGER, details JSONB, images JSONB, "reportSentAt" TIMESTAMP);
+    `);
+    await applyCsamReportListing((sql) => db.exec(sql));
+    // A review id never equals its entity's id, so a log row keyed by the wrong one fails.
+    await db.exec(`SELECT setval(pg_get_serial_sequence('"RatingReview"', 'id'), 1000)`);
+  });
+
+  async function disputedArticle() {
+    const articleId = await seedEntity(db, 'Article', { userId: alice, userNsfwLevel: 1 });
+    const fileOf = async (url: string) => {
+      const id = await seedImage({ url, nsfwLevel: 4 });
+      await connect(id, 'Article', articleId);
+      return id;
+    };
+    const held = await fileOf('held-key');
+    const minor = await fileOf('minor-key');
+    const plain = await fileOf('plain-key');
+    await db.query(`UPDATE "Image" SET "needsReview" = 'csam', "minor" = true WHERE id = $1`, [
+      held,
+    ]);
+    await db.query(`UPDATE "Image" SET "minor" = true WHERE id = $1`, [minor]);
+    const reviewId = await fileReview({ entityType: 'Article', entityId: articleId });
+    return { reviewId, held, minor, plain };
+  }
+  const viewRows = () =>
+    rows<{ userId: number; entityType: string; entityId: number; details: { imageIds: number[] } }>(
+      db,
+      `SELECT "userId", "entityType", "entityId", "details" FROM "ModActivity" WHERE activity = 'minorFlaggedMedia:sent'`
+    );
+
+  it('withholds a CSAM-marked input from every moderator, the grant holder included', async () => {
+    const { reviewId, held, minor, plain } = await disputedArticle();
+
+    for (const user of [WITH_GRANT, WITHOUT_GRANT]) {
+      const item = (await load('?tab=articles', user)).items.find((i) => i.id === reviewId)!;
+      const setters = item.ratingInputs!.setters;
+      expect(setters.map((s) => s.id)).toEqual([held, minor, plain]);
+      expect(setters[0]).toMatchObject({ url: '', withheld: true, minor: false });
+      expect(JSON.stringify(item.ratingInputs)).not.toContain('held-key');
+      expect(setters[1]).toMatchObject({ url: 'minor-key', minor: true });
+    }
+  });
+
+  it('logs one view of the minor-flagged inputs per review a load sends, against the viewer', async () => {
+    const { reviewId, minor } = await disputedArticle();
+    await fileReview({ entityType: 'Post' });
+
+    await load('?tab=articles', WITHOUT_GRANT);
+
+    expect(await viewRows()).toEqual([
+      { userId: 2, entityType: 'ratingReview', entityId: reviewId, details: { imageIds: [minor] } },
+    ]);
+  });
+
+  it('logs a minor-flagged preview image of any entity type, cover included', async () => {
+    const postId = await seedEntity(db, 'Post', { userId: alice });
+    const minor = await seedImage({ url: 'post-minor-key', postId, index: 0 });
+    await seedImage({ url: 'post-plain-key', postId, index: 1 });
+    await db.query(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id = $1`, [minor]);
+    const reviewId = await fileReview({ entityType: 'Post', entityId: postId });
+
+    const item = (await load('', WITHOUT_GRANT)).items.find((i) => i.id === reviewId)!;
+
+    expect(item.entity?.coverUrl).toBe('post-minor-key');
+    expect(await viewRows()).toEqual([
+      { userId: 2, entityType: 'ratingReview', entityId: reviewId, details: { imageIds: [minor] } },
+    ]);
+  });
+
+  async function minorEverywhere() {
+    const { reviewId, held } = await disputedArticle();
+    const [{ entityId }] = await rows<{ entityId: number }>(
+      db,
+      `SELECT "entityId" FROM "RatingReview" WHERE id = $1`,
+      [reviewId]
+    );
+    const cover = await seedImage({ url: 'cover-minor-key', nsfwLevel: 1 });
+    await db.query(`UPDATE "Image" SET "minor" = true WHERE id = $1`, [cover]);
+    await db.query(`UPDATE "Article" SET "coverId" = $1 WHERE id = $2`, [cover, entityId]);
+    const postId = await seedEntity(db, 'Post', { userId: alice });
+    const postMinor = await seedImage({ url: 'post-minor-key', postId, index: 0 });
+    await db.query(`UPDATE "Image" SET "minor" = true WHERE id = $1`, [postMinor]);
+    const postReview = await fileReview({ entityType: 'Post', entityId: postId });
+    return { reviewId, postReview, held };
+  }
+
+  it('sends no minor-flagged url anywhere in an item whose send cannot be logged', async () => {
+    const { reviewId, postReview } = await minorEverywhere();
+    await db.exec('DROP TABLE "ModActivity"');
+
+    const article = (await load('?tab=articles', WITHOUT_GRANT)).items.find(
+      (i) => i.id === reviewId
+    )!;
+    const post = (await load('', WITHOUT_GRANT)).items.find((i) => i.id === postReview)!;
+
+    expect(article.ratingInputs).toBeNull();
+    expect(JSON.stringify(article)).not.toMatch(/minor-key/);
+    expect(JSON.stringify(post)).not.toMatch(/minor-key/);
+    expect(article.entity).toMatchObject({
+      coverUrl: null,
+      coverRestricted: true,
+      coverUnavailable: true,
+    });
+    expect(article.ratingInputsUnavailable).toBe(true);
+    expect(post.preview.images[0]).toMatchObject({ url: '', restricted: true, unavailable: true });
+    expect(JSON.stringify(article)).toContain('plain-key');
+  });
+
+  it('sends no minor-flagged url, and logs nothing, with no viewer', async () => {
+    const { reviewId, postReview } = await minorEverywhere();
+
+    const noViewer = async (query: string, id: number) => {
+      const { items } = await queue.ratingDisputeTriageLoad(
+        new URL(`http://x/ratings${query}`),
+        undefined
+      );
+      return JSON.stringify(items.find((i) => i.id === id)!) ?? '';
+    };
+    const article = await noViewer('?tab=articles', reviewId);
+    const post = await noViewer('', postReview);
+
+    expect(article).toContain('plain-key');
+    expect(post).toContain(`"id":${postReview}`);
+    expect(article).not.toMatch(/minor-key/);
+    expect(post).not.toMatch(/minor-key/);
+    expect(await viewRows()).toEqual([]);
+  });
+
+  it('does not count the logged sends of a load as moderator actions', async () => {
+    const { getYouToday } = await import('../moderation-board.service');
+    await db.exec(
+      `ALTER TABLE "Report" ADD COLUMN IF NOT EXISTS "statusSetBy" INTEGER, ADD COLUMN IF NOT EXISTS "statusSetAt" TIMESTAMP(3)`
+    );
+    await disputedArticle();
+    await load('?tab=articles', WITHOUT_GRANT);
+    await load('?tab=articles', WITHOUT_GRANT);
+    for (const activity of [HELD_SERVED_ACTIVITY, RETRACTED_SERVED_ACTIVITY])
+      await db.query(
+        `INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity) VALUES (2, 'image', 1, $1)`,
+        [activity]
+      );
+
+    expect((await viewRows()).length).toBe(2);
+    expect((await getYouToday(2)).actions).toBe(0);
+  });
+
+  async function disputedModel() {
+    const face = await seedImage({ url: 'face-minor-key', nsfwLevel: 1 });
+    await db.query(`UPDATE "Image" SET "minor" = true WHERE id = $1`, [face]);
+    const modelId = await seedEntity(db, 'Model', {
+      userId: alice,
+      sfwName: 'Face',
+      sfwCoverImageId: face,
+    });
+    const reviewId = await fileReview({ entityType: 'Model', entityId: modelId });
+    return { reviewId, face };
+  }
+
+  it("logs a model's minor-flagged .com face cover, and blanks it when the log fails", async () => {
+    const { reviewId, face } = await disputedModel();
+
+    const sent = (await load('?tab=models', WITHOUT_GRANT)).items.find((i) => i.id === reviewId)!;
+    expect(sent.entity?.comFace?.cover).toMatchObject({ url: 'face-minor-key' });
+    expect(await viewRows()).toEqual([
+      { userId: 2, entityType: 'ratingReview', entityId: reviewId, details: { imageIds: [face] } },
+    ]);
+
+    await db.exec('DROP TABLE "ModActivity"');
+    const blanked = (await load('?tab=models', WITHOUT_GRANT)).items.find(
+      (i) => i.id === reviewId
+    )!;
+    expect(blanked.entity?.comFace?.cover).toMatchObject({ url: '', unavailable: true });
+    expect(JSON.stringify(blanked)).not.toContain('face-minor-key');
+  });
+
+  it("does not send an article's legacy cover string", async () => {
+    const articleId = await seedEntity(db, 'Article', { userId: alice, cover: 'legacy-key' });
+    const reviewId = await fileReview({ entityType: 'Article', entityId: articleId });
+
+    const item = (await load('?tab=articles', WITHOUT_GRANT)).items.find((i) => i.id === reviewId)!;
+
+    expect(item.entity).toMatchObject({ coverUrl: null });
+    expect(JSON.stringify(item)).not.toContain('legacy-key');
   });
 });

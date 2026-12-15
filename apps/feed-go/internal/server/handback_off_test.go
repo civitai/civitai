@@ -40,6 +40,7 @@ var handBackCases = map[string]handBackCase{
 	"/api/trpc/" + ProcedureInfinite:           {http.MethodGet, "/api/trpc/" + ProcedureInfinite + "?input=%7B%22json%22%3A%7B%7D%7D", EndpointInfinite, "infinite-off", true},
 	V1ModelsPath:                               {http.MethodGet, V1ModelsPath + "?limit=2", EndpointV1Models, "v1-models-off", false},
 	V1ModelsPath + "/":                         {http.MethodGet, V1ModelsPath + "/42", EndpointV1ModelsID, "v1-models-off", false},
+	V1ModelVersionsPath + "/":                  {http.MethodGet, V1ModelVersionsPath + "/42", EndpointV1ModelVersions, "v1-model-versions-off", false},
 	V1ImagesPath:                               {http.MethodGet, V1ImagesPath + "?limit=2", EndpointV1Images, "v1-images-off", false},
 	SearchPath + "/":                           {http.MethodPost, SearchPath + "/indexes/tools_v2/search", EndpointSearch, "search-off", false},
 	"/api/trpc/" + ProcedureHomeBlock:          {http.MethodGet, "/api/trpc/" + ProcedureHomeBlock + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointHomeBlock, "home-block-off", true},
@@ -57,6 +58,7 @@ var handBackCases = map[string]handBackCase{
 	"/api/trpc/" + ProcedurePlacementSpace:     {http.MethodGet, "/api/trpc/" + ProcedurePlacementSpace + "?input=%7B%22json%22%3A%7B%22surface%22%3A%22sticker%22%2C%22targetType%22%3A%22image%22%2C%22targetId%22%3A1%7D%7D", EndpointPlacementSpace, "placement-space-off", true},
 	"/api/trpc/" + ProcedureCheckNotifications: {http.MethodGet, "/api/trpc/" + ProcedureCheckNotifications + "?input=%7B%22json%22%3A%7B%22authed%22%3Atrue%7D%7D", EndpointCheckNotifications, "check-notifications-off", true},
 	"/api/trpc/" + ProcedureGenerationData:     {http.MethodGet, "/api/trpc/" + ProcedureGenerationData + "?input=%7B%22json%22%3A%7B%22id%22%3A1%7D%7D", EndpointGenerationData, "generation-data-off", true},
+	"/api/trpc/" + ProcedureAssociated:         {http.MethodGet, "/api/trpc/" + ProcedureAssociated + "?input=%7B%22json%22%3A%7B%22fromId%22%3A1%2C%22type%22%3A%22Suggested%22%7D%7D", EndpointAssociated, "model-associated-off", true},
 }
 
 // handBackServer is a server with every public route mounted, each upstream one counting upstream,
@@ -152,8 +154,8 @@ func TestHandBackOffCoversEveryPublicRoute(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, up := handBackServer(reg)
 	routes := publicRoutes(s)
-	if len(routes) != 22 {
-		t.Fatalf("%d public routes, want 22 (update handBackCases)", len(routes))
+	if len(routes) != 24 {
+		t.Fatalf("%d public routes, want 24 (update handBackCases)", len(routes))
 	}
 	s.HandBackOff = map[string]bool{}
 	for _, e := range ServedEndpoints {
@@ -284,13 +286,13 @@ func TestCheckHandBackOff(t *testing.T) {
 		wantErr  string // "" = accepted
 	}{
 		{"empty", nil, without("FEED_GO_FALLBACK_URL"), ""},
-		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data"}, all, ""},
+		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated"}, all, ""},
 		{"a procedure name", []string{"infinite", "image.getInfinite"}, all,
-			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data"},
+			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-model-versions,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data,model-associated"},
 		{"search is not a label", []string{"search"}, all,
-			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data"},
-		{"model-associated has no public route", []string{"model-associated"}, all,
-			"FEED_GO_HANDBACK_OFF names model-associated, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data"},
+			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-model-versions,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data,model-associated"},
+		{"hidden-prefs has no public route", []string{"hidden-prefs"}, all,
+			"FEED_GO_HANDBACK_OFF names hidden-prefs, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-model-versions,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data,model-associated"},
 		{"home-block without FEED_GO_FALLBACK_URL", []string{"home-block"}, without("FEED_GO_FALLBACK_URL"),
 			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): home-block needs FEED_GO_FALLBACK_URL"},
 		{"tRPC without FEED_GO_FALLBACK_URL", []string{"model-getall"}, without("FEED_GO_FALLBACK_URL"),

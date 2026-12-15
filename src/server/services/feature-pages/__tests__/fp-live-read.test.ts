@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { envMock } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { serverSchema } from '~/env/server-schema';
 import { parseSubscribeStream, readSubscribe } from '~/server/registry-client/subscribe-read';
 import type { RelayEntity } from '~/server/services/blocks/recipe-runs.origin-sig';
@@ -186,10 +189,61 @@ describe('over a local relay', () => {
     envMock.set({ FEATURE_PAGES_CONN_URL: relay.url, FEATURE_PAGES_CONN_KEYS: [key.x] });
     return relay;
   };
-  beforeEach(() => envMock.set({ LOGGING: [] }));
+  beforeEach(() => {
+    envMock.set({ LOGGING: [] });
+    installFakeCacheRedis();
+  });
   afterEach(async () => {
     await relay?.close();
     relay = undefined;
+  });
+  const subjectOf = (q: URLSearchParams) =>
+    (JSON.parse(q.get('view_args')!) as { subject: string }).subject;
+
+  it('answers a second count from the cache, and asks the relay again for another subject', async () => {
+    const other = `${SUBJECT}-2`;
+    const r = await serve((q, res) =>
+      sendStream(res, viewAnswer([signedCount(key, subjectOf(q), 4)]))
+    );
+    await countLiveComments({ subject: SUBJECT });
+    await expect(countLiveComments({ subject: SUBJECT })).resolves.toEqual({ count: 4 });
+    expect(r.seen).toHaveLength(1);
+    await expect(countLiveComments({ subject: other })).resolves.toEqual({ count: 4 });
+    expect(r.seen.map(subjectOf)).toEqual([SUBJECT, other]);
+  });
+
+  // A weak check: without the single-flight only the elapsed time differs (the cache lock wait).
+  it('asks the relay once for concurrent reads of one subject, and once per subject', async () => {
+    const held: Array<() => void> = [];
+    const r = await serve((q, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      held.push(() => res.end(viewAnswer([signedCount(key, subjectOf(q), 3)])));
+    });
+    const other = `${SUBJECT}-2`;
+    const reads = [SUBJECT, SUBJECT, SUBJECT, SUBJECT, other].map((subject) =>
+      countLiveComments({ subject })
+    );
+    await expect.poll(() => held.length).toBe(2);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(r.seen.map(subjectOf).sort()).toEqual([SUBJECT, other].sort());
+    const released = Date.now();
+    held.forEach((end) => end());
+    expect(await Promise.all(reads)).toEqual(Array(5).fill({ count: 3 }));
+    // Joined on this pod, not waiting out another holder's cache lock (2 s).
+    expect(Date.now() - released).toBeLessThan(1_000);
+  });
+
+  it('does not cache a failure: the next read asks the relay again', async () => {
+    let status = 503;
+    const r = await serve((_, res) =>
+      status === 200
+        ? sendStream(res, viewAnswer([signedCount(key, SUBJECT, 2)]))
+        : void res.writeHead(status).end()
+    );
+    expect(await refusal(countLiveComments({ subject: SUBJECT }))).toBe('upstream: status 503');
+    status = 200;
+    await expect(countLiveComments({ subject: SUBJECT })).resolves.toEqual({ count: 2 });
+    expect(r.seen).toHaveLength(2);
   });
 
   it('counts a verified answer, asking the pinned count view for the subject', async () => {
@@ -289,21 +343,42 @@ describe('over a local relay', () => {
     expect(serverSchema.shape.FEATURE_PAGES_CONN_KEYS.parse(good)).toEqual([key.x]);
   });
 
+  // One subject each: reads of one subject share a single relay call.
+  const subjects = (n: number, from = 0) =>
+    Array.from({ length: n }, (_, i) => `${SUBJECT}-${from + i}`);
+
+  it('refuses as busy when another pod holds the refresh lock through every retry', async () => {
+    const relay = await serve((q, res) =>
+      sendStream(res, viewAnswer([signedCount(key, subjectOf(q), 1)]))
+    );
+    const cacheKey = `${REDIS_KEYS.CACHES.FEATURE_PAGES_LIVE_READ}:count:${SUBJECT}`;
+    await redisMock.redis.setNxKeepTtlWithEx(`${REDIS_KEYS.CACHE_LOCKS}:${cacheKey}`, '1', 600);
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const read = refusal(countLiveComments({ subject: SUBJECT }));
+      await vi.runAllTimersAsync();
+      expect(await read).toBe('upstream: busy');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(relay.seen).toHaveLength(0);
+  });
+
   it('refuses the 17th read in flight as busy, and frees every slot after the reads end', async () => {
     const held: Array<() => void> = [];
-    await serve((_, res) => {
+    await serve((q, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      held.push(() => res.end(viewAnswer([signedCount(key, SUBJECT, 1)])));
+      held.push(() => res.end(viewAnswer([signedCount(key, subjectOf(q), 1)])));
     });
-    const reads = Array.from({ length: 16 }, () =>
-      countLiveComments({ subject: SUBJECT }).catch((e: unknown) => e)
+    const reads = subjects(16).map((subject) =>
+      countLiveComments({ subject }).catch((e: unknown) => e)
     );
     await expect.poll(() => held.length).toBe(16);
-    expect(await refusal(countLiveComments({ subject: SUBJECT }))).toBe('upstream: busy');
+    expect(await refusal(countLiveComments({ subject: `${SUBJECT}-16` }))).toBe('upstream: busy');
     held.forEach((end) => end());
     expect(await Promise.all(reads)).toEqual(Array(16).fill({ count: 1 }));
     held.length = 0;
-    const after = countLiveComments({ subject: SUBJECT });
+    const after = countLiveComments({ subject: `${SUBJECT}-17` });
     await expect.poll(() => held.length).toBe(1);
     held[0]();
     await expect(after).resolves.toEqual({ count: 1 });
@@ -311,12 +386,12 @@ describe('over a local relay', () => {
 
   it('frees the slot of a read that timed out', async () => {
     let hang = true;
-    await serve((_, res) => {
+    await serve((q, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      if (!hang) res.end(viewAnswer([signedCount(key, SUBJECT, 2)]));
+      if (!hang) res.end(viewAnswer([signedCount(key, subjectOf(q), 2)]));
     });
-    const reads = Array.from({ length: 16 }, () =>
-      countLiveComments({ subject: SUBJECT }).catch((e: FpLiveReadError) => e.reason)
+    const reads = subjects(16).map((subject) =>
+      countLiveComments({ subject }).catch((e: FpLiveReadError) => e.reason)
     );
     expect(await Promise.all(reads)).toEqual(Array(16).fill('timeout'));
     hang = false;

@@ -1171,9 +1171,10 @@ export type BlockWorkflowSnapshot = {
   /**
    * One entry per available output, in the same order `imageUrls` was built in, with
    * RESTRICTED outputs kept IN POSITION. An entry is either
-   *   - `{ url, nsfwLevel? }` — within the app's ceiling. `nsfwLevel` is the
+   *   - `{ url, nsfwLevel?, kind? }` — within the app's ceiling. `nsfwLevel` is the
    *     orchestrator rating (`pg`, `pg13`, `r`, `x`, `xxx`), absent when there is no
-   *     rating to report and none could restrict it; or
+   *     rating to report and none could restrict it. `kind` is `image` or `video` when
+   *     the orchestrator declared one (absent on a 3D mesh); or
    *   - `{ restricted: true, reason }` — NO url and NO rating. `'pool'`: the Buzz that
    *     paid does not allow mature content for this viewer (the workflow's
    *     `allowMatureContent` was set false at charge time) and the output is above
@@ -1194,7 +1195,7 @@ export type BlockWorkflowSnapshot = {
    *   HOST MEDIA SERVING (per viewer, off by default). When on, every `url` here, in
    *   `imageUrls`, `steps[]`, `model3dOutputs` and `AppWorkflow.images` is a host
    *   media url valid for about two minutes, and each `{ url }` entry carries a
-   *   `mediaRef` to store instead. When off, entries are exactly as above.
+   *   `mediaRef` to store instead. When off, entries carry no `mediaRef`.
    * Restricted urls are withheld; an app shows a locked state for such an entry and
    * must not try to fetch it. Not-yet-available outputs are dropped, as from
    * `imageUrls`; a BLOCKED one keeps its slot (below).
@@ -1752,7 +1753,7 @@ export type BlockWorkflowOutput =
        * `GET_WORKFLOW_MEDIA`; opaque.
        */
       mediaRef?: string;
-      /** `AppWorkflow.outputs` only: the media kind, when the orchestrator declared one. */
+      /** The media kind, when the orchestrator declared one. */
       kind?: 'image' | 'video';
     }
   /**

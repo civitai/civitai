@@ -81,11 +81,7 @@ const WRITE_SITE_LEDGER: Record<string, { decision: Decision; sites: number }> =
     decision: 'in-function-strip',
     sites: 1,
   },
-  'src/server/services/article.service.ts#linkArticleContentImages': {
-    decision: 'no-metadata',
-    sites: 1,
-  },
-  'src/server/api-routes/admin/temp/migrate-article-images.ts#processBatch': {
+  'src/server/services/content-images.service.ts#linkContentImagesInTx': {
     decision: 'no-metadata',
     sites: 1,
   },
@@ -671,7 +667,7 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-server-keys',
     sites: 1,
   },
-  'src/server/services/image.service.ts#fillVideoDimensions': {
+  'src/server/services/image.service.ts#writeMissingDimensions': {
     decision: 'raw-server-keys',
     sites: 1,
   },
@@ -961,6 +957,7 @@ describe('Image metadata provenance — write-site ledger', () => {
       'profilePicture',
       'sfwBackgroundImage',
       'sfwCoverImage',
+      'songImage',
       'sourceImage',
       'sparkImage',
       'thumbnailImage',

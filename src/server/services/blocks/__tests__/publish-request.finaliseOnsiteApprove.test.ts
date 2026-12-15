@@ -310,4 +310,43 @@ describe('finaliseOnsiteApprove', () => {
     );
     expect(tx.appBlock.update).not.toHaveBeenCalled();
   });
+  // First-party auto-approve: the audit row commits with the approve or not at all.
+  describe('first-party auto-approve audit row', () => {
+    const auto = { ...input, firstPartyAutoship: { impersonatedBy: 1, version: '1.3.0' } };
+    const auditWrites = (tx: ReturnType<typeof fakeTx>) =>
+      tx.$executeRaw.mock.calls.filter((c) =>
+        (c as unknown[]).includes('publishRequestFirstPartyAutoApprove')
+      );
+
+    // Its contents are read back from SQL in first-party-autoship.audit.pglite.test.ts.
+    it('is written in the approve transaction', async () => {
+      resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
+      const tx = fakeTx();
+      await finaliseOnsiteApprove(tx as never, auto);
+      expect(auditWrites(tx)).toHaveLength(1);
+    });
+
+    it('🔴 a moderator approve writes no audit row', async () => {
+      resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
+      const tx = fakeTx();
+      await finaliseOnsiteApprove(tx as never, input);
+      expect(tx.appBlock.update).toHaveBeenCalled();
+      expect(auditWrites(tx)).toHaveLength(0);
+    });
+
+    it('🔴 an audit insert that fails fails the approve, before the block is touched', async () => {
+      resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [] });
+      const tx = fakeTx();
+      tx.$executeRaw.mockRejectedValue(new Error('insert failed'));
+      await expect(finaliseOnsiteApprove(tx as never, auto)).rejects.toThrow('insert failed');
+      expect(tx.appBlock.update).not.toHaveBeenCalled();
+    });
+
+    it('🔴 a late hold (no approve) writes no audit row', async () => {
+      resolveHoldsAtApprove.mockResolvedValue({ overridden: [], late: [{ id: 'h1' }] });
+      const tx = fakeTx();
+      await finaliseOnsiteApprove(tx as never, auto).catch(() => undefined);
+      expect(auditWrites(tx)).toHaveLength(0);
+    });
+  });
 });

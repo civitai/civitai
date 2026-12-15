@@ -17,6 +17,7 @@ import { parseTimestampAsUtc } from '@civitai/db/kysely';
 import { JIT_OFF_STATEMENT, SERVABLE_IMAGE_CONTENT_MARKER } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
+import { applyLabelStore } from '@civitai/shared/label-store-harness';
 import {
   KNIGHTS_APP_COLUMN_UPDATES,
   KNIGHTS_APP_FUNCTIONS,
@@ -38,6 +39,7 @@ const MIGRATIONS = [
   '20271208120000_knights_question_report',
   '20271231220000_knights_shop_shield_kind',
   '20280110120000_knights_queue_item_agreement_intake_idx',
+  '20280121120000_knights_apprentice_answer_repeat_after_reset',
 ].map((name) =>
   fileURLToPath(
     new URL(
@@ -332,43 +334,8 @@ CREATE TABLE "NewOrderSmite" (
 );
 `;
 
-const LABEL_STORE_MIGRATION = fileURLToPath(
-  new URL(
-    '../../../../packages/civitai-db-schema/prisma/migrations/20261103120000_label_store/migration.sql',
-    import.meta.url
-  )
-);
-
-/** The site tables the label store's migration hooks into; `Image` is already a stand-in above. */
-const LABEL_STORE_SOURCES = `
-CREATE TABLE "ScanLabelCopyObject" (
-  "key" text PRIMARY KEY,
-  "itemId" integer NOT NULL,
-  "imageId" integer NOT NULL,
-  "createdAt" timestamptz(3) NOT NULL DEFAULT now(),
-  "withdrawnAt" timestamptz(3),
-  "withdrawReason" text
-);
-CREATE TABLE "AppealDecisionRecord" (
-  "id" bigserial PRIMARY KEY,
-  "appealId" integer NOT NULL UNIQUE,
-  "imageId" integer NOT NULL,
-  "imageUrl" text NOT NULL,
-  "pHash" bigint,
-  "nsfwLevel" integer NOT NULL,
-  "nsfwLevelReason" text,
-  "aiNsfwLevel" integer,
-  "blockedFor" text,
-  "decision" text NOT NULL,
-  "decidedAt" timestamptz(3) NOT NULL
-);
-`;
-
 /** Installs the real label store, for the tests that write labels. */
-export async function bootLabelStore(pg: PGlite) {
-  await pg.exec(LABEL_STORE_SOURCES);
-  await pg.exec(readFileSync(LABEL_STORE_MIGRATION, 'utf8'));
-}
+export const bootLabelStore = (pg: PGlite) => applyLabelStore(pg);
 
 /**
  * The real tag-row table, functions and view, and the real rating recompute `update_nsfw_levels_new`, which
@@ -674,7 +641,12 @@ export async function createQueueDb({
 }> {
   const pg = await PGlite.create({ parsers: { 1114: parseTimestampAsUtc } });
   await pg.exec(STAND_INS);
-  for (const migration of MIGRATIONS) await pg.exec(readFileSync(migration, 'utf8'));
+  for (const migration of MIGRATIONS) {
+    const sqlText = readFileSync(migration, 'utf8');
+    // One exec is one transaction block, which CONCURRENTLY refuses; those files are applied a statement at a time.
+    const statements = /\bCONCURRENTLY\b/.test(sqlText) ? sqlText.split(/;\s*\n/) : [sqlText];
+    for (const statement of statements) if (statement.trim()) await pg.exec(statement);
+  }
   await pg.exec(`CREATE ROLE ${KNIGHTS_APP_ROLE} NOLOGIN`);
   await applyImageGate(pg);
   await grantAppRole(pg);

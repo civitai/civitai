@@ -206,6 +206,22 @@ const ANON_FIELDS = {
   'hidden-images-implicit': [],
 };
 
+// The wide-values lists: ids past 65535, names at msgpack's str8 / str16 boundaries, unicode and emoji.
+const WIDE = {
+  tags: [
+    { id: 65536, name: 'a'.repeat(31) },
+    { id: 70000, name: 'b'.repeat(32) },
+    { id: 2147483647, name: '🦊 ñandú 漢字 '.repeat(20) },
+  ],
+  users: [
+    { id: 65535, username: 'ünïcødé_用户_🐉' },
+    { id: 65536, username: 'c'.repeat(32) },
+    { id: 1000000, username: '😀'.repeat(75) },
+  ],
+  blocked: [{ id: 2147483647, username: 'd'.repeat(300) }],
+  blockedBy: [{ id: 131072, username: 'Zoë 🏳️‍🌈' }],
+};
+
 // ---- the cases ---------------------------------------------------------------------------------------
 
 const SPECS = [
@@ -257,6 +273,97 @@ const SPECS = [
     moderated: MODERATED_TAGS,
     db: { model3DEngagement: [] },
   },
+  // Served with FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS (feed-go reads the same rows; its tests assert
+  // the queries): no hash at all (every field read from the database, the implicit images last, from
+  // the filled hidden tags and the moderated ids; a vote on a tag both hidden and moderated is listed
+  // twice, one on neither dropped), only the implicit images missing, and a null field.
+  {
+    name: 'all-fields-miss',
+    viewer: { id: 107 },
+    fields: {},
+    moderated: MODERATED_TAGS,
+    db: {
+      '"TagEngagement"': [
+        { id: 301, name: 'anime' },
+        { id: 5, name: 'nudity' },
+      ],
+      imageEngagement: [{ imageId: 8001 }, { imageId: 8002 }],
+      modelEngagement: [{ modelId: 7001 }, { modelId: 7002 }],
+      model3DEngagement: [{ model3dId: 9001 }],
+      'ORDER BY ue."createdAt" DESC': [
+        { id: 1201, username: 'quiet' },
+        { id: 1202, username: null },
+      ],
+      'ue."targetUserId" = ': [{ id: 1401, username: 'blocker' }],
+      'u."id" = ue."targetUserId"': [{ id: 1301, username: 'blocked' }],
+      tagsOnImageVote: [
+        { imageId: 8101, tagId: 5 },
+        { imageId: 8102, tagId: 301 },
+        { imageId: 8103, tagId: 999 },
+        { imageId: 8104, tagId: 9 },
+      ],
+    },
+  },
+  {
+    name: 'implicit-miss',
+    viewer: { id: 108 },
+    fields: (() => {
+      const f = fullFields();
+      delete f['hidden-images-implicit'];
+      return f;
+    })(),
+    moderated: MODERATED_TAGS,
+    db: {
+      tagsOnImageVote: [
+        { imageId: 8301, tagId: 302 },
+        { imageId: 8302, tagId: 112 },
+        { imageId: 8303, tagId: 301 },
+      ],
+    },
+  },
+  {
+    name: 'null-field',
+    viewer: { id: 109 },
+    fields: fullFields({ 'hidden-users-5': null }),
+    moderated: MODERATED_TAGS,
+    db: { 'ORDER BY ue."createdAt" DESC': [{ id: 1501, username: 'filled' }] },
+  },
+  // Byte parity at msgpack's size boundaries, read from the hash (wide-values) and filled from the
+  // database and written back (wide-values-miss, Node's HSET bytes): ids either side of 65536 (uint16 /
+  // uint32) and at the Int column's top, strings of 31, 32 (str8) and 300 (str16) bytes, and unicode
+  // and emoji (4-byte UTF-8, a surrogate pair in JS) names.
+  {
+    name: 'wide-values',
+    viewer: { id: 70001 },
+    fields: fullFields({
+      'hidden-tags-4': WIDE.tags,
+      'hidden-images-3': [65535, 65536, 2147483647],
+      'hidden-users-5': WIDE.users,
+      'blocked-users-2': WIDE.blocked,
+      'blocked-by-users-2': WIDE.blockedBy,
+      'hidden-images-implicit': [{ id: 65536, tagId: 70000 }],
+    }),
+    moderated: MODERATED_TAGS,
+  },
+  {
+    name: 'wide-values-miss',
+    viewer: { id: 70002 },
+    fields: {},
+    moderated: MODERATED_TAGS,
+    db: {
+      '"TagEngagement"': WIDE.tags,
+      imageEngagement: [{ imageId: 65535 }, { imageId: 65536 }, { imageId: 2147483647 }],
+      modelEngagement: [{ modelId: 65536 }, { modelId: 1000000 }],
+      model3DEngagement: [{ model3dId: 70000 }],
+      'ORDER BY ue."createdAt" DESC': WIDE.users,
+      'ue."targetUserId" = ': WIDE.blockedBy,
+      'u."id" = ue."targetUserId"': WIDE.blocked,
+      tagsOnImageVote: [
+        { imageId: 65536, tagId: 70000 },
+        { imageId: 2147483647, tagId: 65536 },
+      ],
+    },
+  },
 ];
 
 // Every spec in both wire shapes: `compact` is the request's `hiddenPrefsCompact` feature (the
@@ -297,6 +404,14 @@ for (const spec of RUNS) {
       packed: Buffer.from(pack(spec.moderated)).toString('base64'),
       value: mark(spec.moderated),
     },
+    db: spec.db ?? null,
+    // The bytes each field Node filled was written with (its HSET), for feed-go's write-back.
+    written: Object.fromEntries(
+      current.writes
+        .filter((w) => w.startsWith('HSET '))
+        .map((w) => w.split(' ')[2])
+        .map((f) => [f, current.hashes[key][f].toString('base64')])
+    ),
     reads: current.reads,
     writes: current.writes,
     queries: current.queries,

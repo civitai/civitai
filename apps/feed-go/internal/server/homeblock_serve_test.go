@@ -5,10 +5,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
 
@@ -122,5 +124,45 @@ func TestHomeBlockRouteHandsBack(t *testing.T) {
 		if after := homeBlockCacheState(rdb); after != before {
 			t.Errorf("%s: the cache changed", c.name)
 		}
+	}
+}
+
+// FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP off (the zero Deps), a CosmeticShop block is handed back as
+// before (`home-block-cosmetic-shop`) even with its entry present, reading no entry.
+func TestHomeBlockCosmeticShopOffHandsBack(t *testing.T) {
+	if (&homeblock.Deps{}).ServeCosmeticShop {
+		t.Fatal("ServeCosmeticShop is on in a zero Deps")
+	}
+	for _, name := range []string{"cosmetic-shop-empty-green", "cosmetic-shop-section-red"} {
+		fx := homeBlockFixtureNamed(t, name)
+		reg := prometheus.NewRegistry()
+		s, rdb, up := homeBlockServer(t, reg, fx)
+		s.HomeBlock.ServeCosmeticShop = false
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, homeBlockRequest(fx.Request.Host, fx.Request.Input))
+		checkHomeBlockHandedBack(t, name, reg, w, up, "home-block-cosmetic-shop")
+		if rdb.Calls != 0 {
+			t.Errorf("%s: %d cache calls; want none", name, rdb.Calls)
+		}
+	}
+}
+
+// With the switch on, the served section fixture's block marked `random` rotates in Node
+// (getHomeBlockById), so it is handed back under its own reason; the unchanged fixture is served.
+func TestHomeBlockRotatingCosmeticShopHandsBack(t *testing.T) {
+	fx := homeBlockFixtureNamed(t, "cosmetic-shop-section-red")
+	const plain, rotating = `"maxItems": 8}`, `"random": true, "maxItems": 8}`
+	if strings.Count(fx.DB.HomeBlock.Metadata, plain) != 1 {
+		t.Fatalf("the fixture's metadata %s has no %s to mark random", fx.DB.HomeBlock.Metadata, plain)
+	}
+	fx.DB.HomeBlock.Metadata = strings.Replace(fx.DB.HomeBlock.Metadata, plain, rotating, 1)
+	reg := prometheus.NewRegistry()
+	s, rdb, up := homeBlockServer(t, reg, fx)
+	before := homeBlockCacheState(rdb)
+	w := httptest.NewRecorder()
+	PublicMux(s).ServeHTTP(w, homeBlockRequest(fx.Request.Host, fx.Request.Input))
+	checkHomeBlockHandedBack(t, "rotating", reg, w, up, "home-block-cosmetic-shop-rotation")
+	if after := homeBlockCacheState(rdb); after != before {
+		t.Errorf("rotating: the cache changed")
 	}
 }

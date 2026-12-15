@@ -54,6 +54,9 @@
   import ReviewStatusPanel from '$lib/components/ReviewStatusPanel.svelte';
   import HelpTip from '$lib/components/HelpTip.svelte';
   import SampleImage from '$lib/components/SampleImage.svelte';
+  import EpochDownloadLinks from '$lib/components/EpochDownloadLinks.svelte';
+  import { epochWeightSizes, formatBytes } from '$lib/epoch-sizes';
+  import { provideSignedUrls, samplesZip } from '$lib/run-media.svelte';
   import SampleViewer from '$lib/components/SampleViewer.svelte';
   import {
     editPairCount,
@@ -61,12 +64,19 @@
     namedDownloadUrl,
     overallProgressPct,
     runFileStem,
+    settingsFileName,
     type ArchiveKind,
     type TrainingDetail,
     type TrainingDetailEpoch,
   } from '$lib/data/trainingRows';
   import { mediaCount } from '$lib/data/trainingModels';
-  import { directDatasetUrl, handoffReuse, isPairDataset, toReuseItems } from '$lib/reuse';
+  import {
+    directDatasetUrl,
+    fetchRunBlob,
+    handoffReuse,
+    isPairDataset,
+    toReuseItems,
+  } from '$lib/reuse';
   import { extOfAir } from '$lib/media';
   import { buildDatasetZip, runZipTrigger, saveBlob } from '$lib/dataset-zip';
   import { plural } from './trainingFlow';
@@ -88,6 +98,7 @@
     onRefresh: () => void | Promise<void>;
   } = $props();
   const d = $derived(detail);
+  const signed = provideSignedUrls(() => d);
 
   // Overall, monotonic training progress. The orchestrator's estimatedProgressRate is PER-EPOCH — it runs
   // 0→1 for the current epoch's job and restarts each epoch — so folding it into the count of finished
@@ -216,12 +227,6 @@
     return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
   });
 
-  function formatBytes(bytes: number): string {
-    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-    if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  }
-
   // Relative "created" label: minutes/hours ago for a recent run, weekday-at-time within the last week,
   // otherwise the date. Recomputed on each poll so "2 minutes ago" stays honest while training.
   const createdLabel = $derived.by(() => {
@@ -305,13 +310,6 @@
     const fromAir = extOfAir(air);
     return fromAir && fromAir.length <= 4 ? fromAir : undefined;
   }
-  async function fetchDatasetBlob(air: string): Promise<Blob> {
-    const direct = directDatasetUrl(air);
-    if (!direct) return (await backend().datasetBlob(air, d.workflowId)).blob;
-    const res = await fetch(direct);
-    if (!res.ok) throw new Error(String(res.status));
-    return res.blob();
-  }
 
   const pairDataset = $derived(isPairDataset(d.dataset));
   const pairCount = $derived(editPairCount(d.dataset));
@@ -330,7 +328,7 @@
           base: item.path?.replace(/\.[^./]+$/, '') ?? String(i + 1).padStart(pad, '0'),
           ext: (item.path && extOfAir(item.path)) || airExt(item.air),
           caption: item.caption,
-          load: () => fetchDatasetBlob(item.air),
+          load: () => fetchRunBlob(item.air, d.workflowId),
         })),
         runZipTrigger(d.settings.training)
       );
@@ -353,10 +351,11 @@
   let archiveParts = $state<EpochArchive[]>([]);
   // A blob KEY, not a URL: a legacy run's epochs download one by one from signed URLs but name no
   // blob the archive could include.
-  const archivableEpochs = $derived(d.epochs.filter((e) => e.modelKey).length);
-  const hasSamples = $derived(
-    archivableEpochs > 0 && d.epochs.some((e) => e.samples.some((s) => s !== null))
-  );
+  const archivable = $derived(d.epochs.filter((e) => e.modelKey));
+  const archivableEpochs = $derived(archivable.length);
+  const weightSizes = epochWeightSizes(signed.fresh);
+  const archiveBytes = $derived(weightSizes.total(archivable));
+  const samples = samplesZip(() => d);
   async function downloadArchive(kind: ArchiveKind) {
     if (archiving) return;
     archiving = kind;
@@ -390,13 +389,16 @@
   const maxEpoch = $derived(Math.max(0, ...d.epochs.map((e) => e.number)));
   const weightsHref = (e: TrainingDetailEpoch) =>
     e.modelUrl
-      ? namedDownloadUrl(e.modelUrl, epochWeightsFileName(fileStem, e.number, maxEpoch, e.modelKey))
+      ? namedDownloadUrl(
+          signed.fresh(e.modelUrl),
+          epochWeightsFileName(fileStem, e.number, maxEpoch, e.modelKey)
+        )
       : undefined;
 
   function downloadSettings() {
     saveBlob(
       new Blob([JSON.stringify(d.settings, null, 2)], { type: 'application/json' }),
-      `${slugify(d.name, 'training')}-training-settings.json`
+      settingsFileName(d.name, d.base)
     );
   }
 
@@ -554,6 +556,7 @@
   // falls back to recommended — no reseed needed.
   let selectedId = $state<string | null>(null);
   const featured = $derived(newestFirst.find((e) => e.id === selectedId) ?? recommended);
+  const featuredBytes = $derived(featured ? weightSizes.of(featured) : null);
 
   const publishEpoch = $derived(featured?.modelUrl ? featured : publishTarget);
   let ownRights = $state(false);
@@ -808,17 +811,17 @@
           onclick={() => downloadArchive('weights')}
           title="One zip with every ready checkpoint's weights">
           <IconPackages size={14} stroke={2} />
-          {archiving === 'weights'
-            ? 'Building archive…'
-            : `All ${archivableEpochs} checkpoint${archivableEpochs === 1 ? '' : 's'} (.zip)`}
+          {#if archiving === 'weights'}Building archive…{:else}All {archivableEpochs} checkpoint{archivableEpochs === 1
+              ? ''
+              : 's'} (.zip){#await archiveBytes then bytes}{#if bytes}&nbsp;· {formatBytes(bytes)}{/if}{:catch}{/await}{/if}
         </Button>
       {/if}
-      {#if hasSamples}
-        <Button size="sm" variant="ghost" disabled={archiving !== null}
-          onclick={() => downloadArchive('samples')}
-          title="Every checkpoint's sample images">
+      {#if samples.available}
+        <Button size="sm" variant="ghost" disabled={samples.zipping}
+          onclick={() => samples.run()}
+          title="Every checkpoint's sample images, each with its prompt as a .txt">
           <IconPhoto size={14} stroke={2} />
-          {archiving === 'samples' ? 'Building archive…' : 'Samples (.zip)'}
+          {samples.zipping ? 'Zipping…' : 'Samples (.zip)'}
         </Button>
       {/if}
       <Button size="sm" variant="ghost" onclick={downloadSettings} title="The run's effective training configuration as JSON">
@@ -826,6 +829,9 @@
       </Button>
       {#if archiveError}
         <span class="font-mono text-xs text-red-400">{archiveError}</span>
+      {/if}
+      {#if samples.error}
+        <span class="font-mono text-xs text-red-400">{samples.error}</span>
       {/if}
       {#if archiveParts.length}
         <span class="basis-full font-mono text-xs text-dark-2">
@@ -837,6 +843,7 @@
           {/each}
         </span>
       {/if}
+      <EpochDownloadLinks epochs={oldestFirst} href={weightsHref} size={weightSizes.of} />
     </div>
   </header>
 
@@ -1106,7 +1113,9 @@
                 download
                 class="inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-[13px] font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
               >
-<IconDownload size={14} stroke={2} class="mr-1 inline" />Download weights
+<IconDownload size={14} stroke={2} class="mr-1 inline" />Download weights{#await featuredBytes then bytes}{#if bytes}<span
+                  class="font-normal opacity-80">· {formatBytes(bytes)}</span
+                >{/if}{:catch}{/await}
               </a>
               {#if gen}
                 <p class="m-0 basis-full text-xs text-dark-2 sm:text-right">
@@ -1154,23 +1163,6 @@
           {/each}
         </div>
 
-        <!-- Only what the payload actually carries: legacy runs stamp a weights size; ai-toolkit
-             epochs carry no size and no per-epoch timestamps, so this hides rather than guess. -->
-        {#if featured.sizeBytes != null}
-          <details class="mt-4 self-start">
-            <summary
-              class="cursor-pointer select-none font-mono text-xs text-dark-2 transition-colors hover:text-dark-0"
-            >
-              More about this epoch
-            </summary>
-            <dl class="mt-2 flex flex-wrap gap-x-8 gap-y-1 rounded-md border border-dark-4 bg-dark-7 px-3 py-2 font-mono text-xs">
-              <div class="flex items-center gap-1.5">
-                <dt class="text-dark-2">Weights file size</dt>
-                <dd class="m-0 text-dark-0">{formatBytes(featured.sizeBytes)}</dd>
-              </div>
-            </dl>
-          </details>
-        {/if}
       </div>
 
       {#if newestFirst.length > 1}

@@ -39,9 +39,12 @@ describe('moderateImageHandler', () => {
 
   it('still answers the unblock when the song re-rate throws', async () => {
     dbMock.dbWrite.$queryRaw.mockRejectedValueOnce(new Error('connection reset'));
+    fetchStub.mockImplementation(
+      async () => new Response(JSON.stringify({ ok: true, result: { restored: 1, kept: 0 } }))
+    );
     await expect(
       moderateImageHandler({ input: { ids: [SONG], reviewAction: 'unblock' }, ctx })
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ restored: 1, kept: 0 });
   });
 
   it('recomputes nothing for an unblocked image that is not a song', async () => {

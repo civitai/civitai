@@ -20,6 +20,7 @@ import {
   SHELL_REQ_KEY,
 } from '~/shared/constants/shell.constants';
 import type { ShellRender } from '~/server/shell/shell-render';
+import { SHELL_COLOR_SCHEME_COOKIE, shellColorScheme } from '~/server/shell/shell-canonical';
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
 import type { BotCacheRouteName } from '~/server/bot-cache/bot-cache';
 import type { AppContext, AppProps } from 'next/app';
@@ -33,6 +34,7 @@ import { AdsProvider } from '~/components/Ads/AdsProvider';
 import { AppLayout } from '~/components/AppLayout/AppLayout';
 import { BaseLayout } from '~/components/AppLayout/BaseLayout';
 import { FeatureLayout } from '~/components/AppLayout/FeatureLayout';
+import { isModeratorOnlyRoute } from '~/components/AppLayout/moderator-only-routes';
 import type { CustomNextPage } from '~/components/AppLayout/Page';
 import { AuctionContextProvider } from '~/components/Auction/AuctionProvider';
 import { BrowserRouterProvider } from '~/components/BrowserRouter/BrowserRouterProvider';
@@ -78,6 +80,8 @@ import { ThemeProvider } from '~/providers/ThemeProvider';
 import type { UserContentSettings } from '~/server/schema/user.schema';
 import type { UserSettingsChat } from '~/server/schema/chat.schema';
 import { resolveChatSettings } from '~/server/schema/chat.schema';
+import type { ModelsLandingSeedProps } from '~/components/Model/Landing/models-landing-seed';
+import { resolveModelsLandingSeed } from '~/components/Model/Landing/models-landing-seed';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { TosMeta } from '~/server/services/content.service';
 import type { AnnouncementsSeed } from '~/providers/announcements-seed';
@@ -276,7 +280,7 @@ function MyApp(props: CustomAppProps) {
                 pageNav={Component.pageNav}
                 scrollable={Component.scrollable}
                 header={Component.header}
-                footer={Component.footer}
+                footer={isModeratorOnlyRoute(props.router.pathname) ? null : Component.footer}
                 announcements={Component.announcements}
               >
                 {Component.InnerLayout ? (
@@ -613,9 +617,8 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       pageProps: {
         ...pageProps,
         shell: true,
-        colorScheme: (['light', 'dark', 'auto'] as const).includes(colorScheme as 'dark')
-          ? colorScheme
-          : 'dark',
+        // The `getCookies` jar, as `shellRefusal` reads it: `getCookie` decodes once more.
+        colorScheme: shellColorScheme(cookies[SHELL_COLOR_SCHEME_COOKIE]),
         cookies: parseCookies({}),
         canIndex,
         flags: shellRender.flags,
@@ -877,6 +880,45 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     appContext.ctx.res.end();
   }
 
+  // The /models landing seed (`modelsLandingSeed`). Not for a redirect or bot-cache render (its HTML
+  // stays as is); any failure renders the page unseeded. The typeof window block keeps the seed's
+  // server graph out of the client bundle (see the settings bootstrap above).
+  let modelsLandingSeed: ModelsLandingSeedProps | null = null;
+  if (typeof window === 'undefined') {
+    const { res } = appContext.ctx;
+    if (!guardTo && !botCache && res) {
+      try {
+        modelsLandingSeed = await resolveModelsLandingSeed({
+          pathname: appContext.ctx.pathname,
+          query: appContext.ctx.query,
+          features: flags,
+          seed: async () => {
+            const { seedModelsLandingForRender } = await import(
+              '~/server/utils/ssr-models-landing-seed'
+            );
+            return seedModelsLandingForRender({
+              req: request as never,
+              res: res as never,
+              session,
+              settings,
+              features: flags,
+              domain,
+              region,
+              verifiedBot: !!verifiedBot,
+            });
+          },
+        });
+      } catch (e) {
+        console.warn(
+          `[_app] models landing seed failed, rendering unseeded: ${
+            e instanceof Error ? e.message : String(e)
+          }`
+        );
+        modelsLandingSeed = null;
+      }
+    }
+  }
+
   return {
     pageProps: {
       ...pageProps,
@@ -912,6 +954,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       host: appContext.ctx.req?.headers.host ?? '',
       // Which crawler asked is not part of the cache key.
       verifiedBot: botCache ? null : verifiedBot,
+      ...modelsLandingSeed,
     },
     ...appProps,
   };

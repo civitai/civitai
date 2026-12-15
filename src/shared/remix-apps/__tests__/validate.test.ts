@@ -5,13 +5,17 @@ import { replayRemixApp } from '~/shared/remix-apps/replay';
 import { SEED_REMIX_APPS } from '~/shared/remix-apps/seed';
 import { CODE_REMIX_APPS, pickOfFour } from '~/shared/remix-apps/system-apps';
 import { DEFAULT_ENGINE } from '~/shared/constants/remix-apps.constants';
-import { validateRemixApp } from '~/shared/remix-apps/validate';
+import { VALIDATION_REFERENCE_ID, validateRemixApp } from '~/shared/remix-apps/validate';
 
 /** The in-process replayer a system app uses; a user app's is the sandbox. */
 const replayerOf =
   (app: RemixApp) =>
-  (source: Parameters<typeof replayRemixApp>[1], log: Parameters<typeof replayRemixApp>[2]) =>
-    replayRemixApp(app, source, log);
+  (
+    source: Parameters<typeof replayRemixApp>[1],
+    log: Parameters<typeof replayRemixApp>[2],
+    references?: Parameters<typeof replayRemixApp>[3]
+  ) =>
+    replayRemixApp(app, source, log, references);
 
 const app = (run: RemixApp['run']) =>
   defineRemixApp({
@@ -149,5 +153,49 @@ describe('validateRemixApp', () => {
     expect(issues).toEqual([
       { kind: 'refused', message: expect.stringContaining('steps'), answers: expect.any(Array) },
     ]);
+  });
+
+  it("walks an image ask as a skip and as the viewer's own image, beside the stand-in", async () => {
+    // Fine on the source; on anything else it is handed, names an image from nowhere.
+    const onlyTheSource = app(async (ctx) => {
+      const picked = await ctx.ask({ kind: 'image', prompt: 'Which?', optional: true });
+      const input = picked?.url === ctx.source.url ? picked : { url: 'https://elsewhere/x.png' };
+      return (await ctx.workflow(image('p', [input]))).images;
+    });
+    const { graph, issues } = await validateRemixApp(replayerOf(onlyTheSource));
+    expect(graph).toMatchObject({
+      type: 'ask',
+      branches: [{ answer: 0 }, { answer: VALIDATION_REFERENCE_ID }, { answer: '' }],
+    });
+    const refused = { kind: 'refused', message: expect.stringContaining('neither the source') };
+    expect(issues).toEqual([
+      { ...refused, answers: [VALIDATION_REFERENCE_ID] },
+      { ...refused, answers: [''] },
+    ]);
+  });
+
+  it('hands the replayer a reference only on a path that answers with it', async () => {
+    const seen: unknown[] = [];
+    const spy =
+      (app: RemixApp) =>
+      (...args: Parameters<ReturnType<typeof replayerOf>>) => {
+        seen.push(args[2]);
+        return replayerOf(app)(...args);
+      };
+    // No image ask: a runner older than references must still dry-run it.
+    await validateRemixApp(spy(pickOfFour));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((references) => references === undefined)).toBe(true);
+    // POSITIVE CONTROL: an image ask's reference path carries it.
+    seen.length = 0;
+    await validateRemixApp(
+      spy(
+        app(async (ctx) => {
+          const picked = await ctx.ask({ kind: 'image', prompt: 'Which?' });
+          return (await ctx.workflow(image('p', [picked ?? ctx.source]))).images;
+        })
+      )
+    );
+    expect(seen.some((references) => references !== undefined)).toBe(true);
   });
 });

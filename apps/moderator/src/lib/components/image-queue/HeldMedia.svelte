@@ -20,6 +20,10 @@
   } = $props();
 
   let failed = $state(false);
+  // Svelte replays an `error` fired before hydration only for img and the like, not audio or video.
+  const failedBeforeHydration = (el: HTMLMediaElement) => {
+    if (el.error) failed = true;
+  };
 
   const megabytes = (size: string | null | undefined) => {
     const n = Number(size);
@@ -29,19 +33,21 @@
     const n = Number(duration);
     return duration && Number.isFinite(n) ? `${Math.round(n)} s` : null;
   };
+  const facts = $derived(
+    [item.mimeType ?? 'unknown type', megabytes(item.size), seconds(item.duration)]
+      .filter(Boolean)
+      .join(' · ')
+  );
 </script>
 
 {#if failed}
   <div class="flex flex-col items-center gap-1 p-4 text-center text-xs text-dark-2">
     <span>{item.type === 'video' ? 'This video does not play in a browser.' : 'Could not load this file.'}</span>
-    <span>
-      {[item.mimeType ?? 'unknown type', megabytes(item.size), seconds(item.duration)]
-        .filter(Boolean)
-        .join(' · ')}
-    </span>
+    <span>{facts}</span>
   </div>
 {:else if item.type === 'video'}
   <video
+    {@attach failedBeforeHydration}
     src={heldMediaUrl(item.id)}
     class={className}
     muted

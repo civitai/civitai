@@ -241,9 +241,8 @@ export const crucibleNotifications = createNotificationProcessor({
     category: NotificationCategory.Update,
     toggleable: true,
     prepareMessage: ({ details }) => ({
-      message: `${details.entrantUsername} has submitted an entry to your crucible${quotedName(
-        details.crucibleName
-      )}`,
+      // Never names the entrant: entries arrive only while judging is blind.
+      message: `A new entry was submitted to your crucible${quotedName(details.crucibleName)}`,
       url: `/crucibles/${details.crucibleId}`,
     }),
   },

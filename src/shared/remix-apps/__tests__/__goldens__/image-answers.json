@@ -1,0 +1,18 @@
+{
+  "source": { "imageId": 7, "url": "https://image.example/source.png", "width": 1200, "height": 800 },
+  "references": [{ "imageId": 42, "url": "remix-image:1", "width": 640, "height": 480 }],
+  "cases": [
+    { "name": "a skip", "answer": "", "expect": null },
+    {
+      "name": "the stand-in",
+      "answer": 0,
+      "expect": { "url": "https://image.example/source.png", "width": 1200, "height": 800 }
+    },
+    {
+      "name": "a loaded reference",
+      "answer": 42,
+      "expect": { "url": "remix-image:1", "width": 640, "height": 480 }
+    },
+    { "name": "a reference not loaded yet", "answer": 43, "expect": "missing" }
+  ]
+}

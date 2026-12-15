@@ -6,11 +6,15 @@ import { ModelCardContextProvider, useModelSaleBadges } from '~/components/Cards
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { ModelContextMenuProvider } from '~/components/Model/Actions/ModelCardContextMenu';
 import { LandingShelf, LandingShelfSkeleton } from '~/components/Model/Landing/LandingShelf';
-import { LandingSpotlight } from '~/components/Model/Landing/LandingSpotlight';
+import { SpotlightCardsSection } from '~/components/Landing/SpotlightCards';
 import { useHiddenLandingSections } from '~/components/Model/Landing/useHiddenLandingSections';
+import type { ModelsLandingSeed } from '~/components/Model/Landing/models-landing-seed';
+import {
+  landingShelfInput,
+  MODELS_SPOTLIGHT_INPUT,
+} from '~/components/Model/Landing/models-landing-seed';
 import type { UseQueryModelReturn } from '~/components/Model/model.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useIsClient } from '~/providers/IsClientProvider';
 import {
   clearRecentModels,
@@ -23,10 +27,18 @@ import type { RouterOutput } from '~/types/router';
 const iconProps = { size: 22, stroke: 2, className: 'max-sm:size-[18px]' };
 
 // @ai: open product decision: a model may repeat across shelves and the feed; accepted while mod-only.
-/** For you waits for `feedLoaded`, so it never competes with the feed's first page. */
-export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
+/**
+ * For you waits for `feedLoaded`, so it never competes with the feed's first page. `seed`: the
+ * server prefetched Featured and Hot (`modelsLandingSeed`), so their first cards are in its HTML.
+ */
+export function ModelsLanding({
+  feedLoaded,
+  seed,
+}: {
+  feedLoaded: boolean;
+  seed?: ModelsLandingSeed;
+}) {
   const browsingLevel = useBrowsingLevelDebounced();
-  const features = useFeatureFlags();
   const currentUser = useCurrentUser();
   const isClient = useIsClient();
   const storedIds = useRecentModelsStore((state) => state.ids);
@@ -34,10 +46,9 @@ export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
   // The store is read from localStorage, which the server render never sees.
   const recentIds = isClient && isShown('recent') ? storedIds : [];
 
-  const landing = trpc.model.getLanding.useQuery(
-    { browsingLevel },
-    { enabled: isShown('featured') || isShown('hot') }
-  );
+  const landing = trpc.model.getLanding.useQuery(landingShelfInput(browsingLevel), {
+    enabled: isShown('hot'),
+  });
   const forYou = trpc.model.getForYouShelf.useQuery(
     { browsingLevel },
     { enabled: !!currentUser && feedLoaded && isShown('forYou') }
@@ -61,15 +72,12 @@ export function ModelsLanding({ feedLoaded }: { feedLoaded: boolean }) {
       <div className="flex flex-col gap-11 max-sm:gap-8">
         {/* No skeleton: the hero is often empty, and a placeholder that collapses shifts the page. */}
         {isShown('featured') && (
-          <LandingSpotlight
-            items={landing.data?.spotlight ?? []}
-            canGenerate={features.imageGeneration}
-          />
+          <SpotlightCardsSection surface={MODELS_SPOTLIGHT_INPUT.surface} priority={!!seed} />
         )}
         {!isShown('hot') ? null : landing.isLoading ? (
           <LandingShelfSkeleton icon={<IconFlame {...iconProps} />} title="Hot" />
         ) : hot.length ? (
-          <LandingShelf icon={<IconFlame {...iconProps} />} title="Hot" models={hot} />
+          <LandingShelf icon={<IconFlame {...iconProps} />} title="Hot" models={hot} seed={seed} />
         ) : null}
         {forYouModels.length > 0 && (
           <LandingShelf

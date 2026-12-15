@@ -31,7 +31,7 @@ export type {
 export type { SubmittedBatch, TrainingItem } from '$lib/train-core';
 export type { AutoLabelItem, AutoLabelMode, AutoLabelResult } from '$lib/autolabel-core';
 import type { AutoLabelItem, AutoLabelMode, AutoLabelResult } from '$lib/autolabel-core';
-import type { DatasetRatingCount } from '$lib/dataset-rating';
+import type { DatasetRatingCount, SubmitRating } from '$lib/dataset-rating';
 import type { ReadinessCheck, ReadinessProbe } from '$lib/upload-readiness';
 
 /** One run's fully-resolved training config, as `submitTraining` sends it (the wire contract of the
@@ -53,11 +53,17 @@ export interface StudioBackend {
   /** Whether the run's model (and, when given, the run's version on it) still counts for this user
    *  (not missing, not deleted by its owner), answered by the main app. Rejects when it can't tell. */
   modelLive(modelId: number, modelVersionId?: number): Promise<boolean>;
+  /** Why this custom base AIR can't be trained on, or null when it can. Rejects when the lookup
+   *  can't tell; the submit checks again either way. */
+  customModelProblem(air: string): Promise<string | null>;
   getRunDataset(workflowId: string): Promise<DatasetItem[]>;
   /** One dataset image/video/audio blob. Blobs need auth (shell: the session-gated proxy; element: a
    *  Bearer fetch against the orchestrator), so views turn these into object URLs — a bare URL for a
    *  dataset blob is never browser-fetchable in the element. */
   datasetBlob(air: string, workflowId: string): Promise<DatasetBlob>;
+  /** One of the run's sample images, always read through the run, so its mature restriction holds
+   *  (a sample is generated output, never the user's own upload). */
+  sampleBlob(air: string, workflowId: string): Promise<Blob>;
   listGenerations(media: Media): Promise<GenerationItem[]>;
   /** Presigned blob upload target. The upload PUT/POST itself goes straight to the orchestrator
    *  ($lib/upload) — this only mints the URL. */
@@ -71,7 +77,8 @@ export interface StudioBackend {
     workflowId: string,
     signal: AbortSignal
   ): Promise<{ done: boolean; results: AutoLabelResult[] }>;
-  submitTraining(runs: TrainingRunPayload[]): Promise<SubmittedBatch>;
+  /** `rating` rides along for the log only. */
+  submitTraining(runs: TrainingRunPayload[], rating?: SubmitRating): Promise<SubmittedBatch>;
   /** The server's mature count for these dataset blobs under the v2 rating, which also starts rating
    *  the rest. Absent, or `enabled: false`, means Review counts from the upload rating. */
   datasetRating?(blobIds: string[]): Promise<DatasetRatingCount>;

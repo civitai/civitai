@@ -46,4 +46,4 @@ function GeneratorEvidencePage() {
 
 export const getServerSideProps = createServerSideProps({ requireModerator: true });
 
-export default Page(GeneratorEvidencePage, { footer: null });
+export default Page(GeneratorEvidencePage);

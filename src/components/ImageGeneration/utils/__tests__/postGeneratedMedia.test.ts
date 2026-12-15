@@ -1,10 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextRouter } from 'next/router';
 import {
   GENERATOR_TRANSMITTER_KEY,
   postGeneratedMedia,
 } from '~/components/ImageGeneration/utils/postGeneratedMedia';
-import { useOrchestratorUrlStore } from '~/store/post-image-transmitter.store';
+import {
+  registerGeneratorMediaReceiver,
+  useOrchestratorUrlStore,
+} from '~/store/post-image-transmitter.store';
 
 import type * as GenerationGraphStore from '~/store/generation-graph.store';
 
@@ -150,6 +153,101 @@ describe('postGeneratedMedia', () => {
     });
 
     expect(router.push.mock.calls[0][0].query).not.toHaveProperty('returnUrl');
+  });
+
+  /**
+   * Both generator buttons (Post, and Post this remix) on a storyline chapter's
+   * create page. Only that page creates the post linked to the storyline or parent
+   * chapter; a post made here has neither and the chapter is never linked.
+   */
+  describe("on a storyline chapter's create page", () => {
+    const storylineQuery = { storyline: '1376', continues: '12', tag: '3' };
+    let unregister: (() => void) | undefined;
+    afterEach(() => {
+      unregister?.();
+      unregister = undefined;
+    });
+
+    it('hands the media to the page instead of making a post', async () => {
+      unregister = registerGeneratorMediaReceiver();
+      const router = makeRouter('/posts/create', storylineQuery);
+      const createPost = vi.fn().mockResolvedValue({ id: 900 });
+      const order: string[] = [];
+      router.replace.mockImplementation(async () => {
+        order.push('replace');
+        return true;
+      });
+
+      const post = await postGeneratedMedia({
+        media,
+        router,
+        createPost,
+        // The Post button advances the tour here; its Post step is the last and has no
+        // footer, so not advancing leaves the overlay over the page.
+        onPostCreated: () => order.push('onPostCreated'),
+      });
+
+      expect(createPost, 'a post made here has no storyline').not.toHaveBeenCalled();
+      expect(post).toBeNull();
+      expect(router.push).not.toHaveBeenCalled();
+      expect(router.replace.mock.calls[0]).toEqual([
+        { pathname: '/posts/create', query: { ...storylineQuery, src: GENERATOR_TRANSMITTER_KEY } },
+        undefined,
+        { shallow: true },
+      ]);
+      expect(transmitted()[GENERATOR_TRANSMITTER_KEY]).toEqual(media);
+      expect(order).toEqual(['replace', 'onPostCreated']);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    // Chapter 1 already written or drafted: the page shows the way to it instead of a
+    // dropzone, so media handed to it would never be read.
+    it('makes the post here when no dropzone is mounted to take the media', async () => {
+      const router = makeRouter('/posts/create', storylineQuery);
+      const createPost = vi.fn().mockResolvedValue({ id: 901 });
+
+      await postGeneratedMedia({ media, router, createPost });
+
+      expect(createPost).toHaveBeenCalledTimes(1);
+      expect(router.replace).not.toHaveBeenCalled();
+    });
+
+    it('hands the media to the continue-chapter page too', async () => {
+      unregister = registerGeneratorMediaReceiver();
+      const continueQuery = { continues: '31', n: '2' };
+      const router = makeRouter('/posts/create', continueQuery);
+      const createPost = vi.fn().mockResolvedValue({ id: 903 });
+
+      await postGeneratedMedia({ media, router, createPost });
+
+      expect(createPost, 'a post made here has no parent chapter').not.toHaveBeenCalled();
+      expect(router.replace.mock.calls[0][0]).toEqual({
+        pathname: '/posts/create',
+        query: { ...continueQuery, src: GENERATOR_TRANSMITTER_KEY },
+      });
+    });
+
+    it('makes the post here away from the create page, even with a storyline query', async () => {
+      unregister = registerGeneratorMediaReceiver();
+      const router = makeRouter('/generate', storylineQuery);
+      const createPost = vi.fn().mockResolvedValue({ id: 904 });
+
+      await postGeneratedMedia({ media, router, createPost });
+
+      expect(createPost).toHaveBeenCalledTimes(1);
+      expect(router.replace).not.toHaveBeenCalled();
+    });
+
+    it('makes the post here on a create page that is not a storyline chapter', async () => {
+      unregister = registerGeneratorMediaReceiver();
+      const router = makeRouter('/posts/create', { tag: '3' });
+      const createPost = vi.fn().mockResolvedValue({ id: 902 });
+
+      await postGeneratedMedia({ media, router, createPost });
+
+      expect(createPost).toHaveBeenCalledTimes(1);
+      expect(router.replace).not.toHaveBeenCalled();
+    });
   });
 
   it('does not swallow a failed post creation', async () => {

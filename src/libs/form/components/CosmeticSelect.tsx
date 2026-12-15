@@ -9,7 +9,8 @@ import {
   Text,
   UnstyledButton,
 } from '@mantine/core';
-import { IconBuildingStore } from '@tabler/icons-react';
+import { IconBan, IconBuildingStore } from '@tabler/icons-react';
+import { useState } from 'react';
 import type { SimpleCosmetic, WithClaimKey } from '~/server/selectors/cosmetic.selector';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
@@ -25,9 +26,18 @@ export function CosmeticSelect<TData extends CosmeticItem>({
   shopUrl,
   onShopClick,
   onItemHover,
+  withNone,
+  getBlockedReason,
   ...props
 }: Props<TData>) {
+  // The item last refused; its message is re-derived so it goes once the conflict is fixed elsewhere.
+  const [refused, setRefused] = useState<TData>();
+  const notice =
+    refused && !(value?.id === refused.id && value.claimKey === refused.claimKey)
+      ? getBlockedReason?.(refused)
+      : undefined;
   const handleClick = (value: TData | null) => {
+    setRefused(undefined);
     onChange?.(value);
   };
 
@@ -49,6 +59,21 @@ export function CosmeticSelect<TData extends CosmeticItem>({
         {...gridProps}
         onMouseLeave={onItemHover ? () => onItemHover(null) : undefined}
       >
+        {withNone && (
+          <UnstyledButton
+            p="sm"
+            className={clsx(classes.decoration, !value && classes.selected)}
+            aria-pressed={!value}
+            onClick={() => handleClick(null)}
+          >
+            <Stack gap={4} align="center" justify="center">
+              <IconBan size={24} />
+              <Text size="sm" fw={500}>
+                None
+              </Text>
+            </Stack>
+          </UnstyledButton>
+        )}
         {shopUrl && (
           <Link href={shopUrl}>
             <UnstyledButton p="sm" className={classes.decoration} onClick={onShopClick}>
@@ -64,6 +89,7 @@ export function CosmeticSelect<TData extends CosmeticItem>({
         {hasItems ? (
           data.map((item) => {
             const isSelected = value && value.id === item.id && value.claimKey === item.claimKey;
+            const blockedReason = isSelected ? undefined : getBlockedReason?.(item);
 
             return (
               <Indicator
@@ -78,9 +104,17 @@ export function CosmeticSelect<TData extends CosmeticItem>({
                 inline
               >
                 <UnstyledButton
-                  className={clsx(classes.decoration, isSelected && classes.selected)}
+                  className={clsx(
+                    classes.decoration,
+                    isSelected && classes.selected,
+                    blockedReason && classes.blocked
+                  )}
                   p="sm"
-                  onClick={() => handleClick(!isSelected ? item : null)}
+                  title={blockedReason}
+                  aria-disabled={blockedReason ? true : undefined}
+                  onClick={() =>
+                    blockedReason ? setRefused(item) : handleClick(!isSelected ? item : null)
+                  }
                   onMouseEnter={onItemHover ? () => onItemHover(item) : undefined}
                   onFocus={onItemHover ? () => onItemHover(item) : undefined}
                   onBlur={onItemHover ? () => onItemHover(null) : undefined}
@@ -104,6 +138,11 @@ export function CosmeticSelect<TData extends CosmeticItem>({
           </Paper>
         )}
       </SimpleGrid>
+      {notice && (
+        <Text size="xs" c="orange" role="status" mt="xs">
+          {notice}
+        </Text>
+      )}
     </Input.Wrapper>
   );
 }
@@ -124,4 +163,8 @@ type Props<TData extends CosmeticItem> = Omit<InputWrapperProps, 'onChange' | 'c
   onShopClick?: () => void;
   /** The item under the pointer or keyboard focus, null when it leaves. */
   onItemHover?: (item: TData | null) => void;
+  /** Shows a "None" tile first, selected when nothing is chosen. */
+  withNone?: boolean;
+  /** Why an item can't be picked; it is greyed out and clicking it shows the reason. */
+  getBlockedReason?: (item: TData) => string | undefined;
 };

@@ -11,6 +11,7 @@ import {
 } from '~/server/services/announcement-window';
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
+import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import type {
   AnnouncementMetaSchema,
   GetAnnouncementsPagedSchema,
@@ -219,19 +220,90 @@ export async function getCurrentAnnouncements({
   // Targeted announcements ride the same global per-domain cache (flagged at cache
   // fill), so membership costs one indexed lookup per request — and only while a
   // targeted announcement is actually live; the common no-targeting case adds nothing.
-  const targetedIds = active.filter((x) => x.targeted).map((x) => x.id);
+  // With ANNOUNCEMENT_MEMBERSHIP_CACHE on, that lookup is cached per user and version
+  // (getTargetedMembershipCached), "member of none" included.
+  const targetedLive = active.filter((x) => x.targeted);
+  const targetedIds = targetedLive.map((x) => x.id);
   let visibleTargetedIds: Set<number> | undefined;
   if (targetedIds.length && userId) {
-    const memberships = await dbRead.announcementUser.findMany({
-      where: { userId, announcementId: { in: targetedIds } },
-      select: { announcementId: true },
-    });
-    visibleTargetedIds = new Set(memberships.map((x) => x.announcementId));
+    visibleTargetedIds = new Set(
+      (await isFlipt(FLIPT_FEATURE_FLAGS.ANNOUNCEMENT_MEMBERSHIP_CACHE))
+        ? await getTargetedMembershipCached(userId, targetedLive)
+        : await queryTargetedMembership(userId, targetedIds)
+    );
   }
 
   return active
     .filter((x) => !x.targeted || visibleTargetedIds?.has(x.id))
     .map(({ targeted, ...announcement }) => announcement);
+}
+
+async function queryTargetedMembership(userId: number, targetedIds: number[]) {
+  const memberships = await dbRead.announcementUser.findMany({
+    where: { userId, announcementId: { in: targetedIds } },
+    select: { announcementId: true },
+  });
+  return memberships.map((x) => x.announcementId);
+}
+
+/** Lifetime of a cached membership. Keys are versioned (below), so this only bounds memory. */
+export const ANNOUNCEMENT_MEMBERSHIP_TTL_S = 60 * 60;
+
+/**
+ * How long after a targeted announcement's last save its membership is read but not cached.
+ * `upsertAnnouncement` saves the row (bumping `updatedAt`) BEFORE it replaces the targets, and the
+ * membership read is on the replica: a read in between, or one the replica has not caught up on,
+ * would otherwise cache the old member set under the new version for the full TTL.
+ */
+export const ANNOUNCEMENT_MEMBERSHIP_SETTLE_MS = 5 * 60 * 1000;
+
+/**
+ * The cache key names the user AND every live targeted announcement by id and `updatedAt`. Targets
+ * change only through `upsertAnnouncement`, which saves the announcement row (moving `updatedAt`),
+ * replaces the AnnouncementUser rows and clears the per-domain list, so a target change, a new
+ * targeted announcement or a deleted one all read under a new key: no per-user bust exists or is
+ * needed. The empty member set ("targeted at others") is cached the same as a non-empty one.
+ */
+export function announcementMembershipKey(
+  userId: number,
+  targeted: { id: number; updatedAt?: Date | string | null }[]
+) {
+  const version = [...targeted]
+    .sort((a, b) => a.id - b.id)
+    .map((x) => `${x.id}.${new Date(x.updatedAt ?? 0).getTime()}`)
+    .join(',');
+  return `${REDIS_KEYS.CACHES.ANNOUNCEMENT_MEMBERSHIP}:${userId}:${version}` as RedisKeyTemplateCache;
+}
+
+async function getTargetedMembershipCached(
+  userId: number,
+  targeted: { id: number; updatedAt?: Date | string | null }[]
+): Promise<number[]> {
+  const targetedIds = targeted.map((x) => x.id);
+  const key = announcementMembershipKey(userId, targeted);
+  try {
+    const cached = await redis.get(key);
+    if (cached) return JSON.parse(cached) as number[];
+  } catch {
+    // Fail open to the query: a cache outage must not hide or show announcements wrongly.
+  }
+
+  const members = await queryTargetedMembership(userId, targetedIds);
+
+  // No `updatedAt` (an entry cached before it was carried) means no version to key on.
+  const settled = targeted.every((x) => {
+    if (!x.updatedAt) return false;
+    const savedAt = new Date(x.updatedAt).getTime();
+    return Number.isFinite(savedAt) && Date.now() - savedAt >= ANNOUNCEMENT_MEMBERSHIP_SETTLE_MS;
+  });
+  if (settled) {
+    try {
+      await redis.set(key, JSON.stringify(members), { EX: ANNOUNCEMENT_MEMBERSHIP_TTL_S });
+    } catch {
+      // Best-effort: uncached, the next request queries again.
+    }
+  }
+  return members;
 }
 
 // This redis read is GLOBAL per domain — the per-user (targetAudience) + active

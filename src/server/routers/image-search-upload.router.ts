@@ -20,12 +20,14 @@ import {
 import { searchSemanticImages } from '~/server/services/semantic-image-search.service';
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
 import {
+  guardFlagEnabled,
   isFlagProtected,
   isModeratorView,
   moderatorProcedure,
   protectedProcedure,
   router,
 } from '~/server/trpc';
+import { requestServableLevels } from '~/server/utils/browsing-level';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 
 const imageSearchUploadProcedure = protectedProcedure
@@ -60,7 +62,6 @@ export const imageSearchUploadRouter = router({
       getSearchUploadStatus({
         userId: ctx.user.id,
         uploadId: input.uploadId,
-        isModerator: credentialViews(ctx).asModerator && !!ctx.user.isModerator,
       })
     ),
 
@@ -71,25 +72,31 @@ export const imageSearchUploadRouter = router({
     .query(async ({ input, ctx }) => {
       // A GET puts the upload URL in the query string, where access logs keep it.
       if (ctx.req.method === 'GET') throw new TRPCError({ code: 'METHOD_NOT_SUPPORTED' });
+      // As the feed search refuses it: the resource filter has its own flag.
+      if (input.modelVersionIds?.length && !guardFlagEnabled(ctx, 'imageSearchResources'))
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Searching by resource is not available yet',
+        });
       return withSearchUploadSearch(ctx.user.id, async () => {
         await claimSearchUploadUserDay({ userId: ctx.user.id, action: 'search', req: ctx.req });
-        const views = credentialViews(ctx);
         const uploadAnchor = await resolveSearchUploadAnchor({
           userId: ctx.user.id,
           uploadId: input.uploadId,
           url: input.uploadUrl,
-          isModerator: views.asModerator && !!ctx.user.isModerator,
         });
         // After the anchor: an upload that is refused or gone costs no site-wide page.
         await claimSearchUploadSearchSlot(ctx.req);
         const started = Date.now();
+        const { uploadId: _uploadId, uploadUrl: _uploadUrl, ...filters } = input;
         const result = await searchSemanticImages({
-          input: { browsingLevel: input.browsingLevel, limit: input.limit, cursor: input.cursor },
+          input: filters,
           user: ctx.user,
-          ...views,
+          ...credentialViews(ctx),
           domain: getRequestBoardDomainColor(ctx.req),
           track: ctx.track,
           uploadAnchor,
+          servableBrowsingLevels: requestServableLevels(ctx),
         });
         if (!input.cursor) countSearchUpload('embedded');
         return { ...result, latencyMs: Date.now() - started };

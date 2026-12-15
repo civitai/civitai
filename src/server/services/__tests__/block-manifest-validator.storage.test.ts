@@ -150,6 +150,19 @@ describe('manifest storage — accepted declarations', () => {
         { scopeJustifications: JUSTIFIED }
       ),
     ],
+    [
+      // Accept twin of the showAuthor refusal below: the same collection with showAuthor on.
+      'clips: keyedBy "author" with showAuthor on a shared write "own" collection',
+      manifest(
+        {
+          collections: {
+            clips: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: true },
+          },
+        },
+        [STORAGE, PUBLISH],
+        { scopeJustifications: JUSTIFIED }
+      ),
+    ],
     ['kind "docs" stated explicitly', withPrefs({ kind: 'docs' })],
     ['a 3-segment index path', withPrefs({ indexes: { 'meta.round.n': 'number' } })],
     [
@@ -193,6 +206,29 @@ describe('manifest storage — shape rules', () => {
       'counters on a private collection',
       withPrefs({ counters: ['opens'] }),
       'storage.collections.prefs.counters applies only to shared collections',
+    ],
+    [
+      // 🔴 Every key names its author's namespace: served only where the author is shown anyway.
+      'keyedBy "author" without showAuthor',
+      manifest(
+        { collections: { clips: { visibility: 'shared', write: 'own', keyedBy: 'author' } } },
+        [STORAGE, PUBLISH],
+        { scopeJustifications: JUSTIFIED }
+      ),
+      'storage.collections.clips.keyedBy "author" needs showAuthor: true — every key names its author\'s namespace',
+    ],
+    [
+      'keyedBy "author" with showAuthor false',
+      manifest(
+        {
+          collections: {
+            clips: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: false },
+          },
+        },
+        [STORAGE, PUBLISH],
+        { scopeJustifications: JUSTIFIED }
+      ),
+      'storage.collections.clips.keyedBy "author" needs showAuthor: true — every key names its author\'s namespace',
     ],
     [
       'showAuthor on a private collection',

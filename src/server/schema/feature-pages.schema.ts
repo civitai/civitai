@@ -64,4 +64,5 @@ export const featurePageLiveCommentsSchema = z.object({
   limit: z.number().int().min(1).max(FEATURE_PAGES_LIVE_READ_LIMIT_MAX).default(20),
   after: z.string().regex(featurePageLiveCursorRegex).optional(),
 });
+export type FeaturePageLiveCommentsInput = z.input<typeof featurePageLiveCommentsSchema>;
 export const featurePageLiveCountSchema = z.object({ subject: featurePageSubjectSchema });

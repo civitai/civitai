@@ -36,7 +36,7 @@ export const targetEntityType = (raw: string | null | undefined): TargetEntityTy
 /**
  * Whether a reader sees a case's state, process key and notice ids as stored. An imported case's are
  * whatever its import file said, not a definition's ids, so they can carry names: a reader without
- * `cases.pii` gets `IMPORTED_TEXT` and no notice ids instead. Every read of those fields goes through this.
+ * `cases.pii` gets `IMPORTED_TEXT` and no notice ids instead.
  */
 export const showsStoredText = (source: string, pii: boolean) => pii || source !== 'import';
 export const IMPORTED_TEXT = { process: 'import', state: 'Imported' } as const;

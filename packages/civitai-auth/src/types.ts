@@ -78,6 +78,11 @@ export interface SessionClaims {
   impersonatedBy?: number;
   /** epoch ms after which an impersonation session is no longer accepted. */
   impExp?: number;
+  /**
+   * A random id minted once per impersonation start and carried by every refresh of it. Two starts can share
+   * an `impExp` (it is set to the millisecond), so this is what tells one impersonation from the next.
+   */
+  impId?: string;
   /** Sign-in lineage: the family id (the root session's jti). Absent on a root; read it through `familyId`. */
   sid?: string;
   /** epoch ms of the interactive sign-in this session descends from; the 90-day limit counts from it. */

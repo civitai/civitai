@@ -114,7 +114,7 @@ export function AppLayout({
 
 export function AdhesiveFooter() {
   const hidden = useBottomAdHidden();
-  return hidden ? null : <AdhesiveAd belowAppFooter />;
+  return hidden ? null : <AdhesiveAd />;
 }
 
 const CollapseSubnavContext = createContext<((collapse: boolean) => void) | null>(null);
@@ -139,7 +139,7 @@ export function MainContent({
   return (
     <CollapseSubnavContext.Provider value={setCollapseSubnav}>
       {scrollable ? (
-        <ScrollArea {...props}>
+        <ScrollArea {...props} className={clsx('page-scroller', props.className)}>
           <main className="min-w-0 flex-1">
             {subNav || pageNav ? (
               <SubNav collapseWhenHidden={collapseSubnav}>

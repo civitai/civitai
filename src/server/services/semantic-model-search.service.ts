@@ -35,6 +35,7 @@ import { getBrowsingSettingAddons } from '~/server/services/system-cache';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
 import { canonicalHashFileArgs } from '~/server/utils/canonical-hash-file';
+import { getLockedVersionIds } from '~/server/services/weights-lock.service';
 import { Flags } from '~/shared/utils/flags';
 import type { SessionUser } from '~/types/session';
 
@@ -262,7 +263,7 @@ async function fileHashHolders(query: string): Promise<HashMatch[]> {
   const hash = query.trim();
   if (!FILE_HASH.test(hash)) return [];
   const files = await dbRead.modelFile.findMany({
-    ...canonicalHashFileArgs(hash),
+    ...canonicalHashFileArgs(hash, await getLockedVersionIds()),
     select: { modelVersionId: true, modelVersion: { select: { modelId: true } } },
     take: MAX_HASH_FILES,
   });

@@ -66,7 +66,7 @@ import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { servedVersionName, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isEvictable, isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
@@ -873,30 +873,34 @@ async function handler(
     versionFiles: files,
   };
   // An epoch response downloads the epoch, not the file this summary describes.
-  const tensorSummary = trainingResults ? null : readStoredTensorSummary(targetFile.tensorSummary);
+  const storedSummary = trainingResults ? null : readStoredTensorSummary(targetFile.tensorSummary);
+  const tensorSummary =
+    storedSummary?.format !== 'PickleTensor' ||
+    (await isFlipt(FLIPT_FEATURE_FLAGS.UPSCALER_PICKLE_ARCHITECTURE))
+      ? storedSummary
+      : null;
   const data = {
     air,
     defaultFileId: getGenerationFile(files)?.id ?? null,
-    versionName: servedVersionName(
-      served,
-      modelVersion.modelId,
-      modelVersion.id,
-      modelVersion.versionName
-    ),
+    versionName: modelVersion.versionName,
     modelName,
     userId: modelVersion.modelUserId,
     baseModel: modelVersion.baseModel,
     availability: modelVersion.availability,
     publishedAt: modelVersion.publishedAt,
-    size: targetFile.sizeKB, // nullable
+    size: withholdLockedUrl ? null : targetFile.sizeKB, // nullable
     fileType: targetFile.type,
     // A viewer gets the name the download route serves under its face. The orchestrator is not a
-    // viewer, and neutral names repeat across models, so it keeps the stored-name download name.
-    fileName: safeDecodeURIComponent(
-      orchestrator ? resolveModelFileName(fileNaming) : servedModelFileName(fileNaming, fileServed)
-    ),
+    // viewer, so it keeps the stored-name download name.
+    fileName: withholdLockedUrl
+      ? null
+      : safeDecodeURIComponent(
+          orchestrator
+            ? resolveModelFileName(fileNaming)
+            : servedModelFileName(fileNaming, fileServed)
+        ),
     // nullable - hashes (all available hash types)
-    hashes: targetFile.hashes,
+    hashes: withholdLockedUrl ? null : targetFile.hashes,
     downloadUrls: withholdEpochUrl || withholdLockedUrl ? [] : downloadUrls, // nullable
     weightsLocked,
     format, // nullable

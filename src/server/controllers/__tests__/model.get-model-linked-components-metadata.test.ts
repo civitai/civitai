@@ -177,48 +177,6 @@ describe('model.getById linked components', () => {
   });
 });
 
-describe('model.getById on a weights-locked version', () => {
-  async function servedFiles(flags: number, user: { id: number; isModerator: boolean }) {
-    const stored = await getModel();
-    getModel.mockResolvedValue({
-      ...stored,
-      modelVersions: [
-        {
-          ...stored.modelVersions[0],
-          flags,
-          recommendedResources: [],
-          files: [
-            {
-              id: 1,
-              name: 'training.zip',
-              type: 'Training Data',
-              visibility: 'Public',
-              metadata: {
-                selectedEpochUrl: EPOCH_URL,
-                trainingResults: { epochs: [{ epochNumber: 3, modelUrl: EPOCH_URL }] },
-              },
-              hashes: [],
-            },
-          ],
-        },
-      ],
-    });
-    const model = await getModelHandler({
-      input: { id: 1 },
-      ctx: { user, features: {} },
-    } as never);
-    return JSON.stringify(model.modelVersions[0].files);
-  }
-
-  it.each([
-    ['the owner', { id: 10, isModerator: false }],
-    ['a moderator', { id: 30, isModerator: true }],
-  ])('withholds the epoch urls from %s', async (_, user) => {
-    expect(await servedFiles(0, user)).toContain(EPOCH_URL);
-    expect(await servedFiles(ModelVersionFlag.WeightsLocked, user)).not.toContain(EPOCH_URL);
-  });
-});
-
 describe('model.getById tells the owner a version is weights-locked', () => {
   // Any other flag bit: it carries state that is not public.
   const OTHER_BIT = 1;

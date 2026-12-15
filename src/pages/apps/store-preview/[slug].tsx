@@ -40,8 +40,8 @@ import { trpc } from '~/utils/trpc';
  * `Meta`'s own safe-level check applies too.
  *
  * LAYOUT: the body is CENTRED in the apps body column (`align="center"`), like the site's
- * other detail pages — the one route that opts out of the layout's shared left edge. See
- * `align` on `AppsPageLayout`.
+ * other detail pages — one of the two pages that opt out of the layout's shared left edge
+ * (the other is `/apps/build`'s request mode). See `align` on `AppsPageLayout`.
  */
 type PageProps = { socialImage: ListingSocialImage | null };
 

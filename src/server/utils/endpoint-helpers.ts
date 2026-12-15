@@ -15,6 +15,10 @@ import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-tok
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
+import {
+  API_KEY_AUTH_THROTTLED_MESSAGE,
+  requestApiKeyAuthRefusal,
+} from '~/server/auth/api-key-auth-throttle';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import {
   applySessionScope,
@@ -39,8 +43,10 @@ import { isConfiguredSecret } from '~/server/utils/configured-secret';
 import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
 import {
   matchProbeToken,
+  matchScopedWebhookToken,
   matchWebhookToken,
   type TokenMatchSlot,
+  type WebhookTokenScope,
 } from '~/server/utils/webhook-token';
 import {
   recordAdminEndpointAudit,
@@ -59,7 +65,7 @@ import {
   REST_ERROR_CODE,
   restErrorBody,
 } from '~/server/utils/rest-error-envelope';
-import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
+import { rateLimitMetaFor, rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 
 /**
@@ -314,6 +320,9 @@ function withApiMetrics(
 ) {
   return withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     instrumentApiResponse(req, res);
+    // An API key from a source throttled for repeated failed key authentication is refused here,
+    // before any wrapper or handler looks it up (api-key-auth-throttle.ts; enforce mode only).
+    if (await refuseThrottledApiKeyRequest(req, res)) return;
     // `await` without returning so this closure is Promise<void> — withAxiom's
     // AxiomApiHandler overload requires that, and withAxiom already discards a
     // handler's return value (same shape the 6 wrappers below rely on).
@@ -487,12 +496,15 @@ export function JobEndpoint(
 /**
  * `TokenSecuredEndpoint` for the webhook token, also accepting `WEBHOOK_TOKEN_PREVIOUS` when that
  * is set. Only `WEBHOOK_TOKEN` decides whether the endpoint is configured.
+ *
+ * `scopes` also accepts those scopes' least-privilege tokens (`WEBHOOK_TOKEN_SCOPES` in
+ * ~/server/utils/webhook-token, which declares the routes each scope may name).
  */
 export function WebhookEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
-  options: { audit?: string } = {}
+  options: { audit?: string; scopes?: readonly WebhookTokenScope[] } = {}
 ) {
-  return webhookTokenEndpoint(handler, false, options.audit);
+  return webhookTokenEndpoint(handler, false, options.audit, options.scopes ?? []);
 }
 
 /**
@@ -509,7 +521,8 @@ export function ProbeEndpoint(
 function webhookTokenEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
   acceptProbeToken: boolean,
-  audit?: string
+  audit?: string,
+  scopes: readonly WebhookTokenScope[] = []
 ) {
   return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const startedAt = Date.now();
@@ -529,12 +542,16 @@ function webhookTokenEndpoint(
         ...(queryToken !== undefined ? ['query' as const] : []),
       ];
       // Same rule as `TokenSecuredEndpoint`: a present `x-webhook-token` is the only credential read.
+      // A scoped token is never read from `?token=`.
       slot =
         header !== undefined
-          ? matchWebhookToken(header)
+          ? matchWebhookToken(header) ?? matchScopedWebhookToken(header, scopes)
           : matchWebhookToken(bearer) ??
             matchWebhookToken(queryToken) ??
-            (acceptProbeToken ? matchProbeToken(bearer) ?? matchProbeToken(queryToken) : undefined);
+            (acceptProbeToken
+              ? matchProbeToken(bearer) ?? matchProbeToken(queryToken)
+              : undefined) ??
+            matchScopedWebhookToken(bearer, scopes);
       if (!slot) {
         recordPrivilegedRouteRejection(req, 401);
         res.status(401).json({ error: 'Unauthorized' });
@@ -952,6 +969,25 @@ export function ModEndpoint(
 
     await handler(req, res, session.user);
   });
+}
+
+/**
+ * Answers 429 with `Retry-After` and returns true when the request presents an API key from a source
+ * throttled for repeated failed key authentication (`api-key-auth-throttle` enforcing); false
+ * otherwise, including on any failure to decide (fail open).
+ */
+export async function refuseThrottledApiKeyRequest(
+  req: NextApiRequest,
+  res: NextApiResponse
+): Promise<boolean> {
+  const refusal = await requestApiKeyAuthRefusal(req);
+  if (!refusal || res.headersSent) return false;
+  sendRestRateLimited(
+    res,
+    API_KEY_AUTH_THROTTLED_MESSAGE,
+    rateLimitMetaFor(refusal.retryAfterSeconds)
+  );
+  return true;
 }
 
 /**

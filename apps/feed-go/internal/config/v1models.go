@@ -19,6 +19,26 @@ type V1Models struct {
 	// Serve is FEED_GO_SERVE_V1_MODELS (default off): compute `GET /api/v1/models` and
 	// `/api/v1/models/{id}` on the public listener. Off, every request there is proxied to FallbackURL.
 	Serve bool
+	// ServeModelVersions is FEED_GO_SERVE_V1_MODEL_VERSIONS (default off): compute
+	// `GET /api/v1/model-versions/{id}` on the public listener (mounted with FallbackURL, the Node app
+	// that answers `/api/v1`; DESIGN.md §37). Off, every request there is proxied to FallbackURL as the
+	// `v1-model-versions-off` fallback.
+	ServeModelVersions bool
+	// ModelVersionsServeCredential is FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL (default off): the public
+	// model-versions route decides an API key, a `?token=` and a session cookie as MixedAuthEndpoint does
+	// (the list's key reading and the session resolver), and a `poi` or Private version for that caller,
+	// instead of handing them back (DESIGN.md §37.5). Needs FEED_GO_BEARER_AUTH (the key resolver) and
+	// FEED_GO_SERVE_V1_MODEL_VERSIONS (Validate).
+	ModelVersionsServeCredential bool
+	// ModelVersionsAnswerMethod is FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD (default off): a public
+	// model-versions request with a method other than GET is answered with MixedAuthEndpoint's
+	// preflight 200 or 405 instead of the `method` hand-back. Needs FEED_GO_SERVE_V1_MODEL_VERSIONS.
+	ModelVersionsAnswerMethod bool
+	// ModelVersionsParityKeys is FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS (default off): the serve-side
+	// parity sampler replays the route's answers to API-key requests with their credential, signed with
+	// Config.ParityReplaySecret (FEED_GO_PARITY_REPLAY_SECRET, else AUTH_INTERNAL_TOKEN) so the Node app
+	// skips the per-key bookkeeping (DESIGN.md §37.6). Needs that key (ValidateModelVersionsParityKeys).
+	ModelVersionsParityKeys bool
 	// ServeImages is FEED_GO_SERVE_V1_IMAGES (default off): compute `GET /api/v1/images` on the public
 	// listener. Off, every request there is proxied to FallbackURL (the same upstream: the Node app
 	// that answers `/api/v1`).
@@ -108,6 +128,14 @@ type V1Models struct {
 	// (`v1-models-own-list-favorites-recently-added`). Needs FEED_GO_V1_MODELS_SERVE_OWN_LIST and
 	// FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED, which reads that sort at all (ValidateOwnList).
 	ServeOwnListRecent bool
+	// AnswerKeyOwnListNoSession is FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION (default off): on the
+	// PUBLIC `GET /api/v1/models` route, a query naming an own list from an API credential that stands for
+	// no session (a key with no ApiKey row decided as signed out with FEED_GO_V1_ANSWER_UNKNOWN_KEY, a
+	// banned user's full key, a token answered without a lookup) is decided as the handler decides it with
+	// no user: `favorites` or `hidden` named is its 401, `followed` alone the signed-out search (read with
+	// FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT); instead of handed back (`v1-models-key-own-list`).
+	// The credential is read only with FEED_GO_V1_MODELS_SERVE_CREDENTIAL; without it this is inert.
+	AnswerKeyOwnListNoSession bool
 	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE as its env schema reads it (`off`, `report` or
 	// `enforce`; unset, empty or any other value is `off`); RestScopeEnforceSet reports whether the
 	// variable is set at all, which ServeOwnList requires.
@@ -343,6 +371,25 @@ type V1Models struct {
 	// `tagname` replaces `tag`, an empty one filtering nothing) instead of handed back
 	// (`v1-models-tagname`). It reads only what `tag` reads.
 	ServeTagname bool
+	// ServePrice is FEED_GO_V1_MODELS_SERVE_PRICE and ServeDownloadable FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE
+	// (default off each): the list's `priceMin` / `priceMax` (the price range) and `downloadable` (the
+	// Download Available filter) computed as getModelsRaw computes them instead of handed back
+	// (`v1-models-priceMin`, `v1-models-priceMax`, `v1-models-downloadable`). They read nothing a list
+	// request does not already read.
+	ServePrice, ServeDownloadable bool
+	// ServeDescriptionOwner is FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER (default off): a signed-in
+	// list page holding one of the viewer's own models whose description may name media is answered
+	// with the owner view of that description instead of handed back (`v1-models-description-owner`).
+	// It reads the statement a reader's page already sends. Reached only for a signed-in viewer
+	// (FEED_GO_V1_MODELS_SERVE_SIGNED_IN).
+	ServeDescriptionOwner bool
+	// ServeBaseModelsEmpty is FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY, ServeFollowedSignedOut
+	// FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT and ServeFromPlatform FEED_GO_V1_MODELS_SERVE_FROM_PLATFORM
+	// (default off each): a lone empty `baseModels` read as no base model filter (else `v1-models-query`
+	// with a text query, `v1-models-base-models-empty` without), `followed` from a caller with no user answered as the signed-out search (else
+	// `v1-models-followed`), and `fromPlatform` computed with getModelsRaw's trainingStatus clause (else
+	// `v1-models-fromPlatform`). They read nothing a list request does not already read.
+	ServeBaseModelsEmpty, ServeFollowedSignedOut, ServeFromPlatform bool
 	// ServeIDsNumber is FEED_GO_V1_MODELS_SERVE_IDS_NUMBER and ServeQueryEncoding
 	// FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING (default off each): an `ids` part Number() reads as an
 	// int4 integer in another spelling, and a `%` not followed by two hex digits, read as the app reads
@@ -377,10 +424,15 @@ type V1Models struct {
 // LoadV1Models reads the V1Models settings from the environment.
 func LoadV1Models() V1Models {
 	c := V1Models{
-		BaseURL:     os.Getenv("NEXTAUTH_URL"),
-		Serve:       boolEnv("FEED_GO_SERVE_V1_MODELS", false),
-		ServeImages: boolEnv("FEED_GO_SERVE_V1_IMAGES", false),
-		FallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_FALLBACK_URL")),
+		BaseURL: os.Getenv("NEXTAUTH_URL"),
+		Serve:   boolEnv("FEED_GO_SERVE_V1_MODELS", false),
+		// `GET /api/v1/model-versions/{id}`: its own switch, under its own clock prefix.
+		ServeModelVersions:           boolEnv("FEED_GO_SERVE_V1_MODEL_VERSIONS", false),
+		ModelVersionsServeCredential: boolEnv("FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL", false),
+		ModelVersionsAnswerMethod:    boolEnv("FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD", false),
+		ModelVersionsParityKeys:      boolEnv("FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS", false),
+		ServeImages:                  boolEnv("FEED_GO_SERVE_V1_IMAGES", false),
+		FallbackURL:                  strings.TrimSpace(os.Getenv("FEED_GO_V1_FALLBACK_URL")),
 		// The images route's own upstream (never FallbackURL's).
 		ImagesFallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_IMAGES_FALLBACK_URL")),
 		BearerAuth:        boolEnv("FEED_GO_V1_BEARER_AUTH", false),
@@ -403,8 +455,10 @@ func LoadV1Models() V1Models {
 		ServeOwnList: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST", false),
 		// The favorites list sorted Recently Added (the CollectionItem join), with ServeOwnList.
 		ServeOwnListRecent: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT", false),
-		ImagesBearerAuth:   boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
-		ImagesServeBearer:  boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
+		// An own list from a credential that stands for no session: the handler's answer with no user.
+		AnswerKeyOwnListNoSession: boolEnv("FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION", false),
+		ImagesBearerAuth:          boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
+		ImagesServeBearer:         boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
 		// The images route's session cookies.
 		ImagesServeSession: boolEnv("FEED_GO_V1_IMAGES_SERVE_SESSION", false),
 		// The images route's `?token=` API keys (no Authorization header).
@@ -461,6 +515,14 @@ func LoadV1Models() V1Models {
 		ServeAvailability: boolEnv("FEED_GO_V1_MODELS_SERVE_AVAILABILITY", false),
 		ServeUser:         boolEnv("FEED_GO_V1_MODELS_SERVE_USER", false),
 		ServeTagname:      boolEnv("FEED_GO_V1_MODELS_SERVE_TAGNAME", false),
+		// The price range, the Download Available filter and the owner view of a description.
+		ServePrice:            boolEnv("FEED_GO_V1_MODELS_SERVE_PRICE", false),
+		ServeDownloadable:     boolEnv("FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE", false),
+		ServeDescriptionOwner: boolEnv("FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER", false),
+		// A lone empty baseModels, followed with no user, fromPlatform.
+		ServeBaseModelsEmpty:   boolEnv("FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY", false),
+		ServeFollowedSignedOut: boolEnv("FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT", false),
+		ServeFromPlatform:      boolEnv("FEED_GO_V1_MODELS_SERVE_FROM_PLATFORM", false),
 		// Number()-spelled ids and lenient percent-decoding on the list; the `[id]` segment's schema.
 		ServeIDsNumber:     boolEnv("FEED_GO_V1_MODELS_SERVE_IDS_NUMBER", false),
 		ServeQueryEncoding: boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", false),
@@ -529,6 +591,15 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.BearerAuth && !bearerAuth {
 		return errors.New("FEED_GO_V1_BEARER_AUTH is on without FEED_GO_BEARER_AUTH: GET /api/v1/models/{id} reads API keys with the key resolver that switch turns on")
+	}
+	if c.ModelVersionsServeCredential && !bearerAuth {
+		return errors.New("FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL is on without FEED_GO_BEARER_AUTH: GET /api/v1/model-versions/{id} reads API keys and sessions with the resolver that switch turns on")
+	}
+	if c.ModelVersionsServeCredential && !c.ServeModelVersions {
+		return errors.New("FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL is on without FEED_GO_SERVE_V1_MODEL_VERSIONS: the route computes nothing, so it would answer no credential")
+	}
+	if c.ModelVersionsAnswerMethod && !c.ServeModelVersions {
+		return errors.New("FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD is on without FEED_GO_SERVE_V1_MODEL_VERSIONS: the route answers nothing, so it would answer no method")
 	}
 	if c.ServeCredential && !bearerAuth {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_CREDENTIAL is on without FEED_GO_BEARER_AUTH: GET /api/v1/models reads API keys with the key resolver that switch turns on")
@@ -624,6 +695,16 @@ func (c V1Models) ValidateOrigin() error {
 		if !v.set {
 			return errors.New("FEED_GO_V1_MODELS_SERVE_ORIGIN is on without " + v.name + ": GET /api/v1/models/{id} decides an Origin with the app's own value, so set it as the app has it (\"\" for none)")
 		}
+	}
+	return nil
+}
+
+// ValidateModelVersionsParityKeys refuses FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS without a key to sign the
+// replays (secret: Config.ParityReplaySecret): unsigned, the Node app would bookkeep every replayed key a
+// second time.
+func (c V1Models) ValidateModelVersionsParityKeys(secret string) error {
+	if c.ModelVersionsParityKeys && strings.TrimSpace(secret) == "" {
+		return errors.New("FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS is on without AUTH_INTERNAL_TOKEN or FEED_GO_PARITY_REPLAY_SECRET: a key replay to the Node app must be signed")
 	}
 	return nil
 }

@@ -16,8 +16,8 @@ import (
 // order, the int4 columns widened to int64, NULL kept as nil, the timestamp kept as a time. An image
 // with no row is absent. The expected records are written out by hand from caches.ts' lookupFn
 // (`const { imageId, ...tagData } = tag; acc[imageId].tags.push(tagData)`), not from the code.
-// (An invariant guard: this held before the row scan stopped building a map per row, and must hold
-// after.)
+// (An invariant guard: this held before the row scan stopped building a map per row, and before the
+// rows were scanned typed, and must hold after.)
 func TestLookupImageTagsRecords(t *testing.T) {
 	upvote := time.Date(2026, 12, 1, 9, 15, 0, 0, time.UTC)
 	rows := testkit.NewRows(imageTagRowCols,
@@ -46,8 +46,15 @@ func TestLookupImageTagsRecords(t *testing.T) {
 			tag(777, "castle", "UserGenerated", 3.25, 300, 0, 4, false, true, true, nil, "User"),
 		}),
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("records\n got %#v\nwant %#v", got, want)
+	// The records as the cache holds them: their packed bytes (a record's tags are a typed list,
+	// imageTagRows, that packs as the generic list).
+	if len(got) != len(want) {
+		t.Fatalf("records for %d images, want %d", len(got), len(want))
+	}
+	for id, w := range want {
+		if g, ok := got[id]; !ok || !reflect.DeepEqual(jspack.Pack(g), jspack.Pack(w)) {
+			t.Fatalf("image %d record\n got %#v\nwant %#v", id, got[id], w)
+		}
 	}
 }
 

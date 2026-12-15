@@ -103,6 +103,8 @@ import { ModelURN, URNExplanation } from '~/components/Model/ModelURN/ModelURN';
 import { DownloadVariantDropdown } from '~/components/Model/ModelVersions/DownloadVariantDropdown';
 import { ModelModerationCard } from '~/components/Model/ModelVersions/ModelModerationCard';
 import { ModelTensorMetadata } from '~/components/Model/ModelVersions/ModelTensorMetadata';
+import { useCommunityQuants } from '~/components/QuantStudio/CommunityQuants';
+import { useQuantizable } from '~/components/QuantStudio/QuantizeEntryRow';
 import { LoadedCornerBadge } from '~/components/ResourceLoad/ResourceResidency';
 import { ModelVersionReview } from '~/components/Model/ModelVersions/ModelVersionReview';
 import { RequiredComponentsSection } from '~/components/Model/ModelVersions/RequiredComponentsSection';
@@ -151,18 +153,22 @@ import { useIsMobile } from '~/hooks/useIsMobile';
 import useIsClient from '~/hooks/useIsClient';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
+  baseModelLicenses,
   CAROUSEL_LIMIT,
   constants,
   getEffectiveCommercialUse,
   getDisplayedBaseModelLicense,
-  getEffectiveDifferentLicense,
   hasAdditionalLicensePermissions,
   isNonCommercialBaseModel,
   NOT_COMMERCIALLY_AVAILABLE_LABEL,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
-import { getBaseModelGroup, isMatureRestricted } from '~/shared/constants/basemodel.constants';
+import {
+  type BaseModel,
+  getBaseModelGroup,
+  isMatureRestricted,
+} from '~/shared/constants/basemodel.constants';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { getEcosystemSeoPageForKey } from '~/shared/constants/ecosystem-seo.constants';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -333,6 +339,15 @@ function ModelVersionDetailsContent({
     ];
   }, [groupedFiles]);
   const tensorMetadataEnabled = detailAccordions.includes('tensor-metadata');
+  const quantizable = useQuantizable({
+    files: modelFilesVisible,
+    modelType: model.type,
+    canDownload,
+  });
+  const communityQuants = useCommunityQuants(
+    version.id,
+    !!isDownloadable && !!features.quantStudio && canDownload
+  );
 
   // Shared active-file selection: the download variant picker drives it, and the
   // Tensors panel and the details rows below follow it (instead of each having
@@ -595,6 +610,7 @@ function ModelVersionDetailsContent({
   const deleted = !!model.deletedAt && model.status === ModelStatus.Deleted;
   const showEditButton = isOwnerOrMod && !deleted && !showRequestReview;
   const license = getDisplayedBaseModelLicense(version.baseModel);
+  const baseLicense = baseModelLicenses[version.baseModel as BaseModel];
   // Link the base model to its ecosystem SEO landing page when one is live (SEO internal linking).
   const ecosystemSeoPage = getEcosystemSeoPageForKey(getBaseModelGroup(version.baseModel));
   // Base model can restrict mature content (e.g. Ideogram) and/or commercial use.
@@ -661,6 +677,9 @@ function ModelVersionDetailsContent({
           isLoadingAccess={isLoadingAccess}
           archived={archived}
           notCommerciallyLocked={notCommerciallyLocked}
+          canQuantize={quantizable}
+          communityQuants={communityQuants.quants}
+          onRemoveQuant={isOwnerOrMod ? communityQuants.remove : undefined}
           onPurchase={() => onPurchase('download')}
         />
       </Card.Section>
@@ -2013,17 +2032,12 @@ function ModelVersionDetailsContent({
                   ...model,
                   // Permissions are derived per displayed version from its base model:
                   // non-commercial base models (e.g. Ideogram) force commercial use off,
-                  // mature-restricted base models force SFW-only generation, and
-                  // same-license base models (e.g. LTXV 2.5) force merges to match.
+                  // and mature-restricted base models force SFW-only generation.
                   allowCommercialUse: getEffectiveCommercialUse(
                     model.allowCommercialUse,
                     version.baseModel
                   ),
                   sfwOnly: model.sfwOnly || baseModelRestrictsMature,
-                  allowDifferentLicense: getEffectiveDifferentLicense(
-                    model.allowDifferentLicense,
-                    version.baseModel
-                  ),
                 }}
                 ml="auto"
               />
@@ -2032,6 +2046,11 @@ function ModelVersionDetailsContent({
           {license?.notice && (
             <Text size="xs" c="dimmed">
               {license.notice}
+            </Text>
+          )}
+          {baseLicense?.requiresSameLicense && (
+            <Text size="xs" c="dimmed">
+              {`The base model's license (${baseLicense.name}) still applies to merges.`}
             </Text>
           )}
           {license?.usageTerms && <LicenseUsageTerms parts={license.usageTerms} />}

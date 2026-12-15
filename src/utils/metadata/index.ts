@@ -2,7 +2,6 @@ import type { Generator } from '@civitai/generation-metadata';
 /* eslint-disable no-restricted-imports -- this adapter IS the sanctioned wrapper */
 import {
   applyPlugins,
-  comfyUiParser,
   createParserContext,
   defaultParsers,
   encodeMetadata as encodePackageMetadata,
@@ -32,56 +31,6 @@ import { readVideoMetadata } from '~/utils/metadata/video-metadata';
 
 const PLUGINS = [civitai()];
 
-const LORA_TYPES = new Set(['lora', 'lycoris', 'locon', 'dora']);
-const loraKey = (name: string) =>
-  name
-    .split(/[\\/]/)
-    .pop()!
-    .replace(/\.(safetensors|ckpt|pt|bin)$/i, '')
-    .toLowerCase();
-
-/**
- * An image-saver PNG carries A1111 `parameters` beside its ComfyUI graph, and the A1111 parser
- * wins: it builds LoRA resources from `Lora hashes`, which hold no weight, and keeps the graph only
- * as the `comfy` blob. The strengths are on the graph's loader nodes, so a LoRA the text left
- * unweighted takes its weight from the graph LoRA with the same file name. Without it,
- * get_image_resources stores every such LoRA at strength 100.
- */
-function withComfyLoraWeights<T extends { resources?: unknown; comfy?: unknown }>(
-  raw: T,
-  tags: Record<string, unknown>
-): T {
-  const resources = raw.resources as
-    | { type?: string; name?: string; weight?: number }[]
-    | undefined;
-  if (!raw.comfy || !Array.isArray(resources)) return raw;
-  if (!resources.some((r) => r.weight == null && r.name && LORA_TYPES.has(r.type ?? '')))
-    return raw;
-
-  let graphLoras: { name: string; strength?: number }[];
-  try {
-    const ctx = createParserContext(applyPlugins(PLUGINS, defaultParsers).context);
-    const state = comfyUiParser.detect(tags, ctx);
-    if (!state) return raw;
-    graphLoras = (comfyUiParser.parse(state, ctx).additionalResources ?? []) as typeof graphLoras;
-  } catch {
-    return raw;
-  }
-  const strengths = new Map<string, number>();
-  for (const lora of graphLoras)
-    if (lora.strength != null) strengths.set(loraKey(lora.name), lora.strength);
-  if (!strengths.size) return raw;
-
-  return {
-    ...raw,
-    resources: resources.map((r) => {
-      if (r.weight != null || !r.name || !LORA_TYPES.has(r.type ?? '')) return r;
-      const weight = strengths.get(loraKey(r.name));
-      return weight == null ? r : { ...r, weight };
-    }),
-  };
-}
-
 export const legacyTypeToGenerator = {
   automatic: 'automatic1111',
   swarmui: 'swarmui',
@@ -99,8 +48,7 @@ type LegacyParserType = keyof typeof legacyTypeToGenerator;
  * that store meta depend on getMetadata's stripping, not parse's fidelity.
  */
 export async function ExifParser(file: File | Blob | Uint8Array | string) {
-  const read = await readCivitaiMetadata(file);
-  const md = { ...read, raw: withComfyLoraWeights(read.raw, read.exif) };
+  const md = await readCivitaiMetadata(file);
 
   function parse() {
     return Object.keys(md.raw).length > 0 ? (md.raw as ImageMetaProps) : undefined;
@@ -147,7 +95,7 @@ function parseMetadataFromTags(tags: Record<string, unknown>) {
       }
       if (!state) continue;
       const result = generationMetadataSchema.safeParse(parser.parse(state, ctx));
-      return result.success ? withComfyLoraWeights(result.data, tags) : undefined;
+      return result.success ? result.data : undefined;
     }
   } catch {
     return undefined;

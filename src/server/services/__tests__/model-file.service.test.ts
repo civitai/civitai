@@ -26,6 +26,8 @@ vi.mock('~/server/utils/cache-helpers', () => ({
   createCachedObject: () => ({ bust: vi.fn(), fetch: mockCacheFetch, lookupFn: undefined }),
   // resourceDataCache, reached through updateFile's cache bust; not exercised here.
   createCachedArray: () => ({ bust: vi.fn(), fetch: vi.fn() }),
+  // The weights-locked version set: always a miss, so it is read from the db mock.
+  fetchThroughCache: (_key: string, read: () => Promise<unknown>) => read(),
 }));
 vi.mock('~/server/cloudflare/client', () => ({ purgeCache: vi.fn() }));
 const { mockVersionHasStudioDataset } = vi.hoisted(() => ({
@@ -146,6 +148,21 @@ describe('findOfficialFileByHash', () => {
       });
       expect(await findOfficialFileByHash({ sha256: 'abcdef' })).toBeNull();
     }
+  });
+
+  it("never matches a weights-locked version's file", async () => {
+    // The locked-version set is read with raw SQL on whichever client the lag check picks.
+    mockDbRead.$queryRaw.mockResolvedValue([{ id: 45 }]);
+    mockDbWrite.$queryRaw.mockResolvedValue([{ id: 45 }]);
+    mockDbRead.modelFile.findFirst.mockResolvedValue(officialVaeRow);
+
+    await findOfficialFileByHash({ sha256: 'abcdef' });
+
+    const arg = mockDbRead.modelFile.findFirst.mock.calls[0][0];
+    expect(arg.where.modelVersion).toEqual({
+      id: { notIn: [45] },
+      model: { userId: OFFICIAL },
+    });
   });
 
   it('returns null when no official file has the hash', async () => {

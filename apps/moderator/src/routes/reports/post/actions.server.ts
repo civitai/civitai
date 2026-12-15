@@ -1,3 +1,4 @@
+import { clientAddress } from '$lib/server/request-meta';
 import { fail, type RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
 import { canAccess } from '$lib/server/access';
@@ -70,7 +71,7 @@ const textAction =
       id: input.id,
       status: TEXT_ACTION_RULING[action],
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
     });
     const done =
       action === 'restore' && result.stillRefused
@@ -114,7 +115,7 @@ export const postQueueActions = {
         id,
         status: ReportStatus.Actioned,
         userId: locals.user.id,
-        ip: getClientAddress(),
+        ip: clientAddress(getClientAddress),
       });
       if (result.ok && result.changed) actioned += 1;
       else skipped += 1;

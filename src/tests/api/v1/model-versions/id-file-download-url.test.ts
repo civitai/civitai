@@ -1,4 +1,3 @@
-import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
 import { assertDownloadUrlsResolve } from '~/tests/api/v1/download-url-seam.helper';
@@ -459,7 +458,7 @@ describe('GET /api/v1/model-versions/by-hash/[hash] — same shaper, same pin', 
     it.each([
       ['with no complete civitai.com face', { nsfwLevel: 28, meta: null }],
       ['whose civitai.com face was removed', { nsfwLevel: 29, meta: { comFaceRemoved: true } }],
-    ])('names a mature model %s neutrally in a restricted region', async (_, face) => {
+    ])('names a mature model %s by its own title in a restricted region', async (_, face) => {
       mockModelFindMany.mockResolvedValue([
         { id: 77, name: 'Model 77', type: 'Checkpoint', nsfw: true, sfwName: 'Com title', ...face },
       ]);
@@ -471,11 +470,8 @@ describe('GET /api/v1/model-versions/by-hash/[hash] — same shaper, same pin', 
       region.restricted = true;
       const res = await invokeByHash();
 
-      expect(res.body.model.name).toBe(NEUTRAL_MODEL_NAME);
-      expect(res.body.trainedWords).toEqual([]);
+      expect(res.body.model.name).toBe('Model 77');
       expect(res.body.files.length).toBeGreaterThan(0);
-      for (const file of res.body.files) expect(file.name).toMatch(/^Checkpoint( |\.)/);
-      expect(JSON.stringify(res.body.files)).not.toContain('Model 77');
     });
 
     it('shows everyone else the stored listing, also kept out of the shared cache', async () => {

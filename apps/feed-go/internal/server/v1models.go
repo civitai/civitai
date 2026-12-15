@@ -317,7 +317,9 @@ func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (conte
 		}
 		return ctx, apiKey, fallback.New("v1-models-unconfigured")
 	}
-	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredentialWith(ctx, r, auth.DetailOptions{InnerSpace: s.V1ModelsIDServeBearerSpace})); err != nil {
+	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredentialWith(ctx, r, auth.DetailOptions{
+		InnerSpace: s.V1ModelsIDServeBearerSpace, Latin1: s.V1ModelsIDServeBearerLatin1, OAuthKey: s.V1ModelsIDServeOAuthKey,
+	})); err != nil {
 		return ctx, apiKey, err
 	}
 	return context.WithValue(ctx, credentialDecidedKey{}, true), apiKey, nil
@@ -538,6 +540,9 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 	if own && key.ScopedRead {
 		return s.scopedOwnList(ctx, r, key)
 	}
+	if own && s.V1ModelsAnswerKeyOwnListNoSession && noSessionKeyClass(key.Class) {
+		return s.noSessionOwnList(ctx, r)
+	}
 	if own {
 		return ctx, fallback.New("v1-models-key-own-list")
 	}
@@ -607,7 +612,7 @@ var ownListStoreReasons = []string{
 	"v1-models-membership-miss", "v1-models-membership-read-failed", "v1-models-filename",
 	"v1-models-training-data", "v1-models-training-data-drift", "v1-models-training-data-unread",
 	"v1-models-held-level-unset", "v1-models-lag-flag-failed", "v1-models-gallery-unconfigured",
-	"v1-models-invalid-utf8",
+	"v1-models-invalid-utf8", "v1-models-description-owner",
 	"blocked-tags-miss", "blocked-tags-read-failed", "blocked-tags-stale", "blocked-tags-unconfigured",
 	"gallery-settings-miss", "gallery-settings-miss-failed", "gallery-settings-read-failed", "gallery-settings-stale",
 	"statement-timeout", "bulkhead",
@@ -745,6 +750,39 @@ func (s *Server) scopedOwnList(ctx context.Context, r *http.Request, key auth.Li
 	// The route's `ownerView`: a scoped key is no full user credential (isSessionOrFullUserKey).
 	viewer.NoOwnerView = true
 	return withScopedOwnList(withOwnList(withListViewer(ctx, viewer), true)), nil
+}
+
+// noSessionKeyClass reports whether a list credential of class, decided here with no user
+// (v1ListCredential's signed-out path), stands for no session in Node too: getApiAuthSession gives the
+// handler no user for a key with no ApiKey row (ListKeyMiss, decided signed out with
+// FEED_GO_V1_ANSWER_UNKNOWN_KEY), a full-scope key whose user stands for no session (ListKeyFullNoSession:
+// banned, memorialized, the moderation account) and a token answered without a lookup (ListKeyOther,
+// FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER). A scoped key and an OAuth client's key (ListKeyUncacheable)
+// stand for a user, whose scope decides the 401: not decided here.
+func noSessionKeyClass(class string) bool {
+	switch class {
+	case auth.ListKeyMiss, auth.ListKeyFullNoSession, auth.ListKeyOther:
+		return true
+	}
+	return false
+}
+
+// noSessionOwnList decides a list request naming an own list whose credential stands for no session
+// (V1ModelsAnswerKeyOwnListNoSession, noSessionKeyClass) as the handler does with no user
+// (src/pages/api/v1/models/index.ts:74-80): `favorites` or `hidden` named, whatever its value, is the
+// authedOnlyOptions 401 (`v1-models-own-list-key-no-session`); `followed` alone is no authedOnlyOption,
+// so the signed-out search (no own-list mark: the port reads `followed` only with
+// FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT, else `v1-models-followed`). A value the schema rejects is
+// not decided here (`v1-models-own-list-input`), as on the scoped path.
+func (s *Server) noSessionOwnList(ctx context.Context, r *http.Request) (context.Context, error) {
+	authed, _, err := s.ownListQuery(r)
+	if err != nil {
+		return ctx, err
+	}
+	if authed {
+		return ctx, ownListUnauthorized("v1-models-own-list-key-no-session")
+	}
+	return context.WithValue(ctx, listSignedOutKey{}, true), nil
 }
 
 // ownListUnauthorized is the handler's authedOnlyOptions 401 to a key, under its own reason.

@@ -89,7 +89,9 @@ const givenVersion = ({
   // so the cases below reach them.
   dbMock.dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray) =>
     Promise.resolve(
-      strings.join('').includes("'format'") ? [{ fmt: 'SafeTensor', modelId: 1 }] : versionRow
+      strings.join('').includes("'format'")
+        ? [{ fmt: 'SafeTensor', modelId: 1, modelType: 'Checkpoint' }]
+        : versionRow
     )) as never);
   dbMock.dbWrite.modelFile.count.mockResolvedValue(1);
 };

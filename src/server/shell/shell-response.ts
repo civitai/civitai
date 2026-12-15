@@ -6,6 +6,7 @@ import type { ShellRouteName } from '~/server/shell/shell-mode';
 import { shellRouteByName } from '~/server/shell/shell-mode';
 import { SHELL_EDGE_HEADERS, SHELL_RENDER_HEADER } from '~/shared/constants/shell.constants';
 import { appendSetCookie } from '~/server/utils/set-cookie';
+import { hasCanonicalShellPath, isCanonicalShellPath } from '~/server/shell/shell-canonical';
 
 /**
  * What a static shell response carries, and the route cookie that opts a viewer into it.
@@ -51,6 +52,19 @@ export function applyShellPrivateHeaders(res: ServerResponse) {
 }
 
 /**
+ * Whether a shell of `route` served at `url` may be stored at the edge: only on a route with a
+ * canonical path, and only when served AT that canonical path, whose URL carries the colour scheme
+ * (`colorSchemeParam`, checked by `shellRefusal`). At the page URL the key could not tell the
+ * schemes apart.
+ */
+export function shellEdgeCacheable(route: ShellRouteName, url: string | undefined) {
+  return hasCanonicalShellPath(route) && isCanonicalShellPath(route, url);
+}
+
+/** The edge-cache directive on a bounce: never stored, whatever an edge rule for the path says. */
+export const SHELL_BOUNCE_CDN_CACHE_CONTROL = 'no-store';
+
+/**
  * Only once the shell HAS rendered (`_document.getInitialProps`, which Next reaches after the page
  * rendered). Set earlier, they would survive a render that throws: Next renders `/_error` on the
  * same response and resets AT MOST `Cache-Control` — `renderErrorImpl` in `base-server.js` does so
@@ -58,15 +72,19 @@ export function applyShellPrivateHeaders(res: ServerResponse) {
  * so even that header can survive — and a per-viewer error page would go out edge-cacheable. `_app`
  * also strips them on every non-shell run.
  */
-export function applyShellEdgeHeaders(res: ServerResponse, route: ShellRouteName) {
+export function applyShellEdgeHeaders(
+  res: ServerResponse,
+  route: ShellRouteName,
+  url: string | undefined
+) {
   applyShellPrivateHeaders(res);
-  res.setHeader(SHELL_CDN_CACHE_CONTROL_HEADER, SHELL_CDN_CACHE_CONTROL);
+  res.setHeader(
+    SHELL_CDN_CACHE_CONTROL_HEADER,
+    shellEdgeCacheable(route, url) ? SHELL_CDN_CACHE_CONTROL : SHELL_BOUNCE_CDN_CACHE_CONTROL
+  );
   res.setHeader('Cache-Tag', shellCacheTag(route));
   res.setHeader(SHELL_RENDER_HEADER, 'shell');
 }
-
-/** The edge-cache directive on a bounce: never stored, whatever an edge rule for the path says. */
-export const SHELL_BOUNCE_CDN_CACHE_CONTROL = 'no-store';
 
 /**
  * A bounce off a shell route's canonical path (`~/server/shell/shell-canonical`): private, no

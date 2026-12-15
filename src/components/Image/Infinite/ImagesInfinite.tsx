@@ -39,6 +39,7 @@ import {
   searchModelVersionIds,
   parsePrefer,
   parseSteerText,
+  toSearchUploadSearchInput,
   toSemanticImageSearchInput,
 } from '~/components/Image/Infinite/image-feed-search';
 import { SearchRefusalNotice } from '~/components/Search/SearchRefusalNotice';
@@ -52,8 +53,15 @@ import {
   useImageFeedSearchSort,
   useImageFeedSimilarTo,
   useSearchPeriod,
+  useSearchUploadFeed,
   useSemanticImageFeed,
 } from '~/components/Image/Infinite/useImageFeedSearch';
+import type { SearchUpload } from '~/components/Search/ImageSearchUpload/search-upload.store';
+import {
+  clearSearchUpload,
+  searchUploadErrorKind,
+} from '~/components/Search/ImageSearchUpload/search-upload.store';
+import { useSearchUpload } from '~/components/Search/ImageSearchUpload/useSearchUpload';
 import type { ImageGetInfinite } from '~/types/router';
 import { removeEmpty } from '~/utils/object-helpers';
 import { queryClient, trpc } from '~/utils/trpc';
@@ -114,9 +122,16 @@ type ImagesInfiniteProps = {
   showAds?: boolean;
   showEmptyCta?: boolean;
   emptyMessage?: string;
+  /** Shown instead of the default empty state when the feed has nothing and no search is active. */
+  emptyState?: ReactNode;
   disableStoreFilters?: boolean;
   /** Let a 16:9-or-wider image cover two columns (still needs the flag). Off unless a page asks. */
   landscapeSpan?: boolean;
+  /**
+   * The feed heads its page, so its first row loads first. See `MasonryColumnsVirtual`. Off
+   * unless a page asks; not for search results.
+   */
+  firstRowPriority?: boolean;
   hideHatTurf?: boolean;
   /** Answer a `?query=` from the semantic search (Search v3, behind `feedSearch`). */
   searchable?: boolean;
@@ -142,8 +157,30 @@ function SearchableImagesFeed(props: ImagesInfiniteProps) {
   // A ?query= can arrive by link or redirect, past the search bar's own checks.
   const { refusal } = useSearchRefusal(query, 'images_semantic', 'semantic');
   // A feed with its own filters (a profile tab) keeps its period: the saved one is the images feed's.
-  const period = useSearchPeriod(!props.disableStoreFilters && (!!query || !!similarTo));
-  return <ImagesFeed {...props} feedSearch={{ query, similarTo, sort, refusal, period }} />;
+  const upload = useFeedSearchUpload(query, similarTo);
+  const period = useSearchPeriod(
+    !props.disableStoreFilters && (!!query || !!similarTo || !!upload)
+  );
+  return <ImagesFeed {...props} feedSearch={{ query, similarTo, sort, refusal, period, upload }} />;
+}
+
+/**
+ * The image dropped on the search bar, on the `/images` page only: the profile, collection and
+ * model feeds that share this component ignore it. A new query or "more like this" clears it.
+ */
+function useFeedSearchUpload(query: string | undefined, similarTo: number | undefined) {
+  const { pathname } = useRouter();
+  const features = useFeatureFlags();
+  const upload = useSearchUpload();
+  const search = query || similarTo ? `${query ?? ''}|${similarTo ?? ''}` : undefined;
+  // Starts empty, so a feed that opens on a search (a query submitted from another page) clears it too.
+  const lastSearch = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    // Only a change TO a search: the drop itself navigates away from one.
+    if (search && search !== lastSearch.current) clearSearchUpload();
+    lastSearch.current = search;
+  }, [search]);
+  return pathname === '/images' && features.imageSearchUpload ? upload ?? undefined : undefined;
 }
 
 type FeedSearch = {
@@ -154,6 +191,8 @@ type FeedSearch = {
   refusal?: SearchRefusal;
   /** The saved feed period while `useSearchPeriod` is still writing it. */
   period?: MetricTimeframe;
+  /** The image dropped to search with: in place of a query or `similarTo` while set. */
+  upload?: SearchUpload;
 };
 
 function ImagesFeed({
@@ -167,8 +206,10 @@ function ImagesFeed({
   showAds,
   showEmptyCta,
   emptyMessage,
+  emptyState,
   disableStoreFilters = false,
   landscapeSpan,
+  firstRowPriority,
   searchable: _searchable,
   feedSearch,
   ...imageProviderProps
@@ -191,9 +232,10 @@ function ImagesFeed({
         }),
     withTags,
   });
-  const refusal = rawSearchQuery ? feedSearch?.refusal : undefined;
-  const searchQuery = rawSearchQuery && !refusal ? feedSearch?.query : undefined;
-  const similarTo = rawSearchQuery ? undefined : feedSearch?.similarTo;
+  const upload = feedSearch?.upload;
+  const refusal = rawSearchQuery && !upload ? feedSearch?.refusal : undefined;
+  const searchQuery = rawSearchQuery && !refusal && !upload ? feedSearch?.query : undefined;
+  const similarTo = rawSearchQuery || upload ? undefined : feedSearch?.similarTo;
   // Stabilize identity so effects/query keys only fire on real content change.
   const filtersRef = useRef(computedFilters);
   if (!isEqual(filtersRef.current, computedFilters)) filtersRef.current = computedFilters;
@@ -261,13 +303,40 @@ function ImagesFeed({
   const search = useSemanticImageFeed(searchInput, {
     videos: filterType === 'videos' && !!features.semanticVideoSearch,
   });
-  useScrollToTopOnChange(searchInput && JSON.stringify(searchInput));
+  const uploadReady = upload?.step === 'ready' ? upload : undefined;
+  const uploadInput = useMemo(
+    () =>
+      uploadReady &&
+      toSearchUploadSearchInput(uploadReady, { filters, browsingLevel, modelVersionIds }),
+    [uploadReady, filters, browsingLevel, modelVersionIds]
+  );
+  const uploadSearch = useSearchUploadFeed(uploadInput);
+  // Uploading or being checked: the feed waits for it rather than showing the plain feed.
+  const uploadPending = upload?.step === 'uploading' || upload?.step === 'checking';
+  const uploadErrorKind =
+    upload?.step === 'error'
+      ? upload.error
+      : uploadInput && uploadSearch.isError
+      ? searchUploadErrorKind(uploadSearch.error)
+      : uploadInput && uploadSearch.serverRefusal
+      ? 'refused'
+      : undefined;
+  // Only a refused search page carries a reason; a refused scan never reaches the search.
+  const uploadRefusal =
+    upload?.step === 'ready' && uploadErrorKind === 'refused' && !uploadSearch.isError
+      ? uploadSearch.uploadRefusal
+      : undefined;
+  useScrollToTopOnChange(
+    (searchInput && JSON.stringify(searchInput)) || (uploadInput && JSON.stringify(uploadInput))
+  );
   // A search that fails falls back to the plain feed with a banner, never an empty page.
   const searchFailed = !!searchInput && search.isError;
   // "More like this" from an image it can't search answers NOT_FOUND: say so, rather than outage.
   const similarUnavailable =
     searchFailed && !!searchInput?.imageId && search.error?.data?.code === 'NOT_FOUND';
-  const searching = !!searchInput && !searchFailed;
+  // An upload that failed falls back to the plain feed too, its message under the chip.
+  const searchingUpload = !!upload && !uploadErrorKind;
+  const searching = (!!searchInput && !searchFailed) || searchingUpload;
   const feed = useQueryImages(
     { ...filters, browsingLevel, include: ['cosmetics'] },
     { keepPreviousData: true, enabled: !searching && !refusal }
@@ -284,8 +353,9 @@ function ImagesFeed({
     setRefusedHot(refusedHot);
     return () => setRefusedHot(false);
   }, [refusedHot]);
-  const { images, fetchNextPage, refetch, hasNextPage, isRefetching, isFetching, isError } =
-    searching ? search : feed;
+  const source = searchingUpload ? uploadSearch : searching ? search : feed;
+  const { images, fetchNextPage, refetch, hasNextPage, isRefetching, isError } = source;
+  const isFetching = source.isFetching || (searchingUpload && uploadPending);
 
   //#region [abort orphaned in-flight feed requests on filter change]
   // When filters change, the previous useInfiniteQuery observer
@@ -428,6 +498,7 @@ function ImagesFeed({
         customCard: !!MasonryItem,
       })}
       hasMore={hasNextPage && !isRetrying}
+      firstRowPriority={firstRowPriority && !searchQuery && !similarTo && !upload}
       // A single column's songs are sized at its drawn width, which the masonry does not track.
       singleColumnRelayoutKey={
         feedWidth > 0 && images.some(isSongCard) ? Math.round(feedWidth) : undefined
@@ -437,6 +508,17 @@ function ImagesFeed({
 
   return (
     <>
+      {upload && (
+        <ImageFeedSearchSummary
+          query=""
+          upload={upload}
+          uploadError={uploadErrorKind}
+          uploadRefusal={uploadRefusal}
+          filters={filters}
+          failed={false}
+          onRetry={() => uploadSearch.refetch()}
+        />
+      )}
       {searchInput && (
         <ImageFeedSearchSummary
           query={searchInput.query ?? ''}
@@ -517,6 +599,8 @@ function ImagesFeed({
           )}
           {!hasNextPage && !isRetrying && showEof && !searching && <EndOfFeed />}
         </div>
+      ) : emptyState && !searching ? (
+        emptyState
       ) : (
         <NoContent
           py="lg"

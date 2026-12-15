@@ -287,8 +287,10 @@ field `scope` — including `[]`, the bare-key opt-out — wins; mounted childre
 keep their own fn). The layout, mirroring v1's groups: every family graph and
 branch member carries `defineGraph({ scope: familyScope })` (ecosystem group id, else key —
 wan versions and klein variants share buckets); `SEED`, `controlNetsDef` and
-`controlVideoDef` opt out to bare keys (v1 stores them globally); images/video wrap their def fns
-in `workflowScoped` (per-workflow buckets); the hubs scope `ecosystem` per
+`controlVideoDef` opt out to bare keys (v1 stores them globally); the shared image/video text block is
+one record under `rootScope('text')` (`prompt@text`), not the bare key, because a scoped key with nothing
+stored falls back to the bare key and a write deletes it; images/video wrap their def fns
+in `workflowScoped` (per-workflow buckets), as do the shared audio fields in `audio/audio-fields.ts` (prompt, lyrics, `speechText`, `musicMode`); the hubs scope `ecosystem` per
 output type, `enhancedCompatibility`
 per family bucket; and the turbo-variant families (zimage/boogu/krea2/anima/ernie/lens/mage-flow — all seven ported
 entries of v1's TURBO_VARIANT_ECOSYSTEMS) refine
@@ -467,14 +469,14 @@ per-ecosystem handlers into `src/server/services/orchestrator/form-graph/`.
 | video: mochi | locked model, promptOnly; NO live workflows — excluded from the parity matrix like legacy WanVideo/SD2 |
 | video: sora2 | AR options per resolution (txt2vid only), usePro, durations 4/8 |
 | video: hunyuan (HyV1) | cfg/steps presets, familyResources, 480p AR set |
-| video: flux3-video (v3.0 / v3.0-max) | First/Last frame slots on img2vid; Max (3420850) adds the standalone `img2vid:keyframes` workflow (no `variantOf`) — an `imageEntryListDef` list of keyframes (`FLUX3_KEYFRAMES_LIMIT`, `Flux3KeyframeEntry`) rendered by `Flux3KeyframesInput`; v1's draft→resolution forward dep is dead, resolution unconditional (probed) |
+| video: flux3-video (v3.0 / v3.0-max / v3.1) | First/Last frame slots on img2vid; Max (3420850) adds the standalone `img2vid:keyframes` workflow (no `variantOf`) — an `imageEntryListDef` list of keyframes (`FLUX3_KEYFRAMES_LIMIT`, `Flux3KeyframeEntry`) rendered by `Flux3KeyframesInput`; v1's draft→resolution forward dep is dead, resolution unconditional (probed). v3.1 (3512978): first frame only on img2vid, `img2vid:ref2vid` with up to 8 images, 720p–2160p, `turbo` (sent as `fast`). `flux3VideoVersionsFor` gives each workflow its own version list (keyframes: Max; ref2vid: v3.1; first-last: v3.0 and Max), so the locked picker swaps any other version to that workflow's default (to v3.0 when that default is gated; the handler refuses the pair) |
 | video: minimax (MiniMaxH3, api/comfy/max/heygen) | tagged branch on version: comfy carries loras/seed/turbo-shaped steps; api carries `mode` (standard/highspeed/lite) plus a resolution scoped per mode (standard 768p/2K default 2K, highspeed 768p, lite 480p/768p) — the orchestrator rejects other model/resolution pairs; max (FAL, Max/Max Turbo) and heygen carry seed + resolution (heygen includes 2K); ref2vid takes up to 9 refs (`variantOf`, NOT a prefix match — bit us). `controlVideo` (H3 Fun ControlNet Union) is comfy + txt2vid only — the control operation REPLACES imageToVideo, so there is no frame/reference slot to share it with; its five preprocessor keys are the `preprocessVideo` set, not the image ControlNet set |
 | video: happy-horse (v1.0/v1.1) | AR family keyed `resolution|version` (v1.1 widens the set); vid2vid:edit carries video + refs + audioSetting |
 | video: veo3 (fast/standard) | workflowVersions inert (same list both workflows); ref2vid pins duration to 8s at the boundary; version enum defaults '3.1' (3.0 endpoints retired) |
 | video: vidu (Q1/Q3) | image-driven workflows emit NO aspectRatio (v1 hides the node; handler derives from source — probed); Q3 ref2vid rewrites to img2vid in `reconcile.ts`; Q3 resolution-scaled AR dims |
 | video: kling (legacy/v3/v4) | ref2vid FORCES a legacy model→v3 (`correct` on model — probed, workflow wins), v4 kept; vid2vid:edit is v4-only via `excludeModelVersionIds`; legacy full text block (negative IS a snippet target), v3/v4 promptAlwaysRequired + no negative; legacy duration is a STRING enum; multiShot/elements not built for v3 or v4. Video hub COMPLETE |
-| audio: ace (5 versions, simple/custom modes) | untagged mode branch on the `aceAudioMode` FIELD (user-selected, not computed); v1's model effect stomps cfg/steps to variant defaults AT PARSE — ported as `correct` policies, the interactive reset as a `.effect` rule. No snippets (v1 merges triggerWordsGraph only) |
-| audio: minimax-music (MiniMaxMusic3) | simple/custom on `minimaxMusicMode`; custom requires BOTH musicDescription and lyrics; duration clamps (sliderDef) so a carried-over video duration can't fail invisibly |
+| audio: ace (5 versions, simple/custom modes) | untagged mode branch on the shared `musicMode` FIELD (user-selected, not computed); v1's model effect stomps cfg/steps to variant defaults AT PARSE — ported as `correct` policies, the interactive reset as a `.effect` rule. No snippets (v1 merges triggerWordsGraph only) |
+| audio: minimax-music (MiniMaxMusic3) | simple/custom on the shared `musicMode`; custom requires BOTH `prompt` (the description, from `audioPromptDef`) and lyrics; duration clamps (sliderDef) so a carried-over video duration can't fail invisibly |
 | audio: yue2 | in the audio-parity matrix and the handler differential |
 | audio: sonilo (music / soundEffect) | ported with the change that introduced it; `soniloOperation` enum picks the duration range per operation (music 5-360s, sound effect 0.5-180s), locked model; step `$type` is `soniloAudioGen`; in the audio-parity matrix and the handler differential |
 | audio hub | ecosystem scoped 'audio', default Ace; no quantity/priority/outputFormat (image/video concerns) |

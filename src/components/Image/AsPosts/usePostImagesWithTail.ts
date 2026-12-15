@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { mergePostImages } from '~/components/Image/AsPosts/lazyPostImages';
-import { POST_IMAGE_LIMIT } from '~/server/common/constants';
 import { trpc } from '~/utils/trpc';
+
+// Not POST_IMAGE_LIMIT: posts from before that upload cap hold more. 200 is `image.getInfinite`'s max.
+const POST_TAIL_LIMIT = 200;
 
 /**
  * Everything a consumer needs to fetch a gallery post's remaining images and
@@ -53,7 +55,7 @@ export function usePostImagesWithTail<T extends { id: number }>({
 } & Omit<PostTailDescriptor, 'postId' | 'imageCount'> & {
     postId?: number | null;
   }) {
-  // The tail = the WHOLE post (≤ POST_IMAGE_LIMIT), same version/browsing-level
+  // The tail = the WHOLE post, same version/browsing-level
   // filters the gallery used, so the returned set matches `imageCount`. postId
   // forces the DB path server-side (covered index, ~2ms).
   const { data, isError } = trpc.image.getInfinite.useQuery(
@@ -61,7 +63,7 @@ export function usePostImagesWithTail<T extends { id: number }>({
       ...filters,
       postId: postId ?? undefined,
       browsingLevel,
-      limit: POST_IMAGE_LIMIT,
+      limit: POST_TAIL_LIMIT,
       include: ['cosmetics', 'tagIds'],
     },
     {

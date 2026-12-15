@@ -147,15 +147,18 @@ describe('getDownloadCommandHandler names', () => {
     ['civitai.com', 'an unrestricted region', 'US'],
     ['civitai.red', 'a restricted region', 'ZZ'],
   ])(
-    'on %s, a caller in %s gets a mature model with no .com face neutrally',
+    'on %s, a caller in %s gets a mature model under its stored names',
     async (host, _, country) => {
       const named = await resource(host, country);
-      expect(named).toMatchObject({ modelVersionName: 'V1', name: 'Checkpoint.safetensors' });
-      expect(JSON.stringify(named)).not.toMatch(/red/i);
+      expect(named).toMatchObject({
+        modelName: 'Red title',
+        modelVersionName: 'Red version',
+        name: 'red_title_v1.safetensors',
+      });
     }
   );
 
-  it('control: on civitai.red, a caller in an unrestricted region gets the stored names', async () => {
+  it('on civitai.red, a caller in an unrestricted region gets the stored names too', async () => {
     expect(await resource('civitai.red', 'US')).toMatchObject({
       modelName: 'Red title',
       modelVersionName: 'Red version',

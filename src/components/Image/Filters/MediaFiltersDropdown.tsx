@@ -118,6 +118,7 @@ export function MediaFiltersDropdown({
   const showJumpTo = jumpToSort !== undefined;
   const turfPlayer = useHatTurfFeedPlayer();
   const teamColor = useTeamColor();
+  const isMusic = filterType === 'music';
   // The legacy hide* booleans fold into `excluded` so there is one gate, not two.
   const excluded = useMemo<MediaFilterKey[]>(
     () => [
@@ -126,8 +127,10 @@ export function MediaFiltersDropdown({
       ...(hideMediaTypes ? (['types'] as const) : []),
       ...(hideBaseModels ? (['baseModels'] as const) : []),
       ...(hideTools ? (['tools'] as const) : []),
+      // A song is posted without tools or techniques.
+      ...(isMusic ? (['tools', 'techniques'] as const) : []),
     ],
-    [exclude, unavailable, hideMediaTypes, hideBaseModels, hideTools]
+    [exclude, unavailable, hideMediaTypes, hideBaseModels, hideTools, isMusic]
   );
   const shows = useCallback((key: MediaFilterKey) => !excluded.includes(key), [excluded]);
   // Hat Turf's filters, on the main image feed for players only (as the server serves them).
@@ -711,6 +714,7 @@ export function MediaFiltersDropdown({
             <Divider label="Base model" className="text-sm font-bold" mb={4} />
             <BaseModelFilterSelect
               includeHidden
+              mediaType={isMusic ? MediaType.audio : undefined}
               value={mergedFilters.baseModels ?? []}
               onChange={(baseModels) => handleChange({ baseModels })}
             />

@@ -2,6 +2,10 @@ import {
   fallbackUserImageColumn,
   fallbackUserImageColumnOf,
 } from '~/server/services/profile-picture-fallback.sql';
+import {
+  buildModeratorChallengeCursor,
+  parseModeratorChallengeCursor,
+} from '~/server/services/challenge-moderator-cursor';
 import { Prisma } from '@prisma/client';
 import { ilikeContains } from '~/server/utils/ilike';
 import { countedTopLevelCommentSql } from '~/server/services/comment-count.sql';
@@ -198,11 +202,13 @@ import {
   parseJudgeScore,
 } from '~/server/games/daily-challenge/daily-challenge.utils';
 import {
+  DEFAULT_REVIEW_MODEL,
   generateArticle,
   generateResourceConcept,
   generateReview,
   generateThemeElements,
   generateWinners,
+  judgeImageUrl,
 } from '~/server/games/daily-challenge/generative-content';
 import { reviewTemplateSchema } from '~/server/games/daily-challenge/template-engine';
 import {
@@ -239,7 +245,6 @@ import {
 export { voidChallenge };
 import { sendChallengeResultsNotification } from '~/server/services/challenge-engagement.service';
 import { withRetries } from '~/utils/errorHandling';
-import { getEdgeUrl } from '~/client-utils/edge-url';
 import type { AIModel } from '~/server/services/ai/openrouter';
 import { createLogger } from '~/utils/logging';
 import { isDefined } from '~/utils/type-guards';
@@ -1306,8 +1311,13 @@ export async function getModeratorChallenges(input: GetModeratorChallengesInput)
     conditions.push(Prisma.sql`(c.title ILIKE ${searchPattern} OR c.theme ILIKE ${searchPattern})`);
   }
 
-  if (cursor) {
-    conditions.push(Prisma.sql`c.id < ${cursor}`);
+  // "startsAt:id" cursor = first row of the next page (inclusive); must match the ORDER BY below (startsAt DESC, id DESC).
+  const parsedCursor = parseModeratorChallengeCursor(cursor);
+  if (parsedCursor) {
+    const { startsAt, id } = parsedCursor;
+    conditions.push(
+      Prisma.sql`(c."startsAt" < ${startsAt} OR (c."startsAt" = ${startsAt} AND c.id <= ${id}))`
+    );
   }
 
   const whereClause =
@@ -1356,10 +1366,10 @@ export async function getModeratorChallenges(input: GetModeratorChallengesInput)
     LIMIT ${limit + 1}
   `;
 
-  let nextCursor: number | undefined;
+  let nextCursor: string | undefined;
   if (items.length > limit) {
     const nextItem = items.pop();
-    nextCursor = nextItem?.id;
+    if (nextItem) nextCursor = buildModeratorChallengeCursor(nextItem);
   }
 
   return {
@@ -4083,12 +4093,10 @@ export async function playgroundReviewImage(
   // Resolve imageId to an image URL
   const image = await dbRead.image.findUnique({
     where: { id: input.imageId },
-    select: { url: true, user: { select: { username: true } } },
+    select: { url: true, width: true, height: true, user: { select: { username: true } } },
   });
   if (!image) throw new TRPCError({ code: 'NOT_FOUND', message: 'Image not found' });
   await assertMayLoosenImages([input.imageId], { csamReview: input.csamReview });
-
-  const imageUrl = getEdgeUrl(image.url, { width: 1200, name: 'image', optimized: true });
 
   const categories = input.judgingCategories?.length
     ? (await resolveJudgingCategories(input.judgingCategories)).map((c) => ({
@@ -4102,11 +4110,12 @@ export async function playgroundReviewImage(
     theme: input.theme,
     themeElements: input.themeElements,
     creator: input.creator ?? image.user?.username ?? 'Unknown',
-    imageUrl,
+    imageUrl: judgeImageUrl(image, input.aiModel || DEFAULT_REVIEW_MODEL, { optimized: true }),
     config: judgingConfig,
     categories,
     nsfw: input.nsfw,
     model: (input.aiModel || undefined) as AIModel | undefined,
+    provider: input.provider,
   });
 
   return result;

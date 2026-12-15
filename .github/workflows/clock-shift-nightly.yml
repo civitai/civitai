@@ -1,0 +1,35 @@
+name: Unit tests +14d clock (nightly)
+
+# Runs the unit suite on `main` as if it were 14 days from now, once a night, so a test that
+# passes only because a dated constant (a launch, a cutover, an expiry) has not arrived yet fails
+# here two weeks early instead of on every branch the day it arrives. On 2026-12-09 three such
+# tests crossed their dates at once and every branch's unit shards went red (#12100).
+#
+# It dispatches lint.yml with `only: unit-clock`: the same six `unit` shards, on hosted runners (a
+# bot's dispatch), with VITEST_CLOCK_SHIFT_DAYS=14. Its `unit-clock-verdict` job posts a
+# `Unit tests +14d clock (nightly)` commit status and opens the issue on a red, closing it on the
+# next green (see that job's header). Unit shards only: no component, geometry or batch suite.
+#
+# 10:17 UTC is off the hour and between the unit batch's :41 runs (unit-batched.yml).
+on:
+  schedule:
+    - cron: '17 10 * * *'
+  # To check a fix without waiting for the night: `gh workflow run clock-shift-nightly.yml`.
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  dispatch:
+    name: Dispatch the unit suite 14 days ahead
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch lint.yml (only=unit-clock)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+        run: gh workflow run lint.yml -R "$REPO" --ref "$REF" -f only=unit-clock

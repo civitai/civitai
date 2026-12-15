@@ -108,6 +108,7 @@ export const modelFaceReader = (
     site: modelFaceSite(getRequestBoardDomainColor(request.req ?? { headers: {} })),
     showSfwFace: showsSfwFace(browsingLevel),
     browsingLevel,
+    domainCap: requestDomainBrowsingLevelCap(request) ?? null,
   };
 };
 
@@ -163,7 +164,9 @@ export const requestVerifiedCrawler = (req: Pick<NextApiRequest, 'headers'> | un
  * `domainBrowsingLevelCap` for a request. A verified search crawler counts as signed in
  * where mature content is allowed (the `Gated` paywall bypass) and as signed out elsewhere.
  */
-export function requestDomainBrowsingLevelCap(ctx: Pick<Context, 'user' | 'features' | 'req'>) {
+export function requestDomainBrowsingLevelCap(
+  ctx: Pick<Context, 'user' | 'features'> & { req: Pick<NextApiRequest, 'headers'> | undefined }
+) {
   if (hasNoHost(ctx.req)) return publicBrowsingLevelsFlag;
   const canViewNsfw = !!ctx.features.canViewNsfw;
   const isAuthorized = !!ctx.user || (requestVerifiedCrawler(ctx.req) !== null && canViewNsfw);
@@ -226,6 +229,21 @@ export function clampRequestBrowsingLevels(input: RequestBrowsingLevels, cap: nu
   input.browsingLevel = clampToDomainCap(input.browsingLevel, cap);
   if (input.preCapBrowsingLevel !== undefined)
     input.preCapBrowsingLevel = clampToDomainCap(input.preCapBrowsingLevel, cap);
+}
+
+/**
+ * `applyDomainFeature`'s effect on a request's raw input, in place: the Blocked bit dropped unless a
+ * moderator asked, then the levels held to the domain cap. It mutates the object the caller passed, and
+ * a server-side helper's query key holds that same object, so a caller that answers without the
+ * middleware must apply it to leave the same key.
+ */
+export function applyDomainBrowsingLevels(
+  input: RequestBrowsingLevels,
+  ctx: Pick<Context, 'user' | 'features'> & { req: Pick<NextApiRequest, 'headers'> | undefined }
+) {
+  stripBlockedForNonModerator(input, ctx.user?.isModerator);
+  const maxAllowed = requestDomainBrowsingLevelCap(ctx);
+  if (maxAllowed !== undefined) clampRequestBrowsingLevels(input, maxAllowed);
 }
 
 /**

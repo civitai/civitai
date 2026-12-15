@@ -15,7 +15,7 @@ import { envMock } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { FIXTURE, migration } from '~/server/services/__tests__/comment-v3-fixture';
-import type * as MirrorService from '~/server/services/feature-pages/mirror.service';
+import { featurePageConnectorCommentUrn } from '~/shared/constants/feature-pages.constants';
 
 // The Feature Pages discussion tests' shared ground: real Postgres (PGlite) as dbWrite and the
 // Kysely client, and the data.civitai.com platform faked at fetch. Each test file mocks
@@ -504,7 +504,7 @@ export async function bootFpDatabase(holder: { kysely: unknown }) {
 }
 
 /** Per test: the signer env, a fresh platform, dbWrite over PGlite, and empty feature tables. */
-export async function resetFpState(flags: { mirror: boolean }) {
+export async function resetFpState() {
   vi.stubEnv('AUTH_JWT_ISSUER', HUB);
   envMock.set({
     FEATURE_PAGES_SIGNER_URL: SIGNER,
@@ -514,7 +514,6 @@ export async function resetFpState(flags: { mirror: boolean }) {
   installFakeCacheRedis();
   vi.stubGlobal('fetch', fetchFake);
   fetchFake.mockClear();
-  flags.mirror = true;
   Object.assign(platform, {
     down: false,
     unknown: new Set([UNKNOWN]),
@@ -604,14 +603,6 @@ export const mirrorRow = async (commentId: number) =>
     )
   )[0];
 
-/** The cron, with every scheduled row made due. */
-export const runMirror = async (mirror: typeof MirrorService) => {
-  await q(
-    `UPDATE "FeaturePageCommentMirror" SET "nextPushAt" = now() WHERE "nextPushAt" IS NOT NULL`
-  );
-  return mirror.runFpMirror();
-};
-
 let seeded = 0;
 /** A finished scan of the comment's current text that found nothing. */
 export async function scanClean(id: number) {
@@ -624,20 +615,13 @@ export async function scanClean(id: number) {
        SET status = 'Succeeded', "contentHash" = EXCLUDED."contentHash", "triggeredLabels" = '{}'`,
     [id, hash]
   );
-  // As the verdict's apply would: the clean text is recorded as cleared.
-  const { clearFpScanAfterVerdict } = await import(
-    '~/server/services/feature-pages/mirror.service'
-  );
-  await clearFpScanAfterVerdict(id);
 }
 
 /**
- * A Feature Pages comment as the post path leaves it: topic, comment and mirror row, then the one
- * inline push. A clean scan of its text is recorded first unless `scanned: false`. For the
- * mirror's own tests, which must not depend on the post path.
+ * A Feature Pages comment as the post path leaves it: topic, comment and request row. A clean scan
+ * of its text is recorded unless `scanned: false`.
  */
 export async function seedFpComment(
-  mirror: typeof MirrorService,
   text: string,
   {
     userId = AUTHOR,
@@ -661,11 +645,9 @@ export async function seedFpComment(
   );
   const requestId = `seed-${++seeded}`;
   await q(
-    `INSERT INTO "FeaturePageCommentMirror"("commentId", "userId", "requestId", "nextPushAt")
-     VALUES ($1, $2, $3, now() + interval '60 seconds')`,
+    `INSERT INTO "FeaturePageCommentMirror"("commentId", "userId", "requestId") VALUES ($1, $2, $3)`,
     [id, userId, requestId]
   );
   if (scanned) await scanClean(id);
-  await mirror.pushNewFpComment(id);
-  return { comment: { sourceId: id, urn: (await mirrorRow(id)).urn as string | null } };
+  return { comment: { sourceId: id, urn: featurePageConnectorCommentUrn(id) } };
 }

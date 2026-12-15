@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { getOrchestratorSubmitFailure } from '~/server/services/orchestrator/submit-failure';
 import type { NsfwLevel, Workflow } from '@civitai/orchestration-client';
 import { TRPCError } from '@trpc/server';
 import {
@@ -16,6 +17,7 @@ import {
 import { isOverLengthRefusal } from '~/utils/metadata/audit';
 import { signProvenance, verifyProvenance } from '~/server/services/orchestrator/remix-provenance';
 import {
+  deleteWorkflow,
   getWorkflow,
   patchWorkflows,
   patchWorkflowTags,
@@ -26,8 +28,11 @@ import {
   type HeadlessPostGallery,
 } from '~/server/services/headless-post.service';
 import type { ProtectedContext } from '~/server/createContext';
+import type { PatchWorkflowParams } from '~/server/schema/orchestrator/workflows.schema';
 import { logToAxiom } from '~/server/logging/client';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
+import { claimOnce } from '~/server/redis/claim-once';
+import { openToken, sealToken } from '~/server/utils/sealed-token';
 import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
 import {
   assertInputsUsable,
@@ -40,7 +45,10 @@ import {
   remixWhatIfArgs,
   runtimeSourceOf,
   viewerOf,
+  REMIX_REFERENCE_UNAVAILABLE,
+  remixReferenceImage,
   type RemixAppCaller,
+  type RemixReferenceRow,
 } from '~/server/services/remix-app.service';
 import {
   getRegisteredRemixApp,
@@ -69,10 +77,10 @@ import { isDefined } from '~/utils/type-guards';
 import {
   remixAnswerRefusal,
   REMIX_IMAGE_STAND_IN,
+  remixImageHandle,
   remixLogSize,
   RemixMissingReference,
   RemixReplayError,
-  REMIX_RUN_LIMITS,
   type RemixLogEntry,
   type RemixReplayer,
   type RemixReplayOutcome,
@@ -87,13 +95,10 @@ import {
 } from '~/shared/remix-apps/tags';
 import { RemixQuarantinedError } from '~/server/services/remix-app-runner';
 import { orchestratorRefundableStatuses } from '~/shared/constants/generation.constants';
+import { REMIX_RUN_RESTART } from '~/shared/constants/remix-apps.constants';
 import { isMature } from '~/shared/constants/orchestrator.constants';
 import { resolveRemixAppEngine } from '~/shared/utils/remix-apps';
-import {
-  getRemixSourceUrl,
-  REMIX_FALLBACK_DIMENSIONS,
-  type RemixSourceImage,
-} from '~/shared/utils/remix-tier';
+import { REMIX_FALLBACK_DIMENSIONS, type RemixSourceImage } from '~/shared/utils/remix-tier';
 
 export const MAX_RUN_SEGMENTS = 8;
 
@@ -132,43 +137,75 @@ function segmentExternalId(userId: number, runId: string, segment: number) {
   return `remix-run_${digest([userId, runId, segment], 32)}`;
 }
 
+/** Bumping the version rotates the key domain and the token prefix. */
+const RUN_SEAL = { domain: 'remix-run:v1', prefix: 'r1' };
+
+/** What a segment's seal holds: its run details and the run's source, as the server submitted them. */
+type SealedRun = RemixRunMetadata & { v: 1; source: number };
+
+/**
+ * A seal opens only for the segment it was made for. Made before the submit, it cannot name the
+ * workflow yet (unbound); once the workflow exists it is resealed with its id (bound).
+ */
+function runAad(userId: number, runId: string, segment: number, workflowId?: string) {
+  const parts = [userId, runId, segment, segmentExternalId(userId, runId, segment)];
+  return JSON.stringify(workflowId === undefined ? parts : [...parts, workflowId]);
+}
+
+const sealRun = (payload: SealedRun, aad: string) => sealToken(payload, { ...RUN_SEAL, aad });
+
+function openRun(token: unknown, aad: string): SealedRun | null {
+  const payload = openToken(token, { ...RUN_SEAL, aad }) as SealedRun | null;
+  return payload?.v === 1 ? payload : null;
+}
+
+const sealOf = (workflow: Workflow) =>
+  (
+    (workflow.metadata as Record<string, unknown> | undefined)?.remixRun as
+      | Record<string, unknown>
+      | undefined
+  )?.seal;
+
+function logSeal(
+  event:
+    | 'unsealable'
+    | 'unopened'
+    | 'unbound'
+    | 'bind-skipped'
+    | 'bind-unchecked'
+    | 'bind-failed'
+    | 'submit-failed',
+  type: 'error' | 'info',
+  payload: Record<string, unknown>
+) {
+  logToAxiom({ name: 'remix-run-seal', type, message: `remix-run-seal: ${event}`, payload });
+}
+
+/** Once per workflow: a polled run reads the same step many times. */
+async function logSealOnce(
+  event: 'unopened' | 'unbound',
+  workflowId: string,
+  payload: Record<string, unknown>
+) {
+  const key = `${REDIS_KEYS.REMIX_APP.SEAL_LOGGED}:${event}:${workflowId}` as const;
+  if (await claimOnce(key, CacheTTL.week).catch(() => true))
+    logSeal(event, 'error', { ...payload, workflowId });
+}
+
 type Segment = {
   index: number;
   workflow: Workflow;
   meta: RemixRunMetadata;
+  /** The run's source as this segment recorded it; only the first segment's is read. */
+  source: unknown;
+  sealed: SealedRun;
   /** From the segment's own signed provenance, never from its user-writable metadata. */
   sourceImageIds: number[];
 };
 
 const damaged = (detail: string) =>
   new TRPCError({ code: 'CONFLICT', message: `This remix can't continue: ${detail}` });
-
-function readMeta(workflow: Workflow): RemixRunMetadata | undefined {
-  const raw = (workflow.metadata as Record<string, unknown> | undefined)?.remixRun as
-    | Partial<RemixRunMetadata>
-    | undefined;
-  if (!raw || typeof raw.app !== 'string' || typeof raw.version !== 'number') return undefined;
-  const answers = readAnswers(raw.answers) ?? [];
-  const tail = readAnswers(raw.tail);
-  return {
-    app: raw.app,
-    version: raw.version,
-    answers,
-    ...(typeof raw.shape === 'string' ? { shape: raw.shape } : {}),
-    ...(tail?.length ? { tail } : {}),
-  };
-}
-
-/** Recorded answers live in workflow metadata, which its owner can patch: any that do not fit damage the run. */
-function readAnswers(raw: unknown): RemixAnswer[] | undefined {
-  if (raw == null) return undefined;
-  const fits = (a: unknown) =>
-    (typeof a === 'string' && a.length <= REMIX_RUN_LIMITS.answerLength) ||
-    (Number.isSafeInteger(a) && (a as number) >= 0);
-  if (!Array.isArray(raw) || raw.length > REMIX_RUN_LIMITS.effects || !raw.every(fits))
-    throw damaged('a step has answers that do not fit');
-  return raw as RemixAnswer[];
-}
+const unverified = () => damaged("a step's details do not verify");
 
 async function readRun(runId: string, caller: RemixAppCaller): Promise<Segment[]> {
   const { items } = await queryWorkflows({
@@ -177,14 +214,8 @@ async function readRun(runId: string, caller: RemixAppCaller): Promise<Segment[]
     take: MAX_RUN_SEGMENTS + 1,
     hideMatureContent: false,
   });
-  const segments = items.map((workflow): Segment => {
-    const index = Number(readRemixTag(workflow.tags, REMIX_SEGMENT_TAG_PREFIX));
-    const meta = readMeta(workflow);
-    if (!Number.isInteger(index) || !meta) throw damaged('a step is missing its run details');
-    const provenance = (workflow.metadata as Record<string, unknown> | undefined)?.provenance;
-    const sourceImageIds = verifyProvenance(provenance, caller.user.id) ?? [];
-    return { index, workflow, meta, sourceImageIds };
-  });
+  const segments: Segment[] = [];
+  for (const workflow of items) segments.push(await readSegment(workflow, runId, caller));
   segments.sort((a, b) => a.index - b.index);
   segments.forEach((segment, i) => {
     if (segment.index !== i) throw damaged('a step was deleted');
@@ -192,9 +223,53 @@ async function readRun(runId: string, caller: RemixAppCaller): Promise<Segment[]
   return segments;
 }
 
+/** A segment's run details, from its seal only. */
+async function readSegment(
+  workflow: Workflow,
+  runId: string,
+  caller: RemixAppCaller
+): Promise<Segment> {
+  const userId = caller.user.id;
+  const index = Number(readRemixTag(workflow.tags, REMIX_SEGMENT_TAG_PREFIX));
+  if (!Number.isInteger(index)) throw damaged('a step is missing its run details');
+  const workflowId = workflow.id;
+  if (!workflowId || workflow.externalId !== segmentExternalId(userId, runId, index))
+    throw damaged('a step is not part of this run');
+  const metadata = workflow.metadata as Record<string, unknown> | undefined;
+  const sourceImageIds = verifyProvenance(metadata?.provenance, userId) ?? [];
+  const ids = { userId, runId, segment: index, workflowId };
+
+  // The plaintext beside the seal is the owner's to edit, so a step without one is refused.
+  const seal = sealOf(workflow);
+  if (seal === undefined) throw damaged('a step is missing its run details');
+
+  let sealed = openRun(seal, runAad(userId, runId, index, workflowId));
+  if (!sealed) {
+    sealed = openRun(seal, runAad(userId, runId, index));
+    if (!sealed) {
+      await logSealOnce('unopened', workflowId, ids);
+      throw unverified();
+    }
+    // Still being bound, so its outputs are not read yet. Succeeded unbound, it never will be.
+    if (workflow.status === 'succeeded') {
+      await logSealOnce('unbound', workflowId, ids);
+      throw unverified();
+    }
+  }
+  const { app, version, shape, answers, tail, source } = sealed;
+  const meta: RemixRunMetadata = {
+    app,
+    version,
+    answers,
+    ...(shape !== undefined ? { shape } : {}),
+    ...(tail?.length ? { tail } : {}),
+  };
+  return { index, workflow, meta, source, sealed, sourceImageIds };
+}
+
 /** The source every segment's signed provenance vouches for. */
 function runSourceId(segments: Segment[]) {
-  const claimed = (segments[0].workflow.metadata as Record<string, unknown> | undefined)?.remixOfId;
+  const claimed = segments[0].source;
   if (typeof claimed !== 'number') throw damaged('its source image is unknown');
   if (!segments.every((s) => s.sourceImageIds.includes(claimed)))
     throw damaged('its source image could not be verified');
@@ -282,7 +357,7 @@ async function optionPrices({
   replay: RemixReplayer;
   branches?: RemixBranchReplayer;
   image: RemixSourceImage;
-  references: readonly RemixSourceImage[];
+  references: readonly RemixReferenceRow[];
   source: RemixAppSource;
   log: RemixLogEntry[];
   spec: Extract<RemixAsk, { kind: 'choice' }>;
@@ -519,11 +594,88 @@ async function recordCombinationBlock(slug: string, whole: PromptClassification,
 const isSameAnswers = (a: RemixAnswer[], b: RemixAnswer[]) =>
   a.length === b.length && a.every((answer, i) => answer === b[i]);
 
-function recordTail(workflowId: string, tail: RemixAnswer[], caller: RemixAppCaller) {
-  return patchWorkflows({
-    token: caller.token,
-    input: [{ workflowId, patches: [{ op: 'add', path: '/metadata/remixRun/tail', value: tail }] }],
+function recordTail(runId: string, segment: Segment, tail: RemixAnswer[], caller: RemixAppCaller) {
+  const workflowId = segment.workflow.id as string;
+  const aad = runAad(caller.user.id, runId, segment.index, workflowId);
+  const seal = sealRun({ ...segment.sealed, tail }, aad);
+  if (!seal) throw unsealable({ userId: caller.user.id, runId, segment: segment.index });
+  const patches: PatchWorkflowParams['patches'] = [
+    { op: 'add', path: '/metadata/remixRun/tail', value: tail },
+    { op: 'replace', path: '/metadata/remixRun/seal', value: seal },
+  ];
+  return patchWorkflows({ token: caller.token, input: [{ workflowId, patches }] });
+}
+
+function unsealable(payload: Record<string, unknown>) {
+  logSeal('unsealable', 'error', payload);
+  return new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: 'This remix cannot be run right now.',
   });
+}
+
+/**
+ * Reseals a just-submitted segment with its workflow id. The `test` makes it a compare-and-swap:
+ * only a workflow holding the seal this call made is bound, so a dedupe hit that returns another
+ * workflow for this externalId is never vouched for.
+ */
+async function bindRun(
+  workflowId: string,
+  unbound: string,
+  payload: SealedRun,
+  ids: { userId: number; runId: string; segment: number },
+  caller: RemixAppCaller
+) {
+  const bound = sealRun(payload, runAad(ids.userId, ids.runId, ids.segment, workflowId));
+  if (!bound) throw unsealable(ids);
+  const input = [
+    {
+      workflowId,
+      patches: [
+        { op: 'test' as const, path: '/metadata/remixRun/seal', value: unbound },
+        { op: 'replace' as const, path: '/metadata/remixRun/seal', value: bound },
+      ],
+    },
+  ];
+  const log = { ...ids, workflowId };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const applied = await patchWorkflows({ token: caller.token, input, throwOnError: true }).then(
+      () => true,
+      () => false
+    );
+    if (applied) return;
+    // Whatever the failure, only the workflow's seal says whose step this is. Another tap's step
+    // (a dedupe hit), or ours with the patch landed and its response lost, is left alone.
+    let ours: boolean;
+    try {
+      const workflow = await getWorkflow({ token: caller.token, path: { workflowId } });
+      if (!workflow) throw new Error('workflow not found');
+      ours = sealOf(workflow) === unbound;
+    } catch (error) {
+      // A deleted workflow keeps its externalId, so a resubmit after a removed step returns it,
+      // and reading it 404s: that run's id is spent.
+      if (error instanceof TRPCError && error.code === 'NOT_FOUND')
+        throw new TRPCError({ code: 'CONFLICT', message: REMIX_RUN_RESTART });
+      logSeal('bind-unchecked', 'error', { ...log, message: (error as Error).message });
+      return;
+    }
+    if (!ours) {
+      logSeal('bind-skipped', 'info', log);
+      return;
+    }
+  }
+  // Ours and still unbound: it would succeed unreadable. Deleted before its work starts, it refunds.
+  const removed = await deleteWorkflow({
+    token: caller.token,
+    workflowId,
+    throwOnError: true,
+  }).then(
+    () => true,
+    () => false
+  );
+  logSeal('bind-failed', 'error', { ...log, removed });
+  // Not a 5xx: the client sees a 5xx's message replaced, and the modal keys its new nonce on it.
+  throw new TRPCError({ code: 'CONFLICT', message: REMIX_RUN_RESTART });
 }
 
 /**
@@ -598,11 +750,14 @@ async function advance({
   // A finished run stays readable and postable whatever its references became: they are gated
   // when a segment is built, not when the run is read.
   const references = new Map<number, RemixImage>();
-  const referenceRows: RemixSourceImage[] = [];
+  const referenceRows: RemixReferenceRow[] = [];
   /** Recorded answers that no longer load (deleted, or no longer the viewer's): nothing more runs. */
   const unavailable = new Set<number>();
   /** `asked`: answered just now, so refused at once rather than at the submit. */
   const addReference = async (imageId: number, asked: boolean) => {
+    // A user app is handed a handle, never the url, which it could write into a public prompt.
+    // Numbered in the order the run met them, so a re-read numbers them the same.
+    const handle = author ? remixImageHandle(references.size + 1) : undefined;
     const row = await loadReference(imageId, caller).catch((error) => {
       if (asked) throw error;
       return null;
@@ -610,7 +765,12 @@ async function advance({
     if (!row) {
       unavailable.add(imageId);
       // A url no step may submit: the submit refuses first.
-      references.set(imageId, { url: `remix-unavailable:${imageId}` });
+      references.set(
+        imageId,
+        handle
+          ? { url: handle, ...REMIX_FALLBACK_DIMENSIONS }
+          : { url: `remix-unavailable:${imageId}` }
+      );
       return;
     }
     if (asked) {
@@ -618,13 +778,19 @@ async function advance({
       if ('refusal' in resolved)
         throw new TRPCError({ code: 'FORBIDDEN', message: resolved.refusal });
     }
-    referenceRows.push(row);
-    references.set(imageId, {
-      url: getRemixSourceUrl(row),
-      width: remixLogSize(row.width) ?? REMIX_FALLBACK_DIMENSIONS.width,
-      height: remixLogSize(row.height) ?? REMIX_FALLBACK_DIMENSIONS.height,
-    });
+    referenceRows.push(handle ? { ...row, handle } : row);
+    const sized = remixReferenceImage(row);
+    references.set(imageId, handle ? { ...sized, url: handle } : sized);
   };
+  // Load the log's image answers the segments' signed provenance vouches for up front, in log
+  // order (the order the run numbered them): a re-read is then one replay, not one more per image
+  // answer. Only ids that are also answers: provenance holds other ids too (each input url's row).
+  const proven = new Set(segments.flatMap((segment) => segment.sourceImageIds));
+  const answeredIds = log.flatMap((entry) =>
+    entry.type === 'ask' && typeof entry.answer === 'number' ? [entry.answer] : []
+  );
+  for (const id of new Set(answeredIds))
+    if (proven.has(id) && !references.has(id)) await addReference(id, false);
   const replay = async (): Promise<RemixReplayOutcome> => {
     // Bounded by the log: each pass loads an image answer it had not.
     for (;;) {
@@ -653,6 +819,8 @@ async function advance({
       // The stand-in is for quotes; a viewer names a real image.
       (spec.kind === 'image' && answer === REMIX_IMAGE_STAND_IN ? 'Not an image' : undefined);
     if (refusal) throw new TRPCError({ code: 'BAD_REQUEST', message: refusal });
+    if (spec.kind === 'image' && typeof answer === 'number' && unavailable.has(answer))
+      throw new TRPCError({ code: 'FORBIDDEN', message: REMIX_REFERENCE_UNAVAILABLE });
     if (spec.kind === 'image' && typeof answer === 'number' && !references.has(answer))
       await addReference(answer, true);
     log.push({ type: 'ask', answer });
@@ -665,7 +833,7 @@ async function advance({
     const workflowId = last.workflow.id as string;
     // No later segment will record these answers, so the latest one keeps them, or a reload would
     // ask them again.
-    if (answers.length) await recordTail(workflowId, [...tail, ...answers], caller);
+    if (answers.length) await recordTail(runId, last, [...tail, ...answers], caller);
     // The run reads every blob so the next segment can use it; what it shows follows the viewer.
     const outputs = visibleOutputs(outcome.outputs, levels, caller);
     // An output not rated yet keeps the run running until the scan lands.
@@ -699,7 +867,7 @@ async function advance({
         branches:
           branches &&
           ((from, base, logs) =>
-            branches(from, base, logs).catch(async (error) => {
+            branches(from, base, logs, references).catch(async (error) => {
               throw await quarantined(error);
             })),
         image,
@@ -719,7 +887,7 @@ async function advance({
   if (unavailable.size)
     throw new TRPCError({
       code: 'FORBIDDEN',
-      message: 'An image this run uses is no longer available',
+      message: REMIX_REFERENCE_UNAVAILABLE,
     });
   const run = buildRuntimeRequest({
     app,
@@ -746,7 +914,7 @@ async function advance({
   const othersApp = !!author && author.userId !== caller.user.id && request.kind === 'image';
   const part =
     othersApp && authorPrompt
-      ? await authorPrompt(source, log).catch(async (error) => {
+      ? await authorPrompt(source, log, references).catch(async (error) => {
           throw await quarantined(error);
         })
       : null;
@@ -762,7 +930,13 @@ async function advance({
         };
 
   const tags = remixRunTags({ slug: app.slug, runId, segment: index, runtime: true });
-  const remixRun: RemixRunMetadata = { app: app.slug, version: app.version, shape, answers };
+  const ids = { userId: caller.user.id, runId, segment: index };
+  const plaintext: RemixRunMetadata = { app: app.slug, version: app.version, shape, answers };
+  const payload: SealedRun = { v: 1, ...plaintext, source: image.id };
+  const unbound = sealRun(payload, runAad(ids.userId, runId, index));
+  if (!unbound) throw unsealable(ids);
+  // The plaintext beside the seal is read only by code from before seals, during the rollout.
+  const remixRun = { ...plaintext, seal: unbound };
   // A segment after the first reads the previous segment's output, which carries no source; the
   // mint names it again so the graph signs it into this segment's metadata and output files.
   const mint = signProvenance({
@@ -778,7 +952,19 @@ async function advance({
     sourceProvenance: mint ? [mint] : undefined,
     remixRun,
     classified,
+  }).catch((error: unknown) => {
+    // The run's details ride in the workflow's metadata, so a refused submit is logged with their size.
+    const failure = getOrchestratorSubmitFailure(error);
+    logSeal('submit-failed', 'error', {
+      ...ids,
+      status: failure?.status,
+      attempt: failure?.attempt,
+      message: error instanceof Error ? error.message : String(error),
+      metadataBytes: JSON.stringify(remixRun).length,
+    });
+    throw error;
   });
+  await bindRun(result.id as string, unbound, payload, ids, caller);
   bustQueriedWorkflowsCache(caller.user.id).catch(() => null);
   return { status: 'running', runId, workflowId: result.id as string };
 }

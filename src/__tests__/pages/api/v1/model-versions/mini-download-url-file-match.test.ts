@@ -507,6 +507,23 @@ describe('GET /api/v1/model-versions/mini/[id] — precision', () => {
     expect(body.precision).toBeNull();
     expect(body.upscalerArchitecture).toBeNull();
   });
+
+  it('serves a pickle summary only while upscaler-pickle-architecture is on', async () => {
+    const pickle = {
+      version: 1,
+      format: 'PickleTensor',
+      precision: 'fp32',
+      upscalerArchitecture: 'HAT',
+    };
+    const off = await run([{ ...SAFETENSOR, tensorSummary: pickle }]);
+    expect(off.body.upscalerArchitecture).toBeNull();
+    expect(off.body.precision).toBeNull();
+
+    mockIsFlipt.mockImplementation(async (flag: string) => flag === 'upscaler-pickle-architecture');
+    const on = await run([{ ...SAFETENSOR, tensorSummary: pickle }]);
+    expect(on.body.upscalerArchitecture).toBe('HAT');
+    expect(on.body.precision).toBe('fp32');
+  });
 });
 
 describe('GET /api/v1/model-versions/mini/[id] — non-public files', () => {

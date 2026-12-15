@@ -28,12 +28,12 @@ import {
   GIFT_MINT_MAX_PER_CALL,
 } from '~/server/services/model-version-gift.constants';
 import { checkFixedWindow } from '~/server/utils/public-api-rate-limit';
-import { throwRateLimited, throwUsageLimited } from '~/server/utils/rate-limit-error';
+import { counterRefusalMeta, throwRateLimited } from '~/server/utils/rate-limit-error';
 import { sessionClient } from '~/server/auth/session-client';
 import { countCreatorGiftClaims } from '~/server/services/gift-claim-count';
 import { createNotification } from '~/server/services/notification.service';
 import { NotificationCategory } from '~/server/common/enums';
-import { calendarWindow } from '~/server/services/usage-limit-counters';
+import { calendarWindow } from '~/server/utils/calendar-window';
 import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { type UsageLimitSubject, usageLimitMessage } from '~/shared/constants/usage-limits';
 import { ModelStatus } from '~/shared/utils/prisma/enums';
@@ -87,11 +87,13 @@ async function assertRateLimit(name: keyof typeof GIFT_RATE_LIMITS, userId: numb
     windowSeconds
   );
   if (!result.allowed)
-    throwUsageLimited(
-      id,
-      result.retryAfterSeconds,
-      'Too many attempts. Please try again shortly.',
-      result.count === undefined ? undefined : { limit, used: result.count - 1, windowSeconds }
+    throwRateLimited(
+      counterRefusalMeta(id, result.retryAfterSeconds, result.count, {
+        limit,
+        used: (result.count ?? 0) - 1,
+        windowSeconds,
+      }),
+      'Too many attempts. Please try again shortly.'
     );
 }
 

@@ -7,11 +7,8 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { FeedSongPlayButton, SongListProviders } from '~/components/Music/FeedSongList';
 import { SongCard } from '~/components/Music/SongCard';
 import { useSongList } from '~/components/Music/useSongList';
-import {
-  MUSIC_FEED_COLUMN_WIDTH,
-  songCardHeightForWidth,
-  UNTITLED_SONG,
-} from '~/components/Music/song-card.constants';
+import { useMasonryContext } from '~/components/MasonryColumns/MasonryProvider';
+import { songCardHeightForWidth, UNTITLED_SONG } from '~/components/Music/song-card.constants';
 import { songTextBright } from '~/components/Music/song-styles';
 import { SongCardArt } from '~/components/Cards/SongCardArt';
 import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
@@ -26,20 +23,16 @@ import { trpc } from '~/utils/trpc';
 
 // Pencil `CnGl0`: one large tile and six.
 const RISING_TILES = 7;
-// Enough ranked ids to fill the tiles after the feed drops the ones the viewer may not see; with a
-// genre picked every id is read, since the genre filters after.
-const RISING_READ_WITHOUT_GENRE = 25;
-const RECENT_CARD_HEIGHT = songCardHeightForWidth(MUSIC_FEED_COLUMN_WIDTH);
+// Enough ranked ids to fill the tiles after the feed drops the ones the viewer may not see.
+const RISING_READ = 25;
 
 /** `ids` read through the image feed, which drops songs the viewer may not see; the rest keep the order of `ids`, at most `max`. */
 export function useSongsInOrder({
   ids,
-  tags,
   max,
   enabled,
 }: {
   ids: number[];
-  tags?: number[];
   max: number;
   enabled: boolean;
 }) {
@@ -51,7 +44,6 @@ export function useSongsInOrder({
   } = useSongList(
     {
       ids,
-      tags,
       period: MetricTimeframe.AllTime,
       sort: ImageSort.Newest,
       limit: ids.length,
@@ -98,14 +90,16 @@ export function RecentlyPlayedSection() {
   const [ids, setIds] = useState(live);
   if (!ids.length && live.length) setIds(live);
   const { songs } = useSongsInOrder({ ids, max: ids.length, enabled: !!features.music });
+  // The feed's column width, so the row lines up with the columns below it.
+  const { columnWidth } = useMasonryContext();
   if (!songs.length) return null;
   return (
     <SongSection title="Recently played" songs={songs}>
       {/* Pencil `sOs9H` */}
       <div className="-mx-1 flex gap-4 overflow-x-auto px-1 pb-1">
         {songs.map((song) => (
-          <div key={song.id} className="shrink-0" style={{ width: MUSIC_FEED_COLUMN_WIDTH }}>
-            <SongCard data={song} height={RECENT_CARD_HEIGHT} />
+          <div key={song.id} className="shrink-0" style={{ width: columnWidth }}>
+            <SongCard data={song} height={songCardHeightForWidth(columnWidth)} />
           </div>
         ))}
       </div>
@@ -156,16 +150,13 @@ export function risingTilePlacement(count: number): string[] {
 }
 
 /** The songs with the most plays this week. */
-export function RisingSection({ tags }: { tags?: number[] }) {
+export function RisingSection() {
   const features = useFeatureFlags();
   const { data: rising = [] } = trpc.image.getRisingSongs.useQuery(undefined, {
     enabled: !!features.music,
   });
-  const ids = useMemo(
-    () => (tags?.length ? rising : rising.slice(0, RISING_READ_WITHOUT_GENRE)),
-    [rising, tags?.length]
-  );
-  const { songs } = useSongsInOrder({ ids, tags, max: RISING_TILES, enabled: !!features.music });
+  const ids = useMemo(() => rising.slice(0, RISING_READ), [rising]);
+  const { songs } = useSongsInOrder({ ids, max: RISING_TILES, enabled: !!features.music });
   const placement = risingTilePlacement(songs.length);
   if (!songs.length) return null;
   const lone = songs.length === 1;

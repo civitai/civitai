@@ -22,6 +22,14 @@ describe('applyHiddenProfileTabs', () => {
     expect(visibleKeys(result)).toEqual(['[username]', 'images', 'shop']);
   });
 
+  it('drops a hidden Music tab from a visitor’s nav', () => {
+    const result = applyHiddenProfileTabs(
+      { ...tabs, music: { disabled: false } },
+      { hiddenTabs: ['music'], viewerSeesAll: false, enabled: true }
+    );
+    expect(visibleKeys(result)).toEqual(['[username]', 'models', 'images', 'shop']);
+  });
+
   it('shows the owner (or a moderator) every tab', () => {
     const result = applyHiddenProfileTabs(tabs, {
       hiddenTabs: ['models', 'images'],

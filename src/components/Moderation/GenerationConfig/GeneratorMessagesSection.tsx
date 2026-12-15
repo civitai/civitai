@@ -72,6 +72,8 @@ type MessageForm = TargetValues & {
   kind: MessageKind;
   message: string;
   dismissible: boolean;
+  linkUrl: string;
+  linkLabel: string;
   audiences: MessageAudience[];
   createdAt?: number;
 };
@@ -85,6 +87,8 @@ const toForm = (message?: GeneratorMessage): MessageForm => ({
   kind: message?.kind ?? 'info',
   message: message?.message ?? '',
   dismissible: message?.dismissible ?? KIND_DISMISSIBLE.info,
+  linkUrl: message?.link?.url ?? '',
+  linkLabel: message?.link?.label ?? '',
   audiences: message?.audiences ?? [],
   ecosystems: message?.ecosystems ?? [],
   workflows: message?.workflows ?? [],
@@ -140,12 +144,14 @@ function GeneratorMessageModal({ message }: { message?: GeneratorMessage }) {
       });
       return;
     }
+    const linkUrl = form.linkUrl.trim();
     saveMutation.mutate({
       id: form.id,
       name: form.name.trim(),
       kind: form.kind,
       message: form.message.trim(),
       dismissible: form.dismissible,
+      link: linkUrl ? { url: linkUrl, label: form.linkLabel.trim() || undefined } : undefined,
       audiences: form.audiences,
       ecosystems: normalizeKeys(form.ecosystems),
       workflows: normalizeKeys(form.workflows),
@@ -193,6 +199,22 @@ function GeneratorMessageModal({ message }: { message?: GeneratorMessage }) {
           required
           value={form.message}
           onChange={(e) => update({ message: e.currentTarget.value })}
+        />
+        <TextInput
+          label="Link URL (optional)"
+          description="A /path on this site, or an https civitai.com / civitai.red URL. Shown after the message."
+          placeholder="/pricing"
+          value={form.linkUrl}
+          onChange={(e) => update({ linkUrl: e.currentTarget.value })}
+        />
+        <TextInput
+          label="Link label (optional)"
+          description="Defaults to “Learn more”."
+          placeholder="Learn more"
+          maxLength={40}
+          disabled={!form.linkUrl.trim()}
+          value={form.linkLabel}
+          onChange={(e) => update({ linkLabel: e.currentTarget.value })}
         />
         <MultiSelect
           label="Audience"

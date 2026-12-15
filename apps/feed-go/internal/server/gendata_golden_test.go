@@ -26,8 +26,9 @@ import (
 )
 
 // FEED_GO_V1_IMAGES_SERVE_META_VIEWER and FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED, held to the REAL
-// Node handler through testdata/golden/v1-images-meta/cases.json (src/tests/api/v1/images/index.test.ts
-// runs the handler over every case and requires exactly what is recorded there).
+// Node handler through testdata/golden/v1-images-meta/cases.json. Node's run of that handler over every
+// case (src/tests/api/v1/images/index.test.ts) went with the handler (DESIGN.md §20.5), so the file is
+// now a frozen record of Node's answers.
 
 type v1MetaGoldenCase struct {
 	Name   string `json:"name"`

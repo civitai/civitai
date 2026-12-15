@@ -60,6 +60,8 @@ const h = vi.hoisted(() => ({
   refundDevSessionBuzz: vi.fn(async () => undefined),
 }));
 
+// A configured request log with nothing in it: an unconfigured one is unread, not empty.
+vi.mock('~/server/clickhouse/client', () => ({ clickhouse: { $query: async () => [] } }));
 vi.mock('~/server/services/blocks/block-bridge-auth.service', async (importOriginal) => ({
   ...(await importOriginal<typeof BridgeAuthModule>()),
   authorizeBlockBridgeToken: (...a: unknown[]) => h.authorize(...a),
@@ -2120,7 +2122,7 @@ describe("kind:'workflow' POLL / CANCEL", () => {
         $type: 'imageGen',
         status: 'succeeded',
         imageUrls: ['https://img/gen.png'],
-        outputs: [{ url: 'https://img/gen.png', nsfwLevel: 'pg' }],
+        outputs: [{ url: 'https://img/gen.png', nsfwLevel: 'pg', kind: 'image' }],
       },
       { name: '$1', $type: 'imageUpscaler', status: 'succeeded', output: { scale: 2 } },
       {

@@ -12,7 +12,8 @@
       "key": "packed:user:1801:hidden-prefs",
       "fields": {
         "blocked-by-users-2": "kt4AAqJpZAyodXNlcm5hbWWmdXNlcjEy3gAComlkzQKoqHVzZXJuYW1lp3VzZXI2ODA="
-      }
+      },
+      "fills": []
     }
   },
   "blockedBy": [

@@ -3,7 +3,6 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { SignalMessages } from '~/server/common/enums';
 import { ChatMemberStatus } from '~/shared/utils/prisma/enums';
-import type * as FliptClient from '~/server/flipt/client';
 
 /** Sending as an Invited member joins the chat, as pressing Join would. Ids are invented. */
 
@@ -11,18 +10,7 @@ const h = vi.hoisted(() => ({
   signals: [] as { url: string; body: string }[],
   // What the hourly message counter reads after each send.
   messageCount: 1,
-  limiterConfigs: [] as unknown[],
 }));
-vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const original = await importOriginal<typeof FliptClient>();
-  return {
-    ...original,
-    // Masking runs only with the managed list on.
-    isFlipt: async (flag: string, ...rest: unknown[]) =>
-      flag === original.FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST ||
-      (original.isFlipt as (...a: unknown[]) => Promise<boolean>)(flag, ...rest),
-  };
-});
 vi.mock('~/server/signals/wrapper', () => ({
   withSignals: (fn: () => Promise<unknown>) => fn(),
 }));
@@ -43,10 +31,7 @@ vi.mock('~/server/services/user-preferences.service', () => ({
   BlockedByUsers: { getCached: vi.fn(async () => []) },
 }));
 vi.mock('~/server/utils/rate-limiting', () => ({
-  createLimiter: (config: unknown) => {
-    h.limiterConfigs.push(config);
-    return { increment: async () => h.messageCount };
-  },
+  createLimiter: () => ({ increment: async () => h.messageCount }),
 }));
 
 const { createMessage } = await import('~/server/services/chat.service');
@@ -277,16 +262,6 @@ describe('createMessage does not join anyone else', () => {
 });
 
 describe('createMessage hourly limit', () => {
-  it('counts on the cache client, in an hourly window', () => {
-    expect(h.limiterConfigs).toEqual([
-      expect.objectContaining({
-        counterStore: 'cache',
-        counterKey: expect.stringContaining('counters:chat-messages'),
-        refetchInterval: 3600,
-      }),
-    ]);
-  });
-
   const DAY_MS = 24 * 60 * 60 * 1000;
   const signedUp = (msAgo: number) =>
     dbMock.dbRead.user.findUnique.mockResolvedValue({

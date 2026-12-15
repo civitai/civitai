@@ -258,7 +258,7 @@ describe('a stale index cannot surface a hidden image', () => {
     expect(page.nextCursor).toBeUndefined();
   });
 
-  it("the image page's Similar tab: 8 at most, on its own cache-counter series", async () => {
+  it("the image page's Similar tab: 8 at most, counted under the similar-tab source", async () => {
     const { semanticSearchCandidateCache } = await import(
       '~/server/metrics/semantic-search.metrics'
     );
@@ -277,8 +277,8 @@ describe('a stale index cannot surface a hidden image', () => {
     });
 
     expect(items.map((x) => x.id)).toEqual([21, 22, 23, 24, 25, 26, 27, 28]);
-    const series = (await counter.get()).values.map((v) => v.labels.index);
-    expect(series).toEqual(['image-similar']);
+    const series = (await counter.get()).values.map((v) => [v.labels.index, v.labels.source]);
+    expect(series).toEqual([['images', 'similar-tab']]);
   });
 
   it('never returns the source image of "more like this"', async () => {
@@ -338,6 +338,33 @@ describe('a stale index cannot surface a hidden image', () => {
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(calls).toEqual([]);
+  });
+});
+
+describe("the Similar tab's cache metric", () => {
+  it("counts the request's candidate blocks under the source it names", async () => {
+    const { semanticSearchCandidateCache } = await import(
+      '~/server/metrics/semantic-search.metrics'
+    );
+    const count = async (source: string) => {
+      const { values } = await semanticSearchCandidateCache().get();
+      return values
+        .filter((v) => v.labels.index === 'images' && v.labels.source === source)
+        .reduce((sum, v) => sum + v.value, 0);
+    };
+    const before = { similar: await count('similar-tab'), other: await count('other') };
+    h.fakeGetAllImages = visibleOnly(new Set([101, 102]));
+    const { source } = rankedSource([101, 102]);
+
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ source: 'similar-tab' }),
+      user: VIEWER,
+      candidateSource: source,
+    });
+
+    expect(await count('similar-tab')).toBe(before.similar + 1);
+    expect(await count('other')).toBe(before.other);
   });
 });
 
@@ -789,6 +816,44 @@ describe('filters', () => {
       candidateSource: source,
     });
     expect(calls[0].filter.gate.nsfwLevels.length).toBeGreaterThan(0);
+  });
+
+  // Hydration serves no Blocked image to anyone, so a Blocked candidate only costs a page slot.
+  const BLOCKED_LEVEL = 32;
+  const MOD = { id: 501, isModerator: true } as SessionUser;
+
+  it("keeps Blocked out of a moderator's image gate", async () => {
+    const { source, calls } = rankedSource([]);
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: textQuery({ browsingLevel: PG | BLOCKED_LEVEL }),
+      user: MOD,
+      candidateSource: source,
+    });
+    expect(calls[0].filter.gate.nsfwLevels).toEqual([PG]);
+  });
+
+  it('still gives a moderator every other level they asked for', async () => {
+    const { source, calls } = rankedSource([]);
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: textQuery({ browsingLevel: 1 | 2 | 4 | 8 | 16 | BLOCKED_LEVEL }),
+      user: MOD,
+      candidateSource: source,
+    });
+    expect(calls[0].filter.gate.nsfwLevels).toEqual([1, 2, 4, 8, 16]);
+  });
+
+  it('answers a request for Blocked alone with an empty page, without asking the index', async () => {
+    const { source, calls } = rankedSource([5]);
+    const page = await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: textQuery({ browsingLevel: BLOCKED_LEVEL }),
+      user: MOD,
+      candidateSource: source,
+    });
+    expect(page.items).toEqual([]);
+    expect(calls).toEqual([]);
   });
 });
 
@@ -1698,12 +1763,7 @@ describe('search by uploaded image', () => {
   const ALL_LEVELS = 1 | 2 | 4 | 8 | 16;
   const R = 4;
   const IMAGE_URL = 'https://image.test/upload.jpeg';
-  const run = (
-    nsfwLevel: number,
-    browsingLevel: number,
-    user: SessionUser = VIEWER,
-    pgOnly?: boolean
-  ) => {
+  const run = (nsfwLevel: number, browsingLevel: number, user: SessionUser = VIEWER) => {
     const { source, calls } = rankedSource([101, 102]);
     h.fakeGetAllImages = async (args) => ({
       items: args.ids.map((id) => ({ id, nsfwLevel: PG })),
@@ -1714,7 +1774,7 @@ describe('search by uploaded image', () => {
       input: { browsingLevel, limit: 50 } as SemanticImageSearchInput,
       user,
       candidateSource: source,
-      uploadAnchor: { nsfwLevel, imageUrl: IMAGE_URL, pgOnly },
+      uploadAnchor: { nsfwLevel, imageUrl: IMAGE_URL },
     }).then((page) => ({ page, calls }));
   };
 
@@ -1723,41 +1783,63 @@ describe('search by uploaded image', () => {
     expect(calls[0].query).toEqual({ imageUrl: IMAGE_URL });
     expect(calls[0].filter.gate.nsfwLevels).toEqual([PG]);
     expect(page.items.map((i) => i.id)).toEqual([101, 102]);
+    expect(page).toMatchObject({ refused: false });
     expect(h.recordAudit).toHaveBeenLastCalledWith(
       expect.objectContaining({ searchPath: 'served', resultIds: [101, 102] })
     );
   });
 
-  it('returns nothing for an upload above the viewer, without asking the index', async () => {
-    const { page, calls } = await run(R, PG | 2);
+  it.each([
+    ['a viewer', VIEWER],
+    ['a moderator', { id: 501, isModerator: true } as SessionUser],
+  ])('refuses an upload above the level, without asking the index, for %s', async (_, user) => {
+    const { page, calls } = await run(R, PG | 2, user);
     expect(page.items).toEqual([]);
-    // A level refusal of the upload, not of any words: not marked refused.
-    expect(page).toMatchObject({ refused: false });
+    // Marked refused, so the chip shows the refusal; no word check refused it, so none is named.
+    expect(page).toMatchObject({ refused: true });
+    expect(page).not.toHaveProperty('refusedBy');
+    expect(page).toMatchObject({ uploadRefusal: { code: 'refused_upload_level', nsfwLevel: R } });
     expect(calls).toHaveLength(0);
     expect(h.recordAudit).toHaveBeenLastCalledWith(
       expect.objectContaining({ searchPath: 'refused_upload_level', resultIds: [] })
     );
   });
 
+  it("names the upload's level when the viewer's filters alone refused it", async () => {
+    const { page } = await run(R, PG | 2);
+    expect(page).toMatchObject({
+      refused: true,
+      uploadRefusal: { code: 'refused_upload_level', nsfwLevel: R },
+    });
+  });
+
+  it('names no level that adding to the filters would not serve', async () => {
+    const capped = await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: { browsingLevel: PG | 2, limit: 50 } as SemanticImageSearchInput,
+      user: VIEWER,
+      candidateSource: rankedSource([101]).source,
+      uploadAnchor: { nsfwLevel: R, imageUrl: IMAGE_URL },
+      servableBrowsingLevels: PG | 2,
+    });
+    expect(capped).toMatchObject({ refused: true });
+    expect(capped).not.toHaveProperty('uploadRefusal');
+
+    h.evalBoolean.mockReturnValue({ enabled: true });
+    const { page: clamped } = await run(R, PG | 2);
+    expect(clamped).toMatchObject({ refused: true });
+    expect(clamped).not.toHaveProperty('uploadRefusal');
+  });
+
+  it('gives no reason on a served upload', async () => {
+    const { page } = await run(R, ALL_LEVELS);
+    expect(page).not.toHaveProperty('uploadRefusal');
+  });
+
   it('serves the same upload to a viewer who may see its level', async () => {
     const { page, calls } = await run(R, ALL_LEVELS);
     expect(calls[0].filter.gate.nsfwLevels).toEqual([1, 2, 4]);
     expect(page.items.length).toBeGreaterThan(0);
-  });
-
-  // The PG-only rule was decided in civitai/civitai#11556.
-  it('searches a PG-only upload at PG whatever the viewer asks for, and refuses one above PG', async () => {
-    // Positive control for the refusal below; the level cap alone already gives [PG] here.
-    const pg = await run(PG, ALL_LEVELS, VIEWER, true);
-    expect(pg.calls[0].filter.gate.nsfwLevels).toEqual([PG]);
-    expect(pg.page.items.length).toBeGreaterThan(0);
-
-    const r = await run(R, ALL_LEVELS, VIEWER, true);
-    expect(r.page.items).toEqual([]);
-    expect(r.calls).toHaveLength(0);
-    expect(h.recordAudit).toHaveBeenLastCalledWith(
-      expect.objectContaining({ searchPath: 'refused_upload_level' })
-    );
   });
 
   it('never serves an upload from the shared candidate cache', async () => {

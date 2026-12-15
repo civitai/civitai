@@ -21,6 +21,7 @@ import {
 import { assertModeratorMayUseShadow } from '~/server/services/blocks/app-listing-moderator-edit';
 import { cloneListingRedSlots } from '~/server/services/blocks/listing-media-split.service';
 import { newAppListingId, newAppListingScreenshotId, newUlid } from '~/server/utils/app-block-ids';
+import type { AccessDb } from '~/server/services/blocks/app-access.service';
 
 // Apart from offsite-listing.service: the asset service mints a revision on an owner's first
 // edit, and offsite-listing.service imports the asset service's floor gates
@@ -158,12 +159,16 @@ const editableListingSelect = {
 export async function resolveListingRole(
   listingId: string,
   userId: number,
-  isModerator = false
+  isModerator = false,
+  /** The database the access read runs on; the replica unless set. */
+  db?: AccessDb
 ): Promise<ListingEditorRole | null> {
   const { resolveListingAccess, listingEditorRole } = await import(
     '~/server/services/blocks/app-access.service'
   );
-  const access = await resolveListingAccess(listingId, userId);
+  const access = await (db
+    ? resolveListingAccess(listingId, userId, db)
+    : resolveListingAccess(listingId, userId));
   if (!access) return null;
   return listingEditorRole(access.role, isModerator);
 }

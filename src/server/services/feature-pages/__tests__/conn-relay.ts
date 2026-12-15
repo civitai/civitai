@@ -46,7 +46,7 @@ export function signedComment(
     rev: `rev-${id}`,
     body: {
       subject: body.subject,
-      author: { h1: `h1-${id}` },
+      author: `h1:${id.toString(16).padStart(64, '0')}`,
       authorName: body.authorName ?? `user-${id}`,
       text: body.text ?? `comment ${id}`,
       at: '2026-12-01T00:00:00.000Z',

@@ -1,14 +1,16 @@
-import { Anchor, Badge, Group, Stack, Text, Title } from '@mantine/core';
+import { Anchor, Stack, Text } from '@mantine/core';
 import { useRouter } from 'next/router';
 import Link from 'next/link';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { RevenuePanel } from '~/components/AppBlocks/RevenuePanel';
+import { AppRowCard } from '~/components/Apps/AppRowCard';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
 import { APPS_PAGE_MEASURES } from '~/components/Apps/appsPageWidths';
 import { Meta } from '~/components/Meta/Meta';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { isAppDeveloper } from '~/shared/utils/app-blocks-access';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import type { AppLiveStatus } from '~/shared/utils/app-display';
 import { getLoginLink } from '~/utils/login-helpers';
 import { trpc } from '~/utils/trpc';
 
@@ -37,6 +39,10 @@ export const getServerSideProps = createServerSideProps({
 type AppRow = {
   id: string;
   appName: string | null;
+  /** From `getMyApps`; optional so an older API process's rows still render. */
+  displayName?: string;
+  liveStatus?: AppLiveStatus;
+  iconUrl?: string | null;
 };
 
 export default function AppRevenuePage() {
@@ -62,25 +68,24 @@ export default function AppRevenuePage() {
   if (ownerCheckDone && !thisApp) {
     return <NotFound />;
   }
+  const appName = thisApp?.displayName ?? thisApp?.appName ?? appBlockId;
 
   return (
     <>
-      <Meta title={`Revenue — ${thisApp?.appName ?? appBlockId}`} deIndex />
+      <Meta title={`Revenue — ${appName}`} deIndex />
       <AppsPageLayout measure={APPS_PAGE_MEASURES['/apps/[appBlockId]/revenue']}>
         <Stack gap="lg">
-          <div>
-            <Group gap="xs" align="baseline">
-              <Title order={2}>{thisApp?.appName ?? appBlockId}</Title>
-              <Badge variant="light" color="green" size="sm">
-                Owned by you
-              </Badge>
-            </Group>
-            <Text c="dimmed" size="sm">
-              <Anchor component={Link} href="/apps/revenue">
-                ← All apps
-              </Anchor>
-            </Text>
-          </div>
+          <Text size="sm">
+            <Anchor component={Link} href="/apps/revenue">
+              ← All apps
+            </Anchor>
+          </Text>
+          <AppRowCard
+            name={appName}
+            iconUrl={thisApp?.iconUrl}
+            status={thisApp?.liveStatus}
+            testId="app-revenue-header"
+          />
 
           {/*
             Mounted UNCONDITIONALLY, deliberately NOT gated on

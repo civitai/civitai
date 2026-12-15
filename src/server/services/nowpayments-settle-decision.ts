@@ -31,7 +31,11 @@ export type HeldReason =
   | 'hand_grant_covers'
   | 'soft_hand_grant_match'
   | 'hand_grant_scan_incomplete'
-  | 'hand_paid_unreadable';
+  | 'hand_paid_unreadable'
+  /** NowPayments' outcome is far above the USD value paid. */
+  | 'outcome_exceeds_paid'
+  /** NowPayments reports no paid amount or currency to value the outcome against. */
+  | 'paid_value_unknown';
 
 export type SettleDecision =
   | {

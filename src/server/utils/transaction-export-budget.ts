@@ -7,9 +7,8 @@ import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 // `account.transaction-exports` in the usage-limit registry.
 const RATE_LIMIT_WINDOW_SECONDS = 3600;
 
-// Fixed-window per-user limiter. Fails OPEN: a redis blip shouldn't block a
-// read-only export of the caller's own data. Shares the trpc limit namespace
-// rather than minting a key in the redis package for one endpoint.
+// Fixed-window per-user limiter. Shares the trpc limit namespace rather than
+// minting a key in the redis package for one endpoint.
 const budgetKey = (userId: number) => `${REDIS_KEYS.TRPC.LIMIT.BASE}:buzz:export:${userId}`;
 
 // Read-only: lets the probe predict a 429 without spending anything.
@@ -21,6 +20,7 @@ async function exportBudgetSpent(userId: number) {
   }
 }
 
+// Fails OPEN: a redis blip shouldn't block a read-only export of the caller's own data.
 async function chargeExportBudget(userId: number, cost: number, budget: number) {
   const key = budgetKey(userId);
   try {

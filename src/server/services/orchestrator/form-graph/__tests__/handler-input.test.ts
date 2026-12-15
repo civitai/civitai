@@ -311,6 +311,89 @@ describe('flux3-video.handler', () => {
     });
     expect(firstInput(steps)).not.toHaveProperty('images');
   });
+
+  describe('v3.1', () => {
+    const V31 = flux3VideoVersionIds['v3.1'];
+
+    it('text to video sends Turbo as fast, the resolution and the ratio, and no audio or seed field', async () => {
+      const steps = await dispatch({
+        workflow: 'txt2vid',
+        ecosystem: 'Flux3Video',
+        model: { id: V31 },
+        prompt: 'a cat',
+        resolution: '2160p',
+        aspectRatio: '9:16',
+        duration: 10,
+        turbo: true,
+      });
+      expect(firstInput(steps)).toEqual({
+        engine: 'flux',
+        version: 'v3.1',
+        operation: 'textToVideo',
+        prompt: 'a cat',
+        resolution: '2160p',
+        aspectRatio: '9:16',
+        duration: 10,
+        fast: true,
+      });
+    });
+
+    it('image to video sends the first frame as image, with Turbo off by default', async () => {
+      const steps = await dispatch({
+        workflow: 'img2vid',
+        ecosystem: 'Flux3Video',
+        model: { id: V31 },
+        prompt: 'a cat',
+        images: [IMAGE],
+      });
+      expect(firstInput(steps)).toMatchObject({
+        version: 'v3.1',
+        operation: 'imageToVideo',
+        image: IMAGE.url,
+        aspectRatio: 'auto',
+        fast: false,
+      });
+    });
+
+    it('reference to video picked on v3.0 goes out on v3.1 with every reference image', async () => {
+      const steps = await dispatch({
+        workflow: 'img2vid:ref2vid',
+        ecosystem: 'Flux3Video',
+        model: { id: flux3VideoVersionIds['v3.0'] },
+        prompt: 'image 1 meets image 2',
+        images: [IMAGE, IMAGE2],
+        aspectRatio: '1:1',
+      });
+      expect(firstInput(steps)).toMatchObject({
+        version: 'v3.1',
+        operation: 'referenceToVideo',
+        images: [IMAGE.url, IMAGE2.url],
+        aspectRatio: '1:1',
+      });
+    });
+
+    it.each(['v3', 'max'])(
+      'refuses reference to video when the picker has swapped v3.1 for %s',
+      (version) => {
+        const data = {
+          workflow: 'img2vid:ref2vid',
+          ecosystem: 'Flux3Video',
+          flux3VideoVersion: version,
+          model: { id: flux3VideoVersionIds['v3.0'], model: { type: 'Checkpoint' } },
+          prompt: 'a cat',
+          images: [IMAGE],
+          duration: 5,
+          resolution: '720p',
+          generateAudio: false,
+          draft: false,
+        } as never;
+
+        expect(() => createFlux3VideoInput(data, ctx)).toThrow(
+          'Reference to video needs Flux 3 Video v3.1'
+        );
+      }
+    );
+  });
 });
 
 describe('krea3.handler', () => {
@@ -1063,9 +1146,9 @@ describe('flux3-klein.handler', () => {
     });
     const input = firstInput(steps) as Record<string, unknown>;
     expect(input).toMatchObject({
-      engine: 'comfy',
-      ecosystem: 'flux3Klein',
-      model: 'distilled',
+      engine: 'fal',
+      model: 'flux3Klein',
+      modelVersion: 'distilled',
       operation: 'createImage',
     });
     expect(input.steps).toBeUndefined();
@@ -1084,7 +1167,7 @@ describe('flux3-klein.handler', () => {
       cfgScale: 4,
     });
     expect(firstInput(steps)).toMatchObject({
-      model: 'base',
+      modelVersion: 'base',
       steps: 40,
       cfgScale: 4,
       negativePrompt: 'blurry',
@@ -1101,6 +1184,61 @@ describe('flux3-klein.handler', () => {
     expect(firstInput(steps)).toMatchObject({
       operation: 'editImage',
       images: [IMAGE.url, IMAGE2.url],
+    });
+  });
+});
+
+describe('flux2-klein.handler', () => {
+  it('9B runs on fal: 8 steps, no sampler, scheduler or negative prompt', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_9B',
+      prompt: 'a cat',
+      negativePrompt: 'blurry',
+    });
+    const input = firstInput(steps) as Record<string, unknown>;
+    expect(input).toMatchObject({ engine: 'flux2', model: 'klein', modelVersion: '9b', steps: 8 });
+    expect(input.sampleMethod).toBeUndefined();
+    expect(input.schedule).toBeUndefined();
+    expect(input.negativePrompt).toBeUndefined();
+  });
+
+  it('9B sends the steps picked on its slider', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_9B',
+      prompt: 'a cat',
+      steps: 6,
+    });
+    expect(firstInput(steps)).toMatchObject({ modelVersion: '9b', steps: 6 });
+  });
+
+  it('9B Base runs on fal: no sampler or scheduler, but its negative prompt and steps', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_9B_base',
+      prompt: 'a cat',
+      negativePrompt: 'blurry',
+      steps: 40,
+    });
+    const input = firstInput(steps) as Record<string, unknown>;
+    expect(input).toMatchObject({ modelVersion: '9b-base', negativePrompt: 'blurry', steps: 40 });
+    expect(input.sampleMethod).toBeUndefined();
+    expect(input.schedule).toBeUndefined();
+  });
+
+  it('4B Base keeps its sd.cpp sampler and negative prompt', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_4B_base',
+      prompt: 'a cat',
+      negativePrompt: 'blurry',
+    });
+    expect(firstInput(steps)).toMatchObject({
+      modelVersion: '4b-base',
+      sampleMethod: 'euler',
+      schedule: 'simple',
+      negativePrompt: 'blurry',
     });
   });
 });
@@ -1472,17 +1610,16 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
       });
     });
 
-    it('txt2img face fix hides the generated images and fixes each from its own output', async () => {
+    // Each requested image returns its base and its fixed image, as the Comfy templates did (#11640 hid the base).
+    it('txt2img face fix shows the generated images and fixes each from its own output', async () => {
       const steps = await sdDispatch({
         workflow: 'txt2img:face-fix',
         aspectRatio: '1:1',
         quantity: 2,
       });
       expect(steps.map((s) => s.$type)).toEqual(['imageGen', 'imageFaceFix', 'imageFaceFix']);
-      expect(steps[0]).toMatchObject({
-        input: { operation: 'createImage', quantity: 2 },
-        metadata: { suppressOutput: true },
-      });
+      expect(steps[0]).toMatchObject({ input: { operation: 'createImage', quantity: 2 } });
+      expect(steps[0]!.metadata).toBeUndefined();
       expect(steps[1]!.input).toMatchObject({
         image: { $ref: '$0', path: 'output.images[0].url' },
         seed: 42,
@@ -1516,7 +1653,7 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
       expect(steps[1]!.input).toMatchObject({ width: 1536, height: 1152 });
     });
 
-    it('txt2img hires hides the generated images, then upscales and re-diffuses each', async () => {
+    it('txt2img hires shows the generated images, then upscales and re-diffuses each', async () => {
       const steps = await sdDispatch({
         workflow: 'txt2img:hires-fix',
         aspectRatio: '1:1',
@@ -1529,7 +1666,7 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
         'imageUpscaler',
         'imageGen',
       ]);
-      expect(steps[0]!.metadata).toEqual({ suppressOutput: true });
+      expect(steps[0]!.metadata).toBeUndefined();
       expect(steps[0]!.input).toMatchObject({ width: 1024, height: 1024 });
       expect(steps[3]).toMatchObject({
         input: { image: { $ref: '$0', path: 'output.images[1].url' }, scale: 1.5 },
@@ -1547,7 +1684,6 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
 
     it.each([
       ['txt2img:hires-fix', { aspectRatio: '1:1' }],
-      ['txt2img:face-fix', { aspectRatio: '1:1' }],
       ['img2img:hires-fix', { images: [SOURCE] }],
     ])(
       '%s sends a non-member the chosen format only on the steps not marked suppressOutput',

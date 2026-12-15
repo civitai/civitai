@@ -645,45 +645,8 @@ describe('servedModelFileName', () => {
     modelVersion: { name: 'Red v1' },
     file: { name: 'red_title_v1.safetensors', overrideName: 'Red title', type: 'Model' },
   };
-  const served = (over: { name?: string; neutral?: boolean }) => ({
+  const served = (over: { name?: string }) => ({
     models: new Map(over.name ? [[9, over.name]] : []),
-    versions: new Map<number, string>(),
-    neutral: new Set(over.neutral ? [9] : []),
-  });
-
-  it("names a neutral model's file by its type alone, override included", () => {
-    expect(servedModelFileName(naming, served({ name: 'LoRA on Civitai', neutral: true }))).toBe(
-      'LoRA.safetensors'
-    );
-  });
-
-  it("gives each file on a neutral model's version its own name, free of the uploader's text", () => {
-    const full = { id: 1, name: 'a.safetensors', type: 'Model', metadata: { size: 'full' } };
-    const pruned = { id: 2, name: 'b.safetensors', type: 'Model', metadata: { size: 'pruned' } };
-    // An uploader-set quantType outside the known values names nothing.
-    const plain = {
-      id: 3,
-      name: 'c.safetensors',
-      type: 'Model',
-      metadata: { quantType: 'Red title', fp: 'Red title' },
-    };
-    const config = { id: 4, name: 'c.yaml', type: 'Config', metadata: {} };
-    const versionFiles = [full, pruned, plain, config];
-    const names = versionFiles.map((file) =>
-      servedModelFileName({ ...naming, file, versionFiles }, served({ neutral: true }))
-    );
-    expect(names).toEqual([
-      'LoRA_full.safetensors',
-      'LoRA_pruned.safetensors',
-      'LoRA_3.safetensors',
-      'LoRA Config.yaml',
-    ]);
-    for (const name of names) expect(name).not.toMatch(/red/i);
-  });
-
-  it("drops a neutral file's extension when the stored one is not plain", () => {
-    const spoofed = { ...naming, file: { ...naming.file, name: 'x.safe"ten‮sors%0d' } };
-    expect(servedModelFileName(spoofed, served({ neutral: true }))).toBe('LoRA');
   });
 
   it("serves a .com-face model's file without the creator's override", () => {

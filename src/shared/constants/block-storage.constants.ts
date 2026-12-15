@@ -129,11 +129,13 @@ export type AppStorageWritePolicy = (typeof APP_STORAGE_WRITE_POLICIES)[number];
 /**
  * `keyedBy` on a shared `write: "own"` collection: the server derives each document's key from
  * the verified viewer (`viewer`: at most one document per viewer), or from a parent key the
- * client names plus the viewer (`parent+viewer`: at most one per viewer per parent). The key is
- * never taken from the request (`doc-store-viewer-keyed.ts`; `docs/app-storage-generic-core.md`,
+ * client names plus the viewer (`parent+viewer`: at most one per viewer per parent), or from the
+ * viewer's app-wide namespace plus a key the client names (`author`: any number per viewer, at
+ * `<ns>:<key>`, so no viewer can write under another's namespace). The key is never taken whole
+ * from the request (`doc-store-viewer-keyed.ts`; `docs/app-storage-generic-core.md`,
  * "Viewer-keyed documents"). Immutable once approved (`checkStorageMigrations`).
  */
-export const APP_STORAGE_KEYED_BY = ['viewer', 'parent+viewer'] as const;
+export const APP_STORAGE_KEYED_BY = ['viewer', 'parent+viewer', 'author'] as const;
 export type AppStorageKeyedBy = (typeof APP_STORAGE_KEYED_BY)[number];
 
 /** `ttlSeconds` bounds: one minute to 365 days. */
@@ -479,15 +481,37 @@ export const STORAGE_HOOK_KEY_OF: Readonly<Record<StorageHookKind, 'hook' | 'rea
  * Fails closed: any `readHook` value, valid or not, counts.
  */
 export function manifestDeclaresReadHook(manifest: unknown, collection?: string): boolean {
+  return rawCollectionMatches(
+    manifest,
+    collection,
+    (decl) => decl[STORAGE_HOOK_KEY_OF.read] !== undefined
+  );
+}
+
+/** Whether `collection` (any collection when omitted) of a RAW manifest's storage satisfies `test`. */
+function rawCollectionMatches(
+  manifest: unknown,
+  collection: string | undefined,
+  test: (decl: Record<string, unknown>) => boolean
+): boolean {
   if (!isPlainObject(manifest) || !isPlainObject(manifest.storage)) return false;
   const collections = manifest.storage.collections;
   if (!isPlainObject(collections)) return false;
-  const hooked = (name: string) => {
+  const matches = (name: string) => {
     if (!Object.prototype.hasOwnProperty.call(collections, name)) return false;
     const decl = collections[name];
-    return isPlainObject(decl) && decl[STORAGE_HOOK_KEY_OF.read] !== undefined;
+    return isPlainObject(decl) && test(decl);
   };
-  return collection === undefined ? Object.keys(collections).some(hooked) : hooked(collection);
+  return collection === undefined ? Object.keys(collections).some(matches) : matches(collection);
+}
+
+/**
+ * Whether a RAW manifest declares a `keyedBy: "author"` collection (read as
+ * {@link manifestDeclaresReadHook} reads hooks). The app-data service does not serve author keys
+ * yet, so such an app is never routed to it.
+ */
+export function manifestDeclaresAuthorKeyed(manifest: unknown, collection?: string): boolean {
+  return rawCollectionMatches(manifest, collection, (decl) => decl.keyedBy === 'author');
 }
 
 /**
@@ -1366,6 +1390,12 @@ function parseCollection(
     } else if (raw.counters !== undefined || raw.marks !== undefined) {
       errors.push(
         `${at}.keyedBy cannot be combined with counters or marks — each viewer's document is itself their vote or entry`
+      );
+    } else if (raw.keyedBy === 'author' && !showAuthor) {
+      // The namespace in every key groups one author's documents, so it may only be served where
+      // the author is shown anyway.
+      errors.push(
+        `${at}.keyedBy "author" needs showAuthor: true — every key names its author's namespace`
       );
     } else if (!features.viewerKeyedDocs) {
       errors.push(notYet(`${at}.keyedBy`, 'viewer-keyed documents', 'remove keyedBy for now'));

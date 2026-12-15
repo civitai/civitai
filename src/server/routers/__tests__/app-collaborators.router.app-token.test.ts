@@ -4,9 +4,11 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { appCollaboratorsRouter } from '../app-collaborators.router';
 
 /**
- * A third-party app's OAuth token acts as an App Blocks author only when it carries
- * AppBlocksSubmit, which `Full` does not hold. These procedures carry no scope annotation, so a
- * token also needs every Full bit, which the civitai-cli token does not hold.
+ * Only a session or the `civitai login` token (the first-party `civitai-cli` client, carrying
+ * AppBlocksSubmit) acts as an App Blocks author: a personal API key is refused at any scope, Full
+ * included, and so is any other app's token, AppBlocksSubmit or not. These procedures carry no
+ * scope annotation, so a token also needs every Full bit, which the real civitai-cli token does not
+ * hold; the civitai-cli fixture below carries them to reach the author gate.
  */
 
 const USER = 42;
@@ -32,6 +34,10 @@ const oauth = (tokenScope: bigint) => ({
   subject: { type: 'oauth', id: 'third-party-app' },
   tokenScope,
 });
+const cliToken = (tokenScope: bigint) => ({
+  ...oauth(tokenScope),
+  subject: { type: 'oauth', id: 'civitai-cli' },
+});
 const fullPersonalKey = {
   ...session,
   apiKeyId: 9,
@@ -56,25 +62,29 @@ describe.each([
     firstRead().mockClear();
   });
 
-  it('refuses a Full OAuth token before it reads anything', async () => {
-    await expect(call(caller(oauth(TokenScope.Full)))).rejects.toMatchObject({
+  it.each([
+    ['a Full OAuth token', oauth(TokenScope.Full), 'App Blocks author actions need'],
+    [
+      "another app's Full OAuth token with AppBlocksSubmit",
+      oauth(TokenScope.Full | TokenScope.AppBlocksSubmit),
+      'App Blocks author actions need',
+    ],
+    ['a full personal key', fullPersonalKey, "Personal API keys can't submit or manage apps"],
+  ])('refuses %s before it reads anything', async (_label, ctx, message) => {
+    await expect(call(caller(ctx))).rejects.toMatchObject({
       code: 'FORBIDDEN',
-      message: expect.stringContaining('Apps submit permission'),
+      message: expect.stringContaining(message),
     });
     expect(firstRead()).not.toHaveBeenCalled();
   });
 
   it.each([
     ['a session', session],
-    ['a full personal key', fullPersonalKey],
-    [
-      'a Full OAuth token with AppBlocksSubmit',
-      oauth(TokenScope.Full | TokenScope.AppBlocksSubmit),
-    ],
+    ['a civitai-cli token', cliToken(TokenScope.Full | TokenScope.AppBlocksSubmit)],
   ])('lets %s go on to read', async (_label, ctx) => {
     const error = await call(caller(ctx)).catch((e: unknown) => e);
-    expect((error as { message?: string } | undefined)?.message ?? '').not.toContain(
-      'Apps submit permission'
+    expect((error as { message?: string } | undefined)?.message ?? '').not.toMatch(
+      /App Blocks author actions need|Personal API keys/
     );
     expect(firstRead()).toHaveBeenCalled();
   });

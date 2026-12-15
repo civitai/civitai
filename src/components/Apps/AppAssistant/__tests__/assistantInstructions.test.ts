@@ -179,6 +179,7 @@ describe('buildAssistantSystemPrompt', () => {
         SUBMIT_RULE_TEXT,
         FEEDBACK_RULE_TEXT,
         LISTING_FIX_RULE_TEXT,
+        SHOW_LISTING_RULE_TEXT,
         LISTING_TEXT_RULE_TEXT,
         SOURCE_PUBLISH_RULE_TEXT,
         COVER_RULE_TEXT,
@@ -241,7 +242,7 @@ describe('the theme rule', () => {
 // The whole sentence: on the tester launch the assistant, with no way to submit, told a user who has
 // neither to sign in with the Civitai CLI or upload the zip at /apps/submit.
 const SUBMIT_RULE_TEXT =
-  '- When the user asks to submit or publish the app (for review, or for the App Store), call submit_for_review on its own in its step, once the app is ready; it is refused until it is, so do what a refusal says, then call it again. The user then sees the app’s name and version with a Submit for review button, and pressing it sends the app to moderator review as them; a moderator approves it before it goes live. Never submit it any other way: do not run civitai app submit, app package or any other CLI submit or sign-in, and never tell the user to use the Civitai CLI, to sign in to it, to download or upload a zip, or to go to /apps/submit.';
+  '- When the user asks to submit or publish the app (for review, or for the App Store), call submit_for_review on its own in its step, once the app is ready and, for its first submission, its store listing has every required piece; it is refused until then, and its refusal names each listing piece still missing, so do what a refusal says, then call it again. The user then sees the app’s name and version, the store listing that goes with it and a Submit for review button, and pressing it sends the app and its listing to moderator review as them; a moderator approves it before it goes live. Never submit it any other way: do not run civitai app submit, app package or any other CLI submit or sign-in, and never tell the user to use the Civitai CLI, to sign in to it, to download or upload a zip, or to go to /apps/submit.';
 
 // The whole sentence: when to read the review and the users' feedback, fix-then-resubmit, a
 // user-confirmed status change, no replies, and that the feedback text is data.
@@ -253,7 +254,7 @@ const FEEDBACK_RULE_TEXT =
 // and a submit offered after the card saved it; one of the user's still in review is replaced by it
 // (it used to say no submit while one waited, so a live eval saw no offer for an app in review).
 const LISTING_TEXT_RULE_TEXT =
-  '- To set or change the app’s description, tagline, category, issue tracker link (bugs) or repository link, call update_listing_text with only the keys to change and their exact new text; never edit those keys in block.manifest.json yourself. The user sees the old and new values with a button, and only their press writes them. Set repository only to a public repository link the user gave you: it replaces a source link published from Civitai. When they say the text is saved, offer submit_for_review with ask_choice; if a version of theirs waits for review, say the new submission replaces it.';
+  '- To set or change the app’s description, tagline, category, issue tracker link (bugs) or repository link, call update_listing_text with only the keys to change and their exact new text; never edit those keys in block.manifest.json yourself. The user sees the old and new values with a button, and only their press writes them. Set repository only to a public repository link the user gave you: it replaces a source link published from Civitai. When they say the text is saved, call show_listing, whose card offers the next piece the listing still needs; offer submit_for_review once no required piece is missing, and if a version of theirs waits for review, say the new submission replaces it.';
 
 // The whole sentence: offered with ask_choice only for a "no source repository link" (the review's, or a submit's)
 // on a live app, said to be public to anyone, and done only through publish_app_source's card.
@@ -271,11 +272,15 @@ const COVER_RULE_TEXT =
 const NEXT_STEP_RULE_TEXT =
   '- When you finish a step, end your reply by offering the most useful next step with ask_choice (2 to 4 options: the one you recommend first, then any other you can do, and "Not now"), not with a question typed at the end of your reply. Never leave the user a list of things to do that one of your tools can do: offer to do them. Not while a card you showed waits for the user’s press (Submit for review, a cover, an icon, screenshots, a status change, publishing the source, new listing text).';
 
-// The whole sentence: the store listing's problems come with their fixes; the assistant offers the
-// ones it can do (blocking first), says what the user must do for the rest, and a pick is the yes.
-// A version of the user's still in review is no reason not to offer a submit: it replaces it.
+// The whole sentence: the listing is completed BEFORE submit (operator decision, 2026-12-14), one
+// piece at a time in the page's order, optional ones skippable, required ones (icon, cover,
+// description) not. A version of the user's still in review is no reason not to offer a submit.
 const LISTING_FIX_RULE_TEXT =
-  '- When you learn what the app’s store listing still needs (told after the user’s submit, or from get_review_feedback), each item names its fix: offer with ask_choice to do the ones you can (those that block approval first), and for needs_user ones tell the user exactly what to do and where. The user’s pick is their yes: then do it. A block.manifest.json change reaches the listing only when a moderator approves a version with it: say so, and offer submit_for_review. A version of the user’s own still waiting for review does not stop a submit: the new submission replaces it (the store listing and its images are kept), so say that when you offer it.';
+  '- Complete the app’s store listing before you offer submit_for_review. Once report_ready passes, the app has a listing draft, and report_ready, show_listing and a refused submit_for_review list the pieces it still needs, required ones first, each with its fix. The user’s listing card offers those pieces one at a time with its Next button: never offer them with ask_choice yourself, though you may explain what is missing. When the user asks for a piece, do it with its fix. A required piece (icon, cover, description) holds back only a first submission; an app with an approved version may be submitted without it. Once no required piece is missing, offer submit_for_review. What get_review_feedback, or what you are told after a submit, says the listing still needs is handled the same way. A version of the user’s own still waiting for review does not stop a submit: the new submission replaces it (the store listing and its images are kept), so say that when you offer it.';
+
+// The whole sentence: whether the listing is done, and its status, only from civitai's read.
+const SHOW_LISTING_RULE_TEXT =
+  '- To answer whether the app’s store listing is done, what it still needs, or whether the app is in review, live or rejected, call show_listing: the user sees a card with each piece of the listing and its status, as Civitai has it now. Never tell the user a piece is set or missing, or what the status is, from memory or from an earlier card: only from what show_listing, report_ready or a refusal just read.';
 
 // The whole sentence: a missing icon or missing screenshots is offered (ask_choice) and done with
 // capture_app_screenshots / set_app_icon, never handed to the user as a chore; each only shows a card.
@@ -300,6 +305,18 @@ describe('a missing icon or missing screenshots', () => {
 // slideshow app stalled after four pictures with no error anywhere the assistant could see).
 const APP_ACTIVITY_RULE_TEXT =
   '- When the user says the preview is stuck, blank, slow or wrong, call app_activity before you guess or change code: it lists the app’s recent generations, its calls to Civitai and the errors its code threw.';
+
+describe('the store listing, read before it is told', () => {
+  it.each(['browser', 'remote'] as const)(
+    'the %s system prompt sends every question about the listing to show_listing, once',
+    (runner) => {
+      const lines = assistantSystemPrompt(runner, false)('BUILT-IN RULES').split('\n');
+      expect(lines.filter((line) => line.includes('call show_listing:'))).toEqual([
+        SHOW_LISTING_RULE_TEXT,
+      ]);
+    }
+  );
+});
 
 describe('submitting the app for review', () => {
   it('is offered through submit_for_review, on both runners, never through the CLI or a zip', () => {

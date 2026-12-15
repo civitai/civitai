@@ -40,6 +40,16 @@ paths = ['''^packages/civitai-shared/src/catalogue/explicit/data\.ts$''']
 regexTarget = "line"
 regexes = ['''^\s*legacyEcosystemKey: '[A-Za-z0-9_]+',$''']
 
+# A Go method value in feed-go, which vault-service-token reads as an `s.` token (#12193).
+# .gitleaksignore's entries for it are keyed to the commit that added it, so they do not
+# cover a staged scan (the pre-commit hook) of a branch that merges main. Exact secret only.
+[[allowlists]]
+description = "feed-go's s.computeV1ModelVersionsFn identifier, which vault-service-token reads as a token"
+condition = "AND"
+paths = ['''^apps/feed-go/''']
+regexTarget = "secret"
+regexes = ['''^s\.computeV1ModelVersionsFn$''']
+
 # Pencil design files: JSON layouts whose file id (a UUID under "fileToken") reads as a
 # key to generic-api-key. They hold no code, so they are not scanned at all.
 [[allowlists]]

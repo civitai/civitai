@@ -54,6 +54,8 @@ import {
   isWorkflowAvailable,
   workflowConfigByKey,
 } from '~/shared/generation/config/workflows';
+import { audioAuditTextOf } from '~/shared/generation/audio-creative-text';
+import { WHAT_IF_CONTENT_DEFAULTS } from '~/shared/generation/whatif-content';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { resourceSchema, type ResourceData } from '~/shared/generation/values';
 import {
@@ -2035,22 +2037,16 @@ export async function generateFromGraph({
     }
   }
 
-  // Audit ACE Audio creative fields (musicDescription + lyrics). Routed through
-  // the same auditor as image/video prompts so regex + external moderation apply.
-  const musicDescription =
-    'musicDescription' in data && typeof data.musicDescription === 'string'
-      ? data.musicDescription
-      : undefined;
-  const lyrics = 'lyrics' in data && typeof data.lyrics === 'string' ? data.lyrics : undefined;
-  if ((musicDescription && musicDescription.trim()) || (lyrics && lyrics.trim())) {
+  const audioAuditText = audioAuditTextOf(data);
+  if (audioAuditText) {
     await auditPromptServer({
-      prompt: [musicDescription, lyrics].filter((v) => v && v.trim()).join('\n'),
+      prompt: audioAuditText,
       userId,
       isGreen: !!isGreen,
       isModerator,
       track,
       acknowledgedSoftBlock,
-      // Same population as the prompt audit above — the ACE Audio creative fields go through the
+      // Same population as the prompt audit above — the audio creative fields go through the
       // same auditor on the same submission, so they must carry the same label or the `generate`
       // count would undercount its own calls.
       moderationSource: clampExternalModerationSource(
@@ -2285,17 +2281,7 @@ export async function whatIfFromGraph({
   civitaiTip,
   creatorTip,
 }: WhatIfOptions) {
-  // Provide fallback for fields that don't affect cost estimation.
-  // The client excludes content fields (prompt/negativePrompt for image/video,
-  // musicDescription/lyrics for ACE audio) from whatIf queries for optimization,
-  // so we default them to pass validation when not provided.
-  const whatIfInput = {
-    prompt: 'cost-estimation',
-    negativePrompt: '',
-    musicDescription: 'cost-estimation',
-    lyrics: 'cost-estimation',
-    ...input,
-  };
+  const whatIfInput = { ...WHAT_IF_CONTENT_DEFAULTS, ...input };
   const { data, computedKeys } = validateInput(whatIfInput, externalCtx);
   await assertGraphInputsUsable(data, userId, inputGate);
   const { steps, boostRequired, hasTipEligibleResource } = await createWorkflowStepsFromGraph({
@@ -3142,6 +3128,22 @@ export function formatStepOutputs(
 // =============================================================================
 
 /**
+ * Whether a step's output is kept from the user. Hires and face fix workflows submitted between
+ * #11640 and its fix carry `suppressOutput` on the txt2img first pass, but that pass is the base
+ * image both deliver and charge for, so it is shown. Remove 30 days after the fix deploys, once
+ * those workflows are past orchestrator retention.
+ */
+function isOutputSuppressed(step: WorkflowStep, workflowMetadata?: Record<string, unknown> | null) {
+  if ((step.metadata as { suppressOutput?: boolean } | null)?.suppressOutput !== true) return false;
+  const params = workflowMetadata?.params as { workflow?: unknown } | undefined;
+  const isBasePass =
+    (params?.workflow === 'txt2img:hires-fix' || params?.workflow === 'txt2img:face-fix') &&
+    step.$type === 'imageGen' &&
+    (step.input as { operation?: unknown } | undefined)?.operation === 'createImage';
+  return !isBasePass;
+}
+
+/**
  * Simplified step formatting that works for all step types.
  * Uses mapDataToGraphInput to handle workflow/ecosystem/aspectRatio resolution uniformly.
  *
@@ -3280,7 +3282,7 @@ function formatStep(
         // the `output` parent path in orchestrator storage).
         output: (metadata as any).output as NormalizedStepMetadata['output'],
         images: metadata.images as NormalizedStepMetadata['images'],
-        suppressOutput: metadata.suppressOutput as boolean | undefined,
+        suppressOutput: isOutputSuppressed(step, workflowMetadata) || undefined,
         // Flag (not a pre-merge): tells the client to spread the small `params` delta over
         // workflow params. Kept as a flag so the API payload stays minimal.
         partialParams: partialParams && finalParams ? true : undefined,
@@ -3343,9 +3345,10 @@ export async function assertUnlockReleasesOutput({
     );
   if (cap === 'pg' || cap === 'pg13') throw capRefusal();
   const matureLevels = (workflow.steps ?? [])
-    // A hidden intermediate (an SD first pass before face fix or hires) is never released.
+    // A hidden intermediate (a hires upscale, a ControlNet preprocess) is never released.
     .filter(
-      (step) => (step.metadata as { suppressOutput?: boolean } | null)?.suppressOutput !== true
+      (step) =>
+        !isOutputSuppressed(step, workflow.metadata as Record<string, unknown> | null | undefined)
     )
     .flatMap((step) => normalizeStepOutput(step as StepWithOutput))
     .map((item) => item.nsfwLevel)

@@ -5,7 +5,7 @@ import {
 } from '~/components/Collections/collection-bulk-access';
 import { CollectionType } from '~/shared/utils/prisma/enums';
 
-// Pins the bulk add/remove entry points from HQ task collections_bulk_add_7vrv.
+// Pins who gets the collection page's bulk add (own-items picker) and bulk remove (select mode).
 
 describe('ownItemsKindFor', () => {
   it('offers the own-items picker on model, article and post collections', () => {

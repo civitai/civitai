@@ -42,6 +42,7 @@ import { feedTransportTimingLink } from '~/utils/faro/feedTransport';
 import { createShadowCompareFetch, goTransportCandidate } from '~/utils/faro/shadowCompare';
 import { isShadowCompareEnabledFor } from '~/utils/trpc-shadow-compare';
 import { setFeedEventsCache } from '~/utils/feed-events';
+import { isRequestsPaused, withRequestsPausedCheck } from '~/utils/trpc-requests-paused';
 
 const url = '/api/trpc';
 
@@ -133,9 +134,10 @@ export function isLargeQuery(op: { type: string; input: unknown }) {
   }
 }
 
-/** Queries whose input carries a private upload's blob URL (`uploadUrl`), kept out of request URLs. */
+/** Queries whose input names a private upload (its blob URL or id), kept out of request URLs. */
 export const PRIVATE_URL_QUERY_PROCEDURES: ReadonlySet<string> = new Set([
   'imageSearchUpload.search',
+  'imageSearchUpload.status',
 ]);
 
 /**
@@ -167,8 +169,19 @@ function httpLinkWithLargeQuerySupport({
 }): TRPCLink<AppRouter> {
   return splitLink({
     condition: shouldSendQueryAsPost,
-    true: httpLink({ transformer: clientTransformer, url, methodOverride: 'POST', headers }),
-    false: httpLink({ transformer: clientTransformer, url, headers }),
+    true: httpLink({
+      transformer: clientTransformer,
+      url,
+      methodOverride: 'POST',
+      headers,
+      fetch: withRequestsPausedCheck(),
+    }),
+    false: httpLink({
+      transformer: clientTransformer,
+      url,
+      headers,
+      fetch: withRequestsPausedCheck(),
+    }),
   });
 }
 
@@ -434,10 +447,12 @@ function shadowCompareLink({
       transformer: clientTransformer,
       url,
       headers,
-      fetch: createShadowCompareFetch({
-        procedure: opts.op.path,
-        candidate: goTransportCandidate,
-      }),
+      fetch: withRequestsPausedCheck(
+        createShadowCompareFetch({
+          procedure: opts.op.path,
+          candidate: goTransportCandidate,
+        })
+      ),
     })(runtime)(opts);
 }
 
@@ -477,7 +492,12 @@ function terminatingLink({
       true: shadowCompareLink({ url, headers }),
       false: [
         feedTransportTimingLink({ transport: 'go', isAuthed: isAuthedBrowser }),
-        httpLink({ transformer: clientTransformer, url: GO_TRANSPORT_URL, headers }),
+        httpLink({
+          transformer: clientTransformer,
+          url: GO_TRANSPORT_URL,
+          headers,
+          fetch: withRequestsPausedCheck(),
+        }),
       ],
     }),
     false: [
@@ -547,6 +567,7 @@ function batchStreamLink({
     transformer: clientTransformer,
     url,
     headers,
+    fetch: withRequestsPausedCheck(),
     maxURLLength: 2083,
     // Mirror the server's `maxBatchSize` default (`src/pages/api/trpc/[trpc].ts`) from the
     // SAME constant. tRPC requires the client limit be <= the server's: without this the
@@ -589,11 +610,14 @@ const headers = trpcClientHeaders;
  * during the exact incident the retry was meant to smooth. Suppressing retries for the
  * batch cohort keeps a batch failure to a single in-flight request. Reverts with the flag.
  *
+ * Never retried: a call the request limit in front of the site paused; a retry is only
+ * refused again.
+ *
  * Scope: `defaultOptions.queries` only — mutations (which never batch) keep React Query's
  * own default (0 query-retries), so this does not change mutation behavior.
  */
-export function queryRetry(failureCount: number, _error: unknown): boolean {
-  if (getTrpcBatchingEnabled()) return false;
+export function queryRetry(failureCount: number, error: unknown): boolean {
+  if (isRequestsPaused(error) || getTrpcBatchingEnabled()) return false;
   return failureCount < 1;
 }
 

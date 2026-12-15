@@ -1,4 +1,5 @@
 import { deflateSync } from 'node:zlib';
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { dropOversizedComfy, getMetadata } from '~/utils/metadata';
 
@@ -147,6 +148,38 @@ describe('generation metadata read from an uploaded file (getMetadata)', () => {
 
   it('negative control: a PNG with no text chunks yields no generation data', async () => {
     expect(await getMetadata(png([]))).toEqual({});
+  });
+});
+
+describe('a ComfyUI .webp, its graph in EXIF text tags', () => {
+  // Save nodes write `<key>:<json>` into whichever IFD0 tags they choose; ComfyUI loads any of them.
+  const webp = async (ifd0: Record<string, string>) =>
+    new File(
+      [
+        await sharp({ create: { width: 8, height: 8, channels: 3, background: '#888' } })
+          .webp()
+          .withExif({ IFD0: ifd0 })
+          .toBuffer(),
+      ],
+      'ComfyUI_00001_.webp',
+      { type: 'image/webp' }
+    );
+  const prompt = `prompt:${JSON.stringify(PROMPT_GRAPH)}`;
+  const workflow = `workflow:${JSON.stringify(WORKFLOW_GRAPH)}`;
+
+  it.each([
+    ['core layout: prompt in Model, workflow in Make', { Model: prompt, Make: workflow }],
+    ['prompt in Make, workflow in Model', { Make: prompt, Model: workflow }],
+    ['prompt in ImageDescription', { ImageDescription: prompt, Make: workflow }],
+  ])('reads prompt, checkpoint and workflow: %s', async (_, ifd0) => {
+    const meta = await getMetadata(await webp(ifd0));
+    expectGenerationData(meta);
+    expect(meta.models).toEqual(['dreamshaper_8.safetensors']);
+    expect(JSON.parse(meta.comfy as string).workflow).toEqual(WORKFLOW_GRAPH);
+  });
+
+  it('negative control: a .webp whose EXIF holds no graph yields no generation data', async () => {
+    expect(await getMetadata(await webp({ Make: 'Canon', Model: 'EOS R5' }))).toEqual({});
   });
 });
 

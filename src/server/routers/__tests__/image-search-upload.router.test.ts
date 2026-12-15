@@ -6,7 +6,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 const h = vi.hoisted(() => ({
-  flags: { imageSearchUpload: true, moreLikeThis: true },
+  flags: { imageSearchUpload: true, moreLikeThis: true } as Record<string, boolean>,
   status: vi.fn(),
   prepare: vi.fn(),
   anchor: vi.fn(),
@@ -100,9 +100,9 @@ describe('imageSearchUpload', () => {
     expect(h.status).not.toHaveBeenCalled();
   });
 
-  it("passes the moderator's session and view", async () => {
+  it("reads the moderator's own upload", async () => {
     await status(MOD);
-    expect(h.status).toHaveBeenCalledWith({ userId: 8, uploadId: UPLOAD, isModerator: true });
+    expect(h.status).toHaveBeenCalledWith({ userId: 8, uploadId: UPLOAD });
   });
 
   it("refuses an API key, a moderator's included", async () => {
@@ -128,9 +128,53 @@ describe('imageSearchUpload', () => {
   it('searches as the session user with the moderator view', async () => {
     await search(MOD);
     expect(h.anchor.mock.calls.map(([args]) => args)).toEqual([
-      { userId: 8, uploadId: UPLOAD, url: BLOB, isModerator: true },
+      { userId: 8, uploadId: UPLOAD, url: BLOB },
     ]);
     expect(h.search).toHaveBeenCalledWith(expect.objectContaining({ uploadAnchor: ANCHOR }));
+  });
+
+  it("searches with the feed's filters, never a query or image of the caller's", async () => {
+    const postedAfter = new Date('2026-11-01T00:00:00Z');
+    await caller(MOD).search({
+      uploadId: UPLOAD,
+      uploadUrl: BLOB,
+      browsingLevel: 1,
+      tagIds: [4],
+      baseModels: ['Flux.1 D'],
+      types: ['image'],
+      userIds: [12],
+      postedAfter,
+      withMeta: true,
+      // Not upload-search fields: the parser drops them.
+      ...({ query: 'fox', imageId: 9 } as object),
+    });
+    const [{ input }] = h.search.mock.calls[0];
+    expect(input).toEqual({
+      browsingLevel: 1,
+      limit: 50,
+      tagIds: [4],
+      baseModels: ['Flux.1 D'],
+      types: ['image'],
+      userIds: [12],
+      postedAfter,
+      withMeta: true,
+    });
+  });
+
+  it('narrows by resource only with its flag, as the feed search does', async () => {
+    const byResource = () =>
+      caller(MOD).search({
+        uploadId: UPLOAD,
+        uploadUrl: BLOB,
+        browsingLevel: 1,
+        modelVersionIds: [7],
+      });
+    await expect(byResource()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(h.search).not.toHaveBeenCalled();
+
+    h.flags = { ...h.flags, imageSearchResources: true };
+    await byResource();
+    expect(h.search.mock.calls[0][0].input).toMatchObject({ modelVersionIds: [7] });
   });
 
   it("refuses a search by API key, a moderator's included", async () => {

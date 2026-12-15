@@ -35,14 +35,15 @@ export function trackImageUpload(
 
 /**
  * Records an upload key the server minted itself for `userId`, in the issue record and the upload
- * request log, as a client upload is. `tracker` is the request's, for its IP. Never throws.
+ * request log, as a client upload is. `tracker` is the request's, for its IP. Never throws:
+ * resolves whether the issue record was written.
  */
 export async function recordMintedUploadKey(
   key: string,
   userId: number,
   tracker: Tracker = new Tracker()
 ) {
-  await recordUploadKeyOwner(key, userId);
+  const recorded = await recordUploadKeyOwner(key, userId);
   Promise.resolve()
     .then(() => tracker.imageUploadRequest(key, userId))
     .catch((e) =>
@@ -53,6 +54,7 @@ export async function recordMintedUploadKey(
         error: (e as Error).message,
       })
     );
+  return recorded;
 }
 
 /** Shown with a report's IP events: post-creation and upload-request IPs share the Upload event. */

@@ -334,32 +334,35 @@ describe('withCandidateCache and the query guard', () => {
     expect(calls()).toBe(1);
     expect(readStatus).not.toHaveBeenCalled();
   });
+});
 
-  it("labels a caller's hits and misses on its own series, sharing the same cached block", async () => {
+describe('candidate cache metric', () => {
+  const count = async (result: 'hit' | 'miss', source: string) => {
     const { semanticSearchCandidateCache } = await import(
       '~/server/metrics/semantic-search.metrics'
     );
-    const counter = semanticSearchCandidateCache();
-    counter.reset();
-    const { source, calls } = rankedSource();
-    const args = { query: { similarTo: 7 }, filter: filter(), offset: 0, limit: 8, viewer };
-
-    // The hover card fills the block; the sidebar's caller reads the same block as a hit.
-    await withCandidateCache('images', source, 'user')({ ...args, limit: 6 });
-    const sidebar = withCandidateCache('images', source, 'user', undefined, 'image-similar');
-    expect((await sidebar(args)).cacheHit).toBe(true);
-    expect(calls).toHaveLength(1);
-
-    const values = (await counter.get()).values.map((v) => [
-      v.labels.index,
-      v.labels.result,
-      v.value,
-    ]);
-    expect(values).toEqual(
-      expect.arrayContaining([
-        ['images', 'miss', 1],
-        ['image-similar', 'hit', 1],
-      ])
+    const { values } = await semanticSearchCandidateCache().get();
+    return (
+      values.find(
+        (v) =>
+          v.labels.index === 'images' && v.labels.result === result && v.labels.source === source
+      )?.value ?? 0
     );
+  };
+
+  it("counts the Similar tab's hits and misses under its own source", async () => {
+    const { source } = rankedSource();
+    const args = { query: { similarTo: 7 }, filter: filter(), offset: 0, limit: 50, viewer };
+    const before = {
+      hit: await count('hit', 'similar-tab'),
+      miss: await count('miss', 'similar-tab'),
+    };
+    const otherMisses = await count('miss', 'other');
+    const similarTab = () => withCandidateCache('images', source, 'user', undefined, 'similar-tab');
+    await similarTab()(args);
+    await similarTab()(args);
+    expect(await count('miss', 'similar-tab')).toBe(before.miss + 1);
+    expect(await count('hit', 'similar-tab')).toBe(before.hit + 1);
+    expect(await count('miss', 'other')).toBe(otherMisses);
   });
 });

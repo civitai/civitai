@@ -93,6 +93,22 @@ export function usageLimitMeta(
   return counts && usageLimitReportsCounts(def) ? withUsageCounts(meta, counts) : meta;
 }
 
+/**
+ * A counter refusal's meta. With no `count` the store failed closed, so the caller did not reach
+ * their own limit and the meta names no entry; nor does it without an `id`. `counts` is read only
+ * with a `count`.
+ */
+export function counterRefusalMeta(
+  id: UsageLimitId | undefined,
+  retryAfterSeconds: number,
+  count: number | undefined,
+  counts?: UsageLimitCounts
+): RateLimitMeta {
+  return id && count !== undefined
+    ? usageLimitMeta(id, retryAfterSeconds, counts)
+    : rateLimitMetaFor(retryAfterSeconds);
+}
+
 /** Throws the TOO_MANY_REQUESTS refusal by registry entry `id`, carrying its meta. */
 export function throwUsageLimited(
   id: UsageLimitId,

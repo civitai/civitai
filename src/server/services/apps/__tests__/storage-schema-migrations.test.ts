@@ -1195,7 +1195,7 @@ describe('checkStorageMigrations — stampOrigin is fixed against every approved
 // approved version declared on a collection (or less), and may declare nothing new.
 describe('checkStorageMigrations — marks, counters and write "none" are removed', () => {
   const INSTEAD =
-    'declare a viewer-keyed collection instead (keyedBy "viewer" or "parent+viewer": each viewer\'s own document is their vote or entry), and report a document through the moderation report API — see https://developer.civitai.com/apps/guide/storage';
+    'declare a viewer-keyed collection instead (keyedBy "viewer", "parent+viewer" or "author": each viewer\'s own documents are their votes or entries), and report a document through the moderation report API — see https://developer.civitai.com/apps/guide/storage';
   const newNames = (coll: string, field: 'marks' | 'counters', names: string) =>
     `storage.collections.${coll}.${field}: ${names} not declared on this collection by the previous approved version, and ${field} were removed — a collection may keep only the ${field} it already declares, which do nothing; ${INSTEAD}`;
   const newNone = (coll: string) =>

@@ -87,6 +87,7 @@ Based on research, pick the right shape:
 
 - **Single model, simple**: one `sliderDef` per parameter, one aspect ratio set. Seedance is a good reference.
 - **Multiple versions with same controls but different defaults**: use `createCheckpointGraph` with `versions.options`. Parameter defaults can vary via `ctx.model?.id` checks. Seedream is a reference.
+- **A version that runs only some workflows** (one does reference-to-video, another keyframes): give `checkpointDef` a per-workflow `versions.options` list and `defaultModelId`. In a `modelLocked` ecosystem the picker then hides the other versions and swaps a stale pick to that workflow's default, with no custom `correct`. When the user is gated from that default, `checkpointDef` falls back to the ecosystem default, which may not run the workflow, so the handler must still refuse a workflow/version pair it cannot serve (`createFlux3VideoInput`). Qwen (`image/qwen.graph.ts`) and Flux 3 Video (`flux3VideoVersionsFor`) are references.
 - **Multiple versions with different capability sets**: use a computed `<name>Variant` discriminator and branch into separate subgraphs. Ernie is a reference — base has LoRAs, turbo doesn't.
 - **Model-dependent defaults on the same node key**: if both variants have `cfgScale` but different defaults, just declare each branch arm with its own `sliderDef` defaults. **Do NOT add a `.effect()` that calls `set('cfgScale', ...)` on variant change** — see "Don't use `.effect()` to reset slider values across variants" below.
 
@@ -162,6 +163,16 @@ A field whose def depends on graph values (`({ version }) => ...`) must not buil
 inline, or it rebuilds them on every keystroke. Hoist the def, or wrap it in `cachedFactory` keyed
 on the values it reads (`tripoFaceLimitDef` in `model3d/tripo.graph.ts`). `no-churning-field-def`
 fails otherwise.
+
+**Reuse an existing field name before adding one.** List the field names already in use
+(`grep -rhoPz "\.field\(\s*'\w+'" src/shared/form-graph/generation | tr '\0' '\n' | grep -oP "'\K\w+" | sort | uniq -c`;
+prettier often puts the name on the line after `.field(`) and give each API parameter the field that
+means the same thing to the user, even when the API calls it something else. The handler translates
+(Flux 3 Video v3.1 sends the existing `turbo` field as the API's `fast`). A field the modality's
+`*GenerationForm.tsx` under `src/components/form-graph/generation/` does not render yet
+(`grep -n 'name="<field>"'` it) needs a node there, even when another modality's graph already uses
+the name. Nothing checks that every field has one, so a missing node fails silently: the control
+never appears.
 
 Exports: always export `<name>VersionIds` (as a `const` object) so the handler can import it for
 version-to-model-string mapping.

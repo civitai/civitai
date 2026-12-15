@@ -481,7 +481,7 @@ describe('a moderator unpublishing an article', () => {
   });
 
   it('revokes every share link on it', async () => {
-    await unpublishArticleById({ id: ARTICLE, userId: 99, isModerator: true });
+    await unpublishArticleById({ id: ARTICLE, userId: 99, isModerator: true, reason: 'spam' });
     expect(dbMock.dbWrite.accessToken.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { resourceType: 'Article', resourceId: ARTICLE, revokedAt: null },

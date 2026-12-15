@@ -64,9 +64,13 @@ vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => {
   function EdgeMedia2({
     onError,
     mediaRef,
+    loading,
+    priority,
   }: {
     onError?: (e: { target: EventTarget | null }) => void;
     mediaRef?: [HTMLImageElement | null, (img: HTMLImageElement | null) => void];
+    loading?: string;
+    priority?: boolean;
   }) {
     useEffect(() => {
       if (cdn.refuses) onError?.({ target: null });
@@ -76,6 +80,8 @@ vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => {
     return (
       <div
         data-testid="cdn-mock"
+        data-loading={loading}
+        data-priority={String(!!priority)}
         style={{
           width: '100%',
           height: '100%',
@@ -118,6 +124,10 @@ import { ImagePreview } from '~/components/ImagePreview/ImagePreview';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { renderWithProviders } from '../../../../test/component-setup';
 import { MediaType } from '~/shared/utils/prisma/enums';
+import { getImagesCardFooterHeight } from './images-card-footer';
+import { TreeCardBatchContext } from '~/components/Events/TreeFarm/TreeCardBatchProvider';
+import type { TreeCard } from '~/server/events/tree-farm/tree-card';
+import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
 
 function imageData(s: Record<string, number>, extra: Record<string, unknown> = {}) {
   return {
@@ -261,6 +271,34 @@ describe('ImagesCard action row', () => {
       .closest('[class*="actionsFooter"]')!;
     (footer as HTMLElement).click();
     expect(onClick).not.toHaveBeenCalled();
+  });
+});
+
+// The /images feed's first row is on screen at first paint; its image is usually the page's LCP.
+// The grid marks that row `priority`, and the card must hand it to its media, which then loads
+// at once instead of lazily (see EdgeImage). The rest of the feed stays lazy.
+describe('a first-row card', () => {
+  function renderFeedCard(priority?: boolean) {
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <div data-testid="shot" style={{ width: 245 }}>
+          <ImagesCard data={imageData(zero)} height={294} priority={priority} />
+        </div>
+      </IntersectionObserverProvider>
+    );
+  }
+  const media = () => document.querySelector<HTMLElement>('[data-testid="cdn-mock"]');
+
+  test('hands priority to its media', async () => {
+    renderFeedCard(true);
+    await vi.waitFor(() => expect(media()).not.toBeNull());
+    expect(media()!.dataset).toMatchObject({ priority: 'true', loading: 'lazy' });
+  });
+
+  test('any other card keeps its media lazy, without priority', async () => {
+    renderFeedCard();
+    await vi.waitFor(() => expect(media()).not.toBeNull());
+    expect(media()!.dataset).toMatchObject({ priority: 'false', loading: 'lazy' });
   });
 });
 
@@ -410,5 +448,77 @@ describe('a model carousel tile (ImagePreview) the CDN refuses', () => {
     await render({ ingestion: undefined });
     await settled();
     expect(routeImg()).toBeNull();
+  });
+});
+
+describe('a shipped tree', () => {
+  const faces = [1, 2, 3, 4].map((id) => ({
+    id,
+    username: `elf${id}`,
+    image: null,
+    profilePicture: null,
+  }));
+  // Width passed as the feed passes it: it decides the footer's rows and height.
+  const renderTree = (tree: TreeCard, width = 245) =>
+    renderWithProviders(
+      <BrowserSettingsProvider>
+        <TreeCardBatchContext.Provider value={{ 1: tree }}>
+          <IntersectionObserverProvider>
+            <div data-testid="shot" style={{ width }}>
+              <ImagesCard data={imageData(stats)} height={width * 1.2} width={width} />
+            </div>
+          </IntersectionObserverProvider>
+        </TreeCardBatchContext.Provider>
+      </BrowserSettingsProvider>
+    );
+
+  test.each([245, 420])(
+    'swaps reactions and the tip for faces and the event button at %ipx',
+    async (width) => {
+      renderTree({ ornaments: 19, people: 31, faces }, width);
+      const button = await vi.waitFor(() => {
+        const link = card().querySelector<HTMLAnchorElement>('a[href="/events/treefarm2026"]');
+        expect(link).not.toBeNull();
+        return link!;
+      });
+      expect(button.textContent).toContain('Hang an ornament');
+      expect(card().textContent).toContain('+27 decorated this tree');
+      const faceBoxes = [...card().querySelectorAll('[data-tree-faces] > *')].map((el) =>
+        el.getBoundingClientRect()
+      );
+      expect(faceBoxes).toHaveLength(4);
+      expect(faceBoxes.every((box) => box.width > 0)).toBe(true);
+      for (let i = 1; i < faceBoxes.length; i++)
+        expect(faceBoxes[i].left - faceBoxes[i - 1].left).toBeGreaterThan(faceBoxes[i].width / 2);
+      expect(card().querySelector('[aria-label$="reaction"], [class*="-Badge-root"]')).toBeNull();
+      // The masonry reserved the reactions footer's height for this card.
+      const footer = button.closest<HTMLElement>('[data-tree-footer]')!;
+      expect(footer.getBoundingClientRect().height).toBe(getImagesCardFooterHeight(width));
+      expect(overflowPastCard()).toEqual([]);
+    }
+  );
+
+  test('names no extra people when every face is shown', async () => {
+    renderTree({ ornaments: 3, people: 2, faces: faces.slice(0, 2) });
+    await vi.waitFor(() => expect(card().textContent).toContain('decorated this tree'));
+    expect(card().textContent).not.toContain('+');
+  });
+
+  test('another image on a feed holding a tree keeps its reactions', async () => {
+    renderWithProviders(
+      <BrowserSettingsProvider>
+        <TreeCardBatchContext.Provider value={{ 2: { ornaments: 3, people: 2, faces } }}>
+          <IntersectionObserverProvider>
+            <div data-testid="shot" style={{ width: 245 }}>
+              <ImagesCard data={imageData(stats)} height={300} width={245} />
+            </div>
+          </IntersectionObserverProvider>
+        </TreeCardBatchContext.Provider>
+      </BrowserSettingsProvider>
+    );
+    await vi.waitFor(() =>
+      expect(card().querySelectorAll('[aria-label$="reaction"]').length).toBeGreaterThan(0)
+    );
+    expect(card().querySelector('a[href="/events/treefarm2026"]')).toBeNull();
   });
 });

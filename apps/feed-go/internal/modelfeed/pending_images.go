@@ -114,8 +114,8 @@ func (q pendingImageQuery) build() (string, []any) {
 		return "$" + strconv.Itoa(len(args))
 	}
 	and := []string{`p."publishedAt" IS NOT NULL`, `i."tosViolation" = FALSE`}
-	// imageBlockedForConditions({ userId, isModerator }).
-	and = append(and, hydrate.ImageBlockedForSQL(q.ViewerID, q.IsModerator, bind)...)
+	// blockedMediaListConditions({ userId, isModerator }).
+	and = append(and, hydrate.BlockedMediaListSQL(q.ViewerID, q.IsModerator, bind)...)
 	// The owner whose own held images the rule lifts the hold for (`ownerSeesHeld ? userId :
 	// undefined`): nobody without Held, as before civitai#11443.
 	heldOwner := 0

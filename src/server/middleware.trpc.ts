@@ -328,6 +328,14 @@ async function recordTaggedUrl(
   }
 }
 
+// Edge-caches signed-out callers only. Mutates the root `ctx.cache` in place, upstream of
+// `edgeCacheIt`, so its TTL reaches the header; a middleware that replaces `ctx.cache`
+// (model.router's `skipEdgeCache`) would lose it.
+export const edgeCacheSignedOutOnly = middleware(async ({ ctx, next }) => {
+  if (ctx.cache) Object.assign(ctx.cache, { skip: !!ctx.user });
+  return next();
+});
+
 export type EdgeCacheItProps = {
   ttl?: number;
   expireAt?: () => Date;
@@ -339,9 +347,8 @@ export function edgeCacheIt({ ttl = 60 * 3, expireAt, tags }: EdgeCacheItProps =
     // ctx.cache is null when the call comes through createServerSideHelpers.
     if (!ctx.cache) return await next();
     if (!!ctx.req?.query?.batch) {
-      const message = `Content not cached: ${path}`;
-      if (!isProd) console.log(message);
-      else logToAxiom({ name: 'edge-cache-it', type: 'warn', message }, 'civitai-prod');
+      // Batched calls never reach the edge by design.
+      if (!isProd) console.log(`Content not cached: ${path}`);
       return await next();
     }
     if (!isProd) return await next();

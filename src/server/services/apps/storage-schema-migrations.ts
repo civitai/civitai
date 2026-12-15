@@ -642,7 +642,7 @@ function fixedOnceApprovedErrors(
 }
 
 const VIEWER_KEYED_INSTEAD =
-  'declare a viewer-keyed collection instead (keyedBy "viewer" or "parent+viewer": each viewer\'s own document is their vote or entry), and report a document through the moderation report API — see https://developer.civitai.com/apps/guide/storage';
+  'declare a viewer-keyed collection instead (keyedBy "viewer", "parent+viewer" or "author": each viewer\'s own documents are their votes or entries), and report a document through the moderation report API — see https://developer.civitai.com/apps/guide/storage';
 
 /** A raw declaration's string list (`marks`, `counters`), empty when absent or not a list. */
 function rawNames(decl: unknown, field: 'marks' | 'counters'): string[] {

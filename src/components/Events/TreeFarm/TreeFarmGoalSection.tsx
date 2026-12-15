@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react';
 import { HEXAGON } from '~/components/CreatorJourney/tier-badge';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { useIsClient } from '~/providers/IsClientProvider';
 import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
@@ -17,7 +18,7 @@ import type {
   TreeFarmMilestone,
   TreeFarmMyMilestone,
 } from './tree-farm.types';
-import { goalProgress, rewardLabel } from './tree-farm.utils';
+import { formatEtaDuration, goalEta, goalProgress, rewardLabel } from './tree-farm.utils';
 
 export function TreeFarmGoalSection({
   goal,
@@ -38,7 +39,7 @@ export function TreeFarmGoalSection({
     if (signedIn) void utils.treeFarm.getMyMilestones.invalidate();
   }, [reached, signedIn, utils]);
 
-  const { next } = goalProgress(goal.treesShipped, goal.milestones);
+  const { next, remaining } = goalProgress(goal.treesShipped, goal.milestones);
   const targets = goal.milestones.flatMap((m) => (m.at === null ? [] : [m.at]));
   const railMax = Math.max(1, ...targets);
   const railPct = Math.min(100, (goal.treesShipped / railMax) * 100);
@@ -67,6 +68,7 @@ export function TreeFarmGoalSection({
           </div>
         </div>
         <Rail pct={railPct} milestones={goal.milestones} railMax={railMax} />
+        <GoalEta remaining={remaining} pace={goal.pace} />
         <div className="flex flex-col gap-2">
           {goal.milestones.map((m) => (
             <MilestoneRow
@@ -83,6 +85,24 @@ export function TreeFarmGoalSection({
         </div>
       </div>
     </section>
+  );
+}
+
+/** The next unlock at the recent pace, in the viewer's own time, so it waits for the client. */
+function GoalEta({ remaining, pace }: { remaining: number | null; pace: TreeFarmGoal['pace'] }) {
+  const isClient = useIsClient();
+  const eta = goalEta(remaining, pace);
+  if (!isClient || !eta) return null;
+  const when =
+    eta.hours >= 48
+      ? formatDate(eta.at, 'MMM D')
+      : new Date().toDateString() === eta.at.toDateString()
+      ? formatDate(eta.at, 'h A')
+      : formatDate(eta.at, 'ddd h A');
+  return (
+    <Text size="sm" c="gray.3">
+      {formatEtaDuration(eta.hours)} at the current pace (around {when} your time)
+    </Text>
   );
 }
 

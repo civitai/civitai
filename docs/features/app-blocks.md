@@ -46,7 +46,10 @@ install. Each app is served from its own platform-owned subdomain
   declare it and that shorter lifetime is unreachable today.
 - Claims: `iss`, `aud`, `sub` (`user:<id>` or `anon`), `iat`, `nbf`, `exp`,
   `jti`, `blockId`, `appId`, `blockInstanceId`, `ctx`, `scopes`,
-  `buzzBudget?`.
+  `buzzBudget?`, `maxBrowsingLevel?`, `runningVersionSha?`, `mountId?`. Both are set only on
+  a page token whose mint request named them: `runningVersionSha` is the version sha the run
+  page loaded (`null` for an app without one); `mountId` is one UUID per app load, the same on
+  every re-mint of that load.
 - Per-instance revocation via `BlockRevocation` service — uninstall and
   toggleEnabled(false) write a marker; toggleEnabled(true) clears it.
 
@@ -268,6 +271,13 @@ put or delete at the derived key; a create or a write by key to such a collectio
   with a closed segment listing migration targets until each is verified. An absent flag or an
   unreachable Flipt reads as closed. Closed, `@me` writes are `403 write_policy`; reads still work.
   `open` in `GET /storage` reports both the switch and the secret.
+- **`keyedBy: "author"`:** any number of documents per viewer, written at
+  `PUT|DELETE /storage/:c/@me/:key` (a key of 1–101 characters of the store grammar) and stored at
+  `<ns>:<key>`. `ns` is the viewer's namespace: the same derivation with the collection left out,
+  so one author has one namespace across the app's `author` collections, and another app sees
+  another. No viewer can write under another's namespace, so a stored key names its author. Anyone
+  reads by the full key or lists one author's with `keyPrefix=<ns>:`. Submit refuses it without
+  `showAuthor: true`, since the namespace groups one author's documents.
 - **Immutable once approved:** submit and approve refuse adding, removing or changing `keyedBy` on
   a collection any approved version declared (`keyedByChangeErrors`).
 - **Policies:** as any shared write (publish scope, trust gate, shared-write budget, schema,
@@ -1081,6 +1091,12 @@ workflows under one confirm, which states how many outputs it publishes. The ans
   failed.
 - **Rows.** Each output becomes a bare image (no post) at default ingestion, so it is scanned.
   The publish rate limit counts outputs, charged before anything is fetched.
+- **Without asking (flag `app-publish-standing-consent`).** A viewer can opt in per app from the
+  confirm; the host then calls `blocks.publishGenerationOutputsStanding` instead. It needs the
+  opt-in on the app's current approved version over a live spend grant, a token whose
+  `runningVersionSha` is that version, and workflows submitted on the same app load (its
+  `mountId`; a token without one, under that token). A
+  BAD_REQUEST goes back to the block; any other refusal falls back to the confirm.
 - **Kind.** Each available entry of the `outputs` list `queryAppWorkflows` returns carries
   `kind: 'image' | 'video'` when the orchestrator declared one (optional; `POLL_WORKFLOW`
   snapshots do not carry it). The confirm uses it to say what is published ("1 image",

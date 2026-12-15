@@ -71,7 +71,6 @@ const entry = (entryId: number) => ({
   crucibleNsfwLevel: 1,
   imageId: 1000 + entryId,
   url: `img-${entryId}`,
-  username: `user${entryId}`,
 });
 
 const setMode = (mode: string, extra: Record<string, unknown> = {}) => {
@@ -287,8 +286,8 @@ describe('runCrucibleThemeReview', () => {
   it('reviews a new entry ahead of entries whose reviews keep throwing', async () => {
     const entries = Array.from({ length: 41 }, (_, i) => entry(i + 1));
     dbMock.dbRead.$queryRaw.mockResolvedValue(entries);
-    generateReview.mockImplementation(async ({ creator }: { creator: string }) => {
-      if (creator !== 'user41') throw new Error('refused');
+    generateReview.mockImplementation(async ({ imageUrl }: { imageUrl: string }) => {
+      if (!/img-41(?!\d)/.test(imageUrl)) throw new Error('refused');
       return { score: { theme: PASS }, summary: 'a hat', model: 'm', usage: {} };
     });
 
@@ -296,6 +295,21 @@ describe('runCrucibleThemeReview', () => {
     await runCrucibleThemeReview();
 
     expect(acceptCrucibleEntry).toHaveBeenCalledWith({ entryId: 41, crucibleId: 7, userId: 141 });
+  });
+
+  it("never tells the judge who entered, so its summary can't name them to a blind owner", async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue([entry(1)]);
+    generateReview.mockResolvedValue({
+      score: { theme: PASS },
+      summary: 'a hat',
+      model: 'm',
+      usage: {},
+    });
+
+    await runCrucibleThemeReview();
+
+    expect(generateReview).toHaveBeenCalled();
+    for (const [input] of generateReview.mock.calls) expect(input).not.toHaveProperty('creator');
   });
 
   it('finishes a half-done entry without a second report or review', async () => {

@@ -116,7 +116,17 @@ describe('sendNotificationEmails', () => {
     emailNotificationTypeList.push(type);
     try {
       dbMock.dbRead.article.findMany.mockResolvedValue([
-        { id: 11, title: 'A mature title', nsfwLevel: 4, user: { id: 7, username: 'author' } },
+        {
+          id: 11,
+          title: 'A mature title',
+          nsfwLevel: 4,
+          status: 'Published',
+          ingestion: 'Scanned',
+          tosViolation: false,
+          unlisted: false,
+          availability: 'Public',
+          user: { id: 7, username: 'author' },
+        },
       ] as never);
       dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([
         { id: 1, email: 'all@example.com', browsingLevel: 31, showNsfw: true, isModerator: false },

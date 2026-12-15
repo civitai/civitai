@@ -1,4 +1,4 @@
-import { Text, UnstyledButton } from '@mantine/core';
+import { ScrollArea, Text, UnstyledButton } from '@mantine/core';
 import { IconCheck } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
@@ -16,6 +16,16 @@ import { startHang, useEnsureOrnamentOwned } from './tree-farm.hang';
 import { orderOrnaments } from './tree-farm.utils';
 
 const VISIBLE_TILES = 5;
+
+export const LIST_SPACE = '--tree-farm-tray-space';
+/** Floored at 120px so a popover squeezed against the screen edge still shows a row of tiles. */
+export const fitListToScreen = ({
+  availableHeight,
+  elements,
+}: {
+  availableHeight: number;
+  elements: { floating: HTMLElement };
+}) => elements.floating.style.setProperty(LIST_SPACE, `${Math.max(120, availableHeight)}px`);
 
 export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
   const currentUser = useCurrentUser();
@@ -60,8 +70,14 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
       <div className="flex justify-center">
         <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/35 px-3.5 py-1.5 text-sm text-gray-2">
           <IconCheck size={14} aria-hidden className="text-gray-4" />
-          All hung today · back
-          <b className="text-yellow-3">{formatDate(mine.nextResetAt, 'MMM D, h:mm A')}</b>
+          All recharging
+          {mine.nextReadyAt && (
+            <>
+              {' '}
+              · next back
+              <b className="text-yellow-3">{formatDate(mine.nextReadyAt, 'MMM D, h:mm A')}</b>
+            </>
+          )}
         </span>
       </div>
     );
@@ -74,7 +90,9 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
         aria-label={art ? `Hang ${art.name}` : 'Hang an ornament'}
         title={art?.name}
         disabled={spent}
-        onClick={async () => (await ensureOwned(cosmeticId)) && startHang(tree, cosmeticId)}
+        onClick={async () =>
+          (await ensureOwned(cosmeticId)) && startHang(tree, cosmeticId, art?.contentScale)
+        }
         className={clsx(
           styles.tile,
           'relative flex aspect-square w-full items-center justify-center rounded-xl',
@@ -107,7 +125,12 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
       <div className="grid grid-cols-6 gap-2">
         {available.slice(0, VISIBLE_TILES).map((o) => tile(o.cosmeticId, false))}
         {hidden > 0 && (
-          <Popover position="top" withArrow shadow="md">
+          <Popover
+            position="top"
+            withArrow
+            shadow="md"
+            middlewares={{ flip: true, shift: true, size: { padding: 8, apply: fitListToScreen } }}
+          >
             <Popover.Target>
               <UnstyledButton
                 aria-label={`${hidden} more ornaments`}
@@ -119,10 +142,19 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
                 +{hidden}
               </UnstyledButton>
             </Popover.Target>
-            <Popover.Dropdown>
-              <div className="grid grid-cols-4 gap-2" role="list">
-                {ordered.map((o) => tile(o.cosmeticId, o.hungToday))}
-              </div>
+            {/* A set width: the default max-content collapses to a strip while the tiles' art loads.
+                The card clips the dropdown (not portalled), so it is capped to the card. */}
+            <Popover.Dropdown style={{ width: 'min(18.5rem, calc(100% - 1rem))' }}>
+              {/* Capped to the free space: a long collection otherwise opens off the top of the screen. */}
+              <ScrollArea.Autosize
+                mah={`min(calc(var(${LIST_SPACE}, 50vh) - 2rem), 22rem)`}
+                type="auto"
+                offsetScrollbars
+              >
+                <div className="grid grid-cols-4 gap-2" role="list">
+                  {ordered.map((o) => tile(o.cosmeticId, o.hungToday))}
+                </div>
+              </ScrollArea.Autosize>
             </Popover.Dropdown>
           </Popover>
         )}

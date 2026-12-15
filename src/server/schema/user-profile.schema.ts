@@ -34,6 +34,7 @@ export const ProfileSectionTypeDef = {
   CreatorJourney: 'creatorJourney',
   Recent: 'recent',
   Music: 'music',
+  Holiday: 'holiday',
 } as const;
 
 export type ProfileSectionType = (typeof ProfileSectionTypeDef)[keyof typeof ProfileSectionTypeDef];
@@ -256,6 +257,7 @@ export const profileHideableTabs = [
   'posts',
   'images',
   'videos',
+  'music',
   '3d-models',
   'articles',
   'comics',

@@ -8,14 +8,16 @@ describe('familyClaims', () => {
     iat0: 1_000,
     impersonatedBy: 100,
     impExp: 9_000,
+    impId: 'start-1',
   };
 
-  it('refresh preserves sid, iat0, impersonatedBy, impExp', () => {
+  it('refresh preserves sid, iat0, impersonatedBy, impExp, impId', () => {
     expect(familyClaims(impersonating, { now: 5_000 })).toEqual({
       sid: 'root',
       iat0: 1_000,
       impersonatedBy: 100,
       impExp: 9_000,
+      impId: 'start-1',
     });
   });
 

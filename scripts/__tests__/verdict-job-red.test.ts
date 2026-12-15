@@ -37,6 +37,7 @@ const VERDICT_JOBS: Array<[string, string]> = [
   ['lint.yml', 'component-verify'],
   ['lint.yml', 'batch-suites'],
   ['lint.yml', 'full-ci-status'],
+  ['lint.yml', 'unit-clock-verdict'],
   ['apps.yml', 'apps-verify'],
 ];
 

@@ -5,12 +5,9 @@ import { useDomainSync } from '~/hooks/useDomainSync';
 import { useAppContext } from '~/providers/AppProvider';
 import type { UserMeta } from '~/server/schema/user.schema';
 import { isRegionRestricted } from '~/server/utils/region-blocking';
-import {
-  allBrowsingLevelsFlag,
-  browsingModeDefaults,
-  sfwBrowsingLevelsFlag,
-} from '~/shared/constants/browsingLevel.constants';
+import { browsingModeDefaults } from '~/shared/constants/browsingLevel.constants';
 import { md5 } from '~/shared/utils/md5';
+import { sessionBrowsingPreference } from '~/components/CivitaiWrapped/session-browsing-preference';
 import { trpc } from '~/utils/trpc';
 import {
   DEFAULT_EVENT_POINT_POPS,
@@ -61,6 +58,7 @@ export function CivitaiSessionProvider({
   const settingsAutoplayGifs = settings?.autoplayGifs;
   const settingsShowEventCosmetics = settings?.showEventCosmetics;
   const settingsEventPointPops = settings?.eventPointPops;
+  const settingsPreferredBaseModels = settings?.preferredBaseModels;
 
   const sessionUser = useMemo(() => {
     if (!user) {
@@ -68,15 +66,18 @@ export function CivitaiSessionProvider({
       // regular public user — no special browsing-level expansion. On
       // mature-allowed domains, the bot expresses max preferences so child
       // components surface the gated content the bot is here to index.
-      const settings =
-        verifiedBot && allowMatureContent
-          ? {
-              ...publicContentSettings,
-              browsingLevel: allBrowsingLevelsFlag,
-              showNsfw: true,
-              blurNsfw: false,
-            }
-          : publicContentSettings;
+      const bot = !!verifiedBot && allowMatureContent;
+      const settings = {
+        ...publicContentSettings,
+        ...sessionBrowsingPreference({
+          user: null,
+          settingsShowNsfw: undefined,
+          allowMatureContent,
+          isRestricted: false,
+          verifiedBot: !!verifiedBot,
+        }),
+        ...(bot ? { blurNsfw: false } : {}),
+      };
       return {
         type: 'unauthed',
         settings: {
@@ -99,10 +100,13 @@ export function CivitaiSessionProvider({
       refresh: update,
       tier: user.tier ?? 'free',
       settings: {
-        // Prefer the getSettings cache (patched instantly on mutation) over
-        // session.user (lagging behind until the JWT cookie is refreshed).
-        showNsfw: settingsShowNsfw ?? user.showNsfw,
-        browsingLevel: isRestricted ? sfwBrowsingLevelsFlag : user.browsingLevel,
+        ...sessionBrowsingPreference({
+          user,
+          settingsShowNsfw,
+          allowMatureContent,
+          isRestricted,
+          verifiedBot: !!verifiedBot,
+        }),
         // Until the viewer turns "Apply my filters" off, the tags they hid are hidden.
         disableHidden: settingsDisableHidden ?? disableHidden ?? false,
         allowAds: settingsAllowAds ?? !isMember ? true : false,
@@ -115,6 +119,7 @@ export function CivitaiSessionProvider({
           : showEventCosmetics ?? true,
         eventPointPops:
           (settings ? settingsEventPointPops : eventPointPops) ?? DEFAULT_EVENT_POINT_POPS,
+        preferredBaseModels: settingsPreferredBaseModels ?? noPreferredBaseModels,
       },
     };
     if (!allowMatureContent)
@@ -137,6 +142,7 @@ export function CivitaiSessionProvider({
     settingsAutoplayGifs,
     settingsShowEventCosmetics,
     settingsEventPointPops,
+    settingsPreferredBaseModels,
     settings,
     verifiedBot,
   ]);
@@ -187,7 +193,12 @@ type BrowsingSettings = {
   autoplayGifs: boolean;
   showEventCosmetics: boolean;
   eventPointPops: EventPointPops;
+  preferredBaseModels: string[];
 };
+
+// One shared instance, so a rebuilt session merges the same array and `preferredBaseModels`
+// subscribers don't re-render for a new empty list.
+const noPreferredBaseModels: string[] = [];
 
 const CivitaiSessionContext = createContext<AuthedUser | UnauthedUser | null>(null);
 
@@ -207,6 +218,7 @@ const publicContentSettings: BrowsingSettings = {
   autoplayGifs: true,
   showEventCosmetics: true,
   eventPointPops: DEFAULT_EVENT_POINT_POPS,
+  preferredBaseModels: noPreferredBaseModels,
 };
 
 const signedOutUser: UnauthedUser = { type: 'unauthed', settings: publicContentSettings };

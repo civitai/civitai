@@ -12,6 +12,16 @@ import type { AppRouter } from '~/server/routers';
  */
 export type ScriptedAnswer = (path: string, input: unknown) => unknown;
 
+const SCRIPTED_ERROR = Symbol('scripted tRPC error');
+
+/** An answer that fails the operation the way the server would, with this tRPC error code. */
+export function scriptedError(code: string, message = code) {
+  return {
+    [SCRIPTED_ERROR]: true,
+    error: { message, code: -32000, data: { code, httpStatus: 0, path: '' } },
+  };
+}
+
 const { Provider: TRPCProvider } = createTRPCReact<AppRouter>();
 
 /**
@@ -42,6 +52,10 @@ export function ScriptedTrpcNetwork({
           const data = answer(op.path, op.input);
           if (data === undefined) return;
           if (data instanceof Error) return observer.error(TRPCClientError.from(data));
+          if (typeof data === 'object' && data !== null && SCRIPTED_ERROR in data) {
+            observer.error(TRPCClientError.from(data as ReturnType<typeof scriptedError>));
+            return;
+          }
           observer.next({ result: { type: 'data', data } });
           observer.complete();
         });

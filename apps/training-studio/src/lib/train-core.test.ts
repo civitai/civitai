@@ -632,7 +632,7 @@ describe('custom base model', () => {
   it('refuses a base the site removed before charging, asking about the version it resolved to', async () => {
     const calls = submitWorkflow.mock.calls.length;
     getResource.mockResolvedValueOnce({
-      data: { air: 'urn:air:sdxl:checkpoint:civitai:9@2', fileFormat: 'SafeTensor' },
+      data: { air: 'urn:air:sdxl:checkpoint:civitai:1@2', fileFormat: 'SafeTensor' },
     });
     const customModelTrainable = vi.fn().mockResolvedValue(false);
     await expect(
@@ -640,7 +640,7 @@ describe('custom base model', () => {
         checkText,
         customModelTrainable,
       })
-    ).rejects.toThrow(/runs\[0\]\.customModel: model could not be found/);
+    ).rejects.toThrow(/runs\[0\]\.customModel: custom model could not be found/i);
     expect(customModelTrainable).toHaveBeenCalledWith(2);
     expect(submitWorkflow.mock.calls.length).toBe(calls);
   });
@@ -660,6 +660,45 @@ describe('custom base model', () => {
     ).rejects.toThrow(/runs\[1\]\.customModel/);
     expect(getResource).not.toHaveBeenCalled();
     expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
+  it.each([
+    {
+      case: 'a version of another model',
+      // The orchestrator resolves the version alone: 782602 is a Flux.1 LoRA of model 699409.
+      resource: {
+        status: 200,
+        data: { air: 'urn:air:flux1:lora:civitai:699409@782602', fileFormat: 'safeTensor' },
+      },
+      message: 'Custom model could not be found.',
+    },
+    {
+      case: 'no version at all',
+      resource: { status: 404 },
+      message: 'Custom model could not be found.',
+    },
+    {
+      case: 'a LoRA',
+      resource: {
+        status: 200,
+        data: { air: 'urn:air:sdxl:lora:civitai:133005@782602', fileFormat: 'safeTensor' },
+      },
+      message: 'Custom model is not a checkpoint.',
+    },
+  ])('refuses a custom base that names $case before charging', async ({ resource, message }) => {
+    getResource.mockResolvedValueOnce({
+      data: resource.data,
+      response: { status: resource.status },
+    });
+    submitWorkflow.mockClear();
+    await expect(
+      submitTrainingBatch(
+        client,
+        [{ ...baseRun(), customModel: 'urn:air:sdxl:checkpoint:civitai:133005@782602' }],
+        { checkText }
+      )
+    ).rejects.toThrow(message);
+    expect(submitWorkflow).not.toHaveBeenCalled();
   });
 });
 
@@ -2080,6 +2119,22 @@ describe('dataset maturity under the v2 rating', () => {
       datasetRating: rating,
     });
   const lastBody = () => submitWorkflow.mock.calls.at(-1)![0].body;
+
+  it("hands the submit's log every file it counted, rated or not, for the dataset's log id", async () => {
+    uploadRatings({ 'rated-1': 'R', 'unrated-1': 'PG' });
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-log-airs' } });
+    const counted: string[][] = [];
+    await submitTrainingBatch(
+      client,
+      [{ ...baseRun(), currencies: ['blue', 'green'], items: items('unrated-1', 'rated-1') }],
+      {
+        checkText,
+        datasetRating: ratingAt(2, { 'rated-1': { mature: false } }),
+        onMatureCount: (_count, airs) => counted.push(airs),
+      }
+    );
+    expect(counted).toEqual([[air('rated-1'), air('unrated-1')]]);
+  });
 
   // The main app decides mature at the user's level (its service test covers levels); this counts its verdicts.
   describe('a stored verdict', () => {

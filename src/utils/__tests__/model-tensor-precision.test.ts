@@ -5,6 +5,8 @@ import {
   isTransientTensorReadError,
   ModelFileFetchError,
   storesTensorSummary,
+  summaryFormat,
+  summaryPrecision,
   type ModelTensorInfo,
 } from '~/utils/model-tensor-metadata';
 
@@ -71,6 +73,14 @@ describe('analyzeModelTensors', () => {
       analyzeModelTensors('SafeTensor', [tensor('model.diffusion_model.w', 'BF16', 64)])
     ).not.toHaveProperty('upscalerArchitecture');
   });
+
+  it("judges a pickle's precision by its float weights, not its integer buffers", () => {
+    const tensors = [
+      tensor('layers.0.attn.relative_position_index', 'I64', 4_000),
+      tensor('conv_first.weight', 'F16', 1_000),
+    ];
+    expect(analyzeModelTensors('PickleTensor', tensors).precision).toBe('fp16');
+  });
 });
 
 describe('isTransientTensorReadError', () => {
@@ -104,5 +114,44 @@ describe('storesTensorSummary', () => {
     ['an upscaler config', 'Upscaler', 'Config', 'SafeTensor', false],
   ] as const)('%s: %s', (_case, modelType, fileType, format, expected) => {
     expect(storesTensorSummary({ modelType, fileType, format })).toBe(expected);
+  });
+});
+
+// Only an upscaler's pickle is summarised: a checkpoint's .pt stays unread.
+describe('storesTensorSummary with summaryFormat', () => {
+  it.each([
+    ['an upscaler .pt', 'Upscaler', 'Model', '4x.pt', 'PickleTensor', true],
+    ['a checkpoint .ckpt', 'Checkpoint', 'Model', 'm.ckpt', 'PickleTensor', false],
+    ['a LoRA .pt', 'LORA', 'Model', 'l.pt', 'PickleTensor', false],
+    ['an embedding .pt', 'TextualInversion', 'Model', 'e.pt', 'PickleTensor', false],
+    ['an upscaler .bin of format Other', 'Upscaler', 'Model', '4x.bin', 'Other', false],
+    ['an upscaler safetensors', 'Upscaler', 'Model', '4x.safetensors', 'SafeTensor', true],
+  ] as const)('%s: %s', (_case, modelType, fileType, name, fileFormat, expected) => {
+    const format = summaryFormat({ modelType, name, metadata: { format: fileFormat } });
+    expect(storesTensorSummary({ modelType, fileType, format })).toBe(expected);
+  });
+});
+
+describe('summaryPrecision', () => {
+  // DreamShaper 8's stored summary, served without a precision field.
+  const stored = {
+    format: 'SafeTensor' as const,
+    dtypeCounts: [
+      { dtype: 'F16', count: 1130, bytes: 2_132_470_614 },
+      { dtype: 'I64', count: 1, bytes: 616 },
+    ],
+  };
+
+  it('reads fp16 from the dtypes of a summary stored without precision', () => {
+    expect(summaryPrecision(stored)).toBe('fp16');
+  });
+
+  it('keeps a stored precision, null included', () => {
+    expect(summaryPrecision({ ...stored, precision: 'bf16' })).toBe('bf16');
+    expect(summaryPrecision({ ...stored, precision: null })).toBeNull();
+  });
+
+  it('names no precision for a GGUF summary', () => {
+    expect(summaryPrecision({ ...stored, format: 'GGUF' as const })).toBeNull();
   });
 });

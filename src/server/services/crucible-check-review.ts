@@ -4,6 +4,7 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, isFlipt, readFliptBoolean } from '~/server/flipt/client';
 import { getEffectiveBrowsingLevel } from '~/server/games/daily-challenge/challenge-visibility';
 import { logToAxiom } from '~/server/logging/client';
+import { foldForMatch } from '~/server/services/ai/provider-error';
 import { visibleEntryImageSql } from '~/server/services/crucible-entry-sql';
 import {
   isUsableStartingImage,
@@ -154,8 +155,9 @@ function removalReasonText(
 /**
  * Keeps or removes one check-flagged entry. Only a flag with no review yet can be decided, by the
  * crucible's owner or a moderator: the decision is claimed on the flag first, so of two concurrent
- * calls one wins. A Remove is the owner's (uncapped) or a moderator's removal; if it throws, the
- * claim is taken back, and a Remove left half-done by a crashed process is resumed by the next one.
+ * calls one wins. A Remove is the owner's (uncapped) or a moderator's removal. If its first attempt
+ * throws before the refund is attempted, the claim is taken back; otherwise the claim stays 'removing',
+ * and the next Remove or `resumeStaleRemovals` finishes it, even once the image is deleted.
  */
 export async function reviewFlaggedEntry({
   entryId,
@@ -203,25 +205,29 @@ export async function reviewFlaggedEntry({
     role: isOwner ? 'owner' : 'moderator',
     at: new Date().toISOString(),
   };
+  let resuming = false;
   if (!(await claimReview(entryId, key, review))) {
     // primary: show the review that just won the claim.
     const current = await dbWrite.crucibleEntry.findUnique({
       where: { id: entryId },
       select: { imageId: true, referenceDetail: true },
     });
-    if (current?.imageId === null) throw throwBadRequestError('This entry has been withdrawn');
     const existing = flagsOf(current?.referenceDetail)[key]?.review;
-    const resumable =
+    // Its image may have been deleted after the refund was paid: it still has to be finished.
+    resuming =
       decision === 'remove' && existing?.decision === 'remove' && existing.state === 'removing';
-    if (!resumable)
+    if (!resuming)
       throw throwBadRequestError(
-        existing
+        current?.imageId === null
+          ? 'This entry has been withdrawn'
+          : existing
           ? `Already reviewed: ${describeReview(existing)}`
           : `The ${CHECK_LABEL[check]} didn't flag this entry`
       );
   }
   if (decision === 'keep') return { entryId, check, decision, refundedAmount: 0 };
 
+  let refundAttempted = false;
   try {
     const removed = await removeCrucibleEntryFromReviewQueue({
       entryId,
@@ -229,9 +235,15 @@ export async function reviewFlaggedEntry({
       isOwner,
       check,
       reasonText: reasonText!,
+      onRefund: () => {
+        refundAttempted = true;
+      },
+      resuming,
     });
     return { entryId, check, decision, refundedAmount: removed.refundedAmount };
   } catch (error) {
+    // A released claim lets a Keep or a withdrawal leave a refunded fee counted in the pool.
+    if (refundAttempted || resuming) throw error;
     await releaseReview(entryId, key, { state: 'removing' }).catch((releaseError) =>
       logToAxiom({
         type: 'error',
@@ -436,7 +448,7 @@ export async function getFlaggedEntries({
         removing: themeFlag.review?.state === 'removing',
         theme: themeFlag.theme,
         themeScore: themeFlag.score,
-        // The judge is told the entrant's name, so its summary may repeat it.
+        // A summary from before the judge stopped being told the entrant's name may repeat it.
         themeSummary:
           entrantShown || !row.username || themeFlag.summary === undefined
             ? themeFlag.summary
@@ -481,15 +493,8 @@ export const PROMPT_ECHO_WITHHELD = 'The review summary is withheld.';
  * owner sees the review, never the operator's prompt.
  */
 export function withoutPromptEcho(text: string, prompts: string[]) {
-  // Must fold exactly as echoesSecret does, or a disguised echo slips past one of the two checks.
-  const norm = (value: string) =>
-    value
-      .normalize('NFKC')
-      .replace(/\p{Cf}/gu, '')
-      .toLowerCase()
-      .replace(/\s+/g, ' ');
-  const haystack = norm(text);
-  for (const prompt of prompts.map(norm))
+  const haystack = foldForMatch(text);
+  for (const prompt of prompts.map(foldForMatch))
     for (let i = 0; i + ECHO_WINDOW <= prompt.length; i += ECHO_WINDOW / 2)
       if (haystack.includes(prompt.slice(i, i + ECHO_WINDOW))) return PROMPT_ECHO_WITHHELD;
   return text;
@@ -558,6 +563,7 @@ async function resumeStaleRemovals(check: CrucibleReviewCheck, crucibleIds: numb
       isOwner: review.role === 'owner',
       check,
       reasonText: review.reason,
+      resuming: true,
     }).catch((error) =>
       logToAxiom({
         type: 'error',

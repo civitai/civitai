@@ -39,6 +39,9 @@ import { CollectionItemStatus, ImageIngestionStatus, MediaType } from '~/shared/
 import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMenu';
 import { MoreLikeThisButton } from '~/components/Image/MoreLikeThisButton';
 import { REMIX_FRAME } from '~/components/RemixGallery/remix-card-state';
+import { useTreeCard } from '~/components/Events/TreeFarm/TreeCardBatchProvider';
+import { TreeCardFooter } from '~/components/Events/TreeFarm/TreeCardFooter';
+import { TREE_CARD_FRAME } from '~/shared/constants/treefarm2026.constants';
 import { useRemixCardData } from '~/components/RemixGallery/use-remix-card-data';
 import { RemixedCardFlyout } from '~/components/RemixGallery/RemixedCardFlyout';
 import { tourClickThroughZIndex } from '~/shared/constants/app-layout.constants';
@@ -72,17 +75,20 @@ export function ImagesCard({
   data,
   height,
   width,
+  priority,
 }: {
   data: ImagesInfiniteModel;
   height: number;
   width?: number;
+  /** In the feed's first row: its image loads at once rather than lazily. See `EdgeMedia`. */
+  priority?: boolean;
 }) {
   const features = useFeatureFlags();
   if (features.music && data.type === MediaType.audio)
     return <SongCard data={data} height={height} />;
   return (
     <HatTurfCardProvider>
-      <ImagesCardContent data={data} height={height} width={width} />
+      <ImagesCardContent data={data} height={height} width={width} priority={priority} />
     </HatTurfCardProvider>
   );
 }
@@ -91,10 +97,12 @@ function ImagesCardContent({
   data,
   height,
   width,
+  priority,
 }: {
   data: ImagesInfiniteModel;
   height: number;
   width?: number;
+  priority?: boolean;
 }) {
   const { getImages, ...contextProps } = useImagesContext();
   const features = useFeatureFlags();
@@ -143,7 +151,9 @@ function ImagesCardContent({
   // The hook is called first and unconditionally — inside the `??` it sits after
   // a short-circuit, which is a conditional hook call.
   const remix = useRemixCardData(image.id);
-  const cosmetic = image.cosmetic?.data ?? (remix.any ? REMIX_FRAME : undefined);
+  const tree = useTreeCard(image.id);
+  const cosmetic =
+    image.cosmetic?.data ?? (tree ? TREE_CARD_FRAME : remix.any ? REMIX_FRAME : undefined);
 
   const twCardStyle = useMemo(() => {
     return !cosmetic ? { height } : undefined;
@@ -201,6 +211,7 @@ function ImagesCardContent({
                       placeholder="empty"
                       contain
                       loading="lazy"
+                      priority={priority}
                       imageId={image.id}
                       onError={onCdnError}
                       mediaRef={mediaRef}
@@ -214,7 +225,7 @@ function ImagesCardContent({
                 {safe && features.stickerPlacement && (
                   <CardStickerOverlay
                     imageId={image.id}
-                    revealStickers={contextProps.revealStickers}
+                    revealStickers={contextProps.revealStickers || !!tree}
                   />
                 )}
                 {safe && <HatTurfLayer imageId={image.id} />}
@@ -415,7 +426,8 @@ function ImagesCardContent({
                 )}
                 {onSite && <OnsiteIndicator isRemix={isRemix} />}
               </div>
-              {!contextProps.hideReactions && (
+              {!contextProps.hideReactions && tree && <TreeCardFooter tree={tree} width={width} />}
+              {!contextProps.hideReactions && !tree && (
                 <ImageReactions
                   width={width}
                   image={image}

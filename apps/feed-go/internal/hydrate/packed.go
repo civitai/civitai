@@ -64,6 +64,10 @@ type Entry struct {
 	// ordered is an ordered cache's record (UnpackOrdered, `cachedAt` removed); isOrdered marks it set.
 	ordered   superjson.Object
 	isOrdered bool
+	// imageTags is an image-tags entry's `tags` member, decoded typed (decodeImageTagsValue); Value
+	// then holds the record's other members. nil for any other entry (imageTagsFrom then reads
+	// Value["tags"]).
+	imageTags *imageTagsValue
 }
 
 // Ordered is the entry's record with every object in the key order the Node object that wrote it
@@ -137,6 +141,8 @@ type decodeOpts struct {
 	ordered bool
 	// intList is the record member whose list of integers decodes as an unboxed []int (intLists).
 	intList string
+	// imageTags: the image-tags cache, whose `tags` decode typed (decodeImageTagsValue).
+	imageTags bool
 }
 
 // intLists are the caches whose records carry one list of integer ids read only as ints: the
@@ -149,7 +155,7 @@ var intLists = map[string]string{
 
 // optsFor is key's decodeOpts.
 func optsFor(key string) decodeOpts {
-	return decodeOpts{ordered: orderedCaches[key], intList: intLists[key]}
+	return decodeOpts{ordered: orderedCaches[key], intList: intLists[key], imageTags: key == KeyImageTags}
 }
 
 // readState is what one GET's answer means for a miss computation.
@@ -188,6 +194,9 @@ func decodeValue(b string, ttl time.Duration, now time.Time, opts decodeOpts) (E
 	if opts.ordered {
 		return decodeOrderedValue(b, ttl, now)
 	}
+	if opts.imageTags {
+		return decodeImageTagsValue(b, ttl, now)
+	}
 	v, err := unpackString(b, opts.intList)
 	if err != nil {
 		return Entry{}, stateAbsent
@@ -196,6 +205,12 @@ func decodeValue(b string, ttl time.Duration, now time.Time, opts decodeOpts) (E
 	if !ok {
 		return Entry{}, stateAbsent
 	}
+	return entryOf(m, ttl, now)
+}
+
+// entryOf is decodeValue's entry for a decoded record m: held for a `{debounce: true}` marker, else
+// an entry with m's markers, cachedAt and staleness (`cachedAt` removed from m).
+func entryOf(m map[string]any, ttl time.Duration, now time.Time) (Entry, readState) {
 	if truthy(m["debounce"]) {
 		return Entry{}, stateHeld
 	}

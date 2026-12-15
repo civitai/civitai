@@ -481,6 +481,7 @@ describe('textScan.resolveCsamHold', () => {
             metadata: { foo: 1 },
             userId: 7,
             isModerator: true,
+            systemTakedown: true,
           })
         );
         expect(mocks.tracker.article).toHaveBeenCalledTimes(1);

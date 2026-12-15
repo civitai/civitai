@@ -68,13 +68,25 @@ describe('validateRemixDraft', () => {
     expect(!result.ok && result.problems.map((p) => p.path)).toEqual([['steps', 0, 'prompt']]);
   });
 
-  it('refuses an image ask, which a generated app cannot answer yet', async () => {
+  it('accepts an image ask a step references, with a clean dry run', async () => {
     const result = await validateRemixDraft({
       ...SPEC,
       asks: [{ id: 'ref', kind: 'image', prompt: 'A reference?' }],
       steps: [{ ...SPEC.steps[0], prompt: 'Redraw it', references: ['ref'] }],
     });
-    expect(result.ok).toBe(false);
+    if (!result.ok) throw new Error(JSON.stringify(result.problems));
+    expect(result.source).toContain('kind: "image"');
+    expect(result.issues).toEqual([]);
+  });
+
+  it('refuses a reference to an ask that is not an image ask, at that reference', async () => {
+    const result = await validateRemixDraft({
+      ...SPEC,
+      steps: [{ ...SPEC.steps[0], references: ['note'] }],
+    });
+    expect(!result.ok && result.problems.map((p) => p.path)).toEqual([
+      ['steps', 0, 'references', 0],
+    ]);
   });
 });
 
@@ -106,8 +118,11 @@ describe('remixCreatorRefusal', () => {
     );
   });
 
-  it('refuses every app while no creator is registered', () => {
-    expect(remixCreatorRefusal(base)).toBe('not the remix app creator');
+  it('lets only the approved creator app through, never an ephemeral dev copy of its slug', () => {
+    expect(remixCreatorRefusal({ ...base, appId: 'appblk-remix-app-creator' })).toBeNull();
+    expect(remixCreatorRefusal({ ...base, appId: 'ephemeral-remix-app-creator' })).toBe(
+      'not the remix app creator'
+    );
     expect(remixCreatorRefusal({ ...base, appId: '' })).toBe('not the remix app creator');
   });
 });

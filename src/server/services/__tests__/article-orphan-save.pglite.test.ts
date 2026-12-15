@@ -38,7 +38,8 @@ beforeAll(async () => {
       id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL, "nsfwLevel" int NOT NULL DEFAULT 1,
       "blockedFor" text, "needsReview" text, url text NOT NULL,
       "userId" int NOT NULL DEFAULT ${OWNER}, "tosViolation" boolean NOT NULL DEFAULT false,
-      minor boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false
+      minor boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false,
+      type text NOT NULL DEFAULT 'image'
     );
     CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
     CREATE TYPE "JobQueueType" AS ENUM ('PendingDelete', 'ImageStorageDelete', 'UpdateNsfwLevel', 'CdnAccessSync');
@@ -118,6 +119,7 @@ async function saveWithout() {
     content: body(KEPT_URL),
     userId: OWNER,
     ownerId: OWNER,
+    addedUrls: new Set(),
   });
   await h.prisma.$transaction((tx) => recomputeArticleIngestionInTx(tx, ARTICLE));
   const { rows } = await h.pg.query<{ ingestion: string }>(
@@ -160,6 +162,7 @@ describe('linkArticleContentImages: one body url with two of the owner’s rows'
       content: body(KEPT_URL),
       userId: OWNER,
       ownerId: OWNER,
+      addedUrls: new Set(),
     });
 
     expect(await connected()).toEqual([KEPT, HELD]);

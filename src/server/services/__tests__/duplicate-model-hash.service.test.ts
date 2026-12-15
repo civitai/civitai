@@ -35,6 +35,7 @@ const MATCH = {
   originalVersionId: 2000,
   originalUserId: ORIGINAL_OWNER_ID,
   originalFileId: 400,
+  originalWeightsLocked: false,
   ownerCount: 2,
   earliestHolderUserId: ORIGINAL_OWNER_ID,
   earliestHolderFileId: 400,
@@ -47,6 +48,8 @@ const SHARED_ROW = { ...ROW, ownerCount: DUPLICATE_HASH_SHARED_OWNER_THRESHOLD }
 const UNSURE_ORIGINAL_ROW = { ...ROW, earliestHolderUserId: 88, earliestHolderFileId: 300 };
 // A copy of the uploader's own work: the other owner's file came after the uploader's first one.
 const LATER_COPY_ROW = { ...MATCH, originalFileId: 600, ownerFirstFileId: 500 };
+// The original's version is weights-locked: its hash must not lead back to it.
+const LOCKED_ORIGINAL_ROW = { ...ROW, originalWeightsLocked: true };
 
 const scan = (overrides: Partial<Parameters<typeof checkDuplicateHashOnScan>[0]> = {}) =>
   checkDuplicateHashOnScan({
@@ -85,6 +88,17 @@ describe('checkDuplicateHashOnScan', () => {
     );
   });
 
+  it('still unpublishes a copy of a weights-locked original, without linking the original', async () => {
+    queryRaw.mockResolvedValue([LOCKED_ORIGINAL_ROW]);
+
+    await expect(scan()).resolves.toBe('unpublished');
+
+    const { customMessage } = mockUnpublishModelById.mock.calls[0][0];
+    expect(customMessage).toContain("identical to one in another creator's model.");
+    expect(customMessage).not.toContain('/models/');
+    expect(customMessage).not.toContain('2000');
+  });
+
   it('only logs the match, with every field the review needs, while the kill switch is off', async () => {
     mockIsFlipt.mockResolvedValue(false);
 
@@ -108,6 +122,7 @@ describe('checkDuplicateHashOnScan', () => {
         originalVersionId: 2000,
         originalUserId: ORIGINAL_OWNER_ID,
         originalFileId: 400,
+        originalWeightsLocked: false,
         earliestHolderUserId: ORIGINAL_OWNER_ID,
         earliestHolderFileId: 400,
         flagEnabled: false,
@@ -257,6 +272,15 @@ describe('checkDuplicateHashOnScan', () => {
     expect(slots('m."userId" <>').map((i) => values[i])).toEqual([OWNER_ID, OWNER_ID]);
   });
 
+  it("reads whether the original's own version is weights-locked", async () => {
+    await scan();
+
+    const [strings, ...values] = queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+    const slot = strings.findIndex((s) => s.trimStart().startsWith('"originalWeightsLocked"'));
+    expect(slot).toBeGreaterThan(0);
+    expect((values[slot - 1] as { sql: string }).sql).toBe('(ov.flags & 128) <> 0');
+  });
+
   it.each([
     ['an official upload', { ownerId: constants.system.officialUserId }],
     ['a file under the size floor', { sizeKB: DUPLICATE_HASH_MIN_SIZE_KB - 1 }],
@@ -289,6 +313,15 @@ describe('assertNotCrossOwnerDuplicate', () => {
 
   it("refuses to publish a copy of another creator's file", async () => {
     await expect(assertPublish()).rejects.toThrowError(/another creator's model \(\/models\/1000/);
+  });
+
+  it('refuses a copy of a weights-locked original without naming the original', async () => {
+    queryRaw.mockResolvedValue([LOCKED_ORIGINAL_ROW]);
+    const error = await assertPublish().catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("another creator's model. Re-uploading");
+    expect((error as Error).message).not.toContain('/models/');
   });
 
   it('lets the publish through, logging the match, while the kill switch is off', async () => {

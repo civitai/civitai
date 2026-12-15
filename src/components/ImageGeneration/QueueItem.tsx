@@ -169,12 +169,12 @@ export function QueueItem({
     .flatMap((s) => s.errors ?? []);
   const failureReason = stepErrors.length
     ? stepErrors.join(',\n')
-    : allImages.find((x) => !x.available && x.blockedReason)?.blockedReason;
+    : request.shownOutput.find((x) => !x.available && x.blockedReason)?.blockedReason;
 
   const processing = status === 'processing';
   const pending = orchestratorPendingStatuses.includes(status);
   const canceled = status === 'canceled';
-  const refund = getRefundSummary(status, request.transactions);
+  const refund = getRefundSummary(request.transactions);
 
   const cancellable = PENDING_PROCESSING_STATUSES.includes(request.status);
 
@@ -319,7 +319,9 @@ export function QueueItem({
                   status={status}
                   complete={completedCount}
                   processing={processingCount}
-                  quantity={allImages.length}
+                  // A hidden first stage (a ControlNet preprocess) runs before any shown step has
+                  // outputs; counting it keeps the badge, and its refund tooltip, on the card.
+                  quantity={request.outputCount || allImages.length}
                   tooltipLabel={overwriteStatusLabel}
                   progress
                 />
@@ -835,9 +837,7 @@ function CancelOrDeleteWorkflow({
   };
 
   const handleCancel = () => {
-    cancelMutation.mutateAsync({ workflowId }).then(() => {
-      setCancelling(true);
-    });
+    cancelMutation.mutate({ workflowId }, { onSuccess: () => setCancelling(true) });
   };
 
   useEffect(() => {
@@ -1247,7 +1247,7 @@ function Model3DQueueCardOutputs({
       ? 'Generation canceled'
       : 'Generation failed';
   const isComplete = !pending && !processing && !isFailed;
-  const refund = getRefundSummary(status, request.transactions);
+  const refund = getRefundSummary(request.transactions);
 
   // Open the model full-screen. Local (non-routed) dialog, same pattern as
   // the image lightbox; the heavy three.js viewer lives inside the dialog

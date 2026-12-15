@@ -6,6 +6,8 @@ import {
   stickerUsesFromCosmeticData,
 } from '~/shared/utils/sticker-token';
 import { isOrnamentData } from '~/shared/utils/ornament';
+import { parseStickerAnchor, parseStickerContentScale } from '~/shared/utils/sticker-anchor';
+import type { StickerAnchor } from '~/shared/utils/sticker-anchor';
 import { STICKER_OFFER_LIMIT } from '~/server/schema/cosmetic.schema';
 import { chunkIds } from '~/utils/array-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
@@ -20,8 +22,8 @@ import type { DraftPurchase } from '~/store/sticker-placement-draft.store';
  * there is no honest number to show.
  */
 export function stickerPurchaseTerms(data: unknown) {
-  // An ornament has no `uses` either, but it is not "unlimited": it hangs once a day.
-  if (isOrnamentData(data)) return { usesLabel: '1 hang a day', extraUseLabel: null };
+  // An ornament has no `uses` either, but it is not "unlimited": it recharges for 24 hours after each hang.
+  if (isOrnamentData(data)) return { usesLabel: '1 hang per 24 hours', extraUseLabel: null };
   const uses = stickerUsesFromCosmeticData(data);
   const pricePerUse = stickerPricePerUseFromCosmeticData(data);
 
@@ -46,6 +48,10 @@ export type ResolvedSticker = {
   slug: string;
   url: string;
   animated?: boolean;
+  /** The point it hangs from; absent = its centre. */
+  anchor?: StickerAnchor;
+  /** Art's longest side as a multiple of the image width (see parseStickerContentScale). */
+  contentScale?: number;
   /** What one more use costs. Absent = this sticker doesn't sell top-ups. */
   pricePerUse?: number;
   /**
@@ -82,6 +88,8 @@ export function resolveOwnedStickers(owned: OwnedStickerRow[], includeOrnaments:
       url: stickerData?.url,
       animated: stickerData?.animated,
       ornament: isOrnamentData(stickerData),
+      anchor: parseStickerAnchor(stickerData),
+      contentScale: parseStickerContentScale(stickerData),
       pricePerUse: stickerData?.pricePerUse,
       createdById,
       flags,

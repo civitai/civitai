@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { env } from '~/env/server';
 import { CacheTTL } from '~/server/common/constants';
 import { semanticSearchCandidateCache } from '~/server/metrics/semantic-search.metrics';
+import type { SemanticSearchSource } from '~/server/schema/semantic-image-search.schema';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { createSingleFlight } from '~/server/utils/cache-helpers';
 import { withBulkheadSlotOrBusy } from '~/server/utils/request-bulkhead';
@@ -66,8 +67,7 @@ export function withCandidateCache(
   source: CandidateSource,
   viewerClass: 'mod' | 'user',
   guardStatus: () => Promise<GuardStatus> = readGuardStatus,
-  /** The `index` label on the hit/miss counter (a caller's own series); never part of the key. */
-  metricIndex: string = collection
+  trafficSource: SemanticSearchSource | 'other' = 'other'
 ): CandidateSource {
   const fetched = new Map<string, Promise<Read>>();
   let guardKey: Promise<string | undefined> | undefined;
@@ -109,8 +109,9 @@ export function withCandidateCache(
         pending = (async (): Promise<Read> => {
           const cached = uncached ? null : await readBlock(key);
           semanticSearchCandidateCache().inc({
-            index: metricIndex,
+            index: collection,
             result: cached ? 'hit' : 'miss',
+            source: trafficSource,
           });
           if (cached) return { block: cached, hit: true };
           // The shared call keeps the service's own timeout: no single caller's abort ends it.

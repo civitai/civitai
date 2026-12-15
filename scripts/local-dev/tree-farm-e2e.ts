@@ -35,6 +35,7 @@ import {
 } from '~/server/events/tree-farm/line.service';
 import { hungTodaySql } from '~/server/events/tree-farm/ornament-row';
 import { isTreeLineOn, placeOrnament } from '~/server/events/tree-farm/tree-farm.service';
+import { getLoadInMs } from '~/server/events/tree-farm/tuning';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { setPlacementSpace } from '~/server/services/placement-space.service';
 import { claimCosmetic } from '~/server/services/user.service';
@@ -43,7 +44,6 @@ import {
   TREE_CAPACITY,
   TREE_FARM_2026_EVENT as EVENT,
   TREE_FARM_2026_STARTS_AT as START,
-  TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
 import { describeDbUrl, isLocalDbUrl, LOCAL_MAIN_DB_HOSTS } from './local-db-guard';
 
@@ -241,7 +241,7 @@ async function ship() {
     SELECT max("fullAt") AS "fullAt" FROM "EventTree" WHERE event = ${EVENT} AND status = 'full'
   `;
   if (due?.fullAt) {
-    const wait = due.fullAt.getTime() + TREE_LOAD_IN_MS + 2000 - Date.now();
+    const wait = due.fullAt.getTime() + (await getLoadInMs()) + 2000 - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   }
   console.log(await shipDueTrees());

@@ -1146,7 +1146,7 @@
           },
           {
             "id": 5006,
-            "name": "Mature model (hidden by your browsing settings)",
+            "name": "Spicy model",
             "coverImageId": 8061,
             "sfwCoverImageId": 8062,
             "type": "Checkpoint",
@@ -1231,7 +1231,7 @@
             "version": {
               "id": 6009,
               "index": 0,
-              "name": "V1",
+              "name": "v6009",
               "earlyAccessTimeFrame": 0,
               "baseModel": "Ernie",
               "baseModelType": "Standard",
@@ -1242,8 +1242,10 @@
               "flags": 0,
               "availability": "Public",
               "nsfwLevel": 1,
-              "description": "",
-              "trainedWords": [],
+              "description": "<p>about 6009</p>",
+              "trainedWords": [
+                "word"
+              ],
               "vaeId": null,
               "covered": false,
               "coveredNext": true

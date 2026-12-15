@@ -8,6 +8,7 @@ import {
   getTreeFarmGoal,
   MILESTONE_TARGETS_KEY,
   openReachedRungs,
+  openRungsIfReached,
   participationAvailableQuery,
   setTreeFarmMilestoneTarget,
   TREE_FARM_CLAIM_END,
@@ -60,7 +61,7 @@ const SCHEMA = `
   );
   CREATE TABLE "UserCosmetic" (
     "userId" int NOT NULL, "cosmeticId" int NOT NULL, "claimKey" text NOT NULL DEFAULT 'claimed',
-    PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+    "obtainedAt" timestamp(3) NOT NULL DEFAULT now(), PRIMARY KEY ("userId", "cosmeticId", "claimKey")
   );
   CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
 `;
@@ -276,6 +277,33 @@ describe('openReachedRungs', () => {
     expect(await openReachedRungs(AT[1], AFTER_START)).toEqual([]);
     for (const id of [idOf(0), idOf(1), 2000, 2001, 2002])
       expect((await rungRow(id)).availableStart).toBeNull();
+  });
+});
+
+// Ships go out between boards runs: a count past the target with the rung still locked reads as
+// "51/50" on the page until the next run.
+describe('openRungsIfReached, after a ship', () => {
+  const launched = async () => true;
+
+  it('opens the rung the count reaches and pushes the unlock, with no boards run', async () => {
+    const send = vi.fn();
+    expect(await openRungsIfReached(49, AFTER_START, { launched, send })).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    expect(await openRungsIfReached(50, AFTER_START, { launched, send })).toEqual([idOf(0)]);
+    expect((await rungRow(idOf(0))).availableEnd).toEqual(TREE_FARM_CLAIM_END);
+    expect(send.mock.calls).toEqual([[50, true, []]]);
+  });
+
+  it('opens nothing before launch or on a preview count', async () => {
+    const send = vi.fn();
+    expect(
+      await openRungsIfReached(50, AFTER_START, { launched: async () => false, send })
+    ).toEqual([]);
+    expect(await openRungsIfReached(50, new Date(START.getTime() - 1), { launched, send })).toEqual(
+      []
+    );
+    expect((await rungRow(idOf(0))).availableStart).toBeNull();
+    expect(send).not.toHaveBeenCalled();
   });
 });
 

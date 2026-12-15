@@ -58,7 +58,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, "userId" int NOT NULL DEFAULT ${OWNER}, nsfw boolean DEFAULT false,
       "nsfwLevel" int NOT NULL DEFAULT 1, title text, detail text, "modelVersionId" int,
       "publishedAt" timestamp, availability "Availability" NOT NULL DEFAULT 'Public',
-      "collectionId" int
+      "collectionId" int, "tosViolation" boolean NOT NULL DEFAULT false
     );
     INSERT INTO "User" (id, username) VALUES (${OWNER}, 'author');
     INSERT INTO "Post" (id, "publishedAt") VALUES

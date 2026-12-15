@@ -17,6 +17,7 @@
   import { serviceStatus } from '$lib/service-status.svelte';
   import { modelUnavailability, UNAVAILABLE_LABEL } from '$lib/service-status-core';
   import { autoLabelAvailable, pickModel } from '$lib/host';
+  import { customModelCheck } from '$lib/custom-model-check.svelte';
   import BlueFirstNote from '$lib/components/BlueFirstNote.svelte';
   import StickySummary from '$lib/components/StickySummary.svelte';
   import {
@@ -369,8 +370,15 @@
     userPickedModel = true;
     pickErrorRunId = null;
   }
-  // A Custom run needs a valid pasted AIR before it can continue.
+  // A Custom run needs a valid pasted AIR, checked as trainable, before it can continue.
   const customIncomplete = $derived(runs.some((r) => isCustom(r) && !isValidAir(r.customAir ?? '')));
+  const customCheck = customModelCheck(() =>
+    runs.flatMap((r) => (isCustom(r) && isValidAir(r.customAir ?? '') ? [r.customAir!.trim()] : []))
+  );
+  const customProblem = $derived(
+    runs.map((r) => (isCustom(r) ? customCheck.problem(r.customAir) : null)).find(Boolean) ?? null
+  );
+  const customUnconfirmed = $derived(customCheck.pending || customProblem !== null);
   const continueToData = () => onContinue({ media, loraType, runs, userPickedModel });
 
   // The host's model picker (the embed's resource-select modal); absent standalone — the paste
@@ -468,6 +476,10 @@
     <p class="mb-0 mt-1.5 text-center font-mono text-xs text-buzz">
       Paste a Civitai model AIR for the custom base to continue.
     </p>
+  {:else if customProblem}
+    <p class="mb-0 mt-1.5 text-center font-mono text-xs text-buzz">{customProblem}</p>
+  {:else if customCheck.pending}
+    <p class="mb-0 mt-1.5 text-center font-mono text-xs text-dark-2">Checking the custom model…</p>
   {/if}
 {/snippet}
 
@@ -497,7 +509,7 @@
   <civitai-button
     class={placement}
     size="lg"
-    disabled={customIncomplete || !!blockedMessage || sweepBroken}
+    disabled={customIncomplete || customUnconfirmed || !!blockedMessage || sweepBroken}
     onclick={continueToData}
   >
     Continue to data<span slot="right"><IconArrowRight size={15} stroke={2} /></span>
@@ -531,6 +543,8 @@
     <p class="mt-1 text-xs leading-snug text-dark-2">
       {#if run.customAir && !isValidAir(run.customAir)}
         <span class="text-buzz">Paste a full model AIR — it starts with <code>urn:air:</code>.</span>
+      {:else if customCheck.problem(run.customAir)}
+        <span class="text-buzz">{customCheck.problem(run.customAir)}</span>
       {:else if pickErrorRunId === run.id}
         <span class="text-buzz">Couldn't open the model browser — paste the AIR instead.</span>
       {:else if run.customName}

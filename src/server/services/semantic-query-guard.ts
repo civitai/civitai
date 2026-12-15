@@ -429,16 +429,14 @@ export function beginSemanticAudit({
             searchPath ?? (wordVerdict ? 'narrowed' : 'served')
           )
         );
-      // refused_upload_level (an upload above the viewer's level) is deliberately not marked refused.
       const path = searchPath ?? 'served';
-      const by =
-        path === 'refused_upload_level'
-          ? undefined
-          : path.startsWith('refused_')
-          ? refusedByWord(wordVerdict) ?? 'error'
-          : result.items.length
-          ? undefined
-          : refusedByGuard(candidates?.guard);
+      // Marked refused so the upload's chip says so; no word check refused it, so no `refusedBy`.
+      if (path === 'refused_upload_level') return { ...result, refused: true };
+      const by = path.startsWith('refused_')
+        ? refusedByWord(wordVerdict) ?? 'error'
+        : result.items.length
+        ? undefined
+        : refusedByGuard(candidates?.guard);
       return withRefusal(result, viewer, by);
     },
     /**

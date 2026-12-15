@@ -121,20 +121,16 @@ import {
   getViewableModelVersionIds,
 } from '~/server/services/model-version-visibility.service';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
-import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
 import {
   modelFaceSite,
-  neutralVersionName,
-  neutralVersionText,
   resolveModelFace,
   servedModelFace,
   servedModelText,
   showsSfwFace,
-  withServedLinkedComponentNames,
+  withServedModelNames,
 } from '~/shared/utils/model-sfw-face';
 import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
-import { getDisplayName } from '~/utils/string-helpers';
 import {
   Availability,
   LicensingFeeSettlementCurrency,
@@ -280,13 +276,11 @@ const loadModelVersion = async ({
             // ordinary.
             poi: true,
             uploadType: true,
+            // The Usage Control select follows the model's on-site generation permission (RentCivit).
+            allowCommercialUse: true,
             user: { select: { id: true } },
             availability: true,
             meta: true,
-            modelVersions: {
-              select: { id: true, status: true, publishedAt: true },
-              orderBy: { index: 'asc' },
-            },
           },
         },
         files: withFiles
@@ -457,13 +451,7 @@ const loadModelVersion = async ({
 
     // The version editor shows what the model's hide/show settings make each metric. Only those
     // settings leave here, and only to the owner or a moderator: the rest of the meta is internal.
-    const {
-      meta: modelMeta,
-      nsfwLevel,
-      sfwCoverImageId,
-      modelVersions: siblings,
-      ...model
-    } = version.model;
+    const { meta: modelMeta, nsfwLevel, sfwCoverImageId, ...model } = version.model;
     const editorModelMeta: ModelMeta | null = isOwnerOrMod
       ? { metricVisibility: getMetaMetricVisibility(modelMeta) }
       : null;
@@ -474,18 +462,17 @@ const loadModelVersion = async ({
       { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
     );
 
-    // A neutral name renames every linked component; the editor keeps what the owner linked.
-    const servedLinkedComponents =
-      isOwnerOrMod || servedFace === 'neutral'
-        ? linkedComponents
-        : withServedLinkedComponentNames(
-            linkedComponents,
-            await getServedModelNames(
-              linkedComponents.map((c) => c.modelId),
-              modelFaceSite(getRequestBoardDomainColor(ctx.req)),
-              showsSfwFace(browsingLevel)
-            )
-          );
+    // The editor keeps what the owner linked.
+    const servedLinkedComponents = isOwnerOrMod
+      ? linkedComponents
+      : withServedModelNames(
+          linkedComponents,
+          await getServedModelNames(
+            linkedComponents.map((c) => c.modelId),
+            modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+            showsSfwFace(browsingLevel)
+          )
+        );
 
     const served = {
       ...version,
@@ -535,29 +522,7 @@ const loadModelVersion = async ({
     // The owner's download name would show the stored name to a viewer served another one.
     if (servedFace === 'face')
       return { ...served, files: served.files?.map((file) => ({ ...file, overrideName: null })) };
-    if (servedFace !== 'neutral') return served;
-
-    // Numbered among the versions the model page lists, so both give it the same name.
-    const listedIds = siblings
-      .filter((sibling) =>
-        canViewModelVersionStatus({
-          viewer: ownerViewer,
-          ownerId: model.user.id,
-          modelStatus: model.status as ModelStatus,
-          versionStatus: sibling.status as ModelStatus,
-          publishedAt: sibling.publishedAt,
-        })
-      )
-      .map((sibling) => sibling.id);
-    const [neutral] = neutralVersionText(
-      [{ ...served, files: served.files ?? [] }],
-      getDisplayName(model.type)
-    );
-    return {
-      ...neutral,
-      name: neutralVersionName(listedIds, id),
-      files: served.files && neutral.files,
-    };
+    return served;
   } catch (e) {
     if (e instanceof TRPCError) throw e;
     else throw throwDbError(e);

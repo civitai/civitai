@@ -51,6 +51,7 @@ import { Model3dGenerationForm } from './Model3dGenerationForm';
 import { FormFooter } from './FormFooter';
 import { WhatIfProvider } from './WhatIfProvider';
 import { migrateV1GenerationStorage } from './migrate-v1-storage';
+import { migrateTextBlockStorage } from './migrate-text-block';
 import { useGenerationIngestion } from './ingestion';
 import { useOutputType, type GenerationStore } from './store';
 import { useWhatIfContext } from './WhatIfProvider';
@@ -111,6 +112,7 @@ export function BaseGenerationForm() {
 
   const storage = useMemo(() => {
     migrateV1GenerationStorage(STORAGE_KEY);
+    migrateTextBlockStorage(STORAGE_KEY);
     return persistedStorage(STORAGE_KEY);
   }, []);
   useEffect(() => () => storage?.dispose(), [storage]);

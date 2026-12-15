@@ -11,7 +11,7 @@ import {
 import { redis } from '~/server/redis/client';
 import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { resolveClientIp } from '~/server/utils/client-ip';
-import { rateLimitMetaFor, usageLimitMeta } from '~/server/utils/rate-limit-error';
+import { counterRefusalMeta } from '~/server/utils/rate-limit-error';
 import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 
 // Re-exported so existing importers (and this module's own test file) keep their
@@ -37,10 +37,10 @@ export { resolveClientIp };
  * `checkSharedVoteRateLimit` / `BlockTokenService.checkRateLimit`.
  *
  * KEY: keyed on the CLIENT IP for unauthenticated callers, and on the USER ID for
- * authenticated callers (who get a higher bucket — a logged-in integration is a
- * known principal, not anonymous scraper traffic). The `family` segment
- * (`articles` | `collections`) gives each endpoint-family its OWN independent
- * bucket, so hammering articles never consumes a caller's collections budget.
+ * authenticated callers. The `family` segment gives each endpoint-family its OWN
+ * independent bucket, so hammering articles never consumes a caller's collections
+ * budget. A signed-in caller's limit for a family in `SIGNED_IN_USAGE_LIMIT` comes
+ * from the usage-limit registry; every other limit is a constant below.
  *
  * FAIL-OPEN: any redis error/timeout returns `allowed:true` — a read endpoint
  * must never hard-fail a public GET because the limiter's redis blipped. Mirrors
@@ -49,15 +49,13 @@ export { resolveClientIp };
  * handler.)
  */
 
-// CONSERVATIVE ceilings (named constants → trivially tunable). Chosen strict on
-// purpose for a fresh public surface:
+// CONSERVATIVE ceilings, chosen strict on purpose for a fresh public surface:
 //   - Unauthenticated: 60 requests / minute / IP. A human browsing paginated
 //     articles/collections issues at most a handful of requests per page view;
 //     60/min (1/s sustained) is generous for that yet hard-caps a scraper walking
 //     the catalog from a single IP.
-//   - Authenticated: 120 requests / minute / user. A logged-in integration (e.g.
-//     the CLI) gets 2× headroom for legitimate batch reads while still bounded.
-// Both are easy to raise once real traffic is observed; err strict first.
+//   - Authenticated: the fallback for a family with neither a registry id nor its
+//     own `auth` number. Every current family has one of those.
 export const PUBLIC_API_RATE_LIMIT_UNAUTH_MAX = 60;
 export const PUBLIC_API_RATE_LIMIT_AUTH_MAX = 120;
 export const PUBLIC_API_RATE_LIMIT_WINDOW_SECONDS = 60;
@@ -171,10 +169,6 @@ export async function checkPublicApiRateLimit({
   return {
     allowed: false,
     retryAfterSeconds,
-    // No count: the store failed closed, so the caller did not reach their own limit.
-    rateLimit:
-      usageLimitId && result.count !== undefined
-        ? usageLimitMeta(usageLimitId, retryAfterSeconds)
-        : rateLimitMetaFor(retryAfterSeconds),
+    rateLimit: counterRefusalMeta(usageLimitId, retryAfterSeconds, result.count),
   };
 }

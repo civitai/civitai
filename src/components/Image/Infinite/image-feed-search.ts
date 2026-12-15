@@ -3,7 +3,10 @@ import dayjs from '~/shared/utils/dayjs';
 import type { MediaFilterKey } from '~/components/Image/Filters/media-filter-keys';
 import type { ImagesQueryParamSchema } from '~/components/Image/image-query-params';
 import { ImageSort } from '~/server/common/enums';
-import type { SemanticImageSearchInput } from '~/server/schema/semantic-image-search.schema';
+import type {
+  ImageSearchUploadSearchInput,
+  SemanticImageSearchInput,
+} from '~/server/schema/semantic-image-search.schema';
 import {
   MAX_SEARCH_MODEL_VERSIONS,
   SEMANTIC_QUERY_MAX_LENGTH,
@@ -266,6 +269,32 @@ export function toSemanticImageSearchInput({
     withMeta: filters.withMeta || undefined,
     limit: 50,
   };
+}
+
+/**
+ * The upload search's input: the feed's filters as `toSemanticImageSearchInput` gives them, around
+ * the dropped image. The upload is the whole query and stays in similarity order, so no text, anchor
+ * image, sort or steering goes with it.
+ */
+export function toSearchUploadSearchInput(
+  upload: { uploadId: string; url: string },
+  args: Pick<
+    Parameters<typeof toSemanticImageSearchInput>[0],
+    'filters' | 'browsingLevel' | 'modelVersionIds' | 'now'
+  >
+): ImageSearchUploadSearchInput {
+  const {
+    query: _query,
+    imageId: _imageId,
+    sort: _sort,
+    excludeOwn: _excludeOwn,
+    preferTagIds: _preferTagIds,
+    steerText: _steerText,
+    steerNotText: _steerNotText,
+    spellcheck: _spellcheck,
+    ...filters
+  } = toSemanticImageSearchInput(args);
+  return { ...filters, uploadId: upload.uploadId, uploadUrl: upload.url };
 }
 
 // The `sortBy` values the retired image search page wrote, by the metric each one ranked on.

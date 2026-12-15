@@ -356,12 +356,16 @@ describe('the song stage below md', () => {
   test('shows the cover, and a toggle swaps the lyrics into its spot', async () => {
     await render(true, 390);
     await expect.element(cover()).toBeVisible();
+    const art = cover().element().parentElement!.getBoundingClientRect();
     await expect.element(lyricsBox()).not.toBeVisible();
     await expect.element(toggle('Cover')).toBeChecked();
 
     await choose('Lyrics');
     await expect.element(lyricsBox()).toBeVisible();
     await expect.element(cover()).not.toBeVisible();
+    // At the cover's size.
+    const box = lyricsBox().element().closest('[data-lyrics-scroll]')!.getBoundingClientRect();
+    expect([box.width, box.height]).toEqual([art.width, art.height]);
     // In the cover's spot: above the title, not below it.
     expect(lyricsBox().element().getBoundingClientRect().top).toBeLessThan(
       heading().element().getBoundingClientRect().top
@@ -370,6 +374,14 @@ describe('the song stage below md', () => {
     await choose('Cover');
     await expect.element(cover()).toBeVisible();
     await expect.element(lyricsBox()).not.toBeVisible();
+  });
+
+  test('shows the cover square, like album art', async () => {
+    await render(true, 390);
+    await expect.element(cover()).toBeVisible();
+    const art = cover().element().parentElement!.getBoundingClientRect();
+    expect(art.width).toBeGreaterThan(0);
+    expect(art.height).toBe(art.width);
   });
 
   test('in the lyrics view a play button is still there, and plays the song', async () => {
@@ -436,6 +448,13 @@ describe('the song stage below md', () => {
       noFade.remove();
     }
   });
+});
+
+test('from md up the cover is square too', async () => {
+  await render();
+  await expect.element(cover()).toBeVisible();
+  const art = cover().element().parentElement!.getBoundingClientRect();
+  expect(art.height).toBe(art.width);
 });
 
 test('from md up the cover and lyrics show side by side, with no toggle', async () => {

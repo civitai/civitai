@@ -1,4 +1,3 @@
-import { NEUTRAL_MODEL_NAME } from '~/shared/utils/model-sfw-face';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
@@ -195,21 +194,15 @@ describe('mini/[id] by region', () => {
     for (const { cacheControl } of [elsewhere, restricted]) expect(cacheControl).toBe(NO_STORE);
   });
 
-  // A restricted region gets .com's rules: the .com title only while it lists a mature model there.
+  // A restricted region gets .com's rules: the .com title only while it lists a mature model there,
+  // else the model's own title.
   it.each([
     ['with no complete civitai.com face', {}],
     ['whose civitai.com face was removed', { nsfwLevel: 29, sfwCoverImageId: 5, meta: REMOVED }],
-  ])('names a mature model %s neutrally in a restricted region', async (_, face) => {
+  ])('names a mature model %s by its own title in a restricted region', async (_, face) => {
     dbMock.dbRead.model.findMany.mockResolvedValue([faceRow(face)] as never);
-    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
-      { id: VERSION_ID, modelId: 77 },
-    ] as never);
     const restricted = await call(versionRow(PG, 'Com Name'), true);
-    expect(restricted.body).toMatchObject({
-      modelName: NEUTRAL_MODEL_NAME,
-      versionName: 'V1',
-      fileName: expect.stringMatching(/^Checkpoint\./),
-    });
+    expect(restricted.body).toMatchObject({ modelName: 'Red Name', versionName: 'v1' });
   });
 
   it('control: outside a restricted region a mature model keeps its stored names', async () => {
@@ -218,15 +211,14 @@ describe('mini/[id] by region', () => {
     expect(elsewhere.body).toMatchObject({ modelName: 'Red Name', versionName: 'v1' });
   });
 
-  // The download route names a civitai.com request's file under the .com face, wherever the caller is.
-  it('names the file as the download route does: by the .com face on civitai.com, as stored on civitai.red', async () => {
+  it('names the file by its stored names on civitai.com and civitai.red alike for a model with no .com face', async () => {
     dbMock.dbRead.model.findMany.mockResolvedValue([faceRow({})] as never);
     dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
       { id: VERSION_ID, modelId: 77 },
     ] as never);
     const com = await call(versionRow(PG, 'Com Name'), false);
     const red = await call(versionRow(PG, 'Com Name'), false, undefined, 'civitai.red');
-    expect(com.body).toMatchObject({ modelName: 'Red Name', fileName: 'Checkpoint.safetensors' });
+    expect(com.body).toMatchObject({ modelName: 'Red Name', fileName: 'redName_v1.safetensors' });
     expect(red.body).toMatchObject({ modelName: 'Red Name', fileName: 'redName_v1.safetensors' });
   });
 
@@ -256,19 +248,6 @@ describe('mini/[id] orchestrator exemption', () => {
     expect(statusCode).toBe(200);
     expect(body?.modelName).toBe('Red Name');
     expect(cacheControl).toBe(NO_STORE);
-  });
-
-  // Neutral file names repeat across models; one job's resources must not share a name. The
-  // orchestrator keeps the stored-name download name, which renames a generic upload.
-  it("names the orchestrator's file from the stored names on civitai.com, where a viewer gets the neutral name", async () => {
-    dbMock.dbRead.model.findMany.mockResolvedValue([faceRow({})] as never);
-    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
-      { id: VERSION_ID, modelId: 77 },
-    ] as never);
-    const orchestrator = await call(versionRow(PG, 'Com Name'), false, `Bearer ${SERVICE_TOKEN}`);
-    const viewer = await call(versionRow(PG, 'Com Name'), false);
-    expect(orchestrator.body).toMatchObject({ fileName: 'redName_v1.safetensors' });
-    expect(viewer.body).toMatchObject({ fileName: 'Checkpoint.safetensors' });
   });
 
   it('serves the orchestrator an unrated version in a restricted region, uncached', async () => {

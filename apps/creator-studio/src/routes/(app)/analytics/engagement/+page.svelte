@@ -14,7 +14,8 @@
   import { analyticsPageSize } from '$lib/stores/analytics-page-size';
   import Pagination from '$lib/components/Pagination.svelte';
   import AnalyticsHeader from '$lib/components/AnalyticsHeader.svelte';
-  import { defaultHotRankPicks } from '$lib/analytics/hot-rank-chart';
+  import { resolveHotRankPicks } from '$lib/analytics/hot-rank-chart';
+  import { hotRankPicks } from '$lib/stores/hot-rank-picks';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -67,10 +68,9 @@
   const historyDays = $derived(data.hotRanks?.days ?? []);
   const nameById = $derived(new Map(rows.map((m) => [m.modelId, m.name ?? `Model ${m.modelId}`])));
   const modelName = (id: number) => nameById.get(id) ?? `Model ${id}`;
-  let pickedIds = $state<number[]>([]);
-  $effect(() => {
-    pickedIds = defaultHotRankPicks(data.hotRanks?.ranks ?? {}, history);
-  });
+  const pickedIds = $derived(
+    resolveHotRankPicks(hotRankPicks.value, data.hotRanks?.ranks ?? {}, history)
+  );
   const pickOptions = $derived(
     Object.keys(history)
       .map(Number)
@@ -135,7 +135,7 @@
         <MultiCombobox
           options={pickOptions}
           value={pickedIds.map(String)}
-          onValueChange={(v) => (pickedIds = v.map(Number))}
+          onValueChange={(v) => hotRankPicks.set(v.map(Number))}
           placeholder="Pick models"
           class="w-full sm:w-96"
         />

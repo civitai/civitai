@@ -105,6 +105,14 @@ that deletes the labels an apply wrote, by their ids; turn the switch off before
 so one role needs all of it: delete on the store's labels and consensus, insert on its changes, `refresh_consensus`, and
 update on `"KnightsQueueItem"`.
 
+Takedown copy verdicts (`apps/moderator/src/lib/server/cases/case-verdict.ts`), recorded by intake on /cases/[ref]:
+one `moderator` label per verdict on an Image target, family `takedown`, question `takedown.dmca.copy`, value
+`near_copy`, `style_only` or `unsure`, ref `CaseTarget:<id>:verdict:<event id>`. The reason is a fixed code, `reasonNote`
+is always NULL and the snapshot is empty, so nothing about the claimant reaches the store. Model targets and test cases
+get a `label_skipped` case event instead. No `rule` row exists for the question, so these labels are never trainable.
+A failure inside `record_label` is noted by the store, and one at the call through `note_failure`; either is retried from
+the case page.
+
 Pipelines submit predictions to `POST /api/mod/label-store/predictions` as a moderator holding the
 moderator-app permission `labelStore.submitPrediction`. Images only, up to 500 per call; each comes back
 recorded, a duplicate, or rejected with a reason. The ref is stored as `pipeline:<sourceRef>` under family

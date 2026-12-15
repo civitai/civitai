@@ -316,7 +316,7 @@ func (s *Server) captureParity(rep *parityReplay, node []byte, nodeHeaders map[s
 		Source:  evalcapture.SourceServeParity,
 		Request: evalRequest(rep.endpoint, &rep.url, policyHeader(rep.header, rep.crawler, rep.crawlerDecided), rep.host),
 		Viewer:  rep.viewer, ViewerKnown: rep.viewerKnown, ViewerErr: rep.viewerErr,
-		Weight:     rateWeight(s.Parity.Rate),
+		Weight:     rateWeight(s.Parity.rateFor(rep.endpoint)),
 		ProdResult: out.result, DiffCategories: out.categories, HeaderResult: out.header,
 		NodeBody: node, NodeHeaders: nodeHeaders,
 	})

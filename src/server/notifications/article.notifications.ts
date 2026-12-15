@@ -4,6 +4,7 @@ import {
   createNotificationProcessor,
   notBlockedBetween,
 } from '~/server/notifications/base.notifications';
+import { Flags } from '~/shared/utils/flags';
 
 const articleViewMilestones = [100, 500, 1000, 10000, 50000, 100000, 500000, 1000000] as const;
 const articleLikeMilestones = [100, 500, 1000, 10000, 50000] as const;
@@ -22,6 +23,24 @@ const PUBLISHED_LOOKBACK = '5 minutes';
  * `contentScannedAt` re-triggers it, for this long after publish.
  */
 const SCANNED_AFTER_PUBLISH_WINDOW = '7 days';
+
+/** Unknown on either side is not visible. */
+export const isArticleVisibleAtLevel = (nsfwLevel: unknown, browsingLevel: number | undefined) =>
+  typeof nsfwLevel === 'number' &&
+  typeof browsingLevel === 'number' &&
+  Flags.intersects(nsfwLevel, browsingLevel);
+
+/** In the app: hides the title at the viewer's current level, so a level change re-renders it. */
+export function withArticleVisibility(
+  notification: { type: string; details: MixedObject },
+  browsingLevel: number
+) {
+  if (notification.type !== NEW_ARTICLE_FROM_FOLLOWING_TYPE) return notification.details;
+  const { articleNsfwLevel } = notification.details;
+  return isArticleVisibleAtLevel(articleNsfwLevel, browsingLevel)
+    ? notification.details
+    : { ...notification.details, articleHidden: true };
+}
 
 export function newArticleFromFollowingMessage(details: {
   username?: string;

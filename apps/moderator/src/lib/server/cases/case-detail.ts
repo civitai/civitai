@@ -2,18 +2,19 @@ import { sql } from 'kysely';
 import type { CaseDetailInput } from '@civitai/moderation';
 import { processDefinitionSchema } from '@civitai/moderation/process-definition';
 import { canAccess, resolvePermissions } from '../access';
-import { moderatorById } from '../mod-actions/moderator';
+import { namedModerator } from '../mod-actions/moderator';
 import { decisionAtSql } from './case-decide';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
 import { IMPORTED_TEXT, shownEntity, showsStoredText } from './cases-tables';
+import { DMCA_NOTICE } from './process-keys';
 
 /**
  * Detail fields a reader without `pii` sees, by form and field id, as Legal listed them. Only a field
  * the form defines as a select is shown, and only as its option label. Anything unlisted is hidden.
  */
 const SHOWN_WITHOUT_PII: Record<string, readonly string[]> = {
-  'dmca-notice': ['relationship'],
+  [DMCA_NOTICE]: ['relationship'],
   'likeness-claim': ['relationship', 'claim-action'],
 };
 
@@ -183,7 +184,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
         state: t.state,
         actedAt: iso(t.acted_at),
         keptUntil: iso(t.kept_until),
-        // A strike is the case's own enforcement record, not something a reader needs to see the item.
+        // Who uploaded the item, and the strike against them, name a party to the case: personal data.
         ...(pii ? { uploaderUserId: t.uploader_user_id, strikeId: t.strike_id } : {}),
       };
     }),
@@ -233,14 +234,9 @@ type CaseDetailAnswer =
  * Grants are resolved from the id, never taken from the caller.
  */
 export async function serveCaseDetail({ ref, userId }: CaseDetailInput): Promise<CaseDetailAnswer> {
-  let moderator: Awaited<ReturnType<typeof moderatorById>>;
-  try {
-    moderator = await moderatorById(userId);
-  } catch (e) {
-    const err = e as { status?: number; public?: boolean; message: string };
-    if (err.public && err.status === 403) return { ok: false, status: 403, message: err.message };
-    throw e;
-  }
+  const named = await namedModerator(userId);
+  if (!named.ok) return { ok: false, status: 403, message: named.message };
+  const { moderator } = named;
   if (!canAccess(moderator, '/cases'))
     return { ok: false, status: 403, message: 'Reading cases needs access to the /cases page.' };
   const pii = !!resolvePermissions(moderator)['cases.pii'];

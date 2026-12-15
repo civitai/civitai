@@ -16,6 +16,7 @@ import {
 } from './cases-tables';
 import { newPublicRef } from './public-ref';
 import { hashAddress } from './send-notice';
+import { findRelatedCase } from './intake';
 
 /**
  * A one-off import of messages already approved word for word (the 2026-11 takedown backlog). Its input
@@ -40,6 +41,9 @@ const noticeSchema = z.object({
   body: z.string().min(1),
 });
 
+// The target id columns are int4. Not `MAX_INT4` from users.service: that module opens the main DB.
+const MAX_INT4 = 2_147_483_647;
+
 const caseSchema = z.object({
   receivedAt: z.iso.datetime(),
   state: z.string().min(1).max(80),
@@ -63,8 +67,8 @@ const caseSchema = z.object({
               return z.NEVER;
             })
             .optional(),
-          entityId: z.number().int().positive().optional(),
-          uploaderUserId: z.number().int().optional(),
+          entityId: z.number().int().positive().max(MAX_INT4).optional(),
+          uploaderUserId: z.number().int().positive().max(MAX_INT4).optional(),
           state: z.enum(CASE_TARGET_STATES),
         })
         .refine((t) => (t.entityType === undefined) === (t.entityId === undefined), {
@@ -87,6 +91,23 @@ export const importInputSchema = z.object({
   cases: z.array(caseSchema).min(1),
 });
 export type ImportInput = z.infer<typeof importInputSchema>;
+
+/**
+ * The import file's own field names, the only path parts a refusal may name besides row numbers. A
+ * record key is the file's text (an `expected` key can be a name), so anything not listed shows as `…`.
+ */
+const IMPORT_FIELDS = new Set([
+  ...Object.keys(importInputSchema.shape),
+  ...Object.keys(caseSchema.shape),
+  ...Object.keys(noticeSchema.shape),
+  ...['name', 'email', 'key', 'url', 'entityType', 'entityId', 'uploaderUserId'],
+]);
+
+/** Where in the file an issue is, e.g. `cases.3.targets.0.uploaderUserId`. */
+export const importIssuePath = (path: readonly PropertyKey[]) =>
+  path
+    .map((p) => (typeof p === 'number' || IMPORT_FIELDS.has(String(p)) ? String(p) : '…'))
+    .join('.');
 
 export class ImportRefusedError extends Error {
   readonly status = 409;
@@ -128,6 +149,15 @@ export async function importBatch(
 
     let notices = 0;
     for (const c of input.cases) {
+      const related = c.submitter.email
+        ? await findRelatedCase(tx as unknown as CasesDb, {
+            addressHash: hashAddress(c.submitter.email),
+            targets: c.targets.map((t) => ({
+              entityType: t.entityType ?? null,
+              entityId: t.entityId ?? null,
+            })),
+          })
+        : null;
       const record = await tx
         .insertInto('case_record')
         .values({
@@ -139,6 +169,7 @@ export async function importBatch(
           submitter: JSON.stringify(c.submitter),
           details: JSON.stringify(c.details),
           import_batch_id: input.batchId,
+          related_case_id: related?.id ?? null,
         })
         .returning('id')
         .executeTakeFirstOrThrow();
@@ -183,7 +214,10 @@ export async function importBatch(
           case_id: record.id,
           actor_id: actorId,
           type: 'imported',
-          data: JSON.stringify({ batchId: input.batchId }),
+          data: JSON.stringify({
+            batchId: input.batchId,
+            ...(related && { related: related.ref }),
+          }),
         })
         .execute();
     }
@@ -194,7 +228,8 @@ export async function importBatch(
 /**
  * Undo one batch, in one transaction. Refused once any of its notices has left `pending` (from then on
  * the rows are the record of what was sent) or once it was ever exported for the fallback sender
- * (those rows may have been sent there, and a re-import would give them ids its sent.jsonl can't match).
+ * (those rows may have been sent there, and a re-import would give them ids its sent.jsonl can't match),
+ * or once a target has an event (a copy verdict and its label are a record of their own).
  *
  * The notices, parties and targets are deleted. The cases are kept, emptied of personal data and
  * detached from the batch, because their events are append-only: a `pii_read` happened whether or not
@@ -219,6 +254,16 @@ export async function undoImport(
       throw new ImportRefusedError(
         `batch ${batchId} was exported for the fallback sender; it can't be undone`
       );
+    const targetEvents = await tx
+      .selectFrom('case_event')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('case_id', 'in', cases)
+      .where('case_target_id', 'is not', null)
+      .executeTakeFirstOrThrow();
+    if (Number(targetEvents.n) > 0)
+      throw new ImportRefusedError(
+        `batch ${batchId} has verdicts recorded on its targets; it can't be undone`
+      );
     const locked = await tx
       .selectFrom('case_notice')
       .select('status')
@@ -235,6 +280,12 @@ export async function undoImport(
     await tx.deleteFrom('case_notice').where('case_id', 'in', cases).execute();
     await tx.deleteFrom('case_party').where('case_id', 'in', cases).execute();
     await tx.deleteFrom('case_target').where('case_id', 'in', cases).execute();
+    // The link was a match on the address and items just erased.
+    await tx
+      .updateTable('case_record')
+      .set({ related_case_id: null })
+      .where((eb) => eb.or([eb('related_case_id', 'in', cases), eb('id', 'in', cases)]))
+      .execute();
     const undone = await tx
       .updateTable('case_record')
       .set({
