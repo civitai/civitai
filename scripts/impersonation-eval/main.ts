@@ -24,7 +24,7 @@
  * repo (it resolves `sharp` from the repo's node_modules):
  *   npx esbuild scripts/impersonation-eval/main.ts --bundle --platform=node --format=esm \
  *     --external:sharp --outfile=./impersonation-eval.mjs
- *   OPENROUTER_API_KEY=… node /tmp/impersonation-eval.mjs listings.json [--runs 3] \
+ *   OPENROUTER_API_KEY=… node ./impersonation-eval.mjs listings.json [--runs 3] \
  *     [--concurrency 4] [--details]
  * With the repo's dev dependencies, `npx tsx scripts/impersonation-eval/main.ts …` works too.
  *
