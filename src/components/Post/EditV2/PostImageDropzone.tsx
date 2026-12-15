@@ -21,6 +21,7 @@ import type { PostDetailEditable } from '~/server/services/post.service';
 import {
   orchestratorMediaTransmitter,
   useExternalMetaStore,
+  useGeneratorMediaReceiver,
   useOrchestratorUrlStore,
 } from '~/store/post-image-transmitter.store';
 import { hideNotification, showNotification } from '@mantine/notifications';
@@ -269,6 +270,7 @@ export function PostImageDropzone({
   };
   // #endregion
 
+  useGeneratorMediaReceiver();
   const orchestratorTransferredMedia = useOrchestratorUrlStore((state) => state.data);
   // #region [orchestrator files]
   useEffect(() => {
@@ -288,7 +290,9 @@ export function PostImageDropzone({
       notifyGeneratorImportFailures(failedCount, 'Add them with Import from Generator below.');
     }
     handleSrc();
-  }, [orchestratorTransferredMedia]); // eslint-disable-line
+    // `src` too: the generator fills the slot before it puts `src` in the query of an editor
+    // that is already mounted, so the slot alone fires while `src` is still unset.
+  }, [orchestratorTransferredMedia, src]); // eslint-disable-line
   // #endregion
 
   return (
