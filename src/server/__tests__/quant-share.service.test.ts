@@ -98,6 +98,7 @@ import {
   shareQuant,
   sweepQuantShares,
 } from '~/server/services/quant-share.service';
+import { answerQuantize } from '~/server/services/quant-studio.service';
 
 const SHARER = 7;
 const UNFLAGGED = 8;
@@ -106,6 +107,7 @@ const NOT_SHARING = 10;
 const FIRST_SHARER = 11;
 const CAPPED = 12;
 const REFUNDED = 13;
+const QUANTIZER = 14;
 const MODERATOR = 50;
 const MODEL_OWNER = 999;
 const DOWNLOADABLE = 100;
@@ -492,6 +494,50 @@ describe('shareQuant', () => {
         id: expect.any(Number),
       });
       expect(await rows()).toHaveLength(5);
+    });
+  });
+});
+
+describe('answerQuantize', () => {
+  const ask = (user: SessionUser | undefined, submit = false, versionIds = [DOWNLOADABLE]) =>
+    answerQuantize({ versionIds, user, submit, req: { headers: {} } as never });
+
+  it('answers yes per version the user may download', async () => {
+    expect(await ask(sessionUser(SHARER), false, [DOWNLOADABLE, GENERATION_ONLY])).toEqual({
+      [DOWNLOADABLE]: true,
+      [GENERATION_ONLY]: false,
+    });
+  });
+
+  it('answers no to a user Quant Studio is off for, or to nobody', async () => {
+    expect(await ask(sessionUser(UNFLAGGED))).toEqual({ [DOWNLOADABLE]: false });
+    expect(await ask(undefined)).toEqual({ [DOWNLOADABLE]: false });
+  });
+
+  describe('with usage limits on', () => {
+    beforeEach(() => {
+      limitsOn.value = true;
+      resetUsageLimitConfigCache();
+      redisMock.redis.packed.hGet.mockResolvedValue([] as never);
+      redisMock.redis.eval.mockImplementation(createLuaRedis(Date.now()).eval as never);
+    });
+
+    it('answers no to a submit once the user is at the daily cap, and reads never count', async () => {
+      const user = sessionUser(QUANTIZER);
+      for (let i = 0; i < 20; i++) expect(await ask(user)).toEqual({ [DOWNLOADABLE]: true });
+      for (let i = 0; i < 10; i++) expect(await ask(user, true)).toEqual({ [DOWNLOADABLE]: true });
+
+      expect(await ask(user, true)).toEqual({ [DOWNLOADABLE]: false });
+      // The cap holds only the submit; a read still answers yes.
+      expect(await ask(user)).toEqual({ [DOWNLOADABLE]: true });
+    });
+
+    it('spends nothing on a refused submit', async () => {
+      const user = sessionUser(QUANTIZER);
+      for (let i = 0; i < 10; i++) {
+        expect(await ask(user, true, [GENERATION_ONLY])).toEqual({ [GENERATION_ONLY]: false });
+      }
+      expect(await ask(user, true)).toEqual({ [DOWNLOADABLE]: true });
     });
   });
 });
