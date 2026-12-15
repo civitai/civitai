@@ -2341,7 +2341,6 @@ export async function unpublishArticleById({
       // Permission check (defensive, already checked in middleware)
       const isOwner = article.userId === userId;
       if (!isOwner && !isModerator) throw throwAuthorizationError('You cannot perform this action');
-      // A moderator unpublishing their own article is its owner doing it.
       const takedown = systemTakedown || !isOwner;
       if (takedown && !reason)
         throw throwBadRequestError('Choose a reason to unpublish this article');

@@ -105,7 +105,6 @@ describe('an author unpublishing an article', () => {
     });
   });
 
-  // An author cannot publish an UnpublishedViolation article again; a plain Unpublished one they can.
   it("takes another author's article down as a violation, with the moderator's reason", async () => {
     await seed(ArticleStatus.Published);
     await unpublishArticleById({ id: ARTICLE, userId: 99, isModerator: true, reason: 'spam' });
@@ -154,11 +153,9 @@ describe('an author unpublishing an article', () => {
     expect(metadata).not.toHaveProperty('unpublishedReason');
   });
 
-  // The unpublish notification goes out for any article with a reason and a new unpublishedAt.
   it("does not carry an earlier takedown's reason into the author's own unpublish", async () => {
     const earlier = { unpublishedReason: 'other', customMessage: 'note' };
     await seed(ArticleStatus.Published, earlier);
-    // The handler passes the stored metadata in.
     await unpublishArticleById({ id: ARTICLE, userId: AUTHOR, metadata: earlier });
     const { metadata } = await row();
     expect(metadata).not.toHaveProperty('unpublishedReason');

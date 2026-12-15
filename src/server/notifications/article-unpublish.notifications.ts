@@ -6,7 +6,6 @@ import {
 import { createNotificationProcessor } from '~/server/notifications/base.notifications';
 
 // Only a reason a moderator picks sends a notification; anything else sends and stores nothing.
-// The keys are this module's own constants, so quoting them inline is safe.
 const PICKABLE_REASONS_SQL = Object.keys(articleUnpublishReasons)
   .map((key) => `'${key}'`)
   .join(', ');
