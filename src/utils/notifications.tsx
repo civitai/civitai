@@ -94,6 +94,10 @@ export function showErrorNotification({
   /** Unset: the provider's default corner. */
   position?: NotificationData['position'];
 }) {
+  if (!Array.isArray(error) && error.message === REQUESTS_PAUSED_MESSAGE) {
+    showRequestsPausedNotification();
+    return;
+  }
   const message = Array.isArray(error) ? (
     <ul>
       {error.map((e, index) => (
@@ -123,6 +127,31 @@ export function showErrorNotification({
     title,
     autoClose: autoClose ?? (reportable ? REPORTABLE_AUTO_CLOSE : DEFAULT_AUTO_CLOSE),
     position,
+  });
+}
+
+export const REQUESTS_PAUSED_MESSAGE =
+  'Requests from your connection are paused for now. This usually clears in about 5 minutes.';
+
+let requestsPausedNotificationOpen = false;
+
+/**
+ * One notice however many calls the pause fails: each failed call reaches here, either from the
+ * transport or from a caller's own error toast (which `showErrorNotification` routes here).
+ */
+export function showRequestsPausedNotification() {
+  if (requestsPausedNotificationOpen) return;
+  requestsPausedNotificationOpen = true;
+  showNotification({
+    id: 'requests-paused',
+    icon: <IconAlertTriangle size={18} />,
+    color: 'yellow',
+    title: 'Requests paused',
+    message: REQUESTS_PAUSED_MESSAGE,
+    autoClose: 15_000,
+    onClose: () => {
+      requestsPausedNotificationOpen = false;
+    },
   });
 }
 
