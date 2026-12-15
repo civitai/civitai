@@ -102,7 +102,7 @@ const { getImageViewDetail, getTopMedia, getArticleViewDetail, getTopArticles } 
 );
 
 const OWNER = 7;
-const image = (id: number, ingestion: string, blockedFor: string | null): Row => ({
+const image = (id: number, ingestion: string, blockedFor: string | null) => ({
   id,
   userId: OWNER,
   url: `u${id}`,
@@ -113,15 +113,17 @@ const image = (id: number, ingestion: string, blockedFor: string | null): Row =>
   blockedFor,
 });
 // Allowed: a clean image, and an AiNotVerified hold (the owner lifts it by adding metadata).
-// Withheld: a moderation block, a Blocked scan with no reason, and a list that only includes the exempt reason.
+// Withheld: a moderation block, a Blocked scan with no reason, a list that only includes the exempt reason, and a
+// reason left on an image whose rescan moved it off Blocked.
 const IMAGES = [
   image(1, 'Scanned', null),
   image(2, 'Blocked', 'AiNotVerified'),
   image(3, 'Blocked', 'moderated'),
   image(4, 'Blocked', null),
   image(5, 'Blocked', 'AiNotVerified,TOS'),
+  image(6, 'Scanned', 'TOS'),
 ];
-const WITHHELD = [3, 4, 5];
+const WITHHELD = [3, 4, 5, 6];
 const urlFor = (id: number) => (WITHHELD.includes(id) ? null : `u${id}`);
 const range = { userId: OWNER, from: '2026-12-01', to: '2026-12-31' };
 const compare = { compareFrom: '2026-11-01', compareTo: '2026-11-30' };
