@@ -112,6 +112,15 @@ function isPreApprovalDraft(row: {
 }
 
 /**
+ * The Prisma WHERE for `userId`'s pre-approval draft of `slug` ({@link ownPreApprovalDraft}): the
+ * only row a submit that reuses its own draft may write. Shared by {@link touchDraft} and the
+ * reused draft's link sync (`syncOnsiteDraftLinks`).
+ */
+export function ownPreApprovalDraftWhere({ slug, userId }: { slug: string; userId: number }) {
+  return { ...ownPreApprovalDraft, slug, userId };
+}
+
+/**
  * Restarts the expiry of `userId`'s pre-approval draft of `slug`: writes ONLY `updatedAt`. Returns
  * how many rows it wrote (0 when there is no such draft).
  */
@@ -120,7 +129,7 @@ export async function touchDraft(
   { slug, userId, now = new Date() }: { slug: string; userId: number; now?: Date }
 ): Promise<number> {
   const { count } = await db.appListing.updateMany({
-    where: { ...ownPreApprovalDraft, slug, userId },
+    where: ownPreApprovalDraftWhere({ slug, userId }),
     data: { updatedAt: now },
   });
   return count;

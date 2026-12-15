@@ -1804,6 +1804,25 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     const { touchDraft } = await import('./draft-listing-reservation');
     if ((await touchDraft(dbWrite, { slug, userId: submittedByUserId })) === 0)
       createDraftListing = true;
+    else {
+      // The reused draft shows the links of THIS manifest (`repository` / `bugs`), as a new draft
+      // would. Best-effort: approve re-syncs them, so a failure must not cost the submit.
+      try {
+        const { syncOnsiteDraftLinks } = await import('./onsite-draft-listing');
+        await syncOnsiteDraftLinks(dbWrite, {
+          slug,
+          manifest,
+          userId: submittedByUserId,
+          logAs: 'submit reused draft',
+        });
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[submitVersion] reused draft link sync failed (slug=${slug}); submit continues and ` +
+            `approve writes the links: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
   }
   if (createDraftListing) {
     const { claimDraftSlug, slugTakenMessage } = await import('./draft-listing-reservation');
@@ -8589,9 +8608,9 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
   // divergence, and it is the obvious follow-up.
   //
   // ⚠ ALSO KNOWN: a reused draft keeps the scalars minted from the REJECTED manifest until the
-  // re-submit is approved. `submitVersion`'s reuse branch writes nothing, so if name/tagline/
-  // description/category/contentRating changed between the two submits, `/apps/mine` shows the
-  // old copy for the re-review window. Bounded and cosmetic — `approveRequest`'s draft→approved
+  // re-submit is approved. `submitVersion`'s reuse branch re-syncs only the LINKS (`repository` /
+  // `bugs`, via `syncOnsiteDraftLinks`), so if name/tagline/description/category/contentRating
+  // changed between the two submits, `/apps/mine` shows the old copy for the re-review window. Bounded and cosmetic — `approveRequest`'s draft→approved
   // transition re-syncs every manifest-governed scalar and re-floors the rating, so the
   // APPROVED card is correct, and the asset-attach path does not gate on the listing's
   // `contentRating`, so a stale rating is NOT an NSFW-gate bypass.

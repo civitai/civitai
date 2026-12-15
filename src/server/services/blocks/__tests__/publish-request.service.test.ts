@@ -736,7 +736,9 @@ describe('submitVersion — sensitive-scope justification gate (enforced AT SUBM
       dbMocks.appListingUpdateMany.mockClear();
       const buf = await makeBundle({ ...baseManifest, scopes: [] });
       await submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false });
-      expect(dbMocks.appListingUpdateMany).toHaveBeenCalledTimes(1);
+      // The FIRST listing write is the touch (the reused draft's link sync follows it; see
+      // 'submitVersion — a REUSED draft takes the manifest links').
+      expect(dbMocks.appListingUpdateMany).toHaveBeenCalled();
       const [args] = dbMocks.appListingUpdateMany.mock.calls[0]! as [
         { where: Record<string, unknown>; data: Record<string, unknown> }
       ];
@@ -1097,6 +1099,129 @@ describe('submitVersion — draft links from the manifest', () => {
       } finally {
         warn.mockRestore();
       }
+    });
+  });
+
+  /**
+   * The submitter's own pre-approval draft already holds the slug (kept after a withdraw or a
+   * reject, or made earlier by App Assistant), so the submit REUSES it instead of minting one. It
+   * used to only touch `updatedAt`, so a manifest that added, changed or dropped `repository` /
+   * `bugs` since the draft was made left the draft showing the old links until approve.
+   * The row-scoping of both writes against real SQL: `onsite-draft-listing.pglite.test.ts`.
+   */
+  describe('submitVersion — a REUSED draft takes the manifest links', () => {
+    const OWNER = 1;
+    const OWN_DRAFT_WHERE = {
+      slug: 'my-app',
+      kind: 'onsite',
+      status: 'draft',
+      appBlockId: null,
+      revisionOfId: null,
+      userId: OWNER,
+    };
+
+    beforeEach(() => {
+      dbMocks.appListingFindFirst.mockResolvedValue({
+        id: 'apl_mine',
+        kind: 'onsite',
+        status: 'draft',
+        appBlockId: null,
+        revisionOfId: null,
+        userId: OWNER,
+        updatedAt: new Date(),
+      });
+      dbMocks.appListingUpdateMany.mockResolvedValue({ count: 1 });
+    });
+
+    /** The `updateMany` calls that write the source link (not the `updatedAt` touch). */
+    function sourceRepoWrites(): { where: unknown; data: Record<string, unknown> }[] {
+      return (dbMocks.appListingUpdateMany.mock.calls as unknown[][])
+        .map((c) => c[0] as { where: unknown; data: Record<string, unknown> })
+        .filter((a) => 'sourceRepoUrl' in (a?.data ?? {}));
+    }
+
+    const submit = async (manifest: Record<string, unknown>) =>
+      submitVersion({
+        bundleBuffer: await bundle(manifest),
+        submittedByUserId: OWNER,
+        submitterIsModerator: false,
+      });
+
+    it('🔴 writes `repository` (normalised) and `bugs` onto the reused draft, scoped to it', async () => {
+      armColumns({ sourceRepo: 'present', issueTracker: 'present' });
+      await submit({ ...BASE, repository: RAW_REPO, bugs: BUGS });
+
+      expect(dbMocks.appListingCreate).not.toHaveBeenCalled();
+      expect(sourceRepoWrites()).toEqual([
+        { where: OWN_DRAFT_WHERE, data: { sourceRepoUrl: STORED_REPO } },
+      ]);
+      // [value, slug, userId]: the submitter's draft of this slug, not a row picked by id.
+      expect(issueTrackerWrites()).toEqual([[BUGS, 'my-app', OWNER]]);
+      const sql = sqlOf(
+        dbMocks.writeExecuteRaw.mock.calls.find((c: unknown[]) =>
+          sqlOf(c).includes('issue_tracker_url')
+        )!
+      );
+      for (const clause of [
+        `"kind" = 'onsite'`,
+        `"status" = 'draft'`,
+        `"app_block_id" IS NULL`,
+        `"revision_of_id" IS NULL`,
+      ])
+        expect(sql).toContain(clause);
+      expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('a manifest that dropped both links CLEARS them on the reused draft', async () => {
+      armColumns({ sourceRepo: 'present', issueTracker: 'present' });
+      await submit(BASE);
+
+      expect(sourceRepoWrites()).toEqual([
+        { where: OWN_DRAFT_WHERE, data: { sourceRepoUrl: null } },
+      ]);
+      expect(issueTrackerWrites()).toEqual([[null, 'my-app', OWNER]]);
+    });
+
+    it('columns MISSING (migration not applied): neither column is named, the submit goes ahead', async () => {
+      armColumns({ sourceRepo: 'missing', issueTracker: 'missing' });
+      await submit({ ...BASE, repository: RAW_REPO, bugs: BUGS });
+
+      expect(sourceRepoWrites()).toEqual([]);
+      expect(issueTrackerWrites()).toEqual([]);
+      expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('a failed link sync is logged and never fails the submit', async () => {
+      armColumns({ sourceRepo: 'present', issueTracker: 'present' });
+      dbMocks.appListingUpdateMany.mockImplementation(async (...a: unknown[]) => {
+        const data = (a[0] as { data?: Record<string, unknown> })?.data ?? {};
+        if ('sourceRepoUrl' in data) throw new Error('db blip');
+        return { count: 1 };
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const res = await submit({ ...BASE, repository: RAW_REPO, bugs: BUGS });
+        expect(res.slug).toBe('my-app');
+        expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+        expect(
+          warn.mock.calls
+            .map((c) => String(c[0]))
+            .filter((l) =>
+              l.startsWith('[submitVersion] reused draft link sync failed (slug=my-app)')
+            )
+        ).toHaveLength(1);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('a draft the touch did not find (gone or no longer pre-approval) is never link-synced', async () => {
+      armColumns({ sourceRepo: 'present', issueTracker: 'present' });
+      dbMocks.appListingUpdateMany.mockResolvedValue({ count: 0 });
+      await submit({ ...BASE, repository: RAW_REPO, bugs: BUGS }).catch(() => undefined);
+
+      expect(sourceRepoWrites()).toEqual([]);
+      expect(issueTrackerWrites().filter((w) => w.length === 3)).toEqual([]);
     });
   });
 });
