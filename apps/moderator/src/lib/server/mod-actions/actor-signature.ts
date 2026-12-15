@@ -18,14 +18,22 @@ const NOT_CONFIGURED = {
  * closed (503) when the key is unset or equals an inbound credential, whose holders could otherwise
  * sign as any moderator.
  */
-export function checkActorSignature(args: {
+export function checkActorSignature(args: ActorSignatureArgs): ActorSignatureCheck {
+  if (!ACTOR_ACTIONS.has(args.action as ModActionName)) return { ok: true };
+  return verifyActorSignature(args);
+}
+
+type ActorSignatureArgs = {
+  /** Names the request in the refusal logs. */
   action: string;
   request: Request;
   path: string;
   body: Uint8Array;
   nowSeconds?: number;
-}): ActorSignatureCheck {
-  if (!ACTOR_ACTIONS.has(args.action as ModActionName)) return { ok: true };
+};
+
+/** As checkActorSignature, for a route that names its acting moderator outside /api/mod/[action]. */
+export function verifyActorSignature(args: ActorSignatureArgs): ActorSignatureCheck {
   const key = (env.MOD_ACTOR_SIGNING_KEY ?? '').trim();
   const shared = credentialsWithValue(key);
   if (!key || shared.length > 0) {
