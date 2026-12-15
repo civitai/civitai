@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,8 +101,11 @@ func regionEtagServer(t *testing.T, on bool, primary v1models.Querier, now time.
 	var got []v1models.VersionRequest
 	s := &Server{V1Models: &V1ModelsDeps{Deps: &v1models.Deps{}}, V1ModelVersionsServeRegionEtag: on, V1ModelVersionsPrimary: primary,
 		v1ModelVersionsNow: func() time.Time { return now }}
+	var mu sync.Mutex
 	s.serveModelVersionFn = func(_ context.Context, _ *v1models.Deps, req v1models.VersionRequest) (*v1models.VersionAnswer, error) {
+		mu.Lock()
 		got = append(got, req)
+		mu.Unlock()
 		return &v1models.VersionAnswer{Body: versionBody, NoStore: req.RegionRestricted}, nil
 	}
 	return s, &got
@@ -367,6 +372,70 @@ func TestV1ModelVersionsEtagChecksSeeded(t *testing.T) {
 		v, found := metricValue(t, reg, "feed_go_v1_model_versions_etag_checks_total", map[string]string{"feed_endpoint": EndpointV1ModelVersions, "outcome": o})
 		if !found || v != 0 {
 			t.Errorf("outcome %s: %v (found %v), want an exported 0", o, v, found)
+		}
+	}
+}
+
+// gatedReplication answers the replication statement once gate closes, counting reads.
+type gatedReplication struct {
+	gate  chan struct{}
+	calls atomic.Int32
+}
+
+func (g *gatedReplication) Query(ctx context.Context, _ string, _ ...any) (pgx.Rows, error) {
+	g.calls.Add(1)
+	select {
+	case <-g.gate:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return testkit.NewRows([]string{"replay_lsn"}, []any{"0/20"}), nil
+}
+
+// Concurrent `etag` requests share one primary read (the route's ReplicationStatus): whatever the
+// callers send, the primary sees one read a window, and the counter tells the read (ok) from the
+// checks it answered (cached).
+func TestV1ModelVersionsEtagChecksShareOneRead(t *testing.T) {
+	g := &gatedReplication{gate: make(chan struct{})}
+	reg := prometheus.NewRegistry()
+	s, _ := regionEtagServer(t, true, g, time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC))
+	s.Metrics = NewMetrics(reg)
+	const n = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	run := func() {
+		defer wg.Done()
+		req := mvRequest("/api/v1/model-versions/6001?etag=0%2F10", nil)
+		comp, err := s.computeV1ModelVersions(req.Context(), req)
+		if err == nil && headerOf(comp, "X-Expires") != nil {
+			err = errors.New("X-Expires on replicas past the etag")
+		}
+		errs <- err
+	}
+	wg.Add(1)
+	go run()
+	for g.calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	wg.Add(n - 1)
+	for i := 1; i < n; i++ {
+		go run()
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(g.gate)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := g.calls.Load(); got != 1 {
+		t.Fatalf("%d concurrent etag requests made %d primary reads, want 1", n, got)
+	}
+	for o, want := range map[string]float64{v1models.ReplicationCheckOK: 1, v1models.ReplicationCheckCached: n - 1} {
+		if v, _ := metricValue(t, reg, "feed_go_v1_model_versions_etag_checks_total", map[string]string{"feed_endpoint": EndpointV1ModelVersions, "outcome": o}); v != want {
+			t.Errorf("outcome %s = %v, want %v", o, v, want)
 		}
 	}
 }

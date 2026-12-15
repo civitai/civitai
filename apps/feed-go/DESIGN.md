@@ -9616,9 +9616,14 @@ the route is in `FEED_GO_HANDBACK_OFF`, so the switch must be on before #12418 m
   NULL position, a failed read, or no answer within the check's own 200 ms deadline
   (`V1ModelVersionsEtagTimeout`, apart from the request budget, so a slow primary costs a request a
   bounded moment) sets `X-Expires` (a minute from the check,
-  `toISOString`) after the Cache-Control. Each check is counted in
-  `feed_go_v1_model_versions_etag_checks_total{outcome="ok|error|timeout"}`; a steady `error` is a
-  permission or primary problem. The login behind `DATABASE_URL` needs EXECUTE on
+  `toISOString`) after the Cache-Control. The positions are the same for every caller, so one read
+  answers every check for a second (`ReplicationStatusWindow`), and checks arriving while it is in
+  flight wait for it (single-flight): at most one primary read a second per pod, whatever the callers
+  send, on a primary pool other routes share. A failed or timed-out read answers its second the same
+  way and is never held past it. Against Node's per-request read, a position may be up to a second old,
+  which can only add an `X-Expires`, never drop one. Each check is counted in
+  `feed_go_v1_model_versions_etag_checks_total{outcome="ok|error|timeout|cached"}` (`cached`: no read of
+  its own); a steady `error` is a permission or primary problem. The login behind `DATABASE_URL` needs EXECUTE on
   `get_replication_status()`, which `20261122120000_function_execute_grants` revoked from PUBLIC:
   `20280126120000_feed_go_replication_status_grant` grants it (applied by hand, dev then prod), and
   until it is applied every check is an `error` and every checked answer carries `X-Expires`. Only a query holding a raw byte outside ASCII is still handed back (`-etag`): what the

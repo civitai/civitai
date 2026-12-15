@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -17,43 +18,155 @@ import (
 // sqlReplicationStatus is checkNotUpToDate's statement, word for word (dbWrite: the primary).
 const sqlReplicationStatus = `SELECT replay_lsn::text FROM get_replication_status() where application_name like 'ro-c16-%'`
 
-// The outcomes of one replication-status check (ReplicationCheck), as the route counts them.
+// The outcomes of one replication-status check (ReplicationStatus.Check), as the route counts them.
 const (
-	// ReplicationCheckOK: the primary answered; the answer may still be "not up to date".
+	// ReplicationCheckOK: this check read the primary, which answered; the answer may still be "not
+	// up to date".
 	ReplicationCheckOK = "ok"
-	// ReplicationCheckError: the read failed (no EXECUTE on the function, the primary down, the
-	// request gone); answered as Node's catch answers it, not up to date.
+	// ReplicationCheckError: this check's read failed (no EXECUTE on the function, the primary down),
+	// or its request ended while waiting for the read in flight; answered as Node's catch answers it,
+	// not up to date.
 	ReplicationCheckError = "error"
-	// ReplicationCheckTimeout: the primary did not answer within the check's own timeout; answered as
-	// a failed read.
+	// ReplicationCheckTimeout: this check's read got no answer within the check's own timeout;
+	// answered as a failed read.
 	ReplicationCheckTimeout = "timeout"
+	// ReplicationCheckCached: this check read no database: it used the read held for the window, or
+	// waited for the one in flight (whatever that read's outcome, which its own check counted).
+	ReplicationCheckCached = "cached"
 )
 
-// ReplicationCheckOutcomes are every ReplicationCheck outcome, for seeding the route's counter.
-var ReplicationCheckOutcomes = []string{ReplicationCheckOK, ReplicationCheckError, ReplicationCheckTimeout}
+// ReplicationCheckOutcomes are every ReplicationStatus.Check outcome, for seeding the route's counter.
+var ReplicationCheckOutcomes = []string{ReplicationCheckOK, ReplicationCheckError, ReplicationCheckTimeout, ReplicationCheckCached}
 
-// ReplicationCheck is checkNotUpToDate(lsn) on primary, given at most timeout of its own (the request's
-// deadline still applies): behind is true when any replica row is not at or past lsn
-// (`roRes.some((row) => !lsnGTE(row.replay_lsn, lsn))`), and true when the read fails or times out, as
-// Node's catch answers. A row whose replay_lsn is NULL makes Node's `lsn1.split` throw inside that
-// try, so it reads true too; no row reads false. outcome is one of ReplicationCheckOutcomes.
-func ReplicationCheck(ctx context.Context, primary Querier, lsn string, timeout time.Duration) (behind bool, outcome string) {
-	cctx, cancel := context.WithTimeout(ctx, timeout)
+// ReplicationStatusWindow is how long one read of the replicas' replay positions answers every check.
+// The rows are the same for every caller, and each `etag` request would otherwise read the primary
+// (a small pool shared with other routes) at a rate the caller decides. One second keeps the
+// positions about as fresh as a client polling with an `etag` can tell apart, and bounds the reads to
+// one a second per pod whatever the request rate.
+const ReplicationStatusWindow = time.Second
+
+// ReplicationStatus is checkNotUpToDate's read of the replicas' replay positions on Primary, shared:
+// one read answers every check for ReplicationStatusWindow, and the checks that arrive while a read
+// is in flight wait for it (single-flight) instead of starting their own. A failed or timed-out read
+// is held for the window too (each check in it answered as Node's catch answers a failure), never
+// past it. The zero value is not usable: set Primary and Timeout.
+type ReplicationStatus struct {
+	Primary Querier
+	// Timeout is one read's own deadline, apart from any request's.
+	Timeout time.Duration
+	// Window replaces ReplicationStatusWindow when positive (tests).
+	Window time.Duration
+	// Now is the clock the window is read on (nil: time.Now).
+	Now func() time.Time
+
+	mu     sync.Mutex
+	held   *replicationRead // the last read, answering checks until held.at+window
+	flight chan struct{}    // closed when the read in flight is held; nil when none is
+	reads  int              // reads sent to the primary
+}
+
+// replicationRead is one read's result: the replay positions (nil for SQL NULL), or its failure.
+type replicationRead struct {
+	at      time.Time
+	replays []*string
+	outcome string
+}
+
+// Reads is the number of reads this cache sent to the primary (tests).
+func (s *ReplicationStatus) Reads() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads
+}
+
+func (s *ReplicationStatus) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *ReplicationStatus) window() time.Duration {
+	if s.Window > 0 {
+		return s.Window
+	}
+	return ReplicationStatusWindow
+}
+
+// Check is checkNotUpToDate(lsn): behind is true when any replica's position is not at or past lsn
+// (`roRes.some((row) => !lsnGTE(row.replay_lsn, lsn))`), and true when the read failed or timed out,
+// as Node's catch answers. A NULL position makes Node's `lsn1.split` throw inside that try, so it reads
+// true too; no row reads false. outcome is one of ReplicationCheckOutcomes. The positions may be up to
+// the window old where Node reads them per request: an older position is at most behind, so the
+// divergence only ever adds an X-Expires Node might not have sent in that second.
+func (s *ReplicationStatus) Check(ctx context.Context, lsn string) (behind bool, outcome string) {
+	s.mu.Lock()
+	if h := s.held; s.flight == nil && h != nil && s.now().Sub(h.at) < s.window() {
+		s.mu.Unlock()
+		return h.behind(lsn), ReplicationCheckCached
+	}
+	if ch := s.flight; ch != nil {
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return true, ReplicationCheckError
+		}
+		s.mu.Lock()
+		h := s.held
+		s.mu.Unlock()
+		return h.behind(lsn), ReplicationCheckCached
+	}
+	ch := make(chan struct{})
+	s.flight = ch
+	s.reads++
+	s.mu.Unlock()
+
+	// The read answers the checks waiting on it too, so this request's own end does not cancel it;
+	// its own deadline does.
+	h := s.read(context.WithoutCancel(ctx))
+	s.mu.Lock()
+	s.held, s.flight = h, nil
+	s.mu.Unlock()
+	close(ch)
+	return h.behind(lsn), h.outcome
+}
+
+func (s *ReplicationStatus) read(ctx context.Context) *replicationRead {
+	cctx, cancel := context.WithTimeout(ctx, s.Timeout)
 	defer cancel()
-	rows, err := queryRows(cctx, primary, sqlReplicationStatus)
-	if err != nil {
-		if ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
-			return true, ReplicationCheckTimeout
+	rows, err := queryRows(cctx, s.Primary, sqlReplicationStatus)
+	h := &replicationRead{outcome: ReplicationCheckOK}
+	switch {
+	case err != nil && errors.Is(cctx.Err(), context.DeadlineExceeded):
+		h.outcome = ReplicationCheckTimeout
+	case err != nil:
+		h.outcome = ReplicationCheckError
+	default:
+		for _, r := range rows {
+			if replay, ok := r["replay_lsn"].(string); ok {
+				h.replays = append(h.replays, &replay)
+			} else {
+				h.replays = append(h.replays, nil)
+			}
 		}
-		return true, ReplicationCheckError
 	}
-	for _, r := range rows {
-		replay, ok := r["replay_lsn"].(string)
-		if !ok || !lsnGTE(replay, lsn) {
-			return true, ReplicationCheckOK
+	// Held from the read's end: a slow read still answers the next window in full.
+	h.at = s.now()
+	return h
+}
+
+// behind is the `.some(...)` over this read for lsn; a failed read is behind for every lsn.
+func (h *replicationRead) behind(lsn string) bool {
+	if h.outcome != ReplicationCheckOK {
+		return true
+	}
+	for _, r := range h.replays {
+		if r == nil || !lsnGTE(*r, lsn) {
+			return true
 		}
 	}
-	return false, ReplicationCheckOK
+	return false
 }
 
 // lsnGTE is kv-helpers.ts' lsnGTE: each side split on "/", its first two parts read with

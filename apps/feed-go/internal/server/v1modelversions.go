@@ -34,8 +34,8 @@ var errV1ModelVersionsOff = fallback.New("v1-model-versions-off")
 // V1ModelVersionsRequestReasons are the fallback reasons the request alone decides on this route
 // (seeded, RequestFallbackReasons): the API request policy and method, a credential or session
 // cookie, an `etag` query, a conditional request this service does not decide, the path, the id,
-// the host, a restricted region (the `etag`, conditional and region ones only with
-// FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG off, but for a raw non-ASCII query byte).
+// the host, a restricted region. With FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG on, the region and
+// conditional reasons never fire, and the etag one only for a raw non-ASCII query byte.
 var V1ModelVersionsRequestReasons = []string{
 	"method", "region-blocked", "crawler-user-agent", "bearer-token", "v1-model-versions-session-cookie",
 	"v1-model-versions-etag", "v1-model-versions-conditional", "v1-model-versions-path", "v1-model-versions-id",
@@ -187,7 +187,7 @@ func (s *Server) computeV1ModelVersions(ctx context.Context, r *http.Request) (*
 	credentialed := decide && v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery)
 	expires := ""
 	if checkEtag {
-		behind, outcome := v1models.ReplicationCheck(ctx, s.V1ModelVersionsPrimary, etag, s.v1ModelVersionsEtagCheckTimeout())
+		behind, outcome := s.v1ModelVersionsReplicationStatus().Check(ctx, etag)
 		if s.Metrics != nil {
 			s.Metrics.V1ModelVersionsEtagChecks.WithLabelValues(EndpointV1ModelVersions, outcome).Inc()
 		}
@@ -203,6 +203,15 @@ func (s *Server) computeV1ModelVersions(ctx context.Context, r *http.Request) (*
 // bounded moment, not its budget. A check past it is answered as Node's catch answers a failed one
 // (X-Expires) and counted `timeout`.
 const V1ModelVersionsEtagTimeout = 200 * time.Millisecond
+
+// v1ModelVersionsReplicationStatus is the route's one shared read of the replicas' positions on
+// V1ModelVersionsPrimary (v1models.ReplicationStatus: one read a window, single-flight), built on first use.
+func (s *Server) v1ModelVersionsReplicationStatus() *v1models.ReplicationStatus {
+	s.v1ModelVersionsReplicationOnce.Do(func() {
+		s.v1ModelVersionsReplication = &v1models.ReplicationStatus{Primary: s.V1ModelVersionsPrimary, Timeout: s.v1ModelVersionsEtagCheckTimeout()}
+	})
+	return s.v1ModelVersionsReplication
+}
 
 func (s *Server) v1ModelVersionsEtagCheckTimeout() time.Duration {
 	if s.v1ModelVersionsEtagTimeout > 0 {

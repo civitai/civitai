@@ -21,7 +21,7 @@ import (
 // pin the result against the real Node route (testdata/golden/v1-models-headers, configheaders.json).
 //
 // Not reproduced, so the request falls back instead (internal/server/v1models_serve.go): the list's
-// X-Expires (an `etag` query; the model-versions route sets HeaderInput.XExpires), `[id]`'s block-scope CORS headers (an Origin; with
+// X-Expires (an `etag` query), `[id]`'s block-scope CORS headers (an Origin; with
 // FEED_GO_V1_MODELS_SERVE_ORIGIN decided by BlockOrigins instead, which adds BlockCORSExposeHeaders
 // for an allowed origin), and a conditional request Fresh does not decide as Next does
 // (ConditionalUnsupported). Next's 304 to the others is
@@ -94,7 +94,8 @@ type HeaderInput struct {
 	// false, Nsfw false and this.
 	NoStore bool
 	// XExpires is MixedAuthEndpoint's X-Expires for a checked `etag` query whose replicas are not up
-	// to date (XExpires; the model-versions route), set after its Cache-Control; "" sends none.
+	// to date (XExpires), set after its Cache-Control; "" sends none. Only the model-versions route sets
+	// it (FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG); the model routes hand an `etag` query back.
 	XExpires string
 }
 

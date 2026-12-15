@@ -699,6 +699,10 @@ type Server struct {
 	// V1ModelVersionsPrimary is the primary (DATABASE_URL, Node's dbWrite) the `etag` check reads
 	// (v1models.NotUpToDate); nil with the switch on hands an `etag` query back as before.
 	V1ModelVersionsPrimary v1models.Querier
+	// v1ModelVersionsReplication is the `etag` check's shared read (v1ModelVersionsReplicationStatus);
+	// tests may set it before the first request.
+	v1ModelVersionsReplication     *v1models.ReplicationStatus
+	v1ModelVersionsReplicationOnce sync.Once
 	// v1ModelVersionsEtagTimeout replaces V1ModelVersionsEtagTimeout (zero: that; tests only).
 	v1ModelVersionsEtagTimeout time.Duration
 	// v1ModelVersionsNow is the clock X-Expires is read from (nil: clock.Now; tests only).

@@ -275,9 +275,9 @@ type Metrics struct {
 	V1ImagesUsernameMiss *prometheus.CounterVec
 	// V1ModelVersionsEtagChecks counts the public model-versions route's `etag` checks on the primary
 	// (FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG; feed_go_v1_model_versions_etag_checks_total: endpoint,
-	// outcome: v1models.ReplicationCheckOutcomes). Seeded on the route for every outcome; an `error` or
-	// `timeout` answered X-Expires as Node's catch does, so a steady count there is a permission or
-	// primary problem, not traffic.
+	// outcome: v1models.ReplicationCheckOutcomes: ok, error and timeout are reads, cached the checks a
+	// shared read answered). Seeded on the route for every outcome; an `error` or `timeout` answered
+	// X-Expires as Node's catch does, so a steady count there is a permission or primary problem.
 	V1ModelVersionsEtagChecks *prometheus.CounterVec
 	// V1ImagesKeyPort counts the public `GET /api/v1/images` credential decisions of the key ports
 	// (feed_go_v1_images_key_port_total: endpoint, port: V1ImagesKeyPorts, outcome: decided or
@@ -797,7 +797,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "outcome"}),
 		V1ModelVersionsEtagChecks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_model_versions_etag_checks_total",
-			Help: "Public GET /api/v1/model-versions/{id} etag-query checks of the replicas' replay positions on the primary (FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG, checkNotUpToDate's statement), by outcome: ok (the primary answered), error (the read failed: no EXECUTE on get_replication_status(), the primary unreachable, the request gone), timeout (no answer within the check's own 200 ms). error and timeout are answered with X-Expires, as the app's catch answers a failed check.",
+			Help: "Public GET /api/v1/model-versions/{id} etag-query checks of the replicas' replay positions on the primary (FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG, checkNotUpToDate's statement), by outcome: ok (this check read the primary, which answered), error (its read failed: no EXECUTE on get_replication_status(), the primary unreachable; or its request ended waiting for the read in flight), timeout (its read got no answer within the check's own 200 ms), cached (no read: the one-second shared read, or the read in flight, answered it). error and timeout are answered with X-Expires, as the app's catch answers a failed check; reads are at most one a second per pod, whatever the request rate.",
 		}, []string{EndpointLabel, "outcome"}),
 		V1ImagesKeyPort: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_images_key_port_total",
