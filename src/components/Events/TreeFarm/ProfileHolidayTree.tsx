@@ -28,7 +28,6 @@ export function ProfileHolidayTree({
   username: string | null | undefined;
   isOwner: boolean;
 }) {
-  // Mounted only under the flag (ProfileSidebar).
   const { canRead } = useTreeFarmAccess();
   const browsingLevel = useBrowsingLevelDebounced();
   const { data } = trpc.treeFarm.getProfileTree.useQuery(

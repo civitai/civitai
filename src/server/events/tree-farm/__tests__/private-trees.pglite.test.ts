@@ -185,7 +185,7 @@ const {
   plantPrivateTree,
   refundPrivatePlants,
 } = await import('~/server/events/tree-farm/private-tree.service');
-const { getMyPrivateTrees, getPrivateTree } = await import(
+const { getMyPrivateTrees, getPrivateTree, getProfileTree } = await import(
   '~/server/events/tree-farm/private-tree.read'
 );
 const {
@@ -222,14 +222,16 @@ const PREREQUISITES = `
   );
   CREATE TABLE "User" (
     id INTEGER PRIMARY KEY, "bannedAt" TIMESTAMP(3), "deletedAt" TIMESTAMP(3),
-    flags INTEGER NOT NULL DEFAULT 0, meta JSONB NOT NULL DEFAULT '{}', muted BOOLEAN DEFAULT false
+    flags INTEGER NOT NULL DEFAULT 0, meta JSONB NOT NULL DEFAULT '{}', muted BOOLEAN DEFAULT false,
+    settings JSONB NOT NULL DEFAULT '{}'
   );
   CREATE TABLE "Cosmetic" (
     id INTEGER PRIMARY KEY, "createdById" INTEGER, data JSONB, flags INTEGER NOT NULL DEFAULT 0,
     type "CosmeticType" NOT NULL, name TEXT
   );
   CREATE TABLE "UserCosmetic" (
-    "userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT, data JSONB
+    "userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT, data JSONB,
+    "obtainedAt" TIMESTAMP(3) NOT NULL DEFAULT now()
   );
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (
@@ -469,6 +471,38 @@ describe("hanging on a tree shown on its planter's profile", () => {
     } finally {
       await h.pg.exec(`UPDATE "User" SET meta = '{}' WHERE id = ${SPONSOR}`);
     }
+  });
+
+  it('shows the tree on the profile only while the section is on and the planter in standing', async () => {
+    const { id } = await planted(1000);
+    const shown = async () => (await getProfileTree(SPONSOR))?.tree?.treeId ?? null;
+    const asPlanter = async (set: string, reset: string) => {
+      await h.pg.exec(`UPDATE "User" SET ${set} WHERE id = ${SPONSOR}`);
+      try {
+        return await shown();
+      } finally {
+        await h.pg.exec(`UPDATE "User" SET ${reset} WHERE id = ${SPONSOR}`);
+      }
+    };
+
+    expect(await shown()).toBeNull();
+    await showOnProfile(false);
+    expect(await shown()).toBeNull();
+    await h.pg.exec(`TRUNCATE "UserProfile"`);
+    await showOnProfile(true);
+    expect(await shown()).toBe(id);
+
+    expect(await asPlanter(`"bannedAt" = now()`, `"bannedAt" = NULL`)).toBeNull();
+    expect(await asPlanter(`"deletedAt" = now()`, `"deletedAt" = NULL`)).toBeNull();
+    expect(
+      await asPlanter(
+        `meta = '{"contestBanDetails": {"bannedAt": "2026-12-01T00:00:00Z"}}'`,
+        `meta = '{}'`
+      )
+    ).toBeNull();
+
+    await h.pg.exec(`UPDATE "EventTree" SET status = 'ready' WHERE id = ${id}`);
+    expect(await shown()).toBeNull();
   });
 
   it('refuses a friend the planter removed', async () => {

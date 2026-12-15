@@ -81,7 +81,6 @@ function Stats({ item, sort }: { item: CheerItem; sort: CheerSort }) {
   );
 }
 
-/** A player's ornaments, six slots; the "+N" opens all of them. */
 export function OrnamentShelf({ shelf, username }: ShelfProps) {
   if (!shelf.length) return null;
   const { shown, more } = slotPlan(shelf.length, SHELF_SLOTS);

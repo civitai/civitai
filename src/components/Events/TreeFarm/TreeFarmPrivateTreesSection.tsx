@@ -202,7 +202,6 @@ function PrivateTreeCard({ item }: { item: MyPrivateTree }) {
   );
 }
 
-/** The profile's Holiday section, which shows the player's newest tree that is still taking ornaments. */
 function ShowOnProfileSwitch() {
   const features = useFeatureFlags();
   const currentUser = useCurrentUser();
@@ -225,7 +224,7 @@ function ShowOnProfileSwitch() {
       disabled={set.isPending}
       onChange={(e) => set.mutate({ on: e.currentTarget.checked })}
       label="Show my personal tree on my profile"
-      description="Your newest tree that is still taking ornaments. Anyone can hang one on it there."
+      description="Your current personal tree. Anyone can hang an ornament on it there."
       data-testid="tree-farm-show-on-profile"
     />
   );
