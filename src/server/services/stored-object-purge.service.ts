@@ -261,8 +261,9 @@ const locatedObject = (located: LocateResult) =>
 
 /**
  * Deletes every stored copy of a deleted model file: where the resolver says it is, where its url
- * says it is, and the same key in the other store. Nothing is deleted without a resolver record,
- * and nothing while a sharer, a hold or the delete switch says no. The caller owns the row.
+ * says it is, and, for a file the resolver places in R2, the same key in B2. Nothing is deleted
+ * without a resolver record, and nothing while a sharer, a hold or the delete switch says no. The
+ * caller owns the row.
  */
 export async function purgeStoredObject({
   fileId,
@@ -353,7 +354,8 @@ const keyForms = (key: string) => {
  * recorded key (as written or decoded) or one the resolver holds, since a moved file keeps its key;
  * with no resolver answer, or a key it holds without a bucket, each key is also checked in every
  * allowlisted bucket. `not-allowed` when any place is outside the
- * delete allowlist; `not-checked` when a store could not answer.
+ * delete allowlist; `not-checked` when a store could not answer; `key-mismatch` when the entered key
+ * is not one of those keys.
  */
 export async function confirmPlacesEmpty(
   url: string,

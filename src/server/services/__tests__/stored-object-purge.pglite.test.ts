@@ -63,7 +63,7 @@ const SCHEMA = `
   );
 `;
 
-/** An R2 bucket set without versioning: HEAD, plain delete, and listings answer 501. */
+/** An R2 bucket set without versioning: listings answer 501; HEAD and plain delete work. */
 function fakeR2() {
   const objects = new Set<string>();
   let down = false;
