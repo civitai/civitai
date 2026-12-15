@@ -3,18 +3,21 @@ import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harn
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { ImageConnectionType } from '~/server/common/enums';
+import { getContentMedia } from '~/server/services/article-content-cleanup.service';
 import {
   addedContentUrls,
   assertArticleContentUrlsUsable,
   linkArticleContentImages,
   pruneArticleOrphanConnectionsInTx,
 } from '~/server/services/article.service';
+import { linkContentImagesInTx } from '~/server/services/content-images.service';
 import { ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE } from '~/server/services/image-url-ownership';
 
 /**
  * Article body media must be site uploads: a bare upload key, or an image host url holding one. A
- * save may not add any other media url; one the stored body already holds still saves, and keeps
- * a row it already has linked. Against real Postgres rows. Ids are invented.
+ * save may not add any other media url; one the stored body already holds still saves, gets no
+ * row, and keeps a row it already has linked. Against real Postgres rows. Ids are invented.
  */
 
 const ARTICLE = 40;
@@ -22,6 +25,7 @@ const OWNER = 7;
 const KEPT = 51;
 const EXISTING = 60;
 const KEPT_URL = '11111111-1111-4111-8111-111111111111';
+const UPLOAD_KEY = '33333333-3333-4333-8333-333333333333';
 const HOST_URL = `https://image.civitai.com/x/${KEPT_URL}/original=true`;
 const NON_UPLOAD = 'https://example.com/a.png';
 const NON_UPLOAD_WITH_ROW = 'https://example.com/b.png';
@@ -108,6 +112,8 @@ beforeEach(async () => {
   `);
 });
 
+const imageUrls = async () =>
+  (await h.pg.query<{ url: string }>(`SELECT url FROM "Image" ORDER BY id`)).rows.map((r) => r.url);
 const connected = async () =>
   (
     await h.pg.query<{ imageId: number }>(
@@ -169,6 +175,40 @@ describe('the save check', () => {
       check(media(NON_UPLOAD) + '<p>edited</p>', media(NON_UPLOAD))
     ).resolves.toBeUndefined();
     await expect(check(STORED + '<p>edited</p>')).resolves.toBeUndefined();
+  });
+});
+
+describe('linking', () => {
+  it('makes no row for a stored url that is not a site upload', async () => {
+    const before = await imageUrls();
+
+    await linkArticleContentImages({
+      articleId: ARTICLE,
+      content: STORED + media(NON_UPLOAD),
+      userId: OWNER,
+      ownerId: OWNER,
+      addedUrls: new Set(),
+    });
+
+    expect(await imageUrls()).toEqual(before);
+    // Nor does it hold the article's ingestion for it.
+    expect((await h.pg.query(`SELECT 1 FROM "ArticleContentLinkHold"`)).rows).toEqual([]);
+  });
+
+  it('makes a row for an upload key, and none for a url that is not one, in the same body', async () => {
+    const body = media(UPLOAD_KEY, 'video') + media(NON_UPLOAD);
+
+    await h.prisma.$transaction((tx) =>
+      linkContentImagesInTx(tx, {
+        entityType: ImageConnectionType.Article,
+        entityId: ARTICLE,
+        media: getContentMedia(body),
+        ownerId: OWNER,
+        creatable: () => true,
+      })
+    );
+
+    expect(await imageUrls()).toEqual([KEPT_URL, NON_UPLOAD_WITH_ROW, UPLOAD_KEY]);
   });
 });
 

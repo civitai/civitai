@@ -16,12 +16,12 @@ import {
   assertClientKeysIssuedToCaller,
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
   imageUrlUnavailableError,
-  isUnfinishedUploadUrl,
   keyIssuers,
   serverCopySql,
 } from '~/server/services/image-url-ownership';
 import {
   CSAM_HELD_REVIEW,
+  isSiteUploadMediaUrl,
   offSiteImageSources,
   siteLinkUuidsIn,
 } from '~/server/utils/article-body-media';
@@ -209,9 +209,9 @@ async function lockContentUrls(tx: Pick<Tx, '$queryRaw'>, urls: string[]) {
 /**
  * Links `media` to one entity inside `tx`: the owner's rows connect, a url whose rows are all
  * someone else's gets neither a link nor a new row, a server copy is skipped, and a url with no row
- * gets a Pending row owned by `ownerId` when `creatable` says so. Takes the urls' advisory locks
- * first. Returns every row of a body url the owner has (the orphan check's keep list), the rows it
- * created and the owner's rows still Pending.
+ * gets a Pending row owned by `ownerId` when it is a site upload and `creatable` says so. Takes the
+ * urls' advisory locks first. Returns every row of a body url the owner has (the orphan check's
+ * keep list), the rows it created and the owner's rows still Pending.
  */
 export async function linkContentImagesInTx(
   tx: Tx,
@@ -267,7 +267,7 @@ export async function linkContentImagesInTx(
     if (seen.has(medium.url)) return false;
     seen.add(medium.url);
     return (
-      !urlsWithRows.has(medium.url) && !isUnfinishedUploadUrl(medium.url) && creatable(medium.url)
+      !urlsWithRows.has(medium.url) && isSiteUploadMediaUrl(medium.url) && creatable(medium.url)
     );
   });
   const created: { id: number; url: string }[] = [];

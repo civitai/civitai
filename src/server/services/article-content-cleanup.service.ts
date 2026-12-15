@@ -54,8 +54,8 @@ export function getContentMedia(content: string): ExtractedMedia[] {
 }
 
 /**
- * The media urls of `content` that are not site uploads, which a save may not add. An unfinished
- * upload is left to its own refusal.
+ * The media urls of `content` that are not site uploads, which a save may not add and which get no
+ * row. An unfinished upload is left to its own refusal.
  */
 export function nonUploadContentMediaUrls(content: string) {
   return getContentMedia(content)
