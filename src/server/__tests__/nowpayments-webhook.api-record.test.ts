@@ -147,7 +147,7 @@ type Row = Record<string, any>;
 const deposits = new Map<bigint, Row>();
 const grantedIds = new Set<string>();
 
-const matches = (row: Row, where: Record<string, any> = {}) =>
+const matches = (row: Row, where: Record<string, any> = {}): boolean =>
   Object.entries(where).every(([key, cond]) => {
     if (key === 'OR') return (cond as Row[]).some((alt) => matches(row, alt));
     const value = row[key];
