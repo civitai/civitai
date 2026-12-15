@@ -130,7 +130,6 @@ export function DownloadVariantDropdown({
     else setInternalFileId(fileId);
   };
   const activeFile = resolveActiveFile(modelFiles, selectedFileId, { metadata: userPreferences });
-  // A picked quant overrides the file selection until a file is picked again.
   const [selectedQuantId, setSelectedQuantId] = useState<number | null>(null);
   const activeQuant = communityQuants.find(
     (q) => q.id === selectedQuantId && q.status === 'available'
@@ -177,7 +176,7 @@ export function DownloadVariantDropdown({
     );
   }
 
-  // If only one file, show the file summary above a full-width download button
+  // One file and no shared quants: the file summary above a full-width download button
   if (modelFiles.length === 1 && communityQuants.length === 0) {
     const file = modelFiles[0];
     return (
@@ -489,17 +488,24 @@ export function DownloadVariantDropdown({
                       </ActionIcon>
                     </>
                   ) : (
-                    <Text
-                      component={Link}
-                      href={quantStudioNewHref(versionId, quant.format)}
-                      size="xs"
-                      c="yellow"
-                      className="flex items-center gap-1 hover:underline"
-                      onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                    <Tooltip
+                      label={`Brings it back for everyone, credited to @${quant.user.username}. You pay for the re-run.`}
+                      multiline
+                      w={220}
+                      events={{ hover: true, focus: true, touch: true }}
                     >
-                      <IconRefresh size={14} />
-                      Re-create
-                    </Text>
+                      <Text
+                        component={Link}
+                        href={quantStudioNewHref(versionId, quant.format)}
+                        size="xs"
+                        c="yellow"
+                        className="flex items-center gap-1 hover:underline"
+                        onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                      >
+                        <IconRefresh size={14} />
+                        Re-create
+                      </Text>
+                    </Tooltip>
                   )}
                   {onRemoveQuant && (
                     <Menu position="bottom-end" withinPortal>
