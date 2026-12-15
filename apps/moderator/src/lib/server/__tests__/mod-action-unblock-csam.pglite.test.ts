@@ -43,6 +43,7 @@ vi.mock('../image-moderation-effects', () => ({
   notifyAppealResolved: vi.fn(async () => undefined),
   emailAppealResolution: vi.fn(async () => undefined),
   trackImageRestore: vi.fn(async () => undefined),
+  notifyImageRuleBlocked: vi.fn(async () => undefined),
 }));
 vi.mock('../thumbnail-cache', async (importOriginal) => ({
   ...(await importOriginal<typeof ThumbnailCache>()),
@@ -190,6 +191,33 @@ describe('imageModerate unblock of a CSAM-blocked image', () => {
 
     await expect(unblock([MODERATED])).resolves.toEqual({ count: 1, restored: 0, kept: 1 });
     expect(await row(MODERATED)).toMatchObject({ ingestion: 'Blocked' });
+  });
+
+  // The Block applies only to a row still live under review.
+  describe("under a rule's Block, with a live owner", () => {
+    beforeEach(() =>
+      db.exec(`
+        TRUNCATE "ModerationRule";
+        INSERT INTO "ModerationRule" ("id", "action") VALUES (1, 'Block');
+        INSERT INTO "User" ("id") VALUES (8);
+        UPDATE "Image" SET "ingestion" = 'Scanned', "blockedFor" = NULL, "needsReview" = 'newUser',
+          "metadata" = '{"ruleId": 1, "ruleReason": "held"}' WHERE "id" = ${MODERATED};
+      `)
+    );
+
+    it('counts the image as kept, not restored', async () => {
+      await expect(unblock([MODERATED])).resolves.toEqual({ count: 1, restored: 0, kept: 1 });
+      expect(await row(MODERATED)).toMatchObject({ ingestion: 'Blocked' });
+    });
+
+    it('says it stays blocked when the batch also holds an image it could not restore', async () => {
+      const answer = await unblock([CSAM, MODERATED]).catch((e: unknown) => e);
+
+      expect(answer).toMatchObject({
+        status: 409,
+        message: `Image ${CSAM} was not restored: it can only be restored through its own review. Image ${MODERATED} stays blocked.`,
+      });
+    });
   });
 });
 
