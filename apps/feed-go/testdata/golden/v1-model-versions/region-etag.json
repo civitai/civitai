@@ -271,6 +271,7 @@
     ]
   },
   "etag": {
+    "statement": "SELECT replay_lsn::text FROM get_replication_status() where application_name like 'ro-c16-%'",
     "cases": [
       {
         "name": "no etag",

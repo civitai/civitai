@@ -35,7 +35,8 @@ import (
 type regionEtagGolden struct {
 	Now  string `json:"now"`
 	Etag struct {
-		Cases []struct {
+		Statement string `json:"statement"`
+		Cases     []struct {
 			Name   string          `json:"name"`
 			Query  string          `json:"query"`
 			Replay json.RawMessage `json:"replay"`
@@ -152,6 +153,11 @@ func TestV1ModelVersionsEtagGolden(t *testing.T) {
 				t.Fatalf("port called %d times", len(*got))
 			}
 			checked := len(db.Calls) > 0
+			for _, sql := range db.Calls {
+				if sql != g.Etag.Statement {
+					t.Errorf("the primary read %q, want the golden statement %q", sql, g.Etag.Statement)
+				}
+			}
 			xe := headerOf(comp, "X-Expires")
 			if checked != c.Expect.Checked || !equalPtr(xe, c.Expect.XExpires) {
 				t.Errorf("checked %v X-Expires %v, want %v %v", checked, deref(xe), c.Expect.Checked, deref(c.Expect.XExpires))
@@ -414,8 +420,10 @@ func TestV1ModelVersionsEtagChecksShareOneRead(t *testing.T) {
 	}
 	wg.Add(1)
 	go run()
-	for g.calls.Load() == 0 {
-		time.Sleep(time.Millisecond)
+	for deadline := time.Now().Add(2 * time.Second); g.calls.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the first etag request's replication read never reached the primary in 2s")
+		}
 	}
 	wg.Add(n - 1)
 	for i := 1; i < n; i++ {

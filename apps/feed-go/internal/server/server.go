@@ -697,7 +697,8 @@ type Server struct {
 	// (`v1-model-versions-region`, `-etag`, `-conditional`; DESIGN.md §37.2).
 	V1ModelVersionsServeRegionEtag bool
 	// V1ModelVersionsPrimary is the primary (DATABASE_URL, Node's dbWrite) the `etag` check reads
-	// (v1models.NotUpToDate); nil with the switch on hands an `etag` query back as before.
+	// (v1models.ReplicationStatus, shared through v1ModelVersionsReplicationStatus); nil with the switch
+	// on hands an `etag` query back as before.
 	V1ModelVersionsPrimary v1models.Querier
 	// v1ModelVersionsReplication is the `etag` check's shared read (v1ModelVersionsReplicationStatus);
 	// tests may set it before the first request.

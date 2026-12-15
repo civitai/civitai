@@ -101,7 +101,7 @@ const golden = JSON.parse(
 ) as {
   now: string;
   region: { versionId: number; modelId: number; cases: RegionCase[] };
-  etag: { cases: EtagCase[] };
+  etag: { statement: string; cases: EtagCase[] };
   conditional: { etag: string; cases: ConditionalCase[] };
 };
 const { versionId, modelId } = golden.region;
@@ -304,12 +304,9 @@ describe('the feed-go region/etag golden: etag', () => {
     };
     const got = await request(versionRow({ versionNsfwLevel: 1, model }), { query: c.query });
     expect(got.status).toBe(200);
-    // The primary read, when there is one, is checkNotUpToDate's statement as feed-go runs it.
-    for (const sql of statements)
-      expect(sql).toBe(
-        'SELECT replay_lsn::text FROM get_replication_status() where application_name like ' +
-          "'ro-c16-%'"
-      );
+    // The primary read, when there is one, is the fixture's statement, byte for byte: feed-go is
+    // held to the same string (TestReplicationStatementIsGolden).
+    for (const sql of statements) expect(sql).toBe(golden.etag.statement);
     const actual = {
       checked: statements.length > 0,
       xExpires: got.header('X-Expires') ?? null,

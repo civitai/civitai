@@ -2,7 +2,10 @@ package v1models
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -48,6 +51,18 @@ func (p *gatedPrimary) Query(ctx context.Context, sql string, _ ...any) (pgx.Row
 	return testkit.NewRows([]string{"replay_lsn"}, data...), nil
 }
 
+// waitForReads waits up to 2 s for the primary to have seen n reads, naming the one that never came.
+func waitForReads(t *testing.T, p *gatedPrimary, n int32, what string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for p.calls.Load() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never reached the primary (%d reads in 2s, want %d)", what, p.calls.Load(), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // clock is a settable time for the window.
 type fakeClock struct {
 	mu sync.Mutex
@@ -77,9 +92,7 @@ func TestReplicationStatusSingleFlight(t *testing.T) {
 	}
 	go check()
 	// The first check's read is in flight before the others start, so they arrive while it is.
-	for p.calls.Load() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	waitForReads(t, p, 1, "the first check's read")
 	for i := 1; i < n; i++ {
 		go check()
 	}
@@ -165,9 +178,7 @@ func TestReplicationStatusTimeoutAndWaiterGone(t *testing.T) {
 	s.Timeout = 5 * time.Second
 	done := make(chan string, 1)
 	go func() { _, o := s.Check(context.Background(), "0/10"); done <- o }()
-	for p.calls.Load() < 2 {
-		time.Sleep(time.Millisecond)
-	}
+	waitForReads(t, p, 2, "the next window's read")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if behind, o := s.Check(ctx, "0/10"); !behind || o != ReplicationCheckError {
@@ -176,5 +187,25 @@ func TestReplicationStatusTimeoutAndWaiterGone(t *testing.T) {
 	close(p.gate)
 	if o := <-done; o != ReplicationCheckOK {
 		t.Fatalf("the read in flight: %s, want ok", o)
+	}
+}
+
+// sqlReplicationStatus is checkNotUpToDate's statement byte for byte, as the golden records it; the
+// app's region-etag-golden.test.ts requires Node to issue the same string.
+func TestReplicationStatementIsGolden(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "golden", "v1-model-versions", "region-etag.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g struct {
+		Etag struct {
+			Statement string `json:"statement"`
+		} `json:"etag"`
+	}
+	if err := json.Unmarshal(b, &g); err != nil {
+		t.Fatal(err)
+	}
+	if g.Etag.Statement == "" || sqlReplicationStatus != g.Etag.Statement {
+		t.Fatalf("statement %q, want the golden %q", sqlReplicationStatus, g.Etag.Statement)
 	}
 }
