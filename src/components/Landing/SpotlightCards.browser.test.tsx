@@ -57,14 +57,14 @@ const fillBar = () =>
   });
 const parkPointer = (height: number) =>
   client().send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: height - 1 });
-const swipeCover = (dx: number) =>
+const swipeCover = (dx: number, dy = 0) =>
   act(async () => {
     const cover = document.querySelector('[data-testid="spotlight-cover"]') as HTMLElement;
     const r = cover.getBoundingClientRect();
     const y = r.top + r.height / 2;
     const x = r.left + r.width / 2;
-    const at = (clientX: number) =>
-      new Touch({ identifier: 1, target: cover, clientX, clientY: y });
+    const at = (clientX: number, clientY = y) =>
+      new Touch({ identifier: 1, target: cover, clientX, clientY });
     cover.dispatchEvent(
       new TouchEvent('touchstart', {
         bubbles: true,
@@ -78,7 +78,7 @@ const swipeCover = (dx: number) =>
         bubbles: true,
         touches: [],
         targetTouches: [],
-        changedTouches: [at(x + dx)],
+        changedTouches: [at(x + dx, y + dy)],
       })
     );
   });
@@ -321,6 +321,7 @@ describe('SpotlightCards (the Stage)', () => {
     outside.remove();
   });
 
+  // The pause rules below are the Stage's, in docs/features/models-landing.md.
   test('a click inside the stage does not keep it paused once the mouse has left', async () => {
     await renderWithProviders(withSettings(<SpotlightCards items={[card(1), card(2), card(3)]} />));
     await page.getByText('Hook 1').click();
@@ -366,6 +367,33 @@ describe('SpotlightCards (the Stage)', () => {
     await expect.poll(heroTitle).toBe('Card 3');
   });
 
+  test("the keys keep working from a card's own button, which leaves with the card", async () => {
+    const withButton = (id: number) =>
+      card(id, { buttons: [{ label: `Open ${id}`, href: `/models/${id}` }] });
+    await renderWithProviders(
+      withSettings(<SpotlightCards items={[withButton(1), withButton(2), withButton(3)]} />)
+    );
+    await act(async () => page.getByRole('link', { name: 'Open 1' }).element().focus());
+    await userEvent.keyboard('{ArrowRight}');
+    await expect.poll(heroTitle).toBe('Card 2');
+    await userEvent.keyboard('{ArrowRight}');
+    await expect.poll(heroTitle).toBe('Card 3');
+    expect(stage().contains(document.activeElement)).toBe(true);
+  });
+
+  test('an upcoming card past the end of the queue still slides in as next', async () => {
+    await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
+    await act(async () =>
+      document.querySelector<HTMLElement>('section[aria-roledescription]')!.focus()
+    );
+    for (let i = 0; i < 3; i++) await userEvent.keyboard('{ArrowRight}');
+    await expect.poll(heroTitle).toBe('Card 4');
+    await expect.poll(tiles).toEqual(['Card 5', 'Card 1']);
+    await page.getByRole('button', { name: 'Show Card 1' }).click();
+    await expect.poll(heroTitle).toBe('Card 1');
+    expect(hero().querySelector<HTMLElement>('[data-dir]')?.dataset.dir).toBe('next');
+  });
+
   test('on a phone, swiping the cover goes to the next or previous card; a short drag does not', async () => {
     await page.viewport(390, 844);
     await renderWithProviders(withSettings(<SpotlightCards items={[card(1), card(2), card(3)]} />));
@@ -377,6 +405,9 @@ describe('SpotlightCards (the Stage)', () => {
     await swipeCover(80);
     await expect.poll(heroTitle).toBe('Card 3');
     await swipeCover(-20);
+    expect(heroTitle()).toBe('Card 3');
+    // A page scroll that starts on the cover.
+    await swipeCover(-80, 200);
     expect(heroTitle()).toBe('Card 3');
   });
 
@@ -404,7 +435,7 @@ describe('SpotlightCards (the Stage)', () => {
       .toBe(true);
     await expect
       .poll(() => strip().style.maskImage)
-      .toMatch(/^linear-gradient\(to right, transparent 0px/);
+      .toMatch(/^linear-gradient\(to right, transparent 0px.*rgb\(0, 0, 0\) 100%\)$/);
   });
 
   test('titles and hooks render as text, never HTML', async () => {

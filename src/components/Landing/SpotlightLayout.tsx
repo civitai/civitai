@@ -27,7 +27,6 @@ const panelBackground = (color: SpotlightColor) =>
 const panelBorder = (color: SpotlightColor) =>
   `color-mix(in srgb, var(--mantine-color-${color}-6) 36%, transparent)`;
 
-/** Fades the strip's ends that have more thumbnails past them. */
 const edgeMask = ({ start, end }: { start: boolean; end: boolean }) =>
   start || end
     ? `linear-gradient(to right, ${
@@ -35,7 +34,6 @@ const edgeMask = ({ start, end }: { start: boolean; end: boolean }) =>
       } 0, #000 28px, #000 calc(100% - 28px), ${end ? 'transparent' : '#000'} 100%)`
     : undefined;
 
-/** How many upcoming cards fit beside the cover and words in a stage `stageWidth` wide. */
 function tilesThatFit(stageWidth: number, coverWidth: number, coverHeight: number, gap: number) {
   const tileWidth = Math.max(0, coverHeight - UP_NEXT_HEADER);
   const room = stageWidth - coverWidth - 2 * gap - WORDS_MIN;
@@ -119,7 +117,7 @@ export function SpotlightLayout({
     setCycle((n) => n + 1);
   };
   const colors = [...new Set(items.map((item) => item.color))];
-  // The queue after the active card: what the upcoming cards show and what next brings on stage.
+  // 0 when compact: the strip replaces the tiles.
   const shown = isCompact ? 0 : Math.min(room.fit, count - 1, MAX_TILES);
   const tiles = Array.from({ length: shown }, (_, i) => (active + 1 + i) % count);
 
@@ -148,10 +146,12 @@ export function SpotlightLayout({
       onPointerLeave={() => setHovered(false)}
       tabIndex={0}
       onKeyDown={(event) => {
-        if (event.key === 'ArrowRight') go(active + 1, 'next');
-        else if (event.key === 'ArrowLeft') go(active - 1, 'prev');
-        else return;
+        if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
         event.preventDefault();
+        // The focused link or button belongs to the outgoing card and unmounts with it.
+        event.currentTarget.focus();
+        if (event.key === 'ArrowRight') go(active + 1, 'next');
+        else go(active - 1, 'prev');
       }}
       // Only keyboard focus holds the stage: a click inside it would otherwise hold it after the mouse left.
       onFocus={(event) => event.target.matches(':focus-visible') && setFocused(true)}
@@ -215,7 +215,6 @@ export function SpotlightLayout({
           {renderWords(card)}
         </div>
         <div className="grow max-md:hidden" />
-        {/* The buttons sit at the bottom of the words, above the strip when there is one. */}
         <div key={`${card.id}-actions`} data-dir={dir} className={styles.enter}>
           {renderActions(card)}
         </div>
@@ -270,7 +269,7 @@ export function SpotlightLayout({
                 type="button"
                 aria-label={`Show ${items[index].title}`}
                 data-testid="spotlight-tile"
-                onClick={() => go(index)}
+                onClick={() => go(index, 'next')}
                 style={{ width: room.tileWidth, height: room.tileWidth }}
                 className="relative shrink-0 overflow-hidden rounded-xl border border-solid border-white/10 bg-dark-5 p-0 text-left [&_:is(img,video)]:transition-transform [&_:is(img,video)]:duration-300 hover:[&_:is(img,video)]:scale-105"
               >
