@@ -33,10 +33,11 @@ const htmlTooManyRequests = async () =>
     headers: { 'content-type': 'text/html' },
   });
 
-/** Five queries at once, each toasting its error the way callers do. */
+/** Five queries at once, each toasting its error the way callers do unless `toast` is false. */
 async function failFiveQueries(
   query: (n: number) => Promise<unknown> = (n) =>
-    trpcVanilla.user.getCreator.query({ username: `u${n}` })
+    trpcVanilla.user.getCreator.query({ username: `u${n}` }),
+  { toast = true } = {}
 ) {
   const results = await Promise.allSettled(
     [1, 2, 3, 4, 5].map((n) =>
@@ -49,7 +50,7 @@ async function failFiveQueries(
   for (const result of results) {
     expect(result.status).toBe('rejected');
     const error = (result as PromiseRejectedResult).reason as Error;
-    showErrorNotification({ error: new Error(error.message) });
+    if (toast) showErrorNotification({ error: new Error(error.message) });
   }
 }
 
@@ -60,6 +61,15 @@ describe('a 429 from the request limit in front of the site', () => {
     await failFiveQueries();
 
     expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(showNotification).toHaveBeenCalledTimes(1);
+    expect(showNotification.mock.calls[0][0].message).toBe(REQUESTS_PAUSED_MESSAGE);
+  });
+
+  it('shows the notice when no caller toasts the error', async () => {
+    fetchMock.mockImplementation(htmlTooManyRequests);
+
+    await failFiveQueries(undefined, { toast: false });
+
     expect(showNotification).toHaveBeenCalledTimes(1);
     expect(showNotification.mock.calls[0][0].message).toBe(REQUESTS_PAUSED_MESSAGE);
   });

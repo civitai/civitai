@@ -83,7 +83,7 @@ import { ComicChapterStatus, ComicPanelStatus } from '~/shared/utils/prisma/enum
 import { trpc } from '~/utils/trpc';
 import styles from './ProjectWorkspace.module.scss';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
-import { isRequestsPaused } from '~/utils/trpc-requests-paused';
+import { retryUnlessPaused } from '~/utils/trpc-requests-paused';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -447,7 +447,7 @@ function ProjectWorkspace() {
       selectedImageIds: selectedImageIds ?? undefined,
       quantity,
     },
-    { staleTime: 30_000, retry: (count, error) => !isRequestsPaused(error) && count < 2 }
+    { staleTime: 30_000, retry: retryUnlessPaused(2) }
   );
   const panelCost = costEstimate?.cost ?? null;
 

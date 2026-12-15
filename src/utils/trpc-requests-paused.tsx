@@ -9,10 +9,7 @@ export const REQUESTS_PAUSED_MESSAGE =
 
 let requestsPausedNotificationOpen = false;
 
-/**
- * One notice however many calls the pause fails: each failed call reaches here, either from the
- * transport or from a caller's own error toast (which `showErrorNotification` routes here).
- */
+/** One notice however many calls the pause fails. */
 export function showRequestsPausedNotification() {
   if (requestsPausedNotificationOpen) return;
   requestsPausedNotificationOpen = true;
@@ -51,7 +48,11 @@ export function isRequestsPaused(error: unknown): boolean {
   );
 }
 
-/** `fetch` for a tRPC link: a non-JSON 429 shows the paused notice and fails the call. */
+/** A query `retry` that never retries a paused call and otherwise retries up to `max` times. */
+export function retryUnlessPaused(max: number) {
+  return (count: number, error: unknown) => !isRequestsPaused(error) && count < max;
+}
+
 export function withRequestsPausedCheck(
   fetchImpl: Fetch = (input, init) => globalThis.fetch(input, init)
 ): Fetch {
