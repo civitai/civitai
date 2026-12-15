@@ -535,6 +535,55 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
     expect(mockGetMyAppRoles).toHaveBeenCalledWith({ userId: modUser.id });
   });
 
+  describe('the name lookups are decoration: their failure never takes the figures down', () => {
+    // 🔴 Before, only the MONEY reads could fail the payload. The two name lookups added
+    // for the cards (the caller's current apps, then their listings) must degrade instead:
+    // every earning app becomes a neutral transferred card — fail CLOSED, nothing from any
+    // listing — and the revenue figures still arrive.
+    const bucket = (feeBuzz: number) => ({ count: 1, feeBuzz, byBuzzType: { yellow: feeBuzz } });
+    const feesFor = () => ({
+      accrued: bucket(13),
+      settled: bucket(37),
+      byApp: [
+        { appBlockId: 'apb_one', accrued: bucket(13), settled: bucket(20) },
+        { appBlockId: 'apb_two', accrued: bucket(0), settled: bucket(17) },
+      ],
+      daily: [],
+      recent: [],
+    });
+
+    it('the current-apps lookup throwing: figures returned, every app neutral', async () => {
+      mockGetAuthorFeeEarningsForOwner.mockResolvedValue(feesFor());
+      mockGetMyAppRoles.mockRejectedValue(new Error('seat lookup timed out'));
+      mockDbRead.appBlock.findMany.mockReset();
+      const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+      const result = await caller.getMyRevenue({});
+
+      expect(result.authorFees.settled.feeBuzz).toBe(37);
+      expect(result.apps).toEqual([
+        { appBlockId: 'apb_one', transferred: true },
+        { appBlockId: 'apb_two', transferred: true },
+      ]);
+      // Fail closed: with no current-apps answer, no listing is read at all.
+      expect(mockDbRead.appBlock.findMany).not.toHaveBeenCalled();
+    });
+
+    it('the listing lookup throwing: figures returned, every app neutral', async () => {
+      mockGetAuthorFeeEarningsForOwner.mockResolvedValue(feesFor());
+      mockGetMyAppRoles.mockResolvedValue([{ appBlockId: 'apb_one', role: 'owner' }]);
+      mockDbRead.appBlock.findMany.mockReset();
+      mockDbRead.appBlock.findMany.mockRejectedValue(new Error('read replica unavailable'));
+      const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+      const result = await caller.getMyRevenue({});
+
+      expect(result.authorFees.settled.feeBuzz).toBe(37);
+      expect(result.apps).toEqual([
+        { appBlockId: 'apb_one', transferred: true },
+        { appBlockId: 'apb_two', transferred: true },
+      ]);
+    });
+  });
+
   it('flag ON: names every app the fee AND goods rows mention, in one lookup', async () => {
     // 🔴 THE RAW-ID FIX, at the proc. The per-app cards printed `appBlockId` because the
     // payload carried nothing else. An app with only goods sales (no fees) needs a name

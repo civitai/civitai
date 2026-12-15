@@ -483,6 +483,9 @@ describe('RevenuePanel — every Buzz figure carries the Buzz currency icon', ()
       const expected = f.dataset.buzzFigure === 'blue' ? BLUE_BUZZ : YELLOW_BUZZ;
       expect(svg!.getAttribute('fill')).toBe(expected);
     }
+    // The per-type split is colour on screen, so each part is NAMED for assistive tech.
+    await expect.element(page.getByRole('img', { name: 'Blue Buzz 7' })).toBeInTheDocument();
+    await expect.element(page.getByRole('img', { name: 'Yellow Buzz 90' })).toBeInTheDocument();
     // The blue part of the paid figure is drawn with the BLUE icon.
     const blue = page.getByTestId('author-fees-paid-type-blue-icon').element();
     expect(blue.getAttribute('fill')).toBe(BLUE_BUZZ);

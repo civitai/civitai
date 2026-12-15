@@ -10881,15 +10881,31 @@ export const blocksRouter = router({
       const user = ctx.user as SessionUser;
       const from = input.from ? new Date(input.from) : undefined;
       const to = input.to ? new Date(input.to) : undefined;
-      // FIVE concurrent reads: three in `getAuthorFeeEarningsForOwner`, one for goods, and the
-      // caller's current apps; then ONE more for those apps' names and icons (it needs the ids
-      // the first reads return). Acceptable
-      // only because `appDeveloperProcedure` plus the `appBlocks` flag keeps the audience tiny;
-      // measure the live read pool before widening it. The pool size is deployment
-      // configuration, not set here.
+      // READS: up to SIX concurrent — three in `getAuthorFeeEarningsForOwner`, one for goods,
+      // and two in `getMyAppRoles` (owned + seated apps) — then up to TWO sequential after it
+      // (`getMyAppRoles`' own follow-up, then the one batched name/icon lookup, which needs the
+      // ids the first reads return). Acceptable only because `appDeveloperProcedure` plus the
+      // `appBlocks` flag keeps the audience tiny; measure the live read pool before widening
+      // it. The pool size is deployment configuration, not set here.
       const { getMyAppRoles } = await import(
         '~/server/services/blocks/app-collaborator-earnings.service'
       );
+      // 🔴 THE NAME LOOKUPS ARE DECORATION, SO THEY MUST NOT FAIL THE FIGURES. Only the money
+      // reads may fail this payload. If either lookup throws, every earning app is reported
+      // `transferred` — a neutral card, no link and nothing from any listing. That fails
+      // CLOSED: a "transferred" card can never leak a listing; a guessed name could.
+      const logLookupFailure = (step: string) => (error: unknown) => {
+        logToAxiom(
+          {
+            name: 'apps-revenue-app-names',
+            type: 'error',
+            message: `getMyRevenue: ${step} failed; app cards shown as neutral`,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'civitai-prod'
+        );
+        return null;
+      };
       const [authorFees, goods, myApps] = await Promise.all([
         getAuthorFeeEarningsForOwner({
           ownerUserId: user.id,
@@ -10904,17 +10920,27 @@ export const blocksRouter = router({
           { ownerUserId: user.id }
         ),
         // The apps the caller owns or holds a seat on now — which of the apps above are
-        // still theirs to show a name for.
-        getMyAppRoles({ userId: user.id }),
+        // still theirs to show a name for. `null` when the lookup failed.
+        getMyAppRoles({ userId: user.id }).catch(logLookupFailure('current-apps lookup')),
       ]);
       // Names and icons for the per-app cards, for exactly the apps the caller's own
       // owner-scoped rows mention. An app the caller has since transferred away comes back
       // as `{ transferred: true }` with nothing from its new owner's listing — see
-      // `getAppDisplayMeta`. The caller's current apps were resolved alongside the earnings.
-      const apps = await getAppDisplayMeta(
-        [...authorFees.byApp.map((a) => a.appBlockId), ...goods.byApp.map((a) => a.appBlockId)],
-        { currentAppIds: new Set(myApps.map((a) => a.appBlockId)) }
-      );
+      // `getAppDisplayMeta`.
+      const earningAppIds = [
+        ...authorFees.byApp.map((a) => a.appBlockId),
+        ...goods.byApp.map((a) => a.appBlockId),
+      ];
+      const allNeutral = () =>
+        [...new Set(earningAppIds)].map((appBlockId) => ({
+          appBlockId,
+          transferred: true as const,
+        }));
+      const apps = myApps
+        ? (await getAppDisplayMeta(earningAppIds, {
+            currentAppIds: new Set(myApps.map((a) => a.appBlockId)),
+          }).catch(logLookupFailure('listing lookup'))) ?? allNeutral()
+        : allNeutral();
       return { authorFees, goods, apps };
     }),
 
