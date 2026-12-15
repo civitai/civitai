@@ -79,10 +79,10 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   the thumbnail strip.
 - On every screen the Stage advances every 6 s, stops for good at the first interaction (a touch,
   hover, focus or a card chosen by hand), and never advances under `prefers-reduced-motion`.
-- The first spotlight's `LandingSpotlight` table (rows featuring a model or song) is retired: no
-  code reads or writes it. A hand-applied migration copied its rows into cards; a row goes live there
-  only if it passed v1's checks on its model, version, article or song at the time, as cards do not
-  re-check what they link to. Another drops the table once the cards are live in production.
+- The first spotlight's `LandingSpotlight` table (rows featuring a model or song) is retired, and
+  hand-applied migrations copied its rows into cards and then drop it. A row went live as a card only
+  if it passed v1's checks on its model, version, article or song at the time, as cards do not
+  re-check what they link to.
 
 Code: `src/components/Model/Landing/`, `src/components/Landing/SpotlightCards.tsx`,
 `src/server/services/model-landing.service.ts`, `src/server/services/landing-spotlight-card.service.ts`.
