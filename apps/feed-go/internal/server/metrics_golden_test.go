@@ -16,9 +16,8 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 )
 
-// goldenImageMetricTypes is ENTITY_METRIC_TYPES.Image (event-engine-common/types/metric-types.ts): the
-// metric types the ClickHouse populate selects.
-var goldenImageMetricTypes = []string{"Cry", "Heart", "Laugh", "Like", "Collection", "commentCount", "tippedAmount", "tippedCount", "Play"}
+// goldenImageMetricTypes is the metric types the ClickHouse populate selects.
+var goldenImageMetricTypes = hydrate.ImageMetricTypes()
 
 // goldenClickHouse answers the metrics populate with the totals a fixture's metric hashes hold (the
 // rows `sum(total) … HAVING value > 0` returns when ClickHouse's totals are what the watcher-fed hash

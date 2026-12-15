@@ -57,6 +57,11 @@
           "value": 2
         },
         {
+          "entityId": 8001,
+          "metricType": "Play",
+          "value": 9
+        },
+        {
           "entityId": 8002,
           "metricType": "Like",
           "value": 1
@@ -86,7 +91,7 @@
           "commentCount": 3,
           "tippedAmount": 100,
           "tippedCount": 2,
-          "Play": 0
+          "Play": 9
         },
         "8002": {
           "Cry": 0,
@@ -139,7 +144,8 @@
               "commentCount": "3",
               "Collection": "7",
               "tippedAmount": "100",
-              "tippedCount": "2"
+              "tippedCount": "2",
+              "Play": "9"
             },
             "ttl": 43200
           },
