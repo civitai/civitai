@@ -421,6 +421,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       className={clsx(className, (centered || sidebarBackground) && 'isolate')}
       gap={sizeOpts.spacing}
       p="md"
+      px={phoneRedesign ? 'sm' : undefined}
       pt={avatarPaddingTop ?? constants.profile.sidebarAvatarTop}
       pos={centered || sidebarBackground ? 'relative' : undefined}
       data-profile-redesign={redesign || undefined}
@@ -440,7 +441,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
             wrap="nowrap"
             pos="absolute"
             top="var(--mantine-spacing-md)"
-            right="var(--mantine-spacing-md)"
+            right={phoneRedesign ? 'var(--mantine-spacing-sm)' : 'var(--mantine-spacing-md)'}
             className="z-10"
           >
             {shareBtn}
