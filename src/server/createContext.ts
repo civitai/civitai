@@ -8,7 +8,7 @@ import { getRequestDomainColor } from '~/server/utils/server-domain';
 import { requestVerifiedCrawler } from '~/server/utils/browsing-level';
 import { isAllowedOriginRequest } from '~/server/utils/origin-helpers';
 import { getRequestCredential } from '~/server/auth/request-credential';
-import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { withTrpcModeratorView } from '~/server/auth/full-user-credential';
 import { trpcViewer } from '~/server/auth/api-auth-session';
 import {
   API_KEY_AUTH_THROTTLED_MESSAGE,
@@ -102,7 +102,7 @@ export const createContext = async ({
   const credential = getRequestCredential(req);
   const { tokenScope, apiKeyId, apiKeyType, subject } = credential;
   // A banned viewer stays here (trpcViewer moves it to `bannedUser`), so the appeal flags still reach it.
-  const viewer = withModeratorRightsFor(session?.user, credential);
+  const viewer = withTrpcModeratorView(session?.user, credential);
   // The author capability is the account's, not the credential's: read it only via `appBlocksAuthorAccount`.
   const authorSubject: { appBlocksAuthorSubject?: typeof viewer } = {
     appBlocksAuthorSubject: session?.user,

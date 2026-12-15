@@ -2,7 +2,8 @@ import { EventEmitter } from 'events';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FeatureFlagsService from '~/server/services/feature-flags.service';
-import { OnboardingSteps } from '~/server/common/enums';
+import { constants } from '~/server/common/constants';
+import { NsfwLevel, OnboardingSteps } from '~/server/common/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
@@ -20,10 +21,11 @@ vi.mock('~/server/auth/get-server-auth-session', () => ({
 // The appeal form's flag stands in for a rollout segmented by user: on only for a signed-in one.
 // `trpcFlagGuardPerRequest` picks where the flag guard reads it: the context's own flags (on), or a
 // fresh evaluation against the context's current `user` (off).
-const guard = vi.hoisted(() => ({ perRequest: true }));
+const guard = vi.hoisted(() => ({ perRequest: true, nsfwDomain: false }));
 const flagsFor = (user: unknown) =>
   ({
     trpcFlagGuardPerRequest: guard.perRequest,
+    ...(guard.nsfwDomain ? { canViewNsfw: true } : {}),
     ...(user ? { siteAppealForm: true } : {}),
     // Stands in for a moderator-only flag.
     ...((user as { isModerator?: boolean } | undefined)?.isModerator ? { adminTags: true } : {}),
@@ -45,6 +47,10 @@ vi.mock('~/server/routers', async () => {
       moderates: publicProcedure
         .meta({ requiredScope: TokenScope.MediaRead })
         .query(({ ctx }) => !!ctx.user?.isModerator),
+      levels: publicProcedure
+        .meta({ requiredScope: TokenScope.MediaRead })
+        .input((value) => value as { browsingLevel?: number })
+        .query(({ input }) => input.browsingLevel),
     }),
   };
 });
@@ -62,6 +68,7 @@ const call = createCallerFactory(appRouter as never) as unknown as (ctx: unknown
   account: () => Promise<number>;
   appealState: () => Promise<number>;
   moderates: () => Promise<boolean>;
+  levels: (input: { browsingLevel?: number }) => Promise<number | undefined>;
 };
 
 const ACTIVE = {
@@ -99,6 +106,7 @@ async function apiCaller(user: Record<string, unknown>) {
 beforeEach(() => {
   state.session = null;
   guard.perRequest = true;
+  guard.nsfwDomain = false;
 });
 
 describe('tRPC over a cookie session', () => {
@@ -166,16 +174,26 @@ describe('SSR prefetch over a cookie session', () => {
 });
 
 // A moderator on an API key that is not full-scope reads as its user, on tRPC and in the SSR
-// prefetch, with the flags evaluated for that user.
-describe('a moderator on a scoped API key', () => {
-  const MOD = { ...ACTIVE, id: 43, isModerator: true };
-  const scopedKey = {
-    tokenScope: TokenScope.MediaRead,
-    apiKeyId: 7,
-    apiKeyType: 'User',
-    subject: { type: 'apiKey', id: 7 },
-  };
+// prefetch, with the flags evaluated for that user. No account is excepted on these builders.
+const MOD = { ...ACTIVE, id: 43, isModerator: true };
+const SYSTEM_MOD = { ...ACTIVE, id: constants.system.user.id, isModerator: true };
+const scopedKey = {
+  tokenScope: TokenScope.MediaRead,
+  apiKeyId: 7,
+  apiKeyType: 'User',
+  subject: { type: 'apiKey', id: 7 },
+};
+const readOnlyKey = {
+  tokenScope: TokenScope.MediaRead | TokenScope.UserRead,
+  apiKeyId: 9,
+  apiKeyType: 'User',
+  subject: { type: 'apiKey', id: 9 },
+};
 
+describe.each([
+  ['a moderator on a scoped API key', MOD, scopedKey],
+  ['the system account on a read-only API key', SYSTEM_MOD, readOnlyKey],
+])('%s', (_label, MOD, scopedKey) => {
   it('has no moderator rights or moderator-only flags on tRPC; a session keeps both', async () => {
     state.session = { user: MOD };
     const scoped = await createContext(request(scopedKey));
@@ -185,6 +203,18 @@ describe('a moderator on a scoped API key', () => {
     const cookie = await createContext(request());
     await expect(call(cookie).moderates()).resolves.toBe(true);
     expect(cookie.features).toHaveProperty('adminTags', true);
+  });
+
+  it('has the Blocked level stripped from its request on tRPC; a session keeps it', async () => {
+    // A domain that caps nothing, so only the Blocked strip can change the level.
+    guard.nsfwDomain = true;
+    const requested = { browsingLevel: NsfwLevel.PG | NsfwLevel.Blocked };
+    state.session = { user: MOD };
+    const scoped = await createContext(request(scopedKey));
+    await expect(call(scoped).levels({ ...requested })).resolves.toBe(NsfwLevel.PG);
+
+    const cookie = await createContext(request());
+    await expect(call(cookie).levels({ ...requested })).resolves.toBe(requested.browsingLevel);
   });
 
   it('has no moderator rights in the SSR prefetch; a session keeps them', async () => {
@@ -248,5 +278,31 @@ describe('a moderator on a scoped API key', () => {
     };
     expect(await flaggedAs(scopedKey)).toBe(false);
     expect(await flaggedAs()).toBe(true);
+  });
+
+  it('the model page-data route evaluates its flags for that user; a session keeps moderator rights', async () => {
+    const { default: pageData } = await import('~/pages/api/page-data/models/[id]/[[...slug]]');
+    const { getFeatureFlagsAsync } = await import('~/server/services/feature-flags.service');
+    const flaggedAs = async (context?: Record<string, unknown>) => {
+      state.session = { user: MOD };
+      vi.mocked(getFeatureFlagsAsync).mockClear();
+      const { req, res } = request(context);
+      Object.assign(req, { method: 'GET', query: { id: '1' } });
+      Object.assign(res, { status: vi.fn(() => res), json: vi.fn(() => res) });
+      await pageData(req, res);
+      const [args] = vi.mocked(getFeatureFlagsAsync).mock.calls[0] as unknown as [
+        { user?: { isModerator?: boolean } }
+      ];
+      return args.user?.isModerator;
+    };
+    expect(await flaggedAs(scopedKey)).toBe(false);
+    expect(await flaggedAs()).toBe(true);
+  });
+
+  it('a banned one keeps no moderator rights behind the appeal procedures', async () => {
+    state.session = { user: { ...MOD, bannedAt: new Date('2026-10-01') } };
+    const ctx = await createContext(request(scopedKey));
+    expect(ctx.user).toBeUndefined();
+    expect(ctx.bannedUser?.isModerator).toBe(false);
   });
 });

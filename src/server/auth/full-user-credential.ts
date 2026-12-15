@@ -209,8 +209,8 @@ export function editorViewer(
 
 /**
  * The viewer an owner-or-moderator check reads: the request's user on a session or a full-access
- * key, or a moderator whose rights the credential kept (`withModeratorRightsFor` already ran in
- * request context). Anyone else on any other key reads as no one.
+ * key, or a moderator whose rights the credential kept (`withTrpcModeratorView` or
+ * `withModeratorRightsFor` already ran on the user). Anyone else on any other key reads as no one.
  */
 export function ownerOrModeratorViewer<T extends { isModerator?: boolean | null }>(
   ctx: BearerCredential & { apiKeyId?: number | null; user?: T | null }
@@ -272,8 +272,20 @@ export function withModeratorRightsFor<T extends { id: number; isModerator?: boo
 }
 
 /**
+ * The viewer a tRPC ctx, caller or flag read sees: moderator rights come only with a browser session
+ * or a full-scope personal key. REST viewers use `withModeratorRightsFor`.
+ */
+export function withTrpcModeratorView<T extends { isModerator?: boolean | null }>(
+  user: T | undefined,
+  credential: BearerCredential & { apiKeyId?: number | null }
+): T | undefined {
+  if (!user?.isModerator || isSessionOrFullUserKey(credential)) return user;
+  return { ...user, isModerator: false };
+}
+
+/**
  * The account the App Blocks author capability and the blocks router's App Blocks flag reads are
- * evaluated for: the request's user as the session resolved it, before `withModeratorRightsFor`
+ * evaluated for: the request's user as the session resolved it, before `withTrpcModeratorView`
  * withheld moderator rights.
  *
  * Read it ONLY for the author capability and the blocks router's flag reads. It is no moderator
