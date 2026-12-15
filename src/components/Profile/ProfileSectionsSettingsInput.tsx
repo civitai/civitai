@@ -163,7 +163,7 @@ export const ProfileSectionsSettingsInput = ({
                         onChange={() => onToggleSection(s.key)}
                         labelPosition="left"
                         aria-label={label}
-                        ml={features.profileRedesign ? undefined : 'auto'}
+                        ml={features.profileRedesign && s.key !== 'holiday' ? undefined : 'auto'}
                       />
                     </Group>
                   </SortableHandleRow>

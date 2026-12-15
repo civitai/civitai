@@ -444,6 +444,18 @@ describe("hanging on a tree shown on its planter's profile", () => {
     await h.recover();
   });
 
+  it('refuses on a banned planter’s tree', async () => {
+    const { imageId } = await planted(1000);
+    await showOnProfile(true);
+    await h.pg.exec(`UPDATE "User" SET "bannedAt" = now() WHERE id = ${SPONSOR}`);
+    try {
+      await expect(hang(STRANGER, imageId)).rejects.toThrow('Only friends invited');
+      await h.recover();
+    } finally {
+      await h.pg.exec(`UPDATE "User" SET "bannedAt" = NULL WHERE id = ${SPONSOR}`);
+    }
+  });
+
   it('refuses a friend the planter removed', async () => {
     const { id, imageId } = await planted(1000);
     await showOnProfile(true);
