@@ -215,7 +215,8 @@ const migration = (name: string) =>
 const PREREQUISITES = `
   CREATE TYPE "CosmeticType" AS ENUM ('Sticker');
   CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
-  CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, "publishedAt" TIMESTAMP(3));
+  CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, "publishedAt" TIMESTAMP(3),
+    availability TEXT NOT NULL DEFAULT 'Public');
   CREATE TABLE "CollectionItem" (
     id SERIAL PRIMARY KEY, "collectionId" INTEGER NOT NULL, "imageId" INTEGER,
     "addedById" INTEGER, status "CollectionItemStatus" NOT NULL
@@ -1210,6 +1211,26 @@ describe('the invite landing', () => {
       { members: [SPONSOR, FRIEND], isMember: true, isSponsor: false, tree: id },
       { members: [SPONSOR, FRIEND], isMember: false, isSponsor: false, tree: id },
     ]);
+  });
+
+  // The shipped tree's image page 404s until the ship's later step publishes its post.
+  it("links a shipped tree's image only once its post is published and public", async () => {
+    const { imageId } = await privateTree('shipped');
+    const linked = async () =>
+      (await getPrivateTree({ code: 'CODE1000', viewerId: STRANGER })).shippedImageId;
+    expect(await linked()).toBeNull();
+    await h.pg.exec(`UPDATE "Post" SET "publishedAt" = now() WHERE id = ${imageId}`);
+    expect(await linked()).toBe(imageId);
+    await h.pg.exec(`UPDATE "Post" SET availability = 'Private' WHERE id = ${imageId}`);
+    expect(await linked()).toBeNull();
+  });
+
+  it('links no image for a tree that has not shipped', async () => {
+    const { imageId } = await privateTree('private_open');
+    await h.pg.exec(`UPDATE "Post" SET "publishedAt" = now() WHERE id = ${imageId}`);
+    expect(
+      (await getPrivateTree({ code: 'CODE1000', viewerId: STRANGER })).shippedImageId
+    ).toBeNull();
   });
 
   it("refuses a line tree's code and another event's private tree", async () => {
