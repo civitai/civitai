@@ -99,7 +99,9 @@
           </td>
           <td class="py-2 pr-3">{dateTime(file.deletedAt)}</td>
           <td class="py-2 pr-3">
-            {#if file.confirmDeleted}
+            {#if file.confirmDeleted && file.lastReport?.reason === 'waiting-for-lookup'}
+              <span>deleted by hand, waiting for the lookup</span>
+            {:else if file.confirmDeleted}
               <span>confirmed deleted, awaiting check</span>
             {:else if file.reason}
               <span>{file.reason}</span>

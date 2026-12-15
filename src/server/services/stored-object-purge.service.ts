@@ -291,7 +291,10 @@ export async function purgeStoredObject({
   const lookup = await findObjects(places);
   if ('failed' in lookup) return { outcome: 'marked', reason: lookup.failed };
   const locate = object ? 'found' : 'none';
-  if (!lookup.found.length && !dataPurged) return { outcome: 'marked', reason: 'object-not-found' };
+  // A bare key is searched in some buckets only, so not finding it there does not show it is gone.
+  const bareKey = !!object && !object.bucket;
+  if (!lookup.found.length && (!dataPurged || bareKey))
+    return { outcome: 'marked', reason: 'object-not-found' };
 
   // Off, nothing changes: no object deleted and no row dropped.
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE)))
@@ -326,7 +329,8 @@ const keyForms = (key: string) => {
  * Whether a place a person reports deleting by hand, the place the resolver holds (`located`) and
  * the file's recorded address all hold no version and no delete marker. The entered key must be the
  * recorded key (as written or decoded) or one the resolver holds, since a moved file keeps its key;
- * with no resolver answer both forms are also checked in every allowlisted bucket. `not-allowed` when any place is outside the
+ * with no resolver answer, or a key it holds without a bucket, each key is also checked in every
+ * allowlisted bucket. `not-allowed` when any place is outside the
  * delete allowlist; `not-checked` when a store could not answer.
  */
 export async function confirmPlacesEmpty(
@@ -347,9 +351,10 @@ export async function confirmPlacesEmpty(
     if (!places.some((q) => sameObject(p, q))) places.push(p);
   };
   groups.flat().forEach(add);
-  if (!located) {
+  if (!located || !located.bucket) {
     const buckets = modelFileBucketsByStore();
-    for (const key of [...new Set([entered.key, ...recordedKeys])])
+    const keys = [entered.key, ...recordedKeys, located?.key, located?.altKey];
+    for (const key of new Set(keys.filter((k): k is string => !!k)))
       for (const backend of ['b2', 'default'] as const)
         for (const bucket of buckets[backend]) add({ backend, bucket, key });
   }

@@ -375,6 +375,16 @@ describe('purgeStoredObject', () => {
     expect(r2.has(SETTLED, 'abc.zip')).toBe(true);
   });
 
+  it('keeps a purged-flagged row whose bare key is not in the buckets searched', async () => {
+    resolverHas(1, { backend: 'cloudflare', bucket: null, key: 'abc.zip' });
+    r2.put('civitai-prod', 'abc.zip');
+
+    expect(
+      await purgeStoredObject({ fileId: 1, url: URL_WITHOUT_PLACE, dataPurged: true, log: vi.fn() })
+    ).toEqual({ outcome: 'marked', reason: 'object-not-found' });
+    expect(r2.has('civitai-prod', 'abc.zip')).toBe(true);
+  });
+
   it('deletes nothing in a bucket outside the allowlist', async () => {
     resolverHas(1, { backend: 'cloudflare', bucket: 'someone-elses-bucket', key: 'abc.zip' });
     r2.put('someone-elses-bucket', 'abc.zip');
@@ -762,7 +772,7 @@ describe('processDeletedFiles', () => {
       flags.locate = false;
       await setMetadata(1, { confirmDeleted: entered() });
 
-      expect((await run()).counts).toEqual({ 'confirm:not-checked': 1 });
+      expect((await run()).counts).toEqual({ 'confirm:waiting-for-lookup': 1 });
       expect(await fileRow(1)).toBeDefined();
       expect(resolver.deregistered).toEqual([]);
     });
@@ -844,6 +854,17 @@ describe('processDeletedFiles', () => {
       await setMetadata(1, { confirmDeleted: { ...entered(), key: 'abd.zip' } });
 
       expect((await run()).counts).toEqual({ 'confirm:key-mismatch': 1 });
+      expect(await fileRow(1)).toBeDefined();
+    });
+
+    it('keeps the row while a bare key is still in a bucket the job does not search', async () => {
+      resolverHas(1, { backend: 'cloudflare', bucket: null, key: 'abc.zip' });
+      await setMetadata(1, {
+        confirmDeleted: { ...entered(), backend: 'default', bucket: SETTLED },
+      });
+      r2.put('civitai-prod', 'abc.zip');
+
+      expect((await run()).counts).toEqual({ 'confirm:not-empty': 1 });
       expect(await fileRow(1)).toBeDefined();
     });
 

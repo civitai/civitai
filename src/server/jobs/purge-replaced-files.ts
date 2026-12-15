@@ -305,12 +305,13 @@ async function confirmDeletedRows(state: RunState) {
       ? await locateStoredObject(row.id)
       : null;
     const object = located?.status === 'found' ? located.object : null;
-    const check =
-      !located || located.status === 'failed'
-        ? 'not-checked'
-        : !entered
-        ? 'not-allowed'
-        : await confirmPlacesEmpty(row.url, entered, object);
+    const check = !located
+      ? 'waiting-for-lookup'
+      : located.status === 'failed'
+      ? 'not-checked'
+      : !entered
+      ? 'not-allowed'
+      : await confirmPlacesEmpty(row.url, entered, object);
     if (check !== 'empty') {
       count(state, `confirm:${check}`);
       await noteConfirm(row.id, check);
