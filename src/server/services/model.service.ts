@@ -9793,7 +9793,7 @@ export async function transferModelOwnership({
 // its FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 switch). The Node caller of getPersonalLeadModelIds is
 // the models landing For-You shelf (model-landing.service.ts, behind `modelsLanding`).
 
-const PERSONAL_LEAD_K = 6;
+const PERSONAL_LEAD_K = 7;
 const PERSONAL_LEAD_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const PERSONAL_LEAD_CANDIDATES_LIMIT = 5000;
 const PERSONAL_LEAD_STAKE_LIMIT = 500;

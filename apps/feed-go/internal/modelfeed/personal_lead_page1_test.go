@@ -455,16 +455,16 @@ func TestPickPersonalLead(t *testing.T) {
 	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, now, 1); !reflect.DeepEqual(got, []int{13}) {
 		t.Fatalf("k 1: %v, want [13]", got)
 	}
-	// Seven stake-arm models cap at k = 6 (PERSONAL_LEAD_K), creators never reached.
+	// Eight stake-arm models cap at k = 7 (PERSONAL_LEAD_K), creators never reached.
 	var many []PersonalLeadCandidate
 	var manyStake []PersonalLeadStake
-	for id := 21; id <= 27; id++ {
+	for id := 20; id <= 27; id++ {
 		many = append(many, PersonalLeadCandidate{ModelID: id, UserID: 30, HotScore: float64(id), VersionPublishedMs: 2, VersionNsfwLevel: 1})
 		manyStake = append(manyStake, PersonalLeadStake{ModelID: id, UserID: 30, TouchedMs: 1})
 	}
 	many = append(many, PersonalLeadCandidate{ModelID: 28, UserID: 30, HotScore: 99, VersionNsfwLevel: 1})
-	if got := pickPersonalLead(100, 1, manyStake, nil, PersonalLeadHidden{}, many, now, personalLeadK); !reflect.DeepEqual(got, []int{27, 26, 25, 24, 23, 22}) {
-		t.Fatalf("capped: %v, want [27 26 25 24 23 22]", got)
+	if got := pickPersonalLead(100, 1, manyStake, nil, PersonalLeadHidden{}, many, now, personalLeadK); !reflect.DeepEqual(got, []int{27, 26, 25, 24, 23, 22, 21}) {
+		t.Fatalf("capped: %v, want [27 26 25 24 23 22 21]", got)
 	}
 }
 
@@ -642,7 +642,7 @@ func TestPersonalLeadStoreStake(t *testing.T) {
 
 // The constants, pinned to Node's PERSONAL_LEAD_* values.
 func TestPersonalLeadConstants(t *testing.T) {
-	if personalLeadK != 6 || personalLeadStakeLimit != 500 || personalLeadBudget != 150*time.Millisecond ||
+	if personalLeadK != 7 || personalLeadStakeLimit != 500 || personalLeadBudget != 150*time.Millisecond ||
 		personalLeadTTL != 3600*time.Second || personalLeadTimeoutTTL != 60*time.Second ||
 		personalLeadCandidatesFresh != 300*time.Second || personalLeadCandidatesL1 != 60*time.Second {
 		t.Fatal("a PERSONAL_LEAD_* constant moved")

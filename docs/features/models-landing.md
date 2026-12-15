@@ -29,7 +29,7 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
 | Shelf           | Procedure                                                         | Shown when                                                                                          |
 | --------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Hot             | `model.getLanding({ browsingLevel })`, public (returns `{ hot }`) | always (12 models, Hot sort)                                                                        |
-| For you         | `model.getForYouShelf({ browsingLevel })`, signed in              | the viewer is in the personal Hot lead cohort and at least 4 of their lead models resolve (up to 6) |
+| For you         | `model.getForYouShelf({ browsingLevel })`, signed in              | the viewer is in the personal Hot lead cohort and at least 4 of their lead models resolve (up to 7) |
 | Recently viewed | `model.getRecentShelf({ ids, browsingLevel })`, public            | the viewer opened a model page; up to 12, latest first                                              |
 
 - **Hot** is hydrated as a signed-out viewer and cached in Redis per domain and browsing level
