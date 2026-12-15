@@ -1,4 +1,4 @@
-import { Stack, Center, Loader, Title, Text, ThemeIcon, Checkbox } from '@mantine/core';
+import { Stack, Center, Loader, Title, Text, ThemeIcon } from '@mantine/core';
 import { searchUsernames } from '~/components/Search/searchUsernames';
 import { useInstantSearch } from 'react-instantsearch';
 
@@ -38,6 +38,8 @@ import {
   freeModelsSearchFilterClause,
   paidModelsSearchFilterClause,
 } from '~/components/Search/paid-model-search-filter';
+import type { ModelAccessFilter } from '~/components/Search/ModelAccessSearchFilter';
+import { ModelAccessSearchFilter } from '~/components/Search/ModelAccessSearchFilter';
 import { ModelLicenseSearchFilter } from '~/components/Search/ModelLicenseSearchFilter';
 import type { ModelLicenseTermKey } from '~/shared/constants/model-license-terms.constants';
 import { modelLicenseFilterClause } from '~/shared/search/model-license-filter';
@@ -71,7 +73,7 @@ const RenderFilters = () => {
   const browsingSettingsAddons = useBrowsingSettingsAddons();
   const features = useFeatureFlags();
   // One state, so hide-paid and hide-free (together: no results) can never both be on.
-  const [paidFilter, setPaidFilter] = useState<'hidePaid' | 'hideFree' | null>(null);
+  const [paidFilter, setPaidFilter] = useState<ModelAccessFilter>(null);
   const hidePaid = paidFilter === 'hidePaid';
   const hideFree = paidFilter === 'hideFree';
   const [licenseTerms, setLicenseTerms] = useState<ModelLicenseTermKey[]>([]);
@@ -166,25 +168,14 @@ const RenderFilters = () => {
         operator="and"
         searchable
       />
-      {features.paidModelSearchFilter && (
-        <Stack gap="xs">
-          <Checkbox
-            label="Hide Early Access & paid models"
-            checked={hidePaid}
-            onChange={(event) => changePaidFilter(event.currentTarget.checked ? 'hidePaid' : null)}
-          />
-          <Checkbox
-            label="Hide free models"
-            checked={hideFree}
-            onChange={(event) => changePaidFilter(event.currentTarget.checked ? 'hideFree' : null)}
-          />
-        </Stack>
-      )}
       {features.modelSearchLicenseFilter && (
         <ModelLicenseSearchFilter value={licenseTerms} onChange={setLicenseTerms} />
       )}
       {features.modelSearchPriceFilter && (
         <ModelPriceSearchFilter value={priceRange} onChange={changePriceRange} />
+      )}
+      {features.paidModelSearchFilter && (
+        <ModelAccessSearchFilter value={paidFilter} onChange={changePaidFilter} />
       )}
       <ClearRefinements />
     </>
