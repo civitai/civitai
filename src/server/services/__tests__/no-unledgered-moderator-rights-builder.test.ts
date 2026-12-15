@@ -7,16 +7,19 @@ import { parse, productionSources, readSource, walk } from './source-ratchet.har
  * the user through `withTrpcModeratorView`; REST viewers through `withModeratorRightsFor` /
  * `withholdsModerator`. Two checks keep a new site from skipping that:
  *
- * (a) the REST helpers are a ledger of files: one more caller is a decision, made here.
+ * (a) the REST helpers are a ledger of files and their identifier counts: one more use is a
+ *     decision, made here.
  * (b) every file that builds a tRPC caller or SSR helpers either calls `withTrpcModeratorView`
  *     with the user and the credential, builds on `createContext` (which does), or is ledgered
  *     below with the reason it needs neither.
  *
- * Flag-only reads (`getFeatureFlagsAsync({ user: withTrpcModeratorView(...) })`) build no ctx, so
- * (b) does not reach them: `trpc-banned-viewer.test.ts` has a row per site for those.
+ * (b) works per file: a file that narrows one builder passes even if it also builds another from the
+ * raw user. Flag-only reads (`getFeatureFlagsAsync({ user: withTrpcModeratorView(...) })`) build no
+ * ctx, so (b) does not reach them: `trpc-banned-viewer.test.ts` and
+ * `settings-bootstrap.event-cosmetic.test.ts` have a row per site for those.
  */
 
-const files = productionSources(['src/server/**/*.ts', 'src/pages/**/*.ts']);
+const files = productionSources(['src/**/*.{ts,tsx}']);
 
 const REST_HELPERS = new Set(['withModeratorRightsFor', 'withholdsModerator']);
 const BUILDERS = new Set(['createCaller', 'createCallerFactory', 'createServerSideHelpers']);
@@ -28,13 +31,13 @@ function calleeName(call: ts.CallExpression): string | undefined {
   return undefined;
 }
 
-/** Whether a source names a REST moderator-rights helper (identifiers only, not comments). */
-function namesRestHelper(sf: ts.SourceFile): boolean {
-  let found = false;
+/** How many identifiers in a source name a REST moderator-rights helper (comments excluded). */
+function restHelperCount(sf: ts.SourceFile): number {
+  let count = 0;
   walk(sf, (node) => {
-    if (ts.isIdentifier(node) && REST_HELPERS.has(node.text)) found = true;
+    if (ts.isIdentifier(node) && REST_HELPERS.has(node.text)) count++;
   });
-  return found;
+  return count;
 }
 
 /** 'none' (builds no ctx), 'narrowed' (narrows or builds on createContext) or 'unnarrowed'. */
@@ -52,15 +55,16 @@ function builderKind(sf: ts.SourceFile): 'none' | 'narrowed' | 'unnarrowed' {
   return narrows ? 'narrowed' : 'unnarrowed';
 }
 
-const REST_HELPER_LEDGER = [
-  'src/pages/api/blocks/submit-version.ts',
-  'src/pages/api/v1/models/index.ts',
-  'src/server/auth/full-user-credential.ts',
-  'src/server/auth/rest-viewer.ts',
-  'src/server/auth/session-scope.ts',
-  'src/server/services/image.service.ts',
-  'src/server/utils/download-credential-gate.ts',
-];
+// Each count is the definition or import plus each call.
+const REST_HELPER_LEDGER: Record<string, number> = {
+  'src/pages/api/blocks/submit-version.ts': 2,
+  'src/pages/api/v1/models/index.ts': 2,
+  'src/server/auth/full-user-credential.ts': 3,
+  'src/server/auth/rest-viewer.ts': 2,
+  'src/server/auth/session-scope.ts': 2,
+  'src/server/services/image.service.ts': 2,
+  'src/server/utils/download-credential-gate.ts': 2,
+};
 
 const UNNARROWED_BUILDER_LEDGER: Record<string, string> = {
   'src/server/public-api-context.ts': 'no user on ctx',
@@ -75,7 +79,11 @@ describe('no-unledgered-moderator-rights-builder', () => {
   });
 
   it('(a) names the REST moderator-rights helpers only in the ledgered files', () => {
-    const found = files.filter((file) => namesRestHelper(parse(file, readSource(file))));
+    const found = Object.fromEntries(
+      files
+        .map((file) => [file, restHelperCount(parse(file, readSource(file)))] as const)
+        .filter(([, count]) => count > 0)
+    );
     expect(found).toEqual(REST_HELPER_LEDGER);
   });
 
@@ -90,10 +98,10 @@ describe('no-unledgered-moderator-rights-builder', () => {
     const fixture = (text: string) => parse('fixture.ts', text);
 
     it('an unlisted REST helper caller', () => {
-      expect(namesRestHelper(fixture(`const v = withModeratorRightsFor(user, credential);`))).toBe(
-        true
+      expect(restHelperCount(fixture(`const v = withModeratorRightsFor(user, credential);`))).toBe(
+        1
       );
-      expect(namesRestHelper(fixture(`// withModeratorRightsFor in a comment`))).toBe(false);
+      expect(restHelperCount(fixture(`// withModeratorRightsFor in a comment`))).toBe(0);
     });
 
     it('a caller built from the raw user', () => {

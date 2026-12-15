@@ -260,8 +260,8 @@ export function withholdsModerator(
 }
 
 /**
- * The viewer a request reads as: moderator rights come only with a browser session or a full-scope
- * personal key, as on the moderator procedures. Any other key reads as its user without them.
+ * The viewer a REST request reads as: moderator rights come only with a browser session, a full-scope
+ * personal key, or where `withholdsModerator` keeps them. tRPC uses `withTrpcModeratorView`.
  */
 export function withModeratorRightsFor<T extends { id: number; isModerator?: boolean | null }>(
   user: T | undefined,

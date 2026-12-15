@@ -174,7 +174,7 @@ describe('SSR prefetch over a cookie session', () => {
 });
 
 // A moderator on an API key that is not full-scope reads as its user, on tRPC and in the SSR
-// prefetch, with the flags evaluated for that user. No account is excepted on these builders.
+// prefetch, with the flags evaluated for that user.
 const MOD = { ...ACTIVE, id: 43, isModerator: true };
 const SYSTEM_MOD = { ...ACTIVE, id: constants.system.user.id, isModerator: true };
 const scopedKey = {
@@ -192,7 +192,7 @@ const readOnlyKey = {
 
 describe.each([
   ['a moderator on a scoped API key', MOD, scopedKey],
-  ['the system account on a read-only API key', SYSTEM_MOD, readOnlyKey],
+  ['a moderator on a read-only API key', SYSTEM_MOD, readOnlyKey],
 ])('%s', (_label, MOD, scopedKey) => {
   it('has no moderator rights or moderator-only flags on tRPC; a session keeps both', async () => {
     state.session = { user: MOD };
