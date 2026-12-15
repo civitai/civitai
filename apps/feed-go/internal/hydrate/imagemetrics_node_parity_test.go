@@ -18,8 +18,9 @@ func TestImageMetricTypesMatchNode(t *testing.T) {
 	if list == nil {
 		t.Fatal("event-engine-common/types/metric-types.ts no longer declares ENTITY_METRIC_TYPES.Image as a one-line list")
 	}
-	var node []string
-	for _, m := range regexp.MustCompile(`'([^']+)'`).FindAllSubmatch(list[1], -1) {
+	matches := regexp.MustCompile(`'([^']+)'`).FindAllSubmatch(list[1], -1)
+	node := make([]string, 0, len(matches))
+	for _, m := range matches {
 		node = append(node, string(m[1]))
 	}
 	if !slices.Equal(imageMetricTypes, node) {
