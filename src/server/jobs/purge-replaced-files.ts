@@ -119,7 +119,8 @@ const count = (state: RunState, key: string) => {
   state.counts[key] = (state.counts[key] ?? 0) + 1;
 };
 
-/** Merges `patch` into the row's metadata; any result but a new hold clears `heldAsOf`. */
+/** Merges `patch` into the row's metadata. Every write drops `heldAsOf`, so a hold lasts only until
+ * the next result; a hold's own patch sets it again. */
 const mergeMetadata = (id: number, patch: Record<string, unknown>) =>
   dbWrite.$executeRaw`
     UPDATE "ModelFile"
@@ -196,7 +197,7 @@ async function purgeDeletedRow(state: RunState, row: DeletedRow) {
         lastPurgeReport: { at: new Date().toISOString(), outcome: 'report-only' },
       });
     case 'marked':
-      // Marks wait for a person or a retry; while deletes are off nothing leaves the queue.
+      // While deletes are off the row is not marked: it stays in the main queue, reported.
       if (await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE))
         return markRow(state, row, result.reason);
       count(state, `report:${result.reason}`);

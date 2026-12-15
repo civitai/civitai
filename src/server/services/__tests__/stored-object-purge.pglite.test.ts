@@ -548,6 +548,14 @@ describe('processDeletedFiles', () => {
     expect((await run()).counts).toEqual({ 'report:locate-failed': 1 });
   });
 
+  it('counts a row waiting for the lookup more than 3 days past due, and only that one', async () => {
+    flags.locate = false;
+    await seedFile(2, 32);
+    await seedFile(3, 34);
+
+    expect((await run()).needsLocateOverdue).toBe(1);
+  });
+
   it('returns rows that waited for the lookup to the main queue once it is on', async () => {
     resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
     b2.putVersion('abc.zip');

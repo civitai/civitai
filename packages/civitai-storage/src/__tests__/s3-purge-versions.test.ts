@@ -106,4 +106,21 @@ describe('deleteEveryVersion', () => {
     });
     expect(bucket.calls).toContain('delete-key');
   });
+
+  it('on a store without versioning reports a plain delete that fails', async () => {
+    const bucket = seeded();
+    bucket.failListings(
+      Object.assign(new Error('not implemented'), { $metadata: { httpStatusCode: 501 } })
+    );
+    const down = new Error('down');
+    const client = {
+      send: (command: unknown, options?: unknown) =>
+        command instanceof DeleteObjectCommand
+          ? Promise.reject(down)
+          : bucket.send(command as never, options as never),
+    };
+    await expect(deleteEveryVersion({ client, bucket: 'b', key: KEY })).resolves.toEqual({
+      error: down,
+    });
+  });
 });
