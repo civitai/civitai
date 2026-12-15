@@ -18,6 +18,7 @@ import { SearchHeader } from '~/components/Search/SearchHeader';
 import { TimeoutLoader } from '~/components/Search/TimeoutLoader';
 import { IconCloudOff } from '@tabler/icons-react';
 import { SearchLayout } from '~/components/Search/SearchLayout';
+import { PreferredBaseModelsSearchDefault } from '~/components/PreferredBaseModels/PreferredBaseModelsSearchDefault';
 import { MODELS_SEARCH_INDEX } from '~/server/common/constants';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { modelFeedUrlFromLegacySearch } from '~/components/Model/Infinite/model-feed-search';
@@ -40,6 +41,9 @@ import {
 import { ModelLicenseSearchFilter } from '~/components/Search/ModelLicenseSearchFilter';
 import type { ModelLicenseTermKey } from '~/shared/constants/model-license-terms.constants';
 import { modelLicenseFilterClause } from '~/shared/search/model-license-filter';
+import { ModelPriceSearchFilter } from '~/components/Search/ModelPriceSearchFilter';
+import type { PriceRange } from '~/shared/search/model-price-range-filter';
+import { modelPriceRangeFilterClause } from '~/shared/search/model-price-range-filter';
 import { Availability } from '~/shared/utils/prisma/enums';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
 import { isDefined } from '~/utils/type-guards';
@@ -55,6 +59,7 @@ export default function ModelsSearch() {
     <SearchLayout.Root>
       <SearchLayout.Content>
         <SearchHeader />
+        <PreferredBaseModelsSearchDefault indexName={MODELS_SEARCH_INDEX} />
         <ModelsHitList />
       </SearchLayout.Content>
     </SearchLayout.Root>
@@ -70,6 +75,17 @@ const RenderFilters = () => {
   const hidePaid = paidFilter === 'hidePaid';
   const hideFree = paidFilter === 'hideFree';
   const [licenseTerms, setLicenseTerms] = useState<ModelLicenseTermKey[]>([]);
+  // The checkboxes judge the whole model and the price one version, so setting one clears the other,
+  // as on the models feed.
+  const [priceRange, setPriceRange] = useState<PriceRange>({});
+  const changePaidFilter = (next: typeof paidFilter) => {
+    setPaidFilter(next);
+    if (next) setPriceRange({});
+  };
+  const changePriceRange = (next: PriceRange) => {
+    setPriceRange(next);
+    if (next.priceMin || next.priceMax != null) setPaidFilter(null);
+  };
 
   const filters = [
     browsingSettingsAddons.settings.disablePoi
@@ -86,6 +102,7 @@ const RenderFilters = () => {
     paidModelsSearchFilterClause(features.paidModelSearchFilter, hidePaid),
     freeModelsSearchFilterClause(features.paidModelSearchFilter, hideFree),
     features.modelSearchLicenseFilter ? modelLicenseFilterClause(licenseTerms) : null,
+    features.modelSearchPriceFilter ? modelPriceRangeFilterClause(priceRange) : null,
     `NOT (nsfwLevel IN [${nsfwBrowsingLevelsArray.join(
       ', '
     )}] AND version.baseModel IN [${matureRestrictedBaseModels('models')
@@ -154,17 +171,20 @@ const RenderFilters = () => {
           <Checkbox
             label="Hide Early Access & paid models"
             checked={hidePaid}
-            onChange={(event) => setPaidFilter(event.currentTarget.checked ? 'hidePaid' : null)}
+            onChange={(event) => changePaidFilter(event.currentTarget.checked ? 'hidePaid' : null)}
           />
           <Checkbox
             label="Hide free models"
             checked={hideFree}
-            onChange={(event) => setPaidFilter(event.currentTarget.checked ? 'hideFree' : null)}
+            onChange={(event) => changePaidFilter(event.currentTarget.checked ? 'hideFree' : null)}
           />
         </Stack>
       )}
       {features.modelSearchLicenseFilter && (
         <ModelLicenseSearchFilter value={licenseTerms} onChange={setLicenseTerms} />
+      )}
+      {features.modelSearchPriceFilter && (
+        <ModelPriceSearchFilter value={priceRange} onChange={changePriceRange} />
       )}
       <ClearRefinements />
     </>

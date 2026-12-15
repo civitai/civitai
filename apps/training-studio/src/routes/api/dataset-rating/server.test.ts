@@ -29,6 +29,7 @@ vi.mock('$lib/train-core', () => ({
 }));
 
 const { POST } = await import('./+server');
+const { datasetLogRef } = await import('$lib/server/dataset-ref');
 
 const post = (body: unknown) =>
   POST({
@@ -73,7 +74,13 @@ describe('POST /api/dataset-rating', () => {
       paused: false,
       verdicts: { a: true },
     });
-    expect(warmDatasetRating).toHaveBeenCalledWith('token', 1, 1, ['b'], 'session=abc');
+    expect(warmDatasetRating.mock.calls[0]!.slice(0, 5)).toEqual([
+      'token',
+      1,
+      1,
+      ['b'],
+      'session=abc',
+    ]);
     expect(countDatasetMature.mock.calls[0]![1]).toEqual(['a', 'b', 'c']);
   });
 
@@ -94,7 +101,36 @@ describe('POST /api/dataset-rating', () => {
       paused: false,
       verdicts: { c: false },
     });
-    expect(warmDatasetRating).toHaveBeenCalledWith('token', 1, 1, ['a'], 'session=abc');
+    expect(warmDatasetRating.mock.calls[0]!.slice(0, 5)).toEqual([
+      'token',
+      1,
+      1,
+      ['a'],
+      'session=abc',
+    ]);
+  });
+
+  it("tags the job with the whole dataset's log id, the one its submit gets", async () => {
+    rating.on = true;
+    process.env.TRAINING_STUDIO_LOG_REF_SECRET = 'test-secret';
+    try {
+      countDatasetMature.mockResolvedValueOnce({
+        images: 2,
+        mature: 0,
+        failed: 0,
+        rated: 1,
+        unratedKeys: ['b'],
+        verdicts: { a: false },
+      });
+      await post({ blobIds: ['a', 'b'] });
+      const ref = warmDatasetRating.mock.calls[0]![6];
+      expect(ref).toMatch(/^[0-9a-f]{32}$/);
+      // The submit counts the same files in its own order.
+      expect(ref).toBe(datasetLogRef(['b', 'a']));
+      expect(ref).not.toBe(datasetLogRef(['b']));
+    } finally {
+      delete process.env.TRAINING_STUDIO_LOG_REF_SECRET;
+    }
   });
 
   it('says when the unrated images are not being rated for now, and never for a fully rated dataset', async () => {

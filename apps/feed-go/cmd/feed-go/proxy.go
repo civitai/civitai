@@ -72,6 +72,13 @@ func fallbackProxy(target *url.URL, idle time.Duration, onError func(r *http.Req
 		pr.Out.Header.Del(server.NoHandbackHeader)
 		// Marks the request as handed back, replacing a client's own value (server.HandedBackHeader).
 		pr.Out.Header.Set(server.HandedBackHeader, "1")
+		// The key-replay proof (server.ParityReplayAuthHeader) only this service makes: set from its own
+		// replay's context, and a client's removed from every other request, so the Node app never sees
+		// one that did not come from this service's signed replay.
+		pr.Out.Header.Del(server.ParityReplayAuthHeader)
+		if proof := server.ReplayProof(pr.In.Context()); proof != "" {
+			pr.Out.Header.Set(server.ParityReplayAuthHeader, proof)
+		}
 		hop := connectionTokens(pr.In.Header)
 		for _, h := range forwardingHeaders {
 			if v, ok := pr.In.Header[h]; ok && !hop[h] {

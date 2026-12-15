@@ -88,6 +88,7 @@
 
   const SKILL_CHECKS: KnightsGameSettingKey[] = [
     'inquisitorQueue',
+    'restrictDownRating',
     'hiddenCheckRate',
     'skillCheckServeJudged',
     'hiddenCheckProbationShare',

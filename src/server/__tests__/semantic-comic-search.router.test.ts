@@ -1,33 +1,33 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { SITES, SITE_VIEWER, type Site } from './semantic-search-sites';
 
 const h = vi.hoisted(() => ({
   search: vi.fn(async (_args: unknown) => ({ items: [], nextCursor: undefined })),
-  cap: undefined as number | undefined,
 }));
 vi.mock('~/server/services/semantic-comic-search.service', () => ({
   searchSemanticComics: h.search,
-}));
-vi.mock('~/server/utils/browsing-level', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  requestDomainBrowsingLevelCap: () => h.cap,
 }));
 
 const { createCallerFactory } = await import('~/server/trpc');
 const { semanticComicSearchRouter } = await import('~/server/routers/semantic-comic-search.router');
 
 const TRACK = { search: vi.fn(async () => undefined), action: vi.fn(async () => undefined) };
-const VIEWER = { id: 77, onboarding: 15, emailVerified: new Date('2026-01-01'), meta: {} };
-const callerWith = (semanticComicSearch: boolean) =>
+const VIEWER = SITE_VIEWER;
+const callerWith = (semanticComicSearch: boolean, site: Site = 'mature content') =>
   createCallerFactory(semanticComicSearchRouter)({
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
-    user: VIEWER,
-    features: { trpcFlagGuardPerRequest: true, semanticComicSearch },
+    user: SITES[site].user ?? VIEWER,
+    features: {
+      trpcFlagGuardPerRequest: true,
+      semanticComicSearch,
+      canViewNsfw: SITES[site].canViewNsfw,
+    },
     track: TRACK,
     ip: '127.0.0.1',
     cache: {},
-    req: { headers: {} },
+    req: SITES[site].req,
     res: undefined,
   } as never);
 const caller = callerWith(true);
@@ -43,9 +43,9 @@ describe('semanticComicSearch.search', () => {
   });
 
   // The service applies the site's cover rule only with the cap it is handed.
-  it.each([[1], [undefined]])("hands the service the site's cap (%s)", async (cap) => {
-    h.cap = cap;
-    await caller.search({ query: 'pirates' });
+  it.each(Object.keys(SITES) as Site[])("hands the service the site's cap (%s)", async (site) => {
+    const cap = SITES[site].cap;
+    await callerWith(true, site).search({ query: 'pirates' });
     expect(h.search).toHaveBeenCalledWith(
       expect.objectContaining({ browsingLevelCap: cap, user: VIEWER, track: TRACK })
     );

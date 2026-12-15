@@ -3,10 +3,8 @@ import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { StaffOwnerVerb } from '~/server/services/blocks/staff-act-as.service';
 import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
 import {
-  clampRequestBrowsingLevels,
-  requestDomainBrowsingLevelCap,
+  applyDomainBrowsingLevels,
   type RequestBrowsingLevels,
-  stripBlockedForNonModerator,
 } from '~/server/utils/browsing-level';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
@@ -261,10 +259,7 @@ const applyDomainFeature = t.middleware(async (options) => {
   // v11: `rawInput` became the async `getRawInput()`.
   const input = ((await options.getRawInput()) ?? {}) as RequestBrowsingLevels;
 
-  stripBlockedForNonModerator(input, ctx.user?.isModerator);
-  const maxAllowed = requestDomainBrowsingLevelCap(ctx);
-
-  if (maxAllowed !== undefined) clampRequestBrowsingLevels(input, maxAllowed);
+  applyDomainBrowsingLevels(input, ctx);
 
   return next();
 });

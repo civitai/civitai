@@ -107,6 +107,13 @@ export const crossDomainHandoffTotal = new Counter({
   registers: [register],
 });
 
+export const accountChooserTotal = new Counter({
+  name: 'hub_account_chooser_total',
+  help: 'Account chooser picks and their use at /authorize, by outcome.',
+  labelNames: ['outcome'] as const,
+  registers: [register],
+});
+
 /**
  * Outcome of consuming that record at /api/auth/oauth/authorize.
  *   matched          — record spent; the authorization uses the freshly authenticated identity

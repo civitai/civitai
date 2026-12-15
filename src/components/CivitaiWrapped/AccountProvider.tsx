@@ -7,7 +7,7 @@ import { getLoginLink } from '~/utils/login-helpers';
 import { markAddAccountFlow } from '~/components/Onboarding/new-account-notice';
 import { useRouter } from 'next/router';
 import type { ReactNode } from 'react';
-import { createContext, useContext, useEffect, useMemo } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { deleteCookies } from '~/utils/cookies-helpers';
 
 // DEVICE-LEVEL account switching (docs/main-app-auth-cutover.md, section E). Two stores, by design:
@@ -64,6 +64,8 @@ type AccountState = {
   // Switch by userId: seamless device switch if fresh in the hub set, else re-authenticate at the hub.
   // (Cross-domain .red goes through the server auth-code flow, not here.)
   swapAccount: (userId: number, callbackUrl?: string) => Promise<void>;
+  // True from a switch's start until the page navigates away; the switcher is disabled meanwhile.
+  switching: boolean;
   removeAccount: (id: number) => Promise<void>;
   // Moderator impersonation (F) — start acting as `userId` / return to your own account. Both reload on success
   // and throw with a message on failure (the caller surfaces it). Hub-native: no client-held token, no ogAccount.
@@ -249,13 +251,21 @@ export const AccountProvider = ({ children }: { children: ReactNode }) => {
     await logout();
   };
 
+  const [switching, setSwitching] = useState(false);
   const swapAccount = async (userId: number, callbackUrl?: string) => {
+    if (switching) return;
+    setSwitching(true);
     const cb = callbackUrl ?? window.location.href;
     const idStr = String(userId);
-    // 1. Fresh in the device set → seamless switch (the hub mints a fresh civ-token; the proxy sets it).
-    //    A false result means it raced out of the 30-day window since the list loaded → fall to re-login.
-    if (idStr in deviceAccounts && (await authProxy.switchAccount(userId))) {
-      window.location.assign(cb);
+    // 1. Fresh in the device set → seamless switch (the hub mints a fresh civ-token; the proxy sets it). On the
+    //    hub's own site the proxy returns `next`, a stop at the hub that switches its session too and comes back.
+    //    A null result means it raced out of the 30-day window since the list loaded → fall to re-login.
+    const switched =
+      idStr in deviceAccounts
+        ? await authProxy.switchAccount(userId, sameOriginPath(cb)).catch(() => null)
+        : null;
+    if (switched) {
+      window.location.assign(switched.next ?? cb);
       return;
     }
     // 2. Not seamlessly switchable (aged out of the device set, or a legacy account whose seamless next-auth
@@ -313,6 +323,7 @@ export const AccountProvider = ({ children }: { children: ReactNode }) => {
         logout,
         logoutAll,
         swapAccount,
+        switching,
         removeAccount,
         impersonate,
         exitImpersonation,
@@ -322,3 +333,13 @@ export const AccountProvider = ({ children }: { children: ReactNode }) => {
     </AccountContext.Provider>
   );
 };
+
+/** `href`'s path, query and hash when it is on this page's origin. */
+function sameOriginPath(href: string): string | undefined {
+  try {
+    const url = new URL(href, window.location.href);
+    return url.origin === window.location.origin ? url.pathname + url.search + url.hash : undefined;
+  } catch {
+    return undefined;
+  }
+}

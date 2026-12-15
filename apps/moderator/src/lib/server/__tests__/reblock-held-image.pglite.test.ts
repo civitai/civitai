@@ -5,8 +5,8 @@ import {
   SET_ASIDE_TABLE_SQL,
   TEXT_SCAN_HOLD_TABLE_SQL,
 } from '../../../test/held-image-tables';
-import { Kysely } from 'kysely';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Kysely, type DatabaseConnection, type Dialect, type Driver } from 'kysely';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ThumbnailCache from '../thumbnail-cache';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 
@@ -1027,4 +1027,150 @@ describe('setRating on a blocked image', () => {
       data: { error: 'Could not set that rating — reload the queue.' },
     });
   });
+});
+
+/**
+ * pg-pool at its limit, over the one PGlite connection: `max` connections out at once, a caller past
+ * that waits its turn and gives up after `connectTimeoutMs` with pg-pool's own message. Each
+ * statement takes `statementMs`. An open transaction holds every other
+ * connection's statements until it ends, since on the one PGlite connection they would run inside it.
+ */
+function pooled(
+  inner: Dialect,
+  {
+    max,
+    connectTimeoutMs,
+    statementMs,
+  }: { max: number; connectTimeoutMs: number; statementMs: number }
+): Dialect {
+  const driver = inner.createDriver();
+  let out = 0;
+  const waiting: (() => void)[] = [];
+  let txOwner: DatabaseConnection | null = null;
+  let txEnded = Promise.resolve();
+  let endTx = () => {};
+  const untilFree = async (conn: DatabaseConnection) => {
+    while (txOwner && txOwner !== conn) await txEnded;
+  };
+  const end = () => {
+    txOwner = null;
+    endTx();
+  };
+  const take = () => {
+    if (out < max) {
+      out++;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      const handOff = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        waiting.splice(waiting.indexOf(handOff), 1);
+        reject(new Error('timeout exceeded when trying to connect'));
+      }, connectTimeoutMs);
+      waiting.push(handOff);
+    });
+  };
+  const pooledDriver: Driver = {
+    init: () => driver.init(),
+    async acquireConnection() {
+      await take();
+      const conn = await driver.acquireConnection();
+      const wrapped: DatabaseConnection = {
+        executeQuery: async (query) => {
+          await new Promise((r) => setTimeout(r, statementMs));
+          await untilFree(wrapped);
+          return conn.executeQuery(query);
+        },
+        streamQuery: conn.streamQuery,
+      };
+      return wrapped;
+    },
+    async beginTransaction(conn, settings) {
+      // Checked and taken in one step: another waiter woken by the same end must not take it too.
+      while (txOwner) await txEnded;
+      txOwner = conn;
+      txEnded = new Promise((resolve) => (endTx = resolve));
+      await driver.beginTransaction(conn, settings);
+    },
+    commitTransaction: (conn) => driver.commitTransaction(conn).finally(end),
+    rollbackTransaction: (conn) => driver.rollbackTransaction(conn).finally(end),
+    async releaseConnection() {
+      const next = waiting.shift();
+      if (next) next();
+      else out--;
+    },
+    destroy: () => driver.destroy(),
+  };
+  return { ...inner, createDriver: () => pooledDriver };
+}
+
+describe('bulk Unaction of a large selection', () => {
+  const FIRST = 2000;
+  const COUNT = 90;
+  const ids = Array.from({ length: COUNT }, (_, i) => FIRST + i);
+  let plain: unknown;
+
+  beforeEach(async () => {
+    await db.query(
+      `INSERT INTO "Image" ("id", "userId", "needsReview", "ingestion", "nsfwLevel")
+       SELECT g, 7, 'tag', 'Scanned', 4 FROM generate_series($1::int, $2::int) g`,
+      [FIRST, FIRST + COUNT - 1]
+    );
+    await db.query(
+      `INSERT INTO "ImageReport" ("imageId", "reportId")
+       SELECT g, g + 1000 FROM generate_series($1::int, $2::int) g`,
+      [FIRST, FIRST + COUNT - 1]
+    );
+    plain = dbHandle.current;
+    // Scaled down from the write pool (`createKyselyClients`) to run in seconds. Keep `max` above what
+    // each action holds at its cap (`BULK_DB_CONCURRENCY` accepts, `BULK_REMOVE_CONCURRENCY` removals
+    // of about six connections each) and far below the selection.
+    dbHandle.current = new Kysely({
+      dialect: pooled(pgliteDialect(db), { max: 14, connectTimeoutMs: 40, statementMs: 3 }),
+    });
+  });
+
+  afterEach(() => {
+    dbHandle.current = plain;
+  });
+
+  // Regression: every accept asked the pool for a connection at once, the tail timed out connecting,
+  // and no report left the queue.
+  it('accepts every image and moves every report on a pool smaller than the selection', async () => {
+    const result = await imageQueueActions.bulkAccept(
+      event({ imageIds: ids.join(','), reportIds: ids.map(report).join(',') })
+    );
+
+    expect(result).toEqual({ success: true });
+    expect(
+      setReportStatus.mock.calls
+        .map(([a]) => a)
+        .filter((a) => a.status === 'Unactioned')
+        .map((a) => a.id)
+        .sort()
+    ).toEqual(ids.map(report).sort());
+    const left = await db.query(
+      `SELECT id FROM "Image" WHERE id >= $1 AND "needsReview" IS NOT NULL`,
+      [FIRST]
+    );
+    expect(left.rows).toEqual([]);
+  }, 30_000);
+
+  it('removes every image and actions every report on the same pool', async () => {
+    const result = await imageQueueActions.bulkBlock(
+      event({ imageIds: ids.join(','), reportIds: ids.map(report).join(',') })
+    );
+
+    expect(result).toMatchObject({ success: true });
+    expect(
+      setReportStatus.mock.calls
+        .map(([a]) => a)
+        .filter((a) => a.status === 'Actioned')
+        .map((a) => a.id)
+        .sort()
+    ).toEqual(ids.map(report).sort());
+  }, 30_000);
 });

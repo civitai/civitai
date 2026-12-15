@@ -11,6 +11,10 @@ import { getDisplayName } from '~/utils/string-helpers';
 import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.constants';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
+import {
+  QUANT_STUDIO_FLIPT_FLAG,
+  QUANT_STUDIO_SHARE_FLIPT_FLAG,
+} from '~/shared/constants/quant-studio.constants';
 import { APP_LISTINGS_AGENTIC_REVIEW_FLAG } from '~/shared/constants/connect-agent-review.constants';
 import { OnboardingSteps } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
@@ -485,6 +489,9 @@ const featureFlags = createFeatureFlags({
   // Off until the live models index lists `permissions.*` as filterable: a checked term before then
   // fails the whole search with `invalid_search_filter`.
   modelSearchLicenseFilter: { availability: [], fliptKey: 'model-search-license-filter' },
+  // Off until the live models index lists `versions.price` as filterable and the gated models are
+  // reindexed with it: before then a price fails the search, then hides paid models.
+  modelSearchPriceFilter: { availability: [], fliptKey: 'model-search-price-filter' },
   articles: ['public'],
   articleCreate: ['public'],
   articleRatingDispute: { availability: ['user'], fliptKey: 'article-rating-dispute' },
@@ -673,6 +680,10 @@ const featureFlags = createFeatureFlags({
   // Search v3 for models: the header bar filters the models feed (?query=) through the search
   // service. Dark: Flipt is its only switch, and off is today's in-feed Meilisearch search.
   modelFeedSearch: { availability: [], fliptKey: 'search-v3-models' },
+  // A saved "Preferred base models" setting used as the default Base model filter on /models and
+  // /images, and pre-ticked in model search. Keep Flipt's rule to mods until a multi-base-model
+  // feed is fast enough for everyone.
+  preferredBaseModels: { availability: ['mod'], fliptKey: 'preferred-base-models' },
   // The /models landing shelves above the feed. Dark: Flipt decides who gets them, and off is
   // today's page. A user Flipt grants can switch them off in account settings.
   modelsLanding: {
@@ -985,6 +996,10 @@ const featureFlags = createFeatureFlags({
   // Dark and owned by Flipt: the Knights app's own access flag, so the links to it follow who the app
   // admits (testers before launch, everyone after).
   knightsApp: { availability: [], fliptKey: KNIGHTS_APP_FLIPT_FLAG },
+  // Quant Studio access. Moderators when Flipt has no answer.
+  quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
+  // Whether the Studio offers Share.
+  quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],
   bugsPage: ['public'],
@@ -1044,9 +1059,6 @@ const featureFlags = createFeatureFlags({
   // launch. Off ⇒ Ultra is not offered and a submitted 'ultra' falls back to the
   // default (see `image/krea3.graph.ts`).
   krea3Ultra: { availability: ['mod'], fliptKey: 'krea3-ultra' },
-  // Gates the Seed Audio ecosystem in the generator: off ⇒ it is hidden from the audio picker and a
-  // submitted `SeedAudio` is refused (see `getEcosystemStates`).
-  seedAudioGenerator: { availability: ['mod'], fliptKey: 'seed-audio-generator' },
   // Retool privileged endpoints — `granted` means the moderator must carry the
   // matching permission key in user.permissions. Endpoints lookup the key
   // directly from `RetoolAction.privileged`, so the permission name MUST stay

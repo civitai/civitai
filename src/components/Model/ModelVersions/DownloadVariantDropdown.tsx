@@ -9,11 +9,25 @@ import {
   useComputedColorScheme,
   useMantineTheme,
 } from '@mantine/core';
-import { Tooltip } from '~/components/MantineOverlays';
+import { Menu, Tooltip } from '~/components/MantineOverlays';
 import { useDisclosure } from '@mantine/hooks';
-import { IconCategory, IconCheck, IconChevronDown, IconDownload } from '@tabler/icons-react';
+import {
+  IconCategory,
+  IconCheck,
+  IconChevronDown,
+  IconDots,
+  IconDownload,
+  IconRefresh,
+  IconStack2,
+  IconTrash,
+} from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
+import { DaysFromNow } from '~/components/Dates/DaysFromNow';
 import { DownloadButton } from '~/components/Model/ModelVersions/DownloadButton';
+import { NextLink as Link } from '~/components/NextLink/NextLink';
+import type { CommunityQuant } from '~/components/QuantStudio/CommunityQuants';
+import { quantDownloadHref } from '~/components/QuantStudio/CommunityQuants';
+import { QuantizeEntryRow } from '~/components/QuantStudio/QuantizeEntryRow';
 import { VerifiedText } from '~/components/VerifiedText/VerifiedText';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
 import {
@@ -29,6 +43,7 @@ import {
   NOT_AVAILABLE_FOR_DOWNLOAD,
   NOT_COMMERCIALLY_AVAILABLE_LABEL,
 } from '~/server/common/constants';
+import { quantFormatLabel, quantStudioNewHref } from '~/shared/constants/quant-studio.constants';
 
 type FileType = ModelById['modelVersions'][number]['files'][number];
 
@@ -47,6 +62,12 @@ interface DownloadVariantDropdownProps {
   archived?: boolean;
   /** Base model is non-commercial and the viewer has no access: keep the lock, no purchase path. */
   notCommerciallyLocked?: boolean;
+  /** Adds the Quant Studio row to the picker (`useQuantizable`). */
+  canQuantize?: boolean;
+  /** Quants shared on this version (`useCommunityQuants`), listed as their own section. */
+  communityQuants?: CommunityQuant[];
+  /** The model's creator or a moderator: each quant row gets a Remove action. */
+  onRemoveQuant?: (quant: CommunityQuant) => void;
   onPurchase?: () => void;
   /**
    * Optional controlled selection. When `onSelectFileId` is provided the parent
@@ -69,6 +90,9 @@ export function DownloadVariantDropdown({
   isLoadingAccess,
   archived,
   notCommerciallyLocked,
+  canQuantize,
+  communityQuants = [],
+  onRemoveQuant,
   onPurchase,
   selectedFileId: controlledFileId,
   onSelectFileId,
@@ -106,9 +130,15 @@ export function DownloadVariantDropdown({
     else setInternalFileId(fileId);
   };
   const activeFile = resolveActiveFile(modelFiles, selectedFileId, { metadata: userPreferences });
+  const [selectedQuantId, setSelectedQuantId] = useState<number | null>(null);
+  const activeQuant = communityQuants.find(
+    (q) => q.id === selectedQuantId && q.status === 'available'
+  );
 
   // Calculate download URL
-  const downloadUrl = activeFile
+  const downloadUrl = activeQuant
+    ? quantDownloadHref(versionId, activeQuant.id)
+    : activeFile
     ? createModelFileDownloadUrl({
         versionId,
         fileId: activeFile.id,
@@ -119,6 +149,7 @@ export function DownloadVariantDropdown({
 
   const handleSelectFile = (file: FileType) => {
     setSelectedFileId(file.id);
+    setSelectedQuantId(null);
   };
 
   const handleDownloadClick = () => {
@@ -145,14 +176,15 @@ export function DownloadVariantDropdown({
     );
   }
 
-  // If only one file, show the file summary above a full-width download button
-  if (modelFiles.length === 1) {
+  // One file and no shared quants: the file summary above a full-width download button
+  if (modelFiles.length === 1 && communityQuants.length === 0) {
     const file = modelFiles[0];
     return (
       <Box>
         <Box p="sm">
           <FileSummaryRow file={file} />
         </Box>
+        {canQuantize && <QuantizeEntryRow versionId={versionId} />}
         <Box
           p="sm"
           style={{
@@ -220,7 +252,7 @@ export function DownloadVariantDropdown({
           {label}
         </Text>
         {sectionFiles.map((file) => {
-          const isSelected = file.id === activeFile?.id;
+          const isSelected = !activeQuant && file.id === activeFile?.id;
           const isBestMatch = file.id === bestMatchFile?.id;
           const label = getFileLabel(file);
           const description = getFileDescription(file);
@@ -339,6 +371,177 @@ export function DownloadVariantDropdown({
     );
   };
 
+  const renderQuantSection = () => {
+    if (communityQuants.length === 0) return null;
+    return (
+      <Box
+        style={
+          modelFiles.length > 0
+            ? {
+                borderTop: `1px solid ${
+                  colorScheme === 'dark' ? theme.colors.dark[5] : theme.colors.gray[2]
+                }`,
+              }
+            : undefined
+        }
+      >
+        <Tooltip label="Same download rules as the original. One shared copy per format.">
+          <Text
+            size="xs"
+            fw={600}
+            c="dimmed"
+            tt="uppercase"
+            px="sm"
+            pt="sm"
+            pb={4}
+            style={{ letterSpacing: 0.5 }}
+          >
+            Community quants
+          </Text>
+        </Tooltip>
+        {communityQuants.map((quant) => {
+          const available = quant.status === 'available';
+          const isSelected = quant.id === activeQuant?.id;
+          const label = quantFormatLabel(quant.format);
+          const select = () => available && setSelectedQuantId(quant.id);
+          return (
+            <Box
+              key={quant.id}
+              px={16}
+              py={8}
+              role="option"
+              tabIndex={available ? 0 : -1}
+              aria-selected={isSelected}
+              aria-disabled={!available}
+              aria-label={[label, 'community quant', available ? null : 'expired']
+                .filter(Boolean)
+                .join(', ')}
+              style={{
+                backgroundColor: isSelected ? 'rgba(34, 139, 230, 0.1)' : undefined,
+                borderBottom: `1px solid ${
+                  colorScheme === 'dark' ? theme.colors.dark[6] : theme.colors.gray[1]
+                }`,
+                cursor: available ? 'pointer' : undefined,
+              }}
+              onClick={select}
+              onKeyDown={(e: React.KeyboardEvent) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  select();
+                }
+              }}
+              className={available ? 'hover:bg-gray-1 dark:hover:bg-dark-6/30' : undefined}
+            >
+              <Group justify="space-between" wrap="nowrap">
+                <Group gap={8} wrap="nowrap">
+                  <Box w={16} miw={16} style={{ flexShrink: 0 }}>
+                    {isSelected && <IconCheck size={16} color={theme.colors.green[5]} />}
+                  </Box>
+                  <Box>
+                    <Group gap={8}>
+                      <Text size="sm" c={available ? undefined : 'dimmed'}>
+                        {label}
+                      </Text>
+                      {!available && (
+                        <Badge size="xs" color="yellow" variant="light">
+                          Expired
+                        </Badge>
+                      )}
+                    </Group>
+                    <Text size="xs" c="dimmed">
+                      by{' '}
+                      <Link
+                        href={`/user/${quant.user.username}`}
+                        className="hover:underline"
+                        onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                      >
+                        @{quant.user.username}
+                      </Link>{' '}
+                      · <DaysFromNow date={quant.createdAt} />
+                    </Text>
+                  </Box>
+                </Group>
+                <Group gap="xs" wrap="nowrap">
+                  {available ? (
+                    <>
+                      {quant.sizeKB > 0 && (
+                        <Text size="xs" c="dimmed">
+                          {formatKBytes(quant.sizeKB)}
+                        </Text>
+                      )}
+                      <ActionIcon
+                        component="a"
+                        href={
+                          archived || isLoadingAccess || !canDownload
+                            ? undefined
+                            : quantDownloadHref(versionId, quant.id)
+                        }
+                        onClick={handleVariantDownload}
+                        aria-label={`Download ${label}`}
+                        variant="light"
+                        color="gray"
+                        size={32}
+                        radius="md"
+                        disabled={archived || isLoadingAccess || notCommerciallyLocked}
+                      >
+                        <IconDownload size={16} />
+                      </ActionIcon>
+                    </>
+                  ) : (
+                    <Tooltip
+                      label={`Brings it back for everyone, credited to @${quant.user.username}. You pay for the re-run.`}
+                      multiline
+                      w={220}
+                      events={{ hover: true, focus: true, touch: true }}
+                    >
+                      <Text
+                        component={Link}
+                        href={quantStudioNewHref(versionId, quant.format)}
+                        size="xs"
+                        c="yellow"
+                        className="flex items-center gap-1 hover:underline"
+                        onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                      >
+                        <IconRefresh size={14} />
+                        Re-create
+                      </Text>
+                    </Tooltip>
+                  )}
+                  {onRemoveQuant && (
+                    <Menu position="bottom-end" withinPortal>
+                      <Menu.Target>
+                        <ActionIcon
+                          variant="subtle"
+                          color="gray"
+                          aria-label={`More actions for ${label}`}
+                          onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                        >
+                          <IconDots size={16} />
+                        </ActionIcon>
+                      </Menu.Target>
+                      <Menu.Dropdown>
+                        <Menu.Item
+                          color="red"
+                          leftSection={<IconTrash size={14} />}
+                          onClick={(e: React.MouseEvent) => {
+                            e.stopPropagation();
+                            onRemoveQuant(quant);
+                          }}
+                        >
+                          Remove from this page
+                        </Menu.Item>
+                      </Menu.Dropdown>
+                    </Menu>
+                  )}
+                </Group>
+              </Group>
+            </Box>
+          );
+        })}
+      </Box>
+    );
+  };
+
   // Multiple files - ComponentGroup-style dropdown
   return (
     <Box>
@@ -350,8 +553,10 @@ export function DownloadVariantDropdown({
         aria-expanded={opened}
         aria-haspopup="listbox"
         aria-label={`Select download variant. Currently selected: ${
-          [getFileLabel(activeFile), activeFile.metadata?.format].filter(Boolean).join(' ') ||
-          activeFile.name
+          activeQuant
+            ? `${quantFormatLabel(activeQuant.format)} community quant`
+            : [getFileLabel(activeFile), activeFile.metadata?.format].filter(Boolean).join(' ') ||
+              activeFile.name
         }`}
         style={{ cursor: 'pointer' }}
         onClick={toggle}
@@ -364,7 +569,11 @@ export function DownloadVariantDropdown({
         className="hover:bg-gray-1 dark:hover:bg-dark-6/50"
       >
         <Group justify="space-between" wrap="nowrap">
-          <FileSummaryRow file={activeFile} isBestMatch={activeFile.id === bestMatchFile?.id} />
+          {activeQuant ? (
+            <QuantSummaryRow quant={activeQuant} />
+          ) : (
+            <FileSummaryRow file={activeFile} isBestMatch={activeFile.id === bestMatchFile?.id} />
+          )}
           <IconChevronDown
             size={16}
             style={{
@@ -401,6 +610,8 @@ export function DownloadVariantDropdown({
             'Other Formats',
             groupedFiles.safeTensorVariants.length > 0 || groupedFiles.ggufVariants.length > 0
           )}
+          {renderQuantSection()}
+          {canQuantize && <QuantizeEntryRow versionId={versionId} />}
         </Box>
       </Collapse>
 
@@ -472,6 +683,31 @@ function FileSummaryRow({ file, isBestMatch = false }: { file: FileType; isBestM
           {detailText}
         </Text>
         <VerifiedText file={file} />
+      </Box>
+    </Group>
+  );
+}
+
+function QuantSummaryRow({ quant }: { quant: CommunityQuant }) {
+  return (
+    <Group gap="sm" wrap="nowrap">
+      <ThemeIcon size={36} radius="md" color="violet" variant="light">
+        <IconStack2 size={20} />
+      </ThemeIcon>
+      <Box>
+        <Group gap={8}>
+          <Text size="sm" fw={500}>
+            {quantFormatLabel(quant.format)}
+          </Text>
+          <Badge size="xs" color="violet" variant="light">
+            Community
+          </Badge>
+        </Group>
+        <Text size="xs" c="dimmed">
+          {['Quant Studio', quant.sizeKB > 0 ? formatKBytes(quant.sizeKB) : null]
+            .filter(Boolean)
+            .join(' • ')}
+        </Text>
       </Box>
     </Group>
   );

@@ -57,6 +57,7 @@ export const modelsFilterableAttributes = [
   'versions.turbo',
   'versions.samplingMode',
   'versions.id',
+  'versions.price',
   'versions.pricing',
   'cannotPromote',
   'poi',

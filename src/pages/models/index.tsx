@@ -21,10 +21,14 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ModelFeedFilters } from '~/components/Filters/FeedFilters/ModelFeedFilters';
 import { SubNav2 } from '~/components/AppLayout/SubNav';
 import { FeedControlsAnchor } from '~/components/Landing/FeedControlsDock';
+import {
+  PreferredBaseModelsNotice,
+  usePreferredBaseModels,
+} from '~/components/PreferredBaseModels/PreferredBaseModels';
 
 function ModelsPage() {
   const { set, view: queryView, ...queryParams } = useModelQueryParams();
-  const { feedOverrides } = useModelBrowseFilters();
+  const { feedOverrides, filters: browseFilters } = useModelBrowseFilters();
   const { username, query } = queryParams;
   const features = useFeatureFlags();
   // The keyword search ignores the period; the semantic search filters by it.
@@ -32,6 +36,14 @@ function ModelsPage() {
   const queryFilters = { ...queryParams, ...feedOverrides };
 
   if (periodMode) queryFilters.periodMode = periodMode;
+
+  const preferred = usePreferredBaseModels();
+  const { favorites, archived, collectionId } = queryParams;
+  const preferredApplies =
+    !!preferred &&
+    !browseFilters.baseModels?.length &&
+    !(username || browseFilters.hidden || favorites || archived || collectionId);
+  if (preferredApplies) queryFilters.baseModels = preferred.baseModels;
 
   useModelBrowseUrlSync();
 
@@ -67,6 +79,9 @@ function ModelsPage() {
           )}
           <div className="flex flex-col gap-2">
             <CategoryTags />
+            {preferredApplies && (
+              <PreferredBaseModelsNotice labels={preferred.labels} noun="models" />
+            )}
             <ModelsInfinite
               filters={queryFilters}
               showEof

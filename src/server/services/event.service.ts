@@ -705,7 +705,7 @@ export async function getPlaceableEventContent({
   }
 }
 
-// One page of the caller's own content of one type that a hat of this event can go on.
+// One page of the caller's own content of one type that a hat of this event, or a frame, can go on.
 export async function getPlaceableEventContentPage({
   event,
   entityType,
@@ -714,8 +714,8 @@ export async function getPlaceableEventContentPage({
   asOwner = false,
 }: PlaceableContentPageInput & { user: PlaceableUser } & CoverViews) {
   try {
-    await eventEngine.assertReadable(event, user);
-    const types = getEventDecorationDefinition(event)?.entityTypes ?? [];
+    if (event) await eventEngine.assertReadable(event, user);
+    const types = event ? getEventDecorationDefinition(event)?.entityTypes ?? [] : PLACEABLE_TYPES;
     if (!types.includes(entityType) || !PLACEABLE_TYPES.includes(entityType))
       return { items: [], nextCursor: null };
     const { entities, nextCursor } = await placeableIds(

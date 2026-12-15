@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  controlPositions,
   controlState,
   findLinkedGroups,
   type FlowEdge,
@@ -166,5 +167,53 @@ describe('threshold boundaries', () => {
     expect(findLinkedGroups(flowsAt(total * T.share, total), pair(2), T).groups).toHaveLength(1);
     expect(findLinkedGroups(flowsAt(total * T.share - 1, total), pair(2), T).groups).toEqual([]);
     expect(findLinkedGroups(flowsAt(total - 1, total - 1), pair(2), T).groups).toEqual([]);
+  });
+});
+
+describe('controlPositions', () => {
+  const verdicts = (
+    flows: ReturnType<typeof controlShape>['flows'],
+    signIns: SignIn[],
+    ids: number[],
+    t = T
+  ) => controlPositions(flows, findLinkedGroups(flows, signIns, t), ids).map((p) => p.verdict);
+
+  it('marks every position grouped when the control holds', () => {
+    const { flows, signIns } = controlShape();
+    expect(verdicts(flows, signIns, [A, B, C, D])).toEqual(Array(4).fill('grouped'));
+  });
+
+  it('numbers positions from 1 in the configured order', () => {
+    const { flows, signIns } = controlShape();
+    const positions = controlPositions(flows, findLinkedGroups(flows, signIns, T), [D, 9001]);
+    expect(positions).toEqual([
+      { position: 1, verdict: 'grouped' },
+      { position: 2, verdict: 'no-flow' },
+    ]);
+  });
+
+  it('says when an account has flow but too few shared IPs to link', () => {
+    const { flows, signIns } = controlShape();
+    expect(verdicts(flows, signIns, [A, NEAR_MISS])).toEqual(['grouped', 'no-shared-ips']);
+  });
+
+  it('says when the control is linked but its flow no longer triggers', () => {
+    const { signIns } = controlShape();
+    const small = {
+      stickers: [],
+      buzz: [buzz(A, C, 300, 520), buzz(A, B, 200, 520), buzz(B, D, 400, 410)],
+    };
+    expect(verdicts(small, signIns, [A, B, C, D])).toEqual(Array(4).fill('group-not-triggered'));
+  });
+
+  it('names the positions in a second group, keeping the first position grouped on a tie', () => {
+    const { flows, signIns } = controlShape();
+    const noBridge = { ...flows, buzz: flows.buzz.filter((e) => !(e.from === A && e.to === B)) };
+    expect(verdicts(noBridge, signIns, [A, B, C, D], { ...T, share: 0.6 })).toEqual([
+      'grouped',
+      'other-group',
+      'grouped',
+      'other-group',
+    ]);
   });
 });

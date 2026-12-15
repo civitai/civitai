@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/placement"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -48,6 +50,18 @@ type visFixture struct {
 		Hosts map[string]struct {
 			Packed string `json:"packed"`
 		} `json:"hosts"`
+		// HiddenPrefs is the viewer's hash and the lists it misses that Node fills (the blocked-by list).
+		HiddenPrefs struct {
+			Key    string            `json:"key"`
+			Fields map[string]string `json:"fields"`
+			Fills  []struct {
+				Field string           `json:"field"`
+				DB    string           `json:"db"`
+				SQL   string           `json:"sql"`
+				Args  []any            `json:"args"`
+				Rows  []map[string]any `json:"rows"`
+			} `json:"fills"`
+		} `json:"hiddenPrefs"`
 	} `json:"redis"`
 	Expect struct {
 		Level         int            `json:"level"`
@@ -173,6 +187,11 @@ func serveVisibilityGolden(t *testing.T, ownerView bool) {
 					t.Errorf("statement %s sent %d times, want %d", st.Name, used[st.Name], want)
 				}
 			}
+			for _, f := range fx.Redis.HiddenPrefs.Fills {
+				if used["fill:"+f.Field] != 1 {
+					t.Errorf("%s filled %d times, want once", f.Field, used["fill:"+f.Field])
+				}
+			}
 		})
 	}
 	if ownerView && refused < 4 {
@@ -249,6 +268,47 @@ func visibilityFixtureDeps(t *testing.T, fx visFixture, tierKey string) (*Deps, 
 	}
 	d := &Deps{Replica: on("replica"), Primary: on("primary"), Hosts: &hydrate.PackedReader{Redis: rdb},
 		BlockedBy: fixtureBlockedBy{fx.BlockedBy}, TierKey: tierKey}
+	if hp := fx.Redis.HiddenPrefs; len(hp.Fills) > 0 {
+		// The list the hash misses, filled (FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS) from the
+		// fixture's hash and Node's rows, on Node's pool, by Node's statement (its engagement type, bound
+		// there, inlined here). The write-back and its bytes are internal/server's
+		// TestRemixVisibilityGolden; the hand-back without the fill is TestRemixVisibilityGoldenPrefsMissHandsBack.
+		fields := map[string]string{}
+		for f, v := range hp.Fields {
+			raw, err := base64.StdEncoding.DecodeString(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields[f] = string(raw)
+		}
+		if len(fields) > 0 {
+			rdb.SetHash(hp.Key, fields)
+		}
+		fill := func(pool string) *testkit.DB {
+			return &testkit.DB{Routes: []testkit.Route{{SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				for _, f := range hp.Fills {
+					typ, _ := f.Args[1].(string)
+					if NormalizeSQL(strings.ReplaceAll(f.SQL, "$2", "'"+typ+"'")) != NormalizeSQL(sql) {
+						continue
+					}
+					if f.DB != pool || len(args) != 1 || !reflect.DeepEqual(asJSON(t, args[0]), asJSON(t, f.Args[0])) {
+						t.Errorf("%s filled on %s with %v, Node's on %s with %v", f.Field, pool, args, f.DB, f.Args)
+					}
+					used["fill:"+f.Field]++
+					rows := testkit.NewRows([]string{"id", "username"})
+					for _, r := range f.Rows {
+						rows.Data = append(rows.Data, []any{r["id"], r["username"]})
+					}
+					return rows, nil
+				}
+				t.Errorf("a %s statement that is no fill Node sends:\n%s", pool, sql)
+				return nil, errors.New("unexpected fill")
+			}}}}
+		}
+		d.BlockedByFill = &hiddenprefs.Deps{Cache: rdb, FillMisses: true, Replica: fill("read"), Primary: fill("write")}
+	}
 	return d, used, VisibilityRequest{Input: in, Level: fx.Expect.Level, ViewerID: viewer, Cap: fx.Expect.Cap}
 }
 

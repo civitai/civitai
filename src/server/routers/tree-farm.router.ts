@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { dbRead } from '~/server/db/client';
 import {
   getFreshTreesCollectionId,
   getShippedTreeNumbers,
@@ -9,11 +10,17 @@ import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service
 import { getMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
 import {
   assertCanTurnOnAutoHang,
+  getMyCivchanHangsToday,
   getMyTreeFarmWithAutoHang,
   setAutoHang,
   setOrnamentAutoHang,
 } from '~/server/events/tree-farm/auto-hang.service';
-import { joinPrivateTree, plantPrivateTree } from '~/server/events/tree-farm/private-tree.service';
+import {
+  getPrivateTreePrice,
+  getPrivateFarmFull,
+  joinPrivateTree,
+  plantPrivateTree,
+} from '~/server/events/tree-farm/private-tree.service';
 import { getMyPrivateTrees, getPrivateTree } from '~/server/events/tree-farm/private-tree.read';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { getTreeCards } from '~/server/events/tree-farm/tree-card';
@@ -138,6 +145,7 @@ export const treeFarmRouter = router({
         accountType: z
           .enum(PRIVATE_TREE_ACCOUNT_TYPES as [BuzzSpendType, ...BuzzSpendType[]])
           .optional(),
+        expectedPrice: z.number().int().min(0).optional(),
       })
     )
     .use(rateLimit(usageLimits('events.settings')))
@@ -148,6 +156,7 @@ export const treeFarmRouter = router({
         isModerator: ctx.user.isModerator,
         attemptId: input.attemptId,
         accountType: input.accountType,
+        expectedPrice: input.expectedPrice,
       });
     }),
   joinPrivate: protectedProcedure
@@ -161,6 +170,23 @@ export const treeFarmRouter = router({
         isModerator: ctx.user.isModerator,
         code: input.code,
       });
+    }),
+  /**
+   * What this viewer's next private tree costs (0 for their first, PRIVATE_TREE_PRICE after), and
+   * whether the farm has planted all it can today.
+   */
+  getPrivatePlantPrice: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserRead })
+    .use(rateLimit(usageLimits('events.tree-farm-reads')))
+    .query(async ({ ctx }) => {
+      if (!ctx.features.treeFarm2026Private) throw throwAuthorizationError('Not available yet');
+      // Replica and memo: plantPrivate refuses a stale price (expectedPrice) and re-checks a farm
+      // shown open; a farm shown full after a raised cap opens on the dialog's next poll.
+      const [price, farmFull] = await Promise.all([
+        getPrivateTreePrice(ctx.user.id, dbRead),
+        getPrivateFarmFull(),
+      ]);
+      return { price, farmFull };
     }),
   getMyPrivate: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
@@ -208,6 +234,13 @@ export const treeFarmRouter = router({
     .query(async ({ ctx }) => {
       await assertTreeFarmReadable(ctx);
       return getMyTreeFarmWithAutoHang(ctx.user.id, !!ctx.features.treeFarm2026AutoHang);
+    }),
+  getMyCivchanHangs: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .use(rateLimit(usageLimits('events.tree-farm-reads')))
+    .query(async ({ ctx }) => {
+      await assertTreeFarmReadable(ctx);
+      return getMyCivchanHangsToday(ctx.user.id);
     }),
   // getMine's readyToday alone, cached: the site-wide event strip reads it on every page.
   getReadyCount: protectedProcedure

@@ -60,6 +60,9 @@ describe('RESOLUTION_REASONS', () => {
       'heldDetection/Dismissed': ['not-a-minor', 'not-a-real-person', 'terms-misread', 'other'],
       'flagReview/Kept': ['detection-correct', 'other'],
       'flagReview/Lifted': ['not-a-minor', 'not-a-real-person', 'terms-misread', 'other'],
+      'takedown/near_copy': ['copies-specific-work', 'other'],
+      'takedown/style_only': ['style-only', 'same-character-not-copy', 'other'],
+      'takedown/unsure': ['needs-legal', 'other'],
     });
   });
 

@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
   isLinkedAndFresh: vi.fn(),
+  wasSignedOutSince: vi.fn(),
   touchAccount: vi.fn(),
   rollDeviceCookie: vi.fn(),
   getOrProduceSessionUser: vi.fn(),
@@ -13,6 +14,7 @@ const h = vi.hoisted(() => ({
   invalidateImpersonationsBy: vi.fn(async (_moderatorId: number) => undefined),
   trackImpersonation: vi.fn(),
   logToAxiom: vi.fn(),
+  deleteCookie: vi.fn(),
 }));
 
 vi.mock('$lib/server/auth/registry', () => ({
@@ -23,6 +25,8 @@ vi.mock('$lib/server/axiom', () => ({ logToAxiom: h.logToAxiom }));
 
 vi.mock('$lib/server/auth/device', () => ({
   isLinkedAndFresh: h.isLinkedAndFresh,
+  linkedAt: async (d: string, id: number) => ((await h.isLinkedAndFresh(d, id)) ? LINKED_AT : null),
+  wasSignedOutSince: h.wasSignedOutSince,
   canSwitch: async (d: string, p: number, t: number) =>
     (await h.isLinkedAndFresh(d, p)) && (await h.isLinkedAndFresh(d, t)),
   touchAccount: h.touchAccount,
@@ -39,6 +43,7 @@ vi.mock('$lib/server/auth/session', () => ({
 import { POST } from '../+server';
 
 const DEVICE = 'device-xyz';
+const LINKED_AT = 1_700_000_000_000;
 const ACTIVE = 100;
 const TARGET = 200;
 const ACTIVE_SESSION = { sub: String(ACTIVE), jti: 'j', sid: 'family-a' };
@@ -53,7 +58,7 @@ function makeEvent(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ userId: TARGET }),
     }),
-    cookies: {},
+    cookies: { delete: h.deleteCookie },
     locals: { user, deviceId: DEVICE, session: ACTIVE_SESSION, impersonatedBy },
   } as never;
 }
@@ -74,6 +79,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.getOrProduceSessionUser.mockResolvedValue({ id: TARGET });
   h.mintUserSession.mockResolvedValue('new-token');
+  h.wasSignedOutSince.mockResolvedValue(false);
 });
 
 describe('POST /api/auth/switch — device membership', () => {
@@ -92,6 +98,14 @@ describe('POST /api/auth/switch — device membership', () => {
     );
   });
 
+  it('drops an unspent sign-in hand-off, so it cannot outlive the switch; an account pick stays', async () => {
+    linked(ACTIVE, TARGET);
+    await POST(makeEvent());
+    const deleted = h.deleteCookie.mock.calls.map(([name]) => String(name));
+    expect(deleted.some((name) => name.endsWith('civ-pending'))).toBe(true);
+    expect(deleted.some((name) => name.endsWith('civ-pick'))).toBe(false);
+  });
+
   it('403s when the target is linked but the active account is not', async () => {
     linked(TARGET);
 
@@ -102,6 +116,16 @@ describe('POST /api/auth/switch — device membership', () => {
 
   it('403s when the target is not linked', async () => {
     linked(ACTIVE);
+
+    expect(await statusOf(makeEvent())).toBe(403);
+    expect(h.mintUserSession).not.toHaveBeenCalled();
+  });
+
+  it('403s when the target was signed out everywhere after this browser last used it', async () => {
+    linked(ACTIVE, TARGET);
+    h.wasSignedOutSince.mockImplementation(
+      async (id: number, since: number) => id === TARGET && since === LINKED_AT
+    );
 
     expect(await statusOf(makeEvent())).toBe(403);
     expect(h.mintUserSession).not.toHaveBeenCalled();

@@ -6,6 +6,7 @@ import {
   ModelFileFetchError,
   storesTensorSummary,
   summaryFormat,
+  summaryPrecision,
   type ModelTensorInfo,
 } from '~/utils/model-tensor-metadata';
 
@@ -128,5 +129,29 @@ describe('storesTensorSummary with summaryFormat', () => {
   ] as const)('%s: %s', (_case, modelType, fileType, name, fileFormat, expected) => {
     const format = summaryFormat({ modelType, name, metadata: { format: fileFormat } });
     expect(storesTensorSummary({ modelType, fileType, format })).toBe(expected);
+  });
+});
+
+describe('summaryPrecision', () => {
+  // DreamShaper 8's stored summary, served without a precision field.
+  const stored = {
+    format: 'SafeTensor' as const,
+    dtypeCounts: [
+      { dtype: 'F16', count: 1130, bytes: 2_132_470_614 },
+      { dtype: 'I64', count: 1, bytes: 616 },
+    ],
+  };
+
+  it('reads fp16 from the dtypes of a summary stored without precision', () => {
+    expect(summaryPrecision(stored)).toBe('fp16');
+  });
+
+  it('keeps a stored precision, null included', () => {
+    expect(summaryPrecision({ ...stored, precision: 'bf16' })).toBe('bf16');
+    expect(summaryPrecision({ ...stored, precision: null })).toBeNull();
+  });
+
+  it('names no precision for a GGUF summary', () => {
+    expect(summaryPrecision({ ...stored, format: 'GGUF' as const })).toBeNull();
   });
 });

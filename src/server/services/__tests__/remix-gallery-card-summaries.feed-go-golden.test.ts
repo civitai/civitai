@@ -2,7 +2,9 @@ import { readdirSync, readFileSync } from 'fs';
 import path from 'path';
 import * as devalue from 'devalue';
 import superjson from 'superjson';
+import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 /**
@@ -17,10 +19,23 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
  * rows, after its text and arguments are checked), and the cache cluster (the shared mock): the hosts
  * cache's entries are the fixture's (a host with none is a miss, which runs the real lookup statement),
  * and the viewer's hidden-preferences hash fields are the fixture's lists. The hosts cache and the
- * hidden-preferences reads are the real code.
+ * hidden-preferences reads are the real code. A list the fixture's hash does not hold (`null`) is
+ * filled by its real createUserCache callback: the database's rows are the fixture's `fills` (Prisma,
+ * after the statement's text, arguments and pool are checked), and the field it writes back (packed
+ * hSet) must be the fixture's `written` value, which feed-go's write-back is held to byte for byte.
  */
 
 type Statement = { name: string; sql: string; args: unknown[]; rows: Record<string, unknown>[] };
+/** A missing hidden-preferences list: its callback's statement, its pool, its rows, what it writes. */
+type Fill = {
+  list: 'hidden' | 'blockedBy' | 'blocked';
+  field: string;
+  db: 'read' | 'write';
+  sql: string;
+  args: unknown[];
+  rows: Record<string, unknown>[];
+  written: { value: unknown };
+};
 type Fixture = {
   name: string;
   request: { host: string; input: string; viewerId: number | null };
@@ -29,7 +44,8 @@ type Fixture = {
     hosts: Record<string, { value: { hostId: number; notFound?: boolean } }>;
     hiddenPrefs: {
       key: string;
-      lists: { hidden: number[]; blockedBy: number[]; blocked: number[] };
+      lists: { hidden: number[] | null; blockedBy: number[] | null; blocked: number[] | null };
+      fills: Fill[];
     } | null;
   };
   expect: { level: number; statements: Statement[]; superjsonBody: string; devalueBody: string };
@@ -52,6 +68,8 @@ const state = vi.hoisted(() => ({
   fixture: null as unknown as Fixture,
   used: {} as Record<string, number>,
   failures: [] as string[],
+  fills: {} as Record<string, number>,
+  writes: [] as { key: string; field: string; value: unknown }[],
 }));
 
 const kysely = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
@@ -70,9 +88,34 @@ const HIDDEN_FIELDS: Record<string, 'hidden' | 'blockedBy' | 'blocked'> = {
   'blocked-users-2': 'blocked',
 };
 
+/** A Prisma `$queryRaw` tagged template on `db`: one of the fixture's fills, flattened as Prisma does. */
+const fillAnswer =
+  (db: Fill['db']) =>
+  async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const statement = Prisma.sql(strings, ...values);
+    const fill = state.fixture.redis.hiddenPrefs?.fills.find(
+      (f) =>
+        normalize(f.sql) === normalize(statement.text) &&
+        JSON.stringify(f.args) === JSON.stringify(statement.values)
+    );
+    if (!fill) {
+      state.failures.push(
+        `a fill the fixture does not hold (${db}):\n${statement.text}\n${JSON.stringify(
+          statement.values
+        )}`
+      );
+      return [];
+    }
+    if (fill.db !== db) state.failures.push(`${fill.field} filled from ${db}, fixture ${fill.db}`);
+    state.fills[fill.field] = (state.fills[fill.field] ?? 0) + 1;
+    return fill.rows;
+  };
+
 beforeEach(() => {
   state.used = {};
   state.failures = [];
+  state.fills = {};
+  state.writes = [];
   // The hosts cache's createCachedObject reads its entries with one packed MGET.
   redisMock.redis.packed.mGet.mockImplementation(async (keys: string[]) =>
     keys.map((key) => {
@@ -85,8 +128,17 @@ beforeEach(() => {
     const prefs = state.fixture.redis.hiddenPrefs;
     const list = HIDDEN_FIELDS[field];
     if (!prefs || !list || hashKey !== prefs.key) return null;
-    return prefs.lists[list].map((id) => ({ id, username: `user${id}` }));
+    return prefs.lists[list]?.map((id) => ({ id, username: `user${id}` })) ?? null;
   });
+  // A fill's write-back (createUserCache's get).
+  redisMock.redis.packed.hSet.mockImplementation(
+    async (key: string, field: string, value: unknown) => {
+      state.writes.push({ key, field, value });
+      return 1;
+    }
+  );
+  dbMock.dbRead.$queryRaw.mockImplementation(fillAnswer('read'));
+  dbMock.dbWrite.$queryRaw.mockImplementation(fillAnswer('write'));
   kysely.read
     .mockReset()
     .mockImplementation(async (strings: readonly string[], ...values: unknown[]) => {
@@ -109,8 +161,10 @@ beforeEach(() => {
 });
 
 describe('feed-go remix-gallery golden: the service over each fixture', () => {
-  it('finds the fixtures', () => {
-    expect(fixtures.length).toBeGreaterThanOrEqual(4);
+  it('finds the fixtures, a missing list of each kind among them', () => {
+    expect(fixtures.length).toBeGreaterThanOrEqual(7);
+    const filled = fixtures.flatMap((f) => f.redis.hiddenPrefs?.fills.map((x) => x.list) ?? []);
+    expect(new Set(filled)).toEqual(new Set(['hidden', 'blockedBy', 'blocked']));
   });
 
   for (const fixture of fixtures) {
@@ -127,6 +181,21 @@ describe('feed-go remix-gallery golden: the service over each fixture', () => {
             : undefined,
       });
       expect(state.failures).toEqual([]);
+      const fills = fixture.redis.hiddenPrefs?.fills ?? [];
+      // Each missing list read once, and written back as the fixture holds it; nothing else written.
+      expect(state.fills).toEqual(Object.fromEntries(fills.map((f) => [f.field, 1])));
+      const byField = (a: { field: string }, b: { field: string }) =>
+        a.field.localeCompare(b.field);
+      const prefsWrites = state.writes.filter((w) => w.key.endsWith(':hidden-prefs'));
+      expect(JSON.parse(JSON.stringify(prefsWrites.sort(byField)))).toEqual(
+        fills
+          .map((f) => ({
+            key: fixture.redis.hiddenPrefs?.key,
+            field: f.field,
+            value: f.written.value,
+          }))
+          .sort(byField)
+      );
       expect(state.used).toEqual(
         Object.fromEntries(fixture.expect.statements.map((s) => [s.name, 1]))
       );

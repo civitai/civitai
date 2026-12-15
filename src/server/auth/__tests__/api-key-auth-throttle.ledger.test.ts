@@ -88,8 +88,10 @@ function callers(pattern: RegExp): Record<string, number> {
 // Every caller of the lookup underneath. Only the throttle may call it with a request in hand.
 const LOOKUP_CALLERS: Record<string, { count: number; why: string }> = {
   'src/server/auth/api-key-auth-throttle.ts': {
-    count: 3,
-    why: 'authenticateRequestBearer: the throttled lookup itself',
+    count: 4,
+    why:
+      'authenticateRequestBearer: the throttled lookup itself, and an authenticated feed-go parity ' +
+      "replay's lookup with no lastUsedAt write (feed-go-parity-replay-auth.ts)",
   },
   'src/server/registry-adapter/auth.live.ts': {
     count: 1,

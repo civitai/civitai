@@ -120,11 +120,12 @@ func publicRoutes(s *Server) []publicRoute {
 }
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
-// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search and
-// GET /api/v1/models/[id]), the Go-first
+// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search, GET /api/v1/models/[id]
+// and GET /api/v1/images), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
-// (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator` and
-// `/internal/serve/hiddenPreferences.getHidden`, ssr_serve.go), the heap-threshold dump's
+// (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator`,
+// `/internal/serve/hiddenPreferences.getHidden` and `/internal/serve/image.getGenerationData`,
+// ssr_serve.go), the heap-threshold dump's
 // `/debug/heapdump/latest[/goroutine]` when Server.HeapDump is set (FEED_GO_HEAP_DUMP), and — only when
 // withPprof (FEED_GO_PPROF) — the net/http/pprof handlers under /debug/pprof/, so a CPU profile can be
 // pulled through a port-forward (`/debug/pprof/profile?seconds=30`).
@@ -148,7 +149,9 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	}
 	// No shadow endpoint for image.getImagesAsPostsInfinite (Procedure): the Node app's implementation
 	// is deleted, so it has no answer to post here.
-	mux.HandleFunc("/internal/shadow"+V1ImagesPath, s.ShadowV1Handler)
+	// No shadow endpoint for GET /api/v1/images (V1ImagesPath) either: the Node app's implementation is
+	// deleted, so it has no answer to post here. ShadowV1Handler stays: the golden and port tests drive
+	// it with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow"+V1ModelsPath, s.ShadowV1ModelsHandler)
 	// No shadow endpoint for GET /api/v1/models/[id] (V1ModelsPath + "/id"): the Node app's
 	// implementation of it is deleted, so it has no answer to post here. ShadowV1ModelsIDHandler stays:
@@ -169,6 +172,8 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc(SSRServePathPrefix+ProcedureUserCreator, s.SSRServeUserCreatorHandler)
 	// hiddenPreferences.getHidden's: behind FEED_GO_HIDDEN_PREFS_SERVE_SSR as well as the app's flag.
 	mux.HandleFunc(SSRServePathPrefix+ProcedureHiddenPrefs, s.SSRServeHiddenPrefsHandler)
+	// image.getGenerationData's: behind FEED_GO_GENERATION_DATA_SERVE_SSR as well as the app's flag.
+	mux.HandleFunc(SSRServePathPrefix+ProcedureGenerationData, s.SSRServeGenerationDataHandler)
 	return withPprofRoutes(mux, withPprof)
 }
 
@@ -213,7 +218,10 @@ func TRPCEntryLabels(r *http.Request) (entry, session string) {
 }
 
 // countTRPCEntry counts r on Metrics.TRPCEntry, then runs h.
+//
+// Every public tRPC route is also under the caller rate limit (withCallerLimit), inside the count.
 func (s *Server) countTRPCEntry(endpoint string, h http.Handler) http.Handler {
+	h = s.withCallerLimit(endpoint, h)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.Metrics != nil && s.Metrics.TRPCEntry != nil {
 			entry, session := TRPCEntryLabels(r)

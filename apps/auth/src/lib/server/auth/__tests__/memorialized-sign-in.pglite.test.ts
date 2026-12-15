@@ -54,6 +54,8 @@ vi.mock('$lib/server/auth/device', () => ({
   linkAccount: vi.fn(async () => 'none'),
   rotateDeviceId: vi.fn(),
   canSwitch: h.canSwitch,
+  linkedAt: async () => Date.now(),
+  wasSignedOutSince: async () => false,
   touchAccount: vi.fn(async () => undefined),
   rollDeviceCookie: vi.fn(),
 }));

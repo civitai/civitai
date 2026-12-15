@@ -78,6 +78,7 @@ vi.mock('$lib/server/flipt', () => ({
   isGlobalFlagOn: async (flag: string) =>
     (flag === 'oauth-offline-grant' && flags.offlineGrant) ||
     (flag === 'oauth-default-cap' && flags.defaultCap),
+  isUserFlagOn: async () => false,
 }));
 
 import { load } from '../+page.server';

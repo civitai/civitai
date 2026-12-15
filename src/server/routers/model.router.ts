@@ -51,6 +51,7 @@ import { dbRead } from '~/server/db/client';
 import {
   cacheIt,
   edgeCacheIt,
+  edgeCacheSignedOutOnly,
   rateLimit,
   resolveHiddenPreferenceExclusions,
 } from '~/server/middleware.trpc';
@@ -253,13 +254,6 @@ const skipEdgeCache = middleware(async ({ input, ctx, next }) => {
   });
 });
 
-// Edge-caches signed-out callers only. Mutates the root `ctx.cache` in place, upstream of
-// `edgeCacheIt`, so the TTL `edgeCacheIt` writes reaches the header (unlike `skipEdgeCache`'s copy).
-const edgeCacheSignedOutOnly = middleware(async ({ ctx, next }) => {
-  if (ctx.cache) Object.assign(ctx.cache, { skip: !!ctx.user });
-  return next();
-});
-
 // Add and remove share one quota: each busts the gallery cache of every model the creator owns.
 const creatorGalleryHiddenUsersRateLimit = rateLimit(usageLimits('models.gallery-hidden-users'));
 
@@ -377,7 +371,7 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(recentModelsShelfSchema)
     .query(getRecentShelfHandler),
-  getAllPagedSimple: publicProcedure
+  getAllPagedSimple: moderatorProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getAllModelsSchema.extend({ cursor: z.never().optional() }))
     .use(
@@ -549,7 +543,7 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(setModelsCategorySchema)
     .mutation(({ input, ctx }) => setModelsCategory({ ...input, userId: ctx.user?.id })),
-  findResourcesToAssociate: protectedProcedure
+  findResourcesToAssociate: moderatorProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(findResourcesToAssociateSchema)
     .query(findResourcesToAssociateHandler),

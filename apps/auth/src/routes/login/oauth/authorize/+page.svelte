@@ -143,6 +143,7 @@
           <input type="hidden" {name} {value} />
         {/each}
         <input type="hidden" name="approved" value="true" />
+        <input type="hidden" name="account" value={data.account} />
 
         {#if data.offline}
           <div class="offline">

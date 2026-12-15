@@ -42,6 +42,56 @@ export function getPagination(limit: number, page: number | undefined) {
   return { take, skip };
 }
 
+/**
+ * The deepest row offset an OFFSET-paged public listing serves. The database reads and
+ * discards every skipped row, so a request's cost grows with its offset while normal use
+ * stays a few pages deep. A request whose offset `(page - 1) * limit` reaches this value
+ * is rejected before any query runs.
+ */
+export const MAX_PAGINATION_OFFSET = 10_000;
+
+/** The last page a caller may request at `limit` rows per page. */
+export function getMaxPage(limit: number) {
+  return Math.ceil(MAX_PAGINATION_OFFSET / limit);
+}
+
+/**
+ * Throws a 400 when the offset `getPagination` computed reaches `MAX_PAGINATION_OFFSET`.
+ * Call it before the listing's first query, count included.
+ */
+export function assertPaginationDepth({
+  take,
+  skip,
+  page,
+}: {
+  take: number | undefined;
+  skip: number | undefined;
+  page: number | undefined;
+}) {
+  if (!take || skip === undefined || skip < MAX_PAGINATION_OFFSET) return;
+  const maxPage = getMaxPage(take);
+  throwBadRequestError(
+    `Page ${page} is past the maximum pagination depth of ${MAX_PAGINATION_OFFSET} results. ` +
+      `With limit=${take} the last page you can request is ${maxPage}. ` +
+      `Narrow your query (for example with the query parameter) to reach other results.`
+  );
+}
+
+/**
+ * Stops paging metadata at the last page `assertPaginationDepth` serves, so `totalPages`
+ * (and the `nextPage` link built from it) and `hasMore` never point past it. `totalItems`
+ * is left as counted.
+ */
+export function capPagingDepth<
+  T extends { totalPages: number; currentPage: number; hasMore?: boolean }
+>(data: T, take: number | undefined): T {
+  if (!take) return data;
+  const maxPage = getMaxPage(take);
+  const totalPages = Math.min(data.totalPages, maxPage);
+  const atLastPage = data.hasMore && data.currentPage >= maxPage ? { hasMore: false } : {};
+  return { ...data, totalPages, ...atLastPage };
+}
+
 export function getPagingData<T>(
   data: { count?: number; items: T[]; hasMore?: boolean },
   limit?: number,

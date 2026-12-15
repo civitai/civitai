@@ -49,15 +49,9 @@
   import type { ActionResult } from '@sveltejs/kit';
   import { FormState } from '$lib/form-state.svelte';
   import type { PageData } from './$types';
-  import type { FpCommentState } from '$lib/fp-comment';
-  import FpCommentVisibility from '$lib/components/FpCommentVisibility.svelte';
   import LastWorked from '$lib/components/report-queue/LastWorked.svelte';
 
   let { data }: { data: PageData } = $props();
-
-  // A Feature Pages comment's hide as the action that changed it read it back, over the loaded one.
-  // Kept only while the loaded state is the one it changed: a newer load wins.
-  let fpAfterAction = $state<Record<number, { from: string; state: FpCommentState | null }>>({});
 
   /**
    * A `gone` refusal means the report was deleted underneath the moderator, so the queue reloads and
@@ -80,9 +74,8 @@
   const statusForm = new FormState({
     onSubmit: ({ formData }) =>
       (statusChange = { id: Number(formData.get('id')), status: String(formData.get('status')) }),
-    onSuccess: (result) => {
-      if (result?.notice) toast.warning(String(result.notice));
-      else if (statusChange) toast.success(`Report #${statusChange.id} set to ${statusChange.status}`);
+    onSuccess: () => {
+      if (statusChange) toast.success(`Report #${statusChange.id} set to ${statusChange.status}`);
     },
     reload: true,
     onSettled: reloadIfGone,
@@ -111,6 +104,12 @@
     onSettled: reloadIfGone,
   });
   let confirmingTakedown = $state<number | null>(null);
+  const commentForm = new FormState({
+    onSuccess: (result) =>
+      toast.success(result?.commentHidden ? 'Comment hidden' : 'Comment shown again'),
+    reload: true,
+    onSettled: reloadIfGone,
+  });
   const offeringForm = new FormState({
     onSuccess: (result) => {
       confirmingOfferingTakedown = null;
@@ -198,6 +197,7 @@
     confirmingDelist = null;
     storylineForm.error = null;
     confirmingTakedown = null;
+    commentForm.error = null;
     offeringForm.error = null;
     confirmingOfferingTakedown = null;
     offeringReason = '';
@@ -501,30 +501,19 @@
           </div>
         {/if}
 
-        {#if data.type === 'commentV3' && selected.entityId != null && data.fpComments[selected.entityId]}
-          {@const loaded = data.fpComments[selected.entityId]}
-          {@const after = fpAfterAction[selected.entityId]}
-          {@const fp = after && after.from === JSON.stringify(loaded) ? after.state : loaded}
-          <div class="rounded-lg border border-dark-4 bg-dark-6 p-3">
-            <p class="mb-2 text-sm font-medium">Feature Pages comment</p>
-            {#if fp}
-              <!-- Keyed on the report: its outcome message belongs to the report it was made on. -->
-              {#key selected.id}
-                <FpCommentVisibility
-                  commentId={selected.entityId}
-                  {fp}
-                  action="?/fpVisibility"
-                  fields={{ id: selected.id }}
-                  canAct
-                  onchange={(next) =>
-                    (fpAfterAction[selected.entityId!] = {
-                      from: JSON.stringify(loaded),
-                      state: next,
-                    })}
-                />
-              {/key}
-            {:else}
-              <p class="text-sm text-dark-2">This comment no longer exists.</p>
+        {#if data.type === 'commentV3' && selected.entityId != null && selected.entityId in data.commentHidden}
+          {@const hidden = data.commentHidden[selected.entityId]}
+          <div class="rounded-lg border p-3">
+            <p class="mb-2 text-sm">{hidden ? 'This comment is hidden.' : 'This comment is shown.'}</p>
+            <form method="POST" action="?/commentHidden" use:enhance={commentForm.enhance}>
+              <input type="hidden" name="id" value={selected.id} />
+              <input type="hidden" name="hidden" value={String(!hidden)} />
+              <Button type="submit" size="sm" variant="outline" disabled={commentForm.submitting}>
+                {hidden ? 'Unhide comment' : 'Hide comment'}
+              </Button>
+            </form>
+            {#if commentForm.error}
+              <p class="mt-2 text-sm text-red-300" role="alert">{commentForm.error}</p>
             {/if}
           </div>
         {/if}

@@ -917,7 +917,9 @@ describe('projectAppWorkflow', () => {
     expect(Object.keys(projected).sort()).toEqual(
       ['cost', 'createdAt', 'images', 'outputs', 'status', 'workflowId'].sort()
     );
-    expect(projected.outputs).toStrictEqual([{ url: 'https://cdn/x.png', nsfwLevel: 'pg' }]);
+    expect(projected.outputs).toStrictEqual([
+      { url: 'https://cdn/x.png', nsfwLevel: 'pg', kind: 'image' },
+    ]);
     expect(JSON.stringify(projected)).not.toContain('secret prompt');
     expect(JSON.stringify(projected)).not.toContain('transactions');
   });
@@ -2529,6 +2531,33 @@ describe('projectAppWorkflow: customComfy blobs', () => {
       'image',
       undefined,
     ]);
+  });
+
+  it('names an untyped textToImage / imageGen output an image on the poll and the listing', () => {
+    // A stored workflow from before the orchestrator sent `type`: url and nsfwLevel only.
+    const untyped = (id: string) => ({
+      id,
+      url: `https://cdn/${id}.jpg`,
+      available: true,
+      nsfwLevel: 'pg',
+    });
+    for (const $type of ['textToImage', 'imageGen']) {
+      const wf = fakeWorkflow({
+        status: 'succeeded',
+        steps: [
+          {
+            $type,
+            name: 's1',
+            status: 'succeeded',
+            metadata: {},
+            output: { images: [untyped('portrait')] },
+          },
+        ],
+      });
+      const expected = [{ url: 'https://cdn/portrait.jpg', nsfwLevel: 'pg', kind: 'image' }];
+      expect(snapshotFromWorkflow(wf as never, TEST_OUTPUT_CEILING).outputs).toEqual(expected);
+      expect(projectAppWorkflow(wf as never, TEST_OUTPUT_CEILING).outputs).toEqual(expected);
+    }
   });
 
   it('carries numeric width/height from a customComfy blob, null otherwise', () => {

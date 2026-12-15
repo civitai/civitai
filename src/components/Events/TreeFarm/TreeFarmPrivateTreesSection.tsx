@@ -1,20 +1,29 @@
-import { Avatar, Badge, Button, CopyButton, Group, Text } from '@mantine/core';
+import {
+  Avatar,
+  Badge,
+  Button,
+  CopyButton,
+  Group,
+  ScrollArea,
+  Stack,
+  Text,
+  UnstyledButton,
+} from '@mantine/core';
 import { IconCheck, IconChristmasTree, IconLink } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
+import { Popover } from '~/components/MantineOverlays';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import {
-  PRIVATE_TREE_ACCOUNT_TYPES,
-  PRIVATE_TREE_PRICE,
-} from '~/shared/constants/treefarm2026.constants';
+import { PRIVATE_TREE_ACCOUNT_TYPES } from '~/shared/constants/treefarm2026.constants';
 import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
 import { TreeCard } from './TreeFarmLineSection';
+import { fitListToScreen, LIST_SPACE } from './TreeFarmOrnamentTray';
 import { useRefreshAfterHang } from './tree-farm.hang';
 import { loadPlantAttemptId } from './tree-farm.plant-attempt';
 import { useTreeFarmImagesStore } from './tree-farm.store';
@@ -34,6 +43,7 @@ export function TreeFarmPrivateTreesSection() {
   const openPlant = () =>
     openDialog(() => import('~/components/Events/TreeFarm/TreeFarmPlantDialog'), {});
   const { data = [] } = trpc.treeFarm.getMyPrivate.useQuery({ browsingLevel });
+  const { data: price } = trpc.treeFarm.getPrivatePlantPrice.useQuery();
   const trees = data.map((t) => t.tree);
   // Re-read when the trees change: a finished plant clears the key and adds its tree.
   useEffect(() => {
@@ -65,9 +75,14 @@ export function TreeFarmPrivateTreesSection() {
           >
             Finish planting
           </Button>
+        ) : price?.price === 0 ? (
+          <Button onClick={openPlant} radius="xl" color="green" data-testid="tree-farm-open-plant">
+            Plant a free tree
+          </Button>
         ) : (
           <BuzzTransactionButton
-            buzzAmount={PRIVATE_TREE_PRICE}
+            buzzAmount={price?.price ?? 0}
+            disabled={!price}
             exactAccountTypes={PRIVATE_TREE_ACCOUNT_TYPES}
             label="Plant a private tree"
             onPerformTransaction={openPlant}
@@ -142,10 +157,53 @@ function PrivateTreeCard({ item }: { item: MyPrivateTree }) {
             {memberIds.slice(0, MEMBER_AVATARS).map((id) => (
               <UserAvatar key={id} userId={id} size="sm" />
             ))}
-            {extra > 0 && <Avatar size="sm" radius="xl">{`+${extra}`}</Avatar>}
+            {extra > 0 && (
+              <Popover
+                position="top-end"
+                // Portalled: the card clips overflow, and a 20-member list can be taller than it.
+                withinPortal
+                withArrow
+                shadow="md"
+                middlewares={{
+                  flip: true,
+                  shift: true,
+                  size: { padding: 8, apply: fitListToScreen },
+                }}
+              >
+                <Popover.Target>
+                  <UnstyledButton aria-label={`Show all ${memberIds.length} members`}>
+                    <Avatar size="sm" radius="xl">{`+${extra}`}</Avatar>
+                  </UnstyledButton>
+                </Popover.Target>
+                <Popover.Dropdown p="xs" data-testid="tree-farm-members">
+                  <ScrollArea.Autosize
+                    mah={`min(calc(var(${LIST_SPACE}, 50vh) - 2rem), 22rem)`}
+                    type="auto"
+                    offsetScrollbars
+                  >
+                    <Stack gap={6}>
+                      {memberIds.map((id) => (
+                        <MemberRow key={id} userId={id} />
+                      ))}
+                    </Stack>
+                  </ScrollArea.Autosize>
+                </Popover.Dropdown>
+              </Popover>
+            )}
           </div>
         </Group>
       }
     />
   );
+}
+
+function MemberRow({ userId }: { userId: number }) {
+  const { data } = trpc.user.getById.useQuery(
+    { id: userId },
+    { gcTime: Infinity, staleTime: Infinity }
+  );
+  // A bare userId renders a spinner and "Loading user..." until it loads, which resizes the popover.
+  if (!data) return <Avatar size="xs" radius="xl" />;
+  // No hover card: it portals outside the dropdown, so a click in it would close the popover.
+  return <UserAvatar user={data} size="xs" withUsername linkToProfile withHoverCard={false} />;
 }

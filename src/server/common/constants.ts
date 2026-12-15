@@ -677,8 +677,8 @@ type LicenseDetails = {
   // permission override (-> [None]) and the per-version monetization block. The set
   // of affected base models is derived from this flag (see nonCommercialBaseModels).
   nonCommercial?: boolean;
-  // When true, the license requires derivatives to carry the same license, so the
-  // creator's `allowDifferentLicense` cannot apply (see getEffectiveDifferentLicense).
+  // When true, the license requires derivatives to carry the same license. The creator's own
+  // merge term is still shown as stored; the model page notes that this license applies to merges.
   requiresSameLicense?: boolean;
 };
 
@@ -1253,17 +1253,6 @@ export const sameLicenseBaseModels: BaseModel[] = Object.entries(baseModelLicens
 
 export function requiresSameLicenseBaseModel(baseModel?: string | null): boolean {
   return !!baseModel && !!baseModelLicenses[baseModel as BaseModel]?.requiresSameLicense;
-}
-
-// Effective "different permissions on merges" for a resource given its base model.
-// Mirrors getEffectiveCommercialUse: derived at read time so it tracks the license
-// config, and because the permission is stored per-model while the base model that
-// constrains it is per-version.
-export function getEffectiveDifferentLicense(
-  allowDifferentLicense: boolean,
-  baseModel?: string | null
-): boolean {
-  return requiresSameLicenseBaseModel(baseModel) ? false : allowDifferentLicense;
 }
 
 // "Different permissions on merges" means nothing while merges are not allowed. The upsert form

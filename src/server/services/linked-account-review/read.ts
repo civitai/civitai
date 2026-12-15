@@ -7,7 +7,8 @@ import type { FlowEdge, FlowInput, SignIn } from './groups';
 export type Standing = { userId: number; leaderboardId: string; position: number };
 
 export type LinkedAccountReader = {
-  flows: (config: LinkedAccountReviewConfig, since: Date) => Promise<FlowInput>;
+  /** `senders` narrows the edges to those sent by these accounts; their totals stay whole. */
+  flows: (config: LinkedAccountReviewConfig, since: Date, senders?: number[]) => Promise<FlowInput>;
   signIns: (userIds: number[], since: Date) => Promise<SignIn[]>;
   standings: (userIds: number[]) => Promise<Standing[]>;
   excluded: (userIds: number[]) => Promise<number[]>;
@@ -26,7 +27,11 @@ function chunks<T>(items: T[], size = ID_CHUNK) {
   return out;
 }
 
-async function stickerEdges(since: Date, pairMin: number): Promise<FlowEdge[]> {
+async function stickerEdges(
+  since: Date,
+  pairMin: number,
+  senders: number[] | null
+): Promise<FlowEdge[]> {
   const rows = await dbRead.$queryRaw<
     { from: number; to: number; amount: number; senderTotal: number }[]
   >`
@@ -34,6 +39,7 @@ async function stickerEdges(since: Date, pairMin: number): Promise<FlowEdge[]> {
       SELECT "placerId" AS a, "ownerId" AS b, count(*)::int AS n
       FROM "Placement"
       WHERE surface = 'sticker' AND "createdAt" > ${since} AND "placerId" <> "ownerId"
+        AND (${senders}::int[] IS NULL OR "placerId" = ANY(${senders}::int[]))
       GROUP BY 1, 2
     ),
     t AS (SELECT a, sum(n)::int AS tn FROM p GROUP BY 1)
@@ -47,8 +53,10 @@ async function stickerEdges(since: Date, pairMin: number): Promise<FlowEdge[]> {
 export async function buzzEdges(
   ch: ClickhousePort,
   since: Date,
-  config: LinkedAccountReviewConfig
+  config: LinkedAccountReviewConfig,
+  senders: number[] | null = null
 ): Promise<FlowEdge[]> {
+  const scope = senders ? `AND fromAccountId IN (${ints(senders)})` : '';
   const types = config.buzzAccountTypes.map((t) => `'${t}'`).join(',');
   const rows = await ch.$query<{
     sender: string;
@@ -61,7 +69,7 @@ export async function buzzEdges(
       FROM buzzTransactions
       WHERE date >= ${clickhouseDateTime(since)} AND type IN ('tip', 'donation')
         AND fromAccountType = toAccountType AND fromAccountType IN (${types})
-        AND fromAccountId != toAccountId AND fromAccountId > 0 AND toAccountId > 0
+        AND fromAccountId != toAccountId AND fromAccountId > 0 AND toAccountId > 0 ${scope}
       GROUP BY a, b
     ),
     t AS (SELECT a, sum(amt) AS tamt FROM e GROUP BY a)
@@ -133,10 +141,10 @@ export function createLinkedAccountReader(): LinkedAccountReader | null {
   const ch = clickhouse;
   if (!ch) return null;
   return {
-    flows: async (config, since) => {
+    flows: async (config, since, senders) => {
       const [stickers, buzz] = await Promise.all([
-        stickerEdges(since, config.stickerPairMin),
-        buzzEdges(ch, since, config),
+        stickerEdges(since, config.stickerPairMin, senders ?? null),
+        buzzEdges(ch, since, config, senders ?? null),
       ]);
       return { stickers, buzz };
     },

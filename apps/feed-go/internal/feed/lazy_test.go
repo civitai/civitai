@@ -430,7 +430,7 @@ func TestServeIndexPathRoundTripsTheFeedCursor(t *testing.T) {
 		q1:                      {Status: 200, NextCursor: "900|77"},
 		q1 + "&cursor=900%7C77": {Status: 200},
 	}}
-	d := &Deps{Feed: feed, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+	d := &Deps{Model3Ds: model3dServed5, Feed: feed, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
 	in, err := Parse(map[string]any{"model3dId": num("5"), "limit": num("10")})
 	if err != nil {
 		t.Fatal(err)
@@ -479,12 +479,12 @@ func TestServePageSourceSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Index flag mirrored on without a feed service: fall back before anything is read.
-	_, err = Serve(context.Background(), &Deps{Config: Config{ImageIndexFeed: true}}, Request{Input: in})
+	_, err = Serve(context.Background(), &Deps{Model3Ds: model3dServed5, Config: Config{ImageIndexFeed: true}}, Request{Input: in})
 	if fallback.Reason(err) != "index-feed-unconfigured" {
 		t.Fatalf("no feed service: err %v", err)
 	}
 	// Index flag off: the Postgres path cannot read a feed cursor (getCursor 400s it).
-	_, err = Serve(context.Background(), &Deps{}, Request{Input: in})
+	_, err = Serve(context.Background(), &Deps{Model3Ds: model3dServed5}, Request{Input: in})
 	if fallback.Reason(err) != "input-cursor" {
 		t.Fatalf("postgres path with a feed cursor: err %v", err)
 	}

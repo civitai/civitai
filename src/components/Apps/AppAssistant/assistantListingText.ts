@@ -5,6 +5,7 @@ import {
   type ListingTextChanges,
   type ListingTextField,
   type ListingTextOffer,
+  manifestObjectOf,
 } from '@civitai/app-assistant';
 import { manifestListingTextError } from '~/server/services/block-manifest-validator.service';
 import {
@@ -119,14 +120,9 @@ export function listingTextProblems(
 class ManifestNotJson extends Error {}
 
 function parseManifest(text: string): Record<string, unknown> {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw new ManifestNotJson();
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ManifestNotJson();
-  return value as Record<string, unknown>;
+  const manifest = manifestObjectOf(text);
+  if (!manifest) throw new ManifestNotJson();
+  return manifest;
 }
 
 /** How the card shows a manifest value: a string as it is, an absent key as {@link NOT_SET}. */

@@ -206,6 +206,22 @@ const ANON_FIELDS = {
   'hidden-images-implicit': [],
 };
 
+// The wide-values lists: ids past 65535, names at msgpack's str8 / str16 boundaries, unicode and emoji.
+const WIDE = {
+  tags: [
+    { id: 65536, name: 'a'.repeat(31) },
+    { id: 70000, name: 'b'.repeat(32) },
+    { id: 2147483647, name: '🦊 ñandú 漢字 '.repeat(20) },
+  ],
+  users: [
+    { id: 65535, username: 'ünïcødé_用户_🐉' },
+    { id: 65536, username: 'c'.repeat(32) },
+    { id: 1000000, username: '😀'.repeat(75) },
+  ],
+  blocked: [{ id: 2147483647, username: 'd'.repeat(300) }],
+  blockedBy: [{ id: 131072, username: 'Zoë 🏳️‍🌈' }],
+};
+
 // ---- the cases ---------------------------------------------------------------------------------------
 
 const SPECS = [
@@ -311,6 +327,42 @@ const SPECS = [
     fields: fullFields({ 'hidden-users-5': null }),
     moderated: MODERATED_TAGS,
     db: { 'ORDER BY ue."createdAt" DESC': [{ id: 1501, username: 'filled' }] },
+  },
+  // Byte parity at msgpack's size boundaries, read from the hash (wide-values) and filled from the
+  // database and written back (wide-values-miss, Node's HSET bytes): ids either side of 65536 (uint16 /
+  // uint32) and at the Int column's top, strings of 31, 32 (str8) and 300 (str16) bytes, and unicode
+  // and emoji (4-byte UTF-8, a surrogate pair in JS) names.
+  {
+    name: 'wide-values',
+    viewer: { id: 70001 },
+    fields: fullFields({
+      'hidden-tags-4': WIDE.tags,
+      'hidden-images-3': [65535, 65536, 2147483647],
+      'hidden-users-5': WIDE.users,
+      'blocked-users-2': WIDE.blocked,
+      'blocked-by-users-2': WIDE.blockedBy,
+      'hidden-images-implicit': [{ id: 65536, tagId: 70000 }],
+    }),
+    moderated: MODERATED_TAGS,
+  },
+  {
+    name: 'wide-values-miss',
+    viewer: { id: 70002 },
+    fields: {},
+    moderated: MODERATED_TAGS,
+    db: {
+      '"TagEngagement"': WIDE.tags,
+      imageEngagement: [{ imageId: 65535 }, { imageId: 65536 }, { imageId: 2147483647 }],
+      modelEngagement: [{ modelId: 65536 }, { modelId: 1000000 }],
+      model3DEngagement: [{ model3dId: 70000 }],
+      'ORDER BY ue."createdAt" DESC': WIDE.users,
+      'ue."targetUserId" = ': WIDE.blockedBy,
+      'u."id" = ue."targetUserId"': WIDE.blocked,
+      tagsOnImageVote: [
+        { imageId: 65536, tagId: 70000 },
+        { imageId: 2147483647, tagId: 65536 },
+      ],
+    },
   },
 ];
 

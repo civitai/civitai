@@ -964,8 +964,9 @@ function MergeFileCard({
     effectiveType && (componentFileTypes as readonly string[]).includes(effectiveType);
   const showMetadataSelects = isCheckpoint || isComponentFile;
   const showSize = baseModelHasFileSize(baseModel);
-  const isGguf = file.name.endsWith('.gguf');
-  const isZip = file.name.endsWith('.zip');
+  const lowerName = file.name.toLowerCase();
+  const isGguf = lowerName.endsWith('.gguf');
+  const isZip = lowerName.endsWith('.zip');
 
   const tc = useThemeColors();
 

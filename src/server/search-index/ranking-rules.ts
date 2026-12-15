@@ -27,3 +27,18 @@ export const modelsRankingRules = [
 ];
 
 Object.freeze(modelsRankingRules);
+
+// Meilisearch's default order with `sort` moved first. In the default order `sort` comes after every
+// relevance rule, so a chosen sort (Newest, Most Viewed) only broke ties between equally relevant
+// articles and "Newest" listed 2023 articles above this year's. Without a sort, `sort` is a no-op.
+// To apply to the live index, use the same route as above with `index=articles`.
+export const articlesRankingRules = [
+  'sort',
+  'words',
+  'typo',
+  'proximity',
+  'attribute',
+  'exactness',
+];
+
+Object.freeze(articlesRankingRules);

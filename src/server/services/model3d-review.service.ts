@@ -3,7 +3,7 @@ import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { TRPCError } from '@trpc/server';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwIfBlockedByOwners } from '~/server/services/block-check.service';
-import { canServeModel3DById } from '~/server/services/model3d.service';
+import { canServeModel3DById, getWritableModel3DById } from '~/server/services/model3d.service';
 import { getImageIdsVisibleToViewer } from '~/server/services/image-visibility.service';
 import { isServableLevel, isServableLevelOrOwnUnrated } from '~/server/common/image-visibility';
 import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
@@ -15,7 +15,6 @@ import {
 } from '~/server/utils/errorHandling';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import { getPagination, getPagingData } from '~/server/utils/pagination-helpers';
-import { Model3DStatus } from '~/shared/utils/prisma/enums';
 import type {
   DeleteModel3DReviewInput,
   GetModel3DReviewsInput,
@@ -103,22 +102,10 @@ export const upsertModel3DReview = async ({
     if (dupe) id = dupe.id;
   }
 
-  // Guard: must target a real, non-deleted Model3D. Published-or-owner gating
-  // happens elsewhere — reviewers may be reviewing a mod's draft for QA.
-  const model3d = await dbRead.model3D.findUnique({
-    where: { id: model3dId },
-    select: { id: true, userId: true, status: true, deletedAt: true },
+  const model3d = await getWritableModel3DById(model3dId, {
+    userId: user.id,
+    isModerator: user.isModerator,
   });
-  if (!model3d || model3d.deletedAt) {
-    throw throwNotFoundError(`No 3D model with id ${model3dId}`);
-  }
-  if (
-    model3d.status !== Model3DStatus.Published &&
-    !user.isModerator &&
-    model3d.userId !== user.id
-  ) {
-    throw throwBadRequestError('Cannot review a 3D model that has not been published.');
-  }
 
   // A review is content on someone else's model, so the owner's block applies here as it does on
   // comments and resource reviews. Edits included — a review written before a block would otherwise

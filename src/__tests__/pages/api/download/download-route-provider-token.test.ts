@@ -17,6 +17,12 @@ import type * as DeliveryWorker from '~/utils/delivery-worker';
 // hash URLs' candidate query is answered from `holder.rows`; its SQL is covered by
 // download-by-hash.sql.behavior.test.ts.
 
+// The hosts are read from the environment at import.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+});
+
 const holder = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   params: [] as unknown[][],
@@ -323,6 +329,14 @@ describe('a live provider token', () => {
     );
   });
 
+  it.each([
+    ['civitai.com', true],
+    ['civitai.red', false],
+  ])('names the file for the %s download name', async (host, showSfwFace) => {
+    await run({ token: `RunPods:${SECRET}` }, { host });
+    expect(mockCheckGenerationFetch).toHaveBeenCalledWith(expect.objectContaining({ showSfwFace }));
+  });
+
   it("answers the gate's refusal", async () => {
     mockCheckGenerationFetch.mockResolvedValue({ ok: false, error: 'in-review' });
     const { res } = await run({ token: `RunPods:${SECRET}` });
@@ -405,7 +419,8 @@ describe('a provider token on a hash URL', () => {
   async function runHash(
     hash: unknown,
     query: Record<string, string | string[]> = {},
-    route = sha256Route
+    route = sha256Route,
+    headers: Record<string, string> = {}
   ) {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(query))
@@ -414,7 +429,7 @@ describe('a provider token on a hash URL', () => {
       method: 'GET',
       url: `/api/download/sha256/${hash}?${search}`,
       query: { hash, ...query },
-      headers: { 'user-agent': 'python-requests/2.31' },
+      headers: { 'user-agent': 'python-requests/2.31', ...headers },
       socket: { remoteAddress: '203.0.113.7' },
     } as unknown as NextApiRequest;
     const res = {
@@ -455,8 +470,18 @@ describe('a provider token on a hash URL', () => {
 
     expect(res.redirect).toHaveBeenCalledWith('https://storage.example/private?sig=1');
     expect(mockCheckGenerationFetch.mock.calls.map(([a]) => a)).toEqual([
-      { modelVersionId: 1001, fileId: 1, principal: { kind: 'provider', provider: 'RunPods' } },
-      { modelVersionId: 1002, fileId: 2, principal: { kind: 'provider', provider: 'RunPods' } },
+      {
+        modelVersionId: 1001,
+        fileId: 1,
+        principal: { kind: 'provider', provider: 'RunPods' },
+        showSfwFace: true,
+      },
+      {
+        modelVersionId: 1002,
+        fileId: 2,
+        principal: { kind: 'provider', provider: 'RunPods' },
+        showSfwFace: true,
+      },
     ]);
     expect(mockModelVersionEvent).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'GenerationFetch', provider: 'RunPods', fileId: 2 })
@@ -543,5 +568,15 @@ describe('a provider token on a hash URL', () => {
       fileId: 2,
       principal: { kind: 'provider', provider: 'RunPods' },
     });
+  });
+
+  it.each([
+    ['civitai.com', true],
+    ['civitai.red', false],
+  ])('names every copy it tries for the %s download name', async (host, showSfwFace) => {
+    await runHash(HASH, { token: `RunPods:${SECRET}` }, sha256Route, { host });
+    expect(mockCheckGenerationFetch).toHaveBeenCalled();
+    for (const [args] of mockCheckGenerationFetch.mock.calls)
+      expect(args).toMatchObject({ showSfwFace });
   });
 });

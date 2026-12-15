@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/server"
 )
 
 // TestFallbackProxyForwarding pins what the Node app receives from the fallback proxy. Expected
@@ -127,5 +129,38 @@ func TestFallbackProxyDropsForwardingHeadersNamedInConnection(t *testing.T) {
 		if v := got.Header.Get(h); v != want {
 			t.Errorf("%s = %q, want %q", h, v, want)
 		}
+	}
+}
+
+// The key-replay proof (server.ParityReplayAuthHeader) reaches the Node app only from this service's own
+// signed replay (server.WithReplayProof on the request context): a client's header is removed from every
+// request the proxy forwards, a hand-back and a replay alike, and the replay's own proof replaces it.
+func TestFallbackProxyCarriesOnlyThisServicesReplayProof(t *testing.T) {
+	seen := make(chan *http.Request, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Clone(r.Context())
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+	target, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{"a client's own header on a hand-back: removed", context.Background(), ""},
+		{"a replay's context proof: set, over the client's", server.WithReplayProof(context.Background(), "v2.1.ours"), "v2.1.ours"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(c.ctx, http.MethodGet, "http://green.example.test/api/v1/model-versions/42", nil)
+			req.Header.Set(server.ParityReplayAuthHeader, "v2.1.forged")
+			fallbackProxy(target, fallbackIdleTimeout, nil, nil).ServeHTTP(httptest.NewRecorder(), req)
+			if got := (<-seen).Header.Get(server.ParityReplayAuthHeader); got != c.want {
+				t.Fatalf("proof %q, want %q", got, c.want)
+			}
+		})
 	}
 }

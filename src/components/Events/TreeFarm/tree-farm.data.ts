@@ -29,6 +29,7 @@ import type {
   TreeFarmMyRanks,
 } from './tree-farm.types';
 import { TREE_FARM_EVENT } from './tree-farm.types';
+import { isLineTreeOwner } from './tree-farm.utils';
 import {
   goalPollMs,
   linePollMs,
@@ -197,7 +198,7 @@ export function useTreeFarmAutoHangToggles() {
     ...settle,
   });
   return {
-    setOn: (on: boolean) => master.mutate({ on }),
+    setOn: (on: boolean, onSuccess?: () => void) => master.mutate({ on }, { onSuccess }),
     setOrnament: (cosmeticId: number, on: boolean) => ornament.mutate({ cosmeticId, on }),
     pending: master.isPending,
     ornamentPending: ornament.isPending,
@@ -254,11 +255,16 @@ export function useTreeFarmShipped() {
   const { hiddenImages } = useHiddenPreferencesContext();
   return {
     data: [
-      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }),
+      // Pushed trees come from the line, which never holds a private tree.
+      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }).map((tree) => ({
+        ...tree,
+        sponsor: null,
+      })),
       ...images.map((image) => ({
         id: image.id,
         url: image.url,
         number: numbers?.[image.id] ?? null,
+        sponsor: isLineTreeOwner(image.user.id) ? null : image.user,
       })),
     ].map((tree) => ({
       ...tree,
@@ -276,10 +282,7 @@ export function useClaimStarter() {
   const utils = trpc.useUtils();
   const mutation = trpc.treeFarm.claimStarter.useMutation({
     // The hang draft draws the ornament's art from user.getCosmetics.
-    onSuccess: () => {
-      void utils.treeFarm.getReadyCount.invalidate();
-      return refreshHeldCosmetics(utils);
-    },
+    onSuccess: () => refreshHeldCosmetics(utils),
     onError: (error) =>
       showErrorNotification({
         title: 'Unable to keep that ornament',

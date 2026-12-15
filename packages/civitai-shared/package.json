@@ -70,6 +70,7 @@
     "./scan-label-void": "./src/scan-label-void.ts",
     "./csam-report-listing": "./src/csam-report-listing.ts",
     "./csam-report-listing-harness": "./src/csam-report-listing-harness.ts",
+    "./label-store-harness": "./src/label-store-harness.ts",
     "./minor-review-activity": "./src/minor-review-activity.ts",
     "./minor-ruling-tags": "./src/minor-ruling-tags.ts",
     "./held-url": "./src/held-url.ts",
