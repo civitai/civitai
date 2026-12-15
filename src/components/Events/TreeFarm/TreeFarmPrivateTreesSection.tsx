@@ -33,7 +33,7 @@ type MyPrivateTree = RouterOutput['treeFarm']['getMyPrivate'][number];
 
 const MEMBER_AVATARS = 4;
 
-/** Your private trees: the ones you planted or joined, hung on right here. */
+/** Your personal trees: the ones you planted or joined, hung on right here. */
 export function TreeFarmPrivateTreesSection() {
   const browsingLevel = useBrowsingLevelDebounced();
   const currentUser = useCurrentUser();
@@ -61,7 +61,7 @@ export function TreeFarmPrivateTreesSection() {
       <EventSectionHeading
         icon={IconChristmasTree}
         color="green"
-        title="Your private trees"
+        title="Your personal trees"
         subtitle="Only you and your friends see these. Hang ornaments right here."
       >
         {resumable ? (
@@ -84,7 +84,7 @@ export function TreeFarmPrivateTreesSection() {
             buzzAmount={price?.price ?? 0}
             disabled={!price}
             exactAccountTypes={PRIVATE_TREE_ACCOUNT_TYPES}
-            label="Plant a private tree"
+            label="Plant a personal tree"
             onPerformTransaction={openPlant}
             radius="xl"
             data-testid="tree-farm-open-plant"
@@ -112,7 +112,7 @@ function PrivateTreeCard({ item }: { item: MyPrivateTree }) {
   return (
     <TreeCard
       tree={tree}
-      title="Private tree"
+      title="Personal tree"
       byline={
         <Group justify="space-between" wrap="nowrap" gap={6}>
           <Group gap={6} wrap="nowrap" data-testid="tree-farm-planted-by">

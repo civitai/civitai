@@ -31,13 +31,13 @@ export default function PrivateTreeInvitePage({ code, inviter, available }: Prop
   return (
     <>
       <Meta
-        title="A private tree invite | Holiday Tree Farm | Civitai"
+        title="A personal tree invite | Holiday Tree Farm | Civitai"
         linkPreview={
           inviter
             ? {
                 title: `${inviter} invited you to decorate their tree`,
                 description:
-                  'Join their private tree in the Holiday Tree Farm and hang ornaments together.',
+                  'Join their personal tree in the Holiday Tree Farm and hang ornaments together.',
               }
             : undefined
         }
