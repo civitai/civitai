@@ -116,17 +116,28 @@ function ShelfButton({
 
 type LandingShelfProps = LandingHeadingProps & {
   models: React.ComponentProps<typeof ModelCard>['data'][];
+  /**
+   * Server-rendered (a seeded /models): the first card renders without waiting for the visibility
+   * observer, its image at high priority, and `compact` starts as this device guess, so the server
+   * HTML and the hydrating render agree. The real media query takes over once mounted.
+   */
+  seed?: { compact: boolean };
 };
 
-export function LandingShelf({ models, ...heading }: LandingShelfProps) {
-  const isCompact = useIsMobile({ type: 'media', breakpoint: 'md' });
+export function LandingShelf({ models, seed, ...heading }: LandingShelfProps) {
+  const isCompact = useIsMobile({ type: 'media', breakpoint: 'md', unmeasured: seed?.compact });
   return (
     <section className="flex flex-col gap-4 max-sm:gap-3">
       <LandingHeading {...heading} />
       <ShelfRow>
-        {models.map((model) => (
+        {models.map((model, index) => (
           <div key={model.id} className={cardWidth} role="listitem">
-            <ModelCard data={model} forceInView compact={isCompact} />
+            <ModelCard
+              data={model}
+              forceInView
+              compact={isCompact}
+              priority={!!seed && index === 0}
+            />
           </div>
         ))}
       </ShelfRow>

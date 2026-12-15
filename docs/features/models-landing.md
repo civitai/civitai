@@ -85,5 +85,21 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   if it passed v1's checks on its model, version, article or song at the time, as cards do not
   re-check what they link to.
 
+## Server seed
+
+- Behind `modelsLandingSeed` (Flipt key `models-landing-seed`, dark: Flipt is the only switch). On,
+  a full load of a bare `/models` (no query parameter at all) prefetches `landingSpotlight.getCards`,
+  `model.getLanding` and `hiddenPreferences.getHidden` in `getServerSideProps`, with the inputs the
+  landing builds (`models-landing-seed.ts`, shared by both sides), so Featured and Hot are in the
+  HTML. Off, or for any other request, nothing is prefetched; a client-side navigation never is.
+- On a seeded page two images load at once and at high priority (`fetchpriority="high"`): the
+  Featured stage's first cover, by the layout the likely largest image on a phone, and Hot's first
+  card, the likely largest at desktop widths (and on every width when no card is live). Hot's first card renders
+  without waiting for the visibility observer; the others still wait for it.
+- The server cannot read the viewport, so a seeded shelf starts compact when the user agent looks
+  like a phone, and the media query corrects it once mounted (text sizes inside fixed-size cards).
+- Hidden sections are not read on the server: a hidden section renders nothing on either side, so
+  its prefetch goes unused.
+
 Code: `src/components/Model/Landing/`, `src/components/Landing/SpotlightCards.tsx`,
 `src/server/services/model-landing.service.ts`, `src/server/services/landing-spotlight-card.service.ts`.
