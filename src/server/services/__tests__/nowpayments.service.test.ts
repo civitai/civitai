@@ -2020,15 +2020,12 @@ describe('getOpenDepositReport', () => {
 });
 
 describe('getBuzzConversionRate', () => {
-  it('shows the deposit card no rate, rather than an error, while NowPayments is unavailable', async () => {
+  // A null rate returned here would be cached for 3 hours; a throw is not cached.
+  it('caches nothing while NowPayments is unavailable', async () => {
     mockNowpaymentsCaller.getPriceEstimate.mockRejectedValueOnce(
       new Error('NowPayments /estimate unavailable (HTTP 429)')
     );
 
-    await expect(getBuzzConversionRate('eur')).resolves.toEqual({
-      fiat: 'eur',
-      rate: null,
-      buzzPerUnit: null,
-    });
+    await expect(getBuzzConversionRate('eur')).rejects.toThrow('HTTP 429');
   });
 });

@@ -6,11 +6,11 @@ import { lazyProxy } from '~/shared/utils/lazy';
 import { NOWPayments } from '~/server/http/nowpayments/nowpayments.schema';
 import { logToAxiom } from '~/server/logging/client';
 
-// DOCUMENTATION
-// https://documenter.getpostman.com/view/7907941/2s93JusNJt#api-documentation
 /** /estimate statuses that say NowPayments is unavailable to us, not that the pair has no rate. */
 const ESTIMATE_RETRY_STATUSES = new Set([401, 403, 408, 429]);
 
+// DOCUMENTATION
+// https://documenter.getpostman.com/view/7907941/2s93JusNJt#api-documentation
 type NOWPaymentsAccessToken = {
   accessToken: string;
   expiresIn: number;

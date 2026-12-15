@@ -1687,10 +1687,13 @@ export const getBuzzConversionRate = async (fiat: string) => {
   return fetchThroughCache(
     cacheKey,
     async () => {
-      // The deposit card shows no rate while NowPayments is unavailable, as it always has.
-      const estimate = await nowpaymentsCaller
-        .getPriceEstimate({ amount: 1, currency_from: 'usdcbase', currency_to: fiat })
-        .catch(() => null);
+      // Throws while NowPayments is unavailable, so no null rate is cached for the TTL; the deposit
+      // card renders a failed query as no rate.
+      const estimate = await nowpaymentsCaller.getPriceEstimate({
+        amount: 1,
+        currency_from: 'usdcbase',
+        currency_to: fiat,
+      });
 
       if (!estimate?.estimated_amount) {
         return { fiat, rate: null, buzzPerUnit: null };
