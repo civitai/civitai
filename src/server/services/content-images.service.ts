@@ -4,7 +4,10 @@ import { TRPCError } from '@trpc/server';
 import type { ImageConnectionType } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
-import { getContentMedia } from '~/server/services/article-content-cleanup.service';
+import {
+  getContentMedia,
+  nonUploadContentMediaUrls,
+} from '~/server/services/article-content-cleanup.service';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import {
   ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
@@ -92,6 +95,12 @@ export async function assertContentUrlsUsable({
     kind === 'model'
       ? MODEL_DESCRIPTION_IMAGE_UNAVAILABLE_MESSAGE
       : ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE;
+  // Body media must be site uploads; a url already stored still saves.
+  const storedNonUpload = new Set(storedContent ? nonUploadContentMediaUrls(storedContent) : []);
+  if (nonUploadContentMediaUrls(content).some((url) => !storedNonUpload.has(url)))
+    throw imageUrlUnavailableError(
+      kind === 'model' ? MODEL_DESCRIPTION_OFF_SITE_IMAGE_MESSAGE : imageMessage
+    );
   const missing = await contentUrlsWithoutRows(content);
   const stored = new Set(contentMediaUrls(storedContent));
   // A url this save adds may name an existing row; linking skips a copy already stored.

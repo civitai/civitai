@@ -404,6 +404,48 @@ describe('the link core', () => {
   });
 });
 
+describe('media urls that are not site uploads', () => {
+  const NON_UPLOAD = 'https://example.com/cat.png';
+  const media = (src: string, type = 'image') =>
+    `<edge-media url="${src}" type="${type}"></edge-media>`;
+
+  it.each([
+    ['an image', 'image'],
+    ['a video', 'video'],
+  ])('refuses %s a save adds, and makes no row', async (_case, type) => {
+    const before = await imageUrls();
+
+    await expect(
+      save({ description: media(NON_UPLOAD, type), stored: '<p>old</p>' })
+    ).rejects.toMatchObject({ message: MODEL_DESCRIPTION_OFF_SITE_IMAGE_MESSAGE });
+
+    expect(await imageUrls()).toEqual(before);
+  });
+
+  it('saves one the stored text holds, makes no row, and keeps a row it has linked', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (id, url, "userId", ingestion) VALUES
+      (20, 'https://example.com/linked.png', ${OWNER}, 'Scanned')`);
+    await connect([20]);
+    const stored = media(NON_UPLOAD) + media('https://example.com/linked.png');
+    const before = await imageUrls();
+
+    await save({ description: stored + '<p>edited</p>', stored });
+
+    expect(await imageUrls()).toEqual(before);
+    expect(await connectedIds()).toEqual([20]);
+  });
+
+  it.each([
+    ['a bare image key', media(ISSUED_OWNER)],
+    ['a bare video key', media(ISSUED_OWNER, 'video')],
+  ])('links %s issued to the owner (control)', async (_case, description) => {
+    await save({ description, stored: '<p>old</p>' });
+
+    expect(await imageUrls()).toContain(ISSUED_OWNER);
+    expect((await connectedIds()).length).toBe(1);
+  });
+});
+
 describe('off-site images', () => {
   it('refuses one a save adds, with MODEL_DESCRIPTION_OFF_SITE_IMAGE_MESSAGE', async () => {
     await expect(

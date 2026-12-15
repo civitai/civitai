@@ -129,6 +129,30 @@ describe('upsertArticle content image urls', () => {
     expect(mockDbWrite.imageConnection.upsert).not.toHaveBeenCalled();
   });
 
+  const NOT_AN_UPLOAD = media('https://example.com/a.png');
+
+  it.each([
+    ['an update', { id: ARTICLE_ID }],
+    ['a new article', {}],
+  ])(
+    'refuses %s adding a media url that is not an upload, and writes nothing',
+    async (_, input) => {
+      await expect(upsert({ ...input, content: `<p>text</p>${NOT_AN_UPLOAD}` })).rejects.toThrow(
+        ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE
+      );
+
+      expect(mockDbWrite.article.update).not.toHaveBeenCalled();
+      expect(mockDbWrite.article.create).not.toHaveBeenCalled();
+      expect(mockDbWrite.image.createManyAndReturn).not.toHaveBeenCalled();
+    }
+  );
+
+  it('saves an update adding an upload key (control)', async () => {
+    await upsert({ id: ARTICLE_ID, content: `<p>text</p>${media(EXISTING_KEY)}` });
+
+    expect(mockDbWrite.article.update).toHaveBeenCalled();
+  });
+
   const storeContent = async (content: string) => {
     const stored = await mockDbWrite.article.findUnique({ where: { id: ARTICLE_ID } } as never);
     mockDbWrite.article.findUnique.mockResolvedValue({ ...stored, content } as never);
