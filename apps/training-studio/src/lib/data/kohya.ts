@@ -77,9 +77,9 @@ export function kohyaDefaults(version: ModelVersionInfo): RunParamDefaults {
     epochs: flow ? 5 : 10,
     unetLr: pony ? 1 : anima ? 3e-4 : 5e-4,
     textEncoderLr: flow ? 0 : pony ? 1 : anime ? 1e-4 : 5e-5,
-    // Dim and alpha mirror the main trainer's overrides (`TrainingParams.tsx`). The flux1/chroma
-    // dim of 2 covers custom checkpoints of those families too.
-    networkDim: isKohyaFlux(version.ecosystem) ? 2 : anime || anima ? 16 : 32,
+    // Flux keeps AI Toolkit's 32/16: lower settings left a Flux LoRA nearly untrained. Chroma's dim
+    // of 2 mirrors the main trainer and covers its custom checkpoints too.
+    networkDim: version.ecosystem === 'chroma' ? 2 : anime || anima ? 16 : 32,
     networkAlpha: anime ? 8 : pony ? 32 : 16,
     resolution: sd1 ? 512 : 1024,
     batchSize: flow ? 1 : version.key === 'realistic' ? 2 : sd1 ? 6 : pony ? 5 : 4,
