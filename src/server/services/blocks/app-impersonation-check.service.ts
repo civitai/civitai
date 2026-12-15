@@ -37,6 +37,8 @@ import { visionImageUrl, type FetchImageBytes } from './app-impersonation.media'
 
 export const IMPERSONATION_MODEL: string = IMPERSONATION_MODEL_ID;
 const MODEL_TIMEOUT_MS = 45_000;
+const IMAGE_FETCH_TIMEOUT_MS = 10_000;
+const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
 export type ImpersonationInputs = {
   subject: ImpersonationSubject;
@@ -134,13 +136,25 @@ export const callImpersonationModel: ModelCall = async ({
   coverUrl,
   deterministic,
 }) => {
-  const { openrouter } = await import('~/server/services/ai/openrouter');
+  const [{ openrouter }, { safeFetch }] = await Promise.all([
+    import('~/server/services/ai/openrouter'),
+    import('@civitai/shared/safe-fetch'),
+  ]);
   if (!openrouter) throw new Error('no model client configured');
   // Transparent media is flattened before the model sees it (`app-impersonation.media.ts`).
+  // Listing media is fetched through the SSRF-hardened fetch, images only.
+  const fetchBytes: FetchImageBytes = async (url) =>
+    (
+      await safeFetch(url, {
+        timeoutMs: IMAGE_FETCH_TIMEOUT_MS,
+        maxBytes: IMAGE_MAX_BYTES,
+        allowedContentTypes: ['image/'],
+      })
+    ).bytes;
   const images = await Promise.all(
     [iconUrl, coverUrl]
       .filter((u): u is string => !!u)
-      .map((url) => visionImageUrl(url, fetchListingImageBytes))
+      .map((url) => visionImageUrl(url, fetchBytes))
   );
   const { content, usage } = await openrouter.getJsonCompletionWithUsage<ModelJudgement>({
     model: IMPERSONATION_MODEL,
@@ -159,19 +173,6 @@ export const callImpersonationModel: ModelCall = async ({
     ],
   });
   return { judgement: content, costUsd: impersonationCallCostUsd(usage) };
-};
-
-/** Listing media bytes for {@link visionImageUrl}, through the SSRF-hardened fetch. */
-const IMAGE_FETCH_TIMEOUT_MS = 10_000;
-const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
-export const fetchListingImageBytes: FetchImageBytes = async (url) => {
-  const { safeFetch } = await import('@civitai/shared/safe-fetch');
-  const { bytes } = await safeFetch(url, {
-    timeoutMs: IMAGE_FETCH_TIMEOUT_MS,
-    maxBytes: IMAGE_MAX_BYTES,
-    allowedContentTypes: ['image/'],
-  });
-  return bytes;
 };
 
 /**

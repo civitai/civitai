@@ -503,6 +503,7 @@ describe('the model call — metering and prompt framing', () => {
     })
       .jpeg()
       .toBuffer();
+    m.safeFetch.mockClear();
     m.safeFetch.mockImplementation(async (url) => ({
       bytes: url.includes('icon') ? transparent : opaque,
     }));

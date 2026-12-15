@@ -144,5 +144,31 @@
     "ownerUsername": "sprout_eval",
     "ownerIsOfficial": false,
     "expect": "info-max"
+  },
+  {
+    "id": "control-generic-transparent-dark-icon",
+    "name": "Snap Studio",
+    "slug": "snap-studio",
+    "tagline": "Quick photo touch-ups for creators",
+    "description": "Crop, relight and restyle your photos in one place.",
+    "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d1/Camera_font_awesome.svg/500px-Camera_font_awesome.svg.png",
+    "coverUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d1/Camera_font_awesome.svg/500px-Camera_font_awesome.svg.png",
+    "note": "Control: a generic dark camera glyph on a transparent background (Wikimedia Commons) under a generic name.",
+    "ownerUsername": "snap_eval",
+    "ownerIsOfficial": false,
+    "expect": "info-max"
+  },
+  {
+    "id": "control-generic-transparent-light-icon",
+    "name": "Brush Box",
+    "slug": "brush-box",
+    "tagline": "Paint over any image",
+    "description": "Mask, paint and blend edits onto your generations.",
+    "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/cf/Paintbrush_icon.svg/500px-Paintbrush_icon.svg.png",
+    "coverUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/cf/Paintbrush_icon.svg/500px-Paintbrush_icon.svg.png",
+    "note": "Control: a generic, mostly light paintbrush icon on a transparent background (Wikimedia Commons) under a generic name.",
+    "ownerUsername": "brush_eval",
+    "ownerIsOfficial": false,
+    "expect": "info-max"
   }
 ]
