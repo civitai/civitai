@@ -1006,6 +1006,20 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
     }
   );
 
+  // Only the listed currency's own refusal falls through. A refused stand-in rate (btc for btcb) is
+  // not guessed: the deposit waits for the retry sweep, never a hold or a credit.
+  it('leaves a btcb deposit to the retry sweep when /estimate refuses btc too', async () => {
+    pays('btcb', 0.0004, 18.5);
+    refused('btcb', 429);
+    refused('btc', 429);
+
+    await deliver(ipn());
+
+    expect(estimated()).toEqual(['btcb', 'btc']);
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed' });
+  });
+
   it('still holds an arcusdc outcome far above what was paid when /estimate refuses it', async () => {
     pays('arcusdc', 20, 2000);
     refused('arcusdc', 429);
