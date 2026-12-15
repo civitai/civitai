@@ -99,14 +99,17 @@ export function hostedJudgeImageWidth({ width, height }: Omit<JudgeImage, 'url'>
   );
 }
 
-/** The image URL a model is sent. Chosen per call, so a fallback attempt gets its own size. */
+/** The width a model is sent. Chosen per call, so a fallback attempt gets its own size. */
+export function judgeImageWidth(image: JudgeImage, model: string) {
+  return isCivitaiHostedModel(model) ? hostedJudgeImageWidth(image) : JUDGE_IMAGE_WIDTH;
+}
+
 export function judgeImageUrl(
   image: JudgeImage,
   model: string,
   props: Omit<EdgeUrlProps, 'src' | 'width'> = {}
 ) {
-  const width = isCivitaiHostedModel(model) ? hostedJudgeImageWidth(image) : JUDGE_IMAGE_WIDTH;
-  return getEdgeUrl(image.url, { name: 'image', ...props, width });
+  return getEdgeUrl(image.url, { name: 'image', ...props, width: judgeImageWidth(image, model) });
 }
 
 function pickClient(model: string) {
