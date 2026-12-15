@@ -1229,13 +1229,14 @@ describe('AppAnalyticsPanel — layout', () => {
       expect(page.getByTestId('analytics-pick-apb_1-icon').elements()).toHaveLength(1);
       for (const id of ['apb_1', 'apb_2', 'apb_3', 'apb_4'])
         expect(document.body.innerText, id).not.toContain(id);
-      // The current selection is marked.
+      // The current selection carries a visible check and "(current)" in its name; nothing
+      // is highlighted (`aria-selected`) until the keyboard moves.
+      expect(page.getByTestId('analytics-pick-all-current').elements()).toHaveLength(1);
+      expect(page.getByTestId('analytics-pick-apb_1-current').elements()).toHaveLength(0);
       await expect
-        .element(page.getByTestId('analytics-pick-all'))
-        .toHaveAttribute('aria-selected', 'true');
-      await expect
-        .element(page.getByTestId('analytics-pick-apb_1'))
-        .toHaveAttribute('aria-selected', 'false');
+        .element(listbox().getByRole('option', { name: /All apps \(current\)/ }))
+        .toBeInTheDocument();
+      expect(document.querySelectorAll('[role="option"][aria-selected]')).toHaveLength(0);
     } finally {
       mocks.apps.current = [];
     }
@@ -1329,14 +1330,113 @@ describe('AppAnalyticsPanel — layout', () => {
 
       await userEvent.keyboard(' ');
       await expect.element(listbox()).toBeInTheDocument();
-      // Typing highlights the first match, so Enter alone picks it.
+      // With nothing highlighted, Enter after typing picks the first matching app.
       await userEvent.keyboard('draft');
-      await expect
-        .element(page.getByTestId('analytics-pick-apb_2'))
-        .toHaveAttribute('data-combobox-selected');
+      await expect.poll(() => listbox().getByRole('option').elements().length).toBe(2);
       await userEvent.keyboard('{Enter}');
       await expect.element(listbox()).not.toBeInTheDocument();
       expect(lastQuery()).toEqual({ appBlockId: 'apb_2', withLoadsSeries: true });
+    } finally {
+      mocks.apps.current = [];
+    }
+  });
+
+  /** Options Mantine has marked as highlighted, and the search's active descendant. */
+  const highlighted = () =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="option"][aria-selected]')).map(
+      (o) => `${o.dataset.testid}=${o.getAttribute('aria-selected')}`
+    );
+  const activeDescendant = () =>
+    page
+      .getByRole('textbox', { name: 'Search apps' })
+      .element()
+      .getAttribute('aria-activedescendant');
+
+  test('screen readers: arrowing past the current app leaves ONE aria-selected, the highlighted row', async () => {
+    mocks.apps.current = MORE_APPS;
+    mocks.analytics.current = { ...ZEROED };
+    try {
+      renderWithProviders(<AppAnalyticsPanel />);
+      await pickApp('analytics-pick-apb_1');
+      await expect.element(trigger()).toHaveAccessibleName('App: Comet Studio');
+      await trigger().click();
+      await expect.element(listbox()).toBeInTheDocument();
+      // All apps → Comet Studio (current) → Draft Lab.
+      await userEvent.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}');
+      await expect.poll(highlighted).toEqual(['analytics-pick-apb_2=true']);
+      expect(activeDescendant()).toBe(page.getByTestId('analytics-pick-apb_2').element().id);
+      // The real selection is still marked, by its own marker rather than aria-selected.
+      expect(page.getByTestId('analytics-pick-apb_1-current').elements()).toHaveLength(1);
+      expect(page.getByTestId('analytics-pick-apb_2-current').elements()).toHaveLength(0);
+    } finally {
+      mocks.apps.current = [];
+    }
+  });
+
+  test('screen readers: after typing, at most one option is marked and the active descendant follows it', async () => {
+    mocks.apps.current = APPS;
+    mocks.analytics.current = { ...ZEROED };
+    try {
+      renderWithProviders(<AppAnalyticsPanel />);
+      await trigger().click();
+      await expect.element(listbox()).toBeInTheDocument();
+      await userEvent.keyboard('draft');
+      await expect.poll(() => listbox().getByRole('option').elements().length).toBe(2);
+      // Typing marks nothing (no second aria-selected beside a stale one).
+      expect(highlighted().filter((h) => h.endsWith('=true'))).toEqual([]);
+      // All apps (pinned) → Draft Lab: one option marked, and the active descendant is it.
+      await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+      await expect.poll(highlighted).toEqual(['analytics-pick-apb_2=true']);
+      expect(activeDescendant()).toBe(page.getByTestId('analytics-pick-apb_2').element().id);
+    } finally {
+      mocks.apps.current = [];
+    }
+  });
+
+  test('a row without displayName (API rolled back) is named from its client name or id, and search works', async () => {
+    mocks.apps.current = [
+      ...APPS,
+      { id: 'apb_old', appName: 'Old Client', blockId: 'b9' },
+      { id: 'apb_bare', appName: null, blockId: 'b10' },
+    ];
+    mocks.analytics.current = { ...ZEROED };
+    try {
+      renderWithProviders(<AppAnalyticsPanel />);
+      await trigger().click();
+      await expect
+        .element(page.getByTestId('analytics-pick-apb_old-name'))
+        .toHaveTextContent(/^Old Client$/);
+      await expect
+        .element(page.getByTestId('analytics-pick-apb_bare-name'))
+        .toHaveTextContent(/^apb_bare$/);
+      await page.getByRole('textbox', { name: 'Search apps' }).fill('old');
+      await expect
+        .poll(() =>
+          listbox()
+            .getByRole('option')
+            .elements()
+            .map((o) => o.dataset.testid)
+        )
+        .toEqual(['analytics-pick-all', 'analytics-pick-apb_old']);
+    } finally {
+      mocks.apps.current = [];
+    }
+  });
+
+  test('the selected app dropping out of a refetch resets to "All apps": label and query agree', async () => {
+    mocks.apps.current = APPS;
+    mocks.analytics.current = { ...ZEROED };
+    mocks.queryInputs.length = 0;
+    try {
+      const screen = await renderWithProviders(<AppAnalyticsPanel />);
+      await pickApp('analytics-pick-apb_2');
+      await expect.element(trigger()).toHaveAccessibleName('App: Draft Lab');
+      expect(lastQuery()).toEqual({ appBlockId: 'apb_2', withLoadsSeries: true });
+
+      mocks.apps.current = [APPS[0]];
+      await screen.rerender(<AppAnalyticsPanel />);
+      await expect.element(trigger()).toHaveAccessibleName('App: All apps');
+      await expect.poll(lastQuery).toEqual({ appBlockId: undefined, withLoadsSeries: true });
     } finally {
       mocks.apps.current = [];
     }

@@ -332,7 +332,9 @@ describe('Apps Dashboard — Analytics with many apps', () => {
         viewport
       );
       assertRealCascade();
-      // Positive control: the picker for all 40 apps rendered before we measure the gap.
+      // The picker renders only once `getMyApps` has answered with at least one app, so waiting
+      // for it proves the app list arrived before we measure. It does NOT count the 40 apps;
+      // the component test pins that every app is listed.
       await rendered('analytics-app-picker');
       await rendered('analytics-tile-installs');
       await nextLayout();

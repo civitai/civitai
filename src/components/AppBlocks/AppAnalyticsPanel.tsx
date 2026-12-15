@@ -32,7 +32,7 @@ import {
   PointElement,
   Tooltip as ChartTooltip,
 } from 'chart.js';
-import { IconInfoCircle } from '@tabler/icons-react';
+import { IconCheck, IconInfoCircle } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Line } from 'react-chartjs-2';
 import { useComputedColorScheme, useMantineTheme } from '@mantine/core';
@@ -577,7 +577,9 @@ function AppPicker({
       { value: ALL_APPS_OPTION, name: ALL_APPS_LABEL, testId: 'analytics-pick-all' },
       ...apps.map((a) => ({
         value: a.id,
-        name: a.displayName,
+        // Required since #12547, but the API deploys separately: a rollback below it must
+        // not crash the panel (the filter lower-cases the name).
+        name: a.displayName ?? a.appName ?? a.id,
         iconUrl: a.iconUrl,
         status: a.liveStatus,
         testId: `analytics-pick-${a.id}`,
@@ -591,14 +593,13 @@ function AppPicker({
     : rows;
   const current = rows.find((r) => r.value === (value ?? ALL_APPS_OPTION)) ?? rows[0];
 
-  // Typing highlights the first matching APP (index 1: "All apps" is pinned at 0), so Enter
-  // picks it without an arrow press. With no match, "All apps" is highlighted.
-  useEffect(() => {
-    if (!combobox.dropdownOpened) return;
-    if (query) combobox.selectOption(shown.length > 1 ? 1 : 0);
-    else combobox.resetSelectedOption();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, shown.length, combobox.dropdownOpened]);
+  // 🔴 Mantine OWNS `aria-selected` on the options: it marks the keyboard-highlighted row and
+  // strips it from the previous one, and only its own key handler updates the search's
+  // `aria-activedescendant`. So the current app is marked with `active` + a check, never with
+  // `aria-selected`, and typing does not highlight programmatically (the store's
+  // `selectOption` would mark a row with no active descendant). Instead, Enter with nothing
+  // highlighted picks the first matching app.
+  const firstMatch = query ? shown[1] : undefined;
 
   return (
     <Box data-testid="analytics-app-picker" w="100%" maw={480}>
@@ -648,7 +649,18 @@ function AppPicker({
         <Combobox.Dropdown data-testid="analytics-picker-dropdown">
           <Combobox.Search
             value={search}
-            onChange={(e) => setSearch(e.currentTarget.value)}
+            onChange={(e) => {
+              setSearch(e.currentTarget.value);
+              // The highlighted index points into the previous filter's list.
+              combobox.resetSelectedOption();
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || combobox.getSelectedOptionIndex() !== -1) return;
+              if (!firstMatch) return;
+              e.preventDefault();
+              onChange(firstMatch.value);
+              combobox.closeDropdown();
+            }}
             placeholder="Search apps"
             aria-label="Search apps"
           />
@@ -659,16 +671,28 @@ function AppPicker({
                   key={r.value}
                   value={r.value}
                   active={r.value === current.value}
-                  aria-selected={r.value === current.value}
                   data-testid={r.testId}
                 >
-                  <AppIdentity
-                    name={r.name}
-                    iconUrl={r.iconUrl}
-                    status={r.status}
-                    testId={r.testId}
-                    iconSize={28}
-                  />
+                  <Group gap="xs" wrap="nowrap" justify="space-between">
+                    <AppIdentity
+                      name={r.name}
+                      iconUrl={r.iconUrl}
+                      status={r.status}
+                      testId={r.testId}
+                      iconSize={28}
+                    />
+                    {r.value === current.value && (
+                      <>
+                        <IconCheck
+                          size={16}
+                          aria-hidden
+                          style={{ flexShrink: 0 }}
+                          data-testid={`${r.testId}-current`}
+                        />
+                        <VisuallyHidden>(current)</VisuallyHidden>
+                      </>
+                    )}
+                  </Group>
                 </Combobox.Option>
               ))}
               {query && shown.length === 1 && <Combobox.Empty>No apps match</Combobox.Empty>}
@@ -784,10 +808,17 @@ export function AppAnalyticsPanel({ scopedAppBlockId }: { scopedAppBlockId?: str
     // No need to load the picker list when we're locked to one app.
     enabled: !scoped,
   });
-  const apps = (appsRaw as MyApp[] | undefined) ?? [];
+  const apps = useMemo(() => (appsRaw as MyApp[] | undefined) ?? [], [appsRaw]);
   const [pickedAppBlockId, setPickedAppBlockId] = useState<string | null>(null);
   const [openDetails, setOpenDetails] = useState<string[]>([]);
   const appBlockId = scoped ? scopedAppBlockId : pickedAppBlockId;
+  // A picked app that drops out of a refetch (removed, transferred away, seat revoked) resets
+  // the picker to "All apps", so the trigger's label and the query never disagree. Only once
+  // the list has loaded: an undefined list is "not known yet", not "gone".
+  useEffect(() => {
+    if (scoped || pickedAppBlockId == null || appsRaw === undefined) return;
+    if (!apps.some((a) => a.id === pickedAppBlockId)) setPickedAppBlockId(null);
+  }, [scoped, pickedAppBlockId, appsRaw, apps]);
   const {
     data: analyticsRaw,
     isLoading: analyticsLoading,
