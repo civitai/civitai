@@ -163,7 +163,7 @@ function openRun(token: unknown, aad: string): SealedRun | null {
  * release finish. After it, a step without a seal is refused. Remove this, the legacy read and the
  * plaintext copy written beside the seal once Axiom shows no `legacy-read` for a week.
  */
-export const REMIX_RUN_LEGACY_UNTIL = Date.parse('2026-12-24T00:00:00Z');
+export const REMIX_RUN_LEGACY_UNTIL = Date.parse('2027-01-01T00:00:00Z');
 
 function logSeal(
   event: 'unsealable' | 'unopened' | 'unbound' | 'bind-skipped' | 'legacy-read' | 'submit-failed',
