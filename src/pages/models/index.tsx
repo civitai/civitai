@@ -25,8 +25,12 @@ import {
   PreferredBaseModelsNotice,
   usePreferredBaseModels,
 } from '~/components/PreferredBaseModels/PreferredBaseModels';
+import type { ModelsLandingSeed } from '~/components/Model/Landing/models-landing-seed';
 
-function ModelsPage() {
+/** `landingSeed`: set by `_app` on a seeded server render (`modelsLandingSeed`), never otherwise. */
+type ModelsPageProps = { landingSeed?: ModelsLandingSeed };
+
+function ModelsPage({ landingSeed }: ModelsPageProps) {
   const { set, view: queryView, ...queryParams } = useModelQueryParams();
   const { feedOverrides, filters: browseFilters } = useModelBrowseFilters();
   const { username, query } = queryParams;
@@ -61,7 +65,7 @@ function ModelsPage() {
 
       <MasonryContainer className="flex flex-col gap-2">
         {username && typeof username === 'string' && <Title>Models by {username}</Title>}
-        {showLanding && <ModelsLanding feedLoaded={feedLoaded} />}
+        {showLanding && <ModelsLanding feedLoaded={feedLoaded} seed={landingSeed} />}
         <div
           className={showLanding ? 'mt-11 flex flex-col gap-4 max-sm:mt-8 max-sm:gap-3' : undefined}
         >
@@ -83,7 +87,8 @@ function ModelsPage() {
               <PreferredBaseModelsNotice labels={preferred.labels} noun="models" />
             )}
             <ModelsInfinite
-              firstRowPriority
+              // A seeded landing's two images are the page's priority ones; the feed sits below it.
+              firstRowPriority={!(showLanding && landingSeed)}
               filters={queryFilters}
               showEof
               showAds

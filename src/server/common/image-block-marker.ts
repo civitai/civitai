@@ -1,7 +1,8 @@
 // No Prisma imports: profile-picture.servable.ts uses it under suites that mock `@prisma/client`.
+import { ownerMediaAllowed as ownerMediaAllowedByBlock } from '@civitai/shared/owner-media';
 import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
-import { isOwnerExemptBlock, ownerVisibleBlockedFor } from '~/shared/utils/image-blocked';
+import { ownerVisibleBlockedFor } from '~/shared/utils/image-blocked';
 
 /**
  * Whether an image carries a block. A scan error or a rescan request moves `ingestion` off
@@ -41,10 +42,9 @@ export const isReviewedBlock = (blockedFor: string) =>
     .every((reason) => OWNER_MEDIA_REVIEWED_BLOCKS.includes(reason.replace(/^ +| +$/g, '')));
 
 /**
- * Whether an image's owner may be served its media: it carries no block, or only an exempt one, or
- * with `reviewedBlocks` a reviewed one (`isReviewedBlock`) on an image whose scan ended Blocked and
- * where `ownerCsamMarked` was read as false (unread, it withholds). For the owner a Blocked level
- * alone is a rating, not a block (`hasBlockMarker` counts it for everyone else).
+ * The shared `ownerMediaAllowed`, or with `reviewedBlocks` also a reviewed block (`isReviewedBlock`)
+ * on an image whose scan ended Blocked and where `ownerCsamMarked` was read as false (unread, it
+ * withholds). `hasBlockMarker` counts a Blocked level for everyone else.
  */
 export function ownerMediaAllowed(
   image: {
@@ -55,15 +55,14 @@ export function ownerMediaAllowed(
   },
   { reviewedBlocks = false }: { reviewedBlocks?: boolean } = {}
 ) {
-  if (image.blockedFor != null)
-    return (
-      isOwnerExemptBlock(image.blockedFor) ||
-      (reviewedBlocks &&
-        image.ingestion === ImageIngestionStatus.Blocked &&
-        image.ownerCsamMarked === false &&
-        isReviewedBlock(image.blockedFor))
-    );
-  return image.ingestion !== ImageIngestionStatus.Blocked;
+  return (
+    ownerMediaAllowedByBlock(image) ||
+    (reviewedBlocks &&
+      image.blockedFor != null &&
+      image.ingestion === ImageIngestionStatus.Blocked &&
+      image.ownerCsamMarked === false &&
+      isReviewedBlock(image.blockedFor))
+  );
 }
 
 /**

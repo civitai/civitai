@@ -200,6 +200,7 @@ export function SliderInput({
             max={max}
             step={step}
             decimalScale={precision}
+            clampBehavior="none"
             value={typed ?? shown}
             onChange={(next) => {
               setTyped(next);
