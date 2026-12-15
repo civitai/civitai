@@ -1,4 +1,3 @@
-import { logger } from '@/utils/logger';
 import { createOutboxHandler } from '../base';
 
 export const PLACEMENT_COUNTED = 'placement.counted';
@@ -41,11 +40,10 @@ export const placementCountedHandler = createOutboxHandler<PlacementCountedDetai
   events: [PLACEMENT_COUNTED],
   processor: async ({ entityId, details, actions }) => {
     const parsed = parseDetails(details);
-    if (!parsed) {
-      // The row is drained either way; logging is the only trace of a payload the site should never write.
-      logger.warn({ entityId, details }, 'Skipping placement.counted row with an invalid payload');
-      return;
-    }
+    // The site stamped these placements counted when it wrote the row, so draining it would lose their
+    // Buzz for good. A TypeError is skipped on the live path without draining the row, and the outbox
+    // poller retries it and parks it past its attempt cap, where it can be fixed and re-driven.
+    if (!parsed) throw new TypeError(`Invalid placement.counted payload for image ${entityId}`);
 
     // Stamped with the site's `at` rather than the delivery time: the poller re-drives a row CDC was
     // slow on with `now()`, and only a shared timestamp lets both deliveries collapse on the dedupe key.

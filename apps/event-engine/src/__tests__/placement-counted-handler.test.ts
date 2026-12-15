@@ -78,6 +78,20 @@ test.each([
   ['no placer', { ...details, placerId: undefined }],
   ['zero amount', { ...details, amount: 0 }],
   ['bad timestamp', { ...details, at: 'yesterday-ish' }],
-])('emits nothing for %s', async (_, rowDetails) => {
-  expect(await run(rowDetails)).toEqual([]);
-});
+])(
+  'refuses %s without emitting, so the row is kept for the poller to park',
+  async (_, rowDetails) => {
+    const { adds, actions } = recorder();
+    const [handler] = getOutboxHandlers('Image', PLACEMENT_COUNTED);
+    await expect(
+      handler.process({
+        event: PLACEMENT_COUNTED,
+        entityType: 'Image',
+        entityId: 10,
+        details: rowDetails,
+        actions,
+      } as never)
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(adds).toEqual([]);
+  }
+);
