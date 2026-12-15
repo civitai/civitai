@@ -1730,13 +1730,16 @@ describe('preserveGeneratorEvidence', () => {
 
       expect(result.status).toBe('unavailable');
       expect(dbMock.dbWrite.csamReport.update).not.toHaveBeenCalled();
+      // The orchestrator's write landed under a random key; the activity row is the only record of it.
+      const [landed] = [...objects.keys()];
+      expect(objects.size).toBe(1);
       expect(activityWrites()).toEqual([
         expect.arrayContaining([
           2,
           'csamReport',
           `generatorEvidence:copyWithheld:${OUTPUT}`,
           [3],
-          JSON.stringify({ status: 'unavailable' }),
+          JSON.stringify({ status: 'unavailable', evidenceKey: landed }),
         ]),
       ]);
     });

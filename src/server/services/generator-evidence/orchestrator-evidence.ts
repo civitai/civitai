@@ -114,8 +114,10 @@ export async function fetchBlobContent(
   };
 }
 
-/** Restarts a blob's lifetime at the orchestrator. A blob route only: no workflow is read or touched. */
-/** Every failure is logged (blob id and status only; 0 means no response), since nothing else records it. */
+/**
+ * Restarts a blob's lifetime at the orchestrator. A blob route only: no workflow is read or touched.
+ * Every failure is logged (blob id and status only; 0 means no response), since nothing else records it.
+ */
 export async function refreshBlob(config: OrchestratorConfig, blobId: string) {
   let status = 0;
   try {

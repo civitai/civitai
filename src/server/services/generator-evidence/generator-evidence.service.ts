@@ -19,9 +19,9 @@ import {
   orchestratorEvidenceConfig,
 } from '~/server/services/generator-evidence/orchestrator-evidence';
 import type {
-  EvidenceStatus,
   PreserveBlobDeps,
   StoredEvidenceBlob,
+  WithheldCopy,
 } from '~/server/services/generator-evidence/preserve-blob';
 import { preserveBlob } from '~/server/services/generator-evidence/preserve-blob';
 import { CsamReportType } from '~/shared/utils/prisma/enums';
@@ -154,18 +154,17 @@ export const defaultPreserveDeps = (): PreserveDeps => ({
 export const evidenceCopyWithheldActivity = (blobId: string) =>
   `generatorEvidence:copyWithheld:${blobId}` as const;
 
-/** Records who had the orchestrator copy each withheld file, and how it ended, on the report. */
-async function trackWithheldCopies(
-  moderatorId: number,
-  reportId: number,
-  copies: Map<string, EvidenceStatus>
-) {
-  for (const [blobId, status] of copies)
+/**
+ * Records on the report who had the orchestrator copy each withheld file, how it ended, and the key it
+ * was signed to write: a copy that landed but was not verified is otherwise recorded nowhere.
+ */
+async function trackWithheldCopies(moderatorId: number, reportId: number, copies: WithheldCopy[]) {
+  for (const { blobId, status, evidenceKey } of copies)
     await trackModActivity(moderatorId, {
       entityType: 'csamReport',
       entityId: reportId,
       activity: evidenceCopyWithheldActivity(blobId),
-      details: { status },
+      details: { status, evidenceKey },
     }).catch((e) =>
       logToAxiom({
         type: 'error',
@@ -338,10 +337,10 @@ export async function preserveGeneratorEvidence(
 
   const limit = plimit(3);
   const stored: StoredEvidenceJob[] = [];
-  const copiedHere = new Map<string, EvidenceStatus>();
+  const copiedHere: WithheldCopy[] = [];
   const blobDeps: PreserveDeps = {
     ...deps,
-    onWithheldCopy: (blobId, status) => copiedHere.set(blobId, status),
+    onWithheldCopy: (copy) => copiedHere.push(copy),
   };
   const declaredIds: string[][] = [];
   for (const job of jobs) {
@@ -676,9 +675,9 @@ export async function recopyGeneratorEvidenceFile(
     });
 
   const now = deps.now?.() ?? new Date();
-  const copied = new Map<string, EvidenceStatus>();
+  const copied: WithheldCopy[] = [];
   const fresh = await preserveBlob(
-    { ...deps, onWithheldCopy: (blobId, status) => copied.set(blobId, status) },
+    { ...deps, onWithheldCopy: (copy) => copied.push(copy) },
     {
       userId: input.userId,
       jobKey: `${jobKeyFor(job)}/recopy-${now.getTime()}`,

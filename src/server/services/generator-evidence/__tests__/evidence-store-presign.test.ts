@@ -37,13 +37,15 @@ describe('csamEvidenceStore().presignPut', () => {
   it('refuses to sign more than the evidence limit', async () => {
     await expect(
       csamEvidenceStore().presignPut!(KEY, MAX_EVIDENCE_BYTES + 1, 'image/png')
-    ).rejects.toThrow();
+    ).rejects.toThrow('does not sign an upload of that size');
   });
 
   it('refuses to sign when the configured store is not https', async () => {
     setEnv({ CSAM_UPLOAD_ENDPOINT: 'http://evidence.example.invalid' });
 
-    await expect(csamEvidenceStore().presignPut!(KEY, 1234, 'image/png')).rejects.toThrow();
+    await expect(csamEvidenceStore().presignPut!(KEY, 1234, 'image/png')).rejects.toThrow(
+      'not on the evidence store'
+    );
   });
 });
 

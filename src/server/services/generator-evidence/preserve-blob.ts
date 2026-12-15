@@ -71,9 +71,14 @@ export type PreserveBlobDeps = {
   now?: () => Date;
   /** Whether a withheld blob is copied by the orchestrator itself. Absent: it is not. */
   copyWithheld?: () => Promise<boolean>;
-  /** Told of every copy the orchestrator was asked to make, with how it ended. */
-  onWithheldCopy?: (blobId: string, status: EvidenceStatus) => void;
+  /**
+   * Told of every copy the orchestrator was asked to make: how it ended and the key it was signed to
+   * write, so a copy that landed but was not verified can still be found.
+   */
+  onWithheldCopy?: (copy: WithheldCopy) => void;
 };
+
+export type WithheldCopy = { blobId: string; status: EvidenceStatus; evidenceKey: string };
 
 export const MAX_EVIDENCE_BYTES = 256 * 1024 * 1024;
 
@@ -168,7 +173,7 @@ export async function preserveBlob(
     const url = await deps.store.presignPut(evidenceKey, bytes, contentType).catch(() => null);
     if (!url) return unavailable('the evidence store did not sign the copy');
     const result = await copyAndVerify(evidenceKey, url, bytes, blockedReason, gone, unavailable);
-    deps.onWithheldCopy?.(input.blobId, result.status);
+    deps.onWithheldCopy?.({ blobId: input.blobId, status: result.status, evidenceKey });
     return result;
   };
 
