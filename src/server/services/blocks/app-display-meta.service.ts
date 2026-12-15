@@ -1,10 +1,6 @@
 import { dbRead } from '~/server/db/client';
 import { listingIconUrl } from '~/server/services/blocks/listing-media-url';
-import {
-  appDisplayName,
-  appLiveStatus,
-  type AppDisplayMeta,
-} from '~/shared/utils/app-display';
+import { appDisplayName, appLiveStatus, type AppDisplayMeta } from '~/shared/utils/app-display';
 
 /**
  * Name, icon and live/draft badge for a set of app blocks, in ONE query — the revenue

@@ -28,9 +28,7 @@ describe('appDisplayName', () => {
 
   it('reaches the raw row id ONLY when nothing readable exists', () => {
     expect(appDisplayName({ appBlockId: 'apb_row_id' })).toBe('apb_row_id');
-    expect(appDisplayName({ appBlockId: 'apb_row_id', blockId: 'block-slug' })).toBe(
-      'block-slug'
-    );
+    expect(appDisplayName({ appBlockId: 'apb_row_id', blockId: 'block-slug' })).toBe('block-slug');
   });
 });
 

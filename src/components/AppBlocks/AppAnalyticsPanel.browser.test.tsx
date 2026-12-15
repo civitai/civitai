@@ -229,12 +229,13 @@ describe('AppAnalyticsPanel — impressions: measured vs unmeasured', () => {
     // emitting container queries at all (someone reverts to `type="media"`, or
     // Mantine changes how it serialises them) this fails loudly rather than
     // passing over an empty set.
+    // The four headline tiles: two columns on a phone or in the modal, four once the panel
+    // is 48em wide. (The custom-events grid that emitted `62em` mounts only when its Details
+    // section is opened, so it is absent here by design.)
     expect(new Set(queries)).toEqual(
       new Set([
         '@container simple-grid (min-width: base)',
         '@container simple-grid (min-width: 48em)',
-        '@container simple-grid (min-width: 62em)',
-        '@container simple-grid (min-width: 75em)',
       ])
     );
 
@@ -250,13 +251,21 @@ describe('AppAnalyticsPanel — impressions: measured vs unmeasured', () => {
     }
   });
 
-  test('the coverage note no longer claims anonymous viewers are uncounted', async () => {
+  test('the engagement coverage caveat moved into the Active users ⓘ, without the stale claim', async () => {
+    // The "What engagement counts" paragraph is gone from the page; its accurate content is
+    // the tooltip on the figure it qualifies.
     mocks.analytics.current = { ...ZEROED };
     renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
 
-    await expect.element(page.getByText('What engagement counts')).toBeInTheDocument();
-    // That sentence was true before this card existed and is false now. A
-    // stale caveat is a claim the implementation contradicts.
+    await expect.element(page.getByTestId('analytics-tile-users')).toBeInTheDocument();
+    expect(page.getByText('What engagement counts').elements()).toHaveLength(0);
+    const icon = page.getByTestId('analytics-tile-users').element().querySelector('svg');
+    expect(icon, 'the Active users tile should have an info icon').not.toBeNull();
+    await page.elementLocator(icon as Element).hover();
+    await expect
+      .element(page.getByText(/authenticated, scope-gated API calls only/))
+      .toBeInTheDocument();
+    // That sentence was true before App loads existed and is false now.
     expect(page.getByText(/anonymous viewers are not counted/i).elements()).toHaveLength(0);
   });
 });
@@ -325,17 +334,17 @@ describe('AppAnalyticsPanel — installs: measured vs not applicable', () => {
     };
     renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
 
-    await expect.element(page.getByText('New installs over time')).toBeInTheDocument();
+    // The one chart opens on Runs, which has data.
+    await expect.element(page.getByTestId('chart')).toBeInTheDocument();
+    await page.getByText('Installs', { exact: true }).click();
     await expect
       .element(page.getByText('Not applicable — page apps are not installed.', { exact: true }))
       .toBeInTheDocument();
     // "No data in this range." reads as a measurement of a quiet month, which is
-    // exactly the claim a page app cannot make. The runs card has data, so the
-    // only card that could emit this string is installs.
+    // exactly the claim a page app cannot make.
     expect(page.getByText('No data in this range.').elements()).toHaveLength(0);
-    // Structural: the runs chart survives, the installs chart does not.
-    await expect.element(page.getByText('Runs over time')).toBeInTheDocument();
-    expect(document.querySelectorAll('[data-testid="chart"]')).toHaveLength(1);
+    // Structural: the explanation REPLACES the chart rather than sitting beside it.
+    expect(document.querySelectorAll('[data-testid="chart"]')).toHaveLength(0);
   });
 
   // 🔴 THE SILENT REGRESSION. Byte-identical counters to the case above — only
@@ -355,9 +364,10 @@ describe('AppAnalyticsPanel — installs: measured vs not applicable', () => {
     expect(page.getByText('Not applicable to page apps').elements()).toHaveLength(0);
     // No em dash ANYWHERE — installs is measured and so are impressions.
     expect(emDashCount()).toBe(0);
-    // Same fixture as (3) apart from the flag, so the chart card is the
-    // structural discriminator: the empty installs series renders the CHART's
-    // own empty-state ("no installs this month"), never the n/a explanation.
+    // Same fixture as (3) apart from the flag, so the chart is the structural
+    // discriminator: the empty installs series renders the CHART's own empty-state
+    // ("no installs this month"), never the n/a explanation.
+    await page.getByText('Installs', { exact: true }).click();
     await expect.element(page.getByText('No data in this range.')).toBeInTheDocument();
     expect(page.getByText('Not applicable — page apps are not installed.').elements()).toHaveLength(
       0
@@ -685,17 +695,27 @@ describe('AppAnalyticsPanel — custom events', () => {
   };
 
   function card(): HTMLElement {
-    const heading = page.getByText('Custom events', { exact: true }).element();
-    const root = heading.closest('.mantine-Card-root');
-    if (!(root instanceof HTMLElement)) throw new Error('Custom events card not found');
+    const root = page.getByTestId('analytics-custom-events').element();
+    if (!(root instanceof HTMLElement)) throw new Error('Custom events section not found');
     return root;
+  }
+
+  /**
+   * Custom events live in a collapsed Details section and MOUNT only when it is opened (it is
+   * its own ClickHouse read, so an unopened section costs none). Every case here opens it the
+   * way a creator does — by clicking the section — before asserting on it.
+   */
+  async function renderWithEvents(ui: Parameters<typeof renderWithProviders>[0]) {
+    renderWithProviders(ui);
+    await page.getByRole('button', { name: 'Custom events' }).click();
+    await expect.element(page.getByTestId('analytics-custom-events')).toBeInTheDocument();
   }
   const lastInput = () => mocks.cardInputs[mocks.cardInputs.length - 1];
 
   test('requests the section for the scoped app, owner rows excluded by default', async () => {
     mocks.analytics.current = { ...ZEROED, customEvents: MEASURED };
     mocks.cardInputs.length = 0;
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect.element(page.getByText('Custom events', { exact: true })).toBeInTheDocument();
     expect(lastInput()).toEqual({
       appBlockId: 'apb_1',
@@ -705,7 +725,7 @@ describe('AppAnalyticsPanel — custom events', () => {
 
   test('measured: one row per declared event with events, signed-in viewers and signed-out events', async () => {
     mocks.analytics.current = { ...ZEROED, customEvents: MEASURED };
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect
       .element(page.getByRole('row', { name: 'generate_clicked 57 13 21' }))
       .toBeInTheDocument();
@@ -722,7 +742,7 @@ describe('AppAnalyticsPanel — custom events', () => {
       ...ZEROED,
       customEvents: { ...MEASURED, declared: [], topEvents: [] },
     };
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect.element(page.getByText(/doesn't declare any custom events/)).toBeInTheDocument();
     await expect
       .element(page.getByRole('link', { name: 'Declare events in your manifest' }))
@@ -743,7 +763,7 @@ describe('AppAnalyticsPanel — custom events', () => {
         })),
       },
     };
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect
       .element(page.getByText('No declared events were recorded in this range.', { exact: true }))
       .toBeInTheDocument();
@@ -765,7 +785,7 @@ describe('AppAnalyticsPanel — custom events', () => {
         unavailable: true,
       },
     };
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect
       .element(page.getByText(/Couldn't load custom events right now/))
       .toBeInTheDocument();
@@ -776,7 +796,7 @@ describe('AppAnalyticsPanel — custom events', () => {
 
   test('(d) no section returned: renders like unavailable, never as zero', async () => {
     mocks.analytics.current = { ...ZEROED };
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect
       .element(page.getByText(/Couldn't load custom events right now/))
       .toBeInTheDocument();
@@ -787,7 +807,7 @@ describe('AppAnalyticsPanel — custom events', () => {
 
   test('drops banner: counts events sent under undeclared names', async () => {
     mocks.analytics.current = { ...ZEROED, customEvents: { ...MEASURED, undeclaredDrops: 5 } };
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect
       .element(
         page.getByText(
@@ -800,7 +820,7 @@ describe('AppAnalyticsPanel — custom events', () => {
 
   test('drops banner: singular copy for one event', async () => {
     mocks.analytics.current = { ...ZEROED, customEvents: { ...MEASURED, undeclaredDrops: 1 } };
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await expect
       .element(page.getByText(/^1 event was sent in this range with a name your approved manifest/))
       .toBeInTheDocument();
@@ -809,7 +829,7 @@ describe('AppAnalyticsPanel — custom events', () => {
   test('the team toggle refetches with includeOwner: true', async () => {
     mocks.analytics.current = { ...ZEROED, customEvents: MEASURED };
     mocks.cardInputs.length = 0;
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     const toggle = page.getByRole('switch', { name: 'Include team activity' });
     await expect.element(toggle).not.toBeChecked();
     await expect
@@ -832,7 +852,7 @@ describe('AppAnalyticsPanel — custom events', () => {
   test('selecting an event requests it and renders its series and property breakdown', async () => {
     mocks.analytics.current = { ...ZEROED, customEvents: { ...MEASURED, selected: SELECTED } };
     mocks.cardInputs.length = 0;
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
 
     await expect
       .element(page.getByText('Select an event to see it over time and its property breakdown.'))
@@ -868,7 +888,7 @@ describe('AppAnalyticsPanel — custom events', () => {
   test('a stale selection from the previous payload never renders under the newly clicked event', async () => {
     // The payload still carries generate_clicked's detail (what a kept placeholder holds).
     mocks.analytics.current = { ...ZEROED, customEvents: { ...MEASURED, selected: SELECTED } };
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     const share = page.getByRole('button', { name: 'share_clicked' });
     await share.click();
     await expect.element(share).toHaveAttribute('aria-pressed', 'true');
@@ -884,7 +904,7 @@ describe('AppAnalyticsPanel — custom events', () => {
   test('clicking the selected event again deselects it', async () => {
     mocks.analytics.current = { ...ZEROED, customEvents: { ...MEASURED, selected: SELECTED } };
     mocks.cardInputs.length = 0;
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     const eventButton = page.getByRole('button', { name: 'generate_clicked' });
     await eventButton.click();
     await expect.element(eventButton).toHaveAttribute('aria-pressed', 'true');
@@ -919,7 +939,7 @@ describe('AppAnalyticsPanel — custom events', () => {
         },
       },
     };
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await page.getByRole('button', { name: 'generate_clicked' }).click();
     await expect.element(page.getByText('generate_clicked over time')).toBeInTheDocument();
     expect(
@@ -941,7 +961,7 @@ describe('AppAnalyticsPanel — custom events', () => {
         },
       },
     };
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await page.getByRole('button', { name: 'generate_clicked' }).click();
     await expect
       .element(page.getByText('Set on 1 event · sum 7 · avg 7 · median — · p95 7', { exact: true }))
@@ -951,7 +971,7 @@ describe('AppAnalyticsPanel — custom events', () => {
   test("the card's query keeps previous data while it refetches, and waits for an app", async () => {
     mocks.analytics.current = { ...ZEROED };
     mocks.cardOptions.length = 0;
-    renderWithProviders(<AppAnalyticsPanel />);
+    await renderWithEvents(<AppAnalyticsPanel />);
     await expect.element(page.getByText('Custom events', { exact: true })).toBeInTheDocument();
     const options = mocks.cardOptions[mocks.cardOptions.length - 1] as {
       enabled: boolean;
@@ -965,14 +985,15 @@ describe('AppAnalyticsPanel — custom events', () => {
   test('the panel payload is requested exactly as before: no custom-events input', async () => {
     mocks.analytics.current = { ...ZEROED, customEvents: MEASURED };
     mocks.queryInputs.length = 0;
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await page.getByRole('switch', { name: 'Include team activity' }).click();
     await page.getByRole('button', { name: 'generate_clicked' }).click();
     await expect
       .element(page.getByRole('button', { name: 'generate_clicked' }))
       .toHaveAttribute('aria-pressed', 'true');
+    // The panel asks for the loads series (its chart) and nothing else changes it.
     expect(new Set(mocks.queryInputs.map((i) => JSON.stringify(i)))).toEqual(
-      new Set([JSON.stringify({ appBlockId: 'apb_1' })])
+      new Set([JSON.stringify({ appBlockId: 'apb_1', withLoadsSeries: true })])
     );
   });
 
@@ -982,7 +1003,7 @@ describe('AppAnalyticsPanel — custom events', () => {
       message: 'No "query"-procedure on path "blocks.getMyAppCustomEvents"',
     };
     try {
-      renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+      await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
       await expect
         .element(page.getByText(/Couldn't load custom events right now/))
         .toBeInTheDocument();
@@ -997,7 +1018,7 @@ describe('AppAnalyticsPanel — custom events', () => {
   test('when the section is unavailable with an event selected, the selection can be cleared', async () => {
     mocks.analytics.current = { ...ZEROED, customEvents: MEASURED };
     mocks.cardInputs.length = 0;
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     const eventButton = page.getByRole('button', { name: 'generate_clicked' });
     await eventButton.click();
     await expect.element(eventButton).toHaveAttribute('aria-pressed', 'true');
@@ -1017,7 +1038,7 @@ describe('AppAnalyticsPanel — custom events', () => {
     mocks.analytics.current = { ...ZEROED, customEvents: MEASURED };
     mocks.isPlaceholderData.current = true;
     try {
-      renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+      await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
       const eventButton = page.getByRole('button', { name: 'generate_clicked' });
       await eventButton.click();
       await expect
@@ -1044,7 +1065,7 @@ describe('AppAnalyticsPanel — custom events', () => {
         },
       },
     };
-    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await renderWithEvents(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
     await page.getByRole('button', { name: 'generate_clicked' }).click();
     await expect.element(page.getByText('true 0 · false 5', { exact: true })).toBeInTheDocument();
     expect(page.getByText('Not set on any event in this range.').elements()).toHaveLength(0);
@@ -1058,9 +1079,8 @@ describe('AppAnalyticsPanel — custom events', () => {
     mocks.analytics.current = { ...ZEROED, customEvents: MEASURED };
     mocks.cardInputs.length = 0;
     try {
-      renderWithProviders(<AppAnalyticsPanel />);
-      await page.getByRole('textbox', { name: 'App' }).click();
-      await page.getByRole('option', { name: 'First app' }).click();
+      await renderWithEvents(<AppAnalyticsPanel />);
+      await page.getByTestId('analytics-pick-apb_1').click();
       const eventButton = page.getByRole('button', { name: 'generate_clicked' });
       await eventButton.click();
       await expect.element(eventButton).toHaveAttribute('aria-pressed', 'true');
@@ -1071,8 +1091,7 @@ describe('AppAnalyticsPanel — custom events', () => {
         event: 'generate_clicked',
       });
 
-      await page.getByRole('textbox', { name: 'App' }).click();
-      await page.getByRole('option', { name: 'Second app' }).click();
+      await page.getByTestId('analytics-pick-apb_2').click();
       await expect.element(eventButton).toHaveAttribute('aria-pressed', 'false');
       expect(lastInput()).toEqual({
         appBlockId: 'apb_2',
@@ -1086,7 +1105,7 @@ describe('AppAnalyticsPanel — custom events', () => {
   test('"All my apps" asks for no custom events and says to pick an app', async () => {
     mocks.analytics.current = { ...ZEROED };
     mocks.cardOptions.length = 0;
-    renderWithProviders(<AppAnalyticsPanel />);
+    await renderWithEvents(<AppAnalyticsPanel />);
     await expect
       .element(page.getByText('Choose an app to see its custom events.', { exact: true }))
       .toBeInTheDocument();
@@ -1094,5 +1113,210 @@ describe('AppAnalyticsPanel — custom events', () => {
       false
     );
     expect(page.getByText(/Couldn't load custom events/).elements()).toHaveLength(0);
+  });
+});
+
+/**
+ * The redesign: an app picker made of app cards, four headline tiles, ONE chart with a
+ * metric switch, and Details collapsibles. Each "not a zero" rule above still holds; these
+ * cases pin the new structure itself.
+ */
+describe('AppAnalyticsPanel — redesigned layout', () => {
+  const APPS = [
+    {
+      id: 'apb_1',
+      appName: 'Client One',
+      blockId: 'b1',
+      displayName: 'Comet Studio',
+      iconUrl: null,
+      liveStatus: 'live',
+    },
+    {
+      id: 'apb_2',
+      appName: 'Client Two',
+      blockId: 'b2',
+      displayName: 'Draft Lab',
+      iconUrl: null,
+      liveStatus: 'draft',
+    },
+  ];
+  const SERIES = [
+    { bucket: '2026-07-06T00:00:00.000Z', value: 9 },
+    { bucket: '2026-07-07T00:00:00.000Z', value: 4 },
+  ];
+
+  test('the picker is app cards: name and badge, never the raw id; All apps selected first', async () => {
+    mocks.apps.current = APPS;
+    mocks.analytics.current = { ...ZEROED };
+    try {
+      renderWithProviders(<AppAnalyticsPanel />);
+      await expect.element(page.getByTestId('analytics-app-picker')).toBeInTheDocument();
+      await expect
+        .element(page.getByTestId('analytics-pick-apb_1-name'))
+        .toHaveTextContent(/^Comet Studio$/);
+      await expect
+        .element(page.getByTestId('analytics-pick-apb_1-status'))
+        .toHaveTextContent(/^Live$/);
+      await expect
+        .element(page.getByTestId('analytics-pick-apb_2-status'))
+        .toHaveTextContent(/^Draft$/);
+      expect(page.getByTestId('analytics-pick-apb_1-icon').elements()).toHaveLength(1);
+      for (const id of ['apb_1', 'apb_2']) expect(document.body.innerText, id).not.toContain(id);
+      await expect
+        .element(page.getByTestId('analytics-pick-all'))
+        .toHaveAttribute('aria-pressed', 'true');
+      expect(page.getByRole('textbox', { name: 'App' }).elements()).toHaveLength(0);
+    } finally {
+      mocks.apps.current = [];
+    }
+  });
+
+  test('picking an app card selects it and re-queries that app, with the loads series', async () => {
+    mocks.apps.current = APPS;
+    mocks.analytics.current = { ...ZEROED };
+    mocks.queryInputs.length = 0;
+    try {
+      renderWithProviders(<AppAnalyticsPanel />);
+      await page.getByTestId('analytics-pick-apb_2').click();
+      await expect
+        .element(page.getByTestId('analytics-pick-apb_2'))
+        .toHaveAttribute('aria-pressed', 'true');
+      await expect
+        .element(page.getByTestId('analytics-pick-all'))
+        .toHaveAttribute('aria-pressed', 'false');
+      expect(mocks.queryInputs[0]).toEqual({ appBlockId: undefined, withLoadsSeries: true });
+      expect(mocks.queryInputs[mocks.queryInputs.length - 1]).toEqual({
+        appBlockId: 'apb_2',
+        withLoadsSeries: true,
+      });
+    } finally {
+      mocks.apps.current = [];
+    }
+  });
+
+  test('scoped (the modal): no picker', async () => {
+    mocks.apps.current = APPS;
+    mocks.analytics.current = { ...ZEROED };
+    try {
+      renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+      await expect.element(page.getByTestId('analytics-tile-runs')).toBeInTheDocument();
+      expect(page.getByTestId('analytics-app-picker').elements()).toHaveLength(0);
+    } finally {
+      mocks.apps.current = [];
+    }
+  });
+
+  test('exactly four headline tiles', async () => {
+    mocks.analytics.current = { ...ZEROED };
+    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await expect.element(page.getByTestId('analytics-tile-runs')).toBeInTheDocument();
+    const tiles = Array.from(document.querySelectorAll('[data-testid^="analytics-tile-"]')).map(
+      (t) => t.getAttribute('data-testid')
+    );
+    expect(tiles).toEqual([
+      'analytics-tile-installs',
+      'analytics-tile-runs',
+      'analytics-tile-loads',
+      'analytics-tile-users',
+    ]);
+  });
+
+  test('Buzz spent carries the Buzz currency icon', async () => {
+    mocks.analytics.current = { ...ZEROED, runs: { count: 12, buzzSpent: 345, series: [] } };
+    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await expect.element(page.getByTestId('analytics-runs-buzz')).toHaveTextContent(/^345$/);
+    const icon = page.getByTestId('analytics-runs-buzz-icon').element();
+    expect(icon.classList.contains('tabler-icon-bolt')).toBe(true);
+    expect(icon.getAttribute('fill')).toBe('#f59f00');
+  });
+
+  test('ONE chart; the switch moves it between installs, runs and loads', async () => {
+    mocks.analytics.current = {
+      ...ZEROED,
+      runs: { count: 13, buzzSpent: 0, series: SERIES },
+      views: { count: 13, uniqueViewers: 3, anonCount: 1, series: SERIES },
+    };
+    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+
+    await expect.element(page.getByTestId('analytics-metric-switch')).toBeInTheDocument();
+    // Opens on Runs, with data.
+    expect(document.querySelectorAll('[data-testid="chart"]')).toHaveLength(1);
+    await page.getByText('Loads', { exact: true }).click();
+    expect(document.querySelectorAll('[data-testid="chart"]')).toHaveLength(1);
+    expect(page.getByTestId('analytics-chart-unmeasured').elements()).toHaveLength(0);
+    // Installs: an empty measured series is the chart's own empty state.
+    await page.getByText('Installs', { exact: true }).click();
+    await expect.element(page.getByText('No data in this range.')).toBeInTheDocument();
+  });
+
+  test('LOADS unreadable: the chart says not measured — never an empty chart', async () => {
+    mocks.analytics.current = {
+      ...ZEROED,
+      views: { count: 0, uniqueViewers: 0, anonCount: 0, unavailable: true },
+    };
+    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await page.getByText('Loads', { exact: true }).click();
+    await expect.element(page.getByTestId('analytics-chart-unmeasured')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-testid="chart"]')).toHaveLength(0);
+    expect(page.getByText('No data in this range.').elements()).toHaveLength(0);
+  });
+
+  test('LOADS series ABSENT (an older API process): not measured, even with a measured count', async () => {
+    // The count is measured (no flag), but no series came back — an old pod ignores the
+    // input. An empty chart there would read as "no loads over time".
+    mocks.analytics.current = {
+      ...ZEROED,
+      views: { count: 40, uniqueViewers: 9, anonCount: 2 },
+    };
+    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+    await page.getByText('Loads', { exact: true }).click();
+    await expect.element(page.getByTestId('analytics-chart-unmeasured')).toBeInTheDocument();
+    // ...while the tile still shows the measured count.
+    await expect.element(page.getByText('40', { exact: true })).toBeInTheDocument();
+  });
+
+  test('Details are collapsed, and custom events are NOT read until opened', async () => {
+    mocks.analytics.current = { ...ZEROED };
+    mocks.cardInputs.length = 0;
+    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+
+    const control = page.getByRole('button', { name: 'Custom events' });
+    await expect.element(control).toHaveAttribute('aria-expanded', 'false');
+    for (const name of ['Top scopes', 'Top endpoints', 'Buzz purchased'])
+      await expect
+        .element(page.getByRole('button', { name }))
+        .toHaveAttribute('aria-expanded', 'false');
+    // Collapsed: the ClickHouse read has not been made.
+    expect(mocks.cardInputs).toHaveLength(0);
+    expect(page.getByTestId('analytics-custom-events').elements()).toHaveLength(0);
+
+    await control.click();
+    await expect.element(control).toHaveAttribute('aria-expanded', 'true');
+    await expect.element(page.getByTestId('analytics-custom-events')).toBeInTheDocument();
+    expect(mocks.cardInputs.length).toBeGreaterThan(0);
+  });
+
+  test('Top scopes and Buzz purchased open to their figures', async () => {
+    mocks.analytics.current = {
+      ...ZEROED,
+      buzzPurchased: { count: 2, buzzAmount: 5000, grossCents: 500 },
+      engagement: {
+        ...ZEROED.engagement,
+        apiCalls: 10,
+        errorRate: 0.1,
+        topScopes: [{ scope: 'storage:read', count: 10 }],
+      },
+    };
+    renderWithProviders(<AppAnalyticsPanel scopedAppBlockId="apb_1" />);
+
+    await page.getByRole('button', { name: 'Top scopes' }).click();
+    await expect.element(page.getByText('10.0% errors')).toBeInTheDocument();
+    await page.getByRole('button', { name: 'Buzz purchased' }).click();
+    await expect
+      .element(page.getByTestId('analytics-buzz-purchased-amount'))
+      .toHaveTextContent(/^5,000$/);
+    await expect
+      .element(page.getByTestId('analytics-buzz-purchased-amount-icon'))
+      .toBeInTheDocument();
   });
 });

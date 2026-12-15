@@ -31,9 +31,7 @@ export type AppDisplayInput = {
  */
 export function appDisplayName(input: AppDisplayInput): string {
   const pick = (v: string | null | undefined) => (v && v.trim() ? v.trim() : null);
-  return (
-    pick(input.listingName) ?? pick(input.appName) ?? pick(input.blockId) ?? input.appBlockId
-  );
+  return pick(input.listingName) ?? pick(input.appName) ?? pick(input.blockId) ?? input.appBlockId;
 }
 
 /**

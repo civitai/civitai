@@ -203,10 +203,23 @@ function propValue(src: string, prop: string) {
   return null;
 }
 
-const SUBTITLE =
-  'Earnings and analytics for your apps. Author fees are paid into your Buzz account once ' +
-  'a day. Digital goods sales pay out in Buzz at the time of each settled sale, and the ' +
-  'figures shown are your recorded share. See Apps to manage installations.';
+/**
+ * The page subtitle, pinned whole. It USED to carry the two payout sentences; the redesign
+ * moved them, unchanged in substance, into the "How payouts work" popover in the panel —
+ * `GOODS_PAYOUT_COPY` below is the goods one, word for word, and the author-fee cadence was
+ * already `AUTHOR_FEE_PAYOUT_COPY`. Pinning the now-short subtitle whole is what stops a
+ * payout claim drifting back onto the page outside the guarded constants.
+ */
+const SUBTITLE = 'Earnings and analytics for your apps.';
+
+/**
+ * The digital-goods payout sentence, moved from the subtitle into the popover. It promises a
+ * disbursement, so it is admissible only while the goods payout leg exists — asserted by
+ * `the goods payout rail DOES exist` below, exactly as it was while it lived in the subtitle.
+ */
+const GOODS_PAYOUT_COPY =
+  'Digital goods sales pay out in Buzz at the time of each settled sale, and the figures ' +
+  'shown are your recorded share.';
 
 /**
  * The author-fee card's cadence claim, pinned whole. Like the goods tooltip it PROMISES a
@@ -424,6 +437,29 @@ describe('app earnings copy does not promise a payout pipeline that does not run
     expect(stripComments(panel)).toMatch(/\{AUTHOR_FEE_PAYOUT_COPY\}/);
   });
 
+  it('the goods payout sentence moved from the subtitle into the popover, pinned whole', () => {
+    const panel = read(REVENUE_PANEL);
+    const at = panel.indexOf('const GOODS_PAYOUT_COPY');
+    expect(at).toBeGreaterThan(-1); // anchor control
+    expect(extractSingleQuoted(panel.slice(at))).toBe(GOODS_PAYOUT_COPY);
+    expect(stripComments(panel)).toMatch(/\{GOODS_PAYOUT_COPY\}/);
+  });
+
+  it('both payout sentences render inside the "How payouts work" popover', () => {
+    // 🔴 WHERE the sentences render is the point of the move: rendered anywhere else they
+    // would be the page prose the redesign removed, or dead constants. The popover's body
+    // is the function `HowPayoutsWork`; both constants must be rendered from it, and the
+    // revenue panel must mount it. (The browser test opens the popover and reads the text.)
+    const panel = stripComments(read(REVENUE_PANEL));
+    const start = panel.indexOf('export function HowPayoutsWork(');
+    expect(start).toBeGreaterThan(-1); // anchor control
+    const end = panel.indexOf('\nfunction ', start + 1);
+    const body = panel.slice(start, end === -1 ? undefined : end);
+    expect(body).toMatch(/\{AUTHOR_FEE_PAYOUT_COPY\}/);
+    expect(body).toMatch(/\{GOODS_PAYOUT_COPY\}/);
+    expect(panel).toMatch(/<HowPayoutsWork\s*\/>/);
+  });
+
   it('the author-fee payout rail DOES run daily — the state that licenses that cadence', () => {
     // The job is registered (membership of the run-jobs array plus its cron IS the
     // registration) and its cron fires once a day.
@@ -478,7 +514,13 @@ describe('app earnings copy does not promise a payout pipeline that does not run
     // ...and it must actually be the Tooltip's label, not a dead constant. The GROW
     // lesson of this file is that a claim nothing renders is still a claim, but a claim
     // nothing renders is not the one that misleads a user — so pin the wiring too.
-    expect(stripComments(panel)).toMatch(/label=\{GOODS_TIMING_TOOLTIP\}/);
+    // The goods tile's ⓘ. `StatTile` hands its `tooltip` to `InfoTip`, which is the Tooltip's
+    // `label` — both hops pinned, so neither can be dropped without this going red. The
+    // browser test hovers the ⓘ and reads the sentence whole.
+    const code = stripComments(panel);
+    expect(code).toMatch(/tooltip=\{GOODS_TIMING_TOOLTIP\}/);
+    expect(code).toMatch(/<InfoTip label=\{tooltip\}/);
+    expect(code).toMatch(/<Tooltip label=\{label\}/);
   });
 
   it('the two other goods money claims are pinned whole, and are rendered', () => {
@@ -502,7 +544,7 @@ describe('app earnings copy does not promise a payout pipeline that does not run
       GOODS_UNAVAILABLE_MESSAGE
     );
     // ...and reachable: the card must call it, or the branch is decoration.
-    expect(stripComments(panel)).toMatch(/goodsUnavailableMessage\(unavailable\)/);
+    expect(stripComments(panel)).toMatch(/goodsUnavailableMessage\(goodsUnavailable\)/);
   });
 
   it('the goods payout rail DOES exist — the one claim here that promises a disbursement', () => {

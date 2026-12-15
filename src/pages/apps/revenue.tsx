@@ -1,5 +1,3 @@
-import { Anchor } from '@mantine/core';
-import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { AppAnalyticsPanel } from '~/components/AppBlocks/AppAnalyticsPanel';
@@ -49,36 +47,16 @@ export default function AppBlocksDashboardPage() {
       <Meta title="Apps Dashboard — Civitai" deIndex />
       {/*
         🔴 The `subtitle` below is PINNED WHOLE, normalised, by
-        `src/components/AppBlocks/__tests__/payout-copy-truthfulness.test.ts` — a reword goes
-        red on purpose. The digital-goods sentence was added together with that guard's
-        `SUBTITLE` constant, and the same test now also asserts the goods payout rail really
-        exists; without that half, this page would promise an immediate credit on the strength
-        of prose alone, which is the exact class of claim the guard was written to stop.
+        `src/components/AppBlocks/__tests__/payout-copy-truthfulness.test.ts`. It used to carry
+        the payout sentences; those moved, word for word, into the "How payouts work" popover
+        in `RevenuePanel`, where the same test pins them. The guard pins this line too so a
+        payout claim cannot drift back onto the page unguarded.
 
-        ⚠️ TWO AUTHORING TRAPS, both measured while writing this, both of which fail as a
-        "copy mismatch" that points at the sentence rather than at the real cause:
-          1. Keep the comment OUTSIDE the prop's value. The guard flattens that whole
-             expression to reader-visible text, so a `//` comment inside it is concatenated
-             into the pinned string.
-          2. Do not spell the prop's name followed by an open brace anywhere in this comment.
-             The guard locates the prop by the first occurrence of that exact text, so a
-             mention of it here is found instead of the real one and the comment's own braces
-             get read as the subtitle.
+        ⚠️ Keep this comment OUTSIDE the prop's value, and do not spell the prop's name
+        followed by an open brace in it: the guard flattens the whole expression to text and
+        locates the prop by the first occurrence of that exact spelling.
       */}
-      <AppsPageLayout
-        title="Apps Dashboard"
-        subtitle={
-          <>
-            Earnings and analytics for your apps. Author fees are paid into your Buzz account once a
-            day. Digital goods sales pay out in Buzz at the time of each settled sale, and the
-            figures shown are your recorded share. See{' '}
-            <Anchor component={Link} href="/apps/activity">
-              Apps
-            </Anchor>{' '}
-            to manage installations.
-          </>
-        }
-      >
+      <AppsPageLayout title="Apps Dashboard" subtitle={<>Earnings and analytics for your apps.</>}>
         {features.appDeveloperRateCard && <DeveloperRateCard />}
         <AppsDashboardTabs
           requestedTab={parseAppsDashboardTab(router.query.tab)}

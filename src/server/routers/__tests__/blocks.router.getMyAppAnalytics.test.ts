@@ -628,7 +628,16 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
       accrued: { count: 4, feeBuzz: 517, byBuzzType: { yellow: 517 } },
       settled: { count: 0, feeBuzz: 0, byBuzzType: {} },
       byApp: [],
-      daily: [{ day: '2026-11-11', count: 4, feeBuzz: 517, pendingBuzz: 517, paidBuzz: 0, byBuzzType: { yellow: 517 } }],
+      daily: [
+        {
+          day: '2026-11-11',
+          count: 4,
+          feeBuzz: 517,
+          pendingBuzz: 517,
+          paidBuzz: 0,
+          byBuzzType: { yellow: 517 },
+        },
+      ],
       recent: [],
     };
     mockGetAuthorFeeEarningsForOwner.mockResolvedValue(survivor);

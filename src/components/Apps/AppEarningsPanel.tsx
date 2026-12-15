@@ -1,7 +1,12 @@
 import { Alert, Center, Group, Loader, Stack, Text } from '@mantine/core';
 import { IconAlertTriangle, IconCoin } from '@tabler/icons-react';
 
-import { AuthorFeeCard, GOODS_ABSENT, GoodsSalesCard } from '~/components/AppBlocks/RevenuePanel';
+import {
+  DailyFeeHistory,
+  GOODS_ABSENT,
+  HowPayoutsWork,
+  RevenueHeadline,
+} from '~/components/AppBlocks/RevenuePanel';
 import { STANDALONE_KIND_LABEL } from '~/components/Apps/listingKindLabels';
 import type { AppEarningsResult } from '~/server/services/blocks/app-collaborator-earnings.service';
 import type { AuthorFeeEarnings } from '~/server/services/blocks/author-fee-earnings.service';
@@ -41,8 +46,7 @@ import { trpc } from '~/utils/trpc';
  * would show them the owner's ENTIRE PORTFOLIO. This reads ONE listing, resolving the
  * caller's role on it server-side.
  *
- * It renders `RevenuePanel`'s two money cards (author fees, digital goods) over this app's
- * figures, with "on this app" empty copy instead of "attributed to you": the figures are the
+ * It renders `RevenuePanel`'s headline and per-day history over this app's figures, with "on this app" empty copy instead of "attributed to you": the figures are the
  * whole app's, owed to its current owner. The card-purchase revenue share is recorded but
  * never paid out, so it is not shown.
  *
@@ -125,16 +129,17 @@ export function AppEarningsPanelView({
       {/* `data` is a wire payload: an API process older than this bundle omits both keys.
           Absent author fees render as "could not be loaded" and absent goods as the
           unreadable shape, never as zeros. */}
-      <AuthorFeeCard
+      <Group justify="flex-end">
+        <HowPayoutsWork />
+      </Group>
+      <RevenueHeadline
         authorFees={data.authorFees as AuthorFeeEarnings | undefined}
-        scoped
-        emptyText="No author fees on this app."
-      />
-      <GoodsSalesCard
         goods={data.goods ?? GOODS_ABSENT}
         scoped
-        emptyText="No digital goods sales on this app yet."
+        feesEmptyText="No author fees on this app."
+        goodsEmptyText="No digital goods sales on this app yet."
       />
+      <DailyFeeHistory authorFees={data.authorFees as AuthorFeeEarnings | undefined} />
       {/* 🔴 The scope is stated on screen. An EDITOR reaching this panel is seeing ONE
           app's figures, never the owner's portfolio — and saying so is what stops the
           number being read as "everything this owner earns". */}
