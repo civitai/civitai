@@ -24,15 +24,7 @@ var errResourceSelectOff = fallback.New("resource-select-off")
 // request is the `resource-select-off` fallback: nothing is computed or read and no serve slot is
 // taken. On, it runs the gates every public tRPC route runs and then computeResourceSelect.
 func (s *Server) ServeResourceSelectHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeResourceSelect {
-		off = errResourceSelectOff
-	}
-	fn := s.computeResourceSelect
-	if s.computeResourceSelectFn != nil {
-		fn = s.computeResourceSelectFn
-	}
-	s.serve(w, r, EndpointResourceSelect, ProcedureResourceSelect, off, fn)
+	s.serveProcedure(w, r, ProcedureResourceSelect)
 }
 
 // computeResourceSelect answers a `model.getResourceSelect` request (the router's query over

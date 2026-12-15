@@ -126,7 +126,8 @@ func TestCallerLimitOnEveryPublicTRPCRoute(t *testing.T) {
 	cases := trpcCases(t)
 	n := 0
 	for _, rt := range publicRoutes(muxServer()) {
-		if strings.HasPrefix(rt.pattern, "/api/trpc/") {
+		// The batch route counts each of its calls as that call's own route does (TestTRPCBatchCallerLimit).
+		if strings.HasPrefix(rt.pattern, "/api/trpc/") && rt.pattern != trpcBatchPattern {
 			n++
 			if _, ok := cases[rt.pattern]; !ok {
 				t.Fatalf("public tRPC route %s has no case", rt.pattern)
