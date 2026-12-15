@@ -64,8 +64,9 @@ export async function postGeneratedMedia({
    * Runs after the post exists and before the navigation. The product tour
    * advances here, and it has to be between the two: earlier and it steps ahead
    * of a post that may fail to create, later and the route change has already
-   * unmounted what it points at. On a storyline chapter's create page no post is made
-   * here; it runs once that page has been handed the media.
+   * unmounted what it points at. When the media is handed to a storyline
+   * chapter's create page instead, no post is made here; it runs once that page
+   * has the media.
    */
   onPostCreated?: () => void;
 }) {

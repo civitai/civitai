@@ -227,6 +227,17 @@ describe('postGeneratedMedia', () => {
       });
     });
 
+    it('makes the post here away from the create page, even with a storyline query', async () => {
+      unregister = registerGeneratorMediaReceiver();
+      const router = makeRouter('/generate', storylineQuery);
+      const createPost = vi.fn().mockResolvedValue({ id: 904 });
+
+      await postGeneratedMedia({ media, router, createPost });
+
+      expect(createPost).toHaveBeenCalledTimes(1);
+      expect(router.replace).not.toHaveBeenCalled();
+    });
+
     it('makes the post here on a create page that is not a storyline chapter', async () => {
       unregister = registerGeneratorMediaReceiver();
       const router = makeRouter('/posts/create', { tag: '3' });
