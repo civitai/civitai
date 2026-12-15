@@ -816,7 +816,10 @@ describe('processDeletedFiles', () => {
       flags.locate = false;
       await setMetadata(1, { confirmDeleted: entered() });
 
-      expect((await run()).counts).toEqual({ 'confirm:waiting-for-lookup': 1 });
+      const state = await run();
+
+      expect(state.counts).toEqual({ 'confirm:waiting-for-lookup': 1 });
+      expect(state.needsPerson).toEqual([]);
       expect(await fileRow(1)).toBeDefined();
       expect(resolver.deregistered).toEqual([]);
     });
@@ -856,7 +859,10 @@ describe('processDeletedFiles', () => {
       await setMetadata(1, { confirmDeleted: entered() });
       b2.putDeleteMarker('abc.zip');
 
-      expect((await run()).counts).toEqual({ 'confirm:not-empty': 1 });
+      const state = await run();
+
+      expect(state.counts).toEqual({ 'confirm:not-empty': 1 });
+      expect(state.needsPerson).toEqual([1]);
       expect(await fileRow(1)).toBeDefined();
     });
 
@@ -873,7 +879,10 @@ describe('processDeletedFiles', () => {
         confirmDeleted: { backend: 'default', bucket: 'someone-elses-bucket', key: 'abc.zip' },
       });
 
-      expect((await run()).counts).toEqual({ 'confirm:not-allowed': 1 });
+      const state = await run();
+
+      expect(state.counts).toEqual({ 'confirm:not-allowed': 1 });
+      expect(state.needsPerson).toEqual([1]);
       expect((await fileRow(1)).metadata).toMatchObject({
         lastPurgeReport: { outcome: 'confirm', reason: 'not-allowed' },
       });
@@ -897,7 +906,10 @@ describe('processDeletedFiles', () => {
     it('keeps the row when the entered key is not the recorded key', async () => {
       await setMetadata(1, { confirmDeleted: { ...entered(), key: 'abd.zip' } });
 
-      expect((await run()).counts).toEqual({ 'confirm:key-mismatch': 1 });
+      const state = await run();
+
+      expect(state.counts).toEqual({ 'confirm:key-mismatch': 1 });
+      expect(state.needsPerson).toEqual([1]);
       expect(await fileRow(1)).toBeDefined();
     });
 
