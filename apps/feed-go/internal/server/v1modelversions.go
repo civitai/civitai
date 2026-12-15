@@ -208,7 +208,9 @@ const V1ModelVersionsEtagTimeout = 200 * time.Millisecond
 // V1ModelVersionsPrimary (v1models.ReplicationStatus: one read a window, single-flight), built on first use.
 func (s *Server) v1ModelVersionsReplicationStatus() *v1models.ReplicationStatus {
 	s.v1ModelVersionsReplicationOnce.Do(func() {
-		s.v1ModelVersionsReplication = &v1models.ReplicationStatus{Primary: s.V1ModelVersionsPrimary, Timeout: s.v1ModelVersionsEtagCheckTimeout()}
+		if s.v1ModelVersionsReplication == nil {
+			s.v1ModelVersionsReplication = &v1models.ReplicationStatus{Primary: s.V1ModelVersionsPrimary, Timeout: s.v1ModelVersionsEtagCheckTimeout()}
+		}
 	})
 	return s.v1ModelVersionsReplication
 }

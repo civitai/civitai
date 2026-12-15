@@ -406,6 +406,11 @@ func TestV1ModelVersionsEtagChecksShareOneRead(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, _ := regionEtagServer(t, true, g, time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC))
 	s.Metrics = NewMetrics(reg)
+	// The route's shared read as v1ModelVersionsReplicationStatus builds it, counting the checks that
+	// wait on the read in flight.
+	var waiting atomic.Int32
+	s.v1ModelVersionsReplication = &v1models.ReplicationStatus{Primary: g, Timeout: s.v1ModelVersionsEtagCheckTimeout(),
+		OnWait: func() { waiting.Add(1) }}
 	const n = 16
 	var wg sync.WaitGroup
 	errs := make(chan error, n)
@@ -429,7 +434,14 @@ func TestV1ModelVersionsEtagChecksShareOneRead(t *testing.T) {
 	for i := 1; i < n; i++ {
 		go run()
 	}
-	time.Sleep(50 * time.Millisecond)
+	// Rendezvous: the read stays open until every other request is waiting on it, or one has sent a
+	// read of its own (a broken single-flight). A request arriving after the gate opened would be
+	// answered by the held window and hide a broken single-flight; none can.
+	for deadline := time.Now().Add(2 * time.Second); waiting.Load() < n-1 && g.calls.Load() < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("after 2s only %d of %d requests were waiting on the read in flight", waiting.Load(), n-1)
+		}
+	}
 	close(g.gate)
 	wg.Wait()
 	close(errs)

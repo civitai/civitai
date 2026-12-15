@@ -81,7 +81,7 @@ func TestReplicationStatusSingleFlight(t *testing.T) {
 	c := &fakeClock{t: time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)}
 	s := &ReplicationStatus{Primary: p, Timeout: 5 * time.Second, Now: c.now}
 	var waiting atomic.Int32
-	s.onWait = func() { waiting.Add(1) }
+	s.OnWait = func() { waiting.Add(1) }
 	const n = 20
 	type result struct {
 		behind  bool

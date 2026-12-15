@@ -63,8 +63,9 @@ type ReplicationStatus struct {
 	held   *replicationRead // the last read, answering checks until held.at+window
 	flight chan struct{}    // closed when the read in flight is held; nil when none is
 	reads  int              // reads sent to the primary
-	// onWait, when set (tests), is called by each check that is about to wait for the read in flight.
-	onWait func()
+	// OnWait, when set (tests only), is called by each check that is about to wait for the read in
+	// flight, so a test can hold the read until every caller is waiting on it.
+	OnWait func()
 }
 
 // replicationRead is one read's result: the replay positions (nil for SQL NULL), or its failure.
@@ -108,7 +109,7 @@ func (s *ReplicationStatus) Check(ctx context.Context, lsn string) (behind bool,
 		return h.behind(lsn), ReplicationCheckCached
 	}
 	if ch := s.flight; ch != nil {
-		onWait := s.onWait
+		onWait := s.OnWait
 		s.mu.Unlock()
 		if onWait != nil {
 			onWait()

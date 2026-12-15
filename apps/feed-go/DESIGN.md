@@ -9626,7 +9626,9 @@ the route is in `FEED_GO_HANDBACK_OFF`, so the switch must be on before #12418 m
   its own); a steady `error` is a permission or primary problem. The login behind `DATABASE_URL` needs EXECUTE on
   `get_replication_status()`, which `20261122120000_function_execute_grants` revoked from PUBLIC:
   `20280126120000_feed_go_replication_status_grant` grants it (applied by hand, dev then prod), and
-  until it is applied every check is an `error` and every checked answer carries `X-Expires`. Only a query holding a raw byte outside ASCII is still handed back (`-etag`): what the
+  until it is applied every check is an `error` and every checked answer carries `X-Expires`.
+  `feed_go_primary_ro` is the login feed-go's `DATABASE_URL` uses in prod: verified 2026-12-15 on the
+  prod primary, where the role exists and `has_function_privilege` was false before the migration. Only a query holding a raw byte outside ASCII is still handed back (`-etag`): what the
   app reads for it depends on how the request line was decoded before the URL parser saw it.
 - **Every conditional request.** `fresh` reads the headers as Node's http parser hands them to Next:
   If-None-Match and Cache-Control lines joined with `", "`, the first If-Modified-Since kept, every byte
