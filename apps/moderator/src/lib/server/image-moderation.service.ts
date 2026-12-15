@@ -153,7 +153,6 @@ const BANNED_OWNER_BLOCKED = sql<boolean>`("ingestion" = 'Blocked' AND NOT ${CSA
 const KEPT_BY_REMOVE = sql<boolean>`(NOT COALESCE("metadata" ? ${KEPT_HIDE_MARKER}::text, false)
   AND (${MODERATION_BLOCKED} OR (${BANNED_OWNER_BLOCKED} AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL)))`;
 
-// What a lift (an accept, an approved appeal) writes, shared with the main app.
 const acceptLift = imageLiftSql();
 const appealLift = imageLiftSql({ settlesAppeal: true });
 
@@ -163,12 +162,11 @@ const MINUS_GRACE_KEYS = sql.raw(MINUS_GRACE_KEYS_SQL);
 const LIFT_KEPT_BLOCKED = sql.raw<boolean>(LIFT_KEPT_BLOCKED_SQL);
 const LIFT_APPLIED_RULE_BLOCK = sql.raw<boolean>(LIFT_APPLIED_RULE_BLOCK_SQL);
 
-/** `blocked` where an accept applies the row's rule Block, else `lifted`. */
 const unlessRuleBlock = <T>(blocked: RawBuilder<T>, lifted: RawBuilder<T>) =>
   sql<T>`(CASE WHEN ${sql.raw(acceptLift.ruleBlockApplied)} THEN ${blocked} ELSE ${lifted} END)`;
-/** `needsReview` under an accept's applied rule Block: settled, as the scan's block leaves it, except
- *  that an appeal an accept out of another queue does not settle stays pending. The lift settles a
- *  CSAM review only from the CSAM queue, whose accept clears it. */
+/** `needsReview` under an accept's applied rule Block: settled, as the scan's block leaves it. A
+ *  pending appeal keeps its flag, since an accept out of another queue does not settle it. A CSAM
+ *  review is settled only from the CSAM queue, whose accept clears it. */
 const RULE_BLOCK_NEEDS_REVIEW = sql<
   string | null
 >`(CASE WHEN "needsReview" = 'appeal' OR EXISTS (SELECT 1 FROM "Appeal" a

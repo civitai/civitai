@@ -807,7 +807,6 @@ export const withoutGraceMarkersSql = (metadata: Prisma.Sql = Prisma.sql`"metada
     THEN (${metadata})${minusPriorKeysSql}
     ELSE ${metadata} END)`;
 
-// What a lift (an unblock, an approved appeal) writes, shared with the moderator app.
 const unblockLift = imageLiftSql();
 const appealLift = imageLiftSql({ settlesAppeal: true });
 

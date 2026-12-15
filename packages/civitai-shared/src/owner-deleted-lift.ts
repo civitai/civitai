@@ -16,13 +16,6 @@ import {
   type RuleHoldLift,
 } from './rule-hold-review';
 
-/**
- * What a moderator's lift (an unblock, an accept, an approved appeal) writes on the "Image" row it
- * updates, as SQL text with no bind parameters: splice it with `Prisma.raw` or `sql.raw`. While the
- * owner is deleted the row stays blocked and records the lifted state for an account restore
- * (`LIFT_WHILE_OWNER_DELETED`); under a rule tightened to Block it takes that rule's block instead.
- */
-
 const { keeps: KEPT, records: RECORDED } = LIFT_WHILE_OWNER_DELETED;
 
 /** A SQL literal. Constants only: nothing here escapes. */
@@ -62,7 +55,13 @@ const RATING_KEPT_WHEN_LIFTED = `(CASE
     '${GRACE_PRIOR_NSFW_LOCKED_KEY}'::text, "metadata"->'${GRACE_PRIOR_NSFW_LOCKED_KEY}'::text)
   ELSE '{}'::jsonb END)`;
 
-/** The columns a lift writes. An approved appeal passes `settlesAppeal` ({@link RuleHoldLift}). */
+/**
+ * The columns a moderator's lift (an unblock, an accept, an approved appeal) writes on the "Image" row
+ * it updates. This and every export here is SQL text with no bind parameters: splice it with
+ * `Prisma.raw` or `sql.raw`. While the owner is deleted the row stays blocked and records the lifted
+ * state for an account restore (`LIFT_WHILE_OWNER_DELETED`); under a rule tightened to Block it takes
+ * that rule's block instead. An approved appeal passes `settlesAppeal` ({@link RuleHoldLift}).
+ */
 export function imageLiftSql(lift: RuleHoldLift = {}) {
   const ruleBlockApplied = ruleBlockAppliedSql('"Image"', lift);
   const reviewKept = reviewKeptWhenLiftedSql('"Image"', lift);
