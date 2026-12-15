@@ -8,10 +8,24 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 
 /** Preserving a user's generator evidence and filing it. Every id, host and byte below is invented. */
 
-const { createCsamReport, reviewConsumerStrikes, softDeleteUser } = vi.hoisted(() => ({
+const { createCsamReport, reviewConsumerStrikes, softDeleteUser, isFlipt } = vi.hoisted(() => ({
   createCsamReport: vi.fn(),
   reviewConsumerStrikes: vi.fn(),
   softDeleteUser: vi.fn(),
+  isFlipt: vi.fn(async () => false),
+}));
+
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  isFlipt,
+}));
+vi.mock('~/server/services/generator-evidence/orchestrator-evidence', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  orchestratorEvidenceConfig: () => ({ base: '', origin: '', token: async () => '' }),
+}));
+vi.mock('~/server/services/generator-evidence/evidence-store', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  csamEvidenceStore: () => ({}),
 }));
 
 vi.mock('~/server/services/csam.service', async (importOriginal) => ({
@@ -28,6 +42,7 @@ vi.mock('~/server/services/user.service', async (importOriginal) => ({
 }));
 
 import {
+  defaultPreserveDeps,
   approveGeneratorEvidenceReport,
   excludeGeneratorEvidenceFile,
   getGeneratorEvidenceReport,
@@ -1673,5 +1688,54 @@ describe('preserveGeneratorEvidence', () => {
         expect.arrayContaining([2, 'csamReport', `generatorEvidence:copyWithheld:${OUTPUT}`, [3]]),
       ]);
     });
+
+    it('records a copy the orchestrator made even when it does not read back, and leaves the report', async () => {
+      const r = report();
+      Object.assign(r.generatedImages[0].blobs[0], {
+        status: 'blocked-unreadable',
+        blockedReason: 'Withheld',
+        evidenceKey: undefined,
+        sha256: undefined,
+      });
+      dbMock.dbWrite.csamReport.findFirst.mockResolvedValueOnce({ details: r } as never);
+      const { store, objects } = copyingStore();
+      copyingWithheld(objects);
+      dbMock.dbWrite.$executeRaw.mockClear();
+
+      const result = await recopyGeneratorEvidenceFile(
+        { reportId: 3, userId: USER, moderatorId: 2, blobId: OUTPUT },
+        {
+          config,
+          store: { ...store, sha256: async () => 'f'.repeat(64) },
+          copyWithheld: async () => true,
+        }
+      );
+
+      expect(result.status).toBe('unavailable');
+      expect(dbMock.dbWrite.csamReport.update).not.toHaveBeenCalled();
+      expect(activityWrites()).toEqual([
+        expect.arrayContaining([
+          2,
+          'csamReport',
+          `generatorEvidence:copyWithheld:${OUTPUT}`,
+          [3],
+          JSON.stringify({ status: 'unavailable' }),
+        ]),
+      ]);
+    });
+  });
+});
+
+describe('the default preserve dependencies', () => {
+  it('copy a withheld file only while the generator-evidence-copy-withheld flag is on', async () => {
+    isFlipt.mockClear().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const { copyWithheld } = defaultPreserveDeps();
+
+    expect(await copyWithheld?.()).toBe(false);
+    expect(await copyWithheld?.()).toBe(true);
+    expect(isFlipt.mock.calls.map(([flag]) => flag)).toEqual([
+      'generator-evidence-copy-withheld',
+      'generator-evidence-copy-withheld',
+    ]);
   });
 });

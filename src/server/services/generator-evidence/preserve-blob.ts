@@ -71,6 +71,8 @@ export type PreserveBlobDeps = {
   now?: () => Date;
   /** Whether a withheld blob is copied by the orchestrator itself. Absent: it is not. */
   copyWithheld?: () => Promise<boolean>;
+  /** Told of every copy the orchestrator was asked to make, with how it ended. */
+  onWithheldCopy?: (blobId: string, status: EvidenceStatus) => void;
 };
 
 export const MAX_EVIDENCE_BYTES = 256 * 1024 * 1024;
@@ -96,7 +98,7 @@ function hashing(limit: number) {
  * Copies one blob's original bytes into the evidence store, hashing them on the way, and reads the copy
  * back before calling it preserved. A withheld blob cannot be read from here. With `copyWithheld` on,
  * the orchestrator copies it to a presigned upload and the copy is read back the same way; otherwise
- * it is recorded as unreadable. Either way its lifetime is restarted unless it was preserved.
+ * it is recorded as unreadable. Its lifetime is restarted unless it was preserved or is gone.
  */
 export async function preserveBlob(
   deps: PreserveBlobDeps,
@@ -159,6 +161,19 @@ export async function preserveBlob(
     const evidenceKey = evidenceKeyFor(input.userId, input.jobKey, input.blobId);
     const url = await deps.store.presignPut(evidenceKey, bytes, contentType).catch(() => null);
     if (!url) return unavailable('the evidence store did not sign the copy');
+    const result = await copyAndVerify(evidenceKey, url, bytes, blockedReason, gone, unavailable);
+    deps.onWithheldCopy?.(input.blobId, result.status);
+    return result;
+  };
+
+  const copyAndVerify = async (
+    evidenceKey: string,
+    url: string,
+    bytes: number,
+    blockedReason: string,
+    gone: StoredEvidenceBlob,
+    unavailable: (reason: string) => Promise<StoredEvidenceBlob>
+  ): Promise<StoredEvidenceBlob> => {
     const copy = await copyManagerBlob(deps.config, input.blobId, { url, bytes });
     if (!copy.ok) return copy.gone ? gone : unavailable(copy.reason);
 

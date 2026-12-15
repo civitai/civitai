@@ -19,6 +19,7 @@ import {
   orchestratorEvidenceConfig,
 } from '~/server/services/generator-evidence/orchestrator-evidence';
 import type {
+  EvidenceStatus,
   PreserveBlobDeps,
   StoredEvidenceBlob,
 } from '~/server/services/generator-evidence/preserve-blob';
@@ -144,26 +145,27 @@ export type PreserveInput = {
 
 export type PreserveDeps = PreserveBlobDeps;
 
-const defaultPreserveDeps = (): PreserveDeps => ({
+export const defaultPreserveDeps = (): PreserveDeps => ({
   config: orchestratorEvidenceConfig(),
   store: csamEvidenceStore(),
   copyWithheld: () => isFlipt(FLIPT_FEATURE_FLAGS.GENERATOR_EVIDENCE_COPY_WITHHELD),
 });
 
-/** A withheld file the orchestrator copied for this report: preserved, with its screening reason. */
-const copiedWithheld = (blob: StoredEvidenceBlob) =>
-  blob.status === 'preserved' && !!blob.blockedReason;
-
 export const evidenceCopyWithheldActivity = (blobId: string) =>
   `generatorEvidence:copyWithheld:${blobId}` as const;
 
-/** Records who had the orchestrator copy each withheld file, on the report that holds it. */
-async function trackWithheldCopies(moderatorId: number, reportId: number, blobIds: string[]) {
-  for (const blobId of new Set(blobIds))
+/** Records who had the orchestrator copy each withheld file, and how it ended, on the report. */
+async function trackWithheldCopies(
+  moderatorId: number,
+  reportId: number,
+  copies: Map<string, EvidenceStatus>
+) {
+  for (const [blobId, status] of copies)
     await trackModActivity(moderatorId, {
       entityType: 'csamReport',
       entityId: reportId,
       activity: evidenceCopyWithheldActivity(blobId),
+      details: { status },
     }).catch((e) =>
       logToAxiom({
         type: 'error',
@@ -336,7 +338,11 @@ export async function preserveGeneratorEvidence(
 
   const limit = plimit(3);
   const stored: StoredEvidenceJob[] = [];
-  const copiedHere: string[] = [];
+  const copiedHere = new Map<string, EvidenceStatus>();
+  const blobDeps: PreserveDeps = {
+    ...deps,
+    onWithheldCopy: (blobId, status) => copiedHere.set(blobId, status),
+  };
   const declaredIds: string[][] = [];
   for (const job of jobs) {
     const outputIds = job.refs.flatMap((r) =>
@@ -407,7 +413,7 @@ export async function preserveGeneratorEvidence(
         blob =
           keptAs(ref) ??
           (await adoptFromManifest(ref)) ??
-          (await preserveBlob(deps, {
+          (await preserveBlob(blobDeps, {
             userId: input.userId,
             jobKey: jobKeyFor(job),
             blobId: ref.blobId,
@@ -415,9 +421,6 @@ export async function preserveGeneratorEvidence(
             stepName: ref.stepName,
             blockedReason: ref.blockedReason,
             moderatorId: input.moderatorId,
-          }).then((fresh) => {
-            if (copiedWithheld(fresh)) copiedHere.push(fresh.blobId);
-            return fresh;
           }));
       if (ref.kind === 'blob' && ref.orchestratorJobId)
         blob = { ...blob, orchestratorJobId: ref.orchestratorJobId };
@@ -673,15 +676,22 @@ export async function recopyGeneratorEvidenceFile(
     });
 
   const now = deps.now?.() ?? new Date();
-  const fresh = await preserveBlob(deps, {
-    userId: input.userId,
-    jobKey: `${jobKeyFor(job)}/recopy-${now.getTime()}`,
-    blobId: input.blobId,
-    role: blob.role,
-    blockedReason: blob.blockedReason,
-    moderatorId: input.moderatorId,
-  });
-  if (fresh.status !== 'preserved') return { status: fresh.status, reason: fresh.reason };
+  const copied = new Map<string, EvidenceStatus>();
+  const fresh = await preserveBlob(
+    { ...deps, onWithheldCopy: (blobId, status) => copied.set(blobId, status) },
+    {
+      userId: input.userId,
+      jobKey: `${jobKeyFor(job)}/recopy-${now.getTime()}`,
+      blobId: input.blobId,
+      role: blob.role,
+      blockedReason: blob.blockedReason,
+      moderatorId: input.moderatorId,
+    }
+  );
+  if (fresh.status !== 'preserved') {
+    await trackWithheldCopies(input.moderatorId, input.reportId, copied);
+    return { status: fresh.status, reason: fresh.reason };
+  }
 
   const { version } = await changeEvidenceFile(input, (current) => {
     if (current.status === 'excluded')
@@ -713,7 +723,6 @@ export async function recopyGeneratorEvidenceFile(
       ],
     };
   });
-  if (copiedWithheld(fresh))
-    await trackWithheldCopies(input.moderatorId, input.reportId, [fresh.blobId]);
+  await trackWithheldCopies(input.moderatorId, input.reportId, copied);
   return { status: fresh.status, version };
 }
