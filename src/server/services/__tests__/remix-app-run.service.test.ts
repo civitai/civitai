@@ -4006,6 +4006,8 @@ describe('sealed run details', () => {
     expect(h.patchWorkflows.mock.calls.map(([{ input }]) => input[0].workflowId)).toEqual([
       planted.id,
     ]);
+    // Seen only because the bind asks for a refused `test` to throw.
+    expect(sealLogs('bind-skipped')).toHaveLength(1);
     expect(h.deleteWorkflow).not.toHaveBeenCalled();
     expect(remixRunOf(planted).seal).toBe(remixRunOf(first).seal);
 
