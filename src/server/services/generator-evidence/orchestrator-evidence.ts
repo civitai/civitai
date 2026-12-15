@@ -116,7 +116,7 @@ export async function fetchBlobContent(
 
 /**
  * Restarts a blob's lifetime at the orchestrator. A blob route only: no workflow is read or touched.
- * Every failure is logged (blob id and status only; 0 means no response), since nothing else records it.
+ * Every failure is logged, with the blob id and status only (0 means no response).
  */
 export async function refreshBlob(config: OrchestratorConfig, blobId: string) {
   let status = 0;

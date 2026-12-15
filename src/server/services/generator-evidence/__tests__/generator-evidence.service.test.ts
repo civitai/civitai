@@ -369,6 +369,41 @@ describe('preserveGeneratorEvidence', () => {
     expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(1);
   });
 
+  it('records a copy already made on the user when the report cannot be filed', async () => {
+    const withheld = {
+      ...workflow,
+      steps: [
+        {
+          ...workflow.steps[0],
+          output: { images: [{ id: OUTPUT, available: false, blockedReason: 'Withheld' }] },
+        },
+      ],
+    };
+    const { store, objects } = copyingStore();
+    copyingWithheld(objects, withheld);
+    createCsamReport.mockRejectedValueOnce(new Error('insert refused'));
+    dbMock.dbWrite.$executeRaw.mockClear();
+
+    await expect(
+      preserveGeneratorEvidence(
+        { userId: USER, moderatorId: 1, workflowIds: [WORKFLOW], triggers: [] },
+        { config, store, copyWithheld: async () => true }
+      )
+    ).rejects.toThrow('insert refused');
+
+    const [landed] = [...objects.keys()];
+    expect(objects.size).toBe(1);
+    expect(activityWrites()).toEqual([
+      expect.arrayContaining([
+        1,
+        'user',
+        `generatorEvidence:copyWithheld:${OUTPUT}`,
+        [USER],
+        JSON.stringify({ status: 'preserved', evidenceKey: landed }),
+      ]),
+    ]);
+  });
+
   describe('the ids a filed report keeps for each file', () => {
     const JOB = 'a1b2c3d4-0000-4000-8000-000000000001';
     const serveWorkflowWith = (outputJobId: unknown) => {

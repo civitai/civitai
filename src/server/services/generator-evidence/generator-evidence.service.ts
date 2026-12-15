@@ -155,14 +155,18 @@ export const evidenceCopyWithheldActivity = (blobId: string) =>
   `generatorEvidence:copyWithheld:${blobId}` as const;
 
 /**
- * Records on the report who had the orchestrator copy each withheld file, how it ended, and the key it
- * was signed to write: a copy that landed but was not verified is otherwise recorded nowhere.
+ * Records who had the orchestrator copy each withheld file, how it ended, and the key it was signed to
+ * write: a copy that landed but was not verified is otherwise recorded nowhere. On the report, or on the
+ * user when no report was filed.
  */
-async function trackWithheldCopies(moderatorId: number, reportId: number, copies: WithheldCopy[]) {
+async function trackWithheldCopies(
+  moderatorId: number,
+  on: { entityType: 'csamReport' | 'user'; entityId: number },
+  copies: WithheldCopy[]
+) {
   for (const { blobId, status, evidenceKey } of copies)
     await trackModActivity(moderatorId, {
-      entityType: 'csamReport',
-      entityId: reportId,
+      ...on,
       activity: evidenceCopyWithheldActivity(blobId),
       details: { status, evidenceKey },
     }).catch((e) =>
@@ -170,7 +174,7 @@ async function trackWithheldCopies(moderatorId: number, reportId: number, copies
         type: 'error',
         name: 'generator-evidence-copy-activity',
         message: 'the activity row for a withheld copy was not written',
-        reportId,
+        ...on,
         blobId,
         error: safeError(e),
       })
@@ -477,8 +481,16 @@ export async function preserveGeneratorEvidence(
     reportedById: input.moderatorId,
     type: CsamReportType.GeneratedImage,
     details,
+  }).catch(async (e) => {
+    await trackWithheldCopies(
+      input.moderatorId,
+      { entityType: 'user', entityId: input.userId },
+      copiedHere
+    );
+    throw e;
   });
-  await trackWithheldCopies(input.moderatorId, report.id, copiedHere);
+  const onReport = { entityType: 'csamReport', entityId: report.id } as const;
+  await trackWithheldCopies(input.moderatorId, onReport, copiedHere);
   return { reportId: report.id, refused, counts };
 }
 
@@ -676,6 +688,7 @@ export async function recopyGeneratorEvidenceFile(
 
   const now = deps.now?.() ?? new Date();
   const copied: WithheldCopy[] = [];
+  const onReport = { entityType: 'csamReport', entityId: input.reportId } as const;
   const fresh = await preserveBlob(
     { ...deps, onWithheldCopy: (copy) => copied.push(copy) },
     {
@@ -688,7 +701,7 @@ export async function recopyGeneratorEvidenceFile(
     }
   );
   if (fresh.status !== 'preserved') {
-    await trackWithheldCopies(input.moderatorId, input.reportId, copied);
+    await trackWithheldCopies(input.moderatorId, onReport, copied);
     return { status: fresh.status, reason: fresh.reason };
   }
 
@@ -724,7 +737,7 @@ export async function recopyGeneratorEvidenceFile(
   });
   // The copy exists whether or not the report change commits, so its row is written either way.
   const { version } = await changed.finally(() =>
-    trackWithheldCopies(input.moderatorId, input.reportId, copied)
+    trackWithheldCopies(input.moderatorId, onReport, copied)
   );
   return { status: fresh.status, version };
 }
