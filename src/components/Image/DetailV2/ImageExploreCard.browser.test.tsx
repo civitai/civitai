@@ -211,6 +211,10 @@ describe('"More like this" on an image', () => {
     await expect.element(tab('Remixes')).toBeVisible();
     await expect.element(page.getByRole('button', { name: '2 waiting' })).toBeVisible();
     expect(document.body.textContent).toContain('Your gallery is open');
+    // In the tab row, beside the tabs, not inside the panel.
+    const manage = page.getByRole('button', { name: '2 waiting' }).element();
+    expect(page.getByRole('tablist').element().parentElement?.contains(manage)).toBe(true);
+    expect(manage.closest('[role="tabpanel"]')).toBeNull();
   });
 
   test('opens on In collections when it has rows, beside Remixes', async () => {
