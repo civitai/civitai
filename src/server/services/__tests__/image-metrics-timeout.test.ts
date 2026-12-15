@@ -226,7 +226,7 @@ describe('getImageMetricsObject serves STALE cached counts when ClickHouse is un
       comment: null,
       collection: null,
       buzz: null,
-      play: undefined, // cached before plays were read: unknown, not 0
+      play: null, // the populate writes no field for 0 plays
     });
     expect(result[2]).toBeUndefined();
   });

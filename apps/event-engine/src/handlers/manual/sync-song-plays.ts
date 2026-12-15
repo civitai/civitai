@@ -109,22 +109,28 @@ export const syncSongPlays = createManualHandler<Record<string, never>>({
   events: ['sync-song-plays'],
   // Errors are logged, never thrown: a thrown ClickHouse error is redelivered forever on the
   // consumer every manual event shares, and the next run re-derives its window anyway.
-  processor: async ({ ch, teeMetricRows }) => {
+  processor: async ({ ch, actions, teeMetricRows }) => {
     try {
       const { from, to } = await resolveWindow(ch, new Date());
       if (to > from) {
         const plays = await ch.query<PlayRow>(newPlaysQuery(from, to));
         if (plays.length) {
-          const rows: MetricEventRow[] = plays.map((p) => ({
+          const updates = plays.map((p) => ({
             entityType: 'Image',
             entityId: Number(p.entityId),
             userId: Number(p.userId),
             metricType: 'Play',
             metricValue: 1,
-            createdAt: new Date(Number(p.ts) * 1000),
+          }));
+          const rows: MetricEventRow[] = updates.map((u, i) => ({
+            ...u,
+            createdAt: new Date(Number(plays[i].ts) * 1000),
           }));
           await ch.insert(config.clickhouse.metricEventsTable, rows);
           teeMetricRows?.(rows);
+          // The cards read the metric cache, which only refreshes an hour after its populate.
+          // An array bumps cached hashes only, skipping excluded users, and sends no live signal.
+          await actions.incMetricCache(updates);
         }
         logger.info({ from, to, inserted: plays.length }, 'sync-song-plays: copied new plays');
       }
