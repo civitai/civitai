@@ -402,7 +402,7 @@ export const postRouter = router({
     .input(
       z.object({
         id: z.number().int().positive(),
-        keys: z.array(z.string()).min(1).default([MANUAL_TAKEDOWN_KEY]),
+        keys: z.array(z.string().max(32)).min(1).max(20).default([MANUAL_TAKEDOWN_KEY]),
       })
     )
     .mutation(async ({ ctx, input }) => {

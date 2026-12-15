@@ -2215,6 +2215,7 @@ export const publishModelVersionById = async ({
   });
 
   let movedPostIds: number[] = [];
+  let keptDownPostIds: number[] = [];
   let leftPrivate = false;
   const version = await dbWrite.$transaction(
     async (tx) => {
@@ -2307,7 +2308,7 @@ export const publishModelVersionById = async ({
       // overwrite every attached post's publishedAt and let an owner repeatedly
       // bump old posts to the top of feeds. Mirrors the `WHERE "publishedAt" IS
       // NOT NULL` guard in the unpublish path below.
-      const movedPosts = await tx.$queryRaw<{ id: number }[]>`
+      const movedPosts = await tx.$queryRaw<{ id: number; publishedAt: Date | null }[]>`
         UPDATE "Post"
         SET
           "publishedAt" = CASE
@@ -2319,9 +2320,12 @@ export const publishModelVersionById = async ({
         WHERE "userId" = ${updatedVersion.model.userId}
         AND "modelVersionId" = ${updatedVersion.id}
         AND ("publishedAt" IS NULL OR "publishedAt" > NOW())
-        RETURNING id
+        RETURNING id, "publishedAt"
       `;
-      movedPostIds = movedPosts.map((post) => post.id);
+      // A takedown or a queued delete keeps a post down (their triggers null the publish): it gets
+      // none of the after-publish work.
+      movedPostIds = movedPosts.filter((post) => post.publishedAt).map((post) => post.id);
+      keptDownPostIds = movedPosts.filter((post) => !post.publishedAt).map((post) => post.id);
 
       if (!currentVersion.model.publishedAt) {
         // Safeguard to ensure the model is marked as published if it wasn't
@@ -2357,7 +2361,11 @@ export const publishModelVersionById = async ({
   // publish flow), which would silently drop them from the search-index
   // update batch.
   const posts = await dbWrite.post.findMany({
-    where: { modelVersionId: version.id, userId: version.model.userId },
+    where: {
+      modelVersionId: version.id,
+      userId: version.model.userId,
+      id: { notIn: keptDownPostIds },
+    },
     select: { id: true },
   });
   const images = await dbWrite.image.findMany({

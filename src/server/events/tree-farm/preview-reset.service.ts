@@ -1,3 +1,4 @@
+import { MANUAL_TAKEDOWN_KEY } from '@civitai/db-queries/post-takedown';
 import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
@@ -5,7 +6,7 @@ import { onPlacementsTakenDown } from '~/server/events/points/hooks';
 import { logToAxiom } from '~/server/logging/client';
 import { removeCollectionItems } from '~/server/services/collection.service';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
-import { unpublishPostAsModerator } from '~/server/services/post.service';
+import { takeDownPost } from '~/server/services/post.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import {
   TREE_FARM_2026_EVENT,
@@ -117,7 +118,7 @@ async function stampShipDone(treeIds: number[]) {
 export const resetSteps = {
   lineOn: async () => !!(await getFeatureFlagsAsync({})).treeFarm2026Line,
   unpublish: (postId: number, moderatorId: number) =>
-    unpublishPostAsModerator({ id: postId, userId: moderatorId, reason: REASON }),
+    takeDownPost({ postId, key: MANUAL_TAKEDOWN_KEY, kind: 'other', moderatorId, reason: REASON }),
   uncollect: (collectionId: number, imageIds: number[]) =>
     removeCollectionItems({
       collectionId,

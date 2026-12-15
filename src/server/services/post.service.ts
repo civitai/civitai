@@ -9,6 +9,7 @@ import {
 import { postsWithDeleteQueued } from '@civitai/db-queries/pending-deletes';
 import {
   clearPostTakedown as clearPostTakedownRow,
+  hasConfirmedHoldTakedown,
   takeDownPost as takeDownPostRow,
   TAKEDOWN_CLEARED_KEY,
   type PostTakedownKind,
@@ -1587,9 +1588,14 @@ export const updatePost = async ({
       restData.title !== undefined || restData.detail !== undefined
         ? await tx.post.findUnique({ where: { id }, select: { title: true, detail: true } })
         : null;
-    // Only a moderator's publish gets past a takedown (trg_post_a_takedown_keep_unpublished).
-    if (publishedAt !== undefined && user.isModerator)
+    // Only a moderator's publish gets past a takedown (trg_post_a_takedown_keep_unpublished), and
+    // not a confirmed hold's. The row lock keeps a takedown from adding one after the check.
+    if (publishedAt !== undefined && user.isModerator) {
+      await tx.$queryRaw`SELECT id FROM "Post" WHERE id = ${id} FOR UPDATE`;
+      if (await hasConfirmedHoldTakedown(kyselyOver(tx), id))
+        throw throwBadRequestError(POST_PUBLISH_REFUSED_ERROR);
       await tx.$queryRaw`SELECT set_config('civitai.post_takedown_republish', 'on', true)`;
+    }
     const updated = await tx.post.update({
       where: { id, userId: !user.isModerator ? user.id : undefined },
       data: {
@@ -1737,41 +1743,6 @@ export async function revertRefusedPublish({
     RETURNING id, "userId"
   `;
   await afterPostsUnpublish(rows.map(({ id: postId, userId }) => ({ postId, userId })));
-}
-
-/**
- * A moderator takes a post off the site without destroying anything: `publishedAt` is cleared and the
- * metadata carries the same `unpublishedAt` / `unpublishedBy` / `prevPublishedAt` stamps the version
- * unpublish writes, so the existing republish path restores it. The post and its images stay.
- */
-export async function unpublishPostAsModerator({
-  id,
-  userId,
-  reason,
-}: {
-  id: number;
-  userId: number;
-  reason: string;
-}) {
-  const unpublishedAt = new Date().toISOString();
-  const rows = await dbWrite.$queryRaw<{ id: number; userId: number }[]>`
-    UPDATE "Post"
-    SET
-      "metadata" = COALESCE("metadata", '{}'::jsonb) || jsonb_build_object(
-        'unpublishedAt', ${unpublishedAt}::text,
-        'unpublishedBy', ${userId}::int,
-        'unpublishedReason', ${reason}::text,
-        'prevPublishedAt', "publishedAt"
-      ),
-      "publishedAt" = NULL
-    WHERE id = ${id} AND "publishedAt" IS NOT NULL
-    RETURNING id, "userId"
-  `;
-  const post = rows[0];
-  if (!post) return { unpublished: false };
-
-  await afterPostsUnpublish([{ postId: post.id, userId: post.userId }]);
-  return { unpublished: true };
 }
 
 /**

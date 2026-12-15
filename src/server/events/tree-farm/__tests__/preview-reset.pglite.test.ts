@@ -29,7 +29,7 @@ vi.stubGlobal('fetch', signalsSent);
 /**
  * The reset before launch, on a real Postgres: what it selects, what it keeps, and the read-back
  * guard. The ornament takedown is the real write. Unpublish and uncollect are the app's services
- * (unpublishPostAsModerator, removeCollectionItems), tested in their own files; here they are
+ * (takeDownPost, removeCollectionItems), tested in their own files; here they are
  * stand-ins doing the same row change. A takedown that does nothing is the positive control for the
  * guard. Ids invented.
  */
@@ -170,7 +170,7 @@ const steps = (o: { skipTakeDown?: boolean; lineOn?: boolean } = {}) => ({
   lineOn: async () => !!o.lineOn,
   unpublish: async (postId: number) => {
     await h.pg.query(`UPDATE "Post" SET "publishedAt" = NULL WHERE id = $1`, [postId]);
-    return { unpublished: true };
+    return { takenDown: true };
   },
   uncollect: async (collectionId: number, imageIds: number[]) => {
     await h.pg.query(

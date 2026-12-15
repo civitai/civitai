@@ -377,7 +377,7 @@ const modelCascade = async (
         "publishedAt" = NULL
     WHERE id = ${postId} AND "publishedAt" IS NOT NULL`;
 };
-/** `unpublishPostAsModerator`. */
+/** A moderator's unpublish, as `takeDownPost` stamps it (its takedown mark left out). */
 const moderatorPostUnpublish = (postId: number, reason = 'other') =>
   sql`UPDATE "Post"
     SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(

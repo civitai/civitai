@@ -77,6 +77,21 @@ export async function takeDownPost(
   return rows[0];
 }
 
+/**
+ * Whether the post carries the entry of a hold that stands confirmed: only reversing the hold lifts
+ * that one, so neither a clear nor a moderator's republish may.
+ */
+export async function hasConfirmedHoldTakedown(db: Kysely<DB>, postId: number) {
+  const { rows } = await sql<{ id: number }>`
+    SELECT h.id FROM "Post" p
+    CROSS JOIN LATERAL jsonb_object_keys(COALESCE(p."metadata"->'takedown', '{}'::jsonb)) k(key)
+    JOIN "TextScanHold" h ON k.key = 'hold:' || h.id
+    WHERE p.id = ${postId} AND h.status = 'Confirmed'
+    LIMIT 1
+  `.execute(db);
+  return rows.length > 0;
+}
+
 export type ClearPostTakedownResult =
   | { cleared: true; id: number; userId: number; stillDown: boolean }
   | { cleared: false; refused: 'no-entry' | 'confirmed-hold' };

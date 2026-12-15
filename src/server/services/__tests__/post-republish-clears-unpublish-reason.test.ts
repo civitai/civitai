@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
+import { readFileSync } from 'fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
@@ -26,7 +27,7 @@ vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
   preventReplicationLag: vi.fn(async () => undefined),
 }));
 
-const { revertRefusedPublish, unpublishPostAsModerator, updatePost } = await import(
+const { revertRefusedPublish, takeDownPost, updatePost } = await import(
   '~/server/services/post.service'
 );
 
@@ -47,6 +48,7 @@ beforeAll(async () => {
     -- The publish refuses a post on a version a moderator took down; this post is on none.
     CREATE TABLE "Model" (id int PRIMARY KEY, status text NOT NULL, "userId" int);
     CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, status text NOT NULL);
+    CREATE TABLE "TextScanHold" (id int PRIMARY KEY, status text NOT NULL);
   `);
 });
 
@@ -55,7 +57,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await pg.db.exec(`TRUNCATE "Post"`);
+  await pg.db.exec(`TRUNCATE "Post", "TextScanHold"`);
   const run = async (strings: TemplateStringsArray, ...values: unknown[]) => {
     const q = Prisma.sql(strings, ...(values as never[]));
     return pg.db.query(q.text, q.values as unknown[]);
@@ -80,17 +82,19 @@ beforeEach(async () => {
 
 describe('republishing a post a moderator unpublished', () => {
   it('clears the moderator unpublish reason with the other stamps', async () => {
+    // The stamps a kept delete writes (content-deletion.db.ts): no takedown mark, so its owner may publish.
     await pg.db.query(
-      `INSERT INTO "Post" (id, "userId", "publishedAt") VALUES (5, $1, now() - interval '1 day')`,
-      [OWNER]
+      `INSERT INTO "Post" (id, "userId", metadata) VALUES (5, $1, jsonb_build_object(
+        'unpublishedAt', now()::text, 'unpublishedBy', $2::int,
+        'unpublishedReason', 'made-up-reason', 'prevPublishedAt', now() - interval '1 day'))`,
+      [OWNER, MOD]
     );
-    await unpublishPostAsModerator({ id: 5, userId: MOD, reason: 'csam-text-hold' });
     const before = (
       await pg.db.query<{ metadata: Record<string, unknown> }>(
         `SELECT metadata FROM "Post" WHERE id = 5`
       )
     ).rows[0].metadata;
-    expect(before.unpublishedReason).toBe('csam-text-hold');
+    expect(before.unpublishedReason).toBe('made-up-reason');
 
     await updatePost({
       id: 5,
@@ -137,11 +141,18 @@ describe('a publish its collection entry limit refuses', () => {
       `INSERT INTO "Post" (id, "userId", "publishedAt") VALUES (5, $1, now() - interval '1 day')`,
       [OWNER]
     );
-    await unpublishPostAsModerator({ id: 5, userId: MOD, reason: 'tos-violation' });
+    await takeDownPost({
+      postId: 5,
+      key: 'manual',
+      kind: 'rules',
+      moderatorId: MOD,
+      reason: 'made-up-reason',
+    });
     const takenDown = await readPost();
     expect(takenDown.metadata).toMatchObject({
+      takedown: { manual: expect.objectContaining({ kind: 'rules' }) },
       unpublishedBy: MOD,
-      unpublishedReason: 'tos-violation',
+      unpublishedReason: 'made-up-reason',
       prevPublishedAt: expect.any(String),
       unpublishedAt: expect.any(String),
     });
@@ -157,5 +168,82 @@ describe('a publish its collection entry limit refuses', () => {
 
     await publishThenRefuse(null);
     expect(await readPost()).toEqual({ publishedAt: null, metadata: null });
+  });
+});
+
+/**
+ * Only reversing a confirmed hold lifts its entry (`clearPostTakedown` refuses it too), so a
+ * moderator's republish from the post editor must not either. Runs with the takedown guard on the
+ * table and each update in a real transaction, as the moderator flag is local to one.
+ */
+describe("a moderator's republish of a post a hold took down", () => {
+  const MIGRATION = `${__dirname}/../../../../packages/civitai-db-schema/prisma/migrations/20280126120000_post_takedown_publish_guard/migration.sql`;
+  const HOLD = 41;
+
+  beforeAll(async () => {
+    await pg.db.exec(readFileSync(MIGRATION, 'utf8'));
+  });
+  afterAll(async () => {
+    await pg.db.exec(`DROP TRIGGER trg_post_a_takedown_keep_unpublished ON "Post"`);
+  });
+  beforeEach(async () => {
+    dbMock.dbWrite.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) => {
+      await pg.db.exec('BEGIN');
+      try {
+        const result = await fn(dbMock.dbWrite);
+        await pg.db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        await pg.db.exec('ROLLBACK');
+        throw error;
+      }
+    }) as never);
+    await pg.db.query(
+      `INSERT INTO "Post" (id, "userId", "publishedAt") VALUES (5, $1, now() - interval '1 day')`,
+      [OWNER]
+    );
+  });
+
+  const read = async () =>
+    (
+      await pg.db.query<{ publishedAt: Date | null; metadata: Record<string, unknown> | null }>(
+        `SELECT "publishedAt", metadata FROM "Post" WHERE id = 5`
+      )
+    ).rows[0];
+  const takeDown = (key: string) =>
+    takeDownPost({ postId: 5, key, kind: 'rules', moderatorId: MOD, reason: 'made-up-reason' });
+  const republish = () =>
+    updatePost({
+      id: 5,
+      user: { id: MOD, isModerator: true } as SessionUser,
+      publishedAt: new Date(),
+    });
+
+  it('is refused while the hold stands confirmed, leaving the mark and stamps as they were', async () => {
+    await pg.db.query(`INSERT INTO "TextScanHold" (id, status) VALUES ($1, 'Confirmed')`, [HOLD]);
+    await takeDown(`hold:${HOLD}`);
+    const before = await read();
+
+    await expect(republish()).rejects.toThrow("This post can't be published right now.");
+    expect(await read()).toEqual(before);
+  });
+
+  it('goes through once the hold is dismissed', async () => {
+    await pg.db.query(`INSERT INTO "TextScanHold" (id, status) VALUES ($1, 'Dismissed')`, [HOLD]);
+    await takeDown(`hold:${HOLD}`);
+
+    await republish();
+    const after = await read();
+    expect(after.publishedAt).not.toBeNull();
+    expect(after.metadata).not.toHaveProperty('takedown');
+  });
+
+  it("goes through for a moderator's own takedown", async () => {
+    await takeDown('manual');
+
+    await republish();
+    const after = await read();
+    expect(after.publishedAt).not.toBeNull();
+    expect(after.metadata).not.toHaveProperty('takedown');
   });
 });
