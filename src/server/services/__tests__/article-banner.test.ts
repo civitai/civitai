@@ -334,7 +334,10 @@ describe('getArticleById banner visibility', () => {
 
 describe('getArticleById unpublish record', () => {
   const MODERATOR = 77;
-  const readMetadata = async (viewer: { userId?: number; isModerator?: boolean }) => {
+  const readMetadata = async (
+    viewer: { userId?: number; isModerator?: boolean },
+    reason: string | undefined = 'made-up-reason'
+  ) => {
     dbMock.dbRead.article.findFirst.mockResolvedValue({
       id: ARTICLE_ID,
       userId: OWNER,
@@ -342,7 +345,7 @@ describe('getArticleById unpublish record', () => {
       content: '',
       tags: [],
       metadata: {
-        unpublishedReason: 'made-up-reason',
+        ...(reason && { unpublishedReason: reason }),
         customMessage: 'note',
         unpublishedBy: MODERATOR,
       },
@@ -357,6 +360,22 @@ describe('getArticleById unpublish record', () => {
     expect(await readMetadata({ userId: OWNER })).toEqual({
       unpublishedReason: 'terms-of-service',
     });
+  });
+
+  it('sends the author the note only for "other"', async () => {
+    expect(await readMetadata({ userId: OWNER }, 'other')).toEqual({
+      unpublishedReason: 'other',
+      customMessage: 'note',
+    });
+    for (const reason of ['insufficient-description', 'made-up-reason', undefined])
+      expect(await readMetadata({ userId: OWNER }, reason)).not.toHaveProperty('customMessage');
+  });
+
+  it('sends a moderator the note for every reason', async () => {
+    for (const reason of ['other', 'insufficient-description', 'made-up-reason', undefined])
+      expect(await readMetadata({ userId: MODERATOR, isModerator: true }, reason)).toMatchObject({
+        customMessage: 'note',
+      });
   });
 
   it('sends a reader none of it', async () => {
