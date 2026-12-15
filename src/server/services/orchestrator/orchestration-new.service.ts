@@ -110,7 +110,7 @@ import {
   type RawAirResource,
 } from '~/shared/utils/air';
 import type { WorkflowUpdateSchema } from '~/server/schema/orchestrator/workflows.schema';
-import type { ColorDomain } from '~/shared/constants/domain.constants';
+import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.constants';
 import { CacheTTL } from '~/server/common/constants';
 import { canGenerateWithEpoch } from '~/server/common/model-helpers';
 import {
@@ -2374,11 +2374,8 @@ import type { workflowQuerySchema } from '~/server/schema/orchestrator/workflows
 import { queryWorkflows } from './workflows';
 import { parseAIR } from '~/shared/utils/air';
 import { getModel3DPreviewNsfwLevel } from '~/shared/orchestrator/model3d-output';
-import {
-  exceedsNsfwLevel,
-  isMature,
-  maxNsfwLevel,
-} from '~/shared/constants/orchestrator.constants';
+import { NSFW_CAPPED, WorkflowData } from '~/shared/orchestrator/workflow-data';
+import { maxNsfwLevel } from '~/shared/constants/orchestrator.constants';
 
 // =============================================================================
 // Types
@@ -3299,12 +3296,10 @@ function formatStep(
 }
 
 /**
- * Simplified formatGenerationResponse.
- */
-/**
  * The orchestrator charges the yellow-Buzz unlock without lifting the workflow's `nsfwLevel` cap, so
  * the unlock is allowed only when it releases something: the workflow is locked
- * (`allowMatureContent === false`) and at least one output is rated mature and within the cap.
+ * (`allowMatureContent === false`) and the queue would offer the unlock on at least one shown
+ * output (`WorkflowData.shownOutput`), within the cap.
  */
 export async function assertUnlockReleasesOutput({
   token,
@@ -3344,19 +3339,21 @@ export async function assertUnlockReleasesOutput({
         .replace('PG13', 'PG-13')}, so unlocking it would not show its mature results.`
     );
   if (cap === 'pg' || cap === 'pg13') throw capRefusal();
-  const matureLevels = (workflow.steps ?? [])
-    // A hidden intermediate (a hires upscale, a ControlNet preprocess) is never released.
-    .filter(
-      (step) =>
-        !isOutputSuppressed(step, workflow.metadata as Record<string, unknown> | null | undefined)
-    )
-    .flatMap((step) => normalizeStepOutput(step as StepWithOutput))
-    .map((item) => item.nsfwLevel)
-    .filter((level): level is NsfwLevel => !!isMature(level));
-  if (!matureLevels.length)
-    throw throwBadRequestError('Nothing in this generation needs unlocking yet.');
-  if (cap && matureLevels.every((level) => exceedsNsfwLevel(level, cap))) throw capRefusal();
+  // Same WorkflowData the queue uses to offer the unlock; a separate rating check drifts from it.
+  const [normalized] = await formatGenerationResponse2([workflow], undefined, {
+    skipResourceEnrichment: true,
+  });
+  const shown = new WorkflowData(normalized, { domain: unlockableDomain }).shownOutput;
+  if (shown.some((output) => output.canUpgrade)) return;
+  if (shown.some((output) => output.blockedReason === NSFW_CAPPED)) throw capRefusal();
+  throw throwBadRequestError('Nothing in this generation needs unlocking yet.');
 }
+
+// Green would report `siteRestricted`, never `canUpgrade`; callers refuse green first.
+const unlockableDomain = Object.fromEntries(colorDomainNames.map((c) => [c, false])) as Record<
+  ColorDomain,
+  boolean
+>;
 
 type UnlockViewer = { domain: ColorDomain };
 
