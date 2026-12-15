@@ -105,6 +105,7 @@ describe('an author unpublishing an article', () => {
     });
   });
 
+  // Who may record a violation, and what the record holds, was decided in civitai/civitai#12593.
   it("takes another author's article down as a violation, with the moderator's reason", async () => {
     await seed(ArticleStatus.Published);
     await unpublishArticleById({ id: ARTICLE, userId: 99, isModerator: true, reason: 'spam' });
